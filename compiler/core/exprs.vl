@@ -21,7 +21,14 @@ import {
   walkedRecord,
 } from "./walks"
 import { Arm, isTest, matchValue, theArm } from "./matches"
-import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
+import {
+  areOtherTexts,
+  asPlain,
+  equalSeveral,
+  pair,
+  valueless,
+  writtenOf,
+} from "./tests"
 import {
   addDecimal,
   addNumbers,
@@ -122,6 +129,7 @@ import {
   constAt,
   countTree,
   isRun,
+  isZeroAt,
   literalTree,
   opTree,
   pickTree,
@@ -1067,6 +1075,9 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     const v = goneBy([left.ty, r.ty])
     if op == "/" || op == "%" { findsZero(w, left, r, n.binRight) }
     if op == "==" || op == "!=" { findsDeep(w, left.ty, r.ty, node) }
+    if op == "in" && v.ty != NEVER {
+      return wrongOperands(w, op, left, r, node)
+    }
     // No arithmetic takes a boolean, whatever its other operand is.
     if v.ty != NEVER
       && ["-", "*", "/", "%"].includes(op)
@@ -1098,7 +1109,14 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     )
     return noValue()
   }
+  if op == "in" { return wrongOperands(w, op, l, r, node) }
   if compares {
+    for x, i in [l, r] {
+      if x.ty == VOID {
+        return valueless(w, if i == 0 { n.binLeft } else { n.binRight })
+      }
+    }
+    if areOtherTexts(w, n, node) { return noValue() }
     // Comparing runs no code of the program, so what a test showed of an element stands past it.
     const v = equal(w, op, l, r, node, n)
     storedNone(w)
@@ -1378,8 +1396,7 @@ function arithmetic(
   const whole = t == I32 || t == I64
   if isBitwise(op) && !whole { return wrongOperands(w, op, l, r, node) }
   if r.tree != null && whole {
-    const c = constAt(r.tree, t)
-    if (op == "/" || op == "%") && c.amiss == "none" && !c.run && c.bits == 0 {
+    if (op == "/" || op == "%") && isZeroAt(r.tree, t) {
       fault(w, rAt, { q: "zero", on: t, name: op })
       return noValue()
     }
@@ -2094,6 +2111,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   }
   if m == null {
     sawTest(w, bare(at), v.ty)
+    if v.ty == VOID { return valueless(w, at) }
     if !isPut(w, at) { answersNull(w, node, op, at, v.ty) }
     return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }

@@ -3,11 +3,14 @@
 // `nulls.vl` holds what a test shows of a variable.
 
 import {
+  BinExpr,
+  Block,
   BoolLit,
   Call,
   CharLit,
   FuncDecl,
   Ident,
+  IfStmt,
   Index,
   LetDecl,
   Member,
@@ -17,7 +20,7 @@ import {
   StrLit,
   Unary,
 } from "../ast"
-import { OVar, Opnd, ovOf } from "../ir"
+import { OStr, OVar, Opnd, ovOf } from "../ir"
 import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
@@ -415,6 +418,53 @@ export function constantNamed(w: Walk, name: string): Value | null {
   }
   const k = answerOf(w, w.m, name).known
   return if k == null { null } else { valueOf(k) }
+}
+
+// Refuses `node`, a call that returns nothing, where a value is compared or tested.
+export function valueless(w: Walk, node: i32): Value {
+  fault(w, node, { q: "novalue" })
+  return noValue()
+}
+
+// The type of the strings that `node` is one of by its text, however its function is called, or -1: a string
+// written out, a `const` of those with no written type, or a choice of them.
+export function textsOf(w: Walk, node: i32): i32 {
+  return textsIn(w, node, false)
+}
+
+// `inner`: `node` is in the declaration of a variable, where a name may mean something else than it does here.
+function textsIn(w: Walk, node: i32, inner: boolean): i32 {
+  const n = nodeAt(bare(node))
+  if n is StrLit { return literalOf(w.ts, literalText(n.strText)) }
+  if n is Block {
+    return if n.blkStmts.length == 1 { textsIn(w, n.blkStmts[0], inner) } else { -1 }
+  }
+  if n is IfStmt && n.ifElse >= 0 {
+    const a = textsIn(w, n.ifThen, inner)
+    const b = textsIn(w, n.ifElse, inner)
+    return if a < 0 || b < 0 { -1 } else { unionOf(w.ts, [a, b]) }
+  }
+  if !(n is Ident) { return -1 }
+  const b = bindingOf(w, n.identName)
+  if b == null {
+    const k = answerOf(w, w.m, n.identName).known
+    return if k != null && k.op is OStr { literalOf(w.ts, valueOf(k)) } else { -1 }
+  }
+  const d = if inner || !b.fixed || b.written || b.node < 0 { null } else { nodeAt(b.node) }
+  return if d is LetDecl && d.letInit >= 0 { textsIn(w, d.letInit, true) } else { -1 }
+}
+
+// Refuses comparison `n` of two strings that their text says are never the same (E3.1a).
+export function areOtherTexts(w: Walk, n: BinExpr, node: i32): boolean {
+  // Two strings written out say what they are themselves.
+  if nodeAt(bare(n.binLeft)) is StrLit && nodeAt(bare(n.binRight)) is StrLit {
+    return false
+  }
+  const left = textsOf(w, n.binLeft)
+  const right = if left < 0 { -1 } else { textsOf(w, n.binRight) }
+  if right < 0 || overlap(w.ts, left, right) { return false }
+  fault(w, node, { q: "disjoint", left, right, op: n.binOp })
+  return true
 }
 
 // `v` as a value of the one type that all the literals of its type are of, where it is one of several. A
