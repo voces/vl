@@ -178,6 +178,7 @@ By rule, in spec order.
 | [E8.4](../spec/expressions.md#e8-4) | [`refusals`](refusals.md) | unowned |
 | [E8.5](../spec/expressions.md#e8-5) | [`refusals`](refusals.md) | unowned |
 | [E8.6](../spec/expressions.md#e8-6) | [`union-arms`](union-arms/README.md) | owned |
+| [E8.6a](../spec/expressions.md#e8-6a) | [`union-arms`](union-arms/README.md) | unowned |
 | [E8.7](../spec/expressions.md#e8-7) | [`refusals`](refusals.md) | unowned |
 | [E8.8](../spec/expressions.md#e8-8) | [`refusals`](refusals.md) | unowned |
 | [E9.1](../spec/expressions.md#e9-1) | [`num-lits`](num-lits.md) | owned |
