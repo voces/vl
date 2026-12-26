@@ -143,7 +143,8 @@ A `const` with no type that begins as another name's value is made again by way 
 tested one ([T6.1](../../spec/records.md#t6-1)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
 elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only looks into the
 container gets another one, as empty, of the tested type or else of what the code asks for
-(`compiler/core/build_lists.vl:lookedAt`). A std function does
+(`compiler/core/build_lists.vl:lookedAt`). One that holds functions stays the container it is, since what is read of it may
+be given another function. A std function does
 so where its body says no more of its first parameter than `.length`, an index or a `for`
 (`compiler/core/calls.vl:looksInto`), and one whose parameter is a `readonly T[]` does where arms gave the type
 (`onlyRead`).
@@ -249,7 +250,9 @@ answer is known from how they were made.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- `typeof` in a declared type is refused, and so is `typeof` of anything but a variable or a field.
+- A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
+  walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
+  is refused, and so is `typeof` of anything but a variable or a field.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a

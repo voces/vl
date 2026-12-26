@@ -66,11 +66,12 @@ import {
   typeOfDecl,
   typeOfPart,
   typeOfResult,
+  typeofIn,
 } from "./annotations"
 import { fieldOf, split, writtenTwins } from "./joins"
-import { hasOwnHash } from "./fits"
+import { hasOwnHash, knownAs } from "./fits"
 import { overlap } from "./overlaps"
-import { baseOf, shapeOf, structure } from "./shapes"
+import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
 import { newtypeOf } from "./types"
 import {
   Binding,
@@ -425,6 +426,17 @@ export function typeWritten(w: Walk, name: string): i32 {
   return if d == null || d.params.length > 0 { -1 } else { typeOfDecl(w.ts, d, [], scopeOf(w, [])) }
 }
 
+// Has `w`, the walk of a module's start, say what is wrong with each `typeof` that a declaration of the
+// module stands for, also where nothing names the type.
+export function checkTypeofs(w: Walk) {
+  for name, d in w.m.names.decls {
+    const isOwn = !w.m.imports.has(name) && !isOfBlock(d.key)
+    if isOwn && d.params.length == 0 && typeofIn(d) >= 0 {
+      typeWritten(w, name)
+    }
+  }
+}
+
 // The type named `name` where `w` is, or -1 where it has none that is built.
 export function typeNamed(w: Walk, name: string): i32 {
   const own = w.i.types[name]
@@ -445,7 +457,7 @@ function scopeOf(w: Walk, problems: Problem[]): Scope {
   return {
     names: {
       decls: w.m.names.decls,
-      valueType: (at, args) => if args.length == 0 { typeOfValue(w, at) } else { noTypeOf(w, at) },
+      valueType: (at, args, top) => if args.length == 0 { typeOfValue(w, at, top) } else { noTypeOf(w, at) },
     },
     vars: w.i.types,
     problems,
@@ -458,12 +470,23 @@ function noTypeOf(w: Walk, node: i32): i32 {
   return -1
 }
 
-// The type of the variable or the field that `typeof` names at `node`, or -1 after a fault.
-function typeOfValue(w: Walk, node: i32): i32 {
+// The module's own variable `name` where the walk of its start has declared it, or null.
+function outermost(w: Walk, name: string): Binding | null {
+  if !w.top { return null }
+  let b = bindingOf(w, name)
+  while b != null && b.depth > 0 {
+    b = if b.hides < 0 { null } else { w.names[b.hides] }
+  }
+  return b
+}
+
+// The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
+// whether only the module's own names are seen there.
+function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
   const n = nodeAt(node)
-  if n is Paren { return typeOfValue(w, n.parInner) }
+  if n is Paren { return typeOfValue(w, n.parInner, top) }
   if n is Ident {
-    const b = bindingOf(w, n.identName)
+    const b = if top { outermost(w, n.identName) } else { bindingOf(w, n.identName) }
     if b != null && b.func != null { return noTypeOf(w, node) }
     if b == null {
       // A variable that only the start names has its type there alone.
@@ -471,13 +494,13 @@ function typeOfValue(w: Walk, node: i32): i32 {
       if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
     }
     const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
-    return if v == NEVER { -1 } else { v }
+    return if v == NEVER { -1 } else { knownAs(w.ts, v) }
   }
   if n is Member {
-    const of = typeOfValue(w, n.memObj)
+    const of = typeOfValue(w, n.memObj, top)
     if of < 0 { return -1 }
     const t = fieldOf(w.ts, of, n.memProp)
-    if t >= 0 { return t }
+    if t >= 0 { return knownAs(w.ts, t) }
   }
   return noTypeOf(w, node)
 }
