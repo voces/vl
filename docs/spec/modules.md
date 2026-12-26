@@ -1,18 +1,19 @@
 # Modules
 
-A program is one or more files. Each file is a module. The file given to `vl run` or
-`vl build` is the entry module, and the program is the entry together with every module it
-imports, directly or through another import. This chapter says what a module exports, how
-another module imports it, which names are visible without an import, and in what order
-modules run.
+A program is one or more files, and each file is a module. The file that you give to `vl run` or
+`vl build` is the entry module. The program is the entry together with every module that it imports,
+directly or through another one. This chapter says what a module exports, how another one imports
+it, which names you can use without an import, and in what order modules run.
 
-An example of several files marks each with a `// file: <path>` line. The paths are relative
-to one directory, and the last file is the entry.
+An example with several files marks each with a `// file: <path>` line. The paths start from one
+directory, and the last file is the entry.
 
 ## <a id="m1"></a>M1. Modules
 
-<a id="m1-1"></a>**M1.1** Every top-level declaration is private to its module unless it is marked `export`.
-Two modules may each declare a private name, and the two do not collide.
+### <a id="m1-1"></a>**M1.1** Private unless exported
+
+Everything declared at the top level belongs to its own module, unless you mark it with `export`.
+Two modules can use the same private name:
 
 ```vl
 // file: a.vl
@@ -25,15 +26,19 @@ function helper(): i32 { return 10 }
 print(one() + helper()) // prints 11
 ```
 
-<a id="m1-2"></a>**M1.2** Visibility has two levels: exported or private. There is no level between them.
+### <a id="m1-2"></a>**M1.2** Two levels
 
-> Why: Two levels are what a module needs to keep its internals its own. Finer levels sit on the same axis as read-only exports and belong with that design rather than
-> a separate mechanism.
+A name is exported or private. There is nothing in between.
+
+> Why: A module needs no more than this to keep its insides to itself. Finer levels would belong together
+> with read-only exports ([M2.3a](#m2-3a)), not in a separate mechanism.
 
 ## <a id="m2"></a>M2. Exports
 
-<a id="m2-1"></a>**M2.1** `export` is written on a top-level declaration: `function`, `const`, `let` or
-`type`. A type, a function and a generic function export alike.
+### <a id="m2-1"></a>**M2.1** `export`
+
+Write `export` before a `function`, `const`, `let` or `type` at the top level. Generic functions can
+be exported too.
 
 ```vl
 // file: geo.vl
@@ -48,12 +53,12 @@ print(sum(p)) // prints 7
 print(first(["a", "b"])) // prints a
 ```
 
-> Why: A module's public surface is the declarations marked `export`, so it can be found by
-> search. The keyword is `export` to match `import`.
+> Why: You can find everything a module offers by searching for one word, which matches `import`.
 
-<a id="m2-2"></a>**M2.2** An exported binding is shared, not copied. An importer reads the exporter's
-binding as it is at the moment of the read, so a write the exporter makes to an exported
-`let` is seen by every importer.
+### <a id="m2-2"></a>**M2.2** Exports are shared, not copied
+
+An importer always sees the current value of an exported variable. If the module assigns an exported
+`let`, every importer sees the new value:
 
 ```vl
 // file: c.vl
@@ -67,19 +72,10 @@ bump()
 print(count) // prints 2
 ```
 
-<a id="m2-3"></a>**M2.3** An imported `const` is read-only in the importing module. An imported `let` may be
-assigned unless it is exported as `readonly let` ([M2.3a](#m2-3a)), and the write lands in the exporter's binding, so the exporter and every other
-importer read the new value; a re-exported `let` is written the same way through the
-re-export. The value either names may still be changed through its fields.
+### <a id="m2-3"></a>**M2.3** Assigning an imported variable
 
-```vl
-// file: c.vl
-export const K = 1
-// file: main.vl
-import { K } from "./c"
-
-K = 5 // refused: cannot reassign `const` K
-```
+An importer can assign an imported `let`. The exporting module and every other importer see the new
+value:
 
 ```vl
 // file: c.vl
@@ -92,6 +88,22 @@ count = 5
 print(get()) // prints 5
 ```
 
+This also works through a re-export ([M4](#m4)). It does not if the variable is exported as
+`readonly let` ([M2.3a](#m2-3a)).
+
+A `const` cannot be assigned:
+
+```vl
+// file: c.vl
+export const K = 1
+// file: main.vl
+import { K } from "./c"
+
+K = 5 // refused: cannot reassign `const` K
+```
+
+You can still change the fields of what either holds:
+
 ```vl
 // file: c.vl
 export const cfg = { n: 1 }
@@ -102,31 +114,34 @@ cfg.n = 9
 print(cfg.n) // prints 9
 ```
 
-> Why: Exports are live references, and modules routinely
-> assign imported `let`s, the compiler's own included; a read-only rule would need a setter for
-> each. The price is that no analysis of a module's `let` may assume only its own module writes it.
+> Why: Modules often assign each other's variables. If they could not, each such variable would need a
+> function that sets it. The price is that VL can never assume that only its own module writes an exported
+> `let`.
 
-<a id="m2-3a"></a>**M2.3a** `export readonly let` exports a name that importers can read and only its own module can
-assign. An importer sees every new value, as with any export ([M2.2](#m2-2)).
+### <a id="m2-3a"></a>**M2.3a** `export readonly let`
 
-- **The name, not the value.** `readonly` before `let` covers assigning the name, compound assignment
-  and `++` included. A list stays writable through it unless its type is `readonly` too
+`export readonly let` exports a variable that importers can read but only its own module can assign.
+Importers see every new value, as with any export ([M2.2](#m2-2)).
+
+- **It covers the name, not the value.** Importers cannot assign it, with `=`, `+=`, `++` or in any
+  other way. They can still change a list that it holds, unless the list's type is `readonly` too
   ([records.md §T6.2](records.md#t6-2)).
-- **A re-export** keeps the mark, and the module that re-exports the name is an importer of it.
-- **Elsewhere** it is refused: on a `const`, which no module can assign, and on a `let` that is not
-  exported.
-- **The host** is not bound by it: a number the entry module exports is a WASM global
+- **A re-export** keeps it `readonly`. The module that re-exports the name is an importer too.
+- **You can write it only there.** It is refused on a `const`, which nobody can assign, and on a
+  `let` that is not exported.
+- **The host can still assign it.** A number that the entry module exports is a WASM global
   ([M2.5](#m2-5)), and WASM has no such mark.
 
-> Why: A module can then keep a value that others watch without exporting a function that reads it, and
-> a plain `export let` needs no function that writes it. `let` says that the value changes, and
-> `readonly` says who cannot change it.
+> Why: A module can then keep a value that others watch, without a function to read it. And an ordinary
+> `export let` needs no function to write it. `let` says that the value changes, and `readonly` says who
+> cannot change it.
 
 > Status: planned.
 
-<a id="m2-4"></a>**M2.4** A type that an exported declaration uses need not be exported itself. An importer
-can use a value of that type through its fields and the functions that take it, but cannot
-write the type's name.
+### <a id="m2-4"></a>**M2.4** Using a type that is not exported
+
+An exported declaration can use a type that is private to its module. An importer can use such a value,
+its fields and the functions that take it, but cannot write the type's name:
 
 ```vl
 // file: r.vl
@@ -138,21 +153,21 @@ import { make } from "./r"
 print(make().v) // prints 4
 ```
 
-<a id="m2-5"></a>**M2.5** The entry module's exports are also the exports of the built wasm module. An
-export of any other module is visible only to the VL modules that import it. The export
-ABI is in `docs/guide/extern.md`.
+### <a id="m2-5"></a>**M2.5** What the host sees
 
-> Why: A wasm export is a dead-code root, so exporting every module's functions would keep code no
-> host calls. An export is a thin wrapper with no closure environment. A scalar crosses as its wasm
-> value; a string, list or record crosses as a reference the host cannot read or build, which the
-> module's own helpers convert for a loader that asks for it.
+What the entry module exports, the built WASM module exports too. Other modules' exports are only
+for the VL modules that import them. `docs/guide/extern.md` says how the host calls an export.
+
+> Why: Every function that the host can call must be kept in the output, so exporting those of all modules
+> would keep code that nobody calls. A number crosses to the host as it is. A string, list or record crosses
+> as a reference that the host cannot read or build itself. The module has helper functions for that, for a
+> loader that asks for them.
 
 ## <a id="m3"></a>M3. Imports
 
-<a id="m3-1"></a>**M3.1** An import names the bindings it takes: `import { a, b } from "spec"`. The names
-must be exported by the module `spec` resolves to. There is no default import and no
-namespace import. A name is an identifier, so an operator declaration's quoted name cannot be
-imported ([expressions.md §E17.2](expressions.md#e17-2)).
+### <a id="m3-1"></a>**M3.1** `import`
+
+`import { a, b } from "./file"` takes the names `a` and `b` from another module. It must export them:
 
 ```vl
 // file: geo.vl
@@ -162,12 +177,8 @@ function hidden(): i32 { return 0 }
 import { hidden } from "./geo" // refused: "hidden" is not exported by "./geo"
 ```
 
-```vl
-// file: c.vl
-export function f(): i32 { return 3 }
-// file: main.vl
-import * as c from "./c" // refused: namespace imports
-```
+You name everything you take. There is no default import, and no import of a whole module under one
+name:
 
 ```vl
 // file: c.vl
@@ -176,8 +187,20 @@ export function f(): i32 { return 3 }
 import c from "./c" // refused: default imports are not supported — a VL module has only named exports
 ```
 
-<a id="m3-2"></a>**M3.2** `import { a as b }` binds the export `a` under the name `b` in the importing
-module. The name `a` is then not bound there.
+```vl
+// file: c.vl
+export function f(): i32 { return 3 }
+// file: main.vl
+import * as c from "./c" // refused: namespace imports
+```
+
+An operator cannot be imported, because its name is not an ordinary one ([expressions.md
+§E17.2](expressions.md#e17-2)).
+
+### <a id="m3-2"></a>**M3.2** Importing under another name
+
+`import { a as b }` gives the export `a` the name `b` in this module. The import does not bind the
+name `a` here.
 
 ```vl
 // file: geo.vl
@@ -188,15 +211,14 @@ import { area as size } from "./geo"
 print(size()) // prints 6
 ```
 
-<a id="m3-3"></a>**M3.3** A specifier is one of:
+### <a id="m3-3"></a>**M3.3** Where to import from
 
-- a relative path starting `./` or `../`, resolved against the importing file's directory;
-- `root:` followed by a path, resolved against the importing file's root ([M3.7](#m3-7));
-- `std:` followed by a standard-library module name, such as `std:str`;
-- `vl:intrinsics`, the compiler's module of intrinsics ([M5.3](#m5-3)). No other `vl:` name resolves.
-
-A relative or `root:` specifier omits the `.vl` extension, and names a file, never a directory.
-An absolute path and a bare name are refused.
+| you write | it means |
+| --- | --- |
+| `./…` or `../…` | a file, starting from the directory of the importing file |
+| `root:…` | a file, starting from the root of the importing file's project ([M3.7](#m3-7)) |
+| `std:…` | a module of the standard library, such as `std:str` |
+| `vl:intrinsics` | the operations built into the compiler ([M5.3](#m5-3)); there is no other `vl:` module |
 
 ```vl
 // file: lib/a.vl
@@ -212,21 +234,6 @@ print(B) // prints 3
 ```
 
 ```vl
-// file: geo.vl
-export function area(): i32 { return 6 }
-// file: main.vl
-import { area } from "./geo.vl" // refused: Cannot resolve import "./geo.vl"
-```
-
-```vl
-import { f } from "x" // refused: an import names a relative path ("./x"), a `root:` path ("root:x") or a std module ("std:x"); a bare name has no meaning
-```
-
-```vl
-import { f } from "/abs/x" // refused: an absolute path is not an import specifier; write the path relative to this file
-```
-
-```vl
 import { __sqrt__ } from "vl:intrinsics"
 
 print(__sqrt__(9.0)) // prints 3
@@ -236,16 +243,34 @@ print(__sqrt__(9.0)) // prints 3
 import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — the one `vl:` module is "vl:intrinsics"
 ```
 
-> Why: A `scheme:` names where a module comes from, while
-> `./` names a file; `root:` names this project as the source, and the path after it is a file in
-> it, so it takes a relative path's rules; `std/x` would read like a path from a `std` root, and a
-> package registry would be another scheme. With one extension and no registry, appending `.vl` is
-> unambiguous, so the extension is omitted and no index or directory is guessed.
+**Leave out the `.vl`.** The path always names a file, never a directory:
 
-<a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
-Imports come before every other top-level statement and declaration; an import after
-one is refused, since imports run before the module's own code ([M6.1](#m6-1)), and an import
-placed lower would read as running where it does not.
+```vl
+// file: geo.vl
+export function area(): i32 { return 6 }
+// file: main.vl
+import { area } from "./geo.vl" // refused: Cannot resolve import "./geo.vl"
+```
+
+**Absolute paths and plain names** are refused:
+
+```vl
+import { f } from "/abs/x" // refused: an absolute path is not an import specifier; write the path relative to this file
+```
+
+```vl
+import { f } from "x" // refused: an import names a relative path ("./x"), a `root:` path ("root:x") or a std module ("std:x"); a bare name has no meaning
+```
+
+> Why: The part before the `:` says where a module comes from, and `./` starts a file name. `root:` stands
+> for this project, and what follows is a path in it. `std/x` would look like a path too. A package registry
+> would get its own word before the `:`. Since every file ends in `.vl`, leaving it out is never unclear,
+> and VL never has to guess at a directory or an index file.
+
+### <a id="m3-4"></a>**M3.4** Imports come first
+
+Imports stand at the top level, before every other statement and declaration. You can use their
+names in the whole module.
 
 ```vl
 // file: c.vl
@@ -271,8 +296,12 @@ function g() {
 }
 ```
 
-<a id="m3-5"></a>**M3.5** An import with an empty list, `import {} from "./c"`, binds nothing and runs the
-module ([M6.1](#m6-1)).
+> Why: Imported modules run before the module's own code ([M6.1](#m6-1)). An import further down would look as
+> if it ran there.
+
+### <a id="m3-5"></a>**M3.5** Importing only to run a module
+
+`import {} from "./c"` takes no names, and runs the module ([M6.1](#m6-1)).
 
 ```vl
 // file: c.vl
@@ -284,8 +313,10 @@ print("main")
 // prints c ran, main
 ```
 
-<a id="m3-6"></a>**M3.6** An unused import is reported with a warning. Importing the same declaration twice
-is reported with a warning, and the program runs.
+### <a id="m3-6"></a>**M3.6** Unneeded imports
+
+VL warns about an import that is not used, and about one that takes the same declaration twice. The
+program still runs.
 
 ```vl
 // file: a.vl
@@ -297,17 +328,9 @@ import { area } from "./a" // warns: Duplicate import `area` from "./a" (remove 
 print(area()) // prints 6
 ```
 
-<a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's
-own directory and going up, that holds a `vl.json` file or a `.git` entry. A `vl.json` that marks a
-root is empty or holds only whitespace; one with any other content is refused until its fields are
-ruled. A `.git` may be a file or a directory, as a worktree's is. A module read from `-e` or
-standard input has no root of its own. Every command that compiles a program takes `--root=<dir>` (a
-relative `<dir>` is taken from the working directory), which is the root of every module that has
-none of its own; a module that has one keeps it. A `root:` specifier is one or more names separated
-by `/`, resolved against the importing module's root. An empty, `.` or `..` segment is refused, so a
-`root:` path names a file inside the root. A `root:` import from a module with no root is refused,
-as is one written in a `std:` module. A file reached by a relative specifier and by a `root:`
-specifier is one module, run once ([M6.1](#m6-1)).
+### <a id="m3-7"></a>**M3.7** The root of a project
+
+`root:` lets a file deep inside a project name another one without counting `../`:
 
 ```vl
 // file: vl.json
@@ -319,21 +342,36 @@ import { area } from "root:lib/geo"
 print(area()) // prints 6
 ```
 
+**What the root is.** Starting from the module's own directory and going up, it is the first
+directory with a `vl.json` file or a `.git`. The `.git` may be a file or a directory. The `vl.json`
+must be empty or hold only white space, until it is decided what it can contain.
+
+**The path** is one or more names with `/` between them. An empty name, `.` or `..` is refused, so
+it always names a file inside the root:
+
 ```vl
 // file: vl.json
 // file: main.vl
 import { f } from "root:../x" // refused: a `root:` path is names separated by `/`, with no empty, `.` or `..` segment, so it names a file inside the root
 ```
 
-> Why: A scratch script outside a tree, and a file deep inside one, name a module by where it sits
-> in the project, so no path leaves the root or names a file whose meaning depends on where the checkout
-> sits.
+**Without a root**, `root:` is refused. It is also refused in the modules of std. A program from
+`-e` or standard input has no root of its own. For modules that have none, every command that
+compiles a program takes `--root=<dir>`. A relative `<dir>` starts from the working directory. A
+module that has a root keeps it.
+
+**One file is one module.** If one import reaches it with a relative path and another with `root:`,
+it still runs once ([M6.1](#m6-1)).
+
+> Why: You name a module by its place in the project. Such a path never leaves the project, and does not
+> depend on where the project is stored.
 
 ## <a id="m4"></a>M4. Re-exports
 
-<a id="m4-1"></a>**M4.1** `export { a, b as c } from "spec"` publishes the named exports of `spec` as
-exports of this module, under the alias where there is one. It also binds each public
-name in this module, as an import would.
+### <a id="m4-1"></a>**M4.1** Passing on another module's exports
+
+`export { a, b as c } from "./file"` exports names of another module as this module's own, here `a`
+and `c`. You can use those names in this module too, as after an import.
 
 ```vl
 // file: m2.vl
@@ -348,10 +386,11 @@ import { g, h } from "./m1"
 print(g() + h()) // prints 7
 ```
 
-> Why: Binding the re-exported name locally lets one line both use and publish a name, as
-> `std:fs` does with `Buf` in its signatures.
+> Why: One line is then enough to use a name and pass it on. `std:fs` does this with `Buf`.
 
-<a id="m4-2"></a>**M4.2** Under an alias, the source name is not part of the module's surface.
+### <a id="m4-2"></a>**M4.2** Under a new name only
+
+If you re-export `f` as `g`, this module exports `g` and not `f`:
 
 ```vl
 // file: m2.vl
@@ -362,16 +401,18 @@ export { f as g } from "./m2"
 import { f } from "./m1" // refused: "f" is not exported by "./m1"
 ```
 
-<a id="m4-3"></a>**M4.3** An import of a name that the same module also re-exports from the same module is
-redundant, and is reported with the duplicate-import warning.
+### <a id="m4-3"></a>**M4.3** Importing what you re-export
 
-> Why: The re-export already binds the name locally ([M4.1](#m4-1)), so the import adds nothing.
+If you re-export a name, you do not need to import it from the same module as well. VL warns about
+such an import, as it does about one that takes a name twice.
+
+> Why: You can already use the name ([M4.1](#m4-1)).
 
 > Status: partial: no warning is given.
 
-<a id="m4-4"></a>**M4.4** An export list without `from` is refused, whether it names an import or a local
-declaration. A local declaration is exported by writing `export` on it; an import is
-passed on by `export { x } from "spec"`.
+### <a id="m4-4"></a>**M4.4** `export { … }` needs a `from`
+
+A list of names without `from` is refused:
 
 ```vl
 // file: m2.vl
@@ -381,17 +422,21 @@ import { f } from "./m2"
 export { f } // refused: `export { f }` names an imported binding; re-export it with `export { f } from "./m2"`
 ```
 
-> Why: Passing an import on then has one spelling, `export { x } from "m"`, and exporting a local
-> declaration has one, `export` on the declaration.
+To export your own declaration, write `export` before it. To pass on an import, write
+`export { x } from "./file"`.
 
-<a id="m4-5"></a>**M4.5** A re-exported binding is the same binding: a re-exported `let` stays shared, as
-in [M2.2](#m2-2).
+> Why: There is then one way to write each.
+
+### <a id="m4-5"></a>**M4.5** A re-export is the same variable
+
+A re-exported `let` is still shared, as [M2.2](#m2-2) says.
 
 ## <a id="m5"></a>M5. Names in a module
 
-<a id="m5-1"></a>**M5.1** A name at a module's top level has one binding. Two imports of different
-declarations under one name are refused, and so is an import beside a top-level
-declaration of the same name. `as` resolves either.
+### <a id="m5-1"></a>**M5.1** One meaning for each name
+
+At the top level of a module, a name means one thing. You cannot import two different declarations
+under one name, or import something under a name that the module declares itself:
 
 ```vl
 // file: a.vl
@@ -412,7 +457,7 @@ import { area } from "./a" // refused: Duplicate binding "area"
 function area(): i32 { 1 }
 ```
 
-`as` gives one of them another name ([M3.2](#m3-2)), and both run:
+Give one of them another name with `as` ([M3.2](#m3-2)):
 
 ```vl
 // file: a.vl
@@ -436,30 +481,17 @@ function area(): i32 { return 1 }
 print(area() + areaA()) // prints 7
 ```
 
-> Why: A name bound to two different declarations has no single meaning. The test is on the
-> resolved declaration, not the specifier text: importing one declaration twice, directly or
-> through a re-export, is redundant rather than ambiguous and only draws the `duplicate-import`
-> warning.
+Importing one declaration twice, also through a re-export, only gives the `duplicate-import` warning.
 
-The exception is receiver overloading: functions whose first parameters are of disjoint
-kinds may share a name, and only a method call `x.f()` chooses among them, by the type of
-`x`. A plain call `f(x)` names the local declaration where there is one, and is refused
-when only imports carry the name.
+The one exception is functions for different kinds of values ([M5.1a](#m5-1a)).
 
-A first parameter's kind is its class: `string`, a list, a map, a `Set`, `boolean`, a number
-(every numeric type is one class), a function, or one declared record or `new` type. A union
-has its members' classes, so two first parameters overlap when they share a class. A type
-parameter, an un-annotated parameter, an anonymous record and a nullable type overlap every class.
-A one-member alias has its member's class, and a function with no parameters has a class of its
-own. A method call on a union receiver whose members reach different candidates is refused.
+> Why: What counts is the declaration and not the path you wrote. The same declaration twice is unneeded,
+> but not unclear.
 
-A record receiver also reaches the functions declared for records with fewer fields
-([records.md §T4.6](records.md#t4-6)). Where several functions
-found at one step of [expressions.md §E11.4](expressions.md#e11-4) accept the receiver, one declared
-for the receiver's own named type takes the call. With none, the call is refused, as it is for a
-receiver whose type has no name. An earlier step still comes first: a function in scope for a record
-with fewer fields takes the call before one that only the type's home module exports, and the plain
-call `f(x)` reaches the same function.
+### <a id="m5-1a"></a>**M5.1a** Functions with one name for different kinds of values
+
+Functions can share a name if their first parameters are of different kinds. A method call `x.f()`
+then chooses by the type of `x`:
 
 ```vl
 type P = { n: i32 }
@@ -471,6 +503,43 @@ print((3).show()) // prints nb
 ```
 
 ```vl
+// file: s.vl
+export function size(self: string): i32 { return self.length }
+// file: l.vl
+export function size(self: i32[]): i32 { return self.length * 100 }
+// file: main.vl
+import { size } from "./s"
+import { size } from "./l"
+
+print("abc".size()) // prints 3
+print([1, 2].size()) // prints 200
+```
+
+```vl
+function show(self: f64): string { return "f" }
+function show(self: i32 | boolean): string { return "nb" } // refused: redeclared show
+```
+
+**A call without a dot**, `f(x)`, does not choose. It calls the one that this module declares. If
+this module declares none of them, it is refused.
+
+**The kinds** are `string`, list, map, `Set`, `boolean`, number, function, and each declared record
+or `new` type. All number types are one kind.
+
+- **A union** has the kinds of all its members. If two first parameters share a kind, they overlap,
+  and the functions cannot share a name.
+- **These overlap with every kind:** a type parameter, a parameter without an annotation, a record
+  type without a name, and a type that may be `null`.
+- **An alias of one type** has that type's kind.
+- **A function without parameters** has a kind of its own.
+
+If `x` is a union, and its members would lead to different functions, the call is refused.
+
+**Records with more fields.** A record can also be passed to a function for records with fewer
+fields ([records.md §T4.6](records.md#t4-6)), so several functions may accept it. If one is declared
+for the record's own named type, it takes the call:
+
+```vl
 type P = { x: i32 }
 type Q = { x: i32, y: i32 }
 function show(self: P): string { return "P" }
@@ -478,6 +547,10 @@ function show(self: Q): string { return "Q" }
 const q: Q = { x: 1, y: 2 }
 print(q.show()) // prints Q
 ```
+
+If several functions accept the record and none is declared for its own named type, the call is
+refused. A record whose type has no name has no such function, so with several the call is always
+refused:
 
 ```vl
 type P = { x: i32 }
@@ -498,6 +571,11 @@ const r = { x: 1, y: 2 }
 print(r.show()) // refused: `.show(…)` on {x: i32, y: i32} matches more than one of
 ```
 
+This compares only functions found at the same step of [expressions.md
+§E11.4](expressions.md#e11-4). An earlier step still goes first. So a function in scope for a record
+with fewer fields takes the call before one that only the type's own module exports, and `show(q)`
+calls the same one:
+
 ```vl
 // file: lib.vl
 export type Q = { x: i32, y: i32 }
@@ -512,33 +590,14 @@ print(q.show()) // prints P
 print(show(q)) // prints P
 ```
 
-```vl
-function show(self: f64): string { return "f" }
-function show(self: i32 | boolean): string { return "nb" } // refused: redeclared show
-```
+> Why: Modules such as `std:str` and `std:array` need the same names for different kinds of values. If the
+> kinds differ, a method call is never unclear, also when one of them is a union. Among functions that all
+> accept the value, the one for its own type is the closest. A call without a dot has no value in front to
+> choose by.
 
-```vl
-// file: s.vl
-export function size(self: string): i32 { return self.length }
-// file: l.vl
-export function size(self: i32[]): i32 { return self.length * 100 }
-// file: main.vl
-import { size } from "./s"
-import { size } from "./l"
+### <a id="m5-2"></a>**M5.2** Hiding an import
 
-print("abc".size()) // prints 3
-print([1, 2].size()) // prints 200
-```
-
-> Why: Std modules such as `std:str` and `std:array` need the same method names for different
-> receivers. A method call picks by the receiver's type, so first parameters of disjoint
-> kinds never make it ambiguous, and between two
-> functions in reach the one for the receiver's own type is the closer; a plain call has no receiver to pick by, so it does not choose among imports.
-> A union's classes are exactly the receivers that can reach it, so a union beside a disjoint
-> candidate gives no receiver two callees.
-
-<a id="m5-2"></a>**M5.2** A declaration in a function or a block may shadow an imported name, as it may any
-outer binding.
+A declaration inside a function or block can hide an imported name, as it can any outer name:
 
 ```vl
 // file: a.vl
@@ -553,11 +612,9 @@ function f(): i32 {
 print(f()) // prints 5
 ```
 
-<a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
-it, imports it, or it is one of the ambient names. Every standard-library name is imported
-from its `std:` module, except through a method call: a named type's declaring module is
-searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import; and,
-a list's, a string's or a number's std home module is searched too. The ambient names are:
+### <a id="m5-3"></a>**M5.3** Names you can use without an import
+
+Only these are there from the start. Everything else you declare or import:
 
 | kind | names |
 | --- | --- |
@@ -565,36 +622,23 @@ a list's, a string's or a number's std home module is searched too. The ambient 
 | functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set` |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
-The numeric intrinsics are imported from `std:math`, which gives each plain name over its
-`vl:intrinsics` intrinsic by a renaming re-export ([M4](#m4)), so the name is the intrinsic itself:
-the float ones `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign`; the
-integer ones `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU`;
-and the bit casts `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`, a float's bits as the
-integer of its width and back. `abs`, `min` and `max` also take integers
-([expressions.md §E2.7](expressions.md#e2-7)). A read of one of these names that no import or
-declaration of the module binds is refused, naming `std:math`, the plain names' home, even where
-another std module exports a same-named function over its own types.
+So you import what you use from std:
 
-The compiler intrinsics are the floor std is written on. They are visible to every program, and
-std is the supported way to reach what they do.
+```vl
+import { trim } from "std:str"
 
-**[planned]** The ambient set shrinks:
-- The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
-  spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
-  it, with no stability promise, until std offers raw memory and call-site operations (std's
-  trap is `panic`, [statements.md §S8.2](statements.md#s8-2)); then only std may. `__callsite__` stays ambient, as a language form, and declaring any
-  `__name__` stays refused. `__name__` means compiler-provided, not expressible in VL, and not
-  private: the ambient `__callsite__` is stable, and a name imported from `vl:intrinsics` is not.
-- `fromCodePoint` and `fromCodePoints` move to `std:str`. `Map` and `Set` stay, as type
-  constructors.
-- `print` stays as the bootstrap output, and is retired once a std io module exists. **[planned]** Step 2 of the io plan retires it: the functions row
-  loses `print`, and a call of an unbound `print` is refused with the removal note of
-  [STD2.3](std.md#std2-3). A program that declares its own `print` is unaffected, as for any
-  ambient name it binds. The migration is mechanical
-(a rewrite of each call to `stdout.writeLine`).
+print(trim(" a ")) // prints a
+```
 
-Each move refuses a program that calls the name without the new import, so each lands with a
-refusal naming the import to add.
+```vl
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+```
+
+**Methods need no import** in two cases. A method of a named type is found in the module that
+declares the type ([M5.4](#m5-4)), so `b.loadI8(0)` works on a `Buf` from `std:buffer`. A method of
+a list, a string or a number is found in its std module.
+
+**Number operations of the processor** come from `std:math`:
 
 ```vl
 import { divU, popcnt, sqrt } from "std:math"
@@ -604,48 +648,62 @@ print(popcnt(7)) // prints 3
 print(divU(-2, 2)) // prints 2147483647
 ```
 
+- **For floats:** `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign`. The
+  first three also take integers ([expressions.md §E2.7](expressions.md#e2-7)).
+- **For integers:** `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU`.
+- **Between a float and its bits,** as an integer of the same size: `f32bits`, `f32fromBits`,
+  `f64bits`, `f64fromBits`.
+
+`std:math` re-exports each from `vl:intrinsics` under this plain name ([M4](#m4)), so it is the
+operation itself and not a function around it. If you use one of these names without an import or a
+declaration, the error names `std:math`, even if another std module has a function with that name
+for its own types:
+
 ```vl
 print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"; add `import { sqrt } from "std:math"`
 ```
 
-```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
-```
+**The compiler intrinsics** are what std is built on. Every program can see them, but std is the
+supported way to what they do.
 
-```vl
-import { trim } from "std:str"
+> Why: `std:str` and `std:array` share several names, so if all of std were there from the start, a plain
+> call would have to choose by type. Your editor can add the import for you.
 
-print(trim(" a ")) // prints a
-```
+### <a id="m5-3a"></a>**M5.3a** Names that will need an import
 
-> Why: `std:str` and `std:array` collide on several names, so a prelude would need type-directed
-> dispatch; tooling carries the typing cost instead, adding the import. Every intrinsic is to have one home and one spelling, `vl:intrinsics` and `__x__`, so a
-> later std-only restriction has one surface to close.
+**[planned]** Fewer names will be there from the start:
+
+- **The compiler intrinsics** move to `vl:intrinsics`, with the same `__name__` spelling. It becomes
+  the one home of all intrinsics, those for numbers included. Any module can import it, but nothing
+  in it is promised to stay. Once std offers raw memory and what depends on the place of a call,
+  only std can import it. (To stop the program, std has `panic`, [statements.md
+  §S8.2a](statements.md#s8-2a).)
+- **`__callsite__`** stays, as part of the language. You still cannot declare a `__name__` yourself.
+- **`fromCodePoint` and `fromCodePoints`** move to `std:str`. `Map` and `Set` stay, since they make
+  values of built-in types.
+- **`print`** stays until step 2 of the io plan, now that std has a module for output. Then a call
+  of `print` that the module does not declare or import is refused, with the note in
+  [STD2.3](std.md#std2-3). A program that declares its own `print` is not affected. Each call can be
+  rewritten to `stdout.writeLine` by a tool.
+
+Each move breaks programs that use the name without the import, so the error will name the import to
+add.
+
+A name spelled `__name__` is one that the compiler provides and that VL code could not express. The
+spelling does not mean private. `__callsite__` is stable, and a name imported from `vl:intrinsics`
+is not.
+
+> Why: Every intrinsic then has one home and one spelling. If only std may use them later, there is one place
+> to close.
 
 > Status: partial: only the 24 numeric intrinsics are in `vl:intrinsics`; the compiler intrinsics and the other moves are not built.
 
-The ambient names, values and types alike, form the outermost scope, outside every module's
-top level. A binding at any scope (a declaration, a parameter or an import), a module's top level
-included, may shadow one in its own namespace, as it shadows any outer name
-([statements.md §S3.3](statements.md#s3-3)) and with no diagnostic of its own; the shadowing findings of
-[diagnostics.md §D3.1](diagnostics.md#d3-1) apply by their own rules. A `type` shadows an ambient type, in
-annotations; a value shadows an ambient value, in expressions. A `flat type` binds its name in both,
-since `T.size` reads it as a value ([records.md §T4.8](records.md#t4-8)). After the scope ends the name means
-the ambient one again. Inside a `type` declaration's own body its name is the type being declared
-([records.md §T4.7](records.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
-spelled `__name__` is a reserved spelling, not a scope: declaring one is refused, and an import
-may bind one only to the intrinsic of that name (`import { __sqrt__ } from "vl:intrinsics"`). An
-imported intrinsic is never captured by a binding of its plain name: that binding shadows only its
-own references, so the import still reaches the intrinsic. A `self`-function shadows a
-built-in method of its name in its scope too, though only on the receivers its `self` admits
-([expressions.md §E11.6](expressions.md#e11-6)), where a lexical shadow is total.
+### <a id="m5-3b"></a>**M5.3b** Using such a name for something else
 
-```vl
-// file: lib.vl
-export function f(): i32 { return 1 }
-// file: main.vl
-import { f as __f__ } from "./lib" // refused: '__f__' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it
-```
+You can declare or import a name from the table in [M5.3](#m5-3) yourself, at any level. It then
+hides the original there, as an inner name hides an outer one ([statements.md
+§S3.3](statements.md#s3-3)). There is no message for this, but the warnings about hidden names in
+[diagnostics.md §D3.1](diagnostics.md#d3-1) still apply.
 
 ```vl
 type f64 = { x: i32 }
@@ -657,35 +715,53 @@ function f() {
 print(a.x + f()) // prints 108
 ```
 
+**Types and values are separate.** A `type` hides a type, where you write types. A variable,
+parameter or function hides a value, in expressions:
+
 ```vl
 const i32 = 3
 const y: i32 = 4
 print(i32 + y) // prints 7
 ```
 
+A `flat type` hides both, because `T.size` uses its name as a value ([records.md
+§T4.8](records.md#t4-8)).
+
+**You cannot reuse:**
+- `null`, which is a keyword ([lexical.md §L3.2](lexical.md#l3-2));
+- a name spelled `__name__`. Declaring one is refused, and an import can only give it to the
+  intrinsic with that name, as in `import { __sqrt__ } from "vl:intrinsics"`.
+
 ```vl
 function __trap__() {} // refused: '__trap__' is a compiler intrinsic and cannot be redefined
 ```
 
-> Why: one scoping rule covers every name, and a program that declares a name keeps its own
-> meaning when a later release adds that name to the ambient set, so adding a primitive or an
-> ambient function never breaks a program.
+```vl
+// file: lib.vl
+export function f(): i32 { return 1 }
+// file: main.vl
+import { f as __f__ } from "./lib" // refused: '__f__' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it
+```
 
-> Status: partial: a type parameter named like a built-in type, and an import renamed to one (`import { Circle as f64 }`), do not shadow it.
+**What else to know:**
+- Outside the block, the name means the original again.
+- Inside a `type` declaration, its name is the type being declared ([records.md
+  §T4.7](records.md#t4-7)).
+- An intrinsic that you imported keeps working if you give its plain name to something else: a
+  function of your own called `sqrt` does not change what `__sqrt__` calls.
+- A function with `self` hides the built-in method with its name, but only for values that its
+  `self` accepts ([expressions.md §E11.6](expressions.md#e11-6)).
 
-<a id="m5-4"></a>**M5.4** A method call `x.f(…)` reaches a function `f` that is in scope, or, when `x`'s type is a
-named type, one that the module declaring that type exports ([expressions.md §E11.4](expressions.md#e11-4)); such a
-function that admits `x` takes the call over `x`'s built-in method of that name. It finds no
-other function the module has not imported: not one a third module declares for the type (an
-orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
-name; a structurally equal value typed without that name is not named, and finds only what is in
-scope ([functions.md §T10.1](functions.md#t10-1)). A built-in type has no declaring module. A list,
-a string and a number have a std home module instead, searched the same way
-([expressions.md §E11.4](expressions.md#e11-4)); booleans, maps and sets have none, so
-their std methods need their import.
+> Why: There is one rule for all names. If a later version of VL adds a name, a program that already uses it
+> keeps its meaning.
 
-It exists so that a value's methods come with its type, with exactly one module to look in. A
-free call keeps its import, as the refused example shows.
+> Status: partial: a type parameter named like a built-in type, and an import renamed to one (`import { Circle as f64 }`), do not hide it.
+
+### <a id="m5-4"></a>**M5.4** Where a method is found
+
+`x.f(…)` finds a function `f` that is in scope. If the type of `x` has a name, it also finds one
+that the module of that type exports ([expressions.md §E11.4](expressions.md#e11-4)). So the methods
+of a type come with it:
 
 ```vl
 // file: geo.vl
@@ -698,29 +774,37 @@ const p: P = { x: 3 }
 print(p.twice()) // prints 6
 ```
 
+Such a function goes before a built-in method with its name, if it accepts `x`.
+
+**For a list, a string or a number**, the std module of that kind is searched too. Booleans, maps
+and sets have none, so their std methods need an import.
+
 ```vl
 print(" a ".trim()) // prints a
 ```
+
+A call without a dot needs the function in scope:
 
 ```vl
 print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
 ```
 
-> Why: Any other implicit source would make callable a name the reader cannot find in the file,
-> and every such source is a place for two answers to disagree. Writing the missing import is the
-> editor's job, since it knows the receiver's type.
+**No other module is searched.** If a third module declares a method for the type, you must import it.
+
+**The name of the type** is the one that `x`'s type was written with, from a `type` declaration. A
+value with the same fields whose type was not written with that name finds only what is in scope
+([functions.md §T10.1](functions.md#t10-1)).
+
+> Why: There is one module to look in. If others were searched too, you could call a function that you cannot
+> find from the file, and two modules could give two answers. Your editor knows the type of `x`, so it can
+> add a missing import.
 
 ## <a id="m6"></a>M6. Running a program
 
-<a id="m6-1"></a>**M6.1** Before a module's own top-level code runs, every module it imports has
-run, each once, in the order of the module's import statements; an import's position orders it only
-among the other imports, never against the module's own code. So the entry runs last, and a module
-that several modules import runs once, at its first import. In an import cycle ([M6.2](#m6-2)), a
-module reached again while it is still running is not run again; the cycle's modules run in the
-order the entry's imports first reach them. A module runs even when its importer uses only its
-functions or types, and even when nothing it imports is used. An unused import gets a warning, and
-`vl check --fix` removes it only from a `std:` module, since removing an import of the program's own
-module would skip that module's top-level code.
+### <a id="m6-1"></a>**M6.1** The order in which modules run
+
+Before a module's own code runs, every module that it imports has run, in the order of the imports.
+So the entry runs last:
 
 ```vl
 // file: y.vl
@@ -753,6 +837,9 @@ print(m)
 // prints a, b, 2
 ```
 
+- **Each module runs once**, at its first import, however many modules import it.
+- **It runs even if nothing of it is used**, or only its functions or types.
+
 ```vl
 // file: a.vl
 print("a runs")
@@ -764,22 +851,15 @@ print("main")
 // prints a runs, main
 ```
 
-<a id="m6-2"></a>**M6.2** **[planned]** An import cycle is allowed when no top-level code in it
-reads across it. Every module in the cycle may declare functions and types (declarations, not value
-bindings) that refer to each other freely. No top-level statement or initialiser of a member may
-reach a value binding of another member of the same cycle, directly or through any function it
-calls; such a read is refused, naming the cycle. Naming a declared function is
-not a read; a function value escaping is a run point as in [statements.md §S3.2](statements.md#s3-2). A call whose callee cannot be resolved statically counts as a read. This is the same
-check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)), whose set of bindings a
-function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read is refused at check.
-A read across a cycle is refused exactly as a within-module read is. A top-level `const`
-initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or
-calling it across the cycle is treated as for a `function`, and what its body reads is still
-followed. A `const` that [statements.md §S3.1](statements.md#s3-1) lets be read above its declaration
-crosses the cycle freely. Any other initialiser makes a value
-binding. The modules run in [M6.1](#m6-1)'s order, a module reached again while it is still running
-not being run again, and since nothing at the top level reads across the cycle, only the order of
-their output can be observed.
+- **`vl check --fix`** removes an unused import only if it is from a `std:` module. Removing an
+  import of one of your own modules would skip the code in it.
+- **When modules import each other** ([M6.2](#m6-2)), one that is still running is not run again.
+  They run in the order in which the entry's imports first reach them.
+
+### <a id="m6-2"></a>**M6.2** Modules that import each other
+
+**[planned]** Modules can import each other in a circle, as long as no code at the top level reads a
+variable across it. Their functions and types can use each other freely:
 
 ```vl
 // file: a.vl
@@ -798,6 +878,9 @@ export function isOdd(n: i32): boolean {
 print(isEven(10)) // prints true
 ```
 
+A top-level statement or first value must not reach a variable of another module in the circle,
+directly or through a function that it calls. The error names the circle:
+
 ```vl
 // file: a.vl
 import { base } from "./main"
@@ -811,16 +894,27 @@ export const base = [1].length
 print(k)
 ```
 
+- **Naming a function** is not a read. Using it as a value is a point where it may run, as in
+  [statements.md §S3.2a](statements.md#s3-2a).
+- **A call** counts as a read if VL cannot tell which function it calls.
+- **A `const` that holds just a lambda** (`const f = (n: i32) => …`) counts as a function. What its
+  body reads is still followed.
+- **A constant** that can be read above its declaration ([statements.md §S3.1](statements.md#s3-1))
+  can be read across the circle too.
+- **Every other `const` or `let`** is a variable.
+
+This is the check of [statements.md §S3.2](statements.md#s3-2), applied to all modules of the circle
+together. The modules run in the order of [M6.1](#m6-1). Since no top-level code reads across the
+circle, only the order of their output shows it.
+
 > Status: partial: every import cycle is refused ("Import cycle detected").
 
-## <a id="m7"></a>M7. Inference across modules
+## <a id="m7"></a>M7. Types across modules
 
-<a id="m7-1"></a>**M7.1** A module's declarations are typed from that module alone. An exported binding or
-function takes the type inferred from its own module; an importer's use is checked against that
-type at the use and never changes it. No export needs an annotation.
+### <a id="m7-1"></a>**M7.1** A module's types come from that module
 
-It exists so that a module has a meaning on its own, which separate compilation and editor queries
-need.
+VL works out the type of every export from its own module alone. How an importer uses it is checked
+against that type and never changes it. No export needs an annotation.
 
 ```vl
 // file: lib.vl
@@ -831,5 +925,8 @@ import { half } from "./lib"
 
 print(half()) // prints 0
 ```
+
+> Why: A module then means something by itself. Compiling modules one at a time and answering an editor's
+> questions need that.
 
 > Status: planned.

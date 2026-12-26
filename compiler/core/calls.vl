@@ -124,10 +124,17 @@ import {
 } from "./table"
 import { seenAs } from "./types"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
-import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
-import { calledLocal, keepsWhole, passedTo } from "./functions"
+import {
+  answerOf,
+  constantLambda,
+  defaultOf,
+  isPrint,
+  keyOf,
+  sharedNamed,
+} from "./tops"
+import { calledLocal, holdsMethod, keepsWhole, passedTo } from "./functions"
 import { isListCall, listCall } from "./list_calls"
-import { calledTok, capturedBy, isLambda } from "./closures"
+import { calledTok, capturedBy, functionValue, isLambda } from "./closures"
 import { functionOf } from "./known_funcs"
 import {
   LENT,
@@ -163,6 +170,7 @@ import {
   placed,
   plain,
   raisedTo,
+  readOf,
   unbuilt,
 } from "./values"
 import { asPlain } from "./tests"
@@ -353,6 +361,28 @@ function methodOf(
     const told = heard(w)
     if told != null { told.types[n.callFn] = held.ty }
     return callValueOf(w, n, held, node, want)
+  }
+  const keeper = if own == null { sharedNamed(w, name) } else if own.ahead || own.func != null { null } else { own }
+  if keeper != null && holdsMethod(keeper) {
+    w.ready[of] = x
+    const v = callValueOf(
+      w,
+      {
+        callFn: n.callFn,
+        callArgs: [of, ...n.callArgs],
+        callArgNames: ["", ...n.callArgNames],
+        pos: n.pos,
+      },
+      asKnown(w, readOf(w, keeper, n.callFn), n.callFn),
+      node,
+      want,
+    )
+    w.ready.delete(of)
+    const told = heard(w)
+    if told != null {
+      told.means[n.callFn] = nameTokOf(keeper.node, keeper.name)
+    }
+    return v
   }
   const number = isNum(shapeOf(w.ts, x.ty))
   for a in all {
@@ -667,7 +697,8 @@ function ran(
       fault(w, node, wanted)
       return noValue()
     }
-    const v = if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { defaultOf(w, a, p, node) }
+    const made = constantLambda(w, a.home, d)
+    const v = if made != null { functionValue(w, made, node, null) } else if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { defaultOf(w, a, p, node) }
     if v == null { return noValue() }
     nodes[p] = node
     vs[p] = v
@@ -1009,11 +1040,12 @@ function run(
       i.asker = w.i
       i.askedAt = node
     }
-    if within != null && i.at == NEW {
+    if within != null && (i.at == NEW || i.taken) {
       i.around = a.around
       i.reach = a.reach
       i.shown = shown
       for name, t in within.types { i.types[name] = t }
+      w.run.placed[i.key] = true
     }
     noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
     return i

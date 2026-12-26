@@ -156,8 +156,6 @@ import {
   rulesOut,
   shownBy,
   shownInside,
-  storedNone,
-  storedSoFar,
   turned,
   typedOut,
 } from "./nulls"
@@ -173,17 +171,8 @@ import {
   madeElement,
   sizeAt,
 } from "./lists"
-import {
-  WALK_COUNT,
-  WALK_LIVE,
-  WALK_MARK,
-  WALK_MOVED,
-  WALK_ON,
-  isMaps,
-  keyAt,
-  valueAt,
-  walkedIn,
-} from "./maps"
+import { isMaps, keyAt, valueAt, walkedIn } from "./maps"
+import { WALK_COUNT, WALK_LIVE, WALK_MARK, WALK_MOVED, WALK_ON } from "./code"
 import { literalOf } from "./unions"
 import { heldAt } from "./types"
 import { mayBuild } from "./build_records"
@@ -675,6 +664,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const hole = if common { "" } else { holeAt(w, n.letType) }
   const isSet = !fixed
     && hole != ""
+    && written >= 0
     && w.i.decl >= 0
     && assignsIn(w.i.decl, n.letName)
   const stands = if isSet && isKnown(w.ts, written) && isGeneric(w, written) { written } else { -1 }
@@ -1758,8 +1748,6 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
       b.open = e.open
       bind(w, b)
     }
-    // The walk's own code stores into no list or map.
-    storedSoFar(w)
     bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)))
     if turns >= 0 {
       bound(n.fiVar2, plain(I32, ovOf(turns)))
@@ -1767,12 +1755,10 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     } else if n.fiVar2 != "" {
       bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(at), 0))
     }
-    storedNone(w)
     eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
   const body = closeBody(w.b, outer)
   w.loops.pop()
-  storedSoFar(w)
   assign(w.b, at, imm(I32, 0))
   if turns >= 0 { assign(w.b, turns, imm(I32, 0)) }
   const o = openBody(w.b)
@@ -1800,7 +1786,6 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   branch(w.b, again)
   w.b.node = node
   closeLoop(w.b, o, again, l.out)
-  storedNone(w)
   afterLoop(w, l, was, true, unset)
 }
 
@@ -1901,6 +1886,7 @@ function walkRounds(run: Run, i: Instance) {
     else if i.stands != null { standingBody(w, i) }
     else { functionBody(w, i) }
     const t = if i.open { resultOf(w) } else { -1 }
+    if h != null { h.gives = t }
     if i.open {
       const grew = t >= 0
         && i.result >= 0
@@ -2149,8 +2135,8 @@ function functionBody(w: Walk, i: Instance) {
     }
   }
   bindTypes(w, d, own.map((b) => b.ty))
-  bringAround(w, i, d.fnParams.length)
-  knowHanded(w, i)
+  const around = bringAround(w, i, d.fnParams.length)
+  knowHanded(w, i, around)
   for b, k in own {
     // A write in the body gives it another type than the call did.
     const to = i.raised[b.node]

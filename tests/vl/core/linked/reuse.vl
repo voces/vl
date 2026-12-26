@@ -260,7 +260,7 @@ it("walks nothing for an answer that only written code rests on", () => {
   expect(start == null).toEqual(false)
   // The modules walked by a build after `first`, as it now stands.
   const next = () => {
-    const bytes = if m == null { null } else { savedModule(first, m, Map(), []) }
+    const bytes = if m == null { null } else { savedModule(first, m, Map(), [], Map()) }
     const saved: Saved = { modules: Map(), units: Map(), texts: Map() }
     if bytes != null { saved.modules["a"] = bytes }
     return compileCore(s, saved, true).run.walked.keys().join("")
@@ -443,6 +443,13 @@ it("tells apart defaults whose texts run together", () => {
   ).toEqual(
     "ab, ab",
   )
+})
+
+it("walks a call again where a default names another function", () => {
+  const of = (name: string) => "const g = (x: i32): i32 => x + 1\nconst h = (x: i32): i32 => x + 2\nexport function f(k: (i32) => i32 = "
+    + name
+    + "): i32 { return k(1) }"
+  expect(before("print(f())", ["f"], [of("g"), of("h")])).toEqual("ab, ab")
 })
 
 it("reports a default of the wrong type where it is written", () => {
@@ -661,6 +668,78 @@ const k = five()",
   },
 )
 
+it("copies the same body from a function whose code is kept", () => {
+  forgetTexts()
+  const rest: Text[] = [
+    {
+      key: "l",
+      src: "export function comp2(f, n: i32) { return (x: i32) => f(x - 2) - n }",
+      uses: [],
+    },
+    {
+      key: "m",
+      src: "export function h() { return comp2(comp2(((x: i32) => x + 4), 1), 1) }
+export function k() { return h() }
+print(k()(5))",
+      uses: [use("comp2", "l")],
+    },
+  ]
+  const first = sourcesOf(
+    [
+      ...rest,
+      {
+        key: "c",
+        src: "const a = { p: k(), q: 7 }\nprint(a.p(a.q))",
+        uses: [use("k", "m")],
+      },
+    ],
+  )
+  const s = sourcesOf(
+    [
+      ...rest,
+      {
+        key: "c",
+        src: "print(h()(7))
+const a: Map<string, (i32) => i32> = Map()
+a[\"a\"] = comp2(h(), 3)
+for _k, x in a { print(x(4)) }
+print(h()(8))",
+        uses: [use("h", "m"), use("comp2", "l")],
+      },
+    ],
+  )
+  // The check between them saves the walks beside the code of the first.
+  const built = compileCore(first, null, true).saved
+  const checked = compileCore(s, built, true, false).saved
+  const both: Saved = {
+    modules: checked.modules,
+    units: built.units,
+    texts: checked.texts,
+  }
+  asFresh(s, compileCore(s, both, true))
+})
+
+it("keeps what a taken module's text tells of its types", () => {
+  const rest: Text[] = [
+    {
+      key: "b",
+      src: "type A = { x: i32 }
+type B = { x: i32 }
+export function g(): i32 {
+  type U = A | B
+  const u: U = { x: 1 }
+  return u.x
+}",
+      uses: [],
+    },
+    { key: "c", src: "print(g())", uses: [use("g", "b")] },
+  ]
+  expect(edits(["print(1)", "print(2)", "print(3)"], rest)).toEqual("abc, a, a")
+  const s = sourcesOf([{ key: "a", src: "print(4)", uses: [] }, ...rest])
+  const found = compileCore(s, null, true).findings.map((f) => f.code)
+  expect(found.includes("same-type-members")).toEqual(true)
+})
+
 it("reads back a map's length, and a bound that a call doesn't meet", () => {
   const rest: Text[] = [{ key: "b", src: "print(1)", uses: [] }]
   const map = "const m: Map<i32, i32> = Map()\nprint(m.length)"
@@ -689,7 +768,7 @@ it(
     // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
     // each build works it out.
     expect(fieldsOf(i)).toEqual(
-      " args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives hands home isMaker joins key leans lends low moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken tried trusts turns types uses wide writes wrong",
+      " args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives guard hands home isMaker joins key leans lends low makes moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken tried trusts turns types uses wide writes wrong",
     )
     const s: Signature = {
       params: [],
@@ -791,19 +870,17 @@ it("takes a module with functions inside others beside an edit", () => {
       ["adder"],
     ),
   ).toEqual(
-    "ab, ab, ab, ab",
+    "ab, ab, ab, b",
   )
 })
 
-it("starts again where a taken module would have to make a function", () => {
+it("has a taken module make a function without a walk of the rest", () => {
   const a = "export function adder(n: i32) { return (x: i32) => x + n }\nprint(adder(1)(2))"
   const bs = [
     "print(1)", "print(adder(3)(4))", "print(adder(3)(4))", "print(1)",
     "print(2)",
   ]
-  expect(pairs(bs.map((b) => ({ a, b })), ["adder"])).toEqual(
-    "ab, ab, ab, ab, b",
-  )
+  expect(pairs(bs.map((b) => ({ a, b })), ["adder"])).toEqual("ab, b, , b, b")
 })
 
 const RUN = "export function each(xs: i32[], f) { for x in xs { f(x) } }\nexport function v(): i32 { return 1 }"
@@ -949,7 +1026,7 @@ it("finds a function that another module gives", () => {
       uses: [use("plain", "a")],
     },
   ]
-  expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, a, ab")
+  expect(edits([f("1"), f("1"), f("2")], rest)).toEqual("abc, , ab")
 })
 
 // The modules walked after each text of module `b`, which imports `f` of `a`.
@@ -1457,6 +1534,261 @@ it(
       ),
     ).toEqual(
       "abc, ab refused, ab, ab refused, ab",
+    )
+  },
+)
+
+// Modules `a` to `c`, of which `b` makes functions that `c` hands on to the module above.
+const MAKERS: Text[] = [
+  {
+    key: "b",
+    src: "export function adder(n: i32) {\n  const k = K\n  return (x: i32) => x + n * k\n}\nexport function counter() {\n  let n = K\n  return { step: () => { n += 1 }, get: () => n }\n}",
+    uses: [use("K", "a")],
+  },
+  {
+    key: "c",
+    src: "export function by(): i32 { return adder(3)(1) }\nexport function five() { return adder(5) }\nexport function fresh() {\n  const c = counter()\n  c.step()\n  return c\n}",
+    uses: [use("adder", "b"), use("counter", "b")],
+  },
+]
+const MADE = "print(by())\nconst g = five()\nprint(g(2))\nconst c = fresh()\nc.step()\nprint(c.get()"
+const MAKES = ["by", "five", "fresh"].map((n) => use(n, "c"))
+
+it(
+  "takes modules that call or hand on a function inside one of another",
+  () => {
+    const k: Text = { key: "a", src: "export const K = 2", uses: [] }
+    const out: string[] = []
+    let before: Saved | null = null
+    forgetTexts()
+    for more in ["", " + 1", ""] {
+      const d: Text = { key: "d", src: MADE + more + ")", uses: MAKES }
+      const s = sourcesOf([k].concat(MAKERS).concat([d]))
+      const taken = compileCore(s, before, true)
+      out.push(asFresh(s, taken))
+      before = taken.saved
+    }
+    expect(out.join(", ")).toEqual("abcd, d, d")
+  },
+)
+
+it("walks them again where such a function is made otherwise", () => {
+  const ks = [2, 3, 2].map((n) => "export const K = \{n}")
+  const d: Text = { key: "d", src: MADE + ")", uses: MAKES }
+  expect(edits(ks, MAKERS.concat([d]))).toEqual("abcd, abcd, abcd")
+})
+
+it(
+  "walks such a module again after another program saved the one it rests on",
+  () => {
+    forgetTexts()
+    const a = (k: string): Text => ({ key: "a", src: "export const K = " + k, uses: [] })
+    const d: Text = { key: "d", src: MADE + ")", uses: MAKES }
+    const all = (k: string) => sourcesOf([a(k)].concat(MAKERS).concat([d]))
+    const one = compileCore(all("2"), null, true).saved
+    // Without `c`, whose record stays.
+    const less = compileCore(sourcesOf([a("3"), MAKERS[0]]), one, true).saved
+    for key in ["c", "d"] {
+      const b = one.modules[key]
+      if b != null { less.modules[key] = b }
+    }
+    const now = all("3")
+    expect(asFresh(now, compileCore(now, less, true))).toEqual("cd")
+  },
+)
+
+// The modules walked for each of `lasts` in turn over `rest`, the first from nothing.
+function editsLast(rest: Text[], lasts: Text[]): string {
+  forgetTexts()
+  const out: string[] = []
+  let before: Saved | null = null
+  for last in lasts {
+    const s = sourcesOf(rest.concat([last]))
+    const taken = compileCore(s, before, true)
+    out.push(asFresh(s, taken))
+    before = taken.saved
+  }
+  return out.join(", ")
+}
+
+it("makes a function again whose maker makes one inside it too", () => {
+  const rest: Text[] = [
+    {
+      key: "low",
+      src: "function mk(n: i32) {\n  const g = (m: i32) => (x: i32) => x + n + m\n  return g(1)(2) \n}\nexport function plus(n: i32) {\n  const g = (m: i32) => (x: i32) => x + n + m\n  print(g(1)(2))\n  return g(1)\n}",
+      uses: [],
+    },
+  ]
+  const lasts: Text[] = [
+    {
+      key: "main",
+      src: "print(1)\nprint(plus(1)(1))",
+      uses: [use("plus", "low")],
+    },
+    {
+      key: "main",
+      src: "print(2)\nprint(plus(1)(1))",
+      uses: [use("plus", "low")],
+    },
+  ]
+  expect(editsLast(rest, lasts)).toEqual("lowmain, lowmain")
+})
+
+it(
+  "keeps what a call of a function gives where its value goes to one of two types",
+  () => {
+    const rest: Text[] = [
+      {
+        key: "low",
+        src: "export function mk() { return (x: i32) => x + 1 }\nexport function ap(f: (i32) => i32) { print(f(1)) }\nexport function ag(f: (i32) => string) { print(f(1)) }",
+        uses: [],
+      },
+      {
+        key: "mid",
+        src: "export function go() { ap(mk()) }\nexport function gu() {\n  const u: ((i32) => i32) | ((i32) => string) = mk()\n  return 1\n}",
+        uses: [use("mk", "low"), use("ap", "low")],
+      },
+    ]
+    const lasts: Text[] = [
+      {
+        key: "main",
+        src: "go()\nprint(gu())",
+        uses: [use("go", "mid"), use("gu", "mid")],
+      },
+      {
+        key: "main",
+        src: "go()\nprint(gu())\nconst u: ((i32) => i32) | ((i32) => string) = mk()\nif u is (i32) => i32 { print(u(4)) } else { print(\"other\") }",
+        uses: [use("go", "mid"), use("gu", "mid"), use("mk", "low")],
+      },
+      {
+        key: "main",
+        src: "go()\nconst u: ((i32) => string) | ((i32) => i32) | null = mk()\nif u != null { print(1) }",
+        uses: [use("go", "mid"), use("gu", "mid"), use("mk", "low")],
+      },
+      {
+        key: "main",
+        src: "go()\nprint(gu())\nconst u: ((i32) => i32) | ((i32) => f64) = mk()\nif u is (i32) => i32 { print(u(4)) } else { print(\"other\") }",
+        uses: [use("go", "mid"), use("gu", "mid"), use("mk", "low")],
+      },
+    ]
+    expect(editsLast(rest, lasts)).toEqual("lowmidmain, main, main, main")
+  },
+)
+
+it("hands a function of a taken module to a written type twice", () => {
+  const rest: Text[] = [
+    {
+      key: "low",
+      src: "export function mk() { return (x: i32) => x + 1 }\nexport function ap(f: (i32) => i32) {\n  print(f(3))\n}\nexport function ho(f: (i32) => i32) { return () => { print(f(3)) } }",
+      uses: [],
+    },
+    {
+      key: "mid",
+      src: "export function go() {\n  ap(mk())\n  const h = ho(mk())\n  h()\n}",
+      uses: [use("mk", "low"), use("ap", "low"), use("ho", "low")],
+    },
+  ]
+  const lasts: Text[] = [
+    { key: "main", src: "go()", uses: [use("go", "mid")] },
+    {
+      key: "main",
+      src: "go()\nap(mk())\nho(mk())()",
+      uses: [
+        use("go", "mid"),
+        use("mk", "low"),
+        use("ap", "low"),
+        use("ho", "low"),
+      ],
+    },
+    {
+      key: "main",
+      src: "go()\nap(mk())\nho(mk())()\nconst z: (i32) => i32 = mk()\nap(z)\nho(z)()\nconst y: ((i32) => i32)[] = [mk()]\nap(y[0])",
+      uses: [
+        use("go", "mid"),
+        use("mk", "low"),
+        use("ap", "low"),
+        use("ho", "low"),
+      ],
+    },
+  ]
+  expect(editsLast(rest, lasts)).toEqual("lowmidmain, main, main")
+})
+
+it("counts the functions that one of a taken module holds", () => {
+  const rest: Text[] = [
+    {
+      key: "low",
+      src: "export function hold(f) { return () => f }",
+      uses: [],
+    },
+    {
+      key: "mid",
+      src: "export function c() { return hold(hold(hold(hold(hold(hold(hold(hold(1)))))))) }",
+      uses: [use("hold", "low")],
+    },
+  ]
+  const lasts: Text[] = [
+    {
+      key: "main",
+      src: "const z = c()\nprint(1)",
+      uses: [use("c", "mid")],
+    },
+    {
+      key: "main",
+      src: "const z = hold(c())\nprint(1)",
+      uses: [use("c", "mid"), use("hold", "low")],
+    },
+    {
+      key: "main",
+      src: "const z = hold(hold(hold(c())))\nprint(2)",
+      uses: [use("c", "mid"), use("hold", "low")],
+    },
+    {
+      key: "main",
+      src: "const z = c()\nconst y = hold(z)\nprint(2)",
+      uses: [use("c", "mid"), use("hold", "low")],
+    },
+  ]
+  expect(editsLast(rest, lasts)).toEqual(
+    "lowmidmain, lowmidmain refused, midmain refused, lowmidmain refused",
+  )
+})
+
+it(
+  "names a function of a taken module in a message as a build from nothing does",
+  () => {
+    const rest: Text[] = [
+      { key: "cfg", src: "export const K = 2", uses: [] },
+      {
+        key: "low",
+        src: "export function adder(n: i32) {\n  const k = K\n  return (x: i32) => x + n * k\n}",
+        uses: [use("K", "cfg")],
+      },
+      {
+        key: "mid",
+        src: "export function use(xs: i32[]): i32 {\n  const f = adder(3)\n  return f(xs[0])\n}\nexport function both() { return adder(5) }",
+        uses: [use("adder", "low")],
+      },
+    ]
+    const lasts: Text[] = [
+      {
+        key: "main",
+        src: "print(use([1]))\nconst g = both()\nprint(g(2))",
+        uses: [use("both", "mid"), use("use", "mid")],
+      },
+      {
+        key: "main",
+        src: "print(use([1]))\nconst g = both()\nconst s: string = g\nprint(g(2))",
+        uses: [use("both", "mid"), use("use", "mid")],
+      },
+      {
+        key: "main",
+        src: "print(use([1]))\nconst g = both()\nconst s: string = { a: g, b: [g] }\nprint(g(2, 3))\nprint(g.foo)",
+        uses: [use("both", "mid"), use("use", "mid")],
+      },
+    ]
+    expect(editsLast(rest, lasts)).toEqual(
+      "cfglowmidmain, main refused, main refused",
     )
   },
 )
