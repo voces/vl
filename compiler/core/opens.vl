@@ -2,11 +2,12 @@
 //
 // The element type of such a literal is a name of its own that stands for "nothing yet". A use that
 // says what goes there gives the name a type, and the function is walked again with it, so an error
-// comes from the last walk alone. A name's type only ever rises. The name goes wherever the type
-// goes: into a variable, a field or another list.
+// comes from the last walk alone. A name's type only ever rises, but for one that came from the arms of
+// type tests alone: a use outside them decides instead. The name goes wherever the type goes: into a
+// variable, a field or another list.
 
 import { every, includes, indexOf, mapIndexed, some } from "std:array"
-import { Instance, OpenBy, OpenOf, OpenType } from "./record"
+import { Apart, CALLED, Instance, OpenBy, OpenOf, OpenType } from "./record"
 import { LetDecl } from "../ast"
 import { startsWith } from "std:str"
 import { isKnown, isNumber, kindOf } from "./fits"
@@ -66,6 +67,10 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     reader: if mine { "module" } else { reader },
     home: x.i.home.key,
     owner: ownerOf(x.i),
+    arm: -1,
+    armTy: -1,
+    apart: null,
+    outside: false,
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -194,6 +199,10 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         reader: "caller",
         home: "",
         owner: "",
+        arm: -1,
+        armTy: -1,
+        apart: null,
+        outside: false,
       }
     }
   } else if n.form != "new" && n.form != "knot" {
@@ -292,6 +301,13 @@ function rebuilt(x: Opens, t: i32, leaf: (p: i32) => i32): i32 {
   }
 }
 
+// Whether an open part is in `t`, or is a type argument of a name in it, which `isOpen` doesn't look at.
+export function namesOpen(x: Opens, t: i32): boolean {
+  const n = typeAt(x.ts, t)
+  return isOpen(x, t)
+    || n.form != "knot" && n.kids.some((k) => k >= 0 && namesOpen(x, k))
+}
+
 // `t` at the types that uses gave its open parts so far.
 export function given(x: Opens, t: i32): i32 {
   const names = openIn(x, t)
@@ -381,6 +397,13 @@ export function toldBy(
   for k in 0 until c.from.length {
     const o = x.all[c.from[k]]
     if o == null || o.ty < 0 { continue }
+    // Only uses in arms gave it a type, and one outside decides here.
+    const had = x.all[c.to[k]]
+    if o.arm != -1 && !o.outside && had != null {
+      const to = rootOf(x, had)
+      if to.outside { continue }
+      if to.arm == -1 { to.arm = CALLED }
+    }
     const t = given(x, o.ty)
     // A list that the instance puts in it, still open, is a part of this one's too.
     for p, j in openIn(x, t) {
@@ -414,6 +437,116 @@ export function namedAs(x: Opens, t: i32, to: i32): i32 {
   return if theirs.length == ours.length { withOpens(x, t, theirs, ours) } else { to }
 }
 
+// The arm of a test, `at`, that shows value `ty` to be a `needs`.
+export type Shows = { at: i32, ty: i32 }
+
+// Notes a use at `node` of a value of type `t`: of each open part in it, the arm among `shown` that the use stands
+// in, where its test is of a value with that part.
+export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
+  for name in openIn(x, t) {
+    const had = x.all[name]
+    if had == null { continue }
+    const o = rootOf(x, had)
+    let at = -1
+    let needs = -1
+    for f in shown {
+      for m in membersOf(x.ts, f.ty) {
+        const n = typeAt(x.ts, m)
+        if n.form != "proved" && n.form != "seen" { continue }
+        const same_ = openIn(x, n.kids[0]).some((k) => {
+          const p = x.all[k]
+          return p != null && rootOf(x, p) === o
+        })
+        if same_ {
+          at = f.at
+          needs = n.kids[1]
+        }
+      }
+    }
+    if at < 0 {
+      usedOutside(x, o)
+    } else if o.arm < 0 {
+      o.arm = at
+      o.armTy = needs
+    } else if o.apart == null && !fitEither(x, o.armTy, needs) {
+      o.apart = {
+        first: o.arm,
+        second: at,
+        at: node,
+        has: o.armTy,
+        needs,
+        param: "",
+      }
+    }
+  }
+}
+
+// Notes a use of `o` outside every arm. Such uses decide first (T6.1), so what arms said before it goes, and the next
+// round of the walk asks the others again.
+function usedOutside(x: Opens, o: OpenType) {
+  if o.outside { return }
+  o.outside = true
+  if o.arm == -1 || o.ty < 0 || o.reader == "module" { return }
+  o.ty = -1
+  o.by = "zero"
+  x.rose = true
+}
+
+// Whether a value of one of the types `a` and `b` is one of the other.
+function fitEither(x: Opens, a: i32, b: i32): boolean {
+  return deliver(x.ts, a, b, false).how != "refused"
+    || deliver(x.ts, b, a, false).how != "refused"
+}
+
+// What is wrong with argument `k`, of type `t`, of the call `node` of an instance with the open parts `opens`:
+// two of its arms need a part at different types. `param` is what its type is named.
+export function apartIn(
+  x: Opens,
+  t: i32,
+  opens: Map<string, OpenType>,
+  k: i32,
+  node: i32,
+  param: string,
+) {
+  for name, j in openIn(x, t) {
+    const there = opens["in " + intText(k) + ":" + intText(j)]
+    const here = x.all[name]
+    if there == null || here == null { continue }
+    const from = rootOf(x, there)
+    const o = rootOf(x, here)
+    const a = from.apart
+    if from === o { continue }
+    if a != null && !from.outside {
+      if o.apart == null {
+        o.apart = {
+          first: a.first,
+          second: a.second,
+          at: node,
+          has: a.has,
+          needs: a.needs,
+          param,
+        }
+      }
+    } else if from.outside || from.ty >= 0 && from.arm == -1 {
+      usedOutside(x, o)
+    }
+  }
+}
+
+// What two arms need apart, of the open parts that the walk of `x.i` decides.
+export function apartHere(x: Opens): Apart[] {
+  const out: Apart[] = []
+  for _key, o in x.i.opens {
+    const a = o.apart
+    if a == null || o.outside || o.reader == "caller" { continue }
+    // The key and the value of a map are open each, and one message says it.
+    if !out.some((b) => b.first == a.first && b.second == a.second) {
+      out.push(a)
+    }
+  }
+  return out
+}
+
 // The part that stands for `o` and all it has met.
 function rootOf(x: Opens, o: OpenType): OpenType {
   let r = o
@@ -437,6 +570,11 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   // What a test showed says nothing of the open parts: the value has them.
   const shown = typeAt(x.ts, open)
   if shown.form == "proved" || shown.form == "seen" {
+    const decided = openIn(x, shown.kids[0]).some((name) => {
+      const o = x.all[name]
+      return o != null && rootOf(x, o).outside
+    })
+    if decided { return }
     tell(x, shown.kids[0], by_, by, inside_)
     return
   }
@@ -498,6 +636,12 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     const was = o.by
     o.ty = other.name
     if was == "functions" && other.by != "place" { other.by = was }
+    other.outside = other.outside || o.outside
+    other.apart = other.apart ?? o.apart
+    if other.arm < 0 && o.arm != -1 {
+      other.arm = o.arm
+      other.armTy = o.armTy
+    }
     noteRise(x, o)
     if ty >= 0 { rise(x, other.name, ty, was) }
     return
@@ -667,7 +811,18 @@ export function openText(
       at = met.length
       met.push(r.name)
     }
-    s = s + intText(at) + r.by
+    s = s
+      + intText(at)
+      + r.by
+      + (if r.outside { "o" } else if r.arm != -1 { "a" } else { "" })
+    const a = r.apart
+    if a != null && !r.outside {
+      s = s
+        + "!"
+        + intText(a.first - i.home.span.node)
+        + ","
+        + intText(a.second - i.home.span.node)
+    }
   }
   for key, o in i.opens {
     if !startsWith(key, "in ") { continue }
