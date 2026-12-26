@@ -29,6 +29,7 @@ import {
   asDecimal,
   besideNumbers,
   goesApart,
+  goesAsOne,
   holdsBits,
   isMixed,
   isNumeric,
@@ -38,7 +39,6 @@ import {
   roomAfter,
   roomOfBoth,
   roomShifted,
-  takesLiteralNumbers,
   takesNumbers,
   writtenType,
 } from "./joints"
@@ -2056,10 +2056,13 @@ function choice(
   if !alone && !takesNumbers(w.ts, want) || !isNumber_(a) || !isNumber_(b) {
     return chosen(w, c, a, b, node, want, outer)
   }
-  // Where the place takes literals, a choice inside this one goes there as the one number that it is alone (T3.6).
   const isInner = w.nested.includes(node)
-  if !alone && takesLiteralNumbers(w.ts, want) {
-    for x in [a, b] { x.value = madeFirst(w, x, node, true) }
+  if !alone {
+    for x in [a, b] {
+      if goesAsOne(w.ts, want, [x.value]) {
+        x.value = madeFirst(w, x, node, true)
+      }
+    }
   }
   // Every constant of the choice hears of the numbers in all of its arms.
   const others = w.i.joins[factAt(w, node)] ?? []
@@ -2089,7 +2092,7 @@ function choice(
     && isWritten(a.value)
     && isWritten(b.value)
     && takesNumbers(w.ts, want)
-    && !(isInner && takesLiteralNumbers(w.ts, want))
+    && !(isInner && goesAsOne(w.ts, want, [a.value, b.value]))
   if loose { alone = false }
   let to = want
   if alone && nodeAt(node) is MatchExpr {
@@ -2155,14 +2158,22 @@ function alongside(
 }
 
 // `v`, one of several values that go to a place of type `want`, at the type it has there. A record keeps its own
-// type, and is known at its place's. A number is converted later.
-export function armAt(w: Walk, v: Value, want: i32, node: i32): Value {
+// type, and is known at its place's. A number is converted later. `other` is the type of the value that it meets.
+export function armAt(
+  w: Walk,
+  v: Value,
+  want: i32,
+  node: i32,
+  other: i32 = -1,
+): Value {
   // An element's place stands for the type that it holds.
   const at = if want < 0 { want } else { slotType(w.ts, want) }
   const named = if at < 0 { -1 } else { nominalFor(w, v, at, node) }
   if named >= 0 { return plain(named, v.op) }
   const word = wordFor(w.ts, v, want)
-  if word >= 0 { return plain(word, v.op) }
+  if word >= 0 && !isBesideFloat(w.ts, word, want, other) {
+    return plain(word, v.op)
+  }
   const goes = at >= 0
     && v.tree == null
     && !isNum(shapeOf(w.ts, split(w.ts, v.ty, NULL).no))
@@ -2211,7 +2222,11 @@ function chosen(
     return constant(pickTree(lasting(w, c), x, y))
   }
   // The arms meet before their place has a say, unless every one of them is a constant.
-  const met = if x != null && y != null && isNumber(w, want) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(w, armAt(w, a.value, want, a.node), armAt(w, b.value, want, b.node)) }
+  const met = if x != null && y != null && isNumber(w, want) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(
+    w,
+    armAt(w, a.value, want, a.node, b.value.ty),
+    armAt(w, b.value, want, b.node, a.value.ty),
+  ) }
   const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want) { want } else { met }
   const out = joinVar(w.b, ty)
   if ty == NEVER
@@ -2271,6 +2286,15 @@ function wordFor(ts: Types, v: Value, want: i32): i32 {
     && deliver(ts, v.ty, want, false).how == "refused"
     && deliver(ts, own, want, true).how != "refused"
   return if isTaken { own } else { -1 }
+}
+
+// Whether numbers of literal type `word`, which go to place `want`, are floats beside another value of type `other`:
+// that has a float type, and the place doesn't have each of the literals.
+function isBesideFloat(ts: Types, word: i32, want: i32, other: i32): boolean {
+  if other < 0 || !isNumeric(ts, word, false) { return false }
+  const takes = membersOf(ts, want)
+  return membersOf(ts, other).some((m) => [F32, F64].includes(shapeOf(ts, m)))
+    && !membersOf(ts, word).every((m) => takes.some((t) => same(ts, t, m)))
 }
 
 // The type of the string literals, or of those and null, that `v` is one of; or -1.

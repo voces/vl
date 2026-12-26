@@ -34,7 +34,7 @@ import {
   unionOf,
 } from "./shapes"
 import { Layouts, repAt, repType, storageOf } from "./storage"
-import { NULL, Types, intText, typeAt } from "./table"
+import { NEVER, NULL, Types, UNKNOWN, intText, typeAt } from "./table"
 import { heldAt, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
 
@@ -194,17 +194,18 @@ function layoutLook(
   all: i32[],
   xs: i32[],
 ): Look {
-  const own = repType(ls, l)
-  const n = typeAt(ts, structure(ts, own))
+  let own = repType(ls, l)
+  const stored = typeAt(ts, structure(ts, own)).names
   let tested = xs
   if holdsFunc(ts, own) {
     const say = functionsSay(ts, ls, own, all, xs)
-    if say == "never" { return { how: "no" } }
-    if say == "" {
+    if say == NEVER { return { how: "no" } }
+    if say == UNKNOWN {
       return { how: "unbuilt", what: "a test between two function types" }
     }
-    tested = xs.map((x) => blind(ts, x))
+    if say == ANY { tested = xs.map((x) => blind(ts, x)) } else { own = say }
   }
+  const n = typeAt(ts, structure(ts, own))
   const literals: i32[] = []
   const sets: PartAsk[][] = []
   const entries: PartAsk[][] = []
@@ -236,12 +237,11 @@ function layoutLook(
     } else if n.form == "record" {
       const parts: PartAsk[] = []
       for f, i in y.names {
-        const at = n.names.indexOf(f)
         const ask = {
-          t: heldAt(ts, storageBase(n.kids[at])),
+          t: heldAt(ts, storageBase(n.kids[n.names.indexOf(f)])),
           x: unionOf(ts, unnamed(ts, storageBase(y.kids[i]))),
         }
-        if !fits(ts, ask) { parts.push({ at, ask }) }
+        if !fits(ts, ask) { parts.push({ at: stored.indexOf(f), ask }) }
       }
       sets.push(parts)
     } else {
@@ -286,27 +286,32 @@ function isFlat(ts: Types, t: i32): boolean {
   )
 }
 
-// What values of layout `own`, which says nothing of the types of the functions in it, say of a test for one of
-// `xs`, asked of a value of one of the types `all`: "blind" where a look at all but those functions tells, "never"
-// where none passes, or "" where only the types of their functions tell some from others.
+// Of whatever functions.
+const ANY = -3
+
+// What tells the values of layout `own`, which says nothing of the types of the functions in it, for a test for
+// one of `xs`, asked of a value of one of the types `all`: `ANY` where a look at all but those functions does,
+// the one type that has them all where their functions do, `NEVER` where none passes, or else `UNKNOWN`.
 function functionsSay(
   ts: Types,
   ls: Layouts,
   own: i32,
   all: i32[],
   xs: i32[],
-): string {
+): i32 {
   const as_ = xs.map((x) => blind(ts, x))
+  const held: i32[] = []
   let some_ = false
   let hidden = false
   const look = (t: i32) => {
-    if !layoutsIn(ts, t).includes(own) { return }
-    if answer(ts, [t], t, xs) != NEVER_FITS {
-      some_ = true
-      return
-    }
+    if held.includes(t) || !layoutsIn(ts, t).includes(own) { return }
+    held.push(t)
+    const passes = answer(ts, [t], t, xs) != NEVER_FITS
+    if passes { some_ = true }
     const seen = blind(ts, t)
-    if answer(ts, [seen], seen, as_) != NEVER_FITS { hidden = true }
+    // Whether the functions in one that passes tell it, or one that they rule out passes but for them.
+    const byFunctions = if passes { xs.some((x) => splitByFunctions(ts, t, x, [])) } else { answer(ts, [seen], seen, as_) != NEVER_FITS }
+    if byFunctions { hidden = true }
   }
   // A new record or list has the type of the slot it is made for, and no put says so.
   for m in all { look(slotType(ts, ownOf(ts, m))) }
@@ -314,8 +319,35 @@ function functionsSay(
     look(slotType(ts, slot))
     for p in ls.values[slot] ?? [] { look(ownOf(ts, p.own)) }
   }
-  if !some_ { return "never" }
-  return if hidden { "" } else { "blind" }
+  if !some_ { return NEVER }
+  if !hidden { return ANY }
+  return held.find((t) => held.every((k) => tests(ts, k, t) == FITS)) ?? UNKNOWN
+}
+
+// Whether a value of type `t` can pass a test for `x` or not by which functions are in it. `met` are the pairs
+// asked before.
+function splitByFunctions(ts: Types, t: i32, x: i32, met: string[]): boolean {
+  const key = askKey(ts, { t, x })
+  if met.includes(key) { return false }
+  met.push(key)
+  const ms = membersOf(ts, slotType(ts, t))
+  const xs = membersOf(ts, slotType(ts, x))
+  const own = ms.filter((m) => isFunction(ts, m))
+  const n = own.filter((m) => answer(ts, ms, m, xs) != NEVER_FITS).length
+  if n > 0 && n < own.length { return true }
+  return ms.some((m) => {
+    const a = typeAt(ts, structure(ts, slotType(ts, m)))
+    if !["record", "list", "map", "set"].includes(a.form) { return false }
+    return xs.some((k) => {
+      const b = typeAt(ts, structure(ts, slotType(ts, k)))
+      if a.form != b.form { return false }
+      for kid, i in b.kids {
+        const at = if a.form == "record" { a.names.indexOf(b.names[i]) } else { i }
+        if at >= 0 && splitByFunctions(ts, a.kids[at], kid, met) { return true }
+      }
+      return false
+    })
+  })
 }
 
 // The members of `all` beside `literals`, where every one is a text written out, else null.
