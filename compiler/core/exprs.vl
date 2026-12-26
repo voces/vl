@@ -109,6 +109,7 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  optChainLinkSyntaxAt,
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
@@ -662,6 +663,26 @@ export function assigned(w: Walk, node: i32): boolean {
   return true
 }
 
+// Whether `at`, what assignment `n` writes, is a variable, a field or an element, after a fault where it is not.
+function isPlace(w: Walk, n: BinExpr, at: i32): boolean {
+  if optChainLinkSyntaxAt(at) {
+    fault(w, n.binLeft, { q: "chain write" })
+    return false
+  }
+  const t = nodeAt(at)
+  if t is Ident || t is Index || t is Member || t is ShapeForm { return true }
+  const step = n.binCompound == "++" || n.binCompound == "--"
+  fault(
+    w,
+    n.binLeft,
+    {
+      q: if t is ObjLit || t is ArrayLit { "no pattern" } else { "no place" },
+      name: if step { "the operand of prefix `" + n.binCompound + "`" } else { "the left side of `" + n.binCompound + "=`" },
+    },
+  )
+  return false
+}
+
 // `used` says that something reads the value of the assignment. A step adds what its field or element held to
 // `held`.
 function assignment(
@@ -671,8 +692,9 @@ function assignment(
   used: boolean,
   held: Value[] | null,
 ): Value {
-  const at = n.binLeft
+  const at = bare(n.binLeft)
   const t = nodeAt(at)
+  if !isPlace(w, n, at) { return noValue() }
   const joinWith = (l: Value, r: Value, b: BinExpr) => {
     const x = if held == null { l } else { named(w, l) }
     if held != null { held.push(x) }
