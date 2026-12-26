@@ -7,6 +7,7 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 ## <a id="e1"></a>E1. Precedence and grouping
 
 <a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
+Casts ([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) bind tighter than all of them.
 
 ```text
 ??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
@@ -20,14 +21,16 @@ print(1 << 2 + 1) // prints 8
 
 The bitwise operators bind tighter than the comparisons, as arithmetic does. So `6 & 3 == 2` is `(6 & 3) == 2`.
 
+```vl
+print(6 & 3 == 2) // prints true
+```
+
 > Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
 > meaning.
 
-> Status: partial: `&`, `|` and `^` bind looser than the comparisons.
-
-<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison or an `&&`
-or `||` expression, or where `??` is an operand of one, the inner expression needs parentheses. Without
-them the program is refused.
+<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison, a type
+test ([E1.4](#e1-4)) or an `&&` or `||` expression, or where `??` is an operand of one, the inner
+expression needs parentheses. Without them the program is refused.
 
 ```vl
 const x: i32 | null = null
@@ -42,10 +45,13 @@ print((m["a"] ?? 0) > 3) // prints true
 print(m["b"] ?? 2 + 1) // prints 3
 ```
 
+```vl
+const m = Map<string, i32>()
+print(m["a"] ?? 0 > 3) // refused: unparenthesized `??` mixed with `>` — add parentheses to make the grouping explicit
+```
+
 > Why: Languages disagree on whether `a ?? b == c` compares the value or the default, so either silent
 > reading would surprise some readers.
-
-> Status: partial: `??` beside a comparison is accepted, and the comparison is the default: `m["a"] ?? 0 > 3` is `m["a"] ?? (0 > 3)`.
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
 operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
