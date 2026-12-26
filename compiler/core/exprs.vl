@@ -6,7 +6,10 @@ import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
 import { every } from "std:array"
 import { arrive, deliver } from "./deliver"
-import { join, settle, split } from "./joins"
+import { Asked } from "./asked"
+import { decDigitsOf } from "../strutil"
+import { startsWith } from "std:str"
+import { elementOf, join, settle, split } from "./joins"
 import { becomes, isGiven, madeBeside, metMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
@@ -143,6 +146,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  typeAt,
 } from "./table"
 import {
   isBox,
@@ -224,8 +228,8 @@ import {
 import { Answer } from "./record"
 import { answerOf, sharedNamed, topConst } from "./tops"
 import {
+  asOne,
   assignedValue,
-  isAlikeLists,
   isKeyed,
   isListy,
   listField,
@@ -239,7 +243,7 @@ import {
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEntry, readEntry } from "./maps"
-import { Overlap, bothAre, overlap } from "./equals"
+import { Overlap, bothAre, isOneInt, overlap } from "./equals"
 import { getterOf, readGetter } from "./getters"
 import { tested } from "./nonempty"
 import {
@@ -782,7 +786,7 @@ function element(w: Walk, n: Index, node: i32): Value {
   if isStr(w, o.ty) || w.i.types.length > 0 {
     finds(w, node, isStr(w, o.ty), plainly("reads byte", STR, node, ""))
   }
-  const p = placeOf(w, n, o, false)
+  const p = placeOf(w, n, asOne(w, o), false)
   if p == null { return noValue() }
   if p.list.ty == UNKNOWN { return goneBy([UNKNOWN]) }
   return asKnown(
@@ -810,7 +814,7 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
     w.gotten[bare(node)] = true
     return readGetter(w, get, x, name, of, node)
   }
-  const v = asString(w, x)
+  const v = asOne(w, asString(w, x))
   if v.open >= 0 { fault(w, of, { q: "unknown" }) }
   if isGone(v.ty) { return goneBy([v.ty]) }
   const g = grantOf(w, v.ty, name, node)
@@ -819,7 +823,7 @@ function partOf(w: Walk, x: Value, name: string, of: i32, node: i32): Value {
     fault(w, of, { q: "novalue" })
   } else if isStr(w, v.ty) && name == "length" {
     return lengthOf(w, v)
-  } else if isListy(w, v.ty) || isAlikeLists(w, v.ty) {
+  } else if isListy(w, v.ty) {
     return listField(w, v, name, node)
   } else if isKeyed(w, v.ty) || isMaps(w, v.ty) {
     return mapField(w, v, name, node)
@@ -1411,10 +1415,13 @@ function equal(
     node,
     op,
     // Two members that have no value in common are what the two values may be, and no fault.
-    (a, b) => {
+    (l_, r_) => {
+      const a = asOne(w, l_)
+      const b = asOne(w, r_)
       const o = overlap(w.ts, a.ty, b.ty)
       if o.how == "apart" { return plain(BOOL, imm(BOOL, 0)) }
       const typed = a.tree == null && b.tree == null
+      if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
       return if o.how == "numbers" && typed { unlike(w, a, b, o, node) } else { equalAtBase(w, "==", a, b, node, n) }
     },
   )
@@ -1425,11 +1432,7 @@ function equal(
 
 // `a == b`, two members of unions that hold numbers of two types: lists of them are equal where both are empty.
 function unlike(w: Walk, a: Value, b: Value, o: Overlap, node: i32): Value {
-  // Small integers in a list are `i32`s.
-  const isInt = (t: i32) => shapeOf(w.ts, t) == I32 || smallRange(shapeOf(w.ts, t)) != null
-  if isInt(o.a) && isInt(o.b) {
-    return unbuilt(w, node, "an equality of these types")
-  }
+  if isOneInt(w.ts, o, a.ty, b.ty) { return plain(BOOL, bothAre(w, a, b)) }
   if listNode(w, a.ty) != null {
     const none = (v: Value) => let_(w.b, BOOL, { poOp: "eq", poArgs: [lengthOf(w, v).op, imm(I32, 0)] })
     const x = none(a)
@@ -1438,6 +1441,32 @@ function unlike(w: Walk, a: Value, b: Value, o: Overlap, node: i32): Value {
   const n = recordNode(w, a.ty)
   const flat = (t: i32) => membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == "prim")
   return if isNum(shapeOf(w.ts, a.ty)) || n != null && n.kids.every(flat) { plain(BOOL, imm(BOOL, 0)) } else { unbuilt(w, node, "an equality of these types") }
+}
+
+function isValueless(o: Overlap): boolean {
+  return o.how == "functions" || o.how == "vectors"
+}
+
+// `l == r`, which would compare two functions or two vectors.
+function refusedPair(
+  w: Walk,
+  op: string,
+  o: Overlap,
+  l: Value,
+  r: Value,
+  node: i32,
+): Value {
+  fault(
+    w,
+    node,
+    {
+      q: if o.how == "vectors" { "vectors" } else { "functions" },
+      left: l.ty,
+      right: r.ty,
+      op,
+    },
+  )
+  return noValue()
 }
 
 // `v` made at the type of `other` where `v` is written out beside a value that has one, or null.
@@ -1449,6 +1478,34 @@ function besideNew(w: Walk, v: Value, other: Value, node: i32): Value | null {
     return null
   }
   return if madeBeside(w.ts, m, v.ty, t) { plain(t, deliverTo(w, v, t, node)) } else { null }
+}
+
+// The first number written out in `l` or `r` that the small integers of the other, which `o` tells, don't have.
+function pastWidth(ts: Types, o: Overlap, l: Value, r: Value): Asked | null {
+  const on = if smallRange(o.a) != null { o.a } else { o.b }
+  const range = smallRange(on)
+  const made = if on == o.a { r.made } else { l.made }
+  if range == null || made == null || made.exact == null { return null }
+  let e = made.exact
+  let inner = elementOf(ts, e)
+  while inner >= 0 {
+    e = inner
+    inner = elementOf(ts, e)
+  }
+  for m in shapeMembers(ts, e) {
+    const k = typeAt(ts, m)
+    // A numeral has the number that it is as its one name, where that is known.
+    const text = if k.form == "intLit" { k.name } else if k.form == "numeral" && k.names.length > 0 { k.names[0] } else { "0" }
+    const isLess = text.startsWith("-")
+    const digits = if isLess { text.slice(1, text.length) } else { text }
+    // The widest of these types has five digits.
+    const size = if digits.length > 5 { 99999 } else { decDigitsOf(digits) }
+    const x = if isLess { -size } else { size }
+    if x < range.least || x > range.most {
+      return { q: "small range", on, name: text }
+    }
+  }
+  return null
 }
 
 // `l == r` where not both are numbers, nor strings, nor booleans.
@@ -1465,7 +1522,15 @@ function partsEqual(
   let y = r
   let o = overlap(w.ts, l.ty, r.ty)
   const isNew = (v: Value) => v.made != null && v.read == null
-  if (o.how == "numbers" || o.how == "none") && (isNew(l) || isNew(r)) {
+  const oneInt = (isNew(l) || isNew(r)) && isOneInt(w.ts, o, l.ty, r.ty)
+  const past = if oneInt { pastWidth(w.ts, o, l, r) } else { null }
+  if past != null {
+    fault(w, if isNew(l) { n.binLeft } else { n.binRight }, past)
+    return noValue()
+  }
+  if !oneInt
+    && (o.how == "numbers" || o.how == "none")
+    && (isNew(l) || isNew(r)) {
     // What is written out there is made at the other side's type. One with a name keeps its own.
     const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
     const t = armType(w, lone(l), lone(r))
@@ -1478,11 +1543,12 @@ function partsEqual(
   if o.how == "unbuilt" {
     return unbuilt(w, node, "an equality of these types")
   }
+  if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
   if o.how == "apart" {
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
   }
-  if o.how == "numbers" {
+  if o.how == "numbers" && !oneInt {
     fault(w, node, { q: "part equality", left: o.a, right: o.b, op })
     return noValue()
   }
@@ -1966,13 +2032,15 @@ function alongside(
 // type, and is known at its place's. A number is converted later.
 export function armAt(w: Walk, v: Value, want: i32): Value {
   if isWord(w.ts, v, want) { return plain(literalOf(w.ts, v), v.op) }
-  const goes = want >= 0
+  // An element's place stands for the type that it holds.
+  const at = if want < 0 { want } else { slotType(w.ts, want) }
+  const goes = at >= 0
     && v.tree == null
     && !isNum(shapeOf(w.ts, split(w.ts, v.ty, NULL).no))
-    && varies(w.ts, want)
+    && varies(w.ts, at)
     && !isGone(v.ty)
     && v.ty != VOID
-  return if goes { plain(placed(w, v, want), v.op) } else { v }
+  return if goes { plain(placed(w, v, at), v.op) } else { v }
 }
 
 // `choice`, whose arms meet at one type.
