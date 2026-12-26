@@ -149,8 +149,14 @@ its set, for the place only reads its functions as `F`.
 that can be written, holds beside its own functions any of the type `F` they are written with
 ([M7.1](../../spec/modules.md#m7-1)). Once the types of a module's variables hold still, `export_slots.vl` finds those
 slots in what its exports and their results are, adds `F` to each, and the module is walked once more. So the type comes
-from the module alone, whoever imports it, and a call of what is there may do anything. Where the functions have no
-written type, or several, the slot keeps to them, and a write of another is refused.
+from the module alone, whoever imports it. Where the functions have no written type, or several, the slot keeps to
+them, and a write of another is refused.
+
+What a test showed holds on past a call through such a slot (`Run.lent`), unless one of the module's own functions there
+ends it. The read notes what its test looked at in `Instance.lends`, a function that another module puts there is noted
+under `LENT` in `Instance.stores`, and once the program is walked `writes.vl:brokenLends` refuses the read where one of
+those may write what was looked at. A caller of a function with such a call learns of it by the name `LENT` in
+`Instance.ends`.
 
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.

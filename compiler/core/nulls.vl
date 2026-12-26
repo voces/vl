@@ -58,6 +58,7 @@ import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
+  LENT,
   Rests,
   Value,
   Walk,
@@ -318,6 +319,11 @@ export function bumpCall(
     return
   }
   if names.length == 0 { return }
+  if names.includes(LENT) {
+    for f in w.known {
+      if f.ends && stands(w, f) { lend(w, f.steps, w.b.node) }
+    }
+  }
   // One moment for all: a function of a large program may write hundreds.
   w.tick += 1
   for name in names {
@@ -325,8 +331,17 @@ export function bumpCall(
     w.wrote[name] = true
   }
   const isPart = (name: string) => startsWith(name, "[") || name == "()"
-  if names.some(isPart) { w.parted.push([w.tick, CALLED]) }
-  if !names.every(isPart) { w.parted.push([w.tick, -1]) }
+  const said = names.filter((name) => name != LENT)
+  if said.some(isPart) { w.parted.push([w.tick, CALLED]) }
+  if !said.every(isPart) { w.parted.push([w.tick, -1]) }
+}
+
+// Notes that what a test showed by looking at `steps` is taken to hold, at `node`, past a call through a slot which a
+// module above may put functions into: the program is asked what those write.
+function lend(w: Walk, steps: string[], node: i32) {
+  for s in steps {
+    if !w.lends.has(s) { w.lends[s] = node }
+  }
 }
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
@@ -783,6 +798,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
   const ended = (name: string) => (w.ended[name] ?? -1) > since
+  if ended(LENT) { lend(w, looked, w.b.node) }
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -795,6 +811,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => (w.ended[name] ?? -1) > since
   const looked = looksIn(w.ts, v.ty)
+  if ended(LENT) { lend(w, looked, node) }
   if looked.some(ended) || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
   }
@@ -886,6 +903,7 @@ export function partHolds(
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
+  if since(LENT) { lend(w, p.steps, node) }
   w.known.push(
     {
       slot: p.b.slot,
