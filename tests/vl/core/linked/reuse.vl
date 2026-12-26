@@ -258,7 +258,7 @@ it("walks nothing for an answer that only written code rests on", () => {
   expect(start == null).toEqual(false)
   // The modules walked by a build after `first`, as it now stands.
   const next = () => {
-    const bytes = if m == null { null } else { savedModule(first, m, Map(), []) }
+    const bytes = if m == null { null } else { savedModule(first, m, Map(), [], Map()) }
     const saved: Saved = { modules: Map(), units: Map(), texts: Map() }
     if bytes != null { saved.modules["a"] = bytes }
     return compileCore(s, saved, true).run.walked.keys().join("")
@@ -1356,5 +1356,63 @@ it(
     ).toEqual(
       "abc, ab refused, ab, ab refused, ab",
     )
+  },
+)
+
+// Modules `a` to `c`, of which `b` makes functions that `c` hands on to the module above.
+const MAKERS: Text[] = [
+  {
+    key: "b",
+    src: "export function adder(n: i32) {\n  const k = K\n  return (x: i32) => x + n * k\n}\nexport function counter() {\n  let n = K\n  return { step: () => { n += 1 }, get: () => n }\n}",
+    uses: [use("K", "a")],
+  },
+  {
+    key: "c",
+    src: "export function by(): i32 { return adder(3)(1) }\nexport function five() { return adder(5) }\nexport function fresh() {\n  const c = counter()\n  c.step()\n  return c\n}",
+    uses: [use("adder", "b"), use("counter", "b")],
+  },
+]
+const MADE = "print(by())\nconst g = five()\nprint(g(2))\nconst c = fresh()\nc.step()\nprint(c.get()"
+const MAKES = ["by", "five", "fresh"].map((n) => use(n, "c"))
+
+it(
+  "takes modules that call or hand on a function inside one of another",
+  () => {
+    const k: Text = { key: "a", src: "export const K = 2", uses: [] }
+    const out: string[] = []
+    let before: Saved | null = null
+    forgetTexts()
+    for more in ["", " + 1", ""] {
+      const d: Text = { key: "d", src: MADE + more + ")", uses: MAKES }
+      const s = sourcesOf([k].concat(MAKERS).concat([d]))
+      const taken = compileCore(s, before, true)
+      out.push(asFresh(s, taken))
+      before = taken.saved
+    }
+    expect(out.join(", ")).toEqual("abcd, d, d")
+  },
+)
+
+it("walks them again where such a function is made otherwise", () => {
+  const ks = [2, 3, 2].map((n) => "export const K = \{n}")
+  const d: Text = { key: "d", src: MADE + ")", uses: MAKES }
+  expect(edits(ks, MAKERS.concat([d]))).toEqual("abcd, abcd, abcd")
+})
+
+it(
+  "walks such a module again after another program saved the one it rests on",
+  () => {
+    forgetTexts()
+    const a = (k: string): Text => ({ key: "a", src: "export const K = " + k, uses: [] })
+    const d: Text = { key: "d", src: MADE + ")", uses: MAKES }
+    const all = (k: string) => sourcesOf([a(k)].concat(MAKERS).concat([d]))
+    const one = compileCore(all("2"), null, true).saved
+    // Without `c`, whose record stays as it was.
+    const less = compileCore(sourcesOf([a("3"), MAKERS[0]]), one, true).saved
+    for key, b in one.modules {
+      if !less.modules.has(key) { less.modules[key] = b }
+    }
+    const now = all("3")
+    expect(asFresh(now, compileCore(now, less, true))).toEqual("cd")
   },
 )
