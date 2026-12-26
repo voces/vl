@@ -142,8 +142,9 @@ A parse of a text that a build knows **leaves out the function bodies** (`Outlin
 each, and the parser holds its place with as many nodes, tokens and spellings as it makes, so every number is
 that of a whole parse, and so is every name that the parser makes up: `Gap.pats` counts on for those of record
 patterns (`patTempName`). The core reads the tree through `tree.vl`: the first look into a body that is left out
-parses its module whole, in place (`driver.vl:readBodiesOf`), and `readAll` parses all
-modules that findings are shown in at once.
+parses its module whole, in place (`driver.vl:readBodiesOf`), and `readAll` parses all modules that findings
+are shown in at once. The rows of the other modules after the first are taken out for that and put back, and
+where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 
 - **What the core reads of a node or a token comes through `tree.vl`.** An import from `ast.vl` in its place
   meets the node that stands for a body.
