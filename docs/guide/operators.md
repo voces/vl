@@ -9,11 +9,11 @@ Binary operators bind as follows, loosest first. Every level is left-associative
 ([spec E1.1](../spec/expressions.md#e1-1)):
 
 ```text
-??  ||   <   &&   <   |   <   ^   <   &   <   ==  !=   <   <  <=  >  >=   <   <<  >>  >>>   <   +  -   <   *  /  %
+??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
 ```
 
-`&`, `|` and `^` bind looser than `==`, as in C, so write `(a & mask) == 0` with the
-parentheses. `??` and `||` share a level, and mixing them without parentheses is refused.
+`&`, `|` and `^` bind tighter than comparisons, so `a & mask == 0` is `(a & mask) == 0`. C and
+JavaScript read it the other way. `??` and `||` share a level, and mixing them without parentheses is refused.
 
 Assignment (`=`, and the compound forms `+= -= *= /= %= &= |= ^= <<= >>= >>>=`) binds loosest
 of all and is right-associative. Above the binary operators, tighter each step:
