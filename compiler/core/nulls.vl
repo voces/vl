@@ -35,7 +35,7 @@ import { holdsAny, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
-import { looksIn, looksOf } from "./looked"
+import { looksIn } from "./looked"
 import { isPrint, sharedNamed } from "./tops"
 import {
   BOOL,
@@ -49,6 +49,7 @@ import {
   UNKNOWN,
   VOID,
   intText,
+  sortOf,
   typeAt as typeNode,
 } from "./table"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
@@ -444,18 +445,7 @@ export function asKnown(w: Walk, v: Value, node: i32): Value {
 // a variable around it.
 export function handedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
   const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
-  return if ty < 0 || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
-}
-
-// The same for a function value that captures `b`, which nothing assigns again. It may run after a write to what a
-// test looked at, so it has what tests showed of the variable itself alone (N5.3).
-export function capturedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
-  const ty = if isApart(b) { -1 } else { knownAt(w, b, "") }
-  if ty < 0 || isGone(ty) || looksOf(w.ts, ty).length > 0 { return v }
-  const known = handedKnown(w, v, b, node)
-  // The others that it captures are read before this one is stored.
-  known.op = lasting(w, known.op)
-  return known
+  return if ty < 0 || isGone(ty) || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
 }
 
 function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
@@ -472,6 +462,7 @@ function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
   if ty < 0 || same(w.ts, ty, v.ty) { return v }
   if isGone(ty) { return goneBy([ty]) }
   const to = amongst(w, v.ty, ty)
+  if to == v.ty { return v }
   const o = operand(w, v, node)
   if to == NULL {
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
@@ -557,15 +548,20 @@ function writtenIn(w: Walk, node: i32, out: Spot[]) {
 }
 
 // The members of `known` that are members of `t` as well: the record that has the part may be known as less than
-// at the test.
+// at the test, and the part by a test of that record as more.
 function amongst(w: Walk, t: i32, known: i32): i32 {
-  const all = membersOf(w.ts, t).map((m) => plainOf(w.ts, m))
-  return unionOf(
-    w.ts,
-    membersOf(w.ts, known).filter(
-      (k) => all.some((m) => m == plainOf(w.ts, k)),
-    ),
-  )
+  const ts = w.ts
+  const all = membersOf(ts, t)
+  const out: i32[] = []
+  for k in membersOf(ts, known) {
+    const own = plainOf(ts, k)
+    const m = all.find((x) => plainOf(ts, x) == own)
+    if m == null { continue }
+    out.push(
+      if sortOf(ts, m) == "proved" && sortOf(ts, k) != "proved" { m } else { k },
+    )
+  }
+  return unionOf(ts, out)
 }
 
 // What is known here of each variable, the newest fact of each.
@@ -739,6 +735,16 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   }
 }
 
+// Notes that code at `node` read `v` at what a test showed of it, whatever ran since the count stood at `since`: where
+// that may have written what the test looked at, the program is asked what it writes.
+export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
+  const ended = (name: string) => (w.ended[name] ?? -1) > since
+  const looked = looksIn(w.ts, v.ty)
+  if looked.some(ended) || looked.length > 0 && ended("()") {
+    if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
+  }
+}
+
 // Notes that parameter `b` came as a `ty`, by a test in the caller that a write or a call can undo.
 export function cameKnown(w: Walk, b: Binding, ty: i32) {
   const looked = looksIn(w.ts, ty)
@@ -784,11 +790,19 @@ function heldBy(ts: Types, t: i32, ty: i32): i32 {
 }
 
 // Where the walk stands before a write to the field at `node`: its count of calls and field writes,
-// and of writes to the variable the field is a part of.
-export function beforePart(w: Walk, node: i32): i32[] {
+// and of writes to the variable the field is a part of, and whether anything is known of the field.
+export function beforePart(
+  w: Walk,
+  node: i32,
+): { tick: i32, writes: i32, known: boolean } {
   taken(w)
   const p = spotOf(w, node)
-  return [w.tick, if p == null { -1 } else { writesNow(w, p.b) }]
+  if p == null { return { tick: w.tick, writes: -1, known: false } }
+  return {
+    tick: w.tick,
+    writes: writesNow(w, p.b),
+    known: knownAt(w, p.b, p.path) >= 0,
+  }
 }
 
 // Notes that the part at `node`, of type `field`, holds a value of type `ty`, which a write just put
@@ -800,27 +814,27 @@ export function partHolds(
   node: i32,
   field: i32,
   ty: i32,
-  before: i32[],
+  before: { tick: i32, writes: i32, known: boolean },
   own: i32 = 1,
 ) {
   taken(w)
   if isGone(ty)
     || isGone(field)
-    || !mayBeNull(w.ts, field)
-    || mayBeNull(w.ts, ty) {
+    || !mayBeNull(w.ts, field) && !(before.known && isBox(w.ts, field)) {
     return
   }
+  const held = heldBy(w.ts, field, ty)
+  if held == NEVER || same(w.ts, held, field) { return }
   const p = spotOf(w, node)
-  if p == null || p.path == "" || writesNow(w, p.b) != before[1] { return }
-  const since = (name: string) => (w.ended[name] ?? -1) > before[0]
+  if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
+  const since = (name: string) => (w.ended[name] ?? -1) > before.tick
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
-  const s = split(w.ts, field, NULL)
   w.known.push(
     {
       slot: p.b.slot,
-      ty: if shapeOf(w.ts, ty) == NULL { s.yes } else { s.no },
+      ty: held,
       writes: writesNow(w, p.b),
       path: p.path,
       steps: p.steps,
