@@ -27,6 +27,10 @@ export const ES_WR_OWN = 16
 // Each summarised instance's row, by `esKeyOf` key.
 export let esKeyIx: Map<string, i32> = Map()
 
+// The bindings a row may read and may write, each in the order its walk first met it, as the first `n`
+// numbers of its steps say.
+export type Touched = { n: i32, rd: Map<i32, boolean>, wr: Map<i32, boolean> }
+
 // One row per summarised instance: a declaration plus the type bindings a call pinned it at
 // (§C4). Every column is parallel to `decl`; `esReset` replaces the record.
 export type EsRows = {
@@ -67,8 +71,13 @@ export type EsRows = {
   // The touch set (init-order.md): the binding declarations the row may read and may write,
   // its own body's joined with every callee's, every lambda's and nested function's it creates
   // and every function's it names as a value. A cycle through any of these is one component.
-  touchRd: Map<i32, boolean>[],
-  touchWr: Map<i32, boolean>[],
+  // Kept as the steps that made it, since the sets of all rows side by side would repeat most of the
+  // program's bindings per row: a pair `d, -1` for a read of `d`, `d, -2` for a write, and `c, n` for
+  // what the first `n` numbers of row `c`'s steps say (`esTouched`).
+  touch: i32[][],
+  // The sets asked for last, by row, and how many bindings they hold.
+  touchHad: Map<i32, Touched>,
+  touchHeld: i32,
   // The rows each row charges as a call: a component's close merges the facts other than the
   // touch sets along these alone.
   callOut: i32[][],
@@ -143,8 +152,9 @@ function esRowsNew(): EsRows {
     ext: [],
     readLet: [],
     readLetVia: [],
-    touchRd: [],
-    touchWr: [],
+    touch: [],
+    touchHad: Map(),
+    touchHeld: 0,
     callOut: [],
     runsParam: [],
     runsOn: [],
@@ -192,11 +202,76 @@ export let esFrame = -1
 // length, since a row made later is pushed.
 export function esTouchDrop() {
   esTouchGone = true
-  const none: Map<i32, boolean> = Map()
-  for i in 0 until esRows.touchRd.length {
-    esRows.touchRd[i] = none
-    esRows.touchWr[i] = none
+  const none: i32[] = []
+  for i in 0 until esRows.touch.length { esRows.touch[i] = none }
+  esRows.touchHad = Map()
+}
+
+// Adds the step `a, b` to row `r`'s touch set, unless it is among the last ones.
+export function esTouchStep(r: i32, a: i32, b: i32) {
+  const steps = esRows.touch[r]
+  let k = steps.length - 2
+  const end = if k > TOUCH_LOOK { k - TOUCH_LOOK } else { 0 }
+  while k >= end {
+    if steps[k] == a && steps[k + 1] == b { return 0 }
+    k = k - 2
   }
+  steps.push(a)
+  steps.push(b)
+  return 0
+}
+const TOUCH_LOOK = 64
+
+// How many bindings `touchHad` may hold before it starts over.
+const TOUCH_HELD = 1000000
+
+// The touch set of row `r`.
+export function esTouched(r: i32): Touched {
+  const n = esRows.touch[r].length
+  const had = esRows.touchHad[r]
+  if had != null && had.n == n { return had }
+  const rd: Map<i32, boolean> = Map()
+  const wr: Map<i32, boolean> = Map()
+  // How much of each row's steps is in the sets already: a later visit adds only what follows.
+  const done: Map<i32, i32> = Map()
+  const rows: i32[] = [r]
+  const at: i32[] = [0]
+  const ends: i32[] = [n]
+  while rows.length > 0 {
+    const top = rows.length - 1
+    const k = at[top]
+    if k >= ends[top] {
+      rows.pop()
+      at.pop()
+      ends.pop()
+      continue
+    }
+    at[top] = k + 2
+    const steps = esRows.touch[rows[top]]
+    const a = steps[k]
+    const b = steps[k + 1]
+    if b == -1 {
+      rd[a] = true
+    } else if b == -2 {
+      wr[a] = true
+    } else {
+      const from = done[a] ?? 0
+      if from < b {
+        done[a] = b
+        rows.push(a)
+        at.push(from)
+        ends.push(b)
+      }
+    }
+  }
+  if esRows.touchHeld > TOUCH_HELD {
+    esRows.touchHad = Map()
+    esRows.touchHeld = 0
+  }
+  esRows.touchHeld = esRows.touchHeld + rd.length + wr.length
+  const made: Touched = { n, rd, wr }
+  esRows.touchHad[r] = made
+  return made
 }
 
 // Whether `esTouchDrop` emptied the touch sets of this program.
