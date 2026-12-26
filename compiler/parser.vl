@@ -248,6 +248,8 @@ type ParseCx = {
   // each is a block.
   lblNames: string[],
   lblIsBlk: boolean[],
+  // The bodies that this parse leaves out or notes, if any.
+  bodies: Bodies | null,
   // How many patterns took an unnameable temporary (`patTempName`).
   patSerial: i32,
   // Second results, read right after the call that sets them. `parseArgs`: each argument's name,
@@ -303,6 +305,7 @@ function newParseCx(): ParseCx {
     shapeScope: [],
     lblNames: [],
     lblIsBlk: [],
+    bodies: null,
     patSerial: 0,
     argNames: [],
     callTyArgInst: false,
@@ -4228,31 +4231,19 @@ function parseFuncBodyInner(
 }
 
 // The function bodies that the parse of a module leaves out, the module's first token, and how many it has
-// come by. Where it is to `note`, those that the next parse may leave out.
-type Bodies = { gaps: Gap[], base: i32, at: i32, note: boolean, made: Gap[] }
-let bodies: Bodies = { gaps: [], base: 0, at: 0, note: false, made: [] }
-
-// Has the next `parseProgram`, of the module whose first token is `base`, leave out `gaps`, as `tokenize` did.
-export function bodiesSkip(gaps: Gap[], base: i32) {
-  bodies = { gaps, base, at: 0, note: false, made: [] }
-  return 0
-}
-
-// Has the next `parseProgram`, of the module whose first token is `base`, note what one may leave out.
-export function bodiesNote(base: i32) {
-  bodies = { gaps: [], base, at: 0, note: true, made: [] }
-  return 0
-}
-
-// What the parse noted. Those after it note nothing.
-export function bodiesTake(): Gap[] {
-  const made = bodies.made
-  bodiesSkip([], 0)
-  return made
+// come by. Where it is to `note`, `made` gets those that the next parse may leave out.
+export type Bodies = {
+  gaps: Gap[],
+  base: i32,
+  at: i32,
+  note: boolean,
+  made: Gap[],
 }
 
 // The block of a function's body, its cursor on the `{`.
 function parseFuncBlock(cx: ParseCx): i32 {
+  const bodies = cx.bodies
+  if bodies == null { return parseBlock(cx) }
   const open = P.pos
   if bodies.at < bodies.gaps.length
     && bodies.gaps[bodies.at].tok == open - bodies.base {
@@ -6640,12 +6631,14 @@ function skipReexport() {
 // separator, which it inserts, and how many imports sit below the code, which it hoists.
 export function parseProgramFaithful(
   ownText: boolean = false,
+  bodies: Bodies | null = null,
 ): { root: i32, sepAt: i32[], lateImports: i32 } {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
   const cx = newParseCx()
   cx.ownText = ownText
+  cx.bodies = bodies
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
   // Whether a statement or declaration has been parsed: an import after one is refused, since
@@ -6719,10 +6712,13 @@ export function parseProgramFaithful(
 
 // Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
 // `ownText` says the compiler wrote the text.
-export function parseProgram(ownText: boolean = false) {
+export function parseProgram(
+  ownText: boolean = false,
+  bodies: Bodies | null = null,
+) {
   const s0 = synCount()
   const n0 = P.nodes.length
-  const root = parseProgramFaithful(ownText).root
+  const root = parseProgramFaithful(ownText, bodies).root
   lowerSyntax(s0, n0)
   return root
 }
