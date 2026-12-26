@@ -17,7 +17,7 @@ import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
-import { eitherMade, madeAt, namedMade } from "./made"
+import { Made, eitherMade, madeAt, namedMade } from "./made"
 import { adopted } from "./opens"
 import {
   ArrayLit,
@@ -91,6 +91,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
   Types,
@@ -98,7 +99,7 @@ import {
   VOID,
   intText,
 } from "./table"
-import { membersOf, same, shapeOf, showType, unnamed } from "./shapes"
+import { hasPart, membersOf, same, shapeOf, showType, unnamed } from "./shapes"
 import { deliver } from "./deliver"
 import { recordNode } from "./records"
 import {
@@ -187,9 +188,12 @@ import {
   constant,
   deliverTo,
   dropped,
+  eitherNow,
   event,
+  exactly,
   factAt,
   fault,
+  givenBy,
   hearName,
   heard,
   isGone,
@@ -577,6 +581,13 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     gotAlone(w, node, v, b.ty)
     return
   }
+  const text = v.op
+  if written < 0 && fixed && v.read == null && text is OStr {
+    const b = binding(n.letName, node, v.ty, -1, true, -1)
+    b.text = text
+    bind(w, b)
+    return
+  }
   if common && !isGone(v.ty) && v.ty != VOID {
     bind(w, commonDeclared(w, n, node, v, written))
     return
@@ -602,11 +613,11 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.open = v.open
     const r = v.read
     b.from = if r == null { -1 } else { r.from }
+    b.brought = if r == null { -1 } else { r.brought }
     b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
     const m = v.made
     if m != null { b.made = namedMade(w.ts, m) }
     b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
-    if fixed && ty == STR && v.op is OStr { b.text = v.op }
   }
   bind(w, b)
 }
@@ -698,7 +709,9 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   i.born = v.tree != null && !isRun(v.tree)
   i.generic = n.letKw == "let" && n.letType < 0 && isGeneric(w, v.ty)
   const m = v.made
-  i.gives = if m != null && n.letKw == "const" && isLiteral(n.letInit) { namedMade(w.ts, m).ty } else { -1 }
+  const isNewHere = m != null && n.letKw == "const" && isLiteral(n.letInit)
+  i.gives = if m != null && isNewHere { namedMade(w.ts, m).ty } else { -1 }
+  i.exact = if m != null && isNewHere { literalsOf(w.ts, m) } else { -1 }
   // A record that a store brings may have more fields than the first.
   const raised = i.raised[i.decl]
   const varied = i.born
@@ -873,7 +886,7 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
     || v.ty == VOID
     || !takesConstant(w, known, v)
     && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, false).how == "refused"
-    && (made == null || madeAt(w.ts, made, v.ty, known) < 0) })
+    && (made == null || madeAt(w.ts, exactly(w, made), v.ty, known) < 0) })
   const ty = if own { v.ty } else { known }
   w.given.push(
     { value: v, ty, node: if v.ty == VOID { node } else { arg }, bare: arg < 0 },
@@ -906,6 +919,7 @@ function giveBound(w: Walk, arg: i32, node: i32) {
 // `giveBound` for value `v` of node `arg`.
 function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
   const bound = w.i.bound
+  asked(w, v, bound)
   const at = placed(w, v, bound)
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
   const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
@@ -1023,7 +1037,7 @@ function resultOf(w: Walk): i32 {
       notOne(w, given.map((x) => x.value), given.map((x) => x.node), g.node)
       return -1
     }
-    const made = eitherMade(w.ts, all.made, v.made)
+    const made = eitherNow(w, all.made, v.made)
     all = if all.tree != null && v.tree != null { if v.ty == t { v } else { all } } else { plain(t, ovOf(-1)) }
     if all.tree == null { all.made = made }
   }
@@ -1587,7 +1601,9 @@ function walkRounds(run: Run, i: Instance) {
       i.wide = w.given.some((g) => g.value.wide >= 0)
       const back = w.given.map((g) => g.value)
       // A written result is of its own type, whatever numbers are in it.
-      i.gives = if i.bound < 0 { newIn(w, back) } else { -1 }
+      const made = if i.bound < 0 { newIn(w, back) } else { null }
+      i.gives = if made == null { -1 } else { made.ty }
+      i.exact = if made == null { -1 } else { literalsOf(w.ts, made) }
       i.hands = sameParameter(back)
     }
     ownBuffers(w.b.code)
@@ -1631,13 +1647,34 @@ function wraps(ts: Types, t: i32, had: i32): boolean {
   return membersOf(ts, t).some((m) => holdsType(ts, m, parts, []))
 }
 
-// The type of what each of `vs` is where all of them are new lists or records (`Made`), or -1. One that
+// The type of what each of `vs` is where all of them are new lists or records (`Made`), or null. One that
 // a variable of the module holds is not new to a caller.
-function newIn(w: Walk, vs: Value[]): i32 {
-  if vs.length == 0 { return -1 }
-  let all = vs[0].made
-  for v in vs { all = eitherMade(w.ts, all, v.made) }
-  return if all == null || all.held.length > 0 || isShared(w, all) { -1 } else { all.ty }
+function newIn(w: Walk, vs: Value[]): Made | null {
+  // A null beside them takes nothing from what they are.
+  const some_ = vs.filter((v) => v.ty != NULL)
+  if some_.length == 0 { return null }
+  let all: Made | null = null
+  for v, k in some_ {
+    if v.made == null || isShared(w, v.made) { return null }
+    const m = exactly(w, v.made)
+    // Only the caller holds an element that comes back without its list.
+    const one: Made = {
+      at: m.at,
+      ty: m.ty,
+      lists: [],
+      held: m.held,
+      parts: m.parts,
+      exact: m.exact,
+      empty: false,
+    }
+    all = if k == 0 { one } else { eitherMade(w.ts, all, one) }
+  }
+  return if all == null || all.held.some((h) => !(h.short ?? false)) { null } else { all }
+}
+
+// `Made.exact` of `m` as others are told of it, or -1: one with an empty list in it is for them to fill.
+function literalsOf(ts: Types, m: Made): i32 {
+  return if m.exact == null || hasPart(ts, m.exact, [NOTHING]) { -1 } else { m.exact }
 }
 
 // The parameter that each of `vs` is, or -1.
@@ -1645,7 +1682,7 @@ function sameParameter(vs: Value[]): i32 {
   let all = -1
   for v, i in vs {
     const r = v.read
-    const from = if r == null || r.writes > 0 { -1 } else { r.from }
+    const from = if r == null || r.writes > 0 { -1 } else { givenBy(r) }
     if from < 0 || i > 0 && from != all { return -1 }
     all = from
   }
