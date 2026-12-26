@@ -2840,7 +2840,20 @@ it("says that a cast gives the same object, and how to copy it", () => {
     "'rs as! B[]' gives the same list, not a copy: it is still A[] and a later write may widen it, so it can be read but not kept as B[]. Copy it with '(rs as! B[]).map((x) => ({ n: x.n }))'",
   )
   expect(wrong(start + "const b: B = one as! B")).toEqual(
-    "'one as! B' gives the same record, not a copy: it is still A and a later write may widen it, so it can be read but not kept as B. Name it first: 'const x = one as! B'. Copy it with '{ n: x.n }'",
+    "'one as! B' gives the same record, not a copy: it is still A and a later write may widen it, so it can be read but not kept as B. Copy it with '{ n: (one as! B).n }'",
+  )
+  expect(
+    wrong(
+      start + "function give(): A | B { return one }\nconst b: B = give() as! B",
+    ),
+  ).toEqual(
+    "'give() as! B' gives the same record, not a copy: it is still A and a later write may widen it, so it can be read but not kept as B. Give what it casts a name, `x`. Copy it with '{ n: (x as! B).n }'",
+  )
+  expect(wrong("function f(ks: (1 | 2)[]) { print((ks as i32[])[0]) }\nf([1])")).toEqual(
+    "`ks` is a (1 | 2)[], and as a i32[] it could be given other elements: copy it with `[...ks]`",
+  )
+  expect(wrong("const xs = [1, 2]\nconst f = xs as f64[]")).toEqual(
+    "`as` supports numeric conversions only; convert each element: `xs.map((n) => n as f64)`",
   )
   expect(
     prints(
@@ -2855,6 +2868,10 @@ it("says that a cast gives the same object, and how to copy it", () => {
         "const deep: K[][] = (own as! K[][]).map((x) => [...x])",
         "const rs: A[] = [{ n: 7 }]",
         "const bs: B[] = (rs as! B[]).map((x) => ({ n: x.n }))",
+        "type C = { n: K }",
+        "const cs: { n: i32 }[] = [{ n: 2 }]",
+        "function given(): { n: i32 }[] | C[] { return cs }",
+        "const copied: C[] = (given() as! C[]).map((x) => ({ n: x.n }))",
         "own[0][0] = 9",
         "rs[0].n = \"s\"",
         "print(ks[0])",
@@ -2868,19 +2885,30 @@ it("says that a cast gives the same object, and how to copy it", () => {
 })
 
 it(
-  "refuses a loop over a cast where a turn may write what the cast looked at",
+  "refuses a loop or a map over a cast where a turn may write what the cast looked at",
   () => {
     const start = "type K = 1 | 2\nconst own: i32[] = [1, 2]\nconst r: K[] = []\nfunction bad() { own[1] = 9 }\n"
-      + "const m: Map<string, i32> = Map()\n"
+      + "function both(): i32[] | K[] { return own }\nconst m: Map<string, i32> = Map()\n"
     for loop in [
       "for v in own as! K[] { own[1] = 9; r.push(v) }",
       "for v in own as! K[] { bad(); r.push(v) }",
+      "for v in both() as! K[] { own[1] = 9; r.push(v) }",
+      "const k: K[] = (both() as! K[]).map((v) => { own[1] = 9; return v })",
       "for _k, v in m as! Map<string, K> { m[\"b\"] = 9; r.push(v) }",
     ] {
       expect(wrong(start + loop)).toEqual(
         "not built yet: what a test showed of a part, past this code",
       )
     }
+    // A write between the cast and the read ends what the cast showed.
+    expect(
+      wrong(
+        start
+          + "function late() { own[1] = 9; return (v: K) => v }\nconst k: K[] = (both() as! K[]).map(late())",
+      ),
+    ).toEqual(
+      "argument 1: expected K (1 | 2), got i32",
+    )
     expect(
       prints(
         "unions-loop-over-cast",
