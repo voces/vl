@@ -24,8 +24,9 @@ refusals in the same order.
 3. `compiler/core/exprs.vl` and `compiler/core/stmts.vl` type each expression and write its code in
    the same step, as the IR's own statements ([`ir-unit`](../ir-unit.md)). Where the IR has a rep the
    code holds a core type, and where it has a function's number it holds the instance's key.
-4. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
-   hands every function to today's passes and lowering.
+4. `compiler/core/glance.vl` reads all the code once for what the whole file depends on, such as which types
+   are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
+   hands every function to today's passes and lowering, one at a time.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
    the names and lines of a trap.
 
