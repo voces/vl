@@ -10,7 +10,6 @@
 // Run: node --test tests/node/
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import { runProgram } from "../../playground/src/playground.ts";
 import { initialLoad } from "../../playground/src/projects.ts";
@@ -18,6 +17,7 @@ import { SAMPLES } from "../../playground/src/samples.ts";
 import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { decodeHash, encodeSource } from "../../playground/src/share.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const same = (got: unknown, want: unknown, what: string): void => {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -34,8 +34,7 @@ test("run on load: a shared link runs, and its source is the entry buffer", { sk
   same([load.runOnLoad, load.sampleIndex], [true, 0], "runOnLoad, sampleIndex");
   const entry = load.files.find((f) => f.name === "main.vl")?.source;
   same(entry, src, "entry buffer");
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER))), {});
-  const checker = createWasmChecker(() => instance.exports as unknown as Exports);
+  const checker = checkerOf(new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER))));
   const r = await runProgram(entry!, checker, { execute: workerExecutor(sourceRunWorker) });
   same(r.logs, ["42"], "output");
 });

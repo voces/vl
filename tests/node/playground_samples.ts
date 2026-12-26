@@ -10,18 +10,18 @@
 // Run: node --test tests/node/
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createWasmChecker, type Exports, type WasmChecker } from "../../lsp/src/wasmChecker.ts";
+import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { runProgram, runProject } from "../../playground/src/playground.ts";
 import { sourceRunWorker } from "../../playground/nodeRunWorker.ts";
 import { workerExecutor } from "../../playground/src/sandbox.ts";
 import { SAMPLES } from "../../playground/src/samples.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const module = SEED_SKIP ? undefined : new WebAssembly.Module(new Uint8Array(readFileSync(COMPILER)));
 const seedChecker = (): WasmChecker => {
   if (!module) throw new Error(`no seed at ${COMPILER}`);
-  const instance = new WebAssembly.Instance(module, {});
-  return createWasmChecker(() => instance.exports as unknown as Exports);
+  return checkerOf(module);
 };
 
 // The sample whose purpose is a diagnostic; every other sample must run clean.
