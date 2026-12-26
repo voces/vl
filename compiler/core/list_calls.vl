@@ -40,10 +40,15 @@ export function listCall(
   if !takes(w, n, node, name, 1, 1) { return noValue() }
   const list = inVariable(w, v)
   const at = n.callArgs[0]
-  const g = w.run.expr(w, at, -1)
+  const wrong = w.faults.length
+  const own = w.run.innerAt(w, at)
+  if w.faults.length > wrong { return noValue() }
+  const g = if own == null { w.run.expr(w, at, -1) } else { noValue() }
   if g.ty == VOID { fault(w, at, { q: "novalue" }) }
-  if g.ty == NEVER || g.ty == VOID { return noValue() }
-  const f = inVariable(w, g)
+  if own == null && (g.ty == NEVER || g.ty == VOID) { return noValue() }
+  const value = if own == null { inVariable(w, g) } else { g }
+  // A function inside this one runs only here, so it is called as itself.
+  const f = (e: Value) => if own != null { w.run.callAgain(w, own, [at], [e], node) } else { w.run.call(w, value, [at], [e], node) }
   stillKnown(w, list, v.tick)
   if shapeOf(w.ts, readOf(w, v.ty)) == NOTHING {
     return unbuilt(
@@ -54,7 +59,7 @@ export function listCall(
   }
   w.b.node = node
   const since = w.tick
-  const out = if name == "map" { mapped(w, list, f, at, node, want) } else { filtered(w, list, f, at, node) }
+  const out = if name == "map" { mapped(w, list, f, at, node, want) } else { filtered(w, list, f, at) }
   // What one round writes is what the next one reads.
   restsOnWrites(w, list, since, node)
   return out
@@ -63,7 +68,7 @@ export function listCall(
 function mapped(
   w: Walk,
   list: Value,
-  f: Value,
+  f: (e: Value) => Value,
   at: i32,
   node: i32,
   want: i32,
@@ -83,7 +88,7 @@ function mapped(
   let ty = NEVER
   let part = NEVER
   forEach(w, list, "trap", (e, _k) => {
-    const r = w.run.call(w, f, [at], [e], node)
+    const r = f(e)
     if r.ty == VOID { fault(w, at, { q: "novalue" }) }
     if r.ty == NEVER || r.ty == VOID { return }
     if to < 0 && r.ty == NULL {
@@ -111,7 +116,12 @@ function mapped(
   return v
 }
 
-function filtered(w: Walk, list: Value, f: Value, at: i32, node: i32): Value {
+function filtered(
+  w: Walk,
+  list: Value,
+  f: (e: Value) => Value,
+  at: i32,
+): Value {
   const ty = listOf(w.ts, slotOf(w, list.ty), false)
   const out = local(w.b, ty)
   assign(
@@ -122,7 +132,7 @@ function filtered(w: Walk, list: Value, f: Value, at: i32, node: i32): Value {
   let known = false
   forEach(w, list, "skip", (e, _k) => {
     const x = inVariable(w, e)
-    const r = w.run.call(w, f, [at], [x], node)
+    const r = f(x)
     if r.ty == NEVER { return }
     if !isBool(w, r.ty) {
       fault(w, at, { q: "expected", to: BOOL, from: r.ty, name: "" })

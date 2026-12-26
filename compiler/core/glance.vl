@@ -30,16 +30,18 @@ import {
 } from "../ir"
 import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
 import { typeOf } from "./boxes"
-import { BOX_LOOK, Code } from "./code"
+import { BOX_LOOK, Code, KEY_HASH } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
-import { kindOf, ownOf } from "./fits"
+import { ownOf } from "./fits"
+import { readArgs, readWord } from "./map_views"
 import { Ask, askKey } from "./looks"
 import { PartOp } from "./parts"
 import { Instance } from "./record"
 import { close, open } from "./saved_code"
-import { typeKey } from "./shapes"
+import { shapeOf, structure, typeKey } from "./shapes"
 import { fieldsOf } from "./storage"
-import { I32, Types, intText } from "./table"
+import { BOOL, I32, STR, Types, intText, typeAt } from "./table"
+import { isNum } from "./values"
 
 // An equality of a value of type `a` with one of type `b`, the first in the code of `by`.
 export type Compare = {
@@ -53,17 +55,25 @@ export type Compare = {
 // A read or write of part `at` of a value of type `t`.
 export type Touch = { t: i32, at: i32, partOp: PartOp }
 
-// A variable of `by` holds a map or a set of type `t`.
+// A variable of `by` holds a map or a set of type `t`, or its code asks the hash of a `t`.
 export type MapUse = { t: i32, by: Instance }
+
+// A read of a map in the code of `by`: the types of what it takes, the map first, and of what it gives.
+export type MapRead = { read: Rhs, takes: i32[], gives: i32, by: Instance }
 
 export type Glance = {
   // The fields of the records that the code makes.
   fields: Set<string>,
   compares: Compare[],
   compared: Set<string>,
-  // The types of the maps and sets in its variables, each with the first function that has one.
+  // The types of the maps and sets in its variables, each with the first function that has one, and all types seen.
   maps: MapUse[],
   mapped: Set<i32>,
+  // The types of the keys whose hash it asks.
+  hashes: MapUse[],
+  hashed: Set<i32>,
+  reads: MapRead[],
+  read: Set<string>,
   // The tests of values in boxes by key: the value's type and what is asked. A type's number is no key, since
   // it differs between builds and so would the order.
   tests: Map<string, Ask>,
@@ -89,6 +99,10 @@ export function glanceAt(ts: Types, all: Instance[]): Glance {
     compared: Set(),
     maps: [],
     mapped: Set(),
+    hashes: [],
+    hashed: Set(),
+    reads: [],
+    read: Set(),
     tests: Map(),
     touched: Map(),
     cells: Map(),
@@ -109,17 +123,15 @@ export function glance(ts: Types, g: Glance, i: Instance) {
   const said = open(ts, c)
   for x in c.globals {
     const had = g.cells[x.key]
-    if had == null { g.cells[x.key] = { ty: x.ty, by: [i] } }
-    else if had.by[had.by.length - 1] !== i { had.by.push(i) }
+    if had == null {
+      g.cells[x.key] = { ty: x.ty, by: [i] }
+      mapsIn(ts, g, x.ty, i)
+    } else if had.by[had.by.length - 1] !== i {
+      had.by.push(i)
+    }
   }
   for name in c.numbers { g.stored.add(name) }
-  for v in c.vars {
-    if v.ty < 0 || g.mapped.has(v.ty) { continue }
-    const form = kindOf(ts, v.ty).form
-    if form != "map" && form != "set" { continue }
-    g.mapped.add(v.ty)
-    g.maps.push({ t: v.ty, by: i })
-  }
+  for v in c.vars { mapsIn(ts, g, v.ty, i) }
   for n in c.stmts {
     if n is SSetField { touch(g, c, n.sfV, n.sfIx, "write") }
     if n is SListSet { touch(g, c, n.lsV, 0, "setAt") }
@@ -147,6 +159,15 @@ export function glance(ts: Types, g: Glance, i: Instance) {
       g.deletes = true
     }
     if r is RValEq { compare(ts, g, i, r) }
+    if r is RRawOp
+      && r.rwOp == "call"
+      && r.rwHeap == KEY_HASH
+      && !isKeyLeaf(r.rwImm)
+      && !g.hashed.has(r.rwImm) {
+      g.hashed.add(r.rwImm)
+      g.hashes.push({ t: r.rwImm, by: i })
+    }
+    if n is SLet { readIn(g, i, r, c.vars[n.lDst].ty) }
     touchIn(g, c, r)
   }
   close(ts, c, said)
@@ -158,7 +179,9 @@ export function glance(ts: Types, g: Glance, i: Instance) {
 // never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
 export type Mode = { keys: boolean, strict: boolean }
 
-function modeOf(at: i32): Mode {
+export const KEYS: Mode = { keys: true, strict: false }
+
+export function modeOf(at: i32): Mode {
   return { keys: at == -2 || at == -4, strict: at < -2 }
 }
 
@@ -167,22 +190,65 @@ function nameOf(m: Mode): string {
     + (if m.strict { "=== " } else { "== " })
 }
 
-// The function that does compare `r` of an `a` with a `b`, as calls name it.
-export function equalKey(ts: Types, r: RValEq, a: i32, b: i32): string {
-  return nameOf(modeOf(r.veAt))
+// The function that compares an `a` with a `b` as `how` says, as calls name it.
+export function equalKey(ts: Types, a: i32, b: i32, how: Mode): string {
+  return nameOf(how)
     + typeKey(ts, ownOf(ts, a))
     + ","
     + typeKey(ts, ownOf(ts, b))
 }
 
+// The function that says whether two keys of type `t` are one key of a map.
+export function sameKey(ts: Types, t: i32): string {
+  return equalKey(ts, t, t, KEYS)
+}
+
+// The function that gives the hash of a `t` as a map's key.
+export function hashKey(ts: Types, t: i32): string {
+  return "key hash " + typeKey(ts, ownOf(ts, t))
+}
+
+// Whether the code generator has the hash and the compare of keys of type `t`, a shape.
+export function isKeyLeaf(t: i32): boolean {
+  return t == STR || t == BOOL || isNum(t)
+}
+
 function compare(ts: Types, g: Glance, i: Instance, r: RValEq) {
-  const side = (o: Opnd) => if o is OVar { i.code.vars[o.ov].ty } else { I32 }
-  const a = side(r.veL)
-  const b = side(r.veR)
-  const key = equalKey(ts, r, a, b)
+  const at = typesOf(i.code, [r.veL, r.veR])
+  const how = modeOf(r.veAt)
+  const key = equalKey(ts, at[0], at[1], how)
   if g.compared.has(key) { return }
   g.compared.add(key)
-  g.compares.push({ key, a, b, how: modeOf(r.veAt), by: i })
+  g.compares.push({ key, a: at[0], b: at[1], how, by: i })
+}
+
+// ── maps ────────────────────────────────────────────────────────────────────
+
+// Notes the maps and sets that a value of type `t` holds, or is.
+function mapsIn(ts: Types, g: Glance, t: i32, by: Instance) {
+  if t < 0 || g.mapped.has(t) { return }
+  g.mapped.add(t)
+  const n = typeAt(ts, structure(ts, shapeOf(ts, t)))
+  if n.form == "map" || n.form == "set" { g.maps.push({ t, by }) }
+  for k in n.kids { mapsIn(ts, g, k, by) }
+}
+
+// Notes `r`, which gives a `gives`, where it reads a map.
+function readIn(g: Glance, i: Instance, r: Rhs, gives: i32) {
+  const args = readArgs(r)
+  if args.length == 0 { return }
+  const takes = typesOf(i.code, args)
+  const key = readWord(r)
+    + " "
+    + takes.concat([gives]).map((t) => intText(t)).join(",")
+  if g.read.has(key) { return }
+  g.read.add(key)
+  g.reads.push({ read: r, takes, gives, by: i })
+}
+
+// The types of operands `os` in code `c`.
+export function typesOf(c: Code, os: Opnd[]): i32[] {
+  return os.map((o) => if o is OVar { c.vars[o.ov].ty } else { I32 })
 }
 
 // ── parts ───────────────────────────────────────────────────────────────────

@@ -996,12 +996,11 @@ it(
 it(
   "names what it does not follow where no write since the test could have reached the part",
   () => {
-    // A call of a function with a type parameter, and a function made under the test that reads the
-    // part.
+    // A call of a function with a type parameter, and a function made under the test that is
+    // put in a list.
     for src in [
       "function id<T>(x: T): T { return x }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return -1 }\n  const k = id(1)\n  return xs[0] + k\n}\nprint(f([5, null]))",
-      "const xs: (i32 | null)[] = [1, 2, null]\nif xs[0] != null {\n  const f = () => xs[0] + 1\n  print(f())\n}",
-      "function f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    const g = () => {\n      xs[0] += 1\n      return 1\n    }\n    return g()\n  }\n  return 0\n}\nprint(f([1]))",
+      "const xs: (i32 | null)[] = [1, 2, null]\nif xs[0] != null {\n  const f = () => xs[0] + 1\n  const fs = [f]\n  print(fs[0]())\n}",
     ] {
       expect(wrong(src)).toEqual(
         "not built yet: what a test showed of a part, past this code",
@@ -1023,6 +1022,7 @@ it("says what a write of null left in an element", () => {
   for src in [
     "function f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return -1 }\n  xs[0] = null\n  return xs[0] + 1\n}\nprint(f([5, null]))",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null {\n  const f = () => {\n    xs[0] = null\n    return xs[0] + 1\n  }\n  print(f())\n}",
+    "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] == null {\n  const f = () => xs[0] + 1\n  print(f())\n}",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] == null {\n  ss.push(\"b\")\n  print(xs[0] + 1)\n}",
   ] {
     expect(wrong(src)).toEqual("operator '+' is not defined for null and i32")
@@ -1596,7 +1596,7 @@ it(
 
 it("leaves a mistake as it is where the test does not help the read", () => {
   // A test that has closed, one that showed null, a function read later that is handed the list or the
-  // record, a function that has a list of that name itself, and one made where the test showed null.
+  // record, and a function that has a list of that name itself.
   for src in [
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null { print(1) }\nss.push(\"b\")\nprint(xs[0] + 1)",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[2] != null { print(2) }\nif xs[0] != null {\n  ss.push(\"b\")\n  print(xs[2] + 1)\n}",
@@ -1605,7 +1605,6 @@ it("leaves a mistake as it is where the test does not help the read", () => {
     "type O = { k: i32 | null }\nfunction touch<T>(self: O, v: T): i32 { self.k = null\n  return 0 }\nfunction f(o: O): i32 {\n  if o.k == null { return 0 }\n  o.touch(3)\n  return o.k + 1\n}\nprint(f({ k: 1 }))",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null {\n  const f = (xs: (i32 | null)[]) => xs[0] + 1\n  print(f([null]))\n}",
     "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] != null {\n  const f = () => {\n    const xs: (i32 | null)[] = [null]\n    return xs[0] + 1\n  }\n  print(f())\n}",
-    "const xs: (i32 | null)[] = [1, 2, null]\nconst ss: string[] = [\"a\"]\nif xs[0] == null {\n  const f = () => xs[0] + 1\n  print(f())\n}",
   ] {
     expect(wrong(src)).toEqual(
       "operator '+' is not defined for i32 | null and i32",
@@ -1953,6 +1952,221 @@ it(
     )
     expect(wrong(ring(["function k(r: R) { r.a = null }"]).join("\n"))).toEqual(
       "operator '+' is not defined for i32 | null and i32",
+    )
+  },
+)
+
+it(
+  "knows in a function called behind a test what the test showed of the parts it reads",
+  () => {
+    expect(
+      prints(
+        "handed-parts",
+        [
+          "type O = { v: i32 | null, w: { s: string | i32 } }",
+          "function mk(n: i32): O { return { v: n, w: { s: \"abc\" } } }",
+          "const o = mk(3)",
+          "if o.v != null {",
+          "  const g = (): i32 => o.v + 1",
+          "  print(g())",
+          "  o.v = 9",
+          "  print(g())",
+          "}",
+          "function f(p: O): i32 {",
+          "  if p.v != null && p.w.s is string {",
+          "    const g = (k: i32): i32 => p.v + k + p.w.s.length",
+          "    return g(1) + g(2)",
+          "  }",
+          "  return 0",
+          "}",
+          "print(f(o))",
+          "const xs: (i32 | null)[] = [5, null]",
+          "if xs[0] != null {",
+          "  const h = (): i32 => xs[0] + 2",
+          "  print(h())",
+          "}",
+          "let gl: i32 | string = 4",
+          "function set(s: i32 | string) { gl = s }",
+          "if gl is i32 {",
+          "  const c = (): i32 => gl * 2",
+          "  print(c())",
+          "}",
+          "const m = Map<string, i32>()",
+          "m[\"a\"] = 7",
+          "if m[\"a\"] != null {",
+          "  const e = (): i32 => m[\"a\"] * 2",
+          "  print(e())",
+          "}",
+          "function outer(p: O): i32 {",
+          "  if p.v != null {",
+          "    const inner = (): i32 => p.v * 10",
+          "    const mid = (): i32 => inner() + p.v",
+          "    return mid()",
+          "  }",
+          "  return -1",
+          "}",
+          "print(outer(o))",
+          "const k: i32 | string = if o.v == 9 { \"nine\" } else { 1 }",
+          "if k is string {",
+          "  const l = (): string => k + \"!\"",
+          "  const fs = [l]",
+          "  print(fs[0]())",
+          "  print([1, 2].map((x) => k.length + x)[1])",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "4 10 27 7 8 14 99 nine! 6",
+    )
+  },
+)
+
+it(
+  "ends what a test showed of a part at a write before the function runs",
+  () => {
+    const o = "type O = { v: i32 | null }\nconst o: O = { v: 1 }\n"
+    const clear = "function clear() { o.v = null }\n"
+    expect(
+      wrong(
+        o
+          + clear
+          + "if o.v != null {\n  const g = (): i32 => { clear(); return o.v + 1 }\n  print(g())\n}",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code",
+    )
+    expect(
+      wrong(
+        o
+          + "if o.v != null {\n  const g = (): i32 => o.v + 1\n  o.v = null\n  print(g())\n}",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code",
+    )
+    expect(
+      wrong(
+        o
+          + clear
+          + "function f(p: O): () => i32 {\n  if p.v != null { return (): i32 => p.v + 1 }\n  return (): i32 => 0\n}\nprint(f(o)())",
+      ),
+    ).toEqual(
+      "not built yet: what a test showed of a part, past this code",
+    )
+    expect(
+      wrong(
+        "let g: i32 | string = 4\nfunction set() { g = \"s\" }\nif g is i32 {\n  const c = (): i32 => { const r = g * 2; set(); return r }\n  print(c())\n  print(c())\n}",
+      ),
+    ).toEqual(
+      "operator '*' is not defined for i32 | string and i32",
+    )
+  },
+)
+
+it(
+  "shows a part by a chain that finds it, by a guard function and by an assignment",
+  () => {
+    expect(
+      prints(
+        "nulls-chains-guards",
+        [
+          "type P = { x: i32 }",
+          "type I = { y: i32 | \"q\" | \"abc\" }",
+          "type A = { k: \"a\", v: i32 }",
+          "type B = { k: \"b\", s: string }",
+          "type D = { in: I | null }",
+          "type C = { d: D | null }",
+          "function present(self: P | null) { return self != null }",
+          "function gone(p: P | null) { return !(p != null) }",
+          "function isP(p: P | string | null) { return p is P }",
+          "function f(x: I | null): i32 {",
+          "  if x?.y is i32 { return x.y + 1 }",
+          "  return if x?.y == \"q\" { x.y.length } else { 0 }",
+          "}",
+          "print(f({ y: 4 }))",
+          "print(f({ y: \"q\" }))",
+          "print(f(null))",
+          "function k(x: A | B | null): i32 {",
+          "  if x?.k == \"a\" { return x.v }",
+          "  if x?.k != \"b\" { return -1 }",
+          "  return 2",
+          "}",
+          "print(k({ k: \"a\", v: 9 }))",
+          "print(k({ k: \"b\", s: \"z\" }))",
+          "print(k(null))",
+          "function deep(c: C | null): i32 {",
+          "  if c?.d?.in?.y is i32 { return c.d.in.y }",
+          "  if c?.d?.in == null { return -1 }",
+          "  const y = c.d.in.y",
+          "  return if y is i32 { 0 } else { y.length }",
+          "}",
+          "print(deep({ d: { in: { y: 3 } } }))",
+          "print(deep({ d: { in: { y: \"abc\" } } }))",
+          "print(deep({ d: { in: null } }))",
+          "print(deep({ d: null }))",
+          "print(deep(null))",
+          "function g(p: P | null): i32 {",
+          "  if gone(p) { return -1 }",
+          "  return p.x",
+          "}",
+          "print(g({ x: 5 }))",
+          "print(g(null))",
+          "function h(p: P | string | null): i32 {",
+          "  if !isP(p) { return -1 }",
+          "  return if p == null { 0 } else { 1 }",
+          "}",
+          "print(h({ x: 5 }))",
+          "print(h(\"s\"))",
+          "function a(n: i32) {",
+          "  let c: C = { d: null }",
+          "  if (c.d = if n > 0 { { in: null } } else { null }) != null { print(c.d.in == null) } else { print(c.d == null) }",
+          "}",
+          "a(0)",
+          "a(1)",
+        ],
+      ),
+    ).toEqual(
+      "5 1 0 9 2 -1 3 3 -1 -1 -1 5 -1 1 -1 true true",
+    )
+  },
+)
+
+it(
+  "shows nothing by a chain that finds null, or by a call that is no test of the part as it is",
+  () => {
+    expect(
+      wrong(
+        "type P = { x: i32 }\nfunction present(self: P | null, q: P | null) { return self != null }\nfunction f(p: P | null) {\n  let v = p\n  if present(v, (v = null)) { print(v.x) }\n}\nf({ x: 1 })",
+      ),
+    ).toEqual(
+      "no field 'x' on null",
+    )
+    expect(
+      wrong(
+        "type P = { x: i32 }\nfunction maybeP(self: P | null) {\n  if self == null { return true }\n  return self != null\n}\nfunction f(v: P | null) { if maybeP(v) { print(v.x) } }\nf(null)",
+      ),
+    ).toEqual(
+      "no field 'x' on null",
+    )
+    expect(
+      wrong(
+        "type P = { x: i32 }\ntype B = { p: P | null }\nfunction clear(b: B, p: P | null) { b.p = null; return p != null }\nfunction f(b: B) { if clear(b, b.p) { print(b.p.x) } }\nf({ p: { x: 1 } })",
+      ),
+    ).toEqual(
+      "no field 'x' on null",
+    )
+    expect(
+      wrong(
+        "type I = { y: i32 | null }\nfunction f(x: I | null): i32 {\n  if x?.y == null { return x.y }\n  return 0\n}\nprint(f(null))",
+      ),
+    ).toEqual(
+      "no field 'y' on null",
+    )
+    expect(
+      wrong(
+        "type I = { y: i32 | null }\nfunction f(x: I | null): i32 {\n  if !(x?.y is i32) { return x.y ?? 0 }\n  return x.y\n}\nprint(f(null))",
+      ),
+    ).toEqual(
+      "no field 'y' on null",
     )
   },
 )

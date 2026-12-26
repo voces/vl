@@ -25,22 +25,22 @@ import {
 import { knownAs, ownOf, widens } from "./fits"
 import {
   builtAt,
+  checkedAt,
   cutTo,
-  elementAt,
   heldIn,
   inOrder,
   inside,
   intoSlot,
   isHeld,
-  lengthOf,
+  isLists,
   listNode,
-  load,
   madeElement,
   named,
   partExact,
   partMade,
   partsIn,
   readOf,
+  sizeAt,
   slotOf,
   smallRange,
 } from "./lists"
@@ -304,7 +304,7 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
       known = false
       continue
     }
-    if n is Spread && listNode(w, v.ty) == null {
+    if n is Spread && listNode(w, v.ty) == null && !isLists(w, v.ty) {
       fault(w, n.spdArg, { q: "spread", on: v.ty })
       known = false
       continue
@@ -365,7 +365,9 @@ function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
 
 // Whether list type `t` is stored as a new list with elements stored at `slot` is.
 export function isLike(w: Walk, t: i32, slot: i32): boolean {
-  return !isHeld(w, t) && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
+  return !isHeld(w, t)
+    && !isLists(w, t)
+    && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
 }
 
 // The list of type `ty` that holds `p`, each value as `give` puts it in, with its node. Unless it must be
@@ -479,29 +481,25 @@ export function forEach(
   const k = local(w.b, I32)
   const most = local(w.b, I32)
   assign(w.b, k, imm(I32, 0))
-  assign(w.b, most, lengthOf(w, list.op))
+  assign(w.b, most, sizeAt(w, list.ty, list.op))
   const out = newLabel(w.b)
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), ovOf(most)] })
+  const checked = isLists(w, list.ty) || cut == "trap" && !isHeld(w, list.ty)
+  const at = () => if checked { checkedAt(w, list.ty, list.op, ovOf(k)) } else { inside(w, list.ty, list.op, ovOf(k), false) }
   leaveUnless(w.b, go, out)
   if cut == "skip" {
     const rest = let_(
       w.b,
       BOOL,
-      { poOp: "lt", poArgs: [ovOf(k), lengthOf(w, list.op)] },
+      { poOp: "lt", poArgs: [ovOf(k), sizeAt(w, list.ty, list.op)] },
     )
     const one = openBody(w.b)
-    each(inside(w, list.ty, list.op, ovOf(k), false), ovOf(k))
+    each(at(), ovOf(k))
     stmt(w.b, sIf(rest, closeBody(w.b, one), [], -1, false))
   } else {
-    if cut == "trap" && !isHeld(w, list.ty) {
-      stmt(w.b, { bcV: list.op, bcIx: ovOf(k) })
-    }
-    each(
-      if cut == "trap" && !isHeld(w, list.ty) { elementAt(w, list.ty, load(list.op, ovOf(k))) } else { inside(w, list.ty, list.op, ovOf(k), false) },
-      ovOf(k),
-    )
+    each(at(), ovOf(k))
   }
   stepOn(w.b, k, imm(I32, 1))
   branch(w.b, again)

@@ -136,7 +136,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- A union of which one member is a union with its own `toString` is refused in a string.
+- A union of which one member is a union with its own `toString` is refused in a string. So is one with
+  the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
 - A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
 - A new list or record beside `??` takes the type of the way before it, also where it doesn't fit there.
