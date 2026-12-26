@@ -145,6 +145,12 @@ The function is exhaustive over the valtype kinds, so a new rep is classified be
 cross. A scalar type at a reference valtype is a compiler defect: an internal error naming the
 [`rep`](rep/README.md) invariant, not a program refusal.
 
+The new core's function is `kindOf` in `compiler/core/abi.vl`. It stores more types as references,
+where the engine can't tell a value of `"a" | "b"` from one of `"a" | "b" | "c"`. So a choice of
+literals and a function value are kind 9 there, each with its type's own domain key, and a function
+value crosses back into a position of its type. `boolean | null` and `1 | null` are kind 8, and one
+literal string (`"a"`) is kind 6.
+
 `vl-abi` and `emit_dts.vl` both read this function, so an inferred `boolean` result is a
 `boolean` in both; neither reads an annotation's spelling.
 
