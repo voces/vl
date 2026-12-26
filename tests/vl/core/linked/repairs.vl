@@ -1,0 +1,62 @@
+// The facts that `vl check --fix` repairs a mistake from.
+
+import { expect, it } from "std:test"
+import { compileCore } from "../../../../compiler/core/program"
+import { forgetTexts, sourcesOf } from "../../support/core_program"
+
+// The repair of each mistake in `src`: its code and the facts that `--fix` reads.
+function repairs(src: string): string {
+  forgetTexts()
+  const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
+  return r.wrong
+    .map((w) => {
+      const f = w.fix
+      return if f == null { "-" } else { [f.code].concat(f.fields.map((x) => x[0] + "=" + x[1])).join(" ") }
+    })
+    .join("; ")
+}
+
+it(
+  "puts a `return` before the last call of each function on the way to a value that is missing",
+  () => {
+    const two = "function a(x: i32): i32 { return x - 1 }\nfunction b(x: i32) { a(x) }\nfunction c(x: i32) { b(x) }\n"
+    const both = "void-callee-missing-return mod=0 line=3 col=21 mod=0 line=2 col=21"
+    for use in [
+      "const n: i32 = c(3)", "print(c(3))", "print(-c(3))", "print(c(3) + 1)",
+      "print(c(3) ?? 0)",
+    ] {
+      expect(repairs(two + use)).toEqual(both)
+    }
+    // Nothing says what this one would give.
+    expect(repairs("function e(x: i32) { print(x) }\nconst n: i32 = e(3)")).toEqual(
+      "-",
+    )
+  },
+)
+
+it("names the arguments after a name by the parameters that are left", () => {
+  const f = "function f(a: i32, b: i32, c: i32): i32 { return a + b + c }\n"
+  expect(repairs(f + "print(f(1, c: 2, 3))")).toEqual(
+    "named-arg-out-of-position name=b line=2 col=17",
+  )
+})
+
+it(
+  "writes a variable's type only where what it begins with can be held at it",
+  () => {
+    const src = (inner: string) => inner
+      + "\nfunction r(n: i32): string { return \"x\" }\nlet k = inner\nk = r\nk(1)"
+    expect(repairs(src("function inner<U>(u: U): string { return \"y\" }"))).toEqual(
+      "generic-binding-concrete-write annot=(i32) => string line=3 col=5",
+    )
+    expect(repairs(src("function inner<U>(u: U) { print(u) }"))).toEqual("-")
+    // A function above the variable writes it.
+    expect(
+      repairs(
+        "function inner<U>(u: U) { print(u) }\nfunction q(n: i32) { print(n) }\nfunction set() { k = q }\nlet k = inner\nset()\nk(1)",
+      ),
+    ).toEqual(
+      "generic-binding-concrete-write annot=(i32) => void line=4 col=5",
+    )
+  },
+)
