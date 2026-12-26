@@ -95,6 +95,7 @@ import {
   ikSlotArgs,
   setPinApply,
   setPinHolds,
+  setPinMoves,
 } from "./check_elab_cap"
 import {
   setPinAny,
@@ -2394,7 +2395,8 @@ export function placeSigSetCallRows() {
   }
   // The tag decision's reach of each container slot, where some set could be decided.
   fnTagBindSetReset()
-  if fnTagSetIds().length > 0 {
+  const decides = fnTagSetIds().length > 0
+  if decides {
     for t, ms in placeSigDecisionReach() { fnTagSlotReachNote(t, ms) }
     for t, js in placeSigDecisionJoins() { fnTagSlotJoinNote(t, js) }
     for t, cs in placeSigDecisionCallSets() {
@@ -2404,9 +2406,12 @@ export function placeSigSetCallRows() {
       }
     }
   }
-  if calls.length == 0 && fnTagSetIds().length == 0 { return 0 }
-  psTemplate = false
-  psBuild()
+  if calls.length == 0 && !decides { return 0 }
+  // The reach built the sets, and what is noted above is no input of theirs.
+  if !decides {
+    psTemplate = false
+    psBuild()
+  }
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -2455,6 +2460,7 @@ export function placeSigJudgeSets(): i32 {
   const lits: i32[] = []
   const litPaths: string[] = []
   const litSets: i32[][] = []
+  const litAt: Map<i32, i32[]> = Map()
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -2490,13 +2496,13 @@ export function placeSigJudgeSets(): i32 {
         const ol: i32[] = []
         const op: string[] = []
         const os: i32[][] = []
-        const reach = psPinReaching(c, ms, ol, op, os)
+        const reach = psPinReaching(c, ms, ol, op, os, Map())
         if reach.aliased { setPinMarkWritten(cx) }
         // Or where the callee's pin widened the set the pass typed it at.
         if reach.aliased || widened || missing && reach.openWrite {
           let k = 0
           while k < ol.length {
-            psLitPinAdd(ol[k], op[k], os[k], lits, litPaths, litSets)
+            psLitPinAdd(ol[k], op[k], os[k], lits, litPaths, litSets, litAt)
             k = k + 1
           }
         }
@@ -2508,7 +2514,7 @@ export function placeSigJudgeSets(): i32 {
   // Each container whose slot a pinned callee reads is stored, at that slot's path, at the union
   // of the sets its reads are called at, and so is every container sharing a place with it, since
   // that place has one type: every alias of one container writes one set.
-  psPinShared(lits, litPaths, litSets)
+  psPinShared(lits, litPaths, litSets, litAt)
   let li = 0
   while li < lits.length {
     // A container whose type a declaration writes is stored at that type; a nested or multi-slot
@@ -2516,7 +2522,8 @@ export function placeSigJudgeSets(): i32 {
     const deep = (psNested[lits[li]] ?? false) || !psOneSlot(litPaths[li])
     if !(psWrittenTy[lits[li]] ?? false)
       && !(deep && setPinWidenedAt(lits[li])) {
-      if setPinPutAt(lits[li], litPaths[li], litSets[li]) {
+      if setPinPutAt(lits[li], litPaths[li], litSets[li])
+        && setPinMoves(litPaths[li], psExprTy(lits[li])) {
         wrote = wrote + 1
         psMovedAt = lits[li]
       }
@@ -2804,6 +2811,7 @@ function psPinReaching(
   lits: i32[],
   litPaths: string[],
   litSets: i32[][],
+  litAt: Map<i32, i32[]>,
 ): PsPinReach {
   let written = false
   let open = false
@@ -2838,7 +2846,7 @@ function psPinReaching(
       todoPath.push("")
       if path != "" {
         for o in psObjsAt[x] ?? [] {
-          psLitPinAdd(o, path, ms, lits, litPaths, litSets)
+          psLitPinAdd(o, path, ms, lits, litPaths, litSets, litAt)
           if psObjWritten[o] ?? false { written = true }
         }
       }
@@ -2931,7 +2939,12 @@ function psWrittenTyBuild() {
 
 // Gives each container that shares a place with a pinned one the pins of every container in its
 // class, the classes joined over every place's set.
-function psPinShared(lits: i32[], litPaths: string[], litSets: i32[][]) {
+function psPinShared(
+  lits: i32[],
+  litPaths: string[],
+  litSets: i32[][],
+  litAt: Map<i32, i32[]>,
+) {
   if lits.length == 0 { return 0 }
   const up: Map<i32, i32> = Map()
   const objs: i32[] = []
@@ -2954,7 +2967,7 @@ function psPinShared(lits: i32[], litPaths: string[], litSets: i32[][]) {
     const r = psUfFind(up, lits[i])
     for o in objs {
       if o != lits[i] && psUfFind(up, o) == r {
-        psLitPinAdd(o, litPaths[i], litSets[i], lits, litPaths, litSets)
+        psLitPinAdd(o, litPaths[i], litSets[i], lits, litPaths, litSets, litAt)
       }
     }
     i = i + 1
@@ -2966,7 +2979,15 @@ function psPinShared(lits: i32[], litPaths: string[], litSets: i32[][]) {
     let j = 0
     while j < lits.length {
       if j != i && litPaths[j] == litPaths[i] && psUfFind(up, lits[j]) == r {
-        psLitPinAdd(lits[i], litPaths[j], litSets[j], lits, litPaths, litSets)
+        psLitPinAdd(
+          lits[i],
+          litPaths[j],
+          litSets[j],
+          lits,
+          litPaths,
+          litSets,
+          litAt,
+        )
       }
       j = j + 1
     }
@@ -2988,6 +3009,8 @@ function psUfJoin(up: Map<i32, i32>, a: i32, b: i32) {
   return 0
 }
 
+// Adds members `ms` to the pin of literal `o` at slot path `path`. `litAt` holds each literal's
+// rows in the three lists.
 function psLitPinAdd(
   o: i32,
   path: string,
@@ -2995,12 +3018,16 @@ function psLitPinAdd(
   lits: i32[],
   litPaths: string[],
   litSets: i32[][],
+  litAt: Map<i32, i32[]>,
 ) {
-  let at = 0
-  while at < lits.length && (lits[at] != o || litPaths[at] != path) {
-    at = at + 1
+  let at = -1
+  const rows = litAt[o] ?? []
+  for r in rows {
+    if at < 0 && litPaths[r] == path { at = r }
   }
-  if at >= lits.length {
+  if at < 0 {
+    rows.push(lits.length)
+    litAt[o] = rows
     lits.push(o)
     litPaths.push(path)
     litSets.push(ms.slice(0, ms.length))

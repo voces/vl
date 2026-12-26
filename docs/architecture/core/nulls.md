@@ -142,6 +142,15 @@ the reads in a function made under the test (`Run.shown`), but for a name that t
 declares and a part that it assigns. `values.vl:fault` then says the name for a mistake at such a read or at the
 expression it is an operand of.
 
+A `const` of a block in a function that a record literal begins is a record that its name alone reaches, where
+every identifier of that name in the block is the object of a read or a write of one of the literal's fields,
+outside any function made there (`nulls.vl:notesAlone`, `Walk.alone`). A method call, a spread, an argument, a
+store and a test of the whole record are other mentions. No other value holds such a record. A part that is one
+of its fields says so (`Spot.own`, from `fieldSpot`), and a write to it is counted under a name of its own
+(`ownStep`) in place of the field's name: only a write through the name ends a fact about it (`wroteField`),
+that write ends nothing else and no caller hears of it, and no call ends it (`Fact.own`, read by `stands`). A
+fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`.
+
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -160,7 +169,7 @@ field may change before the call.
 
 - Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
   variable, `partHolds` at a write to a field or to an element at a written index.
-- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `bump` at a field write,
+- Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `wroteField` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
@@ -180,7 +189,9 @@ field may change before the call.
 - A read at a type that a write since the test has made wrong: the fact is void by the count of
   writes, with no list of places that end it.
 - A read of a field or a shared variable at a type that a call or a write through another name
-  has made wrong: the fact is void by the count of calls and of writes to a field of that name.
+  has made wrong: the fact is void by the count of calls and of writes to a field of that name. A field of
+  a record that its name alone reaches has a name that only writes through it are counted under, and is
+  told that no call reaches it by `notesAlone` alone.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
   the methods that write.
@@ -193,6 +204,10 @@ print, or their refusal.
 
 ## Gaps
 
+- A record that its name alone reaches is found by the spelling of the name in its block, so the
+  mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
+  only: not a `let` that nothing assigns, a record that a call or an `if` gives, a list, or the record inside
+  `{ a: { f: 4 } }`. A block that gives a value (`exprs.vl:armOf`) notes none.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call that the
   walk reads later whose function does write the part. Inside a function made under a test, the

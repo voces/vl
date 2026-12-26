@@ -93,9 +93,10 @@ A choice between string literals is a `string` that remembers which ones it is, 
 goes to a place of those. Beside a value of a type that has them all, it takes that type
 (`exprs.vl:wordsOf`, `Value.words`).
 
-A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants and
+A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
-(`exprs.vl:choice`, `joints.vl:isWritten`).
+(`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
+literals as the one number that it is alone (`joints.vl:goesAsOne`).
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
