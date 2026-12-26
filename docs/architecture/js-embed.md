@@ -161,7 +161,7 @@ That is one plan, `hostHelpersPlan` in `compiler/emit_abi_kind.vl`. It holds the
 signatures, bodies), and every wiring site of the export, function, code and name sections loops
 over it.
 
-The `__vl_*__` export names are reserved (spec M5.3 reserves every `__name__` spelling). The
+The `__vl_*__` export names are reserved (spec M5.3b reserves every `__name__` spelling). The
 checker refuses a public export so spelled, whether it is a declared export or the entry module's
 re-export alias. The loader names the deferred start export with a name absent from the module's
 exports. The helpers are:

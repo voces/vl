@@ -111,7 +111,7 @@ test("parse-replay: a slice of the compiler's own graph checks the same after a 
     name: "compiler",
     key: `${ROOT}/compiler/replay_slice.vl`,
     entry: `import { lintReset } from "./lint"
-import { jwSetGenTokStart } from "./check_sym_occ"
+import { jwSetGenTokStart } from "./check_findings"
 import { parseReplaySet } from "./parse_bank"
 import { fmtSetSource } from "./format"
 import { optPipeStart } from "./opt_pipe"

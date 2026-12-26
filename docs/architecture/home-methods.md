@@ -51,7 +51,7 @@ program it checks.
 - **Readers.** `compiler/check_member_call.vl:ufcsCalleeOf` through `typeBoundNameIn` (the method
   rung); for a number, `compiler/check_getter_effects.vl:homeIntrinsicOf`, which answers the
   numeric intrinsic `std:math` exports when it takes the receiver as its first operand (the
-  receiver table's row for it, `compiler/std_exports.vl:stdRecvRowOf`), and the member call is
+  receiver table's row for it, `compiler/check_builtin_names.vl:intrinsicRecvRow`), and the member call is
   lowered into that intrinsic's plain call, so every later reader, the emitter's included, reads
   an intrinsic call (the target is a lowering that mints the call per instance; today's in-place
   rewrite is under Status and gaps); `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung

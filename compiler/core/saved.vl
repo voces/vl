@@ -3,6 +3,7 @@
 // files that this compiler wrote; one that names a place of another text gives null, and the module is
 // walked.
 
+import { guardText } from "./nulls"
 import {
   Asked,
   AskedBound,
@@ -26,6 +27,7 @@ import {
   Finding,
   FindingQ,
   Lack,
+  Said,
 } from "./asked"
 import {
   In,
@@ -39,6 +41,7 @@ import {
   getType,
   getTypes,
   isInner,
+  isInnerName,
   newOut,
   opened,
   putBool,
@@ -49,7 +52,7 @@ import {
   putType,
   putTypes,
 } from "./bytes_io"
-import { digestOfText } from "./digest"
+import { digestOf, digestOfText } from "./digest"
 import { bodyBytes, nodesOf } from "./saved_code"
 import {
   About,
@@ -69,8 +72,9 @@ import {
   newInstance,
   newModule,
 } from "./record"
-import { Types } from "./table"
+import { NEVER, Types } from "./table"
 import { Run } from "./values"
+import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
 
 // ── places ──────────────────────────────────────────────────────────────────
@@ -412,10 +416,11 @@ export function isGuest(ts: Types, i: Instance, key: string): boolean {
     .some((t) => holdsOwn(ts, t, key))
 }
 
-// Whether something that `asks` are about can be found only in the build that asked: a function inside
-// another, or an instance that knows one, unless it is one of `group`, which are saved together.
+// Whether something that `asks` of module `m` are about can be found only in the build that asked: a function
+// inside one of `m`, or an instance that knows one, unless it is one of `group`, which are saved together.
 function isLone(
-  ts: Types,
+  run: Run,
+  m: Module,
   asks: Map<string, Ask>,
   group: Map<string, Instance>,
 ): boolean {
@@ -423,11 +428,43 @@ function isLone(
     const p = q.whom
     if p != null
       && !group.has(p.key)
-      && (p.name.includes("/") || !holdsNoInner(ts, p.params.concat(p.args))) {
+      && (p.home == m.key && p.name.includes("/")
+        || p.params.concat(p.args).some((t) => t >= 0 && knowsOwn(run, t, m.key))) {
       return true
     }
   }
   return false
+}
+
+// Whether type `t` has a part that is a function inside another which only the walk of module `key` made.
+function knowsOwn(run: Run, t: i32, key: string): boolean {
+  const n = run.ts.nodes[t]
+  return n.form == "known"
+    && isInnerName(n.name)
+    && !makersOf(run, n.name).some((x) => x != key)
+    || n.kids.some((k) => k >= 0 && knowsOwn(run, k, key))
+}
+
+// The modules whose walks made `name`, a function inside another or a variable that such share.
+function makersOf(run: Run, name: string): string[] {
+  return run.makers[name] ?? [""]
+}
+
+// Writes what the types show of the places in `all`, with the place of each by `node`.
+function putSaid(o: Out, all: Said[], node: (at: i32) => void) {
+  putCount(o.b, all.length)
+  for s in all {
+    const f = s.what
+    node(s.node)
+    putBool(o.b, s.holds)
+    putText(o, f.q)
+    putType(o, f.on)
+    node(f.of)
+    putText(o, f.name)
+    putBool(o.b, f.narrowed)
+    node(f.nul)
+    putCount(o.b, f.count)
+  }
 }
 
 // Writes `i`, one of `group` or one that can be told alone.
@@ -444,7 +481,9 @@ function putInstance(
     putCount(b, if at < 0 { 0 } else { at / COPY })
     node(if at < 0 { at } else { at % COPY })
   }
-  if isLone(run.ts, i.asks, group) { o.why = "a function inside another" }
+  if isLone(run, run.modules[o.home] ?? m, i.asks, group) {
+    o.why = "a function inside another"
+  }
   putText(o, i.key)
   putText(o, i.name)
   const stands = i.stands
@@ -465,6 +504,7 @@ function putInstance(
     putBool(b, x)
   }
   putText(o, i.ring)
+  putText(o, guardText(run, i))
   putText(o, i.by)
   putCount(b, i.uses.length)
   for u in i.uses {
@@ -577,25 +617,15 @@ function putInstance(
     node(f.at.node)
     putPlace(o, run, m, f.at.tok, true)
   }
-  putCount(b, i.said.length)
-  for s in i.said {
-    const f = s.what
-    node(s.node)
-    putBool(b, s.holds)
-    putText(o, f.q)
-    putType(o, f.on)
-    node(f.of)
-    putText(o, f.name)
-    putBool(b, f.narrowed)
-    node(f.nul)
-    putCount(b, f.count)
-  }
+  putSaid(o, i.said, node)
   const c = i.code
   putCount(b, c.calls.length)
   for x in c.calls {
     putText(o, x.key)
     putBool(b, x.host)
     putBool(b, x.back)
+    // Whether a function goes where a type is written rests on what this call of it gives (`stands.vl:resultAt`).
+    if stands != null { putType(o, x.result) }
   }
   putCount(b, c.checks.length)
   for x in c.checks { putText(o, x) }
@@ -622,10 +652,30 @@ function putInstance(
     putCount(b, x.to)
     putCount(b, x.vars)
   }
+  putCount(b, i.makes.length)
+  for name in i.makes { putText(o, name) }
 }
 
 function standingOf(two: i32[]): Standing {
   return { known: two[0], func: two[1] }
+}
+
+// Adds to `to` what `putSaid` wrote.
+function getSaid(r: In, to: Said[], node: () => i32) {
+  for _k in 0 until getCount(r) {
+    const told = node()
+    const holds = getBool(r)
+    const what: Finding = {
+      q: getWord<FindingQ>(r),
+      on: getType(r),
+      of: node(),
+      name: getText(r),
+      narrowed: getBool(r),
+      nul: node(),
+      count: getCount(r),
+    }
+    to.push({ node: told, what, holds })
+  }
 }
 
 // The instance that `putInstance` wrote, of module `m` of this build and as part of `home`.
@@ -660,6 +710,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
   i.stuck = getBool(r)
   i.isMaker = getBool(r)
   i.ring = getText(r)
+  i.guard = getText(r)
   i.by = getText(r)
   i.uses = []
   for _k in 0 until getCount(r) {
@@ -758,20 +809,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
     }
     i.faults.push(f)
   }
-  for _k in 0 until getCount(r) {
-    const told = node()
-    const holds = getBool(r)
-    const what: Finding = {
-      q: getWord<FindingQ>(r),
-      on: getType(r),
-      of: node(),
-      name: getText(r),
-      narrowed: getBool(r),
-      nul: node(),
-      count: getCount(r),
-    }
-    i.said.push({ node: told, what, holds })
-  }
+  getSaid(r, i.said, node)
   for _k in 0 until getCount(r) {
     i.code.calls.push(
       {
@@ -779,7 +817,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
         host: getBool(r),
         back: getBool(r),
         params: [],
-        result: 0,
+        result: if stands == null { NEVER } else { getType(r) },
       },
     )
   }
@@ -798,6 +836,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
       { node: node(), from: getCount(r), to: getCount(r), vars: getCount(r) },
     )
   }
+  for _k in 0 until getCount(r) { i.makes.push(getText(r)) }
   return i
 }
 
@@ -809,12 +848,13 @@ function markOf(m: Module | null): string {
 }
 
 // The questions of the rounds of `m` that are gone, without those about what those rounds made and found: the
-// answers follow from the others and from the text of `m` and of the modules in `below`.
-function thrownOf(m: Module): Map<string, Ask> {
+// answers follow from the others and from the text of `m` and of the modules in `below`. Those about one of `group`
+// follow from what the group asks, as it stands or falls with them.
+function thrownOf(m: Module, group: Map<string, Instance>): Map<string, Ask> {
   const out: Map<string, Ask> = Map()
   for key, q in m.thrown {
     const p = q.whom
-    const own = if p == null { q.about == "common" } else { p.home == m.key || m.gone.has(p.key) }
+    const own = if p == null { q.about == "common" } else { p.home == m.key || m.gone.has(p.key) || group.has(p.key) }
     if !own { out[key] = q }
   }
   return out
@@ -822,12 +862,13 @@ function thrownOf(m: Module): Map<string, Ask> {
 
 // Module `m` of `run`, whose walk is over, or null where something in it can't be said to another build.
 // `group` are the instances that its walk made, which stand together, and `others` those of it that other
-// modules asked for once it had closed.
+// modules asked for once it had closed. `files` has those of the modules before it.
 export function savedModule(
   run: Run,
   m: Module,
   group: Map<string, Instance>,
   others: Instance[],
+  files: Map<string, u8[]>,
 ): u8[] | null {
   const o = newOut(run.ts, false, m.key)
   const inner = group.values().some((i) => i.name.includes("/"))
@@ -850,6 +891,7 @@ export function savedModule(
     putText(o, markOf(run.modules[key]))
   }
   putBool(o.b, m.calm)
+  putSaid(o, m.twins, (at: i32) => { putPlace(o, run, m, at, false) })
   // One of std's that only declares has no start.
   putBool(o.b, m.start != null)
   if m.start != null { putInstance(o, run, m.start, group) }
@@ -861,17 +903,71 @@ export function savedModule(
     putInstance(o, run, g, group)
   }
   some(others)
-  const thrown = thrownOf(m)
-  if isLone(run.ts, thrown, Map()) { o.why = "a function handed down" }
+  const commons: Instance[] = []
+  for name in run.commons.keys() {
+    const h = run.commons[name]
+    if h != null && makersOf(run, h.key).includes(m.key) { commons.push(h) }
+  }
+  putCount(o.b, commons.length)
+  for h in commons {
+    putText(o, h.home.key)
+    putInstance(o, run, h, group)
+  }
+  const thrown = thrownOf(m, group)
+  if isLone(run, m, thrown, Map()) { o.why = "a function handed down" }
   putAsks(o, thrown)
   putCount(o.b, m.asked.length)
   for a in m.asked { putText(o, a.key) }
   const rest = closed(o)
   if o.why != "" { return null }
+  for name in o.inner {
+    const makers = makersOf(run, name)
+    if makers.includes(m.key) { continue }
+    for maker in makers { m.rests[maker] = true }
+  }
+  const on: u8[] = []
+  putCount(on, m.rests.length)
+  for key, _x in m.rests {
+    const file = files[key]
+    // One that is walked by each build makes its functions anew.
+    if file == null { return null }
+    putBytes(on, encodeUtf8(key))
+    putBytes(on, markOfFile(run.ts, file))
+  }
+  const all = on.slice(0, on.length)
+  for x in rest { all.push(x) }
   const out: u8[] = []
   putBytes(out, encodeUtf8(m.face))
+  putBytes(out, encodeUtf8(digestOf(all)))
+  putBytes(out, on)
   putBytes(out, rest)
   return out
+}
+
+function bytesOf(ts: Types, b: u8[]): In {
+  return { ts, b, at: 0, texts: [], types: [], own: false, bad: false }
+}
+
+// The digest in a module's file of all that is after it.
+function markOfFile(ts: Types, b: u8[]): u8[] {
+  const head = bytesOf(ts, b)
+  getBytes(head)
+  return getBytes(head)
+}
+
+// Whether this build took each module that a file rests on, as `on` says, whole out of the same file.
+function restsAsBefore(run: Run, on: In, home: Module): boolean {
+  for _k in 0 until getCount(on) {
+    const name = getBytes(on)
+    const key = decodeUtf8Unchecked(name, 0, name.length)
+    const mark = getBytes(on)
+    const file = if run.before == null { null } else { run.before.saved.modules[key] }
+    if file == null || !run.whole.has(key) || markOfFile(run.ts, file) != mark {
+      return false
+    }
+    home.rests[key] = true
+  }
+  return true
 }
 
 // What `savedModule` wrote, as a module of the build before `run`, whose module of its name is `m`:
@@ -884,16 +980,10 @@ export function readModule(
   all: Instances,
   whole: boolean,
 ): Module | null {
-  const head: In = {
-    ts: run.ts,
-    b,
-    at: 0,
-    texts: [],
-    types: [],
-    own: false,
-    bad: false,
-  }
+  const head = bytesOf(run.ts, b)
   if getBytes(head) != encodeUtf8(m.face) { return null }
+  getBytes(head)
+  const on = bytesOf(run.ts, getBytes(head))
   const r = opened(run.ts, getBytes(head))
   const home = newModule(
     {
@@ -909,6 +999,7 @@ export function readModule(
     },
   )
   home.face = m.face
+  if !restsAsBefore(run, on, home) { return null }
   if getBool(r) && whole { return null }
   for _k in 0 until getCount(r) {
     const key = getText(r)
@@ -917,6 +1008,7 @@ export function readModule(
   }
   const one = () => getInstance(r, run, m, home)
   home.calm = getBool(r)
+  getSaid(r, home.twins, () => getPlace(r, run, m, false))
   if getBool(r) { home.start = one() }
   // Each list is filled where it stands: one list for two fields has today's compiler check twice.
   for _k in 0 until getCount(r) { home.cells.push(one()) }
@@ -928,6 +1020,11 @@ export function readModule(
   }
   const others: Instance[] = []
   for _k in 0 until getCount(r) { others.push(one()) }
+  for _k in 0 until getCount(r) {
+    const x = run.modules[getText(r)]
+    if x == null { return null }
+    home.commons.push(getInstance(r, run, x, x))
+  }
   getAsks(r, home.thrown)
   const asked: Map<string, boolean> = Map()
   for _k in 0 until getCount(r) { asked[getText(r)] = true }

@@ -280,7 +280,8 @@ print(1 == "1") // refused: cannot compare i32 with string
 
 **`null`** can be compared with a value of any type. If the value cannot be `null` at that point,
 the answer is always the same, and VL warns (`dead-null-test`, [diagnostics.md
-§D3.1](diagnostics.md#d3-1)). In a call of a generic function there is no warning.
+§D3.1b](diagnostics.md#d3-1b)). Inside a generic function, there is no warning for a value whose
+type comes from the caller.
 
 ```vl
 function f(x: i32) {
@@ -655,14 +656,15 @@ the count of a shift ([types.md §T2.3b](types.md#t2-3b)). The size is:
   `i64` one.
 - 32 bits otherwise.
 
-So `(0xFFFFFFFF + 1) as i64` is 4294967296, `0xFFFFFFFF as i64` is 4294967295, and `(0x7FFFFFFF +
-0x1) as? i32` is -2147483648.
+So `(0xFFFFFFFF + 1) as i64` is 4294967296, `0xFFFFFFFF as i64` is 4294967295, and
+`(0x7FFFFFFF + 0x1) as? i32` is -2147483648.
 
 **One such literal alone**, cast to a float, is the number that its digits spell, rounded once
 ([T2.3](types.md#t2-3)).
 
-**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as
-i64`, every calculation with literals uses 64 bits, so `(-1 >>> 10) as i64` is 18014398509481983.
+**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under
+`as i64`, every calculation with literals uses 64 bits, so `(-1 >>> 10) as i64` is
+18014398509481983.
 
 For `as%`, see [E8.4a](#e8-4a).
 
@@ -1484,10 +1486,11 @@ print(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a
 
 **Booleans, maps and sets** have no std module of their own, so their std methods must be in scope.
 
-**A name in scope for another kind of value is passed over.** After `import { lastIndexOf } from
-"std:str"`, a call `xs.lastIndexOf(1)` on an `i32[]` still finds the one in `std:array`. The kinds
-are those of [modules.md §M5.1](modules.md#m5-1), such as number, string and list. If `self` has no
-annotation, or its type is only a type parameter, the function takes the call.
+**A name in scope for another kind of value is passed over.** After
+`import { lastIndexOf } from "std:str"`, a call `xs.lastIndexOf(1)` on an `i32[]` still finds the
+one in `std:array`. The kinds are those of [modules.md §M5.1a](modules.md#m5-1a), such as number,
+string and list. If `self` has no annotation or a type that overlaps with every kind, such as a type
+parameter or a type that may be `null`, the function takes the call.
 
 **A call without a dot** needs the name in scope:
 
@@ -1570,10 +1573,11 @@ print(f("hello"))    // prints 1
 ```
 
 **Only the kind of `x` decides whether a function takes the call.** The kinds are those of
-[modules.md §M5.1](modules.md#m5-1): number, string, list, map, set, `boolean`, function, and each
+[modules.md §M5.1a](modules.md#m5-1a): number, string, list, map, set, `boolean`, function, and each
 record or `new` type. A union has the kinds of its members. If `self` and `x` share a kind, or
-`self` has no annotation or is only a type parameter, the function takes the call. If its exact type
-or its number of parameters then does not fit, the call is refused. VL does not go on to the
+`self` has no annotation or a type that overlaps with every kind, such as a type parameter or a type
+that may be `null` ([modules.md §M5.1a](modules.md#m5-1a)), the function takes the call. If its exact
+type or its number of parameters then does not fit, the call is refused. VL does not go on to the
 built-in method:
 
 ```vl
@@ -1602,7 +1606,7 @@ q.show()
 // prints 1, 1 (one per line)
 ```
 
-If several functions accept `x`, [modules.md §M5.1](modules.md#m5-1) chooses.
+If several functions accept `x`, [modules.md §M5.1a](modules.md#m5-1a) chooses.
 
 **In a module where a function hides a built-in method**, you cannot reach the built-in with a dot
 on values that the function accepts, not even inside the function itself: `self.push(x)` inside
@@ -1774,7 +1778,7 @@ print(count(7)) // prints null
 
 **If the function returns no value**, a pure expression at the end only warns
 (`discarded-tail-value`), with the same fix. A call there warns only if it does nothing else
-(`unused-pure-expression`, [diagnostics.md §D3.1](diagnostics.md#d3-1)).
+(`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)).
 
 ```vl
 function f(x: i32) {
@@ -2037,7 +2041,7 @@ print(1 + 2)
 ```
 
 - **An operator can be declared for several types**, one declaration for each. In one module they
-  follow the rule for functions with the same name ([modules.md §M5.1](modules.md#m5-1)). `P` and
+  follow the rule for functions with the same name ([modules.md §M5.1a](modules.md#m5-1a)). `P` and
   `Q` below are one type, so the second is refused:
 
 ```vl

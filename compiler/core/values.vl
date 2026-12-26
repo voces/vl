@@ -256,6 +256,12 @@ export type Fact = {
   hops: i32,
 }
 
+// One end of what is known of the parts named `name`, "" where it has no name: the count that it is, the type of
+// the parts it may reach (-1 for any, `nulls.vl:CALLED` for a call's, `NO_PART` where the language asks for no
+// end), the members of a field's type that a write to the field then holds (-1 where the end is no such write),
+// and the count that ended the name before, which is sure only on the row of such a write.
+export type End = { tick: i32, name: string, reach: i32, gave: i32, prev: i32 }
+
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
 export type Join = { node: i32, args: Opnd[], reads: Value[], holes: boolean[] }
@@ -404,12 +410,8 @@ export type Walk = {
   valued: Set<i32>,
   // The `if` statements whose test leaves nothing for the other side.
   whole: Set<i32>,
-  // The count at each end that the language asks for, with the type of the parts it may reach, or -1 for
-  // any type.
-  parted: i32[][],
-  // The writes to a field whose value's type is known: the count that each is, the field's name, the members
-  // of the field's type that it then holds, and the count that ended the name before (`nulls.vl:wroteField`).
-  gave: { tick: i32, name: string, ty: i32, before: i32 }[],
+  // Each end that a write, a method or a call made, in the order of their counts (`nulls.vl:ahead`).
+  log: End[],
   // The reads, as nodes, of a part that a test showed, where what it showed ended at none of those, and with false
   // those of a part that a literal gave another type.
   lapsed: Map<i32, boolean>,
@@ -560,18 +562,39 @@ export type Run = {
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
   held: Map<string, i32[]>,
-  // The module whose walk made each function, those modules of which a later one asked how such a function is
-  // made, and whether a walk asked that of one that a taken module doesn't have.
-  makers: Map<string, string>,
-  sought: Map<string, boolean>,
-  lost: boolean,
+  // The modules whose walks made each function, and those of which something asked how a function is made that
+  // no walk of a taken instance makes again.
+  makers: Map<string, string[]>,
+  // The instance that made each last, which `remake` walks again where it is a taken one.
+  makes: Map<string, Instance>,
+  remake: (i: Instance) => void,
+  lost: Map<string, boolean>,
+  // The taken instances that are being walked again for that, and those inside others whose surroundings a walk gave.
+  remaking: Map<string, boolean>,
+  placed: Map<string, boolean>,
   // The taken instances that call a function as one of a written type, by both types.
   standing: Map<string, Instance>,
   walked: Map<string, boolean>,
+  // The modules that this build took whole.
+  whole: Map<string, boolean>,
   // By module, the walk that asks it what a build before asked; and by question, what a name of a module is, as
   // text (reuse.vl).
   askers: Map<string, Walk>,
   means: Map<string, string>,
+}
+
+// Notes that the walk `w` made `name`, a function inside another or a variable that such share.
+export function noteMade(w: Walk, name: string) {
+  // One of the build before has said so already, whichever module is open now.
+  if w.i.taken { return }
+  addMaker(w.run, name, w.run.open)
+  w.run.makes[name] = w.i
+  if !w.i.makes.includes(name) { w.i.makes.push(name) }
+}
+
+export function addMaker(run: Run, name: string, module: string) {
+  const all = run.makers[name] ?? []
+  if !all.includes(module) { run.makers[name] = all.concat([module]) }
 }
 
 // Node `node` of the module being walked, by where it stands there: the same text says the same in any
@@ -641,8 +664,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     gotten: Map(),
     valued: Set(),
     whole: Set(),
-    parted: [],
-    gave: [],
+    log: [],
     lapsed: Map(),
     cellWrites: Map(),
     pushed: -1,
@@ -1265,6 +1287,7 @@ export function commonHolder(w: Walk, name: string): Instance {
   if had != null { return had }
   const h = newInstance(COMMON + name, w.m, -1, [], NEVER)
   w.run.commons[name] = h
+  noteMade(w, COMMON + name)
   return h
 }
 

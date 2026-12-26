@@ -136,8 +136,10 @@ Some ends are more than the language asks: the count of storing statements ("[at
 that may be any function of its type (`bumpUnknown`), and the walk of a
 function made under the test, which follows no test from outside. A mistake found at a read of a
 part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
-a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
-`Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
+a mistake of the program. Every end that a write makes is one row of `Walk.log` (`ahead`). A call's row has no name, and the names it
+ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row
+says the type of the parts it may reach (`End.reach`),
+any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
 type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
@@ -162,7 +164,8 @@ at that key of another list ends nothing of it. A store at a key that is not wri
 unknown, end what is known of its elements as of any list's.
 
 A write to a field ends what is known of every field of that name, but for a fact about the field itself that
-says no more than the written type of the value (`wroteField` notes it in `Walk.gave`, `gaveWithin` reads it):
+says no more than the written type of the value (`wroteField` notes it on the write's row, `End.gave`, and `gaveWithin` follows the rows of the name back to the
+test by `End.prev`):
 whichever record the write went to, each field of that name holds either what it held or that value. So
 `q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
@@ -206,11 +209,13 @@ field may change before the call.
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key under the key's own name. The code of `==` and `!=`, and of the walk over a map
-  (`stmts.vl:mapLoop`), runs nothing of the program, so it is left out of the count (`storedSoFar`, `storedNone`).
-- Says what type a field write put: `Walk.gave`, made by `wroteField` and read by `gaveWithin` for `stands`.
+  written key under the key's own name. A step of the walk over a map only reads, and
+  `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
+  (`storedSoFar`, `storedNone`).
+- Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
+  (`wroteField`), read by `gaveWithin` for `stands` and by `lapsedAt` for the words of a refusal.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
-  read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
+  read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
   else.
@@ -269,7 +274,9 @@ print, or their refusal.
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
   key and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
-  `code.vl:changing` leaves out a push, a new list and a `print` by their kind.
+  `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
+  names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
+  a write into a list or a map that exists would take the place of that list.
 - A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
   that functions share. A read after it that needs the fact is refused by name.
 - A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a

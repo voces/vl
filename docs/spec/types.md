@@ -582,10 +582,10 @@ place it is used ([statements.md §S2.2](statements.md#s2-2)). So `let s = "a"; 
 `"a" | "b"`.
 
 **Using it as a `string`.** A value with a string literal type can be used wherever a `string` is
-expected ([T3.2](#t3-2)). A list or record that a function returns without a declared result type
-does not convert this way: if a function returns `["a"]` and declares no result, you cannot use its
-result as a `string[]`. Declare the result as `string[]`, or as the record's type
-([T6.2](records.md#t6-2), [T4.5](records.md#t4-5)).
+expected ([T3.2](#t3-2)). A list that a function returns without a declared result type does not convert
+this way: if a function returns `["a"]` and declares no result, you cannot use its result as a
+`string[]`. Declare the result as `string[]` ([T6.2](records.md#t6-2)). A record that the function
+builds is new, so it can be used where a field is a `string` ([T4.5](records.md#t4-5)).
 
 > Why: A `string` accepts every string, so a typo would go through. Programs lose little, since a literal
 > type can be used as a `string`.
@@ -692,13 +692,28 @@ Another branch can decide the element type, as in `if c { [] } else { [1] }`, wh
 parameters are optional, it takes the member that has all of its parameters. Otherwise, if it has an
 unannotated parameter and fits several members, it is refused.
 
-**If a value fits several members and its type picks none of them**, it is refused.
+**An existing record** that fits several record members is all of them, and `is` is true for each. Below,
+`v is B` is true as well:
+
+```vl
+type A = { x: i32 }
+type B = { y: i32 }
+const r: { x: i32, y: i32, z: i32 } = { x: 1, y: 2, z: 3 }
+const v: A | B = r
+print(v is A) // prints true
+```
+
+**A record literal** is built once. Where the members store a field differently, the field takes the type
+that its value would take in a union of those types: `{ x: 1 }` as an `{ x: i64 } | { x: f64 }` has an
+`i64`.
+
+**If any other value fits several members and its type picks none of them**, it is refused.
 
 > Why: A union is a set, so the order you write it in should not matter. A literal states a value, so
 > `x = 1; x is 1` should be true wherever `1` is a member. A constant that fits both float types takes
 > `f64`, which loses nothing and is the default float.
 
-> Status: partial: a whole-number constant too large for `i32` that both floats hold, in a list used as an `f32[] | f64[]`, is refused; a list that fits only one of several list members, through `readonly`, is refused.
+> Status: partial: `is` is true for only one of the record members that a record fits; a whole-number constant too large for `i32` that both floats hold, in a list used as an `f32[] | f64[]`, is refused; a list that fits only one of several list members, through `readonly`, is refused.
 
 ### <a id="t3-2"></a>**T3.2** Literal types
 
@@ -876,15 +891,17 @@ if x is 2 {
 
 A number used as a map key follows the same rule ([records.md §T7.3](records.md#t7-3)).
 
-`is` narrows a number as above. `==` against a literal narrows a union of literals
-([narrowing.md §N2.3](narrowing.md#n2-3)), and a record by one of its fields
-([narrowing.md §N2.4](narrowing.md#n2-4)). Apart from a test for `null`
-([narrowing.md §N2.1](narrowing.md#n2-1)), `==` narrows nothing else.
+`is` narrows a number as above, and `==` with a literal narrows in the same way
+([narrowing.md §N2.3](narrowing.md#n2-3)). `==` also narrows a record by one of its fields
+([narrowing.md §N2.4](narrowing.md#n2-4)). Comparing with another variable narrows neither, unless it is
+a constant that stands for a literal ([T2.4](#t2-4)).
 
 > Why: Two records with the same fields have the same type in VL, so `is` could not tell which name one was
 > declared with. If extra fields did matter, a `{ x, z }` passed as an `A` would fit no member of `A | B`,
 > and the `else` would read a field that is not there. `==` does not compare different number types, because
 > `i32` 2 and `f64` 2.0 are two different map keys.
+
+> Status: partial: `==` with a literal narrows only a type that names that literal.
 
 ### <a id="t3-5"></a>**T3.5** `A & B` and `!T`
 

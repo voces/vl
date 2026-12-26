@@ -1,3 +1,16 @@
+import { trapSiteRender } from "./trap_site"
+import { checkPlace } from "./check_cursor"
+import { emitPlace } from "./emit_state"
+import { E, errorTokens } from "./type_errors"
+import { redunEmptyFinish } from "./check_redundant_annot"
+import {
+  isvalTokAt,
+  redunMsgAt,
+  redunRows,
+  warnNote,
+  warnRows,
+} from "./check_findings"
+import { TypeRow } from "./type_rows"
 import { boundaryHere } from "./emit_boundary"
 import { binderReset } from "./bind"
 import { widthsOwed, widthsReset } from "./check_literal_width"
@@ -87,6 +100,7 @@ import {
   P,
   Param,
   Paren,
+  PbTail,
   Program,
   RetStmt,
   SHAPE_FIELD,
@@ -398,8 +412,6 @@ import { ckRootsSet, esDumpText, esTextOfDecl } from "./check_program"
 import { checkNotIntrinsicName } from "./check_node_rules"
 import { declNameRefusal } from "./check_core_state"
 import { nodeStartTok } from "./fmt_util"
-import { redunRows, warnRows } from "./check_findings"
-import { recordTestWarning } from "./check_side_rows"
 import { isAmbientTyName, tErr } from "./check_relate_core"
 import { canonRestoreSpellings } from "./check_canon_raw"
 import {
@@ -412,13 +424,9 @@ import {
   isBuiltinCallName,
   isNumIntrinsicName,
 } from "./check_builtin_names"
-import { T, demangleMsg, nearNameAmong } from "./check_types"
+import { demangleMsg, nearNameAmong } from "./check_types"
 import {
   SymText,
-  expInfTokAt,
-  isvalTokAt,
-  redunCount,
-  redunMsgAt,
   symDefAt,
   symInlayColAt,
   symInlayKindAt,
@@ -490,6 +498,7 @@ import {
   symUfcsScanNameLen,
   symUfcsScanTokAt,
 } from "./check_query"
+import { expInfTokAt } from "./check_pin_hints"
 import {
   LintRow,
   lint,
@@ -1231,6 +1240,12 @@ function mendFollows(line: i32, tok: i32): boolean {
   )
 }
 
+// Renders the declaration being compiled, for the host to print above a trap: 1 when one is known.
+export function trapSiteBuild(): i32 {
+  const at = emitPlace()
+  return trapSiteRender(if at >= 0 { at } else { checkPlace() })
+}
+
 // The reset prelude of a compile or check entry: the parse state, the emit-stage ABI (so a
 // prior compile's `W`/`emitErr` cannot leak into a check's read-back or diagnostics) and
 // the checker. The caller states the `symSetEnabled` mode and whether `entryTreeBank` follows.
@@ -1263,7 +1278,7 @@ function pipelineReset(): i32 {
 
 // Whether the program just checked is compiled again with other literal widths.
 function widthsRefused(last: boolean): boolean {
-  return widthsOwed(T.diags.map((d) => i32ToStr(d.tat) + " " + d.tmsg), last)
+  return widthsOwed(E.diags.map((d) => i32ToStr(d.tat) + " " + d.tmsg), last)
 }
 
 // Whether the emitter shapes the module for the optimizer: the host's opt-in for a build `-O` or
@@ -1287,9 +1302,15 @@ type OtherBuild = {
   // What is known of the text `src` of module `key`, or null.
   outline: (key: string, src: string) => Outline | null,
   stdExports: () => string,
+  // What `vl type` lists of the file under check.
+  typeRows: () => TypeRow[],
 }
 let otherBuild: OtherBuild | null = null
 export function setOtherBuild(build: OtherBuild) { otherBuild = build }
+export function otherTypeRows(): TypeRow[] | null {
+  if otherBuild != null { return otherBuild.typeRows() }
+  return null
+}
 // What the file that the last compile wrote has at its host's side.
 export function builtBoundary(): Boundary {
   const other = if otherBuild == null { null } else { otherBuild.boundary() }
@@ -1449,7 +1470,7 @@ export function parsedModules(whole: boolean): ParsedModule[] {
 // Reports a warning of the other build's: `text` at `node`, under lint code `code`.
 export function reportFound(text: string, node: i32, code: string) {
   readBodies(node)
-  recordTestWarning(node, code, text)
+  warnNote(node, code, demangleSpelling(text))
 }
 
 // Reports for the other build that the annotation of the binding at `node` says what its value says alone, type
@@ -1501,22 +1522,17 @@ export function reportWrong(
     for f in fix.fields { data = data + diagDataField(f[0], f[1]) }
   }
   if tok < 0 { readBodies(node) } else { readBodiesOfTok(tok) }
-  if tok < 0 {
-    const had = T.diags.length
-    tErr(text, node)
-    if T.diags.length > had {
-      T.diags[had].tcode = code
-      T.diags[had].tdata = data
-    }
-    return
+  const on = if tok < 0 { errorTokens(node) } else { { first: tok, last: tok } }
+  for d in E.diags {
+    if tok < 0 && d.tat == node && d.tmsg == text { return }
   }
-  T.diags.push(
+  E.diags.push(
     {
       tmsg: text,
       tat: node,
-      tline: tokLine(tok),
-      tcol: tokCol(tok),
-      tendTok: tok,
+      tline: if on == null { 0 } else { tokLine(on.first) },
+      tcol: if on == null { 0 } else { tokCol(on.first) },
+      tendTok: if on == null { -1 } else { on.last },
       tcode: code,
       tdata: data,
     },
@@ -1564,13 +1580,13 @@ function compileSrcOnce(): i32 {
   // still keep rc 1 and the same parse message. The only difference lossless recovery
   // makes is that the checker's type errors are reported alongside it, not hidden.
   if P.diags.length > 0 { return 1 }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   // The elaboration is the last step of check; emit builds from it, never past a check error it
   // raised.
   initMovesApply()
   elabTop(root)
   if widthsRefused(true) { return compileSrcOnce() }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   // A single-source program's wasm ABI is its `export`-marked functions and module
   // bindings, staged through the same alias tables a module build fills (public name →
   // target; unmangled here — no merge). Reset first: a PRIOR module compile on this
@@ -1599,7 +1615,7 @@ function compileSrcOnce(): i32 {
   const rc = emitProgram(root, optShape)
   // A program that builds no further owes its instances' diagnostics (`elabErrors`).
   if rc < 0 && owed == 0 {
-    while T.diags.length > 0 { T.diags.pop() }
+    while E.diags.length > 0 { E.diags.pop() }
     return 3
   }
   if owed > 0 { return 2 }
@@ -1680,12 +1696,12 @@ function checkSrcOnce(): i32 {
   // A lossless-recovered file reports BOTH streams and keeps rc 1 — the parse
   // mistake is still the headline error, the type errors ride with it.
   if P.diags.length > 0 { return 1 }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   // The elaboration is the last step of check; an error it raised is check's.
   initMovesApply()
   elabPrepare(root)
   if widthsRefused(true) { return checkSrcOnce() }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   redunCount()
   return 0
 }
@@ -2309,7 +2325,7 @@ export function checkSrcSym(): i32 {
   const rc = checkSrcSymOnce()
   // An error that may only follow from a mistake already raised is not raised beside it.
   if P.diags.length > 0 {
-    T.diags = T.diags.filter((d) => !mendFollows(d.tline, d.tendTok))
+    E.diags = E.diags.filter((d) => !mendFollows(d.tline, d.tendTok))
   }
   return rc
 }
@@ -2348,14 +2364,14 @@ function checkSrcSymOnce(): i32 {
   // Lossless recovery: the symbol tables ARE populated for the rc-1 result too,
   // so hover / go-to-def / find-refs keep answering across a missing brace.
   if P.diags.length > 0 { return 1 }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   // The elaboration is the last step of check; an error it raised is check's.
   initMovesApply()
   symSetEnabled(0)
   elabPrepare(root)
   symSetEnabled(1)
   if widthsRefused(true) { return checkSrcSymOnce() }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   redunCount()
   return 0
 }
@@ -2715,6 +2731,13 @@ export function inlayModuleAt(i: i32): i32 {
   return symOccModuleAt(symInlayOccAt(i))
 }
 
+// How many redundant-annotation rows the last check or build found; those of an empty list or map are
+// decided on the first ask, which a build that nobody asks never pays for.
+export function redunCount(): i32 {
+  redunEmptyFinish()
+  return redunRows().length
+}
+
 // The module a redundant-type finding belongs to (its name token's owner). Lets
 // the cli keep only the ENTRY module's (== 0) findings in a multi-module compile,
 // where every module's AST is merged. Single-file mode has no module table, so
@@ -3020,6 +3043,11 @@ function diagNoteLine(data: string): string {
   }
   return ""
 }
+// Message `s` as the user reads it: the parser's and the merge's names in the source's spelling, and,
+// where today's core checked, its hidden names of literal unions.
+function messageText(s: string): string {
+  return if otherBuild != null { demangleSpelling(s) } else { demangleMsg(s) }
+}
 
 // ── structured per-diagnostic exports (positions) ─────────────────────────────
 // Parallel to `diagLen`/`diagAt`, which stay byte-compatible for corpus `@error`
@@ -3027,20 +3055,20 @@ function diagNoteLine(data: string): string {
 // per-byte message and a position (`diagLine`, 0 = no position; `diagCol`, 0-based).
 export function vcDiagMsg(i: i32): string {
   // Demangle the module-merge `$mN` rename artifact so the user sees SOURCE names.
-  if i < P.diags.length { return demangleMsg(P.diags[i].msg) }
+  if i < P.diags.length { return messageText(P.diags[i].msg) }
   const j = i - P.diags.length
-  if j < T.diags.length {
-    return demangleMsg(T.diags[j].tmsg + diagNoteLine(T.diags[j].tdata))
+  if j < E.diags.length {
+    return messageText(E.diags[j].tmsg + diagNoteLine(E.diags[j].tdata))
   }
-  return demangleMsg(emitErr)
+  return messageText(emitErr)
 }
 export function diagCount(): i32 {
-  let n = P.diags.length + T.diags.length
+  let n = P.diags.length + E.diags.length
   if emitErr.length > 0 { n = n + 1 }
   return n
 }
 // The stage that produced diagnostic `i`, over the same index math every other `diag*`
-// accessor uses: `P.diags` is the front end's stream, `T.diags` the checker's, and the
+// accessor uses: `P.diags` is the front end's stream, `E.diags` the checker's, and the
 // trailing `emitErr` the emitter's one refusal. `import`, `parse`, `type` or `emit` —
 // the four the return-code ladder and the module phase distinguish.
 export function diagStage(i: i32): string {
@@ -3049,7 +3077,7 @@ export function diagStage(i: i32): string {
     return "parse"
   }
   const j = i - P.diags.length
-  if j < T.diags.length { return "type" }
+  if j < E.diags.length { return "type" }
   return "emit"
 }
 function vcDiagMsgMemo(i: i32): string {
@@ -3072,7 +3100,7 @@ export function diagLine(i: i32): i32 {
     return 0
   }
   const j = i - P.diags.length
-  if j < T.diags.length { return T.diags[j].tline }
+  if j < E.diags.length { return E.diags[j].tline }
   // The emit failure (the last diagnostic): anchored at the function being lowered
   // when it failed (`emitErrAt`, resolved through `nodeToks` like a type diag), so
   // the diagnostic carries a source span. -1 ⇒ positionless (rendered bare).
@@ -3089,7 +3117,7 @@ export function diagCol(i: i32): i32 {
     return 0
   }
   const j = i - P.diags.length
-  if j < T.diags.length { return T.diags[j].tcol }
+  if j < E.diags.length { return E.diags[j].tcol }
   const et = emitErrTokIx()
   if et >= 0 { return tokCol(et) }
   return 0
@@ -3586,8 +3614,8 @@ function diagEndTok(i: i32): i32 {
     if spanEnd >= 0 { at = spanEnd }
   } else {
     const j = i - P.diags.length
-    if j < T.diags.length {
-      at = T.diags[j].tendTok
+    if j < E.diags.length {
+      at = E.diags[j].tendTok
     } else {
       at = emitErrTokIx()
     }
@@ -3630,7 +3658,7 @@ export function diagEndCol(i: i32): i32 {
 // diagnostic carries one.
 export function vcDiagCode(i: i32): string {
   const j = i - P.diags.length
-  if j >= 0 && j < T.diags.length && !checkDropped { return T.diags[j].tcode }
+  if j >= 0 && j < E.diags.length && !checkDropped { return E.diags[j].tcode }
   return ""
 }
 export function diagCodeLen(i: i32): i32 { return vcDiagCode(i).length }
@@ -3643,7 +3671,7 @@ export function diagCodeByte(i: i32, j: i32): i32 { return vcDiagCode(i)[j] }
 export function vcDiagData(i: i32): string {
   if i < P.diags.length { return "" }
   const j = i - P.diags.length
-  if j < T.diags.length && !checkDropped { return T.diags[j].tdata }
+  if j < E.diags.length && !checkDropped { return E.diags[j].tdata }
   return ""
 }
 export function diagDataLen(i: i32): i32 { return vcDiagData(i).length }
@@ -3910,8 +3938,8 @@ export function diagModule(i: i32): i32 {
     at = P.diags[i].at
   } else {
     const j = i - P.diags.length
-    if j < T.diags.length {
-      const nd = T.diags[j].tat
+    if j < E.diags.length {
+      const nd = E.diags[j].tat
       if nodeTokOf(nd) >= 0 { at = nodeTokOf(nd) }
     } else {
       // The emit failure arm: `diagLine`/`diagCol`/`diagEndCol` all resolve it
@@ -4639,7 +4667,7 @@ function homeGuessWrong(): boolean {
 let modHeld = false
 // Whether a diagnostic may owe its near name to a function or a module left out.
 function depNamesOwed(): boolean {
-  return T.diags.length > 0 && nearNameAmong(depSkipNames, modHeld)
+  return E.diags.length > 0 && nearNameAmong(depSkipNames, modHeld)
 }
 
 // `file` may need `key` with no name imported: an edge no source line writes.
@@ -5402,7 +5430,13 @@ function modParseAll(skim: boolean = false): i32[] {
 
 // A module of a skimmed parse: the lengths of the tables before it (`pbSideOpen`), what stands for its
 // bodies until they are read, and what the next build may know of it.
-type Skim = { open: i32[], known: Outline | null, made: Outline | null }
+type Skim = {
+  open: i32[],
+  known: Outline | null,
+  made: Outline | null,
+  // Whether `readBodiesFrom` is to parse it.
+  wanted: boolean,
+}
 let skims: Skim[] = []
 
 // The lengths past `open` that `Outline.sizes` has.
@@ -5438,7 +5472,7 @@ function modSkim(m: i32): i32 {
     if P.diags.length == open[4] && i32ListEq(sizesFrom(open), known.sizes) {
       parseFlagsTake()
       parseFlagsMerge(flags | known.flags)
-      skims.push({ open, known, made: null })
+      skims.push({ open, known, made: null, wanted: false })
       return root
     }
     while P.diags.length > open[4] { P.diags.pop() }
@@ -5468,6 +5502,7 @@ function modSkim(m: i32): i32 {
       open,
       known: null,
       made: if clean { { gaps: bodies.made, cuts, sizes: sizesFrom(open), flags: own, homes } } else { null },
+      wanted: false,
     },
   )
   return root
@@ -5493,31 +5528,72 @@ function skimOf(at: i32): i32 {
 
 function readBodiesOf(o: i32) {
   if o < 0 || skims[o].known == null { return 0 }
-  const s = skims[o]
-  s.known = null
-  const last = o + 1 == skims.length
-  const later = if last { pbSideOpen() } else { skims[o + 1].open }
-  const tail = pbTailTake(later)
-  pbSideCut(s.open)
-  const cut = pbSideOpen()
-  externSetMod(modLoadMod[o])
-  P.pos = tokStreamLen()
-  vcLoadToksMod(modLoadMod[o])
-  parseProgram()
-  const now = pbSideOpen()
-  // Another number of nodes would have every later number mean another.
-  if now[0] != later[0]
-    || now[1] != later[1]
-    || now[2] != later[2]
-    || now[3] != later[3] {
-    __trap__()
+  return readBodiesFrom(o)
+}
+
+// Parses the bodies of every module that one of `nodes` is of. The rows of all other modules are moved once,
+// however many modules that is.
+export function readBodiesOfAll(nodes: i32[]) {
+  let first = skims.length
+  for at in nodes {
+    const o = skimOf(at)
+    if o >= 0 && skims[o].known != null {
+      skims[o].wanted = true
+      if o < first { first = o }
+    }
   }
-  pbTailPut(tail)
-  const again = { open: s.open, end: later, cut, now }
-  let k = o + 1
+  if first == skims.length { return 0 }
+  return readBodiesFrom(first)
+}
+
+// Parses the bodies of module `o` and of each wanted one after it. The rows of the others are taken out from the
+// last on, and put back in their order.
+function readBodiesFrom(o: i32) {
+  skims[o].wanted = true
+  let end = pbSideOpen()
+  const tails: PbTail[] = []
+  let k = skims.length - 1
+  while k > o {
+    if skims[k].wanted {
+      pbSideCut(skims[k].open)
+    } else {
+      tails.push(pbTailTake(skims[k].open))
+    }
+    k = k - 1
+  }
+  pbSideCut(skims[o].open)
+  k = o
   while k < skims.length {
-    skims[k].open = pbOpenMoved(skims[k].open, again)
+    const s = skims[k]
     k = k + 1
+    if !s.wanted {
+      const tail = tails.pop()
+      if tail != null { pbTailPut(tail) }
+      continue
+    }
+    s.wanted = false
+    s.known = null
+    const later = if k == skims.length { end } else { skims[k].open }
+    const cut = pbSideOpen()
+    externSetMod(modLoadMod[k - 1])
+    P.pos = tokStreamLen()
+    vcLoadToksMod(modLoadMod[k - 1])
+    parseProgram()
+    const now = pbSideOpen()
+    // Another number of nodes would have every later number mean another.
+    if now[0] != later[0]
+      || now[1] != later[1]
+      || now[2] != later[2]
+      || now[3] != later[3] {
+      __trap__()
+    }
+    const again = { open: s.open, end: later, cut, now }
+    let j = k
+    while j < skims.length {
+      skims[j].open = pbOpenMoved(skims[j].open, again)
+      j = j + 1
+    }
+    end = pbOpenMoved(end, again)
   }
   return 0
 }
@@ -5710,15 +5786,15 @@ function modCompile(emit: i32): i32 {
   // A lossless-recovered graph CHECKS but never BUILDS — same rule as
   // `compileSrc`, and the rc stays 1 so `vl build` behaves exactly as before.
   if P.diags.length > 0 { return 1 }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   // The elaboration is the last step of check; emit builds from it. From here a demand is late.
   liveFreeze()
   initMovesApply()
   if emit != 0 { elabTop(merged) } else { elabPrepare(merged) }
   if widthsRefused(true) { return WIDTH_RERUN }
-  if !homeOn && T.diags.length > 0 && homeGuessWrong() { return HOME_RERUN }
+  if !homeOn && E.diags.length > 0 && homeGuessWrong() { return HOME_RERUN }
   if depNamesOwed() { return DEP_RERUN }
-  if T.diags.length > 0 { return 2 }
+  if E.diags.length > 0 { return 2 }
   if emit == 0 {
     // Read here, while the nodes the rows are decided from are still this check's.
     redunCount()
@@ -5746,7 +5822,7 @@ function modCompile(emit: i32): i32 {
       return 3
     }
     if rc < 0 {
-      while T.diags.length > 0 { T.diags.pop() }
+      while E.diags.length > 0 { E.diags.pop() }
       return 3
     }
     emitAbiSection()
@@ -5956,7 +6032,7 @@ function lazyStartSet(roots: i32[], merged: i32) {
 // Listing type diagnostics stably by it gives the same rows whether or not a check served.
 export function diagOrderKey(i: i32): i32 {
   const j = i - P.diags.length
-  if j < 0 || j >= T.diags.length || modKeys.length == 0 { return -1 }
+  if j < 0 || j >= E.diags.length || modKeys.length == 0 { return -1 }
   let m = tDiagMod(j)
   if m < 0 { m = 0 }
   let o = 0
@@ -5967,9 +6043,9 @@ export function diagOrderKey(i: i32): i32 {
   return -1
 }
 
-// The module diagnostic `j` of `T.diags` is anchored in, or -1 when its anchor has no token.
+// The module diagnostic `j` of `E.diags` is anchored in, or -1 when its anchor has no token.
 function tDiagMod(j: i32): i32 {
-  const nd = T.diags[j].tat
+  const nd = E.diags[j].tat
   const tk = nodeLastTok(nd)
   return if tk < 0 { -1 } else { modOfTok(tk) }
 }
