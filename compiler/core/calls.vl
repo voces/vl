@@ -62,6 +62,7 @@ import { isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isKeyed, isSet, listNode } from "./lists"
 import { isMaps, mapMethod, newMap, severalMethod } from "./maps"
+import { inCopy } from "./walks"
 import { callSite, checkFields, readField, recordNode } from "./records"
 import {
   hasPart,
@@ -121,6 +122,8 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  intText,
+  isContainer,
 } from "./table"
 import { seenAs } from "./types"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
@@ -174,7 +177,7 @@ import {
   unbuilt,
 } from "./values"
 import { asPlain } from "./tests"
-import { eachWay, literalOf } from "./unions"
+import { byContainer, eachWay, literalOf } from "./unions"
 import {
   asKnown,
   bumpCall,
@@ -855,6 +858,97 @@ function throughEnded(w: Walk, f: Value) {
   if !isKnown(w.ts, ownOf(w.ts, f.ty)) { bumpUnknown(w) }
 }
 
+// The most arguments of a call that may be one of several lists or maps for one type parameter (T9.9).
+const MEMBER_ARGS = 2
+
+// Which argument of `vs` is one of several lists, maps or sets where parameter `sig` asks for one that a type
+// parameter names a part of, or -1. Each gives that another type (T9.9).
+function severalAt(w: Walk, sig: Signature, args: i32[], vs: Value[]): i32 {
+  if sig.holes == null || args.length > 0 || !w.live { return -1 }
+  const all: i32[] = []
+  for p, k in sig.params {
+    if k >= vs.length || p < 0 || !hasHole(w.ts, sig, p) || vs[k].ty < 0 {
+      continue
+    }
+    const form = kindOf(w.ts, p).form
+    const ms = membersOf(w.ts, vs[k].ty)
+    if isContainer(kindOf(w.ts, p))
+      && ms.length > 1
+      && ms.every((m) => kindOf(w.ts, m).form == form) {
+      all.push(k)
+    }
+  }
+  return if all.length == 0 || all.length > MEMBER_ARGS { -1 } else { all[0] }
+}
+
+// The call `run` for each member of argument `k`, or null where the program can't tell which of them it holds.
+function runEach(
+  w: Walk,
+  a: Answer,
+  sig: Signature,
+  g: Given,
+  k: i32,
+  node: i32,
+  callee: i32,
+  from: Value | null,
+  want: i32,
+  ended: Ended,
+): Value | null {
+  // The versions share the arguments, which are made once and in order.
+  const kept = (vs: Value[]) => vs.map((v) => inVariable(w, v))
+  if !isBox(w.ts, g.vs[k].ty) { return null }
+  const vs = kept(g.vs)
+  let names: string[] | null = []
+  let n = 0
+  let isBuilt = true
+  const v = byContainer(w, vs[k], (x) => {
+    const own: Ended = { names: null, by: "" }
+    const mine = vs.mapIndexed((y, i) => if i == k { x } else { y })
+    let out = noValue()
+    const at = w.b.at.length
+    isBuilt = inCopy(w, node, callee, "member " + intText(n), () => {
+      out = run(
+        w,
+        a,
+        sig,
+        [],
+        {
+          nodes: g.nodes,
+          vs: mine,
+          marks: g.marks.map((_m) => at),
+          rest: g.rest,
+        },
+        node,
+        callee,
+        from,
+        want,
+        own,
+      )
+    })
+      && isBuilt
+      && !isOpen(w.opens, out.ty)
+    n += 1
+    names = bothEnds(names, own.names)
+    if own.by != "" { ended.by = own.by }
+    return out
+  })
+  ended.names = names
+  if v != null && !isBuilt && !isGone(v.ty) {
+    return unbuilt(
+      w,
+      node,
+      "a call for each member of a union, which gives a type that is still open",
+    )
+  }
+  return v
+}
+
+// What two calls write between them, null where nothing says for one.
+function bothEnds(a: string[] | null, b: string[] | null): string[] | null {
+  if a == null || b == null { return null }
+  return a.concat(b.filter((x) => !a.includes(x)))
+}
+
 // The call of `a`, of signature `sig`, at `node`, whose callee is written at `callee`. `ended` is told
 // what the call writes.
 function run(
@@ -872,6 +966,9 @@ function run(
   const nodes = g.nodes.slice(0, g.nodes.length)
   const vs = g.vs.slice(0, g.vs.length)
   const marks = g.marks.slice(0, g.marks.length)
+  const several = severalAt(w, sig, args, g.vs)
+  const each = if several < 0 { null } else { runEach(w, a, sig, g, several, node, callee, from, want, ended) }
+  if each != null { return each }
   // One that asks for no instance runs nothing: another round may, and what it writes then is added.
   ended.names = []
   let s = sig
