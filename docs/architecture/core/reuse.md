@@ -94,7 +94,8 @@ through the same bytes (`record.vl:Saved`).
   from its caller (`around`, `reach`, `shown`) is there once `Run.placed` has it. What a call gives is in the file only
   for an instance with `stands`, which `resultAt` reads.
 - **What only a body tells and a question asks of an instance is saved with it**, as `Instance.guard` is, and
-  what a module's text tells with the module (`Module.twins`): the bodies of a taken module are not parsed.
+  what its text and the types it imports tell with the module (`Module.twins`), since its face has both: the
+  bodies of a taken module are not parsed.
 - **A module that knows a function which another's walk made rests on that module's whole file** (`Module.rests`):
   its own has the digest of that file, and counts only where the other was taken whole out of the same one. The
   face would not do: what such a function reaches may come from a third module. Several modules may have made
