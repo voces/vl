@@ -118,7 +118,7 @@ measured against today's wrap, and how a range interacts with [Q17](#q17) and [Q
 
 ### <a id="q21"></a>Q21. Giving an expression a type without converting it
 
-Raised by [types.md §T3.1a](types.md#t3-1a) and [expressions.md §E8.1](expressions.md#e8-1).
+Raised by [types.md §T3.1a](types.md#t3-1a) and [expressions.md §E8.1a](expressions.md#e8-1a).
 
 **Today.** A value gets context only from where it is delivered: a binding's annotation, a
 parameter, a return type. Where that destination is a union the value cannot choose, such as an

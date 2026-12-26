@@ -286,7 +286,7 @@ print(f("c")) // prints c
 - `==` and `!=` narrow everywhere `is` does: in both branches, after a branch that exits
   ([N3.2](#n3-2)), and with `&&`, `||` and `!` ([N2.5](#n2-5)).
 - A later comparison or `match` arm for a literal that is already ruled out gets the `dead-test` warning
-  ([expressions.md §E3.1](expressions.md#e3-1)).
+  ([expressions.md §E3.1a](expressions.md#e3-1a)).
 - For numbers, [types.md §T3.3](types.md#t3-3) says what `x is L` tests and what it narrows `x` to.
 
 > Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.

@@ -134,7 +134,7 @@ one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when 
 that name is in scope. A cast (`as`, `as?`, `as!` or `as%`) of a fresh literal (a record, list or `null`
 literal, or a value `if`, `match` or block that yields only such literals), whose target would take
 it delivered as written, is told that the literal takes its type from where it is delivered, since
-a cast gives its operand no context ([expressions.md §E8.1](expressions.md#e8-1)).
+a cast gives its operand no context ([expressions.md §E8.1a](expressions.md#e8-1a)).
 
 > Status: partial: a cast of a record literal that omits a nullable field its target declares gets no note.
 

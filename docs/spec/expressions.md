@@ -214,8 +214,9 @@ print("a" + 1) // refused: operator '+' is not defined for string and i32
 
 ### <a id="e2-7"></a>**E2.7** `abs`, `min` and `max`
 
-With integers, `abs`, `min` and `max` give an integer of the same size. With a float, they give a
-float. `abs` of the smallest integer is that integer itself, because `0 - x` wraps to it.
+With integers, `abs`, `min` and `max` give an integer of the same size, or of the wider type if two
+differ. With a float, they give a float. `abs` of the smallest integer is that integer itself,
+because `0 - x` wraps to it.
 
 ```vl
 import { abs, max } from "std:math"
@@ -301,7 +302,7 @@ You can compare two types if some value belongs to both. The declared types deci
 narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagnostics.md
 §D3.1](diagnostics.md#d3-1)).
 
-- **Two number types** share no value.
+- **Two different number types** share no value.
 - **Two list types** share the empty list, even if their elements share nothing. Such lists are
   equal only when both are empty. (Two lists of different number types are still refused, by
   [E3.1](#e3-1).)
@@ -435,7 +436,8 @@ print(true < false) // refused: operator '<' left operand: expected a number, go
 function, or one of these that may be `null`.
 
 A list, map or set used as `readonly` is not a copy ([records.md §T6.2](records.md#t6-2),
-[§T7.5](records.md#t7-5)), so it is `===` to the original. Another list with the same contents is not:
+[§T7.5](records.md#t7-5)), so it is `===` to the original and to every other `readonly` use of it.
+Another list with the same contents is not:
 
 ```vl
 const ns: i32[] = [1, 2]
@@ -646,14 +648,15 @@ none is asked for. If it does not fit `i64`, it is refused, as in `9223372036854
 print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 ```
 
-**A calculation with a hex, binary or octal literal** has a fixed size under `as`, `as?` and `as!`,
-and wraps. This does not count a literal that is only the count of a shift ([types.md
-§T2.3b](types.md#t2-3b)). The size is:
+**A hex, binary or octal literal, alone or in a calculation,** has a fixed size under `as`, `as?`
+and `as!`, and a calculation with it wraps at that size. This does not count a literal that is only
+the count of a shift ([types.md §T2.3b](types.md#t2-3b)). The size is:
 - 64 bits if the cast is to `i64` or `f64`, or if [T2.3b](types.md#t2-3b) makes the calculation an
   `i64` one.
 - 32 bits otherwise.
 
-So `(0xFFFFFFFF + 1) as i64` is 4294967296, and `(0x7FFFFFFF + 0x1) as? i32` is -2147483648.
+So `(0xFFFFFFFF + 1) as i64` is 4294967296, `0xFFFFFFFF as i64` is 4294967295, and `(0x7FFFFFFF +
+0x1) as? i32` is -2147483648.
 
 **One such literal alone**, cast to a float, is the number that its digits spell, rounded once
 ([T2.3](types.md#t2-3)).
@@ -743,7 +746,7 @@ print(whole(4)) // prints 4
 print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 ```
 
-- If `T` is a type parameter, the message follows the type it has in that call.
+- If the type of the value is a type parameter, the message follows the type it has in that call.
 - A whole number below 2^64 is printed in full. Any other `f64` is rounded to about 12 significant
   digits, and an `f32` to about 7. The last digit may be off by one.
 - A fraction that rounds to a whole number says so: `0.29 * 100.0` gives
@@ -884,10 +887,11 @@ function g(a: i32): i32 {
 }
 ```
 
-For a type that is only a type parameter, a failed cast returns `null`, as [E8.2](#e8-2) says.
+If the type of the value is only a type parameter, a failed cast returns `null`, as [E8.2](#e8-2) says.
 
-**A cast to a record type** must be to one that fits a member that the value is known to be, as for `is`
-([narrowing.md §N2.2a](narrowing.md#n2-2a)). This goes for all three forms.
+**A cast to a record type** follows the rule of `is` ([narrowing.md §N2.2a](narrowing.md#n2-2a)):
+one record type that the value may have must have every field of the target. This goes for all three
+forms.
 
 ```vl
 type A = { v: i32 }
@@ -999,8 +1003,9 @@ A number or a union can be cast to a type that already holds it. `as%` of a reco
 [E8.4](#e8-4).
 
 **In a generic function**, the cast of a type parameter is checked once, for the function and not
-for each call. The rule above is not applied in a call. If the type in a call can never match, the
-cast fails each time, as [E8.2](#e8-2) says: `as?` gives `null`, `as!` stops and `as` returns.
+for each call. The rule that refuses a cast that does nothing is not applied in a call. If the type
+in a call can never match, the cast fails each time, as [E8.2](#e8-2) says: `as?` gives `null`,
+`as!` stops and `as` returns.
 
 ```vl
 function size<T>(x: T): i32 { return (x as? i32) ?? 0 }
@@ -1135,7 +1140,8 @@ print(1.0 / 0.0) // prints Infinity
 const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
-- **With a float**, each operation rounds as IEEE 754 says, just as when the program runs. The
+- **An operation with a float on either side** rounds as IEEE 754 says, just as when the program
+  runs. An operation on two integers before it is still an integer one, so `7 / 2 + 0.5` is 3.5. The
   result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
 - **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
 - **A shift count** still has its limit ([E6.2](#e6-2)).
@@ -1226,8 +1232,8 @@ print(t("x") + t("y") * t("w") + r.a)
   `r.xs[i]` reads `r.xs` and `i`. The store, and its check that the index is in range, come after
   `e` ([E7.1](#e7-1); [E7.2](#e7-2) for `+=` and the others).
 
-So if an argument or `e` gives the variable a new value, the call or the store still acts on the old
-one:
+So if an argument or `e` gives the variable, field or element a new value, the call or the store
+still acts on the old one:
 
 ```vl
 type P = { v: i32 }
@@ -1297,9 +1303,10 @@ does.
 
 ### <a id="e11-1"></a>**E11.1** Calling a function
 
-`f(a, b)` calls a function, or a variable that holds one. You must pass every parameter, except
-those that are optional or have a default ([functions.md §T8.2](functions.md#t8-2),
-[E11.3](#e11-3)).
+`f(a, b)` calls a declared function or a function value. You must pass every parameter and no more,
+except that you may leave out those that are optional or have a default ([functions.md
+§T8.2](functions.md#t8-2), [E11.3](#e11-3)). Below, "through a variable" means any function value:
+one in a variable, a field or an element, or one that a call gives.
 
 ```vl
 function f(a: i32): i32 { return a }
@@ -1447,8 +1454,8 @@ print(f([1, 2])) // prints 4
    string and `std:math` for any number or number literal. Functions that they export from another
    module count.
 
-A function counts here only if its `self` accepts `x`. [E11.6](#e11-6) says how fields and built-in
-methods fit in.
+In step 3, a function counts only if its `self` accepts `x`. [E11.6](#e11-6) says how fields and
+built-in methods fit in.
 
 ```vl
 const xs = [1, 2, 3]
@@ -1523,7 +1530,7 @@ A getter's body may not create objects, have effects or loop, except with a `for
 
 The first of these that exists is called:
 
-1. **A field** `f` of `x` that holds a function.
+1. **A field** `f` of `x`. The function it holds is called, and if it holds none, the call is refused.
 2. **A function with `self`** that is in scope or in the module of `x`'s named type
    ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts `x`.
 3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)).
@@ -1549,7 +1556,8 @@ print(xs.slice(1))         // prints 101
 print("hello".slice(1, 3)) // prints el
 ```
 
-Below, the function takes the calls on `s` and `u`, and in `f` the built-in `slice` would give a string:
+Below, the function takes all three calls, the one in `f` too. The built-in `slice` would give a
+string there, which cannot be added to 1.
 
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
@@ -1561,10 +1569,12 @@ function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
 print(f("hello"))    // prints 1
 ```
 
-**Only the kind of `x` decides whether a function takes the call.** The kinds are number, string,
-list, map, set and named record. If `self` is of the same kind, has no annotation or is only a type
-parameter, the function takes the call. If its exact type or its number of parameters then does not
-fit, the call is refused. VL does not go on to the built-in method:
+**Only the kind of `x` decides whether a function takes the call.** The kinds are those of
+[modules.md §M5.1](modules.md#m5-1): number, string, list, map, set, `boolean`, function, and each
+record or `new` type. A union has the kinds of its members. If `self` and `x` share a kind, or
+`self` has no annotation or is only a type parameter, the function takes the call. If its exact type
+or its number of parameters then does not fit, the call is refused. VL does not go on to the
+built-in method:
 
 ```vl
 function push(self: i32[]): i32 { return 1 }
@@ -1594,9 +1604,9 @@ q.show()
 
 If several functions accept `x`, [modules.md §M5.1](modules.md#m5-1) chooses.
 
-**Inside a function that shadows a built-in**, the built-in cannot be reached with a dot on values
-that the function accepts: `self.push(x)` inside `push(self: i32[], x: i32)` calls itself. Give such
-a wrapper another name.
+**In a module where a function hides a built-in method**, you cannot reach the built-in with a dot
+on values that the function accepts, not even inside the function itself: `self.push(x)` inside
+`push(self: i32[], x: i32)` calls itself. Give such a wrapper another name.
 
 **In a generic function**, a call on a value whose type contains a type parameter is decided for
 each call of the function, in the same order. If a field or a built-in method takes it, that must
@@ -1692,8 +1702,8 @@ const n: i32 = xs.get(0) // refused: `n`: expected i32, got i32 | null
 The branches of an `if`, the arms of a `match` and a labelled block ([E13.4](#e13-4)) give their
 last expression.
 
-**A function's body** in `{ … }` gives a value only through `return`. If it reaches its end, it
-returns nothing, or `null` if its return type allows it:
+**The body of a function or a lambda** in `{ … }` gives a value only through `return`. If it reaches
+its end, it returns nothing, or `null` if its return type allows it:
 
 ```vl
 function h(c: boolean): i32 | null {
@@ -2027,7 +2037,8 @@ print(1 + 2)
 ```
 
 - **An operator can be declared for several types**, one declaration for each. In one module they
-  follow the rule for functions with the same name ([modules.md §M5.1](modules.md#m5-1)):
+  follow the rule for functions with the same name ([modules.md §M5.1](modules.md#m5-1)). `P` and
+  `Q` below are one type, so the second is refused:
 
 ```vl
 type P = { x: i32 }
@@ -2037,8 +2048,8 @@ function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
 ```
 
 **How VL finds the operator.** As it finds a method ([modules.md §M5.4](modules.md#m5-4)): among the
-declarations in scope, or in the module that declares the named type on the left ([functions.md
-§T10.1](functions.md#t10-1)).
+declarations in scope, or among those exported by the module that declares the named type on the
+left ([functions.md §T10.1](functions.md#t10-1)).
 
 ```vl
 // file: money.vl

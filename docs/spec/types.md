@@ -430,8 +430,8 @@ const u: i32 = 1 << 0x1F // refused: constant 2147483648 overflows i32 — write
 const o: i32 = 2147483648 - 0x1 // refused: constant 2147483648 overflows i32 — write 0x80000000 for its bit pattern
 ```
 
-**With a cast**, the calculation uses the cast's width ([E8.1](expressions.md#e8-1)). `as%` has its
-own rule ([E8.4](expressions.md#e8-4)). Arithmetic on decimal numbers alone is in
+**With a cast**, the calculation uses the cast's width ([E8.1a](expressions.md#e8-1a)). `as%` has its
+own rule ([E8.4a](expressions.md#e8-4a)). Arithmetic on decimal numbers alone is in
 [E9.1](expressions.md#e9-1).
 
 > Why: Someone who writes `(1 << 31) - 0x1` is working with bits that wrap, and checking the decimal part
@@ -574,7 +574,7 @@ if mode() == "release" { print(1) } else { print(2) } // prints 2
 ```
 
 **Where it holds.** An unannotated variable or return, the branches of an `if` or another construct
-whose values meet ([T3.6](#t3-6), [expressions.md §E13.2](expressions.md#e13-2)), and the elements
+whose values meet ([T3.6](#t3-6), [expressions.md §E13.2a](expressions.md#e13-2a)), and the elements
 and fields of a list or record literal. Where a type is written, that type decides.
 
 **An unannotated variable** gets the narrowest type that fits everything assigned to it and every
@@ -1039,7 +1039,7 @@ print(n * 3) // prints 6
 ```
 
 Comparing it with `==` or `!=` against a literal that it can never be is refused
-([expressions.md §E3.1](expressions.md#e3-1)):
+([expressions.md §E3.1a](expressions.md#e3-1a)):
 
 ```vl
 type K = "a" | "b"

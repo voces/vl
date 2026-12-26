@@ -44,7 +44,7 @@ argument out. When the argument is passed, it is a `T`.
 - Two function types are different types if a parameter is optional in one and required in the other.
 - In the type of a declared function or lambda, an optional `b?: T` appears as `b?: T | null`, a
   default `b: T = e` as `b?: T`, and a rest parameter `...xs: T[]` as `xs?: T[]`. See
-  [expressions.md §E11.3](expressions.md#e11-3).
+  [expressions.md §E11.3a](expressions.md#e11-3a).
 
 > Why: If names were part of the type, two lambdas that differ only in a parameter's name could not
 > be assigned to each other. `?` in a type adds no `null`, because the function that runs fills in
@@ -103,7 +103,7 @@ A function `f` fits a function type when all of these hold:
 - A parameter that is optional in the type is optional in `f`.
 - Any further parameter of `f` is one a call can leave out: optional, default or rest. A call
   through the type leaves it out, and `f` fills in its own default ([expressions.md
-  §E11.3](expressions.md#e11-3)).
+  §E11.3a](expressions.md#e11-3a)).
 
 A call then behaves as if a small wrapper converted the arguments and the result, but the value is
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,

@@ -1304,7 +1304,7 @@ A program stops on a bug with `panic(msg)` from `std:panic`. It stops with
 then traps; its result is `never`. `<file>` is the module's path as `vl` was given it, and
 `<line>:<col>` are 1-based. `__trap__` is the compiler intrinsic under it
 ([modules.md §M5.3](modules.md#m5-3)). `panic` takes its call site as a defaulted parameter
-([expressions.md §E11.3](expressions.md#e11-3)), so it is not a `(string) => never` value; a
+([expressions.md §E11.3a](expressions.md#e11-3a)), so it is not a `(string) => never` value; a
 lambda, `(m: string) => panic(m)`, is one.
 
 ```vl
