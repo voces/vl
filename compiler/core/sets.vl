@@ -4,8 +4,8 @@
 import { some } from "std:array"
 import { ovOf } from "../ir"
 import { BOX_IS, assign, let_, local, numberOf } from "./code"
-import { placesIn, typeKey, unionOf } from "./shapes"
-import { isKnown } from "./fits"
+import { placesIn, same, typeKey, unionOf } from "./shapes"
+import { functionsIn, isKnown } from "./fits"
 import { narrowedTo, step } from "./unions"
 import { BOOL, I32, NEVER, VOID } from "./table"
 import { Value, Walk, fault, inVariable, noValue, plain } from "./values"
@@ -43,7 +43,7 @@ export function callOneOf(
         args,
         node,
       ),
-      f.read != null && !f.read.fixed,
+      () => f.read != null && !f.read.fixed,
       node,
     )
   }
@@ -64,7 +64,18 @@ export function callOneOf(
       },
     ),
   )
-  return callFrom(w, { f, all, nodes, args, number, node }, 0)
+  const b = f.read
+  const c: SetCall = {
+    f,
+    all,
+    nodes,
+    args,
+    number,
+    node,
+    first: if b == null || b.begins < 0 { [] } else { functionsIn(w.ts, b.begins) },
+    drops: b == null || b.fixed,
+  }
+  return callFrom(w, c, 0)
 }
 
 // A call of a value `f` that is one of `all`, whose number is in the variable `number`.
@@ -75,22 +86,30 @@ type SetCall = {
   args: Value[],
   number: i32,
   node: i32,
+  // The functions that its variable began with. `drops`: one of those gives nothing, so no call has a value (T9.15).
+  first: i32[],
+  drops: boolean,
 }
 
 // The call `c` of a value that is none of the first `k` functions of its set.
 function callFrom(w: Walk, c: SetCall, k: i32): Value {
   const known = plain(c.all[k], c.f.op)
-  const runs = () => w.run.call(w, known, c.nodes, c.args, c.node)
+  const runs = () => {
+    const v = w.run.call(w, known, c.nodes, c.args, c.node)
+    if v.ty == VOID && w.live && c.first.some((m) => same(w.ts, m, c.all[k])) {
+      c.drops = true
+    }
+    return v
+  }
   if k == c.all.length - 1 { return runs() }
   const own = numberOf(w.b, typeKey(w.ts, c.all[k]))
   const test = let_(w.b, BOOL, { poOp: "eq", poArgs: [ovOf(c.number), own] })
-  const seeded = c.f.read != null && !c.f.read.fixed
   return w.run.choose(
     w,
     test,
     runs,
     () => callFrom(w, c, k + 1),
-    seeded,
+    () => !c.drops,
     c.node,
   )
 }

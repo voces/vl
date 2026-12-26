@@ -1,7 +1,7 @@
 // Calls: which function, at which types, and what the call gives.
 
 import { callOneOf } from "./sets"
-import { callThrough, funcAt } from "./stands"
+import { callThrough } from "./stands"
 import { Asked, AskedTakers } from "./asked"
 import { Made, madeAt } from "./made"
 import {
@@ -9,16 +9,19 @@ import {
   anyOpen,
   given,
   isOpen,
+  isOurs,
+  isOwnOpen,
   namedAs,
   openSets,
   resultAt,
   toldBy,
 } from "./opens"
-import { functionsIn, kindOf } from "./fits"
+import { funcAt, functionsIn, holdsFunc, kindOf } from "./fits"
 import {
   ArrayLit,
   BinExpr,
   Call,
+  FuncDecl,
   Ident,
   Member,
   NumLit,
@@ -44,6 +47,7 @@ import {
   NEW,
   SETTLED,
   Signature,
+  argumentKey,
   hasHole,
   instanceOf,
   noteAsk,
@@ -112,7 +116,7 @@ import {
   UNKNOWN,
   VOID,
 } from "./table"
-import { isNumberOp, numberOp } from "./numbers"
+import { isNumberOp, numberOp, numberOver } from "./numbers"
 import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
 import { isListCall, listCall } from "./list_calls"
@@ -142,6 +146,7 @@ import {
   isNum,
   isTemp,
   mayBeNull,
+  meets,
   noValue,
   noteRises,
   nothing,
@@ -311,7 +316,7 @@ function methodOf(
   want: i32,
 ): Value {
   const own = bindingOf(w, name)
-  const inner = if own == null || own.func == null { null } else { calledLocal(w, own, node) }
+  const inner = if own == null || own.func == null || own.ahead { null } else { calledLocal(w, own, node) }
   const all = if inner != null { [inner] } else if own == null || own.ahead { meaningsOf(w, name) } else { [] }
   const x = w.run.expr(w, of, selfFor(w, all, of))
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
@@ -493,6 +498,9 @@ export function callTo(
   from: Value | null,
   want: i32,
 ): Value {
+  if a.means == "machine" {
+    return numberOp(w, a.name, n, first, firstAt, node)
+  }
   const ended: Ended = { names: null, unread: false, handed: [] }
   const v = ran(w, a, n, first, firstAt, node, from, want, ended)
   callEnded(w, ended)
@@ -658,6 +666,9 @@ export function callValue(
     return unbuilt(w, node, "a function here with other parameters")
   }
   const marks = vs.map((_v) => w.b.at.length)
+  if a.means == "machine" {
+    return numberOver(w, a.name, nodes, vs, marks, node)
+  }
   const ended: Ended = { names: null, unread: false, handed: [] }
   const v = run(
     w,
@@ -756,6 +767,37 @@ function run(
     const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
     return externCall(w, a.name, s, given, node)
   }
+  // Nothing outside a function says what a type parameter is that its own body calls a function with.
+  if within != null && from == null && within.types === w.i.types {
+    for name, t in within.types {
+      if isOpen(w.opens, t)
+        && s.params.concat([s.result]).some((p) => p >= 0 && hasPart(w.ts, p, [t])) {
+        fault(w, node, { q: "unbound", name })
+        return noValue()
+      }
+    }
+  }
+  // An argument of a function value says what a type parameter around the function is, where nothing did yet. One
+  // that stands at a written type hears of it where it goes there.
+  if within != null && w.i.stands == null {
+    for p, k in s.params {
+      if p < 0 || !isOpen(w.opens, p) || isOpen(w.opens, vs[k].ty) { continue }
+      if !isOurs(w.opens, p) {
+        return unbuilt(
+          w,
+          node,
+          "a type parameter that a call in another function left open",
+        )
+      }
+      meets(
+        w,
+        vs[k].ty,
+        p,
+        if vs[k].tree == null { "place" } else { "number" },
+        nodes[k],
+      )
+    }
+  }
   const h = s.holes
   // The parameters that the body has a say in: with no type written, or with a type parameter in it that has no
   // bound (T9.5).
@@ -798,7 +840,14 @@ function run(
     }
   }
   const small = s.result < 0 && w.i.narrow.has(factAt(w, node))
-  const first_: Bound = { s, args: types_.map((t) => anyOpen(w.opens, t)) }
+  // A function in the result has a type parameter that is still open in its own type, and the uses of this call
+  // alone say what it is.
+  const isApart = h != null
+    && within == null
+    && !isAround(w.i, a.node)
+    && mayGiveFunction(w, a, sig)
+  const keeps = isApart || within != null
+  const first_: Bound = { s, args: types_.map((t) => argumentAt(w, t, keeps)) }
   let now = first_
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
@@ -839,7 +888,7 @@ function run(
   }
   // The type parameters are bound anew where the body gives an argument another type than its own.
   const ask = (types: i32[]) => {
-    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want) }
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, keeps) }
     now = next ?? first_
     if h == null { return askAt(types, -1) }
     return askAt(
@@ -877,18 +926,26 @@ function run(
   // parameters, of which the call reads what it writes.
   let walked = isRead(w.opens, i) || h == null
   if walked { settle(w.run.solve, i, w.i, w.run.walk) }
+  // What the walk of the callee said of a part that belongs to this one is news here.
+  if now.args.some(
+      (t) => isOwnOpen(w.opens, t) && !isOpen(w.opens, given(w.opens, t)),
+    ) {
+    w.again = true
+  }
   const unbound = unboundIn(w, h, i, node)
   if unbound != "" {
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
   const types = vs.map((v) => v.ty)
-  let ty = resultAt(
-    w.opens,
-    i.result,
-    toldBy(w.opens, types, i.opens, "of " + placeName(w, node)),
-    "out " + placeName(w, node),
-  )
+  const carried = toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
+  for t in now.args {
+    if isOwnOpen(w.opens, t) {
+      carried.from.push(t)
+      carried.to.push(t)
+    }
+  }
+  let ty = resultAt(w.opens, i.result, carried, "out " + placeName(w, node))
   // The callee's names for what is still open mean nothing here, and its uses here say what the rest becomes.
   const gives = if i.gives >= 0 && (isOpen(w.opens, i.gives) || isOpen(w.opens, ty)) { ty } else { i.gives }
   const made: Made | null = if gives >= 0 { {
@@ -904,7 +961,9 @@ function run(
     ty = raisedTo(w, node) ?? ty
     // No code can add to what only a loop goes over.
     if node != w.passing {
-      ty = openSets(w.opens, ty, "sets " + placeName(w, node))
+      // Once a use decided a type parameter, the functions of the round before are none of these.
+      const round = if isApart { now.args.map((t) => argumentKey(w.ts, t)).join("") } else { "" }
+      ty = openSets(w.opens, ty, "sets " + placeName(w, node) + round)
     }
     ty = besideNull(w.ts, ty, i.result)
   }
@@ -963,6 +1022,29 @@ function run(
   return v
 }
 
+// Whether function `decl` is among those whose calls led to `i`, or `i` is of it.
+function isAround(i: Instance, decl: i32): boolean {
+  let at: Instance | null = i
+  while at != null {
+    if at.decl == decl { return true }
+    at = at.asker
+  }
+  return false
+}
+
+// Whether what function `a`, of signature `s`, gives may be a function, or hold one, that is made in its body.
+function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  return d is FuncDecl
+    && (s.result < 0 || holdsFunc(w.ts, s.result))
+    && hasFunction(d.fnBody)
+}
+
+function hasFunction(ix: i32): boolean {
+  return ix >= 0
+    && (nodeAt(ix) is FuncDecl || nodeChildren(ix).some((k) => hasFunction(k)))
+}
+
 // The parameter of `s` that alone says what type its result has: both are written as one type, and no other
 // parameter has a type parameter that is in it. Or -1.
 function onlyFrom(ts: Types, s: Signature, holes: i32[]): i32 {
@@ -1005,6 +1087,11 @@ export function isLiteral(node: i32): boolean {
 // functions around it.
 type Bound = { s: Signature, args: i32[] }
 
+// Type argument `t` as an instance has it: with `keeps`, an open part of the caller's own is its own there too.
+function argumentAt(w: Walk, t: i32, keeps: boolean): i32 {
+  return if keeps && isOwnOpen(w.opens, t) { t } else { anyOpen(w.opens, t) }
+}
+
 // What the call binds where its arguments have the types `types`, some of them as the body uses them. Null where
 // those are the arguments' own, as in `first`, or where another argument has no way to what is bound then.
 function boundAt(
@@ -1017,6 +1104,7 @@ function boundAt(
   types: i32[],
   node: i32,
   want: i32,
+  keeps: boolean,
 ): Bound | null {
   const own = vs.mapIndexed((v, k) => {
     const p = first.s.params[k]
@@ -1039,7 +1127,9 @@ function boundAt(
   const around = first.args.slice(0, first.args.length - h.types.length)
   return {
     s: withMore(s, vs.length - s.params.length),
-    args: around.concat(met.map((t) => anyOpen(w.opens, settledName(w.ts, t)))),
+    args: around.concat(
+      met.map((t) => argumentAt(w, settledName(w.ts, t), keeps)),
+    ),
   }
 }
 
