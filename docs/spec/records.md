@@ -252,6 +252,58 @@ promises in the type that no such write happens.
 > Why: The function gets the caller's own record. If it stored a `7` in `k`, the caller's `1 | 2` would be
 > wrong.
 
+### <a id="t4-5b"></a>**T4.5b** A new record's field keeps its literal's type until it may change
+
+A variable that holds a new record can be built with a wider field, such as `i32 | null` for `7`
+([T4.5](#t4-5)). Reading the field still gives the type of the value in the literal, without the `null`
+or other types that were added, until something may have changed the field.
+
+```vl
+function show(j: { f: i32 | null }) { print(j.f ?? 0) }
+const r = { f: 7 }
+show(r)
+print(r.f + 1) // prints 7, 8
+```
+
+The record itself has the wider type everywhere, before the call as well as after it:
+
+```vl
+function show(j: { f: i32 | null }) { print(j.f ?? 0) }
+const r = { f: 7 }
+show(r)
+const t: { f: i32 } = r // refused: `t`: expected {f: i32}, got {f: i32 | null}
+```
+
+**What may change the field** is the same as for a field you have tested for `null`:
+- **A call** that may write the field ([N5.1](narrowing.md#n5-1)). If `show` stored `null` in `f`, `r.f`
+  would be an `i32 | null` after the call. A call to a function handed in from another module may write
+  it too, if that module can reach the record ([N5.1a](narrowing.md#n5-1a)).
+- **A write through another name** for the record.
+- **An assignment** to `r.f`, which then has the type of the new value ([N4.1](narrowing.md#n4-1)), or to
+  `r` itself, if it is a `let`.
+
+After that, test the field or give it a default, such as `r.f ?? 0`.
+
+**Another function that reads `r.f`**, such as a closure, can use the literal's type if nothing in the
+program may ever change the field. Otherwise it follows the rule for a tested field
+([N5.3](narrowing.md#n5-3)). If the record is exported, or handed to a function that VL cannot see, other
+modules may change it.
+
+**The type you read is the one the value was stored as** ([T3.1a](types.md#t3-1a)). A `7` stored in an
+`f64 | null` field reads as an `f64`, and an `"a"` stored in a `"a" | "b" | null` field reads as a
+`"a" | "b"`.
+
+**A list, map or record in a field** is shared, so reading it gives the type it was built with. If
+`{ f: [7] }` is built with an `(i32 | null)[]`, `r.f` is an `(i32 | null)[]`. A field of a record inside,
+such as `r.g.f`, follows this rule.
+
+If you write the type, as in `const r: { f: i32 | null } = { f: 7 }`, the field has the type you wrote.
+
+> Why: You can see that `f` holds a number, and so can VL. Passing the record to a function that only
+> reads it changes nothing.
+
+> Status: partial: a write of the wider value, by a call, through another name or to the field itself, is refused; a write of a value of the literal's type, by a call or through another name, does not end that type; a field built as a nullable number of another type reads as nullable; a string field built as a nullable union of literals is refused where it is read as that union; and a list built with nullable elements inside a record is refused.
+
 ### <a id="t4-6"></a>**T4.6** Using a record with more fields
 
 A record with extra fields can be used where a type with fewer is expected. The record keeps its extra
@@ -864,6 +916,7 @@ function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` write
 
 **Which elements can be read as a `T`:**
 - a number that converts without loss ([T2.6](types.md#t2-6));
+- a literal type, where `T` is the type of the literal, as with `(1 | 2)[]` and `readonly i32[]`;
 - a `string`, a `boolean`, or a record, list or other shared value, where `T` also allows `null`;
 - a union, where `T` is a wider union that stores it in the same way;
 - a record, where `T` is a record with fewer fields or a union that holds it;
@@ -947,7 +1000,7 @@ animals.push({ a: "dog" }) // refused: an existing list keeps its elements' own 
 > Why: Copying the list without a word would cut the function's changes off from the caller's list. A
 > `readonly` list needs no copy, because nothing can be stored through it.
 
-> Status: partial: refused though allowed: a list of records into a `readonly` list member of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which takes the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an unannotated function, an unannotated list used at two element types, and a list whose narrower record is nullable or in a union.
+> Status: partial: refused though allowed: a list of literals as a `readonly` list of their type, a list of records into a `readonly` list member of a narrower record (`Circle[][]` into `readonly (readonly Shape[] | string)[]`), a list of maps or sets as a `readonly` list of `readonly` ones of a wider value or element, a view in a default parameter, and a view returned by a function that is itself passed, stored or returned. Accepted though refused: a `readonly` list put into a union of its mutable form and a wider `readonly` list, which takes the mutable one; lists of different element types that meet at `break` values; and, where the compiler finds no wider element written, lists that meet at a join with no destination of its own, the left side of a `??` whose right side already has the destination's type, where its records are stored apart, some lists returned by an unannotated function, an unannotated list used at two element types, and a list whose narrower record is nullable or in a union.
 
 ### <a id="t6-2a"></a>**T6.2a** A list literal takes the type it is needed at
 

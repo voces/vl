@@ -270,8 +270,9 @@ Reading a map by key still gives `V2 | null`, since the key may be missing.
 ### <a id="n2-3"></a>**N2.3** Testing for a literal
 
 Where `x is "a"` holds, `x` is `"a"`. Where it fails, `"a"` is no longer one of its types. This
-works for a literal or a union of literals. When `x`'s type is a union of literals, `x == "a"` with
-a single literal narrows in the same way, and `x != "a"` is the same test the other way round.
+works for a literal or a union of literals. `x == "a"` with a single literal, or a constant that
+holds one ([types.md §T2.4](types.md#t2-4)), narrows in the same way, and `x != "a"` is the same test
+the other way round.
 
 ```vl
 type K = "a" | "b" | "c"
@@ -283,13 +284,48 @@ function f(k: K): string {
 print(f("c")) // prints c
 ```
 
+- `x` can have any type that the literal can be compared with. Where it fails, a type that also holds
+  other values, such as `i32` or `string`, stays.
+- A float such as `2.5` is not a type ([types.md §T3.3](types.md#t3-3)), so you can test for it only with
+  `==`. Where `x == 2.5` holds, `x` has the float type that was compared: `f64`, or `f32` if its type has
+  no `f64`. Where `x == true` holds, `x` is a `boolean`. Where either fails, `x` keeps its type.
+- The literal can be on either side: `2 == x` is the same test.
 - `==` and `!=` narrow everywhere `is` does: in both branches, after a branch that exits
   ([N3.2](#n3-2)), and with `&&`, `||` and `!` ([N2.5](#n2-5)).
 - A later comparison or `match` arm for a literal that is already ruled out gets the `dead-test` warning
   ([expressions.md §E3.1a](expressions.md#e3-1a)).
 - For numbers, [types.md §T3.3](types.md#t3-3) says what `x is L` tests and what it narrows `x` to.
 
+Any type that can hold the literal can be narrowed, such as an `i32 | string`:
+
+```vl
+function f(x: i32 | string): i32 {
+  if x is 2 { return x + 1 }
+  return 0
+}
+print(f(2)) // prints 3
+```
+
+**New values are not limited to the literal.** If `x`'s type before the test does not name the literal
+itself, the test limits only `x`. Anything whose type is worked out from `x`, such as a new variable, a
+list, a record or a type argument, gets the type that `x` was compared at, such as `i32` or `string`.
+Here `acc` is an `i32`:
+
+```vl
+function f(n: i32): i32 {
+  if n == 0 {
+    let acc = n
+    acc += 3
+    return acc
+  }
+  return n
+}
+print(f(0)) // prints 3
+```
+
 > Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.
+
+> Status: partial: `==` and `!=` with a literal narrow only a type that names that literal; after `is`, a value made from `x` is limited to the literal; and comparing a float literal with a union of an integer type and `f32` is refused.
 
 ### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 
