@@ -481,7 +481,7 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
     const x = if l.literals.length == 1 { o } else { w.keep(b.rep(r), o) }
     for t in l.literals {
       ways.push(
-        byOneUnit(b, w, x, t, l.others) ?? isLiteral(b, x, t, repType(b.ls, r)),
+        byUnits(b, w, x, t, l.others) ?? isLiteral(b, x, t, repType(b.ls, r)),
       )
     }
   }
@@ -493,8 +493,9 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
   return anyOf(b, w, ways)
 }
 
-// Whether `x`, a text that is `lit` or one of `others`, is `lit`, where its length, one of its units or the two say so.
-function byOneUnit(
+// Whether `x`, a text that is `lit` or one of `others`, is `lit`: by its length, one of its units, or its length and
+// the few units that `tells` finds.
+function byUnits(
   b: Boxing,
   w: Writer,
   x: Opnd,
@@ -505,53 +506,67 @@ function byOneUnit(
   if others == null || typeAt(b.ts, lit).form != "strLit" { return null }
   const rest = others.map((o) => typeAt(b.ts, o).name)
   const int = b.repOf(I32)
-  const bool = b.repOf(BOOL)
   const is_ = (read: Rhs, n: i32): Rhs => ({ poOp: "eq", poArgs: [w.keep(int, w.let_(int, read)), oiOf(int, n)] })
-  const length = (v: Opnd): Rhs => is_({ llV: v, llAt: -1 }, text.length)
-  const unit = (v: Opnd, i: i32): Rhs => is_(
-    {
-      soOp: "charcode",
-      soArgs: [v, oiOf(int, i)],
-      soAt: -1,
-      soHoles: [],
-      soGrow: null,
-    },
-    text.charCodeAt(i),
-  )
-  const same_ = rest.filter((o) => o.length == text.length)
-  if same_.length == 0 { return length(x) }
+  const alike = rest.filter((o) => o.length == text.length)
+  if alike.length == 0 { return is_({ llV: x, llAt: -1 }, text.length) }
   // Every text that `x` may be has these units.
   let shortest = text.length
   for o in rest {
     if o.length < shortest { shortest = o.length }
   }
-  const tells = (i: i32, all: string[]): boolean => all.every((o) => o.charCodeAt(i) != text.charCodeAt(i))
   for i in 0 until shortest {
-    if tells(i, rest) { return unit(x, i) }
-  }
-  for i in 0 until shortest {
-    if tells(i, same_) {
-      const v = w.keep(b.repOf(STR), x)
-      const long = w.let_(bool, length(v))
-      return { poOp: "and", poArgs: [long, w.let_(bool, unit(v, i))] }
+    if rest.every((o) => o.charCodeAt(i) != text.charCodeAt(i)) {
+      const unit: Rhs = {
+        soOp: "charcode",
+        soArgs: [x, oiOf(int, i)],
+        soAt: -1,
+        soHoles: [],
+        soGrow: null,
+        soTells: null,
+      }
+      return is_(unit, text.charCodeAt(i))
     }
   }
-  return null
+  return equalsText(b, x, text, tells(text, alike))
+}
+
+// The units, each the one that tells `text` from the most of `alike` that are left, which tell it from them all.
+// `alike` are texts of its length. Null where one of them is `text`.
+function tells(text: string, alike: string[]): i32[] | null {
+  const at: i32[] = []
+  let left = alike
+  while left.length > 0 {
+    let best = -1
+    let next = left
+    for i in 0 until text.length {
+      const same_ = left.filter((o) => o.charCodeAt(i) == text.charCodeAt(i))
+      if same_.length < next.length {
+        best = i
+        next = same_
+      }
+    }
+    if best < 0 { return null }
+    at.push(best)
+    left = next
+  }
+  return at
+}
+
+function equalsText(b: Boxing, x: Opnd, text: string, by: i32[] | null): Rhs {
+  return {
+    soOp: "eq",
+    soArgs: [x, { osAt: -1, osRep: b.repOf(STR), osText: text }],
+    soAt: -1,
+    soHoles: [],
+    soGrow: null,
+    soTells: by,
+  }
 }
 
 // Whether `x`, of type `t`, is literal `lit`.
 function isLiteral(b: Boxing, x: Opnd, lit: i32, t: i32): Rhs {
   const n = typeAt(b.ts, lit)
-  if n.form == "strLit" {
-    const text: Opnd = { osAt: -1, osRep: b.repOf(STR), osText: n.name }
-    return {
-      soOp: "eq",
-      soArgs: [x, text],
-      soAt: -1,
-      soHoles: [],
-      soGrow: null,
-    }
-  }
+  if n.form == "strLit" { return equalsText(b, x, n.name, null) }
   const bits = if n.form == "boolLit" { if n.name == "true" { 1 as i64 } else { 0 } } else { constAt(wholeTree(n.name), t).bits }
   return { poOp: "eq", poArgs: [x, oiOf(b.repOf(t), bits)] }
 }
