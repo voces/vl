@@ -1,9 +1,10 @@
 // A build after another: an instance or a module whose text is the same, and whose questions have
 // the answers they had, is taken from the build before and not walked.
 
+import { guardOf } from "./nulls"
 import { max } from "std:math"
 import { boundsText, signatureAt } from "./generics"
-import { noteGrowing } from "./growth"
+import { letGo, noteCalls } from "./growth"
 import { LetDecl, i32ToStr, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
@@ -21,7 +22,6 @@ import {
   SETTLED,
   addInstance,
   asideOf,
-  forget,
   instanceOf,
   newInstance,
   placeOf,
@@ -83,8 +83,7 @@ export function reuseModule(
     for c in m.cells { empty(c, true) }
   }
   const news = run.all.list.slice(count, run.all.list.length)
-  noteGrowing(run, count)
-  forget(run.all, count)
+  letGo(run, count)
   if !taken { return null }
   for i in news {
     if i.home.key != m.key || kept.has(i.key) { addInstance(run.all, i) }
@@ -277,17 +276,15 @@ export function savedWalks(run: Run): Map<string, u8[]> {
     const group = groupOf(run, m, back)
     const has = of[m.key]
     const own = if has == null { [] } else { has.all }
+    const others = own.filter(
+      (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
+    )
     for i in own { keep(i.asks, m, group) }
+    // These are taken one by one, when the group may stand already.
+    for i in others { keep(i.asks, m, Map()) }
     for _k, i in group { keep(i.asks, m, group) }
     keep(m.thrown, m, group)
-    const bytes = savedModule(
-      run,
-      m,
-      group,
-      own.filter(
-        (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
-      ),
-    )
+    const bytes = savedModule(run, m, group, others)
     if bytes != null { out[m.key] = bytes }
   }
   return out
@@ -383,8 +380,7 @@ function stillCame(run: Run, had: Module, m: Module): boolean {
       same = answerNow(run, q) == q.says
     }
   }
-  noteGrowing(run, count)
-  forget(run.all, count)
+  letGo(run, count)
   return same
 }
 
@@ -438,6 +434,7 @@ function take(
   for o, n in taken {
     fill(news[n], o, n > 0)
     openAgain(run.opens, o)
+    noteCalls(run, news[n])
   }
   // Whether anything is wrong in what a call reaches is asked of the filled ones.
   const stands = olds.every((o) => {
@@ -627,9 +624,11 @@ function answerNow(run: Run, q: Ask): string {
     if q.about == "right" {
       return if isRight(newWalk(run, asideOf(i.home)), i) { "right" } else { "wrong" }
     }
-    if q.about == "call" && !isRead(askerOf(run, i.home).opens, i) { return "" }
+    if q.about == "call" && !isRead(askerOf(run, i.home).opens, i) {
+      return guardText(run, i)
+    }
     settle(run.solve, i, null, run.walk)
-    return if q.about == "uses" { usesText(run.ts, i) } else { resultText(run, i) }
+    return if q.about == "uses" { usesText(run.ts, i) } else { resultText(run, i) + guardText(run, i) }
   }
   const m = run.modules[q.module]
   if m == null { return "none" }
@@ -649,6 +648,15 @@ function givesAlike(ts: Types, a: Instance, b: Instance): boolean {
   return typeText(ts, a.result) == typeText(ts, b.result)
     && a.ends.join(" ") == b.ends.join(" ")
     && a.faults.length == b.faults.length
+}
+
+// What a test that calls `i` says of an argument.
+function guardText(run: Run, i: Instance): string {
+  const g = guardOf(run, i.home, i.decl)
+  return if g == null { "" } else { " guard "
+    + i32ToStr(g.param)
+    + (if g.some { " some" } else { " none" })
+    + (if g.of < 0 { "" } else { " part" }) }
 }
 
 function resultText(run: Run, i: Instance): string {

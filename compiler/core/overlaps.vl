@@ -1,0 +1,220 @@
+// Whether values of two types can be equal (E3.1, T4.3), which `==` asks of its sides, a compare of two parts,
+// and a map of its keys' type.
+
+import { every, includes, some } from "std:array"
+import { kindOf, knownAs } from "./fits"
+import { split } from "./joins"
+import {
+  literalBase,
+  rootOf,
+  shapeMembers,
+  shapeOf,
+  structure,
+  typeKey,
+} from "./shapes"
+import {
+  BOOL,
+  I16,
+  I32,
+  I8,
+  NEVER,
+  NOTHING,
+  NULL,
+  STR,
+  Types,
+  U16,
+  U8,
+  V128,
+  typeAt,
+} from "./table"
+import { isFunction, mayBeNull } from "./values"
+
+// What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
+// or two vectors, which `==` does not compare; or a type that the core does not compare.
+export type Overlap = {
+  how: "some" | "apart" | "numbers" | "functions" | "vectors" | "unbuilt",
+  a: i32,
+  b: i32,
+}
+
+export function overlap(ts: Types, a: i32, b: i32): Overlap {
+  return overlapIn(ts, a, b, Map())
+}
+
+function overlapIn(
+  ts: Types,
+  a: i32,
+  b: i32,
+  open: Map<string, boolean>,
+): Overlap {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  const said = (
+  how: "some" | "apart" | "numbers" | "functions" | "vectors" | "unbuilt",
+): Overlap => ({ how, a: s, b: t })
+  if s == NOTHING || t == NOTHING { return said("some") }
+  const p = somethingOf(ts, s)
+  const q = somethingOf(ts, t)
+  if p != s || q != t {
+    const both = (p != s || s == NULL) && (q != t || t == NULL)
+    if p == NEVER || q == NEVER {
+      return if both { said("some") } else { said("apart") }
+    }
+    const o = overlapIn(ts, p, q, open)
+    return if both && !isRefused(o) { said("some") } else { o }
+  }
+  if s == NULL || t == NULL {
+    return if s == t { said("some") } else { said("apart") }
+  }
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  if ms.length > 1 || ks.length > 1 {
+    return overlapOf(ts, ms, ks, open, said("apart"))
+  }
+  const l = literalBase(ts, s)
+  const r = literalBase(ts, t)
+  if l != s || r != t {
+    // Two literals are one value or have none in common, and a literal is one of its type's.
+    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, open) }
+  }
+  const x = typeAt(ts, structure(ts, s))
+  const y = typeAt(ts, structure(ts, t))
+  if x.form == "new" || y.form == "new" {
+    // A nominal type's values are equal to those of its own type alone.
+    return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open) } else { said("apart") }
+  }
+  const known = (form: string) => ["prim", "list", "map", "set", "record", "func", "known"].includes(form)
+  if !known(x.form) || !known(y.form) { return said("unbuilt") }
+  // A function, or a vector, has another beside it to be compared with, or is no value of the other type.
+  if isFunction(ts, s) || isFunction(ts, t) {
+    return said(
+      if isFunction(ts, s) && isFunction(ts, t) { "functions" } else { "apart" },
+    )
+  }
+  if s == V128 || t == V128 {
+    return said(if s == t { "vectors" } else { "apart" })
+  }
+  if x.form != y.form { return said("apart") }
+  if x.form == "prim" {
+    return said(
+      if s == t { "some" } else if s != BOOL && s != STR && t != BOOL && t != STR { "numbers" } else { "apart" },
+    )
+  }
+  // A type inside itself meets where its own pair does.
+  const key = typeKey(ts, s) + "," + typeKey(ts, t)
+  if open.has(key) { return said("some") }
+  open[key] = true
+  if x.form == "record"
+    && (x.names.length != y.names.length
+      || x.names.some((n) => !y.names.includes(n))) {
+    return said("apart")
+  }
+  const isRecord = x.form == "record"
+  let worst = said("some")
+  for k, i in x.kids {
+    const j = if isRecord { y.names.indexOf(x.names[i]) } else { i }
+    const o = overlapIn(ts, k, y.kids[j], open)
+    // Two lists whose elements have nothing in common are equal where both are empty.
+    if isRefused(o) { return o }
+    if o.how == "apart" { worst = said("apart") }
+  }
+  return if isRecord { worst } else { said("some") }
+}
+
+// The same for members `ms` and `ks` of two unions, each beside each: numbers of two types there are no fault, and
+// have no value in common. `apart` is the answer where no two of them have one.
+function overlapOf(
+  ts: Types,
+  ms: i32[],
+  ks: i32[],
+  open: Map<string, boolean>,
+  apart: Overlap,
+): Overlap {
+  let best = apart
+  for m in ms {
+    for k in ks {
+      const o = overlapIn(ts, m, k, open)
+      if isRefused(o) && o.how != "numbers" { return o }
+      if o.how == "numbers" {
+        const c = clash(ts, m, k, [])
+        // Small integers that a list holds are `i32`s by value.
+        if c == "unbuilt" || isInt(o.a) && isInt(o.b) {
+          return { how: "unbuilt", a: m, b: k }
+        }
+        if c == "empty" { best = { how: "some", a: m, b: k } }
+        continue
+      }
+      if o.how == "some" { best = o }
+    }
+  }
+  return best
+}
+
+// Whether a comparison that finds `o` is refused, wherever in the two types it is.
+function isRefused(o: Overlap): boolean {
+  return o.how != "some" && o.how != "apart"
+}
+
+// Whether all code reads a number of type `t` as an `i32`.
+export function isInt(t: i32): boolean {
+  return [I32, U8, I8, U16, I16].includes(t)
+}
+
+// Whether `a` and `b`, which `o` tells apart, are lists of integers that lists store at two widths and all
+// code reads as an `i32`, so that they are compared by value.
+export function isOneInt(ts: Types, o: Overlap, a: i32, b: i32): boolean {
+  const down = (t: i32): i32 => {
+    const n = kindOf(ts, t)
+    return if n.form == "list" { shapeOf(ts, knownAs(ts, n.kids[0])) } else { NEVER }
+  }
+  if o.how != "numbers" || !isInt(o.a) || !isInt(o.b) { return false }
+  let x = down(a)
+  let y = down(b)
+  while x != NEVER && y != NEVER {
+    if isInt(x) && isInt(y) { return true }
+    x = down(x)
+    y = down(y)
+  }
+  return false
+}
+
+// When a value of type `a` equals one of `b`, two members of a union with numbers of two types in the same part, which
+// are never equal there: never, or only where both have no parts. `open` has the pairs around this one.
+export function clash(
+  ts: Types,
+  a: i32,
+  b: i32,
+  open: string[],
+): "never" | "empty" | "unbuilt" {
+  const ms = shapeMembers(ts, shapeOf(ts, knownAs(ts, a)))
+  const ks = shapeMembers(ts, shapeOf(ts, knownAs(ts, b)))
+  if ms.length > 1 || ks.length > 1 {
+    const never = ms.every(
+      (m) => ks.every(
+        (k) => overlap(ts, m, k).how == "apart" || clash(ts, m, k, open) == "never",
+      ),
+    )
+    return if never { "never" } else { "unbuilt" }
+  }
+  const x = typeAt(ts, structure(ts, literalBase(ts, ms[0])))
+  const y = typeAt(ts, structure(ts, literalBase(ts, ks[0])))
+  const pair = typeKey(ts, a) + "," + typeKey(ts, b)
+  if x.form != y.form || open.includes(pair) { return "unbuilt" }
+  const around = open.concat([pair])
+  if x.form == "prim" {
+    return if overlap(ts, a, b).how == "numbers" { "never" } else { "unbuilt" }
+  }
+  const form = x.form
+  let never = false
+  for k, i in x.kids {
+    const j = if form == "record" { y.names.indexOf(x.names[i]) } else { i }
+    if j >= 0 && clash(ts, k, y.kids[j], around) == "never" { never = true }
+  }
+  if !never { return "unbuilt" }
+  return if form == "record" { "never" } else if ["list", "map", "set"].includes(form) { "empty" } else { "unbuilt" }
+}
+
+// The type of a `t` that is not null: `t` where it never is, `NEVER` where it always is.
+export function somethingOf(ts: Types, t: i32): i32 {
+  return if t == NULL { NEVER } else if mayBeNull(ts, t) { shapeOf(ts, split(ts, t, NULL).no) } else { t }
+}

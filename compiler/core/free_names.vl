@@ -1,6 +1,6 @@
-// The names that a function reads around it.
+// The names that a function reads around it, and those that it assigns to.
 
-import { includes } from "std:array"
+import { includes, some } from "std:array"
 import {
   BinExpr,
   Block,
@@ -8,10 +8,13 @@ import {
   ForRange,
   FuncDecl,
   Ident,
+  IsExpr,
   LetDecl,
+  MatchExpr,
   Param,
 } from "../ast"
 import { nodeAt, nodeChildren } from "./tree"
+import { bare } from "./values"
 
 // The names that function `decl` uses and doesn't declare, each once, in the order of its text.
 export function freeNames(decl: i32): string[] {
@@ -40,6 +43,17 @@ function addFree(node: i32, own: string[], out: string[], reads: boolean) {
     }
     return
   }
+  if n is MatchExpr {
+    // A pattern may be the name of a constant.
+    for p in n.matchPats {
+      const q = if p < 0 { null } else { nodeAt(p) }
+      if q is IsExpr
+        && !own.includes(q.isVariant)
+        && !out.includes(q.isVariant) {
+        out.push(q.isVariant)
+      }
+    }
+  }
   const inner = own.slice(0, own.length)
   if n is FuncDecl {
     for p in n.fnParams {
@@ -64,4 +78,15 @@ function addFree(node: i32, own: string[], out: string[], reads: boolean) {
     return addFree(n.fiBody, inner, out, reads)
   }
   for k in nodeChildren(node) { addFree(k, inner, out, reads) }
+}
+
+// Whether a function under `node` assigns to a variable `name` that it doesn't declare.
+export function assignsIn(node: i32, name: string): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Ident && to.identName == name { return true }
+  }
+  return nodeChildren(node).some((k) => assignsIn(k, name))
 }

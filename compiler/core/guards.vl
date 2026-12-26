@@ -1,0 +1,83 @@
+// Guard functions: one whose result is a test of a parameter against null, so that a call of it, as a test, says of
+// the argument what the test says of the parameter.
+
+import { some } from "std:array"
+import {
+  BinExpr,
+  Block,
+  FuncDecl,
+  Ident,
+  IsExpr,
+  NullLit,
+  Param,
+  Paren,
+  RetStmt,
+  Unary,
+} from "../ast"
+import { assignsIn } from "./free_names"
+import { nodeAt, nodeChildren } from "./tree"
+
+// The parameter that a function tests, by its number. `some` says whether the result is true where that is not null.
+// `of` is -1, or the node of a test for a type, which null may pass and other values may fail.
+export type Guard = { param: i32, some: boolean, of: i32 }
+
+// What function `decl` tests, or null: its last statement gives the test, no other leaves the function, and nothing
+// writes the parameter.
+export function guardIn(decl: i32): Guard | null {
+  const d = if decl < 0 { null } else { nodeAt(decl) }
+  if !(d is FuncDecl) || d.fnBody < 0 { return null }
+  const body = nodeAt(d.fnBody)
+  let last = d.fnBody
+  const ss = if body is Block { body.blkStmts } else { [] }
+  if body is Block {
+    if ss.length == 0 { return null }
+    last = ss[ss.length - 1]
+  }
+  const r = nodeAt(last)
+  const g = testIn(if r is RetStmt { r.retArg } else { last }, d.fnParams)
+  if g == null || ss.slice(0, ss.length - 1).some((s) => returnsIn(s)) {
+    return null
+  }
+  const p = nodeAt(d.fnParams[g.param])
+  return if p is Param && assignsIn(d.fnBody, p.parName) { null } else { g }
+}
+
+function returnsIn(node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  if n is RetStmt { return true }
+  return !(n is FuncDecl) && nodeChildren(node).some((k) => returnsIn(k))
+}
+
+// What the expression at `node` tests of one of `params`.
+function testIn(node: i32, params: i32[]): Guard | null {
+  if node < 0 { return null }
+  const n = nodeAt(node)
+  if n is Paren { return testIn(n.parInner, params) }
+  if n is Unary && n.unOp == "!" {
+    const g = testIn(n.unArg, params)
+    return if g == null { null } else { { param: g.param, some: !g.some, of: g.of } }
+  }
+  if n is IsExpr {
+    const param = numberOf(n.isObj, params)
+    const isNull = n.isVariant == "null"
+    return if param < 0 { null } else { { param, some: !isNull, of: if isNull { -1 } else { node } } }
+  }
+  if !(n is BinExpr) || n.binOp != "==" && n.binOp != "!=" { return null }
+  const l = nodeAt(n.binLeft) is NullLit
+  if !l && !(nodeAt(n.binRight) is NullLit) { return null }
+  const param = numberOf(if l { n.binRight } else { n.binLeft }, params)
+  return if param < 0 { null } else { { param, some: n.binOp == "!=", of: -1 } }
+}
+
+// Which of `params` the name at `node` is, or -1.
+function numberOf(node: i32, params: i32[]): i32 {
+  const n = if node < 0 { null } else { nodeAt(node) }
+  if n is Paren { return numberOf(n.parInner, params) }
+  if !(n is Ident) { return -1 }
+  for at, i in params {
+    const p = nodeAt(at)
+    if p is Param && p.parName == n.identName { return i }
+  }
+  return -1
+}
