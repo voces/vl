@@ -160,6 +160,17 @@ in it. The first such store gives the `let` that value's type or null from the n
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
 refuses the value, so a round that is not walked again leaves no store out.
 
+A variable with no type written that begins with a new record, or is given a record literal later, may have the wider
+type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
+([T4.5](../../spec/records.md#t4-5)). `beginsWith` then notes each field as what the record itself says, as a write
+to it does, so `r.f + 1` stands until something may write `f`. A record out of a call counts from before the call: where
+the call itself writes a field of that name, nothing is known of it. That holds for the records that literals in the
+initializer write out, and for one that a call there always makes (`Instance.isMaker`). A record that had a name or a
+place before (`const b = a`, `{ in: a }`, `id(a)`) may have been written since its own literal, so nothing is noted of
+its fields. Where no such note stands, in a function
+that reads a variable of the module or at an element of a list, `begunAs` puts the read in `Walk.lapsed`, so that a
+mistake there is said not to be built.
+
 A number that may be null goes to a wider number that may be null by a test
 (`values.vl:widerOrNull`). A record that may be null is read as another record only where the
 other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused, since only a

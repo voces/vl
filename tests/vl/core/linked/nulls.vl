@@ -2,6 +2,7 @@
 // and how long a test of a variable holds.
 
 import { expect, it } from "std:test"
+import { has } from "../../support/fmtcli"
 import { compiledAll, prints, wrong } from "../../support/core_programs"
 
 it("holds a string, a number, a boolean and a record that may be null", () => {
@@ -2488,6 +2489,175 @@ it("lets a function given to `map` write what a test looked at", () => {
     ),
   ).toEqual(
     "4 2",
+  )
+})
+
+const WIDER = "type J = { f: i32 | null }\ntype N = { a: J | null }\ntype U = { f: i32 | string }\nfunction show(j: J) { print(j.f ?? 0) }\nfunction put(j: J) { j.f = null }\nfunction showN(n: N) { print(n.a?.f ?? 0) }\nfunction showU(u: U) { if u.f is i32 { print(u.f) } }\nfunction same(x) { return x }\nfunction lost() {\n  const r = { f: 1 }\n  put(r)\n  return r\n}\n"
+
+it("reads a field of a new record as what the literal gave it", () => {
+  expect(
+    prints(
+      "literal-at-wider",
+      [
+        WIDER,
+        "const r = { f: 7 }",
+        "show(r)",
+        "print(r.f + 1)",
+        "const n = { a: { f: 3 } }",
+        "showN(n)",
+        "print(n.a.f + 1)",
+        "const u = { f: 5 }",
+        "showU(u)",
+        "print(u.f + 1)",
+        "const h = same({ f: 8 })",
+        "show(h)",
+        "print(h.f + 1)",
+        "let q = { f: 1 }",
+        "put(q)",
+        "q = { f: 2 }",
+        "print(q.f + 1)",
+        "function inside() {",
+        "  const r = { f: 10 }",
+        "  const k = () => { show(r) }",
+        "  k()",
+        "  print(r.f + 1)",
+        "}",
+        "inside()",
+      ],
+    ),
+  ).toEqual(
+    "7 8 3 4 5 6 8 9 3 10 11",
+  )
+})
+
+it("reads what a literal gave as deep as its records go", () => {
+  expect(
+    prints(
+      "literal-depth",
+      [
+        "type D = { a: { b: { c: { d: { f: i32 | null } } } } }",
+        "function show(d: D) { print(d.a.b.c.d.f ?? -1) }",
+        "const r = { a: { b: { c: { d: { f: 4 } } } } }",
+        "show(r)",
+        "print(r.a.b.c.d.f + 1)",
+        "type T = { v: i32 | null, next: T | null }",
+        "function sum(t: T): i32 {",
+        "  const n = t.next",
+        "  return (t.v ?? 0) + (if n == null { 0 } else { sum(n) })",
+        "}",
+        "const t = { v: 1, next: { v: 2, next: { v: 3, next: null } } }",
+        "print(sum(t))",
+        "print(t.v + t.next.v + t.next.next.v)",
+      ],
+    ),
+  ).toEqual(
+    "4 5 6 6",
+  )
+})
+
+it("knows nothing of an older record that a new name or literal holds", () => {
+  const J = "type J = { f: i32 | null, g: i32 }\nfunction clear(j: J) { j.f = null }\nfunction id(x) { return x }\nconst a = { f: 7, g: 1 }\n"
+  expect(
+    prints(
+      "older-record",
+      [
+        J + "clear(a)",
+        "const b = a",
+        "print(b.f ?? 1)",
+        "const c = { in: a, k: 3 }",
+        "print(c.in.f ?? 2)",
+        "const d = [a]",
+        "print(d[0].f ?? 3)",
+        "const e = id(a)",
+        "print(e.f ?? 4)",
+        "function first() {",
+        "  const xs = [a]",
+        "  return xs[0]",
+        "}",
+        "const g = first()",
+        "print(g.f ?? 5)",
+        "function outer() {",
+        "  const r = { f: 1, g: 2 }",
+        "  clear(r)",
+        "  const k = () => r",
+        "  const s = k()",
+        "  print(s.f ?? 6)",
+        "}",
+        "outer()",
+        "function pick(js: J[]): i32 {",
+        "  for j in js { j.f = null }",
+        "  return 1",
+        "}",
+        "const h = { f: 7, g: 1 }",
+        "const l = { in: h, g: pick([h]) }",
+        "print(l.in.f ?? 7)",
+      ],
+    ),
+  ).toEqual(
+    "1 2 3 4 5 6 7",
+  )
+  expect(
+    has(wrong(J + "clear(a)\nconst b = a\nprint(b.f + 1)"), "i32 | null and i32"),
+  ).toEqual(
+    true,
+  )
+})
+
+it("keeps the null of a field that begins as an empty list or null", () => {
+  expect(
+    prints(
+      "null-or-empty-field",
+      [
+        "const w = { f: if 1 == 2 { [] } else { null } }",
+        "const g = w.f",
+        "print(if g == null { -1 } else { g.length })",
+        "const x = { f: if 1 == 1 { [] } else { null } }",
+        "const h = x.f",
+        "print(if h == null { -1 } else { h.length })",
+      ],
+    ),
+  ).toEqual(
+    "-1 0",
+  )
+})
+
+it("reads it at the wider type once something may have written it", () => {
+  const ended = (lines: string) => has(wrong(WIDER + lines), "operator '+' is not defined for i32 | null and i32")
+  expect(ended("const r = { f: 7 }\nput(r)\nprint(r.f + 1)")).toEqual(true)
+  expect(
+    ended("const r = { f: 7 }\nconst q = r\nshow(q)\nq.f = null\nprint(r.f + 1)"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    ended("const r = { f: 7 }\nconst k = () => put(r)\nk()\nprint(r.f + 1)"),
+  ).toEqual(
+    true,
+  )
+  expect(
+    ended(
+      "const r = { f: 7 }\nfor i in 0 until 2 {\n  print(r.f + 1)\n  put(r)\n}",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(ended("const h = lost()\nshow(h)\nprint(h.f + 1)")).toEqual(true)
+})
+
+it("says that a function's read at what the literal gave isn't built", () => {
+  const says = (lines: string) => wrong(WIDER + "const r = { f: 7 }\n" + lines)
+  const unbuilt = "not built yet: a field at the type that its record's literal gave it, in another function or list"
+  expect(says("const k = () => r.f + 1\nshow(r)\nprint(k())")).toEqual(unbuilt)
+  expect(says("function g(): i32 { return r.f + 1 }\nshow(r)\nprint(g())")).toEqual(
+    unbuilt,
+  )
+  expect(
+    has(
+      says("function g(j: J): i32 { return j.f + 1 }\nprint(g(r))"),
+      "operator '+'",
+    ),
+  ).toEqual(
+    true,
   )
 })
 
