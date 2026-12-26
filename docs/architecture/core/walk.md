@@ -105,6 +105,13 @@ a constant's name. What a build says of its memory (`FACTS`: where the heap begi
 the io window) is a read of a variable of that name in the function's code. `unit.vl` puts the number there,
 so no walk rests on a build's settings.
 
+**What is left out.** An `if` whose test is a constant has code for one arm. The other is walked for its
+mistakes, and what it calls is checked without a place in the file (`code.vl:neverRuns`). A variable
+of a module that the program sets and never reads, and that the host doesn't see, has no global
+(`unit.vl:isIdle`): its value is still computed and then dropped. `unread.vl:dropUnread` drops what a
+function computes and never reads, and takes out a value made of constants alone. Whether a variable has a
+global is part of what kept code asks for (`needsOf`), since a new read elsewhere brings it back.
+
 **The file.** `unit.vl` numbers the host's functions first, then the program's, and writes one start
 function that runs each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each
 exported value crosses ([`js-embed`](../js-embed.md)), and a program whose exports take or give strings
