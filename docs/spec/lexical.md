@@ -1,12 +1,17 @@
 # Lexical structure
 
+How the text of a program is read: comments, names, literals, and where a statement ends.
+
 ## 1. Source text
 
-<a id="l1-1"></a>**L1.1** A source file is UTF-8 text. CRLF and a lone CR each count as one line break.
-Diagnostics report a 1-based line and column.
+### <a id="l1-1"></a>**L1.1** Files
 
-<a id="l1-2"></a>**L1.2** Non-ASCII characters may appear only inside string literals, char literals and
-comments. Anywhere else, one is refused.
+A source file is UTF-8 text. CRLF and a single CR each count as one line break. Messages give the
+line and column, counted from 1.
+
+### <a id="l1-2"></a>**L1.2** Characters beyond ASCII
+
+These may stand only in strings, char literals and comments. Anywhere else they are refused:
 
 ```vl
 const café = 1 // refused: Unexpected character 'é'
@@ -14,8 +19,10 @@ const café = 1 // refused: Unexpected character 'é'
 
 ## 2. Comments
 
-<a id="l2-1"></a>**L2.1** `//` starts a comment that runs to the end of the line. `///` starts a doc comment,
-which attaches to the declaration that follows it (`docs/guide/doc-comments.md`).
+### <a id="l2-1"></a>**L2.1** `//` and `///`
+
+`//` starts a comment that runs to the end of the line. `///` starts a doc comment, which belongs to
+the declaration below it (`docs/guide/doc-comments.md`).
 
 ```vl
 /// adds one
@@ -23,21 +30,27 @@ function inc(x: i32): i32 { return x + 1 } // trailing comment
 print(inc(1)) // prints 2
 ```
 
-<a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
-saying to start each line with `//`.
+### <a id="l2-2"></a>**L2.2** No block comments
+
+`/* … */` is refused. Start each line with `//`.
 
 ```vl
 /* block */ // refused: VL has no block comments; start each line with `//`
 ```
 
-> Why: One comment form keeps `vl fmt`, `///` doc comments and the comment lints simple, and every
-> line tokenises out of context.
+> Why: With one form, every line can be read by itself, and the formatter, doc comments and checks of
+> comments stay simple.
 
-## 3. Identifiers and keywords
+## 3. Names and keywords
 
-<a id="l3-1"></a>**L3.1** An identifier is `[A-Za-z_][A-Za-z0-9_]*`.
+### <a id="l3-1"></a>**L3.1** Names
 
-<a id="l3-2"></a>**L3.2** The following words are reserved and may not name anything:
+A name starts with a letter or `_`, and goes on with letters, digits or `_`. Only the letters `A` to
+`Z` and `a` to `z` count.
+
+### <a id="l3-2"></a>**L3.2** Keywords
+
+These words cannot be used as names:
 
     await break const continue else export extern false for function if
     import is let match null return true type while
@@ -46,24 +59,25 @@ saying to start each line with `//`.
 let match = 1 // refused: `match` is a keyword and can't name a variable — rename it
 ```
 
-<a id="l3-3"></a>**L3.3** Some words have a meaning only in a particular position and are ordinary
-identifiers elsewhere:
+### <a id="l3-3"></a>**L3.3** Words with a meaning in one place
 
-| word | position |
+These words mean something only in the place shown. Elsewhere they are ordinary names:
+
+| word | place |
 | --- | --- |
-| `as` | cast operator after an expression |
-| `in` | a `for` loop head |
-| `to`, `until`, `step` | a `for` range |
+| `as` | after an expression, for a cast |
+| `in` | the head of a `for` loop |
+| `to`, `until`, `step` | the range of a `for` loop |
 | `from` | an `import` or re-export |
 | `new` | after `=` in a `type` declaration |
 | `flat` | before `type` |
 | `typeof` | before a name where a type is expected ([functions.md §T11.1](functions.md#t11-1)) |
-| `readonly` | before a type with slots (a list, a record, a map or a set), before a field name in a record type ([records.md §T4.9](records.md#t4-9)), or between `export` and `let` ([modules.md §M2.3a](modules.md#m2-3a)) |
+| `readonly` | before the type of a list, record, map or set, before a field name in a record type ([records.md §T4.9](records.md#t4-9)), or between `export` and `let` ([modules.md §M2.3a](modules.md#m2-3a)) |
 | `field` | after `for` when a name follows it, in a statement or a record literal ([functions.md §T9.12](functions.md#t9-12)) |
 | `infer` | before a name in the pattern of a type match ([functions.md §T9.11](functions.md#t9-11)) |
-| `refuse` | before a string literal as an arm's body in a type match, or as the whole block of a branch of a type test; `refuse(` is a call ([functions.md §T9.11](functions.md#t9-11)) |
+| `refuse` | before a string literal, as the body of an arm in a type match, or as the whole block of a branch of a type test; `refuse(` is a call ([functions.md §T9.11](functions.md#t9-11)) |
 | `record` | as a pattern in a type match ([functions.md §T9.11](functions.md#t9-11)) |
-| `finish` | before the name of a record under construction; `finish(` is a call ([statements.md §S2.3a](statements.md#s2-3a)) |
+| `finish` | before the name of a record that is being built; `finish(` is a call ([statements.md §S2.3a](statements.md#s2-3a)) |
 
 ```vl
 let as = 6
@@ -78,38 +92,39 @@ const r: R = { readonly: 3 }
 print(r.readonly) // prints 3
 ```
 
-## 4. Statement separation
+## 4. Where a statement ends
 
-<a id="l4-1"></a>**L4.1** A statement ends at a `;` or at a newline, unless the next line continues it
-([L4.2](#l4-2), [L4.3](#l4-3)). Two statements or declarations on one line with neither between them
-are refused, and `vl fmt` inserts the `;`.
+### <a id="l4-1"></a>**L4.1** At a `;` or a new line
+
+A `;` or the end of the line ends a statement, unless the next line continues it ([L4.2](#l4-2),
+[L4.3](#l4-3)).
 
 ```vl
 const a = 1; const b = 2; print(a + b) // prints 3
 ```
 
-`vl fmt` rewrites this example: it separates the two statements with `;`.
+Two statements on one line need a `;`. `vl fmt` adds it to this example:
 
 ```vl layout
 const a = 1 const b = 2 // refused: expected `;` or a newline between two statements on one line
 ```
 
-A token that can continue the statement does: `-2` after `1` is a subtraction, not a new statement.
-
-`vl fmt` rewrites this example: it spaces the operator, `1 - 2`.
+On one line, whatever can continue the statement does. So `-2` after `1` is a subtraction. `vl fmt`
+writes this one as `1 - 2`:
 
 ```vl layout
 const a = 1 -2
 print(a) // prints -1
 ```
 
-> Why: two statements with nothing between them read as one, and VL ships wasm, not source, so
-> leaving the separator out saves nothing. There is no exception after a statement that ends in `}`. `vl fmt`'s `;` is the wrong fix where an operator was dropped (`price tax()`), which
-> the refusal shows before the formatter runs.
+> Why: Two statements with nothing between them look like one. There is no exception after a `}`. If an
+> operator was forgotten, as in `price tax()`, a `;` is the wrong fix. The error shows that before the
+> formatter runs.
 
-<a id="l4-2"></a>**L4.2** A newline does not end an expression when the next line begins with a token that
-cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The line
-continues the previous expression.
+### <a id="l4-2"></a>**L4.2** Lines that continue the one above
+
+If a line starts with something that cannot start an expression, it continues the line above. That
+is `.`, `?.`, or an operator between two values other than `-`.
 
 ```vl
 function doubled(self: i32): i32 { return self * 2 }
@@ -131,13 +146,15 @@ print(remaining) // prints 270
 print(chained) // prints 31
 ```
 
-> Why: The continuing tokens are exactly those that can never begin an expression, so every line
-> they join was a parse error before and no program changes meaning, while a long chain or condition
-> can break across lines. `!`, `(`, `[`, `{`, an identifier and a literal can each begin a
-> statement, so a line starting with one does not continue.
+A line that starts with `!`, `(`, `[`, `{`, a name or a literal does not continue the one above.
 
-<a id="l4-3"></a>**L4.3** A line beginning with `-` continues the previous expression only when whitespace
-follows the `-`. A `-` touching its operand starts a new statement.
+> Why: A long chain or condition can then be split over lines. Such a line could mean nothing by itself, so
+> there is no doubt about it.
+
+### <a id="l4-3"></a>**L4.3** Lines that start with `-`
+
+With a space after the `-`, the line continues the one above, as a subtraction. Without one, it
+starts a new statement:
 
 ```vl
 function f(): i32 {
@@ -151,21 +168,23 @@ function f(): i32 {
 print(f()) // prints 30
 ```
 
-> Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
-> every leading `-` would silently turn `f()` then `-x` into a subtraction. Spacing tells the two
-> apart: nobody writes a negation as `- x`, and nobody writes a broken subtraction as `-x`.
+> Why: `-x` on its own line is a statement, and may be the value of a block. If every `-` continued the line
+> above, `f()` followed by `-x` would silently become a subtraction. Nobody writes a negative number as
+> `- x`.
 
-<a id="l4-4"></a>**L4.4** Inside an open `(`, `[` or object-literal `{`, a newline before a binary operator
-is whitespace.
+### <a id="l4-4"></a>**L4.4** Inside brackets
 
-> Why: Inside an open bracket no statement can end and a newline never separates elements, so
-> reading a newline before a binary operator as whitespace reinterprets no legal program. A `{ }`
-> block inside the bracket holds statements again, so the rule stops there.
+Inside an open `(`, `[` or the `{` of a record literal, a line break before an operator between two
+values means nothing. In a `{ }` block inside such brackets, the ordinary rules apply again.
 
-## 5. Numeric literals
+> Why: No statement can end inside brackets, and a line break never separates elements there.
 
-<a id="l5-1"></a>**L5.1** A decimal integer literal is digits, optionally separated by single `_`. A `_` may
-appear only between two digits. A leading `0` does not make a literal octal.
+## 5. Number literals
+
+### <a id="l5-1"></a>**L5.1** Whole numbers
+
+A whole number is written in digits. You can put a single `_` between two digits. A `0` in front has
+no special meaning.
 
 ```vl
 print(1_000) // prints 1000
@@ -173,29 +192,36 @@ print(017) // prints 17
 print(1__0) // refused: `_` may only separate digits in a numeric literal
 ```
 
-<a id="l5-2"></a>**L5.2** A radix literal is `0x`, `0b` or `0o` followed by digits of that base. The prefix
-letter may be either case. Its type and value follow the bit-pattern rule ([types.md §T2.3](types.md#t2-3)).
+### <a id="l5-2"></a>**L5.2** Hex, binary and octal
+
+These start with `0x`, `0b` or `0o`. The letter can also be a capital. They stand for bits, and
+[types.md §T2.3](types.md#t2-3) says what type and value they have.
 
 ```vl
 print(0x10 + 0b11 + 0o7) // prints 26
 print(0XFF) // prints 255
 ```
 
-<a id="l5-3"></a>**L5.3** A float literal has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both.
-The fraction needs a digit on each side of the `.`.
+### <a id="l5-3"></a>**L5.3** Floats
+
+A float has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both. There must be a digit on
+each side of the `.`.
 
 ```vl
 print(1.5e2) // prints 150
 print(.5) // refused: expected an expression but found `.`
 ```
 
-<a id="l5-4"></a>**L5.4** A literal's type comes from its context ([types.md §T2](types.md#t2)).
+### <a id="l5-4"></a>**L5.4** The type of a number
+
+It depends on where the number is used ([types.md §T2](types.md#t2)).
 
 ## 6. Char literals
 
-<a id="l6-1"></a>**L6.1** `'c'` is exactly one character between single quotes, on one line. Its value is
-the character's Unicode code point, as an `i32`. Char literals take the same escapes as
-strings.
+### <a id="l6-1"></a>**L6.1** `'c'`
+
+One character between single quotes is an `i32`: the character's Unicode code point. It must be
+exactly one, on one line. The escapes are those of strings ([L7.2](#l7-2)).
 
 ```vl
 print('a') // prints 97
@@ -206,9 +232,11 @@ print('') // refused: Empty char literal
 
 ## 7. String literals
 
-<a id="l7-1"></a>**L7.1** A string literal is enclosed in `"`. It may span lines, and a raw line break inside
-it is part of the string. A `\` immediately before a line break removes the break and the
-next line's leading whitespace.
+### <a id="l7-1"></a>**L7.1** Strings and line breaks
+
+A string is written between `"` and `"`. It can run over several lines, and the line breaks are then
+part of it. A `\` at the end of a line removes the line break and the spaces at the start of the
+next line:
 
 ```vl
 const t = "joined \
@@ -216,20 +244,26 @@ const t = "joined \
 print(t) // prints joined here
 ```
 
-> Why: A long literal can be laid out with the code that holds
-> it without the layout becoming part of the string.
+> Why: You can then lay out a long string together with the code around it, without changing the string.
 
-<a id="l7-2"></a>**L7.2** The escapes are `\n \t \r \\ \" \' \0 \b \f \v`, `\xHH`, `\uHHHH` and `\u{H…}`
-(one to six hex digits, at most `0x10FFFF`). Any other character after `\` is refused.
+### <a id="l7-2"></a>**L7.2** Escapes
+
+| escape | stands for |
+| --- | --- |
+| `\n` `\t` `\r` `\b` `\f` `\v` `\0` | control characters |
+| `\\` `\"` `\'` | the character itself |
+| `\xHH`, `\uHHHH` | the character with that hex code |
+| `\u{H…}` | the same, with one to six hex digits, up to `0x10FFFF` |
+
+Any other character after a `\` is refused:
 
 ```vl
 print("a\qb") // refused: Unknown escape sequence
 ```
 
-<a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. A hole gives its
-expression no context, so a number literal in it has the type it has on its own
-([types.md §T2.1](types.md#t2-1), [§T2.3](types.md#t2-3)).
-`${…}` has no meaning and is ordinary text.
+### <a id="l7-3"></a>**L7.3** Values in a string
+
+`\{expr}` puts the value of `expr` into the string:
 
 ```vl
 const x = 3
@@ -238,16 +272,21 @@ print("${x} costs $5") // prints ${x} costs $5
 print("\{0xFFFFFFFF}") // prints -1
 ```
 
-> Why: The hole trigger lives in the escape namespace: `\{` is otherwise an invalid
-> escape, so holes change the meaning of no other string, and `{` and `$` stay ordinary characters
-> that no JSON or format literal has to escape.
+- **A number literal there** has the type that it has where no type is asked for ([types.md
+  §T2.1](types.md#t2-1), [§T2.3](types.md#t2-3)).
+- **`${…}`** is ordinary text.
 
-<a id="l7-3a"></a>**L7.3a** A hole renders a `string` as itself, and every numeric primitive (`i32`, `i64`,
-`f32`, `f64`) and `boolean` through `std:fmt`, whatever the file imports or declares. A hole over a declared record, newtype or
-union calls that type's home renderer: the `toString(self: T)` declared in the module that
-declares `T`, with `self` its one parameter. It needs no import or export. A union with no
-renderer of its own renders by the member the value is. Any other hole is refused, a nullable
-one included.
+> Why: `\{` is not used for anything else, so strings with `{` or `$` in them, such as JSON or formats, need
+> no escapes.
+
+### <a id="l7-3a"></a>**L7.3a** How a value is written
+
+- **A `string`** is put in as it is.
+- **A number or a `boolean`** is written as `std:fmt` writes it, whatever the file imports or
+  declares. This goes for `i32`, `i64`, `f32`, `f64` and `boolean`.
+- **A declared record, `new` type or union** is written by its own `toString(self: T)`: a function
+  with that one parameter, in the module that declares `T`. You need not export or import it.
+- **A union without a `toString` of its own** is written as the member that the value is.
 
 ```vl
 type P = { x: i32 }
@@ -258,31 +297,37 @@ const x: f32 = 2.5
 print("x=\{x}") // prints x=2.5
 ```
 
-> Why: A literal's meaning must not depend on the file's imports, so a hole is not resolved like a
-> call: a primitive renders through `std:fmt`, and a user type through the renderer in its declaring
-> module, which is unique program-wide. A `toString(self: T)` elsewhere serves that file's method
-> calls, never a hole, so an import or a local function cannot change a message.
+Everything else is refused, also a value that may be `null`.
 
-<a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print` (**[planned]** in a hole alone), as the shortest decimal that reads back
-as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`.
+> Why: What a string means should not depend on the file's imports. In the whole program there is one
+> `toString` that counts for a type. One declared elsewhere works as a method in its file, but never changes
+> how a string is written.
+
+### <a id="l7-3b"></a>**L7.3b** How a float is written
+
+A float is written with as few digits as are needed to read the same value back. For an `f32`, that
+means the same `f32`, and for an `f64` the same `f64`. This goes for `print` as well as for `\{…}`
+(**[planned]** for `\{…}` alone).
 
 ```vl
 print(0.1 as f32) // prints 0.1
 ```
 
-> Why: Rendering an `f32` at `f64` width would print `0.10000000149011612` for a value written
-> `0.1`. The shortest decimal that reads back at the value's own width is the text the author wrote,
-> and it still round-trips.
+> Why: You get back the text that you wrote. If an `f32` were written with the digits of an `f64`, `0.1` would
+> print as `0.10000000149011612`.
 
-<a id="l7-4"></a>**L7.4** A backtick is not a string delimiter and is refused.
+### <a id="l7-4"></a>**L7.4** No backtick strings
 
-> Why: A backtick literal added nothing but a literal newline, which `"…"` holds, so VL has one
-> string form and one string grammar.
+A backtick does not start a string, and is refused.
+
+> Why: The only thing it would add is a line break in a string, and `"…"` can have those.
 
 ## 8. Labels
 
-<a id="l8-1"></a>**L8.1** `@name` is a label. It marks a block or loop and is the operand of `break` and
-`continue` ([statements.md](statements.md)). A bare `@` is refused.
+### <a id="l8-1"></a>**L8.1** `@name`
+
+`@name` is a label. It stands before a loop or block, and after `break` or `continue`
+([statements.md](statements.md)). An `@` by itself is refused.
 
 ```vl
 let n = 0
@@ -293,32 +338,33 @@ let n = 0
 print(n) // prints 3
 ```
 
-> Why: With `name:` as a label, `{ a: { b } }` needs a rule to tell a label from an object field,
-> and every such rule misreads some program. `@` is otherwise unused (`'` is VL's character quote),
-> so a label is lexically distinct and `{ name: … }` is always an object literal.
+> Why: If labels were written `name:`, `{ a: { b } }` could be a record or a block. `@` is not used for
+> anything else, so `{ name: … }` is always a record.
 
 ## 9. Operators and punctuation
 
-<a id="l9-1"></a>**L9.1** The operator and punctuation tokens are:
+### <a id="l9-1"></a>**L9.1** The symbols
 
     +  -  *  /  %  ^  =  !  >  <  (  )  {  }  [  ]  ,  ;  .  :  |  &  ?  ~
     ++  --  +=  -=  *=  /=  %=  &=  |=  ^=  <<  >>  &&  ||  ?.  ??  ==  !=  >=  <=
     <<=  >>=  >>>  ...  >>>=  ===  !==
 
-Where several tokens could match, the lexer takes the longest. The lone `?` is used only
-for an optional parameter (`b?: i32`). Their meanings are given in [expressions.md](expressions.md).
+[expressions.md](expressions.md) says what they mean. Where several could be read, VL takes the
+longest. A single `?` is only for an optional parameter (`b?: i32`).
 
-The arrow of a function type and a lambda, and of a `match` arm, is the one token `=>`. `= >`
-with a space between is refused, as `= =` is.
+The arrow of a function type, a lambda or a `match` arm is one symbol, `=>`. You cannot put a space
+in it, and neither can you in `==`:
 
 ```vl
 const f = (x: i32): i32 = > x + 1 // refused: the arrow is the one token `=>`: write `=` and `>` with nothing between them
 ```
 
-> Why: Every other multi-character operator is one token, so `=>` is one too, and a space inside it
-> is refused as it is inside `==`.
+> Why: Every other operator of several characters is one symbol, so the arrow is too.
 
-<a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
+### <a id="l9-2"></a>**L9.2** `===`
+
+`===` and `!==` ask whether two values are the very same object ([expressions.md
+§E3.4](expressions.md#e3-4)).
 
 ```vl
 const a = [1]
@@ -327,5 +373,5 @@ print(a === b) // prints false
 print(a === a) // prints true
 ```
 
-> Why: `==` compares values, so asking whether two names hold the same object needs its own
-> operator, and `===` is the spelling readers already know.
+> Why: `==` compares what is inside, so this question needs its own operator. Readers know this one from other
+> languages.

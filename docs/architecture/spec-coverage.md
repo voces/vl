@@ -306,8 +306,11 @@ By rule, in spec order.
 | [M4.4](../spec/modules.md#m4-4) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.5](../spec/modules.md#m4-5) | `modules` ([to propose](#to-propose)) | unowned |
 | [M5.1](../spec/modules.md#m5-1) | `modules` | unowned |
+| [M5.1a](../spec/modules.md#m5-1a) | `modules` | unowned |
 | [M5.2](../spec/modules.md#m5-2) | `modules` | unowned |
 | [M5.3](../spec/modules.md#m5-3) | `modules` | unowned |
+| [M5.3b](../spec/modules.md#m5-3b) | `modules` | unowned |
+| [M5.3a](../spec/modules.md#m5-3a) | `modules` | unowned |
 | [M5.4](../spec/modules.md#m5-4) | [`member-call`](member-call.md) | unowned |
 | [M6.1](../spec/modules.md#m6-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M6.2](../spec/modules.md#m6-2) | `modules` ([to propose](#to-propose)) | unowned |
