@@ -1,0 +1,172 @@
+// What numbers of two types and records of two types are where they meet (`compiler/core/joins.vl:join`,
+// `compiler/core/exprs.vl:severalOf`).
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it("gives numbers that meet the wider type where it holds the other", () => {
+  expect(
+    prints(
+      "meets_numbers",
+      [
+        "function half(c: boolean, a: i32, b: f64) {",
+        "  const v = if c { a } else { b }",
+        "  return v / 2",
+        "}",
+        "print(half(true, 3, 0.5))",
+        "const m = Map<string, i32>()",
+        "m[\"tea\"] = 3",
+        "const usual: f64 = 2.5",
+        "print((m[\"tea\"] ?? usual) / 2)",
+        "const i: i32 = 7",
+        "const f: f32 = 1.5",
+        "print([i, usual][0] / 2)",
+        "function of(n: i32) {",
+        "  if n > 0 { return i }",
+        "  return usual",
+        "}",
+        "print(of(1) / 2)",
+        "const out = @out {",
+        "  if i > 1 { break @out i }",
+        "  usual",
+        "}",
+        "print(out / 2)",
+        "print((match i {",
+        "  7 => f",
+        "  _ => usual",
+        "}) is f64)",
+      ],
+    ),
+  ).toEqual(
+    "1.5 1.5 3.5 3.5 3.5 true",
+  )
+})
+
+it(
+  "keeps numbers that meet apart where neither holds the other, or where a type says so",
+  () => {
+    expect(
+      prints(
+        "meets_apart",
+        [
+          "const i: i32 = 7",
+          "const w: i64 = 7",
+          "const d: f64 = 2.5",
+          "const f: f32 = 1.5",
+          "let c = i > 1",
+          "print((if c { i } else { f }) is i32)",
+          "print((if c { w } else { d }) is i64)",
+          "const all = [i, w, d]",
+          "print(all[0] is i64)",
+          "const u: i32 | f64 = if c { i } else { d }",
+          "print(u is i32)",
+          "const more = if c { u } else { i }",
+          "print(more is i32)",
+          "const maybe = if c { i } else { if i > 2 { null } else { d } }",
+          "print(maybe is f64)",
+        ],
+      ),
+    ).toEqual(
+      "true true true true true true",
+    )
+  },
+)
+
+const RECORDS = [
+  "type A = { r: i32, n: i32 }",
+  "type B = { r: string, n: i32 }",
+  "const a: A = { r: 1, n: 0 }",
+  "const b: B = { r: \"x\", n: 0 }",
+  "let c = a.r > 0",
+]
+
+it(
+  "gives a union of two records that exist, each the object that it is",
+  () => {
+    expect(
+      prints(
+        "meets_records",
+        RECORDS.concat(
+          [
+            "function pick(c: boolean, a: A, b: B) { return if c { a } else { b } }",
+            "print(pick(false, a, b).r)",
+            "const r = pick(c, a, b)",
+            "print(r is A)",
+            "r.n = 5",
+            "print(a.n)",
+            "const l = [a, b]",
+            "l[1].n = 6",
+            "print(b.n)",
+            "print(l[1] == b)",
+            "const o: A | null = if a.r > 5 { a } else { null }",
+            "print((o ?? b).r)",
+            "print((o ?? { r: \"new\", n: 1 }).r)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "x true 5 6 true x new",
+    )
+    expect(
+      wrong(
+        "function k(c: boolean, p: { f: i32 }) {\n  const r = if c { p } else { { f: \"s\" } }\n  const n: i32 = r.f\n  print(n)\n}\nk(true, { f: 1 })\n",
+      ),
+    ).toEqual(
+      "",
+    )
+  },
+)
+
+it("reads a field that may be null in both of two records that met", () => {
+  expect(
+    prints(
+      "meets_null_fields",
+      [
+        "type A = { k: i32 | null }",
+        "type B = { k: string | null }",
+        "const a: A = { k: null }",
+        "const b: B = { k: \"s\" }",
+        "print([a, b][0].k)",
+        "print([a, b][1].k)",
+        "function show(r: A | B) {",
+        "  if r is B { print(r.k ?? \"none\") } else { print(r.k) }",
+        "}",
+        "show(a)",
+        "show(b)",
+        "a.k = 3",
+        "show(a)",
+      ],
+    ),
+  ).toEqual(
+    "null s none s 3",
+  )
+})
+
+it("makes one record of two new ones", () => {
+  expect(
+    prints(
+      "meets_new",
+      [
+        "let c = [1].length == 1",
+        "const r = if c { { f: 1 } } else { { f: \"s\" } }",
+        "print(r.f is i32)",
+        "const i: i32 = 7",
+        "const d: f64 = 2.5",
+        "const x = if c { { f: i } } else { { f: d } }",
+        "print(x.f / 2)",
+      ],
+    ),
+  ).toEqual(
+    "true 3.5",
+  )
+})
+
+it("refuses a result that takes parts of itself into new records", () => {
+  expect(
+    wrong(
+      "function f(n: i32) {\n  if n < 1 { return { a: 1 } }\n  const r = f(n - 1)\n  if n == 3 { return { a: { v: r.a } } }\n  return { a: [r.a] }\n}\nf(3)\n",
+    ),
+  ).toEqual(
+    "",
+  )
+})

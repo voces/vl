@@ -136,6 +136,7 @@ import {
   I32,
   I64,
   NEVER,
+  NOTHING,
   NULL,
   STR,
   Types,
@@ -144,6 +145,7 @@ import {
   intText,
 } from "./table"
 import {
+  hasPart,
   isBox,
   isNew,
   isSeveral,
@@ -1708,7 +1710,12 @@ function firstOf(
   const a = if m == null { armWith(w, at, () => present(w, held, l.ty)) } else { foundArm(w, m, at) }
   if m == null { a.value.made = handedBack(l) }
   const v = a.value
-  const to = if want >= 0 || isGone(v.ty) { want } else { v.ty }
+  // A record beside another type of record keeps its own (T4.10).
+  const free = want >= 0
+    || isGone(v.ty)
+    || membersOf(w.ts, v.ty).every((m) => recordNode(w, m) != null)
+    && !setsMore(w, ways, v.ty)
+  const to = if free { want } else { v.ty }
   let ran = knew
   const b = armWith(w, ways[0], () => {
     const rest = firstOf(w, ways.slice(0, ways.length - 1), node, to, false)
@@ -1722,6 +1729,26 @@ function firstOf(
   // Past it, the first way gave something or the others ran.
   knowPast(w, knew, some, ran, !b.live)
   return out
+}
+
+// Whether one of `ways` is a record written out with all that a record of type `t` needs, and more fields.
+function setsMore(w: Walk, ways: i32[], t: i32): boolean {
+  return ways.some((k) => {
+    const n = nodeAt(bare(k))
+    if !(n is ObjLit) { return false }
+    const names = n.objFields.map((f) => {
+      const init = nodeAt(f)
+      return if init is FieldInit { init.fiName } else { "" }
+    })
+    return membersOf(w.ts, t).some((m) => {
+      const had = recordNode(w, m)
+      return had != null
+        && had.names.every(
+        (name) => names.includes(name) || mayBeNull(w.ts, had.kids[had.names.indexOf(name)]),
+      )
+        && names.some((name) => !had.names.includes(name))
+    })
+  })
 }
 
 // Walks each of `ways` but the last, which nothing says the need of.
@@ -2149,7 +2176,15 @@ export function notOne(w: Walk, all: Value[], nodes: i32[], node: i32) {
 // The type of several that values `a` and `b` meet at, or `NEVER` where one of them does not go there as it is.
 function severalOf(w: Walk, a: Value, b: Value): i32 {
   const own = (v: Value) => if v.tree == null { v.ty } else { numeralIn(w.ts, v.tree) }
-  const t = settle(w.ts, join(w.ts, [own(a), own(b)]))
-  const goes = (v: Value) => v.tree != null || arrive(w.ts, v.ty, t).how != "refused"
-  return if !goes(a) || !goes(b) { NEVER } else if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
+  const goes = (v: Value, t: i32) => v.tree != null || arrive(w.ts, v.ty, t).how != "refused"
+  const met = settle(w.ts, join(w.ts, [own(a), own(b)]))
+  // Two records that don't both go to one type stay what they are (T4.10).
+  const each = settle(w.ts, unionOf(w.ts, [own(a), own(b)]))
+  const whole = goes(a, met) && goes(b, met)
+  if !whole
+    && (hasPart(w.ts, each, [NOTHING]) || !goes(a, each) || !goes(b, each)) {
+    return NEVER
+  }
+  const t = if whole { met } else { each }
+  return if isBox(w.ts, t) { heldAt(w.ts, t) } else { t }
 }
