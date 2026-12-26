@@ -72,7 +72,10 @@ QUIET=
 if [ -z "${CI:-}" ] && [ -z "${VL_TEST_VERBOSE:-}" ] \
   && "$VL" test --help --compiler "$SEED" 2>&1 | grep -q -- '--quiet'; then QUIET=--quiet; fi
 export QUIET
-VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
+# tests/vl/core/linked.test.vl links most of the compiler: with the default budget the collector runs
+# about twice as often while it compiles.
+VL_COMPILE_GC_BUDGET="${VL_COMPILE_GC_BUDGET:-3584M}" \
+  VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
   VL_BINARYEN="$BINARYEN" VL_WASM_TOOLS="$WASM_TOOLS" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
   bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$@" $QUIET --compiler "$VL_COMPILER_WASM"' sh "${ROOTS[@]}" \
   > "$LOG" 2>&1

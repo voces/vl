@@ -1,7 +1,14 @@
 // What walking one module leaves: its functions at the types they are called with, and what is wrong
 // in it. A build reads a module only through its record.
 
-import { ExternDecl, ExternGlobalDecl, FuncDecl, Ident, Param } from "../ast"
+import {
+  BinExpr,
+  ExternDecl,
+  ExternGlobalDecl,
+  FuncDecl,
+  Ident,
+  Param,
+} from "../ast"
 import { LintRow } from "../lint"
 import { Outline } from "../lexer"
 import { startsWith } from "std:str"
@@ -272,6 +279,8 @@ export type Binding = {
   // The key of its cell where functions share it, or "". `slot` is then a number below -1, no other
   // variable's, and no slot of the code.
   cell: string,
+  // Of a variable of a module: whether no function assigns it, so that no call does.
+  still: boolean,
   // The type of the record that it lives in, where functions inside others share it (common_vars.vl), or -1.
   // `slot` then holds that record.
   common: i32,
@@ -291,6 +300,8 @@ export type Binding = {
   generic: boolean,
   // Where its fields may get their values one by one.
   parts: Building | null,
+  // The values that the variable of a loop over a short constant range takes, where nothing else is put in it.
+  among: i32[],
 }
 
 // The type arguments of the instance that declares a function inside another, and the types that its text names.
@@ -425,6 +436,8 @@ export type Module = {
   // The names that its functions hold, or that another module imports: a variable of another name is
   // its start's own.
   held: Map<string, boolean>,
+  // The names that an assignment in one of its functions has on its left.
+  set: Map<string, boolean>,
   // Its variables that an answer gave a cell.
   cells: Instance[],
   // The questions to other modules of rounds that are gone, which gave its variables their types.
@@ -469,6 +482,8 @@ export type Facts = {
   numbers: boolean,
   // Its variables that something reads while they may still change (`Module.held`), or null.
   held: string[] | null,
+  // With `held`: its variables that an assignment in a function names (`Module.set`).
+  set: string[],
   // Whether two members of a union that it writes may be one type (`sameMembers`).
   twins: boolean,
   // What the linter found where the types answered `sites`, or null.
@@ -488,6 +503,7 @@ export function newFacts(text: string): Facts {
     names: null,
     numbers: false,
     held: null,
+    set: [],
     twins: true,
     lint: null,
     nothing: Map(),
@@ -515,11 +531,15 @@ export type Before = {
 export type Instances = {
   list: Instance[],
   byKey: Map<string, i32>,
+  // Those that take parameters or types, by declaration, in the order of the list.
+  twins: Map<i32, Twins>,
   walked: i32,
 }
 
+export type Twins = { all: Instance[] }
+
 export function noInstances(): Instances {
-  return { list: [], byKey: Map(), walked: 0 }
+  return { list: [], byKey: Map(), twins: Map(), walked: 0 }
 }
 
 export function beforeOf(saved: Saved): Before {
@@ -552,10 +572,19 @@ export function placeOf(i: Instance): Place {
   }
 }
 
+function setNames(m: Module, node: i32) {
+  const n = nodeAt(node)
+  if n is Ident { m.set[n.identName] = true }
+  for k in nodeChildren(node) {
+    if k >= 0 { setNames(m, k) }
+  }
+}
+
 // Notes the names in the functions under `node`.
 export function holdNames(m: Module, node: i32, inside: boolean) {
   const n = nodeAt(node)
   if n is Ident && inside { m.held[n.identName] = true }
+  if n is BinExpr && n.binOp == "=" && inside { setNames(m, n.binLeft) }
   const within = inside || n is FuncDecl
   for k in nodeChildren(node) {
     if k >= 0 { holdNames(m, k, within) }
@@ -571,7 +600,14 @@ export function again(i: Instance) {
 // Forgets the instances after the first `count`.
 export function forget(all: Instances, count: i32) {
   while all.list.length > count {
-    all.byKey.delete(all.list[all.list.length - 1].key)
+    const last = all.list[all.list.length - 1]
+    all.byKey.delete(last.key)
+    const twins = all.twins[last.decl]
+    if twins != null
+      && twins.all.length > 0
+      && twins.all[twins.all.length - 1] === last {
+      twins.all.pop()
+    }
     all.list.pop()
   }
   all.walked = count
@@ -600,6 +636,7 @@ export function newModule(s: Source): Module {
     reading: newReading(),
     answers: Map(),
     held: Map(),
+    set: Map(),
     cells: [],
     thrown: Map(),
     guests: [],
@@ -753,6 +790,13 @@ export function givenKey(ts: Types, t: i32): string {
 export function addInstance(all: Instances, i: Instance) {
   all.byKey[i.key] = all.list.length
   all.list.push(i)
+  if i.decl < 0 || i.params.length + i.args.length == 0 { return }
+  const twins = all.twins[i.decl]
+  if twins == null {
+    all.twins[i.decl] = { all: [i] }
+  } else {
+    twins.all.push(i)
+  }
 }
 
 export function tokOf(node: i32): i32 {
