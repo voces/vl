@@ -1,13 +1,15 @@
 # Expressions
 
-An expression computes a value. In VL `if`, `match`, a labelled block and an assignment
-are all expressions. Statements, bindings and loops are in [statements.md](statements.md).
-Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
+An expression computes a value. In VL `if`, `match`, a labelled block and an assignment are all
+expressions. Statements, variables and loops are in [statements.md](statements.md). Tests that narrow a
+type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 
 ## <a id="e1"></a>E1. Precedence and grouping
 
-<a id="e1-1"></a>**E1.1** Binary operators bind as follows, loosest first. Every level is left-associative.
-Casts ([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) bind tighter than all of them.
+### <a id="e1-1"></a>**E1.1** Which operator goes first
+
+Operators further to the right in this list go first. Those on one level go from left to right. Casts
+([E1.3](#e1-3)) and type tests ([E1.4](#e1-4)) go before all of them.
 
 ```text
 ??  ||   <   &&   <   ==  !=   <   <  <=  >  >=   <   |   <   ^   <   &   <   <<  >>  >>>   <   +  -   <   *  /  %
@@ -19,24 +21,33 @@ print(10 - 4 - 3) // prints 3
 print(1 << 2 + 1) // prints 8
 ```
 
-The bitwise operators bind tighter than the comparisons, as arithmetic does. So `6 & 3 == 2` is `(6 & 3) == 2`.
+The bitwise operators go before the comparisons, as arithmetic does. So `6 & 3 == 2` is `(6 & 3) == 2`.
 
 ```vl
 print(6 & 3 == 2) // prints true
 ```
 
-> Why: Each operator then takes what the operators that bind tighter produce: `6 & (3 == 2)` has no
+> Why: Each operator then takes what the operators that go first produce: `6 & (3 == 2)` has no
 > meaning.
 
-<a id="e1-2"></a>**E1.2** `??` and `||` share a level. Where an operand of `??` is itself a comparison, a type
-test ([E1.4](#e1-4)) or an `&&` or `||` expression, or where `??` is an operand of one, the inner
-expression needs parentheses. Without them the program is refused.
+### <a id="e1-2"></a>**E1.2** `??` beside a comparison or a logical operator
+
+`??` and `||` are on the same level, but you cannot mix `??` with a comparison, a type test
+([E1.4](#e1-4)), `&&` or `||` without parentheses. That goes for both ways round: one of these as an
+operand of `??`, and `??` as an operand of one of these.
+
+```vl
+const m = Map<string, i32>()
+print(m["a"] ?? 0 > 3) // refused: unparenthesized `??` mixed with `>` — add parentheses to make the grouping explicit
+```
 
 ```vl
 const x: i32 | null = null
 const c = false
 print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
 ```
+
+Arithmetic needs no parentheses:
 
 ```vl
 const m = Map<string, i32>()
@@ -45,17 +56,16 @@ print((m["a"] ?? 0) > 3) // prints true
 print(m["b"] ?? 2 + 1) // prints 3
 ```
 
-```vl
-const m = Map<string, i32>()
-print(m["a"] ?? 0 > 3) // refused: unparenthesized `??` mixed with `>` — add parentheses to make the grouping explicit
-```
-
-> Why: Languages disagree on whether `a ?? b == c` compares the value or the default, so either silent
+> Why: Languages disagree on whether `a ?? b == c` compares the value or the default, so either
 > reading would surprise some readers.
 
-<a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
-operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a cast.
-Postfix forms bind tightest: member access, indexing, calls, `x++` and the assertion `x!`.
+### <a id="e1-3"></a>**E1.3** Casts and prefix operators
+
+From first to last:
+1. What follows a value: a field, an index, a call, `x++`, `x--` and `x!`.
+2. The prefix operators `-`, `!`, `~`, `++` and `--`.
+3. The casts `as`, `as?`, `as!` and `as%`.
+4. Every operator between two values.
 
 ```vl
 const m: i32 = -2147483648
@@ -63,13 +73,15 @@ print(-m as i64) // prints -2147483648
 print(-(m as i64)) // prints 2147483648
 ```
 
-In the first line `-m` is negated at `i32` and wraps, and then it is widened.
+In the first line `-m` is computed as an `i32`, where it wraps, and is then widened.
 
-> Why: Binding the prefix operator first lets the cast see the value the source spells: `-1 as u8`
-> is the constant -1, which no byte holds, and `-2147483648 as i32` is `i32`'s minimum.
+> Why: The cast sees the value you wrote. `-1 as u8` is a cast of -1, which no byte holds, and
+> `-2147483648 as i32` is the smallest `i32`.
 
-<a id="e1-4"></a>**E1.4** A type test `x is T` takes a whole cast chain on its left. A prefix `!` applies to
-the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
+### <a id="e1-4"></a>**E1.4** Type tests
+
+`x is T` tests all the casts on its left: `x as T is U` is `(x as T) is U`. A `!` in front applies
+to the whole test: `!x is T` is `!(x is T)`.
 
 ```vl
 function f(x: i32 | string): boolean { return !x is i32 }
@@ -77,9 +89,7 @@ print(f(1)) // prints false
 print(f("a")) // prints true
 ```
 
-A postfix `!` ([E8.8](#e8-8)) written against its operand and apart from a following `is`
-(`x! is O`, `xs[0]! is O`) is refused, with a message naming both spellings the writer may have
-meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
+`x !is O` is the opposite test. `x!is O` and `x ! is O` mean the same.
 
 ```vl
 type O = { a: i32 }
@@ -87,33 +97,41 @@ function f(x: O | null): boolean { return x !is O }
 print(f(null)) // prints true
 ```
 
+A `!` written against the value and apart from `is`, as in `x! is O` or `xs[0]! is O`, is refused.
+It could be the assertion `x!` ([E8.8](#e8-8)) or the opposite test, and the error shows how to
+write each:
+
 ```vl
 type O = { a: i32 }
 function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not `x !is O`
 ```
 
-> Why: Read as `x !is O`, `x! is O` would answer the opposite of what its writer meant, and its
-> assertion only turns the test's `false` on `null` into a trap.
+> Why: If `x! is O` meant `x !is O`, it would answer the opposite of what its writer meant. If it
+> were the assertion, it would only turn a `false` for `null` into a stop.
 
-<a id="e1-5"></a>**E1.5** Assignment binds loosest of all and is right-associative (E7).
+### <a id="e1-5"></a>**E1.5** Assignment goes last
+
+`=` goes after every other operator, and from right to left ([E7.1](#e7-1)).
 
 ## <a id="e2"></a>E2. Arithmetic
 
-<a id="e2-1"></a>**E2.1** `+`, `-`, `*`, `/` and `%` take two numbers. When both operands have the same type,
-the result has that type. A literal operand adapts to the other operand ([types.md §T2](types.md#t2)).
+### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
-<a id="e2-2"></a>**E2.2** Two runtime operands of different numeric types meet at the wider type, by the
-implicit widenings of [types.md §T2.6](types.md#t2-6):
+`+`, `-`, `*`, `/` and `%` take two numbers. If both have the same type, so has the result. A number
+literal takes the type of the other side ([types.md §T2](types.md#t2)).
 
-- `i32` with `i64` gives `i64`.
-- `i32` with `f64` gives `f64`.
-- `f32` with `f64` gives `f64`.
-- `i32` with `f32`, and `i64` with `f64`, are refused, because the conversion could lose
-  information. Write the cast you mean.
+### <a id="e2-2"></a>**E2.2** Numbers of different types
 
-An operand that is a union of numeric types computes at each member's own type ([types.md
-§T3.6](types.md#t3-6)). `==` and `!=` do not widen: they compare numbers of one type
-([E3.1](#e3-1)).
+Two numbers of different types are computed at the wider type, if one of them converts to the other
+without loss ([types.md §T2.6](types.md#t2-6)):
+
+| types | result |
+| --- | --- |
+| `i32` and `i64` | `i64` |
+| `i32` and `f64` | `f64` |
+| `f32` and `f64` | `f64` |
+| `i32` and `f32` | refused |
+| `i64` and `f64` | refused |
 
 ```vl
 const a: i32 = 3
@@ -123,25 +141,35 @@ print(a + b) // prints 7
 print(a + c) // prints 3.5
 ```
 
+The last two are refused because the conversion could lose digits. Write the cast you mean:
+
 ```vl
 const a: i64 = 3
 const b: f64 = 0.5
 print(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
-<a id="e2-3"></a>**E2.3** Integer `+`, `-` and `*` wrap on overflow. Integer `/` truncates toward zero.
-Integer `/` and `%` trap on a zero divisor and on `MIN / -1` ([types.md §T1.2](types.md#t1-2)).
+If a side is a union of number types, the result is computed at the type that the value has
+([types.md §T3.6](types.md#t3-6)). `==` and `!=` do not widen. They compare numbers of one type
+([E3.1](#e3-1)).
+
+### <a id="e2-3"></a>**E2.3** Integer arithmetic
+
+`+`, `-` and `*` wrap when the result does not fit. `/` drops the fraction. `/` and `%` stop the
+program when you divide by zero, and when you divide the smallest value of the type by -1 ([types.md
+§T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a / b }
 print(div(-7, 2)) // prints -3
 ```
 
-> Why: Wrapping is what the Wasm add, subtract and multiply instructions do, and it is the
-> systems-language convention. Division has no wrapping form, and `MIN / -1` is the one quotient
-> that does not fit back in its width, so it traps as a zero divisor does.
+> Why: Wrapping is what the processor does and what systems languages do. Division has no such form,
+> and the smallest value divided by -1 is the one result that does not fit.
 
-<a id="e2-4"></a>**E2.4** Float arithmetic is IEEE 754. A float division by zero gives an infinity or NaN.
+### <a id="e2-4"></a>**E2.4** Float arithmetic
+
+Float arithmetic follows IEEE 754. Dividing by zero gives an infinity or NaN.
 
 ```vl
 const z = 0.0
@@ -149,8 +177,10 @@ print(1.0 / z) // prints Infinity
 print(0.0 / z) // prints NaN
 ```
 
-<a id="e2-5"></a>**E2.5** `a % b` is the truncated remainder, `a - b * trunc(a / b)`. Its sign is the sign of
-the dividend, on floats too.
+### <a id="e2-5"></a>**E2.5** The remainder `%`
+
+`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * trunc(a / b)`.
+It has the sign of `a`. This is so for floats too.
 
 ```vl
 print(-7 % 2) // prints -1
@@ -158,13 +188,13 @@ print(7 % -2) // prints 1
 print(-7.5 % 2.0) // prints -1.5
 ```
 
-> Why: Integer `/` truncates toward zero, and a truncated `%` keeps `a == b * (a / b) + a % b` true
-> for a negative dividend, which a floored `%` would break. The floored result is recoverable as
-> `((a % b) + b) % b`, while the truncated one has no such rewrite, so truncation is the primitive.
+> Why: Integer `/` drops the fraction, so `a == b * (a / b) + a % b` also holds for a negative `a`. If
+> you want a result with the sign of `b`, write `((a % b) + b) % b`. The other way round there is no such
+> formula.
 
-<a id="e2-6"></a>**E2.6** `+` also joins two strings, and joins two lists of the same type into a new list.
-Neither operand is changed. `+` between a string and a number is refused. String
-interpolation formats a value ([lexical.md §L7.3](lexical.md#l7-3)).
+### <a id="e2-6"></a>**E2.6** Joining strings and lists
+
+`+` joins two strings, and two lists of the same type. The result is new, and neither side changes.
 
 ```vl
 print("ab" + "cd") // prints abcd
@@ -175,13 +205,17 @@ print(xs.length) // prints 2
 print(ys.length) // prints 4
 ```
 
+A string and a number cannot be joined. Put the number into the string with `\{…}`
+([lexical.md §L7.3](lexical.md#l7-3)).
+
 ```vl
 print("a" + 1) // refused: operator '+' is not defined for string and i32
 ```
 
-<a id="e2-7"></a>**E2.7** The intrinsics `abs`, `min` and `max` keep an integer operand's width. A float
-operand makes the result a float. `abs` of the minimum integer wraps to itself, as `0 - x`
-does.
+### <a id="e2-7"></a>**E2.7** `abs`, `min` and `max`
+
+With integers, `abs`, `min` and `max` give an integer of the same size. With a float, they give a
+float. `abs` of the smallest integer is that integer itself, because `0 - x` wraps to it.
 
 ```vl
 import { abs, max } from "std:math"
@@ -195,39 +229,26 @@ print(max(a, b)) // prints 9
 
 ## <a id="e3"></a>E3. Comparison
 
-<a id="e3-1"></a>**E3.1** `==` and `!=` compare two values of overlapping types and give `boolean`. Lists and
-records compare by value, recursively ([records.md §T4.3](records.md#t4-3)), and so do unions of records. Maps
-compare as sets of key-value pairs, whatever their insertion order, and sets as sets of
-members, membership by the key relation ([records.md §T7.3](records.md#t7-3)). `===` is reference identity ([E3.4](#e3-4)). `==` refuses two types that do not
-overlap, judged at their declared types: two types overlap when some value belongs to both, judged
-per member pair and recursively through list elements and record fields, as for a union's members
-below. Two numbers of different types share no value, and two record types overlap only
-when they have the same field names and each field pair overlaps; that is a chosen refusal, since
-a narrower record type may hold a wider record ([records.md §T4.6](records.md#t4-6)), and it keeps a
-compare to the fields both types show. A compare that only narrowing
-makes impossible is the `dead-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1)).
-`null` compares with any type: against a type that cannot hold `null`, read at its flow-narrowed
-type, the compare is the `dead-null-test` warning ([diagnostics.md §D3.1](diagnostics.md#d3-1))
-and answers its constant, and in a generic instance it
-is silent.
-`==` and `!=` compare numbers of one type. Two operands of different number types, or two lists or
-records whose declared types pair them at an element or field, at any depth, are refused, naming
-the two types and the `as` cast that converts one side. A number literal takes the other
-operand's type ([types.md §T2](types.md#t2)), so `x == 0` compares at `x`'s type; beside a number
-union it takes the member a delivery lands it in ([types.md §T3.1a](types.md#t3-1a)), which is the
-member `is` selects ([types.md §T3.3](types.md#t3-3)). Over any union,
-`==` compares per member pair: two values are equal when they are one value that fits both the
-left's member and the right's member, so number members of two types are never equal. List and
-record members are judged by their element and field pairs, recursively. A pair a narrower record
-type hides is judged as [records.md §T4.3](records.md#t4-3) says. Where a
-pair can share no value, only values without that component remain: the empty list, and no
-record. So two lists whose elements can share no value are equal only when both are empty.
+### <a id="e3-1"></a>**E3.1** `==` and `!=`
+
+`==` tells whether two values are equal, and `!=` whether they are not. They compare what is inside:
+
+- **Lists and records** are compared element by element and field by field, to any depth
+  ([records.md §T4.3](records.md#t4-3)). So are unions of records.
+- **Maps** are equal when they hold the same keys with equal values, in any order.
+- **Sets** are equal when they have the same members, in any order. Whether two members are the same is
+  decided as for keys ([records.md §T7.3](records.md#t7-3)).
 
 ```vl
 print([1, 2] == [1, 2]) // prints true
 const a: i64 = 3
 print(a == 3) // prints true
 ```
+
+To ask whether two variables hold the very same object, use `===` ([E3.4](#e3-4)).
+
+**Numbers must have the same type.** Otherwise the comparison is refused, and the error names the
+two types and the cast to write:
 
 ```vl
 const a: i32 = 3
@@ -237,10 +258,28 @@ print(a as i64 == b) // prints true
 ```
 
 ```vl
+const a: i64 = 3
+const b: f64 = 3.0
+print(a == b) // refused: `==` compares numbers of one type, and this compares i64 with f64
+```
+
+This also goes for the elements and fields of two lists or records, at any depth, as their types are
+declared.
+
+A number literal takes the type of the other side ([types.md §T2](types.md#t2)), so `x == 0`
+compares at the type of `x`. If the other side is a union of numbers, the literal takes the member
+that it would be stored as ([types.md §T3.1a](types.md#t3-1a)), which is also the one that `is`
+finds ([types.md §T3.3](types.md#t3-3)).
+
+**Types that share no value cannot be compared** ([E3.1a](#e3-1a)):
+
+```vl
 print(1 == "1") // refused: cannot compare i32 with string
 ```
 
-A null test of a type that cannot hold `null` warns:
+**`null`** can be compared with a value of any type. If the value cannot be `null` at that point,
+the answer is always the same, and VL warns (`dead-null-test`, [diagnostics.md
+§D3.1](diagnostics.md#d3-1)). In a call of a generic function there is no warning.
 
 ```vl
 function f(x: i32) {
@@ -249,7 +288,23 @@ function f(x: i32) {
 f(3)
 ```
 
-An `i32[]` and a `string[]` overlap at the empty list, so they compare:
+> Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
+> number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
+> `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
+> it only warns, as an unneeded `??` does.
+
+> Status: partial: `==` is refused on two maps, two sets and some lists of unions.
+
+### <a id="e3-1a"></a>**E3.1a** Which types can be compared
+
+You can compare two types if some value belongs to both. The declared types decide. If only a
+narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagnostics.md
+§D3.1](diagnostics.md#d3-1)).
+
+- **Two number types** share no value.
+- **Two list types** share the empty list, even if their elements share nothing. Such lists are
+  equal only when both are empty. (Two lists of different number types are still refused, by
+  [E3.1](#e3-1).)
 
 ```vl
 // diverges: see Status
@@ -258,14 +313,9 @@ const b: string[] = []
 print(a == b) // prints true
 ```
 
-```vl
-const a: i64 = 3
-const b: f64 = 3.0
-print(a == b) // refused: `==` compares numbers of one type, and this compares i64 with f64
-```
-
-Two record types with different field names are refused, though a narrower one may hold a wider
-record:
+- **Two record types** can be compared only if they have the same field names and the types of each
+  field can be compared. Otherwise it is refused, although a value of the smaller type may have more
+  fields ([records.md §T4.6](records.md#t4-6)):
 
 ```vl
 type P = { x: i32 }
@@ -274,6 +324,9 @@ const p: P = { x: 1 }
 const q: Q = { x: 1, y: 2 }
 print(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
 ```
+
+- **With a union**, each member of one side is compared with each member of the other, and one pair that
+  shares a value is enough. Two values are equal when they are one value that belongs to both members.
 
 ```vl
 function u(k: i32): i32[] | string[] | string {
@@ -288,8 +341,8 @@ print(x == y)       // prints false
 print(u(0) == u(2)) // prints false
 ```
 
-Both lists in the first compare are empty, an `i32` never equals a string, and a list never
-equals a string. Number members of two types are never equal either:
+In this example, both lists in the first comparison are empty. A number never equals a string, and a
+list never equals a string. Numbers of two types are not equal inside a union either:
 
 ```vl
 function w(k: i32): i32[] | f32[] {
@@ -301,21 +354,20 @@ print(w(0) == w(1)) // prints false
 print(w(0) == w(0)) // prints true
 ```
 
-> Why: `==` compares by value, and a map is a set of key-value pairs and a set a set of members, so
-> insertion order does not matter. Numbers compare at one type:
-> the cast says which type the compare means, `==` stays transitive, and it agrees with the key
-> relation, under which an `i32` 5 and an `i64` 5 are two keys ([records.md §T7.3](records.md#t7-3)).
-> Wrapping a number in a union does not change that. A union is a
-> set of values ([T3.1](types.md#t3-1)), so `==` asks whether two values are one value, not which
-> member carried them; the empty list is a value of every list type, as `is` treats it. A
-> compare of types that share no value is always false, so it is refused. Overlap is judged by
-> value, so `i32[]` and `string[]` compare, equal only when both are empty, and the plain and
-> union spellings agree. A null test whose
-> answer is already known is dead code, warned and never refused, as a dead `??` default is.
+These rules apply at every depth. Fields that a type does not show are compared as
+[records.md §T4.3](records.md#t4-3) says.
 
-> Status: partial: `==` is refused on two maps, two sets, some lists of unions, and types that overlap only at the empty list (`i32[]` with `string[]`).
+> Why: A comparison of types that share no value is always false, so it is a mistake. The empty list
+> belongs to every list type, as `is` treats it too. A union is a set of values, so `==` asks whether two
+> values are the same, not which member they came from, and it answers the same with and without the union.
+> Records with other field names are refused by choice, so that `==` only compares fields that both types
+> show.
 
-<a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
+> Status: partial: types that share only the empty list (`i32[]` with `string[]`) cannot be compared yet.
+
+### <a id="e3-2"></a>**E3.2** Comparing floats
+
+Floats are compared as IEEE 754 says. NaN is not equal to itself, and `-0.0 == 0.0`.
 
 ```vl
 const z = 0.0
@@ -324,29 +376,27 @@ print(n == n) // prints false
 print(-0.0 == 0.0) // prints true
 ```
 
-<a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
-of them included. Two numbers compare where [E2.2](#e2-2) lets them meet: an ordering has no key
-relation or transitivity of equality to keep, so a lossless widening answers the order the values
-have. Over a numeric union, the
-operator runs per member pair at that pair's types, and a pair that cannot meet (`i64` with `f64`)
-refuses the operator, naming the pair. Strings compare by
-code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3` compares a
-`boolean` with a number and is refused.
+### <a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=`
+
+These compare two numbers or two strings. Strings are compared by code point. A string may also be a
+literal type or a union of them.
 
 ```vl
 print("Z" < "a") // prints true
 print("é" > "z") // prints true
 ```
 
-```vl
-print(true < false) // refused: operator '<' left operand: expected a number, got true
-```
+**Numbers of different types** can be compared where they can be added ([E2.2](#e2-2)), so an `i32`
+with an `i64` but not an `i64` with an `f64`.
 
 ```vl
 const a: i32 | f64 = 3
 const b: i32 | f64 = 4.5
 print(a < b) // prints true
 ```
+
+**With a union of numbers**, the comparison uses the types that the values have. Every pair of
+members must be one that can be compared:
 
 ```vl
 function f(c: boolean): i64 | f64 {
@@ -368,17 +418,24 @@ function f(c: boolean): i64 | f64 {
 print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
-> Why: Two numbers join as a union only where neither type holds every value of the other
-> ([types.md §T3.6](types.md#t3-6)), so the value keeps its exact type. An operator over the union
-> computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
-> refuses the whole operator.
+**Booleans have no order**, and comparisons cannot be chained: `1 < 2 < 3` would compare a `boolean`
+with a number.
 
-<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity. They take a record, a list, a map,
-a set, a function value, or a nullable of one; on a scalar or a `string` they are a check error
-pointing at `==`. `==` on two function values is refused, pointing at `===`
-([functions.md §T8.4](functions.md#t8-4)). A list, map or set delivered as `readonly` is a view of it,
-not a copy ([records.md §T6.2](records.md#t6-2), [§T7.5](records.md#t7-5)), so the view is `===` to
-the original and to every other view of it; a different one with equal contents is not.
+```vl
+print(true < false) // refused: operator '<' left operand: expected a number, got true
+```
+
+> Why: Widening without loss does not change which number is smaller, so an order can allow it. `==`
+> cannot, because it has to agree with map keys. In a union each value keeps its exact type, so `i64 | f64`
+> stays exact, and a pair that is refused by itself is refused in the union too.
+
+### <a id="e3-4"></a>**E3.4** `===` and `!==`
+
+`===` tells whether two values are the very same object. It takes a record, list, map, set or
+function, or one of these that may be `null`.
+
+A list, map or set used as `readonly` is not a copy ([records.md §T6.2](records.md#t6-2),
+[§T7.5](records.md#t7-5)), so it is `===` to the original. Another list with the same contents is not:
 
 ```vl
 const ns: i32[] = [1, 2]
@@ -390,28 +447,31 @@ print(v === w) // prints true
 print(v === other) // prints false
 ```
 
-> Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
-> program can rely on, because sharing literals and concatenation results is the compiler's choice,
-> so `===` on it is refused and points at `==`. A view that compared unequal to its list would make
-> identity depend on the types a reference crossed, which [T8.4](functions.md#t8-4) rules out for functions. This fixes a
-> meaning a program can observe, so it cannot be reversed later without changing what such a
-> program prints.
+- **On a number, a `boolean` or a `string`**, `===` is refused, and the error points to `==`.
+- **On two functions**, `==` is refused, and the error points to `===`
+  ([functions.md §T8.4](functions.md#t8-4)).
+
+> Why: Asking for the same object is a separate operator, so that `==` can compare values. Whether two
+> equal strings are one object is up to the compiler, so a program cannot rely on it. If a `readonly` list
+> were not `===` to its original, the answer would depend on the types that a list has passed through.
 
 ## <a id="e4"></a>E4. Logical operators
 
-<a id="e4-1"></a>**E4.1** `&&`, `||` and `!` take `boolean` operands only. There is no truthiness. A
-condition must be a `boolean`.
+### <a id="e4-1"></a>**E4.1** Only booleans
+
+`&&`, `||` and `!` take only `boolean` values, and a condition must be a `boolean`. No other value
+counts as true or false.
 
 ```vl
 const n = 1
 if n { print(1) } // refused: if-condition: expected boolean, got 1
 ```
 
-> Why: Logical operators are symbols, and `!` is the one negation token for values, types and type
-> tests, so there is no `not` keyword.
+> Why: `!` means "not" for values, types and type tests alike, so there is no `not` keyword.
 
-<a id="e4-2"></a>**E4.2** `&&` and `||` evaluate their right operand only when the left one does not decide
-the result.
+### <a id="e4-2"></a>**E4.2** The right side may be skipped
+
+`&&` and `||` evaluate their right side only if the left side does not decide the result.
 
 ```vl
 function t(s: string): boolean { print(s); return true }
@@ -423,9 +483,11 @@ print(t("c") || t("d"))
 
 ## <a id="e5"></a>E5. Null operators
 
-<a id="e5-1"></a>**E5.1** `a?.f` and `a ?? b`, and the type of `a ?? b`, are defined in [records.md §T5.2](records.md#t5-2), and
-how far `?.` guards its chain in [§T5.2a](records.md#t5-2a).
-`??` binds at the loosest binary level ([E1.2](#e1-2)).
+### <a id="e5-1"></a>**E5.1** `?.` and `??`
+
+`a?.f` reads a field if `a` is not `null`, and `a ?? b` gives a default. [records.md
+§T5.2](records.md#t5-2) defines both and says what type `a ?? b` has. [§T5.2a](records.md#t5-2a)
+says how much of a chain `?.` covers. For the place of `??` among the operators, see [E1.2](#e1-2).
 
 ```vl
 type P = { name: string }
@@ -433,9 +495,9 @@ const p: P | null = null
 print(p?.name ?? "none") // prints none
 ```
 
-When the left side of `??` contributes no literal of its own (it is `null`, or an open hole), a
-literal default is checked against the destination, as a valued `if`'s literal arms are
-([E13.2](#e13-2)).
+**A literal as the default.** If the left side has no literal of its own, because it is only `null`
+or its type is still open, a literal on the right is checked against the type asked for. The
+branches of an `if` work in the same way ([E13.2](#e13-2)).
 
 ```vl
 const n: null = null
@@ -443,16 +505,16 @@ const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
 print(r) // prints m
 ```
 
-With no destination, the literal type of a `??` result is kept ([types.md §T2.7](types.md#t2-7)).
+If no type is asked for, the result keeps the literal's type ([types.md §T2.7](types.md#t2-7)).
 
-> Why: A `??` is a join of its two sides, and the destination already decides a valued `if`'s
-> literal arms.
+> Why: `??` brings two values together as an `if` does, so the type asked for decides in the same way.
 
 ## <a id="e6"></a>E6. Bitwise operators and shifts
 
-<a id="e6-1"></a>**E6.1** `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` take integers only. `>>` is the arithmetic
-shift, which copies the sign bit. `>>>` is the logical shift, which shifts in zeros. Both
-work at the operand's own width.
+### <a id="e6-1"></a>**E6.1** Integers only
+
+`&`, `|`, `^`, `~`, `<<`, `>>` and `>>>` take only integers, and work at the size of the operand.
+`>>` keeps the sign. `>>>` fills with zeros.
 
 ```vl
 print(6 ^ 3) // prints 5
@@ -465,41 +527,46 @@ print(-16 >>> 28) // prints 15
 print(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
 ```
 
-<a id="e6-2"></a>**E6.2** A shift count that is a constant must be less than the operand's width. A count
-known only at run time is taken modulo the width.
+### <a id="e6-2"></a>**E6.2** How far you can shift
 
-```vl
-function sh(x: i32, n: i32): i32 { return x << n }
-print(sh(1, 33)) // prints 2
-```
+**A constant count** must be less than the size of the operand:
 
 ```vl
 const x: i32 = 1
 print(x << 32) // refused: shift count 32 is out of range for an i32 operand (0 to 31)
 ```
 
-A constant count from 32 to 63 is accepted on an untyped literal operand: the tree is exact
-([E9.1](#e9-1)), and with no destination `1 << 40` is the `i64` 1099511627776. A count of 64
-or more is refused for every operand. An operand whose type is already fixed, a typed binding
-or a literal at an `i32` destination, keeps the refusal above.
+**Any other count** is taken modulo the size, so shifting an `i32` by 33 shifts it by 1:
+
+```vl
+function sh(x: i32, n: i32): i32 { return x << n }
+print(sh(1, 33)) // prints 2
+```
+
+**If the operand is a literal without a type**, a constant count from 32 to 63 is allowed too. The
+result is exact ([E9.1](#e9-1)), and is an `i64` if no type is asked for:
 
 ```vl
 print(1 << 40) // prints 1099511627776
 ```
 
+This does not apply when the operand already has a type, as a typed variable has, or a literal where
+an `i32` is asked for. A count of 64 or more is always refused:
+
 ```vl
 print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
-> Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
-> would silently mean a different shift. An untyped literal has no width
-> until its use gives one, so the check runs after the tree takes its destination's width, and
-> with no destination a count of 32 to 63 can mean only a 64-bit shift.
+> Why: The processor takes the count modulo the size, so a constant count that is too large would
+> silently do another shift. A literal has no size until its use gives it one. If nothing does, a count of
+> 32 to 63 can only mean a 64-bit shift.
 
 ## <a id="e7"></a>E7. Assignment
 
-<a id="e7-1"></a>**E7.1** `x = e` stores `e` and is itself an expression whose value is `e`. It is
-right-associative, so `a = b = 5` sets both.
+### <a id="e7-1"></a>**E7.1** An assignment has a value
+
+`x = e` stores `e`, and is itself an expression with the value `e`. It goes from right to left, so
+`a = b = 5` sets both.
 
 ```vl
 let a = 0
@@ -509,12 +576,15 @@ print(a) // prints 5
 print(b) // prints 5
 ```
 
-> Why: Assignment yields its value so a loop can assign and test in one condition, as in `while (line = next()) != ""`.
-> The mistake `if (x = 5)` is mostly prevented because a condition must be a `boolean`.
+> Why: A loop can then assign and test in one condition, as in `while (line = next()) != ""`. The mistake
+> `if (x = 5)` is mostly caught, because a condition must be a `boolean`.
 
-<a id="e7-2"></a>**E7.2** Every arithmetic, bitwise and shift operator has a compound form: `+= -= *= /= %=`,
-`&= |= ^=`, `<<= >>= >>>=`. `x op= e` means `x = x op (e)`, with the same operand rules.
-The place is evaluated once, before `e`. There is no `&&=`, `||=` or `??=`.
+### <a id="e7-2"></a>**E7.2** `+=` and the others
+
+`x op= e` means `x = x op (e)`. The forms are `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
+`>>=` and `>>>=`, and each accepts what its operator accepts. There is no `&&=`, `||=` or `??=`.
+
+The left side is evaluated only once, before `e`:
 
 ```vl
 let n = 0
@@ -525,8 +595,9 @@ print(xs[0]) // prints 15
 print(n) // prints 1
 ```
 
-<a id="e7-3"></a>**E7.3** `++x` and `--x` add or subtract one and give the new value. `x++` and `x--` give
-the old value.
+### <a id="e7-3"></a>**E7.3** `++` and `--`
+
+`++x` and `--x` add or subtract one and give the new value. `x++` and `x--` give the old one.
 
 ```vl
 let i = 1
@@ -537,24 +608,22 @@ print(++i) // prints 3
 
 ## <a id="e8"></a>E8. Casts
 
-<a id="e8-1"></a>**E8.1** `x as T` converts a number to another numeric type. A cast to a float type rounds
-to the nearest value and cannot fail. A cast to an integer type is exact or fails. It
-succeeds only when the value is a whole number in the target's range. A cast to a wider
-integer type cannot fail.
+### <a id="e8-1"></a>**E8.1** Casting a number
 
-`as` gives its operand no context. A literal operand takes its type with no context
-([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
-`1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
-literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is width. Under `as`, `as?` and `as!`, a radix constant tree ([types.md §T2.3b](types.md#t2-3b): a literal
-tree with a radix leaf that is not only a shift's count) computes at its target's width, 64 bits
-under `i64` or `f64` or where [T2.3b](types.md#t2-3b) makes the tree `i64`-wide, and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
--2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
-past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
-width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
-`(-1 >>> 10) as i64` is 18014398509481983. A lone radix literal under a float cast is the value its digits spell, rounded
-once ([T2.3](types.md#t2-3)). Under `as%` a tree is exact and only its `>>>` takes the target's
-width ([E8.4](#e8-4)).
+`x as T` converts a number to another number type.
+
+- **To a float type**, it rounds to the nearest value and cannot fail.
+- **To an integer type**, it works only if the value is a whole number that fits. Otherwise the cast
+  fails, and its form says what happens then ([E8.2](#e8-2)). A cast to a wider integer type cannot
+  fail.
+
+[E8.2](#e8-2) has examples. The next rule is about casts of literals.
+
+### <a id="e8-1a"></a>**E8.1a** Casting a literal
+
+A cast does not give its literal a type. The literal gets the type that it has where no type is
+asked for ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and then the cast converts it.
+So `a` below is rounded twice, first to `f64` and then to `f32`, and `b` only once ([E9.1](#e9-1)):
 
 ```vl
 import { f32bits } from "std:math"
@@ -570,61 +639,57 @@ print((-1 >>> 10) as f64) // prints 4194303
 print(0xFFFFFFFF as f32) // prints 4294967300
 ```
 
+**A calculation with decimal literals** is exact ([E9.1](#e9-1)), and has the type that it has where
+none is asked for. If it does not fit `i64`, it is refused, as in `9223372036854775808 as f64`.
+
 ```vl
 print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 ```
 
-> Why: `as` converts a value; it does not annotate a literal. If the target were the operand's
-> context, `300 as% u8` would make `300` an out-of-range `u8` literal, a check error, where it is a
-> conversion to 44, and one rule must hold for every cast. A radix tree is bits, so it wraps at the
-> one width the cast names; a decimal tree states a value, so it stays exact.
+**A calculation with a hex, binary or octal literal** has a fixed size under `as`, `as?` and `as!`,
+and wraps. This does not count a literal that is only the count of a shift ([types.md
+§T2.3b](types.md#t2-3b)). The size is:
+- 64 bits if the cast is to `i64` or `f64`, or if [T2.3b](types.md#t2-3b) makes the calculation an
+  `i64` one.
+- 32 bits otherwise.
 
-> Status: partial: under `as f32` a radix tree is not always read at 32 bits: `(0x7FFFFFFF + 1) as f32` prints 2147483600.
+So `(0xFFFFFFFF + 1) as i64` is 4294967296, and `(0x7FFFFFFF + 0x1) as? i32` is -2147483648.
 
-<a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
-where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
-function's caller.
+**One such literal alone**, cast to a float, is the number that its digits spell, rounded once
+([T2.3](types.md#t2-3)).
 
-| spelling | type | on failure |
-| --- | --- | --- |
-| `x as! T` | `T` | traps, with `as! T at <file>:<line>:<col>: <why>` |
-| `x as? T` | `T \| null` | gives `null` |
-| `x as T` | `T` | returns `null` from the enclosing function; over a union, returns the operand ([E8.6](#e8-6)) |
+**`>>>` in a decimal calculation** works at the size of its left side ([E6.1](#e6-1)). Under `as
+i64`, every calculation with literals uses 64 bits, so `(-1 >>> 10) as i64` is 18014398509481983.
 
-| the cast | `<why>` |
-| --- | --- |
-| converts a number that is a fraction or NaN | `1.5 is not a whole number` |
-| converts any other number `T` does not hold | `300 is out of range` |
-| selects a union's member ([E8.6](#e8-6)), tests for a literal type, or has an operand that is no number | `not of that type` |
+For `as%`, see [E8.4a](#e8-4a).
 
-A cast of a type parameter follows the type it has in that call. A whole number below 2^64 is
-written in full. Any other `f64` is rounded to about 12 significant digits and an `f32` to about 7
-(the last may be off by one), and a fraction that rounds to a whole number says so: `0.29 * 100.0`
-is `29 (rounded) is not a whole number`. `<file>` is relative to the entry file's directory when
-inside it, otherwise the path the module was loaded by.
+> Why: A cast converts a value and does not annotate a literal. If it did, `300 as% u8` would be refused,
+> since 300 is no `u8`, but it should give 44. A hex literal stands for bits, so it wraps at the size that
+> the cast names. A decimal one stands for an amount, so it stays exact.
 
-```vl
-function whole(u: string | i32): i32 { return u as! i32 }
-print(whole(4)) // prints 4
-print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
-```
+> Status: partial: under `as f32` a calculation with a hex, binary or octal literal is not always done at 32 bits: `(0x7FFFFFFF + 1) as f32` prints 2147483600.
 
-```vl
-function half(n: i32): f64 { return (n as f64) / 2.0 }
-print(half(4) as! i32) // prints 2
-print(half(3) as! i32) // traps: as! i32 at main.vl:3:19: 1.5 is not a whole number
-```
+### <a id="e8-2"></a>**E8.2** What happens when a cast fails
 
-> Status: partial: where the operand's type is or contains a type parameter, or its parameter has no annotation, a failed cast to a type other than a number, or from a union such as `T | null` or `T | string`, traps with no message.
+You choose with the form of the cast:
 
-A bare `as` that can fail is legal only in a function whose return type admits what it returns:
-`null`, or, over a union, the operand's other members.
+| form | use it when | type | if it fails |
+| --- | --- | --- | --- |
+| `x as! T` | a failure is a bug | `T` | the program stops with a message ([E8.2a](#e8-2a)) |
+| `x as? T` | you test the result here | `T \| null` | gives `null` |
+| `x as T` | the caller should handle it | `T` | the function returns `null`, or `x` itself if `x` is a union ([E8.6](#e8-6)) |
 
 ```vl
 function q(d: f64): i32 | null { return d as? i32 }
 print(q(3.9)) // prints null
 print(q(3.0)) // prints 3
 print(q(5000000000.0)) // prints null
+```
+
+```vl
+function half(n: i32): f64 { return (n as f64) / 2.0 }
+print(half(4) as! i32) // prints 2
+print(half(3) as! i32) // traps: as! i32 at main.vl:3:19: 1.5 is not a whole number
 ```
 
 ```vl
@@ -636,6 +701,9 @@ print(half(4.0)) // prints 5
 print(half(4.5)) // prints null
 ```
 
+**A plain `as` that can fail** is allowed only in a function that can return what it hands back:
+`null`, or for a union its other members.
+
 ```vl
 function f(d: f64): i32 {
   return d as i32 // refused: `as i32` propagates null, which the enclosing function cannot return (it returns i32)
@@ -643,8 +711,9 @@ function f(d: f64): i32 {
 print(f(1.0))
 ```
 
-A cast of a constant that can never succeed is refused, for example `3.9 as? i32`. To drop
-a fraction, round first: `trunc(x)`, `floor(x)`, `ceil(x)` or `nearest(x)`, then cast.
+**A cast of a constant that can never work** is refused, such as `3.9 as? i32`.
+
+**To drop a fraction**, round first with `trunc`, `floor`, `ceil` or `nearest`, and then cast:
 
 ```vl
 import { floor, trunc } from "std:math"
@@ -653,14 +722,41 @@ print(trunc(2.7) as! i32) // prints 2
 print(floor(-2.5) as! i32) // prints -3
 ```
 
-> Why: A truncating default loses the value silently, so an inexact integer cast fails like any
-> other cast, and a deliberate loss is spelled where it happens with `trunc`, `floor`, `ceil` or
-> `nearest`. A float target rounds because rounding to the nearest float is the conversion itself.
-> Saturation gets no suffix of its own: each suffix spells a failure mode, and clamping is a policy
-> that ordinary code expresses.
+> Why: If a cast dropped the fraction, the loss would go unnoticed. You write a loss that you want where
+> it happens, with a function that names it. A cast to a float rounds, because that is what the conversion
+> is. There is no form that limits a value to the range: the forms say what happens on failure, and a limit
+> is something that ordinary code can express.
 
-<a id="e8-3"></a>**E8.3** `x as u8` is the same cast with the range 0 to 255. Its result is an `i32` in that
-range ([types.md §T1.3](types.md#t1-3)).
+### <a id="e8-2a"></a>**E8.2a** The message of a failed `as!`
+
+A failed `as!` stops the program with `as! T at <file>:<line>:<col>: <why>`:
+
+| the cast | `<why>` |
+| --- | --- |
+| converts a number that is NaN or has a fraction | `1.5 is not a whole number` |
+| converts any other number that `T` does not hold | `300 is out of range` |
+| picks a member of a union ([E8.6](#e8-6)), tests for a literal type, or has a value that is no number | `not of that type` |
+
+```vl
+function whole(u: string | i32): i32 { return u as! i32 }
+print(whole(4)) // prints 4
+print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
+```
+
+- If `T` is a type parameter, the message follows the type it has in that call.
+- A whole number below 2^64 is printed in full. Any other `f64` is rounded to about 12 significant
+  digits, and an `f32` to about 7. The last digit may be off by one.
+- A fraction that rounds to a whole number says so: `0.29 * 100.0` gives
+  `29 (rounded) is not a whole number`.
+- `<file>` is the path from the directory of the entry file, if the file is inside it. Otherwise it
+  is the path that the module was loaded by.
+
+> Status: partial: where the type of the value is or contains a type parameter, or its parameter has no annotation, a failed cast to a type other than a number, or from a union such as `T | null` or `T | string`, stops with no message.
+
+### <a id="e8-3"></a>**E8.3** Casting to a small integer
+
+`x as u8` is the same cast, with the range 0 to 255. The result is an `i32` in that range
+([types.md §T1.3](types.md#t1-3)).
 
 ```vl
 const v: i32 = 300
@@ -668,13 +764,13 @@ print(v as? u8) // prints null
 print(200 as! u8) // prints 200
 ```
 
-> Why: An author writing `as u8` is asking for the range check that a store into a `u8` does not
-> make. Low-byte truncation is already spelled by the store itself, by `& 0xff` and by `as%`, so a
-> truncating `as` would add nothing.
+> Why: Storing a number in a `u8` field already keeps only the low byte, and so do `& 0xff` and `as%`. What
+> is missing there is the check, so that is what `as u8` does.
 
-<a id="e8-4"></a>**E8.4** `x as% T` converts between integer widths by keeping the target's low bits. It
-cannot fail. It exists for bit-level code, such as hashing or packing a format, where the low
-bits are the intended result. A float operand is refused.
+### <a id="e8-4"></a>**E8.4** `as%` keeps the low bits
+
+`x as% T` converts between integer types by keeping the low bits, and cannot fail. Use it for code
+that works with bits, such as a hash or a packed format.
 
 ```vl
 print(0xb81a1aaa as% i32) // prints -1206248790
@@ -682,20 +778,20 @@ print(300 as% u8) // prints 44
 print(-1 as% u8) // prints 255
 ```
 
+A float is refused:
+
 ```vl
 const f: f64 = 1.5
 print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a float
 ```
 
-> Why: The wrap is a cast suffix rather than an intrinsic because it takes a target type, and the
-> `as` family already spells a cast's failure mode in its suffix; a wrap has none. A literal operand
-> folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
+> Why: It is a cast and not a function, because it takes a type. The other casts say what happens on
+> failure, and this one has none. A literal is allowed, since bit patterns are often written as constants.
 
-A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
-of such trees, one value per path as [E9.1](#e9-1) reads them) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
-exact value. `>>>` is the exception: it acts at the carrier width of `T`
-(`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
-pattern at that width, and its result continues exactly.
+### <a id="e8-4a"></a>**E8.4a** `as%` of a calculation with literals
+
+A calculation with only literals, hex ones included, is computed exactly under `as%`, and the exact
+result is then wrapped:
 
 ```vl
 print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
@@ -704,20 +800,25 @@ print((0xFFFFFFFF / 256) as% u8) // prints 255
 print((0x1FF >>> 1) as% u8) // prints 255
 ```
 
+**`>>>` has no exact value**, so it works at a fixed size: 64 bits for a cast to `i64`, and 32 bits
+for `i32` and the smaller types. The calculation then goes on exactly with its result.
+
+**If the literals come from branches**, each path counts by itself ([E9.1a](#e9-1a)):
+
 ```vl
 const t = true
 print(((if t { -1 } else { 0 }) >>> 9) as% i32) // prints 8388607
 print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 ```
 
-> Why: A literal tree means what a `const` holding it means, so computing a hex tree at 32 bits
-> first would make the answer depend on the operator. `>>>` has no exact value, so it takes the
-> one width the target names; reading it at the widest literal of the tree would let a literal in
-> an untaken branch change the value of the taken one.
+> Why: A calculation with literals means the same as a `const` that holds it. If a hex calculation were
+> done at 32 bits first, the answer would depend on the operator. If `>>>` took its size from the widest
+> literal, a literal in a branch that does not run could change the result.
 
-<a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
-This cannot fail. A number does not convert to a `boolean`, so write the comparison you
-mean ([types.md §T1.6](types.md#t1-6)).
+### <a id="e8-5"></a>**E8.5** Casting a `boolean`
+
+`true as i32` is 1 and `false as i32` is 0, and the same goes for every number type. This cannot
+fail. Without the cast, a `boolean` is not a number.
 
 ```vl
 const b = true
@@ -725,14 +826,15 @@ print(b as i32) // prints 1
 print(false as f64) // prints 0
 ```
 
-> Why: A `boolean` that silently becomes a count is the confusion a type exists to catch, so the
-> crossing is written as a cast. The reverse has no cast because which numbers are `true` has more
-> than one answer (`!= 0`, `== 1`), so the comparison is written out.
+A number cannot be cast to a `boolean`. Write the comparison you mean ([types.md §T1.6](types.md#t1-6)).
 
-<a id="e8-6"></a>**E8.6** A cast whose operand is a union selects a member, with the same three suffixes.
-`u as? i32` is the `i32` member, or `null` when the value is not an `i32`. A cast over a
-union of numbers to a type that every member converts to without failing (a float type, or
-`i64` over integer members) converts the value.
+> Why: Using a `boolean` as a count by accident is a mistake that types should catch. The other way has
+> more than one answer (`!= 0`, `== 1`), so you write which.
+
+### <a id="e8-6"></a>**E8.6** Casting a union
+
+A cast of a union picks one of its members. `u as? i32` is the `i32`, or `null` if the value is
+something else.
 
 ```vl
 function f(u: string | i32): i32 { return (u as? i32) ?? -1 }
@@ -740,11 +842,12 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
-> Status: partial: a cast to a set of integer literals over an operand none of whose members has the literals' type (`u as? (1 | 2)` with `u: i64 | null`) is refused.
+**A union of numbers is converted**, when every member converts to the target without failing. That
+is so for a float type, and for `i64` if all members are integers.
 
-A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
-function returns the operand itself, so its return type must admit the operand's other members.
-It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller. Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
+**A plain `as` hands the other members to the caller.** If the value is not a `T`, the function
+returns the value itself. Use it for errors: from a result `T | E` you get the `T`, and an `E` goes
+to the caller.
 
 ```vl
 type ParseError = { msg: string }
@@ -767,6 +870,8 @@ if bad is ParseError {
 }
 ```
 
+The function's return type must allow the other members:
+
 ```vl
 type ParseError = { msg: string }
 function digit(c: i32): i32 | ParseError {
@@ -779,11 +884,10 @@ function g(a: i32): i32 {
 }
 ```
 
-> Why: Errors are values: a result `T | E` unwraps to its `T` and hands an `E` to the caller, with no separate exception mechanism. A numeric miss propagates `null` from the
-> same place, so one spelling covers both.
+For a type that is only a type parameter, a failed cast returns `null`, as [E8.2](#e8-2) says.
 
-A cast's record target must be within an arm its operand is known to be in, as a record `is`
-target must ([narrowing.md §N2.2a](narrowing.md#n2-2a)), in all three forms.
+**A cast to a record type** must be to one that fits a member that the value is known to be, as for `is`
+([narrowing.md §N2.2a](narrowing.md#n2-2a)). This goes for all three forms.
 
 ```vl
 type A = { v: i32 }
@@ -793,7 +897,14 @@ function g(a: A | null): C | null {
 }
 ```
 
-<a id="e8-6a"></a>**E8.6a** You can cast a list, map, set or record to a type that is narrower inside, and
+> Why: Errors are ordinary values in VL, and there are no exceptions. A failed number cast returns `null`
+> from the same place, so one form covers both.
+
+> Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`).
+
+### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
+
+You can cast a list, map, set or record to a type that is narrower inside, and
 read it as that type. To keep it as that type, make a copy.
 
 ```vl
@@ -814,8 +925,9 @@ function get(): A | B { return own }
 const b: B = get() as! B // refused: `as B` would hand over an object a member A of A | B can still write
 ```
 
-A cast never copies a list, map, set or record by itself. It checks what is inside and gives you the same
-object. Other names may still hold that object at its old type, and could later write a 7 into it.
+A cast never copies a list, map, set or record by itself. It checks what is inside and gives you the
+same object. Other names may still hold that object at its old type, and could later write a 7 into
+it.
 
 - If the value cannot have another type inside, you can keep it: `K[] | ParseError` cast to `K[]` is
   simply the list.
@@ -831,11 +943,11 @@ object. Other names may still hold that object at its old type, and could later 
   is used again under the old type, you can keep it without a copy.
 - If a list, map or set that is not a union is cast to a wider type, the cast is refused. Copy it:
   `[...ks]`.
-- If the elements are of another number type, as in `i32[]` to `f64[]`, the cast is refused. Convert each
-  element: `xs.map((n) => n as f64)`.
+- If the elements are of another number type, as in `i32[]` to `f64[]`, the cast is refused. Convert
+  each element: `xs.map((n) => n as f64)`.
 
-The error shows a copy that is deep enough. For a list of records that is a `map` that makes new records,
-because `[...rs]` would share them:
+The error shows a copy that is deep enough. For a list of records that is a `map` that makes new
+records, because `[...rs]` would share them:
 
 ```vl
 type K = 1 | 2
@@ -853,30 +965,28 @@ print(bs[0].n) // prints 1
 
 > Status: partial: over a union, a cast list can be kept without a copy and a write during a read is accepted, and a cast is refused even for reading where its operand is a list, map or set outside a union, or a union of records or maps that differ only inside.
 
-<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union, a list, a map, a set or a record
-([E8.6](#e8-6), [E8.6a](#e8-6a)) or a type
-parameter ([E8.2](#e8-2)); any other operand is refused.
+### <a id="e8-7"></a>**E8.7** Casts that are refused
+
+**What you can cast:** a number, a `boolean` ([E8.5](#e8-5)), a union, a list, a map, a set or a record
+([E8.6](#e8-6), [E8.6a](#e8-6a)), or a type parameter ([E8.2](#e8-2)). Anything else is refused.
 
 ```vl
 const s = "3"
 print(s as i32) // refused: `as` supports numeric conversions only
 ```
 
-A cast does nothing, and is refused, where its operand is neither a number nor a union and already
-has the target's type, or is a record contained in a record target (it holds every field of the target,
-and delivers to it as written): every form but `as%`, which [E8.4](#e8-4) refuses for a record.
-An upcast is written by delivery, to an annotated binding, a parameter or a return
-([records.md §T4.6](records.md#t4-6)). A number or a union cast to a type that already holds it stays legal:
-a same-type numeric cast is harmless where an alias or a platform width is in play, and a covered
-union's cast is wrong only in its result type, not in being written. An operand typed by a type parameter is not refused this way at
-an instance, where a cast is checked against the function as below; a postfix `!` with nothing to
-assert warns instead ([E8.8](#e8-8)).
+**A cast that does nothing is refused**, if the value is neither a number nor a union. That is when:
+- it already has the target type, or
+- it is a record with every field of the target type, and could be used there as it is.
 
 ```vl
 type P = { x: i32, y: i32 }
 const r = { x: 1, y: 2, z: 3 }
 const p = r as! P // refused: `r` already fits `P` here, so the `as!` cast does nothing — deliver it where `P` is wanted and drop the cast
 ```
+
+Use the value where the type is written instead: a variable, a parameter or a return
+([records.md §T4.6](records.md#t4-6)).
 
 ```vl
 type P = { x: i32, y: i32 }
@@ -885,17 +995,12 @@ const p: P = r
 print(p.x) // prints 1
 ```
 
-> Status: partial: a union operand whose every member fits the target is accepted and typed as the operand, an `as!` of a union to a target that covers it is refused at build, and so is a contained record that does not deliver as written at a generic instance.
+A number or a union can be cast to a type that already holds it. `as%` of a record is always refused, by
+[E8.4](#e8-4).
 
-> Why: A cast is for a conversion or a test that can miss. An upcast is spelled by delivery, which
-> checks a shared record whose field storage differs ([records.md §T4.5](records.md#t4-5)); a cast
-> typed as its wider target would skip that check, so an upcast is an annotated binding. A cast that does nothing is refused rather than warned,
-> unlike a dead `!`, because its target names a type the reader would assume the value now has.
-
-A cast whose operand is a type parameter is checked once, against the function, except for the
-known-arm rule of [narrowing.md §N2.2a](narrowing.md#n2-2a), which applies at each instance. At an instance
-whose type holds no value the target could take, the cast misses on every run, and is not
-refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says.
+**In a generic function**, the cast of a type parameter is checked once, for the function and not
+for each call. The rule above is not applied in a call. If the type in a call can never match, the
+cast fails each time, as [E8.2](#e8-2) says: `as?` gives `null`, `as!` stops and `as` returns.
 
 ```vl
 function size<T>(x: T): i32 { return (x as? i32) ?? 0 }
@@ -903,24 +1008,28 @@ print(size<string>("ab")) // prints 0
 print(size(5)) // prints 5
 ```
 
-> Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
-> cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
-> body's author could not see. The known-arm refusal is the exception: at such an instance the cast
-> would answer a question the instance's own types cannot ask, and the refusal names the call, so
-> the caller sees it.
+Only the rule about a member that the value is known to be ([narrowing.md
+§N2.2a](narrowing.md#n2-2a)) is checked for each call.
 
-<a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
-type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose
-type is only the operand's own type less `null`, which a cast would make the writer spell out.
-When `x` is `null` at run time it traps with `! at <file>:<line>:<col>: null`, naming the `!`. It is a
-postfix form ([E1.3](#e1-3)), so it chains: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`, `m.get(k)!`, and
-`x! as! T` asserts and then casts.
+An unneeded `!` after a value only warns ([E8.8](#e8-8)).
 
-```vl
-type Cell = { next: Cell | null, v: i32 }
-function second(c: Cell): i32 { return c.next!.v }
-print(second({ next: { next: null, v: 2 }, v: 1 })) // prints 2
-```
+> Why: A cast is for a conversion or a test that can fail. Using the value at the wider type also checks
+> that a shared record is stored in the right way ([records.md §T4.5](records.md#t4-5)), which a cast would
+> skip. A cast that does nothing is refused and not just warned about, because a reader would believe that
+> it gives the value a new type. A number cast to its own type is harmless where the type is an alias or
+> depends on the platform.
+>
+> The author of a generic function cannot see every call, so a cast that cannot work in one of them gives
+> its usual answer. The known-member rule is the exception, because such a call would ask something that its
+> types cannot answer. The error then names the call.
+
+> Status: partial: a union whose every member fits the target is accepted and keeps its own type, an `as!` of a union to a target that covers it is refused when building, and so is, in a generic call, a record with every field of the target that cannot be used there as it is.
+
+### <a id="e8-8"></a>**E8.8** `x!` says that a value is not `null`
+
+`x!` is `x` without `null` in its type. If `x` is `null` when the program runs, the program stops
+with `! at <file>:<line>:<col>: null`. It is the same as `x as! T`, where `T` is the type of `x`
+without `null` ([E8.6](#e8-6)), but you need not write the type.
 
 ```vl
 function f(x: i32 | null): i32 { return x! + 1 }
@@ -928,10 +1037,34 @@ print(f(1))    // prints 2
 print(f(null)) // traps
 ```
 
-A `!` after an operand is this assertion unless `is` follows it ([E1.4](#e1-4)), and `vl fmt` writes
-it against the operand. By the longest token ([lexical.md §L9.1](lexical.md#l9-1)), `x!=y` is
-`x != y` and `x!==y` is `x !== y`; write `x! == y` to compare the asserted value. After `?.`, the
-`!` asserts the whole guarded read: `a?.b!.c` traps when `a` is `null`, as when `a.b` is.
+It can stand anywhere in a chain: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`, `m.get(k)!`. `x! as! T`
+first asserts and then casts.
+
+```vl
+type Cell = { next: Cell | null, v: i32 }
+function second(c: Cell): i32 { return c.next!.v }
+print(second({ next: { next: null, v: 2 }, v: 1 })) // prints 2
+```
+
+**It does not narrow `x`.** The next time you read `x`, it may be `null` again. To keep the result,
+give it a name: `const y = x!`.
+
+```vl
+function f(x: i32 | null): i32 {
+  const y = x!
+  return x + y // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+**You cannot assign to `x!`.** But `a.b!.c = v` works, and writes to the record that `a.b` holds.
+
+```vl
+function f(x: i32 | null) {
+  x! = 1 // refused: the left side of `=` must be a variable, a field or an element
+}
+```
+
+**After `?.`**, the `!` is about the whole chain. `a?.b!.c` stops when `a` is `null`, and when `a.b` is:
 
 ```vl
 type B = { c: i32 }
@@ -941,29 +1074,12 @@ print(f({ b: { c: 4 } })) // prints 4
 print(f(null))            // traps
 ```
 
-`x!` is a value, not a place. It does not narrow `x`, so a later read of `x` has `x`'s type again,
-and it cannot be assigned: `x! = v` is refused. Bind the result to keep it, `const y = x!`. A write
-through it, `a.b!.c = v`, writes the record `a.b` holds.
+**An unneeded `!` warns** (`dead-non-null-assertion`), and gives the value itself. The message says
+whether the type never held `null` or a test removed it:
 
 ```vl
-function f(x: i32 | null): i32 {
-  const y = x!
-  return x + y // refused: operator '+' is not defined for i32 | null and i32
-}
+function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` member
 ```
-
-```vl
-function f(x: i32 | null) {
-  x! = 1 // refused: the left side of `=` must be a variable, a field or an element
-}
-```
-
-A `!` whose operand's type has no `null` member asserts nothing: it is the warning
-`dead-non-null-assertion`, which says whether the type never held `null` or a test narrowed it
-away, and the `!` is the operand itself. An operand whose type is only `null` is refused, as a cast
-that can never succeed is ([E8.2](#e8-2)). Inside a generic body the assertion is checked once
-against the type parameter, and at each instance it traps whenever the value is `null`
-([E8.7](#e8-7)). A bare type parameter may hold `null`, so a `!` on it is never dead.
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -972,33 +1088,34 @@ function f(x: i32 | null): i32 {
 }
 ```
 
-```vl
-function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` member
-```
+**A value that is only ever `null`** is refused, as a cast that can never work is ([E8.2](#e8-2)):
 
 ```vl
 print(null!) // refused: this value is always `null` here
 ```
 
-> Why: A failed assertion is a bug the program owns, so it traps as `as!` does ([E8.2](#e8-2)),
-> and the check is one compare against `null`. There is no unchecked form: a wrong unchecked assertion surfaces far from where it was
-> made. After `?.`, `!` ends the guarded chain and asserts its result; letting `!` vanish inside the chain
-> would leave `a?.b!.c` nullable and the assertion empty. `x!` does not narrow `x`:
-> narrowing comes only from tests ([narrowing.md §N2](narrowing.md#n2)), an assertion is a value
-> as `as!`'s is, and a later read that needs non-null says so again. `x!` is
-> not a place, since writing through an assertion would make it a second way to write `x`. A dead
-> `!` is a warning, not an error, because narrowing grows as inference improves, and an error
-> would refuse a program that was legal when it was written.
+**In a generic function**, `!` is checked once, for the function, and stops in any call where the
+value is `null` ([E8.7](#e8-7)). A value whose type is only a type parameter may be `null`, so `!`
+on it never warns.
+
+**How it is read.** A `!` after a value is this assertion, unless `is` follows ([E1.4](#e1-4)). VL
+always takes the longest symbol ([lexical.md §L9.1](lexical.md#l9-1)), so `x!=y` is `x != y` and
+`x!==y` is `x !== y`. To compare the asserted value, write `x! == y`. `vl fmt` puts the `!` against
+the value.
+
+> Why: A failed assertion is a bug, so the program stops, as for `as!`. There is no form without the
+> check, because the error would then show up far from its cause. If `!` did not end the chain after `?.`,
+> `a?.b!.c` could still be `null`, and the assertion would do nothing. Only tests narrow
+> ([narrowing.md §N2](narrowing.md#n2)), and a second way to write to `x` is not needed. An unneeded `!` is
+> only a warning, because VL gets better at narrowing, and a program that was right should stay right.
 
 ## <a id="e9"></a>E9. Constant expressions
 
-<a id="e9-1"></a>**E9.1** An expression built only from numeric literals, literal `const`s, parentheses,
-unary `-` and `~`, and the arithmetic, bitwise and shift operators is a constant. Its type
-is chosen where it is used, and an annotated `const` uses its annotation as that
-destination. Integer arithmetic is exact, without wrapping, and a use that cannot hold the
-exact value is refused. Once a float operand enters, the operation is IEEE-754 and rounds
-as it would at run time; a float result never reaches an integer destination implicitly
-([types.md §T2.4](types.md#t2-4)).
+### <a id="e9-1"></a>**E9.1** Calculations with literals
+
+An expression is a constant if it is built only from number literals, `const` names that hold such
+an expression without an annotation, parentheses, `-` and `~` in front, and the arithmetic, bitwise
+and shift operators. VL computes it when compiling, and its type is chosen where it is used.
 
 ```vl
 const K = 2147483647 + 1
@@ -1011,19 +1128,35 @@ print(1.5 % 0.1) // prints 0.09999999999999992
 print(1.0 / 0.0) // prints Infinity
 ```
 
+- **With integers, the result is exact** and never wraps. If it does not fit where it is used, it is
+  refused:
+
 ```vl
 const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
-A join ([types.md §T3.6](types.md#t3-6)) whose every value is such an expression is one too, with
-one value per path: an `if` or `match`, or a loop or labelled block whose every `break` value is
-one. Its conditions run once, as at run time. A path's value is the expression with the join
-replaced by that path's arm, after the arms meet as [T3.6](types.md#t3-6) joins them (an integer arm beside a float
-arm is a float), computed at the width and radix reading [types.md §T2.3b](types.md#t2-3b) gives
-the whole tree. A use admits each path's value as it admits a constant of that value. A `const`
-bound to the join, or to a tree over one, holds the value its path chose, at the type its paths'
-values take with no context ([T2.1](types.md#t2-1)): it is not a literal `const`
-([T2.4](types.md#t2-4)), since its condition runs once.
+- **With a float**, each operation rounds as IEEE 754 says, just as when the program runs. The
+  result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
+- **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
+- **A shift count** still has its limit ([E6.2](#e6-2)).
+
+**A `const` without an annotation** is such a constant, and gets a type at each place that reads it.
+A `const` with an annotation is one value of that type.
+
+**Hex, binary and octal literals** stand for bits or for a number, depending on where they are used
+([types.md §T2.3](types.md#t2-3)), under every operator. As bits, the calculation has a fixed size
+and wraps ([types.md §T2.3b](types.md#t2-3b)). As a number, and under `as%` ([E8.4a](#e8-4a)), it is
+exact.
+
+> Why: A calculation gives the same result written in place or held by a `const`. A result that does not
+> fit is refused, so nothing wraps without you knowing. Floats are rounded at the type where they are used,
+> so turning a constant into a variable never changes a result.
+
+### <a id="e9-1a"></a>**E9.1a** Constants from branches
+
+If every branch of an `if` or `match` gives a constant, a calculation with it is still checked and
+computed as one, for each branch by itself. The same goes for a loop or labelled block where every
+`break` gives a constant.
 
 ```vl
 function c(): boolean { return true }
@@ -1036,10 +1169,22 @@ print((match n { 1 => 1, _ => 9223372036854775807 }) / 2) // prints 461168601842
 print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
 ```
 
+Each path must fit where the result is used:
+
 ```vl
 function c(): boolean { return true }
 const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
 ```
+
+- The result of a path is the calculation with that path's value in place of the `if`.
+- Before that, the branches get a common type ([types.md §T3.6](types.md#t3-6)): beside a float, an
+  integer becomes a float.
+- Hex literals and sizes are decided for the whole calculation ([types.md §T2.3b](types.md#t2-3b)).
+- The condition runs once, when the program runs.
+
+**A `const` that holds such a result** is not a constant in the sense of [E9.1](#e9-1), because its
+condition runs once. It has the type that its values have where no type is asked for ([types.md
+§T2.1](types.md#t2-1), [§T2.4](types.md#t2-4)):
 
 ```vl
 function c(): boolean { return true }
@@ -1054,43 +1199,17 @@ const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
 print(y) // prints 2147483648
 ```
 
-Integer division by a constant zero is refused. A float division by zero gives IEEE's
-Infinity or NaN.
-A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
-pattern at its use's width or as the value its digits spell, under every operator. In a pattern
-context a radix tree computes at a fixed width and wraps
-([types.md §T2.3b](types.md#t2-3b)); under `as%` ([E8.4](#e8-4)) and in a value context it
-is exact, as above.
-A constant shift count is still bounded ([E6.2](#e6-2)).
+> Why: Written without the `if`, each path would be checked in this way, so it is checked with the `if`
+> too. The one difference is where [T2.3b](types.md#t2-3b) takes the size from the widest branch.
 
-> Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
-> same whether written in place or held by a `const`. Integer constants are exact, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
-> that [types.md §T2.3b](types.md#t2-3b) computes at a fixed width. A branch over constants is
-> checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
-> [T2.3b](types.md#t2-3b) reads the whole join at its widest arm. Each path is judged because its
-> straight-line spelling is already judged. Float constants
-> fold in IEEE at their use type, so turning a constant into a variable never changes a result.
-
-> Status: partial: a tree over two or more joins, over a join with an arm that exits, or over a loop's or labelled block's `break` join is computed at its type and wraps, so `y` above prints -2147483648.
-
-A `const` with no annotation is a constant, so each read computes at its own use type; an
-annotated `const` is one value of its annotation.
+> Status: partial: a calculation with two or more such values, with one where a branch exits, or with the `break` values of a loop or labelled block is computed at its type and wraps, so `y` above prints -2147483648.
 
 ## <a id="e10"></a>E10. Evaluation order
 
-<a id="e10-1"></a>**E10.1** Operands, arguments, list elements, map entries and object-literal fields are
-evaluated left to right, in the order they are written. This holds whatever order the
-values are stored in. A target is an operand too, evaluated before what follows it:
+### <a id="e10-1"></a>**E10.1** Left to right
 
-- a method call's receiver: in `x.f(a)`, `x` before `a`, for the storage operations the compiler
-  provides ([E11.4](#e11-4)) as for a declared method;
-- a call's callee expression: in `h.f(a)` or `pick()(a)`, the function value is read before `a`;
-- an assignment's place: in `xs[i] = e`, `m[k] = e` or `r.f = e`, every operand of the place, at
-  any depth (`r.xs[i]` reads `r.xs` and `i`), is evaluated before `e`; the store itself, and its
-  range check, happen after `e` ([E7.1](#e7-1); [E7.2](#e7-2) for the compound forms).
-
-So an operand that writes a target's variable or place (`x = …`, `r.xs = …`, `rows[i] = …`) does
-not change which value the call or the store acts on.
+Operands, arguments, list elements, map entries and record fields are evaluated from left to right,
+as they are written. The order in which the values are stored does not matter.
 
 ```vl
 function t(s: string): i32 { print(s); return 1 }
@@ -1099,6 +1218,16 @@ const r: R = { z: t("z"), a: t("a") }
 print(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
+
+**What a call or an assignment acts on is evaluated first:**
+- In `x.f(a)`, `x` comes before `a`. This is so for built-in methods too ([E11.4](#e11-4)).
+- In `h.f(a)` or `pick()(a)`, the function is read before `a`.
+- In `xs[i] = e`, `m[k] = e` or `r.f = e`, everything on the left comes before `e`, at any depth:
+  `r.xs[i]` reads `r.xs` and `i`. The store, and its check that the index is in range, come after
+  `e` ([E7.1](#e7-1); [E7.2](#e7-2) for `+=` and the others).
+
+So if an argument or `e` gives the variable a new value, the call or the store still acts on the old
+one:
 
 ```vl
 type P = { v: i32 }
@@ -1152,31 +1281,33 @@ print(old.length) // prints 2
 print(xs.length) // prints 1
 ```
 
-> Why: Order is guaranteed rather than unspecified, so
-> `{ a: c.readU8(), b: c.readU8() }` reads as written. It is stated for every expression list,
-> because any lowering that sorts or fuses operands could break it; such a lowering evaluates into
-> scratch locals first. A trap is not an effect here, since an order for trap messages would force
-> every literal through scratch locals.
+> Why: `{ a: c.readU8(), b: c.readU8() }` then does what it looks like. Lists and records are shared, so
+> if the left side were read late, `xs[0] = f()` could write to a list that `f` just stored. Narrowing also
+> relies on this order: a call ends what is known about a variable only for reads after it
+> ([narrowing.md §N5.1](narrowing.md#n5-1)).
 
-> Why: [E7.2](#e7-2) already reads the place first, so one rule states the order for every target. Narrowing relies on it:
-> [N5.1](narrowing.md#n5-1) ends a fact only for reads after a call, so a narrowed `x.push(f())` or
-> `x[0] = f()` acts on the receiver as it stood before `f` ran. Every target is
-> read first because lists and records are references: a call or store acts
-> on the value the target denoted when it was read, and a place read late would let `xs[0] = f()`
-> write a list `f` stored.
+### <a id="e10-2"></a>**E10.2** Which failure comes first
 
-<a id="e10-2"></a>**E10.2** A trap is not an observable effect for this rule. When two operands without side
-effects can both trap, either one may be the one that traps.
+If two operands have no side effects and both would stop the program, either one may be the one that
+does.
+
+> Why: Fixing the order of error messages would make every record and list literal slower.
 
 ## <a id="e11"></a>E11. Calls
 
-<a id="e11-1"></a>**E11.1** `f(a, b)` calls a declared function or a function value. The number of arguments
-must match, except that a call may leave out parameters that are optional or have defaults
-([functions.md §T8.2](functions.md#t8-2), [E11.3](#e11-3)), and a call to a declared function may pass any
-number of arguments to a rest parameter. Through a function value, a rest parameter is one list
-argument, which may be left out, and is then the empty list.
+### <a id="e11-1"></a>**E11.1** Calling a function
 
-> Status: partial: a call through a function value passes every argument; it cannot leave out an optional, defaulted or rest parameter.
+`f(a, b)` calls a function, or a variable that holds one. You must pass every parameter, except
+those that are optional or have a default ([functions.md §T8.2](functions.md#t8-2),
+[E11.3](#e11-3)).
+
+```vl
+function f(a: i32): i32 { return a }
+print(f(1, 2)) // refused: wrong number of arguments: expected 1, got 2
+```
+
+**A rest parameter** takes any number of arguments, but only if you call the declared function by
+its name. Through a variable, it is one list, which you may leave out if it is empty:
 
 ```vl
 function sum(...xs: i32[]): i32 { return xs.length }
@@ -1191,19 +1322,15 @@ const s = sum
 print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
 ```
 
-> Why: A function type has no rest form, so a value's type names the list it receives, as it names
-> every defaulted parameter.
+> Why: A function type has no way to write a rest parameter, so it shows the list that the function
+> receives.
 
-```vl
-function f(a: i32): i32 { return a }
-print(f(1, 2)) // refused: wrong number of arguments: expected 1, got 2
-```
+> Status: partial: a call through a variable must pass every argument; it cannot leave out an optional, defaulted or rest parameter.
 
-<a id="e11-2"></a>**E11.2** Arguments may be named, `f(h: 2, w: 3)`. They work only on a call to a declared
-function, not on a function value. A positional argument binds the parameter at its written
-index. It may follow named arguments only when each of them names its own position, and a
-named argument may not name a parameter a positional one already filled. In `x.f(…)` the
-receiver is position 0.
+### <a id="e11-2"></a>**E11.2** Named arguments
+
+You can name arguments, as in `f(h: 2, w: 3)`, when you call a declared function. You cannot when
+you call through a variable.
 
 ```vl
 function box(w: i32, h: i32): i32 { return w * 10 + h }
@@ -1212,12 +1339,18 @@ print(box(3, h: 2)) // prints 32
 print(box(w: 3, 2)) // prints 32
 ```
 
-> Why: A positional argument always lands at its written index, so it never silently moves to a
-> later parameter. A label on an argument already in its own position documents it, so such
-> calls are kept and the label checked.
+- **An argument without a name** goes to the parameter at its own position. In `x.f(…)`, `x` has
+  position 0.
+- **It can follow named arguments** only if each of them is at its own position too.
+- **You cannot fill a parameter twice**, by position and by name.
 
-<a id="e11-3"></a>**E11.3** A default value is a literal, a module-level `const`, or `__callsite__`. Its names
-resolve where the function is declared, and it is evaluated at each call.
+> Why: An argument without a name never moves to a later parameter unnoticed. A name on an argument that
+> is already in its place documents it, and is checked.
+
+### <a id="e11-3"></a>**E11.3** Default values
+
+A default value is a literal, a `const` at the top level of a module, or `__callsite__`. It is
+evaluated for each call.
 
 ```vl
 const SEP = "-"
@@ -1233,14 +1366,16 @@ function j(a: string, b: string = a): string { return a + b } // refused: a defa
 print(j("x"))
 ```
 
-A function used as a value keeps its optional, defaulted and rest parameters: its type marks each
-one `b?: T` ([functions.md §T8.1](functions.md#t8-1)), and a call through the value may leave it out. The
-value's own function fills an omitted parameter with its default, so a default means the same
-through a value as in a direct call. A parameter whose default is `__callsite__` stays required in
-the value's type, and so does every parameter before it. A lambda may declare optional and defaulted
-parameters, as a declared function does.
+A name in a default means what it means where the function is declared.
 
-> Status: planned.
+> Why: A library's default then uses the library's own names and not the caller's. `__callsite__` is the
+> position of the call, so it must be evaluated for each one. The other two are the same for every call.
+
+### <a id="e11-3a"></a>**E11.3a** Default values through a variable
+
+A function that you store in a variable or pass on keeps its optional, defaulted and rest
+parameters. Its type shows each as `b?: T` ([functions.md §T8.1](functions.md#t8-1)), and a call may
+leave them out. The function fills in its own default.
 
 ```vl
 // diverges: see Status
@@ -1261,6 +1396,11 @@ const s = sum
 print(s()) // prints 0
 ```
 
+- A parameter with the default `__callsite__` must still be passed, and so must every parameter
+  before it.
+- A lambda can have optional and defaulted parameters too, like `h` above.
+- A function whose parameter is missing or required does not fit a type where it is optional:
+
 ```vl
 // diverges: see Status
 function one(a: i32): i32 { return a }
@@ -1273,48 +1413,25 @@ function two(a: i32, b: i32): i32 { return a + b }
 const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i32) => i32, got (i32, i32) => i32
 ```
 
-> Why: Names resolve at the declaration so a library's default means the library's binding, not
-> whatever the caller happens to name. It is evaluated at each call so `__callsite__` can be the
-> call's position, and only literals, module-level `const`s and `__callsite__` are admitted
-> because they read the same at every call, which is also why a default filled in the callee
-> through a value equals the one a direct call fills. A function passed as a value keeps the
-> contract it has when called by name.
+> Why: A function should do the same through a variable as by its name. The allowed defaults are the same
+> for every call, so the function itself can fill them in.
 
-<a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, or a numeric
-intrinsic that step 3 finds, with `x` as that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
-steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
+> Status: planned.
 
-1. The names in scope in the calling module. A block's `const` or `let` counts only for calls
-   written below its declaration ([statements.md §S3.1](statements.md#s3-1)), so
-   inside a block `const size = xs.size()` calls the function `size`.
-2. If `x`'s type is a named type, the exports of the module that declares that type.
-3. If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
-   a string, the exports of `std:str`; if it is a number (any number type or number literal), the
-   exports of `std:math`. Re-exports count, and a function is a method of `x` when
-   its `self` parameter accepts `x`; a numeric intrinsic `std:math` exports
-   ([modules.md §M5.3](modules.md#m5-3)) is a method of every number, `x` its first operand:
-   `x.max(y)` is `max(x, y)`, typed as that call is. `std:math`'s other functions (`sin`, `pow`,
-   …) take no `self` and are not methods. A name in scope whose `self` is declared with a first-parameter
-   class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
-   `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
-   `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call.
+### <a id="e11-4"></a>**E11.4** Methods
 
-A function whose first parameter has another name is not a method, step 3's numeric
-intrinsics aside. Booleans, maps and
-sets have no home module, so their std methods are found only through names in scope. A free call
-`f(x)` always needs `f` in scope. The compiler itself provides the storage operations (`push`,
-`pop`, `length`, indexing, and the map and set operations). A function found by step 1 or 2
-shadows the storage operation of its name on every receiver its `self` admits; one found by step
-3 never does.
-
-It exists so that a list's, a string's or a number's operations are at hand on the value, as a named type's
-are, while a free name stays imported.
+A method is a function whose first parameter is named `self`. `x.f(a)` calls `f(x, a)`.
 
 ```vl
 function double(self: i32): i32 { return self * 2 }
 const n = 4
 print(n.double()) // prints 8
 ```
+
+**Where `f` is looked up**, in this order:
+
+1. **The names in scope** in the module that has the call. A `const` or `let` in a block counts only
+   for calls below its declaration ([statements.md §S3.1](statements.md#s3-1)), so this works:
 
 ```vl
 function size(self: i32[]): i32 { return self.length }
@@ -1325,10 +1442,27 @@ function f(xs: i32[]): i32 {
 print(f([1, 2])) // prints 4
 ```
 
+2. **The module that declares the type of `x`**, if that is a named type: what it exports.
+3. **A std module**: what `std:array` exports for a list (a `readonly` one too), `std:str` for a
+   string and `std:math` for any number or number literal. Functions that they export from another
+   module count.
+
+A function counts here only if its `self` accepts `x`. [E11.6](#e11-6) says how fields and built-in
+methods fit in.
+
 ```vl
 const xs = [1, 2, 3]
-print(includes(xs, 2)) // refused: undeclared identifier 'includes'
+print(xs.includes(2)) // prints true
 ```
+
+A built-in method, such as `push`, `pop` or `length`, an index, and the operations of maps and sets
+come from the compiler. A function found in step 1 or 2 is used instead of the built-in one with its
+name, if its `self` accepts `x`. One found in step 3 never is.
+
+**Numbers.** The functions of `std:math` that are built into the compiler ([modules.md
+§M5.3](modules.md#m5-3)) are methods of every number, although they have no `self`. `x.max(y)` is
+`max(x, y)`, and has the same type. The other functions there, such as `sin` and `pow`, are not
+methods:
 
 ```vl
 const x = -2.5
@@ -1341,6 +1475,20 @@ const x = 2.0
 print(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a free function of "std:math", not a method: call it as `sin(…)` with `import { sin } from "std:math"`
 ```
 
+**Booleans, maps and sets** have no std module of their own, so their std methods must be in scope.
+
+**A name in scope for another kind of value is passed over.** After `import { lastIndexOf } from
+"std:str"`, a call `xs.lastIndexOf(1)` on an `i32[]` still finds the one in `std:array`. The kinds
+are those of [modules.md §M5.1](modules.md#m5-1), such as number, string and list. If `self` has no
+annotation, or its type is only a type parameter, the function takes the call.
+
+**A call without a dot** needs the name in scope:
+
+```vl
+const xs = [1, 2, 3]
+print(includes(xs, 2)) // refused: undeclared identifier 'includes'
+```
+
 ```vl
 import { includes } from "std:array"
 
@@ -1348,19 +1496,15 @@ const xs = [1, 2, 3]
 print(xs.includes(2)) // prints true
 ```
 
-> Why: There is no `this`: a method is a function whose first parameter is `self`, so `x.f(a)` is
-> `f(x, a)`. A method name comes only from scope or from a home module, so there is one place to
-> look and a function from an unrelated module never becomes callable unseen. A name in scope whose
-> `self` class is disjoint from the receiver's is not a candidate, so stepping past it hijacks
-> nothing.
+> Why: There is no `this`. A method comes from the scope or from the module of the type, so you know where to
+> look, and an unrelated module cannot add one unseen. The std modules are there so that a list, a string or
+> a number has its operations at hand, as a named type has. Passing over a function for another kind of value
+> takes nothing away, since that function could not take the call.
 
-```vl
-const xs = [1, 2, 3]
-print(xs.includes(2)) // prints true
-```
+### <a id="e11-5"></a>**E11.5** Getters
 
-<a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
-`get x(self: T): R` beside a nominal type `T` ([functions.md §T10.2](functions.md#t10-2)), and it is read-only.
+A getter is read like a field, `v.x`, without parentheses. You declare it as `get x(self: T): R`
+beside a `new` type `T` ([functions.md §T10.2](functions.md#t10-2)). It cannot be assigned.
 
 ```vl
 type Color = new i32
@@ -1369,40 +1513,23 @@ const c = 0x123456 as! Color
 print(c.r) // prints 18
 ```
 
-> Why: A getter is a declaration found through its receiver's type, never by name, so an import
-> cannot bring one in and a local cannot shadow it. It never joins a structural type, because a
-> record type is a layout, a write permission and a narrowing place, and a getter is none of them.
-> Its body is checked to be free of allocation, effects and loops, except a `for` over a constant
-> range, so a read stays cheap.
+A getter's body may not create objects, have effects or loop, except with a `for` over a constant range.
 
-<a id="e11-6"></a>**E11.6** `x.f(a)` resolves in one order:
+> Why: The limits keep a read fast. A getter is found through the type of the value and never by name, so
+> an import cannot add one and a local name cannot hide one. It is not part of a record type, because a
+> field can be written and narrowed, and a getter cannot.
 
-1. a field `f` of `x`'s type, whose function value is called;
-2. a `self`-function `f` found by [E11.4](#e11-4)'s steps 1 and 2 (names in scope, then the named
-   type's home module) whose declared `self` admits `x`'s type;
-3. a built-in method of `x`'s type (a storage operation, [std.md §STD1.3](std.md#std1-3));
-4. a `self`-function found by [E11.4](#e11-4)'s step 3.
+### <a id="e11-6"></a>**E11.6** Which function `x.f(a)` calls
 
-No type has both a field and a built-in method, so rungs 1 and 3 never compete. A rung-2
-function takes the call unless its `self` is declared with a first-parameter class disjoint from
-`x`'s (O1: a number, a string, a list, a map, a set, a named record; [E11.4](#e11-4) step 3's test);
-an un-annotated `self` or one typed by a bare type parameter always takes it. The receiver alone
-decides, as an overload is chosen by its first parameter ([modules.md §M5.1](modules.md#m5-1)): a
-function that takes the call and whose `self` type or arity does not fit is refused, never passed
-over to the built-in. Two record classes are disjoint
-unless `x`'s record has every field of `self`'s ([records.md §T4.6](records.md#t4-6)), so where `x`
-has no field `f` and one function `f` is in reach, `x.f(a)` runs wherever `f(x, a)` does. Where
-several admit `x`, [modules.md §M5.1](modules.md#m5-1) chooses. Inside a generic function, a call whose receiver's type mentions a type
-parameter is resolved per instance, in the same order, on the instance's receiver type; at an
-instance where a built-in method or a field takes the call, it must fit how the body used it (its
-arity, its argument types and, for a built-in, its result type). Every fact the language states
-about a built-in method (the element type of a first `pop()` where its list is known non-empty,
-[narrowing.md §N3.5](narrowing.md#n3-5); what a `push` or `clear` leaves of a narrowing,
-[narrowing.md §N5.1](narrowing.md#n5-1)) holds only where rung 3 took the call. A method bound
-`<T: { f(): R }>` is satisfied by exactly what `x.f()` calls under this order, a built-in method
-included ([functions.md §T9.2](functions.md#t9-2)).
+The first of these that exists is called:
 
-> Status: partial: a built-in method does not satisfy a method bound, and an un-annotated lambda parameter's member call is not resolved per instance.
+1. **A field** `f` of `x` that holds a function.
+2. **A function with `self`** that is in scope or in the module of `x`'s named type
+   ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts `x`.
+3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)).
+4. **A function from a std module** ([E11.4](#e11-4), step 3).
+
+No type has both a field and a built-in method, so 1 and 3 never compete.
 
 ```vl
 function tag(self: i32): string { return "fn" }
@@ -1413,15 +1540,16 @@ const r: R = { tag: () => "field" }
 print(show(r)) // prints field
 ```
 
+**A function in reach goes before a built-in method:**
+
 ```vl
-type P = { x: i32 }
-type Q = { x: i32, y: i32 }
-function show(self: P) { print(self.x) }
-const q: Q = { x: 1, y: 2 }
-show(q)
-q.show()
-// prints 1, 1 (one per line)
+function slice<T>(self: T[], a: i32): i32 { return a + 100 }
+const xs = [1, 2, 3]
+print(xs.slice(1))         // prints 101
+print("hello".slice(1, 3)) // prints el
 ```
+
+Below, the function takes the calls on `s` and `u`, and in `f` the built-in `slice` would give a string:
 
 ```vl
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
@@ -1433,12 +1561,10 @@ function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
 print(f("hello"))    // prints 1
 ```
 
-```vl
-function slice<T>(self: T[], a: i32): i32 { return a + 100 }
-const xs = [1, 2, 3]
-print(xs.slice(1))         // prints 101
-print("hello".slice(1, 3)) // prints el
-```
+**Only the kind of `x` decides whether a function takes the call.** The kinds are number, string,
+list, map, set and named record. If `self` is of the same kind, has no annotation or is only a type
+parameter, the function takes the call. If its exact type or its number of parameters then does not
+fit, the call is refused. VL does not go on to the built-in method:
 
 ```vl
 function push(self: i32[]): i32 { return 1 }
@@ -1452,33 +1578,61 @@ const s: string[] = []
 s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
 ```
 
-In a module where a function shadows a built-in method, that built-in is not reachable by the
-member spelling on the receivers the function admits, its own body included: `self.push(x)` inside
-`push(self: i32[], x: i32)` calls itself. A wrapper over a built-in is declared under another name.
+**Two record types are different kinds**, unless `x` has every field of `self` ([records.md
+§T4.6](records.md#t4-6)). So if `x` has no field `f` and only one function `f` is in reach, `x.f(a)`
+works wherever `f(x, a)` does:
 
-> Why: One order everywhere means a member call has one answer a reader can find, and a generic
-> body means at each instance what the same call means written at that instance's types. A
-> function in reach of the calling module, by its scope or by a named type's home module, shadows
-> a built-in method as an inner binding shadows an outer one (the ambient names are the outermost
-> scope, [modules.md §M5.3](modules.md#m5-3)), so a value whose static type the function admits
-> gets the function under every narrower static type too: with the built-in first, `s.slice` and
-> `u.slice` above called different functions on the same string. One reached only through a std
-> home module never shadows one, so no function a file did not bring into reach, by an import or
-> a named type, changes a built-in. Admission is by the declared `self` type, never by the body's demands, so an edit to a function's body never moves a call and deleting `<T>` never
-> changes one ([functions.md §T9.5](functions.md#t9-5)). Built-in methods are ambient, not members a type
-> declares, so a function in reach shadows them. Fields are not shadowed: a field is part of the receiver's own type, and
-> [E11.7](#e11-7) refuses a function no call could reach past one.
+```vl
+type P = { x: i32 }
+type Q = { x: i32, y: i32 }
+function show(self: P) { print(self.x) }
+const q: Q = { x: 1, y: 2 }
+show(q)
+q.show()
+// prints 1, 1 (one per line)
+```
 
-<a id="e11-7"></a>**E11.7** A `self`-function that `x.f(…)` can never reach is refused at its declaration:
-one whose declared `self` type admits only receivers that already have a field `f`. A `self` that
-some receiver without the field admits stays legal: a type parameter, a nullable type, or a union
-with a member that lacks it. A built-in method never makes a function unreachable, since the
-function comes first ([E11.6](#e11-6)).
+If several functions accept `x`, [modules.md §M5.1](modules.md#m5-1) chooses.
+
+**Inside a function that shadows a built-in**, the built-in cannot be reached with a dot on values
+that the function accepts: `self.push(x)` inside `push(self: i32[], x: i32)` calls itself. Give such
+a wrapper another name.
+
+**In a generic function**, a call on a value whose type contains a type parameter is decided for
+each call of the function, in the same order. If a field or a built-in method takes it, that must
+fit how the body uses it: the number and types of the arguments, and for a built-in method also the
+type of the result.
+
+**A bound** `<T: { f(): R }>` accepts what `x.f()` would call in this order, built-in methods included
+([functions.md §T9.2](functions.md#t9-2)).
+
+**What VL knows about a built-in method** holds only when that method is the one called. Examples
+are that the first `pop()` of a list that is not empty gives an element ([narrowing.md
+§N3.5](narrowing.md#n3-5)), and what is still known after a `push` or `clear` ([narrowing.md
+§N5.1](narrowing.md#n5-1)).
+
+> Why: With one order, a call has one answer that a reader can find, and a generic function does what the
+> same call does with the types written out. A function that you brought into reach hides a built-in method,
+> as an inner name hides an outer one. If the built-in came first, `s.slice` and `u.slice` above would call
+> different functions on the same string. A std module hides nothing, because no import or named type in
+> your file asked for it. A field is part of the value itself, so nothing hides it. The declared `self`
+> decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
+> function is called ([functions.md §T9.5](functions.md#t9-5)).
+
+> Status: partial: a built-in method does not satisfy a bound, and a method call on a lambda's parameter without an annotation is not decided for each call.
+
+### <a id="e11-7"></a>**E11.7** Methods that can never be called
+
+A function with `self` is refused if every value that its `self` accepts already has a field with
+its name. `x.f(…)` would then always use the field.
 
 ```vl
 type P = { x: i32 }
 function x(self: P): i32 { return 1 } // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
 ```
+
+It is allowed if some value without the field fits: if `self` is a type parameter, may be `null`, or
+is a union with a member that lacks the field.
 
 ```vl
 type P = { x: i32 }
@@ -1487,20 +1641,24 @@ const p: P | null = null
 print(p.x()) // prints 1
 ```
 
+A built-in method does not count, since the function goes first ([E11.6](#e11-6)):
+
 ```vl
 function get(self: Map<i32, i32>, k: i32): i32 { return 0 }
 const m: Map<i32, i32> = Map()
 print(m.get(5)) // prints 0
 ```
 
-> Why: Such a function is not merely unused; the spelling its `self` parameter exists for can
-> never call it, and the intent it shows, to override a field, is what the language will not do.
-> A warning would leave the silent half for anyone who does not read warnings.
+> Why: The function looks as if it replaces a field, and VL does not do that. A warning would be missed by
+> anyone who does not read warnings.
 
 ## <a id="e12"></a>E12. Indexing
 
-<a id="e12-1"></a>**E12.1** `xs[i]` reads element `i` of a list and traps when `i` is out of range. `m[k]`
-reads a map and has type `V | null`, which is `null` when the key is absent.
+### <a id="e12-1"></a>**E12.1** Reading by index or key
+
+**`xs[i]`** reads element `i` of a list, and stops the program if `i` is out of range.
+
+**`m[k]`** reads a map. It gives `V | null`, and is `null` if the key is missing.
 
 ```vl
 const m = Map() // Map<string, i32>, from the store below
@@ -1509,8 +1667,8 @@ print(m["a"] ?? 0) // prints 1
 print(m["b"] ?? 0) // prints 0
 ```
 
-The checked read of a list is `xs.get(i)`, of type `T | null`, which is `null` when `i` is out
-of range. `xs.pop()` has type `T | null` too, and is `null` on an empty list.
+**`xs.get(i)`** gives `T | null`, and is `null` if `i` is out of range. `xs.pop()` gives `T | null`
+too, and is `null` if the list is empty.
 
 ```vl
 const xs = [1, 2]
@@ -1524,39 +1682,18 @@ const xs = [1, 2]
 const n: i32 = xs.get(0) // refused: `n`: expected i32, got i32 | null
 ```
 
-> Why: An index out of range is a bug, so it traps; a map lookup can miss in a correct program, so
-> its absence is the value `null`. A read that may be out of range in a correct program says so with
-> `get`, and an empty list is an ordinary state for `pop` to meet.
+> Why: An index out of range is a bug, so the program stops. A missing key is normal in a correct program,
+> and so is an empty list. If an index may be out of range in a correct program, `get` says so.
 
 ## <a id="e13"></a>E13. Blocks, `if` and `match` as values
 
-<a id="e13-1"></a>**E13.1** An `if` arm, a `match` arm and a labelled block ([E13.4](#e13-4)) take their last
-expression as their value. A function's or a lambda's block body returns a value only through
-`return`; falling off its end returns nothing, or `null` where the return type admits it. An
-unannotated function that returns a value on some paths and falls off the end on others returns
-`T | null`. An expression body (`(x) => x + 1`) is its value. After a lambda's `=>`, `{` begins
-an object literal when a valid field list follows, and a block otherwise; after a function
-signature, `{` always begins a block. A value left at a body's tail, a call included, is an
-error where the function returns a value: by its return type, or through a value `return`
-elsewhere in its body. An assignment is a statement there, not a value; an `if` with no `else`
-is a statement whose arm's last expression is the body's tail in turn; `const _ = e` keeps only
-`e`'s effect. Anywhere else, a pure expression at the tail warns
-(`discarded-tail-value`). A call there warns only where it has no other effect
-(`unused-pure-expression`, [diagnostics.md §D3.1](diagnostics.md#d3-1)). The error and
-`discarded-tail-value` carry a fix that inserts `return`.
+### <a id="e13-1"></a>**E13.1** What a block gives
 
-It exists so that an accidental tail value cannot silently change a function's inferred type: it
-cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
-would widen that result to `T | null` and run accepted code wrongly. The refusal applies only in a
-body that returns a value; a purity test would split `h(k)` from `h(k) + 1` by spelling.
-`(x) => { x }` builds a record, not a block.
+The branches of an `if`, the arms of a `match` and a labelled block ([E13.4](#e13-4)) give their
+last expression.
 
-```vl
-const mk = (x: i32) => { x } // an object: { x: x }
-print(mk(3).x) // prints 3
-const inc = (x: i32): i32 => x + 1
-print(inc(1)) // prints 2
-```
+**A function's body** in `{ … }` gives a value only through `return`. If it reaches its end, it
+returns nothing, or `null` if its return type allows it:
 
 ```vl
 function h(c: boolean): i32 | null {
@@ -1566,11 +1703,26 @@ print(h(true)) // prints 1
 print(h(false)) // prints null
 ```
 
+If a function without a return type returns a value on some paths and reaches its end on others, it
+returns `T | null`.
+
+**A lambda without braces** gives its expression. After `=>`, a `{` starts a record if valid fields
+follow, and otherwise a block. After a function's signature it always starts a block.
+
 ```vl
-function f(x: i32) {
-  x + 1 // warns: this value is discarded; did you mean `return …`?
+const mk = (x: i32) => { x } // an object: { x: x }
+print(mk(3).x) // prints 3
+const inc = (x: i32): i32 => x + 1
+print(inc(1)) // prints 2
+```
+
+**A value left at the end of a body** is refused if the function returns a value, by its return type
+or by a `return` elsewhere. This goes for a call too. The error offers to insert `return`:
+
+```vl
+function g(): i32 {
+  1 // refused: `g` returns i32, but a block body returns a value only through `return`
 }
-f(1)
 ```
 
 ```vl
@@ -1581,6 +1733,9 @@ function g(k: i32) {
 print(g(1))
 ```
 
+- **An `if` without `else`** at the end is not a value itself, but the last expression of its branch
+  counts as one:
+
 ```vl
 const ys = [1, 2]
 function cut(k: i32) {
@@ -1589,6 +1744,8 @@ function cut(k: i32) {
 }
 print(cut(7))
 ```
+
+- **An assignment** at the end is fine, and `const _ = e` runs `e` and drops its value:
 
 ```vl
 const xs = [1, 2]
@@ -1605,15 +1762,27 @@ print(trim(1)) // prints null
 print(count(7)) // prints null
 ```
 
+**If the function returns no value**, a pure expression at the end only warns
+(`discarded-tail-value`), with the same fix. A call there warns only if it does nothing else
+(`unused-pure-expression`, [diagnostics.md §D3.1](diagnostics.md#d3-1)).
+
 ```vl
-function g(): i32 {
-  1 // refused: `g` returns i32, but a block body returns a value only through `return`
+function f(x: i32) {
+  x + 1 // warns: this value is discarded; did you mean `return …`?
 }
+f(1)
 ```
 
-<a id="e13-2"></a>**E13.2** `if c { a } else { b }` is an expression. When the arms have different types, its
-type is their join. An `if` without `else`, used as a value, has type `T | null`, where `T` is
-its arm's type.
+> Why: A last expression that is there by accident cannot change what a function returns. It does not
+> become the result, and it cannot be dropped in silence either, since the function would then return
+> `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
+
+### <a id="e13-2"></a>**E13.2** `if` as a value
+
+`if c { a } else { b }` is an expression. If the branches have different types, its type is the one
+they have together ([types.md §T3.6](types.md#t3-6)).
+
+**Without an `else`**, it is `null` when the condition is false, so its type is `T | null`:
 
 ```vl
 function f(c: boolean): string | null { return if c { "hi" } }
@@ -1621,24 +1790,20 @@ print(f(true)) // prints hi
 print(f(false)) // prints null
 ```
 
-> Why: An `if` with no `else` is `null` when its condition fails, so used as a value it is `T | null`
-> wherever the value is consumed, including as the tail of an outer `if` or `match` arm. Requiring
-> an `else` would refuse a useful spelling; in statement position the `if` is
-> `void`.
-
-At a destination, each arm is checked against it, so a literal arm may take a literal type the
-destination holds.
+**If a type is asked for**, each branch is checked against it, so a literal can get a literal type:
 
 ```vl
 function f(c: boolean): "a" | "b" { return if c { "a" } else { "b" } }
 print(f(false)) // prints b
 ```
 
-With no destination, a join whose arms are a value of a string-literal union `U` and string
-literals that are all members of `U` has type `U`; a `null` arm makes it `U | null`.
-**[planned]** A literal outside `U` joins as a member ([types.md §T2.7](types.md#t2-7)). The same holds
-for `match` arms, `else if` chains and `??`
-([E5.1](#e5-1)); a list literal's elements are not arms ([E15.2](#e15-2)).
+> Why: An `if` without `else` is useful as a value, also as the last expression of another branch.
+> Requiring an `else` would forbid that. As a statement it has no value.
+
+### <a id="e13-2a"></a>**E13.2a** Branches with string literals
+
+If no type is asked for, and the branches are a value of a string union `U` and literals that are
+all members of `U`, the type is `U`. A `null` branch makes it `U | null`.
 
 ```vl
 type Look = "knife" | "none"
@@ -1648,6 +1813,8 @@ function pick(ok: boolean, l: Look): Look {
 }
 print(pick(false, "knife")) // prints none
 ```
+
+**[planned]** A literal that is not in `U` is added to it as a member ([types.md §T2.7](types.md#t2-7)):
 
 ```vl
 // diverges: see Status
@@ -1660,15 +1827,19 @@ function pick(ok: boolean, l: Look): string {
 print(pick(false, "knife")) // prints other
 ```
 
-A binding that must hold a wider string is annotated: `let s: string = …`.
+To store other strings in the variable, annotate it: `let s: string = …`.
 
-> Why: The same join already has type `U` at a destination of `U`, so the un-annotated spelling
-> agrees with its annotated twin, and a literal is typed by its uses ([types.md §T2.5](types.md#t2-5)).
+This goes for `match`, `else if` and `??` ([E5.1](#e5-1)) too, but not for the elements of a list
+([E15.2](#e15-2)).
 
-> Status: partial: a literal outside `U` makes the join `string`.
+> Why: The same `if` has the type `U` where `U` is asked for, so it has it without the annotation too.
 
-<a id="e13-3"></a>**E13.3** `match` is an expression. Its arms and exhaustiveness are in
-[statements.md](statements.md).
+> Status: partial: a literal outside `U` makes the type `string`.
+
+### <a id="e13-3"></a>**E13.3** `match` as a value
+
+`match` is an expression. [statements.md](statements.md) describes its arms and when they cover
+every case.
 
 ```vl
 function name(n: i32): string {
@@ -1681,8 +1852,10 @@ function name(n: i32): string {
 print(name(7)) // prints many
 ```
 
-<a id="e13-4"></a>**E13.4** `@B { … }` is a labelled block. Its value is its last expression, or the value
-given to a `break @B v` that leaves it.
+### <a id="e13-4"></a>**E13.4** Labelled blocks
+
+`@B { … }` is a labelled block. It gives its last expression, or the value of a `break @B v` that
+leaves it.
 
 ```vl
 const d = true
@@ -1693,17 +1866,16 @@ const v = @B {
 print(v) // prints 1
 ```
 
-> Why: A label is the one token `@name` at its declaration and at every jump, so `{ name: … }` is
-> always an object. A labelled block in value position runs once, like an `if` arm, so its tail is
-> its value, while a loop body runs zero or more times and has no single tail.
+> Why: A label is written `@name` both where it is declared and where you jump to it, so `{ name: … }` is
+> always a record. A labelled block runs once, so its last expression is its value. A loop runs many times
+> or never, so it has no such value.
 
 ## <a id="e14"></a>E14. Function expressions
 
-<a id="e14-1"></a>**E14.1** `(a: A, b: B): R => body` is a function value. The return type may be left out, and so
-may any parameter's type. An unannotated parameter takes its type from the function type the
-lambda is delivered to; otherwise it is an open hole ([functions.md §T9.5](functions.md#t9-5)).
+### <a id="e14-1"></a>**E14.1** Lambdas
 
-It exists so that a short lambda needs no annotation.
+`(a: A, b: B): R => body` is a function value. You can leave out the return type and the type of any
+parameter.
 
 ```vl
 function apply(f: (x: i32) => i32, v: i32): i32 { return f(v) }
@@ -1713,14 +1885,18 @@ print(g(2)) // prints 3
 print(g(2.5)) // prints 3.5
 ```
 
+A parameter without a type gets it from the function type that the lambda is used as. If there is
+none, each call decides ([functions.md §T9.5](functions.md#t9-5)):
+
 ```vl
 const g = (x) => x + "!"
 print(g(1)) // refused: argument 1: operator '+' is not defined for i32 and string
 ```
 
-<a id="e14-2"></a>**E14.2** A closure captures the variables it names by reference. It sees later writes,
-and its own writes are seen outside it. A `let` declared inside a loop body is a new
-variable on each iteration.
+### <a id="e14-2"></a>**E14.2** Lambdas share the variables around them
+
+A lambda uses the variables around it and does not copy them. It sees later changes, and its own
+changes are seen outside.
 
 ```vl
 let k = 1
@@ -1729,15 +1905,17 @@ k = 5
 print(g()) // prints 5
 ```
 
-> Why: Capture by reference is the only rule under which a closure's view of a variable does not depend on unrelated code, such as
-> whether some other closure writes it. A binding nothing reassigns after capture is copied, which
-> no program can tell apart, so only real sharing costs a cell.
+A `let` inside a loop's body is a new variable each time round.
+
+> Why: What a lambda sees would otherwise depend on unrelated code, such as whether another lambda writes
+> the variable.
 
 ## <a id="e15"></a>E15. List spread
 
-<a id="e15-1"></a>**E15.1** `...xs` in a list literal inserts every element of the list `xs`, in order. The
-literal builds a new list, so a later write to it is not seen through `xs`. The copy is
-shallow: a record element is shared.
+### <a id="e15-1"></a>**E15.1** `...xs` in a list
+
+`...xs` puts every element of `xs` into a new list, in order. Changing the new list does not change
+`xs`. Records in it are shared, not copied.
 
 ```vl
 const xs = [1, 2]
@@ -1747,8 +1925,10 @@ print(ys.length) // prints 5
 print(xs[0]) // prints 1
 ```
 
-<a id="e15-2"></a>**E15.2** The element type of a list literal is the join of its elements' types and its
-spreads' element types.
+### <a id="e15-2"></a>**E15.2** The type of such a list
+
+The element type is the one that the elements, and the elements of the lists that are spread, have
+together.
 
 ```vl
 const xs = [1]
@@ -1757,9 +1937,12 @@ const c = [...xs, ...ys]
 print(c[1]) // prints a
 ```
 
-<a id="e15-3"></a>**E15.3** `...` spreads only a list. A string is refused. In a call, a spread fills only a
-rest parameter ([functions.md §T8.2](functions.md#t8-2)). `push` takes any number of arguments, so `xs.push(...ys)`
-appends each element of `ys`.
+### <a id="e15-3"></a>**E15.3** What can be spread
+
+`...` takes only a list. A string is refused.
+
+In a call, it can fill only a rest parameter ([functions.md §T8.2](functions.md#t8-2)). `push` has
+one, so `xs.push(...ys)` adds every element of `ys`:
 
 ```vl
 const xs = [1]
@@ -1772,66 +1955,49 @@ function f(a: i32, b: i32): i32 { return a + b }
 print(f(...[1, 2])) // refused: `...` unpacks a list into a rest parameter, and `f` has none
 ```
 
-> Why: VL has no tuple type, so a list's length is never known at a call and nothing could check a
-> spread against fixed parameters; a rest parameter takes any number of elements.
+> Why: A list's length is not part of its type, so nothing could check that it fills the parameters of a
+> function. A rest parameter takes any number.
 
 ## <a id="e16"></a>E16. What is not an operator
 
-<a id="e16-1"></a>**E16.1** `in` is part of the `for` head only. It is not a membership operator.
+### <a id="e16-1"></a>**E16.1** `in`
+
+`in` is only for `for` loops. To ask whether a map or set contains something, use `has`.
 
 ```vl
 const xs = [1, 2]
 print(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's head
 ```
 
-> Why: `has` already answers membership for a map and a set, and on a list `in` would have to pick
-> between a value and an index reading. Refusing it with the right method named keeps the keyword
-> free if a working `in` is ever wanted.
+> Why: On a list, `in` could mean a value or an index. Refusing it keeps the word free if VL ever gives it a
+> meaning.
 
-<a id="e16-2"></a>**E16.2** There is no conditional operator `c ? a : b`. Write `if c { a } else { b }`.
+### <a id="e16-2"></a>**E16.2** `c ? a : b`
 
-> Why: `if` is already an expression, so a conditional operator would be a second spelling of the
-> same choice. Leaving `?` without a ternary reading keeps it for the null operators (`?.`, and a
-> null-safe index if one is ever added), which then parse with no ambiguity against `c ? a : b`.
+There is no `? :`. Write `if c { a } else { b }`.
 
-<a id="e16-3"></a>**E16.3** `await` is a reserved keyword. It cannot name a binding, and it has no meaning in
-an expression.
+> Why: `if` is already an expression, so this would be a second way to write it. It also keeps `?` free for
+> `null` operators such as `?.`.
+
+### <a id="e16-3"></a>**E16.3** `await`
+
+`await` is a keyword without a meaning. You cannot use it as a name.
 
 ```vl
 const await = 1 // refused: `await` is a keyword and can't name a constant — rename it
 ```
 
-> Why: VL's concurrency suspends through the host's stack switching, so a function has no async
-> colour and no call needs a marker. `await` stays reserved so a program written with it out of
-> habit is refused instead of read as a name.
+> Why: In VL a function that waits is called like any other, so no call needs a mark. The word is reserved so
+> that a program written with it out of habit is refused, and not read as a name.
 
 > Status: partial: `await f()` is refused as a plain parse error that does not say `await` is reserved.
 
 ## <a id="e17"></a>E17. Operator declarations
 
-<a id="e17-1"></a>**E17.1** A function named by a quoted operator declares that operator for its
-receiver type: `function "+"(self: T, other: U): R`. The operators that can be declared are
-`[]` and `[]=` (index read and store) and `+`, `-`, `*`, `/`, `%`, `^`, `<`, `<=`, `>` and `>=`.
-Each takes an annotated `self` and one more parameter; `[]=` takes `self`, the index and the
-value. A number's, a string's and a list's operators are the language's own, so a declaration
-for one is refused. Several declarations may share an operator, one per receiver type, and
-declarations of one operator in one module follow receiver overloading
-([modules.md §M5.1](modules.md#m5-1)).
+### <a id="e17-1"></a>**E17.1** Declaring an operator
 
-For now this is the only way to declare an operator. A record field named `"+"` or `"[]"` is an
-ordinary field, and `r + 1` or `r[1]` does not call it
-([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
-
-A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
-finds `f` ([modules.md §M5.4](modules.md#m5-4)): among the declarations in scope, or those
-exported by the module that declares the named type `a`'s type was written through
-([functions.md §T10.1](functions.md#t10-1)). A value typed only structurally finds only the declarations
-in scope. Inside a
-generic body, an operator on a type parameter is checked at each call's own type
-([functions.md §T9.1](functions.md#t9-1)).
-
-It exists so that a type can carry its own arithmetic, comparison or indexing, such as a vector's
-`+` or a view's `[]`.
+You can give your own type operators, such as `+` for a vector. Declare a function with the operator
+in quotes as its name:
 
 ```vl
 type V = new { x: i32 }
@@ -1844,12 +2010,35 @@ print(a <= { x: 9 }) // prints true
 print(a[10]) // prints 15
 ```
 
+- **You can declare** `+`, `-`, `*`, `/`, `%`, `^`, `<`, `<=`, `>`, `>=`, `[]` (read by index) and
+  `[]=` (store by index).
+- **`self` must have a type.** There is one more parameter, or for `[]=` two: the index and the value.
+
+```vl
+type V = new { x: i32 }
+function "&"(self: V, o: V): V { return o } // refused: a quoted function name must be an operator
+```
+
+- **Numbers, strings and lists** have their own operators, so you cannot declare one for them:
+
+```vl
+function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator `+` can never dispatch
+print(1 + 2)
+```
+
+- **An operator can be declared for several types**, one declaration for each. In one module they
+  follow the rule for functions with the same name ([modules.md §M5.1](modules.md#m5-1)):
+
 ```vl
 type P = { x: i32 }
-function "+"(self: P, o: P): i32 { return self.x + o.x }
-const r = { x: 5 }
-print(r + r) // prints 10
+type Q = { x: i32 }
+function "+"(self: P, o: P): i32 { return 1 }
+function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
 ```
+
+**How VL finds the operator.** As it finds a method ([modules.md §M5.4](modules.md#m5-4)): among the
+declarations in scope, or in the module that declares the named type on the left ([functions.md
+§T10.1](functions.md#t10-1)).
 
 ```vl
 // file: money.vl
@@ -1890,53 +2079,52 @@ print(pa() + pa()) // prints 1
 print(qb() + qb()) // prints 2
 ```
 
+A value whose type has no name finds only the operators in scope:
+
 ```vl
 type P = { x: i32 }
-type Q = { x: i32 }
-function "+"(self: P, o: P): i32 { return 1 }
-function "+"(self: Q, o: Q): i32 { return 2 } // refused: redeclared
+function "+"(self: P, o: P): i32 { return self.x + o.x }
+const r = { x: 5 }
+print(r + r) // prints 10
 ```
 
-```vl
-type V = new { x: i32 }
-function "&"(self: V, o: V): V { return o } // refused: a quoted function name must be an operator
-```
+In a generic function, an operator on a type parameter is checked for the type of each call
+([functions.md §T9.1](functions.md#t9-1)).
 
-```vl
-function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator `+` can never dispatch
-print(1 + 2)
-```
+**A record field named `"+"` or `"[]"`** is an ordinary field. `r + 1` or `r[1]` does not call it
+([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)). For now, a declaration is the only way to give a
+type an operator.
 
-> Why: An operator is a method spelled as a symbol, so it is found by the one lookup methods use,
-> and a type needs no nominal identity to carry one. The named type a value was written through
-> picks the module to search, so two modules' operators for one shape never compete by import
-> order. A declared operator is a direct call, not an indirect call through a function stored in
-> each value.
+> Why: An operator is a method written as a symbol, so it is found in the same way, and a type does not have
+> to be a `new` type to have one. The named type on the left decides which module to search, so operators of
+> two modules never compete by the order of imports. The call goes straight to the function, and not through
+> a value stored in each record.
 
-> Status: partial: a record field named by an operator is still called for it, and the refusals name dispatch ("can never dispatch", "is not defined for"), not the contract.
+> Status: partial: a record field named by an operator is still called for it, and the refusals speak of dispatch ("can never dispatch", "is not defined for") and not of the rule.
 
-Open question: whether a `new` type over a number keeps its base's arithmetic
-([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator
-declared for it is refused.
+> Open question: whether a `new` type over a number keeps the arithmetic of its base
+> ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, among values of the new type, and an
+> operator declared for it is refused.
 
-<a id="e17-2"></a>**E17.2** An operator declared in a module other than the one declaring its receiver's
-type is reached only in the module that declares it: a quoted name cannot be imported
-([modules.md §M3](modules.md#m3)), so it is never in another module's scope
-([modules.md §M5.4](modules.md#m5-4)).
+### <a id="e17-2"></a>**E17.2** Operators for a type from another module
 
-> Why: It is [M5.4](modules.md#m5-4)'s rule, so an operator has exactly the reach a method of the same receiver
-> has, and a reader finds a type's operators beside the type, or in the module that uses it.
+If you declare an operator for a type that another module declares, it works only in your own
+module. An operator cannot be imported ([modules.md §M3](modules.md#m3)), so it is never in scope
+anywhere else ([modules.md §M5.4](modules.md#m5-4)).
 
-<a id="e17-3"></a>**E17.3** `==` and `!=` cannot be declared. Every type compares by
-[E3.1](#e3-1).
+> Why: An operator reaches exactly as far as a method of the same type. You find it beside the type, or in
+> the module that uses it.
+
+### <a id="e17-3"></a>**E17.3** `==` cannot be declared
+
+`==` and `!=` work in the same way for every type ([E3.1](#e3-1)), and you cannot declare them.
 
 ```vl
 type V = new { x: i32 }
 function "=="(self: V, o: V): boolean { return true } // refused: `==` is not overloadable
 ```
 
-> Why: `==` reaches into lists, records, map keys and std's searches, so a user `==` honoured at
-> the top level and ignored one container deep would give two answers to one comparison. Structural
-> equality everywhere gives one.
+> Why: `==` is also used inside lists, records, map keys and std's searches. If your own `==` worked only on
+> the outside, one comparison would have two answers.
 
 > Status: partial: the refusal says the declaration "would be ignored", though it is refused.
