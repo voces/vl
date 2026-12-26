@@ -138,7 +138,9 @@ public names and `memory` are dropped exactly as the section drops them.
   - for each type, from number 1, `vec(number)`: the types whose positions take its values.
 
   A type goes where its values fit as they are, with `null` left out, since the host can test for it
-  (`compiler/core/abi.vl:mayGo`). A loader of an earlier release doesn't read this part.
+  (`compiler/core/abi.vl:mayGo`). A record or a string goes among other types as it is, and what is in a box
+  goes from one union to another. A number that may be `null` is stored as neither, so an `i32 | null`
+  doesn't go to an `i32 | string`. A loader of an earlier release doesn't read this part.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
