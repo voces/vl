@@ -5,15 +5,18 @@ import { Run } from "./values"
 import { Walked, newRun, statementAt, walkProgram } from "./module"
 import {
   Instance,
+  SETTLED,
   Saved,
   Source,
   Wrong,
   newFacts,
   nothingSaved,
 } from "./record"
-import { Types, newTypes } from "./table"
-import { aroundAll, wordsAt } from "./place_words"
-import { ofFinding, sentence } from "./words"
+import { NEVER, Types, UNKNOWN, newTypes } from "./table"
+import { aroundAll } from "./around"
+import { sentence, wordsAt, writtenFunc } from "./place_words"
+import { showType } from "./shapes"
+import { ofFinding } from "./words"
 import { buildProgram, reached } from "./unit"
 import { glanceAt } from "./glance"
 import { codeOf } from "./findings"
@@ -32,6 +35,7 @@ import { AskedExport, AskedPart, Fault } from "./asked"
 import { startsWith } from "std:str"
 import {
   Readers,
+  bindInto,
   declNameTokOf,
   nodeAt,
   nodeTokOf,
@@ -79,14 +83,48 @@ function noFile(
   }
 }
 
-function said(ts: Types, faults: Fault[]): Wrong[] {
+function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
   if faults.length == 0 { return [] }
-  const a = aroundAll()
+  const ts = run.ts
+  // What the instances of each function give, but not where a caller asked for another type.
+  const gives: Map<i32, string[]> = Map()
+  for i in run.all.list {
+    if i.at != SETTLED
+      || i.asked >= 0
+      || i.stands != null
+      || i.result < 0
+      || [NEVER, UNKNOWN].includes(i.result) {
+      continue
+    }
+    const text = showType(ts, i.result)
+    const had = gives[i.decl] ?? []
+    if !had.includes(text) { gives[i.decl] = had.concat([text]) }
+  }
+  for name in run.funcs.keys() {
+    const f = run.funcs[name]
+    if f == null { continue }
+    const all = gives[f.node] ?? []
+    ts.written[name] = writtenFunc(
+      f.node,
+      if all.length == 0 { "_" } else { all.join(" or ") },
+    )
+  }
+  // What each name means, in the modules that a sentence reads.
+  const uses: i32[] = []
+  const at = faults
+    .map((f) => f.at.node)
+    .concat(faults.map((f) => if f.by == null { -1 } else { f.by.node }))
+  for s in sources {
+    if at.some((k) => k >= s.span.node && k <= s.root) {
+      bindInto(s.root, uses)
+    }
+  }
+  const a = aroundAll(uses)
   return faults.map(
     (f) => ({
       node: f.at.node,
       tok: f.at.tok,
-      text: if f.by == null { wordsAt(ts, f.asked, f.at.node, a) } else { sentence(ts, f) },
+      text: if f.by == null { wordsAt(ts, f.asked, f.at.node, a) } else { sentence(ts, f, a) },
     }),
   )
 }
@@ -231,7 +269,7 @@ export function compileCore(
   const faults = if text.length == 0 { own } else { besides(text, own) }
   if text.length + faults.length > 0 {
     return noFile(
-      text.concat(said(ts, faults)),
+      text.concat(said(run, sources, faults)),
       findings,
       sites,
       saved,
@@ -250,7 +288,7 @@ export function compileCore(
     brokenTrusts(run, done.starts, shown, all),
   )
   if broken.length > 0 {
-    return noFile(said(ts, broken), findings, sites, saved, run, done)
+    return noFile(said(run, sources, broken), findings, sites, saved, run, done)
   }
   if layouts == null || g == null {
     return noFile([], findings, sites, saved, run, done)

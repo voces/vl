@@ -8,6 +8,8 @@ import {
   FuncDecl,
   Ident,
   Param,
+  TypeRef,
+  tsTypeofOps,
 } from "../ast"
 import { LintRow } from "../lint"
 import { Outline } from "../lexer"
@@ -22,7 +24,7 @@ import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
-import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { annTsWrittenOf, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The sentence for what is wrong, at node `node`, or at its token `tok` where that is not -1.
 export type Wrong = { node: i32, tok: i32, text: string }
@@ -154,6 +156,8 @@ export type Instance = {
   wide: boolean,
   // Whether a `return` waits for a call that gives nothing yet.
   stuck: boolean,
+  // How many walks found that the result has a level more than the walk before said.
+  deeper: i32,
   uses: Use[],
   // The type of a new list or record that each call gets (`Made`), or that a `const` which functions
   // share begins with, or -1.
@@ -592,11 +596,16 @@ function setNames(m: Module, node: i32) {
   }
 }
 
-// Notes the names in the functions under `node`.
+// Notes the names in the functions under `node`, also those that `typeof` asks for in a written type.
 export function holdNames(m: Module, node: i32, inside: boolean) {
   const n = nodeAt(node)
   if n is Ident && inside { m.held[n.identName] = true }
   if n is BinExpr && n.binOp == "=" && inside { setNames(m, n.binLeft) }
+  if n is TypeRef && inside {
+    const asked: i32[] = []
+    tsTypeofOps(annTsWrittenOf(node), asked)
+    for a in asked { holdNames(m, a, true) }
+  }
   const within = inside || n is FuncDecl
   for k in nodeChildren(node) {
     if k >= 0 { holdNames(m, k, within) }
@@ -708,6 +717,7 @@ export function newInstance(
     small: false,
     wide: false,
     stuck: false,
+    deeper: 0,
     uses: params.map((_p): Use => ({ first: -1, wide: false })),
     gives: -1,
     exact: -1,
