@@ -51,6 +51,8 @@ place stores a number, a record or a map, and where the tested record has a fiel
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
 A text that can only be one of some fixed texts is told by its length, by one unit, or by its length and the few units
 where the others differ (`boxes.vl:byUnits`), so the whole text is never compared.
+Where a function asks one variable for three such texts or more, the length and those units make one number before
+the first test, and each test compares that (`text_keys.vl:textKeys`).
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage

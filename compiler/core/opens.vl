@@ -2,11 +2,12 @@
 //
 // The element type of such a literal is a name of its own that stands for "nothing yet". A use that
 // says what goes there gives the name a type, and the function is walked again with it, so an error
-// comes from the last walk alone. A name's type only ever rises. The name goes wherever the type
-// goes: into a variable, a field or another list.
+// comes from the last walk alone. A name's type only ever rises, but for one that came from the arms of
+// type tests alone: a use outside them decides instead. The name goes wherever the type goes: into a
+// variable, a field or another list.
 
 import { every, includes, indexOf, mapIndexed, some } from "std:array"
-import { Apart, Instance, OpenBy, OpenOf, OpenType } from "./record"
+import { Apart, CALLED, Instance, OpenBy, OpenOf, OpenType } from "./record"
 import { LetDecl } from "../ast"
 import { startsWith } from "std:str"
 import { isKnown, isNumber, kindOf } from "./fits"
@@ -389,6 +390,13 @@ export function toldBy(
   for k in 0 until c.from.length {
     const o = x.all[c.from[k]]
     if o == null || o.ty < 0 { continue }
+    // Only uses in arms gave it a type, and one outside decides here.
+    const had = x.all[c.to[k]]
+    if o.arm != -1 && !o.outside && had != null {
+      const to = rootOf(x, had)
+      if to.outside { continue }
+      if to.arm == -1 { to.arm = CALLED }
+    }
     const t = given(x, o.ty)
     // A list that the instance puts in it, still open, is a part of this one's too.
     for p, j in openIn(x, t) {
@@ -449,7 +457,7 @@ export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
       }
     }
     if at < 0 {
-      o.outside = true
+      usedOutside(x, o)
     } else if o.arm < 0 {
       o.arm = at
       o.armTy = needs
@@ -464,6 +472,17 @@ export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
       }
     }
   }
+}
+
+// Notes a use of `o` outside every arm. Such uses decide first (T6.1), so what arms said before it goes, and the next
+// round of the walk asks the others again.
+function usedOutside(x: Opens, o: OpenType) {
+  if o.outside { return }
+  o.outside = true
+  if o.arm == -1 || o.ty < 0 || o.reader == "module" { return }
+  o.ty = -1
+  o.by = "zero"
+  x.rose = true
 }
 
 // Whether a value of one of the types `a` and `b` is one of the other.
@@ -501,8 +520,8 @@ export function apartIn(
           param,
         }
       }
-    } else if from.ty >= 0 && from.arm < 0 {
-      o.outside = true
+    } else if from.outside || from.ty >= 0 && from.arm == -1 {
+      usedOutside(x, o)
     }
   }
 }
@@ -544,6 +563,11 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   // What a test showed says nothing of the open parts: the value has them.
   const shown = typeAt(x.ts, open)
   if shown.form == "proved" || shown.form == "seen" {
+    const decided = openIn(x, shown.kids[0]).some((name) => {
+      const o = x.all[name]
+      return o != null && rootOf(x, o).outside
+    })
+    if decided { return }
     tell(x, shown.kids[0], by_, by, inside_)
     return
   }
@@ -607,7 +631,7 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     if was == "functions" && other.by != "place" { other.by = was }
     other.outside = other.outside || o.outside
     other.apart = other.apart ?? o.apart
-    if other.arm < 0 {
+    if other.arm < 0 && o.arm != -1 {
       other.arm = o.arm
       other.armTy = o.armTy
     }
@@ -780,7 +804,10 @@ export function openText(
       at = met.length
       met.push(r.name)
     }
-    s = s + intText(at) + r.by
+    s = s
+      + intText(at)
+      + r.by
+      + (if r.outside { "o" } else if r.arm != -1 { "a" } else { "" })
     const a = r.apart
     if a != null && !r.outside {
       s = s

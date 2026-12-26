@@ -42,7 +42,8 @@ import {
   typeAt,
 } from "./table"
 import { numKind } from "./values"
-import { BOX_IS, BOX_PUT, BOX_TAKE, BOX_VIEW } from "./code"
+import { TextKey, TextTest, keyOf, textKeys, unitAt } from "./text_keys"
+import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_TAKE, BOX_VIEW } from "./code"
 
 // ── heap types ──────────────────────────────────────────────────────────────
 
@@ -108,6 +109,7 @@ type Writer = {
 // Writes out the steps on boxes in the function of `s`, which the walk leaves as `c`.
 export function addBoxes(b: Boxing, s: Steps, c: Code) {
   const f = s.f
+  const keys = textKeys(s, textTests(b, s, c), b.repOf(I32), b.repOf(BOOL))
   for id in 0 until c.stmts.length {
     const n = f.irNodes[id]
     if !(n is SLet) { continue }
@@ -137,10 +139,32 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
           heapsAt(b, b.storage(typeOf(c, o)), r.rwImm),
         )
         BOX_VIEW => asHeap(o, refHeapOf(to))
-        _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm })
+        _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm }, keys[id])
       },
     }
   }
+}
+
+// The tests in `c` that ask whether a variable, one of a few texts, is one of some of them.
+function textTests(b: Boxing, s: Steps, c: Code): TextTest[] {
+  const out: TextTest[] = []
+  for n, id in c.stmts {
+    const r = if n is SLet { n.lRhs } else { null }
+    if !(r is RRawOp) || r.rwOp != "call" || r.rwHeap != BOX_LOOK { continue }
+    // The function's nodes have the operand as the walk's variables give it.
+    const own = s.f.irNodes[id]
+    const q = if own is SLet { own.lRhs } else { null }
+    const o = if q is RRawOp { q.rwArgs[0] } else { null }
+    if !(o is OVar) { continue }
+    const l = b.look({ t: typeOf(c, o), x: r.rwImm })
+    if l.how != "one" { continue }
+    const others = l.others
+    if others == null { continue }
+    const named = (t: i32) => typeAt(b.ts, t).name
+    const asked = l.literals.map(named)
+    out.push({ node: id, v: o.ov, asked, all: asked.concat(others.map(named)) })
+  }
+  return out
 }
 
 // The type of variable `o` in the walk's code.
@@ -320,8 +344,23 @@ function anyOf(b: Boxing, w: Writer, ways: Rhs[]): Rhs {
   return all
 }
 
-function looked(b: Boxing, f: IrFn, w: Writer, o: Opnd, a: Ask): Rhs {
+function looked(
+  b: Boxing,
+  f: IrFn,
+  w: Writer,
+  o: Opnd,
+  a: Ask,
+  key: TextKey | null,
+): Rhs {
   const l = b.look(a)
+  if key != null && l.how == "one" {
+    const int = b.repOf(I32)
+    const has = (t: i32): Rhs => ({
+      poOp: "eq",
+      poArgs: [ovOf(key.v), oiOf(int, keyOf(key, typeAt(b.ts, t).name))],
+    })
+    return anyOf(b, w, l.literals.map(has))
+  }
   return if isPlainLook(l) { plainLook(b, w, l, o, b.storage(a.t)) } else { b.ask(f, a, o) }
 }
 
@@ -519,15 +558,7 @@ function byUnits(
   }
   for i in 0 until shortest {
     if rest.every((o) => o.charCodeAt(i) != text.charCodeAt(i)) {
-      const unit: Rhs = {
-        soOp: "charcode",
-        soArgs: [x, oiOf(int, i)],
-        soAt: -1,
-        soHoles: [],
-        soGrow: null,
-        soTells: null,
-      }
-      return is_(unit, text.charCodeAt(i))
+      return is_(unitAt(x, i, int), text.charCodeAt(i))
     }
   }
   return equalsText(b, x, text, tells(text, alike))

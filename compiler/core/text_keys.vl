@@ -1,0 +1,303 @@
+// A text that several tests ask about, each for one of the few texts that it can be. Its length and the units that
+// tell those texts apart make one number, and each test compares that. The number is made once, before the first
+// test, where every other one follows.
+
+import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import {
+  IrFn,
+  OVar,
+  Opnd,
+  RDeliver,
+  Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
+  irNodeNew,
+  irVarNew,
+  oiOf,
+  ovOf,
+  sIf,
+} from "../ir"
+import { Steps, addBefore, keptBefore, nodeBefore, putBefore } from "./retag"
+
+// The fewest texts to ask for that are worth a number.
+const MANY = 3
+// The units that go in beside the length, and what the number is multiplied by before each.
+const MOST_UNITS = 5
+const TIMES = 131
+
+// A test at node `node` of the text in variable `v` for each of `asked`. `all` are the texts that it can be.
+export type TextTest = { node: i32, v: i32, asked: string[], all: string[] }
+
+// What tells texts apart: the units at `units`, those from `shortest` on only where a text goes so far.
+type Tell = { units: i32[], shortest: i32 }
+
+// The number of a text: the variable that holds it, and how it is made.
+export type TextKey = { v: i32, by: Tell }
+
+// The number that each of `tests` asks, by its node, for those that ask one. It adds the code that makes them.
+export function textKeys(
+  s: Steps,
+  tests: TextTest[],
+  int: i32,
+  bool: i32,
+): Map<i32, TextKey> {
+  const out: Map<i32, TextKey> = Map()
+  if tests.length == 0
+    || tests.length < MANY && tests.every((t) => t.asked.length < MANY) {
+    return out
+  }
+  const by: Map<i32, TextTest[]> = Map()
+  const sets = setsOf(s.f)
+  for t in tests {
+    const v = firstHolder(s.f, sets, t.v)
+    const had = by[v]
+    if had == null { by[v] = [t] } else { had.push(t) }
+  }
+  // The code runs no test that is in no body.
+  const places = placesOf(s.f)
+  const worth: Map<i32, TextTest[]> = Map()
+  for v, some_ in by {
+    const ts = some_.filter((t) => places.has(t.node))
+    let n = 0
+    for t in ts {
+      for x in t.asked {
+        if t.all.some((o) => o != x && o.length == x.length) { n += 1 }
+      }
+    }
+    if n >= MANY { worth[v] = ts }
+  }
+  for v, ts in worth {
+    const all: string[] = []
+    const asked: string[] = []
+    for t in ts {
+      for x in t.all {
+        if !all.includes(x) { all.push(x) }
+      }
+      for x in t.asked {
+        if !asked.includes(x) { asked.push(x) }
+      }
+    }
+    const tell = tellOf(all, asked)
+    const first = firstOf(ts.map((t) => places[t.node] ?? []))
+    if tell == null || first.length == 0 { continue }
+    // Nothing sets the text between the number and a test.
+    const set = sets[v]
+    const isSet = if s.f.irParams.includes(v) { set == null } else { set != null && isBefore(places[set] ?? [], first) }
+    if !isSet { continue }
+    const key: TextKey = { v: irVarNew(s.f, int, -1, "local", -1), by: tell }
+    makeKey(s, key, ovOf(v), first[first.length - 1].node, int, bool)
+    for t in ts { out[t.node] = key }
+  }
+  return out
+}
+
+// The number of `text` as `k` makes it.
+export function keyOf(k: TextKey, text: string): i32 {
+  return numberBy(k.by.units, text)
+}
+
+// Where the code of a function sets each variable: the one node that does, or -1 for several.
+function setsOf(f: IrFn): Map<i32, i32> {
+  const out: Map<i32, i32> = Map()
+  for n, id in f.irNodes {
+    const v = if n is SLet { n.lDst } else if n is SAssign { n.asDst } else { -1 }
+    if v >= 0 { out[v] = if out.has(v) { -1 } else { id } }
+  }
+  return out
+}
+
+// The variable that `v` is a copy of, itself no copy, where the code sets each of them once. A temp is read once, so it
+// holds nothing for others.
+function firstHolder(f: IrFn, sets: Map<i32, i32>, v: i32): i32 {
+  let at = v
+  let out = v
+  while true {
+    const set = sets[at] ?? -1
+    const n = if set < 0 { null } else { f.irNodes[set] }
+    const r = if n is SLet { n.lRhs } else { null }
+    const from = if n is SAssign { n.asSrc } else if r is RDeliver && r.dvOp == "retag" { r.dvV } else { null }
+    if !(from is OVar) || sets[from.ov] == -1 { return out }
+    if sets[from.ov] != null && f.irParams.includes(from.ov) { return out }
+    at = from.ov
+    if f.irVars[at].vKind != "temp" && f.irVars[at].vRep == f.irVars[v].vRep {
+      out = at
+    }
+  }
+}
+
+// A statement within body `body`, a number that no other body of the function has, at place `at` of it.
+type Place = { body: i32, at: i32, node: i32 }
+
+// The statements that each statement of `f` is within, the outermost first and itself last.
+function placesOf(f: IrFn): Map<i32, Place[]> {
+  const out: Map<i32, Place[]> = Map()
+  // The bodies still to go through, each with what its statement is within; their places here are their numbers.
+  const todo: { stmts: i32[], up: Place[] }[] = [{ stmts: f.irBody, up: [] }]
+  let body = 0
+  while body < todo.length {
+    const { stmts, up } = todo[body]
+    for x, i in stmts {
+      const path = up.concat([{ body, at: i, node: x }])
+      out[x] = path
+      const n = f.irNodes[x]
+      match n {
+        SIf => {
+          todo.push(
+            { stmts: n.siThen, up: path },
+            { stmts: n.siElse, up: path },
+          )
+        }
+        SBlock => {
+          todo.push({ stmts: n.bkBody, up: path })
+        }
+        SLoop => {
+          todo.push({ stmts: n.lpBody, up: path })
+        }
+        SArmSite | SArmWrite | SAssign | SBoundsCheck | SBr | SDrop | SEffect | SForIn | SGlobalSet | SIntSwitch | SLet | SListSet | SRawOp | SReturn | SSetField | STrap => {}
+      }
+    }
+    body += 1
+  }
+  return out
+}
+
+// The first statement of the innermost body that holds all of `paths` which one of them is in, or none.
+function firstOf(paths: Place[][]): Place[] {
+  let k = 0
+  while paths.every((p) => k + 1 < p.length && p[k].node == paths[0][k].node) {
+    k += 1
+  }
+  let first = paths[0]
+  for p in paths {
+    if p.length <= k || p[k].body != first[k].body { return [] }
+    if p[k].at < first[k].at { first = p }
+  }
+  return first.slice(0, k + 1)
+}
+
+// Whether the statement at `a` is over before the one at `b` starts, in any turn of a loop around both.
+function isBefore(a: Place[], b: Place[]): boolean {
+  let k = 0
+  while k < a.length && k < b.length && a[k].node == b[k].node { k += 1 }
+  return k < a.length
+    && k < b.length
+    && a[k].body == b[k].body
+    && a[k].at < b[k].at
+}
+
+function numberBy(units: i32[], text: string): i32 {
+  let out = text.length
+  for u in units {
+    if u < text.length { out = out * TIMES + text.charCodeAt(u) }
+  }
+  return out
+}
+
+// The fewest units found that tell each of `asked` from the rest of `all` beside its length, or null where that
+// takes too many.
+function tellOf(all: string[], asked: string[]): Tell | null {
+  let longest = 0
+  let shortest = all[0].length
+  for t in all {
+    if t.length > longest { longest = t.length }
+    if t.length < shortest { shortest = t.length }
+  }
+  const units: i32[] = []
+  let nums = all.map((t) => t.length)
+  while !isApart(all, asked, nums) {
+    if units.length == MOST_UNITS { return null }
+    let best = -1
+    let most = countOf(nums)
+    for u in 0 until longest {
+      const n = countOf(all.map((t) => numberBy(units.concat([u]), t)))
+      if n > most {
+        best = u
+        most = n
+      }
+    }
+    if best < 0 { return null }
+    units.push(best)
+    nums = all.map((t) => numberBy(units, t))
+  }
+  return { units, shortest }
+}
+
+// Whether each of `asked` has a number in `nums`, those of `all`, that no other has.
+function isApart(all: string[], asked: string[], nums: i32[]): boolean {
+  return all
+    .mapIndexed(
+      (t, i) => !asked.includes(t)
+        || nums.indexOf(nums[i]) == i && nums.lastIndexOf(nums[i]) == i,
+    )
+    .every((x) => x)
+}
+
+// How many numbers there are in `nums`.
+function countOf(nums: i32[]): i32 {
+  const seen: Map<i32, boolean> = Map()
+  for n in nums { seen[n] = true }
+  return seen.length
+}
+
+// Writes the code that makes number `k` of text `x` right before statement `at`.
+function makeKey(s: Steps, k: TextKey, x: Opnd, at: i32, int: i32, bool: i32) {
+  const size = keptBefore(
+    s,
+    addBefore(s, { llV: x, llAt: -1 }, int, at),
+    int,
+    at,
+  )
+  nodeBefore(s, { asDst: k.v, asSrc: size }, int, at)
+  for u in k.by.units {
+    const steps: i32[] = []
+    const temp = (r: Rhs): Opnd => {
+      const t = irVarNew(s.f, int, -1, "temp", -1)
+      steps.push(irNodeNew(s.f, { lDst: t, lRhs: r }, -1, int, -1))
+      return ovOf(t)
+    }
+    const more = temp({ poOp: "mul", poArgs: [ovOf(k.v), oiOf(int, TIMES)] })
+    const unit = temp(unitAt(x, u, int))
+    const both = temp({ poOp: "add", poArgs: [more, unit] })
+    steps.push(irNodeNew(s.f, { asDst: k.v, asSrc: both }, -1, int, -1))
+    if u < k.by.shortest {
+      for n in steps { putBefore(s, n, at) }
+    } else {
+      const goes = addBefore(
+        s,
+        { poOp: "gt", poArgs: [size, oiOf(int, u)] },
+        bool,
+        at,
+      )
+      nodeBefore(s, sIf(goes, steps, [], -1, false), bool, at)
+    }
+  }
+}
+
+// Unit `at` of text `x`, which goes so far.
+export function unitAt(x: Opnd, at: i32, int: i32): Rhs {
+  return {
+    soOp: "charcode",
+    soArgs: [x, oiOf(int, at)],
+    soAt: -1,
+    soHoles: [],
+    soGrow: null,
+    soTells: null,
+  }
+}
