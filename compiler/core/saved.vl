@@ -67,7 +67,6 @@ import {
   newInstance,
   newModule,
 } from "./record"
-import { Place as PutPlace } from "./storage"
 import { Types } from "./table"
 import { Run } from "./values"
 import { encodeUtf8 } from "std:utf8"
@@ -497,26 +496,16 @@ function putInstance(
     if e.unset !== unset { putUnset(o, run, m, e.unset) }
     unset = e.unset
   }
-  const place = (p: PutPlace) => {
-    putText(o, p.module)
-    const home = run.modules[p.module]
-    if home == null {
-      o.why = "a place of no module"
-    } else {
-      putPlace(o, run, home, p.at, false)
-    }
-  }
-  const maybe = (p: PutPlace | null) => {
-    putBool(b, p != null)
-    if p != null { place(p) }
-  }
-  putCount(b, i.puts.puts.length)
-  for p in i.puts.puts {
-    putType(o, p.slot)
-    putType(o, p.own)
-    place(p.trace.place)
-    maybe(p.trace.kept)
-    maybe(p.trace.parts)
+  putText(o, i.puts.module)
+  const home = run.modules[i.puts.module]
+  if home == null { o.why = "a place of no module" }
+  const rows = i.puts.rows
+  putCount(b, rows.length / 3)
+  for k in 0 until rows.length step 3 {
+    putCount(b, rows[k] & 3)
+    putType(o, rows[k] >> 2)
+    putType(o, rows[k + 1])
+    putPlace(o, run, home ?? m, rows[k + 2], false)
   }
   putCount(b, i.writes.length)
   for w in i.writes {
@@ -676,22 +665,17 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
     if !getBool(r) { unset = getUnset(r, run, m) }
     i.events.push({ does, key: k, node: x, unset })
   }
-  const place = (): PutPlace => {
-    const module = getText(r)
-    const own = run.modules[module]
-    if own == null { r.bad = true }
-    return { module, at: getPlace(r, run, own ?? m, false) }
-  }
-  const maybe = (): PutPlace | null => if getBool(r) { place() } else { null }
+  const module = getText(r)
+  const own = run.modules[module]
+  if own == null { r.bad = true }
+  const rows: i32[] = []
   for _k in 0 until getCount(r) {
-    i.puts.puts.push(
-      {
-        slot: getType(r),
-        own: getType(r),
-        trace: { place: place(), kept: maybe(), parts: maybe() },
-      },
-    )
+    const how = getCount(r)
+    rows.push(getType(r) * 4 + how)
+    rows.push(getType(r))
+    rows.push(getPlace(r, run, own ?? m, false))
   }
+  i.puts = { module, rows, seen: null }
   for _k in 0 until getCount(r) {
     i.writes.push(
       { to: getType(r), name: getText(r), value: getType(r), node: node() },

@@ -83,17 +83,54 @@ type Trace = { place: Place, kept: Place | null, parts: Place | null }
 export type Put = { slot: i32, own: i32, trace: Trace }
 
 // One module's log. Its entries are types, so a module that did not change logs the same ones
-// whatever the others do. `asked` holds what a value and a slot had logged,
-// each by its type, and for -1 what a test did.
-export type Puts = {
-  module: string,
-  puts: Put[],
-  seen: Map<i64, boolean>,
-  asked: Map<i64, boolean>,
-}
+// whatever the others do. A put is three numbers in `rows`, since a large program has millions: its slot
+// times 4 with `howOf` its trace, its own type, and its place. `seen` is null once nothing is added.
+export type Puts = { module: string, rows: i32[], seen: Seen | null }
+
+// The puts of a log, and what a value and a slot had logged, each by its type, and for -1 what a test did.
+type Seen = { puts: Set<i64>, asked: Set<i64> }
 
 export function newPuts(module: string): Puts {
-  return { module, puts: [], seen: Map(), asked: Map() }
+  return { module, rows: [], seen: null }
+}
+
+// `log` with nothing to add.
+export function donePuts(log: Puts): Puts {
+  return {
+    module: log.module,
+    rows: log.rows.slice(0, log.rows.length),
+    seen: null,
+  }
+}
+
+function seenIn(log: Puts): Seen {
+  const s: Seen = log.seen ?? { puts: Set(), asked: Set() }
+  log.seen = s
+  return s
+}
+
+// Whether `t` has a value kept (1) or its parts (2). At a put both are where it is.
+function howOf(t: Trace): i32 {
+  return (if t.kept != null { 1 } else { 0 })
+    + (if t.parts != null { 2 } else { 0 })
+}
+
+function putsIn(log: Puts): Put[] {
+  const out: Put[] = []
+  for k in 0 until log.rows.length step 3 {
+    const how = log.rows[k] & 3
+    const place: Place = { module: log.module, at: log.rows[k + 2] }
+    const kept = if (how & 1) != 0 { place } else { null }
+    const parts = if (how & 2) != 0 { place } else { null }
+    out.push(
+      {
+        slot: log.rows[k] >> 2,
+        own: log.rows[k + 1],
+        trace: { place, kept, parts },
+      },
+    )
+  }
+  return out
 }
 
 // Logs that a value of type `value` goes into a slot written at `slot`, also by a cast.
@@ -126,8 +163,9 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
 // another type there.
 export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
   const all = pairKey(-1, view)
-  if log.asked.has(all) { return }
-  log.asked[all] = true
+  const { asked } = seenIn(log)
+  if asked.has(all) { return }
+  asked.add(all)
   const place: Place = { module: log.module, at }
   for m in membersOf(ts, view) {
     for k in readAt(ts, m) {
@@ -156,22 +194,25 @@ function unnamedIn(ts: Types, a: i32, k: i32): i32 {
 }
 
 function logPuts(ts: Types, log: Puts, value: i32, slot: i32, trace: Trace) {
-  const how = if trace.kept != null { 1 } else if trace.parts != null { 2 } else { 0 }
+  const how = howOf(trace)
   const all = pairKey(slot * 4 + how, value)
-  if log.asked.has(all) { return }
-  log.asked[all] = true
-  for p in putsOf(ts, value, slotType(ts, slot), trace) {
-    const word = if p.trace.kept != null { 1 } else if p.trace.parts != null { 2 } else { 0 }
-    const key = pairKey(p.slot * 4 + word, p.own)
-    if log.seen.has(key) { continue }
-    log.seen[key] = true
-    log.puts.push(p)
+  const seen = seenIn(log)
+  if seen.asked.has(all) { return }
+  seen.asked.add(all)
+  for p in pairsOf(ts, value, slotType(ts, slot)) {
+    // Not even the layout is looked at where a test makes a value a nominal type.
+    const head = p.slot * 4 + (if p.byTest { how | 1 } else { how })
+    const key = pairKey(head, p.own)
+    if seen.puts.has(key) { continue }
+    seen.puts.add(key)
+    log.rows.push(head)
+    log.rows.push(p.own)
+    log.rows.push(trace.place.at)
   }
 }
 
 // The puts of a value of type `value` into a slot written at `slot`.
 function putsOf(ts: Types, value: i32, slot: i32, trace: Trace): Put[] {
-  // Not even the layout is looked at where a test makes a value a nominal type.
   const tested: Trace = {
     place: trace.place,
     kept: trace.place,
@@ -382,7 +423,7 @@ function closed(
   const puts: Map<i64, Put> = Map()
   const todo: Put[] = []
   for l in logs {
-    for p in l.puts { todo.push(p) }
+    for p in putsIn(l) { todo.push(p) }
   }
   while todo.length > 0 {
     const p = todo.pop()
