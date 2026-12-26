@@ -285,7 +285,7 @@ source, which `vl std --dump <dir>` writes out.
 | `std:options` | long command-line options read out of an argument list |
 | `std:panic` | stopping this program on a bug |
 | `std:path` | POSIX-style path text: the directory part, the file name, the extension, joining |
-| `std:process` | running another program, and ending this one |
+| `std:process` | running another program, and this program's id and exit |
 | `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source |
 | `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes; its methods are keyed on the receiver's shape |
 | `std:stats` | order statistics of an `f64` list |
@@ -413,7 +413,8 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 `new i32` ([functions.md §T10.2](functions.md#t10-2)): `stdout`, the stream `print` writes, and
 `stderr`, the stream for what is not the program's output (a diagnostic, a refusal or progress).
 `s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
-newline. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lexical.md#l7-3a)), so
+newline; `s.writeBytes(b)` writes the bytes of the `u8[]` `b` and nothing after them, and a host
+that takes output as text decodes them as UTF-8. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lexical.md#l7-3a)), so
 `v` is any value a hole takes and nothing else: `stdout.writeLine(v)` writes exactly what
 `print(v)` prints for a string, a number or a `boolean`, and a value of a declared type, a `new`
 type included, needs its module's `toString(self: T)`. Writes reach the program's host in the

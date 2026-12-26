@@ -42,13 +42,15 @@ import { readTextFile, removeFile, rename, writeTextFile } from "std:fs"
 
 writeTextFile("lib.json", "old")
 writeTextFile("lib.json.tmp", "new")
-rename("lib.json.tmp", "lib.json")
+const e = rename("lib.json.tmp", "lib.json")
+if e != null { print(e.msg) }
 const now = readTextFile("lib.json")
 if now is string { print(now) } // prints new
 removeFile("lib.json")
 ```
 
 `stdout.writeBytes(b)`, from `std:io`, sends bytes to the program's output as they are.
+A web page takes output as text, so there only UTF-8 comes through.
 
 ## The eight reads
 
