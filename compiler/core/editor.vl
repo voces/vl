@@ -32,6 +32,7 @@ import {
   typeOfDecl,
   typeOfResult,
 } from "./annotations"
+import { textOf as writtenText } from "./place_words"
 import { functionOf } from "./known_funcs"
 import { signatureAt } from "./generics"
 import { Tree, toldOf } from "./consts"
@@ -55,15 +56,28 @@ import { reachedFrom } from "./place"
 import {
   PARAMETER,
   baseOf,
+  declName,
+  isOfBlock,
   same,
+  shapeMembers,
   shapeOf,
   showType,
   structure,
+  titleKey,
   typeKey,
   unionOf,
 } from "./shapes"
 import { walkInstance } from "./stmts"
-import { NEVER, NOTHING, UNKNOWN, intText, setBody, typeAt } from "./table"
+import {
+  NEVER,
+  NOTHING,
+  NULL,
+  Types,
+  UNKNOWN,
+  intText,
+  setBody,
+  typeAt,
+} from "./table"
 import { answerOf, keyOf, signatureOf, typeAt as writtenAt } from "./tops"
 import { aliasOf } from "./types"
 import { Run, lambdaAt, newWalk } from "./values"
@@ -86,7 +100,7 @@ export function isAfterDot(tok: i32): boolean {
 }
 
 // What one instance's walk said, by the token of each name.
-type Heard = {
+export type Heard = {
   // The values of the constants it declares, by token.
   trees: Map<i32, Tree>,
   // By token: what is expected of the value that ends there, or of a test.
@@ -129,6 +143,9 @@ export type Editor = {
   // their tokens, in the order of the text.
   inner: Inner[],
   edit: Edit | null,
+  // The file asked about, whose names for types the answers say.
+  home: Module | null,
+  titles: Map<string, string> | null,
 }
 
 type Inner = { decl: i32, from: i32, to: i32 }
@@ -136,7 +153,11 @@ type Inner = { decl: i32, from: i32, to: i32 }
 // A declared function and its module, or the module's top level where `decl` is -1.
 type Around = { home: Module, decl: i32 }
 
-export function editorOf(run: Run, w: Walked): Editor {
+export function editorOf(
+  run: Run,
+  w: Walked,
+  home: Module | null = null,
+): Editor {
   const made = byPlace(reachedFrom(run, w.starts.concat(w.asked)))
   const alone = byPlace(
     reachedFrom(run, w.alone).filter(
@@ -182,6 +203,8 @@ export function editorOf(run: Run, w: Walked): Editor {
     tops: Map(),
     inner: inOrder(inner),
     edit: null,
+    home,
+    titles: null,
   }
 }
 
@@ -522,8 +545,13 @@ export function declared(q: Editor, d: Decl, m: Module): Said {
   const n = nodeAt(d.declAt)
   const isNew = n is TypeDecl && n.tdNew != 0
   const own = if isNew { baseOf(ts, t) } else { structure(ts, t) }
-  const s = if n is TypeDecl && n.tdFields.length > 0 { fieldsAsWritten(q, d, m) } else { showType(ts, own) }
+  const s = if n is TypeDecl && n.tdFields.length > 0 { fieldsAsWritten(q, d, m) } else { bodyText(q, own) }
   return { ty: if isNew { "new " + s } else { s }, at }
+}
+
+// Type `t` of annotation `node`, by the text's own words where no value has it, as with an `i8`.
+function annotated(q: Editor, t: i32, node: i32): string {
+  return if t == UNKNOWN { writtenText(node) } else { wording(q, t) }
 }
 
 // The fields of declared record `d` in the order they are written, each with the names in its type.
@@ -534,7 +562,7 @@ function fieldsAsWritten(q: Editor, d: Decl, m: Module): string {
     const f = nodeAt(x)
     if !(f is FieldDef) { continue }
     const t = typeOfAnnotation(q.run.ts, f.fdType, scopeOf(d.names, m))
-    all.push(f.fdName + ": " + showType(q.run.ts, t))
+    all.push(f.fdName + ": " + annotated(q, t, f.fdType))
   }
   return "{" + all.join(", ") + "}"
 }
@@ -576,7 +604,7 @@ export function writtenField(q: Editor, t: i32, name: string): Said | null {
         const f = nodeAt(x)
         if !(f is FieldDef) || f.fdName != name || f.fdType < 0 { continue }
         const ty = typeOfAnnotation(q.run.ts, f.fdType, scopeOf(d.names, m))
-        return { ty: showType(q.run.ts, ty), at: nodeStartTok(x) }
+        return { ty: annotated(q, ty, f.fdType), at: nodeStartTok(x) }
       }
     }
   }
@@ -594,7 +622,7 @@ function fieldAt(q: Editor, p: Around, tok: i32): Said | null {
       const f = nodeAt(x)
       if !(f is FieldDef) || nodeStartTok(x) != tok || f.fdType < 0 { continue }
       const t = typeOfAnnotation(q.run.ts, f.fdType, scopeOf(d.names, p.home))
-      return { ty: showType(q.run.ts, t), at: tok }
+      return { ty: annotated(q, t, f.fdType), at: tok }
     }
   }
   return null
@@ -617,7 +645,7 @@ function heldBy(q: Editor, home: Module, types: i32[]): Around | null {
 }
 
 // The function whose declaration names it at token `tok`, or null.
-function functionAt(q: Editor, tok: i32): Around | null {
+export function functionAt(q: Editor, tok: i32): Around | null {
   if tok < 0 { return null }
   const p = around(q, tok)
   if p == null { return null }
@@ -646,28 +674,28 @@ function functionAt(q: Editor, tok: i32): Around | null {
 // Where no call made the instances, and they are not `sure`, only what all of them agree on is known.
 function shown(q: Editor, types: i32[], sure: boolean): string {
   const t = joined(q, types, sure)
-  return if t < 0 { "" } else { showType(q.run.ts, t) }
+  return if t < 0 { "" } else { wording(q, t) }
 }
 
 // The one type of `types`, those of a name in each instance, or -1. Where the instances are guesses, and
 // not `sure`, only what all of them agree on is known.
 function joined(q: Editor, types: i32[], sure: boolean): i32 {
   const ts = q.run.ts
-  if !sure && types.some((t) => showType(ts, t) != showType(ts, types[0])) {
-    return -1
+  for x in if sure { [] } else { types } {
+    if wording(q, x) != wording(q, types[0]) { return -1 }
   }
   const known: i32[] = []
   for own in types {
     const t = asRead(q.opens, own)
     if t == NEVER || t == NOTHING || t == UNKNOWN { continue }
     // Two that read alike, such as a function type and a function used as one, are one to a reader.
-    if !known.some((k) => same(ts, k, t) || showType(ts, k) == showType(ts, t)) {
+    if !known.some((k) => same(ts, k, t) || wording(q, k) == wording(q, t)) {
       known.push(t)
     }
   }
   if known.length == 0 { return -1 }
   // A list that nothing is ever put in says nothing beside one with elements.
-  const full = known.filter((t) => !showType(ts, t).includes("nothing"))
+  const full = known.filter((t) => !wording(q, t).includes("nothing"))
   if full.length > 0 && full.length < known.length {
     return joined(q, full, sure)
   }
@@ -684,6 +712,14 @@ export function functionText(
   const f: Around = { home, decl }
   const own = instancesOf(q, f)
   return signature(q, f, own.all, own.sure, false, skip)
+}
+
+// The type of what function `decl` of `home` gives, or "" for a type parameter of its own.
+export function resultText(q: Editor, home: Module, decl: i32): string {
+  const f: Around = { home, decl }
+  const own = instancesOf(q, f)
+  const t = takes(q, f, own.all, own.sure, false, 0)
+  return if t == null || t.holes.includes(t.ret) { "" } else { t.ret }
 }
 
 // A parameter as a caller is told it: `ty` is its type, or -1 where nothing is known, and `node` its
@@ -792,8 +828,117 @@ function spelled(q: Editor, home: Module, node: i32, result: boolean): i32 {
   return if t == UNKNOWN { -1 } else { t }
 }
 
+// The text of `t`, what a declaration stands for, without a name for all of it.
+function bodyText(q: Editor, t: i32): string {
+  const all = titlesOf(q)
+  const key = titleKey(q.run.ts, t)
+  const had = all[key]
+  all.delete(key)
+  const s = wording(q, t)
+  if had != null { all[key] = had }
+  return s
+}
+
+// The names for types that have none of their own, by `titleKey`: those of records and unions that the file
+// can read, and of a union of three or more members wherever the program declares it. Two names for one
+// type are none.
+function titlesOf(q: Editor): Map<string, string> {
+  const had = q.titles
+  if had != null { return had }
+  const ts = q.run.ts
+  const own: Set<string> = Set()
+  const home = q.home
+  if home != null {
+    for _name, d in home.names.decls { own.add(d.key) }
+  }
+  const near: Map<string, string> = Map()
+  const far: Map<string, string> = Map()
+  for n, t in ts.nodes {
+    if n.form != "alias"
+      || n.kids.length > 0
+      || !n.name.includes("#")
+      || n.name.startsWith("open ")
+      || isOfBlock(n.name) {
+      continue
+    }
+    const sort = typeAt(ts, structure(ts, t)).form
+    const members = shapeMembers(ts, t).filter((m) => m != NULL)
+    const isUnion = sort == "union" && members.length > 1
+    if !isUnion && sort != "record"
+      || isUnion && members.every((m) => typeAt(ts, m).form == "prim") {
+      continue
+    }
+    const all = if own.has(n.name) { near } else if isUnion && members.length > 2 { far } else { null }
+    if all == null || shapeMembers(ts, t).includes(NULL) { continue }
+    const key = titleKey(ts, t)
+    const name = declName(n.name)
+    all[key] = if (all[key] ?? name) == name { name } else { "" }
+  }
+  for key, name in far {
+    if !near.has(key) { near[key] = name }
+  }
+  q.titles = near
+  return near
+}
+
+// The text of type `t`, where a function that it holds is said by what it takes and gives.
+export function wording(q: Editor, t: i32): string {
+  const ts = q.run.ts
+  const before = ts.titles
+  const forMessages = ts.knownText
+  ts.titles = titlesOf(q)
+  ts.knownText = (_known) => "function"
+  const s = functionsSaid(q, t)
+  ts.titles = before
+  ts.knownText = forMessages
+  return s
+}
+
+function functionsSaid(q: Editor, t: i32): string {
+  const ts = q.run.ts
+  const plain = showType(ts, t)
+  if !plain.includes("function") { return plain }
+  const met: i32[] = []
+  functionsAt(ts, t, met, [])
+  // What a message calls each stays as it is. One that is about itself reads `function` there.
+  const own = met.filter((k) => !ts.written.has(typeAt(ts, k).name))
+  for k in own { ts.written[typeAt(ts, k).name] = "function" }
+  for k in own { ts.written[typeAt(ts, k).name] = functionAs(q, k) }
+  const s = showType(ts, t)
+  for k in own { ts.written.delete(typeAt(ts, k).name) }
+  return s
+}
+
+function functionsAt(ts: Types, t: i32, out: i32[], seen: i32[]) {
+  if t < 0 || seen.includes(t) { return }
+  seen.push(t)
+  const n = typeAt(ts, t)
+  if n.form == "known" { out.push(t) }
+  if n.form == "knot" || n.form == "alias" {
+    functionsAt(ts, ts.bodies[t], out, seen)
+  }
+  for k in n.kids { functionsAt(ts, k, out, seen) }
+}
+
+// Known function `t` as a type of its own, or `function` where a part of it isn't known.
+function functionAs(q: Editor, t: i32): string {
+  const lost = q.run.lost
+  const a = functionOf(newWalk(q.run, asideOf(q.run.modules.values()[0])), t)
+  q.run.lost = lost
+  if a == null || a.node < 0 { return "function" }
+  const f: Around = { home: a.home, decl: a.node }
+  const own = instancesOf(q, f)
+  const s = takes(q, f, own.all, own.sure, false, 0)
+  if s == null || s.holes.length > 0 { return "function" }
+  const text = "("
+    + s.asks.map((p) => textOf(q, p.ty)).join(", ")
+    + ") => "
+    + s.ret
+  return if text.includes("?") || text.includes("nothing") { "function" } else { text }
+}
+
 function textOf(q: Editor, t: i32): string {
-  return if t < 0 { "?" } else { showType(q.run.ts, t) }
+  return if t < 0 { "?" } else { wording(q, t) }
 }
 
 // What the function that the name at token `tok` calls takes, and gives; null where none stands there.
@@ -829,7 +974,7 @@ export function callAt(
   const last = n.kids.length - 1
   return {
     asks: n.kids.slice(0, last).map((k): Asks => ({ name: "", ty: k, node: -1 })),
-    ret: showType(q.run.ts, n.kids[last]),
+    ret: wording(q, n.kids[last]),
   }
 }
 
@@ -851,7 +996,7 @@ export function dueAt(q: Editor, tok: i32): Due | null {
   return if ty < 0 { null } else { { node, ty } }
 }
 
-function heardOf(q: Editor, i: Instance): Heard {
+export function heardOf(q: Editor, i: Instance): Heard {
   const e = q.edit
   const all = if e != null && i.home === e.home { e.heard } else { q.heard }
   const had = all[i.key]
@@ -989,7 +1134,10 @@ export function ownersAt(q: Editor, tok: i32): i32[] {
 }
 
 // The instances to walk `p` as, and whether calls made them.
-function instancesOf(q: Editor, p: Around): { all: Instance[], sure: boolean } {
+export function instancesOf(
+  q: Editor,
+  p: Around,
+): { all: Instance[], sure: boolean } {
   const e = q.edit
   if e != null && p.home === e.home && (p.decl < 0 || p.decl == e.now) {
     return { all: e.made, sure: e.sure }

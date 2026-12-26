@@ -16,7 +16,10 @@ put there a value the test did not show.
 another way than what it is when it isn't, so the walk writes a step wherever one becomes the other
 (`values.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
 step for the storage at hand. A reference is null itself. A number or a boolean is in an object of
-its own, and the reference to that is null.
+its own, and the reference to that is null. A variable of one function whose number only tests, reads
+and other such variables take has no object (`null_numbers.vl:splitNumbers`): it is two variables,
+whether there is a value and the value. One that goes to a call, a field, a list, a function's own
+variables or a result keeps its object, and so does every variable that takes its value.
 
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
 field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
