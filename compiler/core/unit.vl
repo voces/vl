@@ -3,13 +3,11 @@
 
 import { ovDeclPlain } from "../ast"
 import { dispatchFunction } from "./dispatch"
-import { THROUGH } from "./stands"
+import { ThroughCall, throughsOf } from "./routes"
 import { bodyDigest, codeOf, newKeptCode } from "./kept"
 import {
   IrFn,
   IrNode,
-  MAP_OP_CLEAR,
-  MAP_OP_DELETE,
   OImm,
   OStr,
   OVar,
@@ -31,7 +29,6 @@ import {
   RMapHelperOp,
   RMapOp,
   RMapSet,
-  RMemAccess,
   RMemOp,
   RPrint,
   RRawOp,
@@ -123,7 +120,6 @@ import {
   fsIntrinsicCount,
   fsIntrinsicNameAt,
   fsIntrinsicSlot,
-  fsSlotTouchesMemory,
 } from "../check_intrinsics"
 import {
   IO_WINDOW_BYTES,
@@ -153,7 +149,6 @@ import {
   boxEntry,
   crossed,
   lookFunction,
-  typeOf,
   widening,
 } from "./boxes"
 import {
@@ -165,7 +160,6 @@ import {
   lookOf,
   lookText,
 } from "./looks"
-import { BOX_LOOK } from "./code"
 import { addReads } from "./map_steps"
 import { CodeEntry, noteStretches, stretchesOf } from "./places"
 import { heldAt, listOf, slotType } from "./types"
@@ -176,7 +170,9 @@ import { helpNumFailFn } from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
-import { equalKey, keysKey } from "./equals"
+import { Glance, equalKey } from "./glance"
+import { fill } from "./saved_code"
+import { keysKey } from "./equals"
 import { Run, isNum } from "./values"
 import {
   functionObject,
@@ -381,7 +377,7 @@ function calleesFirst(all: Instance[], throughs: ThroughCall[]): string[] {
 
 // What the code of `all` calls of the host's, after what every file imports: the functions behind std,
 // and then every function that a module declares `extern`, whether it is called or not.
-function importsOf(all: Instance[], hosts: Host[]): Import[] {
+function importsOf(all: Instance[], g: Glance, hosts: Host[]): Import[] {
   const used: Map<string, Callee> = Map()
   for f in all {
     for c in f.code.calls {
@@ -390,7 +386,7 @@ function importsOf(all: Instance[], hosts: Host[]): Import[] {
   }
   const out: Import[] = []
   // A file that asks std's host for nothing runs where there is none.
-  const asks = all.some(prints)
+  const asks = g.prints
     || used
     .keys()
     .some((k) => HOSTS.includes(k) || fsIntrinsicSlot(k) >= 0)
@@ -433,18 +429,6 @@ function importsOf(all: Instance[], hosts: Host[]): Import[] {
     )
   }
   return out
-}
-
-// Whether the code of `f` reads or writes the linear memory, or asks its size.
-function touchesMemory(f: Instance): boolean {
-  return f.code.stmts.some((n) => {
-    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-    return r is RMemAccess
-      || r is RMemOp
-      || r is RAtomic && r.amArgs.length > 0
-      || r is RCall
-      && fsSlotTouchesMemory(fsIntrinsicSlot(f.code.calls[r.caCallee].key))
-  })
 }
 
 // What the host makes and reads a `u8[]` with, and a string, where one crosses.
@@ -490,17 +474,18 @@ function helpersOf(ts: Types, imports: Import[], exports: Export[]): string[] {
   return if text { BYTE_HELPERS.concat(TEXT_HELPERS) } else if bytes { BYTE_HELPERS } else { [] }
 }
 
-// The file of the program `w` whose starts and exports reach `all`.
+// The file of the program `w` whose starts and exports reach `all`, which `g` is of.
 export function buildProgram(
   run: Run,
   w: Walked,
   all: Instance[],
+  g: Glance,
   layouts: Layouts,
   optimized: boolean = false,
 ): Built {
   const ts = run.ts
   const numbers: Map<string, i32> = Map()
-  const imports = importsOf(all, w.hosts)
+  const imports = importsOf(all, g, w.hosts)
   for f in imports { numbers[f.key] = numbers.length }
   let intoText = -1
   for f in all {
@@ -510,21 +495,19 @@ export function buildProgram(
   // The host's variables come before the file's own.
   const globals: Map<string, i32> = Map()
   const kept: Global[] = []
-  const keep = (g: Global) => {
-    if globals.has(g.key) { return }
-    globals[g.key] = kept.length
-    kept.push(g)
+  const keep = (x: Global) => {
+    if globals.has(x.key) { return }
+    globals[x.key] = kept.length
+    kept.push(x)
   }
   for h in w.hosts {
     if h.kind != "function" { keep({ key: hostKey(h.name), ty: h.result }) }
   }
   const taken = kept.length
   let io = false
-  for f in all {
-    for g in f.code.globals {
-      if [WINDOW, FACTS.window, FACTS.windowBytes].includes(g.key) { io = true }
-      if !isFact(g.key) { keep(g) }
-    }
+  for key, x in g.cells {
+    if [WINDOW, FACTS.window, FACTS.windowBytes].includes(key) { io = true }
+    if !isFact(key) { keep({ key, ty: x.ty }) }
   }
   if io { keep({ key: WINDOW, ty: I32 }) }
   // What the host sees: the functions, and the variables that it gave.
@@ -544,16 +527,25 @@ export function buildProgram(
   // The order of a start (order.vl) has each of the rest set before it is read, but for the one object
   // of a function, which its entry makes.
   const cells: i32[] = []
-  for g, i in kept {
-    if !seen.includes(i) && !isFunctionObject(ts, g) { cells.push(i) }
+  for x, i in kept {
+    if !seen.includes(i) && !isFunctionObject(ts, x) { cells.push(i) }
   }
   const memory = memFactsOf(io)
-  const parts = partsOf(ts, layouts, all)
+  const parts = partsOf(ts, layouts, g)
   for key, _p in parts { numbers[key] = numbers.length }
   const looks: Map<string, Look> = Map()
-  const asks = asksOf(ts, layouts, all, looks)
+  const asks = asksOf(ts, layouts, g, looks)
   for key, _a in asks { numbers[key] = numbers.length }
   const throughs = throughsOf(ts, all)
+  if throughs.some((t) => t.twoWays) {
+    return {
+      why: "not built yet: a function that goes to a function type both at once and through another",
+      bytes: [],
+      entries: [],
+      units: [],
+      side: null,
+    }
+  }
   for t in throughs { numbers[t.key] = numbers.length }
   // The functions that a call may branch to, by name, each numbered by its place.
   const slots: Map<string, i32> = Map()
@@ -563,11 +555,9 @@ export function buildProgram(
     slots[name] = slotNames.length
     slotNames.push(name)
   }
-  for f in all {
-    for name in f.code.numbers { slot(name) }
-    for g in f.code.globals {
-      if isFunctionObject(ts, g) { slot(typeKey(ts, g.ty)) }
-    }
+  for name in g.stored { slot(name) }
+  for key, x in g.cells {
+    if isFunctionObject(ts, { key, ty: x.ty }) { slot(typeKey(ts, x.ty)) }
   }
   for t in throughs {
     for b in t.to { slot(b.known) }
@@ -584,19 +574,17 @@ export function buildProgram(
     numbers[h] = names.length
     names.push(h)
   }
-  const deletes = all.some((f) => f.code.stmts.some(isDelete))
-  const touches = all.some(touchesMemory)
   unitsOpen(
     {
       umImports: imports.length,
       umFuncs: names,
-      umGlobals: kept.map((g) => g.key),
+      umGlobals: kept.map((x) => x.key),
       umSlots: slotNames,
       umExports: shown,
       umHostGlobals: seen,
       umCells: cells,
       umIntText: intoText,
-      umMapDeletes: deletes,
+      umMapDeletes: g.deletes,
       umOptimized: optimized,
     },
   )
@@ -615,7 +603,13 @@ export function buildProgram(
     slots,
     facts: factsOf(memory),
     known: Map(),
-    lists: fixedLists(all, seen.map((i) => kept[i].key)),
+    lists: fixedLists(
+      ts,
+      all,
+      g.lists,
+      g.cells,
+      seen.map((i) => kept[i].key),
+    ),
     names,
     missing: "",
     nullable: Map(),
@@ -626,7 +620,7 @@ export function buildProgram(
     maps: [],
     minting: false,
     keyLists: Map(),
-    deletes,
+    deletes: g.deletes,
     parts,
     unions: false,
     boxes: Map(),
@@ -650,6 +644,7 @@ export function buildProgram(
     p.boxed = Map()
     p.places = ""
     p.asked = ""
+    if own != null { fill(ts, own) }
     const ir = make()
     const digest = (if own == null { key + p.places } else { bodyDigest(ts, k, key, own) })
       + p.asked
@@ -700,7 +695,7 @@ export function buildProgram(
     if f != null {
       why = add(key, f.code, () => irOf(p, f))
     } else if t != null {
-      const digest = t.to.map((b) => b.key).join(" ")
+      const digest = t.to.map((b) => b.known + " " + b.key).join(" ")
       why = add(key, null, () => throughOf(p, t, digest))
     }
     if why != "" {
@@ -743,7 +738,7 @@ export function buildProgram(
     globals: kept,
     taken,
     helpers,
-    memory: if touches || io { memory } else { null },
+    memory: if g.memory || io { memory } else { null },
   }
   return fileOf(p, w, all, x, unitLinkOpen(k.store), units, sigs)
 }
@@ -779,20 +774,6 @@ function factsOf(m: MemFacts): Map<string, i64> {
   out[FACTS.window] = ioWindowAt(m) as i64
   out[FACTS.windowBytes] = IO_WINDOW_BYTES as i64
   return out
-}
-
-// Whether the code of `f` prints a text, itself or by the function that reports a failed cast, which is no call before it is lowered.
-function prints(f: Instance): boolean {
-  return f.code.stmts.some(
-    (n) => n is SRawOp || n is SEffect && n.efRhs is RPrint,
-  )
-}
-
-// Whether `n` deletes from a map, or empties one: a walk under way has to find its place again.
-function isDelete(n: IrNode): boolean {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  return r is RMapHelperOp
-    && (r.hoOp == MAP_OP_DELETE || r.hoOp == MAP_OP_CLEAR)
 }
 
 // ── one function ────────────────────────────────────────────────────────────
@@ -1102,24 +1083,16 @@ function lookAt(p: Build, a: Ask): Look {
   return l
 }
 
-// The tests that the code of `all` asks of values, and those that they ask of parts, where a look at the
+// The tests that the program's code asks of values, and those that they ask of parts, where a look at the
 // value alone does not answer. `looks` takes what each test asks.
 function asksOf(
   ts: Types,
   ls: Layouts,
-  all: Instance[],
+  g: Glance,
   looks: Map<string, Look>,
 ): Map<string, Ask> {
   const out: Map<string, Ask> = Map()
-  const todo: Ask[] = []
-  for f in all {
-    for n in f.code.stmts {
-      const r = if n is SLet { n.lRhs } else { null }
-      if r is RRawOp && r.rwOp == "call" && r.rwHeap == BOX_LOOK {
-        todo.push({ t: typeOf(f.code, r.rwArgs[0]), x: r.rwImm })
-      }
-    }
-  }
+  const todo: Ask[] = g.tests.values()
   while todo.length > 0 {
     const a = todo.pop()
     const key = askKey(ts, a)
@@ -1241,58 +1214,10 @@ function partKey(ts: Types, t: i32, name: string, op: PartOp): string {
   return typeKey(ts, ownOf(ts, t)) + " " + op + " " + name
 }
 
-type Use = { whole: Opnd, at: i32, partOp: PartOp }
-
-// The part that `r` reads or writes. Any other operation on a value of several layouts is written out
-// by the walk, part by part.
-function partUsed(r: Rhs): Use | null {
-  return match r {
-    RGetField => ({ whole: r.gfV, at: r.gfIx, partOp: "read" })
-    RListGet => ({ whole: r.lgV, at: 0, partOp: "at" })
-    RListLen => ({ whole: r.llV, at: 0, partOp: "size" })
-    RListPush => ({ whole: r.lpV, at: 0, partOp: "append" })
-    RListCut => ({ whole: r.lkV, at: 0, partOp: "cut" })
-    _ => noPart()
-  }
-}
-
-function noPart(): Use | null { return null }
-
 // Whether `g` is the one object of a function that captures nothing.
 function isFunctionObject(ts: Types, g: Global): boolean {
   const n = typeAt(ts, g.ty)
   return n.form == "known" && n.name == g.key
-}
-
-// The function that calls through one type, and the functions of the program that stand at it.
-type ThroughCall = {
-  key: string,
-  call: Callee,
-  to: { known: string, key: string }[],
-}
-
-// The types that the code of `all` calls through.
-function throughsOf(ts: Types, all: Instance[]): ThroughCall[] {
-  const out: ThroughCall[] = []
-  for f in all {
-    for c in f.code.calls {
-      if c.host
-        || !c.key.startsWith(THROUGH)
-        || out.some((t) => t.key == c.key) {
-        continue
-      }
-      const func = c.params[c.params.length - 1]
-      const to: { known: string, key: string }[] = []
-      for i in all {
-        const s = i.stands
-        if s != null && same(ts, s.func, func) {
-          to.push({ known: typeKey(ts, s.known), key: i.key })
-        }
-      }
-      out.push({ key: c.key, call: c, to })
-    }
-  }
-  return out
 }
 
 function throughOf(p: Build, t: ThroughCall, digest: string): IrFn {
@@ -1312,31 +1237,20 @@ function throughOf(p: Build, t: ThroughCall, digest: string): IrFn {
   )
 }
 
-// The functions by which the code of `all` reads and writes parts of several layouts.
-function partsOf(ts: Types, ls: Layouts, all: Instance[]): Map<string, Part> {
+// The functions by which the program's code reads and writes parts of several layouts.
+function partsOf(ts: Types, ls: Layouts, g: Glance): Map<string, Part> {
   const out: Map<string, Part> = Map()
-  for f in all {
-    const add = (o: Opnd, at: i32, op: PartOp) => {
-      if !(o is OVar) { return }
-      const t = f.code.vars[o.ov].ty
-      if !(repAt(ls, storageOf(ts, ls, t)) is RLayouts) { return }
-      const n = fieldNames(ts, t)
-      const name = nameIn(n, at)
-      const key = partKey(ts, t, name, op)
-      if out.has(key) { return }
-      out[key] = {
-        rec: ownOf(ts, t),
-        name,
-        field: heldAt(ts, n.kids[at]),
-        partOp: op,
-      }
-    }
-    for n in f.code.stmts {
-      if n is SSetField { add(n.sfV, n.sfIx, "write") }
-      if n is SListSet { add(n.lsV, 0, "setAt") }
-      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-      const use = if r == null { null } else { partUsed(r) }
-      if use != null { add(use.whole, use.at, use.partOp) }
+  for _k, x in g.touched {
+    if !(repAt(ls, storageOf(ts, ls, x.t)) is RLayouts) { continue }
+    const n = fieldNames(ts, x.t)
+    const name = nameIn(n, x.at)
+    const key = partKey(ts, x.t, name, x.partOp)
+    if out.has(key) { continue }
+    out[key] = {
+      rec: ownOf(ts, x.t),
+      name,
+      field: heldAt(ts, n.kids[x.at]),
+      partOp: x.partOp,
     }
   }
   return out

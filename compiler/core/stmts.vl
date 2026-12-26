@@ -1,5 +1,6 @@
 // Statements, and the walk of a whole body.
 
+import { readied } from "./late"
 import { findIndex } from "std:array"
 import { max } from "std:math"
 import { leaveBare, leaveWith } from "./loop_values"
@@ -9,6 +10,7 @@ import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
 import { isAnother } from "./generics"
 import { isGeneric } from "./known_funcs"
 import { standingBody } from "./stands"
+import { donePuts } from "./storage"
 import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
@@ -108,6 +110,7 @@ import {
 import { readsCall } from "./unused"
 import { namesOne } from "./annotations"
 import {
+  assignsIn,
   bringAround,
   localFunction,
   uses,
@@ -244,13 +247,24 @@ function stmts(w: Walk, nodes: i32[]) {
     }
     if !(n is LetDecl) { continue }
     if (w.latest[n.letName] ?? -1) >= w.block { continue }
-    const b = binding(n.letName, s, NEVER, -1, false, -1)
+    const lambda = lambdaOf(w, n)
+    const b = if lambda < 0 { binding(n.letName, s, NEVER, -1, false, -1) } else { localFunction(w, n.letName, lambda) }
+    b.node = s
     b.ahead = true
     bringIn(w, b)
   }
   // The slot of the list that statement `s` stores all of, or -1.
   let filling = -1
+  const waits = nodes.some((s) => !isMade(s)) && nodes.some((s) => isMade(s))
+  const done: i32[] = []
   for s, i in nodes {
+    if waits { readied(w, nodes, i, done, (d) => { statement(w, d) }) }
+    if done.includes(s) {
+      const d = nodeAt(s)
+      const b = if d is LetDecl { bindingOf(w, d.letName) } else { null }
+      if b != null && b.node == s { b.ahead = false }
+      continue
+    }
     const next = if i + 1 < nodes.length { nodeAt(nodes[i + 1]) } else { null }
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
@@ -274,6 +288,12 @@ function stmts(w: Walk, nodes: i32[]) {
       walkAlone(w, b, s)
     }
   }
+}
+
+// Whether statement `s` names a function.
+function isMade(s: i32): boolean {
+  const n = nodeAt(s)
+  return n is FuncDecl || n is LetDecl && lambdaAt(n.letInit) >= 0
 }
 
 // Leaves a loop with the value of statement `s`, the `i`th of `nodes`, where it is one that a `break` after it
@@ -528,6 +548,14 @@ function bind(w: Walk, b: Binding) {
   w.names[at] = b
 }
 
+// The lambda that the variable of `n` always is, or -1. Making it does nothing else, so a function above may
+// call it, as it may one declared by name (S3.6).
+function lambdaOf(w: Walk, n: LetDecl): i32 {
+  if n.letType >= 0 { return -1 }
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  return if n.letKw == "const" || !assignsIn(root, n.letName) { lambdaAt(n.letInit) } else { -1 }
+}
+
 function declare(w: Walk, n: LetDecl, node: i32) {
   const fixed = n.letKw == "const"
   if w.top && w.depth == 0 {
@@ -540,11 +568,13 @@ function declare(w: Walk, n: LetDecl, node: i32) {
       event(w, "write", keyOf(a), node)
     }
     if a.means == "function" { return }
-  } else if fixed && n.letType < 0 && lambdaAt(n.letInit) >= 0 {
+  } else if lambdaOf(w, n) >= 0 {
     shownInside(w, n.letInit)
-    const b = localFunction(w, n.letName, lambdaAt(n.letInit))
-    declares(w, lambdaAt(n.letInit))
+    const had = bindingOf(w, n.letName)
+    const b = if had != null && had.node == node { had } else { localFunction(w, n.letName, lambdaOf(w, n)) }
+    declares(w, lambdaOf(w, n))
     b.node = node
+    b.ahead = false
     // Nothing calls a function that nothing reaches.
     if !w.live && b.func != null { b.func.called = true }
     writtenHere(w, b)
@@ -598,7 +628,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   if written >= 0 && isAnother(w, v.ty, written, n.letInit) { written = -1 }
   if written < 0 { asOwn(w, v, n.letInit) }
   const tree = v.tree
-  if written < 0 && fixed && tree != null && !isRun(tree) {
+  if self == null && written < 0 && fixed && tree != null && !isRun(tree) {
     // Each read takes it at its own type, so whether a whole number fits is judged there.
     const c = constAt(tree, if v.ty == I32 { I64 } else { v.ty })
     if tree.float || c.amiss == "zero" || c.amiss == "count" {
@@ -658,6 +688,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     b.from = if r == null { -1 } else { r.from }
     b.brought = if r == null { -1 } else { r.brought }
     b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
+    b.begins = v.ty
     const m = v.made
     if m != null { b.made = namedMade(w.ts, m) }
     b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
@@ -671,9 +702,14 @@ function usingItself(w: Walk, n: LetDecl, node: i32): Binding | null {
   if lambdaAt(n.letInit) >= 0 { return null }
   const parts = partsOf(n.letInit)
   const own = bindingOf(w, n.letName)
-  if own == null || !own.ahead || !parts.some((k) => uses(w, k, own)) {
-    return null
+  if own == null || !own.ahead { return null }
+  if own.common >= 0 {
+    // Functions above hold its record.
+    for k in parts { w.kept.push(k) }
+    bind(w, own)
+    return own
   }
+  if !parts.some((k) => uses(w, k, own)) { return null }
   const b = commonSelf(w, n.letName, node)
   bind(w, b)
   w.unset = w.unset.concat([b.slot])
@@ -685,6 +721,7 @@ function usingItself(w: Walk, n: LetDecl, node: i32): Binding | null {
 // round on.
 function holdsItself(w: Walk, b: Binding, v: Value, ty: i32, at: i32) {
   w.unset = w.unset.filter((u) => u != b.slot)
+  b.ahead = false
   if ty == NEVER || ty == VOID { return }
   const h = keeperOf(w, b, b.node)
   const had = h.raised[b.node]
@@ -721,6 +758,7 @@ function commonDeclared(
   const b = commonOf(w, n.letName, name, node, ty, v, n.letInit, width)
   b.written = written >= 0
   b.generic = written < 0 && namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
+  if written < 0 { b.begins = v.ty }
   return b
 }
 
@@ -1692,7 +1730,7 @@ function walkRounds(run: Run, i: Instance) {
     if h != null { hearAgain(h) }
     i.stuck = false
     const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
-    if d is LetDecl {
+    if d is LetDecl && i.stands == null {
       cellBody(w, i, d)
       if w.again { continue }
       return
@@ -1740,7 +1778,7 @@ function walkRounds(run: Run, i: Instance) {
     i.ends = endsOf(w, i.ends)
     i.code = w.b.code
     i.code.result = i.result
-    i.puts = w.puts
+    i.puts = donePuts(w.puts)
     i.writes = w.writes
     i.stores = w.stores
     i.trusts = w.trusts

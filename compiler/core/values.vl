@@ -82,7 +82,7 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { arrive, deliver } from "./deliver"
+import { arrive, deliver, memberFor } from "./deliver"
 import { looksOf } from "./looked"
 import { Listener, nameTokOf } from "./hear"
 import {
@@ -111,7 +111,7 @@ import {
   readAt,
   stands,
 } from "./fits"
-import { Opens, given, isOpen, meetOpens } from "./opens"
+import { Opens, given, isOpen, meetOpens, withoutPast } from "./opens"
 import {
   isBox,
   isNew,
@@ -164,6 +164,7 @@ export function binding(
     depth: 0,
     func: null,
     generic: false,
+    begins: -1,
     parts: null,
     among: [],
   }
@@ -374,6 +375,8 @@ export type Walk = {
   // The functions that stand as a part of the value which the walk gives a variable: none of them runs before
   // the variable has it.
   kept: i32[],
+  // The variables whose records functions hold already, though their declarations are below.
+  late: Binding[],
 }
 
 // The copy of a field walk's body that is walked for field `name`, at place `index`, of type `ty`, of record
@@ -447,9 +450,13 @@ export type Run = {
   // What a function value gives when it is called as one of a function type (stands.vl).
   gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
   // The value of a call that runs one of two functions by a test (exprs.vl).
-  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: boolean, node: i32) => Value,
+  choose: (w: Walk, test: Opnd, a: () => Value, b: () => Value, seeded: () => boolean, node: i32) => Value,
   // Notes that a value of the first type goes where the second is known of it (stands.vl).
   stood: (w: Walk, from: i32, to: i32, node: i32, kept: boolean) => void,
+  tellsFunctions: (w: Walk, from: i32, to: i32, node: i32) => void,
+  // Whether a call through `to`, a function type, of a value of type `from` gives what one through the function
+  // type that `from` has beside its function would (stands.vl).
+  staysKnown: (w: Walk, from: i32, to: i32) => boolean,
   // Whether function `own`, the value of `node`, fits several of the function types `to`, and its own types pick none.
   fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
@@ -559,6 +566,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     ready: Map(),
     passing: -1,
     kept: [],
+    late: [],
     opens: {
       ts: run.ts,
       i,
@@ -1217,7 +1225,9 @@ function remade(w: Walk, v: Value, to: i32): boolean {
   if m == null { return false }
   // What a use in this round gave its open parts, the next round reads.
   const now = given(w.opens, v.ty)
-  if w.again && now != v.ty && same(w.ts, now, to) { return true }
+  if w.again && now != v.ty && deliver(w.ts, now, to, false).how == "asIs" {
+    return true
+  }
   // Only a literal where it is written may leave a field out (T4.4).
   return !(v.read != null && leavesOut(w.ts, m.ty, split(w.ts, to, NULL).no))
     && madeAgain(w, m, v.ty, to)
@@ -1429,6 +1439,7 @@ function deliveredNow(
     return operand(w, v, node)
   }
   if !slot { meets(w, v.ty, to, "place", node) }
+  w.run.tellsFunctions(w, v.ty, to, node)
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
   if v.tree != null && inner != to {
@@ -1577,22 +1588,6 @@ function deliveredNow(
   return atEnd(w, v, () => heldAs(w, o, v.ty, as_))
 }
 
-// The member of `to` that a value of type `m` goes to: for a function, the one that delivery picks, which its
-// box is numbered by, or else a function type that it stands at.
-function memberFor(ts: Types, m: i32, to: i32): i32 {
-  const all = membersOf(ts, to)
-  if all.length < 2 { return to }
-  const isFunction = (t: i32) => ["func", "known"].includes(kindOf(ts, t).form)
-  const picked = deliver(ts, m, to, false)
-  if !isFunction(m) { return picked.at }
-  // A function known beside its written type is delivered as itself, which is no member.
-  return all.find((t) => isFunction(t) && same(ts, t, picked.at))
-    ?? all.find(
-    (t) => isFunction(t) && deliver(ts, m, t, false).how != "refused",
-  )
-    ?? picked.at
-}
-
 // Has each function that a `from` may be, or holds at any depth, stand at the type that `to` has for it. False after a
 // fault.
 function functionsGo(w: Walk, from: i32, to: i32, node: i32): boolean {
@@ -1610,8 +1605,9 @@ function functionsInside(
   if seen.has(key) { return true }
   seen[key] = true
   // One value keeps the function that is known beside its type.
-  for m in if isSeveral(w.ts, from) { membersOf(w.ts, from) } else { [from] } {
-    if !holdsFunc(w.ts, m) { continue }
+  const one = if mayBeNull(w.ts, from) { split(w.ts, from, NULL).no } else { from }
+  for m in if isSeveral(w.ts, from) { membersOf(w.ts, from) } else { [one] } {
+    if m == NEVER || !holdsFunc(w.ts, m) { continue }
     const at = memberFor(w.ts, m, to)
     const own = ownOf(w.ts, m)
     if same(w.ts, own, at) { continue }
@@ -1904,13 +1900,15 @@ export function widerOf(ts: Types, a: i32, b: i32): i32 {
   return if kindOf(ts, to).form == "record" && takes(x) && takes(y) { heldAt(ts, to) } else { NEVER }
 }
 
-// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does.
+// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
+// under construction (build_records.vl) has no declaration of its own, and stays of its type.
 export function rise(w: Walk, b: Binding, t: i32) {
+  if b.node < 0 { return }
   // Two open parts that met are one type.
   const had = given(w.opens, b.ty)
   const all = given(w.opens, t)
   if had == all { return }
-  const to = oneOf(w.ts, had, all)
+  const to = withoutPast(w.opens, oneOf(w.ts, had, all))
   const h = keeperOf(w, b, b.node)
   if isGone(to) || to == had || !canChange(w, h) { return }
   raise(w, h, b.node, to)
@@ -1939,6 +1937,7 @@ function isKnownAt(w: Walk, from: i32, to: i32): boolean {
   return kindOf(w.ts, to).form == "func"
     && isKnown(w.ts, ownOf(w.ts, from))
     && deliver(w.ts, from, to, false).how != "refused"
+    && w.run.staysKnown(w, from, to)
 }
 
 // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
