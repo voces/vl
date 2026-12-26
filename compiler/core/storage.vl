@@ -119,22 +119,19 @@ function howOf(t: Trace): i32 {
     + (if t.parts != null { 2 } else { 0 })
 }
 
-function putsIn(log: Puts): Put[] {
-  const out: Put[] = []
-  for k in 0 until log.rows.length step 3 {
-    const how = log.rows[k] & 3
-    const place: Place = { module: log.module, at: log.rows[k + 2] }
-    const kept = if (how & 1) != 0 { place } else { null }
-    const parts = if (how & 2) != 0 { place } else { null }
-    out.push(
-      {
-        slot: log.rows[k] >> 2,
-        own: log.rows[k + 1],
-        trace: { place, kept, parts },
-      },
-    )
+// The put in the rows of `log` from `k` on.
+function putAt(log: Puts, k: i32): Put {
+  const how = log.rows[k] & 3
+  const place: Place = { module: log.module, at: log.rows[k + 2] }
+  return {
+    slot: log.rows[k] >> 2,
+    own: log.rows[k + 1],
+    trace: {
+      place,
+      kept: if (how & 1) != 0 { place } else { null },
+      parts: if (how & 2) != 0 { place } else { null },
+    },
   }
-  return out
 }
 
 // Logs that a value of type `value` goes into a slot written at `slot`, also by a cast.
@@ -445,10 +442,7 @@ function closed(
   const puts: Map<i64, Put> = Map()
   // The pairs that no slot can hold.
   const never: Map<i64, boolean> = Map()
-  const todo: Put[] = []
-  for l in logs {
-    for p in putsIn(l) { todo.push(p) }
-  }
+  const todo = eachOnce(logs)
   while todo.length > 0 {
     const p = todo.pop()
     const pair = pairKey(p.slot, p.own)
@@ -501,6 +495,30 @@ function closed(
   return out
 }
 
+// The puts of `logs`, one for each pair of a slot and a type, where the last of the pair stands and from the first
+// place of all.
+function eachOnce(logs: Puts[]): Put[] {
+  const met: Map<i64, Put> = Map()
+  for n in logs.length - 1 to 0 step -1 {
+    const log = logs[n]
+    for k in log.rows.length - 3 to 0 step -3 {
+      const pair = pairKey(log.rows[k] >> 2, log.rows[k + 1])
+      const how = log.rows[k] & 3
+      const at = log.rows[k + 2]
+      const had = met[pair]
+      if had != null
+        && !isBefore(log.module, at, had.trace.place)
+        && ((how & 1) == 0 || !isFirst(log.module, at, had.trace.kept))
+        && ((how & 2) == 0 || !isFirst(log.module, at, had.trace.parts)) {
+        continue
+      }
+      const p = putAt(log, k)
+      met[pair] = if had == null { p } else { { slot: p.slot, own: p.own, trace: earlier(had.trace, p.trace) } }
+    }
+  }
+  return met.values().reversed()
+}
+
 function addTo(m: Map<i32, i64[]>, at: i32, pair: i64) {
   const l = m[at] ?? []
   l.push(pair)
@@ -509,7 +527,15 @@ function addTo(m: Map<i32, i64[]>, at: i32, pair: i64) {
 
 // Whether place `a` comes before `b`, whatever order the modules are read in.
 function before(a: Place, b: Place): boolean {
-  return a.module < b.module || a.module == b.module && a.at < b.at
+  return isBefore(a.module, a.at, b)
+}
+
+function isBefore(module: string, at: i32, b: Place): boolean {
+  return if module == b.module { at < b.at } else { module < b.module }
+}
+
+function isFirst(module: string, at: i32, b: Place | null): boolean {
+  return b == null || isBefore(module, at, b)
 }
 
 function first(a: Place | null, b: Place | null): Place | null {
