@@ -1,8 +1,10 @@
 // The facts that `vl check --fix` repairs a mistake from.
 
 import { expect, it } from "std:test"
+import { endsWith, startsWith } from "std:str"
+import { srcmapPush, srcmapReset } from "../../../../compiler/srcmap"
 import { compileCore } from "../../../../compiler/core/program"
-import { forgetTexts, sourcesOf } from "../../support/core_program"
+import { forgetTexts, sourcesOf, use } from "../../support/core_program"
 
 // The repair of each mistake in `src`: its code and the facts that `--fix` reads.
 function repairs(src: string): string {
@@ -60,3 +62,60 @@ it(
     )
   },
 )
+
+it(
+  "finds the function that gives nothing behind a cast, a hole, an arm, a method and a lambda",
+  () => {
+    const f = "function a(x: i32): i32 { return x - 1 }\nfunction b(self: i32) { a(self) }\n"
+    const one = "void-callee-missing-return mod=0 line=2 col=24"
+    for use in [
+      "print(b(3) as i64)", "print(\"\\{b(3)}\")",
+      "print(if a(1) > 0 { b(3) } else { 0 })", "print(3.b())",
+    ] {
+      expect(repairs(f + use)).toEqual(one)
+    }
+    expect(
+      repairs(
+        "function a(x: i32): i32 { return x - 1 }\nconst b = (x: i32) => { a(x) }\nprint(b(3))",
+      ),
+    ).toEqual(
+      one,
+    )
+  },
+)
+
+it("asks for a `return` before any value that a body ends in", () => {
+  const f = "const r = { x: 4 }\nconst l = [7]\nfunction g(): i32 {\n  print(1)\n  "
+  for last in ["r.x", "l[0]", "l.length", "r.x as i32", "match r.x { 4 => 1, _ => 2 }"] {
+    expect(repairs(f + last + "\n}\nprint(g())").startsWith("missing-return")).toEqual(
+      true,
+    )
+  }
+})
+
+it("writes no type that the variable's module can't name", () => {
+  forgetTexts()
+  const all = sourcesOf(
+    [
+      {
+        key: "a",
+        src: "type P = { v: i32 }\nexport function f(p: P): P { return p }",
+        uses: [],
+      },
+      {
+        key: "m",
+        src: "function id<T>(x: T): T { return x }\nlet k = id\nk = f\nk({ v: 1 })",
+        uses: [use("f", "a")],
+      },
+    ],
+  )
+  // Where each file's tokens begin, as the loader notes it.
+  srcmapReset()
+  for i in 0 until all.length { srcmapPush(all[i].span.tok, i) }
+  const r = compileCore(all, null, false)
+  srcmapReset()
+  expect(r.wrong[0].fix == null).toEqual(true)
+  expect(r.wrong[0].text.endsWith("to hold this one, annotate it")).toEqual(
+    true,
+  )
+})
