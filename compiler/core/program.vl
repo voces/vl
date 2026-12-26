@@ -5,6 +5,7 @@ import { Run } from "./values"
 import { Walked, newRun, statementAt, walkProgram } from "./module"
 import {
   Instance,
+  MissingImport,
   SETTLED,
   Saved,
   Source,
@@ -12,9 +13,9 @@ import {
   newFacts,
   nothingSaved,
 } from "./record"
-import { NEVER, UNKNOWN, newTypes } from "./table"
+import { NEVER, Types, UNKNOWN, newTypes } from "./table"
 import { aroundAll } from "./around"
-import { sentence, wordsAt, writtenFunc } from "./place_words"
+import { nameIn, sentence, writtenFunc } from "./place_words"
 import { showType } from "./shapes"
 import { ofFinding } from "./words"
 import { buildProgram, reached } from "./unit"
@@ -27,11 +28,13 @@ import { layoutsOf } from "./storage"
 import { withEquals } from "./equals"
 import { FuncDecl, NumLit, externGlobalLinkOfNode } from "../ast"
 import { isReserved, namesOf } from "./names"
-import { nameWords, reservedWords } from "./name_words"
+import { nameHomes, nameWords, reservedWords } from "./name_words"
+import { methodHomes } from "./advice"
+import { mimpKeys } from "../missing_import"
 import { quotientsOnly } from "./quotients"
 import { wrongExterns, wrongNumbers } from "./syntax"
 import { brokenTrusts, brokenWrites } from "./writes"
-import { AskedExport, AskedPart, Fault } from "./asked"
+import { Asked, AskedBound, AskedExport, AskedPart, Fault } from "./asked"
 import { startsWith } from "std:str"
 import {
   Readers,
@@ -120,13 +123,41 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
     }
   }
   const a = aroundAll(uses)
-  return faults.map(
-    (f) => ({
+  return faults.map((f): Wrong => {
+    const text = sentence(ts, f, a)
+    return {
       node: f.at.node,
       tok: f.at.tok,
-      text: if f.by == null { wordsAt(ts, f.asked, f.at.node, a) } else { sentence(ts, f, a) },
-    }),
-  )
+      text,
+      // An import of another module's is not this one's to add.
+      lacks: if f.by != null && f.by.module != "" { null } else { lacking(ts, f.asked, text) },
+    }
+  })
+}
+
+// The import of a method that `text`, what is said of `asked`, says to add.
+function lacking(ts: Types, asked: Asked, text: string): MissingImport | null {
+  if asked is AskedBound {
+    const name = nameIn(asked.lacks.name)
+    return lackIn(text, name, methodHomes(ts, asked.on, name), true)
+  }
+  if !(asked is AskedPart) || !["property", "member"].includes(asked.q) {
+    return null
+  }
+  return lackIn(text, asked.name, methodHomes(ts, asked.on, asked.name), true)
+}
+
+// The import of `name` from one of `homes` that `text` says to add, where it names one alone.
+function lackIn(
+  text: string,
+  name: string,
+  homes: string[],
+  method: boolean,
+): MissingImport | null {
+  if homes.length != 1 { return null }
+  const from = homes[0]
+  const says = text.includes("`" + name + "` is exported by \"" + from + "\"")
+  return if says { { name, from, method } } else { null }
 }
 
 // The token that names `name` in an `export { … }` of the module of nodes `from` to `root`, or -1.
@@ -163,8 +194,16 @@ function wrongText(
     if names != null {
       for f in names.faults {
         if !reached(f.at) { continue }
+        const text = nameWords(names, s.key, s.root, f)
+        const name = f.asked.name
+        const homes = nameHomes(name, mimpKeys.indexOf(s.key))
         out.push(
-          { node: f.at, tok: f.tok, text: nameWords(names, s.key, s.root, f) },
+          {
+            node: f.at,
+            tok: f.tok,
+            text,
+            lacks: lackIn(text, name, homes, false),
+          },
         )
       }
       if names.faults.length == 0 && hosts.length == 0 {
