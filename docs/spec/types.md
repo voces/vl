@@ -374,7 +374,7 @@ default of [T2.1](#t2-1) or [T2.2](#t2-2). A use whose type cannot hold the exac
 keeps the kind of its spelling: one spelled as a float, or built by arithmetic with one, never
 reaches an integer type implicitly, even when its value is whole. Write the integer, or convert
 with `as`. The operators that build a constant are in [expressions.md](expressions.md) [§E9](expressions.md#e9).
-A parameter with no annotation asks for no type, so a constant passed to one by name has its default
+A parameter with no annotation, or annotated with an unbounded `T`, asks for no type, so a constant passed to one by name has its default
 type; the literal itself may take an `i64` ([functions.md §T9.5a](functions.md#t9-5a)).
 For `typeof` of an exact constant, see [T11.2](functions.md#t11-2).
 
@@ -797,30 +797,35 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 > where it is subtracted from a known set; a slot holding many values would need a box with every
 > other representation as an arm.
 
-<a id="t3-6"></a>**T3.6** When numeric values of different types meet at a join, typed values keep their own
-types and the join is their union. A literal takes a typed value's type when it fits.
+<a id="t3-6"></a>**T3.6** Numbers of different types that meet at a join have the wider type, where one type
+holds every value of the other. Otherwise the join is the union of their types.
 
 The joins are `if` and `match` arms, `??`, list literal elements, `break` values
 ([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type, and the results of
 the functions a call through a function value may run ([functions.md §T9.14](functions.md#t9-14)). Records join by
 [records.md §T4.10](records.md#t4-10). The rule is the same in every join form.
 
-**Without a destination**, the join's type is:
+**Without a destination**, each arm is converted to the join's type:
+
+- **Typed numbers** widen by the conversions of [T2.6](#t2-6): `i32` to `i64` or `f64`, and `f32` to `f64`.
+  A type that widens to another arm's type is not a member of the join, and an `i32` beside both an
+  `i64` and an `f64` is the `i64`.
+- **An arm that is already a union of numbers** keeps its members, since a declaration chose them. A
+  number beside it lands at the member its own type selects ([T3.1](#t3-1)).
+- **A literal** takes a typed arm's type when it fits, and otherwise keeps its default type
+  ([T2.1](#t2-1), [T2.2](#t2-2)) and joins as a typed number does. A function's result is a typed
+  number, so a literal that one of several called functions returns adopts no other's type.
+- **Any other member** of an arm's type, such as `null` or `string`, stays a member.
 
 | arms | join | because |
 | --- | --- | --- |
-| `i32`, `f64` | `i32 \| f64` | typed values keep their types |
-| `f32`, `5` | `f32` | `f32` holds `5` exactly |
+| `i32`, `f64` | `f64` | `f64` holds every `i32` |
+| `i32`, `i64` | `i64` | `i64` holds every `i32` |
+| `i64`, `f64` | `i64 \| f64` | neither converts to the other exactly |
+| `i32`, `f32` | `i32 \| f32` | neither converts to the other exactly |
 | `f32`, `0.1` | `f32` | `f32` holds `0.1`'s nearest value ([T2.2](#t2-2)); it rounds as `let x: f32 = 0.1` does |
-| `i32`, `2.5` | `f64` | `2.5` keeps its default type, and `i32` converts to it ([T2.6](#t2-6)) |
-| `i32`, `3000000000` | `i64` | the literal keeps its default type, and `i32` converts to it |
-| `i64`, `2.5` | `i64 \| f64` | neither converts to the other exactly |
-| `f32`, `9000000000` | `i64 \| f32` | neither converts to the other exactly |
-
-A literal that does not fit keeps its default type ([T2.1](#t2-1), [T2.2](#t2-2)). A function's result is a typed
-value, so at a call through several functions a literal one of them returns does not adopt
-another's type: `[one, two]` with `one(a)` returning `a + 1` and `two(a)` returning `2.5` is
-called at `i32 | f64`.
+| `i32`, `2.5` | `f64` | `2.5` keeps its default type, and `i32` widens to it |
+| `f32`, `9000000000` | `i64 \| f32` | the literal keeps its default type, and neither converts exactly |
 
 **At a destination**, each arm is delivered to it on its own ([expressions.md §E13.2](expressions.md#e13-2)):
 
@@ -882,15 +887,6 @@ show(true, 3, 1.5, 7)
 ```
 
 ```vl
-function f(c: boolean, a: i32, b: f64): f64 {
-  const v = if c { a } else { b }
-  return v + 1
-}
-print(f(true, 1, 2.5)) // prints 2
-print(f(false, 1, 2.5)) // prints 3.5
-```
-
-```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
   return v // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
@@ -898,43 +894,18 @@ function f(c: boolean, a: i64, b: f64): f64 {
 ```
 
 ```vl
-function inc(a) { return a + 1 }
-function half(a) { return a / 2.0 }
-function g() {
-  const xs = [inc, half] // a call through xs is i32 | f64
-  print(xs[0](4) / 2) // prints 2
-  print(xs[1](4) / 2) // prints 1
+function which(c: boolean, a: i32, b: f64) {
+  const v: i32 | f64 = if c { a } else { b } // the annotation keeps both types
+  print(v is i32) // prints true
 }
-g()
+which(true, 3, 0.5)
 ```
 
-```vl
-function one(a) { return a + 1 }
-function two(_a) { return 2.5 }
-function g(a: i32) {
-  const xs = [one, two] // two's 2.5 is a typed f64 at the call, so one's result stays i32
-  const v = xs[0](a)
-  print(v is f64) // prints false
-  print(v / 2) // prints 2
-}
-g(4)
-```
+> Status: partial: typed numbers of different types keep their own types and join as a union, an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member (`f32 | f64`, not `f64`), and a call before a write into its set of a function with a wider result is refused.
 
-```vl
-function inc(a) { return a + 1 }
-function half(a) { return a / 2.0 }
-function g() {
-  const xs = [inc, half]
-  const r: i32 = xs[0](4) // refused: `r`: expected i32, got i32 | f64
-}
-```
-
-> Status: partial: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member (`f32 | f64`, not `f64`), and a call before a write into its set of a function with a wider result is refused.
-
-> Why: No annotation should be required. Two typed values each carry a type an annotation chose,
-> so they keep apart; a literal chose only its kind, so the join meets it as [expressions.md §E2.2](expressions.md#e2-2)
-> meets two operands, and `x ?? 0.5` divides as `x + 0.5` does. Every join form follows one rule,
-> so rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
+> Why: Two numbers that meet in a value convert as they do when they meet in an operator, so
+> `(if c { a } else { b }) / 2` divides as `(a + b) / 2` does. Every join form follows one rule, so rewriting `??` or a list literal
+> as the `if` it spells never changes what a program prints.
 
 <a id="t3-7"></a>**T3.7** A literal type, and a literal union of one base, admits exactly its base's
 operators, and the result has the base type. The exception is `==` and `!=` against a literal
