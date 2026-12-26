@@ -130,7 +130,7 @@ function around a cast stays small enough to be copied into its callers. A whole
 
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
 own functions and those it imports, whose first parameters are of kinds that share no value
-([M5.1](../../spec/modules.md#m5-1)). The parser names each of several in one module `name@Self`, and
+([M5.1a](../../spec/modules.md#m5-1a)). The parser names each of several in one module `name@Self`, and
 `Module.shared` lists them under the plain name. A name with both public and private ones is not
 built.
 
