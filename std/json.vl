@@ -22,7 +22,7 @@ export type Json = null | boolean | f64 | string | Json[] | Map<string, Json>
 // parsed "nonfinite", and to the value to put right for the rest and every error of `toJson`.
 export type JsonError = {
   at: i32,
-  kind: "syntax" | "duplicate" | "depth" | "nonfinite" | "mismatch" | "missing",
+  kind: "syntax" | "duplicate" | "depth" | "nonfinite" | "mismatch" | "missing" | "unknown",
   path: string,
   msg: string,
 }
@@ -33,6 +33,7 @@ type Problem = "syntax"
   | "nonfinite"
   | "mismatch"
   | "missing"
+  | "unknown"
 
 // Container nesting cap, in both directions. It turns a stack overflow — which
 // no program can handle — into an error a caller can read, and it is what a
@@ -382,6 +383,8 @@ type Scan = {
   sealed: boolean,
   names: string[][],
   hit: boolean,
+  // Whether a member that a record has no field for is an error.
+  strict: boolean,
 }
 
 // The byte at `i`, or -1 at end of input. Every read goes through this: an
@@ -924,7 +927,7 @@ function asResult(v: Json): Json | JsonError {
 }
 
 // A scan of `self` from its first value, with the error of a text that has none.
-function scanOf(self: string): Scan {
+function scanOf(self: string, strict: boolean): Scan {
   const p: Scan = {
     s: self,
     i: 0,
@@ -932,6 +935,7 @@ function scanOf(self: string): Scan {
     sealed: false,
     names: [],
     hit: false,
+    strict,
   }
   // The byte-order mark is the one input where the byte you see and the byte the
   // parser sees differ, so it is named rather than reported as a stray byte.
@@ -953,7 +957,7 @@ function ended(p: Scan) {
 // The `Json` `self` holds, or why it is not JSON — see the module header for
 // what the parser refuses. It never traps and never answers a partial tree.
 export function parseJson(self: string): Json | JsonError {
-  const p = scanOf(self)
+  const p = scanOf(self, false)
   if p.err != null { return p.err }
   const v = pValue(p, 0)
   ended(p)
@@ -1023,6 +1027,8 @@ function unfitFrom(p: Scan, lo: i32, want: string) {
     )
   }
 }
+
+const NO_FIELD = "the type has no field of this name"
 
 const A_LISTED = "one of the values that the type lists"
 
@@ -1366,8 +1372,13 @@ function readRecord<T>(p: Scan, depth: i32): T | null {
     }
     if !hit {
       if plain { k = readName(p) }
+      if p.err == null && p.strict {
+        raiseHere(p, lo, "unknown", NO_FIELD)
+        sealErr(p, ptrSeg(k))
+      }
+      if p.err != null { return null }
       const seen = extra ?? Set<string>()
-      if p.err == null && seen.has(k) { twice(p, lo) }
+      if seen.has(k) { twice(p, lo) }
       colon(p)
       if p.err != null { return null }
       seen.add(k)
@@ -1429,13 +1440,16 @@ function needsLiterals<T, L>(): boolean {
   }
 }
 
-// `self` read as a `T`, or the first error met: `fromJson<Config>(text)`. A key that `T` has no field
-// for is dropped, a missing one is `null` where the field takes it, and `8080.0` is an `i32`. `T` is
-// built of strings, numbers, booleans, `null`, literals, lists, string-keyed maps, records and
-// `Json`; a `new` type, a `Set`, a small integer and a union of records are refused.
-export function fromJson<T>(self: string): { value: T } | JsonError {
+// `self` read as a `T`, or the first error met: `fromJson<Config>(text)`. A key that `T` has no field for
+// is dropped, or an "unknown" error in "strict" mode; a missing one is `null` where the field takes it;
+// `8080.0` is an `i32`. `T` is built of strings, numbers, booleans, `null`, literals, lists, string-keyed
+// maps, records and `Json`; a `new` type, a `Set`, a small integer and a union of records are refused.
+export function fromJson<T>(
+  self: string,
+  mode: "lenient" | "strict" = "lenient",
+): { value: T } | JsonError {
   needsLiterals<T, "x">()
-  const p = scanOf(self)
+  const p = scanOf(self, mode == "strict")
   if p.err != null { return p.err }
   const v = read<T>(p, 0)
   ended(p)
@@ -1448,8 +1462,8 @@ const LOST = "internal error in std:json: a value was lost; please report"
 
 // ── a parsed value to a value of the caller's type ───────────────────────────
 
-// Where a conversion stopped: its error, or null.
-type Fit = { err: JsonError | null }
+// A conversion: where it stopped, or null, and whether a member without a field is an error.
+type Fit = { err: JsonError | null, strict: boolean }
 
 function kindOf(j: Json): string {
   if j is null { return "null" }
@@ -1581,6 +1595,16 @@ function fitRecord<T>(w: Fit, j: Json, depth: i32): T | null {
   }
   if isTooDeep(w, depth) { return null }
   let r: T
+  if w.strict {
+    for k in j {
+      let known = false
+      for field f: F in T { known = known || k == f.name }
+      if !known {
+        w.err = jsonErr(0, "unknown", "/" + ptrSeg(k), NO_FIELD)
+        return null
+      }
+    }
+  }
   for field f: F in T {
     const x = j[f.name] ?? null
     const none = nothing<F>()
@@ -1624,15 +1648,16 @@ function fit<T>(w: Fit, j: Json, depth: i32): T | null {
   }
 }
 
-// `self` read as a `T` by the rules of `fromJson`: `parseJson(t).fromJsonValue<Config>()`. It hands
+// `self` read as a `T` by the rules and modes of `fromJson`: `parseJson(t).fromJsonValue<Config>()`. It hands
 // on a `JsonError`; `at` makes that `null`, so test for one before `at`. An `i64` past 2^53 - 1 is
 // refused, since parsing may have rounded it. A part read as `Json` is shared with `self`, not copied.
 export function fromJsonValue<T>(
   self: Json | JsonError,
+  mode: "lenient" | "strict" = "lenient",
 ): { value: T } | JsonError {
   needsLiterals<T, "x">()
   if self is JsonError { return self }
-  const w: Fit = { err: null }
+  const w: Fit = { err: null, strict: mode == "strict" }
   const v = fit<T>(w, self, 0)
   if w.err != null { return w.err }
   if v is T { return { value: v } }

@@ -1,7 +1,8 @@
 // The new core's door: the modules of a program in, its file or what is wrong with it out.
 
+import { isInnerName } from "./bytes_io"
 import { savedWalks, tookWrongly } from "./reuse"
-import { Run, newWalk } from "./values"
+import { Run } from "./values"
 import { Walked, newRun, statementAt, walkProgram } from "./module"
 import {
   Instance,
@@ -10,12 +11,10 @@ import {
   Saved,
   Source,
   Wrong,
-  asideOf,
   newFacts,
   nothingSaved,
 } from "./record"
 import { NEVER, Types, UNKNOWN, newTypes, typeAt } from "./table"
-import { functionOf } from "./tops"
 import { aroundAll } from "./around"
 import { sentence, writtenFunc } from "./place_words"
 import { showType } from "./shapes"
@@ -112,6 +111,38 @@ function noFile(
   }
 }
 
+// The function that a type of the build before calls `name`, or -1: its module, and its name there or, for one inside
+// another, its place (`functions.vl:localFunction`).
+function declaredBy(run: Run, name: string): i32 {
+  const to = name.indexOf("#")
+  const m = if to < 0 { null } else { run.modules[name.slice(0, to)] }
+  if m == null { return -1 }
+  const own = name.slice(to + 1, name.length)
+  if !isInnerName(name) {
+    const top = m.tops[own] ?? -1
+    const d = if top < 0 { null } else { nodeAt(top) }
+    // A lambda goes by the `const` that holds it.
+    return if d is LetDecl { d.letInit } else { top }
+  }
+  // Its place is after the last "/name@", before the types it is made with.
+  let rest = own.slice(own.indexOf("/"), own.length)
+  let at = -1
+  while rest.length > 0 && rest[0] == '/' && rest.includes("@") {
+    rest = rest.slice(rest.indexOf("@") + 1, rest.length)
+    let k = 0
+    at = 0
+    while k < rest.length && rest[k] >= '0' && rest[k] <= '9' {
+      at = at * 10 + (rest[k] - '0')
+      k += 1
+    }
+    rest = rest.slice(k, rest.length)
+  }
+  // One of another module has the module's name behind the place.
+  if at < 0 || rest.length > 0 && rest[0] == '@' { return -1 }
+  const ix = m.span.node + at
+  return if ix > m.root || !(nodeAt(ix) is FuncDecl) { -1 } else { ix }
+}
+
 function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
   if faults.length == 0 { return [] }
   const ts = run.ts
@@ -135,16 +166,17 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
         .concat(had.filter((x) => x > text))
     }
   }
-  const asker = newWalk(run, asideOf(run.modules.values()[0]))
   ts.knownText = (t) => {
-    const f = functionOf(asker, t)
-    if f == null { return "function" }
-    const all = gives[f.node] ?? []
+    const name = typeAt(ts, t).name
+    const f = run.funcs[name]
+    const at = if f == null { declaredBy(run, name) } else { f.node }
+    if at < 0 { return "function" }
+    const all = gives[at] ?? []
     const text = writtenFunc(
-      f.node,
+      at,
       if all.length == 0 { "_" } else { all.join(" or ") },
     )
-    ts.written[typeAt(ts, t).name] = text
+    ts.written[name] = text
     return text
   }
   // What each name means, in the modules that a sentence reads.
@@ -196,6 +228,7 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
 function isFreeIn(m: Module, ix: i32, name: string): boolean {
   const x = m.imports[name]
   if x != null && !startsWith(x.key, "std:") { return false }
+  if m.names.decls.has(name) || m.hosts.has(name) { return false }
   if ix < 0 { return true }
   const n = nodeAt(ix)
   const own = match n {
