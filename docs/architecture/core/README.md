@@ -35,6 +35,7 @@ don't change when another module does.
 | `syntax.vl` | what is wrong with a number or an `extern` whatever its type | `compiler/core/syntax.vl:wrongNumbers`, `compiler/core/syntax.vl:wrongExterns` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
 | `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
+| `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
@@ -231,7 +232,7 @@ and the start function fills them from one data segment before it runs any modul
 ## How it is checked
 
 - `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
-  program declares. The gate rows `both cores`, one for each third of them, hold
+  program declares. The gate rows `both cores`, one for each quarter of them, hold
   `scripts/both-cores/right.txt`.
 - `scripts/new-core-fixpoint.vl` has the core build the compiler with both cores, and that compiler build
   itself: the two are the same bytes. With `--programs` it builds every program with that compiler and with the one
