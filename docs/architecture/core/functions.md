@@ -188,7 +188,7 @@ them, and a write of another is refused.
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
-So does a call of a parameter of an exported function (`calls.vl:isHanded`).
+So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`).
 
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
@@ -223,8 +223,8 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
 - A function put into an export's list whose own functions are written with several types.
-- What a call of a function handed in ends, where an exported function hands it on to one of the module's own whose
-  parameter has no type written.
+- N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
+  test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
   stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
   writes (`own_records.vl`).
