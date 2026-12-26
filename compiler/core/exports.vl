@@ -5,14 +5,15 @@ import { reachedFrom } from "./place"
 import { FuncDecl, LetDecl, Param, nodeAt } from "../ast"
 import { every, findIndex, mapIndexed } from "std:array"
 import { Answer, Instance, Known, Module, instanceOf, startOf } from "./record"
-import { signatureAt } from "./generics"
+import { boundBy, signatureAt, unbounded } from "./generics"
 import { settle } from "./solve"
 import { holdsUnsaid, unsaidOf } from "./fits"
 import { BOOL } from "./table"
-import { shapeOf } from "./shapes"
+import { hasPart, shapeOf } from "./shapes"
 import { answerOf } from "./tops"
+import { ovOf } from "../ir"
 import { heldAt, varies } from "./types"
-import { Run, Walk, funcAt, isNum, newWalk } from "./values"
+import { Run, Walk, funcAt, isNum, newWalk, plain } from "./values"
 import { faultAt } from "./asked"
 import { plainly } from "./costs"
 
@@ -98,6 +99,65 @@ function toldByBody(run: Run, a: Answer, params: i32[], result: i32): i32[] {
   return if again == null || again.params.some((t) => holdsUnsaid(run.ts, t)) { [] } else { again.params }
 }
 
+// The types that function `a` has for the host where its body says them: those of its parameters, and what its type
+// parameters are bound to by them (T9.5). Null where it doesn't, or where a type parameter has a bound.
+function boundByBody(
+  run: Run,
+  w: Walk,
+  a: Answer,
+): { params: i32[], args: i32[] } | null {
+  const s = a.sig
+  const h = if s == null { null } else { s.holes }
+  if s == null { return null }
+  if h == null {
+    const told = toldByBody(run, a, s.params, s.result)
+    return if told.length == 0 { null } else { { params: told, args: [] } }
+  }
+  if unbounded(a.node, h.types).length < h.types.length { return null }
+  // One that no parameter names has nothing to say its type.
+  if !h.types.every(
+      (t) => s.params.some((p) => p >= 0 && hasPart(run.ts, p, [t])),
+    ) {
+    return null
+  }
+  const none = h.types.map((_t) => unsaidOf(run.ts))
+  const at = signatureAt(w, a, none, a.node)
+  if at == null { return null }
+  const own = at.params.map((t) => if t < 0 { unsaidOf(run.ts) } else { t })
+  const i = instanceOf(
+    run.ts,
+    run.all,
+    a.home,
+    a.name,
+    a.node,
+    own,
+    none,
+    at.result,
+    -1,
+    false,
+  )
+  settle(run.solve, i, null, run.walk)
+  const types = own.mapIndexed(
+    (t, k) => if holdsUnsaid(run.ts, t) && i.uses[k].first >= 0 { i.uses[k].first } else { t },
+  )
+  if types.some((t) => holdsUnsaid(run.ts, t)) { return null }
+  const args = boundBy(
+    w,
+    a,
+    h,
+    s,
+    types.map((t) => plain(t, ovOf(-1))),
+    a.node,
+    -1,
+  )
+  const said = if args == null { null } else { signatureAt(w, a, args, a.node) }
+  if args == null || said == null { return null }
+  const params = said.params.mapIndexed(
+    (t, k) => if t < 0 { types[k] } else { t },
+  )
+  return { params, args }
+}
+
 // Notes each of `params` of function `a` that its body gave the type it has in `told`.
 function findsInferred(a: Answer, params: i32[], told: i32[]) {
   const d = funcAt(a.node)
@@ -133,8 +193,8 @@ function exportedAt(
     const first = reachedFrom(run, roots).find(
       (i) => i.decl == a.node && i.stands == null,
     )
-    const told = if first == null && s.holes == null { toldByBody(run, a, params, s.result) } else { [] }
-    if first == null && told.length == 0 {
+    const told = if first == null { boundByBody(run, w, a) } else { null }
+    if first == null && told == null {
       const d = if a.node < 0 { null } else { nodeAt(a.node) }
       const open = params.findIndex((t) => t < 0)
       a.home.faults.push(
@@ -150,9 +210,9 @@ function exportedAt(
       )
       return null
     }
-    if first == null { findsInferred(a, params, told) }
-    params = if first == null { told } else { first.params }
-    args = if first == null { [] } else { first.args }
+    if told != null { findsInferred(a, params, told.params) }
+    params = told?.params ?? first?.params ?? params
+    args = told?.args ?? first?.args ?? args
   }
   const result = if s.holes == null { s.result } else { signatureAt(w, a, args, a.node)?.result ?? -1 }
   // A record goes to the host and back as one in a slot does, whatever else it holds.

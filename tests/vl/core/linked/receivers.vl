@@ -1,0 +1,319 @@
+// Which function a method call means by its receiver (`compiler/core/overloads.vl`, E11.6), and what a call binds a
+// type parameter to where the body has a say in it (`compiler/core/calls.vl`, T9.5).
+
+import { IoError, writeFile } from "std:fs"
+import { expect, fail, it } from "std:test"
+import { P } from "../../../../compiler/ast"
+import { Answer, compileCore } from "../../../../compiler/core/program"
+import { vlRun } from "../../support/fmtcli"
+import { scratchDir } from "../../support/harness"
+import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
+
+function compiled(texts: Text[]): Answer {
+  forgetTexts()
+  const sources = sourcesOf(texts)
+  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
+  return compileCore(sources, null, false)
+}
+
+function main(src: string[]): Text[] {
+  return [{ key: "main", src: src.join("\n"), uses: [] }]
+}
+
+// What the program prints, a line each, after a check that nothing is wrong in it.
+function prints(name: string, texts: Text[]): string {
+  const a = compiled(texts)
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = scratchDir("core-receivers-" + name) + "/m.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  const r = vlRun(["run", f], null, [])
+  return (r.out + r.err).trim().replaceAll("\n", " ")
+}
+
+function wrong(src: string[]): string {
+  return compiled(main(src)).wrong.map((w) => w.text).join("; ")
+}
+
+const RECORDS = [
+  "type P = { x: i32 }",
+  "type R = { y: i32 }",
+  "type Q = { x: i32, y: i32 }",
+  "const q: Q = { x: 1, y: 2 }",
+]
+
+it("calls a method on whatever the function takes", () => {
+  expect(
+    prints(
+      "takes",
+      main(
+        RECORDS.concat(
+          [
+            "type F = (a: i32) => i32",
+            "type W = { v: f64 }",
+            "function show(self: P): string { return \"P\" }",
+            "function run(self: F): i32 { return self(3) }",
+            "function half(self: W): f64 { return self.v / 2 }",
+            "function + (self: P, o: P): i32 { return self.x + o.x }",
+            "function each<T: { show(): string }>(v: T): string { return v.show() }",
+            "print(q.show())",
+            "print(each(q))",
+            "print(q + q)",
+            "print(((a: i32) => a + 1).run())",
+            "const one = { v: 1 }",
+            "print(one.half())",
+          ],
+        ),
+      ),
+    ),
+  ).toEqual(
+    "P P 2 4 0.5",
+  )
+})
+
+it("takes the function for the receiver's own type where several fit", () => {
+  const p = "function show(self: P): string { return \"P\" }"
+  const own = "function show(self: Q): string { return \"Q\" }"
+  for two in [[p, own], [own, p]] {
+    expect(prints("own", main(RECORDS.concat(two).concat(["print(q.show())"])))).toEqual(
+      "Q",
+    )
+  }
+})
+
+it(
+  "takes what an old value fits before what a new one would be built at",
+  () => {
+    const src = [
+      "type N = new { x: i32 }",
+      "function show(self: P): string { return \"P\" }",
+      "function show(self: N): string { return \"N\" }",
+      "function a(v) { print(v.show()) }",
+      "function b<T>(v: T) { print(v.show()) }",
+      "const o: { x: i32 } = { x: 5 }",
+      "a(o)",
+      "b(o)",
+    ]
+    expect(prints("old", main(RECORDS.concat(src)))).toEqual("P P")
+  },
+)
+
+it("knows the receiver's own type where a test or a closure reads it", () => {
+  const rest = [
+    "function show(self: P): string { return \"P\" }",
+    "function show(self: Q): string { return \"Q\" }",
+    "const k = () => { print(q.show()) }",
+    "k()",
+    "const m: Q | null = [q][0]",
+    "if m != null { print(m.show()) }",
+  ]
+  expect(prints("known", main(RECORDS.concat(rest)))).toEqual("Q Q")
+})
+
+it(
+  "refuses a call where no function is for the receiver's own type and several fit",
+  () => {
+    const two = [
+      "function show(self: P): string { return \"P\" }",
+      "function show(self: R): string { return \"R\" }",
+    ]
+    const says = " matches more than one of `self: P` and `self: R` — give the value one of these types first, or rename one of the functions"
+    expect(wrong(RECORDS.concat(two).concat(["print(q.show())"]))).toEqual(
+      "`.show(…)` on Q" + says,
+    )
+    expect(
+      wrong(
+        RECORDS.concat(two).concat(["const n = { x: 1, y: 2 }", "print(n.show())"]),
+      ),
+    ).toEqual(
+      "`.show(…)` on {x: i32, y: i32}" + says,
+    )
+  },
+)
+
+it("takes a function in scope before one beside the receiver's type", () => {
+  const lib = [
+    "export type Q = { x: i32, y: i32 }",
+    "export function show(self: Q): string { return \"Q\" }",
+  ].join(
+    "\n",
+  )
+  const src = [
+    "import { Q } from \"./lib\"",
+    "type P = { x: i32 }",
+    "function show(self: P): string { return \"P\" }",
+    "const q: Q = { x: 1, y: 2 }",
+    "print(q.show())",
+    "print(show(q))",
+  ].join(
+    "\n",
+  )
+  expect(
+    prints(
+      "scope",
+      [
+        { key: "lib", src: lib, uses: [] },
+        { key: "main", src, uses: [use("Q", "lib")] },
+      ],
+    ),
+  ).toEqual(
+    "P P",
+  )
+})
+
+it("refuses a function of the receiver's kind that doesn't take it", () => {
+  expect(
+    wrong(
+      [
+        "function slice(self: i32[] | string, a: i32): i32 { return a }",
+        "print([\"a\"].slice(1))",
+      ],
+    ),
+  ).toEqual(
+    "expected i32[] | string, got string[]",
+  )
+  expect(
+    wrong(
+      RECORDS.concat(
+        [
+          "function show(self: Q) {}",
+          "const p: P = { x: 1 }",
+          "p.show()",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "no method 'show' for P — the function `show` takes `self: Q`",
+  )
+})
+
+// What a call of `f(x)` with a body that takes `x` to each of `places` prints, `x` with each of `types`.
+function alike(
+  name: string,
+  places: string[],
+  call: string,
+  shown: string,
+): string[] {
+  return ["(x)", "<T>(x: T)"].map(
+    (head) => prints(
+      name,
+      main(
+        ["type W = { v: f64 }", "function f\{head} {"]
+          .concat(places.mapIndexed((p, k) => "  const p\{k}: \{p} = x"))
+          .concat(["  print(\{shown})", "}", call]),
+      ),
+    ),
+  )
+}
+
+it(
+  "gives a new argument its type from the body with and without a type parameter",
+  () => {
+    expect(alike("whole", ["i64"], "f(2147483647)", "x + 1")).toEqual(
+      ["2147483648", "2147483648"],
+    )
+    expect(alike("null", ["i64 | null"], "f(2147483647)", "x + 1")).toEqual(
+      ["2147483648", "2147483648"],
+    )
+    expect(alike("needs", ["i64", "i32"], "f(2147483647)", "x + 1")).toEqual(
+      ["-2147483648", "-2147483648"],
+    )
+    expect(alike("record", ["W"], "f({ v: 3 })", "x.v / 2")).toEqual(
+      ["1.5", "1.5"],
+    )
+    expect(alike("list", ["f64[]"], "f([3])", "x[0] / 2")).toEqual(
+      ["1.5", "1.5"],
+    )
+  },
+)
+
+it("binds a type parameter that two arguments share to what both go in", () => {
+  expect(
+    prints(
+      "shared",
+      main(
+        [
+          "function f<T>(x: T, y: T): T {",
+          "  const w: i64 = x",
+          "  return y + 1",
+          "}",
+          "const n: i32 = 2147483647",
+          "print(f(1, n))",
+          "print(f(n, 1))",
+          "print(f<i32>(1, 2147483647))",
+          "function first<T>(xs: T[], y: { v: T }): T {",
+          "  const w: f64[] = xs",
+          "  return y.v",
+          "}",
+          "print(first([1], { v: 3 }) / 2)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "2147483648 2 -2147483648 1.5",
+  )
+})
+
+it("keeps only what decides an `i32` result an `i32`", () => {
+  expect(
+    prints(
+      "result",
+      main(
+        [
+          "function f<T, U>(a: T, b: U): T {",
+          "  const x: i64 = a",
+          "  const y: i64 = b",
+          "  print(b + 1)",
+          "  return a",
+          "}",
+          "const z: i32 = f(8, 2147483647)",
+          "print(z)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "2147483648 8",
+  )
+})
+
+it("leaves a value that is not new at its own type", () => {
+  const f = [
+    "type W = { v: f64 }",
+    "function f<T>(x: T): f64 {",
+    "  const w: W = x",
+    "  return w.v",
+    "}",
+    "const old: { v: i32 } = { v: 1 }",
+  ]
+  expect(wrong(f.concat(["print(f(old))"])).includes("got {v: i32}")).toEqual(
+    true,
+  )
+  expect(
+    wrong(f.concat(["print(f<{ v: i32 }>({ v: 1 }))"])).includes("got {v: i32}"),
+  ).toEqual(
+    true,
+  )
+})
+
+it(
+  "takes the types of an exported function that nothing calls from its body",
+  () => {
+    const body = "{\n  const w: i64 = x\n  return x\n}"
+    expect(wrong(["export function f<T>(x: T): T " + body])).toEqual("")
+    expect(
+      wrong(["export function f<T>(x: T): T { return x }"]).includes(
+        "is generic over `T`",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      wrong(
+        ["export function f<T>() {", "  const xs: T[] = []", "  return xs", "}"],
+      ).includes(
+        "is generic over `T`",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)
