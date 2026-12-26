@@ -66,6 +66,7 @@ import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
+  LENT,
   Run,
   Value,
   Walk,
@@ -284,7 +285,10 @@ export function isPut(w: Walk, at: i32): boolean {
 
 // When a write or a call last ended what is known of parts named `name`, or -1.
 function endedAt(w: Walk, name: string): i32 {
-  if w.i.leans.length > 0 { w.i.relied.add(name) }
+  if w.i.leans.length > 0 {
+    w.i.relied.add(name)
+    w.i.relied.add(LENT)
+  }
   catchUp(w)
   return w.ended[name] ?? -1
 }
@@ -366,33 +370,33 @@ function partless(w: Walk, t: i32): boolean {
 }
 
 // Notes a call that ran: it writes `names`, what its function does, or anything where nothing says.
-// `unread` is whether nothing says because the walk reads the function's body later, or doesn't know which
-// function runs. `by` is the function's key where there are names.
-export function bumpCall(
-  w: Walk,
-  names: string[] | null,
-  by: string,
-  unread: boolean = false,
-) {
+// `by` is the function's key where there are names.
+export function bumpCall(w: Walk, names: string[] | null, by: string) {
   if names == null {
-    bump(w, "()", if unread { NO_PART } else { CALLED })
+    bump(w, "()", CALLED)
     return
   }
   if names.length == 0 { return }
+  if w.run.lent.length > 0 && names.includes(LENT) {
+    for f in w.known {
+      if f.ends && stands(w, f) { lend(w, f.steps, w.b.node) }
+    }
+  }
   w.tick += 1
   const had = w.wroteBy[by]
   if had != null && had.many == names.length {
     had.tick = w.tick
   } else {
     const isPart = (name: string) => startsWith(name, "[") || name == "()"
+    const said = names.filter((name) => name != LENT)
     for name in names { w.wrote[name] = true }
     w.wroteBy[by] = {
       names,
       many: names.length,
       tick: w.tick,
       seen: 0,
-      part: names.some(isPart),
-      other: !names.every(isPart),
+      part: said.some(isPart),
+      other: !said.every(isPart),
     }
   }
   w.behind = true
@@ -400,6 +404,10 @@ export function bumpCall(
   if l != null && l.part { w.parted.push([w.tick, CALLED]) }
   if l != null && l.other { w.parted.push([w.tick, -1]) }
 }
+
+// Notes a call of a value that may be any function: it counts as one that writes anything, though the language asks
+// that of no write.
+export function bumpUnknown(w: Walk) { bump(w, "()", NO_PART) }
 
 // Has `Walk.ended` say what the calls so far wrote. A function of a large program may write hundreds of
 // names, and most walks know nothing that a call could end.
@@ -416,6 +424,14 @@ export function catchUp(w: Walk) {
   }
 }
 
+// Notes that what a test showed by looking at `steps` is taken to hold, at `node`, past a call through a slot which a
+// module above may put functions into: the program is asked what those write.
+function lend(w: Walk, steps: string[], node: i32) {
+  for s in steps {
+    if !w.lends.has(s) { w.lends[s] = node }
+  }
+}
+
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
 export function endsOf(w: Walk, had: string[]): string[] {
   taken(w)
@@ -423,11 +439,9 @@ export function endsOf(w: Walk, had: string[]): string[] {
   for name in had { known[name] = true }
   const out = had.slice(0, had.length)
   for name in w.wrote {
-    // A caller knows no index of a callee apart.
-    const says = if startsWith(name, AT) { "[at]" } else { name }
-    if !known.has(says) {
-      known[says] = true
-      out.push(says)
+    if !known.has(name) {
+      known[name] = true
+      out.push(name)
     }
   }
   return out
@@ -983,6 +997,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
+  if ended(LENT) { lend(w, looked, w.b.node) }
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -995,6 +1010,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
+  if ended(LENT) { lend(w, looked, node) }
   if looked.some(ended) || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
   }
@@ -1087,6 +1103,7 @@ export function partHolds(
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
+  if since(LENT) { lend(w, p.steps, node) }
   w.known.push(
     {
       slot: p.b.slot,

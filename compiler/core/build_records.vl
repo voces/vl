@@ -162,6 +162,7 @@ function maybeMade(w: Walk, p: Building): boolean {
 function isMade(p: Building): Opnd { return ovOf(p.made) }
 
 function madeRecord(w: Walk, b: Binding): Opnd {
+  if b.common >= 0 { return readOf(w, b, w.b.node).op }
   return if b.cell == "" { ovOf(b.slot) } else { readGlobal(w.b, b.cell, b.ty) }
 }
 
@@ -347,13 +348,36 @@ export function finished(w: Walk, n: ShapeForm, node: i32): Value {
   w.unset = w.unset.concat([p.made])
   const record = () => heldAs(w, madeRecord(w, b), b.ty, ty)
   if whole { return plain(ty, record()) }
-  if b.cell != "" {
+  if b.cell != "" || b.common >= 0 {
     return unbuilt(w, node, "`finish` of a record that functions share")
   }
-  let from = (): Opnd => heldAs(w, newOf(w, b, p, node), knownAs(w.ts, b.ty), ty)
-  for has in p.has {
-    const yes = from
-    from = () => choice(w, ty, ovOf(has), yes, () => heldAs(w, imm(NULL, 0), NULL, ty))
-  }
-  return plain(ty, choice(w, ty, isMade(p), record, from))
+  const fresh = () => heldAs(w, newOf(w, b, p, node), knownAs(w.ts, b.ty), ty)
+  return plain(
+    ty,
+    choice(
+      w,
+      ty,
+      isMade(p),
+      record,
+      () => whereAll(w, p.has, p.has.length, ty, fresh),
+    ),
+  )
+}
+
+// What `made` writes, of type `ty`, or null where one of the first `n` variables of `has` is false.
+function whereAll(
+  w: Walk,
+  has: i32[],
+  n: i32,
+  ty: i32,
+  made: () => Opnd,
+): Opnd {
+  if n == 0 { return made() }
+  return choice(
+    w,
+    ty,
+    ovOf(has[n - 1]),
+    () => whereAll(w, has, n - 1, ty, made),
+    () => heldAs(w, imm(NULL, 0), NULL, ty),
+  )
 }
