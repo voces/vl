@@ -121,7 +121,7 @@ or a map (`code.vl:changing`, `taken`): a store at any other index, a statement 
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
 effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
 already. Nor is a new list or a `print`. A call is no such statement: it counts as its function's writes, and a store at a written key
-in the function is "[at]" to its caller (`endsOf`), which knows no index of a callee apart. No
+in the function is one at that key to its caller (`endsOf`): the key's name is its value, the same in every function. No
 element is followed into a loop. What a `for` goes over and the bounds of a range are read before the first turn, so
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
 turn (`stmts.vl:listWalk`).
@@ -207,7 +207,7 @@ print, or their refusal.
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
   only: not a `let` that nothing assigns, a record that a call or an `if` gives, a list, or the record inside
-  `{ a: { f: 4 } }`. A block that gives a value (`exprs.vl:armOf`) notes none.
+  `{ a: { f: 4 } }`.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call that the
   walk reads later whose function does write the part. Inside a function made under a test, the
