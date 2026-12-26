@@ -1,11 +1,10 @@
 // Calls: which function, at which types, and what the call gives.
 
 import { callOneOf } from "./sets"
-import { callThrough } from "./stands"
+import { callThrough, lambdaStays } from "./stands"
 import { Asked, AskedTakers, PAST_TEST } from "./asked"
 import { Made, madeAt } from "./made"
 import {
-  Opens,
   anyOpen,
   given,
   isOpen,
@@ -16,7 +15,7 @@ import {
   resultAt,
   toldBy,
 } from "./opens"
-import { funcAt, functionsIn, holdsFunc, kindOf } from "./fits"
+import { funcAt, functionsIn, holdsFunc, isKnown, kindOf, ownOf } from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -116,6 +115,7 @@ import {
   UNKNOWN,
   VOID,
 } from "./table"
+import { seenAs } from "./types"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
 import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
 import { calledLocal, passedTo } from "./functions"
@@ -162,8 +162,8 @@ import { eachWay, literalOf } from "./unions"
 import {
   asKnown,
   bumpCall,
+  bumpUnknown,
   handedKnown,
-  hasParts,
   mayWrite,
   sawAny,
   sawCallee,
@@ -234,7 +234,7 @@ function texted(
   const a = if isGone(v.ty) { null } else { rendererOf(w, v.ty) }
   const s = a?.sig ?? null
   if a == null || s == null { return null }
-  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
+  const ended: Ended = { names: null, by: "" }
   const got = run(
     w,
     a,
@@ -304,7 +304,7 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   if via != null {
     sawAny(w, node)
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
-    bumpCall(w, null, "", true)
+    throughEnded(w, f)
     return v
   }
   const b = f.read
@@ -507,7 +507,7 @@ export function callTo(
   if a.means == "machine" {
     return numberOp(w, a.name, n, first, firstAt, node)
   }
-  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
+  const ended: Ended = { names: null, by: "" }
   const v = ran(w, a, n, first, firstAt, node, from, want, ended)
   callEnded(w, ended)
   return v
@@ -661,7 +661,7 @@ export function callValue(
       vs.map((_v) => w.b.at.length),
       node,
     )
-    bumpCall(w, null, "", true)
+    throughEnded(w, f)
     return v
   }
   const all = functionsIn(w.ts, f.ty)
@@ -677,7 +677,7 @@ export function callValue(
     sawAny(w, node)
     return numberOver(w, a.name, nodes, vs, marks, node)
   }
-  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
+  const ended: Ended = { names: null, by: "" }
   const v = run(
     w,
     a,
@@ -708,7 +708,7 @@ export function callAgain(
   const held = takenInto(w, node)
   const before = standingFor(w, a)
   const marks = vs.map((_v) => w.b.at.length)
-  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
+  const ended: Ended = { names: null, by: "" }
   const v = run(
     w,
     a,
@@ -734,26 +734,14 @@ type Given = { nodes: i32[], vs: Value[], marks: i32[], rest: i32[] }
 type Ended = {
   names: string[] | null,
   by: string,
-  unread: boolean,
-  handed: i32[],
 }
 
 // Ends the facts that a call may have made untrue, once it has run.
-function callEnded(w: Walk, ended: Ended) {
-  bumpCall(w, ended.names, ended.by, ended.unread)
-  // A function that is read later may write the parts of whatever it is handed.
-  for t in ended.handed {
-    if listNode(w, t) != null { mayWrite(w, elementOf(w.ts, t)) }
-    else if hasParts(w, t) { mayWrite(w, -1) }
-  }
-}
+function callEnded(w: Walk, ended: Ended) { bumpCall(w, ended.names, ended.by) }
 
-// Whether a call of `i` reads what its walk finds.
-export function isRead(opens: Opens, i: Instance): boolean {
-  return i.open
-    || i.asked >= 0
-    || i.args.length == 0
-    || i.params.some((p) => isOpen(opens, p))
+// The same for a call of `f` through a function type: a known function there has counted what it writes.
+function throughEnded(w: Walk, f: Value) {
+  if !isKnown(w.ts, ownOf(w.ts, f.ty)) { bumpUnknown(w) }
 }
 
 // The call of `a`, of signature `sig`, at `node`, whose callee is written at `callee`. `ended` is told
@@ -773,6 +761,8 @@ function run(
   const nodes = g.nodes.slice(0, g.nodes.length)
   const vs = g.vs.slice(0, g.vs.length)
   const marks = g.marks.slice(0, g.marks.length)
+  // One that asks for no instance runs nothing: another round may, and what it writes then is added.
+  ended.names = []
   let s = sig
   let types_ = args
   sawCallee(w, node, a.home, a.node, g.nodes)
@@ -811,8 +801,8 @@ function run(
     return if s.result < 0 || hasHole(w.ts, s, s.result) { noValue() } else { nothing(w, s.result) }
   }
   if a.means == "extern" {
-    // A host function that calls nothing of the program back writes nothing of it (S3.2).
-    if !hostMayCallBack(a.name) { ended.names = [] }
+    // One that calls nothing of the program back writes nothing of it (S3.2).
+    if hostMayCallBack(a.name) { ended.names = null }
     const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
     return externCall(w, a.name, s, given, node)
   }
@@ -944,10 +934,11 @@ function run(
     if h == null { return askAt(types, -1) }
     return askAt(
       types.mapIndexed(
-        (t, k) => if holed[k] { placed(
+        (t, k) => if holed[k] { placedArgument(
           w,
           plain(if next == null { vs[k].ty } else { t }, vs[k].op),
           now.s.params[k],
+          nodes[k],
         ) } else { t },
       ),
       -1,
@@ -973,17 +964,19 @@ function run(
     marks,
   )
   w.b.node = node
-  // The callee is walked first where its result is read of it, and so is one without type
-  // parameters, of which the call reads what it writes.
-  let walked = isRead(w.opens, i) || h == null
-  if walked { settle(w.run.solve, i, w.i, w.run.walk) }
+  // The callee is walked first: the call reads its result and what it writes.
+  settle(w.run.solve, i, w.i, w.run.walk)
   // What the walk of the callee said of a part that belongs to this one is news here.
   if now.args.some(
       (t) => isOwnOpen(w.opens, t) && !isOpen(w.opens, given(w.opens, t)),
     ) {
     w.again = true
   }
-  const unbound = unboundIn(w, h, i, node)
+  // A type parameter that only the body binds is no fault where the call reads nothing that has it.
+  const isRead = i.open
+    || i.asked >= 0
+    || i.params.some((p) => isOpen(w.opens, p))
+  const unbound = if isRead { unboundIn(w, h, i, node) } else { "" }
   if unbound != "" {
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
@@ -1023,7 +1016,6 @@ function run(
   if ty != i.result && !same(w.ts, given(w.opens, ty), i.result) {
     i = askAt(i.params, ty) ?? i
     settle(w.run.solve, i, w.i, w.run.walk)
-    walked = true
     toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
 
     ty = namedAs(w.opens, i.result, ty)
@@ -1031,14 +1023,9 @@ function run(
   noteRises(w)
   w.calls.push({ node, key: i.key, args: nodes })
   event(w, "call", i.key, node)
-  if walked {
-    ended.names = i.ends
-    ended.by = i.key
-    if i.at != SETTLED { w.i.leans.push({ to: i, had: i.ends.length }) }
-  } else {
-    ended.unread = true
-    ended.handed = types
-  }
+  ended.names = i.ends
+  ended.by = i.key
+  if i.at != SETTLED { w.i.leans.push({ to: i, had: i.ends.length }) }
   if told != null && callee >= 0 { told.calls[callee] = i.key }
   const r = call(
     w.b,
@@ -1194,6 +1181,16 @@ function isTaken(w: Walk, v: Value, p: i32): boolean {
     || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
+// The type that a parameter written at `p` has for `v`, out of argument `node`. A lambda written there takes its
+// parameter types from it, and nothing else has that lambda: the parameter knows it by itself.
+function placedArgument(w: Walk, v: Value, p: i32, node: i32): i32 {
+  const own = if nodeAt(bare(node)) is FuncDecl && funcAt(w.ts, v.ty) == null { ownOf(w.ts, v.ty) } else { -1 }
+  return if own >= 0
+    && funcAt(w.ts, p) != null
+    && isKnown(w.ts, own)
+    && lambdaStays(w, own, p) { seenAs(w.ts, own, p) } else { placed(w, v, p) }
+}
+
 // The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
 // except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
 function chosen(
@@ -1208,7 +1205,9 @@ function chosen(
   const types: i32[] = []
   const told: boolean[] = []
   for p, k in params {
-    types.push(if p < 0 { vs[k].ty } else { placed(w, vs[k], p) })
+    types.push(
+      if p < 0 { vs[k].ty } else { placedArgument(w, vs[k], p, nodes[k]) },
+    )
     told.push(
       loose[k]
         && (vs[k].made != null

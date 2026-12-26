@@ -80,8 +80,10 @@ A call counts as the writes of its function. A walk keeps the field names that i
 (`Walk.wrote`) and the variables that functions share, each under the name of its declaration
 (`apartName`), with "()" where it called a host function that may call the program back (`hostMayCallBack`; the host's clocks and entropy write nothing) or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
 walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
-they become the caller's own: the names of a function hold those of all that it calls. One with
-type parameters and a written result type is walked later, and its call counts as "()". A caller reads
+they become the caller's own: the names of a function hold those of all that it calls. The names only grow from
+round to round, so a call that asks for no function yet, because an argument has no type in this round,
+counts none. A call through a function type counts as "()" where the value's type doesn't say which
+function it is (`throughEnded`). A caller reads
 them as it reads the callee's result, so functions that call each other go round until the names
 stand (`solve.vl:rounds`), and a caller built again from an earlier command asks for them
 (`reuse.vl:resultText`). `effects.vl` answers a like question of finished code, after the walk; the
@@ -126,16 +128,14 @@ element is followed into a loop. What a `for` goes over and the bounds of a rang
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
 turn (`stmts.vl:listWalk`).
 
-Some ends are more than the language asks: the count of storing statements ("[at]"), a call whose
-function the walk reads later (one with a type parameter and a written result), and the walk of a
+Some ends are more than the language asks: the count of storing statements ("[at]"), a call of a value
+that may be any function of its type (`bumpUnknown`), and the walk of a
 function made under the test, which follows no test from outside. A mistake found at a read of a
 part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
 a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
 `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
 or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
-says its elements' type before its statements are counted (`mayWrite`). A call whose function the
-walk reads later says the elements' type of each list that it is handed, and any type for each
-other value with parts. A loop whose text stores nothing and calls nothing says none. `asKnown` notes the read (`lapsedAt`,
+says its elements' type before its statements are counted (`mayWrite`). A loop whose text stores nothing and calls nothing says none. `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
 the reads in a function made under the test (`Run.shown`), but for a name that the function
@@ -209,8 +209,8 @@ print, or their refusal.
   only: not a `let` that nothing assigns, a record that a call or an `if` gives, a list, or the record inside
   `{ a: { f: 4 } }`. A block that gives a value (`exprs.vl:armOf`) notes none.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
-  that the test's fact would not have put right (`const s: string = xs[0]`), and for a call that the
-  walk reads later whose function does write the part. Inside a function made under a test, the
+  that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
+  an unknown function that does write the part. Inside a function made under a test, the
   name is kept for every instance of the function around it, and where code outside the function
   assigns the part before a call of it.
 - A test of an element at an index that is not written out shows nothing; an index that is a
