@@ -60,10 +60,13 @@ itself; `baseOf` is the one way to what it is made of, and storage, reads and te
 
 **Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers
 in the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set
-before it is asked, and on `knownFits`. Those are dropped together (`table.vl:dropAnswers`) where
-the walk of a function begins and where it ends, if `knownFits` was asked since: each function asks
-it itself and is noted as asking, so that an edit of the function asked about walks it again. No answer rests on what a slot holds: a slot whose type is still open has another
-handle once it is settled. `deliver` also keeps the answer for each record of a union, because each
+before it is asked, and it may rest on `knownFits` or `knownPicks`, which set `leaned`. `begin` and
+`keep` go around the work for one answer, and `Kept` holds those that rest on neither apart from
+those that do. The second kind is dropped (`table.vl:dropAnswers`) where the walk of a function
+begins and where it ends: each function asks `knownFits` itself and is noted as asking, so that an
+edit of the function asked about walks it again. The first kind stays for the whole build. No
+answer rests on what a slot holds: a slot whose type is still open has another handle once it is
+settled. `deliver` also keeps the answer for each record of a union, because each
 arm of a long `match` leaves another union of the same records. It doesn't for a record a test
 showed, whose answer rests on the other members, or inside a question still open. Members are found
 by key, so listing or joining a union costs about one step for each member. In the first delivery of
