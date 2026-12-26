@@ -13,6 +13,12 @@ const LIB = "export function at(xs: i32[], i: i32): i32 {
 }
 export function next(n: i32): i32 { return n + 1 }
 export function whole(x: f64): i32 { return x as! i32 }
+export function twice(x: i32): i32 {
+  const p = x * x + 1
+  const q = p * p + x
+  const r = q * q + q
+  return r * r + r
+}
 export type A = { v: i32 }
 export type B = { s: string, n: i32 | null }
 export function pick(n: i32): A | B | string {
@@ -45,7 +51,7 @@ export function count(t: Leaf | Fork): i32 {
   }
 }
 "
-const MAIN = "import { B, Fork, LIM, a, at, b, count, next, none, pick, said, sum, whole } from \"./lib\"
+const MAIN = "import { B, Fork, LIM, a, at, b, count, next, none, pick, said, sum, twice, whole } from \"./lib\"
 import { padStart } from \"std:str\"
 function within(n: i32 = LIM): i32 { return n }
 function go(i: i32) {
@@ -61,6 +67,12 @@ function go(i: i32) {
 go(1)
 print(padStart(\"\\{sum(1) + a * b}\", 5, \"-\"))
 print(whole(3.0) + within())
+function around(n: i32): i32 {
+  const m = n * 7 + n
+  const s = twice(m)
+  return s * s + s
+}
+print(around(3))
 const fork: Fork = { l: { n: 2 }, r: { n: 3 } }
 print(count(fork))
 go(7)
@@ -168,6 +180,13 @@ const STEPS: Step[] = [
     "LIM = 4",
     BOTH,
   ),
+  edit(
+    "only the caller of a function that is copied into it",
+    "main.vl",
+    "n * 7",
+    "n * 9",
+    "main.vl",
+  ),
   harm(
     "a byte changed in each file",
     EACH
@@ -192,6 +211,34 @@ const STEPS: Step[] = [
     "",
   ),
 ]
+
+// A program whose modules each have one function without types, but for one with an `extern`, and then
+// functions of them at a new type, in an order in which a build after another reads back their bodies: a later
+// module's, then an earlier one's, and those between.
+const REREAD = [1, 0, 4, 3, 2, 5]
+
+function brokenRereads(sh: (cmd: string) => string, dir: string): string[] {
+  let head = ""
+  for i in 0 to 5 {
+    writeText(
+      "\{dir}/m\{i}.vl",
+      "export function m\{i}<T>(x: T): T {\n  const y = x\n  return y\n}\n",
+    )
+    head += "import { m\{i} } from \"./m\{i}\"\n"
+  }
+  writeText(
+    "\{dir}/clock.vl",
+    "extern function nowMillis(): i64\nexport function late(): boolean { return nowMillis() > 1 }\n",
+  )
+  head += "import { late } from \"./clock\"\nprint(late())\n"
+  const calls = (arg: string): string => REREAD.map((i) => "print(m\{i}(\{arg}))\n").join("")
+  writeText("\{dir}/reread.vl", head + calls("1"))
+  sh("\"$VL_RUN\" check reread.vl 2>&1")
+  writeText("\{dir}/reread.vl", head + calls("\"a\""))
+  const said = trim(sh("\"$VL_RUN\" run reread.vl 2>&1; true"))
+  const want = "true" + REREAD.map((_i) => "\na").join("")
+  return if said == want { [] } else { ["bodies read back in turn: \{said}"] }
+}
 
 // What went wrong of the steps, on tooling compiler `wasm` run by `vl`, in the empty folder `dir`.
 export function brokenRecords(vl: string, wasm: string, dir: string): string[] {
@@ -245,6 +292,7 @@ export function brokenRecords(vl: string, wasm: string, dir: string): string[] {
       out.push("\{s.what}: from the records\n\{kept}\nfrom nothing\n\{fresh}")
     }
   }
+  out.push(...brokenRereads(sh, dir))
   // The files' names in what they say follow from the folder that a command runs in, and from the
   // entry's (E8.2).
   writeText(

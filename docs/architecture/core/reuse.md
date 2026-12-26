@@ -81,10 +81,29 @@ through the same bytes (`record.vl:Saved`).
   that a walk comes to them (`stillSays`).
   Such a one is taken when the walk of its module may already stand, so its file has the answers to its questions
   about that module too, which an instance of the group follows from.
-- **How a function inside another was made is in no file.** Where a walk asks for it in a module that was taken
-  (`known_funcs.vl:functionOf`), the build starts again from nothing (`Run.lost`, `reuse.vl:tookWrongly`). So a module
-  has no file when another asks that after it closed (`Run.sought`). An editor asks about bodies, so its builds walk
-  a module with such functions again (`Before.whole`), and so does one whose start runs out of order.
+- **How a function inside another was made is in no file, but which instance made it is** (`Instance.makes`). Where
+  something asks for it in a module that was taken, that instance is walked once more on a copy
+  (`reuse.vl:remadeOf`): all it asks has settled, so it says what it said. One that is itself inside another first
+  needs what is around it, which a walk of what calls it gives (`known_funcs.vl:remade`). An instance is walked
+  so once at a time, since what calls it may ask for the same function. Where nothing tells, the build starts
+  again from nothing (`Run.lost`) and leaves no file of that module. What values may hold asks for such functions
+  after the last walk, so `compileCore` looks at its end too.
+- **`functionOf` and `heldBy` are the only readers of how a function was made**, messages included (`Types.knownText`):
+  `Run.funcs` and `Run.held` lack those of a taken module until something asks.
+- **A field of `Instance` that no file has must not be read on a taken one.** What an instance inside another gets
+  from its caller (`around`, `reach`, `shown`) is there once `Run.placed` has it. What a call gives is in the file only
+  for an instance with `stands`, which `resultAt` reads.
+- **What only a body tells and a question asks of an instance is saved with it**, as `Instance.guard` is, and
+  what its text and the types it imports tell with the module (`Module.twins`), since its face has both: the
+  bodies of a taken module are not parsed.
+- **A module that knows a function which another's walk made rests on that module's whole file** (`Module.rests`):
+  its own has the digest of that file, and counts only where the other was taken whole out of the same one. The
+  face would not do: what such a function reaches may come from a third module. Several modules may have made
+  one function (`Run.makers`); one that did itself rests on none of the others for it.
+- **The variables that functions share are in the file of the module whose walk made them** (`Module.commons`), with
+  the types that uses gave them.
+- An editor asks about bodies, so its builds walk a module with functions inside others again (`Before.whole`), and
+  so does one whose start runs out of order.
 - **Where types grow, a build takes nothing and saves nothing** (`growth.vl:noteGrowing`). A call that grows is
   refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
   each build looks for an instance that comes to three of its function at wider and wider types, or to half as
@@ -123,7 +142,9 @@ A parse of a text that a build knows **leaves out the function bodies** (`Outlin
 each, and the parser holds its place with as many nodes, tokens and spellings as it makes, so every number is
 that of a whole parse, and so is every name that the parser makes up: `Gap.pats` counts on for those of record
 patterns (`patTempName`). The core reads the tree through `tree.vl`: the first look into a body that is left out
-parses its module whole, in place (`driver.vl:readBodiesOf`).
+parses its module whole, in place (`driver.vl:readBodiesOf`), and `readAll` parses all modules that findings
+are shown in at once. The rows of the other modules after the first are taken out for that and put back, and
+where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 
 - **What the core reads of a node or a token comes through `tree.vl`.** An import from `ast.vl` in its place
   meets the node that stands for a body.
@@ -133,7 +154,8 @@ parses its module whole, in place (`driver.vl:readBodiesOf`).
   `declHasExportKw`, `exprBodyOf`), or reads a table once `bindInto` has read the module whole (`recDupList`,
   `shapeRowN`).
 - **A look through every body needs a note in `Facts` of whether there was anything to find**, as
-  `Facts.twinsWithin` has for unions, or it reads the bodies of the whole program in each build.
+  `Facts.twinsWithin` has for unions, and a finding asks for its place only where its words show one
+  (`words.vl:ofFinding`), or it reads the bodies of the whole program in each build.
 - An editor's builds, today's compiler, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
@@ -161,6 +183,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 - Code kept from a build whose storage or callees were different.
 - A tree read with a body missing from it.
 - A module's record that differs with the program it was built in.
+- A message that differs with what the build took.
 
 ## How it is checked
 
@@ -170,9 +193,12 @@ functions that were generated. [`core-walk`](walk.md#how-it-is-checked) says wha
 
 ## Gaps
 
-- A module is walked by each build where another module asks how a function inside one of its own was made, as when
-  it calls what `adder(1)` gave, and where its top level runs out of order beside a function inside another.
-- A function that only its importers call, and that hands on a function inside another, is walked where they are
-  walked (`saved.vl:isTellable`). Its code is still kept.
+- A module is walked by each build where its top level runs out of order beside a function inside another.
+- A function that another module asks for first, and that makes or takes a function inside another, is walked by each
+  build (`saved.vl:isTellable`), and what it calls with it. Its code is still kept.
+- So is a module that knows a function made inside such a one, and one whose file `Run.lost` leaves out, with all that
+  rests on it: nothing says there how that function was made.
+- The copy that `remadeOf` makes has no `asker`, so a generic function that calls itself through another could ask there
+  for another instance than its first walk did (`calls.vl:isAround`). No program is known that shows it.
 - A program in which one function comes to fifty others of itself is walked whole by each build (`growth.vl:isDeep`).
 - A parse still reads the text of every file outside its function bodies.

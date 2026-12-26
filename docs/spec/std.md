@@ -1,8 +1,8 @@
 # The standard library
 
-This chapter says what std is, how a program reaches it, and what kind of promise it makes.
-It does not restate std's API. Each module's own source is the contract for that module
-([STD2.1](#std2-1)), and the table in STD3 is only an index of what each module exports.
+This chapter says what std is, how a program reaches it, and what it promises. It does not describe
+each function. That is in the source of each module ([STD2.1](#std2-1)), and the table in STD3 only
+lists what the modules are for.
 
 ## <a id="std1"></a>STD1. What std is
 
@@ -10,23 +10,15 @@ std can grow where the language stays small, so it has its own design principles
 
 * **Names follow one pattern.** `sort` is to `reverse` as `sorted` is to `reversed`. Another
   language's name is used where it fits the pattern.
-* **It earns its place.** A function belongs in std when the obvious way to write it by hand is wrong
-  or slow.
+* **It earns its place.** A function belongs in std when the obvious way to write it by hand is
+  wrong or slow.
 * **It states its accuracy.** A numeric function says how exact it is, and is that exact.
 * **Free when unused.** An import that is not called adds nothing to the program.
 * **Plain VL.** std is written as a user would write it.
 
-<a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
-one by importing from `std:<name>`. There is no prelude: a free std name is in scope only when
-imported ([modules.md §M5.3](modules.md#m5-3)). A method call resolves further: on a value of a named std type in
-that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and on a list, a string or a
-number in its home module, `std:array`, `std:str` or `std:math` ([STD1.3](#std1-3)). A `std:` name that is not one of the
-modules in STD3 is refused.
+### <a id="std1-1"></a>**STD1.1** Importing from std
 
-std holds the stable promises. Compiler-provided mechanism that VL cannot express is not std: it
-is the `__name__` intrinsics, whose module is the unstable `vl:intrinsics` (the numeric ones today), which std
-wraps where it adds a contract and re-exports where it does not; the ambient set is planned to
-shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3)).
+std is a set of modules that come with the `vl` program. You import from them as `std:<name>`:
 
 ```vl
 import { join, split } from "std:str"
@@ -34,19 +26,32 @@ import { join, split } from "std:str"
 print(join(split("a,b,c", ","), "-")) // prints a-b-c
 ```
 
+Nothing in std can be called by its plain name without an import ([modules.md
+§M5.3](modules.md#m5-3)). Methods can ([STD1.2](#std1-2)).
+
+A module that is not in the table in STD3 does not exist:
+
 ```vl
 import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 ```
 
-> Why: One module per concern keeps each import narrow, and whole-program dead-code elimination
-> leaves no size reason to bundle. With no prelude, every free std name a file uses is visible in
-> its imports.
+**What is not std.** What VL code cannot express is built into the compiler, as intrinsics with
+names like `__name__`. Their module is `vl:intrinsics`, today with only those for numbers, and it is
+not stable. std is where the promises are: it puts a function around an intrinsic where it promises
+more, and re-exports it where it does not. Fewer names are planned to be there without an import
+([modules.md §M5.3a](modules.md#m5-3a)).
 
-<a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
-re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
-called as a method where it is in scope, on a value of the named type its module declares, and,
-on a list, a string or a number from its home module ([expressions.md §E11.4](expressions.md#e11-4),
-[modules.md §M5.4](modules.md#m5-4)).
+> Why: You can see in a file's imports every std name that it calls. Each import stays small, with one module
+> for each subject. Code that you do not use is left out, so there is no reason to put more in one module.
+
+### <a id="std1-2"></a>**STD1.2** std is ordinary VL
+
+You call, import, rename and re-export its functions like those of any module
+([modules.md](modules.md)).
+
+**As methods.** A function whose first parameter is `self` can be called with a dot
+([expressions.md §E11.4](expressions.md#e11-4), [modules.md §M5.4](modules.md#m5-4)):
+- on a value of a type that its module declares:
 
 ```vl
 import { Buffer } from "std:buffer"
@@ -56,9 +61,13 @@ b.storeI32(0, 7)
 print(b.loadI8(0)) // prints 7
 ```
 
+- on a list, a string or a number, if it is in `std:array`, `std:str` or `std:math`, in that order:
+
 ```vl
 print("a,b".split(",").length) // prints 2
 ```
+
+- anywhere that it is in scope:
 
 ```vl
 import { split } from "std:str"
@@ -66,19 +75,20 @@ import { split } from "std:str"
 print("x;y".split(";").length) // prints 2
 ```
 
-> Why: A name callable as a method must be one the reader can find: in scope, or in the one
-> module that comes with the receiver's type. A list, a string and a number have no declaring
-> module, so their std home module plays that part.
+> Why: You must be able to find every method: in scope, or in the one module that belongs to the value's
+> type. No module declares lists, strings and numbers, so a std module takes that part.
 
-<a id="std1-3"></a>**STD1.3** The names that need no import (`print` and the rest of the ambient set,
-[modules.md §M5.3](modules.md#m5-3)) are not std, and neither are the `__name__` intrinsics such as `__trap__`. Neither are the built-in methods on lists, strings,
-maps and sets. The ruled set is storage operations only; today's built-in storage set is
-`push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
-operation on a built-in type is a std function. A free call needs its import. A method call on a
-list, a string or a number finds the function in that type's std home module, `std:array`,
-`std:str` or `std:math`, with no import ([expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
-shadows a built-in method of its name; one found only in a std home module does not
-([expressions.md §E11.6](expressions.md#e11-6)).
+### <a id="std1-3"></a>**STD1.3** What is built in
+
+These need no import and are not std:
+- `print` and the other names in [modules.md §M5.3](modules.md#m5-3);
+- the intrinsics, such as `__trap__`;
+- the built-in methods of lists, strings, maps and sets.
+
+**Built-in methods only store and read.** Today they are `push`, `pop`, `clear`, `length`, the
+index, and the operations of maps and sets. Everything else that you can do with a built-in type is
+a std function. Called without a dot, it needs an import. Called with one on a list, a string or a
+number, it does not if it is in `std:array`, `std:str` or `std:math` ([STD1.2](#std1-2)).
 
 ```vl
 import { includes } from "std:array"
@@ -87,25 +97,30 @@ const xs = [1, 2, 3]
 print(xs.includes(2)) // prints true
 ```
 
-> Why: Only what VL cannot write itself is built in; everything else is ordinary std code, which
-> is read, reviewed and changed like any module.
+A function with `self` that is in scope hides the built-in method with its name. One that is only in
+the std module of the type does not ([expressions.md §E11.6](expressions.md#e11-6)).
+
+> Why: Only what cannot be written in VL is built in. The rest is ordinary code that anyone can read, review
+> and change.
 
 > Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
 
-<a id="std1-4"></a>**STD1.4** `print` takes one value of a printable type. The printable types are `i32`, `i64`,
-`f32`, `f64`, `boolean`, `string` and `null`, and a union is printable when every member is. A
-list, a map, a record or a function value is not printable, nor is a union with such a member;
-the caller formats it, by printing an element or a field, or by joining a list into a string.
-That `null` and a union of printable members print is a fixed meaning; a container staying
-unprintable is the part a later rule may relax. **[planned]** `print` is removed
-([modules.md §M5.3](modules.md#m5-3)); what is printable becomes what a hole renders
-([L7.3a](lexical.md#l7-3a)), which refuses a list, a map, a function value, and a record, newtype or union with no
-`toString(self: T)` in its declaring module, and `null` no longer prints: a value of type `T | null` is written `e ?? "null"`.
+### <a id="std1-4"></a>**STD1.4** What `print` takes
+
+`print` takes one value: an `i32`, `i64`, `f32`, `f64`, `boolean`, `string` or `null`. It also takes
+a union if it takes every member:
 
 ```vl
 const k = 1
 const v: i32 | string = if k > 0 { 4 } else { "s" }
 print(v) // prints 4
+```
+
+A list, map, record or function is refused, and so is a union with one. Print an element or a field,
+or join a list into a string:
+
+```vl
+print([1]) // refused: print expects one scalar or string value
 ```
 
 ```vl
@@ -114,42 +129,48 @@ const v: i32 | i32[] = if k > 0 { 4 } else { [1] }
 print(v) // refused: print expects one scalar or string value
 ```
 
-```vl
-print([1]) // refused: print expects one scalar or string value
-```
+That it prints `null` and such unions will not change. That it refuses the others may.
 
-> Why: The language fixes no output format for a container or a function value, so a print of one
-> would be a format the compiler invents; the caller writes the one it wants.
+**[planned]** `print` is removed ([modules.md §M5.3a](modules.md#m5-3a)). You can then write out
+what a string takes in `\{…}` ([lexical.md §L7.3a](lexical.md#l7-3a)). That refuses a list, a map
+and a function, and a record, `new` type or union without a `toString(self: T)` in the module that
+declares it. It also refuses `null`, so for a `T | null` you write `e ?? "null"`.
+
+> Why: VL does not say how a list or a record looks as text, so `print` would have to make something up. You
+> write what you want.
 
 ## <a id="std2"></a>STD2. What std promises
 
-<a id="std2-1"></a>**STD2.1** A module's contract is its source comments: the header at the top of the file,
-which says what the module is for, how to import it and what it does not do, and the one
-to four lines directly above each `export`, which say what it does, what its arguments
-mean, what it returns, and the edge case a caller must know. Those comments are written
-for a VL user, not for the compiler's maintainers. This chapter points to them and does
-not repeat them. `vl std --dump <dir>` writes the sources out; in a VL checkout they are
+### <a id="std2-1"></a>**STD2.1** The source says what a module does
+
+The comments in a module's source are its contract. The one at the top says what the module is for,
+how to import it and what it does not do. The one to four lines above each `export` say what it
+does, what its arguments mean, what it returns, and what a caller must watch out for. They are
+written for people who use VL.
+
+`vl std --dump <dir>` writes the sources out. In a copy of VL's own repository they are in
 `std/<name>.vl`.
 
-<a id="std2-2"></a>**STD2.2** std is version-locked to the compiler. Each `vl` binary carries exactly one std,
-and a program cannot ask for another version of it. `vl std` reports which std a run will
-use, and `vl std --hash` names it.
+### <a id="std2-2"></a>**STD2.2** One std for each compiler
 
-> Why: A binary that took std from a nearby checkout or the current directory could pair a
-> compiler with the wrong std without a word. So each binary carries its own copy, and an on-disk
-> override, `$VL_STD`, is an explicit development choice that a released `vl` announces on stderr.
+Each `vl` program carries one std, and you cannot ask for another version. `vl std` says which std
+is used, and `vl std --hash` names it.
 
-A `$VL_STD` that names no directory is an error when `vl` starts, naming the directory; it never
-stands for an empty std.
+If you work on std itself, `$VL_STD` can name a directory to use instead. A released `vl` says so on
+standard error. If the directory does not exist, `vl` stops at once with an error that names it.
+
+> Why: If `vl` took std from a directory that happens to be near, compiler and std might not fit together, and
+> nobody would notice.
 
 > Status: partial: a missing `$VL_STD` directory is accepted: `vl std` reports `0 modules`, and a program fails at its first `std:` import.
 
-<a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
-no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
-removed, the compiler refuses the old spelling with a message that names the replacement, as a
-migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)). **[planned]**
-The first such note is `print`'s: a call of an unbound `print` is refused with "`print` was
-removed: write `stdout.writeLine(v)` with `import { stdout } from "std:io"`".
+### <a id="std2-3"></a>**STD2.3** When a name goes away
+
+A name in std is expected to stay, except those in [STD3.4](#std3-4). There is no way to mark a name
+as going away, and no version keeps an old one.
+
+If one has been removed, the error for the old name says what to use instead. These notes go at v1
+([diagnostics.md](diagnostics.md)).
 
 ```vl
 print(toString(42)) // refused: undeclared identifier 'toString'
@@ -161,14 +182,24 @@ import { toString } from "std:fmt"
 print(toString(42) + "!") // prints 42!
 ```
 
-> Why: With no deprecation, the compiler carries the cost of a removal: the generic
-> undeclared-identifier message would strand a reader who has no reason to suspect a rename.
+**[planned]** The first such note is for `print`: "`print` was removed: write `stdout.writeLine(v)` with
+`import { stdout } from "std:io"`". It is shown if the module has no `print` of its own.
 
-<a id="std2-4"></a>**STD2.4** A std function never traps on an expected failure. Expected absence is a
-`T | null` result, and a failure with a reason is a `T | E` result whose error type `E` the
-caller narrows with `is`. A trap inside std is a bug in the program, for example an index
-out of range, or a bug in std. `panic` ([statements.md §S8.2](statements.md#s8-2)) traps by
-design: it is how a program reports a bug of its own.
+> Why: Without the note, you would only read that the name does not exist, and would not think of a new name.
+
+### <a id="std2-4"></a>**STD2.4** Failures are values
+
+A std function does not stop the program for a failure that can be expected. If something can be
+missing, the result is `T | null`:
+
+```vl
+import { parseI32 } from "std:fmt"
+
+print(parseI32("42") ?? -1) // prints 42
+print(parseI32("4x") ?? -1) // prints -1
+```
+
+If it can fail for a reason, the result is `T | E`, and you test for the error `E` with `is`:
 
 ```vl
 import { IoError, errnoName, readTextFile } from "std:fs"
@@ -181,42 +212,31 @@ if r is IoError {
 }
 ```
 
-```vl
-import { parseI32 } from "std:fmt"
+If std stops the program, that is a bug: in your program, such as an index out of range, or in std.
+`panic` ([statements.md §S8.2a](statements.md#s8-2a)) stops it because your program reports a bug of
+its own.
 
-print(parseI32("42") ?? -1) // prints 42
-print(parseI32("4x") ?? -1) // prints -1
-```
+A std error type is an ordinary record and not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
 
-**[planned]** Where the caller chooses the success type through a type argument, as
-`fromJson<T>` does, the success is wrapped: `{ value: T } | E`, and `E` has no field named
-`value`. A std error type is a plain record, not a `new` type ([functions.md §T10.2](functions.md#t10-2)).
+> Why: A missing file or a malformed number is normal, and the type makes you deal with it. Nobody can deal
+> with a bug, so the program stops ([diagnostics.md §D6.1](diagnostics.md#d6-1)).
 
-```vl
-// diverges: see Status
-import { JsonError, fromJson } from "std:json"
+### <a id="std2-4a"></a>**STD2.4a** Results whose type you choose
 
-const r = fromJson<{ n: i32 }>("{\"n\": 3}")
-if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
-```
+If you choose the type of the result with a type argument, as in `fromJson<T>`
+([STD3.10](#std3-10)), a success is wrapped: `{ value: T } | E`. `E` has no field `value`.
 
-> Why: A missing file or a malformed number is a normal program state the caller must handle, so
-> it is a value whose type makes the caller look at it; a trap is kept for bugs, which no caller
-> can handle ([diagnostics.md §D6.1](diagnostics.md#d6-1)).
->
-> The wrapper is for a success type the caller chooses: `{ value: T }` and the error share no
-> field, so `is` separates them at every `T` and no instance is refused. A bare `T | E` would make
-> a `T` that fits `E` by width answer as the error. A brand would not fix that: it is erased at
-> run time, so its exact base is refused at the instance, and a wider type of the same
-> representation reads as the brand. Keeping every std error a plain record lets one
-> `is` test serve every module. A union is untagged, so the
-> wrapper tags the side whose type the caller chooses.
+> Why: With `T | E`, a `T` with all the fields of `E` would look like the error. `{ value: T }` and the error
+> share no field, so `is` can tell them apart for every `T`. A `new` type would not help: it does not exist
+> when the program runs, so its base type is refused as a `T`, and other types that are stored the same way
+> would be taken for it. And with ordinary records, one `is` test works for the errors of every module.
 
 > Status: planned.
 
-<a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
-also exports that type, so one import is enough to narrow the result. `std:env`,
-`std:process` and `std:args` re-export the error types of their results this way.
+### <a id="std2-5"></a>**STD2.5** Error types come with the module
+
+If a function can fail with an error type from another std module, its own module exports that type
+too. So one import is enough. `std:env`, `std:process` and `std:args` do this.
 
 ```vl
 import { IoError, getEnv } from "std:env"
@@ -231,74 +251,85 @@ if v is IoError {
 }
 ```
 
-> Why: A caller narrows the result with `is`, which needs the error type's name; without the
-> re-export, handling one module's failure would take an import from a module the caller never
-> chose.
+> Why: You need the type's name for the `is` test, and should not have to find out which module it is from.
 
-<a id="std2-6"></a>**STD2.6** Findings that `vl check` reports inside std modules are hidden from a user's
-check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
+### <a id="std2-6"></a>**STD2.6** Messages about std
 
-<a id="std2-7"></a>**STD2.7** A std module that reaches the host beyond `std:io` needs a host that provides it.
-`vl run` and `vl test` provide every std module, and `vl run --engine=node|bun|deno` (or `js`)
-every one but `std:wasm` ([STD3.8](#std3-8)). The JavaScript loader provides `std:io`, `std:time` and `std:random`, and
-refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A program needs a module
-from the host when code it can reach calls into that module's host functions; one that imports a
-module only for a type, or only for exports that reach no host function, needs nothing from the
-host for it. Code a program can reach ([diagnostics.md D4.7](diagnostics.md#d4-7)) is at most its top-level statements, its exports and every
-function those reach by name or by type; a compiler may leave out code it proves never runs, and a
-later compiler never leaves out less. A host
-refuses a program that needs a module it does not provide when the program loads, naming the
-module: loaded by the JavaScript loader, a program that calls `readTextFile` from `std:fs` is
-refused, naming `std:fs`. No std host function calls back into the program: each returns to its
-caller without running any of the program's exports, on every host, an embedder's included.
+`vl check` does not show you findings inside std, but it does show errors ([diagnostics.md
+§D4.2](diagnostics.md#d4-2)).
 
-> Why: A program that needs a file system or a process can do nothing useful without one, and a
-> refusal before it runs names the module the program asked for, not a host import it never
-> wrote. A program that calls none of a module's host functions runs on any host, and declaring
-> only what it can call keeps its module small and its host requirements exact. The reachable set
-> may only shrink, so a program that loads on a host keeps loading there. A host function that never
-> calls back lets start-up code call it before every binding an export reads is initialised
-> ([statements.md S3.2](statements.md#s3-2)).
+### <a id="std2-7"></a>**STD2.7** Which hosts provide std
+
+Some std modules need something from the host, such as files.
+
+| host | provides |
+| --- | --- |
+| `vl run`, `vl test` | every std module |
+| `vl run --engine=node`, `bun`, `deno` or `js` | every one but `std:wasm` ([STD3.8](#std3-8)) |
+| the JavaScript loader | `std:io`, `std:time` and `std:random`, but not `std:fs`, `std:process`, `std:env`, `std:args` or `std:wasm` |
+
+Every other std module works on any host.
+
+**A program needs a module from the host** if code that it can reach calls a host function of that
+module. Importing the module only for a type, or for functions that do not use the host, needs
+nothing.
+
+**What a program can reach** ([diagnostics.md §D4.7](diagnostics.md#d4-7)) is at most its top-level
+statements, its exports, and every function that those reach by name or by type. A compiler may
+leave out code that it can prove never runs. A later compiler never leaves out less.
+
+**If the host does not provide it**, the program is refused when it is loaded, and the error names
+the module. So the JavaScript loader refuses a program that calls `readTextFile`, and names
+`std:fs`.
+
+**No std host function calls back into your program.** It returns without running any of the
+program's exports, on every host, also on one that you write.
+
+> Why: A program that needs files can do nothing without them, so it is best to know before it starts, by the
+> name of the module that you imported. A program that loads on a host today still loads there later, because
+> what it can reach only gets smaller. Since host functions never call back, you can call them while the
+> program starts, before every variable has its value ([statements.md §S3.2a](statements.md#s3-2a)).
 
 ## <a id="std3"></a>STD3. The modules
 
-The modules `vl std --list` names. A module's exports are the `export` declarations of its
-source, which `vl std --dump <dir>` writes out.
+`vl std --list` names them. What each exports is in its source, which `vl std --dump <dir>` writes out.
 
 | module | for |
 | --- | --- |
 | `std:args` | the program's command-line arguments |
-| `std:array` | list helpers, generic in the element type |
-| `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory |
-| `std:base64` | RFC 4648 base64, standard alphabet, padded |
+| `std:array` | list helpers, for any element type |
+| `std:atomic` | reads and writes of an `i32` in a `Buf` that nothing can interrupt, and waits on one, for instances that share one memory |
+| `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding |
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
-| `std:bytes` | a zeroed `u8[]`, integers read out of one, hex text, and bytes as text |
-| `std:date` | instants, durations and civil dates, UTC conversion and ISO 8601 text |
-| `std:env` | the environment the program started with |
-| `std:fmt` | numbers as text, and parsing them back |
+| `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
+| `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
+| `std:env` | the environment that the program started with |
+| `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
-| `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison |
-| `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
-| `std:json` | RFC 8259 JSON as a VL value tree, and the value at a path in it ([STD3.9](#std3-9)) |
-| `std:map` | updating a map entry in place |
-| `std:math` | deterministic trig and hyperbolics, length, cube root, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's); `PI`, `INFINITY` and `NAN` are constants at their use's width ([expressions.md §E9.1](expressions.md#e9-1)), and its functions are generic over `f64` and `f32` |
-| `std:options` | long command-line options read out of an argument list |
-| `std:panic` | stopping this program on a bug |
-| `std:path` | POSIX-style path text: the directory part, the file name, the extension, joining |
-| `std:regex` | finding, taking apart and replacing text by a pattern, built from parts or written in regex syntax |
+| `std:hash` | SHA-256, HMAC-SHA-256, a fast 64-bit hash that is not for security, and comparison in constant time |
+| `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
+| `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), and read as a type ([STD3.10](#std3-10)) |
+| `std:map` | changing a map entry in place |
+| `std:math` | trigonometric and hyperbolic functions, length, cube root, exp, log and pow, with the same results on every host; the numeric intrinsics by their plain names (the bits of a NaN from one depend on the engine). `PI`, `INFINITY` and `NAN` are constants with the size of the place where they are used ([expressions.md §E9.1](expressions.md#e9-1)), and its functions take `f64` and `f32` |
+| `std:options` | long command-line options, read from a list of arguments |
+| `std:panic` | stopping the program on a bug |
+| `std:path` | POSIX-style paths as text: directory, file name, extension, joining |
+| `std:regex` | finding, taking apart and replacing text by a pattern, built from parts or written as a regular expression |
 | `std:process` | running another program, and this program's id and exit |
-| `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source |
-| `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes; its methods are keyed on the receiver's shape |
-| `std:stats` | order statistics of an `f64` list |
-| `std:str` | string operations the core does not have |
-| `std:test` | the in-language test surface, driven by `vl test` |
-| `std:time` | the host's wall clock and monotonic clock |
+| `std:random` | a SplitMix64 generator that you can seed, and random bytes from the system |
+| `std:simd` | vectors of 128 bits: four f32, or 16 u8, 8 u16, 8 i16 or 4 i32; its methods depend on the fields of the value |
+| `std:stats` | median, percentiles and the like for a list of `f64` |
+| `std:str` | string operations that are not built in |
+| `std:test` | writing tests in VL, run by `vl test` |
+| `std:time` | the host's clock, and one that never goes back |
 | `std:utf16` | strings as UTF-16 code units, and back |
 | `std:utf8` | strings as UTF-8 bytes, and back |
-| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) |
+| `std:wasm` | loading a WebAssembly module into this program ([STD3.8](#std3-8)) |
 
-<a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
-disjoint. A program may import both, and a method call picks by the receiver.
+### <a id="std3-1"></a>**STD3.1** The same name in two modules
+
+Two std modules can export functions with one name, if these are for different kinds of values. You
+can import both, and a method call chooses by the value ([modules.md §M5.1a](modules.md#m5-1a)):
 
 ```vl
 import { lastIndexOf } from "std:str"
@@ -308,12 +339,12 @@ print("abcb".lastIndexOf("b")) // prints 3
 print([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
-> Why: A method call picks by the receiver's type, so disjoint first parameters are never
-> ambiguous, and modules such as `std:str` and `std:array` keep the names their users expect
-> ([modules.md §M5.1](modules.md#m5-1)).
+> Why: The choice is always clear, and each module can keep the names that people expect.
 
-<a id="std3-2"></a>**STD3.2** A re-export is the same function, not a copy. `split` imported from `std:fmt`
-is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
+### <a id="std3-2"></a>**STD3.2** Re-exports in std
+
+A re-export is the same function and not a copy. `split` from `std:fmt` is the `split` of `std:str`
+([modules.md §M4.5](modules.md#m4-5)).
 
 ```vl
 import { split } from "std:fmt"
@@ -321,23 +352,18 @@ import { split } from "std:fmt"
 print(split("a b", " ").length) // prints 2
 ```
 
-A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older spelling of
-`std:str`'s `padStart`, is retired, and an import of it is refused with a message naming
-`padStart` ([STD2.3](#std2-3)). A same-name re-export stays.
+std does not keep a second name for one operation. `padLeft` in `std:fmt` was an older name for
+`padStart` in `std:str`. Importing it is refused, and the error names `padStart`
+([STD2.3](#std2-3)). A re-export under the same name stays.
+
+> Why: With two names, you would have to learn that they mean the same.
 
 > Status: partial: `padLeft` still imports.
 
-> Why: A second name for one operation is duplication a reader must learn is the same thing; a
-> same-name re-export adds no second name, so it stays.
+### <a id="std3-3"></a>**STD3.3** Byte buffers
 
-<a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
-program reads and writes by byte offset, as integers and floats of stated widths. The host may
-read and write the same bytes. A buffer holds bytes, not values: what a range of it means is up to
-the program, which may describe it with a flat record ([records.md §T4.8](records.md#t4-8)). The offset
-accessors (`loadI32`, `storeI32` and the rest) do not check the offset: a read past the end reads
-whatever bytes are there. The views, `window`, `storeBytes` and `loadBytes` check the range and
-trap. `Buffer(n)` traps when `n` is negative or the memory cannot hold `n` more bytes.
-`bufferRelease(mark)` invalidates every buffer made after `mark`.
+A `Buf` from `std:buffer` is a fixed number of bytes that you read and write by position, as
+integers and floats of a size that you choose:
 
 ```vl
 import { Buffer, loadI32, storeI32 } from "std:buffer"
@@ -348,6 +374,14 @@ print(loadI32(b, 4)) // prints 42
 print(b.length) // prints 8
 ```
 
+The host can read and write the same bytes. What they mean is up to your program. You can describe
+them with a `flat` record ([records.md §T4.8](records.md#t4-8)).
+
+- **`loadI32`, `storeI32` and the others like them do not check the position.** Past the end, they
+  read whatever is there.
+- **`window`, `storeBytes` and `loadBytes`** check it, and stop the program if it is out of range.
+- **`Buffer(n)`** stops the program if `n` is negative or the memory cannot hold `n` more bytes:
+
 ```vl
 import { Buffer } from "std:buffer"
 
@@ -355,34 +389,31 @@ const n = 0 - 1
 print(Buffer(n).length) // traps
 ```
 
-> Why: Running out of the memory a build allows is a bug, not a result to narrow: a buffer is scratch that a correct program releases
-> with `bufferMark`/`bufferRelease`, and a fallible `Buffer` would make every caller handle a case
-> a correct program never reaches.
+- **`bufferRelease(mark)`** makes every buffer invalid that was made after `mark`.
 
-<a id="std3-4"></a>**STD3.4** `std:test`'s `vlt*` exports are the `vl test` runner's protocol. A program may
-import them, but they are outside std's contract: they may change or go without the refusal
-[STD2.3](#std2-3) promises. `std:seed`, with its `stdSmoke`, is retired, and an import of it no longer
-resolves.
+> Why: Running out of memory here is a bug. A buffer is for temporary use, and a correct program releases it
+> with `bufferMark` and `bufferRelease`. If `Buffer` could fail with a value, every caller would have to
+> deal with something that a correct program never sees.
+
+### <a id="std3-4"></a>**STD3.4** Names that may change
+
+The exports of `std:test` that start with `vlt` are for `vl test` itself. You can import them, but
+they may change or go without the note that [STD2.3](#std2-3) promises.
+
+`std:seed`, with its `stdSmoke`, is gone:
 
 ```vl
 import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 ```
 
-> Why: `vl test` needs its protocol importable, but holding it to std's contract would freeze an
-> internal, and a third visibility level for one consumer is not worth adding. `std:seed` has no
-> user.
+> Why: `vl test` must be able to import them, but a promise would fix something internal. It is not worth
+> another level of visibility.
 
-<a id="std3-5"></a>**STD3.5** `runProgram(cmd, args)` and `runProgramWith(cmd, args, opts)` run another program to
-completion, with no shell, and answer its exit code, its two captured streams and the CPU time it
-used; an `IoError` means it never ran. `opts` is a record of overrides, each `null` for "as this
-program has it": `cwd` starts the child in a directory; `stdin` is the bytes it reads before end of
-file (null or empty: an immediate end of file); `env` is a list of `{ name, value }` applied in
-order to a copy of this program's environment, a later edit of a name winning and a `null` value
-removing the variable. The program's own environment is never changed. `cpuMicros` is the child's
-user plus system time in microseconds, or `null` on a host that cannot measure it, so a caller must
-handle `null`; the field is permanent. An empty command, an empty `cwd`, an env `name` that is
-empty or holds `=`, or a NUL byte in any field is `EINVAL`; a `cwd` that is missing or not a
-directory is `ENOENT` or `ENOTDIR`.
+### <a id="std3-5"></a>**STD3.5** Running another program
+
+`runProgram(cmd, args)` and `runProgramWith(cmd, args, opts)` from `std:process` run another program
+and wait for it to end. No shell is used. You get its exit code, what it wrote to its two output
+streams, and the CPU time that it took. An `IoError` means that it never ran.
 
 ```vl
 import { IoError, errnoName, runProgramWith } from "std:process"
@@ -403,44 +434,33 @@ const bad = runProgramWith(
 if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argument)
 ```
 
-> Why: A test of another program needs to feed it input, set its environment and read what it cost,
-> and each of those is a property of one spawn, not of the calling program, so each is an option of
-> the call rather than ambient state set before it. The overrides are values, so a spawn's inputs
-> are all visible at the call: an ordered edit list rather than a map (the caller owns the order,
-> and a map would be a second type for one use), bytes rather than a string so input need not be
-> UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.
+**The options.** `null` means "as in this program", except for `stdin`:
 
-<a id="std3-6"></a>**STD3.6** `std:io` names the program's standard output and error as values of `Stream`, a
-`new i32` ([functions.md §T10.2](functions.md#t10-2)): `stdout`, the stream `print` writes, and
-`stderr`, the stream for what is not the program's output (a diagnostic, a refusal or progress).
-`s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
-newline; `s.writeBytes(b)` writes the bytes of the `u8[]` `b` and nothing after them, and a host
-that takes output as text decodes them as UTF-8. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lexical.md#l7-3a)), so
-`v` is any value a hole takes and nothing else: `stdout.writeLine(v)` writes exactly what
-`print(v)` prints for a string, a number or a `boolean`, and a value of a declared type, a `new`
-type included, needs its module's `toString(self: T)`. Writes reach the program's host in the
-order they were made, across both streams and `print`, partial lines included, so on one terminal
-the streams interleave in call order. The program may hold a write's bytes, and sends them before
-it next hands control to its host for anything else: a `print`, a call into `std:fs`,
-`std:process`, `std:env`, an extern or any other host import, a read of `stdin`, `exit`, the
-return of a call the host made into the program, the end of the program, and a trap, before the
-trap's reason ([diagnostics.md §D6.1](diagnostics.md#d6-1)). It also sends them at `s.flush()`, at
-a write to the other stream, at the return of each write to `stderr`, and, while standard output
-is a terminal, at the end of each line written to it. `stdout.flush()` and `stderr.flush()` each
-send everything held, of both streams; `s.flush()` answers nothing, and does nothing on `stdin` or
-a forged stream. The bytes are sent as written: a string sliced off a character boundary reaches
-the host as its bytes. `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
-a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
-ambient one-line form until the io plan's step 2 removes it. **[planned]** After it, a write to
-`stdout` is the only one-line form, and every rule here that names `print` reads for `stdout`. A write to `stderr` that cannot be made is dropped: it never traps and
-answers nothing; so is a write to `stdin` ([STD3.7](#std3-7)) or to a forged stream. When a write to `stdout` fails, by `print` or a `stdout` write, the program
-ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
-device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
-The failure is met when the bytes are sent, so a program writing into a closed pipe may run on
-until its next send. When the send at `exit` fails, the failure's code, 141 or 1, replaces the code
-passed to `exit`; when the send before a trap's reason fails, it is dropped, and the trap is
-reported as [diagnostics.md §D6.1](diagnostics.md#d6-1) says.
-**[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
+| option | what it does |
+| --- | --- |
+| `cwd` | the directory that it starts in |
+| `stdin` | the bytes that it can read; with `null` or an empty list, its input is at the end at once |
+| `env` | a list of `{ name, value }`, applied in order to a copy of this program's environment; a later one with the same name wins, and `null` removes the variable |
+
+This program's own environment never changes.
+
+**`cpuMicros`** is the CPU time, user and system together, in millionths of a second. It is `null`
+if the host cannot measure it, so you must test for that. The field will stay.
+
+**Errors:**
+- `EINVAL` for an empty command or `cwd`, a `name` in `env` that is empty or contains `=`, and a NUL
+  byte anywhere.
+- `ENOENT` or `ENOTDIR` for a `cwd` that does not exist or is not a directory.
+
+> Why: Input, environment and directory belong to one run, so you pass them with the call and can see them
+> there. `env` is a list, because the order is yours to choose. `stdin` is bytes, so it need not be UTF-8.
+> `null` for a time that was not measured cannot be mistaken for a fast one.
+
+### <a id="std3-6"></a>**STD3.6** Writing to standard output and error
+
+`std:io` has `stdout`, which `print` writes to as well, and `stderr`, for what is not the program's
+output, such as errors and progress. Both are values of the type `Stream`, a `new i32`
+([functions.md §T10.2](functions.md#t10-2)), so you can pass one to a function.
 
 ```vl
 import { stderr, stdout, write, writeLine } from "std:io"
@@ -452,6 +472,22 @@ stdout.write("length: ")
 stdout.writeLine(m) // prints length: 2.5 m
 stderr.writeLine("used the default unit") // to standard error, not the output
 ```
+
+- **`s.write(v)`** writes `v` as text, and nothing after it.
+- **`s.writeLine(v)`** writes the text and a new line.
+- **`s.writeBytes(b)`** writes the bytes of a `u8[]`, and nothing after them. A host that takes text
+  reads them as UTF-8.
+- **`s.flush()`** sends what is held ([STD3.6a](#std3-6a)). It returns nothing:
+
+```vl
+import { flush, stdout } from "std:io"
+
+const r = stdout.flush() // refused: `.flush(…)` returns no value (`void`), so it cannot initialize `r`
+```
+
+**What `v` can be.** Exactly what a string takes in `\{v}`, and it is written in the same way
+([lexical.md §L7.3a](lexical.md#l7-3a)). A value of a declared type, a `new` type too, needs a
+`toString(self: T)` in its module:
 
 ```vl
 import { stderr, writeLine } from "std:io"
@@ -467,6 +503,36 @@ import { stderr, writeLine } from "std:io"
 stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — this one is i32[]
 ```
 
+For a string, a number or a `boolean`, `stdout.writeLine(v)` writes the same as `print(v)`. `print`
+stays as the short form until step 2 of the io plan removes it. **[planned]** After that, writing to
+`stdout` is the only way, and what the rules here say about `print` goes for `stdout`.
+
+**The bytes are sent as they are.** If you cut a string in the middle of a character, the host gets
+those bytes.
+
+**[planned]** Only `std:io` can make a `Stream`. `7 as Stream` elsewhere is refused.
+
+> Why: A script whose output is read by another program needs a second stream for its messages. As a stream is
+> a value, a function can take the place to write to. Values look the same there as in a string.
+
+> Status: partial: a `Stream` made elsewhere is accepted, and what is written to it is dropped.
+
+### <a id="std3-6a"></a>**STD3.6a** When output is sent
+
+**The order is kept.** What you write reaches the host in the order you wrote it, over both streams
+and `print`, parts of lines included. On one terminal, the two streams appear in that order.
+
+**The program may hold output back** and send it later. It sends everything it holds, of both streams:
+
+- before it hands control to the host for anything else: a `print`, a call into `std:fs`,
+  `std:process` or `std:env`, an `extern` or any other host function, a read of `stdin`, or `exit`;
+- when a call that the host made into the program returns, and when the program ends;
+- before the reason of a trap ([diagnostics.md §D6.1](diagnostics.md#d6-1));
+- at `s.flush()`, of either stream;
+- before a write to the other stream;
+- after each write to `stderr`;
+- at the end of each line written to standard output, if that is a terminal.
+
 ```vl
 import { flush, stdout, write } from "std:io"
 
@@ -474,11 +540,20 @@ stdout.write("starting")
 stdout.flush() // prints starting
 ```
 
-```vl
-import { flush, stdout } from "std:io"
+> Why: Asking the host for each line is slow: holding lines back is about seven times as fast. Sending before
+> anything else that the host does keeps all its work in your program's order, such as what an `extern`
+> prints or a file write to `/dev/stdout`.
 
-const r = stdout.flush() // refused: `.flush(…)` returns no value (`void`), so it cannot initialize `r`
-```
+### <a id="std3-6b"></a>**STD3.6b** When output cannot be written
+
+**To `stderr`:** what cannot be written is dropped. It never stops the program, and you are not
+told. The same goes for a write to `stdin` ([STD3.7](#std3-7)) or to a `Stream` that `std:io` did
+not make. `flush` does nothing on those two.
+
+**To `stdout`,** also by `print`: the program ends ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
+- If whatever reads the output has gone, as with a closed pipe, it ends without a message, with the
+  exit code 141.
+- Otherwise, as with a full disk, it gives the reason on standard error, with the exit code 1.
 
 ```vl
 let i = 0
@@ -488,52 +563,30 @@ while i < 1000000 {
 }
 ```
 
-`vl run` on this program, piped to `head -1`, prints `0` and exits 141; with its output sent to
-`/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
-exits 1.
+If you pipe the output of this program to `head -1`, `vl run` prints `0` and exits with 141. If you
+send it to `/dev/full`, it writes `vl: cannot write the program's standard output: …` to standard
+error and exits with 1.
 
-> Status: partial: a forged `Stream` is admitted, and a write to it is dropped.
+**The failure shows when the output is sent**, so a program may go on for a while after the pipe was
+closed.
+- If it shows at `exit`, the code 141 or 1 replaces the one that you gave.
+- If it shows before the reason of a trap, it is dropped, and the trap is reported as usual
+  ([diagnostics.md §D6.1](diagnostics.md#d6-1)).
 
-> Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
-> stream, and a stream as a value lets a function take its destination, while rendering through
-> the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
-> error, because a failed report must not become a failure of its own. A producer whose reader has gone
-> stops, so `vl run gen.vl | head` ends; 141 is the code a shell
-> reports for a process that signal ends, and `vl run` exits with it rather than dying of the
-> signal so every engine, a JS one included, reports one code.
->
-> Output is held by default because one host call per line is the cost of opt-in buffering: measured, a held write is about seven times faster per line.
-> A pipe's output is held until a send, and a terminal's is sent at each line.
-> Sending before every other hand-off to the host keeps everything the host does in the program's
-> order, an extern's own logging and a file write to `/dev/stdout` included, and one held run for
-> both streams keeps the interleaving an unbuffered pair would give. The 141 of a failed send at
-> `exit` outranks `exit`'s code because the program would have stopped at the write had the bytes
-> not been held; a trap's report outranks it because a bug must not be hidden.
+> Why: A failed message must not become a failure itself. When nobody reads the output any more, the program
+> stops, so `vl run gen.vl | head` ends. 141 is what a shell reports in that case, and it is an exit code so
+> that every engine can give it. It replaces the code of `exit`, because without holding output back, the
+> program would have stopped at the write. It does not replace a trap, because a bug must not be hidden.
 
-<a id="std3-7"></a>**STD3.7** `std:io`'s `stdin` is the `Stream` the program reads: its standard input, whether
-a pipe, a redirect or a terminal; a read waits until input or its end arrives. `s.readAll()`
-answers everything left on `s` until the end of input, and `""` at the end. `s.readLine()`
-answers the next line without its ending, `\n` or `\r\n` (a `\r` elsewhere is kept), and `null`
-at the end; a last line with no `\n` is still a line, so `null` and an empty line `""` are
-different answers. Both keep the input's bytes as given, those that are not UTF-8 included, so an
-answer's `length` counts the bytes read ([types.md §T1.7](types.md#t1-7)); both read from one
-position, so a `readLine` then a `readAll` answer the input in order. A read of `stdin` first
-sends what the program holds of its writes ([STD3.6](#std3-6)), so a prompt is visible before the
-program waits. A read never traps or
-answers an error ([STD2.4](#std2-4)): a read that fails ends the program with the reason on standard error and
-exit 1, as a failed `stdout` write does ([STD3.6](#std3-6),
-[diagnostics.md §D5.1](diagnostics.md#d5-1)). `stdout`, `stderr` and a forged `Stream` read as
-already at their end, and a write to `stdin` is dropped. Under `vl test` and `vl run --batch`,
-and under `vl run` when the program's own source came on standard input, every read is at the
-end; the JS loader reads its `stdin` option, empty unless given.
+### <a id="std3-7"></a>**STD3.7** Reading standard input
 
-```vl
-import { readAll, readLine, stdin, stdout } from "std:io"
+`stdin` from `std:io` is the program's input: a pipe, a file or a terminal. A read waits until there
+is input or it has ended.
 
-print(stdin.readLine() == null) // prints true
-print(stdin.readAll() == "") // prints true
-print(stdout.readAll() == "") // prints true
-```
+- **`s.readLine()`** gives the next line without its ending, `\n` or `\r\n`. It gives `null` at the
+  end. An empty line is `""`, and a last line without `\n` is still a line. A `\r` anywhere else is
+  kept.
+- **`s.readAll()`** gives everything that is left, and `""` at the end.
 
 ```vl
 import { readLine, stdin } from "std:io"
@@ -547,7 +600,7 @@ while l is string {
 print(n) // prints 0
 ```
 
-With `a\r\n\nb` piped to it, the second program prints `3`: the lines `a`, `""` and `b`.
+With `a\r\n\nb` piped to it, this program prints `3`, for the lines `a`, `""` and `b`.
 
 ```vl
 import { readLine, stdin } from "std:io"
@@ -555,42 +608,42 @@ import { readLine, stdin } from "std:io"
 const t: string = stdin.readLine() // refused: `t`: expected string, got string | null
 ```
 
-> Why: A script that consumes a pipe needs its input as text, by line or whole, and the
-> line form answers `null` at the end and strips `\n` or `\r\n`, so an empty line is a line and a file written on Windows reads the same. Bytes
-> are kept rather than checked, so a filter
-> passes through text it does not decode, unlike `std:fs`'s `readTextFile`, which answers
-> `EILSEQ`. A failed read is reported, by stopping, as a
-> failed `stdout` write is: folded into the end of input it would be lost, and an error arm on
-> every read would be handled alike by every caller.
+**Both read on from the same place**, so a `readLine` and then a `readAll` give the input in order.
 
-<a id="std3-8"></a>**STD3.8** `std:wasm` loads a WebAssembly module into the running program and calls its
-exports. `compileWasm(bytes)` validates and compiles a module. `instantiateWasm(m, kind)` makes
-an instance with its own state and runs its start function, with its imports bound as the kind
-says: `"none"` binds nothing; `"program"` binds the guest's `std:io` streams and `print`: standard
-input is empty, standard output is kept (each `print` one line in it, as `vl run` prints it),
-and standard error passes through to the program's; `"recorder"` binds every import, each an
-`(i32) -> ()` function, to record the value it is called with. An import the kind does not bind answers `link`, naming it,
-at instantiation. A trap in the start function answers `trap`; no instance is made, and what it
-wrote to standard output is lost. `callWasm(i, name, args)`
-calls an export that takes only `i32`s and answers one `i32`; `callWasmVoid` calls one that
-answers nothing. `pushWasmCodePoints(i, name, text)` calls a one-`i32` export once per code point
-of `text`. `readWasmBytes(i, len, at, args)` collects the bytes that a length export and a
-per-byte export hand out. `readWasmGlobal(i, name)` reads an `i32` or `i64` exported global as an
-`i64`. `wasmStdout(i)` answers the bytes a `"program"` instance wrote to standard output since it
-was made, its start function included, as written; on an instance of another kind it traps.
-`wasmRecorded(i)` answers the distinct values a `"recorder"` instance's imports were called with
-since it was made, its start function included, in ascending order; how often and in what order
-they arrived is not kept; on an instance of another kind it traps, as a call with a dropped handle
-does: that is a bug in the program, not a guest failure. A `"recorder"` instance's imports share
-one set, and an import that is not `(i32) -> ()` answers `link`. A guest's failure is a
-`WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or `value` ([STD2.4](#std2-4)). A guest's trap is not a trap of the program
-([diagnostics.md §D6.1](diagnostics.md#d6-1)): the reason a `"program"` guest gives is the `msg`,
-and is not written to the program's standard error. The instance stays usable after it.
-`dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the program and
-traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno` (or `js`)
-and the JavaScript loader refuse a program that calls into it ([STD2.7](#std2-7)). **[planned]** A
-`WasmModule` or `WasmInstance` is made only by `std:wasm`, and `7 as WasmInstance` outside it is
-refused.
+**The bytes are kept as they are**, also if they are not UTF-8. So `length` counts the bytes that
+were read ([types.md §T1.7](types.md#t1-7)).
+
+**Output is sent first** ([STD3.6a](#std3-6a)), so a question is on the screen before the program
+waits for the answer.
+
+**If reading fails**, the program ends with the reason on standard error and the exit code 1
+([diagnostics.md §D5.1](diagnostics.md#d5-1)). A read never traps, and never gives you an error.
+
+**There is nothing to read:**
+- from `stdout`, `stderr` or a `Stream` that `std:io` did not make;
+- under `vl test` and `vl run --batch`;
+- under `vl run`, if the program's own source came from standard input;
+- in the JavaScript loader, unless you give it the `stdin` option.
+
+```vl
+import { readAll, readLine, stdin, stdout } from "std:io"
+
+print(stdin.readLine() == null) // prints true
+print(stdin.readAll() == "") // prints true
+print(stdout.readAll() == "") // prints true
+```
+
+What you write to `stdin` is dropped.
+
+> Why: A script reads its input by line or whole. `null` at the end keeps an empty line apart from the end, and
+> dropping `\r\n` makes a file from Windows read the same. The bytes are not checked, so a program can pass
+> on text that it does not understand. `readTextFile` in `std:fs` differs, and gives `EILSEQ`. If a failed
+> read looked like the end of the input, you would never know, and an error to test for at every read would
+> always be handled in the same way.
+
+### <a id="std3-8"></a>**STD3.8** Running a WebAssembly module
+
+`std:wasm` loads a WebAssembly module, the guest, into your program and calls its exports.
 
 ```vl
 import { WasmError, callWasm, compileWasm, instantiateWasm } from "std:wasm"
@@ -617,6 +670,61 @@ if m is WasmError {
 const bad = compileWasm([0, 97, 115, 109])
 if bad is WasmError { print(bad.kind) } // prints compile
 ```
+
+| function | what it does |
+| --- | --- |
+| `compileWasm(bytes)` | checks and compiles a module |
+| `instantiateWasm(m, kind)` | makes an instance with its own state, and runs its start function; for `kind`, see [STD3.8a](#std3-8a) |
+| `callWasm(i, name, args)` | calls an export that takes only `i32`s and gives one `i32` |
+| `callWasmVoid` | the same for an export that gives nothing |
+| `pushWasmCodePoints(i, name, text)` | calls an export that takes one `i32`, once for each code point of `text` |
+| `readWasmBytes(i, len, at, args)` | collects the bytes that one export gives the number of and another gives one by one |
+| `readWasmGlobal(i, name)` | reads an exported `i32` or `i64` global, as an `i64` |
+| `dropWasm(i)` | frees an instance |
+
+**If the guest fails**, you get a `WasmError` ([STD2.4](#std2-4)). Its `kind` is `compile`, `link`,
+`trap`, `export` or `value`:
+
+```vl
+import { WasmInstance, callWasm } from "std:wasm"
+
+function answer(i: WasmInstance): i32 {
+  return i.callWasm("answer", []) // refused: return: expected i32, got i32 | WasmError
+}
+```
+
+**A trap in the guest does not stop your program** ([diagnostics.md §D6.1](diagnostics.md#d6-1)),
+and you can go on using the instance. The reason that a `"program"` guest gives is the `msg` of the
+error. It is not written to your standard error.
+
+**Using an instance after it was dropped**, or an instance or module that never existed, is a bug in
+your program and stops it.
+
+**Hosts.** `vl run` and `vl test` provide this module. `vl run --engine=node`, `bun`, `deno` or `js`
+and the JavaScript loader refuse a program that calls into it ([STD2.7](#std2-7)).
+
+**[planned]** Only `std:wasm` can make a `WasmModule` or a `WasmInstance`. `7 as WasmInstance`
+elsewhere is refused.
+
+> Why: VL's own tools use this to run a compiler over many programs. So a trap is a value, and the instance can
+> still be used after it. `pushWasmCodePoints`, `readWasmBytes` and the kind `"program"` move a whole text or
+> module across, and read the globals of a program after it has run, which neither `callWasm` nor `runProgram`
+> can do in one step.
+
+> Status: partial: a module `vl build` writes still imports `print`'s functions, through which a guest's `__trap__` reason reaches the `msg`, and an instance or module made elsewhere is accepted.
+
+### <a id="std3-8a"></a>**STD3.8a** What the guest can import
+
+The `kind` that you give to `instantiateWasm` says what the guest's imports are connected to. If the
+guest imports something else, you get a `link` error that names it.
+
+**`"none"`** provides nothing.
+
+**`"program"`** is for a program that VL built. It provides `print` and the streams of `std:io`:
+- Its standard input is empty.
+- Its standard output is kept. `wasmStdout(i)` gives the bytes written since the instance was made,
+  its start function included. Each `print` is one line in it, as `vl run` prints it.
+- Its standard error goes to your program's.
 
 ```vl
 import {
@@ -657,6 +765,11 @@ if m is WasmError {
 }
 ```
 
+**`"recorder"`** provides every import that is a function `(i32) -> ()`, and records the values it
+is called with. An import of another type gives a `link` error. `wasmRecorded(i)` gives the
+different values since the instance was made, its start function included, from low to high. All
+imports share one set. How often and in what order the values came is not kept.
+
 ```vl
 import { WasmError, compileWasm, instantiateWasm, wasmRecorded } from "std:wasm"
 
@@ -684,33 +797,22 @@ if m is WasmError {
 }
 ```
 
-```vl
-import { WasmInstance, callWasm } from "std:wasm"
+**If the start function traps**, you get a `trap` error and no instance. What it wrote to standard
+output is lost.
 
-function answer(i: WasmInstance): i32 {
-  return i.callWasm("answer", []) // refused: return: expected i32, got i32 | WasmError
-}
-```
+`wasmStdout` stops the program for an instance that is not a `"program"`, and `wasmRecorded` for one
+that is not a `"recorder"`. That is a bug in your program.
 
-> Status: partial: a module `vl build` writes still imports `print`'s rows, through which a guest's `__trap__` reason reaches the `msg`, and a forged handle is admitted.
+> Why: A recorder keeps a set and not a list, because the tool that uses it asks which values came. A list
+> would grow with every call. A guest that reads input, or one whose output you read while it runs, would
+> need a kind of its own. A trap in the start function loses the instance, as it does with `vl run`. Running
+> that function later would need a second place that changes how a module starts. `print` and `stdout` are one
+> stream ([STD3.6](#std3-6)), so the guest's `print` goes there too, until `print` is removed.
 
-> Why: The compiler's own tools drive the seed through its exports, and a guest's failure is a
-> value, and an instance stays usable after a trap, because a tool that drives a
-> compiler over a corpus records a trap and goes on. `pushWasmCodePoints`, `readWasmBytes` and
-> "program" do what `callWasm` and `runProgram` cannot do in one step: move a whole text or
-> module across, and read a built program's globals after its run. A recorder keeps a set, not a
-> log, because the tool it serves asks which values arrived; a set is bounded by the values seen,
-> a log by every call. A "program" guest that reads input, or a caller that drains output as
-> it comes, needs a kind of its own. A trap in a start function
-> loses the instance, as it does under `vl run`, because deferring the start would add a second
-> producer of the loader's start rewrite (if it is ever deferred, the emitter writes the body as
-> an export). A guest's `print` joins its kept standard output, one-way, because `print` and
-> `stdout` are one stream ([STD3.6](#std3-6)); the binding goes when `print` does.
+### <a id="std3-9"></a>**STD3.9** Finding a value in JSON
 
-<a id="std3-9"></a>**STD3.9** `at(j, ...path)` of `std:json` is the value `path` leads to in the tree `j`, itself
-and not a copy: a string step names an object's member and an `i32` an array's element, from 0.
-With no steps it is `j`. It is `null` when a step finds no such member or element, and always when
-`j` is a `JsonError`.
+`at(j, ...path)` from `std:json` follows a path into a JSON value. A string names a member of an
+object, and an `i32` an element of an array, counted from 0.
 
 ```vl
 import { at, parseJson } from "std:json"
@@ -721,8 +823,89 @@ if name is string { print(name) } // prints b
 print(j.at("hosts", -1) == null) // prints true
 ```
 
+- **It is `null`** if there is no such member or element, and always if `j` is a `JsonError`.
+- **Without a path**, it is `j`.
+- **You get the value itself**, not a copy.
+
 ```vl
 import { at, parseJson } from "std:json"
 
 const n: f64 = parseJson("[3]").at(0) // refused: `n`: expected f64, got Json
 ```
+
+### <a id="std3-10"></a>**STD3.10** Reading JSON as a type
+
+**[planned]** `fromJson<T>(text)` from `std:json` reads a JSON text as a `T`. `fromJsonValue<T>(j)`
+does the same for a value that you already have, such as one that `at` found. The result is
+`{ value: T } | JsonError` ([STD2.4a](#std2-4a)). If you give `fromJsonValue` a `JsonError`, you get
+it back.
+
+```vl
+// diverges: see Status
+import { JsonError, at, fromJson, fromJsonValue, parseJson } from "std:json"
+
+type Config = { port: i32, mode: "dark" | "light", host: string | null }
+const c = fromJson<Config>(
+  "{\"port\": 8080.0, \"mode\": \"dark\", \"extra\": 1}",
+)
+if c is JsonError { print(c.msg) } else { print(c.value.port) } // prints 8080
+const d = fromJson<Config>("{\"port\": 1, \"mode\": \"dim\"}")
+if d is JsonError { print("\{d.kind} \{d.path}") } // prints mismatch /mode
+const j = parseJson("{\"ports\": [80, null]}")
+if j is JsonError { print(j.msg) } // `at` would make it `null`
+const p = j.at("ports").fromJsonValue<i32[]>()
+if p is JsonError { print("\{p.path}: \{p.msg}") }
+// prints /1: expected a whole number that fits `i32`, found null
+```
+
+**What `T` can be:**
+- `string`, `boolean`, `i32`, `i64`, `f64`, `f32`, `null`, a string or integer literal, `Json`, and
+  lists, maps with `string` keys and records of these;
+- `T | null` for each of these;
+- a union of literals of one type;
+- a union of string literals and members of `Json`, such as `"auto" | f64`.
+
+Any other `T` is refused at the call: a `new` type, a small integer, a `Set`, a function, and every
+other union, also one of records that a literal field tells apart.
+
+```vl
+import { fromJson } from "std:json"
+
+const r = fromJson<string | i32>("1") // refused: `fromJson` reads strings, numbers
+```
+
+**Numbers:**
+- **For an integer type or an integer literal**, the value counts and not how it is written:
+  `8080.0` and `1e3` can be `i32`s, and `2.0` is read as the literal `2`. A fraction or a value out
+  of range is an error.
+- **An `f32`** is rounded from the `f64`. A number past its range is an error.
+- **An `i64`** is read exactly by `fromJson`, since it looks at the text. `fromJsonValue` looks at
+  the `f64` that a `Json` holds, which is already rounded, and gives an error for an `i64` past
+  `2^53 - 1` in either direction.
+
+**Objects:**
+- A missing member is `null` if its field can be `null`, and otherwise an error.
+- A member that the record has no field for is dropped.
+- A name that comes twice is an error, as for `parseJson`.
+
+**What is shared.** A part that `fromJsonValue` reads as `Json`, or as a union of members of `Json`,
+is that part itself and not a copy. Every other list, map and record is new.
+
+**The error** is the first one found:
+- **`kind`** is `"mismatch"` for a value that does not fit, `"missing"` for a missing member, and
+  otherwise one of `parseJson`'s. After a `"mismatch"`, the rest of the text may not even be JSON.
+- **`path`**, for these two, is a JSON Pointer to the value, or to where the member would be.
+- **`at`** is the position in bytes of the value, or of the object that lacks the member. From
+  `fromJsonValue` it is 0.
+
+`fromJson` goes through the text, and looks for missing members at the end of each object.
+`fromJsonValue` goes through the fields in the order of a field walk ([functions.md
+§T9.12](functions.md#t9-12)). So if several things are wrong, the two may give different errors.
+
+> Why: JSON numbers have no type, and programs write the same count as `8080`, `8080.0` or `8.08e3`. A missing
+> member is `null` as in a record literal ([records.md §T4.4](records.md#t4-4)). An extra one is refused there but
+> dropped here, because whoever wrote the text may have a newer version of the type. The price is that a
+> misspelled optional member goes unnoticed. A text can fit several records of a union, and reading it as
+> the first would lose the fields of the others.
+
+> Status: planned: a call of either function is refused with "need a newer compiler than this one".
