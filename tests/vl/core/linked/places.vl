@@ -1,11 +1,11 @@
 // Where the new core's code entries came from: the function, and the statement of each run of bytes.
 
-import { expect, it } from "std:test"
+import { expect, fail, it } from "std:test"
 import { nodePos } from "../../../../compiler/fmt_util"
 import { Code, newCode } from "../../../../compiler/core/code"
 import { bodyBytes } from "../../../../compiler/core/saved_code"
 import { VOID, newTypes } from "../../../../compiler/core/table"
-import { CodeEntry } from "../../../../compiler/core/places"
+import { CodeEntry, Stretch } from "../../../../compiler/core/places"
 import { compileCore } from "../../../../compiler/core/program"
 import { Text, forgetTexts, sourcesOf, use } from "../../support/core_program"
 
@@ -102,6 +102,10 @@ const PAIRS = [
   ["return a / b", "const t = a / b\n  return t"],
   ["g(a / b)\n  return a", "const t = a / b\n  g(t)\n  return a"],
   [
+    "const q = [a, b]\n  g(q[b - 2])\n  return a",
+    "const q = [a, b]\n  const t = q[b - 2]\n  g(t)\n  return a",
+  ],
+  [
     "g(g(a) / b)\n  return a", "const t = g(a)\n  g(t / b)\n  return a",
   ],
   [
@@ -156,5 +160,31 @@ it(
     expect(same(at([4, 4, 7]), at([4, 5, 7]))).toEqual(false)
     expect(same(at([4, 5, 7]), at([4, 4, 7]))).toEqual(false)
     expect(same(at([4, 5, 4]), at([4, 5, 6]))).toEqual(false)
+  },
+)
+
+it(
+  "an element read has a run of bytes of its own, wherever it is written",
+  () => {
+    const src = "const a = [10, 20]\nconst b = [0, 1]\nfunction f(i: i32): i32 { return 1 + a[b[i]] }\nprint(f(1))\n"
+    forgetTexts()
+    const r = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, false)
+    expect(r.wrong.length).toEqual(0)
+    const rows = entry(r.entries, "f").rows
+    // The longest of those that `text` built.
+    const at = (text: string): Stretch => {
+      const own = rows.filter((s) => nodePos(s.node) == src.indexOf(text))
+      if own.length == 0 { fail("no run of bytes for " + text) }
+      let most = own[0]
+      for s in own {
+        if s.to - s.from > most.to - most.from { most = s }
+      }
+      return most
+    }
+    const outer = at("a[b[i]]")
+    const inner = at("b[i]")
+    const whole = at("return")
+    expect(whole.from <= outer.from && outer.from < inner.from).toBeTrue()
+    expect(inner.to < outer.to && outer.to <= whole.to).toBeTrue()
   },
 )

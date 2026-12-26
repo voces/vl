@@ -122,6 +122,7 @@ By rule, in spec order.
 | [T9.4](../spec/functions.md#t9-4) | [`ty-canon`](ty-canon.md) | unowned |
 | [T9.5](../spec/functions.md#t9-5) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.5a](../spec/functions.md#t9-5a) | [`hole-infer`](hole-infer/README.md) | partial |
+| [T9.5b](../spec/functions.md#t9-5b) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.6](../spec/functions.md#t9-6) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.7](../spec/functions.md#t9-7) | [`hole-infer`](hole-infer/README.md) | owned |
 | [T9.8](../spec/functions.md#t9-8) | [`hole-infer`](hole-infer/README.md) | owned |
@@ -138,6 +139,7 @@ By rule, in spec order.
 | [T9.12](../spec/functions.md#t9-12) | [`inst`](inst/README.md) | unowned |
 | [T9.13](../spec/functions.md#t9-13) | [`inst`](inst/README.md) | unowned |
 | [T9.14](../spec/functions.md#t9-14) | [`fnrep`](fnrep/README.md) | unowned |
+| [T9.14a](../spec/functions.md#t9-14a) | [`fnrep`](fnrep/README.md) | unowned |
 | [T9.15](../spec/functions.md#t9-15) | [`fnrep`](fnrep/README.md) | unowned |
 | [T10.1](../spec/functions.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/functions.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
@@ -176,6 +178,7 @@ By rule, in spec order.
 | [E8.4](../spec/expressions.md#e8-4) | [`refusals`](refusals.md) | unowned |
 | [E8.5](../spec/expressions.md#e8-5) | [`refusals`](refusals.md) | unowned |
 | [E8.6](../spec/expressions.md#e8-6) | [`union-arms`](union-arms/README.md) | owned |
+| [E8.6a](../spec/expressions.md#e8-6a) | [`union-arms`](union-arms/README.md) | unowned |
 | [E8.7](../spec/expressions.md#e8-7) | [`refusals`](refusals.md) | unowned |
 | [E8.8](../spec/expressions.md#e8-8) | [`refusals`](refusals.md) | unowned |
 | [E9.1](../spec/expressions.md#e9-1) | [`num-lits`](num-lits.md) | owned |
@@ -247,6 +250,8 @@ By rule, in spec order.
 | [N1.2](../spec/narrowing.md#n1-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.1](../spec/narrowing.md#n2-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.2](../spec/narrowing.md#n2-2) | [`records`](records/README.md) | unowned |
+| [N2.2a](../spec/narrowing.md#n2-2a) | [`records`](records/README.md) | unowned |
+| [N2.2b](../spec/narrowing.md#n2-2b) | [`records`](records/README.md) | unowned |
 | [N2.3](../spec/narrowing.md#n2-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.4](../spec/narrowing.md#n2-4) | [`records`](records/README.md) | unowned |
 | [N2.5](../spec/narrowing.md#n2-5) | [`union-arms`](union-arms/README.md) | unowned |
@@ -260,6 +265,7 @@ By rule, in spec order.
 | [N4.1](../spec/narrowing.md#n4-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.2](../spec/narrowing.md#n4-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
+| [N5.1a](../spec/narrowing.md#n5-1a) | [`effects`](effects.md) | unowned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`effects`](effects.md) | unowned |
 | [N5.3](../spec/narrowing.md#n5-3) | [`effects`](effects.md) | partial |
 | [M1.1](../spec/modules.md#m1-1) | `modules` ([to propose](#to-propose)) | unowned |
@@ -339,3 +345,4 @@ By rule, in spec order.
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
 | [STD3.8](../spec/std.md#std3-8) | [`host-floor`](host-floor.md) | unowned |
 | [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |
+| [STD3.10](../spec/std.md#std3-10) | [std review](../internals/std-api-review.md) | review |

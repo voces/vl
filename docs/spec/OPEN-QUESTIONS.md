@@ -298,6 +298,25 @@ types. It would refuse programs that [T6.1](records.md#t6-1) accepts today.
 **Recommendation: (a), built with [S2.2](statements.md#s2-2)'s rule.** The list has no one type that fits both, and an
 answer that depends on statement order is what [S2.2](statements.md#s2-2) removes.
 
+### <a id="q28"></a>Q28. Operators written as record fields
+
+Raised by [expressions.md §E17.1](expressions.md#e17-1).
+
+**Today.** The spec leaves this out for now, and the compiler still accepts it: a field named for an
+operator is called for it.
+
+```vl
+function box(v: i32) { return { "[]": (k: i32) => v + k } }
+print(box(10)[1]) // prints 11
+```
+
+**Options.**
+(a) Only a declared function is an operator. Data the operator uses has to be a field.
+(b) A field may be one too, so a value can keep that data private. It then needs a way to write such a
+field in a `type`, and an order between a field and a declared operator.
+
+**Recommendation: (a) for now.** (b) can be added later without breaking a program that uses (a).
+
 ### <a id="q16"></a>Q16. Tuple types
 
 Raised by [records.md §T6.3](records.md#t6-3).

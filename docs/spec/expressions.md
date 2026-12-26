@@ -783,10 +783,7 @@ function g(a: i32): i32 {
 > same place, so one spelling covers both.
 
 A cast's record target must be within an arm its operand is known to be in, as a record `is`
-target must ([narrowing.md §N2.2](narrowing.md#n2-2)), in all three forms. A cast to a target
-narrower than the arm the value is held at gives that arm, `A | null` for `as? B` over `A | C`
-where `B` is narrower than `A`: the value is not delivered as `B`, as a narrowed record is not
-([narrowing.md §N1.2](narrowing.md#n1-2)).
+target must ([narrowing.md §N2.2a](narrowing.md#n2-2a)), in all three forms.
 
 ```vl
 type A = { v: i32 }
@@ -796,7 +793,68 @@ function g(a: A | null): C | null {
 }
 ```
 
-<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union or a record ([E8.6](#e8-6)) or a type
+<a id="e8-6a"></a>**E8.6a** You can cast a list, map, set or record to a type that is narrower inside, and
+read it as that type. To keep it as that type, make a copy.
+
+```vl
+type K = 1 | 2
+const own: i32[] = [1, 2]
+function get(): i32[] | K[] { return own }
+print((get() as! K[]).length)
+const ks: K[] = [...(get() as! K[])]
+own[0] = 7
+print(ks[0]) // prints 2, 1
+```
+
+```vl
+type A = { v: i32 }
+type B = { v: 1 | 2 }
+const own: A = { v: 1 }
+function get(): A | B { return own }
+const b: B = get() as! B // refused: `as B` would hand over an object a member A of A | B can still write
+```
+
+A cast never copies a list, map, set or record by itself. It checks what is inside and gives you the same
+object. Other names may still hold that object at its old type, and could later write a 7 into it.
+
+- If the value cannot have another type inside, you can keep it: `K[] | ParseError` cast to `K[]` is
+  simply the list.
+- If it can, you can read the result as the new type, but not assign, pass, return or store it as that
+  type. The same holds for every list, map, set or record you reach through it, such as an element or a
+  loop variable. A write through it must fit every type the value could have: `i32[] | K[]` cast to
+  `i32[]` may be someone's `K[]`, so you cannot push a 7.
+- If you can only read the result, a name you give it without a type has the types the value could still
+  be: `i32[] | K[]` for a cast to `K[]` over `i32[] | K[] | ParseError`, and `| null` too for `as?`.
+  Otherwise the name has the cast's type.
+- If a write could reach the object while you read it, as in a loop or a callback, the read is refused.
+- If the function built the value and everything inside it, nothing else holds any of it, and none of it
+  is used again under the old type, you can keep it without a copy.
+- If a list, map or set that is not a union is cast to a wider type, the cast is refused. Copy it:
+  `[...ks]`.
+- If the elements are of another number type, as in `i32[]` to `f64[]`, the cast is refused. Convert each
+  element: `xs.map((n) => n as f64)`.
+
+The error shows a copy that is deep enough. For a list of records that is a `map` that makes new records,
+because `[...rs]` would share them:
+
+```vl
+type K = 1 | 2
+type A = { n: i32 }
+type B = { n: K }
+const own: A[] = [{ n: 1 }]
+const bs: B[] = own.map((r) => ({ n: r.n as! K }))
+own[0].n = 7
+print(bs[0].n) // prints 1
+```
+
+> Why: The compiler can work out how to copy, but not whether you wanted later writes to reach the
+> original. A number has no such question, since nobody can tell a copied number from the original. A test
+> with `is` follows the same rule ([narrowing.md §N1.2](narrowing.md#n1-2)).
+
+> Status: partial: over a union, a cast list can be kept without a copy and a write during a read is accepted, and a cast is refused even for reading where its operand is a list, map or set outside a union, or a union of records or maps that differ only inside.
+
+<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union, a list, a map, a set or a record
+([E8.6](#e8-6), [E8.6a](#e8-6a)) or a type
 parameter ([E8.2](#e8-2)); any other operand is refused.
 
 ```vl
@@ -835,7 +893,7 @@ print(p.x) // prints 1
 > unlike a dead `!`, because its target names a type the reader would assume the value now has.
 
 A cast whose operand is a type parameter is checked once, against the function, except for the
-known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance
+known-arm rule of [narrowing.md §N2.2a](narrowing.md#n2-2a), which applies at each instance. At an instance
 whose type holds no value the target could take, the cast misses on every run, and is not
 refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says.
 
@@ -1760,6 +1818,10 @@ for one is refused. Several declarations may share an operator, one per receiver
 declarations of one operator in one module follow receiver overloading
 ([modules.md §M5.1](modules.md#m5-1)).
 
+For now this is the only way to declare an operator. A record field named `"+"` or `"[]"` is an
+ordinary field, and `r + 1` or `r[1]` does not call it
+([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
+
 A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
 finds `f` ([modules.md §M5.4](modules.md#m5-4)): among the declarations in scope, or those
 exported by the module that declares the named type `a`'s type was written through
@@ -1851,7 +1913,7 @@ print(1 + 2)
 > order. A declared operator is a direct call, not an indirect call through a function stored in
 > each value.
 
-> Status: partial: the refusals name dispatch ("can never dispatch", "is not defined for"), not the contract.
+> Status: partial: a record field named by an operator is still called for it, and the refusals name dispatch ("can never dispatch", "is not defined for"), not the contract.
 
 Open question: whether a `new` type over a number keeps its base's arithmetic
 ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator

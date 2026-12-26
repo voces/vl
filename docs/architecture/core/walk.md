@@ -28,7 +28,8 @@ refusals in the same order.
    are compared. `compiler/core/unit.vl:buildProgram` gives each type its rep and each function its number, and
    hands every function to today's passes and lowering, one at a time.
    `compiler/core/places.vl` says which function and which statement built each run of the file's bytes, for
-   the names and lines of a trap.
+   the names and lines of a trap. A read of an element has a run of its own, but not where a pass wrote its loop
+   out: a copy goes with its statement.
 
 **Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
 (`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
@@ -72,7 +73,7 @@ keeps an expression over such numbers as a tree and computes it at the type its 
 with that type (`Instance.raised`).
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
-new in the call, a number, a list or a record ([T9.5](../../spec/functions.md#t9-5)): `Instance.uses` says
+new in the call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says
 what it does with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing
 is wrong in the instance and in what that calls (`calls.vl:chosen`). A parameter whose type has a type
 parameter in it is the same: `calls.vl:boundAt` binds the call's types anew from what the body makes of the

@@ -1,13 +1,12 @@
-// `std:json` — RFC 8259 JSON as a VL value tree, and back.
+// `std:json` — RFC 8259 JSON as a VL value tree or as a type of yours, and the tree back to text.
 //
-//     import { Json, JsonError, at, parseJson, toJson } from "std:json"
+//     import { Json, JsonError, at, fromJson, fromJsonValue, parseJson, toJson } from "std:json"
 //
-// Five names are the whole surface. The parser follows I-JSON: duplicate member
-// names, lone surrogates, raw control characters, a leading byte-order mark and a
-// number outside f64 range are all refused. Numbers ARE `f64`, so an integer past
-// the interoperable range loses precision with no error, and untrusted bytes want
-// `std:utf8`'s decoder first — this module takes text. NOT here, each its own name
-// when it arrives: a pretty printer, a JSON Pointer in one string, mapping to your own types.
+// The readers follow I-JSON: duplicate member names, lone surrogates, raw control
+// characters, a leading byte-order mark and a number outside f64 range are refused. A number
+// in a `Json` IS an `f64`, so an integer past the interoperable range loses precision with no
+// error. Untrusted bytes want `std:utf8`'s decoder first: this module takes text. NOT here: a
+// pretty printer, a JSON Pointer in one string, your own type back to text.
 
 import { parseF64, toString, toStringInto } from "std:fmt"
 import { decodeUtf8Unchecked, zeroBytes } from "std:bytes"
@@ -17,29 +16,31 @@ import { decodeUtf8Unchecked, zeroBytes } from "std:bytes"
 // distinguishable from one holding `null`.
 export type Json = null | boolean | f64 | string | Json[] | Map<string, Json>
 
-// Why a parse or a render stopped. Branch on `kind`; `msg` is prose, not the
-// contract. `at` is a byte offset into the parsed text (0 on render) and is in
-// `[0, length]` INCLUSIVE, so bounds-check before indexing with it. `path` is
-// an RFC 6901 pointer: the CONTAINER on parse, the OFFENDING VALUE on render.
+// Why a read or a render stopped. Branch on `kind`; `msg` is prose, not the contract. `at` is a
+// byte offset into the text, in `[0, length]` INCLUSIVE, and 0 from `toJson` and `fromJsonValue`.
+// `path` is an RFC 6901 pointer: to the CONTAINER for a "syntax", a "duplicate" and a
+// parsed "nonfinite", and to the value to put right for the rest and every error of `toJson`.
 export type JsonError = {
   at: i32,
-  kind: "syntax" | "duplicate" | "depth" | "nonfinite",
+  kind: "syntax" | "duplicate" | "depth" | "nonfinite" | "mismatch" | "missing",
   path: string,
   msg: string,
 }
 
+type Problem = "syntax"
+  | "duplicate"
+  | "depth"
+  | "nonfinite"
+  | "mismatch"
+  | "missing"
+
 // Container nesting cap, in both directions. It turns a stack overflow — which
 // no program can handle — into an error a caller can read, and it is what a
-// cycle in a program-built tree surfaces as. It protects `parseJson` and
-// `toJson` and nothing else: your own walker over a cyclic tree still traps.
+// cycle in a program-built tree surfaces as. It protects this module's functions
+// but `at`, and nothing else: your own walker over a cyclic tree still traps.
 const MAX_DEPTH = 128
 
-function jsonErr(
-  at: i32,
-  kind: "syntax" | "duplicate" | "depth" | "nonfinite",
-  path: string,
-  msg: string,
-): JsonError {
+function jsonErr(at: i32, kind: Problem, path: string, msg: string): JsonError {
   return { at: at, kind: kind, path: path, msg: msg }
 }
 
@@ -241,11 +242,7 @@ function putNum(r: Rend, x: f64) {
 
 // The walk's failure is recorded on `r`; first failure wins, and a render
 // error's `at` is always 0.
-function rendFail(
-  r: Rend,
-  kind: "syntax" | "duplicate" | "depth" | "nonfinite",
-  msg: string,
-) {
+function rendFail(r: Rend, kind: Problem, msg: string) {
   if r.err == null { r.err = jsonErr(0, kind, "", msg) }
 }
 
@@ -396,12 +393,7 @@ function byteAt(p: Scan, i: i32): i32 {
 
 // Raise from a SCALAR position: the enclosing container owns the pointer, so
 // the error is left for it to claim. First error wins.
-function raise(
-  p: Scan,
-  at: i32,
-  kind: "syntax" | "duplicate" | "depth" | "nonfinite",
-  msg: string,
-) {
+function raise(p: Scan, at: i32, kind: Problem, msg: string) {
   if p.err == null {
     p.err = jsonErr(at, kind, "", msg)
     p.sealed = false
@@ -410,12 +402,7 @@ function raise(
 
 // Raise from a CONTAINER's own token stream — a missing `:`, an unterminated
 // array. That container claims the pointer here.
-function raiseHere(
-  p: Scan,
-  at: i32,
-  kind: "syntax" | "duplicate" | "depth" | "nonfinite",
-  msg: string,
-) {
+function raiseHere(p: Scan, at: i32, kind: Problem, msg: string) {
   raise(p, at, kind, msg)
   p.sealed = true
 }
@@ -936,14 +923,8 @@ function asResult(v: Json): Json | JsonError {
   return null
 }
 
-// The `Json` `self` holds, or why it is not JSON — see the module header for
-// what the parser refuses. It never traps and never answers a partial tree.
-export function parseJson(self: string): Json | JsonError {
-  // The byte-order mark is the one input where the byte you see and the byte the
-  // parser sees differ, so it is named rather than reported as a stray byte.
-  if self.length >= 3 && self[0] == 239 && self[1] == 187 && self[2] == 191 {
-    return jsonErr(0, "syntax", "", "leading byte-order mark")
-  }
+// A scan of `self` from its first value, with the error of a text that has none.
+function scanOf(self: string): Scan {
   const p: Scan = {
     s: self,
     i: 0,
@@ -952,19 +933,31 @@ export function parseJson(self: string): Json | JsonError {
     names: [],
     hit: false,
   }
-  if peek(p) < 0 {
-    return jsonErr(self.length, "syntax", "", "unexpected end of input")
+  // The byte-order mark is the one input where the byte you see and the byte the
+  // parser sees differ, so it is named rather than reported as a stray byte.
+  if self.length >= 3 && self[0] == 239 && self[1] == 187 && self[2] == 191 {
+    raise(p, 0, "syntax", "leading byte-order mark")
+  } else if peek(p) < 0 {
+    raise(p, self.length, "syntax", "unexpected end of input")
   }
-  const v = pValue(p, 0)
+  return p
+}
+
+// Raises where anything follows the value just read.
+function ended(p: Scan) {
+  if p.err == null && peek(p) >= 0 {
+    raise(p, p.i, "syntax", "trailing content after the top-level value")
+  }
+}
+
+// The `Json` `self` holds, or why it is not JSON — see the module header for
+// what the parser refuses. It never traps and never answers a partial tree.
+export function parseJson(self: string): Json | JsonError {
+  const p = scanOf(self)
   if p.err != null { return p.err }
-  if peek(p) >= 0 {
-    return jsonErr(
-      p.i,
-      "syntax",
-      "",
-      "trailing content after the top-level value",
-    )
-  }
+  const v = pValue(p, 0)
+  ended(p)
+  if p.err != null { return p.err }
   return asResult(v)
 }
 
@@ -985,4 +978,663 @@ export function at(self: Json | JsonError, ...path: (string | i32)[]): Json {
     }
   }
   return v
+}
+
+// ── text to a value of the caller's type ─────────────────────────────────────
+
+// What the value that starts with byte `c` is called in an error, or "" where none starts with it.
+function called(c: i32): string {
+  if c == 123 { return "an object" }
+  if c == 91 { return "an array" }
+  if c == 34 { return "a string" }
+  if c == 116 || c == 102 { return "a boolean" }
+  if c == 110 { return "null" }
+  return if c == 45 || isDigit(c) { "a number" } else { "" }
+}
+
+// The value at `p.i` is not the `want` that the type asks for. Bytes that start no value, and a
+// misspelled `true`, `false` or `null`, are a syntax error, which the parser words.
+function unfit(p: Scan, want: string) {
+  const c = peek(p)
+  const lo = p.i
+  const got = called(c)
+  if got == "" || c == 116 || c == 102 || c == 110 { pValue(p, 0) }
+  if p.err == null {
+    raiseHere(p, lo, "mismatch", "expected " + want + ", found " + got)
+  }
+}
+
+// `s[lo, hi)` for an error, cut where it is long.
+function quoted(s: string, lo: i32, hi: i32): string {
+  if hi - lo <= 40 { return s.slice(lo, hi) }
+  let end = lo + 37
+  while end > lo && s[end] >= 128 && s[end] < 192 { end = end - 1 }
+  return s.slice(lo, end) + "..."
+}
+
+// The number or text from `lo` to `p.i` is not the `want`, and the error quotes it.
+function unfitFrom(p: Scan, lo: i32, want: string) {
+  if p.err == null {
+    raiseHere(
+      p,
+      lo,
+      "mismatch",
+      "expected " + want + ", found " + quoted(p.s, lo, p.i),
+    )
+  }
+}
+
+const A_LISTED = "one of the values that the type lists"
+
+function readText<T>(p: Scan): T | null {
+  if peek(p) != 34 {
+    unfit(p, "a string")
+    return null
+  }
+  const lo = p.i
+  const v = pString(p)
+  if p.err == null && v is T { return v }
+  unfitFrom(p, lo, A_LISTED)
+  return null
+}
+
+function readBool(p: Scan): boolean | null {
+  const c = peek(p)
+  if c == 116 && eatWord(p, "true") { return true }
+  if c == 102 && eatWord(p, "false") { return false }
+  if c == 116 || c == 102 { pValue(p, 0) } else { unfit(p, "a boolean") }
+  return null
+}
+
+function readF64(p: Scan): f64 | null {
+  const c = peek(p)
+  if c != 45 && !isDigit(c) {
+    unfit(p, "a number")
+    return null
+  }
+  const v = pNumber(p)
+  return if v is f64 { v } else { null }
+}
+
+function readF32(p: Scan): f32 | null {
+  peek(p)
+  const lo = p.i
+  const v = readF64(p)
+  if v == null { return null }
+  const w = v as f32
+  if isFiniteF64(w) { return w }
+  unfitFrom(p, lo, "a number that fits `f32`")
+  return null
+}
+
+// The whole number that the JSON number `s[lo, hi)` is, or null where it has a fraction or is
+// past `i64`. Its digits are summed below zero, where `i64` reaches one further.
+function wholeOf(s: string, lo: i32, hi: i32): i64 | null {
+  const neg = s[lo] == 45
+  let end = lo
+  while end < hi && s[end] != 101 && s[end] != 69 { end = end + 1 }
+  let scale = 0
+  if end < hi {
+    let k = end + 1
+    const eneg = s[k] == 45
+    if eneg || s[k] == 43 { k = k + 1 }
+    for i in k until hi {
+      if scale < 100000000 { scale = scale * 10 + s[i] - 48 }
+    }
+    if eneg { scale = 0 - scale }
+  }
+  // How many digits stand before the point once the exponent has moved it.
+  let left = scale
+  for i in lo until end {
+    if s[i] == 46 { break }
+    if isDigit(s[i]) { left = left + 1 }
+  }
+  let m: i64 = 0
+  for i in lo until end {
+    if !isDigit(s[i]) { continue }
+    const d = s[i] - 48
+    if left > 0 {
+      if m < -922337203685477580 || m == -922337203685477580 && d > 8 {
+        return null
+      }
+      m = m * 10 - d
+    } else if d != 0 {
+      return null
+    }
+    left = left - 1
+  }
+  while left > 0 && m != 0 {
+    if m < -922337203685477580 { return null }
+    m = m * 10
+    left = left - 1
+  }
+  if neg { return m }
+  return if m == -9223372036854775808 { null } else { 0 - m }
+}
+
+// The number at `p.i`, which has to be whole and fit an `i64`; `want` names what is asked.
+function readWhole(p: Scan, want: string): i64 | null {
+  const c = peek(p)
+  if c != 45 && !isDigit(c) {
+    unfit(p, want)
+    return null
+  }
+  const s = p.s
+  const lo = p.i
+  const first = if c == 45 { lo + 1 } else { lo }
+  // Up to 18 digits with nothing after them are the number.
+  let i = first
+  let m: i64 = 0
+  while i < s.length && isDigit(s[i]) && i - first < 18 {
+    m = m * 10 + (s[i] - 48)
+    i = i + 1
+  }
+  const next = if i < s.length { s[i] as i32 } else { -1 }
+  if i > first
+    && !isDigit(next)
+    && next != 46
+    && next != 101
+    && next != 69
+    && (s[first] != 48 || i - first == 1) {
+    p.i = i
+    return if c == 45 { 0 - m } else { m }
+  }
+  pNumber(p)
+  if p.err != null { return null }
+  const w = wholeOf(s, lo, p.i)
+  if w == null { unfitFrom(p, lo, want) }
+  return w
+}
+
+const AN_I32 = "a whole number that fits `i32`"
+const AN_I64 = "a whole number that fits `i64`"
+
+function readI32<T>(p: Scan): T | null {
+  peek(p)
+  const lo = p.i
+  const v = readWhole(p, AN_I32)
+  if v == null { return null }
+  const w = v as? i32
+  if w != null && w is T { return w }
+  unfitFrom(p, lo, if w == null { AN_I32 } else { A_LISTED })
+  return null
+}
+
+function readI64<T>(p: Scan): T | null {
+  peek(p)
+  const lo = p.i
+  const v = readWhole(p, AN_I64)
+  if v != null && v is T { return v }
+  unfitFrom(p, lo, A_LISTED)
+  return null
+}
+
+const A_MEMBER = "one of the types that the type lists"
+
+function readJson<T>(p: Scan, depth: i32): T | null {
+  const got = called(peek(p))
+  const lo = p.i
+  const j = pValue(p, depth)
+  if p.err == null && j is T { return j }
+  if p.err == null {
+    raiseHere(p, lo, "mismatch", "expected " + A_MEMBER + ", found " + got)
+  }
+  return null
+}
+
+// Past the bracket that opens an array (`open` 91) or an object (123), or an error.
+function enter(p: Scan, depth: i32, open: i32): boolean {
+  if peek(p) != open {
+    unfit(p, called(open))
+  } else if depth + 1 > MAX_DEPTH {
+    raiseHere(p, p.i, "depth", "nesting exceeds the depth cap")
+  } else {
+    p.i = p.i + 1
+  }
+  return p.err == null
+}
+
+// Whether the container that `end` closes is empty, and then past it.
+function isEmpty(p: Scan, end: i32): boolean {
+  if peek(p) != end { return false }
+  p.i = p.i + 1
+  return true
+}
+
+// Past one element or member: whether another follows. An error is no.
+function more(p: Scan, end: i32): boolean {
+  const c = peek(p)
+  const where = if end == 93 { " in an array" } else { " in an object" }
+  if c == 44 {
+    p.i = p.i + 1
+    if peek(p) == end { raiseHere(p, p.i, "syntax", "trailing comma" + where) }
+    return p.err == null
+  }
+  if c == end {
+    p.i = p.i + 1
+  } else if c < 0 {
+    raiseHere(p, p.s.length, "syntax", "unexpected end of input")
+  } else {
+    raiseHere(
+      p,
+      p.i,
+      "syntax",
+      "expected ',' or '" + (if end == 93 { "]" } else { "}" }) + "'" + where,
+    )
+  }
+  return false
+}
+
+function readList<E>(p: Scan, depth: i32): E[] | null {
+  if !enter(p, depth, 91) { return null }
+  const a: E[] = []
+  let go = !isEmpty(p, 93)
+  while go {
+    const v = read<E>(p, depth + 1)
+    if p.err != null {
+      sealErr(p, toString(a.length))
+      return null
+    }
+    if v is E { a.push(v) }
+    go = more(p, 93)
+  }
+  return if p.err == null { a } else { null }
+}
+
+// Past the `:` that follows a member name.
+function colon(p: Scan) {
+  if p.err != null { return }
+  if peek(p) == 58 {
+    p.i = p.i + 1
+  } else {
+    raiseHere(p, p.i, "syntax", "expected ':' after a member name")
+  }
+}
+
+// The member name at `p.i`, up to its `:`. The caller tests `p.err`.
+function readName(p: Scan): string {
+  if peek(p) != 34 {
+    raiseHere(p, p.i, "syntax", "expected a '\"'-quoted member name")
+    return ""
+  }
+  const k = pString(p)
+  if p.err != null { sealErr(p, "") }
+  return k
+}
+
+function twice(p: Scan, lo: i32) {
+  raiseHere(p, lo, "duplicate", "duplicate member name")
+}
+
+function readMap<V>(p: Scan, depth: i32): Map<string, V> | null {
+  if !enter(p, depth, 123) { return null }
+  const m: Map<string, V> = Map()
+  let go = !isEmpty(p, 125)
+  while go {
+    peek(p)
+    const lo = p.i
+    const k = readName(p)
+    if p.err == null && m.has(k) { twice(p, lo) }
+    colon(p)
+    if p.err != null { return null }
+    const v = read<V>(p, depth + 1)
+    if p.err != null {
+      sealErr(p, ptrSeg(k))
+      return null
+    }
+    if v is V { m[k] = v }
+    go = more(p, 125)
+  }
+  return if p.err == null { m } else { null }
+}
+
+// Whether a name without escapes stands at `p.i`: its bytes are then the name.
+function isPlainName(p: Scan): boolean {
+  const s = p.s
+  let i = p.i
+  if i >= s.length || s[i] != 34 { return false }
+  i = i + 1
+  while i < s.length && s[i] != 34 {
+    if s[i] == 92 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether the plain name at `p.i` is `k`.
+function nameIs(p: Scan, k: string): boolean {
+  const s = p.s
+  const lo = p.i + 1
+  const n = k.length
+  if lo + n >= s.length || s[lo + n] != 34 { return false }
+  let i = 0
+  while i < n && s[lo + i] == k[i] { i = i + 1 }
+  return i == n
+}
+
+function nothing<F>(): F | null { return null }
+
+// The fields of a record that the text gave, by index: a bit each for the first 64.
+type Given = { low: i64, high: i32[] }
+
+function isGiven(g: Given, at: i32): boolean {
+  if at < 64 { return (g.low >> (at as i64)) & 1 != 0 }
+  for i in g.high {
+    if i == at { return true }
+  }
+  return false
+}
+
+function give(g: Given, at: i32) {
+  if at < 64 {
+    g.low = g.low | (1 as i64) << (at as i64)
+  } else {
+    g.high.push(at)
+  }
+}
+
+function readRecord<T>(p: Scan, depth: i32): T | null {
+  peek(p)
+  const start = p.i
+  if !enter(p, depth, 123) { return null }
+  let r: T
+  const g: Given = { low: 0, high: [] }
+  let extra: Set<string> | null = null
+  let go = !isEmpty(p, 125)
+  while go {
+    peek(p)
+    const lo = p.i
+    const plain = isPlainName(p)
+    let k = if plain { "" } else { readName(p) }
+    if p.err != null { return null }
+    let hit = false
+    for field f: F in T {
+      if !hit && (if plain { nameIs(p, f.name) } else { k == f.name }) {
+        hit = true
+        if isGiven(g, f.index) { twice(p, lo) }
+        give(g, f.index)
+        if plain { p.i = lo + f.name.length + 2 }
+        colon(p)
+        if p.err != null { return null }
+        const v = read<F>(p, depth + 1)
+        if p.err != null {
+          sealErr(p, ptrSeg(f.name))
+          return null
+        }
+        if v is F { r.[f] = v }
+      }
+    }
+    if !hit {
+      if plain { k = readName(p) }
+      const seen = extra ?? Set<string>()
+      if p.err == null && seen.has(k) { twice(p, lo) }
+      colon(p)
+      if p.err != null { return null }
+      seen.add(k)
+      extra = seen
+      pValue(p, depth + 1)
+      if p.err != null {
+        sealErr(p, ptrSeg(k))
+        return null
+      }
+    }
+    go = more(p, 125)
+  }
+  if p.err != null { return null }
+  for field f: F in T {
+    if p.err == null && !isGiven(g, f.index) {
+      const v = nothing<F>()
+      if v is F {
+        r.[f] = v
+      } else {
+        raiseHere(p, start, "missing", "missing member")
+        sealErr(p, ptrSeg(f.name))
+      }
+    }
+  }
+  if p.err != null { return null }
+  return finish r
+}
+
+function readNullable<U>(p: Scan, depth: i32): U | null {
+  if peek(p) == 110 && eatWord(p, "null") { return null }
+  return read<U>(p, depth)
+}
+
+// The value at `p.i` as a `T`. Null may be that value: a failure is `p.err`.
+function read<T>(p: Scan, depth: i32): T | null {
+  return match T {
+    string => readText<T>(p)
+    boolean => readBool(p)
+    i32 => readI32<T>(p)
+    i64 => readI64<T>(p)
+    f64 => readF64(p)
+    f32 => readF32(p)
+    (infer U) | null => readNullable<U>(p, depth)
+    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: read an `i32[]` and convert it"
+    (infer E)[] => readList<E>(p, depth)
+    Map<string, infer V> => readMap<V>(p, depth)
+    record => readRecord<T>(p, depth)
+    Json => readJson<T>(p, depth)
+    _ => refuse "`fromJson` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records and `Json`; read a `new` type, a `Set`, small integers and other unions as `Json`"
+  }
+}
+
+// Refuses to read a `T` where the compiler doesn't take the literal type `L` for a string: such a
+// compiler also misreads some fields that may be null.
+function needsLiterals<T, L>(): boolean {
+  return match L {
+    string => true
+    _ => refuse "`fromJson` and `fromJsonValue` need a newer compiler than this one: read the text with `parseJson`, and test its result with `is`"
+  }
+}
+
+// `self` read as a `T`, or the first error met: `fromJson<Config>(text)`. A key that `T` has no field
+// for is dropped, a missing one is `null` where the field takes it, and `8080.0` is an `i32`. `T` is
+// built of strings, numbers, booleans, `null`, literals, lists, string-keyed maps, records and
+// `Json`; a `new` type, a `Set`, a small integer and a union of records are refused.
+export function fromJson<T>(self: string): { value: T } | JsonError {
+  needsLiterals<T, "x">()
+  const p = scanOf(self)
+  if p.err != null { return p.err }
+  const v = read<T>(p, 0)
+  ended(p)
+  if p.err != null { return p.err }
+  if v is T { return { value: v } }
+  return jsonErr(0, "mismatch", "", LOST)
+}
+
+const LOST = "internal error in std:json: a value was lost; please report"
+
+// ── a parsed value to a value of the caller's type ───────────────────────────
+
+// Where a conversion stopped: its error, or null.
+type Fit = { err: JsonError | null }
+
+function kindOf(j: Json): string {
+  if j is null { return "null" }
+  if j is boolean { return "a boolean" }
+  if j is f64 { return "a number" }
+  if j is string { return "a string" }
+  return if j is Json[] { "an array" } else { "an object" }
+}
+
+function misfit(w: Fit, want: string, got: string) {
+  w.err = jsonErr(0, "mismatch", "", "expected " + want + ", found " + got)
+}
+
+function under(w: Fit, seg: string) {
+  if w.err != null { w.err.path = "/" + seg + w.err.path }
+}
+
+// Whether a container at `depth` is past the cap, which is then the error.
+function isTooDeep(w: Fit, depth: i32): boolean {
+  if depth < MAX_DEPTH { return false }
+  w.err = jsonErr(0, "depth", "", "nesting exceeds the depth cap")
+  return true
+}
+
+function fitText<T>(w: Fit, j: Json): T | null {
+  if j is string {
+    if j is T { return j }
+    misfit(w, A_LISTED, "\"" + quoted(j, 0, j.length) + "\"")
+  } else {
+    misfit(w, "a string", kindOf(j))
+  }
+  return null
+}
+
+function fitBool(w: Fit, j: Json): boolean | null {
+  if j is boolean { return j }
+  misfit(w, "a boolean", kindOf(j))
+  return null
+}
+
+function fitF64(w: Fit, j: Json): f64 | null {
+  if j is f64 { return j }
+  misfit(w, "a number", kindOf(j))
+  return null
+}
+
+function fitF32(w: Fit, j: Json): f32 | null {
+  const v = fitF64(w, j)
+  if v == null { return null }
+  const n = v as f32
+  if isFiniteF64(n) || !isFiniteF64(v) { return n }
+  misfit(w, "a number that fits `f32`", toString(v))
+  return null
+}
+
+function fitI32<T>(w: Fit, j: Json): T | null {
+  if j is f64 {
+    const v = j as? i32
+    if v != null && v is T { return v }
+    misfit(w, if v == null { AN_I32 } else { A_LISTED }, toString(j))
+  } else {
+    misfit(w, AN_I32, kindOf(j))
+  }
+  return null
+}
+
+// Past this, 2^53 - 1, an `f64` may stand for another whole number than the text had.
+const MOST_EXACT = 9007199254740991.0
+
+function fitI64<T>(w: Fit, j: Json): T | null {
+  if j is f64 {
+    const v = j as? i64
+    const isExact = j <= MOST_EXACT && j >= 0.0 - MOST_EXACT
+    if v != null && isExact && v is T { return v }
+    const want = if v == null { AN_I64 } else if isExact { A_LISTED } else { "a whole number within 2^53 - 1, past which a parsed one may be rounded" }
+    misfit(w, want, toString(j))
+  } else {
+    misfit(w, AN_I64, kindOf(j))
+  }
+  return null
+}
+
+function fitJson<T>(w: Fit, j: Json): T | null {
+  if j is T { return j }
+  misfit(w, A_MEMBER, kindOf(j))
+  return null
+}
+
+function fitList<E>(w: Fit, j: Json, depth: i32): E[] | null {
+  if !(j is Json[]) {
+    misfit(w, "an array", kindOf(j))
+    return null
+  }
+  if isTooDeep(w, depth) { return null }
+  const a: E[] = []
+  for x in j {
+    const v = fit<E>(w, x, depth + 1)
+    if w.err != null {
+      under(w, toString(a.length))
+      return null
+    }
+    if v is E { a.push(v) }
+  }
+  return a
+}
+
+function fitMap<V>(w: Fit, j: Json, depth: i32): Map<string, V> | null {
+  if !(j is Map<string, Json>) {
+    misfit(w, "an object", kindOf(j))
+    return null
+  }
+  if isTooDeep(w, depth) { return null }
+  const m: Map<string, V> = Map()
+  for k in j {
+    const v = fit<V>(w, j[k] ?? null, depth + 1)
+    if w.err != null {
+      under(w, ptrSeg(k))
+      return null
+    }
+    if v is V { m[k] = v }
+  }
+  return m
+}
+
+function fitRecord<T>(w: Fit, j: Json, depth: i32): T | null {
+  if !(j is Map<string, Json>) {
+    misfit(w, "an object", kindOf(j))
+    return null
+  }
+  if isTooDeep(w, depth) { return null }
+  let r: T
+  for field f: F in T {
+    const x = j[f.name] ?? null
+    const none = nothing<F>()
+    if x == null && none is F {
+      r.[f] = none
+    } else if x == null && !j.has(f.name) {
+      w.err = jsonErr(0, "missing", "/" + ptrSeg(f.name), "missing member")
+      return null
+    } else {
+      const v = fit<F>(w, x, depth + 1)
+      if w.err != null {
+        under(w, ptrSeg(f.name))
+        return null
+      }
+      if v is F { r.[f] = v }
+    }
+  }
+  return finish r
+}
+
+function fitNullable<U>(w: Fit, j: Json, depth: i32): U | null {
+  return if j is null { null } else { fit<U>(w, j, depth) }
+}
+
+// `j` as a `T`. Null may be that value: a failure is `w.err`.
+function fit<T>(w: Fit, j: Json, depth: i32): T | null {
+  return match T {
+    string => fitText<T>(w, j)
+    boolean => fitBool(w, j)
+    i32 => fitI32<T>(w, j)
+    i64 => fitI64<T>(w, j)
+    f64 => fitF64(w, j)
+    f32 => fitF32(w, j)
+    (infer U) | null => fitNullable<U>(w, j, depth)
+    u8[] | i8[] | u16[] | i16[] => refuse "JSON has no small integers: read an `i32[]` and convert it"
+    (infer E)[] => fitList<E>(w, j, depth)
+    Map<string, infer V> => fitMap<V>(w, j, depth)
+    record => fitRecord<T>(w, j, depth)
+    Json => fitJson<T>(w, j)
+    _ => refuse "`fromJsonValue` reads strings, numbers, booleans, `null`, literals, lists, maps with string keys, records and `Json`; read a `new` type, a `Set`, small integers and other unions as `Json`"
+  }
+}
+
+// `self` read as a `T` by the rules of `fromJson`: `parseJson(t).fromJsonValue<Config>()`. It hands
+// on a `JsonError`; `at` makes that `null`, so test for one before `at`. An `i64` past 2^53 - 1 is
+// refused, since parsing may have rounded it. A part read as `Json` is shared with `self`, not copied.
+export function fromJsonValue<T>(
+  self: Json | JsonError,
+): { value: T } | JsonError {
+  needsLiterals<T, "x">()
+  if self is JsonError { return self }
+  const w: Fit = { err: null }
+  const v = fit<T>(w, self, 0)
+  if w.err != null { return w.err }
+  if v is T { return { value: v } }
+  return jsonErr(0, "mismatch", "", LOST)
 }
