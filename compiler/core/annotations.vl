@@ -64,7 +64,14 @@ import {
   setBody,
   typeAt,
 } from "./table"
-import { declName, literalBase, same, shapeOf, showType } from "./shapes"
+import {
+  declName,
+  isOfBlock,
+  literalBase,
+  same,
+  shapeOf,
+  showType,
+} from "./shapes"
 import {
   Field,
   aliasOf,
@@ -84,10 +91,11 @@ import { choicesOf, metRecord, writtenTwins } from "./joins"
 import { annTsOf, nodeAt, udTsRootAt } from "./tree"
 
 // The names one place sees: its types, and the type of the value a `typeof` operand names, at type
-// arguments where it takes some; -1 where the callee reported that it has none, null where no value is known.
+// arguments where it takes some, seen from the place or, for `top`, from the module; -1 where the callee
+// reported that it has none, null where no value is known.
 export type Names = {
   decls: Map<string, Decl>,
-  valueType: ((operand: i32, args: i32[]) => i32) | null,
+  valueType: ((operand: i32, args: i32[], top: boolean) => i32) | null,
 }
 
 // A type declaration: its key `module#name`, its syntax node, its type parameters, and the names
@@ -491,12 +499,13 @@ function typeofValue(
   args: i32[],
   at: i32,
   scope: Scope,
+  top: boolean = false,
 ): i32 {
   const ask = scope.names.valueType
   if ask == null {
     return problem(scope, at, "not built yet: `typeof` in a declared type")
   }
-  const t = ask(typeofOpOfName(text), args)
+  const t = ask(typeofOpOfName(text), args, top)
   if t < 0 { return UNKNOWN }
   return if text.startsWith("readonly ") { readonlyOf(ts, t, at, scope) } else { t }
 }
@@ -553,6 +562,21 @@ function declared(
     nominal = n.tdNew == 1
   }
   if n is UnionDecl { nominal = n.udNew == 1 }
+  const tree = if nominal { -1 } else { typeofIn(decl) }
+  if tree >= 0 {
+    // Only a walk types values, so the name says each time what it stands for.
+    if at < 0 && scope.names.valueType == null { return UNKNOWN }
+    const own = decl.names.decls === scope.names.decls
+    if own && !isOfBlock(decl.key) {
+      return typeofValue(ts, tsTextAt(tree), [], at, scope, true)
+    }
+    return problem(
+      scope,
+      at,
+      "not built yet: `typeof` in a type declared in "
+        + (if own { "a block" } else { "another module" }),
+    )
+  }
   // One that nothing names has no instance.
   if endless(decl, scope) {
     return if at < 0 { UNKNOWN } else { problem(
@@ -586,6 +610,12 @@ function declared(
     if standsFor(ts, body, t) { selfMember(inner, placeOf(decl)) } else { body },
   )
   return t
+}
+
+// The spelling node of the `typeof` that is all of `decl`, or -1.
+export function typeofIn(decl: Decl): i32 {
+  const trees = variantsOf(decl.declAt)
+  return if trees.length == 1 && tsKindAt(trees[0]) == TS_TYPEOF { trees[0] } else { -1 }
 }
 
 // The spelling node of field `f`'s type, or -1.
