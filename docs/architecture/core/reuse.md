@@ -93,8 +93,8 @@ through the same bytes (`record.vl:Saved`).
 - **A field of `Instance` that no file has must not be read on a taken one.** What an instance inside another gets
   from its caller (`around`, `reach`, `shown`) is there once `Run.placed` has it. What a call gives is in the file only
   for an instance with `stands`, which `resultAt` reads.
-- **What only a body tells and a question asks of an instance is saved with it**, as `Instance.guard` is: the
-  bodies of a taken module are not parsed.
+- **What only a body tells and a question asks of an instance is saved with it**, as `Instance.guard` is, and
+  what a module's text tells with the module (`Module.twins`): the bodies of a taken module are not parsed.
 - **A module that knows a function which another's walk made rests on that module's whole file** (`Module.rests`):
   its own has the digest of that file, and counts only where the other was taken whole out of the same one. The
   face would not do: what such a function reaches may come from a third module. Several modules may have made
@@ -141,7 +141,8 @@ A parse of a text that a build knows **leaves out the function bodies** (`Outlin
 each, and the parser holds its place with as many nodes, tokens and spellings as it makes, so every number is
 that of a whole parse, and so is every name that the parser makes up: `Gap.pats` counts on for those of record
 patterns (`patTempName`). The core reads the tree through `tree.vl`: the first look into a body that is left out
-parses its module whole, in place (`driver.vl:readBodiesOf`).
+parses its module whole, in place (`driver.vl:readBodiesOf`), and `readAll` parses all
+modules that findings are shown in at once.
 
 - **What the core reads of a node or a token comes through `tree.vl`.** An import from `ast.vl` in its place
   meets the node that stands for a body.
@@ -151,7 +152,8 @@ parses its module whole, in place (`driver.vl:readBodiesOf`).
   `declHasExportKw`, `exprBodyOf`), or reads a table once `bindInto` has read the module whole (`recDupList`,
   `shapeRowN`).
 - **A look through every body needs a note in `Facts` of whether there was anything to find**, as
-  `Facts.twinsWithin` has for unions, or it reads the bodies of the whole program in each build.
+  `Facts.twinsWithin` has for unions, and a finding asks for its place only where its words show one
+  (`words.vl:ofFinding`), or it reads the bodies of the whole program in each build.
 - An editor's builds, today's compiler, the formatter and the linter parse everything.
 
 ## Keeping the code of a function
