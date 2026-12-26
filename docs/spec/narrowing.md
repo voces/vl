@@ -347,7 +347,7 @@ before it failing.
 <a id="n3-2"></a>**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
 returns ([statements.md §S8.2](statements.md#s8-2)), the facts of the other branch hold after the `if`, to the end
 of the enclosing block. Successive guards add up. Every construct of [N4.2](#n4-2) is read the
-same way: past it, a place reads at the join of the types the paths that fall through leave it at,
+same way: past it, a place reads at the union of the types the paths that fall through leave it at,
 a path starting from the facts its test or arm pattern gives it.
 
 ```vl
@@ -526,8 +526,9 @@ if x is i64 {
 
 > Status: partial: a write of `null` does not narrow the place to `null`, and a write of an integer literal that is a member of a union beside a number member narrows to the declared type past its null.
 
-<a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the join of the types
-each path through it left it at. Such a construct is any that may choose or skip code: an `if`;
+<a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the union of the types
+each path through it left it at. The value is not converted, so numbers of two types stay two members,
+unlike at a join ([types.md §T3.6](types.md#t3-6)). Such a construct is any that may choose or skip code: an `if`;
 a `match`, whose arms are its paths; the right operand of `&&`, `||` and `??` and the rest of a
 `?.` chain, each of which runs on one path only; a labelled block a `break` may leave early; and a
 loop body, which may run zero times. A path that always exits contributes nothing. A path that

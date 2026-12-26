@@ -71,6 +71,7 @@ import {
 } from "../ir"
 import {
   RuntimeType,
+  UnitSig,
   repMint,
   repReserve,
   repSet,
@@ -582,6 +583,7 @@ export function buildProgram(
     names.push(h)
   }
   const deletes = all.some((f) => f.code.stmts.some(isDelete))
+  const touches = all.some(touchesMemory)
   unitsOpen(
     {
       umImports: imports.length,
@@ -637,8 +639,8 @@ export function buildProgram(
   const k = if optimized { newKeptCode() } else { run.kept }
   k.made = []
   const made: Map<string, KeptUnit> = Map()
-  // The functions as the code generator got them, and at `-O` those whose code waits for all the others.
-  const irs: Map<string, IrFn> = Map()
+  // The functions' types, and at `-O` the functions whose code waits for all the others.
+  const sigs: Map<string, UnitSig> = Map()
   const waiting: PlanUnit[] = []
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
@@ -655,7 +657,7 @@ export function buildProgram(
       digest,
       if own == null { [] } else { own.globals },
     )
-    irs[key] = ir
+    if own != null { spent(own) }
     if optimized {
       waiting.push({ puFn: ir, puNeeds: needs })
       return if p.missing != "" { "not built yet: " + p.missing } else { "" }
@@ -664,6 +666,7 @@ export function buildProgram(
     if p.missing != "" { return "not built yet: " + p.missing }
     if u.kuWhy != "" { return key + ": " + u.kuWhy }
     made[key] = u
+    sigs[key] = unitSig(ir)
     return ""
   }
   for key, x in parts {
@@ -712,6 +715,7 @@ export function buildProgram(
         return { why: name + ": " + u.kuWhy, bytes: [], entries: [], units: [] }
       }
       made[name] = u
+      sigs[name] = unitSig(x.puFn)
     }
   }
   const units: KeptUnit[] = []
@@ -737,9 +741,15 @@ export function buildProgram(
     globals: kept,
     taken,
     helpers,
-    memory: if all.some(touchesMemory) || io { memory } else { null },
+    memory: if touches || io { memory } else { null },
   }
-  return fileOf(p, w, all, x, unitLinkOpen(k.store), units, irs)
+  return fileOf(p, w, all, x, unitLinkOpen(k.store), units, sigs)
+}
+
+// Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
+function spent(c: Code) {
+  c.stmts = []
+  c.vars = []
 }
 
 // Which names of `Code.globals` stand for a constant that the build says, and their values.
@@ -2329,15 +2339,14 @@ function fileOf(
   x: Outside,
   l: UnitLink,
   units: KeptUnit[],
-  irs: Map<string, IrFn>,
+  typed: Map<string, UnitSig>,
 ): Built {
   const code: u8[][] = units.map((u) => unitLink(l, u))
   // Before the types are counted: a parameter may be all that names one.
   const own = p.names
     .slice(x.imports.length, p.names.length - x.helpers.length)
     .map((k) => {
-      const f = irs[k]
-      const g = if f == null { { sgParams: [], sgResults: [] } } else { unitSig(f) }
+      const g = typed[k] ?? { sgParams: [], sgResults: [] }
       return sigText(p, l, g.sgParams, g.sgResults)
     })
   for h in x.helpers { own.push(helperSig(p, l, h)) }
