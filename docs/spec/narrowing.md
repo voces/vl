@@ -1,27 +1,25 @@
 # Narrowing
 
-A test such as `x != null` or `x is T` gives `x` a narrower type in the code that runs only
-when the test held, and in the code that runs only when it failed. This chapter says which
-tests narrow, where the narrower type holds, and what ends it. The `is` operator itself is
-in [types.md](types.md) [§T3.4](types.md#t3-4), and the `match` arm types in [statements.md](statements.md)
-[§S7.4](statements.md#s7-4). A `match` narrows its scrutinee in each arm as
-[statements.md §S7.1](statements.md#s7-1) says. VL has no `?:`
-conditional operator; an `if` with an `else` is an expression and narrows as [N3.1](#n3-1) says.
+After a test such as `x != null` or `x is T`, VL knows more about `x`. In the code that runs only when
+the test held, `x` has a narrower type, and in the code that runs only when it failed, it has the types
+that are left. This is called *narrowing*. This chapter says which tests narrow, where the narrower
+type holds, and what ends it.
 
 ```vl
 function f(x: i32 | null): i32 { return if x != null { x } else { 0 } }
 print(f(5)) // prints 5
 ```
 
-## <a id="n1"></a>N1. Places
+The `is` operator itself is described in [types.md §T3.4](types.md#t3-4). The types in `match` arms are
+described in [statements.md §S7.4](statements.md#s7-4), and how a `match` narrows its value in
+[statements.md §S7.1](statements.md#s7-1).
 
-<a id="n1-1"></a>**N1.1** A narrowing is a fact about a place. A place is a binding's name, a field path
-built on one (`o.v`, `a.b.c`), or a list element at a constant index (`xs[0]`). A constant index
-is a literal, a constant expression, or a `const` whose value is known. An element at any other
-index is not a place and does not narrow.
+## <a id="n1"></a>N1. What can be narrowed
 
-A write that may change the tested element ends the fact, through any name of the list. `xs[1] = null`
-cannot change `xs[0]`, so the fact holds. `xs.pop()` may, because the length of a list is not tracked.
+### <a id="n1-1"></a>**N1.1** Variables, fields and elements at a fixed index
+
+You can narrow a variable (`x`), a field (`o.v`, `a.b.c`), or a list element at a constant index
+(`xs[0]`). This chapter calls each of these a *place*.
 
 ```vl
 type O = { v: i32 | null }
@@ -32,12 +30,18 @@ function f(o: O): i32 {
 print(f({ v: 4 })) // prints 5
 ```
 
+A constant index is a literal, a constant expression, or a `const` whose value is known. An element at
+any other index does not narrow. To test one and use it, put it in a variable first.
+
 ```vl
 function f(xs: (i32 | null)[], i: i32): i32 {
   if xs[i] != null { return xs[i] + 1 } // refused: operator '+' is not defined for i32 | null and i32
   return 0
 }
 ```
+
+**Writes to the list.** A write that may change the tested element ends the narrowing, even when it goes
+through another variable that holds the same list. A write to another constant index does not.
 
 ```vl
 const xs: (i32 | null)[] = [1, 2]
@@ -47,6 +51,8 @@ if xs[0] != null {
 }
 ```
 
+`pop` may remove the tested element, because VL does not track how long a list is:
+
 ```vl
 const xs: (i32 | null)[] = [1, 2]
 if xs[0] != null {
@@ -55,25 +61,35 @@ if xs[0] != null {
 }
 ```
 
-**[planned]** An index that is not constant narrows too, as part of the IR narrowing work: when it
-is a `const` or a `let` not reassigned between the test and the read. That narrowing ends at any
-write to the container at any index, at a rebinding of the container, and at a call that may write
-it; `m[k]` on a map follows the same rule.
+**Other indexes** **[planned]**. `xs[i]` will narrow too, when `i` is a `const`, or a `let` that is not
+assigned between the test and the read. So will `m[k]` on a map. This narrowing ends at any write to
+the list or map at any index, when its variable is assigned, and at a call that may write it.
 
-> Why: An element is a place only because every write that can change it ends its fact: a write
-> to the container at an index that may be the same, a rebinding of the container, and a call that
-> may write it. Narrowing an element without all three would let a checked program read a stale value.
+> Why: If a write could change the element and leave it narrowed, a program that checks could read a
+> value of the wrong type.
 
 > Status: planned.
 
-<a id="n1-2"></a>**N1.2** A narrowing changes the type a place READS at. It never changes what the place
-accepts: a write is checked against the declared type ([N4.1](#n4-1)).
+### <a id="n1-2"></a>**N1.2** Narrowing changes what you read, not what you can write
 
-A record, list or map narrowed by `is` to a type narrower than its declared type, whether or
-not the two store alike ([records.md §T4.5](records.md#t4-5)), is read at the narrowed type, and is never delivered as it: not bound, passed,
-pushed, assigned, returned, or placed in a literal at the narrowed type. The refusal names a
-copy, which is delivered instead. An un-annotated binding of the narrowed place takes the
-declared type.
+A narrowed place still accepts every value of its declared type. Only reads see the narrower type. See
+[N4.1](#n4-1) for what a write does.
+
+**Records, lists and maps narrowed by `is`.** When `is` narrows a record, list or map to a type narrower
+than its declared type, you can read it at the narrower type, but you cannot hand it on as that type.
+You cannot assign, pass, push or return it, or put it in a literal, where the narrower type is
+expected.
+
+```vl
+type A = { x: i32 }
+type B = { x: 1 | 2 }
+const keep: B[] = []
+function stash(a: A) {
+  if a is B { keep.push(a) }
+} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
+```
+
+Make a copy, and hand on the copy:
 
 ```vl
 type A = { x: i32 }
@@ -87,14 +103,7 @@ stash({ x: 7 })
 print(keep.length) // prints 1
 ```
 
-```vl
-type A = { x: i32 }
-type B = { x: 1 | 2 }
-const keep: B[] = []
-function stash(a: A) {
-  if a is B { keep.push(a) }
-} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
-```
+The same holds for a list:
 
 ```vl
 type K = 1 | 2
@@ -104,15 +113,19 @@ function f(xs: i32[]): K[] {
 }
 ```
 
-> Why: A record, list or map is shared, not copied. The narrowing is a fact about its contents
-> now, and a holder of the declared type may write a value the narrowed type does not allow after
-> the narrowed scope ends, so a delivered narrowed value could later hold that value. A correct
-> program with no such write is refused too, and spells the copy.
+This does not depend on how the two types are stored ([records.md §T4.5](records.md#t4-5)). A new
+variable with no annotation, such as `const b = a`, gets the declared type.
+
+> Why: A record, list or map is shared, not copied. Code that knows it by its declared type may later
+> write a value that the narrower type does not allow. A correct program without such a write is refused
+> too, and needs the copy.
 
 ## <a id="n2"></a>N2. Tests that narrow
 
-<a id="n2-1"></a>**N2.1** `x != null` narrows `x` to its type without `null` where the test holds, and to
-`null` where it fails. `x == null` is the same test reversed.
+### <a id="n2-1"></a>**N2.1** Testing for `null`
+
+Where `x != null` holds, `x` has its type without `null`. Where it fails, `x` is `null`. `x == null` is the
+same test the other way round.
 
 ```vl
 function len(s: string | null): i32 {
@@ -122,8 +135,10 @@ function len(s: string | null): i32 {
 print(len("abc")) // prints 3
 ```
 
-<a id="n2-2"></a>**N2.2** `x is T` narrows `x` to the members of its type that fit `T` where the test holds,
-and to the members left over where it fails. `x !is T` is the same test reversed.
+### <a id="n2-2"></a>**N2.2** Testing a type with `is`
+
+Where `x is T` holds, `x` has the members of its type that fit `T`. Where it fails, `x` has the members
+that are left. `x !is T` is the same test the other way round.
 
 ```vl
 function f(x: i32 | string): i32 {
@@ -132,10 +147,14 @@ function f(x: i32 | string): i32 {
 print(f("abc")) // prints 3
 ```
 
-`x is T` is true exactly when the value fits `T`, not when its declared type is `T`. A
-record value with the same field names as a record type fits it when each field's value
-fits that type's field. A record with more fields than the type fits it too
-([types.md §T3.4](types.md#t3-4)).
+`is` looks at the value, not at the type it was declared with. [N2.2a](#n2-2a) covers records, and
+[N2.2b](#n2-2b) lists and maps.
+
+### <a id="n2-2a"></a>**N2.2a** `is` with a record type
+
+A record fits a record type when it has all of the type's fields and the value in each one fits that
+field's type. Extra fields do not matter ([types.md §T3.4](types.md#t3-4)). Below, `a` was declared as an
+`A`, and it is also a `B`.
 
 ```vl
 type A = { x: i32 }
@@ -148,15 +167,9 @@ const a: A = { x: 1 }
 print(f(a)) // prints B
 ```
 
-> Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
-> declared type would need a hidden tag on every record and would contradict that.
-
-A record target `T` must be within an arm `x` is known to be in: some record arm of `x`'s declared
-or narrowed type has each of `T`'s fields. `T` may be narrower than that arm without being a
-member, and the test checks the value. A target with a field no such arm has makes the test a
-type error. Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the
-same rule. Over a type parameter or a parameter with no annotation, the rule applies at each
-instance, and the refusal names the call.
+**Which types you can test for.** Every field of the tested type must be a field of one record type that
+`x` may have. The tested type can be narrower than that record type, and does not have to be a member of
+the union:
 
 ```vl
 type A = { n: i32 | string }
@@ -172,6 +185,8 @@ print(g(s)) // prints s
 print(g(one)) // prints no
 ```
 
+If no record type that `x` may have contains all the fields, the test is refused:
+
 ```vl
 type A = { v: i32 }
 type C = { v: i32, s: string }
@@ -180,22 +195,19 @@ function f(a: A): boolean {
 }
 ```
 
-> Why: A test chooses among values the operand's arms can hold. A field no arm declares is one no
-> value is known to carry, so the test would widen the record to a field its type does not
-> promise.
+Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the same rule. For a type
+parameter or an unannotated parameter, it is applied at each call, and the error names the call.
 
-> Status: partial: an `is` whose target contains no arm's fields checks clean, and a cast to a target that shares an arm's field names but no value with it is refused as not a member.
+> Why: Records with the same fields are one type in VL, so `is` cannot ask which type a record was
+> declared with. A field that no possible type declares is one that VL knows of no value for, so the test
+> would promise more than the type does.
 
-Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
-list type stores the elements. An empty list fits `K[]` when it is open
-([records.md §T6.1](records.md#t6-1)) or its own element type shares a value with `K`, whatever
-the declared type of the place that holds it. Over a map typed
-`Map<K, V1>`, `m is Map<K, V2>` with `V2` narrower than `V1` is true when every value is a `V2`,
-whatever map type stores the values, a union of map types included; an empty map passes. Where
-the test holds, elements and values read at the narrowed type until a write that may store a
-value outside it: a write through the place or any alias of it, or a call that may write it
-([N5.1](#n5-1)). A write of a value that fits keeps the narrowing. A key read still answers
-`V2 | null`.
+> Status: partial: an `is` whose tested type contains none of the fields of any type `x` may have checks clean, and a cast to a type that shares a member's field names but no value with it is refused as not a member.
+
+### <a id="n2-2b"></a>**N2.2b** `is` with a list or map type
+
+`xs is K[]` is true when every element fits `K`, including the elements of lists inside it. How the list
+stores its elements does not matter.
 
 ```vl
 type K = 0 | 1
@@ -216,11 +228,24 @@ const q: u8[] | K[] = a
 print(q is K[]) // prints true
 ```
 
+**An empty list** fits `K[]` in either of these cases, whatever type its variable was declared with:
+- its element type is still undecided ([records.md §T6.1](records.md#t6-1));
+- some value could belong to both its element type and `K`. This is why an empty `string[]` is not a
+  `K[]` above.
+
+**A map** typed `Map<K, V1>` fits `Map<K, V2>`, where `V2` is narrower than `V1`, when every value in it
+is a `V2`. An empty map fits. How the map stores its values does not matter, and this also holds for a
+union of map types.
+
 ```vl
 const w: Map<string, string | null> = Map()
 w["a"] = "x"
 print(w is Map<string, string>) // prints true
 ```
+
+**How long it lasts.** Where the test holds, elements and values have the narrower type until something
+may store a value that does not fit. That can be a write through any variable that holds the list or
+map, or a call that may write it ([N5.1](#n5-1)). A write of a value that fits does not end it.
 
 ```vl
 type K = 1 | 2
@@ -234,20 +259,18 @@ function f(xs: i32[]): i32 {
 }
 ```
 
-The test costs a loop over the elements or values, paid only where the static types cannot
-answer it.
+Reading a map by key still gives `V2 | null`, since the key may be missing.
 
-> Why: A list or map fits a type when its contents do, as a record fits when its fields do. The
-> elements decide, not how they are stored. An empty list has only its element
-> type to go by: a fixed one can never become a `K[]` it shares no value with, and an open one can
-> become any. The narrowing ends at the first write that might add
-> a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
+> Why: A list or map fits a type when its contents do, as a record does. An empty list has only its
+> element type to go by. If VL cannot tell whether a write reaches the list or map, the narrowing ends.
 
-> Status: partial: over a union of map types `is` reads the member the value was delivered as, over a member stored apart from the pattern the then arm reads at the member's type, and a Json value's narrowing ends at every write that may reach it.
+> Status: partial: over a union of map types `is` reads the member the value was given as, over a member stored in another way than the tested type the block reads at the member's type, and a Json value's narrowing ends at every write that may reach it.
 
-<a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
-way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
-its negation.
+### <a id="n2-3"></a>**N2.3** Testing for a literal
+
+Where `x is "a"` holds, `x` is `"a"`. Where it fails, `"a"` is no longer one of its types. This works for
+a literal or a union of literals. With a single literal, `x == "a"` narrows in the same way, and
+`x != "a"` is the same test the other way round.
 
 ```vl
 type K = "a" | "b" | "c"
@@ -259,19 +282,18 @@ function f(k: K): string {
 print(f("c")) // prints c
 ```
 
-The narrowing covers the then-branch, the else-branch, the fall-through
-after an exiting guard, and `!=` reversed, and composes under `&&`, `||` and `!` wherever
-`is` does. As with `is`, a later compare or `match` arm naming a member narrowed away is
-the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
+- `==` and `!=` narrow everywhere `is` does: in both branches, after a branch that exits
+  ([N3.2](#n3-2)), and with `&&`, `||` and `!` ([N2.5](#n2-5)).
+- A later comparison or `match` arm for a literal that is already ruled out gets the `dead-test` warning
+  ([expressions.md §E3.1](expressions.md#e3-1)).
+- For numbers, [types.md §T3.3](types.md#t3-3) says what `x is L` tests and what it narrows `x` to.
 
-> Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
-> does not would be a trap.
+> Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.
 
-Over a number, what `x is L` tests and what it narrows `x` to are [types.md §T3.3](types.md#t3-3)'s.
+### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 
-<a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
-`c` to the members of its union whose field can hold that literal, and where it fails, to the
-members whose field can hold another value.
+When the records in a union have a field with a literal type, such as `kind`, comparing that field narrows
+the whole record.
 
 ```vl
 type M = { kind: "m", x: i32 }
@@ -283,9 +305,13 @@ function f(c: M | Q): i32 {
 print(f({ kind: "m", x: 6 })) // prints 6
 ```
 
-<a id="n2-5"></a>**N2.5** `!` swaps where a test's facts hold. `a && b` checks and runs `b` with `a`'s facts,
-and holds the facts of both where it is true. `a || b` checks and runs `b` with the facts of
-`a` failing, and holds the facts of both failing where it is false.
+Where `c.kind == "m"` holds, `c` has the members whose `kind` can be `"m"`. Where it fails, `c` has the
+members whose `kind` can be something else.
+
+### <a id="n2-5"></a>**N2.5** Combining tests with `!`, `&&` and `||`
+
+- `!a` narrows like `a` the other way round.
+- `a && b`: `b` can rely on `a` having held. Where the whole test holds, both held.
 
 ```vl
 type P = { y: i32 | null }
@@ -296,6 +322,8 @@ function f(x: P | null): i32 {
 print(f({ y: 4 })) // prints 4
 ```
 
+- `a || b`: `b` can rely on `a` having failed. Where the whole test fails, both failed.
+
 ```vl
 function f(a: i32 | null, b: i32 | null): i32 {
   if a == null || b == null { return 0 }
@@ -304,8 +332,9 @@ function f(a: i32 | null, b: i32 | null): i32 {
 print(f(2, 3)) // prints 5
 ```
 
-<a id="n2-6"></a>**N2.6** `x?.y is T` narrows `x` to non-null and `x.y` to `T` where it holds. `x?.y != null`
-narrows `x` to non-null and `x.y` to its type without `null`.
+### <a id="n2-6"></a>**N2.6** Testing through `?.`
+
+`x?.y is T` narrows two places where it holds: `x` is not `null`, and `x.y` is a `T`.
 
 ```vl
 type I = { y: i32 | string }
@@ -316,6 +345,8 @@ function f(x: I | null): i32 {
 print(f({ y: 4 })) // prints 5
 ```
 
+Where `x?.y != null` holds, `x` is not `null` and neither is `x.y`.
+
 ```vl
 type I = { y: i32 | null }
 function f(x: I | null): i32 {
@@ -325,9 +356,9 @@ function f(x: I | null): i32 {
 print(f({ y: 4 })) // prints 5
 ```
 
-<a id="n2-7"></a>**N2.7** Inside a generic function, `y is T` tests against the type `T` is instantiated at.
-At a `new` type, a value of another type does not fit ([functions.md §T9.11](functions.md#t9-11),
-[T10.2](functions.md#t10-2)).
+### <a id="n2-7"></a>**N2.7** `is` with a type parameter
+
+Inside a generic function, `y is T` tests against the type that `T` has in that call.
 
 ```vl
 function pick<T>(x: T, y: T | null): T {
@@ -338,17 +369,21 @@ print(pick(1, null)) // prints 1
 print(pick(1, 5)) // prints 5
 ```
 
-## <a id="n3"></a>N3. Where a fact holds
+If `T` is a `new` type there, a value of any other type does not fit
+([functions.md §T9.11](functions.md#t9-11), [T10.2](functions.md#t10-2)).
 
-<a id="n3-1"></a>**N3.1** A test's facts hold in the branch that runs when the test held, and its reversed
-facts in the `else` branch. The test of an `else if` starts from the facts of the tests
-before it failing.
+## <a id="n3"></a>N3. Where narrowing holds
 
-<a id="n3-2"></a>**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
-returns ([statements.md §S8.2](statements.md#s8-2)), the facts of the other branch hold after the `if`, to the end
-of the enclosing block. Successive guards add up. Every construct of [N4.2](#n4-2) is read the
-same way: past it, a place reads at the union of the types the paths that fall through leave it at,
-a path starting from the facts its test or arm pattern gives it.
+### <a id="n3-1"></a>**N3.1** In the branches of an `if`
+
+What a test showed holds in the branch that runs when the test held, and the opposite holds in the
+`else`. The test of an `else if` can rely on every test before it having failed. The same is true when
+the `if` is used as a value.
+
+### <a id="n3-2"></a>**N3.2** After a branch that exits
+
+If a branch always leaves, the code after the `if` can rely on the other branch having been taken. The
+narrowing holds to the end of the block around the `if`, and several such tests add up.
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -362,14 +397,22 @@ function f(u: A | B | C): i32 {
 print(f({ kind: "c", z: 9 })) // prints 9
 ```
 
+A branch leaves with `return`, `break`, `continue`, or a call that never returns
+([statements.md §S8.2](statements.md#s8-2)).
+
 ```vl
-function f(x: string | i32): i32 {
-  if x is string { return 1 }
-  if x is i32 { return 2 }
-  return x.length
+const xs: (i32 | null)[] = [1, null, 3]
+let t = 0
+for x in xs {
+  if x == null { continue }
+  t += x
 }
-print(f(2)) // prints 2
+print(t) // prints 4
 ```
+
+**Every construct with several paths works this way.** After it, a place has the types that the paths
+which do not leave give it ([N4.2](#n4-2)). Each path starts from what its test or its `match` pattern
+showed. This includes a `match`:
 
 ```vl
 function g(x: i32 | null): i32 {
@@ -384,6 +427,8 @@ function g(x: i32 | null): i32 {
 print(g(4)) // prints 5
 ```
 
+An arm that only sometimes leaves does not count:
+
 ```vl
 function h(x: i32 | null, c: boolean): i32 {
   match x {
@@ -396,6 +441,8 @@ function h(x: i32 | null, c: boolean): i32 {
 }
 ```
 
+It also includes `||` and `??`:
+
 ```vl
 import { panic } from "std:panic"
 
@@ -407,21 +454,22 @@ function k(x: i32 | null, y: string | null): i32 {
 print(k(1, "ab")) // prints 3
 ```
 
-> Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
-> arm as the `if` does past an exiting branch.
+The tests can rule out every type, so that nothing reaches the last line:
 
 ```vl
-const xs: (i32 | null)[] = [1, null, 3]
-let t = 0
-for x in xs {
-  if x == null { continue }
-  t += x
+function f(x: string | i32): i32 {
+  if x is string { return 1 }
+  if x is i32 { return 2 }
+  return x.length
 }
-print(t) // prints 4
+print(f(2)) // prints 2
 ```
 
-<a id="n3-3"></a>**N3.3** A `while` condition's facts hold in its body, and are tested again before every
-iteration.
+> Why: A `match` is a chain of `if`s over its arms, so it narrows as the chain would.
+
+### <a id="n3-3"></a>**N3.3** In a `while` loop
+
+What the condition showed holds in the body. It is tested again before each round.
 
 ```vl
 let y: i64 | boolean = 3
@@ -433,13 +481,10 @@ print(y)
 // prints 4, true
 ```
 
-<a id="n3-4"></a>**N3.4** A chain of `if` and `else if` whose tests leave the tested place no member
-has no path past its last branch. A function may end in such a chain without a final value. Writing
-the last test explicitly, rather than a bare `else`, is the exhaustive spelling: adding a member to
-the union makes the chain fail to compile wherever its value has a declared type, or where it ends a
-function in statement position; with an inferred result the type silently gains `| null`. An `else`
-would silently take the new member. No lint discourages it, and a test that narrowing has already
-decided costs nothing at run time (**[planned]**).
+### <a id="n3-4"></a>**N3.4** An `if` chain that covers every type
+
+When the tests of an `if` and `else if` chain cover every type a place can have, no path skips the chain.
+A function can end with such a chain and needs no `else` or final value.
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -448,19 +493,20 @@ function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
 print(f({ kind: "a", n: 3 })) // prints 3
 ```
 
+**Prefer this to a final `else`.** If you later add a type to the union, a chain that names every type
+stops compiling when its value has a declared type, or when it is a statement at the end of a function. An
+`else` would silently take the new type. If the function's result is inferred, there is no error, and
+the result silently gains `| null`.
+
+No warning is given for writing the last test, and it costs nothing when the program runs
+(**[planned]**).
+
 > Status: planned.
 
-<a id="n3-5"></a>**N3.5** A list or set place `k` is known non-empty inside `if k.length > 0` or
-`while k.length > 0` (also `!= 0`, `>= 1` and `0 < k.length`), and after a statement `k.push(…)`
-that pushes at least one value (an argument that is not a spread), or `k.add(…)` on a set
-([records.md §T7.2](records.md#t7-2)), for the rest of the block or function body it stands in. Where
-a list `k` is known non-empty, the first `k.pop()` has the element type, not `T | null`. A second
-pop, a write to `k`, or any call that may change `k` ends that fact. The fact ends with the block
-the push or add stands in, so one in a branch, a loop body, a nested block or a function value
-proves nothing after that block. It holds only where the built-in `push`, `add` and `pop` take the
-calls: a `self`-function that shadows one ([expressions.md §E11.6](expressions.md#e11-6)) has its
-own result type. No set read is typed `T | null` today, so a set's fact changes no
-type yet; it binds any such read the language adds.
+### <a id="n3-5"></a>**N3.5** Lists known not to be empty
+
+`k.pop()` normally gives `T | null`, because the list may be empty. When VL knows that the list is not
+empty, the first `k.pop()` gives a `T`.
 
 ```vl
 function f(k: i32[]): i32 {
@@ -470,6 +516,12 @@ function f(k: i32[]): i32 {
 print(f([4])) // prints 5
 ```
 
+**What shows that a list is not empty:**
+- `if k.length > 0` or `while k.length > 0`, inside the block. `!= 0`, `>= 1` and `0 < k.length` work
+  too.
+- The statement `k.push(…)`, for the rest of the block it is in. At least one argument must not be a
+  spread, since a spread list may be empty.
+
 ```vl
 function g(k: i32[], v: i32): i32 {
   k.push(v)
@@ -478,6 +530,12 @@ function g(k: i32[], v: i32): i32 {
 print(g([], 4)) // prints 5
 ```
 
+**What ends it:**
+- the first `pop`, since it may empty the list. VL does not count, so two pushes still allow only one;
+- a write to `k`, or a call that may change `k`;
+- the end of the block that the `push` is in. A `push` in a branch, a loop body, a nested block or a
+  function value shows nothing after it:
+
 ```vl
 function h(k: i32[], v: i32): i32 {
   if v > 0 { k.push(v) }
@@ -485,23 +543,25 @@ function h(k: i32[], v: i32): i32 {
 }
 ```
 
-> Why: A pop on a list just tested non-empty, or just pushed to, cannot return `null`, so typing it
-> `T | null` would force a check that can never fail, or an `x!` that asserts nothing. A push is a
-> write that establishes the fact, as [N4.1](#n4-1) lets a write establish the type it stores: a
-> list pushed to is not empty, as a set added to is not. Only the
-> first pop is proven, since it may empty the list; facts are not counted, so two pushes still prove
-> one pop. The fact is consumed by a pop rather than joined, so it does not meet at joins as
-> [N4.2](#n4-2)'s types do.
+This applies only to the built-in `push`, `add` and `pop`. A function of your own with a `self`
+parameter and one of those names has its own result type
+([expressions.md §E11.6](expressions.md#e11-6)).
 
-> Status: partial: any call ends the fact, including one that cannot change `k`, and a push at a module's top level does not open it.
+A set is known not to be empty in the same way, after the same tests or after `k.add(…)`
+([records.md §T7.2](records.md#t7-2)). This changes no type today, since no operation on a set gives
+`T | null`. Any that is added will follow this rule.
 
-## <a id="n4"></a>N4. Writes
+> Why: Without this rule you would have to handle a `null` that can never happen. After branches come
+> together, "not empty" is not combined as types are ([N4.2](#n4-2)), because a `pop` uses it up.
 
-<a id="n4-1"></a>**N4.1** A write to a narrowed place is checked against the place's declared type. It then
-narrows the place to the type of the value written, for the reads after it. A write of a
-value the declared type does not admit is refused, and the message names the declared type. A call
-through the place is typed as [functions.md §T9.14](functions.md#t9-14) types it: by every write to
-it where no function type is written, not by the narrowed read.
+> Status: partial: any call ends it, including one that cannot change `k`, and a push at a module's top level does not show it.
+
+## <a id="n4"></a>N4. Assigning to a narrowed place
+
+### <a id="n4-1"></a>**N4.1** An assignment narrows to the new value
+
+You can assign any value of the declared type to a narrowed place. Later reads then see the type of the
+value you assigned.
 
 ```vl
 let x: i64 | boolean = 3
@@ -513,6 +573,8 @@ if x is i64 {
 // prints 4, true
 ```
 
+A value that the declared type does not allow is refused, and the error names the declared type:
+
 ```vl
 let x: i64 | boolean = 3
 if x is i64 {
@@ -520,21 +582,19 @@ if x is i64 {
 }
 ```
 
-> Why: An annotation bounds what may be written; it does not fix what a read sees. A read takes
-> the most recent write's type, not the join of all writes, so
-> `let x = null; const y: string | null = x; x = 5` delivers a `null` soundly.
+**Calls are different.** When the place holds a function and no function type is written, a call through
+it is typed by every function assigned to it, not by the latest one
+([functions.md §T9.14](functions.md#t9-14)).
+
+> Why: An annotation limits what you may assign. It does not hide what VL knows about the value you
+> just assigned.
 
 > Status: partial: a write of `null` does not narrow the place to `null`, and a write of an integer literal that is a member of a union beside a number member narrows to the declared type past its null.
 
-<a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the union of the types
-each path through it left it at. The value is not converted, so numbers of two types stay two members,
-unlike at a join ([types.md §T3.6](types.md#t3-6)). Such a construct is any that may choose or skip code: an `if`;
-a `match`, whose arms are its paths; the right operand of `&&`, `||` and `??` and the rest of a
-`?.` chain, each of which runs on one path only; a labelled block a `break` may leave early; and a
-loop body, which may run zero times. A path that always exits contributes nothing. A path that
-runs none of the construct's code keeps the place as it was before the construct, as the path
-past an `if` with no `else` does. The rule holds wherever the construct stands, as a statement or
-inside an expression.
+### <a id="n4-2"></a>**N4.2** After several possible paths
+
+After an `if`, a place may have been changed on one path and not on another. It then has all the types
+that the paths leave it with.
 
 ```vl
 function f(s: string | null): i32 {
@@ -556,6 +616,16 @@ function f(c: boolean): boolean {
 }
 ```
 
+**A path that always leaves** does not count ([N3.2](#n3-2)). **A path that skips the code** counts, and
+leaves the place as it was before.
+
+**These have several paths**, as a statement or inside an expression:
+- an `if`, including the path that skips it when it has no `else`;
+- a `match`, with one path for each arm;
+- the right side of `&&`, `||` and `??`, and the rest of a `?.` chain, which may not run;
+- a labelled block that a `break` may leave early;
+- a loop body, which may not run at all.
+
 ```vl
 function g(a: i32, c: boolean): i32 {
   let t = null
@@ -573,21 +643,20 @@ print(g(1, true)) // prints 7
 print(g(1, false)) // prints -1
 ```
 
-> Why: One general rule replaces special cases such as `if x == null { x = 0 }`: each path
-> through the construct carries its own facts and the place reads at their meet afterwards. A
-> `match` is an `if` chain over its arms and a short circuit an `if` with no `else`, so a rule
-> for `if` alone would leave a write in either reading as if it had run on every path, or on none.
-> A fact a
-> call or alias write may have ended on any path stays ended after the join, which is sound and
-> deliberately imprecise.
+If a call or a write may have ended a narrowing on any path, it stays ended afterwards.
 
-## <a id="n5"></a>N5. What ends a fact
+**Numbers stay as they are.** If one path leaves an `i32` and another an `f64`, the place is an
+`i32 | f64`. The value is not converted, unlike where the values of two branches meet
+([types.md §T3.6](types.md#t3-6)).
 
-<a id="n5-1"></a>**N5.1** A call ends a fact about a place when a function that writes the place may run
-during it. Such a function is a closure that assigns the place, a function that calls one,
-or, for a module binding or a field, any function that writes it. A call that cannot reach
-such a function keeps the fact. Code after the call reads the place at its declared type
-until a new test.
+> Why: One rule for every construct means that a write in a `match` arm or after `&&` is never treated as
+> if it always ran, or never did.
+
+## <a id="n5"></a>N5. What ends narrowing
+
+### <a id="n5-1"></a>**N5.1** Calls that may change the place
+
+A call ends the narrowing of a place when the call may run a function that writes the place.
 
 ```vl
 let v: f64 | boolean = 1.5
@@ -600,6 +669,8 @@ if v is f64 {
 }
 ```
 
+Test again after the call:
+
 ```vl
 let v: f64 | boolean = 1.5
 const k = () => {
@@ -611,6 +682,11 @@ if v is f64 {
 }
 // prints flipped
 ```
+
+**Which functions write a place:**
+- a closure that assigns the place;
+- for a variable of the module or a field, any function that writes it;
+- a function that calls one of these.
 
 ```vl
 type O = { v: i32 | null }
@@ -637,6 +713,8 @@ function f(): i32 {
 }
 ```
 
+A call that cannot run such a function keeps the narrowing. So `xs.map((x) => x + 1)` keeps it.
+
 ```vl
 let v: i32 | null = 1
 function noop(): i32 { return 3 }
@@ -650,15 +728,15 @@ function f(): i32 {
 print(f()) // prints 2
 ```
 
-A read later in the same statement as such a call is refused.
+The narrowing also ends for the rest of the statement that contains the call.
 
-> Why: A narrowed read is a representation decision (the value is read unboxed as the narrowed
-> member), so keeping a narrowing across a call that may reassign the binding would trap. Only a call that may reach a writer ends it, so
-> an unrelated callback such as `xs.map((x) => x + 1)` keeps the narrowing.
+> Why: If the place kept its narrower type after such a call, a program that checks could read a value of
+> the wrong type.
 
-<a id="n5-2"></a>**N5.2** Inside a loop, a fact from outside the loop that a write in the loop may falsify is
-refused at its reads, since a read before the write runs again after it. A test inside the
-loop narrows each iteration.
+### <a id="n5-2"></a>**N5.2** Writes inside a loop
+
+If a loop writes a place, a test from before the loop does not hold inside it. A read near the start of
+the body runs again after the write, so it is refused.
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -675,12 +753,12 @@ function f(x: i32 | null): i32 {
 }
 ```
 
-<a id="n5-3"></a>**N5.3** A closure used locally by name keeps the facts it captured. A closure that
-escapes, by being returned, stored, or passed to a function, loses every captured fact about a
-field, element or map-value path, and every captured fact about a name assigned anywhere. A
-record, list or map narrowed by `is` ([N1.2](#n1-2)) is narrowed by what its fields, elements or
-values hold, whether or not the two types store alike, so an escaping closure loses that
-narrowing as it loses their paths.
+This applies when the write may undo what the test showed. A test inside the loop narrows in each round.
+
+### <a id="n5-3"></a>**N5.3** Inside a closure
+
+A function written inside another, and only called by its name there, can rely on what was known where it
+was written.
 
 ```vl
 type O = { v: i32 | null }
@@ -694,6 +772,12 @@ function f(o: O): i32 {
 print(f({ v: 1 })) // prints 2
 ```
 
+If the function gets out, because it is returned, stored, or passed to another function, it can no longer
+rely on what was known about:
+- a field, an element or a map value;
+- a variable that is assigned anywhere;
+- a record, list or map narrowed by `is` ([N1.2](#n1-2)), however the two types are stored.
+
 ```vl
 type O = { v: i32 | null }
 function f(o: O): () => i32 {
@@ -703,6 +787,8 @@ function f(o: O): () => i32 {
   return (): i32 => 0
 }
 ```
+
+A record narrowed by `is`, in a function that stays and in one that gets out:
 
 ```vl
 type A = { n: i32 | string }
@@ -728,10 +814,7 @@ function f(u: A): () => string {
 }
 ```
 
-> Why: An escaped closure may run after the function that made it has returned, when any holder
-> of the object may have written a captured path, so no analysis of that function bounds it. A
-> closure used locally by name runs while that analysis still holds. `u is B` above proves only
-> that `u.n` holds a string, which a write through another reference to `u` undoes, so the name
-> is lost as the path `u.n` is.
+> Why: A function that gets out may run after others have written the field. `u is B` says something about
+> what `u`'s fields hold, so it is lost just as a test of `u.n` is.
 
 > Status: partial: without the `: i32` annotation, the escaping `o.v` lambda above is reported with two more errors, naming `<error>` and `''`.

@@ -248,6 +248,8 @@ By rule, in spec order.
 | [N1.2](../spec/narrowing.md#n1-2) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.1](../spec/narrowing.md#n2-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.2](../spec/narrowing.md#n2-2) | [`records`](records/README.md) | unowned |
+| [N2.2a](../spec/narrowing.md#n2-2a) | [`records`](records/README.md) | unowned |
+| [N2.2b](../spec/narrowing.md#n2-2b) | [`records`](records/README.md) | unowned |
 | [N2.3](../spec/narrowing.md#n2-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [N2.4](../spec/narrowing.md#n2-4) | [`records`](records/README.md) | unowned |
 | [N2.5](../spec/narrowing.md#n2-5) | [`union-arms`](union-arms/README.md) | unowned |
