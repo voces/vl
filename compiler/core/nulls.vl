@@ -66,6 +66,7 @@ import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
+  LENT,
   Run,
   Value,
   Walk,
@@ -284,7 +285,10 @@ export function isPut(w: Walk, at: i32): boolean {
 
 // When a write or a call last ended what is known of parts named `name`, or -1.
 function endedAt(w: Walk, name: string): i32 {
-  if w.i.leans.length > 0 { w.i.relied.add(name) }
+  if w.i.leans.length > 0 {
+    w.i.relied.add(name)
+    w.i.relied.add(LENT)
+  }
   catchUp(w)
   return w.ended[name] ?? -1
 }
@@ -379,20 +383,26 @@ export function bumpCall(
     return
   }
   if names.length == 0 { return }
+  if w.run.lent.length > 0 && names.includes(LENT) {
+    for f in w.known {
+      if f.ends && stands(w, f) { lend(w, f.steps, w.b.node) }
+    }
+  }
   w.tick += 1
   const had = w.wroteBy[by]
   if had != null && had.many == names.length {
     had.tick = w.tick
   } else {
     const isPart = (name: string) => startsWith(name, "[") || name == "()"
+    const said = names.filter((name) => name != LENT)
     for name in names { w.wrote[name] = true }
     w.wroteBy[by] = {
       names,
       many: names.length,
       tick: w.tick,
       seen: 0,
-      part: names.some(isPart),
-      other: !names.every(isPart),
+      part: said.some(isPart),
+      other: !said.every(isPart),
     }
   }
   w.behind = true
@@ -413,6 +423,14 @@ export function catchUp(w: Walk) {
       const name = l.names[k]
       if (w.ended[name] ?? -1) < l.tick { w.ended[name] = l.tick }
     }
+  }
+}
+
+// Notes that what a test showed by looking at `steps` is taken to hold, at `node`, past a call through a slot which a
+// module above may put functions into: the program is asked what those write.
+function lend(w: Walk, steps: string[], node: i32) {
+  for s in steps {
+    if !w.lends.has(s) { w.lends[s] = node }
   }
 }
 
@@ -646,7 +664,7 @@ export function asKnown(w: Walk, v: Value, node: i32): Value {
 // a variable around it.
 export function handedKnown(w: Walk, v: Value, b: Binding, node: i32): Value {
   const ty = if b.common >= 0 || shared(b) { -1 } else { knownAt(w, b, "") }
-  return if ty < 0 || isGone(ty) || shapeOf(w.ts, ty) == NULL { v } else { atSpot(w, v, b, "", node) }
+  return if ty < 0 || isGone(ty) { v } else { atSpot(w, v, b, "", node) }
 }
 
 // The same for a function that may run at any time (N5.3): what a test of the variable alone showed stays true where
@@ -662,7 +680,6 @@ function isKept(w: Walk, b: Binding): boolean {
   return f != null
     && f.steps.every((s) => own.includes(s))
     && looksIn(w.ts, f.ty).length == 0
-    && shapeOf(w.ts, f.ty) != NULL
 }
 
 // The constant of the module that `name` means, where a test showed something of it that a function written here
@@ -983,6 +1000,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
+  if ended(LENT) { lend(w, looked, w.b.node) }
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -995,6 +1013,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
+  if ended(LENT) { lend(w, looked, node) }
   if looked.some(ended) || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
   }
@@ -1087,6 +1106,7 @@ export function partHolds(
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
+  if since(LENT) { lend(w, p.steps, node) }
   w.known.push(
     {
       slot: p.b.slot,

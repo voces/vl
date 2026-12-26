@@ -1,0 +1,311 @@
+// Functions that an importer puts into the lists, maps and records of an export
+// (`compiler/core/export_slots.vl`).
+
+import { expect, it } from "std:test"
+import { Text, use } from "../../support/core_program"
+import { compiledAll, printsAll } from "../../support/core_programs"
+
+// The modules `lib` and, after it, `main`, which imports `names`.
+function both(lib: string[], main: string[], names: string[]): Text[] {
+  return [
+    { key: "lib", src: lib.join("\n"), uses: [] },
+    {
+      key: "main",
+      src: main.join("\n"),
+      uses: names.map((n) => use(n, "lib")),
+    },
+  ]
+}
+
+function wrongIn(texts: Text[]): string {
+  return compiledAll(texts).wrong.map((w) => w.text).join("; ")
+}
+
+it(
+  "takes a function of the type that an export's list, map or record holds",
+  () => {
+    expect(
+      printsAll(
+        "export-slots",
+        both(
+          [
+            "const steps = [(n: i32) => n]",
+            "export function all() { return steps }",
+            "export const m = Map()",
+            "m[\"a\"] = (n: i32) => n + 1",
+            "export const r = { f: (n: i32) => n + 2 }",
+            "export function run(n: i32) {",
+            "  for s in steps { print(s(n)) }",
+            "  for _k, f in m { print(f(n)) }",
+            "  print(r.f(n))",
+            "}",
+          ],
+          [
+            "let k = 0",
+            "all().push((n: i32) => { k += n",
+            "  return k })",
+            "all()[0] = (n) => n * 10",
+            "m[\"b\"] = (n: i32) => n * 20",
+            "r.f = (n: i32) => n * 30",
+            "run(3)",
+            "run(3)",
+          ],
+          ["all", "m", "r", "run"],
+        ),
+      ),
+    ).toEqual(
+      "30 3 4 60 90 30 6 4 60 90",
+    )
+  },
+)
+
+it("takes one where the export's lists are in records of a list", () => {
+  expect(
+    printsAll(
+      "export-slots-nested",
+      both(
+        [
+          "export const groups = [",
+          "  { all: [{ on: [(n: i32) => n * 2], tag: 1 }] },",
+          "  { all: [] },",
+          "]",
+          "export function run(n: i32) {",
+          "  for g in groups { for x in g.all { for h in x.on { print(h(n) + x.tag) } } }",
+          "}",
+        ],
+        [
+          "groups.push({ all: [{ on: [(n: i32) => n + 1], tag: 0 }, { on: [], tag: 0 }] })",
+          "groups[0].all.push({ on: [(n) => n + 5], tag: 0 })",
+          "run(3)",
+        ],
+        ["groups", "run"],
+      ),
+    ),
+  ).toEqual(
+    "7 8 4",
+  )
+})
+
+it("refuses one where the export's functions have no written type", () => {
+  expect(
+    wrongIn(
+      both(
+        ["function same(a) { return a }", "export const made = [same]"],
+        ["function text(a) { return \"s\" }", "made[0] = text"],
+        ["made"],
+      ),
+    ),
+  ).toEqual(
+    "cannot write 'text' into a container an export holds: an export's type comes from its own module, where that slot holds 'same' — write the type of the functions there in the module that exports it",
+  )
+})
+
+it(
+  "refuses one of another type than the export's functions are written with",
+  () => {
+    expect(
+      wrongIn(
+        both(
+          ["export const all = [(q: string) => q]"],
+          ["all.push((n: i32) => \"n\")"],
+          ["all"],
+        ),
+      ),
+    ).toEqual(
+      "push: expected (string) => string, got (i32) => string",
+    )
+  },
+)
+
+// A module that reads a field after calls of its own functions, and what `main` does with it.
+function kept(main: string[], names: string[]): Text[] {
+  return both(
+    [
+      "export const g: { v: i32 | null } = { v: 1 }",
+      "export const hs = [() => { print(0) }]",
+      "export function run() {",
+      "  if g.v != null {",
+      "    for h in hs { h() }",
+      "    print(g.v + 1)",
+      "  }",
+      "}",
+    ],
+    main,
+    names,
+  )
+}
+
+it(
+  "keeps what a test showed past a call of what an importer may put there",
+  () => {
+    expect(printsAll("export-kept", kept(["run()"], ["run"]))).toEqual("0 2")
+    expect(
+      printsAll(
+        "export-kept-by-another",
+        kept(
+          [
+            "const o: { w: i32 | null } = { w: 5 }",
+            "let n = 0",
+            "hs.push(() => { n += 1 })",
+            "function show() {",
+            "  if o.w != null {",
+            "    run()",
+            "    print(o.w + n)",
+            "  }",
+            "}",
+            "show()",
+          ],
+          ["hs", "run"],
+        ),
+      ),
+    ).toEqual(
+      "0 2 6",
+    )
+  },
+)
+
+it(
+  "refuses that where an importer puts one there that writes the place",
+  () => {
+    const past = "not built yet: what a test showed of a part, past a call of a function that another module put here"
+    expect(
+      wrongIn(
+        kept(["hs.push(() => { g.v = null })", "run()"], ["g", "hs", "run"]),
+      ),
+    ).toEqual(
+      past,
+    )
+    expect(
+      wrongIn(
+        kept(
+          [
+            "const o: { w: i32 | null } = { w: 5 }",
+            "const f = () => { o.w = null }",
+            "hs[0] = f",
+            "if o.w != null {",
+            "  run()",
+            "  print(o.w + 1)",
+            "}",
+          ],
+          ["hs", "run"],
+        ),
+      ),
+    ).toEqual(
+      past,
+    )
+  },
+)
+
+it(
+  "counts a function that the module itself put into another of its lists",
+  () => {
+    const lib = [
+      "export let cur: string | null = \"abc\"",
+      "export const pages = [(q: string) => q]",
+      "export const others = [(q: string) => {",
+      "  cur = null",
+      "  return q",
+      "}]",
+      "export function serve(q: string): i32 {",
+      "  if cur != null {",
+      "    print(pages[pages.length - 1](q))",
+      "    return cur.length",
+      "  }",
+      "  return -1",
+      "}",
+    ]
+    for put in [
+      "pages.push(others[0])",
+      "const o = others\npages[0] = o[o.length - 1]",
+      "for f in others { pages.push(f) }",
+      "pages.push(...others)",
+    ] {
+      expect(
+        wrongIn(
+          both(lib, [put, "print(serve(\"a\"))"], ["others", "pages", "serve"]),
+        ),
+      ).toEqual(
+        "not built yet: what a test showed of a part, past a call of a function that another module put here",
+      )
+    }
+  },
+)
+
+it(
+  "ends a test at a call through a list of a module below that has the type of an export's",
+  () => {
+    const base = [
+      "export type Job = () => void",
+      "export function h0() { print(0) }",
+      "const own = [h0]",
+      "export function reg(jobs: Job[]) { for j in jobs { own.push(j) } }",
+      "export function get() { return own }",
+    ]
+    const lib = [
+      "export const g: { v: i32 | null } = { v: 1 }",
+      "export const hs = [h0]",
+      "export function run() {",
+      "  if g.v != null {",
+      "    for h in get() { h() }",
+      "    print(g.v + 1)",
+      "  }",
+      "}",
+    ]
+    const texts = (put: string): Text[] => [
+      { key: "base", src: base.join("\n"), uses: [] },
+      {
+        key: "lib",
+        src: lib.join("\n"),
+        uses: [use("get", "base"), use("h0", "base")],
+      },
+      {
+        key: "main",
+        src: put + "\nrun()",
+        uses: [use("reg", "base"), use("g", "lib"), use("run", "lib")],
+      },
+    ]
+    expect(wrongIn(texts("reg([() => { g.v = null }])"))).toEqual(
+      "not built yet: what a test showed of a part, past a call of a function that another module put here",
+    )
+  },
+)
+
+it(
+  "gives a record of an export to a place that writes its function's type",
+  () => {
+    expect(
+      printsAll(
+        "export-record-written",
+        both(
+          [
+            "export const st = { n: 1, on: () => { print(\"own\") } }",
+            "export const deep = { in_: st }",
+            "export function run() { st.on() }",
+          ],
+          [
+            "type S = { on: () => void }",
+            "function use(s: S) { s.on() }",
+            "use(st)",
+            "const o: S = st",
+            "o.on()",
+            "for s in [o, st] { s.on() }",
+            "st.on = () => print(\"new\")",
+            "run()",
+            "use(st)",
+            "o.on()",
+            "const d: { in_: S } = deep",
+            "d.in_.on()",
+            "const m = Map<string, S>()",
+            "m[\"a\"] = st",
+            "m[\"a\"]?.on()",
+            "function pick(s: S | null): S | null { return s }",
+            "pick(st)?.on()",
+          ],
+          ["deep", "run", "st"],
+        ),
+      ),
+    ).toEqual(
+      "own own own own new new new new new new",
+    )
+  },
+)

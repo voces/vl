@@ -8,15 +8,16 @@
 // question over all logs comes first: where it finds nothing, no module has a fault.
 
 import { concat, includes } from "std:array"
+import { startsWith } from "std:str"
 import { Fault, PAST_TEST, faultAt } from "./asked"
 import { Instance, Module, Write } from "./record"
-import { NEVER, Types, pairKey, sortOf } from "./table"
+import { NEVER, Types, pairKey, sortOf, typeAt } from "./table"
 import { holdsFunc, isOneOf } from "./fits"
 import { blind, layoutsIn } from "./shapes"
 import { slotType } from "./types"
 import { Broken, Layouts, brokenBy, valuesOf } from "./storage"
 import { ImportDecl, P, Program } from "../ast"
-import { BY_NAME, Run } from "./values"
+import { BY_NAME, Run, guestsOf } from "./values"
 import { looksOf } from "./looked"
 import { reached } from "./unit"
 import { nodeAt } from "./tree"
@@ -134,6 +135,62 @@ export function brokenTrusts(
       if known || told.has(at) { continue }
       told[at] = true
       out.push(faultAt(at, { q: "unbuilt", name: PAST_TEST }))
+    }
+  }
+  return out
+}
+
+// The same for `Instance.lends`: the reads that take a test to hold past a call through a slot of an export, where a
+// function that another module put there may write what the test looked at.
+export function brokenLends(
+  run: Run,
+  starts: Instance[],
+  shown: Instance[],
+  all: Instance[],
+): Fault[] {
+  const seen = judged(run, starts, shown, all)
+  const out: Fault[] = []
+  if seen.every((i) => i.lends.length == 0) { return out }
+  const ends: Map<string, boolean> = Map()
+  // The slots that such a call goes through, and those whose functions went on to one of them.
+  const slots = run.lent.map((t) => guestsOf(run.ts, t))
+  let k = 0
+  while k < slots.length {
+    const slot = slots[k]
+    k += 1
+    for i in seen {
+      for s in i.stores {
+        if s.name != slot { continue }
+        if s.value != NEVER && typeAt(run.ts, s.value).form != "known" {
+          const from = guestsOf(run.ts, s.value)
+          if !slots.includes(from) { slots.push(from) }
+          continue
+        }
+        const runs = run.all.list.filter((o) => o.stands?.known == s.value)
+        if runs.length == 0 { ends["()"] = true }
+        for o in runs {
+          for name in o.ends {
+            ends[if startsWith(name, "[") { "[]" } else { name }] = true
+          }
+        }
+      }
+    }
+  }
+  const told: Map<i32, boolean> = Map()
+  for i in seen {
+    for name, at in i.lends {
+      const part = if startsWith(name, "[") { "[]" } else { name }
+      if !ends.has("()") && !ends.has(part) || told.has(at) { continue }
+      told[at] = true
+      out.push(
+        faultAt(
+          at,
+          {
+            q: "unbuilt",
+            name: "what a test showed of a part, past a call of a function that another module put here",
+          },
+        ),
+      )
     }
   }
   return out

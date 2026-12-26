@@ -8,6 +8,18 @@ types are built. A variable, a list, a map or a field holds known functions, or 
 **Invariant.** A function has one storage whatever its type says, so a function type changes no
 layout, and a call never asks how the function that it runs is stored.
 
+## Interface
+
+- `closures.vl:functionValue`: the object of a function that code names. `functions.vl:lambdaHere`: a lambda where its
+  place gives it types.
+- `calls.vl:callValue`: every call of a value. It goes to a known function by name, to `sets.vl:callOneOf` for one of
+  several, and to `stands.vl:callThrough` for one of a written type.
+- `stands.vl:stood`: every function that goes to a written type.
+- What a call through a written type may write is "anything" where a module is walked, since one above may put a function
+  there: `nulls.vl:bumpCall` ends what tests showed, but for a slot of an export (`Run.lent`, below), and
+  `unused.vl:isLoud` keeps the call. While the start of a module runs, it is what the functions do that stand at the type
+  by then (`effects.vl:runBy`, for [start order](start-order.md)).
+
 ## How it works
 
 A function value is an object that holds the function's number and, after that, the variables that
@@ -102,7 +114,7 @@ number (`dispatch.vl`). That function is laid out before its callers and after t
 (`stood`): an instance of its own (`Instance.stands`) takes the arguments at `F`'s types, calls the
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
 fault in it is reported where the function was handed over (`place.vl`). A lambda written at such a place gives
-the result of `F`, as if that were written on it (`functions.vl:resultFor`), and one known at `F` may go on to a type
+the result of `F`, as if that were written on it (`functions.vl:lambdaHere`), and one known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
@@ -145,6 +157,20 @@ value of type `F` holds the set and `F`. A call tests for each known function fi
 dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written at `F` adds nothing to
 its set, for the place only reads its functions as `F`.
 
+**What a module above may put into an export's list.** A list, map or record field that an export hands out, and
+that can be written, holds beside its own functions any of the type `F` they are written with
+([M7.1](../../spec/modules.md#m7-1)). Once the types of a module's variables hold still, `export_slots.vl` finds those
+slots in what its exports and their results are, adds `F` to each, and the module is walked once more. So the type comes
+from the module alone, whoever imports it. Where the functions have no written type, or several, the slot keeps to
+them, and a write of another is refused.
+
+What a test showed holds on past a call through such a slot (`Run.lent`), unless one of the module's own functions there
+ends it. The read notes what its test looked at in `Instance.lends`. Each function that goes into a slot of known functions
+beside `F` and isn't one of them is noted in `Instance.stores` under the slot's type (`values.vl:logGuests`), in every
+module: one below may have a slot of the type before an export lends it. Once the program is walked,
+`writes.vl:brokenLends` refuses the read where one of those may write what was looked at. A caller of a function with such a call learns of it by the name `LENT` in
+`Instance.ends`.
+
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
 A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
@@ -177,6 +203,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions.
+- A function put into an export's list whose own functions are written with several types.
 - A call of a value of type `F | G` that no test has narrowed.
 - `===` where a side may be a function or another object.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that

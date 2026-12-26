@@ -1,7 +1,15 @@
 // The state of one function's walk, and the values its expressions leave.
 
 import { startsWith } from "std:str"
-import { Asked, Fault, Finding, PAST_TEST, Said, faultAt } from "./asked"
+import {
+  Asked,
+  AskedFit,
+  Fault,
+  Finding,
+  PAST_TEST,
+  Said,
+  faultAt,
+} from "./asked"
 import { KeptCode } from "./kept"
 import {
   AsExpr,
@@ -125,6 +133,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  typeKey,
   unionOf,
   unnamed,
 } from "./shapes"
@@ -326,6 +335,9 @@ export type Walk = {
   // As in `Instance`.
   stores: Store[],
   trusts: Map<i32, i32>,
+  lends: Map<string, i32>,
+  // Whether the function called next is one that another module put into a slot of `Run.lent`.
+  guest: boolean,
   opens: Opens,
   // The read that may find nothing whose user says what happens then, as a node.
   asks: i32,
@@ -489,6 +501,10 @@ export type Run = {
   fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
   lacks: (w: Walk, from: i32, to: i32) => string,
+  // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
+  // The types of the slots that a module above may put functions into.
+  lent: i32[],
+  refusedBelow: (w: Walk, from: i32, to: i32) => AskedFit | null,
   // Who hears what the walk of one instance finds, or null.
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
@@ -568,6 +584,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     writes: [],
     stores: [],
     trusts: Map(),
+    lends: Map(),
+    guest: false,
     asks: -1,
     loose: [],
     full: [],
@@ -742,6 +760,10 @@ function moreFields(w: Walk, types: i32[], node: i32) {
 
 // A write of a function through a written type, where other names of the list or record name its functions.
 export const BY_NAME = "a function written through its type where others know the functions by name"
+
+// The name of what functions that other modules put into the slots `Run.lent` write. In `Walk.stores`, `guestsOf`
+// names with it what went into each such slot.
+export const LENT = "(lent)"
 
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt"
@@ -1484,6 +1506,7 @@ function deliveredNow(
   }
   if !slot { meets(w, v.ty, to, "place", node) }
   w.run.tellsFunctions(w, v.ty, to, node)
+  logGuests(w, v.ty, to)
   // A number that goes where null may be too takes the width of the number there.
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
   if v.tree != null && inner != to {
@@ -1503,6 +1526,11 @@ function deliveredNow(
   const d = arrive(w.ts, from, to)
   if d.how == "refused" {
     if isFunction(w.ts, from) && functionsIn(w.ts, to).length > 0 {
+      const why = w.run.refusedBelow(w, from, to)
+      if why != null {
+        fault(w, node, why)
+        return v.op
+      }
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
     }
@@ -1650,7 +1678,10 @@ function functionsInside(
   seen[key] = true
   // One value keeps the function that is known beside its type.
   const one = if mayBeNull(w.ts, from) { split(w.ts, from, NULL).no } else { from }
-  for m in if isSeveral(w.ts, from) { membersOf(w.ts, from) } else { [one] } {
+  const ms = membersOf(w.ts, one)
+  const apart = isSeveral(w.ts, from)
+    || !ms.some((m) => isFunction(w.ts, ownOf(w.ts, m)))
+  for m in if apart { ms } else { [one] } {
     if m == NEVER || !holdsFunc(w.ts, m) { continue }
     const at = memberFor(w.ts, m, to)
     const own = ownOf(w.ts, m)
@@ -1865,6 +1896,76 @@ export function logStore(w: Walk, name: string, ty: i32) {
   if !w.stores.some((s) => s.name == name && s.value == value) {
     w.stores.push({ name, value })
   }
+}
+
+// Whether a slot of type `t` is one that a module above may put functions into.
+export function isLent(w: Walk, t: i32): boolean {
+  return w.run.lent.some((l) => same(w.ts, l, ownOf(w.ts, t)))
+}
+
+// Whether a slot of type `t` holds functions of its own and any of a written type.
+function isMixed(ts: Types, t: i32): boolean {
+  const all = functionsIn(ts, t)
+  return all.some((k) => isKnown(ts, k)) && !all.every((k) => isKnown(ts, k))
+}
+
+// The name that `logGuests` uses for a slot of type `t`.
+export function guestsOf(ts: Types, t: i32): string {
+  return LENT + typeKey(ts, t)
+}
+
+// Logs the functions in a value of type `from` that goes to one of type `to`, for each slot there that holds
+// functions of its own and takes others: each function that the slot's type doesn't name, `NEVER` for one that
+// isn't known, and the type of another such slot for what others put there. A module above may be the first
+// that has the slot in an export, so each is logged.
+function logGuests(w: Walk, from: i32, to: i32) {
+  const ts = w.ts
+  if !holdsFunc(ts, to) { return }
+  const own = given(w.opens, ownOf(ts, from))
+  if own < 0 || same(ts, own, to) { return }
+  const slots = heldIn(w, given(w.opens, to)).mixed
+  if slots.length == 0 { return }
+  const held = heldIn(w, own)
+  for slot in slots {
+    const name = guestsOf(ts, slot)
+    const known = functionsIn(ts, slot)
+    const goes = (k: i32) => {
+      if !isKnown(ts, k) {
+        logStore(w, name, NEVER)
+      } else if !known.some((o) => same(ts, o, k)) {
+        logStore(w, name, structure(ts, k))
+      }
+    }
+    for k in held.functions { goes(k) }
+    for s in held.mixed {
+      if same(ts, s, slot) { continue }
+      logStore(w, name, s)
+      for k in functionsIn(ts, s) {
+        if isKnown(ts, k) { goes(k) }
+      }
+    }
+  }
+}
+
+// What a value of type `t` holds at any depth, itself included: slots that hold functions of their own and any
+// of a written type, and the types of the functions in none of those.
+function heldIn(w: Walk, t: i32): { mixed: i32[], functions: i32[] } {
+  const ts = w.ts
+  const mixed: i32[] = []
+  const functions: i32[] = []
+  const seen: Map<i32, boolean> = Map()
+  const rest = [t]
+  while rest.length > 0 {
+    const at = rest.pop() ?? NEVER
+    const own = if at < 0 { at } else { given(w.opens, ownOf(ts, at)) }
+    if own < 0 || seen.has(own) || !holdsFunc(ts, own) { continue }
+    seen[own] = true
+    const n = typeAt(ts, structure(ts, own))
+    if isMixed(ts, own) { mixed.push(own) }
+    else if n.form == "known" || n.form == "func" { functions.push(own) }
+    else { rest.push(...n.kids) }
+  }
+  return { mixed, functions }
 }
 
 // Whether a value that is an `at` in its place is stored as a value of type `to` is.

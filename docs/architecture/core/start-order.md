@@ -2,8 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-start-order`
 
-**Status:** partial. It covers everything the [walk](walk.md) compiles. Function values are not built
-in the core yet, and `compiler/core/order.vl:runs` is where they join.
+**Status:** partial. It covers everything the [walk](walk.md) compiles.
 
 **Invariant.** A function that a module's top level runs finds a value in every variable it uses
 ([S3.2](../../spec/statements.md#s3-2)). Where a declaration below has to move up for that, the program
@@ -34,6 +33,11 @@ functions that step 4 asks about, callees first. It follows objects by where the
 parameter, one made here, a variable asked about, or elsewhere. What a function changes in a parameter
 becomes a change to what its caller passed. An operation without a rule may do anything, so a new one
 can only keep a declaration where it is.
+
+**A function value counts twice.** Handing one over at a written type is a run point, since it may be called from
+there on (`stands.vl:stood` notes the event), so what it uses must have a value there. A call through the type
+(`stands.vl:callThrough`) does what any function that stands at the type does (`effects.vl:runBy`). Each of those has an
+instance by the time that a start is put in order, since a function of a module above can't be there yet.
 
 **The end of a start is a run point** for the functions that the program's first file exports, since the
 host may call them from there on. **So is each call of a host function that may call back**, itself or
