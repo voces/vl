@@ -14,6 +14,7 @@ import {
   Member,
   NullLit,
   NumLit,
+  ObjLit,
   OptMember,
   P,
   Paren,
@@ -34,11 +35,12 @@ import {
 } from "./code"
 import { deliver } from "./deliver"
 import { Guard, guardIn } from "./guards"
-import { holdsAny, ownOf, plainOf, readAt } from "./fits"
+import { holdsAny, kindOf, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
 import { testedAt, writtenType } from "./tests"
 import { looksIn } from "./looked"
+import { madeAlone } from "./made"
 import { isPrint, sharedNamed } from "./tops"
 import {
   BOOL,
@@ -314,6 +316,12 @@ function taken(w: Walk) {
 
 // Counts the stores into lists and maps so far, ahead of code that stores into none.
 export function storedSoFar(w: Walk) { taken(w) }
+
+// Where the count of writes stands.
+export function beforeAll(w: Walk): i32 {
+  taken(w)
+  return w.tick
+}
 
 // Leaves the code built since `storedSoFar` out of that count.
 export function storedNone(w: Walk) { w.changed = w.b.changes }
@@ -872,6 +880,78 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       byKnown: false,
     },
   )
+}
+
+// Notes what each field of variable `b` holds that has just been given `v`, the value of `node`, where that is a new
+// record and a use of `b` gave the field a wider type: until something may write it, it is what the record began with.
+// The count stood at `since` before `node` ran, or -1 where that isn't known: a call which made the record and wrote
+// the field ends that.
+export function beginsWith(
+  w: Walk,
+  b: Binding,
+  v: Value,
+  node: i32,
+  since: i32,
+) {
+  const m = v.made
+  if b.written || m == null || isGone(b.ty) || isGone(v.ty) { return }
+  taken(w)
+  const at = if nodeAt(bare(node)) is ObjLit { w.tick } else { since }
+  if at < 0 { return }
+  fieldsBegin(w, b, madeAlone(w.ts, m.ty), b.ty, "", stepsTo(b), at)
+}
+
+// How many fields in that goes. A type that holds itself has no end.
+const DEEP = 4
+
+function fieldsBegin(
+  w: Walk,
+  b: Binding,
+  has: i32,
+  to: i32,
+  path: string,
+  steps: string[],
+  at: i32,
+) {
+  const x = kindOf(w.ts, has)
+  const y = kindOf(w.ts, to)
+  if x.form != "record" || y.form != "record" || steps.length > DEEP { return }
+  for name, k in y.names {
+    const from = x.names.indexOf(name)
+    if from < 0 { continue }
+    const field = y.kids[k]
+    const ty = x.kids[from]
+    if same(w.ts, ty, field) { continue }
+    const way = steps.concat([name])
+    const part = path + "." + name
+    let held = field
+    if mayBeNull(w.ts, field) || isBox(w.ts, field) {
+      const h = if kindOf(w.ts, ty).form == "record" { onlyRecord(w.ts, field) } else { heldBy(w.ts, field, ty) }
+      if h == NEVER || h == NULL || same(w.ts, h, field) { continue }
+      held = h
+      w.known.push(
+        {
+          slot: b.slot,
+          ty: held,
+          writes: writesNow(w, b),
+          path: part,
+          steps: way,
+          ends: true,
+          at,
+          wrote: true,
+          rests: "free",
+          byKnown: false,
+        },
+      )
+    }
+    fieldsBegin(w, b, ty, held, part, way, at)
+  }
+}
+
+// The member of `t` that a new record goes to where it has only one record, or NEVER.
+function onlyRecord(ts: Types, t: i32): i32 {
+  const all = membersOf(ts, t).filter((m) => m != NULL)
+  return if all.length == 1 && kindOf(ts, all[0]).form == "record" { all[0] } else { NEVER }
 }
 
 // Gives `v`, read where the count stood at `since`, its declared type where a later operand of the same expression
