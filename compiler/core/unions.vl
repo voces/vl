@@ -59,6 +59,8 @@ import {
 } from "./consts"
 import {
   BOOL,
+  F32,
+  F64,
   I32,
   I64,
   NEVER,
@@ -909,13 +911,19 @@ function constantType(ts: Types, t: Tree): i32 {
 }
 
 // Radix constant `v` as a union `to` with an `i32` reads it (T2.3): the value that its digits spell beside an
-// `i64`, else the `i32` with those bits. Null where it is no such constant.
+// `i64` or a literal of one, else the `i32` with those bits. Null where it is no such constant.
 export function readFor(ts: Types, v: Value, to: i32): Value | null {
   const t = v.tree
   const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
-  if t == null || !t.bits || t.float || ms.length < 2 || !ms.includes(I32) {
-    return null
+  if t == null || !t.bits || t.float { return null }
+  if !ms.includes(I32)
+    && ms.some((m) => m != I64 && literalBase(ts, m) == I64) {
+    // An `i64` literal is the number that its digits spell. A float reads any other by itself.
+    const x = constant(valueTree(t))
+    const isFloat = ms.includes(F32) || ms.includes(F64)
+    return if (x.tree?.bits ?? true) || isFloat && !ms.includes(literalOf(ts, x)) { null } else { x }
   }
+  if ms.length < 2 || !ms.includes(I32) { return null }
   const x = if ms.includes(I64) { valueTree(t) } else { narrowTree(t) }
   return if x.bits { null } else { constant(x) }
 }
@@ -925,7 +933,8 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
   const t = v.tree
   if t == null {
     const at = if isGone(v.ty) { -1 } else { literalOf(ts, v) }
-    const d = if at < 0 { null } else { deliver(ts, at, to, true) }
+    const one = if at < 0 { v.words } else { at }
+    const d = if one < 0 { null } else { deliver(ts, one, to, true) }
     return if d == null || d.how == "refused" { v.ty } else { d.at }
   }
   if t.op == "pick" {
