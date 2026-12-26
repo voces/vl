@@ -2,11 +2,12 @@
 
 import { callOneOf } from "./sets"
 import { callThrough } from "./stands"
-import { Asked, AskedTakers } from "./asked"
+import { Asked, AskedTakers, PAST_TEST } from "./asked"
 import { Made, madeAt } from "./made"
 import {
   Opens,
   anyOpen,
+  apartIn,
   given,
   isOpen,
   isOurs,
@@ -21,13 +22,16 @@ import {
   ArrayLit,
   BinExpr,
   Call,
+  ForIn,
   FuncDecl,
   Ident,
+  Index,
   Member,
   NumLit,
   ObjLit,
   OptMember,
   P,
+  Param,
   Paren,
   Spread,
   TPL_RENDER_LOCAL,
@@ -50,9 +54,10 @@ import {
   argumentKey,
   hasHole,
   instanceOf,
+  isStd,
   noteAsk,
 } from "./record"
-import { isSpread, restOf } from "./build_lists"
+import { isSpread, lookedAt, restOf } from "./build_lists"
 import { isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
 import { isKeyed, listNode } from "./lists"
@@ -73,7 +78,7 @@ import {
 } from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
-import { hole } from "./std_calls"
+import { hole, isWholeText, wholeText } from "./std_calls"
 import {
   byTypeName,
   homeOf,
@@ -165,8 +170,13 @@ import {
   handedKnown,
   hasParts,
   mayWrite,
+  sawAny,
+  sawCallee,
   stillKnown,
+  takenInto,
+  turned,
 } from "./nulls"
+import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
 import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
 
@@ -229,7 +239,7 @@ function texted(
   const a = if isGone(v.ty) { null } else { rendererOf(w, v.ty) }
   const s = a?.sig ?? null
   if a == null || s == null { return null }
-  const ended: Ended = { names: null, unread: false, handed: [] }
+  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
   const got = run(
     w,
     a,
@@ -297,8 +307,9 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   }
   for v in vs { stillKnown(w, v, v.tick) }
   if via != null {
+    sawAny(w, node)
     const v = callThrough(w, g, f.ty, n.callArgs, vs, marks, node)
-    bumpCall(w, null, true)
+    bumpCall(w, null, "", true)
     return v
   }
   const b = f.read
@@ -362,7 +373,7 @@ function methodOf(
     return method(w, x, name, n.callArgs, of, node)
   }
   if listNode(w, x.ty) != null && isListCall(name) {
-    return listCall(w, x, name, n, node, want)
+    return listCall(w, lookedAt(w, x, -1), name, n, node, want)
   }
   if listNode(w, x.ty) != null && isListMethod(name) {
     mayWrite(w, elementOf(w.ts, x.ty))
@@ -371,7 +382,14 @@ function methodOf(
   if isKeyed(w, x.ty) {
     // An entry that is taken out reads as null, whatever the map holds.
     mayWrite(w, -1)
-    return mapMethod(w, x, name, n, node)
+    const at = if name == "get" || name == "has" { node } else { -1 }
+    return mapMethod(
+      w,
+      if at >= 0 || name == "keys" || name == "values" { lookedAt(w, x, at) } else { x },
+      name,
+      n,
+      node,
+    )
   }
   const maps = if isMaps(w, x.ty) { severalMethod(w, x, name, n, node) } else { null }
   if maps != null {
@@ -501,10 +519,37 @@ export function callTo(
   if a.means == "machine" {
     return numberOp(w, a.name, n, first, firstAt, node)
   }
-  const ended: Ended = { names: null, unread: false, handed: [] }
-  const v = ran(w, a, n, first, firstAt, node, from, want, ended)
+  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
+  const on = if first != null && isOpen(w.opens, first.ty) && isStd(a.home) && looksInto(a.node) { lookedAt(w, first, node) } else { first }
+  const v = ran(w, a, n, on, firstAt, node, from, want, ended)
   callEnded(w, ended)
   return v
+}
+
+// Whether function `decl` only looks into its first parameter: it asks the length, reads elements and loops over it.
+function looksInto(decl: i32): boolean {
+  const d = if decl < 0 { null } else { nodeAt(decl) }
+  if !(d is FuncDecl) || d.fnParams.length == 0 { return false }
+  const p = nodeAt(d.fnParams[0])
+  return p is Param && looksIn(d.fnBody, p.parName)
+}
+
+function looksIn(node: i32, name: string): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  const isIt = (at: i32) => {
+    const x = nodeAt(bare(at))
+    return x is Ident && x.identName == name
+  }
+  if isIt(node) { return false }
+  if n is Member && n.memProp == "length" && isIt(n.memObj) { return true }
+  if n is Index && isIt(n.idxArr) { return looksIn(n.idxIndex, name) }
+  if n is ForIn && isIt(n.fiIter) { return looksIn(n.fiBody, name) }
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Index && isIt(to.idxArr) { return false }
+  }
+  return nodeChildren(node).every((k) => looksIn(k, name))
 }
 
 function ran(
@@ -616,6 +661,11 @@ function ran(
   if moved {
     for _m, p in marks { marks[p] = w.b.at.length }
   }
+  if from == null && isWholeText(w, a, vs) {
+    // It writes nothing that the program can read.
+    ended.names = []
+    return wholeText(w, vs[0], nodes[0])
+  }
   return run(
     w,
     a,
@@ -645,6 +695,7 @@ export function callValue(
 ): Value {
   const via = funcAt(w.ts, f.ty)
   if via != null {
+    sawAny(w, node)
     const v = callThrough(
       w,
       f,
@@ -654,7 +705,7 @@ export function callValue(
       vs.map((_v) => w.b.at.length),
       node,
     )
-    bumpCall(w, null, true)
+    bumpCall(w, null, "", true)
     return v
   }
   const all = functionsIn(w.ts, f.ty)
@@ -667,9 +718,10 @@ export function callValue(
   }
   const marks = vs.map((_v) => w.b.at.length)
   if a.means == "machine" {
+    sawAny(w, node)
     return numberOver(w, a.name, nodes, vs, marks, node)
   }
-  const ended: Ended = { names: null, unread: false, handed: [] }
+  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
   const v = run(
     w,
     a,
@@ -686,21 +738,67 @@ export function callValue(
   return v
 }
 
+// Calls `a`, a function inside this one, with `vs`, each out of the node in `nodes`, in code that runs again and again:
+// what stands of the variables that `a` reads has to outlast the call.
+export function callAgain(
+  w: Walk,
+  a: Answer,
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+): Value {
+  const s = a.sig
+  if s == null { return noValue() }
+  const held = takenInto(w, node)
+  const before = standingFor(w, a)
+  const marks = vs.map((_v) => w.b.at.length)
+  const ended: Ended = { names: null, by: "", unread: false, handed: [] }
+  const v = run(
+    w,
+    a,
+    s,
+    [],
+    { nodes, vs, marks, rest: [] },
+    node,
+    -1,
+    null,
+    -1,
+    ended,
+  )
+  callEnded(w, ended)
+  turned(w, node, held)
+  return if w.again || standingFor(w, a) == before { v } else { unbuilt(w, node, PAST_TEST) }
+}
+
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
 // `rest` has the nodes of those that the last parameter takes as a list.
 type Given = { nodes: i32[], vs: Value[], marks: i32[], rest: i32[] }
 
 // What a call writes: the names of its function (`Instance.ends`), or null where nothing says.
-type Ended = { names: string[] | null, unread: boolean, handed: i32[] }
+type Ended = {
+  names: string[] | null,
+  by: string,
+  unread: boolean,
+  handed: i32[],
+}
 
 // Ends the facts that a call may have made untrue, once it has run.
 function callEnded(w: Walk, ended: Ended) {
-  bumpCall(w, ended.names, ended.unread)
+  bumpCall(w, ended.names, ended.by, ended.unread)
   // A function that is read later may write the parts of whatever it is handed.
   for t in ended.handed {
     if listNode(w, t) != null { mayWrite(w, elementOf(w.ts, t)) }
     else if hasParts(w, t) { mayWrite(w, -1) }
   }
+}
+
+// The type parameter that what a call gives parameter `k` of `i` says, for a message, or "" where it has no written type.
+function holeName(i: Instance, k: i32): string {
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  if !(d is FuncDecl) || d.fnTyParams.length == 0 { return "" }
+  if d.fnTyParams.length == 1 { return d.fnTyParams[0] }
+  const p = if k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+  return if p is Param { p.parName } else { "" }
 }
 
 // Whether a call of `i` reads what its walk finds.
@@ -730,10 +828,11 @@ function run(
   const marks = g.marks.slice(0, g.marks.length)
   let s = sig
   let types_ = args
+  sawCallee(w, node, a.home, a.node, g.nodes)
   const told = heard(w)
   const within = a.within
   if within != null {
-    types_ = within.args
+    types_ = within.args.concat(args)
     const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map((b) => handedKnown(w, handed(w, b, node), b, node)) }
     s = withMore(s, more.length)
     for v in more {
@@ -744,6 +843,7 @@ function run(
   }
   if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
   for v in vs { stillKnown(w, v, v.tick) }
+  const shown = if within == null || from != null { a.shown } else { handedFacts(w, a, false) }
   let unknown = false
   for v, i in vs {
     if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
@@ -764,6 +864,8 @@ function run(
     return if s.result < 0 || hasHole(w.ts, s, s.result) { noValue() } else { nothing(w, s.result) }
   }
   if a.means == "extern" {
+    // A host function that calls nothing of the program back writes nothing of it (S3.2).
+    if !hostMayCallBack(a.name) { ended.names = [] }
     const given = argumentsAt(w, nodes, s.params, s.params, vs, marks)
     return externCall(w, a.name, s, given, node)
   }
@@ -873,6 +975,7 @@ function run(
       now.s.result,
       if asked < 0 { -1 } else { anyOpen(w.opens, asked) },
       small,
+      shown,
     )
     if i.at == NEW && i.asker == null {
       i.asker = w.i
@@ -881,6 +984,7 @@ function run(
     if within != null && (i.at == NEW || i.taken) {
       i.around = a.around
       i.reach = a.reach
+      i.shown = shown
       for name, t in within.types { i.types[name] = t }
       w.run.placed[i.key] = true
     }
@@ -939,6 +1043,11 @@ function run(
     return noValue()
   }
   const types = vs.map((v) => v.ty)
+  for t, k in types {
+    if isOpen(w.opens, t) {
+      apartIn(w.opens, t, i.opens, k, node, holeName(i, k))
+    }
+  }
   const carried = toldBy(w.opens, types, i.opens, "of " + placeName(w, node))
   for t in now.args {
     if isOwnOpen(w.opens, t) {
@@ -983,6 +1092,8 @@ function run(
   event(w, "call", i.key, node)
   if walked {
     ended.names = i.ends
+    ended.by = i.key
+    if i.at != SETTLED { w.i.leans.push({ to: i, had: i.ends.length }) }
   } else {
     ended.unread = true
     ended.handed = types

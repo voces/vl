@@ -25,6 +25,7 @@ import { areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
 import {
   blind,
+  erased,
   isBox,
   membersOf,
   same,
@@ -86,7 +87,7 @@ import {
   unbuilt,
   wrote,
 } from "./values"
-import { listOf, mapOf, setOf, slotType } from "./types"
+import { heldAt, listOf, mapOf, setOf, slotType } from "./types"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 import { nodeAt } from "./tree"
 
@@ -213,7 +214,8 @@ export function intoPart(
   const wrong = w.faults.length
   const into = if name == "" { intoSlot } else { intoField }
   let o = v.op
-  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
+  // Where nothing gave it a type yet, what the place knows by a test does.
+  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) || isOpen(w.opens, own) {
     o = into(w, v, slot, node)
     wrote(w, to, name, plain(landsAs(w.ts, v, slot), v.op), node)
   } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
@@ -563,10 +565,25 @@ export function asOne(w: Walk, v: Value): Value {
   const e = elementOf(w.ts, v.ty)
   // The lists alone may tell what one element does not.
   if isBox(w.ts, e) && !isBox(w.ts, elementOf(w.ts, ms[0])) { return v }
+  const ty = if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, v.ty), e, true) }
+  if erased(w.ts, v.ty) == erased(w.ts, ty) { return plain(ty, v.op) }
+  // The lists may have more layouts than a slot of type `ty` has room for.
+  puts(w, v.ty, ty, w.b.node)
+  const all = heldAt(w.ts, ty)
   return plain(
-    if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, v.ty), e, true) },
-    v.op,
+    all,
+    atEnd(
+      w,
+      v,
+      () => lasting(w, let_(w.b, all, { dvV: v.op, dvOp: "retag" })),
+    ),
   )
+}
+
+// `v`, whose elements are read, as `asOne` where its slot may have more layouts than a list of its elements has.
+export function asRead(w: Walk, v: Value): Value {
+  const one = asOne(w, v)
+  return if one.op == v.op { v } else { one }
 }
 
 // Whether `t` is several types of list that are stored as one.
@@ -676,7 +693,9 @@ export function inside(
 
 // Whether a list of type `t` came out of a slot, which may have lists stored in several ways.
 export function isHeld(w: Walk, t: i32): boolean {
-  return typeAt(w.ts, ownOf(w.ts, t)).form == "held"
+  return membersOf(w.ts, ownOf(w.ts, t)).some(
+    (m) => typeAt(w.ts, m).form == "held",
+  )
 }
 
 // Cuts `list` to its first `most` elements.

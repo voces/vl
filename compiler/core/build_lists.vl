@@ -22,25 +22,26 @@ import {
   stmt,
   storedAsNew,
 } from "./code"
-import { knownAs, ownOf, widens } from "./fits"
+import { kindOf, knownAs, ownOf, widens } from "./fits"
 import {
+  asRead,
   builtAt,
+  checkedAt,
   cutTo,
-  elementAt,
   heldIn,
   inOrder,
   inside,
   intoSlot,
   isHeld,
-  lengthOf,
+  isLists,
   listNode,
-  load,
   madeElement,
   named,
   partExact,
   partMade,
   partsIn,
   readOf,
+  sizeAt,
   slotOf,
   smallRange,
 } from "./lists"
@@ -52,7 +53,7 @@ import {
   besideNumbers,
   goesApart,
 } from "./joints"
-import { isOpen, openAt, openFunctions } from "./opens"
+import { adopted, given, isOpen, openAt, openFunctions } from "./opens"
 import {
   literalBase,
   membersOf,
@@ -241,6 +242,31 @@ function made(w: Walk, ty: i32, elems: Opnd[]): Opnd {
   return let_(w.b, ty, { mlElems: elems, mlRow: -1, mlAt: -1, mlIter: false })
 }
 
+// `v` for code at `node` that only looks into it. That fixes no type (T6.1), so where nothing gave a list, map or set one,
+// the code gets another that is as empty: of the type that a test shows, or else, but for a `node` of -1, of whatever
+// type the code asks for.
+export function lookedAt(w: Walk, v: Value, node: i32): Value {
+  const t = typeAt(w.ts, v.ty)
+  const isTested = t.form == "proved" || t.form == "seen"
+  if !isOpen(w.opens, v.ty) || !isTested && node < 0 { return v }
+  const now = given(w.opens, v.ty)
+  // One that holds an open list has something in it.
+  const isBare = kindOf(w.ts, now).kids.some((k) => w.opens.all.has(k))
+  if isOpen(w.opens, now) && !isBare { return v }
+  if isBare {
+    const to = if isTested { t.kids[1] } else { adopted(w.opens, now, "look " + placeName(w, node), "walk") }
+    if isTested && isOpen(w.opens, to) { return v }
+    const form = kindOf(w.ts, to).form
+    return if form == "list" { plain(to, made(w, to, [])) } else if form == "map" || form == "set" { plain(to, let_(w.b, to, { mnAt: -1 })) } else { v }
+  }
+  const out = plain(now, v.op)
+  out.read = v.read
+  out.writes = v.writes
+  out.end = v.end
+  out.tick = v.tick
+  return out
+}
+
 // The new list of `vs` that literal `node` makes, whose elements are stored at `slot`.
 export function listMade(w: Walk, vs: Value[], node: i32, slot: i32): Made {
   let elem = if vs.length == 0 { slot } else { partMade(w, vs[0]) }
@@ -294,17 +320,18 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
   let known = true
   for e in nodes {
     const n = nodeAt(e)
-    const v = w.run.expr(
+    const given = w.run.expr(
       w,
       if n is Spread { n.spdArg } else { e },
       if !(n is Spread) { read } else if float && !isNumbers(n.spdArg) { -1 } else { to },
     )
+    const v = if n is Spread { asRead(w, given) } else { given }
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER {
       known = false
       continue
     }
-    if n is Spread && listNode(w, v.ty) == null {
+    if n is Spread && listNode(w, v.ty) == null && !isLists(w, v.ty) {
       fault(w, n.spdArg, { q: "spread", on: v.ty })
       known = false
       continue
@@ -365,7 +392,9 @@ function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
 
 // Whether list type `t` is stored as a new list with elements stored at `slot` is.
 export function isLike(w: Walk, t: i32, slot: i32): boolean {
-  return !isHeld(w, t) && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
+  return !isHeld(w, t)
+    && !isLists(w, t)
+    && same(w.ts, slotOf(w, ownOf(w.ts, t)), slot)
 }
 
 // The list of type `ty` that holds `p`, each value as `give` puts it in, with its node. Unless it must be
@@ -479,29 +508,25 @@ export function forEach(
   const k = local(w.b, I32)
   const most = local(w.b, I32)
   assign(w.b, k, imm(I32, 0))
-  assign(w.b, most, lengthOf(w, list.op))
+  assign(w.b, most, sizeAt(w, list.ty, list.op))
   const out = newLabel(w.b)
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), ovOf(most)] })
+  const checked = isLists(w, list.ty) || cut == "trap" && !isHeld(w, list.ty)
+  const at = () => if checked { checkedAt(w, list.ty, list.op, ovOf(k)) } else { inside(w, list.ty, list.op, ovOf(k), false) }
   leaveUnless(w.b, go, out)
   if cut == "skip" {
     const rest = let_(
       w.b,
       BOOL,
-      { poOp: "lt", poArgs: [ovOf(k), lengthOf(w, list.op)] },
+      { poOp: "lt", poArgs: [ovOf(k), sizeAt(w, list.ty, list.op)] },
     )
     const one = openBody(w.b)
-    each(inside(w, list.ty, list.op, ovOf(k), false), ovOf(k))
+    each(at(), ovOf(k))
     stmt(w.b, sIf(rest, closeBody(w.b, one), [], -1, false))
   } else {
-    if cut == "trap" && !isHeld(w, list.ty) {
-      stmt(w.b, { bcV: list.op, bcIx: ovOf(k) })
-    }
-    each(
-      if cut == "trap" && !isHeld(w, list.ty) { elementAt(w, list.ty, load(list.op, ovOf(k))) } else { inside(w, list.ty, list.op, ovOf(k), false) },
-      ovOf(k),
-    )
+    each(at(), ovOf(k))
   }
   stepOn(w.b, k, imm(I32, 1))
   branch(w.b, again)

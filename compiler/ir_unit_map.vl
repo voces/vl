@@ -21,7 +21,7 @@ import {
   unitTypeSet,
 } from "./ir_unit"
 import { wcByte, wcNew, wcU32 } from "./wasm_read"
-import { eqPairPlan, eqRepElem, keySameIs } from "./ir_eq"
+import { eqPairPlan, eqRepElem, keyFnsAre } from "./ir_eq"
 import {
   repKeyAt,
   repKeyCount,
@@ -36,19 +36,25 @@ import {
 import { aTy, gMapDeletes, ia64Ty, lTy, mkArrTy } from "./gen_state"
 
 // The heap type of rep `m`, a map as `unitMap` makes, for the entries of its values' types where they
-// hold the map itself: `unitMap` follows once those are set. -1 where `m` or the lists fit no map.
-export function unitMapType(m: i32, keys: i32, vals: i32): i32 {
+// hold the map itself: `unitMap` follows once those are set. -1 where `m` or the lists fit no map. `own`: the
+// program has functions for the keys.
+export function unitMapType(
+  m: i32,
+  keys: i32,
+  vals: i32,
+  own: boolean = false,
+): i32 {
   const on = heapsOf(keys, vals)
   const k = eqRepElem(keys)
   const v = if vals < 0 { repMint({ nvNever: false }) } else { eqRepElem(vals) }
   const n = repNodeAt(m)
   const p = repPrim(k)
-  const fits = if plainKey(k) { on.length == 4 && on[1] == (if p == "str" { mkArrTy() } else { aTy() }) } else { on.length == 4 && repStored(k, []) }
+  const fits = if plainKey(k) { on.length == 4 && on[1] == (if p == "str" { mkArrTy() } else { aTy() }) } else { on.length == 4 && (own || repStored(k, [])) }
   if !(n is RMap)
     || n.rmKey != k
     || n.rmVal != v
     || !fits
-    || eqPairPlan(k, k) != 1 {
+    || !own && eqPairPlan(k, k) != 1 {
     return -1
   }
   let name = (if vals < 0 { "mapset" } else { "map" })
@@ -82,9 +88,14 @@ function plainKey(k: i32): boolean {
 
 // Makes rep `m` a map from list rep `keys`' elements to those of `vals`, or a set where that is -1: its shape, or -1
 // where no map can hold them, `m` says others (a set's `rmVal` is void) or is another map's rep. String, `i32` and
-// boolean keys are on the runtime's own lists, and no list is of small integers but one of booleans. Function `same`
-// says whether two keys are one, or -1 for the runtime's own.
-export function unitMap(m: i32, keys: i32, vals: i32, same: i32 = -1): i32 {
+// boolean keys are on the runtime's own lists, and no list is of small integers but one of booleans. Functions `own`
+// hash a key and say whether two are one, or it is null for the runtime's own.
+export function unitMap(
+  m: i32,
+  keys: i32,
+  vals: i32,
+  own: i32[] | null = null,
+): i32 {
   const on = heapsOf(keys, vals)
   if on.length != 4 { return -1 }
   const i32s = repMint({ rpK: "i32", rpPacked: 0 })
@@ -92,15 +103,15 @@ export function unitMap(m: i32, keys: i32, vals: i32, same: i32 = -1): i32 {
   const v = if vals < 0 { i32s } else { eqRepElem(vals) }
   const key = elemStored(on[1], k)
   const val = elemStored(on[3], v)
-  const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(m, keys, vals) }
+  const mapTy = if key < 0 || val < 0 { -1 } else { unitMapType(m, keys, vals, own != null) }
   if mapTy < 0 { return -1 }
-  const own = repKeyCount()
+  const count = repKeyCount()
   const kind = mapKeyCodeOf(
     repPrim(k),
     if plainKey(k) { -1 } else { repKeyNote(keyLike(k), on[1]) },
   )
-  if repKeyCount() > own { mValKeyHand(on[1]) }
-  if same >= 0 { keySameIs(keyLike(k), same) }
+  if repKeyCount() > count { mValKeyHand(on[1]) }
+  if own != null { keyFnsAre(keyLike(k), own[0], own[1]) }
   const isSet = vals < 0
   let slot = repMapFind(kind, on.slice(0, 2), on.slice(2), isSet)
   if slot < 0 {

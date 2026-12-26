@@ -31,6 +31,7 @@ import {
   stands,
 } from "./fits"
 import {
+  armName,
   armNumber,
   armType,
   hasArms,
@@ -308,7 +309,7 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   if ways.length == 1 { return put(w, take(w, o, from, ways[0]), ways[0], to) }
   // A member has one number in every union.
   const moves = ways.filter(
-    (x) => !boxes || !boxed || x.num != x.as_ || x.from != x.to,
+    (x) => !boxes || !boxed || x.num != x.as_ || !isKeptAsIs(ts, x),
   )
   if moves.length == 0 { return let_(w.b, to, { dvV: o, dvOp: "retag" }) }
   const box = lasting(w, o)
@@ -321,6 +322,16 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     if moves.length < ways.length { other } else { null },
     to,
     (x) => put(w, take(w, box, from, x), x, to),
+  )
+}
+
+// Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
+// type tells apart is in no box.
+function isKeptAsIs(ts: Types, x: Way): boolean {
+  return x.from == x.to
+    || x.from != NEVER
+    && [x.from, x.to].every(
+    (l) => armName(ts, l) == "" && typeAt(ts, structure(ts, l)).form == "record",
   )
 }
 
@@ -338,7 +349,7 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     )
       ?? NEVER
   }
-  if isBox(ts, to) && ways.every((x) => x.from == x.to) {
+  if isBox(ts, to) && ways.every((x) => isKeptAsIs(ts, x)) {
     return let_(w.b, to, { dvV: o, dvOp: "retag" })
   }
   if ways.length == 1 {
@@ -794,7 +805,11 @@ function take(w: Walk, o: Opnd, from: i32, x: Way): Opnd {
 function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
   const v = if x.num == x.as_ { o } else { convert(w, o, x.num, x.as_) }
   if !isBox(w.ts, to) {
-    return if mayBeNull(w.ts, to) { heldAs(w, v, if x.num == x.as_ { x.ty } else { x.as_ }, to) } else { v }
+    if mayBeNull(w.ts, to) {
+      return heldAs(w, v, if x.num == x.as_ { x.ty } else { x.as_ }, to)
+    }
+    // Members of several layouts may be one that has room for all of them.
+    return if x.num >= 0 || same(w.ts, x.ty, to) { v } else { let_(w.b, to, { dvV: v, dvOp: "retag" }) }
   }
   const none = x.from == NULL
   if none && isTemp(w, v) { stmt(w.b, { dpV: v }) }

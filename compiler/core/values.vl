@@ -1,7 +1,7 @@
 // The state of one function's walk, and the values its expressions leave.
 
 import { startsWith } from "std:str"
-import { Asked, Fault, Finding, Said, faultAt } from "./asked"
+import { Asked, Fault, Finding, PAST_TEST, Said, faultAt } from "./asked"
 import { KeptCode } from "./kept"
 import {
   AsExpr,
@@ -53,6 +53,7 @@ import {
   Module,
   OpenBy,
   OpenType,
+  Rests,
   SETTLED,
   Store,
   Write,
@@ -111,7 +112,15 @@ import {
   readAt,
   stands,
 } from "./fits"
-import { Opens, given, isOpen, meetOpens, withoutPast } from "./opens"
+import {
+  Opens,
+  given,
+  isOpen,
+  meetOpens,
+  namesOpen,
+  usedIn,
+  withoutPast,
+} from "./opens"
 import {
   isBox,
   isNew,
@@ -198,6 +207,8 @@ export type Value = {
   joint: i32,
   // Whether it is chosen from constants, and holds the bits of a radix one that spells another number.
   bits: boolean,
+  // Whether every number that it may be is written out, each at the type it has at the place by itself (T3.6).
+  loose: boolean,
   // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
   called: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
@@ -223,11 +234,9 @@ export type Fact = {
   rests: Rests,
   // Whether `ty` is NEVER only by a standing fact: the part's whole type passes the test.
   byKnown: boolean,
+  // Whether it is about a field of a record that its name alone reaches (`nulls.vl:notesAlone`): no call ends it.
+  own: boolean,
 }
-
-// Whether a fact stands only as long as no function of the program writes, at another type, a field that its
-// test looked at: "may" from the next call of something unknown on.
-export type Rests = "free" | "may" | "rests"
 
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
@@ -265,6 +274,17 @@ export type Unset = i32[]
 
 // What a `return` gives, and the type it is written at. A `bare` one is written with no value.
 export type Given = { value: Value, ty: i32, node: i32, bare: boolean }
+
+// The first `many` of `names`, written by the calls of one function, the last at count `tick`. `Walk.ended` has
+// them as of `seen`. `part` is whether some are elements or anything, `other` whether some are fields.
+export type CallWrites = {
+  names: string[],
+  many: i32,
+  tick: i32,
+  seen: i32,
+  part: boolean,
+  other: boolean,
+}
 
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
@@ -305,6 +325,8 @@ export type Walk = {
   events: Event[],
   // What each `return` of an un-annotated result gave, and the type it is written at.
   given: Given[],
+  // The types that the body declares, as `m#name`.
+  ownTypes: string[],
   // What goes into slots.
   puts: Puts,
   // What is written through slots.
@@ -330,6 +352,9 @@ export type Walk = {
   // "()" for a call.
   tick: i32,
   ended: Map<string, i32>,
+  // By function called: what its calls wrote, and whether `ended` lacks some of it (`nulls.vl:catchUp`).
+  wroteBy: Map<string, CallWrites>,
+  behind: boolean,
   // The value of `Builder.changes` that the count has taken in, as a write to "[at]".
   changed: i32,
   // The field names that this walk wrote, "()" for all that a call of something unknown may write.
@@ -339,8 +364,13 @@ export type Walk = {
   testedTy: Map<i32, i32>,
   // By `&&` or `||`, what its right side knew at its end.
   ranAt: Map<i32, Fact[]>,
+  // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
+  alone: Map<i32, boolean>,
   // The type that each part read at a node has where no test is counted.
   raw: Map<i32, i32>,
+  // By a call that is a test: the argument that its function tests, or -1, whether the result is true where
+  // that is not null, whether it is false only where it is null, and whether a function of the call is known.
+  guards: Map<i32, { at: i32, some: boolean, exact: boolean, heard: boolean }>,
   // The parts that a getter gave, as nodes.
   gotten: Map<i32, boolean>,
   // The expression statements whose value nothing took.
@@ -449,6 +479,10 @@ export type Run = {
   now: Walk | null,
   // The call of function value `f` with `vs`, each out of the node in `nodes`.
   call: (w: Walk, f: Value, nodes: i32[], vs: Value[], node: i32) => Value,
+  // The function inside this one that a node is or names, where it reads variables around it, or null; and its
+  // call, which runs again and again.
+  innerAt: (w: Walk, node: i32) => Answer | null,
+  callAgain: (w: Walk, a: Answer, nodes: i32[], vs: Value[], node: i32) => Value,
   // What a function value gives when it is called as one of a function type (stands.vl).
   gives: (w: Walk, f: Value, func: i32, node: i32) => Value | null,
   // The value of a call that runs one of two functions by a test (exprs.vl).
@@ -558,6 +592,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     i,
     events: [],
     given: [],
+    ownTypes: [],
     puts: newPuts(i.home.key),
     writes: [],
     stores: [],
@@ -572,12 +607,16 @@ export function newWalk(run: Run, i: Instance): Walk {
     tested: Map(),
     tick: 0,
     ended: Map(),
+    wroteBy: Map(),
+    behind: false,
     changed: 0,
     wrote: Map(),
     testedAt: Map(),
     testedTy: Map(),
     ranAt: Map(),
+    alone: Map(),
     raw: Map(),
+    guards: Map(),
     gotten: Map(),
     valued: Set(),
     whole: Set(),
@@ -655,6 +694,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    loose: false,
     called: false,
     room: -1,
   }
@@ -732,24 +772,28 @@ function moreFields(w: Walk, types: i32[], node: i32) {
 // A write of a function through a written type, where other names of the list or record name its functions.
 export const BY_NAME = "a function written through its type where others know the functions by name"
 
-// What isn't built where a test's answer is lost sight of.
-export const PAST_TEST = "what a test showed of a part, past this code"
-
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt"
     && (w.lapsed.length > 0 || w.run.shown.length > 0)
-    && lapsedIn(w, node, 1)
+  const part = if lost { lapsedIn(w, node, 1) } else { -1 }
   w.faults.push(
-    faultAt(node, if lost { { q: "unbuilt", name: PAST_TEST } } else { asked }),
+    if part >= 0 { faultAt(part, { q: "unbuilt", name: PAST_TEST }) } else { faultAt(node, asked) },
   )
 }
 
-// Whether `node`, or an operand of it up to `deep` steps in, reads a part whose test the walk has
-// lost sight of: what is wrong there is the core's, since the part may well hold what the test showed.
-function lapsedIn(w: Walk, node: i32, deep: i32): boolean {
-  if node < 0 { return false }
-  if w.lapsed.has(bare(node)) || w.run.shown.has(bare(node)) { return true }
-  return deep > 0 && nodeChildren(node).some((k) => lapsedIn(w, k, deep - 1))
+// What reads a part whose test the walk has lost sight of: `node`, or an operand of it up to `deep` steps in, or
+// -1. What is wrong there is the core's, since the part may well hold what the test showed.
+function lapsedIn(w: Walk, node: i32, deep: i32): i32 {
+  if node < 0 { return -1 }
+  const at = bare(node)
+  if w.lapsed.has(at) || w.run.shown.has(at) { return at }
+  if deep > 0 {
+    for k in nodeChildren(node) {
+      const found = lapsedIn(w, k, deep - 1)
+      if found >= 0 { return found }
+    }
+  }
+  return -1
 }
 
 // Notes whether this walk found `what` at `node`.
@@ -797,6 +841,7 @@ export function plain(ty: i32, op: Opnd): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    loose: false,
     called: false,
     room: -1,
   }
@@ -819,6 +864,7 @@ export function constant(t: Tree): Value {
     maybe: null,
     joint: -1,
     bits: false,
+    loose: false,
     called: false,
     room: -1,
   }
@@ -981,6 +1027,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     maybe: v.maybe,
     joint: v.joint,
     bits: v.bits,
+    loose: v.loose,
     called: v.called,
     room: v.room,
   }
@@ -1380,6 +1427,12 @@ function findMade(
   return all.length > 0
 }
 
+// Notes that the open parts of `t` meet a `with_` at `node`, and in the arm of which test.
+function used(w: Walk, t: i32, with_: i32, node: i32) {
+  if isGone(with_) || with_ == NOTHING || namesOpen(w.opens, with_) { return }
+  usedIn(w.opens, t, w.known.map((f) => ({ at: f.at, ty: f.ty })), node)
+}
+
 // Asks for another round where a use gave an open part a type.
 export function noteRises(w: Walk) {
   if w.opens.rose { w.again = true }
@@ -1389,6 +1442,10 @@ export function noteRises(w: Walk) {
 // A value of type `have` goes to a place of type `want`, or meets one there: each says what the parts
 // of the other are that no use gave a type yet.
 export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
+  if by != "view" && node >= 0 {
+    if isOpen(w.opens, have) { used(w, have, want, node) }
+    if isOpen(w.opens, want) { used(w, want, have, node) }
+  }
   meetOpens(w.opens, have, want, by)
   noteRises(w)
   if w.opens.itself {

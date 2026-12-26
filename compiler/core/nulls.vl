@@ -2,19 +2,26 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
+import { ANY, Module, Rests, Shown, asideOf } from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
   BinExpr,
   Call,
+  FieldInit,
+  FuncDecl,
   Ident,
   Index,
   IsExpr,
+  LetDecl,
   Member,
   NullLit,
   NumLit,
+  ObjLit,
+  OptMember,
   P,
   Paren,
+  ShapeForm,
   StrLit,
   Unary,
 } from "../ast"
@@ -31,6 +38,7 @@ import {
   storedLast,
 } from "./code"
 import { deliver } from "./deliver"
+import { Guard, guardIn } from "./guards"
 import { holdsAny, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
 import { fieldOf, join, split, splitByField } from "./joins"
@@ -58,7 +66,7 @@ import { freeNames } from "./free_names"
 import {
   Binding,
   Fact,
-  Rests,
+  Run,
   Value,
   Walk,
   asDeclared,
@@ -74,6 +82,7 @@ import {
   isTemp,
   lasting,
   mayBeNull,
+  newWalk,
   noValue,
   operand,
   plain,
@@ -189,6 +198,50 @@ export function knownAt(w: Walk, b: Binding, path: string): i32 {
   return f.ty
 }
 
+// What stands here of `b` and of its parts, as a function that uses it is handed it.
+export function factsOf(w: Walk, b: Binding): Shown[] {
+  const out: Shown[] = []
+  for k in 0 until w.known.length {
+    const f = w.known[w.known.length - 1 - k]
+    if f.slot != b.slot || out.some((s) => s.path == f.path) { continue }
+    const ty = knownAt(w, b, f.path)
+    if ty >= 0 {
+      out.push(
+        { name: b.name, path: f.path, steps: f.steps, ty, rests: f.rests },
+      )
+    }
+  }
+  return out
+}
+
+// Whether a test looked at what is in the variable that `node` reads, or in a part of it.
+export function looksAt(w: Walk, node: i32): boolean {
+  const s = if w.known.length == 0 { null } else { spotOf(w, node) }
+  return s != null
+    && w.known.some(
+    (f) => f.slot == s.b.slot && looksIn(w.ts, f.ty).length > 0,
+  )
+}
+
+// Notes that `s` holds of `b` where the walk begins.
+export function standingOf(w: Walk, b: Binding, s: Shown) {
+  w.known.push(
+    {
+      slot: b.slot,
+      ty: s.ty,
+      writes: writesNow(w, b),
+      path: s.path,
+      steps: s.steps,
+      ends: true,
+      at: w.tick,
+      wrote: false,
+      rests: s.rests,
+      byKnown: false,
+      own: false,
+    },
+  )
+}
+
 function factOf(w: Walk, b: Binding, path: string): Fact | null {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
@@ -229,19 +282,26 @@ export function isPut(w: Walk, at: i32): boolean {
   return f != null && f.wrote
 }
 
+// When a write or a call last ended what is known of parts named `name`, or -1.
+function endedAt(w: Walk, name: string): i32 {
+  if w.i.leans.length > 0 { w.i.relied.add(name) }
+  catchUp(w)
+  return w.ended[name] ?? -1
+}
+
 // Whether no call and no write to a field on its way came after fact `f`. A call of something unknown ends
 // none about a variable of the walk's own: `Instance.trusts` has the program asked what it writes.
 function stands(w: Walk, f: Fact): boolean {
   if !f.ends { return true }
   taken(w)
-  const last = (name: string) => w.ended[name] ?? -1
-  return (f.rests != "free" || last("()") <= f.at)
+  const last = (name: string) => endedAt(w, name)
+  return (f.rests != "free" || last("()") <= f.at || f.own)
     && f.steps.every((s) => last(s) <= f.at)
 }
 
 // Whether fact `f`, which stands, does so only if no function writes what its test looked at.
 function restsOnAll(w: Walk, f: Fact): boolean {
-  return f.rests == "rests" || f.rests == "may" && (w.ended["()"] ?? -1) > f.at
+  return f.rests == "rests" || f.rests == "may" && endedAt(w, "()") > f.at
 }
 
 // Whether what a test shows of variable `b` by looking at the fields `looked` can rest on what the whole
@@ -307,10 +367,11 @@ function partless(w: Walk, t: i32): boolean {
 
 // Notes a call that ran: it writes `names`, what its function does, or anything where nothing says.
 // `unread` is whether nothing says because the walk reads the function's body later, or doesn't know which
-// function runs.
+// function runs. `by` is the function's key where there are names.
 export function bumpCall(
   w: Walk,
   names: string[] | null,
+  by: string,
   unread: boolean = false,
 ) {
   if names == null {
@@ -318,15 +379,41 @@ export function bumpCall(
     return
   }
   if names.length == 0 { return }
-  // One moment for all: a function of a large program may write hundreds.
   w.tick += 1
-  for name in names {
-    w.ended[name] = w.tick
-    w.wrote[name] = true
+  const had = w.wroteBy[by]
+  if had != null && had.many == names.length {
+    had.tick = w.tick
+  } else {
+    const isPart = (name: string) => startsWith(name, "[") || name == "()"
+    for name in names { w.wrote[name] = true }
+    w.wroteBy[by] = {
+      names,
+      many: names.length,
+      tick: w.tick,
+      seen: 0,
+      part: names.some(isPart),
+      other: !names.every(isPart),
+    }
   }
-  const isPart = (name: string) => startsWith(name, "[") || name == "()"
-  if names.some(isPart) { w.parted.push([w.tick, CALLED]) }
-  if !names.every(isPart) { w.parted.push([w.tick, -1]) }
+  w.behind = true
+  const l = w.wroteBy[by]
+  if l != null && l.part { w.parted.push([w.tick, CALLED]) }
+  if l != null && l.other { w.parted.push([w.tick, -1]) }
+}
+
+// Has `Walk.ended` say what the calls so far wrote. A function of a large program may write hundreds of
+// names, and most walks know nothing that a call could end.
+export function catchUp(w: Walk) {
+  if !w.behind { return }
+  w.behind = false
+  for _by, l in w.wroteBy {
+    if l.seen == l.tick { continue }
+    l.seen = l.tick
+    for k in 0 until l.many {
+      const name = l.names[k]
+      if (w.ended[name] ?? -1) < l.tick { w.ended[name] = l.tick }
+    }
+  }
 }
 
 // What this walk wrote, with `had`, what an earlier walk of the same function did.
@@ -347,18 +434,25 @@ export function endsOf(w: Walk, had: string[]): string[] {
 }
 
 // A variable or a field of one, at any depth, that a fact can be about.
-type Spot = { b: Binding, path: string, steps: string[] }
+// `steps` are the names whose writes end a fact about it, `plain` its fields' names, and `own` says that it is
+// a field of a record that its name alone reaches.
+type Spot = {
+  b: Binding,
+  path: string,
+  steps: string[],
+  plain: string[],
+  own: boolean,
+}
 
 function spotOf(w: Walk, node: i32): Spot | null {
   const n = nodeAt(bare(node))
-  if n is Member {
+  const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+  if field != "" {
     // What a getter gives may change with any field that it reads.
     if w.gotten.has(bare(node)) { return null }
-    const of = spotOf(w, n.memObj)
+    const of = spotOf(w, objectOf(node))
     if of == null { return null }
-    const steps = of.steps.slice(0, of.steps.length)
-    steps.push(n.memProp)
-    return { b: of.b, path: of.path + "." + n.memProp, steps }
+    return fieldSpot(w, of, field)
   }
   // An element or an entry at a written number or string. One that an operator gives is no part.
   if n is Index {
@@ -369,13 +463,111 @@ function spotOf(w: Walk, node: i32): Spot | null {
     const steps = of.steps.slice(0, of.steps.length)
     steps.push(AT + key)
     steps.push("[at]")
-    return { b: of.b, path: of.path + "[" + key + "]", steps }
+    return {
+      b: of.b,
+      path: of.path + "[" + key + "]",
+      steps,
+      plain: of.plain.concat([AT + key, "[at]"]),
+      own: false,
+    }
   }
   // Any other expression is no part of a variable.
   const name = if n is Ident { n.identName } else { "" }
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
-  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b) } }
+  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false } }
+}
+
+// The field `field` of the part `of`.
+function fieldSpot(w: Walk, of: Spot, field: string): Spot {
+  const own = of.path == "" && isAlone(w, of.b)
+  return {
+    b: of.b,
+    path: of.path + "." + field,
+    steps: of.steps.concat([if own { ownStep(of.b, field) } else { field }]),
+    plain: of.plain.concat([field]),
+    own,
+  }
+}
+
+// ── records that one name alone reaches ──────────────────────────────────────
+
+// The name that a write to field `field` of the record that `b` alone reaches is counted under: no write
+// through another name is to it.
+function ownStep(b: Binding, field: string): string {
+  return ".@" + intText(b.node) + "." + field
+}
+
+function isAlone(w: Walk, b: Binding): boolean { return w.alone.has(b.node) }
+
+// Notes whether `decl`, a statement of the block `nodes`, declares a record that nothing but its own name
+// reaches: a `const` that a record literal begins, each mention of which in the block reads or writes one of the
+// literal's fields outside any function made there. No other value holds that record, so a write through
+// another name, or a call, changes none of its fields.
+export function notesAlone(w: Walk, nodes: i32[], decl: i32) {
+  const n = nodeAt(decl)
+  if !(n is LetDecl) || n.letKw != "const" || n.letInit < 0 { return }
+  const made = nodeAt(bare(n.letInit))
+  if !(made is ObjLit) { return }
+  const fields: string[] = []
+  for f in made.objFields {
+    const x = nodeAt(f)
+    if x is FieldInit { fields.push(x.fiName) }
+  }
+  if nodes.every((s) => usesParts(s, n.letName, fields, false)) {
+    w.alone[decl] = true
+  }
+}
+
+// Whether every identifier spelt `name` under `node` is the object of a read or a write of one of `fields`.
+// `inner` says that `node` is in a function made in the block, or in a form that names places. One that another
+// declaration of the name binds counts too: the answer is then no where it could be yes, never the reverse.
+function usesParts(
+  node: i32,
+  name: string,
+  fields: string[],
+  inner: boolean,
+): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  if n is Ident { return n.identName != name }
+  const of = if n is Member { nodeAt(n.memObj) } else if n is OptMember { nodeAt(n.omObj) } else { null }
+  if of is Ident && of.identName == name {
+    const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+    return !inner && fields.includes(field)
+  }
+  // A method takes what it is called on.
+  if n is Call
+    && n.callFn >= 0
+    && !usesParts(objectOf(n.callFn), name, [], inner) {
+    return false
+  }
+  const within = inner || n is FuncDecl || n is ShapeForm
+  return nodeChildren(node).every((k) => usesParts(k, name, fields, within))
+}
+
+// Notes the write to the field at `node`, which is named `name`. One into a record that its name alone reaches
+// ends what is known of that record only, and no caller needs to hear of it.
+export function wroteField(w: Walk, node: i32, name: string) {
+  const s = spotOf(w, node)
+  if s != null && s.own {
+    ahead(w, s.steps[s.steps.length - 1])
+  } else {
+    bump(w, name)
+  }
+}
+
+// The node that the field read at `node` reads from, or -1.
+function objectOf(node: i32): i32 {
+  const n = nodeAt(bare(node))
+  return if n is Member { n.memObj } else if n is OptMember { n.omObj } else { -1 }
+}
+
+// The part that a test of `node` is about. An assignment stands for what it writes.
+function testedSpot(w: Walk, node: i32): Spot | null {
+  const n = nodeAt(bare(node))
+  const isStore = n is BinExpr && n.binOp == "=" && n.binCompound == ""
+  return spotOf(w, if n is BinExpr && isStore { n.binLeft } else { node })
 }
 
 // What a write at a written number or text is counted under, before the key. A write at any other index
@@ -534,6 +726,7 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
+      if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
       return f.writes == writesNow(w, b)
         && !same(w.ts, f.ty, ty)
@@ -610,7 +803,9 @@ function amongst(w: Walk, t: i32, known: i32): i32 {
     const own = plainOf(ts, k)
     // One text or number that a test showed is a value of the type it is of.
     const of = literalBase(ts, shapeOf(ts, own))
-    const m = all.find((x) => plainOf(ts, x) == own || plainOf(ts, x) == of)
+    const m = all.find(
+      (x) => same(ts, plainOf(ts, x), own) || plainOf(ts, x) == of,
+    )
     if m == null { continue }
     out.push(
       if sortOf(ts, m) == "proved" && sortOf(ts, k) != "proved" { m } else { k },
@@ -672,6 +867,7 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     wrote: f.wrote || g.wrote,
     rests: if past { "rests" } else if strict || !f.ends && !g.ends { "free" } else { "may" },
     byKnown: false,
+    own: f.own && g.own,
   }
 }
 
@@ -716,6 +912,7 @@ function again(w: Walk, f: Fact): Fact {
     wrote: f.wrote,
     rests: if restsOnAll(w, f) { "rests" } else { f.rests },
     byKnown: f.byKnown,
+    own: f.own,
   }
 }
 
@@ -772,6 +969,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       wrote: true,
       rests: "free",
       byKnown: false,
+      own: false,
     },
   )
 }
@@ -779,10 +977,12 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
 // Gives `v`, read where the count stood at `since`, its declared type where a later operand of the same expression
 // may have written what a test looked at to know it.
 export function stillKnown(w: Walk, v: Value, since: i32) {
-  if since < 0 || w.tick == since || isGone(v.ty) { return }
+  if since < 0 || isGone(v.ty) || w.tick == since && w.i.leans.length == 0 {
+    return
+  }
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
-  const ended = (name: string) => (w.ended[name] ?? -1) > since
+  const ended = (name: string) => endedAt(w, name) > since
   if looked.some(ended) || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
@@ -793,7 +993,7 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 // Notes that code at `node` read `v` at what a test showed of it, whatever ran since the count stood at `since`: where
 // that may have written what the test looked at, the program is asked what it writes.
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
-  const ended = (name: string) => (w.ended[name] ?? -1) > since
+  const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
   if looked.some(ended) || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
@@ -815,6 +1015,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       wrote: false,
       rests: mayRest(b, looked),
       byKnown: false,
+      own: false,
     },
   )
 }
@@ -882,7 +1083,7 @@ export function partHolds(
   if held == NEVER || same(w.ts, held, field) { return }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
-  const since = (name: string) => (w.ended[name] ?? -1) > before.tick
+  const since = (name: string) => endedAt(w, name) > before.tick
   if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
@@ -898,6 +1099,7 @@ export function partHolds(
       wrote: true,
       rests: "free",
       byKnown: false,
+      own: p.own,
     },
   )
 }
@@ -944,6 +1146,11 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     }
   } else if n is IsExpr {
     showSplit(w, n.isObj, testedAt(w, node), yes, out)
+  } else if n is Call {
+    const g = w.guards[node]
+    if g != null && g.at >= 0 && (g.exact || g.some == yes) {
+      showSplit(w, g.at, NULL, g.some != yes, out)
+    }
   }
 }
 
@@ -963,7 +1170,71 @@ export function showSplit(
   yes: boolean,
   out: Fact[],
 ) {
+  const from = receiversOf(node)
+  if from.length == 0 {
+    showPart(w, node, x, yes, out)
+    return
+  }
+  // A chain that gives null says nothing of its parts. One that gives a value went through every `?.` (N2.6).
+  const at = w.testedAt[bare(node)]
   const p = spotOf(w, node)
+  if at == null
+    || p == null
+    || (shapeOf(w.ts, x) == NULL || mayBeNull(w.ts, x)) == yes
+    || w.tested[bare(node)] != writesNow(w, p.b) {
+    return
+  }
+  const mark = w.known.length
+  for r in from {
+    const of = spotOf(w, r)
+    const t = if of == null { -1 } else { typeOf(w, of) }
+    if of == null || t < 0 { continue }
+    const all = if of.path == "" { of.b.ty } else { t }
+    const had = out.length
+    addFact(w, of, split(w.ts, t, NULL).no, split(w.ts, all, NULL).no, at, out)
+    know(w, out.slice(had, out.length))
+  }
+  showPart(w, node, x, yes, out)
+  forget(w, mark)
+}
+
+// The receivers of the `?.` in chain `node`, the first one first.
+function receiversOf(node: i32): i32[] {
+  const out: i32[] = []
+  let at = bare(node)
+  while at >= 0 {
+    const n = nodeAt(at)
+    if n is OptMember && !n.omDot { out.push(bare(n.omObj)) }
+    const of = objectOf(at)
+    at = if of < 0 { -1 } else { bare(of) }
+  }
+  return out.reversed()
+}
+
+// Adds that part `of` is a `ty` to `out`, by a test at `at`. `whole` is what the test alone says.
+function addFact(w: Walk, of: Spot, ty: i32, whole: i32, at: i32, out: Fact[]) {
+  const looked = looksIn(w.ts, ty)
+  const f: Fact = {
+    slot: of.b.slot,
+    ty,
+    writes: writesNow(w, of.b),
+    path: of.path,
+    steps: of.steps.concat(
+      if of.path == "" && isAlone(w, of.b) { looked.map((l) => ownStep(of.b, l)) } else { looked },
+    ),
+    ends: of.path != "" || shared(of.b) || looked.length > 0,
+    at,
+    wrote: false,
+    rests: if of.path == "" { mayRest(of.b, looked) } else { "free" },
+    byKnown: ty == NEVER && whole != NEVER,
+    own: of.own && looked.length == 0,
+  }
+  if stands(w, f) { out.push(f) }
+}
+
+// `showSplit` for the part at `node` itself.
+function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
+  const p = testedSpot(w, node)
   const at = w.testedAt[bare(node)]
   const read = w.testedTy[bare(node)]
   if p == null || at == null || read == null || x == NEVER { return }
@@ -972,21 +1243,7 @@ export function showSplit(
   // A write since the test, as one in the condition itself, leaves nothing shown.
   if w.tested[bare(node)] != writesNow(w, p.b) { return }
   const add = (of: Spot, s: Split, whole: i32) => {
-    const ty = if yes { s.yes } else { s.no }
-    const looked = looksIn(w.ts, ty)
-    const f: Fact = {
-      slot: of.b.slot,
-      ty,
-      writes: writesNow(w, of.b),
-      path: of.path,
-      steps: of.steps.concat(looked),
-      ends: of.path != "" || shared(of.b) || looked.length > 0,
-      at,
-      wrote: false,
-      rests: if of.path == "" { mayRest(of.b, looked) } else { "free" },
-      byKnown: ty == NEVER && whole != NEVER,
-    }
-    if stands(w, f) { out.push(f) }
+    addFact(w, of, if yes { s.yes } else { s.no }, whole, at, out)
   }
   const known = knownAt(w, p.b, p.path)
   const t = if known >= 0 { known } else if p.path == "" { p.b.ty } else { read }
@@ -1003,7 +1260,7 @@ export function showSplit(
   const f = if yes { "" } else { onlyField(w.ts, t, x) }
   if f != "" {
     // A record that fails by one field alone has none of what the test asks for there.
-    const part = { b: p.b, path: p.path + "." + f, steps: p.steps.concat([f]) }
+    const part = fieldSpot(w, p, f)
     const own = fieldOf(w.ts, t, f)
     const now = typeOf(w, part)
     const to = fieldOf(w.ts, x, f)
@@ -1014,12 +1271,13 @@ export function showSplit(
     )
   }
   if p.path == "" { return }
-  const name = p.steps[p.steps.length - 1]
-  const steps = p.steps.slice(0, p.steps.length - 1)
-  const of = {
+  const name = p.plain[p.plain.length - 1]
+  const of: Spot = {
     b: p.b,
     path: p.path.slice(0, p.path.length - name.length - 1),
-    steps,
+    steps: p.steps.slice(0, p.steps.length - 1),
+    plain: p.plain.slice(0, p.plain.length - 1),
+    own: false,
   }
   const o = typeOf(w, of)
   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
@@ -1050,7 +1308,7 @@ function typeOf(w: Walk, p: Spot): i32 {
   const all = knownAt(w, p.b, "")
   let t = if all < 0 { p.b.ty } else { all }
   let path = ""
-  for q in p.steps.slice(stepsTo(p.b).length, p.steps.length) {
+  for q in p.plain.slice(stepsTo(p.b).length, p.plain.length) {
     path = path + "." + q
     const known = knownAt(w, p.b, path)
     t = if known >= 0 { known } else { fieldOf(w.ts, t, q) }
@@ -1092,12 +1350,64 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
 
 // Notes that a test against null reads the part at `node` now, as a value of type `ty`.
 export function sawTest(w: Walk, node: i32, ty: i32) {
-  const p = spotOf(w, node)
+  const p = testedSpot(w, node)
   if p == null { return }
   taken(w)
   w.tested[node] = writesNow(w, p.b)
   w.testedAt[node] = w.tick
   w.testedTy[node] = ty
+}
+
+// Notes the parts that a call in test `node` is handed, before anything of it runs: its function may be a guard.
+export function sawCall(w: Walk, node: i32) {
+  const at = bare(node)
+  if at < 0 { return }
+  const n = nodeAt(at)
+  if !(n is Call) || n.callFn < 0 { return }
+  w.guards[at] = { at: -1, some: false, exact: false, heard: false }
+  const of = objectOf(n.callFn)
+  for a in if of < 0 { n.callArgs } else { [of].concat(n.callArgs) } {
+    const p = spotOf(w, a)
+    const t = if p == null { -1 } else { typeOf(w, p) }
+    if t >= 0 { sawTest(w, bare(a), t) }
+  }
+}
+
+// Notes that the call at `node`, where it is a test, runs function `decl` of module `home` with the arguments at
+// `nodes`.
+export function sawCallee(
+  w: Walk,
+  node: i32,
+  home: Module,
+  decl: i32,
+  nodes: i32[],
+) {
+  const had = w.guards[node]
+  if had == null { return }
+  const g = guardOf(w.run, home, decl)
+  if g == null || g.param >= nodes.length { return sawAny(w, node) }
+  const at = nodes[g.param]
+  const exact = g.of < 0
+  // One of several functions says only what they all do.
+  if had.heard && (had.at != at || had.some != g.some || had.exact != exact) {
+    return sawAny(w, node)
+  }
+  w.guards[node] = { at, some: g.some, exact, heard: true }
+}
+
+// Notes that the call at `node` may run a function that tests nothing.
+export function sawAny(w: Walk, node: i32) {
+  if w.guards.has(node) {
+    w.guards[node] = { at: -1, some: false, exact: false, heard: true }
+  }
+}
+
+// What function `decl` of `home` tests of a parameter, or null. A test for a type that null may pass says nothing.
+export function guardOf(run: Run, home: Module, decl: i32): Guard | null {
+  const g = guardIn(decl)
+  if g == null || g.of < 0 { return g }
+  const t = testedAt(newWalk(run, asideOf(home)), g.of)
+  return if isGone(t) || shapeOf(run.ts, t) == NULL || mayBeNull(run.ts, t) { null } else { g }
 }
 
 // Whether `facts` say that no value gets here: a test that they come from is never true.
@@ -1147,13 +1457,19 @@ export function forgetWritten(w: Walk, node: i32): Fact[] {
     if b != null { writes(w, b) }
   }
   for f in fields { ahead(w, f) }
-  for f in w.i.turns[node] ?? [] { ahead(w, f) }
   // No element at an index is followed into a loop, also one that stores nothing and calls nothing.
   ahead(
     w,
     "[at]",
     if fields.includes("[]") || callsIn(w, node) { -1 } else { NO_PART },
   )
+  return takenInto(w, node)
+}
+
+// Ends what an earlier walk found that the calls in `node`, which runs again and again, write. Its answer is the
+// facts that are then taken to hold each time, for `turned`.
+export function takenInto(w: Walk, node: i32): Fact[] {
+  for f in w.i.turns[node] ?? [] { ahead(w, f) }
   return w.known.filter((f) => f.ends && stands(w, f))
 }
 
@@ -1164,10 +1480,8 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   const names = w.i.turns[node] ?? []
   const before = names.length
   for f in taken_ {
-    for name in f.steps.concat(["()"]) {
-      if (w.ended[name] ?? -1) > f.at
-        && !names.includes(name)
-        && name != "[at]" {
+    for name in if f.own { f.steps } else { f.steps.concat(["()"]) } {
+      if endedAt(w, name) > f.at && !names.includes(name) && name != "[at]" {
         names.push(name)
       }
     }
@@ -1201,7 +1515,11 @@ function written(w: Walk, node: i32, names: string[], fields: string[]) {
   const n = nodeAt(node)
   const to = if n is BinExpr && n.binOp == "=" { nodeAt(n.binLeft) } else { null }
   if to is Ident { names.push(to.identName) }
-  if to is Member { fields.push(to.memProp) }
+  if to is Member {
+    fields.push(to.memProp)
+    const s = if n is BinExpr { spotOf(w, n.binLeft) } else { null }
+    if s != null { fields.push(s.steps[s.steps.length - 1]) }
+  }
   if to is Index { fields.push("[]") }
   for k in nodeChildren(node) { written(w, k, names, fields) }
 }

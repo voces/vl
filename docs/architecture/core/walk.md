@@ -46,6 +46,11 @@ begins as `never` and only rises, and the outermost of them is walked again unti
 reads of any of them changes. One limit on rounds holds for a ring and those inside it. A ring that
 passes it is a fault of the compiler and is reported.
 
+What the functions of a ring write (`Instance.ends`) grows with the rounds too, and mostly tells a walk nothing. So a
+walk notes each call it made of a function that still waits (`Instance.leans`), and each name whose writes
+it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
+ring is walked again only if a walk had relied on a name that a call turns out to write.
+
 **Variables that functions share.** A module's variable that a function holds or an import can name
 is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
 walked until the types of its cells stand (`settleModule`), and then they are closed: a later module
@@ -119,7 +124,8 @@ number: a float by the type's bounds, and by cutting off its fraction unless it 
 whole number by its low bits. Where the type doesn't hold it, one function of the file prints the
 cast's place, the number and why, and the program traps. The report is a call so that a small
 function around a cast stays small enough to be copied into its callers. A whole number in a string is a hole of the join around it
-(`strings.vl:wholeHole`), which writes its digits in place with std's own function.
+(`strings.vl:wholeHole`), which writes its digits in place with std's own function. So is a call of `std:fmt`'s
+`toString` on one (`std_calls.vl:isWholeText`), and no string is made for its digits.
 
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
 own functions and those it imports, whose first parameters are of kinds that share no value

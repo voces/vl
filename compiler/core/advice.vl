@@ -14,8 +14,11 @@ import {
   LetDecl,
   Member,
   NullLit,
+  NumLit,
+  ObjLit,
   Paren,
   RetStmt,
+  StrLit,
   TypeRef,
   Unary,
 } from "../ast"
@@ -42,7 +45,14 @@ import { mimpSpecsFor } from "../missing_import"
 import { deliver } from "./deliver"
 import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
-import { Around, holderOf, literalText, nodeOr, written } from "./around"
+import {
+  Around,
+  freshName,
+  holderOf,
+  literalText,
+  nodeOr,
+  written,
+} from "./around"
 import { baseOf, literalBase, membersOf, showType, unionOf } from "./shapes"
 import {
   F32,
@@ -75,7 +85,7 @@ export function nullNote(ts: Types, on: i32, ix: i32, a: Around): string {
   const o = written(ix)
   const known = if o == "" { "" } else { testedAs(a, ix, o) }
   if known == "null" { return "" }
-  const v = if o == "v" { "w" } else { "v" }
+  const v = freshName(ix)
   if o == "" || isElementAt(ix) {
     return " — "
       + (if o == "" { "this value" } else { "`" + o + "`" })
@@ -163,6 +173,8 @@ export function memberNote(ts: Types, on: i32, name: string): string {
   const has = (m: i32) => {
     const n = kindOf(ts, m)
     return n.form == "record" && n.names.includes(name)
+      || name == "length"
+      && (m == STR || ["list", "map", "set"].includes(n.form))
   }
   if !all.some(has) { return "" }
   const none = all.filter((m) => !has(m)).map((m) => showType(ts, m))
@@ -321,7 +333,14 @@ export function widerNote(
   const onlyRead = (a.marks.get(0) ?? false) && !(b.marks.get(0) ?? false)
   if has == NOTHING || wants == NOTHING || mayBeNull(ts, from) { return "" }
   const one = copied(ts, has, wants)
-  if one == "" { return "" }
+  if one == "" {
+    const inner = widerNote(ts, wants, has, -1, uses)
+    return if inner == "" { "" } else { " — a "
+      + a.form
+      + " never widens, nor do those in it: build it as a `"
+      + showType(ts, place)
+      + "` from the start" }
+  }
   const want = showType(ts, wants)
   const view = match a.form {
     "list" => listOf(ts, wants, true)
@@ -537,8 +556,19 @@ export function lastCallNote(ix: i32, uses: i32[]): string {
   if !(d is FuncDecl) || d.fnRet >= 0 { return "" }
   const body = nodeOr(d.fnBody)
   if !(body is Block) || body.blkStmts.length == 0 { return "" }
-  const last = nodeOr(body.blkStmts[body.blkStmts.length - 1])
+  const end = nodeOr(body.blkStmts[body.blkStmts.length - 1])
+  const last = if end is Paren { nodeOr(end.parInner) } else { end }
   const f = if last is Call { declOf(last.callFn, uses) } else { null }
+  if last is ObjLit
+    || last is ArrayLit
+    || last is NumLit
+    || last is Ident
+    || last is StrLit
+    || last is BinExpr && last.binOp != "=" {
+    return " — `"
+      + d.fnName
+      + "` ends in a value and has no `return`: write `return` before that value"
+  }
   return if f is FuncDecl && givesValue(f) { " — `"
     + d.fnName
     + "` ends in a call and has no `return`: write `return` before that call" } else { "" }
@@ -613,27 +643,19 @@ export function startNote(
     if n is BinExpr && n.binOp == "=" { n.binLeft } else { -1 },
     a.uses,
   )
-  if (to == I32 || to == I64) && membersOf(ts, from).some(isFloat) {
-    const start = if kept is LetDecl && kept.letType < 0 { literalText(kept.letInit) } else { "" }
-    if !(kept is LetDecl) || start == "" || !isWhole(start) { return "" }
-    return " — `"
-      + kept.letName
-      + "` is an integer (from `"
-      + start
-      + "`); write `"
-      + kept.letKw
-      + " "
-      + kept.letName
-      + " = "
-      + start
-      + ".0` to make it a float"
+  const all = membersOf(ts, from)
+  if (to == I32 || to == I64)
+    && all.some(isFloat)
+    && all.every((t) => isFloat(t) || t == I32 || t == I64) {
+    return beganWhole(kept)
   }
   const d = declOf(ix, a.uses)
   if to != F32
     || from != F64
     || !(d is LetDecl)
     || d.letType >= 0
-    || literalText(d.letInit) == "" {
+    || literalText(d.letInit) == ""
+    || isWrittenAgain(ix, a) {
     return ""
   }
   return " — `"
@@ -645,6 +667,36 @@ export function startNote(
     + ": f32 = "
     + literalText(d.letInit)
     + "`"
+}
+
+// Whether the variable named at `ix` is given a value after its first.
+function isWrittenAgain(ix: i32, a: Around): boolean {
+  const d = a.uses[ix]
+  for u, i in a.uses {
+    const n = if u == d { nodeOr(holderOf(a, i)) } else { null }
+    if n is BinExpr && n.binOp == "=" && written(n.binLeft) == written(ix) {
+      return true
+    }
+  }
+  return false
+}
+
+// How variable `d` is declared as a float, where its first value is a whole number and it has no written type.
+export function beganWhole(d: LetDecl | FuncDecl | null): string {
+  if !(d is LetDecl) || d.letType >= 0 { return "" }
+  const start = literalText(d.letInit)
+  if start == "" || !isWhole(start) { return "" }
+  return " — `"
+    + d.letName
+    + "` is an integer (from `"
+    + start
+    + "`); write `"
+    + d.letKw
+    + " "
+    + d.letName
+    + " = "
+    + start
+    + ".0` to make it a float"
 }
 
 function isWhole(text: string): boolean {

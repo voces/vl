@@ -11,7 +11,7 @@ import { isUnsaid, kindOf, knownAs } from "./fits"
 import { getDeclExported, getDeclPropOf } from "../ast"
 import { Answer, Import, Module, Signature, hasHole, startOf } from "./record"
 import { argumentOf, membersOf, same, shapeMembers, shapeOf } from "./shapes"
-import { BOOL, NEVER, STR, Types, intText, typeAt } from "./table"
+import { BOOL, NEVER, NULL, STR, Types, intText, typeAt } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
 import { isView } from "./types"
 import { Run, Value, Walk, givenBy, isAll, isNum, newWalk } from "./values"
@@ -83,10 +83,13 @@ function moduleOf(w: Walk, t: i32): string {
 }
 
 // The function that writes a value of type `t` into a string: the `toString` of that very type in the module
-// that declares it (L7.3a), or null.
+// that declares it (L7.3a), or null. A union has no name in a value's type, so its members say which it is.
 export function rendererOf(w: Walk, t: i32): Answer | null {
   const m = w.run.modules[moduleOf(w, t)]
-  if m == null { return null }
+  if m == null {
+    const all = unionRenderers(w, t).whole
+    return if all.length == 1 { all[0] } else { null }
+  }
   const is_ = knownAs(w.ts, t)
   const own = typeAt(w.ts, is_)
   return meaningsIn(w, m, "toString").find((a) => {
@@ -98,16 +101,19 @@ export function rendererOf(w: Walk, t: i32): Answer | null {
   })
 }
 
-// Whether a union with a `toString` of its own is a part of union `t`, or may be `t` itself where it came out of
-// a place that lost its name: a value then says no more than which member of `t` it is.
-export function holdsRendered(w: Walk, t: i32): boolean {
+// The `toString`s of unions whose members are all among those of union `t`: `whole` those that `t` may be itself, and
+// `parts` the others, where a value says no more than which member of `t` it is.
+export function unionRenderers(
+  w: Walk,
+  t: i32,
+): { whole: Answer[], parts: Answer[] } {
+  const all = shapeMembers(w.ts, shapeOf(w.ts, knownAs(w.ts, t)))
+  const whole: Answer[] = []
+  const parts: Answer[] = []
+  // A value out of a slot has lost the name of its union, and one of a union without a name never had any.
   const lost = moduleOf(w, t) == ""
     && membersOf(w.ts, t).some((m) => isView(w.ts, m))
-  const all = shapeMembers(
-    w.ts,
-    shapeOf(w.ts, if lost { knownAs(w.ts, t) } else { t }),
-  )
-  if all.length < (if lost { 2 } else { 3 }) { return false }
+  if all.length < 2 || all.includes(NULL) { return { whole, parts } }
   const seen: string[] = []
   const todo = [w.m.key]
   while todo.length > 0 {
@@ -118,16 +124,21 @@ export function holdsRendered(w: Walk, t: i32): boolean {
     for _name, x in m.imports { todo.push(x.key) }
     for a in meaningsIn(w, m, "toString") {
       const s = a.sig
-      if s == null || !s.self || s.params[0] < 0 { continue }
-      const part = shapeMembers(w.ts, shapeOf(w.ts, s.params[0]))
-      if part.length > 1
-        && (lost || part.length < all.length)
-        && part.every((k) => all.includes(k)) {
-        return true
+      if a.home.key != key
+        || s == null
+        || s.holes != null
+        || s.params.length != 1
+        || !s.self
+        || s.params[0] < 0 {
+        continue
       }
+      const part = shapeMembers(w.ts, shapeOf(w.ts, s.params[0]))
+      if part.length < 2 || !part.every((k) => all.includes(k)) { continue }
+      if part.length < all.length { parts.push(a) }
+      else if lost { whole.push(a) }
     }
   }
-  return false
+  return { whole, parts }
 }
 
 // The functions of `all` that a method call on `x` may mean (E11.6): each whose `self` is of the kind of `x` or

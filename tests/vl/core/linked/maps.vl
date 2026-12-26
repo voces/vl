@@ -207,61 +207,271 @@ it(
   },
 )
 
-it("refuses a map or a set as a key by name", () => {
-  const no = "not built yet: a map or a set as a key, or in one"
-  expect(wrong("const k = Map()\nconst m = Map<string, i32>()\nk[m] = 1")).toEqual(
-    no,
-  )
-  expect(wrong("const s = Set<Set<i32>>()\nprint(s.length)")).toEqual(no)
-  for src in [
-    "function f(m: Map<Set<i32>, i32> | null): i32 { return if m == null { -1 } else { m.length } }\nprint(f(null))",
-    "const l: Map<Set<i32>, i32>[] = []\nprint(l.length)",
-    "function size<T>(m: Map<T, i32> | null): i32 { return if m == null { 0 } else { m.length } }\nconst n: Map<Set<i32>, i32> | null = null\nprint(size(n))",
-  ] {
-    expect(wrong(src)).toEqual(no)
-  }
-  // A key of another type than the map's own is the program's mistake.
+it("finds an entry by a key of several types", () => {
   expect(
-    wrong("const m = Map<i32, string>()\nconst a = Set<i32>()\nprint(m.has(a))"),
-  ).toEqual(
-    "argument 1: expected i32, got Set<i32>",
-  )
-  expect(
-    wrong(
-      "type P = { n: i32, in: Set<i32> }\nconst k: Map<P, i32> = Map()\nprint(k.length)",
+    prints(
+      "several keys",
+      [
+        "const m = Map<f64 | string | null, i32>()",
+        "const nan = 0.0 / 0.0",
+        "m.set(nan, 1)",
+        "m.set(nan, 2)",
+        "m.set(-0.0, 3)",
+        "m.set(0.0, 4)",
+        "m.set(null, 5)",
+        "m.set(\"0\", 6)",
+        "print(m.length)",
+        "for k, v in m { print(k); print(v) }",
+        "const n = Set<i32 | f64>()",
+        "const one: i32 = 1",
+        "const float: f64 = 1.0",
+        "n.add(one)",
+        "print(n.has(float))",
+        "n.add(float)",
+        "print(n.delete(one))",
+        "print(n.has(one))",
+        "print(n.has(float))",
+      ],
     ),
   ).toEqual(
-    no,
+    "4 NaN 2 0 4 null 5 0 6 false true false true",
+  )
+})
+
+it("finds an entry by a record or a list with parts of several types", () => {
+  expect(
+    prints(
+      "keys with several",
+      [
+        "type P = { x: i32 | string, y: f64 | null }",
+        "const s = Set<P>()",
+        "s.add({ x: 1, y: null })",
+        "s.add({ y: null, x: 1 })",
+        "s.add({ x: \"1\", y: 0.0 / 0.0 })",
+        "s.add({ x: \"1\", y: 0.0 / 0.0 })",
+        "print(s.length)",
+        "print(s.has({ x: 1, y: 1.0 }))",
+        "const l = Map<(i32 | string)[], i32>()",
+        "for i in 0 until 100 { l.set([i, \"a\", i + 1], i) }",
+        "print(l.length)",
+        "print(l.get([7, \"a\", 8]) ?? -1)",
+        "print(l.get([\"7\", \"a\", 8]) ?? -1)",
+        "const u = Map<i32[] | { a: i32 } | string, i32>()",
+        "u.set([1, 2], 1)",
+        "u.set({ a: 1 }, 2)",
+        "u.set([], 3)",
+        "print(u.get([1, 2]) ?? -1)",
+        "print(u.get({ a: 1 }) ?? -1)",
+        "print(u.get({ a: 2 }) ?? -1)",
+        "print(u.get([]) ?? -1)",
+      ],
+    ),
+  ).toEqual(
+    "2 false 100 7 -1 1 2 -1 3",
+  )
+})
+
+it("finds an entry by a map or a set, whatever order its own came in", () => {
+  expect(
+    prints(
+      "maps as keys",
+      [
+        "const a = Map<string, i32>()",
+        "a.set(\"p\", 1)",
+        "a.set(\"q\", 2)",
+        "const b = Map<string, i32>()",
+        "b.set(\"q\", 2)",
+        "b.set(\"p\", 1)",
+        "const m = Map<Map<string, i32>, i32>()",
+        "m.set(a, 7)",
+        "print(m.get(b) ?? -1)",
+        "b.set(\"q\", 3)",
+        "print(m.get(b) ?? -1)",
+        "const x = Set<f64>()",
+        "x.add(0.0 / 0.0)",
+        "const y = Set<f64>()",
+        "y.add(0.0 / 0.0)",
+        "const s = Set<Set<f64>>()",
+        "s.add(x)",
+        "print(s.has(y))",
+      ],
+    ),
+  ).toEqual(
+    "7 -1 true",
   )
 })
 
 it(
-  "keys a map or a set by one of several literals, or by a value that may be null",
+  "refuses a key of another type than the map's own, and keys that it can't compare",
+  () => {
+    expect(
+      wrong("const m = Map<i32, string>()\nconst a = Set<i32>()\nprint(m.has(a))"),
+    ).toEqual(
+      "argument 1: expected i32, got Set<i32>",
+    )
+    expect(
+      wrong(
+        "function f(m: Map<{ a: i32[] } | { a: f64[] }, i32>): i32 { return m.length }\nprint(f(Map()))",
+      ),
+    ).toEqual(
+      "not built yet: a value of this type",
+    )
+  },
+)
+
+it(
+  "finds an entry by a list of narrower numbers than its type says, and by a set of null",
   () => {
     expect(
       prints(
-        "maps-union-keys",
+        "narrower keys",
         [
-          "const m: Map<\"a\" | \"b\", i32> = Map()",
-          "m[\"a\"] = 1",
-          "m[\"b\"] = 2",
-          "m[\"a\"] = 5",
-          "for k, v in m { print(k); print(v) }",
-          "const n: Set<1 | 2 | 3> = Set()",
-          "n.add(2)",
-          "print(n.has(2))",
-          "print(n.has(3))",
-          "const s: Set<string | null> = Set()",
-          "s.add(null)",
-          "s.add(\"a\")",
-          "s.add(null)",
+          "const m = Map<readonly f64[], i32>()",
+          "const ints: i32[] = [1, 2]",
+          "const singles: f32[] = [0.0 / 0.0]",
+          "m.set(ints, 1)",
+          "m.set(singles, 2)",
+          "print(m.get([1.0, 2.0]) ?? -1)",
+          "print(m.get([0.0 / 0.0]) ?? -1)",
+          "print(m.get([1.0]) ?? -1)",
+          "const s = Set<readonly f64[] | string>()",
+          "s.add(ints)",
+          "s.add([1.0, 2.0])",
           "print(s.length)",
-          "print(s.has(null))",
-          "print(s.has(\"b\"))",
+          "const n = Set<Set<boolean | null>>()",
+          "const a = Set<boolean | null>()",
+          "a.add(null)",
+          "n.add(a)",
+          "print(n.has(a))",
         ],
       ),
     ).toEqual(
-      "a 5 b 2 true false 2 true false",
+      "1 2 -1 1 true",
+    )
+  },
+)
+
+it("reads a `readonly` map as the map of another type that it is", () => {
+  expect(
+    prints(
+      "map-views",
+      [
+        "const m: Map<string, string> = Map()",
+        "m[\"a\"] = \"x\"",
+        "m[\"b\"] = \"y\"",
+        "const o: Map<string, string | null> = Map()",
+        "o[\"n\"] = null",
+        "o[\"a\"] = \"z\"",
+        "function show(x: readonly Map<string, string | null>) {",
+        "  for k, v in x { print(k + (v ?? \"-\")) }",
+        "  print(x.length)",
+        "  print(x.has(\"a\"))",
+        "  print(x.has(\"n\"))",
+        "  print(x[\"b\"] ?? \"none\")",
+        "  print(x.keys()[0])",
+        "  print(x.values().length)",
+        "  print(x == m)",
+        "}",
+        "show(m)",
+        "show(o)",
+        "o.delete(\"a\")",
+        "show(o)",
+        "type R = { s: string }",
+        "const rs: Map<string, R> = Map()",
+        "rs[\"k\"] = { s: \"v\" }",
+        "const rn: Map<string, R | null> = Map()",
+        "rn[\"k\"] = null",
+        "function find(x: readonly Map<string, R | null>) {",
+        "  const v = x[\"k\"]",
+        "  print(if v == null { \"none\" } else { v.s })",
+        "}",
+        "find(rs)",
+        "find(rn)",
+      ],
+    ),
+  ).toEqual(
+    "ax by 2 true false y a 2 true n- az 2 true true none n 2 false n- 1 false true none n 1 false v none",
+  )
+})
+
+it(
+  "keeps lists and records of two number types apart as keys, but for the empty list",
+  () => {
+    expect(
+      prints(
+        "number-twins",
+        [
+          "const m = Map<i32[] | f64[], i32>()",
+          "m.set([1, 2], 5)",
+          "m.set([1.0, 2.0], 6)",
+          "const e: i32[] = []",
+          "const f: f64[] = []",
+          "m.set(e, 7)",
+          "m.set(f, 8)",
+          "print(m.length)",
+          "print(m.get([1, 2]) ?? -1)",
+          "print(m.get([1.0, 2.0]) ?? -1)",
+          "print(m.get(e) ?? -1)",
+          "type P = { x: i32 } | { x: f64 }",
+          "const s = Set<P>()",
+          "s.add({ x: 1 })",
+          "s.add({ x: 1.0 })",
+          "print(s.length)",
+          "const a: i32[] | f64[] = e",
+          "const b: i32[] | f64[] = f",
+          "print(a == b)",
+        ],
+      ),
+    ).toEqual(
+      "3 5 6 8 2 true",
+    )
+  },
+)
+
+it(
+  "makes a map of values whose type is still being made, and a map of nulls",
+  () => {
+    expect(
+      prints(
+        "values-under-way",
+        [
+          "type Json = f64 | Json[] | Map<string, Json>",
+          "function q(n: i32): Json | i32 { return if n == 0 { 1 } else { 2.5 } }",
+          "print(q(0) == 2.5)",
+          "const m: Map<string, Json> = Map()",
+          "m[\"a\"] = [1.5, m]",
+          "const j: Json | i32 = m",
+          "if j is Map<string, Json> { print(j.has(\"a\")) }",
+          "const nulls: Map<string, null> = Map()",
+          "nulls[\"k\"] = null",
+          "const byNumber: Map<i32, null> = Map()",
+          "byNumber[3] = null",
+          "print(nulls.has(\"k\") && byNumber.has(3))",
+        ],
+      ),
+    ).toEqual(
+      "false true true",
+    )
+  },
+)
+
+it(
+  "makes a map to be written where its first typed place only reads it",
+  () => {
+    expect(
+      prints(
+        "maps-read-only-place",
+        [
+          "function size(m: readonly Map<string, i32>): i32 { return m.length }",
+          "const m = Map()",
+          "m[\"a\"] = 3",
+          "print(size(m))",
+          "m[\"b\"] = 4",
+          "print(size(m))",
+        ],
+      ),
+    ).toEqual(
+      "1 2",
     )
   },
 )
