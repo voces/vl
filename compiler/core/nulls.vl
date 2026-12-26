@@ -1219,7 +1219,7 @@ export function sawCall(w: Walk, node: i32) {
   if at < 0 { return }
   const n = nodeAt(at)
   if !(n is Call) || n.callFn < 0 { return }
-  w.guards[at] = { at: -1, some: false, exact: false }
+  w.guards[at] = { at: -1, some: false, exact: false, heard: false }
   const of = objectOf(n.callFn)
   for a in if of < 0 { n.callArgs } else { [of].concat(n.callArgs) } {
     const p = spotOf(w, a)
@@ -1237,9 +1237,24 @@ export function sawCallee(
   decl: i32,
   nodes: i32[],
 ) {
-  if !w.guards.has(node) { return }
+  const had = w.guards[node]
+  if had == null { return }
   const g = guardOf(w.run, home, decl)
-  w.guards[node] = if g == null || g.param >= nodes.length { { at: -1, some: false, exact: false } } else { { at: nodes[g.param], some: g.some, exact: g.of < 0 } }
+  if g == null || g.param >= nodes.length { return sawAny(w, node) }
+  const at = nodes[g.param]
+  const exact = g.of < 0
+  // One of several functions says only what they all do.
+  if had.heard && (had.at != at || had.some != g.some || had.exact != exact) {
+    return sawAny(w, node)
+  }
+  w.guards[node] = { at, some: g.some, exact, heard: true }
+}
+
+// Notes that the call at `node` may run a function that tests nothing.
+export function sawAny(w: Walk, node: i32) {
+  if w.guards.has(node) {
+    w.guards[node] = { at: -1, some: false, exact: false, heard: true }
+  }
 }
 
 // What function `decl` of `home` tests of a parameter, or null. A test for a type that null may pass says nothing.
@@ -1297,13 +1312,19 @@ export function forgetWritten(w: Walk, node: i32): Fact[] {
     if b != null { writes(w, b) }
   }
   for f in fields { ahead(w, f) }
-  for f in w.i.turns[node] ?? [] { ahead(w, f) }
   // No element at an index is followed into a loop, also one that stores nothing and calls nothing.
   ahead(
     w,
     "[at]",
     if fields.includes("[]") || callsIn(w, node) { -1 } else { NO_PART },
   )
+  return takenInto(w, node)
+}
+
+// Ends what an earlier walk found that the calls in `node`, which runs again and again, write. Its answer is the
+// facts that are then taken to hold each time, for `turned`.
+export function takenInto(w: Walk, node: i32): Fact[] {
+  for f in w.i.turns[node] ?? [] { ahead(w, f) }
   return w.known.filter((f) => f.ends && stands(w, f))
 }
 
