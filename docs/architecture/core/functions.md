@@ -88,6 +88,11 @@ A function value keeps what a test of the variable alone showed, as `x != null` 
 a holder of the value may change it. A constant of the module is no variable around a function, so one that a test
 showed something of is captured like one (`keptConst`), and the function's name says which.
 
+A function has one object however many functions read it, so all of them have to agree on what it knows. That is what
+stands where it is declared (`Walk.declared`). A function that reads another as a value may run elsewhere, so it is handed
+that too (`functions.vl:sinceFacts`), also where nothing calls it (`walkAlone`). A read that may come before the
+declaration leaves nothing to hand over.
+
 **A declaration that a function uses above its line** (`late.vl`, [S9.1](../../spec/statements.md#s9-1)). Before each
 statement of a block, `readied` looks at the functions that the statement says. A `const` below that one of them uses
 is walked there where its value does nothing else and nothing from there to its line can change what it gives (`moves`):
