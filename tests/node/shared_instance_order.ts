@@ -10,8 +10,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER } from "./support/tree.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = (() => {
@@ -27,8 +27,7 @@ const module = seedExists
   : undefined;
 
 const checker = () => {
-  const instance = new WebAssembly.Instance(module!, {});
-  return createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader);
+  return checkerOf(module!, wrapStdReader);
 };
 
 const emit = async (c: ReturnType<typeof checker>, src: string): Promise<Uint8Array> => {

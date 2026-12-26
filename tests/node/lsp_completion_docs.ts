@@ -20,14 +20,14 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
-import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import {
   type Completion,
   docMarkdown,
   scopeCompletionsFromBindings,
 } from "../../lsp/src/typeFeatures.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
+import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -230,8 +230,7 @@ const module = seedExists
 
 test("completion docs: the playground panel carries the same prose", { skip: ignore }, async () => {
   if (!module) throw new Error(`no seed at ${SEED}`);
-  const instance = new WebAssembly.Instance(module, {});
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports));
+  initLsp(checkerOf(module));
   const cs = await completion(SRC, CURSOR);
   const doc = (label: string) => cs.find((c) => c.label === label)?.documentation;
   // `answer` is an exact constant, so its panel leads with its value rather than one type.

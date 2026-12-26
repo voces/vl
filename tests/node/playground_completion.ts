@@ -18,8 +18,8 @@ import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type CompletionItem, completion, initLsp } from "../../playground/src/lspAdapter.ts";
-import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
+import { checkerOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -37,8 +37,7 @@ const module = seedExists
 // just replaces the module-level checker.
 const init = (): void => {
   if (!module) throw new Error(`no seed at ${SEED}`);
-  const instance = new WebAssembly.Instance(module, {});
-  initLsp(createWasmChecker(() => instance.exports as unknown as Exports, wrapStdReader));
+  initLsp(checkerOf(module, wrapStdReader));
 };
 
 const assert = (cond: boolean, msg: string): void => {

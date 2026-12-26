@@ -376,6 +376,20 @@ const asSeverity = (s: string): VLDiagnostic["severity"] =>
   s === "error" || s === "info" || s === "hint" ? s : "warning";
 
 /**
+ * Has `made` answer with the core that `named` names (`new` or `old`, as `$VL_CORE` in every `vl` command),
+ * or with its own choice without one, and says whether that is the new core. Only the tooling compiler
+ * (`compiler/entry_tooling.vl`) holds the new one, so another seed is refused for it.
+ */
+export const nameCore = (made: Exports, named: string | undefined): boolean => {
+  if (named && named !== "new" && named !== "old") throw new Error(`unknown $VL_CORE \`${named}\` (new | old)`);
+  if (named === "new" && made.setCoreNew === undefined) {
+    throw new Error("VL_CORE=new needs a seed built from compiler/entry_tooling.vl");
+  }
+  if (named) made.setCoreNew?.(named === "new" ? 1 : 0);
+  return made.coreIsNew === undefined ? named === "new" : made.coreIsNew() === 1;
+};
+
+/**
  * A checker over a seed instantiator, called per query so a reloaded seed is picked up. Its argument
  * is the last instance that threw: a trap or an overflowed stack stops the compiler halfway, and its
  * tables answer wrongly from then on, so the instantiator gives another in its place. `wrapReader`
@@ -1633,3 +1647,27 @@ export const createWasmChecker = (
 };
 
 export type WasmChecker = ReturnType<typeof createWasmChecker>;
+
+/** A checker over one instance from `make`, and over a second one where the new core answers. */
+export const checkerOver = (
+  make: () => Exports,
+  named?: string,
+  wrapReader?: (read: ModuleReader) => ModuleReader,
+  besideKeys?: () => string[],
+): WasmChecker => {
+  const serving = make();
+  let second: Exports | undefined;
+  const beside = () => {
+    if (second === undefined) nameCore(second = make(), named);
+    return second;
+  };
+  return createWasmChecker(
+    () => serving,
+    wrapReader,
+    undefined,
+    undefined,
+    false,
+    nameCore(serving, named) ? beside : undefined,
+    besideKeys,
+  );
+};

@@ -4,6 +4,8 @@
 // the point of the suite is to compare a fresh instance against a reused one. Compiling the
 // module once and instantiating per call is what makes that cheap.
 import { readFileSync } from "node:fs";
+import type { Exports } from "../../../lsp/src/wasmChecker.ts";
+import { instanceOf } from "./seed.ts";
 import { COMPILER } from "./vl.ts";
 
 // `./vl.ts` fails the import under SELFHOST_NATIVE_ALIGN=1 when the seed is missing.
@@ -21,10 +23,7 @@ const module: WebAssembly.Module | undefined = (() => {
 export const assertSeed = (): boolean => module !== undefined;
 
 /** A fresh instance of the seed. Throws only if called without checking `assertSeed`. */
-export const seedExports = (): Record<string, (...a: number[]) => number> => {
+export const seedExports = (core?: string): Exports => {
   if (!module) throw new Error("no seed at build/vl-compiler.wasm");
-  return new WebAssembly.Instance(module, {}).exports as unknown as Record<
-    string,
-    (...a: number[]) => number
-  >;
+  return instanceOf(module, core);
 };
