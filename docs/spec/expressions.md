@@ -1760,6 +1760,10 @@ for one is refused. Several declarations may share an operator, one per receiver
 declarations of one operator in one module follow receiver overloading
 ([modules.md §M5.1](modules.md#m5-1)).
 
+For now this is the only way to declare an operator. A record field named `"+"` or `"[]"` is an
+ordinary field, and `r + 1` or `r[1]` does not call it
+([OPEN-QUESTIONS.md Q28](OPEN-QUESTIONS.md#q28)).
+
 A use `a + b`, `a[i]` or `a[i] = v` finds its declaration the way the method call `a.f(…)`
 finds `f` ([modules.md §M5.4](modules.md#m5-4)): among the declarations in scope, or those
 exported by the module that declares the named type `a`'s type was written through
@@ -1851,7 +1855,7 @@ print(1 + 2)
 > order. A declared operator is a direct call, not an indirect call through a function stored in
 > each value.
 
-> Status: partial: the refusals name dispatch ("can never dispatch", "is not defined for"), not the contract.
+> Status: partial: a record field named by an operator is still called for it, and the refusals name dispatch ("can never dispatch", "is not defined for"), not the contract.
 
 Open question: whether a `new` type over a number keeps its base's arithmetic
 ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, within the brand, and an operator

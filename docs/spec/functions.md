@@ -112,8 +112,10 @@ as `get` does above.
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1](types.md#t3-1)).
 - If all its parameters are annotated, it takes the member of its own type. If there is none, it takes
-  the one member it fits, and is refused if it fits several.
-- If a parameter is unannotated, it must fit exactly one member. If it fits several, it is refused.
+  the one member it fits, and is refused if it fits several, except as described below for optional
+  parameters.
+- If a parameter is unannotated, it must fit exactly one member. If it fits several, it is refused,
+  with the same exception.
 - If it fits none, it is refused.
 
 ```vl
@@ -679,8 +681,8 @@ that fits only the union as a whole gives each of them its type: `G(5)` above ma
 argument is itself undecided, such as the generic function `gid` below. It comes from, in this order:
 1. The type expected where the call's result goes.
 2. For a parameter that appears only in the result, how the result is used later. Each call is
-   decided separately, and two uses that need different types are refused.
-3. Otherwise it is `never`.
+   decided separately, and two uses that need different types are refused. If there is no such use,
+   it is `never`.
 
 ```vl
 function gid<T>(x: T): T { return x }
@@ -714,8 +716,8 @@ q.push("s")
 print(p.length + q.length) // prints 2
 ```
 
-**When the arguments leave it open.** A type parameter is `never` at once, whatever type is expected,
-if no other argument decides it and either of these holds:
+**When the arguments leave it open.** A type parameter is `never` if no other argument decides it
+and either of these holds:
 - another member of a union accepts the whole argument, as when `v: A | i32` is given a `5`;
 - the argument is an empty `[]`.
 
@@ -1245,10 +1247,10 @@ const k: "b" = dflt() // refused: return: expected "b", got "" (the body of `dfl
 **Calling a shape function from inside one.** Take a shape function that looks at a type itself. If
 a call in it gives a shape function a type argument that involves any of its own type parameters,
 `infer` names or walk type names, that argument must be a *part* of the types it was called with,
-such as the type of a field. A type built from them, such as `T[]` or `U[]`, is refused, because
-that might never end ([T9.8](#t9-8)). Other type arguments are not limited. Nor is a function that
-only passes its type parameter on, so such a function can call `toJson([x])`. The parts of a type
-are the type itself and the parts of:
+such as the type of a field. A type built from them that is not such a part, such as `T[]` when `T`
+is `i32`, is refused, because that might never end ([T9.8](#t9-8)). Other type arguments are not
+limited. Nor is a function that only passes its type parameter on, so such a function can call
+`toJson([x])`. The parts of a type are the type itself and the parts of:
 - a record's field types, including optional ones, which are nullable
   ([records.md §T5.1](records.md#t5-1));
 - the element type of a list or a set;
@@ -1474,27 +1476,10 @@ function inv<T: i32 | f64>(x: T): T {
 
 > Status: planned.
 
-<a id="t9-14"></a>**T9.14** A call through a value that may hold more than one function has the type
-the returns of one function with no written return type would have: the join, by
-[types.md §T3.6](types.md#t3-6) for numbers and [expressions.md §E13.2](expressions.md#e13-2) for
-the rest, of each function's result at the call's argument types. A call through a value whose
-function type is written has that type's result; the set types a call only where no function type
-is written. The functions are every one that
-may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
-an importer's write into a slot whose function type the exporter does not write may write only a
-function the exporter's set holds, since that set is the export's layout, and one into a slot with a
-written function type is checked against that type), wherever it is written: a write
-after the call counts, and a write through a list, record or map counts for every container that
-value may name, so the set does not depend on the order the program is written in. This holds at a
-binding read by name too: a call is typed by every write to its callee, not the most recent one
-([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
-call through it may run). The set may
-hold a function that never runs at that call: it widens the call's type, and if it cannot take the
-call's arguments the call is refused. It never leaves one out. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
-narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
-not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
-parameter counts, as part of that function's type from its own module
-([modules.md §M7.1](modules.md#m7-1)).
+### <a id="t9-14"></a>**T9.14** Calling a value that may hold different functions
+
+A variable, a field or a list element can hold one function now and another later. When you write no
+function type for it, VL looks at every function it may hold to decide what a call gives.
 
 ```vl
 function inc(a) { return a + 1 }
@@ -1503,6 +1488,29 @@ const xs = [inc, half]
 print(xs[1](3)) // prints 1.5
 xs.push((x) => x / 4.0)
 ```
+
+That call may run `inc`, `half` or the function added on the last line, and two of them give an `f64`.
+So the call gives an `f64`.
+
+**If you write a function type**, a call has that type's result, and the rest of this rule does not
+apply.
+
+**The type of the call.** VL takes the result of each function for these arguments and combines them,
+as it does for a function that returns different types from several places: numbers become the wider
+type ([types.md §T3.6](types.md#t3-6)), and other types combine as
+[expressions.md §E13.2](expressions.md#e13-2) says.
+
+**Every function must accept the call.** If one of them cannot take the arguments, the call is refused,
+even if that function would never run there. To avoid this, write the function type.
+
+**If one of them returns nothing**, the call gives nothing. You can write it as a statement, but you
+cannot read its result ([types.md §T1.4](types.md#t1-4)). A `let` follows [T9.15](#t9-15) instead.
+
+**Which functions count.** Every function that the module may put there, wherever it does so:
+- An assignment or a `push` after the call counts as much as one before it. An assignment to a variable
+  does not make VL forget the functions it held earlier, although it does change what you read from the
+  variable ([narrowing.md §N4.1](narrowing.md#n4-1)).
+- If two variables may hold the same list, record or map, a write through one counts for the other:
 
 ```vl
 function inc(a) { return a + 1 }
@@ -1523,17 +1531,96 @@ n.xs[0] = (x, _y: string) => x // n.xs may name ws's list
 print(ws[0](4, 5)) // refused: argument 2: a function this call may run
 ```
 
-A function counted but never run still costs at run time: the call dispatches over every function
-in the set and returns their join.
+- A write that an imported function makes through its parameter counts. It is part of that function's
+  type ([modules.md §M7.1](modules.md#m7-1)).
+- What other modules may add to an exported list is in [T9.14a](#t9-14a).
 
-> Status: partial: a call before a write of a function with a wider result is refused at the call, and re-pointing a binding or field does not end its earlier alias, so examples 2 and 3 above are refused.
+**An `is` test helps.** In the code that an `is` test guards, only the functions that fit the tested type
+count ([narrowing.md §N4.1](narrowing.md#n4-1)).
 
-> Why: A call's type is part of what the program means, so it is decided at check from the
-> functions that may run there, not from the declarations that happen to fit its type, which an
-> unrelated function could change, and not from the order the program writes them in, which would
-> make moving a line change whether a program compiles. Counting a write through any alias of a
-> container makes the set order-free; the price is precision where a binding is re-pointed after a
-> write, never a function left out.
+> Why: The type of a call should not change when you move a line, or when an unrelated function that
+> happens to fit is declared elsewhere. The price is that VL may count a function that can no longer
+> be there. It never leaves out one that the module puts there.
+
+> Status: partial: a call before a write of a function with a wider result is refused at the call, and giving a variable or field a new list does not end its link to the old one, so examples 2 and 3 above are refused.
+
+### <a id="t9-14a"></a>**T9.14a** Adding functions to another module's list
+
+A module can export a list of functions for other modules to add to. A
+function can be added when it fits the type of the functions in the list.
+
+```vl
+// file: lib.vl
+export const pages = [(q: string) => q]
+export function serve(q: string) {
+  for p in pages { print(p(q)) }
+}
+// file: main.vl
+import { pages, serve } from "./lib"
+
+pages.push((q: string) => q + "!")
+serve("a") // prints a, a!
+```
+
+```vl
+// file: lib.vl
+export const pages = [(q: string) => q]
+// file: main.vl
+import { pages } from "./lib"
+
+pages.push((n: i32) => "\{n}") // refused: expected (string) => string
+```
+
+The same holds for a function in a map or a record field.
+
+The type is the one written on the list. If none is written, it is the one inferred from the exporting
+module alone, as for every export. A function whose parameters have no types has a full type too:
+
+| in the list | type | what it means |
+|---|---|---|
+| `(q) => q` | `<T>(T) => T` | takes anything and returns a value of the same type |
+| `(q) => q.name` | `<T>({ name: T }) => T` | takes a record with a `name` and returns what `name` holds |
+| `(a, b) => a + b` | no way to write it yet | takes two values that can be added and returns the type of their sum |
+
+A function *fits* when it can be used as that type ([T8.3](#t8-3)): it takes everything the type takes,
+and what it returns can be used as what the type returns. This counts everything the type takes, not
+only what the program passes:
+- `(x) => x` fits `(q) => q`. `(x: i32) => x + 1` does not, because it takes only an `i32`.
+- `(q) => q.name + "!"` does not fit `(q) => q.name`, because a `name` that is a number cannot be
+  added to a string.
+- `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
+
+```vl
+// file: lib.vl
+export const pages = [(q) => q]
+// file: main.vl
+import { pages } from "./lib"
+
+pages.push((q: i32) => q + 1) // refused: cannot write a lambda into a container an export holds
+```
+
+If the list holds several functions:
+- If they take the same parameters, they share one type, which returns the join of their results
+  ([types.md §T3.6](types.md#t3-6)). `[(q: string) => 1, (q: string) => "a"]` holds
+  `(string) => i32 | string`.
+- If they need different things of a parameter, the shared type takes only what has them all.
+  `[(q) => q.name, (q) => q.age]` takes a record with a `name` and an `age`.
+- If a parameter's type is written in one function and not in another, the written type counts for
+  both. A type parameter such as `<T>` counts as not written.
+- If their written parameter types differ, the list holds a union of function types. A new function has
+  to fit one member. If it fits several, [types.md §T3.1](types.md#t3-1) picks the one of its own type; a
+  function with a parameter type not written is refused.
+
+An empty list takes its type from the exporting module's own uses ([records.md §T6.1](records.md#t6-1)). If
+there are none, nothing can be added from outside until its type is written.
+
+A call through the list may then run a function its own module never saw. What such a call can change
+is in [narrowing.md §N5.1a](narrowing.md#n5-1a).
+
+> Why: An export has one type, whoever imports it ([modules.md §M7.1](modules.md#m7-1)). A list of functions is
+> no exception: a function added to it is checked as a string added to an exported `string[]` is.
+
+> Status: partial: where no function in the list has all its parameter types written, only a function the list already holds can be added.
 
 ### <a id="t9-15"></a>**T9.15** A `let` that holds functions: do its calls give a value?
 

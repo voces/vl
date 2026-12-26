@@ -18,8 +18,8 @@ described in [statements.md §S7.4](statements.md#s7-4), and how a `match` narro
 
 ### <a id="n1-1"></a>**N1.1** Variables, fields and elements at a fixed index
 
-You can narrow a variable (`x`), a field (`o.v`, `a.b.c`), or a list element at a constant index
-(`xs[0]`). This chapter calls each of these a *place*.
+You can narrow a variable (`x`), a field of a variable (`o.v`, `a.b.c`), or a list element at a
+constant index (`xs[0]`). This chapter calls each of these a *place*.
 
 ```vl
 type O = { v: i32 | null }
@@ -89,7 +89,7 @@ function stash(a: A) {
 } // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
 ```
 
-Make a copy, and hand on the copy:
+Make a copy, and hand on the copy. The error shows the copy to write.
 
 ```vl
 type A = { x: i32 }
@@ -147,8 +147,8 @@ function f(x: i32 | string): i32 {
 print(f("abc")) // prints 3
 ```
 
-`is` looks at the value, not at the type it was declared with. [N2.2a](#n2-2a) covers records, and
-[N2.2b](#n2-2b) lists and maps.
+`x is T` is true exactly when the value fits `T`, not when its declared type is `T`. [N2.2a](#n2-2a)
+covers records, and [N2.2b](#n2-2b) lists and maps.
 
 ### <a id="n2-2a"></a>**N2.2a** `is` with a record type
 
@@ -167,9 +167,9 @@ const a: A = { x: 1 }
 print(f(a)) // prints B
 ```
 
-**Which types you can test for.** Every field of the tested type must be a field of one record type that
-`x` may have. The tested type can be narrower than that record type, and does not have to be a member of
-the union:
+**Which types you can test for.** One record type in `x`'s declared type, or in its narrowed type,
+must have every field of the tested type. The tested type can be narrower than that record type, and
+does not have to be a member of the union:
 
 ```vl
 type A = { n: i32 | string }
@@ -185,7 +185,7 @@ print(g(s)) // prints s
 print(g(one)) // prints no
 ```
 
-If no record type that `x` may have contains all the fields, the test is refused:
+If no such record type has all the fields, the test is refused:
 
 ```vl
 type A = { v: i32 }
@@ -200,10 +200,10 @@ type parameter or an unannotated parameter, it is applied at each call, and the 
 call.
 
 > Why: Records with the same fields are one type in VL, so `is` cannot ask which type a record was
-> declared with. A field that no possible type declares is one that VL knows of no value for, so the test
-> would promise more than the type does.
+> declared with. If no possible type declares a field, VL knows of no value that has it, so a test for it
+> is more likely a mistake.
 
-> Status: partial: an `is` whose tested type contains none of the fields of any type `x` may have checks clean, and a cast to a type that shares a member's field names but no value with it is refused as not a member.
+> Status: partial: an `is` that this rule refuses checks clean when the tested type does not contain all the fields of any one record type `x` may have, and a cast to a type that shares a member's field names but no value with it is refused as not a member.
 
 ### <a id="n2-2b"></a>**N2.2b** `is` with a list or map type
 
@@ -270,8 +270,8 @@ Reading a map by key still gives `V2 | null`, since the key may be missing.
 ### <a id="n2-3"></a>**N2.3** Testing for a literal
 
 Where `x is "a"` holds, `x` is `"a"`. Where it fails, `"a"` is no longer one of its types. This
-works for a literal or a union of literals. With a single literal, `x == "a"` narrows in the same
-way, and `x != "a"` is the same test the other way round.
+works for a literal or a union of literals. When `x`'s type is a union of literals, `x == "a"` with
+a single literal narrows in the same way, and `x != "a"` is the same test the other way round.
 
 ```vl
 type K = "a" | "b" | "c"
@@ -294,7 +294,7 @@ print(f("c")) // prints c
 ### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 
 When the records in a union have a field with a literal type, such as `kind`, comparing that field
-narrows the whole record.
+with a literal narrows the whole record.
 
 ```vl
 type M = { kind: "m", x: i32 }
@@ -411,9 +411,9 @@ for x in xs {
 print(t) // prints 4
 ```
 
-**Every construct with several paths works this way.** After it, a place has the types that the paths
-which do not leave give it ([N4.2](#n4-2)). Each path starts from what its test or its `match` pattern
-showed. This includes a `match`:
+**Every construct with several paths works this way.** The paths that leave are ignored, and the
+place has the types that the other paths give it ([N4.2](#n4-2)). Each path starts from what its
+test or its `match` pattern showed. This includes a `match`:
 
 ```vl
 function g(x: i32 | null): i32 {
@@ -428,7 +428,7 @@ function g(x: i32 | null): i32 {
 print(g(4)) // prints 5
 ```
 
-An arm that only sometimes leaves does not count:
+If an arm only sometimes leaves, its other path goes on, and the types from that path stay:
 
 ```vl
 function h(x: i32 | null, c: boolean): i32 {
@@ -496,8 +496,8 @@ print(f({ kind: "a", n: 3 })) // prints 3
 
 **Prefer this to a final `else`.** If you later add a type to the union, a chain that names every
 type stops compiling when its value has a declared type, or when it is a statement at the end of a
-function. An `else` would silently take the new type. If the function's result is inferred, there is
-no error, and the result silently gains `| null`.
+function. An `else` would silently take the new type. Anywhere else, if the type of the chain's
+value is inferred, as in `const r = if …`, there is no error, and that type silently gains `| null`.
 
 No warning is given for writing the last test, and it costs nothing when the program runs
 (**[planned]**).
@@ -507,7 +507,7 @@ No warning is given for writing the last test, and it costs nothing when the pro
 ### <a id="n3-5"></a>**N3.5** Lists known not to be empty
 
 `k.pop()` normally gives `T | null`, because the list may be empty. When VL knows that the list is not
-empty, the first `k.pop()` gives a `T`.
+empty, the first `k.pop()` gives a `T`. Here `k` is any place that holds a list ([N1.1](#n1-1)).
 
 ```vl
 function f(k: i32[]): i32 {
@@ -552,8 +552,9 @@ A set is known not to be empty in the same way, after the same tests or after `k
 ([records.md §T7.2](records.md#t7-2)). This changes no type today, since no operation on a set gives
 `T | null`. Any that is added will follow this rule.
 
-> Why: Without this rule you would have to handle a `null` that can never happen. After branches come
-> together, "not empty" is not combined as types are ([N4.2](#n4-2)), because a `pop` uses it up.
+> Why: Without this rule you would have to handle a `null` that can never happen. A push inside a branch shows
+> nothing after it, although types from several branches are combined ([N4.2](#n4-2)), because a `pop`
+> uses the knowledge up.
 
 > Status: partial: any call ends it, including one that cannot change `k`, and a push at a module's top level does not show it.
 
@@ -617,8 +618,8 @@ function f(c: boolean): boolean {
 }
 ```
 
-**A path that always leaves** does not count ([N3.2](#n3-2)). **A path that skips the code** counts, and
-leaves the place as it was before.
+**A path that always leaves** adds no types ([N3.2](#n3-2)). **A path that skips the code** does. It
+leaves the place as it was before, with whatever the failed test showed.
 
 **These have several paths**, as a statement or inside an expression:
 - an `if`, including the path that skips it when it has no `else`;
@@ -644,7 +645,8 @@ print(g(1, true)) // prints 7
 print(g(1, false)) // prints -1
 ```
 
-If a call or a write may have ended a narrowing on any path, it stays ended afterwards.
+If a call, or a write through another variable, may have ended a narrowing on any path, it stays
+ended after the construct.
 
 **Numbers stay as they are.** If one path leaves an `i32` and another an `f64`, the place is an
 `i32 | f64`. The value is not converted, unlike where the values of two branches meet
@@ -729,15 +731,77 @@ function f(): i32 {
 print(f()) // prints 2
 ```
 
-The narrowing also ends for the rest of the statement that contains the call.
+Reading the place later in the same statement as the call is refused. In later statements it has its
+declared type, until you test it again.
 
 > Why: If the place kept its narrower type after such a call, a program that checks could read a value of
 > the wrong type.
 
+### <a id="n5-1a"></a>**N5.1a** Calls to a function from outside the module
+
+A module can be handed a function it cannot see: as an argument, inside a list
+or record it shares, or as a method of a type it does not know. Calling one ends what a test showed
+about anything other modules could change.
+
+```vl
+// file: lib.vl
+let v: i32 | null = 1
+export function clear() { v = null }
+export function get(f: () => void): i32 {
+  if v != null {
+    f() // may call clear
+    return v // refused: return: expected i32, got i32 | null
+  }
+  return 0
+}
+// file: main.vl
+import { clear, get } from "./lib"
+
+print(get(() => { clear() }))
+```
+
+To keep the value, give it a name before the call:
+
+```vl
+// file: lib.vl
+let v: i32 | null = 1
+export function clear() { v = null }
+export function get(f: () => void): i32 {
+  if v != null {
+    const now = v
+    f()
+    return now
+  }
+  return 0
+}
+// file: main.vl
+import { clear, get } from "./lib"
+
+print(get(() => { clear() })) // prints 1
+```
+
+Other modules could change:
+- a `let` of the module that is exported, or that a function other modules can reach writes;
+- a parameter or a local `let` that a closure writes, once that closure has been handed on;
+- what a record, list or map holds, unless no other module can reach it. This includes what `is` or a
+  length test showed.
+
+Any other test of a parameter, a `const` or a local `let` itself keeps holding, such as `p != null`. So
+does `c.kind == "m"` where that record's `kind` can hold nothing else.
+
+The same holds when the module calls its own function, and that one calls the function handed in. A
+function that a module imports by name is not such a function: its own module
+says what it changes and whether it runs functions it was handed.
+
+> Why: A module checks the same whoever imports it, and an error is in the module that has to change
+> ([modules.md §M7.1](modules.md#m7-1)).
+
+> Status: partial: such a call ends a test only where some module of the program hands in a function that writes the place.
+
 ### <a id="n5-2"></a>**N5.2** Writes inside a loop
 
-If a loop writes a place, a test from before the loop does not hold inside it. A read near the start of
-the body runs again after the write, so it is refused.
+If a write in a loop may undo what a test before the loop showed, the test does not hold inside the
+loop. A read near the start of the body runs again after the write, so it is refused.
 
 ```vl
 function f(x: i32 | null): i32 {
@@ -754,12 +818,12 @@ function f(x: i32 | null): i32 {
 }
 ```
 
-This applies when the write may undo what the test showed. A test inside the loop narrows in each round.
+A test inside the loop narrows in each round.
 
 ### <a id="n5-3"></a>**N5.3** Inside a closure
 
-A function written inside another, and only called by its name there, can rely on what was known
-where it was written.
+A function that is only used by its name, in the place where it was written, can rely on what was
+known there.
 
 ```vl
 type O = { v: i32 | null }
