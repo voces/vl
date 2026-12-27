@@ -70,9 +70,9 @@ import { BOX_LOOK, Code } from "./code"
 import { max, min } from "std:math"
 import { Instance, Module, isStd } from "./record"
 import { membersOf, shapeOf, showType } from "./shapes"
-import { F32, F64, UNKNOWN, intText, typeAt } from "./table"
+import { F32, F64, TypeNode, UNKNOWN, intText, typeAt } from "./table"
 import { reachedFrom } from "./place"
-import { Run, isNum, numberOf } from "./values"
+import { Run, isNum } from "./values"
 import { nodeAt } from "./tree"
 
 // The steps that a getter may cost, and where the count stops.
@@ -368,6 +368,11 @@ function within(c: Code, body: i32[]): i32[] {
 function valueSteps(j: Judge, s: Sum, c: Code, r: Rhs, node: i32): i32 {
   if r is RCall { return callSteps(j, s, c, r, node) }
   if r is RStrOp { return textSteps(j, s, c, r, node) }
+  if r is RRawOp && r.rwHeap == BOX_LOOK {
+    const looks = lookSteps(j, c, r.rwArgs[0], r.rwImm)
+    if looks < 0 { breach(s, calls(node), FEW_CALLS, node) }
+    return max(looks, 0)
+  }
   if r is RValEq {
     comparison(j, s, c, [r.veL, r.veR], node)
   } else if r is RPrimOp {
@@ -430,9 +435,7 @@ function valueSteps(j: Judge, s: Sum, c: Code, r: Rhs, node: i32): i32 {
       || r is RMemAccess && r.mmArgs.length == 1
       || r is RAtomic && r.amArgs.length == 1 && r.amResPrim != ""
       || r is RSimd && r.sdResPrim != ""
-      || r is RRawOp
-      && r.rwHeap == BOX_LOOK
-      && isNumeric(j, c, r.rwArgs[0])
+      || r is RRawOp && r.rwOp == "ref.is_null"
     if !plain { breach(s, calls(node), FEW_CALLS, node) }
   }
   return 0
@@ -455,9 +458,25 @@ function isFloat(c: Code, o: Opnd): boolean {
   return t == F64 || t == F32
 }
 
-// Whether `o` is of one number type, or of literals of one: a look at which it is compares numbers.
-function isNumeric(j: Judge, c: Code, o: Opnd): boolean {
-  return o is OVar && numberOf(j.run.ts, c.vars[o.ov].ty) >= 0
+// The steps of a look at whether `o` is an `x`, or -1 where it reads into a record, a list or a map. One of a
+// few texts is told by its length and a few units, and any `string` is compared with each text asked for, which costs
+// that text's length.
+function lookSteps(j: Judge, c: Code, o: Opnd, x: i32): i32 {
+  if !(o is OVar) { return -1 }
+  const ts = j.run.ts
+  const own = membersOf(ts, shapeOf(ts, c.vars[o.ov].ty)).map(
+    (m) => typeAt(ts, m),
+  )
+  const asked = membersOf(ts, shapeOf(ts, x)).map((m) => typeAt(ts, m))
+  const isFlat = (n: TypeNode) => n.form == "prim" || n.form.endsWith("Lit")
+  if !own.every(isFlat) || !asked.every(isFlat) { return -1 }
+  let steps = 0
+  if own.some((n) => n.form == "prim" && n.name == "string") {
+    for n in asked {
+      if n.form == "strLit" { steps += n.name.length }
+    }
+  }
+  return steps
 }
 
 // A comparison of `args` by what they hold.
@@ -486,6 +505,8 @@ function textSteps(j: Judge, s: Sum, c: Code, r: RStrOp, node: i32): i32 {
         if o is OStr { return o.osText.length }
       }
     }
+    const most = if op == "eq" { longestOf(j, c, r.soArgs) } else { -1 }
+    if most >= 0 { return most }
     comparison(j, s, c, r.soArgs, node)
     return 0
   }
@@ -501,6 +522,24 @@ function textSteps(j: Judge, s: Sum, c: Code, r: RStrOp, node: i32): i32 {
     node,
   )
   return 0
+}
+
+// The length of the longest text that one of `args`, a value of a few fixed texts, may be, or -1 where each may be any
+// text. A comparison looks no further.
+function longestOf(j: Judge, c: Code, args: Opnd[]): i32 {
+  const ts = j.run.ts
+  let least = -1
+  for o in args {
+    if !(o is OVar) { continue }
+    const all = membersOf(ts, shapeOf(ts, c.vars[o.ov].ty)).map(
+      (m) => typeAt(ts, m),
+    )
+    if all.some((n) => n.form != "strLit") { continue }
+    let most = 0
+    for n in all { most = max(most, n.name.length) }
+    least = if least < 0 { most } else { min(least, most) }
+  }
+  return least
 }
 
 function callSteps(j: Judge, s: Sum, c: Code, r: RCall, node: i32): i32 {
