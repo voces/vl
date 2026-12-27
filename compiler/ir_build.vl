@@ -739,7 +739,7 @@ import {
   stmtWritesNothing,
   strAccRowsAre,
   strCatPartsOf,
-  strFromBytesCallNamed,
+  strIntrCallNamed,
   strLitTakesAtom,
   strToAtomArmOf,
   strToAtomTexts,
@@ -9196,8 +9196,9 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
     return logCallRhs(b, c, ix)
   }
   if hostCallNamed(c, ibFnIx) { return hostCallRhs(b, c, cf, ix) }
-  if d < 0 && strFromBytesCallNamed(c, ibFnIx) {
-    return strFromBytesRhs(b, c, ix)
+  if d < 0 && strIntrCallNamed(c, ibFnIx) {
+    if cf.identName == "__str_from_bytes__" { return strFromBytesRhs(b, c, ix) }
+    return strOpRhs(b, "indexfrom", c.callArgs, 2, ix)
   }
   if d < 0 && trapCallNamed(c, ibFnIx) && tplStrHoleOf(c, ibFnIx) < 0 {
     return trapCallRhs(b, c, ix)
@@ -11755,21 +11756,27 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     return nonBuiltinMethodRhs(b, c, m, ix)
   }
   // The receiver is a string, a needle a string, and every other argument an i32.
-  const needle = op == "indexof" || op == "includes"
-  const argPrim = if needle { "str" } else { "i32" }
+  const strs = if op == "indexof" || op == "includes" { 2 } else { 1 }
+  const ixs = [m.memObj]
+  for a in c.callArgs { ixs.push(a) }
+  return strOpRhs(b, op, ixs, strs, ix)
+}
+
+// String operation `op` of call `ix` over operands `ixs`: the first `strs` strings, the rest i32s.
+function strOpRhs(b: i32[], op: StrOp, ixs: i32[], strs: i32, ix: i32): Rhs {
   const starts = [b.length]
-  const args: Opnd[] = [strPartAt(b, m.memObj)]
+  const read = [ixs[0]]
+  const args: Opnd[] = [strPartAt(b, ixs[0])]
   if ibMiss != "" { return missRhsKept() }
-  if (!stagedOperands(b, args, starts, [m.memObj], c.callArgs, needle)) {
+  if !stagedOperands(b, args, starts, read, ixs.slice(1, strs), true)
+    || !stagedOperands(b, args, starts, read, ixs.slice(strs, ixs.length), false) {
     return missRhs(ibMiss)
   }
-  let i = 0
-  while i < args.length {
-    const p = repPrim(irBOpRep(args[i]))
-    if p == null || (if i == 0 { p != "str" } else { p != argPrim }) {
+  for i in 0 until args.length {
+    const want = if i < strs { "str" } else { "i32" }
+    if repPrim(irBOpRep(args[i])) != want {
       return missRhs("method operand coercion")
     }
-    i = i + 1
   }
   const r: Rhs = {
     soOp: op,
