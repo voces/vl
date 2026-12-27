@@ -10,7 +10,14 @@ import { Asked } from "./asked"
 import { decDigitsOf } from "../strutil"
 import { startsWith } from "std:str"
 import { elementOf, join, settle, split } from "./joins"
-import { becomes, isGiven, madeBeside, metMade, numeralIn } from "./made"
+import {
+  becomes,
+  isGiven,
+  madeBeside,
+  metMade,
+  namedMade,
+  numeralIn,
+} from "./made"
 import { unquoted } from "./annotations"
 import { eachValue, isIdleTest, testArms } from "./idle"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
@@ -59,6 +66,7 @@ import {
 } from "./joints"
 import {
   asOwn,
+  asTyped,
   byNumber,
   eachNumber,
   isNull,
@@ -226,6 +234,7 @@ import {
   heard,
   held,
   heldAs,
+  heldBy,
   holdsTwins,
   inVariable,
   isAsked,
@@ -257,6 +266,7 @@ import {
   plain,
   puts,
   raise,
+  raiseNumber,
   raisedTo,
   readOf,
   replaced,
@@ -297,6 +307,7 @@ import { tested } from "./nonempty"
 import {
   asKnown,
   beforePart,
+  beginsAs,
   beginsWith,
   countWrite,
   findsNull,
@@ -342,9 +353,9 @@ import {
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
 import { funcOf, heldAt, listOf, openedType, slotType, varies } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
-import { isConcrete } from "./known_funcs"
+import { isConcrete, isGeneric } from "./known_funcs"
 import { holdsOther } from "./closed_params"
-import { calledLocal, lambdaHere, passedTo } from "./functions"
+import { calledLocal, lambdaHere, passedTo, usesTyped } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
 import {
@@ -464,7 +475,11 @@ function valued(w: Walk, node: i32, want: i32): Value {
         _ => finished(w, n, node)
       }
     }
-    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
+    LetDecl => {
+      fault(w, node, { q: "novalue" })
+      noValue()
+    }
+    ErrExpr | Param | TypeRef | BreakStmt | ContinueStmt | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
   }
 }
 
@@ -480,6 +495,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 
 function lambda(w: Walk, node: i32, want: i32): Value {
   // What the call says of the place holds in each round, also once the literal around it is made at a type.
+  usesTyped(w, node)
   const a = lambdaHere(w, node, w.sits[node] ?? want)
   return if a == null { noValue() } else { functionValue(w, a, node, null) }
 }
@@ -604,22 +620,128 @@ function keepsAs(w: Walk, t: i32, like: i32): boolean {
   })
 }
 
+// Whether expression `node` names the same function at every call of the one around it: which one a
+// parameter holds is its caller's own.
+export function namesGeneric(w: Walk, node: i32): boolean {
+  if lambdaAt(node) >= 0 { return true }
+  const n = nodeAt(bare(node))
+  if !(n is Ident) { return false }
+  const b = bindingOf(w, n.identName)
+  return b == null || b.func != null || b.generic
+}
+
+// The type that a `let` declared at `node` with none written has where `v` is its first value: what later uses raised
+// it to, or else the value's.
+export function typeBegun(w: Walk, node: i32, v: Value): i32 {
+  if v.ty == VOID { return NEVER }
+  const raised = w.i.raised[factAt(w, node)]
+  if raised == null { return v.ty }
+  return if isBorn(v) { raised } else { heldBy(w, raisedTo(w, node), v.ty) }
+}
+
+// Whether `v` is a literal, so that the uses of what holds it say its width.
+function isBorn(v: Value): boolean { return v.tree != null && !isRun(v.tree) }
+
+// Notes in `b`, a variable with no type written and of the type that `typeBegun` gives, what its first value `v`, of
+// node `at`, says of it.
+export function begins(w: Walk, b: Binding, v: Value, at: i32) {
+  const fact = factAt(w, b.node)
+  // One that may be null too has a union for its type, which no use makes wider.
+  const born = isBorn(v)
+  b.width = if born && isNum(shapeOf(w.ts, b.ty)) { fact } else { -1 }
+  b.wide = if born && b.ty == I64 && v.ty == I32 { fact } else { v.wide }
+  b.open = v.open
+  const r = v.read
+  b.from = if r == null { -1 } else { r.from }
+  b.brought = if r == null { -1 } else { r.brought }
+  b.generic = namesGeneric(w, at) && isGeneric(w, v.ty)
+  b.begins = v.ty
+  const m = v.made
+  if m != null { b.made = namedMade(w.ts, m) }
+}
+
+// Stores `v`, the value of `node`, in `b`, a `let` with neither a type nor a value that no walk has stored in yet
+// (S2.3). This store declares it, as `let x = v` would. A variable of the module that functions share has a type before
+// any of them runs: the store walked first says it for the next round, which judges the others by it.
+function firstStore(
+  w: Walk,
+  b: Binding,
+  v: Value,
+  node: i32,
+  used: boolean,
+): Value {
+  if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  if v.ty == VOID || isGone(v.ty) {
+    w.unset = w.unset.filter((u) => u != b.slot)
+    return noValue()
+  }
+  const was = v.ty
+  const shown = if asTyped(w, v, node) { was } else { -1 }
+  asOwn(w, v, node)
+  if b.cell != "" {
+    // Only a store of the module itself types it, wherever the functions stand that store in it too.
+    if w.i.decl >= 0 {
+      fault(w, node, { q: "typed late", name: b.name })
+      return noValue()
+    }
+    const h = keeperOf(w, b, b.node)
+    if canChange(w, h) && h.raised[factIn(w, h, b.node)] == null {
+      h.born = isBorn(v)
+      raise(w, h, b.node, if v.tree == null { v.ty } else { aloneType(v.tree) })
+    }
+    return noValue()
+  }
+  b.ty = typeBegun(w, b.node, v)
+  begins(w, b, v, node)
+  const place = w.b.code.vars[b.slot]
+  w.b.code.vars[b.slot] = { ty: b.ty, role: place.role, slot: place.slot }
+  const o = deliverTo(w, v, b.ty, node)
+  w.b.node = node
+  assign(w.b, b.slot, o)
+  replaced(w, v)
+  w.unset = w.unset.filter((u) => u != b.slot)
+  // It is an assignment, so it narrows a variable that another store makes wider (N4.1).
+  nowHolds(w, b, landsAs(w.ts, v, b.ty))
+  if shown >= 0 { beginsAs(w, b, shown) }
+  beginsWith(w, b, v, node, -1)
+  const now = knownOf(w, b)
+  return if now < 0 || !used { readOf(w, b, node) } else { readKnown(w, b, now, node) }
+}
+
+// Whether a store of `v` makes `b`, a `let` with neither a type nor a value, one that may be null too, from the
+// next round on.
+function addsNull(w: Walk, b: Binding, v: Value): boolean {
+  if !b.bare || isGone(v.ty) || v.ty == VOID { return false }
+  const isNull = shapeOf(w.ts, b.ty) == NULL
+  const getsNull = shapeOf(w.ts, v.ty) == NULL
+  if isNull && getsNull || !isNull && mayBeNull(w.ts, b.ty) { return false }
+  if !isNull && !getsNull && !mayBeNull(w.ts, v.ty) { return false }
+  const h = keeperOf(w, b, b.node)
+  if !canChange(w, h) { return false }
+  // What another store of this round said of it stays.
+  const now = h.raised[factIn(w, h, b.node)]
+  if isNull && now != null && now != NULL { return true }
+  const own = if !isNull { now ?? b.ty } else if v.tree == null { v.ty } else { aloneType(v.tree) }
+  raise(w, h, b.node, unionOf(w.ts, [own, NULL]))
+  return true
+}
+
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   if !b.written { asOwn(w, v, node) }
-  if b.untyped && !holdsStored(w, b, v, node) { return noValue() }
+  if addsNull(w, b, v) { return plain(b.ty, ovOf(-1)) }
   putsIn(w.opens, b.ty, v.ty, node)
   let o: Opnd = ovOf(-1)
   const h = keeperOf(w, b, b.width)
   if b.width >= 0 && canChange(w, h) {
     if shapeOf(w.ts, v.ty) == F64 && b.ty == F32 && v.tree == null {
       // An `f32` has been tried, and it stays an `f64`.
-      raise(w, h, b.width, F64)
+      raiseNumber(w, h, b.width, F64)
     } else if v.tree == null || !v.tree.float {
       if shapeOf(w.ts, v.ty) == I64 && b.ty != F64 && v.wide != b.width {
         h.narrow[b.width] = false
-        raise(w, h, b.width, I64)
+        raiseNumber(w, h, b.width, I64)
         // This round is walked again: what reads the variable from here on learns the type in it, and a chain of
         // variables doesn't take a round for each.
         if h === w.i && b.ty == I32 {
@@ -723,39 +845,6 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   beginsWith(w, b, v, node, -1)
   const now = knownOf(w, b)
   return if now < 0 || !used { readOf(w, b, node) } else { readKnown(w, b, now, node) }
-}
-
-// Gives `b`, a variable declared with neither a type nor a value, the type of the `v` that is stored first, and adds null
-// where another store brings that (S2.3). Whether it has a type in this round.
-function holdsStored(w: Walk, b: Binding, v: Value, node: i32): boolean {
-  const had = raisedTo(w, b.node)
-  if v.ty != VOID && !isGone(v.ty) {
-    const own = if v.tree == null { v.ty } else { aloneType(v.tree) }
-    const isNull = shapeOf(w.ts, own) == NULL
-    if isOpen(w.opens, own) {
-      unbuilt(
-        w,
-        node,
-        "a new list, map or set in a variable with no type, before a use says what it holds",
-      )
-    } else if had == null {
-      raise(w, w.i, b.node, own)
-    } else if isNull && !mayBeNull(w.ts, had)
-      || !isNull && shapeOf(w.ts, had) == NULL {
-      raise(w, w.i, b.node, unionOf(w.ts, [had, own]))
-    }
-    // What a literal gave its type a later store may widen.
-    if b.writes == 0
-      && v.tree != null
-      && !isRun(v.tree)
-      && isNum(shapeOf(w.ts, b.ty)) {
-      b.width = factAt(w, b.node)
-    }
-  }
-  if b.ty != NEVER { return true }
-  b.writes += 1
-  w.unset = w.unset.filter((u) => u != b.slot)
-  return false
 }
 
 // The type that variable `b` is declared at, as its slot holds it, where its first value gave it a narrower one
@@ -902,19 +991,18 @@ function assignment(
   if isFinished(w, b, at) { return noValue() }
   // Its first value may have given it a narrower type than the written one.
   const to = if b.written { writtenOf(w, b) } else { -1 }
-  // One that nothing gave a type yet takes the one of the value.
-  const isFirst = b.untyped && b.ty == NEVER
   const own = expr(
     w,
     n.binRight,
-    if isFirst { -1 } else if to < 0 { b.ty } else { to },
+    if b.bare && b.ty == NEVER { -1 } else if to < 0 { b.ty } else { to },
   )
   if b.fixed {
     fault(w, node, { q: "const", name: t.identName })
     return noValue()
   }
-  if b.ty == NEVER && !isFirst || own.ty == NEVER { return noValue() }
-  const right = if isFirst { own } else { rightSide(w, own, b.ty, n.binRight, used) }
+  if b.bare && b.ty == NEVER { return firstStore(w, b, own, n.binRight, used) }
+  if b.ty == NEVER || own.ty == NEVER { return noValue() }
+  const right = rightSide(w, own, b.ty, n.binRight, used)
   const stored = store(w, b, right, n.binRight, used)
   return if used { assignedValue(w, right, stored, n.binRight) } else { stored }
 }

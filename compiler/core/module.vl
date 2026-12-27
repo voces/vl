@@ -662,11 +662,16 @@ function declared(run: Run, s: Source): Module {
       m.exports[name] = { local: name, key: m.key, name }
     }
   }
-  // Which functions of one name are public is not known where only some are.
+  // Of several functions of one name, those that say so are public (M1.1).
   for name, all in m.shared {
-    const own = all.filter((x) => x.key == m.key).length
-    const open = s.exports.filter((x) => x.key == m.key && x.name == name)
-    if open.length < own && name[0] != '.' { m.exports.delete(name) }
+    const own = all.filter((x) => x.key == m.key)
+    if own.length == 0 || name[0] == '.' { continue }
+    const open = own.filter((x) => isShown(m, x))
+    if open.length == 0 {
+      m.exports.delete(name)
+    } else if open.length < own.length {
+      m.exports[name] = if open.length == 1 { open[0] } else { { local: name, key: m.key, name } }
+    }
   }
   noteDigests(m)
   for name, d in m.names.decls {
@@ -722,14 +727,17 @@ function checkImports(run: Run, m: Module, s: Source) {
         || home.tops.has(x.name)
         || home.hosts.has(x.name)
         || home.names.decls.has(x.name)
-        || n < s.imports.length
-        && home.exports.has(x.name)
-        && namedBy(run, x).length > 1
+        || n < s.imports.length && namedBy(run, x)[0].name != x.name
       if found { continue }
+      const own = namedBy(run, x)
+      if n >= s.imports.length && own.length == 1 && own[0].name != x.name {
+        m.exports[x.local] = own[0]
+        continue
+      }
       const at = importOf(m, x.local)
       m.faults.push(
         {
-          asked: { q: "unbuilt", name: "a name that several functions of a module share" },
+          asked: { q: "passes several", name: x.local },
           at: { node: if at.node < 0 { m.root } else { at.node }, tok: at.tok },
         },
       )
@@ -744,6 +752,8 @@ function checkImports(run: Run, m: Module, s: Source) {
       if own.length > 1 {
         m.shared[x.local] = own
         m.imports.delete(x.local)
+      } else {
+        m.imports[x.local] = own[0]
       }
       continue
     }
@@ -782,11 +792,12 @@ function isReserved(name: string): boolean {
   return reservedSpellingRefusal(name) != ""
 }
 
-// What import `x` brings: the several functions that its module declares by the name, or `x` alone.
+// What import `x` brings: the public ones of the several functions that its module declares by the name, or `x`
+// alone.
 function namedBy(run: Run, x: Import): Import[] {
   const home = run.modules[x.key]
   const all = if home == null { null } else { home.shared[x.name] }
-  const own = if all == null { [] } else { all.filter((y) => y.key == x.key) }
+  const own = if home == null || all == null { [] } else { all.filter((y) => y.key == x.key && isShown(home, y)) }
   if own.length == 0 { return [x] }
   return own.map((y) => ({ local: x.local, key: y.key, name: y.name }))
 }

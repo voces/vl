@@ -29,9 +29,8 @@ import {
 } from "./effects"
 import { Drop, Instance, isStd } from "./record"
 import { close, open } from "./saved_code"
-import { asksType } from "./kinds"
-import { choosesTypes, reachedFrom } from "./place"
-import { VOID } from "./table"
+import { hasPart } from "./shapes"
+import { UNKNOWN, VOID } from "./table"
 import { Run, bare } from "./values"
 import { nodeAt } from "./tree"
 
@@ -88,7 +87,7 @@ function givesOnly(u: Unused, code: Code, d: Drop): boolean {
   // Its own part is enough to tell for most.
   if does(effectOf(u.fx, code, ids, d.vars)) { return false }
   const keys = calledBy(code, ids)
-  if anyRefusing(u.run, keys) || anyLoud(u, keys) { return false }
+  if anyLoud(u, keys) { return false }
   ensure(u.fx, keys)
   return !does(effectOf(u.fx, code, ids, d.vars))
 }
@@ -150,20 +149,6 @@ function anyLoud(u: Unused, from: string[]): boolean {
   return false
 }
 
-// Whether a call of one of the functions `from` may be there to be refused: its caller chooses a type of it, and
-// the function, or one that it leads to, does something by a type. What the arms for other types lead to isn't
-// known, so any such `match` counts.
-function anyRefusing(run: Run, from: string[]): boolean {
-  return from.some((key) => {
-    const k = run.all.byKey[key]
-    if k == null { return false }
-    const i = run.all.list[k]
-    return !isStd(i.home)
-      && choosesTypes(i)
-      && reachedFrom(run, [i]).some((j) => j.decl >= 0 && asksType(j.decl))
-  })
-}
-
 // Whether the code of function `key` writes a variable of a module, stops by a trap that is written there, or
 // isn't known here.
 function isLoud(u: Unused, key: string): boolean {
@@ -183,6 +168,7 @@ function isLoud(u: Unused, key: string): boolean {
 }
 
 function isLoudItself(u: Unused, i: Instance): boolean {
+  if takesUnknown(u.run, i) { return true }
   // What std keeps for itself is asked about, or a change to it would not be seen.
   for g in i.code.globals {
     if isOwnOfStd(g.key) && !u.fx.asked.has(g.key) { askAbout(u.fx, g.key) }
@@ -190,4 +176,13 @@ function isLoudItself(u: Unused, i: Instance): boolean {
   // A stop in std is there for a wrong argument, as that of an index is.
   const lenient = isStd(i.home) && i.home.key != "std:test"
   return i.code.stmts.some((n) => n is SGlobalSet || !lenient && writes(n))
+}
+
+// Whether a caller chooses a type that `i` is walked at and that walk has no answer for: any type may come, and the
+// code that runs for it isn't known. A value has such a type only by a parameter, a type parameter or a name around.
+function takesUnknown(run: Run, i: Instance): boolean {
+  const isUnknown = (t: i32) => hasPart(run.ts, t, [UNKNOWN])
+  return i.params.some(isUnknown)
+    || i.args.some(isUnknown)
+    || i.around.some((b) => isUnknown(b.ty))
 }
