@@ -139,7 +139,8 @@ number (`dispatch.vl`). That function is laid out before its callers and after t
 (`stood`): an instance of its own (`Instance.stands`) takes the arguments at `F`'s types, calls the
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
 fault in it is reported where the function was handed over (`place.vl`). A lambda written at such a place gives
-the result of `F`, as if that were written on it (`functions.vl:lambdaHere`), and one known at `F` may go on to a type
+the result of `F`, as if that were written on it
+(`functions.vl:lambdaHere`), and one known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
@@ -169,6 +170,12 @@ give the part its type, and the next round asks for the maker at that type. A va
 round before takes the new one in its place (`opens.vl:withoutPast`). Only the instance that made the call may give the part
 a type, and a call in the maker's own body of a function that names the part is refused, as nothing outside says what it is.
 A call in a function that is on the way to itself has a nameless part, or each turn would ask for another instance.
+
+**A place whose type gives `never`** ([S8.2](../../spec/statements.md#s8-2)) takes a lambda each path of which ends.
+Where the result of a body is `never`, `stmts.vl:giveBack` refuses a `return` that comes back and `stmts.vl:functionBody` an
+end that is reached. A function that has no such result itself is refused where it would stand at the type
+(`stands.vl:callThrough`), except as under Gaps. Where a call's type parameter is in the parameter's type, a lambda that
+is the argument takes the parts that are known (`functions.vl:lambdaHere`), and any other argument none.
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -251,8 +258,13 @@ A call of a `let` gives nothing where a function that the `let` began with (`Bin
 of the later one is refused (`sets.vl:refuseVoid`).
 
 **A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
-the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
-arguments.
+the machine's on numbers, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types
+of its arguments. A `__name__` that std is written on has a row in one table (`machine_sigs.vl:floorSigOf`): the types that
+it takes and gives, and the fewest arguments that it needs. A call by name and one of the value both read their types there and
+build the same code (`floor.vl:floorCall`), the second from values that are walked already (`machine.vl:Given`). A value
+takes neither an offset nor a lane, which are parts of the instruction, so one with a lane can only be called, as can
+`__array_new_default__`, whose element type its value could not say (`machine_sigs.vl:onlyCalled`). `__trap__`, whose reason
+may be left out, also goes to `() => never`. A call of one of several functions doesn't see the type that its result goes to.
 
 **A function that wraps the one before it**, as in `const prev = act; act = () => prev() + m()` in a loop, would capture
 one more of its own at each round of the walk. From the fourth on it knows what it captures by the written type of those
@@ -267,6 +279,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function stored one way and called another: every function value has the one storage.
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
+- A function of the machine that takes or gives one type by its name and another as a value.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A value given to one call of a function in an export's list, read by another call as its own type.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
@@ -294,6 +307,15 @@ Each of these is refused by name.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
+- Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
+  body gives what a call that never comes back gives, `const h = () => panic("x")`.
+- A lambda inside a new list or record, a rest argument or an arm of `if`, where the type has a type parameter of the
+  call: it takes none of the known parts, so a literal result or a block that never ends is refused. The place has to
+  reach the lambda inside, with the parts that are not known yet left out.
+- A lambda whose block only ends in calls that never come back, where the type gives a value,
+  `const h: () => string = () => { panic("a") }`: it counts as one that gives nothing.
+- Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
+  `const h: () => T = () => { if c { return x } }`. Its place gives the result that `T` stands for in that call.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
