@@ -22,7 +22,7 @@ Its numbers are measured on 2026-12-27.
 | refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
-| a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
+| a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
 shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
@@ -52,12 +52,12 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: every test passes but 11, which are marked as gaps of the new core (`newCoreLacks` in
+- `tests/node`: every test passes but 3, which are marked as gaps of the new core (`newCoreLacks` in
   `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
-  - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
-  - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
-  - the hover of a name in an arm that no value reaches, in 2 tests;
-  - the errors about undeclared names that follow a broken declaration.
+  - chains of 10,000 `else if`s or arms of a `match`, which overflow V8's stack, in 3 tests. Chains of 1,500 links work,
+    500 for an `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
+    `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
+    the links is nested too.
 - Two tests hook into today's checker and emitter and are skipped on the new core. They go with today's core.
 - `tests/vl-scripts`: the examples above, the `// life:` marks of the new exports, two tests of today's emitter, and
   `fromCodePoints` missing from what every file may call (M5.3).

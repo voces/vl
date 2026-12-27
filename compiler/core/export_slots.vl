@@ -2,15 +2,15 @@
 // an export hands out holds, beside the functions its own module puts there, any function of their written type.
 
 import { every, find, mapIndexed, some } from "std:array"
-import { AskedFit } from "./asked"
+import { Asked } from "./asked"
 import { Instance, Module, OpenType } from "./record"
 import { given, withPart } from "./opens"
 import {
   anyOf,
   functionsIn,
+  givenOf,
   holdsAnyValue,
   holdsFunc,
-  isAny,
   isKnown,
 } from "./fits"
 import { isGeneric } from "./known_funcs"
@@ -21,7 +21,7 @@ import { Layouts, brokenBy, valuesOf } from "./storage"
 import { NEVER, VOID, sortOf, typeAt } from "./table"
 import { answerOf, functionOf } from "./tops"
 import { funcOf, slotType } from "./types"
-import { Run, Walk, isLent, newWalk } from "./values"
+import { KEPT_ANY, Run, Walk, hidesGiven, isLent, newWalk } from "./values"
 
 // What the walk over the exports of a module has met: the types, the functions, and the types of the slots that
 // can be written, and the types of the functions that are values.
@@ -232,12 +232,15 @@ function anyAt(w: Walk, all: i32[]): i32 {
       (p, i) => if p < 0 { anyOf(w.ts, i) } else { p },
     )
     const plain = params.map((_p) => false)
-    const own = resultAt(w, k, funcOf(w.ts, params, plain, VOID))
-    if own < 0
-      || own == NEVER
-      || !isAny(w.ts, own) && holdsAnyValue(w.ts, own) {
-      return -1
-    }
+    const gives = resultAt(w, k, funcOf(w.ts, params, plain, VOID))
+    if gives < 0 || gives == NEVER { return -1 }
+    const back = params
+      .mapIndexed(
+        (_p, i) => s.params[i] < 0 && same(w.ts, gives, givenOf(w.ts, i)),
+      )
+      .indexOf(true)
+    if back < 0 && holdsAnyValue(w.ts, gives) { return -1 }
+    const own = if back < 0 { gives } else { params[back] }
     const f = funcOf(
       w.ts,
       params,
@@ -252,7 +255,7 @@ function anyAt(w: Walk, all: i32[]): i32 {
 
 // Why a slot of type `to`, which only a module below has, takes no function of type `from`, or null where it is no
 // such slot or that is not known.
-export function refusedBelow(w: Walk, from: i32, to: i32): AskedFit | null {
+export function refusedBelow(w: Walk, from: i32, to: i32): Asked | null {
   const f = functionsIn(w.ts, to).find((t) => !isKnown(w.ts, t))
   const generic = isGeneric(w, to)
   if f == null && !generic { return null }
@@ -264,6 +267,10 @@ export function refusedBelow(w: Walk, from: i32, to: i32): AskedFit | null {
     return null
   }
   if generic { return { q: "closed slot", to, from, name: "" } }
-  if f == null || lackedAt(w, from, f) != "" { return null }
+  if f == null { return null }
+  if hidesGiven(w, from, typeAt(w.ts, structure(w.ts, f))) {
+    return { q: "unbuilt", name: KEPT_ANY }
+  }
+  if lackedAt(w, from, f) != "" { return null }
   return { q: "expected", to: f, from, name: "" }
 }

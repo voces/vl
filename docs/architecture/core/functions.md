@@ -219,7 +219,7 @@ another is refused.
 of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
 `export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
 `q.name`, has a fault there, and the slot keeps to its own functions.
-So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`).
+So does one that an exported function uses from around it, which knows its own functions (`export_slots.vl:isCaptured`).
 
 A call of a function that another module put there finds one version of it, whatever is given
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
@@ -229,8 +229,15 @@ Where the written type `(i32) => i32` is, such a function fits as `T` takes the 
 (`fits.vl:funcs`), and the same call stands between the two (`stands.vl:relayed`).
 
 Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
-(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`). So is a variable around the function that keeps a `T`, since the
-next call may give another type (`Opens.keeps`, `values.vl:raise`).
+(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
+Inside such a function `q` is a `G`, the type of what one call was given (`fits.vl:givenOf`), stored as a `T` is.
+`stands.vl:standingBody` turns the one into the other. So only a type that names `G` may hold a value of the call, as a
+function that captured one does (`fits.vl:mayHoldGiven`). `F` names only `T`, and `pages[0]` can be stored anywhere.
+A `G` stays in its call, as the next may give another type: no variable, list or map around the function takes one
+(`opens.vl:rise`, `values.vl:raise`), and neither does a type that names `T` (`values.vl:hidesGiven`). A test for a type
+that names `G` is refused too (`tests.vl:untold`), since a record may have a field that another call left there.
+Beside `null` or another type it stays the reference it is (`unions.vl:restored`). A call by name of a lambda in the slot
+opens the `T` of its signature (`calls.vl:atCall`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
@@ -277,6 +284,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function of the machine that takes or gives one type by its name and another as a value.
 - A lambda in an argument that is one function in one round and another in the next.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
+- A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
 ## How it is checked
@@ -295,6 +303,12 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
 - A function put into such a list that tests what it is given or keeps it.
+- A function that captured what a call was given, put where the type is `F` or into something around the function, though
+  it never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
+- A lambda from such a slot for a parameter `(a: A) => A` of a generic function: `A` is the `T` of its signature there.
+- Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
+  the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
+  the storage of a `G`, it is yes, and a read of the field can trap.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.

@@ -1,6 +1,7 @@
 // Functions that an importer puts into the lists, maps and records of an export
 // (`compiler/core/export_slots.vl`).
 
+import { find } from "std:array"
 import { expect, it } from "std:test"
 import { Text, use } from "../../support/core_program"
 import { compiledAll, printsAll } from "../../support/core_programs"
@@ -254,7 +255,7 @@ it("refuses by name one that keeps what it is given", () => {
       ],
     ),
   ).toEqual(
-    why + "; `last`: expected null, got T",
+    why,
   )
   expect(
     toAny(
@@ -265,8 +266,220 @@ it("refuses by name one that keeps what it is given", () => {
       ],
     ),
   ).toEqual(
-    why + "; push: expected nothing, got T",
+    why,
   )
+})
+
+it("stores such a function in a record, a list, a map and a variable", () => {
+  expect(
+    toAny(
+      [
+        "export const app = { handlers: [pages[0]], one: pages[0] }",
+        "print(app.handlers[0](7))",
+        "const all = []",
+        "const named = Map()",
+        "let last = null",
+        "function store() {",
+        "  all.push(pages[0])",
+        "  named[\"a\"] = pages[0]",
+        "  last = pages[0]",
+        "}",
+        "store()",
+        "print(all[0](\"t\"))",
+        "for _k, f in named { print(f(2.5)) }",
+        "if last != null { print(last(true)) }",
+        "app.one = (q) => { print(\"mine\")",
+        "  return q }",
+        "print(app.one(3))",
+      ],
+    ),
+  ).toEqual(
+    "7 t 2.5 true mine 3",
+  )
+})
+
+it("calls a function put beside a stored one at the types of the call", () => {
+  expect(
+    toAny(
+      [
+        "const all = [pages[0]]",
+        "all.push((q) => { print(\"mine\")",
+        "  return q })",
+        "print(all[1](\"a\"))",
+        "print(all[1](2))",
+        "print(all[0](true))",
+      ],
+    ),
+  ).toEqual(
+    "mine a mine 2 true",
+  )
+})
+
+it("refuses a function that hides what another was given", () => {
+  const why = "not built yet: a function that keeps what it is given, in a list of functions with no parameter types"
+  const bodies = [
+    ["pages.push((z) => q)"],
+    ["const g = (z) => q", "pages[0] = g"],
+    ["const box = { v: q }", "pages.push((z) => box.v)"],
+    ["pages.push(held(q))"],
+    ["const g: (typeof q) => typeof q = (z) => q", "pages.push(g)"],
+  ]
+  for b in bodies {
+    const body = b.concat(["return q }"])
+    expect(
+      toAny(
+        ["function held(a) { return (z) => a }", "pages.push((q) => {"]
+          .concat(body.slice(0, body.length - 1))
+          .concat(["return q })", "print(pages[1](5))"]),
+      ),
+    ).toEqual(
+      why,
+    )
+    expect(
+      toAny(
+        ["function held(a) { return (z) => a }", "function named(q) {"]
+          .concat(body)
+          .concat(["pages.push(named)", "print(pages[1](5))"]),
+      ),
+    ).toEqual(
+      why,
+    )
+  }
+})
+
+it("takes one that gives a helper a function around what it is given", () => {
+  expect(
+    toAny(
+      [
+        "function at<A>(l: A[], is_: (a: A) => boolean): A {",
+        "  for x in l { if is_(x) { return x } }",
+        "  return l[0]",
+        "}",
+        "function fold<A>(l: i32[], f: (a: A, b: i32) => A, a: A): A {",
+        "  let r = a",
+        "  for x in l { r = f(r, x) }",
+        "  return r",
+        "}",
+        "function each<A>(l: A[], f: (a: A) => void) { for x in l { f(x) } }",
+        "function ask<A>(f: () => A): A { return f() }",
+        "pages.push((q) => { const l = [q, q]",
+        "  return at(l, (x) => l.length > 1) })",
+        "pages.push((q) => fold([1, 2], (a, z) => q, q))",
+        "pages.push((q) => { const out = []",
+        "  each([q, q], (z) => { out.push(z) })",
+        "  return out[1] })",
+        "pages.push((q) => ask(() => q))",
+        "for p in pages { print(p(5)) }",
+        "for p in pages { print(p(\"s\")) }",
+      ],
+    ),
+  ).toEqual(
+    "5 5 5 5 5 s s s s s",
+  )
+})
+
+it("refuses a test that would find what another call was given", () => {
+  const why = "not built yet: a test of a value that a list of functions with no parameter types takes"
+  const lines = [
+    "type H = { n: i32 }",
+    "const all: H[] = []",
+    "pages.push((q) => { const w = { n: 1, v: q }",
+    "  all.push(w)",
+    "  const r = all[0]",
+  ]
+  const tests = [
+    "  if r is { n: i32, v: typeof q } { return r.v }\n  return q })",
+    "  return match r { { n: i32, v: typeof q } => r.v, _ => q } })",
+  ]
+  for t in tests {
+    expect(
+      toAny(lines.concat([t, "print(pages[1](5))", "print(pages[1](\"s\"))"])),
+    ).toEqual(
+      why,
+    )
+  }
+})
+
+it("calls a stored one from a function put into the slot in a call", () => {
+  expect(
+    toAny(
+      [
+        "function go() { const f = pages[0]",
+        "  pages.push((z) => f(z)) }",
+        "go()",
+        "print(pages[1](\"z\"))",
+        "print(pages[1](5))",
+      ],
+    ),
+  ).toEqual(
+    "z 5",
+  )
+})
+
+it("refuses one that hides a value whichever module is walked first", () => {
+  const texts = (order: string[]): Text[] => {
+    const all: Text[] = [
+      {
+        key: "lib",
+        src: "export const two = [(q, r) => q]",
+        uses: [],
+      },
+      {
+        key: "mid",
+        src: [
+          "export function box(q) { const r: { f: (typeof q) => typeof q } = { f: (z) => q }",
+          "  return r }",
+          "two.push((q, r) => box(q).f(q))",
+        ].join(
+          "\n",
+        ),
+        uses: [use("two", "lib")],
+      },
+      {
+        key: "one",
+        src: "export const pages = [(q) => q]",
+        uses: [],
+      },
+      {
+        key: "main",
+        src: [
+          "const all = []",
+          "two.push((q, r) => { all.push(box(q))",
+          "  return all[0].f(q) })",
+          "print(two[2](5, 6))",
+          "print(two[2](\"s\", 6))",
+          "print(pages[0](1))",
+        ].join(
+          "\n",
+        ),
+        uses: [
+          use("two", "lib"),
+          use("box", "mid"),
+          use("pages", "one"),
+        ],
+      },
+    ]
+    return order.map((k) => all.find((t) => t.key == k) ?? all[0])
+  }
+  const said = wrongIn(texts(["lib", "mid", "one", "main"]))
+  expect(said != "").toEqual(true)
+  expect(wrongIn(texts(["one", "lib", "mid", "main"]))).toEqual(said)
+})
+
+it("refuses a list that holds a list of what is given", () => {
+  const all = both(
+    ["export const pages = [(q) => q]"],
+    [
+      "const all = []",
+      "pages.push((q) => { const l = []",
+      "  l.push(q)",
+      "  all.push(l)",
+      "  return all[0][0] })",
+      "print(pages[1](5))",
+    ],
+    ["pages"],
+  )
+  expect(wrongIn(all) != "").toEqual(true)
 })
 
 it(
@@ -806,5 +1019,29 @@ it("keeps a list that an exported function uses to its own functions", () => {
   )
   expect(wrongIn(both(low, ["hidden.get().push((n) => n)"], ["hidden"]))).toEqual(
     "cannot write a lambda into a container an export holds: an export's type comes from its own module, where that slot holds 'same' — write the type of the functions there in the module that exports it",
+  )
+})
+
+it("keeps what a call was given beside null or another value", () => {
+  const app = [
+    "pages.push((q) => {",
+    "  const l = [q, null]",
+    "  const v = l.pop()",
+    "  let last = null",
+    "  last = if pages.length > 5 { \"s\" } else { q }",
+    "  const again = last",
+    "  return q",
+    "})",
+    "print(pages[1](5))",
+    "print(pages[1](\"s\"))",
+    "print(pages[1]([7])[0])",
+  ]
+  expect(
+    printsAll(
+      "export-any-beside-null",
+      both(["export const pages = [(q) => q]"], app, ["pages"]),
+    ),
+  ).toEqual(
+    "5 s 7",
   )
 })
