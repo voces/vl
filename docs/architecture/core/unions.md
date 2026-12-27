@@ -160,9 +160,9 @@ A generic is refused at the call that makes the union, also where that is the ty
 The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok: false, id: "" }` have an `Id`
 each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it, and `meetsNew` refuses
 that for each part that `Made.parts` says comes from elsewhere: a name, a variable, a call, or a choice or a shift that
-has one of these in it. `values.vl:isWritten` is what everything asks: a sum of constants (`four + 1`) is written out,
-and `four` is not. Whatever makes a type of
-two new values, or makes one at the type of a place, asks both.
+has one of these in it. A sum of constants (`four + 1`) is written out, and `four` is not (`values.vl:isWritten`). Code
+that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
+of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
@@ -170,9 +170,9 @@ member with no type parameter takes the values that it can, and what is left bin
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
 types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
-would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)). Beside a `new` type a number counts by its
-value, with a name or without, and a text only written out. `is` tells a `new` type from its literals, so there the two
-differ.
+would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A `new`
+type's value is compared as what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name
+(`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M` with `i32`.
 
 ## Prevents by construction
 
@@ -246,7 +246,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   `break { v: 4 }` and then `break { v: m }` is refused.
 - A new record that met null or a record of other fields has a type, so a constant in it is refused beside a `new` type:
   the results `null`, `{ v: 4 }` and `{ v: m }`.
-- `match` takes no literal pattern for a `new` type.
+- `match` takes no literal pattern for a `new` type, and `w is 7` is false for a `w` of type `new (i32 | string)` that is
+  equal to 7, though a value that fits a type passes its test ([T3.4](../../spec/types.md#t3-4)).
+- A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there,
+  so it is refused. A choice of numbers runs.
 - Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list
   takes its constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
