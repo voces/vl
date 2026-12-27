@@ -272,6 +272,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - Numbers of two types are refused as the elements of two lists, also where one type is nominal, and not beside another
   member: a `(M | null)[]` with `M` over an `i64` is compared with an `(i32 | null)[]`, and what `==` says of equal numbers
   there differs between a list and a record with it.
+- A text as the default of a parameter that takes a nominal text or another type (`x: S | i32 = "a"`) is refused.
 - A record in a variable that holds a list, compared with a union of which a member has a list of a `new` type over an
   `i64` there, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
