@@ -101,23 +101,24 @@ is wrong in the instance and in what that calls (`calls.vl:chosen`). A parameter
 parameter in it is the same: `calls.vl:boundAt` binds the call's types anew from what the body makes of the
 argument, and keeps them if every other argument still goes in.
 
-**Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its
-own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a
-call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at the types that result, so its
-body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
-empty list ([containers](containers.md)), and the uses of the result give it a type. Where the types that the arguments give are
-bound and the place refuses the result at them, a parameter that has only new values takes its type from the place
-(`generics.vl:atPlace`): `const f: f64[] = one(2)` with `one<T>(x: T): T[]` binds `f64`, as
-long as the whole result goes there then. The invariant: a call's own types stand wherever the place takes them, and
-others only where the place takes the whole signature's result at those. The name of a number is no new value, and the
-name of a text is. The place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }`
-does of `{ a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks
-of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). A field that a
-bound asks for is found where `deliver` gives every value of the field to the asked type as it is (`generics.vl:fieldIn`). `growth.vl` refuses types
-that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
-time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
-walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
-call that hands on a type written out asks for the same instance from everywhere and doesn't grow.
+**Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its own that
+stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a call, or `writtenArgs`
+reads it from `f<A>(…)`, and the instance is made at the types that result, so its body never meets a `T`. One that no
+argument fixes, as in `make<T>(): T[]`, is open like the element of an empty list ([containers](containers.md)), and the
+uses of the result give it a type. Where the types that the arguments give are bound and the place refuses the result at
+them, a parameter that has only new values takes its type from the place (`generics.vl:atPlace`): `const f: f64[] =
+one(2)` with `one<T>(x: T): T[]` binds `f64`, as long as the whole result goes there then. The invariant: a call's own
+types stand wherever the place takes them, and others only where the place takes the whole signature's result at those.
+The name of a number is no new value, and the name of a text is. The place decides nothing where it asks for two types
+for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{ a: A[], b: (A | B)[] }`, or has a union inside
+where the result has none. `isBounded` asks of each type found what the bound names
+([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for is found where `deliver` gives every value of the
+field to the asked type as it is (`generics.vl:fieldIn`). A record written out in the call is built as the bound says
+where each argument can be (`asBounds`). `growth.vl` refuses types that grow without end
+([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each time at types that hold
+those of the time before. `grows` finds it by the chain of first callers, which ends the walk, and `refuseGrowing` among
+all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
+asks for the same instance from everywhere and doesn't grow.
 
 **Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md).
 
@@ -309,6 +310,7 @@ the cache folder and compares that with a build from nothing; `--again` takes al
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
+- `p({ f: 1 }, (t) => ({ q: t }))` is refused where `p` bounds the type of its first argument by `{ f: f64 }`.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - An exported function that nothing calls is refused where its body takes more than one of seven types for a parameter:
   every number type, `boolean`, `string` and `i32[]`. One that takes one of them is accepted.
@@ -326,14 +328,12 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 - A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return` gives
   `null`: its elements have no type in the first round. A list that `push` fills is accepted.
 - New records of the same fields that a function returns meet first, and become one type whatever stands between them
-  (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether three
-  of them have a type can depend on it. One field that is an empty list in one and a record in the other is refused
-  beside a third record.
-  Three are also refused as types that do not settle, in any order, where one lacks a field and holds a record with only
-  `null` in another, and the two others have values of different kinds in both. A written result type settles it.
+  (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether three of
+  them have a type can depend on it. One field that is an empty list in one and a record in the other is refused beside
+  a third record. Three also never settle, in any order, where one lacks a field and holds a record with only `null` in
+  another, and the two others have values of different kinds in both. A written result type settles it.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
-- No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A `let` with neither a type nor a value is not built where a function declared inside another uses it, or a lambda
   there that may run before one of its stores. A module's function above it, and a module's lambda, may store in it
@@ -341,7 +341,6 @@ the cache folder and compares that with a build from nothing; `--again` takes al
   store of a module's shared one takes no elements, and a number that is null first doesn't become an `i64`. The store
   walked first alone types a module's: a later one of a wider number, or a use at an `f32`, is refused.
 - `std:test` and other modules whose functions have type parameters are refused with them.
-- There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
 - `saidAt` knows nothing of the name after `typeof` and of a built-in function such as `print`.
 - In a statement that is being typed, a list that starts empty has the type its own text gives it: uses
