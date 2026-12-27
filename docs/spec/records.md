@@ -278,7 +278,8 @@ const t: { f: i32 } = r // refused: `t`: expected {f: i32}, got {f: i32 | null}
 - **A call** that may write the field ([N5.1](narrowing.md#n5-1)). If `show` stored `null` in `f`, `r.f`
   would be an `i32 | null` after the call. A call to a function handed in from another module may write
   it too, if that module can reach the record ([N5.1a](narrowing.md#n5-1a)).
-- **A write through another name** for the record.
+- **A write through another name** for the record. `r.f` then has the type of its old value or the new one
+  ([N4.2](narrowing.md#n4-2)).
 - **An assignment** to `r.f`, which then has the type of the new value ([N4.1](narrowing.md#n4-1)), or to
   `r` itself, if it is a `let`.
 

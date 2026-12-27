@@ -6,9 +6,9 @@
 variable is, or a field, an element or an entry of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
-at what a test showed is void as soon as the variable is written again, and for a field, an
-element, an entry or a variable that functions share, as soon as something has run that could have
-put there a value the test did not show.
+at what a test showed is void as soon as the variable is written again. A read of a field, an
+element, an entry or a variable that functions share has a type that holds what the test showed and what
+every write since put there, and is void as soon as something has run that does not say what it put.
 
 ## How it works
 
@@ -80,7 +80,7 @@ A fact about a field (`o.k.j`), or about a variable that functions share, holds 
 walk counts each call and each write to a field (`bump`), and remembers the count at the last
 write of each field name and at the last call. Such a fact stands while no call and no write to a
 field of a name on its way came after it (`stands`), whatever object the write went to: two names
-may hold one object. The one write that leaves it is of a value of its own type, below. A call counts where the function is decided (`calls.vl:callTo`), so what the
+may hold one object. A write that says what it put leaves it, or widens it, below. A call counts where the function is decided (`calls.vl:callTo`), so what the
 language does itself, as `print` where no declaration takes the name, ends nothing.
 
 An operand keeps what a test found in it only while no later operand of the same expression writes there: the
@@ -183,7 +183,8 @@ and `n["k"] = 5` leaves `m["k"]` there. Past any other such write the part reads
 what each write put (`widened`): with `f: i32 | string | null` and `p.f is i32`, `q.f = "s"` leaves `p.f` an
 `i32 | string`. The join is taken only where it is narrower than what the part could hold when the fact began (`Fact.said`,
 from `saidOf`; an entry of a map may be missing, so its type has null), and where the part can hold every type in it. A call, a store of more than one
-statement, and a write to a place above the part put nothing that a row names, so they end the fact. A member of the fact's type that a test looked
+statement, and a write to a place above the part put nothing that a row names, so they end the fact. A loop begins each
+fact anew as what is left of it (`takenInto`), so a turn that ends that ends it for every turn. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
 steps are its place's (`Fact.hops`), and the written name must be the place's own and on its way once (`isPlaceOf`): with `p.next.next`, or a
@@ -237,8 +238,8 @@ field may change before the call.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
   read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
-  shared variable, `heldNow` where arms meet. Each asks `stands` and the count of writes, and nothing
-  else.
+  shared variable, `heldNow` where arms meet and, through `takenInto`, where a loop or a call that runs a function
+  again and again begins. Each asks the count of writes and `standing`, the one answer to what is left of a fact.
 
 ## Prevents by construction
 
@@ -251,7 +252,7 @@ field may change before the call.
   told that no call reaches it by `notesAlone` alone.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
-  the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
+  the methods that write, less the stores that say what they put. A key of a list that its name alone reaches is counted under a name of its own.
 - A read of the elements of a list or a map at a type that a store into a container of the same kind of elements has made wrong: a store and a fact name the kinds by the container's own type through `elementNames` alone.
 - A variable, a list or a record that can hold nothing but the literal which a comparison of the value it began with showed,
   where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.

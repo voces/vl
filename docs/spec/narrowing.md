@@ -41,7 +41,8 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 ```
 
 **Writes to the list.** A write that may change the tested element ends the narrowing, even when it goes
-through another variable that holds the same list. A write to another constant index does not.
+through another variable that holds the same list. [N4.2](#n4-2) says which type the element has then. A
+write to another constant index does not end it.
 
 ```vl
 const xs: (i32 | null)[] = [1, 2]
@@ -681,8 +682,23 @@ print(g(1, true)) // prints 7
 print(g(1, false)) // prints -1
 ```
 
-If a call, or a write through another variable, may have ended a narrowing on any path, it stays
-ended after the construct.
+**A write through another variable** leaves two possibilities as well, since both variables may hold the
+same record, list or map. The place holds either its old value or the new one, so it has both types.
+Below, `a.v` is an `i32 | string` after the write, and not `null`:
+
+```vl
+type H = { v: i32 | string | null }
+function f(a: H, b: H): i32 {
+  if a.v is i32 {
+    b.v = "s"
+    return a.v + 1 // refused: operator '+' is not defined for
+  }
+  return 0
+}
+```
+
+**A call** that may write the place ends the narrowing instead ([N5.1](#n5-1)). If that happens on any
+path, it stays ended after the construct.
 
 **Numbers stay as they are.** If one path leaves an `i32` and another an `f64`, the place is an
 `i32 | f64`. The value is not converted, unlike where the values of two branches meet
@@ -690,6 +706,8 @@ ended after the construct.
 
 > Why: One rule for every construct means that a write in a `match` arm or after `&&` is never treated as
 > if it always ran, or never did.
+
+> Status: partial: after a write through another variable that stores another type, the place has its declared type.
 
 ## <a id="n5"></a>N5. What ends narrowing
 
