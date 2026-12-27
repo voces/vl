@@ -59,6 +59,7 @@ import {
   Tree,
   aloneType,
   constAt,
+  isPastI64,
   isRun,
   narrowTree,
   spelled,
@@ -843,9 +844,11 @@ export function byNumber(
   if numberWays(ts, left.ty).length + numberWays(ts, right.ty).length == 0 {
     return null
   }
+  const l = atFloat(w, left, right.ty, node)
+  const r = atFloat(w, right, left.ty, node)
   // The last one worked out is stored first.
-  const b = again(w, atOneWidth(w, right))
-  const a = again(w, atOneWidth(w, left))
+  const b = again(w, atOneWidth(w, r))
+  const a = again(w, atOneWidth(w, l))
   const ls = numberWays(ts, a.ty)
   const rs = numberWays(ts, b.ty)
   const meets = (x: i32, y: i32) => {
@@ -856,7 +859,7 @@ export function byNumber(
     (x) => typesOf(b, rs).some((y) => isNum(x) && isNum(y) && !meets(x, y)),
   )
   if apart {
-    fault(w, node, { q: "mixed", left: left.ty, right: right.ty, op })
+    fault(w, node, { q: "mixed", left: l.ty, right: r.ty, op })
     return noValue()
   }
   if ls.length + rs.length == 0 { return go(a, b) }
@@ -869,6 +872,15 @@ export function byNumber(
   return ofWays(w, a, ls, (x) => {
     return if rs.length == 0 { go(x, again(w, b)) } else { withRight(again(w, x)) }
   })
+}
+
+// `v` at the float that it goes to in `other`, the type of the operand beside it, where it is a whole number that no
+// `i64` holds.
+function atFloat(w: Walk, v: Value, other: i32, node: i32): Value {
+  const t = v.tree
+  if t == null || t.op == "pick" || !isPastI64(t) { return v }
+  const to = landsAs(w.ts, v, other)
+  return if to == F64 || to == F32 { plain(to, numberAt(w, v, to, node)) } else { v }
 }
 
 // `v` at the wider type of its members, where they are whole numbers written out of two widths.
@@ -1155,8 +1167,10 @@ export function literalInto(
   const t = v.tree
   if t != null && t.op == "pick" {
     const way = (k: i32) => {
-      const o = literalInto(w, constant(ownWay(t.kids[k])), to, node)
+      const own = ownWay(t.kids[k])
+      const o = literalInto(w, constant(own), to, node)
       if o != null { return o }
+      if isPastI64(own) { return numberAt(w, constant(own), I64, node) }
       fault(
         w,
         node,

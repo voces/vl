@@ -22,7 +22,8 @@ where nothing calls it and its module uses the operator.
 its name with a dot in front, which no function has. What a getter's body may do is judged once the
 program is walked, from the code of its instances (`compiler/core/contract.vl:judgeGetters`): what
 allocates, writes, reads what may change or calls the host is a breach, and so are more than 16
-steps. A function that it calls is summed up once. The turns of a range with constant ends are counted, and
+steps. Comparing texts costs the longest length that both may have, and asking which of a few texts a `string` is
+costs the lengths of all of them. A function that it calls is summed up once. The turns of a range with constant ends are counted, and
 any other loop is refused. This runs on each build, since a callee in another module may have changed.
 
 **`flat` layouts.** `T.size` and `T.f` are numbers that `compiler/core/flat.vl:layoutPart` folds from
