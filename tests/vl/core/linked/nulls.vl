@@ -3,7 +3,12 @@
 
 import { expect, it } from "std:test"
 import { has } from "../../support/fmtcli"
-import { compiledAll, prints, wrong } from "../../support/core_programs"
+import {
+  compiledAll,
+  prints,
+  printsAll,
+  wrong,
+} from "../../support/core_programs"
 
 it("holds a string, a number, a boolean and a record that may be null", () => {
   expect(
@@ -982,28 +987,122 @@ it(
 )
 
 it(
-  "names what it does not follow where no write since the test could have reached the part",
+  "keeps what a test showed over a call through a function type unless a function that stands there writes the part",
   () => {
-    // A call of any function of a type, and a function made under the test that is
-    // put in a list.
-    for src in [
-      "function f(xs: (i32 | null)[], gs: (() => i32)[]): i32 {\n  if xs[0] == null { return -1 }\n  const k = gs[0]()\n  return xs[0] + k\n}\nprint(f([5, null], [() => 1, () => 2]))",
-      "const xs: (i32 | null)[] = [1, 2, null]\nif xs[0] != null {\n  const f = () => xs[0] + 1\n  const fs = [f]\n  print(fs[0]())\n}",
+    expect(
+      prints(
+        "through-element",
+        [
+          "function f(xs: (i32 | null)[], gs: (() => i32)[]): i32 {",
+          "  if xs[0] == null { return -1 }",
+          "  const k = gs[0]()",
+          "  return xs[0] + k",
+          "}",
+          "print(f([5, null], [() => 1, () => 2]))",
+          "type O = { v: i32 | null, n: i32 }",
+          "const o: O = { v: 1, n: 0 }",
+          "let hook: () => void = () => { o.n += 1 }",
+          "let other: (k: i32) => void = (k) => { o.v = null }",
+          "function twice() { hook(); hook() }",
+          "function g(p: O): i32 {",
+          "  let t = 0",
+          "  if p.v != null {",
+          "    for _i in 0 until 2 { t += p.v; twice() }",
+          "    hook()",
+          "    return t + p.v",
+          "  }",
+          "  return -1",
+          "}",
+          "print(g(o))",
+          "hook = () => { o.n += 10 }",
+          "print(g(o))",
+          "print(o.n)",
+          "other(1)",
+          "print(g(o))",
+        ],
+      ),
+    ).toEqual(
+      "6 3 3 55 -1",
+    )
+    const o = "type O = { v: i32 | null }\nconst o: O = { v: 1 }\nlet hook: () => void = () => {}\nlet far: () => void = () => {}\n"
+    const f = "function f(p: O): i32 {\n  if p.v != null { hook(); return p.v + 1 }\n  return 0\n}\nprint(f(o))\n"
+    for more in [
+      // One that is stored later, one through another function, and one through a call of another type.
+      "hook = () => { o.v = null }\n",
+      "function clear() { o.v = null }\nhook = () => clear()\n",
+      "let deep: (k: i32) => void = (_k) => { o.v = null }\nhook = () => { deep(1) }\n",
+      "function set(g: () => void) { hook = g }\nset(() => { o.v = null })\n",
     ] {
-      expect(wrong(src).split(" — ")[0]).toEqual(
-        "not built yet: what a test showed of a part, past this code",
-      )
-    }
-    // A write that may reach the part leaves the mistake as it is: one in a function that is called.
-    for src in [
-      "function wipe(ys: (i32 | null)[]) { ys[0] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return -1 }\n  wipe(xs)\n  return xs[0] + 1\n}\nprint(f([5]))",
-    ] {
-      expect(wrong(src)).toEqual(
+      expect(wrong(o + f + more)).toEqual(
         "operator '+' is not defined for i32 | null and i32",
       )
     }
+    // A function that goes from one function type to another, at once, in a list, and at a parameter.
+    const wide = "type O = { v: i32 | null }\ntype Wide = () => i32 | null\ntype Narrow = () => i32\nconst o: O = { v: 1 }\nlet n: Narrow = () => 1\nfunction clear() { n = () => { o.v = null; return 2 } }\nclear()\n"
+    for rest in [
+      "let w: Wide = () => null\nfunction relay(x: Narrow) { w = x }\nrelay(n)\nfunction f(p: O): i32 {\n  if p.v != null { w(); return p.v + 1 }\n  return -1\n}\nprint(f(o))",
+      "const ws: Wide[] = [() => null]\nfunction relay(x: Narrow) { ws.push(x) }\nrelay(n)\nfunction f(p: O): i32 {\n  if p.v != null { ws[1](); return p.v + 1 }\n  return -1\n}\nprint(f(o))",
+      "function app(w: Wide, p: O): i32 {\n  if p.v != null { w(); return p.v + 1 }\n  return -1\n}\nfunction relay(x: Narrow) { print(app(x, o)) }\nrelay(n)\nprint(app(() => null, o))",
+    ] {
+      expect(wrong(wide + rest)).toEqual(
+        "operator '+' is not defined for i32 | null and i32",
+      )
+    }
+    // What a function gives has the same type for its importers as in its own module.
+    expect(
+      printsAll(
+        "through-modules",
+        [
+          {
+            key: "std:fmt",
+            src: "export function toString<T>(self: T): string { return \"\\{self}\" }",
+            uses: [],
+          },
+          {
+            key: "lib",
+            src: "export type O = { v: i32 | null }\nlet hook: () => void = () => {}\nexport function get(p: O) {\n  if p.v != null { hook(); return p.v }\n  return 0\n}",
+            uses: [],
+          },
+          {
+            key: "main",
+            src: "import { O, get } from \"lib\"\nconst o: O = { v: 1 }\nprint(get(o) + 1)",
+            uses: [
+              { local: "O", key: "lib", name: "O" },
+              { local: "get", key: "lib", name: "get" },
+            ],
+          },
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
   },
 )
+
+it("follows a test into no function that is stored, and says so", () => {
+  expect(
+    wrong(
+      "const xs: (i32 | null)[] = [1, 2, null]\nif xs[0] != null {\n  const f = () => xs[0] + 1\n  const fs = [f]\n  print(fs[0]())\n}",
+    ),
+  ).toEqual(
+    "operator '+' is not defined for i32 | null and i32",
+  )
+  expect(
+    wrong(
+      "type O = { v: i32 | string }\nfunction f(o: O): () => i32 {\n  if o.v is i32 { return () => o.v + 1 }\n  return () => 0\n}\nprint(f({ v: 1 })())",
+    ),
+  ).toEqual(
+    "operator '+' is not defined for string | i32 and i32 — `o.v` may be of another type than `i32` when this function runs, whatever a test outside it showed. Name the value first, `const v = o.v`, then test and use `v`",
+  )
+  // A write that may reach the part leaves the mistake as it is: one in a function that is called.
+  expect(
+    wrong(
+      "function wipe(ys: (i32 | null)[]) { ys[0] = null }\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] == null { return -1 }\n  wipe(xs)\n  return xs[0] + 1\n}\nprint(f([5]))",
+    ),
+  ).toEqual(
+    "operator '+' is not defined for i32 | null and i32",
+  )
+})
 
 it("says what a write of null left in an element", () => {
   // In the function that reads it, and in a function made under a test.
@@ -1170,15 +1269,27 @@ it(
     ).toEqual(
       "5 0",
     )
-    for src in [
-      "let g: i32 | null = 4\nfunction f(cb: () => void): i32 {\n  if g == null { return 0 }\n  cb()\n  return g + 1\n}\nprint(f(() => { g = null }))",
-      "let g: i32 | null = 4\nfunction other() { g = 7 }\nfunction f(cb: () => void): i32 {\n  if g == null { return 0 }\n  cb()\n  return g + 1\n}\nprint(f(() => { }))",
-      "export let g: i32 | null = 4\nfunction f(cb: () => void): i32 {\n  if g == null { return 0 }\n  cb()\n  return g + 1\n}\nprint(f(() => { }))",
-    ] {
-      expect(wrong(src)).toEqual(
-        "operator '+' is not defined for i32 | null and i32",
+    // Nor what a function writes that no call through the type may run.
+    for before in ["function other() { g = 7 }\nlet ", "export let "] {
+      expect(
+        prints(
+          "still-through",
+          [
+            before
+              + "g: i32 | null = 4\nfunction f(cb: () => void): i32 {\n  if g == null { return 0 }\n  cb()\n  return g + 1\n}\nprint(f(() => { }))",
+          ],
+        ),
+      ).toEqual(
+        "5",
       )
     }
+    expect(
+      wrong(
+        "let g: i32 | null = 4\nfunction f(cb: () => void): i32 {\n  if g == null { return 0 }\n  cb()\n  return g + 1\n}\nprint(f(() => { g = null }))",
+      ),
+    ).toEqual(
+      "operator '+' is not defined for i32 | null and i32",
+    )
   },
 )
 
@@ -1481,7 +1592,7 @@ it(
         14,
       ),
     ).toEqual(
-      "not built yet:",
+      "operator '+' i",
     )
   },
 )
@@ -3006,7 +3117,7 @@ it("keeps what a test looked at in fields over a call through a value", () => {
     "  if !(u is A) { return \"no\" }\n  let t = \"\"\n  for _i in 0 until 2 {\n    const s: \"a\" = u.k\n    t = t + s\n    hook()\n  }\n  return t\n",
   ] {
     expect(wrong(r + "function f(u: R): string {\n" + body + "}\nprint(f(r))")).toEqual(
-      "not built yet: what a test showed of a part, past this code",
+      "`s`: expected \"a\", got \"a\" | \"b\"",
     )
   }
 })
@@ -3275,7 +3386,7 @@ it(
           + "if o.v != null {\n  const g = (): i32 => { clear(); return o.v + 1 }\n  print(g())\n}",
       ),
     ).toEqual(
-      "not built yet: what a test showed of a part, past this code — name the value before the test, `const v = o.v`, then test and use `v`",
+      "operator '+' is not defined for i32 | null and i32",
     )
     expect(
       wrong(
@@ -3283,7 +3394,7 @@ it(
           + "if o.v != null {\n  const g = (): i32 => o.v + 1\n  o.v = null\n  print(g())\n}",
       ),
     ).toEqual(
-      "not built yet: what a test showed of a part, past this code — name the value before the test, `const v = o.v`, then test and use `v`",
+      "operator '+' is not defined for null and i32",
     )
     expect(
       wrong(
@@ -3292,14 +3403,68 @@ it(
           + "function f(p: O): () => i32 {\n  if p.v != null { return (): i32 => p.v + 1 }\n  return (): i32 => 0\n}\nprint(f(o)())",
       ),
     ).toEqual(
-      "not built yet: what a test showed of a part, past this code — name the value before the test, `const v = p.v`, then test and use `v`",
+      "operator '+' is not defined for i32 | null and i32",
     )
     expect(
       wrong(
         "let g: i32 | string = 4\nfunction set() { g = \"s\" }\nif g is i32 {\n  const c = (): i32 => { const r = g * 2; set(); return r }\n  print(c())\n  print(c())\n}",
       ),
     ).toEqual(
-      "operator '*' is not defined for i32 | string and i32",
+      "operator '*' is not defined for i32 | string and i32 — `g` may be of another type than `i32` when this function runs, whatever a test outside it showed. Name the value first, `const v = g`, then test and use `v`",
+    )
+  },
+)
+
+it(
+  "asks what a call through a type writes of the functions that the tested types make",
+  () => {
+    expect(
+      prints(
+        "nulls-through-new-type",
+        [
+          "type O = { v: i32 | null }",
+          "const o: O = { v: 1 }",
+          "let hook: () => void = () => {}",
+          "function id<T>(x: T): T {",
+          "  const fs: ((a: T) => T)[] = [(a) => a]",
+          "  return fs[0](x)",
+          "}",
+          "function f(p: O): i32 {",
+          "  if p.v != null {",
+          "    hook()",
+          "    return id(p.v) + p.v",
+          "  }",
+          "  return -1",
+          "}",
+          "print(f(o))",
+        ],
+      ),
+    ).toEqual(
+      "2",
+    )
+    expect(
+      prints(
+        "nulls-through-gone-writer",
+        [
+          "type O = { v: i32 | null, w: i32 | null }",
+          "const o: O = { v: 1, w: 2 }",
+          "let hook: () => void = () => {}",
+          "function app<T>(x: T) {",
+          "  hook = () => { match T { i32 => { }, _ => { o.w = null } } }",
+          "}",
+          "function f(p: O): i32 {",
+          "  if p.v != null && p.w != null {",
+          "    hook()",
+          "    app(p.v)",
+          "    return p.w + 1",
+          "  }",
+          "  return -1",
+          "}",
+          "print(f(o))",
+        ],
+      ),
+    ).toEqual(
+      "3",
     )
   },
 )
