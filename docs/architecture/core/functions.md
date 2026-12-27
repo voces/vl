@@ -6,7 +6,8 @@
 types are built. A variable, a list, a map or a field holds known functions, or any function of a written type.
 
 **Invariant.** A function has one storage whatever its type says, so a function type changes no
-layout, and a call never asks how the function that it runs is stored.
+layout, and a call never asks how the function that it runs is stored. A lambda in an argument is one function in every
+round: its place, noted once per walk of the call, gives its types.
 
 ## Interface
 
@@ -174,8 +175,17 @@ A call in a function that is on the way to itself has a nameless part, or each t
 **A place whose type gives `never`** ([S8.2](../../spec/statements.md#s8-2)) takes a lambda each path of which ends.
 Where the result of a body is `never`, `stmts.vl:giveBack` refuses a `return` that comes back and `stmts.vl:functionBody` an
 end that is reached. A function that has no such result itself is refused where it would stand at the type
-(`stands.vl:callThrough`), except as under Gaps. Where a call's type parameter is in the parameter's type, a lambda that
-is the argument takes the parts that are known (`functions.vl:lambdaHere`), and any other argument none.
+(`stands.vl:callThrough`), except as under Gaps.
+
+**A lambda in an argument whose parameter's type has a type parameter of the call** reads the parts of its place that are
+known. `functions.vl:besideHoles` follows the type down the argument, through new records, lists, blocks and choices, and
+notes the place of each lambda that it meets (`Walk.sits`). Everything else in the argument is walked with no type asked
+of it, since the call binds the type parameter from what that is. The noted place goes before the type that a round gave
+the literal around the lambda, so the lambda is the same function in each round. A record,
+list or choice that may be the type parameter itself, at `T | { f: F }`, notes none, nor does a `T | F` inside one: the
+lambda may be part of the `T`. A lambda that is the whole argument reads the `F` of `T | F`.
+Where a place says all of a lambda's result, the lambda gives that, also where each path through its body ends without a
+value, so one that reaches its end is refused there.
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -209,7 +219,7 @@ another is refused.
 of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
 `export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
 `q.name`, has a fault there, and the slot keeps to its own functions.
-So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`).
+So does one that an exported function uses from around it, which knows its own functions (`export_slots.vl:isCaptured`).
 
 A call of a function that another module put there finds one version of it, whatever is given
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
@@ -219,8 +229,15 @@ Where the written type `(i32) => i32` is, such a function fits as `T` takes the 
 (`fits.vl:funcs`), and the same call stands between the two (`stands.vl:relayed`).
 
 Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
-(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`). So is a variable around the function that keeps a `T`, since the
-next call may give another type (`Opens.keeps`, `values.vl:raise`).
+(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
+Inside such a function `q` is a `G`, the type of what one call was given (`fits.vl:givenOf`), stored as a `T` is.
+`stands.vl:standingBody` turns the one into the other. So only a type that names `G` may hold a value of the call, as a
+function that captured one does (`fits.vl:mayHoldGiven`). `F` names only `T`, and `pages[0]` can be stored anywhere.
+A `G` stays in its call, as the next may give another type: no variable, list or map around the function takes one
+(`opens.vl:rise`, `values.vl:raise`), and neither does a type that names `T` (`values.vl:hidesGiven`). A test for a type
+that names `G` is refused too (`tests.vl:untold`), since a record may have a field that another call left there.
+Beside `null` or another type it stays the reference it is (`unions.vl:restored`). A call by name of a lambda in the slot
+opens the `T` of its signature (`calls.vl:atCall`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
@@ -264,7 +281,9 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
 - A function of the machine that takes or gives one type by its name and another as a value.
+- A lambda in an argument that is one function in one round and another in the next.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
+- A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
 ## How it is checked
@@ -283,17 +302,26 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
 - A function put into such a list that tests what it is given or keeps it.
+- A function that captured what a call was given, put where the type is `F` or into something around the function, though
+  it never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
+- A lambda from such a slot for a parameter `(a: A) => A` of a generic function: `A` is the `T` of its signature there.
+- Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
+  the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
+  the storage of a `G`, it is yes, and a read of the field can trap.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
-- A lambda inside a new list or record, a rest argument or an arm of `if`, where the type has a type parameter of the
-  call: it takes none of the known parts, so a literal result or a block that never ends is refused. The place has to
-  reach the lambda inside, with the parts that are not known yet left out.
-- A lambda whose block only ends in calls that never come back, where the type gives a value,
-  `const h: () => string = () => { panic("a") }`: it counts as one that gives nothing.
+- A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, as `() => T`.
+- A lambda in a record or list of a rest argument, `f(1, { g: (x) => "a" })` for `...o: { g: (x: T) => "a" }[]`, where its
+  place says more of the result than its body does. A bare lambda there is accepted.
+- A lambda that another lambda in such an argument gives, `() => (x) => "a"` or `(x) => { f: (y) => "a" }`, and one in a
+  record or list where the place has several of those, `{ f: F } | { g: G }`: it takes none of the known parts.
+- A lambda in an argument of a call that is itself an argument, `f({ g: id((x) => "a") })`: the outer place says nothing of it.
+- A lambda in a record, list or choice that may be the type parameter itself, `{ f: (x) => "a" }` at `T | { f: F }`: it takes none of
+  the known parts. A lambda that is the whole argument at `T | F` takes those of `F`, also where it is meant as the `T`.
 - Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
   `const h: () => T = () => { if c { return x } }`. Its place gives the result that `T` stands for in that call.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a

@@ -154,6 +154,21 @@ export function isOneOf(ts: Types, t: i32, u: i32): boolean {
   return membersOf(ts, t).every((m) => ks.includes(shapeOf(ts, plainOf(ts, m))))
 }
 
+// Whether no place of type `t` holds a value of type `m`, one that has no parts: `t` has no member of its kind, nor
+// any where the kinds alone don't tell. Numbers of two types count as one kind.
+export function cantHold(ts: Types, t: i32, m: i32): boolean {
+  const kindIn = (x: i32) => {
+    const s = literalBase(ts, shapeOf(ts, plainOf(ts, x)))
+    return if isNumber(s) { "number" } else if s == STR { "string" } else if s == BOOL { "boolean" } else if s == NULL { "null" } else { "" }
+  }
+  const own = kindIn(m)
+  return own != ""
+    && membersOf(ts, t).every((x) => {
+    const k = kindIn(x)
+    return k != "" && k != own
+  })
+}
+
 // The types a member is read at: what its place knows, or what a test showed of it.
 export function readAt(ts: Types, m: i32): i32[] {
   const n = typeAt(ts, m)
@@ -710,7 +725,7 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
     }
     if y.marks[i] && !x.marks[i] { return NO }
     // A value of any type goes there.
-    if isAnyNode(typeAt(ts, structure(ts, x.kids[i]))) { continue }
+    if isSlotAny(ts, x.kids[i]) { continue }
     r = least(r, ask(ts, q, y.kids[i], x.kids[i], "value"))
     if r == NO { return NO }
   }
@@ -718,7 +733,7 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
   if result == VOID { return r }
   const gives = x.kids[x.marks.length]
   // It gives that back as what the call handed over.
-  const back = if isAny(ts, gives) { x.kids.indexOf(gives) } else { -1 }
+  const back = if isSlotAny(ts, gives) { x.kids.indexOf(gives) } else { -1 }
   return least(
     r,
     ask(
@@ -977,15 +992,24 @@ export function isUnsaid(ts: Types, t: i32): boolean {
   return n.form == "new" && n.name == UNSAID
 }
 
-// What the name of each `anyOf` begins with, which no program can write.
+// What the name of each `anyOf` begins with, and of each `givenOf`, which no program can write.
 const ANY = "any value#"
+const GIVEN = "given value#"
 
-// The type of parameter `i` of a function that takes a value of any type and asks nothing of it. A value of it is
-// a reference to a record that holds what a call gives (`stands.vl:wrapped`).
-export function anyOf(ts: Types, i: i32): i32 {
+// The type of parameter `i` of a function in a slot that takes a value of any type and asks nothing of it. A value of it
+// is a reference to a record that holds what a call gives (`stands.vl:wrapped`).
+export function anyOf(ts: Types, i: i32): i32 { return anyNamed(ts, ANY, i) }
+
+// The type that one call of such a function knows the value at. It is another one, so that a type tells what may hold
+// something of the call from what only names the slot's functions.
+export function givenOf(ts: Types, i: i32): i32 {
+  return anyNamed(ts, GIVEN, i)
+}
+
+function anyNamed(ts: Types, name: string, i: i32): i32 {
   const t = newtypeOf(
     ts,
-    ANY + (if i == 0 { "T" } else { "T" + intText(i + 1) }),
+    name + (if i == 0 { "T" } else { "T" + intText(i + 1) }),
     [],
   )
   if bodyOf(ts, t) < 0 {
@@ -995,13 +1019,32 @@ export function anyOf(ts: Types, i: i32): i32 {
   return t
 }
 
-function isAnyNode(n: TypeNode): boolean {
+function isSlotNode(n: TypeNode): boolean {
   return n.form == "new" && startsWith(n.name, ANY)
 }
 
-// Whether `t` is such a type.
+function isGivenNode(n: TypeNode): boolean {
+  return n.form == "new" && startsWith(n.name, GIVEN)
+}
+
+function isAnyNode(n: TypeNode): boolean {
+  return isSlotNode(n) || isGivenNode(n)
+}
+
+// Whether `t` is an `anyOf`.
+export function isSlotAny(ts: Types, t: i32): boolean {
+  return t >= 0 && isSlotNode(typeAt(ts, structure(ts, t)))
+}
+
+// Whether `t` is an `anyOf` or a `givenOf`.
 export function isAny(ts: Types, t: i32): boolean {
   return t >= 0 && isAnyNode(typeAt(ts, structure(ts, t)))
+}
+
+// Whether a value of type `t` may hold what one call gets (`givenOf`): a function that captured it, or one whose
+// type names it, does.
+export function mayHoldGiven(ts: Types, t: i32): boolean {
+  return t >= 0 && holdsPart(ts, t, Set(), isGivenNode)
 }
 
 // Whether `t` is such a type or holds one at any depth.
