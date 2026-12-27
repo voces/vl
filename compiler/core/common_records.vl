@@ -16,8 +16,6 @@ import {
   I32,
   NEVER,
   NULL,
-  Types,
-  bodyOf,
   intText,
   node as typeNode,
   typeAt,
@@ -25,7 +23,6 @@ import {
 import { heldAt, knownFunc, slotType } from "./types"
 import {
   Binding,
-  Run,
   Walk,
   bare,
   binding,
@@ -40,107 +37,31 @@ import { nodeAt, nodeChildren } from "./tree"
 
 // The name of the variable that `node` declares here with a first value of type `ty`, for what its uses
 // give it, the same one in every build. The types that the function is called at are in it, and what it is handed as
-// known of the variables around it, as each gives the variable a type of its own. `of` tells those of one node apart.
-export function commonName(
-  w: Walk,
-  node: i32,
-  ty: i32,
-  of: string = "",
-): string {
-  const place = w.i.home.key + "#" + placeName(w, node)
-  const shown = (t: i32) => shownIn(w, t, place)
-  const own = (ts: i32[]) => ts.map(shown).join(";")
-  // With `Run.knots`, a first value that holds the variable itself has come from the round before.
-  const isKnot = w.run.knots && standsIn(w.run, w.ts, place, ty)
-  const name = place
+// known of the variables around it, as each gives the variable a type of its own.
+export function commonName(w: Walk, node: i32, ty: i32): string {
+  const own = (ts: i32[]) => ts.map((t) => shownIn(w, t)).join(";")
+  return w.i.home.key
+    + "#"
+    + placeName(w, node)
     + "("
     + own(w.i.params)
     + "<"
     + own(w.i.args)
     + w.i.shown
-    .map((s) => "!" + s.name + s.path + ":" + shown(s.ty))
+    .map((s) => "!" + s.name + s.path + ":" + shownIn(w, s.ty))
     .join("")
     + "="
-    + (if isKnot { "^" } else { shown(ty) })
-    + of
-  noteName(w, node, place, name.length)
-  if w.run.knots && !w.run.inName.has(name) {
-    const all: Set<string> = Set()
-    all.add(place)
-    const seen: Set<i32> = Set()
-    for t in w.i.params.concat(w.i.args).concat(w.i.shown.map((s) => s.ty)) {
-      addStanding(w.run, w.ts, t, all, seen)
-    }
-    addStanding(w.run, w.ts, ty, all, seen)
-    w.run.inName[name] = all
-  }
-  return name
+    + shownIn(w, ty)
 }
 
-// How often in one round the names of one variable may get longer in the walk with `Run.knots`, and how long one may be.
-const MOST_LONGER = 16
-const MOST_NAME = 4000000
-
-// Notes that a variable of `place`, declared at `node`, has a name of `length`. In the walk with `Run.knots`, names that
-// go on getting longer within a round end it. The first walk never stops by this: calls in calls make long names too.
-function noteName(w: Walk, node: i32, place: string, length: i32) {
-  const run = w.run
-  const last = run.names[place]
-  if last == null {
-    run.names[place] = { longest: length, times: 0 }
-    return
-  }
-  if length <= last.longest { return }
-  last.longest = length
-  last.times += 1
-  run.grown = node
-  if run.knots && (last.times > MOST_LONGER || length > MOST_NAME) {
-    run.endless = true
-  }
-}
-
-// Type `t` in the name of a variable of `place`. A shared variable that a function captured shows by what it holds: its
-// name would hold the types of the call that made it, and a call in itself would have another one each time. With
-// `Run.knots`, one that holds a variable of `place` shows by its name: what it holds has the last round's name in it.
-function shownIn(w: Walk, t: i32, place: string): string {
+// Type `t` in such a name. A shared variable that a function captured shows by what it holds: its name would
+// hold the types of the call that made it, and a call in itself would have another one each time.
+function shownIn(w: Walk, t: i32): string {
   const n = typeAt(w.ts, t)
   if isByName(w.ts, t) { return "[" + n.name + "]" }
-  if isCommonRecord(w.ts, t) {
-    const isOwn = w.run.knots && standsIn(w.run, w.ts, place, n.kids[0])
-    return "["
-      + (if isOwn { n.name } else { shownIn(w, n.kids[0], place) })
-      + "]"
-  }
+  if isCommonRecord(w.ts, t) { return "[" + shownIn(w, n.kids[0]) + "]" }
   if !isKnown(w.ts, t) || n.form != "known" { return typeKey(w.ts, t) }
-  return n.name + "{" + n.kids.map((k) => shownIn(w, k, place)).join(",") + "}"
-}
-
-// Whether a variable of `place` is a part of type `t`, or of the name of one that is.
-function standsIn(run: Run, ts: Types, place: string, t: i32): boolean {
-  const all: Set<string> = Set()
-  addStanding(run, ts, t, all, Set())
-  return all.has(place)
-}
-
-// Adds the places of the shared variables in type `t` and in their names. `seen` has the types that need no second look.
-function addStanding(
-  run: Run,
-  ts: Types,
-  t: i32,
-  all: Set<string>,
-  seen: Set<i32>,
-) {
-  if t < 0 || seen.has(t) { return }
-  seen.add(t)
-  const n = typeAt(ts, t)
-  if isCommonRecord(ts, t) {
-    const name = n.name.slice(COMMON.length, n.name.length)
-    for x in (run.inName[name] ?? Set<string>()).values() { all.add(x) }
-  }
-  if n.form == "alias" || n.form == "knot" {
-    addStanding(run, ts, bodyOf(ts, t), all, seen)
-  }
-  for k in n.kids { addStanding(run, ts, k, all, seen) }
+  return n.name + "{" + n.kids.map((k) => shownIn(w, k)).join(",") + "}"
 }
 
 // The type that uses gave the variable of `name`, or null.
