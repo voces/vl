@@ -296,6 +296,10 @@ that with a build from nothing; `--again` takes all of them.
   list or a map with what another gives.
 - A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return` gives
   `null`: its elements have no type in the first round. A list that `push` fills is accepted.
+- New records of the same fields that a function returns meet first, and become one type whatever stands between them
+  (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether three
+  of them have a type can depend on it. One field that is an empty list in one and a record in the other is refused
+  beside a third record.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.

@@ -6,7 +6,7 @@ import { FuncDecl, LetDecl } from "../ast"
 import { Fault, faultAt } from "./asked"
 import { ANY, Instance, NEW, SETTLED, WAITS } from "./record"
 import { same } from "./shapes"
-import { NEVER, NOTHING, Types, UNKNOWN } from "./table"
+import { NEVER, NOTHING, Types, UNKNOWN, orderBy } from "./table"
 import { ANYTHING, isThrough } from "./through_writes"
 import { nodeAt } from "./tree"
 import { Found } from "./self_held"
@@ -51,11 +51,15 @@ export function settle(
   by: Instance | null,
   walk: (i: Instance) => void,
 ) {
-  if i.at == NEW { i.by = if by == null { "" } else { by.key } }
+  if isFresh(i) { i.by = if by == null { "" } else { by.key } }
   if i.at == NEW || i.at == WAITS && i.round != s.round { rounds(s, i, walk) }
   if by == null || i.at == SETTLED { return }
   by.low = min(by.low, if i.at >= 0 { i.at } else { i.low })
 }
+
+// Whether nothing asked for `i` before. One that is walked anew keeps who asked first: the ring asks for it again, and
+// the way back over those who asked has to end.
+export function isFresh(i: Instance): boolean { return i.at == NEW && !i.anew }
 
 function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
   const outer = s.round
@@ -144,30 +148,23 @@ function isCell(i: Instance): boolean {
 function isEndless(i: Instance): boolean { return i.faults.some((f) => f.asked.q == "layers") }
 
 // Where results of the ring of `i`, whose others wait after the first `from`, hold themselves or are refused, what a
-// round finds depends on where it began. So the ring is walked anew from the function that is written first, whoever
-// asks. Whether that took another walk.
+// round finds depends on where it began. So the ring is walked anew, whoever asks, in the order that its functions are
+// written in. An instance takes one such walk at most. Whether it took place.
 function goesFirst(s: Solve, i: Instance, from: i32, walk: (i: Instance) => void): boolean {
   const ring = s.waiting.slice(from, s.waiting.length).concat([i])
-  if !ring.some((x) => x.tied || x.faults.length > 0) { return false }
-  let first = i
-  for x in ring {
-    if isBefore(x, first) { first = x }
-  }
-  if first === i { return false }
+  if ring.some((x) => x.anew) { return false }
+  if !ring.some((x) => x.tied || x.faults.length > 0) || !ring.some((x) => x.decl < i.decl) { return false }
   while s.waiting.length > from { s.waiting.pop() }
   for x in ring {
     beginAnew(x)
     x.at = NEW
+    x.anew = true
   }
-  rounds(s, first, walk)
-  if i.at == NEW { rounds(s, i, walk) }
+  ring.orderBy((a, b) => a.decl < b.decl)
+  for x in ring {
+    if x.at == NEW { rounds(s, x, walk) }
+  }
   return true
-}
-
-function isBefore(a: Instance, b: Instance): boolean {
-  if a.decl != b.decl { return a.decl < b.decl }
-  if (a.asked < 0) != (b.asked < 0) { return a.asked < 0 }
-  return a.key < b.key
 }
 
 // Leaves nothing of what the walks of `i` so far found of its types to the next.
