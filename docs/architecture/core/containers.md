@@ -102,9 +102,9 @@ place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
 (`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
-the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. Whatever
-writes a value into a place calls `opens.vl:putsIn`, which notes the first value that would go in such a part, and
-`stmts.vl:refusePuts` refuses it at the end of the walk.
+the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What
+puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
+first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
 
 Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
 other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
@@ -273,6 +273,8 @@ answer is known from how they were made.
 
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it:
   `const s: i32[] = r` for `r = none(null)`. A write through its own name is still refused.
+- Such a list also takes a value in a generic function that it is given to, as `insert`, through a function that a call
+  returned, and by the name of a choice or a list that it is in.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of

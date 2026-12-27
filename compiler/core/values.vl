@@ -1,7 +1,15 @@
 // The state of one function's walk, and the values its expressions leave.
 
 import { startsWith } from "std:str"
-import { Asked, Fault, Finding, PAST_TEST, Said, faultAt } from "./asked"
+import {
+  Asked,
+  AskedName,
+  Fault,
+  Finding,
+  PAST_TEST,
+  Said,
+  faultAt,
+} from "./asked"
 import { KeptCode } from "./kept"
 import {
   ArrayLit,
@@ -911,23 +919,57 @@ export function finds(w: Walk, node: i32, holds: boolean, what: Finding) {
   w.said.push({ node, what, holds })
 }
 
-// Refuses `t`, the type of values that met at `node`, where it holds a nominal type beside its base (T10.2).
-export function twinsMeet(w: Walk, t: i32, node: i32) {
-  const twins = if t < 0 || node < 0 { null } else { metTwins(w.ts, t, []) }
-  if twins != null {
-    fault(w, node, { q: "twins", name: twinText(w.ts, twins) })
+// Refuses `t`, the type of values that met at `node`, where it holds a nominal type beside its base (T10.2). Where one
+// of the types `from` that it comes from has the two already, a declaration put them there.
+export function twinsMeet(w: Walk, t: i32, node: i32, from: i32[]) {
+  const twins = if node < 0 { null } else { metTwins(w.ts, t, false) }
+  if twins == null || from.some((x) => metTwins(w.ts, x, false) != null) {
+    return
   }
+  fault(w, node, { q: "twins", name: twinText(w.ts, twins) })
 }
 
-// The two members of `t`, or of a part of it, that no test tells apart, or null. A type with a name was asked where it
-// is declared.
-function metTwins(ts: Types, t: i32, around: i32[]): { a: i32, b: i32 } | null {
+// The same of what an expression reads out of several records, lists or maps, or a method gives for each of them. What a
+// meeting in this function was refused for is not told of its reads again.
+export function twinsRead(w: Walk, t: i32, node: i32) {
+  const twins = metTwins(w.ts, t, true)
+  if twins == null { return }
+  const name = twinText(w.ts, twins)
+  const isTold = w.faults.some(
+    (f) => f.asked.q == "twins" && f.asked is AskedName && f.asked.name == name,
+  )
+  if !isTold { fault(w, node, { q: "twins", name }) }
+}
+
+// The two members of `t`, or of a part of it, that no test tells apart, or null. A literal type is told from the base of
+// a nominal one by no test either, unless `isRead`: a declared type may have the two.
+function metTwins(
+  ts: Types,
+  t: i32,
+  isRead: boolean,
+): { a: i32, b: i32 } | null {
+  if t < 0 || typeAt(ts, t).form == "prim" || isRead && ts.apart.has(t) {
+    return null
+  }
+  const twins = twinsAt(ts, t, isRead, [])
+  if twins == null && isRead { ts.apart.add(t) }
+  return twins
+}
+
+// `metTwins` inside the types `around`. A type with a name was asked where it is declared.
+function twinsAt(
+  ts: Types,
+  t: i32,
+  isRead: boolean,
+  around: i32[],
+): { a: i32, b: i32 } | null {
   const within = around.concat([t])
   const all = membersOf(ts, t).map((m) => slotType(ts, m))
-  // A literal type is told from the base of a nominal one by no test either.
-  const whole = all.map((m) => literalBase(ts, m))
-  const twins = if all.length < 2 { null } else { twinsIn(ts, unionOf(ts, whole)) }
-  if twins != null { return twins }
+  if all.length > 1 {
+    const whole = if isRead { all } else { all.map((m) => literalBase(ts, m)) }
+    const twins = twinsIn(ts, unionOf(ts, whole))
+    if twins != null { return twins }
+  }
   for m in all {
     const n = typeAt(ts, m)
     if !["list", "set", "map", "record"].includes(n.form) || n.name != "" {
@@ -938,7 +980,7 @@ function metTwins(ts: Types, t: i32, around: i32[]): { a: i32, b: i32 } | null {
         || ["alias", "knot", "new"].includes(typeAt(ts, k).form) {
         continue
       }
-      const in_ = metTwins(ts, k, within)
+      const in_ = twinsAt(ts, k, isRead, within)
       if in_ != null { return in_ }
     }
   }
