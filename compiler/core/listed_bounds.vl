@@ -2,12 +2,27 @@
 // walked once for each.
 
 import { FuncDecl, TS_UNION, tsKidAt, tsKidN, tsKindAt } from "../ast"
-import { every, includes, mapIndexed, some } from "std:array"
+import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import { join } from "std:str"
 import { unwrapped } from "./annotations"
 import { deliver } from "./deliver"
 import { unionAt } from "./kind_forms"
-import { literalBase, membersOf, same } from "./shapes"
-import { F32, F64, I32, I64, NEVER, Types, UNKNOWN } from "./table"
+import { Lack } from "./asked"
+import { writtenAs } from "./export_slots"
+import { isKnown, kindOf, ownOf } from "./fits"
+import { isGeneric } from "./known_funcs"
+import { literalBase, membersOf, same, showType } from "./shapes"
+import {
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  Types,
+  UNKNOWN,
+  isContainer,
+  pairKey,
+} from "./table"
 import { partAt } from "./tops"
 import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
 import { literalOf } from "./unions"
@@ -27,7 +42,7 @@ export function listsOf(own: Walk, decl: i32): i32[][] {
 }
 
 function listed(own: Walk, decl: i32, at: i32): i32[] {
-  const u = unionAt(at, (name) => own.m.names.decls[name]?.declAt ?? -1)
+  const u = unionAt(at, own.m.names).ts
   if u < 0 { return [] }
   // One with a name is the union that the name stands for.
   if u != unwrapped(at) || tsKindAt(u) != TS_UNION {
@@ -42,6 +57,64 @@ function listed(own: Walk, decl: i32, at: i32): i32[] {
     }
   }
   return if out.includes(NEVER) { [] } else { out }
+}
+
+// What keeps `t` from being one of the types `list`, all that a bound accepts, or null.
+export function unlisted(w: Walk, t: i32, list: i32[]): Lack | null {
+  if t == UNKNOWN || list.some((m) => same(w.ts, m, ownOf(w.ts, t))) {
+    return null
+  }
+  const fit = list.filter((m) => isOf(w, t, m, []))
+  if fit.length == 1 { return null }
+  if fit.length > 1 { return severalLack(w, fit) }
+  const ms = membersOf(w.ts, t)
+  const isSeveral = ms.length > 1
+    && ms.every((x) => list.some((m) => isOf(w, x, m, [])))
+  return { part: if isSeveral { "one" } else { "none" }, name: "", ty: t }
+}
+
+// An argument that is each of the types `fit` of a bound.
+export function severalLack(w: Walk, fit: i32[]): Lack {
+  const name = fit.map((t) => "`" + showType(w.ts, t) + "`").join(" and ")
+  return { part: "fits", name, ty: fit[0] }
+}
+
+// Whether `t` is `m` with each function of the program in it taken as the type that it is written with, or, where it
+// leaves a type open, as any that it fits. `under` are the pairs that the answer is asked inside of.
+function isOf(w: Walk, t: i32, m: i32, under: i64[]): boolean {
+  const ts = w.ts
+  const own = ownOf(ts, t)
+  const pair = pairKey(own, m)
+  if same(ts, own, m) || under.includes(pair) { return true }
+  const all = membersOf(ts, own)
+  if all.every((k) => isKnown(ts, k)) {
+    const f = writtenAs(w, own)
+    return if f >= 0 { same(ts, f, m) } else { isGeneric(w, own) && deliver(ts, own, m, false).how != "refused" }
+  }
+  const a = kindOf(ts, own)
+  const b = kindOf(ts, m)
+  const within = under.concat([pair])
+  const others = membersOf(ts, m)
+  if all.length > 1 || others.length > 1 {
+    return all.every((x) => others.some((y) => isOf(w, x, y, within)))
+      && others.every((y) => all.some((x) => isOf(w, x, y, within)))
+  }
+  if a.form != b.form || a.kids.length != b.kids.length { return false }
+  if isContainer(a) {
+    return a.marks[0] == b.marks[0]
+      && a.kids
+      .mapIndexed((k, i) => isOf(w, k, b.kids[i], within))
+      .every((x) => x)
+  }
+  return a.form == "record"
+    && b.names
+    .mapIndexed((name, i) => {
+      const k = a.names.indexOf(name)
+      return k >= 0
+        && a.marks[k] == b.marks[i]
+        && isOf(w, a.kids[k], b.kids[i], within)
+    })
+    .every((x) => x)
 }
 
 // Whether `v`, which a call writes out, can be a `t`. A whole number is an integer of any width that holds it, and one
@@ -62,22 +135,16 @@ export function canBe(ts: Types, v: Value, made: i32, t: i32): boolean {
 // many type parameters stays cheap to check.
 export function choices(lists: i32[][]): i32[][] {
   const all = lists.map((x) => if x.length == 0 { [UNKNOWN] } else { x })
-  const out: i32[][] = [all.map((x) => x[0])]
-  const add = (c: i32[]) => {
-    if !out.some((o) => o.mapIndexed((t, k) => t == c[k]).every((x) => x)) {
-      out.push(c)
-    }
-  }
+  const firsts = all.map((x) => x[0])
+  const out: i32[][] = [firsts]
   for a, i in all {
-    for b, j in all {
-      if j <= i && all.length > 1 { continue }
-      for t in a {
-        for u in b {
-          add(
-            all.mapIndexed(
-              (x, k) => if k == i { t } else if k == j { u } else { x[0] },
-            ),
-          )
+    for t in a.slice(1) {
+      const one = firsts.mapIndexed((x, k) => if k == i { t } else { x })
+      out.push(one)
+      for b, j in all {
+        if j <= i { continue }
+        for u in b.slice(1) {
+          out.push(one.mapIndexed((x, k) => if k == j { u } else { x }))
         }
       }
     }

@@ -16,7 +16,7 @@ a bound that lists types is exactly one of them.
 | the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
-| whether a bound is a list, also through other names | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `names.vl`, `listed_bounds.vl` |
+| the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `names.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
@@ -30,9 +30,11 @@ nullable type that it fits. A nominal type fits only a pattern that names it.
 looks at such a type parameter binds it from the type of its place (`generics.vl:boundBy`).
 
 **A bound that lists types**, `<T: i32 | f64>`, is a list and no union type (T9.13), so it is read from its spelling
-and not from the type that this would make. A type argument is exactly one of the listed types
-(`generics.vl:unlisted`); a function of the program is of the type that it is written with. What the call writes out,
-with no name in it, takes the one that it fits (`fitsOf`). The declaration is checked whether or not something
+and not from the type that this would make. Every reader of the spelling asks `unionAt`, which reads each name with
+the names of the module that declares it. A module whose answer rests on another module's declaration is read again in
+the next build, though its own text stays (`ModuleNames.abroad`). A type argument is exactly one of the listed types
+(`listed_bounds.vl:unlisted`); a function of the program, alone or in a list, a map or a record, is of the type that it
+is written with (`isOf`). What the call writes out, with no name in it, takes the one that it fits (`fitsOf`). The declaration is checked whether or not something
 calls it, by walking the body at the listed types (`module.vl:walkUnknown`). With several type parameters, each two
 of them are walked at every pair of their types, the others at their first (`choices`): all combinations would grow
 as a power of the number of type parameters. A type parameter beside them whose bound lists nothing is unknown there.
@@ -59,6 +61,7 @@ write through a value of a type parameter that its function looks at is refused 
 
 - Two arms that disagree about which is taken: only `armFor` and `branchFor` choose.
 - A body that is right only for the types that calls happen to give: every listed type is walked.
+- A bound that is a list to one check and none to another: only `unionAt` answers.
 - One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -71,8 +74,8 @@ refusal.
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - A function inside another is walked for its calls alone, so a mistake in its body at a listed type that no call
   gives is not found. The same holds for a mistake that takes three type parameters at certain types.
-- A record written out, `f({ x: 1 })` with `T: { x: i64 } | string`, has the type that it has alone, and does not take
-  a listed one.
+- A list or a record written out that is the type argument itself, `f({ x: 1 })` with `T: { x: i64 } | string` or
+  `f([1])` with `T: i64[] | string`, has the type that it has alone, and does not take a listed one.
 - A function that chooses by a type is accepted as a value where nothing says that type (T9.11g).
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
