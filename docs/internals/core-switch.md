@@ -51,20 +51,21 @@ the two cores share no words there. These differ in the answer:
 ## What a trial run breaks
 
 A full CI run with `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
-and the lint of `compiler/` pass. This is what fails, by cause. The corpus counts are of two of its three parts, where
-2,470 of 9,448 cases fail; the third had not ended when this was written.
+and the lint of `compiler/` pass. This is what fails, by cause. Of the
+14,175 cases of the corpus 4,406 fail; the counts are of the first thing that each says.
 
 **Expected results that change with the switch**
 
 | What | How many | How |
 |---|---|---|
-| errors in other words, or at another place | about 900 of the 2,470 | the "other words" and "another error" rows above |
-| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 571 and 259 | `both-cores` doesn't grade hints: read which of the two is right by cause before writing them |
-| `@warning`: one that only the new core gives, or in other words | 104 and 63 | read the first kind for false alarms |
-| the oracle's facts of the checker | 379 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
-| a different output | 36 | the "wrong" row above |
-| `@emit-error` cases that now compile | 14 | drop the directive |
-| examples of `docs/spec/` and the guide | below | with the spec's change |
+| errors in other words, or at another place | the rest, about 2,000 | the "other words" and "another error" rows above |
+| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 1,049 and 355 | `both-cores` doesn't grade hints: read which of the two is right by cause before writing them |
+| `@error`: a valid program refused, or an error more | 247 | the "refused or not built" rows above |
+| `@warning`: one that only the new core gives, or in other words | 156 and 82 | read the first kind for false alarms |
+| the oracle's facts of the checker | 437 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
+| a different output | 65 | the "wrong" row above |
+| `@emit-error` cases that now compile | 18 | drop the directive |
+| examples of `docs/spec/` and the guide | 65 | with the spec's change |
 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
 (`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
@@ -131,7 +132,7 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 | `vl build compiler/entry.vl` | time | live at its peak | fuel |
 |---|---|---|---|
 | today's core alone in it | 52 s | 0.91 GB | 192 G |
-| both, built by today's core | 215 s | 1.45 GB | 1,018 G |
+| both, built by today's core | 215 s | 1.45 GB | 1,033 G |
 | both, built by the new core | 190 s | 1.02 GB | 742 G |
 
 CI fails a build that holds more than 1.57 GB, so today's core has room for 9% more source in `compiler/core/`. The
