@@ -40,6 +40,7 @@ import {
   kindOf,
   knownAs,
   ownOf,
+  plainOf,
   widens,
 } from "./fits"
 import { commonNumber, fieldOf, join } from "./joins"
@@ -1095,9 +1096,17 @@ export function boundsText(w: Walk, a: Answer): string {
   return s
 }
 
+// Whether each member of `t` is one of `whole`.
+function isPartOf(w: Walk, t: i32, whole: i32): boolean {
+  const all = membersOf(w.ts, whole)
+  return membersOf(w.ts, t).every((m) => all.some((k) => same(w.ts, k, m)))
+}
+
 // Whether a bound of the function that `w` walks asks for method `name` of a value of type `t`.
 export function asksFor(w: Walk, t: i32, name: string): boolean {
-  if !w.i.args.some((a) => same(w.ts, a, t)) || w.i.name.includes("/") {
+  const key = plainOf(w.ts, t)
+  if !w.i.args.some((a) => isPartOf(w, key, plainOf(w.ts, a)))
+    || w.i.name.includes("/") {
     return false
   }
   const d = nodeAt(w.i.decl)
@@ -1205,19 +1214,29 @@ function methodsAsked(m: Module, at: i32): string[] {
 }
 
 // The function that the caller of the instance being walked lent it as method `name` of a `t`, or null. Each is lent
-// for one type argument. A value that a test narrowed is of none of them, and takes the only one that takes it.
+// for one type argument, and found by it.
 export function lentIn(w: Walk, t: i32, name: string): Answer | null {
-  const own = ownOf(w.ts, t)
-  const fit: Answer[] = []
+  const all = lentAs(w, t, name)
+  return if all.length == 1 { all[0] } else { null }
+}
+
+// Those lent for the type argument `t`, or for each type argument that `t` is a member of, as where a test narrowed a
+// value of it.
+function lentAs(w: Walk, t: i32, name: string): Answer[] {
+  const key = plainOf(w.ts, t)
+  const part: Answer[] = []
   for x in w.i.args {
     const n = kindOf(w.ts, x)
     if n.form != "known" || n.kids.length != 2 || n.kids[0] != VOID { continue }
     const f = functionOf(w, x)
     if f == null || ovDeclPlain(f.name) != name { continue }
-    if same(w.ts, n.kids[1], t) || same(w.ts, n.kids[1], own) { return f }
-    if takersOf(w, [f], plain(t, ovOf(-1))).length > 0 { fit.push(f) }
+    if same(w.ts, n.kids[1], key) { return [f] }
+    if isPartOf(w, key, n.kids[1])
+      && !part.some((g) => g.home.key == f.home.key && g.name == f.name) {
+      part.push(f)
+    }
   }
-  return if fit.length == 1 { fit[0] } else { null }
+  return part
 }
 
 // The signature of the function that field `name` of a `t` holds, with a `t` for its `self`, or null where it has none:

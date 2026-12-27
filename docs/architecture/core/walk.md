@@ -100,8 +100,9 @@ call that hands on a type written out asks for the same instance from everywhere
 a field of the argument that holds a function (`generics.vl:heldMethod`), or else a function. Where the body's own
 module doesn't find that function, the call lends it (`generics.vl:lentTo`). Lent functions stand in front of the type
 arguments in `Instance.args`, so calls that lend different ones run different instances, and a build that takes from
-another tells them apart too. Each is lent for one type argument and one
-name, which is how the body finds it (`lentIn`), after what its own module means by the name. The body lends it on.
+another tells them apart too. Each is lent for one type argument and one name, and the body finds it by the two
+(`lentIn`), after what its own module means by the name. A value that a test narrowed is looked up by the type arguments
+that have all its members. Where those were lent different functions, the call is refused as not built. The body lends it on.
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it before.
@@ -263,7 +264,7 @@ function around it once more.
 - A body checked at one type and compiled at another.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
-- A bound met by one function and a body that calls another.
+- A bound met by one function and a body that calls another for a value of that type argument.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A module refused, or typed differently, because of one it does not import.
@@ -296,7 +297,10 @@ that with a build from nothing; `--again` takes all of them.
   the argument (`generics.vl:methodIn`). A generic function at a place of a written function type gets no method lent.
 - A `let` with neither a type nor a value is not built where a function inside another shares it and it is assigned
   after that. An empty list as the first store of a module's shared one takes no elements, and a number that is null
-  first doesn't become an `i64`.
+  first doesn't become an `i64`. The store walked first alone types a module's: a later one of a wider number, or a use
+  at an `f32`, is refused.
+- A value that a test narrowed calls the function of the generic's own module where that one takes it, though the
+  caller lent another for the whole type argument.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
