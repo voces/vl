@@ -8,8 +8,6 @@ import {
   FuncDecl,
   Ident,
   Param,
-  TypeRef,
-  tsTypeofOps,
 } from "../ast"
 import { LintRow } from "../lint"
 import { Outline } from "../lexer"
@@ -25,7 +23,8 @@ import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
-import { annTsWrittenOf, nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { firstName, typeofsAt } from "./typeofs"
 
 // The sentence for what is wrong, at node `node`, or at its token `tok` where that is not -1.
 export type Wrong = {
@@ -79,7 +78,14 @@ export type OpenType = {
   // gives it a type.
   apart: Apart | null,
   outside: boolean,
+  // Whether it is a type parameter that the call's arguments left out, which is `never` (T9.6), and the first value
+  // that something writes there.
+  isLeft: boolean,
+  put: Put | null,
 }
+
+// A value of type `ty` that `at` writes.
+export type Put = { at: i32, ty: i32 }
 
 // What `OpenType.arm` is where the arms that gave a type are those of a called function.
 export const CALLED = -2
@@ -281,6 +287,8 @@ export type Instance = {
   drops: Drop[],
   // The functions with a type left open that its variables keep with no type written (T9.11g).
   keeps: Kept[],
+  // By place and type: what `typeof` gave in it, for `result_rings.vl`.
+  askings: Map<string, Asking>,
   // The names of the functions inside it that its walks made values of.
   makes: string[],
   // Whether something is wrong in it or in what it calls, as far as its walk knew.
@@ -306,6 +314,13 @@ export type Drop = { node: i32, from: i32, to: i32, vars: i32 }
 export type Kept = { node: i32, func: i32 }
 
 export type Standing = { known: i32, func: i32 }
+
+// A function inside another as the instance around it makes it: its declaration, and `Within.args`.
+export type Head = { decl: i32, args: i32[] }
+
+// The `typeof` of variable `name` with operand `at`, which gave type `ty`: in the types written at `head`, or in the
+// body of the instance that has it for null.
+export type Asking = { at: i32, name: string, ty: i32, head: Head | null }
 
 // Whether something is wrong in an instance or in what it calls, once it has settled.
 export type Proof = "unknown" | "right" | "wrong"
@@ -399,8 +414,13 @@ export type Binding = {
   among: i32[],
 }
 
-// The type arguments of the instance that declares a function inside another, and the types that its text names.
-export type Within = { args: i32[], types: Map<string, i32> }
+// What a function inside another has of the one around it: the types that its text names, those of the instance that
+// declares it (`of`), and the types that tell its instances from those that another one declares.
+export type Within = {
+  args: i32[],
+  types: Map<string, i32>,
+  of: Map<string, i32>,
+}
 
 // A function declared inside another, or a lambda that a `const` names: its declaration, and how deep the
 // block is that declares it. `key` names it in its module. In the body of a function that reaches it, `held`
@@ -411,6 +431,8 @@ export type Local = {
   decl: i32,
   depth: i32,
   within: Within,
+  // The types that `typeof` gives in it of variables around it, or null before a call asks.
+  asked: i32[] | null,
   held: Binding[] | null,
   gives: i32,
   // The types that its place gives its parameters, -1 for each that the place says nothing of.
@@ -464,6 +486,7 @@ export type Answer = {
   shown: Shown[],
   // Of a declaration of a module: what its written types ask of others, as `typeof` does (`restOn`).
   asks: Map<string, Ask> | null,
+  askings: Map<string, Asking> | null,
 }
 
 // What a walk does at `node` that the order of a start rests on. `key` is the variable or the function,
@@ -753,10 +776,8 @@ export function holdNames(m: Module, node: i32, inside: boolean) {
   const n = nodeAt(node)
   if n is Ident && inside { m.held[n.identName] = true }
   if n is BinExpr && n.binOp == "=" && inside { setNames(m, n.binLeft) }
-  if n is TypeRef && inside {
-    const asked: i32[] = []
-    tsTypeofOps(annTsWrittenOf(node), asked)
-    for a in asked { holdNames(m, a, true) }
+  if inside {
+    for a in typeofsAt(node) { m.held[firstName(a)] = true }
   }
   const within = inside || n is FuncDecl
   for k in nodeChildren(node) {
@@ -884,6 +905,7 @@ export function bodiesOf(m: Module): Span | null {
 export function asideBy(i: Instance, m: Module): Instance {
   const own = asideOf(m)
   own.asks = i.asks
+  if i.home === m { own.askings = i.askings }
   return own
 }
 
@@ -892,6 +914,9 @@ export function restOn(i: Instance, a: Answer) {
   if a.asks == null { return }
   for key, q in a.asks {
     if i.asks[key] == null { i.asks[key] = q }
+  }
+  if a.askings != null && a.home === i.home {
+    for key, x in a.askings { i.askings[key] = x }
   }
 }
 
@@ -954,6 +979,7 @@ export function newInstance(
     moved: false,
     drops: [],
     keeps: [],
+    askings: Map(),
     makes: [],
     steps: [],
     code: newCode(NEVER),

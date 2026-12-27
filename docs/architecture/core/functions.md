@@ -126,8 +126,8 @@ A function inside another may have type parameters of its own. Its instance is n
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
 the same one. What a call leaves open (`first([], 1)`) is named by its place, as in a call of a function of the module, so
 a function that calls itself with an empty list has one instance, not one for each level. Its body ties such a type
-parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it, when the types of
-all its parameters are written (`walkAlone`).
+parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it (`uncalled.vl:walkAlone`). Its type
+parameters, and the types that its parameters leave out, are unknown there.
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
@@ -244,10 +244,6 @@ anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichev
 So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
 the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
 
-**`typeof` of a `const`** with no written type that begins with a string, a whole number or a boolean is that literal's
-type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)). One that begins with a `const` whose type is written is no
-constant (`Value.annotated`).
-
 **A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
 one list ([E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
 function too (`closures.vl:hasNoName`).
@@ -336,7 +332,6 @@ Each of these is refused by name.
 - A function that captures one made at its own place, eight deep: a lambda in a loop that is written to the
   variable it captures (`closures.vl:nestedIn`).
 - A function written into a container after the round in which another container met its set.
-- A function inside another that nothing calls and whose parameter types are not all written.
 - A function that one function makes with an open type parameter and gives to another that decides it.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.

@@ -1,0 +1,334 @@
+// Values of a `new` type and of its base that meet (`compiler/core/values.vl:twinsMeet`), T10.2.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+const HEAD = "type B = { msg: string }\ntype E = new { msg: string }\nconst w: B = { msg: \"a\" }\nconst e: E = { msg: \"b\" }\n"
+const METERS = "type M = new i32\nconst m: M = 7\nconst n = \"q\"\nfunction k(c: boolean): i32 { return if c { 4 } else { 6 } }\n"
+
+it(
+  "refuses a union of a new type and its base that a generic makes, at the call",
+  () => {
+    for c in [
+      [
+        "function pair<T, U>(a: T, b: U) { return [a, b] }\nprint(pair(e, w).length)",
+        "`B` and `E` are the same at run time, so no test can tell them apart in one union (in `pair`, at 5:46)",
+      ],
+      [
+        "function pick<T, U>(c: boolean, a: T, b: U) { return if c { a } else { b } }\nprint(pick(true, e, w).msg)",
+        "`B` and `E` are the same at run time, so no test can tell them apart in one union (in `pick`, at 5:54)",
+      ],
+      [
+        "function pick<T, U>(c: boolean, a: T, b: U) {\n  if c { return a }\n  return b\n}\nprint(pick(true, e, w).msg)",
+        "`B` and `E` are the same at run time, so no test can tell them apart in one union (in `pick`, at 7:10)",
+      ],
+      [
+        "function pair<T, U>(a: T, b: U) { return [[a], [b]] }\nprint(pair(e, w).length)",
+        "`B[]` and `E[]` are the same at run time, so no test can tell them apart in one union (in `pair`, at 5:48)",
+      ],
+      [
+        "function rec<T, U>(a: T, b: U) { return [{ v: a }, { v: b }] }\nprint(rec(e, w).length)",
+        "`{msg: string}` and `E` are the same at run time, so no test can tell them apart in one union (in `rec`, at 5:52)",
+      ],
+    ] {
+      expect(wrong(HEAD + c[0])).toEqual(c[1])
+    }
+  },
+)
+
+it(
+  "refuses them where they leave a loop, or are a field or a result of one of several",
+  () => {
+    for c in [
+      [
+        "const i = k(true)\nconst q = while true {\n  if i > 4 { break i }\n  break m\n}",
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      ],
+      [
+        "const i = k(true)\nconst q = @b {\n  if i == 4 { break @b m }\n  i\n}",
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      ],
+      [
+        "const i = k(true)\nconst l = [{ a: m, b: \"x\" }, { a: i }]\nprint(l[1].a is M)",
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      ],
+      [
+        "const l = [() => m, () => k(true)]\nprint(l[1]() is M)",
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      ],
+      [
+        "const i = k(true)\nconst q = if i > 5 { { v: i } } else { { v: m } }",
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      ],
+      [
+        "const i = k(true)\nfunction f(c: boolean) {\n  if c { return { v: i } }\n  return { v: m }\n}\nf(true)",
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      ],
+    ] {
+      expect(wrong(METERS + c[0])).toEqual(c[1])
+    }
+  },
+)
+
+it(
+  "refuses them where one read gives a part of several records, lists or maps",
+  () => {
+    for c in [
+      "type R = { k: \"r\", a: M }\ntype S = { k: \"s\", a: i32 }\nfunction f(v: R | S) {\n  const x = v.a\n  return x is M\n}",
+      "type R = { k: \"r\", a: M }\ntype S = { k: \"s\", a: i32 }\nfunction f(v: R | S) {\n  const { a } = v\n  return a is M\n}",
+      "function f(v: string | M[]) { return v[0] is M }",
+      "function f(v: string | M[]) {\n  for x in v { print(x is M) }\n}",
+      "function f(v: i32[] | (M | string)[]) { return v[0] is M }",
+      "function f(v: i32[] | (M | string)[]) {\n  const w = [...v]\n  return w.length\n}",
+      "function f(v: Map<string, i32> | Map<string, M | string>) { return v[\"a\"] is M }",
+    ] {
+      expect(wrong(METERS + c)).toEqual(
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      )
+    }
+  },
+)
+
+it(
+  "lets values of one declared type meet, also where it has a new type beside a literal of its base",
+  () => {
+    expect(
+      prints(
+        "twins-declared",
+        [
+          "type Id = new string",
+          "type K = Id | \"none\"",
+          "const id: Id = \"x\"",
+          "function or(a: K | null, b: K): K { return a ?? b }",
+          "function pick(c: boolean, a: K): K { return if c { a } else { \"none\" } }",
+          "function either(c: boolean, a: K, b: K) {",
+          "  if c { return a }",
+          "  return b",
+          "}",
+          "print(or(null, \"none\") == \"none\")",
+          "print(pick(false, id) == \"none\")",
+          "print(either(true, id, \"none\") == \"none\")",
+          "print([pick(true, id), or(id, \"none\")].length)",
+          "const none: \"none\" = \"none\"",
+          "function same(a: K) {",
+          "  if a == \"none\" { return a }",
+          "  return a",
+          "}",
+          "function whole(a: Id | null): K { return a ?? none }",
+          "print(same(id) == \"none\")",
+          "print(whole(null) == \"none\")",
+          "print([none, id, or(null, id)].length)",
+          "print([{ key: or(null, id) }, { key: none }].length)",
+          "print((if whole(id) == \"none\" { id } else { none }) == \"none\")",
+        ],
+      ),
+    ).toEqual(
+      "true true false 2 false true 3 2 true",
+    )
+  },
+)
+
+it("refuses the two in a choice", () => {
+  expect(wrong(METERS + "const q = if k(true) == 4 { m } else { k(false) }")).toEqual(
+    "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+  )
+})
+
+it("joins one of the two with itself, and types that hold themselves", () => {
+  expect(
+    prints(
+      "twins-apart",
+      [
+        "type B = { msg: string }",
+        "type E = new { msg: string }",
+        "const w: B = { msg: \"a\" }",
+        "const e: E = { msg: \"b\" }",
+        "function pair<T, U>(a: T, b: U) { return [a, b] }",
+        "print(pair(e, e).length)",
+        "print(pair(w, w).length)",
+        "print(pair(e, 1).length)",
+        "type L = { v: i32, next: L | null }",
+        "type N = new i32",
+        "const a: L = { v: 1, next: null }",
+        "const b: L = { v: 2, next: a }",
+        "const c = if b.v == 2 { b } else { a }",
+        "print([a, c].length)",
+      ],
+    ),
+  ).toEqual(
+    "2 2 2 2",
+  )
+})
+
+it("makes a constant beside a new type one of it", () => {
+  expect(
+    prints(
+      "twins-constants",
+      [
+        "type M = new i32",
+        "const m: M = 7",
+        "const n = \"q\"",
+        "function k(c: boolean): i32 { return if c { 4 } else { 6 } }",
+        "const q = if k(true) == 4 { 5 } else { m }",
+        "print(q as i32)",
+        "const l = [m, 4, 5]",
+        "print(l[1] as i32)",
+        "const h = match k(true) { 4 => 2, 5 => 3, _ => m }",
+        "print(h as i32)",
+        "const o: M | null = if k(true) == 4 { null } else { m }",
+        "const v = o ?? 9",
+        "print(v as i32)",
+        "type S = new string",
+        "const s: S = \"ab\"",
+        "const ss = [\"z\", s, \"y\"]",
+        "const l2: S[] = ss",
+        "print(l2.length)",
+        "function r(c: boolean) {",
+        "  if c { return s }",
+        "  return \"xyz\"",
+        "}",
+        "print(r(false).length)",
+      ],
+    ),
+  ).toEqual(
+    "5 4 2 9 3 3",
+  )
+})
+
+it(
+  "reads a part of one of several lists whose elements no test tells apart",
+  () => {
+    expect(
+      prints(
+        "twins-passed",
+        [
+          "type Id = new string",
+          "type User = { t: \"user\", ids: Id[], p: { id: Id | null, n: i32 } }",
+          "type Tag = { t: \"tag\", ids: string[], p: { id: string | null, n: i32 } }",
+          "function count(v: User | Tag) {",
+          "  v.p.n = 3",
+          "  if v.p.id == null { return 0 }",
+          "  return v.ids.length + v.p.n",
+          "}",
+          "print(count({ t: \"tag\", ids: [\"a\"], p: { id: \"x\", n: 1 } }))",
+        ],
+      ),
+    ).toEqual(
+      "4",
+    )
+  },
+)
+
+it("refuses one of the two or the other as the `self` of a function", () => {
+  const types = "type R = { k: \"r\", a: M, xs: M[] }\ntype S = { k: \"s\", a: i32, xs: i32[] }\n"
+  for c in [
+    "function show(self) { return self is M }\nfunction f(v: R | S) { return v.a.show() }",
+    "function show(self) { return self is M }\nfunction f(v: R | S | null) { return v?.a.show() }",
+    "function wrap(self, g) { return g(self) }\nfunction f(v: R | S) { return v.a.wrap((x) => x is M) }",
+  ] {
+    expect(wrong(METERS + types + c)).toEqual(
+      "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+    )
+  }
+  expect(
+    wrong(
+      METERS
+        + types
+        + "function each(self) {\n  for x in self { print(x is M) }\n}\nfunction f(v: R | S) { v.xs.each() }",
+    ),
+  ).toEqual(
+    "`i32[]` and `M[]` are the same at run time, so no test can tell them apart in one union",
+  )
+})
+
+it(
+  "refuses functions that meet where one gives a new type and another its base",
+  () => {
+    const fields = "type R = { f: () => M }\ntype S = { f: () => i32 }\nconst r: R = { f: () => m }\nconst z: S = { f: () => 4 }\nconst c = k(true) == 4\n"
+    for c in [
+      "const l = [r.f, z.f]",
+      "const g = if c { z.f } else { r.f }\nprint(g() is M)",
+      "function f() {\n  if c { return z.f }\n  return r.f\n}\nprint(f()() is M)",
+      "const o: (() => M) | null = if c { null } else { r.f }\nconst g = o ?? z.f",
+    ] {
+      expect(wrong(METERS + fields + c)).toEqual(
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      )
+    }
+  },
+)
+
+it(
+  "refuses a type parameter that is a new type and its base, by what several functions give",
+  () => {
+    const head = "const i = k(true)\nconst c = i == 4\nfunction ap<T>(f: () => T): T { return f() }\n"
+    for c in [
+      "const q = if c { () => i } else { () => m }\nprint(ap(q) is M)",
+      "print(ap([() => i, () => m][0]) is M)",
+      "function is_<T>(f: () => T) { return f() is M }\nconst q = if c { () => i } else { () => m }\nprint(is_(q))",
+    ] {
+      expect(wrong(METERS + head + c)).toEqual(
+        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+      )
+    }
+  },
+)
+
+it(
+  "refuses a variable that begins as a new type or as a value of its base that a test showed",
+  () => {
+    const head = "type Id = new string\nconst id: Id = \"z\"\nconst c = k(true) == 4\n"
+    for c in [
+      [
+        "function g(x: i32) {\n  if x == 4 {\n    let y = if c { m } else { x }\n    y = x + 1\n    print(y is M)\n  }\n}\ng(4)",
+        "`i32` and `M`",
+      ],
+      [
+        "function g(x: string) {\n  if x == \"a\" {\n    let y = if c { id } else { x }\n    y = x + \"b\"\n    print(y is Id)\n  }\n}\ng(\"a\")",
+        "`string` and `Id`",
+      ],
+      [
+        "function g(x: i32) {\n  if x == 4 {\n    const y = if c { x } else { m }\n    const h = () => y\n    print(h() is M)\n  }\n}\ng(4)",
+        "`i32` and `M`",
+      ],
+    ] {
+      expect(wrong(METERS + head + c[0])).toEqual(
+        c[1]
+          + " are the same at run time, so no test can tell them apart in one union",
+      )
+    }
+  },
+)
+
+it(
+  "keeps a constant with a name apart from a new type, and refuses a decimal",
+  () => {
+    expect(
+      prints(
+        "twins-named",
+        [
+          "type M = new i32",
+          "type Id = new string",
+          "const m: M = 7",
+          "const id: Id = \"x\"",
+          "const four = 4",
+          "const none = \"none\"",
+          "function g(c: boolean) { return if c { m } else { four } }",
+          "function h(c: boolean) { return if c { id } else { none } }",
+          "print([m, four].length)",
+          "print(g(false) is 4)",
+          "print(h(false) is \"none\")",
+        ],
+      ),
+    ).toEqual(
+      "2 true true",
+    )
+    expect(
+      wrong(
+        "type F = new f64\nconst f: F = 1.5\nconst h = 2.5\nfunction g(c: boolean) { return if c { f } else { h } }\nprint(g(false) is F)",
+      ),
+    ).toEqual(
+      "`f64` and `F` are the same at run time, so no test can tell them apart in one union",
+    )
+  },
+)

@@ -99,6 +99,13 @@ After null alone, the first other value `T` gives the name `T | null`.
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
+**A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
+`function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
+(`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
+the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What
+puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
+first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
+
 Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
 other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
 (`opens.vl:apartIn`).
@@ -264,6 +271,12 @@ answer is known from how they were made.
 
 ## Gaps
 
+- A list whose type a call left out goes to a place with a written list type, which may then put values in it:
+  `const s: i32[] = r` for `r = none(null)`. A write through its own name is still refused.
+- Such a list also takes a value in a generic function that it is given to, as `insert`, through a function that a call
+  returned, and by the name of a choice or a list that it is in.
+- An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
+  type of the first value put in.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
@@ -272,20 +285,6 @@ answer is known from how they were made.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
-  walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
-  is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
-  is not written asks for its instance (`tops.vl:typeOfFunction`).
-- `typeof` reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it.
-  `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first, and
-  `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type. A ring that passes through
-  the signature of a function which a call, a body or an arm of `if` gives is accepted, against T11.4:
-  `let a = (n: i32) => { return (m: typeof a) => 1 }`. Refused as not built are `typeof f` in the body of `f`, where
-  `f` has no written result, and `typeof` of a later variable that only the start names.
-- `typeof x` in a function inside another names the module's `x` where one is there, unless the body around it holds an
-  `x` that it reads itself: `free_names.vl` doesn't collect the names in annotations, and the head of a nested function
-  is typed by a walk that knows no variables (`functions.vl:calledLocal`, `generics.vl:signatureAt`). With `let x: f64`
-  in the module and `x: i32` around it, that gives a wrong value.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
