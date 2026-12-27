@@ -1,9 +1,10 @@
 // What a test looked at to know a value of its type: the fields whose values said so. A write to one of
 // them may make the answer another.
 
-import { plainOf } from "./fits"
+import { cantHold, isOneOf, plainOf } from "./fits"
+import { fieldOf } from "./joins"
 import { literalBase, membersOf, shapeOf, structure } from "./shapes"
-import { Looked, Types, typeAt as typeNode } from "./table"
+import { Looked, NEVER, Types, typeAt as typeNode } from "./table"
 
 // The names of the fields whose values a test looked at to know a value of type `t`, "[]" for the elements of
 // a list or a map. A write to one of them may make the answer another.
@@ -28,42 +29,74 @@ export function looksOf(ts: Types, t: i32): Looked[] {
   return out
 }
 
+// Whether a value that a test shows to be a `t` still is one after a write put a `gave` into a field `name` of some
+// record: the write leaves each place of that name which the test looked at.
+export function stillPasses(
+  ts: Types,
+  t: i32,
+  name: string,
+  gave: i32,
+): boolean {
+  const at = looksOf(ts, t).filter((l) => l.name == name)
+  return at.length > 0 && at.every((l) => leaves(ts, l, gave))
+}
+
+// Whether a write of a `gave` to a place named as `l` leaves `l` passing its test: the value passes, or a place there
+// can't hold it. The one answer of the walk and of what the whole program writes (`writes.vl:brokenTrusts`).
+export function leaves(ts: Types, l: Looked, gave: i32): boolean {
+  const own = fieldOf(ts, l.of, l.name)
+  return gave != NEVER
+    && membersOf(ts, gave).every(
+    (k) => isOneOf(ts, k, l.ty) || own >= 0 && cantHold(ts, own, k),
+  )
+}
+
+// Adds what a test looks at to know a value of type `own` as a `known`, at each member of `own`: every place, with the
+// type that holds it. `open` has the pairs that are under way.
 function looksBetween(
   ts: Types,
   own: i32,
   known: i32,
   out: Looked[],
-  open: i32[],
+  open: { own: i32, known: i32 }[],
 ) {
-  // What a slot gives has the fields of the type that the slot is written at, and another value those of its own.
-  const at = plainOf(ts, own)
-  if open.includes(known) || shapeOf(ts, at) == shapeOf(ts, known) { return }
-  open.push(known)
+  if open.some((o) => o.own == own && o.known == known) { return }
+  open.push({ own, known })
+  const kinds = membersOf(ts, known)
+  for m in membersOf(ts, own) {
+    // What a slot gives has the fields of the type that the slot is written at, and another value those of its own.
+    const at = plainOf(ts, m)
+    // A value of a member that `known` names passes whatever it holds.
+    if kinds.some((k) => shapeOf(ts, at) == shapeOf(ts, k)) { continue }
+    for k in kinds { looksAtOne(ts, at, k, out, open) }
+  }
+}
+
+function looksAtOne(
+  ts: Types,
+  at: i32,
+  k: i32,
+  out: Looked[],
+  open: { own: i32, known: i32 }[],
+) {
   const a = typeNode(ts, structure(ts, at))
-  for k in membersOf(ts, known) {
-    const b = typeNode(ts, structure(ts, k))
-    if b.form == "record" {
-      for name, i in b.names {
-        const j = if a.form == "record" { a.names.indexOf(name) } else { -1 }
-        // A field that the type lacks is told by how the record is laid out, unless it is tested for literals.
-        const looked = if j < 0 { membersOf(ts, b.kids[i]).some(
-          (q) => literalBase(ts, shapeOf(ts, q)) != shapeOf(ts, q),
-        ) } else { shapeOf(ts, a.kids[j]) != shapeOf(ts, b.kids[i]) }
-        if !looked { continue }
-        out.push({ name, ty: b.kids[i], of: at })
-        if j >= 0 { looksBetween(ts, a.kids[j], b.kids[i], out, open) }
-      }
-    } else if b.kids.length > 0 {
-      out.push({ name: "[]", ty: b.kids[b.kids.length - 1], of: at })
-      if a.form == b.form {
-        looksBetween(
-          ts,
-          a.kids[a.kids.length - 1],
-          b.kids[b.kids.length - 1],
-          out,
-          open,
-        )
-      }
+  const b = typeNode(ts, structure(ts, k))
+  if b.form == "record" {
+    for name, i in b.names {
+      const j = if a.form == "record" { a.names.indexOf(name) } else { -1 }
+      // A field that the type lacks is told by how the record is laid out, unless it is tested for literals.
+      const looked = if j < 0 { membersOf(ts, b.kids[i]).some(
+        (q) => literalBase(ts, shapeOf(ts, q)) != shapeOf(ts, q),
+      ) } else { shapeOf(ts, a.kids[j]) != shapeOf(ts, b.kids[i]) }
+      if !looked { continue }
+      out.push({ name, ty: b.kids[i], of: at })
+      if j >= 0 { looksBetween(ts, a.kids[j], b.kids[i], out, open) }
+    }
+  } else if b.kids.length > 0 {
+    const to = b.kids[b.kids.length - 1]
+    out.push({ name: "[]", ty: to, of: at })
+    if a.form == b.form {
+      looksBetween(ts, a.kids[a.kids.length - 1], to, out, open)
     }
   }
 }
