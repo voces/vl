@@ -5,9 +5,8 @@
 **Status:** partial. `match T`, `if T is X`, `refuse`, `infer` and walks over the fields of a type parameter are
 built (T9.11, T9.12), and so are bounds that list types (T9.13). What is not is under Gaps.
 
-**Invariant.** An instance has one type for each of its type parameters, so code that looks at one has one
-answer there. The walk of the instance writes the arm that is taken and leaves the others unread. A type argument for
-a bound that lists types is exactly one of them.
+**Invariant.** In an instance each type parameter is one type, exactly one of those that its bound lists where it lists
+any, and only the arm for that type is walked.
 
 ## Interface
 
@@ -82,5 +81,7 @@ refusal.
 - A function whose parameter has a default value is of no listed type (`export_slots.vl:writtenAs`).
 - The code after `if T is X` alone is walked for `X` too, also where that branch always leaves.
 - A literal given to a rest parameter, `...xs: T[]`, has the type that it has alone.
+- Whether a function looks at its type parameter is asked without the `infer` and walk names that hide it
+  (`kind_forms.vl:looks`), so a write, or a result with no annotation, can be refused for a choice by the hiding name.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
