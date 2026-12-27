@@ -50,11 +50,14 @@ the two cores share no words there. These differ in the answer:
 
 ## What is left in our own tests
 
-- `tests/vl` with the new core as the default: one test fails, "adding a nested map shares its function slot through either
+- `tests/vl` with the new core as the default: one test fails, "adding a nested map shares its function slot through
+  either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: 111 of 810 fail, about 90 of them in the editor's tests. The others are `dts` (new expected text), `addr2line`,
-  `effects_summary`, `module_id_stable`, `playground_worker`, chains of 5,000 or more `else if`s, which overflow V8's stack,
+- `tests/node`: 111 of 810 fail, about 90 of them in the editor's tests. The others are `dts` (new expected text),
+  `addr2line`,
+  `effects_summary`, `module_id_stable`, `playground_worker`, chains of 5,000 or more `else if`s, which overflow
+  V8's stack,
   and one line of `loader.ts`: a raw `null` for `boolean | null` is taken, which is right. Measured on batch 38; editor
   repairs since then are not counted.
 - `tests/vl-scripts`: the examples above, the `// life:` marks of the new exports, two tests of today's emitter, and
@@ -69,13 +72,18 @@ function inside a returned record whose type nobody wrote.
 
 ## Memory of the build with both cores
 
-The heap has two halves of 2 GB, so what is live can't pass that. `entry_tooling.vl` peaks at 1.14 GB with batch 43
-(1.73 GB with only the first part of #14207, 1.91 GB before it). Held at the end, in MB: types 263, syntax trees 239,
-finished code 236, modules 57. Between 4db9a12d and 37a0926a the peak rose from 1.5 to 1.83 GB for a reason not yet found.
+The heap has two halves of 2 GB, so what is live can't pass that. `scripts/new-core-fixpoint.vl` prints the peak: the
+build of `entry_tooling.vl` takes 159 s and peaks at 1.71 GB, with 1.69 GB still live at its end. So growth of a sixth
+stops it, and holding less comes before the switch. Two things are not explained:
+- The third part of #14207 was measured at 1.14 GB on its own branch. The merged state doesn't show that.
+- The peak rose from 1.5 to 1.83 GB between 4db9a12d and 37a0926a (#14208 and #14211 are between them).
+
+On that branch the end of the build held, in MB: types 263, syntax trees 239, finished code 236, modules 57.
 
 ## The change itself
 
-1. `compiler/entry.vl` exports what `entry_tooling.vl` takes from `core_build`, `core_ask`, `ir_unit_map`, and leaves the
+1. `compiler/entry.vl` exports what `entry_tooling.vl` takes from `core_build`, `core_ask`, `ir_unit_map`, and leaves
+   the
    choice of the core to `core_build.vl` instead of calling `setTodaysCore()`. `tests/vl/entry_tooling_exports.test.vl`
    and the `// life:` marks follow.
 2. `compiler/core_build.vl`: `let isNew = true`.
@@ -84,8 +92,10 @@ finished code 236, modules 57. Between 4db9a12d and 37a0926a the peak rose from 
 5. `tests/vl/support/harness.vl:newCore` answers true unless `VL_CORE` is `old`.
 6. New expected results for the cases in known.txt that the spec settles, the examples' 48 comments, and the 13
    `// diverges:` marks that go. `docs/spec/` is owner-locked.
-7. New baselines: seed size, self-compile time, bench fuel. A default compiler grows from about 8 to 11.4 MB, unoptimized.
+7. New baselines: seed size, self-compile time, bench fuel. A default compiler grows from about 8 to 11.4 MB,
+   unoptimized.
 
-Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday" tests/vl`,
+Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
+tests/vl`,
 `"VL_CORE", value: "old"`), `scripts/both-cores.vl` and `VL_CORE`. Before the delete, what stays has to stop importing
 from it: `compiler/driver.vl:Core` is the seam between the two.
