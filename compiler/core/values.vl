@@ -126,10 +126,12 @@ import {
 } from "./fits"
 import {
   Opens,
+  fillNext,
   given,
   isOpen,
   meetOpens,
   namesOpen,
+  ownerOf,
   usedIn,
   withoutPast,
 } from "./opens"
@@ -145,6 +147,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  typeKey,
   unionOf,
   unnamed,
 } from "./shapes"
@@ -522,6 +525,8 @@ export type Run = {
   shown: Map<i32, boolean>,
   // By name: every open part of the program.
   opens: Map<i32, OpenType>,
+  // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
+  filled: Map<i32, i32>,
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   loopValue: (w: Walk, node: i32, want: i32) => Value,
@@ -704,6 +709,8 @@ export function newWalk(run: Run, i: Instance): Walk {
       shared: false,
       itself: false,
       keeps: false,
+      others: [],
+      filled: run.filled,
     },
   }
 }
@@ -1370,10 +1377,18 @@ const KEPT_ANY = "a function that keeps what it is given, in a list of functions
 // Gives the variable at `node`, which `h` keeps, type `to` from the next round on.
 export function raise(w: Walk, h: Instance, node: i32, to: i32) {
   const at = factIn(w, h, node)
-  if h.raised[at] == to { return }
+  const had = h.raised[at]
+  if had == to { return }
   if h !== w.i && holdsAnyValue(w.ts, to) {
     unbuilt(w, node, KEPT_ANY)
     return
+  }
+  if had != null && h !== w.i {
+    // Each round makes a function that fills an open list anew. What `h` keeps is the same in all of them only where the
+    // list has its type from the start.
+    for m in functionsIn(w.ts, had) {
+      for t in w.run.held[typeKey(w.ts, m)] ?? [] { fillNext(w.opens, t) }
+    }
   }
   h.raised[at] = to
   changed(w, h)
@@ -1537,6 +1552,19 @@ function used(w: Walk, t: i32, with_: i32, node: i32) {
 // Asks for another round where a use gave an open part a type.
 export function noteRises(w: Walk) {
   if w.opens.rose { w.again = true }
+  for o in w.opens.others {
+    const maker = w.run.all.list.find((i) => ownerOf(i) == o.owner)
+    if maker == null || maker.at == SETTLED {
+      // Its captured list or map has the type from the next round of the module on. One that a round before made may be
+      // part of what that is.
+      w.run.filled[o.name] = o.ty
+      w.run.stale = true
+    } else {
+      // One that is still being walked, and handed the function out as an argument, is walked again.
+      w.run.told.add(o.owner)
+    }
+  }
+  w.opens.others = []
   if w.opens.shared { w.run.stale = true }
 }
 
@@ -1663,6 +1691,8 @@ function deliveredNow(
         return v.op
       }
       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
+      // The functions of a new list or record take these too, from the next round on.
+      w.run.lacks(w, from, to)
       if f != null { w.run.wants.push({ slot: to, func: f }) }
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
@@ -1841,6 +1871,15 @@ function functionsInside(
     if m == NEVER || !holdsFunc(w.ts, m) { continue }
     const at = memberFor(w.ts, m, to)
     const own = ownOf(w.ts, m)
+    const beside = membersOf(w.ts, to)
+    if typeAt(w.ts, structure(w.ts, own)).form == "func"
+      && beside.some((t) => same(w.ts, t, own)) {
+      // The functions that the place names go where the value's own names know this type alone.
+      for t in beside {
+        if isKnown(w.ts, t) { w.run.stood(w, t, own, node, false) }
+      }
+      continue
+    }
     if same(w.ts, own, at) { continue }
     if kindOf(w.ts, at).form == "func" {
       const all = membersOf(w.ts, to).filter(

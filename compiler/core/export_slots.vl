@@ -3,7 +3,7 @@
 
 import { every, find, mapIndexed, some } from "std:array"
 import { AskedFit } from "./asked"
-import { Instance, Module } from "./record"
+import { Instance, Module, OpenType } from "./record"
 import { given, withPart } from "./opens"
 import {
   anyOf,
@@ -16,7 +16,7 @@ import {
 import { isGeneric } from "./known_funcs"
 import { setsTake } from "./lists"
 import { blind, membersOf, same, structure, unionOf } from "./shapes"
-import { lackedAt, resultAt } from "./stands"
+import { lackedAt, resultAt, standsAt } from "./stands"
 import { Layouts, brokenBy, valuesOf } from "./storage"
 import { NEVER, VOID, sortOf, typeAt } from "./table"
 import { answerOf, functionOf } from "./tops"
@@ -24,8 +24,8 @@ import { funcOf, slotType } from "./types"
 import { Run, Walk, isLent, newWalk } from "./values"
 
 // What the walk over the exports of a module has met: the types, the functions, and the types of the slots that
-// can be written.
-type Shown = { w: Walk, types: i32[], funcs: i32[], slots: i32[] }
+// can be written, and the types of the functions that are values.
+type Shown = { w: Walk, types: i32[], funcs: i32[], slots: i32[], known: i32[] }
 
 // Lets each slot for functions that an export of `m` hands out take others of their type. `start` is the top
 // level of `m`, whose variables have their types by now but for this: where one takes more, the module is
@@ -34,13 +34,7 @@ export function openSlots(run: Run, m: Module, start: Instance) {
   const all = [start].concat(m.cells)
   if !all.some((i) => i.opens.length > 0) { return }
   const w = newWalk(run, start)
-  const s: Shown = { w, types: [], funcs: [], slots: [] }
-  for name, _x in m.exports {
-    const a = answerOf(w, m, name)
-    const cell = a.cell
-    if a.means == "function" { showFunction(s, a.node) }
-    else if cell != null { showType(s, cell.result) }
-  }
+  const s = shownBy(w, m)
   for slot in s.slots {
     const f = signedAs(w, slot)
     if f < 0 { continue }
@@ -56,6 +50,37 @@ export function openSlots(run: Run, m: Module, start: Instance) {
       x.slot,
       unionOf(w.ts, membersOf(w.ts, x.slot).concat([x.func])),
     )
+  }
+}
+
+function shownBy(w: Walk, m: Module): Shown {
+  const s: Shown = { w, types: [], funcs: [], slots: [], known: [] }
+  for name, _x in m.exports {
+    const a = answerOf(w, m, name)
+    const cell = a.cell
+    if a.means == "function" { showFunction(s, a.node) }
+    else if cell != null { showType(s, cell.result) }
+  }
+  return s
+}
+
+// Walks the functions that an export of `m` hands out, at the types they are written with, where one captured a list
+// or map that nothing in `m` gives a type: what they put there does, whatever a module above calls.
+export function fillShown(run: Run, m: Module, start: Instance) {
+  const isLeft = run.all.list.some(
+    (i) => i.home.key == m.key
+      && i.opens.values().some((o) => o.ty < 0 && o.reader == "walk"),
+  )
+  if !isLeft { return }
+  const w = newWalk(run, start)
+  for t in shownBy(w, m).known {
+    const a = functionOf(w, t)
+    const s = if a == null || a.within == null { null } else { a.sig }
+    if s == null || s.holes != null || s.rest || s.params.some((p) => p < 0) {
+      continue
+    }
+    const plain = s.params.map((_p) => false)
+    standsAt(w, t, funcOf(w.ts, s.params, plain, VOID))
   }
 }
 
@@ -89,6 +114,8 @@ export function takeWritten(run: Run, m: Module, start: Instance) {
       }
     }
   }
+  // The start's own literals take it in another walk of the module.
+  if w.again { run.stale = true }
 }
 
 // Has each part of type `slot` in the variables of `all` be a `to` from the next round on.
@@ -128,6 +155,7 @@ function showType(s: Shown, ty: i32) {
   const n = typeAt(ts, structure(ts, t))
   if n.form == "known" {
     const a = functionOf(s.w, t)
+    s.known.push(t)
     if a != null { showFunction(s, a.node) }
     return
   }
@@ -213,13 +241,17 @@ function anyAt(w: Walk, all: i32[]): i32 {
 // Why a slot of type `to`, which only a module below has, takes no function of type `from`, or null where it is no
 // such slot or that is not known.
 export function refusedBelow(w: Walk, from: i32, to: i32): AskedFit | null {
-  const homes = w.opens.all
-    .values()
-    .filter((o) => o.home != "" && same(w.ts, given(w.opens, o.name), to))
-    .map((o) => o.home)
-  if homes.length == 0 || homes.includes(w.opens.open) { return null }
-  if isGeneric(w, to) { return { q: "closed slot", to, from, name: "" } }
   const f = functionsIn(w.ts, to).find((t) => !isKnown(w.ts, t))
+  const generic = isGeneric(w, to)
+  if f == null && !generic { return null }
+  const isOne = (o: OpenType) => o.home != "" && same(w.ts, given(w.opens, o.name), to)
+  const all = w.opens.all.values()
+  const here = w.opens.open
+  if !all.some((o) => o.home != here && isOne(o))
+    || all.some((o) => o.home == here && isOne(o)) {
+    return null
+  }
+  if generic { return { q: "closed slot", to, from, name: "" } }
   if f == null || lackedAt(w, from, f) != "" { return null }
   return { q: "expected", to: f, from, name: "" }
 }
