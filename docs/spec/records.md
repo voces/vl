@@ -604,7 +604,7 @@ print(f(4)) // prints 4
 ```
 
 ```vl
-function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32, got
+function g(x: i32 | null): i32 { return x ?? "none" } // refused: return: expected i32
 ```
 
 If `x` is only ever `null`, `x ?? "m"` is `"m"`. Stored in a variable, it becomes a `string` today
@@ -895,7 +895,7 @@ where the elements are stored in the same way, as with a `string[]` and a `(stri
 
 ```vl
 const ns: i32[] = [1, 2]
-const fs: f64[] = ns // refused: … never widens
+const fs: f64[] = ns // refused: … never widens … copy it with `.map((x) => x as f64)`
 ```
 
 To convert the elements, make a new list, for example with `.map` ([expressions.md
@@ -936,12 +936,12 @@ a map, or a list that does not become a `readonly` one:
 
 ```vl
 const xs: string[][] = [["a"]]
-const y: readonly (string | string[])[] = xs // refused: … never widens
+const y: readonly (string | string[])[] = xs // refused: … never widens … copy it with `.map((x): string | string[] => x)`
 ```
 
 ```vl
 const xs: string[] = ["a"]
-const y: readonly (string | i32)[] = xs // refused: … never widens
+const y: readonly (string | i32)[] = xs // refused: … never widens … copy it with `.map((x): string | i32 => x)`
 ```
 
 A `readonly` list cannot be used where an ordinary list is expected.
@@ -982,7 +982,7 @@ print(f([1])) // prints 1
 ```
 
 ```vl
-const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map
+const xs: (readonly i32)[] = [1] // refused: `readonly i32`: `readonly` describes a list, a map … a set
 ```
 
 **The exception: records with fewer fields.** A list of records can be used as a list of a type with
@@ -1201,7 +1201,7 @@ another value or element type:
 
 ```vl
 const m = Map<string, string>()
-const w: Map<string, string | null> = m // refused: … never widens
+const w: Map<string, string | null> = m // refused: … never widens … `readonly Map<string, string | null>`
 ```
 
 ```vl

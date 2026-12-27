@@ -310,7 +310,7 @@ print(show(4)) // prints <4>
 Everything else is refused, also a value that may be `null`.
 
 ```vl
-function f(v: i32 | i32[]): string { return "\{v}" } // refused: an interpolation hole is `string`, … or a type whose own module declares `toString
+function f(v: i32 | i32[]): string { return "\{v}" } // refused: an interpolation hole is `string`, … or a type whose own module declares `toString(self: T): string`
 ```
 
 > Why: What a string means should not depend on the file's imports. In the whole program there is one

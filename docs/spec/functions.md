@@ -810,7 +810,7 @@ a type parameter ([T9.5](#t9-5)). A generic type alias that uses itself at a lar
 the same way.
 
 ```vl
-function f<T>(u: T | null, n: i32) { // refused: to a type built from itself, so every level of the recursion needs a new instance
+function f<T>(u: T | null, n: i32) { // refused: this call to `f` binds … to a type built from itself, so every level of the recursion needs a new instance
   if n > 0 { f<T[]>(null, n - 1) }
 }
 f<i32>(null, 2)

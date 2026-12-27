@@ -85,5 +85,5 @@ on that type. Declaring one is refused:
 
 ```vl
 type P = { x: i32 }
-function x(self: P): i32 { return 1 } // refused: `x` is already a field of
+function x(self: P): i32 { return 1 } // refused: `x` is already a field of … would never call this function — rename it
 ```

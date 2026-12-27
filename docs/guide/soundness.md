@@ -31,7 +31,7 @@ function that returns a `string`:
 ```vl
 function g(f: (i32) => string): string { return f(1) }
 const h = (x) => x
-print(g(h)) // refused: expected (i32) => string, got (_) =>
+print(g(h)) // refused: expected (i32) => string
 ```
 
 ## A nullable value is tested before use
