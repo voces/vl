@@ -1,25 +1,27 @@
-// scripts/ci-needs.sh decides whether a pull request's changed paths reach ci-cost part 2 (`l2`) and
-// engine parity (`engine`). Each case feeds it a change list and
-// reads `true`/`false`. The controls: a compiler change reaches every job, and an empty or
+// scripts/ci-needs.sh decides whether a pull request's changed paths reach a CI job or a group of
+// checks. Each case feeds it a change list and reads `true`/`false`. The controls: a compiler change reaches every job, and an empty or
 // unreadable list does too, so a job is skipped only when nothing it needs moved.
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { join, trim } from "std:str"
-import { env, runIn, scratchDir } from "../vl/support/harness"
+import { join, split, startsWith, trim } from "std:str"
+import { env, readOrFail, runIn, scratchDir } from "../vl/support/harness"
+import { has } from "./support/meta"
 
 const JOBS = ["l2", "engine"]
 
-function script(): string {
+function root(): string {
   const s = env("VL_STD")
-  return s.slice(0, s.length - 4) + "/scripts/ci-needs.sh"
+  return s.slice(0, s.length - 4)
 }
 
-// The script's answer for each job, as `l2=…,engine=…`.
-function needs(paths: string[]): string {
+function script(): string { return root() + "/scripts/ci-needs.sh" }
+
+// The script's answer for each of `jobs`, as `l2=…,engine=…`.
+function needs(paths: string[], jobs: string[] = JOBS): string {
   const dir = scratchDir("ci-needs")
   const out: string[] = []
-  for j in JOBS {
+  for j in jobs {
     const cmd = "printf '"
       + join(paths, "\\n")
       + "' | bash '"
@@ -109,3 +111,113 @@ it(
     expect(needs(["scripts/ci-needs.sh"]), ALL, "ci-needs.sh")
   },
 )
+
+const GROUPS = ["l2", "engine", "cost", "corpus", "today", "core"]
+
+function groups(want: string): string {
+  const out: string[] = []
+  for g in GROUPS {
+    out.push(
+      g + "=" + (if has(split(want, " "), g) { "true" } else { "false" }),
+    )
+  }
+  return join(out, ",")
+}
+
+it("ci needs: a change to the new core alone reaches only its checks", () => {
+  const core = [
+    "compiler/core/calls.vl",
+    "compiler/core_build.vl",
+    "docs/architecture/core.md",
+    "tests/vl/core/calls.test.vl",
+    "scripts/both-cores/right.txt",
+  ]
+  expect(needs(core, GROUPS), groups("core"), "the new core")
+  expect(
+    needs([...core, "tests/cases/loops/a.vl"], GROUPS),
+    groups("engine corpus today core"),
+    "and a corpus case",
+  )
+  expect(
+    needs([...core, "compiler/parser.vl"], GROUPS),
+    groups("l2 engine cost corpus today core"),
+    "and a file of both compilers",
+  )
+})
+
+it("ci needs: control — an empty change list reaches every group", () => {
+  const all = [...GROUPS, "host", "floor"]
+  expect(needs([], all), join(all.map((g) => g + "=true"), ","), "no paths")
+})
+
+it(
+  "ci needs: a tool that no compiler reads does not reach the new core",
+  () => {
+    expect(
+      needs(["scripts/land-check.vl"], GROUPS),
+      groups("today"),
+      "land-check.vl",
+    )
+  },
+)
+
+it("ci needs: the embedded-seed builds read their own inputs", () => {
+  const two = ["host", "floor"]
+  expect(needs(["compiler/ast.vl"], two), "host=false,floor=false", "compiler/")
+  expect(
+    needs(["scripts/vl-host/src/main.rs"], two),
+    "host=true,floor=false",
+    "the host",
+  )
+  expect(
+    needs(["scripts/vl-host/Cargo.lock"], two),
+    "host=true,floor=true",
+    "the host's crates",
+  )
+})
+
+// The files that compiler/entry.vl imports, itself included.
+function seedFiles(): string[] {
+  const out = ["compiler/entry.vl"]
+  let i = 0
+  while i < out.length {
+    for part in split(readOrFail(root() + "/" + out[i]), "from \"").slice(1) {
+      const at = split(out[i], "/")
+      at.pop()
+      const path = split(part, "\"")[0]
+      if !startsWith(path, ".") { continue }
+      for step in split(path, "/") {
+        if step == ".." { at.pop() } else if step != "." { at.push(step) }
+      }
+      const f = join(at, "/") + ".vl"
+      if !has(out, f) { out.push(f) }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+it("ci needs: every file the seed is built from reaches its checks", () => {
+  const files = seedFiles()
+  if files.length < 100 { fail("want the seed's files, got \{files.length}") }
+  const dir = scratchDir("ci-needs-seed")
+  const r = runIn(
+    dir,
+    [
+      "sh",
+      "-c",
+      "for f in \"$@\"; do printf '%s\\n' \"$f\"; done | grep -E \"$(sed -n \"s/^new='\\(.*\\)'$/\\1/p\" '"
+        + script()
+        + "')\"",
+      "sh",
+      ...files,
+    ],
+  )
+  if r.code != 1 {
+    fail(
+      "want no file of compiler/entry.vl among ci-needs.sh's `new`, got exit \{r.code}: "
+        + decodeUtf8Lossy(r.stdout)
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+})

@@ -81,5 +81,5 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
    When touching checker or codegen soundness, also run `node scripts/oracle/oracle.ts cases`.
 4. **Submit**:
    - The PR body is at most 25 lines: summary, `Spec:`, `Architecture:`, net `+A/-D` lines and files, required verdicts, and one proof line. A split or move says so and is not called a deletion.
-   - On the final planned push, apply the `full` label (and `sweep` when touching codegen or checker coverage), confirm `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`, and send `READY #<pr> <sha>` to the integrator.
+   - Apply the `full` label once, on the head to submit, after its reviews pass (and `sweep` when touching codegen or checker coverage). It starts the full tier, about an hour of machine time. A push runs the fast tier only, so a later head needs `full` taken off and put on again. Then confirm `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`, and send `READY #<pr> <sha>` to the integrator.
    - Push nothing to the branch after `READY` unless the integrator asks.

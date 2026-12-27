@@ -7,7 +7,7 @@ Rule for adding, keeping, and deleting gate rows. Each row is one line of `scrip
 **A check earns its place by catching a breakage nothing else catches.** A redundant check (every breakage it catches also breaks at least one surviving check) is deleted; any unique intent is folded into the survivor as a case or assertion.
 
 - **Fast tier**: runs on every PR push — lint, ratchets, health caps, bench fuel, `vl test` suites, oracle cases, rep-fuzz, probes, and L2 fuel/allocation tripwires.
-- **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected and reverted.
+- **Full tier**: runs on master's scheduled grade, nightly, and PRs each time the `full` label is put on (once, on the head to submit; a later push runs the fast tier), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). `scripts/ci-needs.sh` leaves out the checks a PR's paths can't reach: one that changes only the new core skips the checks of today's compiler, whose bytes it can't move. A red master is bisected and reverted.
 - **Records are not just tests**: known cases (`tests/cases/known/D<id>-<slug>.vl`, each `// @known D<id> <outcome>`, graded by the corpus oracle) record defects; deleting one requires measurement and owner sign-off. A known case whose outcome moves fails the oracle: a fixed one becomes a regression case (its `@want` lines turn into `@log`), any other move is re-filed or fixed.
 
 ## 2. Measuring redundancy
