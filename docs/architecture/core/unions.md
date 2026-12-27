@@ -133,6 +133,7 @@ literals as the one number that it is alone (`joints.vl:goesAsOne`).
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
 Where two of the members don't mix, the operator is refused and names them.
+A whole number that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
 **Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
 and only then makes the variable that they all write, of the type of its place or of what they are together. A
@@ -141,6 +142,8 @@ loop that can end by itself, or by a `break` with no value, adds null, and a lab
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so a
 union of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and
 a value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
+A `new` type made of several types is each of them there, and one made of a literal is of the literal's type
+(`alike.vl:sharesPastName`): `N | string` is refused where `N` is `new (i32 | string)`, and so is `N[] | string[]`.
 
 - Values that meet: the one function that says what type two values have together asks (`exprs.vl:armType`, which is
   `Run.meet`): list elements, a function's results and what leaves a loop go through it. A choice asks once its arms
@@ -185,7 +188,8 @@ refusal.
 ## Casts
 
 `casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
-cast there unless its operand is one number type, or a union of numbers that all fit the target. A pick asks
+cast there unless its operand is one number type, or a union of numbers that all fit the target. A literal type
+counts as the number type of its literal. A pick asks
 what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
 (E8.2): `as!` stops, `as?` gives null, and `as` hands `stmts.vl:missed` the value as what is left of its type,
 which returns it from the function around the cast.
@@ -226,6 +230,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   place of those literals. Nor does a record or a list with a call's literal in it.
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
+- `(M | string)[] | i32[]` is accepted where `M` is `new i32`, and a list of nothing but `M` values passes the test for each.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
   and `is M` is then true for the literal, and `== 4` is false. The same holds for an `i32` that a test showed to be `4`,
   but a new variable, field or element that begins as one of the two is refused (`asTyped`).

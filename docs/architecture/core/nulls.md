@@ -185,7 +185,10 @@ refuses the value, so a round that is not walked again leaves no store out.
 A variable with no type written that begins with a new record, or is given a record literal later, may have the wider
 type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
 ([T4.5](../../spec/records.md#t4-5)). `beginsWith` then notes each field as what the record itself says, as a write
-to it does, so `r.f + 1` stands until something may write `f`. A record out of a call counts from before the call: where
+to it does, so `r.f + 1` stands until something may write `f`. A field that is a new record in a union of records is
+noted as the member that it goes to (`recordFor`), at the type that reading a slot of that member gives (`heldAt`),
+since a later write may put a wider record there. One that goes to its member only by a literal in it is known as the
+whole union. A record out of a call counts from before the call: where
 the call itself writes a field of that name, nothing is known of it. That holds for the records that literals in the
 initializer write out, and for one that a call there always makes (`Instance.isMaker`). A record that had a name or a
 place before (`const b = a`, `{ in: a }`, `id(a)`) may have been written since its own literal, so nothing is noted of
