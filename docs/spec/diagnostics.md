@@ -788,5 +788,5 @@ After a call fails, a host reads them and then sets the length back to -1. The m
 ### <a id="d7-1"></a>**D7.1** No comment silences a finding
 
 The only way to say that something is on purpose is a name that starts with `_` ([D3.2](#d3-2)), and
-that covers only unused names. `_` alone declares no name ([statements.md
-§S2.7](statements.md#s2-7)), so it is never reported as unused or as hiding another one.
+that covers only unused names. `_` alone declares no name and drops a value ([statements.md
+§S2.7](statements.md#s2-7)), so nothing is reported of it.
