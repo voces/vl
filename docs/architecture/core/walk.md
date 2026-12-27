@@ -80,6 +80,11 @@ function holds and no import names is a local of the module's start. A shared li
 takes its type from the uses in its own module, and one whose slots can hold records with more fields
 is a slot of its written type.
 
+**A value read again.** A temp, and the variable that an `if` leaves its value in, are read once: their place is
+free for another value after that. Code that reads an operand again, or in a loop, takes it from
+`values.vl:lasting`, which says whether it stays and holds it in a variable where it doesn't, as `stmts.vl:bound`
+does for a range.
+
 **Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in
 order. Whether a call comes too early, and which declaration moves up for it, is [a question of its
 own](start-order.md).
@@ -267,6 +272,7 @@ function around it once more.
 
 ## Prevents by construction
 
+- A loop's bound read from a place that its body has given to another value.
 - A body checked at one type and compiled at another.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A second pass that adds conversions, or solves types again, after checking.
@@ -288,6 +294,7 @@ that with a build from nothing; `--again` takes all of them.
 
 ## Gaps
 
+- `stmts.vl:listLoop` says for itself whether the list of a `for` stays.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
