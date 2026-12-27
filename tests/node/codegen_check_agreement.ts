@@ -9,21 +9,11 @@
 //
 // Run with:  node --test tests/node/codegen_check_agreement.ts
 
-import { statSync } from "node:fs";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { nativeRun } from "./support/nativeRun.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
-const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
-const ignore = (() => {
-  try {
-    statSync(SEED);
-    return false;
-  } catch {
-    return true;
-  }
-})();
 const noSiblings = () => undefined;
 
 // Each lowers an assignment before `VICTIM` is compiled.
@@ -63,8 +53,8 @@ g(null)
 const errors = (ds: { severity: string; message: string }[]) =>
   ds.filter((d) => d.severity === "error").map((d) => d.message).join(" | ");
 
-test("codegen agreement: a program compiles the same after an earlier program's assignment", { skip: ignore }, async () => {
-    const fresh = loadWasmChecker(SEED, () => {})!;
+test("codegen agreement: a program compiles the same after an earlier program's assignment", { skip: SEED_SKIP }, async () => {
+    const fresh = loadWasmChecker(COMPILER, () => {})!;
     const want = await fresh.compile(VICTIM, "/tmp/victim.vl", noSiblings);
     if (want.bytes === undefined || errors(want.diagnostics) !== "") {
       throw new Error(
@@ -74,7 +64,7 @@ test("codegen agreement: a program compiles the same after an earlier program's 
       );
     }
     for (const [row, src] of Object.entries(BEFORE)) {
-      const shared = loadWasmChecker(SEED, () => {})!;
+      const shared = loadWasmChecker(COMPILER, () => {})!;
       await shared.compile(src, "/tmp/before.vl", noSiblings);
       const got = await shared.compile(VICTIM, "/tmp/victim.vl", noSiblings);
       const same = got.bytes !== undefined &&
@@ -125,9 +115,9 @@ outer(null)
   },
 ];
 
-test("codegen agreement: an emit pass's checker re-entry reports nothing a build ignores", { skip: ignore }, async () => {
+test("codegen agreement: an emit pass's checker re-entry reports nothing a build ignores", { skip: SEED_SKIP }, async () => {
     for (const { row, src, want } of RUNS) {
-      const c = loadWasmChecker(SEED, () => {})!;
+      const c = loadWasmChecker(COMPILER, () => {})!;
       const checked = errors(await c.check(src, "/tmp/p.vl", noSiblings));
       if (checked !== "") {
         throw new Error(

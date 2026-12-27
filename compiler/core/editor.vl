@@ -15,6 +15,7 @@ import {
   P,
   Param,
   Program,
+  TS_TYPEOF,
   TypeDecl,
   UnionDecl,
   addNode,
@@ -23,6 +24,8 @@ import {
   nodeChildrenPush,
   nodeValueChildren,
   tokStreamLen,
+  tsKindAt,
+  tsTypeofText,
 } from "../ast"
 import { some } from "std:array"
 import { join } from "std:str"
@@ -89,8 +92,10 @@ import {
 import { aliasOf } from "./types"
 import { Run, lambdaAt, newWalk } from "./values"
 import {
+  annTsWrittenOf,
   declNameTokOf,
   nodeAt,
+  nodeChildren,
   nodeLastTok,
   nodeStartTok,
   tokKind,
@@ -512,6 +517,10 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
   }
   if !met { return null }
   const g = functionAt(q, at)
+  // A read of a getter is the value that it gives.
+  if g != null && isAfterDot(tok) && tokText(at - 1) == "get" {
+    return { ty: resultText(q, g.home, g.decl), at }
+  }
   // The same call runs one function here and another there, by the types it is handed.
   const runs = if g == null { [] } else { called.filter((i) => i.decl == g.decl) }
   if g != null && runs.length > 0 {
@@ -528,7 +537,36 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
     return { ty: signature(q, held, all.all, all.sure, false, 0, names), at }
   }
   const t = joined(q, types, own.sure)
-  return { ty: if t < 0 { "" } else { withNames(q, t, names) }, at }
+  const ty = if t < 0 { "" } else { withNames(q, t, names) }
+  return {
+    ty: if ty == "" || at != tok { ty } else { typeofWritten(q, p, tok) + ty },
+    at,
+  }
+}
+
+// `typeof x = ` where that is all of the type written for the name that token `tok` declares in `p`, or "".
+function typeofWritten(q: Editor, p: Around, tok: i32): string {
+  const e = q.edit
+  const root = if p.decl >= 0 { p.decl } else if e != null && isEdited(e, tok) { e.now } else { p.home.root }
+  const at = annotationOf(root, tok)
+  const t = if at < 0 { -1 } else { annTsWrittenOf(at) }
+  return if t >= 0 && tsKindAt(t) == TS_TYPEOF { tsTypeofText(t) + " = " } else { "" }
+}
+
+// The type written for the variable or parameter that token `tok` declares at `node` or under it, or -1.
+function annotationOf(node: i32, tok: i32): i32 {
+  if node < 0 { return -1 }
+  const n = nodeAt(node)
+  if (n is LetDecl || n is Param) && declNameTokOf(node) == tok {
+    return if n is LetDecl { n.letType } else if n is Param { n.parType } else { -1 }
+  }
+  for k in nodeChildren(node) {
+    if nodeStartTok(k) <= tok && tok <= nodeLastTok(k) {
+      const t = annotationOf(k, tok)
+      if t >= 0 { return t }
+    }
+  }
+  return -1
 }
 
 // The names that the type written for the declaration at token `at` gives a function's parameters, "" for one
@@ -683,6 +721,11 @@ export function declaredLike(q: Editor, tok: i32, t: i32): i32 {
 export function writtenField(q: Editor, t: i32, name: string): Said | null {
   const n = typeAt(q.run.ts, t)
   if n.form != "alias" && n.form != "new" || n.kids.length > 0 { return null }
+  // `type B = A` has the fields of `A`.
+  const of = q.run.ts.bodies[t] ?? t
+  if n.form == "alias" && of != t && typeAt(q.run.ts, of).form != "record" {
+    return writtenField(q, of, name)
+  }
   for _key, m in q.run.modules {
     for _name, d in m.names.decls {
       if d.key != n.name { continue }
@@ -833,7 +876,8 @@ function signature(
   names: string[] | null = null,
 ): string {
   const t = takes(q, f, made, sure, atCall, skip)
-  if t == null { return "" }
+  // One that is written with a type that there isn't has no type to show.
+  if t == null || t.asks.some((p) => p.ty == UNKNOWN) { return "" }
   const ps = (if names == null { t.asks } else { called(t.asks, names) }).map(
     (p) => (if p.name == "" { "" } else { p.name + ": " }) + textOf(q, p.ty),
   )

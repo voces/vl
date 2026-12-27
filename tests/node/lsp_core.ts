@@ -111,6 +111,57 @@ test("lsp-core: after a dot come the fields, the methods and the functions that 
   }
 });
 
+test("lsp-core: a call that lacks arguments still answers for what is written in it", { skip }, async () => {
+  for (const typed of ["  add(xs[0].|)\n", "  add(xs[0].|\n", "  sum(xs, xs[0].|, 1)\n", "  nowhere(xs[0].|)\n"]) {
+    const fields = await offers(HEAD + FOOT, HEAD + typed + FOOT);
+    assertEq(fields.slice(0, 2), ["size: i32", "tag: string"], typed.trim());
+  }
+  assertEq(await hover(HEAD + "  add(xs[0].si|ze)\n" + FOOT), "```vl\nsize: i32\n```", "hover");
+});
+
+test("lsp-core: a type that is a `typeof` is shown as written, wherever it stands", { skip }, async () => {
+  const text = "const x = { a: 1 }\nfunction f(p: typeof x, n: i32): i32 { return p.a + n }\nlet y: typeof x = x\nprint(f(y, 1))\n";
+  for (const one of ["p: typeof", "y: typeof"]) {
+    const got = await hover(text.replace(one, `|${one}`));
+    assertEq(got?.includes(`${one[0]}: typeof x = {a: i32}`), true, `${one} in ${got}`);
+  }
+});
+
+test("lsp-core: a name that several modules export has a repair that names them all", { skip }, async () => {
+  for (const count of [1, 2, 3, 4]) {
+    const names = Array.from({ length: count }, (_, k) => `dep${k}`);
+    const files = wrapStdReader((key: string) => names.some((n) => key.endsWith(n) || key.endsWith(`${n}.vl`)) ? `export function zork(n: i32): i32 { return n }\nexport const own${/\d/.exec(key)} = 1\n` : undefined);
+    const text = `${names.map((n, k) => `import { own${k} } from "./${n}"\n`).join("")}${names.map((_, k) => `print(own${k})\n`).join("")}print(zork(1))\n`;
+    const all = await checker!.check(text, "/w/main.vl", files);
+    const one = all.find((d) => d.message.includes("zork"));
+    assertEq([one?.code, JSON.stringify(one?.data).split("dep").length - 1], ["missing-import", count], `${count}: ${JSON.stringify(all)}`);
+  }
+});
+
+test("lsp-core: a getter and the fields under a \"new\" type are offered", { skip }, async () => {
+  const made = `type Box = new { wide: i32 }
+get area(self: Box): i32 { return self.wide * 2 }
+function show(b: Box) {
+  print(b.wide)
+}
+show(Box({ wide: 1 }))
+`;
+  const got = await offers(made, made.replace("b.wide", "b.|"));
+  assertEq(["wide: i32", "area: i32"].filter((one) => !got.includes(one)), [], got.join(", "));
+});
+
+test("lsp-core: a variable with no first value that a closure writes has its type", { skip }, async () => {
+  const text = `function f() {
+  let n: i32
+  const set = () => { n = 3 }
+  set()
+  print(n)
+}
+f()
+`;
+  assertEq(await hover(text.replace("print(n)", "print(|n)")), "```vl\nn: i32\n```", "hover");
+});
+
 test("lsp-core: elsewhere come the names in reach, also in a line that is half typed", { skip }, async () => {
   for (const typed of ["  print(|\n", "  const m = |\n", "  |\n", "  if|\n", "  const|\n", "  return|\n", "  n = n |\n", "  n = in|\n"]) {
     const names = await offers(HEAD + FOOT, HEAD + typed + FOOT);

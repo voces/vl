@@ -9,20 +9,9 @@
 //
 // Run with:  node --test tests/node/row_param_no_leak.ts
 
-import { statSync } from "node:fs";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-
-const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
-const ignore = (() => {
-  try {
-    statSync(SEED);
-    return false;
-  } catch {
-    return true;
-  }
-})();
+import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 
 const SRC = [
   /* 0 */ "type P = { y: i32 }",
@@ -48,8 +37,8 @@ const WANT: [number, number, string][] = [
   [8, 0, "(p: P) => void"], // the lambda's binding at a call that passes the wider row
 ];
 
-test("row-param: a hover shows the record, never the row slot", { skip: ignore }, async () => {
-    const checker = loadWasmChecker(SEED, () => {})!;
+test("row-param: a hover shows the record, never the row slot", { skip: SEED_SKIP }, async () => {
+    const checker = loadWasmChecker(COMPILER, () => {})!;
     const bad: string[] = [];
     for (const [line, col, want] of WANT) {
       const got = await checker.hoverTypeAt(

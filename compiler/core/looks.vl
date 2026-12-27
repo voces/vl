@@ -36,7 +36,7 @@ import {
   unionOf,
 } from "./shapes"
 import { Layouts, repAt, repType, storageOf } from "./storage"
-import { NEVER, NULL, Types, UNKNOWN, intText, typeAt } from "./table"
+import { NEVER, NULL, Types, UNKNOWN, intText, orderBy, typeAt } from "./table"
 import { Field, heldAt, listOf, recordOf, seenAs, slotType } from "./types"
 import { RBox, RLayouts, RNullable } from "../rep_node"
 
@@ -152,6 +152,10 @@ function lookIn(
   numbered: boolean,
 ): Look {
   const xs = membersOf(ts, x)
+  // An arm for one function type holds what is put there as that, whatever else it fits.
+  if !numbered && ms.length > 0 && ms.every((m) => isFunction(ts, m)) {
+    return byNumber(ts, ls, all, ms, xs)
+  }
   let some_ = false
   let sure = true
   for m in ms {
@@ -163,13 +167,6 @@ function lookIn(
     return if ms.some((m) => holdsNearly(ts, ls, m, xs)) { { how: "unbuilt", what: "a test between two function types" } } else { { how: "no" } }
   }
   if sure { return { how: "yes" } }
-  if ms.length > 1 && ms.every((m) => isFunction(ts, m)) {
-    if ms.every((m) => isKnown(ts, ownOf(ts, m))) {
-      const of = ms.filter((m) => answer(ts, all, m, xs) != NEVER_FITS)
-      return { how: "numbers", of: of.map((m) => ownOf(ts, m)) }
-    }
-    return { how: "unbuilt", what: "a test between two function types" }
-  }
   const n = repAt(ls, r)
   if !(n is RLayouts) {
     return layoutLook(ts, ls, r, if numbered { ms } else { all }, xs, numbered)
@@ -190,6 +187,53 @@ function lookIn(
   }
   if ways.length == 0 { return { how: "no" } }
   return if every_ { { how: "yes" } } else { { how: "layouts", ways } }
+}
+
+// `lookOf` for a function of one of the members `ms` of `all`: which of the program's functions that come to a place
+// of those types are one of `xs`.
+function byNumber(
+  ts: Types,
+  ls: Layouts,
+  all: i32[],
+  ms: i32[],
+  xs: i32[],
+): Look {
+  if ms.every((m) => answer(ts, all, m, xs) == FITS) { return { how: "yes" } }
+  const of: i32[] = []
+  for m in ms {
+    const own = ownOf(ts, m)
+    const here = if isKnown(ts, own) { [own] } else { functionsAt(ts, ls, own) }
+    for f in here {
+      if isKnown(ts, f)
+        && !of.includes(f)
+        && answer(ts, [f], f, xs) != NEVER_FITS {
+        of.push(f)
+      }
+    }
+  }
+  // The code after a test that no value passes by the types is not made, so one that does pass is refused.
+  if of.length > 0 && ms.every((m) => answer(ts, all, m, xs) == NEVER_FITS) {
+    return { how: "unbuilt", what: "a test between two function types" }
+  }
+  // The order is one that no earlier build has a part in.
+  of.orderBy((a, b) => typeKey(ts, a) < typeKey(ts, b))
+  return if of.length == 0 { { how: "no" } } else { { how: "numbers", of } }
+}
+
+// The functions that come to a place of function type `t`, also through places of other types.
+function functionsAt(ts: Types, ls: Layouts, t: i32): i32[] {
+  const ways = [shapeOf(ts, t)]
+  const out: i32[] = []
+  let k = 0
+  while k < ways.length {
+    for p in ls.values[ways[k]] ?? [] {
+      const own = ownOf(ts, p.own)
+      if isKnown(ts, own) { out.push(own) }
+      else if !ways.includes(shapeOf(ts, own)) { ways.push(shapeOf(ts, own)) }
+    }
+    k += 1
+  }
+  return out
 }
 
 // Whether a value that the program puts in a place of record type `m` is one of `xs` by the types of the functions

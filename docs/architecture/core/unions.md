@@ -68,6 +68,12 @@ does not (`lists.vl:asOne`). A string beside them gives its bytes to an index an
 or of set, and `maps.vl:severalMethod` for their methods, which take one key type. A write `m[k] = v` asks each type of map
 whether it takes the key and the value, also where several are stored alike (`maps.vl:putEach`).
 
+A generic function whose parameter is a list, map or set of a type parameter is called for each member in an arm
+of its own (`calls.vl:runEach`, `unions.vl:byContainer`, [T9.9](../../spec/functions.md#t9-9)), with the arguments made
+once, before the arms. The call is walked once for each arm, and `walks.vl:inCopy` keeps what each walk learns
+apart. A second such argument is told inside each arm; a third is refused, and so are members that storage does
+not tell apart.
+
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test, also where it lists several patterns. A pattern that is a name is a type or a constant.
 A value of one type that is no whole number, string or `boolean`, with no union inside, has no patterns
@@ -168,10 +174,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
 - A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
-- A test between two function types is answered by the function's number where the value's type names each
-  function (`looks.vl:numberedIn`), and refused where a written type names one and the union has no arm for each. One for a record that
-  differs from the value's only in what its functions take is false, and refused where the program puts a record
-  there whose own fields pass (`looks.vl:holdsNearly`).
+- A test of a record, list or map that differs from the value's type only in what its functions take is false, and
+  refused where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
   the same box (`tests.vl:tellsViews`).
 - A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number

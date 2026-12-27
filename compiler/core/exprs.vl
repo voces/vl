@@ -4,7 +4,7 @@ import { EARLY, holdsLate } from "./common_records"
 import { awaitsType, given, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
-import { every } from "std:array"
+import { every, findIndex } from "std:array"
 import { arrive, deliver } from "./deliver"
 import { Asked } from "./asked"
 import { decDigitsOf } from "../strutil"
@@ -64,7 +64,7 @@ import {
   present,
   typedAmong,
 } from "./unions"
-import { signedAs } from "./export_slots"
+import { writtenAs } from "./export_slots"
 import {
   NO,
   functionsIn,
@@ -143,7 +143,7 @@ import {
   opTree,
   pickTree,
 } from "./consts"
-import { nameTokOf } from "./hear"
+import { Listener, nameTokOf } from "./hear"
 import {
   UNREACHED,
   assign,
@@ -223,6 +223,7 @@ import {
   isAsked,
   isAt,
   isBool,
+  isEmptyList,
   isFunction,
   isGone,
   isNum,
@@ -346,6 +347,7 @@ import {
   lengthOf,
   literalText,
 } from "./strings"
+import { nodeOr } from "./around"
 import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
@@ -357,8 +359,21 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   if h != null {
     h.types[node] = ownType(v.tree, v.ty)
     hearDue(w, node, want)
+    if v.ty == NEVER { hearRefused(w, h, node) }
   }
   return v
+}
+
+// Walks for `h` what a refused call `node` left out: the value before its dot and its arguments. An editor asks
+// about them while the call is typed, when it is short of arguments.
+function hearRefused(w: Walk, h: Listener, node: i32) {
+  const n = nodeAt(node)
+  if !(n is Call) { return }
+  const f = nodeOr(n.callFn)
+  for x in (if f is Member { [f.memObj] } else { [] }).concat(n.callArgs) {
+    // A lambda needs the types that the call would hand it.
+    if !h.types.has(x) && !(nodeAt(bare(x)) is FuncDecl) { expr(w, x, -1) }
+  }
 }
 
 function valued(w: Walk, node: i32, want: i32): Value {
@@ -607,7 +622,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       asked(w, v, b.ty)
       findsGiver(w, b, v)
     }
-    o = deliverTo(w, v, b.ty, node)
+    // Where the variable's type names its functions, one that is known there goes as itself, also where it is read at another type.
+    const own = ownOf(w.ts, v.ty)
+    const isSelf = !b.written
+      && membersOf(w.ts, own).every((m) => isKnown(w.ts, m))
+    o = deliverTo(w, if isSelf { plain(own, v.op) } else { v }, b.ty, node)
   }
   growsIn(w, b, v)
   replaced(w, v)
@@ -754,7 +773,7 @@ function assignment(
       put[0] = to
       put[1] = value
     })
-    if put[0] != NEVER { storedAt(w, at) }
+    if put[0] != NEVER { storedAt(w, at, put[0], put[1]) }
     partHolds(w, at, put[0], put[1], before, 2)
     return wrote
   }
@@ -1561,7 +1580,7 @@ function isNeverOne(w: Walk, a: i32, b: i32): boolean {
 function signed(w: Walk, t: i32): { ty: i32, open: boolean } {
   let open = false
   const one = (k: i32) => {
-    const f = if isKnown(w.ts, k) { signedAs(w, k) } else { k }
+    const f = if isKnown(w.ts, k) { writtenAs(w, k) } else { k }
     if f < 0 { open = true }
     return if f < 0 { k } else { f }
   }
@@ -1597,8 +1616,8 @@ function equal(
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
     return unbuilt(w, node, ANY_TEST)
   }
-  const l = besideSeveral(w, left, right.ty, n.binLeft)
-  const r = besideSeveral(w, right, left.ty, n.binRight)
+  const l = besideNumber(w, besideSeveral(w, left, right.ty, n.binLeft), right)
+  const r = besideNumber(w, besideSeveral(w, right, left.ty, n.binRight), left)
   const newR = besideNew(w, r, l, n.binRight)
   if newR != null { return equal(w, op, l, newR, node, n) }
   const newL = besideNew(w, l, r, n.binLeft)
@@ -1737,6 +1756,17 @@ function besideSeveral(w: Walk, v: Value, t: i32, node: i32): Value {
   const all = shapeMembers(w.ts, shapeOf(w.ts, t))
   const base = if all.some((m) => isNew(w.ts, m)) { alikeBase(w.ts, t) } else { -1 }
   return if base >= 0 && shapeOf(w.ts, v.ty) == base { plain(v.ty, numberAt(w, v, base, node)) } else { v }
+}
+
+// `v`, which may be several numbers written out in its type, as the number type that they are stored as where
+// `other` is a number of another type.
+function besideNumber(w: Walk, v: Value, other: Value): Value {
+  const to = shapeOf(w.ts, other.ty)
+  const base = if v.tree == null && isNum(to) { alikeBase(w.ts, v.ty) } else { -1 }
+  return if base < 0
+    || !isNum(base)
+    || base == to
+    || shapeMembers(w.ts, shapeOf(w.ts, v.ty)).some((m) => isNew(w.ts, m)) { v } else { plain(base, v.op) }
 }
 
 // `l == r` where not both are numbers, nor strings, nor booleans.
@@ -2050,7 +2080,9 @@ function firstOf(
   if m == null { a.value.made = handedBack(l) }
   const v = a.value
   // A lambda and a list of nothing but nulls have no type of their own to join.
-  const to = if want < 0 && !isGone(v.ty) && takesType(ways[0]) { v.ty } else { want }
+  const to = if want < 0
+    && !isGone(v.ty)
+    && (takesType(ways[0]) || isLikeRecord(w, ways[0], v.ty)) { v.ty } else { want }
   let ran = knew
   const b = armWith(w, ways[0], () => {
     const rest = firstOf(w, ways.slice(0, ways.length - 1), node, to, false)
@@ -2073,6 +2105,23 @@ function takesType(node: i32): boolean {
     || n is ArrayLit
     && n.arrElems.length > 0
     && n.arrElems.every((e) => nodeAt(bare(e)) is NullLit)
+}
+
+// Whether `node` is a record written out with the fields of record type `t`, one of which takes its type from there.
+function isLikeRecord(w: Walk, node: i32, t: i32): boolean {
+  const n = nodeAt(bare(node))
+  const to = kindOf(w.ts, t)
+  return n is ObjLit
+    && to.form == "record"
+    && to.names.length == n.objFields.length
+    && n.objFields.every((f) => {
+    const one = nodeAt(f)
+    return one is FieldInit && to.names.includes(one.fiName)
+  })
+    && n.objFields.some((f) => {
+    const one = nodeAt(f)
+    return one is FieldInit && takesType(one.fiValue)
+  })
 }
 
 // Walks each of `ways` but the last, which nothing says the need of.
@@ -2343,6 +2392,21 @@ function placeOfArms(w: Walk, want: i32, vs: Value[]): i32 {
   return split(w.ts, at, NULL).no
 }
 
+// Makes arm `a`, an empty list, one of the type that a test showed `other` to be, of several lists that it may be.
+function besideShown(w: Walk, a: Arm, other: Value) {
+  if !a.live || !isEmptyList(w.ts, a.value.ty) { return }
+  const own = plain(other.ty, other.op)
+  asDeclared(w, own)
+  const shown = listsIn(w, other.ty)
+  if shown.length != 1
+    || listsIn(w, own.ty).length < 2
+    || !membersOf(w.ts, own.ty).some((m) => same(w.ts, m, shown[0])) {
+    return
+  }
+  w.b.at = a.body
+  a.value = plain(shown[0], deliverTo(w, a.value, shown[0], a.node))
+}
+
 // Whether `node` is an empty list written out beside a value of type `other`, which may be lists of several types: the
 // list has the type of none of them (T3.1a). What a test shows of the value counts.
 function fitsSeveral(w: Walk, node: i32, other: i32): boolean {
@@ -2350,16 +2414,16 @@ function fitsSeveral(w: Walk, node: i32, other: i32): boolean {
   return n is ArrayLit
     && n.arrElems.length == 0
     && !isGone(other)
-    && membersOf(w.ts, knownAs(w.ts, other))
-    .filter((m) => listNode(w, m) != null)
-    .length
-    > 1
+    && listsIn(w, other).length > 1
+}
+
+// The types of list among what a value of type `t` is known to be.
+function listsIn(w: Walk, t: i32): i32[] {
+  return membersOf(w.ts, knownAs(w.ts, t)).filter((m) => listNode(w, m) != null)
 }
 
 function unfit(w: Walk, node: i32, to: i32): Value {
-  const lists = membersOf(w.ts, knownAs(w.ts, to)).filter(
-    (m) => listNode(w, m) != null,
-  )
+  const lists = listsIn(w, to)
   // A list of one type that is seen at the other may be there because a test left both.
   const isSeen = lists.some(
     (m) => lists.some((k) => k != m && deliver(w.ts, m, k, false).how != "refused"),
@@ -2392,6 +2456,8 @@ function chosen(
   w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
   w.live = w.live && (a.live || b.live)
   if want < 0 {
+    besideShown(w, a, b.value)
+    besideShown(w, b, a.value)
     for arm in [a, b] { asDeclared(w, arm.value) }
   }
   const ends = [a, b].filter((arm) => arm.live)
@@ -2409,7 +2475,8 @@ function chosen(
   if want < 0 && a.live && b.live {
     for arm, i in [a, b] {
       const beside = if i == 0 { b } else { a }
-      if fitsSeveral(w, arm.node, beside.value.ty) {
+      if isEmptyList(w.ts, arm.value.ty)
+        && fitsSeveral(w, arm.node, beside.value.ty) {
         return unfit(w, arm.node, beside.value.ty)
       }
     }
@@ -2688,6 +2755,18 @@ export function notOne(w: Walk, all: Value[], nodes: i32[], node: i32) {
         }
       }
     }
+  }
+  // An empty list can't tell which of several lists it meets (T3.1a).
+  const empty = all.findIndex((v) => isEmptyList(w.ts, v.ty))
+  const others = unionOf(
+    w.ts,
+    all
+      .filter((v) => !isGone(v.ty) && !isEmptyList(w.ts, v.ty))
+      .map((v) => v.ty),
+  )
+  if !said && empty >= 0 && listsIn(w, others).length > 1 {
+    unfit(w, nodes[empty], others)
+    said = true
   }
   if !said { unbuilt(w, node, "a value of several types") }
 }

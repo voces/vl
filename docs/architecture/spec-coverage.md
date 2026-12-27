@@ -2,11 +2,10 @@
 
 [Architecture](README.md) › spec coverage
 
-This page maps every normative rule of the language spec (`docs/spec/`, each rule anchor) to the
-mechanism that implements it. It answers two questions: which rules no mechanism owns, and which
-mechanism each such rule belongs to. A change's spec rules and mechanisms can be read off the
-rows it touches. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec rule has
-no row here, or a row names a missing rule or disagrees with the mechanism table.
+This page maps every rule anchor of the language spec (`docs/spec/`) to the mechanism that implements
+it: which rules no mechanism owns, and which mechanism each such rule belongs to. The rows a change
+touches name its spec rules and mechanisms. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec
+rule has no row here, or a row names a missing rule or disagrees with the mechanism table.
 
 ## Status
 
@@ -281,6 +280,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [N3.5](../spec/narrowing.md#n3-5) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.1](../spec/narrowing.md#n4-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.2](../spec/narrowing.md#n4-2) | [`union-arms`](union-arms/README.md) | unowned |
+| [N4.3](../spec/narrowing.md#n4-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
 | [N5.1a](../spec/narrowing.md#n5-1a) | [`effects`](effects.md) | unowned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`effects`](effects.md) | unowned |
