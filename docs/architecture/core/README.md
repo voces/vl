@@ -69,8 +69,9 @@ around the work for one answer, and `Kept` holds those that rest on neither apar
 The second kind is dropped (`table.vl:dropAnswers`) where the walk of a function begins and where it
 ends: each function asks `knownFits` itself and is noted as asking, so that an edit of the function
 asked about walks it again. The first kind stays for the whole build, and answers that ask no such
-question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads a function's name: one
-with no inner name is declared at the top level, so it captures nothing and no use decides a type in it.
+question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads a function's name:
+`closures.vl:nameOf` writes a `/` in that of every function declared inside another or made at type
+arguments, so one without a `/` captured nothing and has no type that a use decides.
 No answer rests on what a slot holds: a slot whose type is still open has another handle once it is
 settled. `deliver` also keeps the answer for each record of a union, because each arm of a long `match`
 leaves another union of the same records. It doesn't for a record a test showed, whose answer rests on

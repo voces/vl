@@ -182,7 +182,8 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
   800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
   once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
-  a list in one function, tests that each use a generic).
+  a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
+  (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
 - Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
   has the first one's name in it, so each round makes a longer name (`common_records.vl:commonName`), as
   `handler = logged(handler)` does where `logged` has a shared variable of its own and a parameter with no written type;
