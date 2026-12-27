@@ -596,6 +596,9 @@ export type Emptied = {
   kind: string,
   first: i32,
   text: string,
+  // Whether `text` is whole and holds at the declaration as it is: the key of a map isn't known here, and a type
+  // of a module or a function may have no name there.
+  edits: boolean,
 }
 
 // What is given the wrong value at `ix`, of type `from` where its first use says `to`, where that is such a one.
@@ -621,17 +624,24 @@ export function emptiedAt(
   }
   if first == name { return null }
   const both = showType(ts, unionOf(ts, [to, from]))
-  const text = if !isType(both) || kind == "Map" && isKey(ix, a) { "" } else if kind == "list" { "(" + both + ")[]" } else if kind == "Set" { "Set<" + both + ">()" } else { "Map<" + keyText(first, a) + ", " + both + ">()" }
-  return { decl, at: by, kind, first, text }
+  const text = if !isType(both) || kind == "Map" && isKey(ix, a) { "" } else if kind == "list" { "(" + both + ")[]" } else if kind == "Set" { "Set<" + both + ">()" } else { "Map<…, " + both + ">()" }
+  return {
+    decl,
+    at: by,
+    kind,
+    first,
+    text,
+    edits: text != "" && kind != "Map" && isBuiltIn(both),
+  }
 }
 
-// The type of the key that the map named at `ix` is given there, where a literal says it, or "…".
-function keyText(ix: i32, a: Around): string {
-  const h = holderOf(a, ix)
-  const n = nodeOr(h)
-  const by = nodeOr(holderOf(a, h))
-  const key = if n is Index { nodeOr(n.idxIndex) } else if by is Call && by.callArgs.length > 0 { nodeOr(by.callArgs[0]) } else { null }
-  return if key is StrLit { "string" } else if key is NumLit && !key.numText.includes(".") { "i32" } else { "…" }
+// Whether type text `shown` names only what every place of every module knows.
+function isBuiltIn(shown: string): boolean {
+  return shown
+    .split(" | ")
+    .every(
+      (t) => ["i32", "i64", "f32", "f64", "boolean", "string", "null"].includes(t),
+    )
 }
 
 // Where the empty list, map or set that is given the wrong value at `ix` got its type, and how it holds both.
@@ -654,7 +664,7 @@ export function openNote(
     + intText(tokCol(t) + 1)
     + "; to hold both, write "
     + (if e.text == "" { "its type out" } else if e.kind == "list" { "`" + named + ": " + e.text + " = []`" } else { "`" + named + " = " + e.text + "`" })
-    + (if e.text.includes("<…") { ", with the type of its keys" } else { "" })
+    + (if e.kind == "Map" && e.text != "" { ", with the type of its keys" } else { "" })
 }
 
 // Whether the text `shown` for a type is one that a program can write.

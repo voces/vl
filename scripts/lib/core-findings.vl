@@ -131,15 +131,24 @@ export function overLimit(rows: Differing[], file: string): string[] {
   return out
 }
 
+// The programs that `file` lets `--fix` break or change, by name.
+export function knownFixes(file: string): Map<string, boolean> {
+  const out: Map<string, boolean> = Map()
+  for l in limitsIn(file) {
+    if l.side == "fix" { out[l.code] = true }
+  }
+  return out
+}
+
 // Copies of the programs of `ps` that the new core gives a finding, in `dir`, after `vl check --fix`, and the
-// findings whose fix it had to take back since the file stopped building. A program that imports a file
+// programs where it had to take a fix back since the file stopped building, each with the place. A program that imports a file
 // beside it is left out.
 export function fixedCopies(
   dir: string,
   wasm: string,
   ps: Program[],
   now: Map<string, JsonMap[]>,
-): { fixed: Program[], declined: string[] } {
+): { fixed: Program[], declined: Map<string, string> } {
   shell("rm -rf \{dir} && mkdir -p \{dir}/src")
   const copies: Program[] = []
   const was: Map<string, string> = Map()
@@ -160,11 +169,12 @@ export function fixedCopies(
   const said = shell(
     "xargs -P \{spawnJobs()} -n 50 env NO_COLOR=1 VL_CORE=new \{VL} check --fix --compiler \{wasm} < \{dir}/list 2>&1 | grep -A 4 'left this alone' || true",
   )
-  const declined: string[] = []
+  const declined: Map<string, string> = Map()
   for l in split(said, "\n") {
-    if startsWith(l, "  at ") {
-      declined.push("`--fix` breaks " + l.slice(5, l.length))
-    }
+    if !startsWith(l, "  at ") { continue }
+    const at = l.slice(5, l.length)
+    const c = copies.find((c) => startsWith(at, c.path + ":"))
+    if c != null { declined[c.name.slice("fixed/".length, c.name.length)] = at }
   }
   return {
     fixed: copies.filter((c) => rawText(c.path) != was[c.name]),

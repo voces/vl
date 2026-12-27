@@ -57,9 +57,9 @@ and the lint of `compiler/` pass. This is what fails, by cause. Of the
 | What | How many | How |
 |---|---|---|
 | errors in other words, or at another place | the rest, about 2,000 | the "other words" and "another error" rows above |
-| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | HN and HO | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
+| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 2,230 and 525 | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
 | `@error`: a valid program refused, or an error more | 247 | the "refused or not built" rows above |
-| `@warning`: one that only the new core gives, or in other words | WN and WW | take the new core's, by "Hints and warnings" |
+| `@warning`: one that only the new core gives, or in other words | 292 and 84 | take the new core's, by "Hints and warnings" |
 | the oracle's facts of the checker | 437 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
 | a different output | 65 | the "wrong" row above |
 | `@emit-error` cases that now compile | 18 | drop the directive |
@@ -87,8 +87,8 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   writes, so either core has some that the other lacks.
 - An error has no code: `--json` gives none for an error (D4.4), and no quick fix reads `ufcs-not-method`,
   `range-never-runs`, `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`, which today's
-  core has. The message says what they hold. Those that `--fix` repairs have theirs, `ufcs-not-imported` and
-  `empty-container-contradicted` among them.
+  core has. The message says what they hold. Those that `--fix` or an editor repairs have theirs, `ufcs-not-imported` and
+  `empty-container-contradicted` among them; for an empty map the latter has no edit.
 - `vl type` shows a function without written types by what its calls agree on, `(n: i32) => i32` and not `(n: A) => B`,
   and no type for a parameter of what nothing calls.
 

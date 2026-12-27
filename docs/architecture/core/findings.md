@@ -65,8 +65,8 @@ since their uses are not in the walk. A number literal keeps its annotation wher
 number type. A function whose types a caller chooses is judged once, with nothing known of them.
 `driver.vl:reportRedundant` finds the text that `--fix` deletes.
 
-An error that `vl check --fix` repairs carries its `Repair`: the code of the repair, the token it starts at and
-the facts that the command reads (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
+An error that `vl check --fix` or an editor repairs carries its `Repair`: the code of the repair, the token it starts at and
+the facts that they read (`repairs.vl:repairOf`). `driver.vl:reportWrong` writes them beside the text.
 A repair is given only where the text says the same thing to do: an import where one module has the name and
 nothing in the file is called so, and a variable's type where what it begins with can be held at it.
 
@@ -76,8 +76,8 @@ call made (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what th
 settled, the functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for
 one that prints. A call is passed over where it changes something that it didn't make, writes a variable of a
 module, calls the host, calls a function through a value of a written function type, or may stop at a `!`, an
-`as!` or a call that never returns, which it may be written for. A call of a function with a `refuse` arm is passed over
-too: it is there for the types that it refuses. An index or a division that may fail, a stop
+`as!` or a call that never returns, which it may be written for. A call that hands a type its
+caller chooses to a `refuse` arm is passed over too: it is there for the types that are refused. An index or a division that may fail, a stop
 in std's own code and a loop that may not end don't count as doing something.
 
 The linter asks the types four things: whether a `+` joins strings, whether an index reads a string's
@@ -109,4 +109,11 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   fills and a wider place takes later.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nonempty.vl`).
+- An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no
+  type written can get another number type without it: `const a: i32 = 100000` and then `const b = a * a`.
+  So does a constant such as `0xFFFFFFFF`, which is `-1` as an `i32` and a larger number as an `i64`.
+- An annotation that takes its type from one that has to stay is not found, nor any of a body that still loses one
+  after four walks (`redundant.vl:TURNS`).
+- An empty map given a value of a second type gets no edit in an editor, since the type of its keys isn't at hand, nor
+  does a list whose text would name a declared type, which may be unknown where the list begins.
 - `test-cannot-tell` is not found where the tested place is a field.
