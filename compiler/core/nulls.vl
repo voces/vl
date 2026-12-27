@@ -84,7 +84,7 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
-import { unproved } from "./types"
+import { heldAt, unproved } from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
@@ -1586,14 +1586,15 @@ function fieldsBegin(
     const part = path + "." + name
     let held = field
     if mayBeNull(w.ts, field) || isBox(w.ts, field) {
-      const h = if kindOf(w.ts, ty).form == "record" { onlyRecord(w.ts, field) } else { heldBy(w.ts, field, ty) }
+      const h = if kindOf(w.ts, ty).form == "record" { recordFor(w.ts, field, ty) } else { heldBy(w.ts, field, ty) }
       if h == NEVER || h == NULL || same(w.ts, h, field) { continue }
       held = h
       learn(
         w.known,
         {
           slot: b.slot,
-          ty: held,
+          // A later write may put a wider record there.
+          ty: heldAt(w.ts, h),
           writes: writesNow(w, b),
           path: part,
           steps: way,
@@ -1625,10 +1626,15 @@ function fieldValue(n: ObjLit, name: string): i32 {
   return -1
 }
 
-// The member of `t` that a new record goes to where it has only one record, or NEVER.
-function onlyRecord(ts: Types, t: i32): i32 {
+// The record member of `t` that a new record, made as a `has`, goes to, or NEVER where it is several of them.
+function recordFor(ts: Types, t: i32, has: i32): i32 {
   const all = membersOf(ts, t).filter((m) => m != NULL)
-  return if all.length == 1 && kindOf(ts, all[0]).form == "record" { all[0] } else { NEVER }
+  const isRecord = (m: i32) => kindOf(ts, m).form == "record"
+  if all.length == 1 { return if isRecord(all[0]) { all[0] } else { NEVER } }
+  const d = deliver(ts, has, t, true)
+  if d.how == "refused" { return NEVER }
+  const found = all.filter((m) => isRecord(m) && same(ts, m, d.at))
+  return if found.length == 1 { found[0] } else { NEVER }
 }
 
 // Gives `v`, read where the count stood at `since`, its declared type where a later operand of the same expression
@@ -1797,9 +1803,7 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     know(w, out.slice(from, out.length))
     show(w, n.binRight, yes, out)
     forget(w, mark)
-  } else if n is BinExpr
-    && (n.binOp == "==" || n.binOp == "!=")
-    && n.binIdent == 0 {
+  } else if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
     const l = nodeAt(n.binLeft) is NullLit
     if l || nodeAt(n.binRight) is NullLit {
       showSplit(
@@ -1809,7 +1813,7 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
         (n.binOp == "==") == yes,
         out,
       )
-    } else {
+    } else if n.binIdent == 0 {
       showEqual(w, n, (n.binOp == "==") == yes, out)
     }
   } else if n is IsExpr {
@@ -2041,9 +2045,7 @@ export function unwalkedTests(w: Walk, node: i32) {
   } else if n is BinExpr && (n.binOp == "&&" || n.binOp == "||") {
     unwalkedTests(w, n.binLeft)
     unwalkedTests(w, n.binRight)
-  } else if n is BinExpr
-    && (n.binOp == "==" || n.binOp == "!=")
-    && n.binIdent == 0 {
+  } else if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
     const l = nodeAt(n.binLeft) is NullLit
     if !l && !(nodeAt(n.binRight) is NullLit) { return }
     const at = if l { n.binRight } else { n.binLeft }

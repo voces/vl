@@ -19,9 +19,9 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,306 | |
-| another error than expected, or other words | 610 and 497 | new expected results with the switch; read them for a worse message |
-| refused or not built | 283 and 60 | known.txt has the rule for 104 right refusals; read the message of the others: most are valid programs |
+| right | 13,322 | |
+| another error than expected, or other words | 609 and 497 | new expected results with the switch; read them for a worse message |
+| refused or not built | 268 and 60 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
 | accepted, where today's refuses | 184 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 84 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
@@ -65,6 +65,27 @@ Any other case that expects a mistake and that the new core runs is right by the
   a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), a string constant that a function
   returns (`known/D18711`), and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
+
+**Valid programs refused with another message**, by what has to change (`tests/cases/`):
+
+- a list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`
+- a write counts for elements it can't be: `z[1][0]` for `z[0][1]` and `a[0]` for `a[0][0]`
+  (`generics/hole-guarded-member-read-through-nullable-field.vl`, `closures/value-call-list-literal-element-storage.vl`), and a
+  `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
+- what an assignment showed of a module's variable, in a function below it or in a `const` that copies it:
+  `soundness/capture-assignment-narrowing-kept.vl`, `globals/narrowed-read-initialiser.vl`; and a write in a loop that
+  no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
+- a number: an `f32` that meets `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`,
+  T2.3b), a number as the default of a union of numbers (`literal-unions/mixed-width-litunion-into-i64.vl`), and a choice with a number past
+  `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
+  or cast where it is written
+  (`numerics/radix-wide-join-narrowing-cast.vl`)
+- a `flat` type tested for in a union with a plain record that it fits (`types/flat-brand-is-test-plain-nullable.vl`, T4.8)
+- single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
+  that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a
+  parameter named twice in a function of a dependency that nothing reaches
+  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
+  (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a)
 
 **Documented examples.** 843 are right. 51 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
