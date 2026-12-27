@@ -20,6 +20,8 @@
 //                     (tests/node/lsp_core.ts) are wrong
 //   --records         only build a program again and again from what the build before left in the cache
 //                     folder (`scripts/lib/core-records.vl`), as --check does as well
+//   --repeats         only compile the programs that show work done again, within a build and after an edit
+//                     (`scripts/lib/core-repeats.vl`), as --check does as well
 //   --again         with --check: build every program that is right a second time from what the first build
 //                     left in the cache folder, and not one in four
 //   --shard A/N       every Nth program, from the Ath; the checks of the editor's answers, of std's table
@@ -40,7 +42,8 @@
 //
 // `scripts/both-cores/right.txt` holds the programs the new core gets right, one a line. known.txt
 // holds the exceptions: name, verdict and reason, tab-separated. A program that is refused for one mistake
-// and hides another that the new core accepts is "accepted" (`scripts/lib/core-hidden.vl`).
+// and hides another that the new core accepts is "accepted" (`scripts/lib/core-hidden.vl`). repeats.txt has
+// what the core still works out again: name, limit and where, tab-separated.
 
 import { programArgs } from "std:args"
 import { find, includes, sorted } from "std:array"
@@ -71,6 +74,12 @@ import {
 import { examplePrograms } from "./lib/core-examples"
 import { checkAll, errorLines, hiddenAccepted, place } from "./lib/core-hidden"
 import { brokenRecords } from "./lib/core-records"
+import {
+  knownRepeats,
+  repeatsBetween,
+  repeatsWithin,
+  strayRepeats,
+} from "./lib/core-repeats"
 import { spawn, strField, writeText } from "./lib/corpus"
 import { trapReasons } from "./lib/corpus-oracle"
 import {
@@ -87,6 +96,7 @@ import {
 let own = KEPT
 const RIGHT = "scripts/both-cores/right.txt"
 const KNOWN = "scripts/both-cores/known.txt"
+const REPEATS = "scripts/both-cores/repeats.txt"
 
 // Seconds a program may take, compile and run: a case, and a benchmark or a compiler module.
 const SHORT = "10"
@@ -711,6 +721,27 @@ function records(wasm: string): string[] {
   )
 }
 
+// What the new core works out more than once.
+function repeats(wasm: string): string[] {
+  const dir = shell(
+    "rm -rf \{own}/repeats && mkdir -p \{own}/repeats/within \{own}/repeats/between && realpath \{own}/repeats",
+  )
+  const vl = shell("realpath $(command -v \{VL})")
+  const at = shell("realpath \{wasm}")
+  const known = knownRepeats(REPEATS)
+  const bad = [
+    ...strayRepeats(known),
+    ...repeatsWithin(vl, at, dir + "/within", known),
+    ...repeatsBetween(vl, at, dir + "/between", known),
+  ]
+  if bad.length > 0 {
+    bad.push(
+      "the limits are in \{REPEATS}; docs/internals/profiling-the-compiler.md says how to find where the work is",
+    )
+  }
+  return bad
+}
+
 // Whether both cores read the same table of exports off std, which scripts/gen-std.vl builds on.
 function stdTableDiffers(wasm: string, today: string): string[] {
   const names = shell("ls std/*.vl | sed 's|std/||; s|[.]vl$||' | paste -sd,")
@@ -742,7 +773,7 @@ function main(argv: string[]) {
     } else if !includes(
         [
           "--check", "--opt", "--accept", "--both", "--if-touched", "--whole",
-          "--warnings", "--records", "--again",
+          "--warnings", "--records", "--repeats", "--again",
         ],
         argv[i],
       ) {
@@ -765,6 +796,13 @@ function main(argv: string[]) {
     for b in bad { print(b) }
     if bad.length > 0 { exit(1) }
     print("a build from the one before is the one from nothing")
+    return
+  }
+  if includes(argv, "--repeats") {
+    const bad = repeats(wasm)
+    for b in bad { print(b) }
+    if bad.length > 0 { exit(1) }
+    print("no more is worked out again than repeats.txt says")
     return
   }
   const shard = shardOf(flag(argv, "--shard"))
@@ -888,6 +926,8 @@ function main(argv: string[]) {
     if shard.at == 1 {
       for b in records(wasm) { bad.push(b) }
       took("records")
+      for b in repeats(wasm) { bad.push(b) }
+      took("repeats")
       for b in editorFails(wasm) { bad.push(b) }
       for b in stdTableDiffers(wasm, today) { bad.push(b) }
       took("editor and std's table")
