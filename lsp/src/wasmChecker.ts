@@ -32,7 +32,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
   "checkEntryPathCommit checkEntryPathPush checkSrc checkSrcSym " +
   "compileSrc constAt constCharAt defAt diagCodeByte diagCodeLen diagCol diagCount diagDataByte " +
   "diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt diagMsgLen diagOrderKey " +
-  "docAt docCharAt dueAt dueCharAt effectsAt effectsCharAt effectsDump effectsDumpCharAt emitFnSpanAt " +
+  "docAt docCharAt dueAt dueCharAt emitFnSpanAt " +
   "emitFnSpanCol emitFnSpanKindOf emitFnSpanLine emitFnSpanModule emitFnSpanNameAt " +
   "emitFnSpanNameLen expCount expDeclColAt expDeclLineAt expKwColAt expKwLineAt expModAt " +
   "expNameCharAt expNameLen extentEndColAt extentEndLineAt extentHdrColAt extentHdrLineAt " +
@@ -1125,13 +1125,6 @@ export const createWasmChecker = (
     };
   });
 
-  /**
-   * One `name<bindings>: summary` line per top-level function and getter of the entry, each
-   * followed by the instances its calls pinned. Read by `tests/node/effects_summary.ts`.
-   */
-  const effectsDump = fileQuery(() => "", (exp) =>
-    readString(Math.max(0, exp.effectsDump()), (j) => exp.effectsDumpCharAt(j)));
-
   /** The entry's names that are a record field's name too, in a literal or a pattern: `{ a }`. */
   const shorthandsAt = fileQuery<WasmRange[]>(() => [], (exp, source) =>
     count(exp.symCount())
@@ -1722,9 +1715,6 @@ export const createWasmChecker = (
     /** The `///` block directly above the declaration the name under the cursor resolves to (D9.11). */
     docAt: textQuery("doc"),
     expectedAt,
-    /** The one-line effects summary of the function under the cursor. */
-    effectsAt: textQuery("effects"),
-    effectsDump,
     tokensAt,
     memberTokensAt,
     shorthandsAt,
