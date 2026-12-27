@@ -17,10 +17,10 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,267 | |
-| another error than expected, or other words | 594 and 488 | new expected results with the switch; read them for a worse message |
-| refused or not built | 302 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 195 | known.txt has the reason of each; the 3 "to repair" are open |
+| right | 13,269 | |
+| another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
+| refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
+| accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
@@ -33,7 +33,7 @@ nothing decides, which is `never` (T9.6): the new core leaves it open, so a late
 whose type argument makes a union of a `new` type and its base (T10.2).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Documented examples.** 842 are right. 48 have an error in other words: their comments change with the switch, because
+**Documented examples.** 843 are right. 49 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
 - accepts a mistake: `functions.md` t9-11g.2
