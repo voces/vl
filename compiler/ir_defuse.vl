@@ -252,8 +252,8 @@ export function irWritten(f: IrFn): boolean[] {
   return w
 }
 
-// Whether statement `id` of `f`, or one it holds, writes `v`, as `irDuOf` counts writes.
-export function irWritesIn(f: IrFn, id: i32, v: i32): boolean {
+// The variables that statement `id` of `f`, or one it holds, writes, as `irDuOf` counts writes.
+export function irWrittenIn(f: IrFn, id: i32): Map<i32, boolean> {
   const p: DuPairs = {
     dpDefV: [],
     dpDefN: [],
@@ -264,10 +264,14 @@ export function irWritesIn(f: IrFn, id: i32, v: i32): boolean {
   }
   const none: i32[] = []
   duWalkInto(f, [id], p, none)
-  for d in p.dpDefV {
-    if d == v { return true }
-  }
-  return false
+  const out: Map<i32, boolean> = Map()
+  for v in p.dpDefV { out[v] = true }
+  return out
+}
+
+// Whether statement `id` of `f`, or one it holds, writes `v`.
+export function irWritesIn(f: IrFn, id: i32, v: i32): boolean {
+  return irWrittenIn(f, id)[v] ?? false
 }
 
 // A variable no parameter is and no statement of `f` writes that a read the lowering writes again by
@@ -426,9 +430,11 @@ export function irDuHeld(f: IrFn, d: IrDu) {
 
 // Whether local `v` of `f` is set before every read, whichever way the body runs.
 export function irDuSetFirst(f: IrFn, d: IrDu, v: i32): boolean {
+  // An `if` that sets it on both of its ways holds two writes.
+  const forks = d.duDefLo[v + 1] - d.duDefLo[v] > 1
   for u in irDuUses(d, v) {
     let at = u
-    while at >= 0 && !setBefore(f, irDuParent(d, at), at, v) {
+    while at >= 0 && !setBefore(f, irDuParent(d, at), at, v, forks) {
       at = irDuParent(d, at)
     }
     if at < 0 { return false }
@@ -436,8 +442,15 @@ export function irDuSetFirst(f: IrFn, d: IrDu, v: i32): boolean {
   return true
 }
 
-// Whether a statement before `at`, in the body of node `owner` (-1: of `f`) that holds it, sets `v`.
-function setBefore(f: IrFn, owner: i32, at: i32, v: i32): boolean {
+// Whether a statement before `at`, in the body of node `owner` (-1: of `f`) that holds it, sets `v`. `forks` says whether
+// an `if` may set it on both of its ways.
+function setBefore(
+  f: IrFn,
+  owner: i32,
+  at: i32,
+  v: i32,
+  forks: boolean,
+): boolean {
   const bodies: i32[][] = []
   if owner < 0 {
     bodies.push(f.irBody)
@@ -445,19 +458,21 @@ function setBefore(f: IrFn, owner: i32, at: i32, v: i32): boolean {
     irPushBodies(f, owner, bodies, [])
   }
   for b in bodies {
-    if setAmong(f, b, at, v) { return true }
+    if setAmong(f, b, at, v, forks) { return true }
   }
   return false
 }
 
 // Whether one of the statements `b` sets `v` whichever way it runs, and stands before `to`, one of them, or
 // anywhere where that is -1.
-function setAmong(f: IrFn, b: i32[], to: i32, v: i32): boolean {
+function setAmong(f: IrFn, b: i32[], to: i32, v: i32, forks: boolean): boolean {
   let set = false
   for id in b {
     if id == to { return set }
     const n = f.irNodes[id]
-    if n is SAssign && n.asDst == v || setInBoth(f, n, v) { set = true }
+    if n is SAssign && n.asDst == v || forks && setInBoth(f, n, v) {
+      set = true
+    }
   }
   return set && to < 0
 }
@@ -465,6 +480,6 @@ function setAmong(f: IrFn, b: i32[], to: i32, v: i32): boolean {
 // Whether `n` is an `if` that sets `v` on both of its ways.
 function setInBoth(f: IrFn, n: IrNode, v: i32): boolean {
   return n is SIf
-    && setAmong(f, n.siThen, -1, v)
-    && setAmong(f, n.siElse, -1, v)
+    && setAmong(f, n.siThen, -1, v, true)
+    && setAmong(f, n.siElse, -1, v, true)
 }

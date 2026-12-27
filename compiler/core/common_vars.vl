@@ -4,10 +4,9 @@
 
 import { madeOf } from "./common_records"
 
-import { includes } from "std:array"
 import { BinExpr, ForIn, ForRange, FuncDecl, Ident, WhileStmt } from "../ast"
 import { assign, imm, local } from "./code"
-import { assignsIn, freeNames, methodNames } from "./free_names"
+import { addAssigned, freeNames, methodNames } from "./free_names"
 
 import { same, unionOf } from "./shapes"
 import { Opnd } from "../ir"
@@ -32,57 +31,79 @@ import { nodeAt, nodeChildren } from "./tree"
 export function isCommon(w: Walk, name: string): boolean {
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   const had = w.run.commonIn[root]
-  if had != null { return had.includes(name) }
-  const reads: string[] = []
-  const written: string[] = []
+  if had != null { return had.has(name) }
+  const reads: Set<string> = Set()
+  const written: Set<string> = Set()
   for k in nodeChildren(root) { collect(k, reads, written) }
-  const all = reads.filter((x) => written.includes(x) && !isDoneBefore(root, x))
+  const all: Set<string> = Set()
+  for x in reads {
+    if written.has(x) && !isDoneBefore(w, root, x) { all.add(x) }
+  }
   w.run.commonIn[root] = all
-  return all.includes(name)
+  return all.has(name)
 }
 
 // Whether each write under `root` of its variable `name` is over before a lambda that uses it is made, which
 // then holds the value itself. A declared function may be used above its text, so one that uses it says no.
-export function isDoneBefore(root: i32, name: string): boolean {
-  const at = { made: false, late: false }
-  for k in nodeChildren(root) { inTurn(k, name, at) }
-  return !at.late
+export function isDoneBefore(w: Walk, root: i32, name: string): boolean {
+  const had = w.run.lateIn[root]
+  if had != null { return !had.has(name) }
+  const at: Turn = { made: Set(), late: Set(), written: [] }
+  for k in nodeChildren(root) { inTurn(k, at) }
+  w.run.lateIn[root] = at.late
+  return !at.late.has(name)
 }
 
-// Goes over `node` in the order that it runs: `made` says whether that is past a lambda which uses
-// `name`, and `late` whether a write may follow one.
-function inTurn(node: i32, name: string, at: { made: boolean, late: boolean }) {
-  if node < 0 || at.late { return }
-  const n = nodeAt(node)
-  if n is FuncDecl {
-    if freeNames(node).includes(name) || methodNames(node).includes(name) {
-      at.made = true
-      at.late = n.fnName != "" || assignsIn(node, name)
-    }
-    return
-  }
-  for k in nodeChildren(node) { inTurn(k, name, at) }
-  if n is WhileStmt || n is ForRange || n is ForIn {
-    // The next turn runs after this one.
-    for k in nodeChildren(node) { inTurn(k, name, at) }
-  }
-  if at.made && n is BinExpr && n.binOp == "=" {
-    const to = nodeAt(bare(n.binLeft))
-    if to is Ident && to.identName == name { at.late = true }
-  }
-}
+// What the code gone over so far has: the names that a function made in it uses, those of them that a write may
+// follow, and each write of a name outside those functions.
+type Turn = { made: Set<string>, late: Set<string>, written: string[] }
 
-// Adds the names that the functions under `node` read around them, and those that something there writes.
-function collect(node: i32, reads: string[], written: string[]) {
+// Goes over `node` in the order that it runs.
+function inTurn(node: i32, at: Turn) {
   if node < 0 { return }
   const n = nodeAt(node)
   if n is FuncDecl {
-    for x in freeNames(node) { reads.push(x) }
-    for x in methodNames(node) { reads.push(x) }
-  } else if n is BinExpr && n.binOp == "=" {
-    const to = nodeAt(bare(n.binLeft))
-    if to is Ident { written.push(to.identName) }
+    const inside: Set<string> = Set()
+    addAssigned(node, inside)
+    for names in [freeNames(node), methodNames(node)] {
+      for x in names {
+        at.made.add(x)
+        if n.fnName != "" || inside.has(x) { at.late.add(x) }
+      }
+    }
+    return
   }
+  const from = at.written.length
+  for k in nodeChildren(node) { inTurn(k, at) }
+  if n is WhileStmt || n is ForRange || n is ForIn {
+    // The next turn runs after this one.
+    for k in from until at.written.length {
+      if at.made.has(at.written[k]) { at.late.add(at.written[k]) }
+    }
+  }
+  const to = assignedAt(node)
+  if to == "" { return }
+  at.written.push(to)
+  if at.made.has(to) { at.late.add(to) }
+}
+
+// The name that `node` assigns to, or "".
+function assignedAt(node: i32): string {
+  const n = nodeAt(node)
+  const to = if n is BinExpr && n.binOp == "=" { nodeAt(bare(n.binLeft)) } else { null }
+  return if to is Ident { to.identName } else { "" }
+}
+
+// Adds the names that the functions under `node` read around them, and those that something there writes.
+function collect(node: i32, reads: Set<string>, written: Set<string>) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is FuncDecl {
+    for x in freeNames(node) { reads.add(x) }
+    for x in methodNames(node) { reads.add(x) }
+  }
+  const to = assignedAt(node)
+  if to != "" { written.add(to) }
   for k in nodeChildren(node) { collect(k, reads, written) }
 }
 
