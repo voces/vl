@@ -71,15 +71,15 @@ A repair is given only where the text says the same thing to do: an import where
 nothing in the file is called so, and a variable's type where what it begins with can be held at it.
 
 `unused-pure-expression` is the linter's for a value without a call in it. The core adds a call whose result
-nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such
-call made (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has
-settled, the functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for
-one that prints. A call is passed over where it changes something that it didn't make, writes a variable of a
-module, calls the host, calls a function through a value of a written function type, or may stop at a `!`, an
-`as!` or a call that never returns, which it may be written for. A call is passed over too
-where its caller chooses a type of the function and that leads to a `match` on a type or a `refuse`: it may be there
-for the types that are refused. An index or a division that may fail, a stop
-in std's own code and a loop that may not end don't count as doing something.
+nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such call made
+(`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has settled, the
+functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for one that
+prints. A call is passed over where it changes something that it didn't make, writes a variable of a module, calls
+the host, calls a function through a value of a written function type, or may stop at a `!`, an `as!` or a call
+that never returns, which it may be written for. Where the types that a caller chooses decide what runs, the walk
+with nothing known leaves a stop (`values.vl:runsUnknown`), which counts as doing something. A call that a `refuse`
+may refuse is told like any other: a function that is called only for its error should give nothing. An index or a
+division that may fail, a stop in std's own code and a loop that may not end don't count as doing something.
 
 The linter asks the types four things: whether a `+` joins strings, whether an index reads a string's
 byte, whether it reads a map that never holds `null` (`maps.vl:neverHoldsNull`), and whether a read in a
@@ -108,9 +108,12 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
   fills and a wider place takes later.
-- A dropped call is told unused where only an operator or a field that its type lacks would refuse it, without a
-  `refuse`: `const y = x + x` in a generic function. So is one of a function of std that is handed one which a type
-  may refuse, as in `sorted([x], (a: T, b: T): boolean => checked(a))`.
+- A dropped call in a generic function is not told unused where it leads to code that the caller's types choose: a
+  `match` or a test on a type, a method, a function value, a `toString`, or an operator that the program declares
+  for some type. What they may run isn't looked at, so `texts<T>()` is silent where only a `refuse` and a constant
+  are to choose from.
+- `if a.b != null` can be told always true behind a call `x.f()` or `f()` of something unknown that sets `a.b` for
+  another caller.
 - Nothing is found in a function inside another that the walk with nothing known doesn't get to, such as a lambda
   that is handed on behind an `is`.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there

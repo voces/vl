@@ -298,6 +298,9 @@ else if it, or anything it runs:
 An index or a division that may fail, and a loop that may not end, do not count. A call of a
 function value is not reported if VL does not know which function it holds.
 
+A function that exists only to [`refuse`](functions.md#t9-11a) some types should return nothing. If it
+returns a value, a call that ignores the value is reported.
+
 > Status: partial: a call whose result is dropped is not reported yet.
 
 ### <a id="d3-1b"></a>**D3.1b** Findings about `null`
