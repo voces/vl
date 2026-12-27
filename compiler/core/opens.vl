@@ -7,7 +7,15 @@
 // variable, a field or another list.
 
 import { every, includes, indexOf, mapIndexed, some } from "std:array"
-import { Apart, CALLED, Instance, OpenBy, OpenOf, OpenType } from "./record"
+import {
+  Apart,
+  CALLED,
+  Instance,
+  OpenBy,
+  OpenOf,
+  OpenType,
+  givenKey,
+} from "./record"
 import { LetDecl } from "../ast"
 import { join, startsWith } from "std:str"
 import { isKnown, isNumber, kindOf } from "./fits"
@@ -54,6 +62,8 @@ export type Opens = {
   // one around them after its end.
   others: OpenType[],
   filled: Map<i32, i32>,
+  // The name in `filled` of an open part whose instance was asked for a result type, by its own name.
+  bases: Map<i32, i32>,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -79,11 +89,27 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   }
   x.i.opens[key] = o
   x.all[name] = o
-  const to = if reader == "walk" { x.filled[name] } else { null }
+  if x.i.asked >= 0 {
+    x.bases[name] = aliasOf(x.ts, NAMED + baseOf(x.ts, x.i) + " " + key, [])
+  }
+  const to = if reader == "walk" { x.filled[filledName(x, name)] } else { null }
   if to == null || isPast(x, to) { return name }
   o.ty = to
   o.by = "write"
   return given(x, to)
+}
+
+// `ownerOf` of `i` where no result type is asked of it. What its functions put in its lists is the same.
+function baseOf(ts: Types, i: Instance): string {
+  const all = ownerOf(i)
+  if i.asked < 0 { return all }
+  const n = i.key.length - givenKey(ts, i.asked).length - 1
+  return i.key.slice(0, n) + all.slice(i.key.length, all.length)
+}
+
+// What `Opens.filled` knows open part `name` by.
+export function filledName(x: Opens, name: i32): i32 {
+  return x.bases[name] ?? name
 }
 
 // The type that uses gave the place `key`, or -1 where they gave none yet.
@@ -161,7 +187,7 @@ function isPast(x: Opens, t: i32): boolean {
 export function fillNext(x: Opens, t: i32) {
   for name in openIn(x, t) {
     const to = given(x, name)
-    if to != name { x.filled[name] = to }
+    if to != name { x.filled[filledName(x, name)] = to }
   }
 }
 
@@ -316,7 +342,7 @@ export function openKey(x: Opens, t: i32): string {
   const own = ownerOf(x.i)
   return openIn(x, given(x, t))
     .filter((name) => x.all[name]?.owner == own)
-    .map((name) => " " + typeAt(x.ts, name).name)
+    .map((name) => " " + typeAt(x.ts, filledName(x, name)).name)
     .join("")
 }
 
@@ -427,6 +453,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     itself: false,
     others: [],
     filled: Map(),
+    bases: Map(),
   }
   return withOpens(
     x,
@@ -905,6 +932,7 @@ export function openText(
     itself: false,
     others: [],
     filled: Map(),
+    bases: Map(),
   }
   const met: i32[] = []
   let s = ""
