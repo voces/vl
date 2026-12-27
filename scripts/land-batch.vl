@@ -1,0 +1,114 @@
+// Landing gate of a batch: prints LAND-OK <sha> when one full CI run proves several PRs together.
+// Kind: ci
+// Siblings: scripts/land-check.vl lands one PR on its own full run
+// Run by hand: by the integrator before it merges a batch (docs/internals/integrator.md).
+//
+//     vl run scripts/land-batch.vl -- <sha> <pr>...   # before the merges
+//     vl run scripts/land-batch.vl -- --landed <sha>  # after them: is master's tree the batch's?
+//
+// <sha> is the head of a branch that merges master and the PRs' heads, on which ci.yml was
+// dispatched. It lands when that run succeeded, each PR's head is in it with a green CI run of its own,
+// every other commit in it is master's or a merge that git makes without help, and master has
+// changed nothing since that CI grades.
+
+import { Utf8Error, programArgs } from "std:args"
+import { split, trim } from "std:str"
+import { die } from "./lib/common"
+import { spawn } from "./lib/corpus"
+
+const RUNS = "repos/voces/vl/actions/runs?per_page=100&head_sha="
+// The newest run of ci.yml that ran a job, as `<status> <conclusion>`; one dispatched for another commit
+// than its branch's head is titled with that commit.
+const NEWEST = "[.workflow_runs[] | select((.path | startswith(\".github/workflows/ci.yml\")) and .conclusion != \"skipped\" and (.event != \"workflow_dispatch\" or .display_title == \"CI\"))] | sort_by(.created_at) | last | if . == null then \"none\" else .status + \" \" + (.conclusion // \"none\") end"
+// What CI grades, so that a commit of master there is not covered by the batch's run.
+const GRADED = [
+  "compiler", "std", "runtime", "scripts", "tests", ".github", "docs/spec",
+]
+
+function must(cmd: string, args: string[]): string {
+  const r = spawn(cmd, args)
+  if r.code != 0 { die("land-batch: \{cmd} failed: \{r.err}", 2) }
+  return trim(r.out)
+}
+
+function newestRun(sha: string, event: string): string {
+  return must("gh", ["api", "\{RUNS}\{sha}&event=\{event}", "-q", NEWEST])
+}
+
+function no(why: string): never { die("LAND-NO: " + why, 1) }
+
+function isIn(commit: string, sha: string): boolean {
+  return spawn("git", ["merge-base", "--is-ancestor", commit, sha]).code == 0
+}
+
+function landed(sha: string) {
+  const batch = must("git", ["rev-parse", "\{sha}^{tree}"])
+  if must("git", ["rev-parse", "origin/master^{tree}"]) != batch {
+    no(
+      "master's tree is not the batch's:\n"
+        + must("git", ["diff", "--stat", sha, "origin/master"]),
+    )
+  }
+  print("LANDED \{sha}: master's tree is the batch's")
+}
+
+function check(sha: string, prs: string[]) {
+  const run = newestRun(sha, "workflow_dispatch")
+  if run != "completed success" {
+    no("the dispatched CI run on \{sha} is not a completed success: \{run}")
+  }
+  const known = ["origin/master"]
+  for pr in prs {
+    const head = must(
+      "gh",
+      ["api", "repos/voces/vl/pulls/\{pr}", "-q", ".head.sha"],
+    )
+    must("git", ["fetch", "-q", "origin", "refs/pull/\{pr}/head"])
+    if !isIn(head, sha) { no("the batch lacks #\{pr}'s head \{head}") }
+    const own = newestRun(head, "pull_request")
+    if own != "completed success" {
+      no("CI on #\{pr}'s head \{head} is not a completed success: \{own}")
+    }
+    known.push(head)
+  }
+  const rest = must("git", ["rev-list", "--parents", sha, "--not", ...known])
+  for l in split(rest, "\n") {
+    if l == "" { continue }
+    const c = split(l, " ")
+    if c.length != 3 {
+      no("\{c[0]} is neither master's, a named PR's, nor a merge of two")
+    }
+    const m = spawn("git", ["merge-tree", "--write-tree", c[1], c[2]])
+    if m.code != 0
+      || trim(m.out) != must("git", ["rev-parse", "\{c[0]}^{tree}"]) {
+      no("the merge \{c[0]} is not the one git makes without help")
+    }
+  }
+  const base = must("git", ["merge-base", "origin/master", sha])
+  if spawn("git", ["diff", "--quiet", base, "origin/master", "--", ...GRADED]).code
+    != 0 {
+    no(
+      "master changed since what CI grades; merge it into the batch and run CI again",
+    )
+  }
+  print("LAND-OK \{sha}")
+}
+
+function main() {
+  const argv = programArgs()
+  if argv is Utf8Error || argv.length < 2 {
+    die(
+      "usage: vl run scripts/land-batch.vl -- <sha> <pr>... | --landed <sha>",
+      2,
+    )
+  }
+  must("git", ["fetch", "-q", "origin", "master"])
+  const after = argv[0] == "--landed"
+  const sha = argv[if after { 1 } else { 0 }]
+  if spawn("git", ["cat-file", "-e", "\{sha}^{commit}"]).code != 0 {
+    must("git", ["fetch", "-q", "origin", sha])
+  }
+  if after { landed(sha) } else { check(sha, argv.slice(1)) }
+}
+
+main()
