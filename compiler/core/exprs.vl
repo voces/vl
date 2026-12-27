@@ -54,11 +54,14 @@ import {
   present,
   typedAmong,
 } from "./unions"
+import { signedAs } from "./export_slots"
 import {
   NO,
   functionsIn,
   holdsAny,
+  holdsFunc,
   isApart,
+  isKnown,
   kindOf,
   knownAs,
   mayFit,
@@ -158,12 +161,14 @@ import {
   typeAt,
 } from "./table"
 import {
+  blind,
   hasPart,
   isBox,
   isNew,
   isSeveral,
   literalBase,
   membersOf,
+  rewrite,
   rootOf,
   same,
   shapeMembers,
@@ -1476,7 +1481,7 @@ function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   // Two places may know one object as one type and each say another thing of what it is.
   const a = objectIn(w, l.ty)
   const b = objectIn(w, r.ty)
-  if !mayMeet(w, a, b) && !mayMeet(w, knownAs(w.ts, a), knownAs(w.ts, b)) {
+  if isNeverOne(w, a, b) && isNeverOne(w, knownAs(w.ts, a), knownAs(w.ts, b)) {
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
   }
@@ -1498,14 +1503,34 @@ function objectIn(w: Walk, t: i32): i32 {
   return if isBox(w.ts, t) || !mayBeNull(w.ts, t) || shapeOf(w.ts, t) == NULL { t } else { split(w.ts, t, NULL).no }
 }
 
-// Whether one object can be both an `a` and a `b`.
+// Whether no object can be both an `a` and a `b`. Which functions two objects hold doesn't tell them apart, but the
+// types that those are written with do.
+function isNeverOne(w: Walk, a: i32, b: i32): boolean {
+  const x = signed(w, a)
+  const y = signed(w, b)
+  return !mayMeet(w, x.ty, y.ty)
+    && (!x.open && !y.open
+    || !mayMeet(w, blind(w.ts, x.ty), blind(w.ts, y.ty)))
+}
+
+// `t` with each function in it at the type it is written with, and whether one leaves its type `open`.
+function signed(w: Walk, t: i32): { ty: i32, open: boolean } {
+  let open = false
+  const one = (k: i32) => {
+    const f = if isKnown(w.ts, k) { signedAs(w, k) } else { k }
+    if f < 0 { open = true }
+    return if f < 0 { k } else { f }
+  }
+  const ty = if holdsFunc(w.ts, t) { rewrite(w.ts, Map<i32, i32>(), "signed", t, one) } else { t }
+  return { ty, open }
+}
+
 function mayMeet(w: Walk, a: i32, b: i32): boolean {
   const all = membersOf(w.ts, a).filter((m) => m != NULL)
   const others = membersOf(w.ts, b).filter((m) => m != NULL)
   if all.length > 1 || others.length > 1 {
     return all.some((m) => others.some((k) => mayMeet(w, m, k)))
   }
-  if isFunction(w.ts, a) && isFunction(w.ts, b) { return true }
   const x = listNode(w, a)
   const y = listNode(w, b)
   if x != null && y != null {
