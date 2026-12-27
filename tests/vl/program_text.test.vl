@@ -5,6 +5,8 @@
 //   //# <name>                                    starts a program
 //   //= <severity> <line>:<col>-<end> [<text>] <message>   a diagnostic, and the source it underlines
 //   //> <text>                                    a line the program prints
+//   //~ <text>                                    what the new core (`compiler/core/`) says instead
+//                                                 of the diagnostic above; a bare `//~`: nothing
 //
 // The errors listed must be all the errors, in report order; a lower tier is listed only where it
 // is the point. A program with `//>` lines prints them both as written and after `vl fmt`.
@@ -28,18 +30,40 @@ import {
 
 const DIR = "tests/fixtures/program-text"
 
-type Program = { name: string, src: string, diags: string[], prints: string[] }
+// `other` has the diagnostics that stand for `diags` where the new core words them otherwise.
+type Program = {
+  name: string,
+  src: string,
+  diags: string[],
+  other: string[],
+  prints: string[],
+}
 
 function programsOf(text: string): Program[] {
   const out: Program[] = []
+  // Whether the last diagnostic has its other words already.
+  let replaced = false
   for l in split(text, "\n") {
     if startsWith(l, "//# ") {
-      out.push({ name: l.slice(4, l.length), src: "", diags: [], prints: [] })
+      out.push(
+        { name: l.slice(4, l.length), src: "", diags: [], other: [], prints: [] },
+      )
+      replaced = false
     } else if out.length > 0 {
       const p = out[out.length - 1]
-      if startsWith(l, "//= ") { p.diags.push(l) }
-      else if startsWith(l, "//> ") { p.prints.push(l.slice(4, l.length)) }
-      else { p.src = p.src + l + "\n" }
+      if startsWith(l, "//= ") {
+        p.diags.push(l)
+        p.other.push(l)
+        replaced = false
+      } else if startsWith(l, "//~") {
+        if !replaced { p.other.pop() }
+        replaced = true
+        if l.length > 4 { p.other.push("//= " + l.slice(4, l.length)) }
+      } else if startsWith(l, "//> ") {
+        p.prints.push(l.slice(4, l.length))
+      } else {
+        p.src = p.src + l + "\n"
+      }
     }
   }
   return out
@@ -114,6 +138,14 @@ function printed(files: string[], outDir: string): string[] {
   return out
 }
 
+// Whether `got` has the errors of `want` and no others, and its lower tiers.
+function says(got: string[], want: string[]): boolean {
+  const told = got.filter(
+    (d) => startsWith(d, "//= error") || includes(want, d),
+  )
+  return join(told, "\n") == join(want, "\n")
+}
+
 function grade(topic: string) {
   const programs = programsOf(readOrFail(DIR + "/" + topic + ".txt"))
   const dir = scratchDir("program-text-" + topic)
@@ -133,10 +165,7 @@ function grade(topic: string) {
   let i = 0
   while i < programs.length {
     const p = programs[i]
-    const got = all[i].filter(
-      (d) => startsWith(d, "//= error") || includes(p.diags, d),
-    )
-    if join(got, "\n") != join(p.diags, "\n") {
+    if !says(all[i], p.diags) && !says(all[i], p.other) {
       bad.push(
         p.name + ": want\n" + join(p.diags, "\n") + "\ngot\n" + join(all[i], "\n"),
       )

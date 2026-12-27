@@ -262,6 +262,7 @@ export function repName(r: i32): string {
     grWhy: "",
     grNo: -1,
     grNamed: true,
+    grEntries: Map(),
   }
   const s = repText(g, r)
   return if g.grWhy == "" { s } else { "" }
@@ -652,28 +653,72 @@ type Graph = {
   grNo: i32,
   // Whether a heap type is only named.
   grNamed: boolean,
+  // What the graphs of a module know of its heap types, by index.
+  grEntries: Map<i32, Entry>,
 }
 
 // Heap type `ix` by name, and at its first mention its entry: a name comes from a declaration, and
 // stays when the type's shape changes.
 function heapText(g: Graph, ix: i32): string {
   if ix < 0 { return i32ToStr(ix) }
+  const had = g.grEntries[ix]
+  const e = had ?? entryOf(ix)
+  if had == null { g.grEntries[ix] = e }
+  if e.enName == "" {
+    g.grWhy = "a listed storage is on a heap type with no name"
+  }
+  if g.grNamed || !e.enOwn || g.grTypes.has(e.enName) { return e.enPart }
+  g.grTypes[e.enName] = true
+  if e.enSaid == null { e.enSaid = saidOf(ix) }
+  const said = e.enSaid
+  if said == null {
+    g.grWhy = "heap type " + e.enName + " has no readable entry"
+    return e.enPart
+  }
+  const out: string[] = [e.enPart]
+  for s, k in said.edTexts {
+    out.push(s)
+    if k < said.edAsks.length { out.push(heapText(g, said.edAsks[k])) }
+  }
+  return out.join("")
+}
+
+// Heap type `ix` as `heapText` says it: its name, that with its length, whether it is one of the module's own,
+// and then what its entry says, once something asks.
+type Entry = {
+  enName: string,
+  enPart: string,
+  enOwn: boolean,
+  enSaid: EntrySaid | null,
+}
+// The text of an entry, cut where it names another heap type, and those types.
+type EntrySaid = { edTexts: string[], edAsks: i32[] }
+
+function entryOf(ix: i32): Entry {
   const name = typeName(ix)
-  if name == "" { g.grWhy = "a listed storage is on a heap type with no name" }
-  let s = part(name)
-  if g.grNamed || name == "" || name[0] != 't' || g.grTypes.has(name) {
-    return s
+  return {
+    enName: name,
+    enPart: part(name),
+    enOwn: name != "" && name[0] == 't',
+    enSaid: null,
   }
-  g.grTypes[name] = true
+}
+
+function saidOf(ix: i32): EntrySaid | null {
   const p: Piece = { pcBytes: [], pcHoles: [] }
-  if !typePiece(unitTypeEntry(ix), p) {
-    g.grWhy = "heap type " + name + " has no readable entry"
-  }
-  for b in p.pcBytes { s = s + "." + i32ToStr(b as i32) }
+  if !typePiece(unitTypeEntry(ix), p) { return null }
+  const said: EntrySaid = { edTexts: [], edAsks: [] }
+  const out: string[] = []
+  for b in p.pcBytes { out.push(".", i32ToStr(b as i32)) }
   for h in p.pcHoles {
-    s = s + "," + i32ToStr(h.hoAt) + "," + heapText(g, typeAsk(h.hoName))
+    out.push(",", i32ToStr(h.hoAt), ",")
+    said.edTexts.push(out.join(""))
+    said.edAsks.push(typeAsk(h.hoName))
+    while out.length > 0 { out.pop() }
   }
-  return s + ";"
+  out.push(";")
+  said.edTexts.push(out.join(""))
+  return said
 }
 
 // Rep `r` in text: at its first mention its heap types and all it holds, then its number.
@@ -714,6 +759,7 @@ function storeHere(store: UnitStore) {
   store.usIn = unitSession
   store.usPlanned = Map()
   store.usGraphs = Map()
+  store.usEntries = Map()
   store.usReps = Map()
   store.usNames = Map()
   store.usUnder = null
@@ -738,6 +784,7 @@ function graphNew(store: UnitStore, at: i32): Graph {
     grWhy: "",
     grNo: -1,
     grNamed: false,
+    grEntries: store.usEntries,
   }
   const s = if at < -1 { heapText(g, -2 - at) } else { repText(g, at) }
   g.grNo = textNo(store, s)
@@ -919,6 +966,7 @@ export type UnitStore = {
   usKept: Map<string, KeptUnit>,
   usTexts: Map<string, i32>,
   usGraphs: Map<i32, Graph>,
+  usEntries: Map<i32, Entry>,
   // What each number's text is, said alike in every process.
   usSaid: string[],
   // The rep each number stands for.
@@ -942,6 +990,7 @@ export function unitStoreNew(): UnitStore {
     usKept: Map(),
     usTexts: Map(),
     usGraphs: Map(),
+    usEntries: Map(),
     usSaid: [],
     usReps: Map(),
     usIn: -1,
