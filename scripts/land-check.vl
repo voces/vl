@@ -2,7 +2,10 @@
 // master+PR would produce typechecks and, where its compiler/ or std/ differs from the PR's merge
 // base, fits scripts/health-caps.json, builds and passes every case in tests/cases, `known` ones
 // included (that build is also the merged tree's typecheck, so `vl check` runs only where neither
-// moved). Its last line is then the `READY #<pr> <sha>` a lane sends the coordinator, who merges.
+// moved). Where the PR and a master commit since its CI both changed what the new core's linked
+// tests compile, those tests pass on the merged tree too (about ten minutes: run it in the
+// background). Its last line is then the `READY #<pr> <sha>` a lane sends the coordinator, who
+// merges.
 // Kind: ci
 // Run by hand: by the integrator before each merge (docs/internals/integrator.md).
 //
@@ -477,9 +480,74 @@ const BUILD_AND_CAPS = join(
   "\n",
 )
 
+// What the new core's linked tests compile: the tests, the compiler's sources and std.
+const LINKED_INPUTS = ["compiler", "std", "tests/vl/core", "tests/vl/support"]
+
+// Those tests, each of which compiles nearly the whole compiler.
+const LINKED_TESTS = [
+  "tests/vl/core/linked.test.vl",
+  "tests/vl/core/linked_values.test.vl",
+]
+
+// Runs tests/vl-oracle in the working directory as `cases`, and the files after `$1`, if any, beside
+// it as `linked`. Each leaves its output in `$1/<name>.log` and its exit code in `$1/<name>.rc`.
+const GRADE = join(
+  [
+    "d=$1; shift",
+    "run() { n=$1 limit=$2; shift 2; mkdir -p \"$d/$n\"",
+    "  VL_TEST_TMP=\"$d/$n\" timeout \"$limit\" scripts/vl-host/target/release/vl test \"$@\" --compiler build/vl-compiler.wasm > \"$d/$n.log\" 2>&1",
+    "  echo $? > \"$d/$n.rc\"; }",
+    "if [ $# -gt 0 ]; then VL_COMPILE_GC_BUDGET=3584M run linked 2400 \"$@\" --quiet & fi",
+    "run cases 1800 tests/vl-oracle",
+    "wait",
+  ],
+  "\n",
+)
+
+// Stops with a LAND-NO when the run of `what` that GRADE named `name` failed, `no` its headline.
+function mustPass(
+  d: string,
+  name: string,
+  what: string,
+  no: string,
+  pr: string,
+) {
+  const log = "\{d}/\{name}.log"
+  const rc = subst(readText("\{d}/\{name}.rc"))
+  if rc == "0" { return }
+  const he = hostLoadError(log)
+  if he != "" {
+    print(
+      "LAND-NO: the host could not run the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): "
+        + he,
+    )
+    quit(1)
+  }
+  // A run that printed no summary line (a timeout, a crash) graded nothing: the instrument
+  // failed, which says nothing of the PR.
+  if readText(log).indexOf(" passed · ") < 0 {
+    const why = if rc == "124" { ", timed out" } else { "" }
+    print(
+      "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: \{what} printed no verdict (rc \{rc}\{why})",
+    )
+    excerpt(["Error", "panicked", "error"], log)
+    quit(1)
+  }
+  print("LAND-NO: \{no}:")
+  excerpt(["FAIL", "expected", "actual"], log)
+  quit(1)
+}
+
 // The merged tree's compiler, built with the copied seed in a worktree of the merged commit and
-// graded by the corpus oracle on all of tests/cases.
-function buildAndGrade(d: string, tree: string, main: string, pr: string) {
+// graded by the corpus oracle on all of tests/cases, and where `linked`, by the new core's linked
+// tests.
+function buildAndGrade(
+  d: string,
+  tree: string,
+  main: string,
+  pr: string,
+  linked: boolean,
+) {
   const t = d + "/tree"
   const c = must(
     "git",
@@ -549,22 +617,17 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
     for l in ls.slice(from, ls.length) { print("  " + l) }
     quit(1)
   }
-  const g = merged(
-    [
-      "timeout",
-      "900",
-      "scripts/vl-host/target/release/vl",
-      "test",
-      "tests/vl-oracle",
-      "--compiler",
-      "build/vl-compiler.wasm",
-    ],
+  const grade = ["sh", "-c", GRADE, "sh", d]
+  if linked {
+    for f in LINKED_TESTS { grade.push(f) }
+  }
+  merged(
+    grade,
     t,
     [
       { name: "VL_STD", value: t + "/std" },
       { name: "VL_BIN", value: t + "/scripts/vl-host/target/release/vl" },
       { name: "VL_COMPILER_WASM", value: t + "/build/vl-compiler.wasm" },
-      { name: "VL_TEST_TMP", value: d + "/oracle" },
       { name: "VL_BINARYEN", value: t + "/node_modules/.bin" },
       { name: "VL_WASM_TOOLS", value: "" },
       // Every case: a selection left in this environment would grade fewer.
@@ -572,33 +635,48 @@ function buildAndGrade(d: string, tree: string, main: string, pr: string) {
       { name: "VL_CI_SHARD", value: "" },
       { name: "NO_COLOR", value: "1" },
     ],
-    d + "/cases.log",
+    d + "/grade.log",
   )
-  const rc = g.code
-  if rc != 0 {
-    const he = hostLoadError(d + "/cases.log")
-    if he != "" {
-      print(
-        "LAND-NO: the host could not run the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): "
-          + he,
-      )
-      quit(1)
-    }
-    // A run that printed no summary line (a timeout, a crash) graded nothing: the instrument
-    // failed, which says nothing of the PR.
-    if readText(d + "/cases.log").indexOf(" passed · ") < 0 {
-      let why = ""
-      if rc == 124 { why = ", timed out after 900 s" }
-      print(
-        "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: the corpus cases printed no verdict (rc \{rc}\{why})",
-      )
-      excerpt(["Error", "panicked", "error"], d + "/cases.log")
-      quit(1)
-    }
-    print("LAND-NO: the merged tree's compiler fails a case:")
-    excerpt(["FAIL", "expected", "actual"], d + "/cases.log")
-    quit(1)
+  mustPass(
+    d,
+    "cases",
+    "the corpus cases",
+    "the merged tree's compiler fails a case",
+    pr,
+  )
+  if linked {
+    mustPass(
+      d,
+      "linked",
+      "the new core's linked tests",
+      "the merged tree fails a linked test of the new core (tests/vl/core)",
+      pr,
+    )
   }
+}
+
+// Whether master has a commit to `paths` since second `since`.
+function masterMoved(since: i64, paths: string[]): boolean {
+  const a = [
+    "log",
+    "origin/master",
+    "-1",
+    "--format=%ct",
+    "--since=@\{since}",
+    "--",
+  ]
+  for p in paths { a.push(p) }
+  const r = spawn("git", a)
+  return r.code != 0 || subst(text(r.stdout)) != ""
+}
+
+// Whether `tree` differs from commit `from` in `paths`.
+function differs(from: string, tree: string, paths: string[]): boolean {
+  const a = ["diff", "--quiet", from, tree, "--"]
+  for p in paths { a.push(p) }
+  const r = spawn("git", a)
+  passErr(r)
+  return r.code != 0
 }
 
 function main() {
@@ -813,35 +891,21 @@ function main() {
     quit(1)
   }
   const tree = subst(text(mt.stdout))
-  // CI tested master+PR as of its oldest run on this head; where neither compiler/, std/ nor tests/cases/
-  // has a commit on master since (with ten minutes of slack for the merge ref's age), that run already
+  // CI tested master+PR as of its oldest run on this head; where nothing that this check grades has
+  // a commit on master since (with ten minutes of slack for the merge ref's age), that run already
   // typechecked and graded this very tree, and recomputing it here is the same proof twice.
   const ts = runLines[0].slice(0, runLines[0].indexOf(" "))
-  const since = spawn("date", ["-d", ts, "+%s"])
-  if since.code == 0 {
-    const lg = spawn(
-      "git",
-      [
-        "log",
-        "origin/master",
-        "-1",
-        "--format=%ct",
-        "--since=@\{parseDec(subst(text(since.stdout))) - 600}",
-        "--",
-        "compiler",
-        "std",
-        "tests/cases",
-      ],
+  const at = spawn("date", ["-d", ts, "+%s"])
+  const since = parseDec(subst(text(at.stdout))) - 600
+  const linkedMoved = at.code != 0 || masterMoved(since, LINKED_INPUTS)
+  if !linkedMoved && !masterMoved(since, ["tests/cases"]) {
+    print(
+      "LAND-OK "
+        + sha
+        + " (CI's run is on master's current compiler/, std/ and tests)",
     )
-    if lg.code == 0 && subst(text(lg.stdout)) == "" {
-      print(
-        "LAND-OK "
-          + sha
-          + " (CI's run is on master's current compiler/, std/ and tests/cases/)",
-      )
-      print("READY #" + pr + " " + sha)
-      quit(0)
-    }
+    print("READY #" + pr + " " + sha)
+    quit(0)
   }
   // A tree this check already passed (a retry, or a second reader of the same pair) is not
   // rebuilt; the key is the merged tree's own hash, so any change to either side misses.
@@ -855,12 +919,10 @@ function main() {
   const base = subst(
     text(must("git", ["merge-base", "origin/master", sha]).stdout),
   )
-  const df = spawn(
-    "git",
-    ["diff", "--quiet", base, tree, "--", "compiler", "std"],
-  )
-  passErr(df)
-  const moved = df.code != 0
+  const moved = differs(base, tree, ["compiler", "std"])
+  // The linked tests' inputs are new to CI where master changed them after its run and the PR
+  // changes them too: without the PR's change they are master's own.
+  const linked = linkedMoved && differs("origin/master", tree, LINKED_INPUTS)
   let out = ""
   if !moved { out = typecheck(d) }
   if !sameBytes(vl, d + "/host/vl") || !sameBytes(seed, d + "/host/seed.wasm") {
@@ -871,7 +933,7 @@ function main() {
   // Two PRs green against an older master can still meet in the merged compiler or std. Where
   // either side moved them after the merge base, the merged tree's compiler is built with this
   // seed and graded by the corpus oracle on every case, which reds on any moved verdict.
-  if moved { buildAndGrade(d, tree, main, pr) }
+  if moved || linked { buildAndGrade(d, tree, main, pr, linked) }
   spawn("touch", [passed])
   print("LAND-OK " + sha)
   print("READY #" + pr + " " + sha)

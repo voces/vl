@@ -93,6 +93,7 @@ import {
   boolLit,
   heldAt,
   intLit,
+  openedType,
   provedAs,
   recordOf,
   slotType,
@@ -152,7 +153,7 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
   const out: Way[] = []
-  for m in membersOf(ts, t) {
+  for m in membersOf(ts, openedType(ts, t)) {
     for l in placesIn(ts, t, m) {
       const had = out.find((x) => x.from == l)
       if had == null {
@@ -341,10 +342,15 @@ function waysTo(ts: Types, from: i32, to: i32): Way[] {
   return out
 }
 
-// Value `o` of type `from` as a place of type `to`, which takes it, holds it.
-export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+// Value `o` of type `own` as a place of type `at`, which takes it, holds it.
+export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
-  if shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  if shapeOf(ts, own) == shapeOf(ts, at) { return o }
+  const from = openedType(ts, own)
+  const to = openedType(ts, at)
+  if shapeOf(ts, from) == shapeOf(ts, to) {
+    return let_(w.b, at, { dvV: o, dvOp: "retag" })
+  }
   const boxed = isBox(ts, from)
   const boxes = isBox(ts, to)
   // A value of any type is a reference to an object, and no test may ask what it is.
@@ -465,10 +471,12 @@ function waysWithin(ts: Types, from: i32, to: i32): Way[] {
   return keep(ts, ts.ways, key, ways, around)
 }
 
-// Value `o` of type `from`, which is known to be a `to`, some of the members of `from`.
-export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+// Value `o` of type `own`, which is known to be an `at`, some of the members of `own`.
+export function narrowedTo(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
-  if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  if at == NEVER || shapeOf(ts, own) == shapeOf(ts, at) { return o }
+  const from = openedType(ts, own)
+  const to = openedType(ts, at)
   if to == NULL { return imm(NULL, 0) }
   if !isBox(ts, from) { return heldAs(w, o, from, to) }
   const ways = waysWithin(ts, from, to)
@@ -1198,6 +1206,11 @@ export function literalInto(
     if t == null { return null }
     fault(w, node, { q: "expected", to, from: own, name: "" })
     return ovOf(-1)
+  }
+  if isNew(w.ts, d.at) && isBox(w.ts, d.at) {
+    // It is one of the types that a nominal type is made of first.
+    const o = literalInto(w, v, rootOf(w.ts, d.at), node)
+    return if o == null { null } else { restored(w, o, d.at, to) }
   }
   const n = numberOf(w.ts, rootOf(w.ts, d.at))
   return restored(

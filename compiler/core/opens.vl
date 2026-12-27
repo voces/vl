@@ -284,6 +284,18 @@ export function anyOpen(x: Opens, t: i32): i32 {
 
 const SLOT = "open slot "
 
+// The open parts of `t`, an argument's type, in the order of the instance that `anyOpen` of it asks. One inside the
+// type of a declared function has no slot and keeps its name.
+function askedParts(x: Opens, t: i32): i32[] {
+  const names = openIn(x, t)
+  if names.length < 2 { return names }
+  const slots = names.mapIndexed((_n, k) => slotAt(x, k + 1))
+  return openIn(x, anyOpen(x, t)).map((s) => {
+    const k = slots.indexOf(s)
+    return if k < 0 { s } else { names[k] }
+  })
+}
+
 function slotAt(x: Opens, k: i32): i32 {
   const name = aliasOf(x.ts, SLOT + intText(k), [])
   setBody(x.ts, name, NOTHING)
@@ -556,7 +568,7 @@ export function toldBy(
 ): Carried {
   const c: Carried = { from: [], to: [] }
   for t, i in args {
-    for name, k in openIn(x, t) {
+    for name, k in askedParts(x, t) {
       const o = opens["in " + intText(i) + ":" + intText(k)]
       if o == null { continue }
       const root = rootOf(x, o)
@@ -706,7 +718,7 @@ export function apartIn(
   node: i32,
   param: string,
 ) {
-  for name, j in openIn(x, t) {
+  for name, j in askedParts(x, t) {
     const there = opens["in " + intText(k) + ":" + intText(j)]
     const here = x.all[name]
     if there == null || here == null { continue }
@@ -860,7 +872,8 @@ const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 // Open part `name` holds a `t`. What gave it a type before decides whether `t` changes that (the table on
 // docs/architecture/core/containers.md). Two parts that meet are one from then on. A numeral in `t` is a
 // number written out.
-export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
+export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
+  const t = outliving(x, name, of)
   const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
@@ -1069,6 +1082,33 @@ export function underOneName(x: Opens, t: i32): i32 {
     const r = if o == null { null } else { rootOf(x, o) }
     return if r != null && r.by == "functions" { r.name } else { given(x, p) }
   })
+}
+
+// `t` as part `name` takes it. What a part of the module holds outlives the walk, so the parts in it that only this walk
+// has are parts of the module from then on.
+function outliving(x: Opens, name: i32, t: i32): i32 {
+  const at = x.all[name]
+  if at == null
+    || x.putsAt >= 0
+    || !isOpen(x, t)
+    || x.all.has(slotType(x.ts, t)) {
+    return t
+  }
+  const o = rootOf(x, at)
+  if o.reader != "module" { return t }
+  const from: i32[] = []
+  const to: i32[] = []
+  for p in openIn(x, t) {
+    const inner = x.all[p]
+    if inner == null || inner.home == "" || rootOf(x, inner).reader != "walk" {
+      continue
+    }
+    from.push(p)
+    to.push(openAt(x, "of " + typeAt(x.ts, p).name, "module"))
+  }
+  if from.length == 0 { return t }
+  for p, k in from { rise(x, p, to[k], "place") }
+  return withOpens(x, t, from, to)
 }
 
 function noteRise(x: Opens, o: OpenType) {
