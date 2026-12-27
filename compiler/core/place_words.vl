@@ -13,6 +13,7 @@ import {
   Ident,
   IfStmt,
   Index,
+  IsExpr,
   LetDecl,
   MatchExpr,
   Member,
@@ -56,6 +57,7 @@ import {
   closestNote,
   declOf,
   elseNote,
+  lapsedNote,
   lastCallNote,
   memberNote,
   methodNote,
@@ -170,7 +172,7 @@ export function operatorOver(a: Around, ix: i32): string {
   const own = nodeOr(ix)
   const n: Node | null = if own is BinExpr { own } else { nodeOr(holderOf(a, ix)) }
   const text = match n {
-    BinExpr => if n.binCompound != "" { n.binCompound } else { n.binOp }
+    BinExpr => if n.binCompound != "" { n.binCompound } else if n.binIdent != 0 { n.binOp + "=" } else { n.binOp }
     Unary => n.unOp
     _ => ""
   }
@@ -247,6 +249,9 @@ function partWords(
   if asked.q == "generic let" && annotationOf(ts, asked.on, ix, a) == "" {
     return plain.slice(0, plain.indexOf(", `let "))
   }
+  if asked.q == "never is" {
+    return plain + testedTextNote(ts, asked.on, asked.name, ix, a)
+  }
   if asked.q == "left" { return plain + elseNote(ix, showType(ts, asked.on)) }
   if asked.q == "extra" { return plain + extraNote(ts, asked, ix) }
   if asked.q == "float" {
@@ -303,7 +308,9 @@ function pairWords(
   ix: i32,
   a: Around,
 ): string {
-  if asked.q == "disjoint" { return plain + characterNote(asked, ix) }
+  if asked.q == "disjoint" {
+    return plain + characterNote(asked, ix) + comparedTextNote(ts, asked, ix, a)
+  }
   if asked.q == "mixed" { return plain + wholeSideNote(asked, ix, a) }
   if asked.q != "operator" { return plain }
   if asked.op == "in" { return plain + inNote(ts, asked, ix) }
@@ -478,6 +485,12 @@ function roundNote(to: string, value: string, ix: i32, a: Around): string {
 
 // That only a `null` keeps the value at `ix` from its place.
 function maybeNote(ts: Types, f: AskedFit, ix: i32, a: Around): string {
+  if !membersOf(ts, f.from).includes(NULL) {
+    const some = membersOf(ts, f.from).some(
+      (m) => deliver(ts, m, f.to, false).how != "refused",
+    )
+    return if some { lapsedNote(ts, f.from, ix, a) } else { "" }
+  }
   if membersOf(ts, f.to).includes(NULL) { return "" }
   const rest = membersOf(ts, f.from).filter((m) => m != NULL)
   const fits = rest.length > 0
@@ -502,6 +515,10 @@ function noValueWords(ix: i32, a: Around): string {
   }
   const place = placeOf(a, ix)
   const note = lastCallNote(ix, a) + loopNote(ix)
+  const op = operatorOver(a, ix)
+  if place == "" && (op.startsWith("==") || op.startsWith("!=")) {
+    return "`" + op + "` expects a value, got void" + note
+  }
   if place == "" { return givingNothing(ix) + " gives no value" + note }
   return place
     + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
@@ -520,6 +537,49 @@ function givingNothing(ix: i32): string {
 // How a loop gives a value, where `ix` is one.
 function loopNote(ix: i32): string {
   return if isLoop(ix) { " — a loop gives the value of a `break v`, and this one has none" } else { "" }
+}
+
+function comparedTextNote(ts: Types, p: AskedPair, ix: i32, a: Around): string {
+  const n = nodeOr(ix)
+  if !(n is BinExpr) { return "" }
+  const left = showType(ts, p.left)
+  const right = showType(ts, p.right)
+  const first = textNote(left, right, n.binLeft, a)
+  return if first == "" { textNote(right, left, n.binRight, a) } else { first }
+}
+
+function testedTextNote(
+  ts: Types,
+  on: i32,
+  name: string,
+  ix: i32,
+  a: Around,
+): string {
+  const n = nodeOr(ix)
+  return if n is IsExpr { textNote(showType(ts, on), name, n.isObj, a) } else { "" }
+}
+
+// Where `ix` names a `const` that its text makes one of the strings `own`: how it is declared as one that may be
+// `other` too.
+function textNote(own: string, other: string, ix: i32, a: Around): string {
+  const d = declOf(ix, a.uses)
+  if !(d is LetDecl) || d.letKw != "const" || d.letType >= 0 || own[0] != '"' {
+    return ""
+  }
+  const init = literalText(d.letInit)
+  return " — `"
+    + d.letName
+    + (if own.includes(" | ") { "` is only ever " } else { "` is always " })
+    + own
+    + ". If it can have another value, declare it with all of them: `const "
+    + d.letName
+    + ": "
+    + own
+    + " | "
+    + other
+    + " = "
+    + (if init == "" { "…" } else { init })
+    + "`"
 }
 
 // Where a number is compared with a string of one character: how the character is written.
