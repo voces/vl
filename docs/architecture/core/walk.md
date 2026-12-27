@@ -61,7 +61,8 @@ they held a member of an older one. Functions that go in rounds together (`solve
 with kinds of its own. The next round walks the body with the type. If all that the body gives fits, the type stands,
 and is the same as a declared `type N = { n: i32, next: N | null }`. A ring whose results close so, or are refused, is
 walked anew from the function that is written first (`solve.vl:goesFirst`), so what its rounds find does not depend on
-who asked.
+who asked. Each instance is walked anew at most once, so a ring that is refused can cost its rounds twice: with many
+functions, or callbacks that wrap callbacks, that is seconds.
 
 A result with no record between it and itself (`[f(n - 1)]`) never closes (`neverCloses`). For any other the rounds have
 two limits, past which the function is refused by name: how often its result may get deeper (`levelsOf`, the
@@ -307,6 +308,8 @@ that with a build from nothing; `--again` takes all of them.
   (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether three
   of them have a type can depend on it. One field that is an empty list in one and a record in the other is refused
   beside a third record.
+  Three are also refused as types that do not settle, in any order, where one lacks a field and holds a record with only
+  `null` in another, and the two others have values of different kinds in both. A written result type settles it.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.
