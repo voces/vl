@@ -82,6 +82,7 @@ import {
   pairKey,
   typeAt,
 } from "./table"
+import { literalOf } from "./unions"
 import {
   answerOf,
   asideIn,
@@ -387,6 +388,7 @@ export function boundBy(
     out = said.mapIndexed((t, k) => if t >= 0 { t } else { before[k] })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
+  out = atPlace(w, a, s, h.types, met, out, want, node)
   out = out.mapIndexed((t, k) => {
     if t >= 0 { return t }
     // Which code a function has that looks at a type parameter can't wait for a use of its result.
@@ -740,27 +742,91 @@ function addWritten(
 // What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
 // arguments `met` and says no type: a type that all of them go to, or NEVER.
 function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
-  if want < 0 || !met.some((m) => m.v.ty == NULL) { return NEVER }
+  return if want < 0 || !met.some((m) => m.v.ty == NULL) { NEVER } else { askedOf(w, s, met, hole, want) }
+}
+
+// The type that a place of type `want` has where the result of `s` has `hole`, if all of `met` go to it, or NEVER.
+function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   const asked: Met[] = []
-  addMet(
-    w,
-    s.result,
-    { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false, said: false },
-    hole,
-    asked,
-  )
-  if asked.length != 1 { return NEVER }
+  // A result that is not written says nothing.
+  if s.result < 0 { return NEVER }
+  // A result that is no union goes to one member of a place that is, such as `f64[] | null`.
+  const places = if membersOf(w.ts, s.result).length > 1 { [want] } else { membersOf(w.ts, want) }
+  for t in places {
+    addMet(
+      w,
+      s.result,
+      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: false, said: false },
+      hole,
+      asked,
+    )
+  }
+  if asked.length == 0 { return NEVER }
   const t = asked[0].v.ty
+  if asked.some((m) => !same(w.ts, m.v.ty, t)) { return NEVER }
   const fits = met.every((m) => {
+    const one = literalOf(w.ts, m.v)
     return deliver(
       w.ts,
-      if m.made < 0 { m.v.ty } else { m.made },
+      if m.made >= 0 { m.made } else if one >= 0 { one } else { m.v.ty },
       t,
-      m.v.made != null,
+      m.v.made != null || m.made >= 0 || one >= 0,
     ).how
       != "refused"
   })
   return if fits { t } else { NEVER }
+}
+
+// `own`, the types that the arguments of a call give the type parameters of `s`, or others where the call makes
+// something around new values that a place of type `want` refuses at those: then each parameter that only new values
+// have a say in takes the place's type, if the place takes the whole result so (T9.5b).
+function atPlace(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  holes: i32[],
+  met: Met[][],
+  own: i32[],
+  want: i32,
+  node: i32,
+): i32[] {
+  if want < 0 || s.result < 0 || holes.includes(s.result) { return own }
+  // One that is still open takes its type from the place by itself.
+  if holes
+      .mapIndexed((hole, k) => own[k] < 0 && hasPart(w.ts, s.result, [hole]))
+      .some((o) => o) {
+    return own
+  }
+  const goes = (args: i32[]) => {
+    const at = signatureAt(
+      w,
+      a,
+      args.map((t) => if t < 0 { UNKNOWN } else { t }),
+      node,
+    )
+    return at == null
+      || at.result < 0
+      || deliver(w.ts, at.result, want, false).how != "refused"
+  }
+  if goes(own) { return own }
+  const at = own.mapIndexed((t, k) => {
+    if t < 0
+      || met[k].length == 0
+      || !hasPart(w.ts, s.result, [holes[k]])
+      || !met[k].every((m) => isWrittenOut(w, m)) {
+      return t
+    }
+    const asked = askedOf(w, s, met[k], holes[k], want)
+    return if asked == NEVER { t } else { asked }
+  })
+  return if goes(at) { at } else { own }
+}
+
+// Whether `m` is new: a number written out in the call, a text, or a list or a record that nothing else holds. The
+// name of a number isn't (T2.4), and that of a text is the text (T2.7).
+function isWrittenOut(w: Walk, m: Met): boolean {
+  return m.made >= 0
+    || (m.said || m.v.tree == null) && literalOf(w.ts, m.v) >= 0
 }
 
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
