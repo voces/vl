@@ -223,7 +223,7 @@ their fields, whatever types those have ([T4.3](../../spec/records.md#t4-3)): a 
 layouts is first told apart by its layout, and fields that its place does not name count. Numbers of two types
 are never equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member
 (`tests.vl:pair`). Two members with numbers of two types in the same part are equal only where both are empty
-lists, maps or sets (`overlaps.vl:clash`). A list or record written out beside a value
+lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. A list or record written out beside a value
 is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a
 `u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a
 number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).

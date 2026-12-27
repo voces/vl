@@ -194,7 +194,8 @@ wider element only where a slot of the one can be read as a slot of the other
 ([T6.2](../../spec/records.md#t6-2)). `slotKind` answers that from the type: one machine number, a
 reference that may be null, or a box. A record of no `new` type that may be null is read as it is
 in any union that has it, and a list or map only where the union has a `readonly` one that takes it
-(`fits.vl:readsInPlace`). What the program puts in a slot never changes its kind.
+(`fits.vl:readsInPlace`). What the program puts in a slot never changes its kind. A `readonly` field takes more, since it
+is read by the record's layout ([its own page](readonly.md)).
 
 **Joins.** `join` keeps the members of its arms, merges records of one field set
 ([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a

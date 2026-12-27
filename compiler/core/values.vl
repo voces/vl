@@ -192,6 +192,8 @@ export function binding(
     wide: -1,
     words: -1,
     written: false,
+    bare: false,
+    declared: -1,
     cell: "",
     still: false,
     common: -1,
@@ -204,7 +206,6 @@ export function binding(
     func: null,
     generic: false,
     begins: -1,
-    untyped: false,
     hole: "",
     stands: -1,
     parts: null,
@@ -272,11 +273,19 @@ export type Way = { v: Value, node: i32 }
 // Whether a read found something, what writes the code that gives it where it did, and its type there.
 export type Maybe = { has: Opnd, take: () => Value, ty: i32 }
 
-// One end of what is known of the parts named `name`, "" where it has no name: the count that it is, the type of
-// the parts it may reach (-1 for any, `nulls.vl:CALLED` for a call's, `NO_PART` where the language asks for no
-// end), the members of its type that a field, an element or an entry holds after a write (-1 where nothing says),
-// and the count that ended the name before, which is sure only on the row of such a write.
-export type End = { tick: i32, name: string, reach: i32, gave: i32, prev: i32 }
+// One end of what is known of the parts named `name`, "" for no name, at count `tick`. `reach`: the type of the parts it
+// may reach (-1 for any, or `nulls.vl:CALLED`, `NO_PART`). `gave` and `held`: what a write put, and the members of the
+// place's type that hold it. `into`: the list or map stored into. Each is -1 where nothing says. `prev`: the count that
+// ended the name before, sure only on the row of such a write.
+export type End = {
+  tick: i32,
+  name: string,
+  reach: i32,
+  gave: i32,
+  held: i32,
+  into: i32,
+  prev: i32,
+}
 
 // The statement that joined strings `args`, the variables read in place among them, and which of them
 // are whole numbers, whose text it writes.
@@ -2364,6 +2373,17 @@ export function widerOf(ts: Types, a: i32, b: i32): i32 {
   return if kindOf(ts, to).form == "record" && takes(x) && takes(y) { heldAt(ts, to) } else { NEVER }
 }
 
+// The type of a variable that writes gave type `raised`, or none, and that begins with a value of type
+// `first`. A function that it begins with may be another than in the round that raised it.
+export function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
+  if raised == null { return first }
+  if functionsIn(w.ts, raised).length == 0
+    || functionsIn(w.ts, first).length == 0 {
+    return raised
+  }
+  return oneOf(w.ts, raised, ownOf(w.ts, first))
+}
+
 // Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
 // under construction (build_records.vl) has no declaration of its own, and stays of its type.
 export function rise(w: Walk, b: Binding, t: i32) {
@@ -2451,6 +2471,14 @@ export function inVariable(w: Walk, v: Value): Value {
   return r
 }
 
+// Gives the number at `node`, which `h` keeps, type `to` from the next round on. One that a store of this round made
+// one that may be null too stays so.
+export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
+  const now = h.raised[node]
+  const isNullable = now != null && now != to && mayBeNull(w.ts, now)
+  raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
+}
+
 // Gives binding `r` number type `to` of its own kind on the next round, where a literal began it
 // and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
 // has been tried and a store wants the `f64`.
@@ -2463,7 +2491,7 @@ export function widen(w: Walk, r: Binding, at: i32) {
     || had == to {
     return
   }
-  raise(w, h, r.width, to)
+  raiseNumber(w, h, r.width, to)
 }
 
 export function isBool(w: Walk, t: i32): boolean {

@@ -126,9 +126,9 @@ a mistake of the program. Every end that a write makes is one row of `Walk.log` 
 ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row
 says the type of the parts it may reach (`End.reach`),
 any type by default; the ends above say none (`NO_PART`), and a write of an element
-or an entry with no parts of its own says its own type (`bumpElement`). What a test showed by looking at every element of a list or a map (`v is K[]`) ends at a store into a list or a map that may be that one: one whose elements are of the same kind. A store is counted under "[]", and under a name for the kind of each member of its container's elements where none has parts (`elementNames`: a number type, a string, a boolean, null, a literal as its type), or under one name for all the rest (`ELEMENT`). The fact of a variable whose own type says its elements, all without parts, ends at the names of those kinds and at that one (`stepsOf`); any other, and that of a part, ends at "[]". Both the store and the fact go by the container's own type (`ownOf`) and never by what a test showed of it: two tests of one empty list under two names may show elements of two kinds, and a store through one name is then counted under the kinds that the other name's fact ends at. A store into a `string[]`, here or in a function called, so leaves what is known of an `i32[]`, since a list never holds elements of another type than its own. A method of a list or a map
+or an entry with no parts of its own says its own type (`bumpElement`). What a test showed by looking at every element of a list or a map (`v is K[]`) ends at a store into a list or a map that may be that one: one whose elements are of the same kind. A store is counted under "[]", and under a name for the kind of each member of its container's elements where none has parts (`elementNames`: a number type, a string, a boolean, null, a literal as its type), or under one name for all the rest (`ELEMENT`). The fact of a variable whose own type says its elements, all without parts, ends at the names of those kinds and at that one (`stepsOf`); any other, and that of a part, ends at "[]". Both the store and the fact go by the container's own type (`ownOf`) and never by what a test showed of it: two tests of one empty list under two names may show elements of two kinds, and a store through one name is then counted under the kinds that the other name's fact ends at. The row says what the store put, so a store, a push or a `__array_copy__` of numbers, texts or booleans that pass the test leaves the fact (`passedSince`). A store into a `string[]`, here or in a function called, so leaves what is known of an `i32[]`, since a list never holds elements of another type than its own. A method of a list or a map, and `__array_copy__`,
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
-type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
+type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). A store into a container of the part's own type (`End.into`) that fails the test ends the fact in the language too, so a refusal there is the program's. `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
 wrote the variable since, and no end since reaches a part of the read's type. `values.vl:fault` then says the name for a mistake at such a read or at the
 expression it is an operand of.
@@ -147,8 +147,9 @@ by `storedAt`), so it ends what is known at that key of that list alone and no c
 at that key of another list ends nothing of it. A store at a key that is not written, and a call of something
 unknown, end what is known of its elements as of any list's.
 
-A write to a field, an element or an entry says on its row the written type of the value that it put (`End.gave`,
-by `puts` alone, for `wroteField`, `storedAt` and `storedKey`), and `givenSince` follows the rows of a name back to the
+A write to a field, an element or an entry says on its row what it put: the value itself, a literal too, where it has no
+parts (`End.gave`, which a test's fact asks), and the members of the place's type that hold it (`End.held`, which a fact about
+the place asks). `puts` alone says both, for `wroteField`, `storedAt`, `storedKey` and `bumpElement`, and `givenSince` follows the rows of a name back to the
 test by `End.prev`. Whichever record, list or map the write went to, each place of that name holds either what it held or that
 value. So a fact stands past writes of what it says already (`gaveWithin`): `q.f = { r: 5 }` leaves `p.f` not null,
 and `n["k"] = 5` leaves `m["k"]` there. Past any other such write the part reads as the join of what the fact says and of
@@ -178,8 +179,8 @@ a test showed of either, since a write through another name goes by the first (`
 A write into a field, an element or an entry, `push` and a map's `set` take what the container's own type says (`asDeclared`), and only the read of
 a compound write takes what a test showed of it ([N1.2](../../spec/narrowing.md#n1-2)).
 
-A `let` with neither a type nor a value has no type until a store, whose value gives it one from the next round on, and
-a null stored elsewhere adds null (`exprs.vl:holdsStored`, [S2.3](../../spec/statements.md#s2-3)).
+The first store declares a `let` with neither a type nor a value ([walk](walk.md)). A store of null elsewhere, or of a
+value after a first null, makes it one that may be null too from the next round on (`exprs.vl:addsNull`).
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -233,7 +234,7 @@ what the function knows, but for the facts that a call can end, each of which is
   on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key of a list under the key's own name, and `storedKey` one of a map. A step of the walk over a map only reads, and
+  written key of a list under the key's own name, and `storedKey` one of a map and a `delete` there, which says no value. A step of the walk over a map only reads, and
   `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
   (`storedSoFar`, `storedNone`).
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a write put
@@ -280,9 +281,10 @@ print, or their refusal.
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
   `{ a: { f: 4 } }`. A write of a record, a list or a function ends what is known at its name everywhere, though the place of another
   type can't hold it.
-- A write of a literal into a field that a test showed as that literal ends what is known of the record: a row says
-  the literal's type.
-- Any store into a list or a map that a test showed as less ends what the test showed, also one of a value that fits.
+- A store at an index in the text of a loop, a push of a spread and a store in a function that is called end what a test showed of the elements, also where the value fits.
+- A refusal past a store that fits, at an index in a loop, of a record, or into a map beside a tested list, is said as the program's.
+- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a set's method, or an unrelated delete or copy in a loop or a called function.
+- A store or a copy of records or lists ends what a test showed of the elements, also where they pass: the row names the member of the declared type that holds them.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
@@ -293,7 +295,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends or widens what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = zs`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored.
+  statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
@@ -314,12 +316,10 @@ print, or their refusal.
   `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
   names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
   a write into a list or a map that exists would take the place of that list.
-- A variable with neither a type nor a value is refused as not built where functions share it, and where an empty list,
-  map or set is stored in it first.
 - The type of a `let` with none written grows in four places: a wider number (`exprs.vl:store`), the first value beside
-  null (`fills`), the first value of all (`holdsStored`) and another literal (`addsWord`). No one rule covers a store
+  a null that it begins with (`fills`), null beside a first store (`addsNull`) and another literal (`addsWord`). No one rule covers a store
   that is two of these, until one place joins a `let`'s type with each store's and the four give way to it.
-- A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
+- A number stored after a null in a `let` with no type doesn't widen for a later one: null, 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
