@@ -237,8 +237,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   and `v?.ids.length` run.
 - Values meet two at a time, so `["a", none, id]` is refused where `none` names a constant, and `[none, id, "a"]` runs.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
-- A test of a record type with a field of a `new` type also holds for a member that has the base there: `x is { id: Id }`
-  where `x` may be a `{ t: "b", id: string }`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
