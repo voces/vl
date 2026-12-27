@@ -40,6 +40,7 @@ import {
   asDeclared,
   constant,
   deliverTo,
+  fault,
   goneBy,
   isGone,
   isNum,
@@ -53,7 +54,7 @@ import { nodeAt } from "./tree"
 // The value of loop or labelled block `node`. The type of its variable is known only once every `break` is
 // walked, so each writes it in a body that is filled in then.
 export function loopValue(w: Walk, node: i32, want: i32): Value {
-  const g: Leaving = { want, ways: [], tail: tailOf(node) }
+  const g: Leaving = { want, ways: [], tail: tailOf(node), given: false }
   const outer = openBody(w.b)
   w.leaving[node] = g
   w.run.statement(w, node)
@@ -67,6 +68,17 @@ export function loopValue(w: Walk, node: i32, want: i32): Value {
   w.live = g.ways.length > 0
   if g.ways.length == 0 {
     return unbuilt(w, node, "a loop that never ends as a value")
+  }
+  if !g.given {
+    // It has a value only through a `break` (S6.4).
+    const out = newLabel(w.b)
+    for x in g.ways {
+      const around = openBody(w.b)
+      branch(w.b, out)
+      for s in closeBody(w.b, around) { x.body.push(s) }
+    }
+    stmt(w.b, { bkLabel: out, bkBody: body, bkOut: -1 })
+    return plain(VOID, ovOf(-1))
   }
   const none = g.ways.filter((x) => isGone(x.value.ty))
   if none.length > 0 { return goneBy(none.map((x) => x.value.ty)) }
@@ -118,10 +130,14 @@ export function leaveWith(w: Walk, l: Loop, g: Leaving, node: i32) {
   const v = armValue(w, node, g.want)
   if !w.live { return }
   if v.ty == VOID {
-    unbuilt(w, node, "a `break` with nothing for a value")
+    fault(w, node, { q: "novalue" })
+    g.given = true
+    leave(w, g, noValue(), node)
+    w.live = false
     return
   }
   l.left.push(w.unset)
+  g.given = true
   leave(w, g, v, node)
   w.live = false
 }

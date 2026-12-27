@@ -8,6 +8,7 @@ import {
   BinExpr,
   Block,
   Call,
+  FieldInit,
   FuncDecl,
   Ident,
   IfStmt,
@@ -46,6 +47,7 @@ import {
 import { split, startsWith, trim } from "std:str"
 import { mimpSpecsFor } from "../missing_import"
 import { deliver } from "./deliver"
+import { f32LitOverflows } from "../emit_bignum"
 import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
 import {
@@ -204,13 +206,15 @@ export function nearNote(
   const other = match kind {
     "string" => respelled(name, strMethodSpellFrom, strMethodSpellTo)
     "list" => respelled(name, listMethodSpellFrom, listMethodSpellTo)
-    "map" | "set" => respelled(name, mapMethodSpellFrom, mapMethodSpellTo)
+    "map" => respelled(name, mapMethodSpellFrom, mapMethodSpellTo)
+    "set" => if ["put", "push", "insert", "append"].some((s) => tyFoldedEq(name, s)) { "add" } else { respelled(name, mapMethodSpellFrom, mapMethodSpellTo) }
     _ => ""
   }
   const known = match kind {
     "string" => strMethodNames.concat(stdMethods("std:str", "string"))
     "list" => listMethodNames.concat(stdMethods("std:array", "T[]"))
-    "map" | "set" => ["get", "set", "add", "has", "delete", "clear", "keys", "values", "entries"]
+    "map" => ["get", "set", "has", "delete", "clear", "keys", "values"]
+    "set" => ["add", "has", "delete", "clear", "keys", "values"]
     _ => []
   }
   if name == "length" && kind != "" {
@@ -261,7 +265,35 @@ export function homesOf(
   const std = methodHomes(ts, on, name).filter(
     (s) => a.admits(ix, name, stdSelf(name, s)),
   )
-  return a.exporting(ix, on, name).concat(std)
+  return a.exporting(ix, on, name, true).concat(std)
+}
+
+// The word `s` with a capital first.
+function capital(s: string): string {
+  const k = "abcdefghijklmnopqrstuvwxyz".indexOf(s.slice(0, 1))
+  return if k < 0 { s } else { "ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(k, k + 1) + s.slice(1, s.length) }
+}
+
+// A name for method `name` of a value of type `on` that the file of `ix` has nothing else of.
+function freeName(
+  ts: Types,
+  on: i32,
+  name: string,
+  ix: i32,
+  a: Around,
+): string {
+  const type_ = split(showType(ts, on), "<")[0]
+  let k = 0
+  while k < type_.length && isWordByte(type_[k]) { k += 1 }
+  const isWord = k > 0 && k == type_.length
+  const base = name + (if isWord { capital(type_) } else { "" })
+  let out = base
+  let n = 2
+  while out == name || !a.isFree(ix, out) {
+    out = base + intText(n)
+    n += 1
+  }
+  return out
 }
 
 function stdExporting(name: string): string[] {
@@ -288,6 +320,32 @@ export function methodNote(
       + " } from \""
       + takes[0]
       + "\"`"
+  }
+  if takes.length > 1 {
+    return " — `"
+      + name
+      + "` is exported by "
+      + takes.map((t) => "\"" + t + "\"").join(" and ")
+      + ", and a method call finds only names in scope: import it from the one you mean"
+  }
+  const others = a.exporting(ix, on, name, false)
+  if others.length == 1 {
+    const own = freeName(ts, on, name, ix, a)
+    return " — the `"
+      + name
+      + "` of \""
+      + others[0]
+      + "\" takes it, and this file has another `"
+      + name
+      + "`: add `import { "
+      + name
+      + " as "
+      + own
+      + " } from \""
+      + others[0]
+      + "\"` and call `."
+      + own
+      + "(…)`"
   }
   const isNumber = [I32, I64, F32, F64].includes(on)
   if !isNumber
@@ -351,7 +409,7 @@ export function widerNote(
   to: i32,
   from: i32,
   ix: i32,
-  uses: i32[],
+  around: Around,
 ): string {
   const a = kindOf(ts, from)
   const place = membersOf(ts, to).find((m) => kindOf(ts, m).form == a.form)
@@ -367,12 +425,20 @@ export function widerNote(
   if has == NOTHING || wants == NOTHING || mayBeNull(ts, from) { return "" }
   const one = copied(ts, has, wants)
   if one == "" {
-    const inner = widerNote(ts, wants, has, -1, uses)
+    const inner = widerNote(ts, wants, has, -1, around)
+    const view = viewed(ts, place)
+    const isRead = a.form == "list"
+      && deliver(ts, from, view, false).how != "refused"
     return if inner == "" { "" } else { " — a "
       + a.form
       + " never widens, nor do those in it: build it as a `"
       + showType(ts, place)
-      + "` from the start" }
+      + "` from the start"
+      + (if isRead { ", or to only read it, declare "
+      + spotOf(ix, around)
+      + " `"
+      + showType(ts, view)
+      + "`" } else { "" }) }
   }
   const want = showType(ts, wants)
   const view = match a.form {
@@ -392,7 +458,7 @@ export function widerNote(
   } else {
     ways.push("copy its entries into a new `" + showType(ts, place) + "`")
   }
-  const made = madeAt(ix, uses)
+  const made = madeAt(ix, around.uses)
   if made != "" {
     ways.push(
       "write the type where it is made, `"
@@ -403,7 +469,13 @@ export function widerNote(
     )
   }
   if deliver(ts, from, view, false).how != "refused" {
-    ways.push("to only read it, declare the place `" + showType(ts, view) + "`")
+    ways.push(
+      "to only read it, declare "
+        + spotOf(ix, around)
+        + " `"
+        + showType(ts, view)
+        + "`",
+    )
   }
   const but = ways.length - 1
   return " — a "
@@ -416,6 +488,18 @@ export function widerNote(
     + "` does not hold" })
     + ": "
     + (if but == 0 { ways[0] } else { ways.slice(0, but).join(", ") + ", or " + ways[but] })
+}
+
+// What is declared at the type that the value at `ix` goes to.
+function spotOf(ix: i32, a: Around): string {
+  const n = nodeOr(holderOf(a, ix))
+  return if n is ArrayLit { "the elements" } else if n is FieldInit { "the field" } else { "the place" }
+}
+
+// List type `t`, and the lists in it, as they are where nothing may write.
+function viewed(ts: Types, t: i32): i32 {
+  const n = kindOf(ts, t)
+  return if n.form == "list" { listOf(ts, viewed(ts, n.kids[0]), true) } else { t }
 }
 
 // The declaration of the variable at `ix`, where it is made from a list written out and has no type.
@@ -608,8 +692,8 @@ function givesNothingOf(ix: i32): boolean {
     || n is BinExpr && n.binOp != "="
 }
 
-// The last statement of each function that the call at `ix` comes through, a call that it does not return: down
-// to one of a function that gives a value. Empty where that is not why it gives nothing.
+// The last statement of each function that the call at `ix` comes through, a value or a call that it does not
+// return: down to a value, or to a call of a function that gives one. Empty where that is not why it gives nothing.
 export function unreturned(ix: i32, a: Around): i32[] {
   const out: i32[] = []
   let at = ix
@@ -619,8 +703,8 @@ export function unreturned(ix: i32, a: Around): i32[] {
     if givesValue(d.fn) { return out }
     const last = lastOf(d.fn)
     if last == null || out.includes(last.ix) { return [] }
-    if givesNothingOf(last.ix) { return out }
     out.push(last.ix)
+    if givesNothingOf(last.ix) { return out }
     at = last.ix
   }
   return []
@@ -757,12 +841,13 @@ export function startNote(
     && all.every((t) => isFloat(t) || t == I32 || t == I64) {
     return beganWhole(kept)
   }
+  if to != F32 || from != F64 { return "" }
+  const e = nodeOr(ix)
+  if e is Index { return listStartNote(e.idxArr, a) }
   const d = declOf(ix, a.uses)
-  if to != F32
-    || from != F64
-    || !(d is LetDecl)
+  if !(d is LetDecl)
     || d.letType >= 0
-    || literalText(d.letInit) == ""
+    || !isLiteralF32(literalText(d.letInit))
     || isWrittenAgain(ix, a) {
     return ""
   }
@@ -775,6 +860,30 @@ export function startNote(
     + ": f32 = "
     + literalText(d.letInit)
     + "`"
+}
+
+function isLiteralF32(text: string): boolean {
+  return text != "" && !f32LitOverflows(text)
+}
+
+// That the list named at `ix` is of `f64` because of its literals, and how it is declared as one of `f32`.
+function listStartNote(ix: i32, a: Around): string {
+  const d = declOf(ix, a.uses)
+  const init = if d is LetDecl { nodeOr(d.letInit) } else { null }
+  if !(d is LetDecl)
+    || d.letType >= 0
+    || !(init is ArrayLit)
+    || !init.arrElems.every((x) => isLiteralF32(literalText(x)))
+    || isWrittenAgain(ix, a) {
+    return ""
+  }
+  return " — `"
+    + d.letName
+    + "` has no type, so its literals make it an `f64[]`: write `"
+    + d.letKw
+    + " "
+    + d.letName
+    + ": f32[] = …`"
 }
 
 // Whether the variable named at `ix` is given a value after its first.
