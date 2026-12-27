@@ -235,7 +235,7 @@ export type Value = {
   bits: boolean,
   // Whether every number that it may be is written out, each at the type it has at the place by itself (T3.6).
   loose: boolean,
-  // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
+  // Whether it is a constant that a name stands for, which goes to no nominal type (T10.2).
   called: boolean,
   // Whether a `const` with a written type gave it: another `const` that takes it is no constant (T2.4).
   annotated: boolean,
@@ -470,6 +470,8 @@ export type Walk = {
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
+  // The expression that the one around it only reads or writes a part of.
+  passed: i32,
   // The copies of field walks that the walk is in, the innermost last.
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
@@ -728,6 +730,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     stored: Map(),
     within: Map(),
     nested: [],
+    passed: -1,
     ready: Map(),
     passing: -1,
     kept: [],
@@ -919,64 +922,40 @@ export function finds(w: Walk, node: i32, holds: boolean, what: Finding) {
   w.said.push({ node, what, holds })
 }
 
-// Refuses `t`, the type of values that met at `node`, where it holds a nominal type beside its base (T10.2). A
-// declaration may put one beside a literal of its base, so where one of the types `from` that met has those, `t` may too.
-export function twinsMeet(w: Walk, t: i32, node: i32, from: i32[]) {
-  if node < 0 { return }
-  const had = (isRead: boolean) => from.some((x) => metTwins(w.ts, x, isRead) != null)
-  const twins = metTwins(w.ts, t, true)
-  if twins != null {
-    if !had(true) || !isTold(w, twins) { tellTwins(w, twins, node) }
-    return
-  }
-  const near = metTwins(w.ts, t, false)
-  if near != null && !had(false) { tellTwins(w, near, node) }
+// Refuses `t`, the type at `node` of values that met or of what is read out of one of several, where it holds a nominal
+// type beside its base (T10.2). A declaration is asked the same (`joins.vl:twinsIn`), so a value of a declared type
+// never is. One fault of a walk names the same two types.
+export function twinsMeet(w: Walk, t: i32, node: i32) {
+  const twins = if node < 0 { null } else { metTwins(w.ts, t) }
+  if twins == null { return }
+  const name = twinText(w.ts, twins)
+  const isTold = w.faults.some(
+    (f) => f.asked.q == "twins" && f.asked is AskedName && f.asked.name == name,
+  )
+  if !isTold { fault(w, node, { q: "twins", name }) }
 }
 
-// The same of what an expression reads out of several records, lists or maps, or a method gives for each of them. What a
-// meeting in this function has a fault for already is not told of its reads.
-export function twinsRead(w: Walk, t: i32, node: i32) {
-  const twins = metTwins(w.ts, t, true)
-  if twins != null && !isTold(w, twins) { tellTwins(w, twins, node) }
+// Whether `twinsMeet` refuses values of type `t`.
+export function holdsTwins(ts: Types, t: i32): boolean {
+  return metTwins(ts, t) != null
 }
 
 type Twins = { a: i32, b: i32 }
 
-function tellTwins(w: Walk, twins: Twins, node: i32) {
-  fault(w, node, { q: "twins", name: twinText(w.ts, twins) })
-}
-
-// Whether a fault of this walk names `twins`.
-function isTold(w: Walk, twins: Twins): boolean {
-  const name = twinText(w.ts, twins)
-  return w.faults.some(
-    (f) => f.asked.q == "twins" && f.asked is AskedName && f.asked.name == name,
-  )
-}
-
-// The two members of `t`, or of a part of it, that no test tells apart, or null. A literal type is told from the base of
-// a nominal one by no test either, unless `isRead`: a declared type may have the two.
-function metTwins(ts: Types, t: i32, isRead: boolean): Twins | null {
-  if t < 0 || typeAt(ts, t).form == "prim" || isRead && ts.apart.has(t) {
-    return null
-  }
-  const twins = twinsAt(ts, t, isRead, [])
-  if twins == null && isRead { ts.apart.add(t) }
+// The two members of `t`, or of a part of it, that no test tells apart, or null.
+function metTwins(ts: Types, t: i32): Twins | null {
+  if t < 0 || typeAt(ts, t).form == "prim" || ts.apart.has(t) { return null }
+  const twins = twinsAt(ts, t, [])
+  if twins == null { ts.apart.add(t) }
   return twins
 }
 
 // `metTwins` inside the types `around`. The declaration of a type with a name asks of its own.
-function twinsAt(
-  ts: Types,
-  t: i32,
-  isRead: boolean,
-  around: i32[],
-): { a: i32, b: i32 } | null {
+function twinsAt(ts: Types, t: i32, around: i32[]): Twins | null {
   const within = around.concat([t])
   const all = membersOf(ts, t).map((m) => slotType(ts, m))
   if all.length > 1 {
-    const whole = if isRead { all } else { all.map((m) => literalBase(ts, m)) }
-    const twins = twinsIn(ts, unionOf(ts, whole))
+    const twins = twinsIn(ts, unionOf(ts, all))
     if twins != null { return twins }
   }
   for m in all {
@@ -989,7 +968,7 @@ function twinsAt(
         || ["alias", "knot", "new"].includes(typeAt(ts, k).form) {
         continue
       }
-      const in_ = twinsAt(ts, k, isRead, within)
+      const in_ = twinsAt(ts, k, within)
       if in_ != null { return in_ }
     }
   }
