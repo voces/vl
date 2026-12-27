@@ -63,7 +63,7 @@ write through a value of a type parameter that its function looks at is refused 
 - Two arms that disagree about which is taken: only `armFor` and `branchFor` choose.
 - A body that is right only for the types that calls happen to give: every listed type is walked.
 - A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
-  alone reads each bound with the type parameters in force at its declaration (`kind_forms.vl:Around`).
+  alone reads one list of the type names in force: parameters, `infer` names and walk names (`kind_forms.vl:Binder`).
 - One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
