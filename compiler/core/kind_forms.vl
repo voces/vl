@@ -31,7 +31,6 @@ import {
   TS_NAME,
   TS_UNION,
   UnionDecl,
-  shapeRowN,
   shapeSubjAt,
   shapeTyAt,
   tsKidAt,
@@ -40,7 +39,7 @@ import {
   tsTextAt,
 } from "../ast"
 import { find, includes, some } from "std:array"
-import { Names, unwrapped } from "./annotations"
+import { Names, namesOne, unwrapped } from "./annotations"
 import { matchesType, typeTestAt } from "./kinds"
 import { bare } from "./values"
 import {
@@ -56,6 +55,10 @@ import {
 
 type Said = { at: i32, text: string }
 
+// A function around the place. `bound` are the names of the `infer`s whose arms it is in, and `vars` every type
+// parameter that its signature can name, those among them.
+type Around = { func: i32, bound: string[], vars: string[] }
+
 type Look = {
   // The module's types, by name.
   names: Names,
@@ -63,8 +66,8 @@ type Look = {
   uses: i32[],
   said: Said[],
   // The functions around the place, innermost last.
-  around: i32[],
-  // The names that `infer` binds around it.
+  around: Around[],
+  // The names that `infer` binds around it in the innermost.
   bound: string[],
   // The field walks around it, innermost last.
   walks: FieldWalk[],
@@ -96,7 +99,7 @@ export function formFaults(
     walks: [],
     abroad: false,
   }
-  if shapeRowN() > 0 { look(l, root) }
+  look(l, root)
   return { said: l.said, abroad: l.abroad }
 }
 
@@ -110,8 +113,13 @@ function look(l: Look, ix: i32) {
       tell(l, ix, "a field walk's body holds no lambda or nested function")
       return
     }
-    l.around.push(ix)
+    const bound = l.bound
+    const vars = varsAt(l).concat(n.fnTyParams)
+    l.around.push({ func: ix, bound, vars })
+    l.bound = []
+    listsNone(l, n, ix, vars)
     for k in nodeChildren(ix) { look(l, k) }
+    l.bound = bound
     l.around.pop()
     annotated(l, n, ix)
     return
@@ -211,7 +219,7 @@ function written(l: Look, of: i32, at: i32, what: string) {
   if t < 0 || tsKindAt(t) != TS_NAME { return }
   const name = tsTextAt(t)
   const f = l.around
-    .map(nodeAt)
+    .map((a) => nodeAt(a.func))
     .find((f) => f is FuncDecl && f.fnTyParams.includes(name))
   if !(f is FuncDecl) { return }
   const does = looks(f.fnBody, [name])
@@ -250,7 +258,7 @@ function form(l: Look, n: ShapeForm, ix: i32) {
         + of
         + "` is a walk name, and a walk over one goes through a call: `for field` walks a type parameter or an `infer` name",
     )
-  } else if !l.bound.includes(of) && !isParameter(l, of) {
+  } else if !isParameter(l, of) {
     tell(
       l,
       ix,
@@ -265,10 +273,7 @@ function form(l: Look, n: ShapeForm, ix: i32) {
 }
 
 function isParameter(l: Look, name: string): boolean {
-  return l.around.some((ix) => {
-    const f = nodeAt(ix)
-    return f is FuncDecl && f.fnTyParams.includes(name)
-  })
+  return varsAt(l).includes(name)
 }
 
 function walkOf(l: Look, name: string): FieldWalk | null {
@@ -456,27 +461,50 @@ function infers(at: i32): boolean {
 }
 
 function ofFunction(l: Look): string {
-  const f = nodeAt(l.around[l.around.length - 1])
+  const f = nodeAt(l.around[l.around.length - 1].func)
   return if f is FuncDecl && f.fnName != "" { "`" + f.fnName + "`'s " } else { "this " }
+}
+
+// The type parameters in force at the place, of functions and of `infer`s.
+function varsAt(l: Look): string[] {
+  const n = l.around.length
+  return if n == 0 { l.bound } else { l.around[n - 1].vars.concat(l.bound) }
+}
+
+// A type parameter is none of the types that a bound lists (T9.13). `vars` are those in force in the signature of `n`.
+function listsNone(l: Look, n: FuncDecl, ix: i32, vars: string[]) {
+  for name, k in n.fnTyParams {
+    const at = fnTpBoundOf(ix, k)
+    if at >= 0 && namesOne(at, vars) && isUnion(l, at, vars) {
+      tell(
+        l,
+        at,
+        "the bound of `"
+          + name
+          + "` lists the types that it accepts, and a type parameter is none",
+      )
+    }
+  }
+}
+
+function isUnion(l: Look, bound: i32, vars: string[]): boolean {
+  const u = unionAt(annTsOf(bound), l.names, vars)
+  if u.abroad { l.abroad = true }
+  return u.ts >= 0
 }
 
 // Whether the innermost type parameter `name` is bounded by a union, whose members a match can name (T9.13).
 function isBounded(l: Look, name: string): boolean {
   if l.bound.includes(name) { return false }
   for i in l.around.length - 1 to 0 step -1 {
-    const f = nodeAt(l.around[i])
+    const a = l.around[i]
+    const f = nodeAt(a.func)
     const k = if f is FuncDecl { f.fnTyParams.indexOf(name) } else { -1 }
-    if k < 0 { continue }
-    const b = fnTpBoundOf(l.around[i], k)
-    if b < 0 { return false }
-    let vars = l.bound
-    for at in l.around.slice(0, i + 1) {
-      const g = nodeAt(at)
-      if g is FuncDecl { vars = vars.concat(g.fnTyParams) }
+    if k >= 0 {
+      const b = fnTpBoundOf(a.func, k)
+      return b >= 0 && isUnion(l, b, a.vars)
     }
-    const u = unionAt(annTsOf(b), l.names, vars)
-    if u.abroad { l.abroad = true }
-    return u.ts >= 0
+    if a.bound.includes(name) { return false }
   }
   return false
 }

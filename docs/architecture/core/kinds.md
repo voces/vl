@@ -16,7 +16,7 @@ a bound that lists types is exactly one of them.
 | the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
-| the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `names.vl`, `listed_bounds.vl` |
+| the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
@@ -62,7 +62,8 @@ write through a value of a type parameter that its function looks at is refused 
 
 - Two arms that disagree about which is taken: only `armFor` and `branchFor` choose.
 - A body that is right only for the types that calls happen to give: every listed type is walked.
-- A bound that is a list to one check and none to another: only `unionAt` answers.
+- A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
+  alone reads each bound with the type parameters in force at its declaration (`kind_forms.vl:Around`).
 - One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -80,5 +81,6 @@ refusal.
 - A function that chooses by a type is accepted as a value where nothing says that type (T9.11g).
 - A function whose parameter has a default value is of no listed type (`export_slots.vl:writtenAs`).
 - The code after `if T is X` alone is walked for `X` too, also where that branch always leaves.
+- A literal given to a rest parameter, `...xs: T[]`, has the type that it has alone.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
