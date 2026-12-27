@@ -47,8 +47,10 @@ import {
   erased,
   isArmed,
   isBox,
+  isNew,
   literalBase,
   membersOf,
+  nameless,
   ownLayout,
   rootOf,
   same,
@@ -783,10 +785,12 @@ function hidesIn(ts: Types, a: i32, x: i32, met: Map<i64, boolean>): boolean {
   })
 }
 
-// How a value of one type answers a test for another.
+// How a value of one type answers a test for another. `BY_NAME` is an answer of `namesTest` alone: some value that is
+// none passes a look, which sees no nominal type.
 export const NEVER_FITS = 0
-export const MAY_FIT = 1
-export const FITS = 2
+export const BY_NAME = 1
+export const MAY_FIT = 2
+export const FITS = 3
 
 // ── tests ───────────────────────────────────────────────────────────────────
 
@@ -810,17 +814,45 @@ export function tests(ts: Types, m: i32, x: i32): i32 {
   )
 }
 
-// `tests` for a part of the question `q`.
+// `tests`, with `BY_NAME` where only a nominal type inside tells some value of type `m` from an `x`.
+export function namesTest(ts: Types, m: i32, x: i32): i32 {
+  const a = shapeOf(ts, m)
+  const b = shapeOf(ts, x)
+  return saidByNames(ts, a, b)
+    ?? solve(
+    ts,
+    ts.byName,
+    FITS,
+    pairKey(a, b),
+    (q, key) => testFresh(ts, q, (key >> 32) as% i32, key as% i32),
+    true,
+  )
+}
+
+// What `namesTest` answers for `a` and `b` without asking about their parts, or null. So a part that never fits is
+// known for one from the start, and the answer to what holds it only falls.
+function saidByNames(ts: Types, a: i32, b: i32): i32 | null {
+  const known = tests(ts, a, b)
+  if known == FITS || !holdsName(ts, b) { return known }
+  if tests(ts, nameless(ts, a), nameless(ts, b)) == NEVER_FITS {
+    return NEVER_FITS
+  }
+  return if known == NEVER_FITS { BY_NAME } else { null }
+}
+
+// `tests` or `namesTest` for a part of the question `q`.
 function testPart(ts: Types, q: Asking, m: i32, x: i32): i32 {
   const a = shapeOf(ts, m)
   const b = shapeOf(ts, x)
-  return if a == b { FITS } else { askPart(q, pairKey(a, b)) }
+  if a == b { return FITS }
+  const said = if q.byName { saidByNames(ts, a, b) } else { null }
+  return said ?? askPart(q, pairKey(a, b))
 }
 
 function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
   const n = typeAt(ts, structure(ts, a))
   const y = typeAt(ts, structure(ts, b))
-  if literalBase(ts, a) == b { return FITS }
+  if a == b || literalBase(ts, a) == b { return FITS }
   if literalBase(ts, b) == a { return MAY_FIT }
   const alike = n.form == y.form
   return match n.form {
@@ -843,7 +875,7 @@ function knownTest(ts: Types, q: Asking, n: TypeNode, b: i32): i32 {
     (k) => own != NEVER_FITS || stands(ts, n.kids[0], k, "value") != NO,
   )
   const rs = ks.map((k) => testPart(ts, q, k, b))
-  const known = if rs.length > 0 && rs.every((r) => r == FITS) { FITS } else if rs.some((r) => r != NEVER_FITS) { MAY_FIT } else { NEVER_FITS }
+  const known = if rs.length > 0 && rs.every((r) => r == FITS) { FITS } else if rs.includes(BY_NAME) { BY_NAME } else if rs.some((r) => r != NEVER_FITS) { MAY_FIT } else { NEVER_FITS }
   return most(own, known)
 }
 
@@ -853,7 +885,10 @@ function heldTest(ts: Types, q: Asking, k: i32, b: i32, y: TypeNode): i32 {
   return if y.form == "record" { most(r, wider(ts, q, k, y)) } else { r }
 }
 
-function most(a: i32, b: i32): i32 { return if a > b { a } else { b } }
+// What a value says of two types that it is asked for at once: `BY_NAME` stays beside all but `FITS`.
+export function most(a: i32, b: i32): i32 {
+  return if a != FITS && b != FITS && (a == BY_NAME || b == BY_NAME) { BY_NAME } else if a > b { a } else { b }
+}
 
 function least(a: i32, b: i32): i32 { return if a < b { a } else { b } }
 
@@ -870,7 +905,11 @@ function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
 function wider(ts: Types, q: Asking, k: i32, y: TypeNode): i32 {
   const n = typeAt(ts, structure(ts, k))
   if n.form != "record" || y.name != "" { return NEVER_FITS }
-  return least(MAY_FIT, fieldsTest(ts, q, n, y))
+  const hides = q.byName
+    && y.names.some(
+    (f) => !n.names.includes(f) && holdsName(ts, y.kids[y.names.indexOf(f)]),
+  )
+  return least(if hides { BY_NAME } else { MAY_FIT }, fieldsTest(ts, q, n, y))
 }
 
 // A container fits when all its parts do. An empty one fits where some value could be a part of
@@ -883,8 +922,7 @@ function partsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   return r
 }
 
-// The members of `t`, with those of its base for each nominal one: in a part of a value, only what the base
-// says is left to test (T10.2). The list is kept, so no caller may change it.
+// The members of `t`, with those of its base for each nominal one. The list is kept, so no caller may change it.
 export function unnamed(ts: Types, t: i32): i32[] {
   const had = ts.parts[t]
   if had != null { return had }
@@ -899,24 +937,51 @@ export function unnamed(ts: Types, t: i32): i32[] {
   return out
 }
 
-// Whether every value a slot written at `a` holds fits some member of `b`.
+// Whether a nominal type is in `t`, itself or at any depth.
+export function holdsName(ts: Types, t: i32): boolean {
+  return !same(ts, nameless(ts, t), t)
+}
+
+// Whether a look may take a value of member `m`, one of `ms`, for one of nominal type `x`, as both are stored.
+function looksLike(ts: Types, ms: i32[], m: i32, x: i32): boolean {
+  return unnamed(ts, x).some((k) => {
+    const lit = literalAt(ts, ms, m, k)
+    return if lit == -1 { tests(ts, nameless(ts, heldAt(ts, m)), nameless(ts, k)) != NEVER_FITS } else { lit >= 0 }
+  })
+}
+
+// Whether every value a slot written at `a` holds fits some member of `b`. In a part of a value, one of a nominal type
+// passes as what it is made of, and nothing else passes as one of a nominal type (T10.2).
 function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
   let all = FITS
   let any = NEVER_FITS
   const ms = unnamed(ts, a)
-  for m in ms {
-    let r = NEVER_FITS
-    for x in unnamed(ts, b) {
-      const lit = literalAt(ts, ms, m, x)
-      r = most(
-        r,
-        if lit == -1 { testPart(ts, q, heldAt(ts, m), x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT },
-      )
-    }
-    all = least(all, r)
-    any = most(any, r)
+  const xs = shapeMembers(ts, b)
+  const names = xs.filter((x) => isNew(ts, x))
+  let isNamed = false
+  const pass = (m: i32, x: i32) => {
+    const lit = literalAt(ts, ms, m, x)
+    return if lit == -1 { testPart(ts, q, heldAt(ts, m), x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
   }
-  return if all == FITS { FITS } else if any == NEVER_FITS { NEVER_FITS } else { MAY_FIT }
+  for own in shapeMembers(ts, a) {
+    if names.includes(own) {
+      any = FITS
+      continue
+    }
+    for m in unnamed(ts, own) {
+      let r = NEVER_FITS
+      for x in xs {
+        if !names.includes(x) { r = most(r, pass(m, x)) }
+      }
+      if q.byName && r != FITS && names.some((x) => looksLike(ts, ms, m, x)) {
+        r = BY_NAME
+      }
+      if r == BY_NAME { isNamed = true }
+      all = least(all, r)
+      any = most(any, r)
+    }
+  }
+  return if all == FITS { FITS } else if isNamed { BY_NAME } else if any == NEVER_FITS { NEVER_FITS } else { MAY_FIT }
 }
 
 // What a test of number member `m`, one of `ms`, for integer literal `x` narrows `m` to: -1 where

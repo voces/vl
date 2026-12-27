@@ -3,33 +3,40 @@
 // an element is. All of that depends on the whole program's storage, so the walk names the two types of
 // a test and `unit.vl` asks here.
 
-import { every, find, includes, indexOf, some } from "std:array"
+import { every, find, includes, indexOf, reduce, some } from "std:array"
 import {
+  BY_NAME,
   FITS,
+  MAY_FIT,
   NEVER_FITS,
   NO,
   holdsFunc,
+  holdsName,
   isKnown,
   isRecord,
   kindOf,
   literalAt,
+  most,
+  namesTest,
   ownOf,
   stands,
   storageBase,
   tests,
-  unnamed,
 } from "./fits"
 import {
   armName,
   armType,
   blind,
   erased,
+  isNew,
   isReadonlyList,
   layoutsIn,
   membersOf,
+  nameless,
   placesIn,
   rootOf,
   same,
+  shapeMembers,
   shapeOf,
   structure,
   typeKey,
@@ -94,6 +101,18 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
         own.push(m)
       }
     }
+    // An arm also holds a value that a cast gave the name of a nominal type, though it has more fields.
+    for m in ms {
+      const at = slotType(ts, m)
+      const holds = !own.includes(m)
+        && isNew(ts, at)
+        && (ls.values[shapeOf(ts, at)] ?? []).some(
+        (p) => layoutsIn(ts, slotType(ts, ownOf(ts, p.own))).some(
+          (l) => arm.layouts.includes(l),
+        ),
+      )
+      if holds { own.push(m) }
+    }
     // A list that is read through another member's `readonly` view has the number of its own layout.
     const view = ms.find(
       (m) => !own.includes(m)
@@ -134,7 +153,7 @@ function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
   let best = NEVER_FITS
   for x in xs {
     const lit = literalAt(ts, all, m, x)
-    const r = if lit == -1 { tests(ts, m, x) } else if lit < 0 { NEVER_FITS } else { 1 }
+    const r = if lit == -1 { tests(ts, m, x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
     if r > best { best = r }
   }
   return best
@@ -247,6 +266,66 @@ function holdsNearly(ts: Types, ls: Layouts, m: i32, xs: i32[]): boolean {
   })
 }
 
+// What the nominal types say of a test for one of `xs` of a value of layout `own`, which is one of the types `all`:
+// `FITS` or `NEVER_FITS` where each such value of the program does or doesn't pass, `BY_NAME` where a look, which sees
+// no nominal type (T10.2), would take one for another, else `MAY_FIT`.
+function namesSay(
+  ts: Types,
+  ls: Layouts,
+  own: i32,
+  all: i32[],
+  xs: i32[],
+): i32 {
+  const places = all.map((m) => slotType(ts, ownOf(ts, m)))
+  if !places.some((p) => isNew(ts, p)) && !xs.some((x) => holdsName(ts, x)) {
+    return MAY_FIT
+  }
+  const says: Set<i32> = Set()
+  const say = (t: i32, as_: i32) => {
+    if !layoutsIn(ts, t).includes(own) { return }
+    const by = (m: i32) => xs.map((x) => namesTest(ts, m, x)).reduce(most, NEVER_FITS)
+    const named = by(as_)
+    // One of a nominal type is that whatever is stored in it.
+    const isTaken = as_ != t
+      && named != FITS
+      && xs.some(
+      (x) => tests(ts, nameless(ts, t), nameless(ts, x)) != NEVER_FITS,
+    )
+    says.add(if isTaken { BY_NAME } else { named })
+  }
+  for p in places {
+    say(p, p)
+    if isNew(ts, p) {
+      for v in ls.values[shapeOf(ts, p)] ?? [] {
+        say(slotType(ts, ownOf(ts, v.own)), p)
+      }
+    }
+  }
+  const met: Set<i32> = Set()
+  for slot in ls.values {
+    if !shapeMembers(ts, slotType(ts, slot)).some(
+        (m) => places.some((p) => !isNew(ts, p) && same(ts, slotType(ts, m), p)),
+      ) {
+      continue
+    }
+    for v in ls.values[slot] ?? [] {
+      const t = slotType(ts, ownOf(ts, v.own))
+      if met.has(t) || isNew(ts, t) && places.some((p) => same(ts, p, t)) {
+        continue
+      }
+      met.add(t)
+      const o = rootOf(ts, t)
+      if places.some((p) => !isNew(ts, p) && stands(ts, o, p, "value") != NO) {
+        say(o, o)
+      }
+    }
+  }
+  for one in [BY_NAME, FITS, NEVER_FITS] {
+    if says.has(one) && (one == BY_NAME || says.length == 1) { return one }
+  }
+  return MAY_FIT
+}
+
 // `lookOf` for a value of layout `l`, which is told by what is in it.
 function layoutLook(
   ts: Types,
@@ -259,6 +338,15 @@ function layoutLook(
   let own = repType(ls, l)
   const stored = typeAt(ts, structure(ts, own)).names
   let tested = xs
+  const names = if typeAt(ts, structure(ts, own)).form == "prim" { MAY_FIT } else { namesSay(ts, ls, own, all, xs) }
+  if names == FITS { return { how: "yes" } }
+  if names == NEVER_FITS { return { how: "no" } }
+  if names == BY_NAME {
+    return {
+      how: "unbuilt",
+      what: "a test that only a `new` type inside the value decides",
+    }
+  }
   // A type without its functions asks for the fields alone: the whole value's functions have answered.
   if holdsFunc(ts, own) && xs.some((x) => !same(ts, blind(ts, x), x)) {
     const say = functionsSay(ts, ls, own, all, xs, numbered)
@@ -274,7 +362,7 @@ function layoutLook(
   const entries: PartAsk[][] = []
   const asks: Ask[] = []
   for t in tested {
-    const x = rootOf(ts, t)
+    const x = nameless(ts, t)
     const v = answer(ts, if n.form == "prim" { all } else { [own] }, own, [x])
     if v == NEVER_FITS { continue }
     if v == FITS { return { how: "yes" } }
@@ -284,10 +372,7 @@ function layoutLook(
     }
     const y = typeAt(ts, structure(ts, x))
     if n.form == "list" {
-      const ask = {
-        t: heldAt(ts, storageBase(n.kids[0])),
-        x: unionOf(ts, unnamed(ts, y.kids[0])),
-      }
+      const ask = { t: heldAt(ts, storageBase(n.kids[0])), x: y.kids[0] }
       if fits(ts, ask) { return { how: "yes" } }
       // A list whose elements can none of them pass is no such list when it is empty either.
       if !membersOf(ts, ask.t).some(
@@ -302,7 +387,7 @@ function layoutLook(
       for f, i in y.names {
         const ask = {
           t: heldAt(ts, storageBase(n.kids[n.names.indexOf(f)])),
-          x: unionOf(ts, unnamed(ts, storageBase(y.kids[i]))),
+          x: storageBase(y.kids[i]),
         }
         if !fits(ts, ask) { parts.push({ at: stored.indexOf(f), ask }) }
       }
@@ -333,10 +418,7 @@ function layoutLook(
 function entryAsks(ts: Types, own: i32[], asked: i32[]): PartAsk[] {
   const out: PartAsk[] = []
   for k, at in own {
-    const ask = {
-      t: heldAt(ts, storageBase(k)),
-      x: unionOf(ts, unnamed(ts, asked[at])),
-    }
+    const ask = { t: heldAt(ts, storageBase(k)), x: asked[at] }
     if !fits(ts, ask) { out.push({ at, ask }) }
   }
   return out
@@ -558,6 +640,37 @@ export function asksIn(l: Look): Ask[] {
     addAll(l.asks, out)
   }
   return out
+}
+
+// What `l`, or a test that it asks of a part, has no code for yet, or "". `looks` has the answers of those tests, and
+// `met` has those asked about already.
+export function unbuiltIn(
+  ts: Types,
+  looks: Map<string, Look>,
+  l: Look,
+  met: Set<string>,
+): string {
+  if l.how == "unbuilt" { return l.what }
+  const thens: Look[] = []
+  if l.how == "arms" {
+    for w in l.arms { thens.push(w.then) }
+  }
+  if l.how == "layouts" {
+    for w in l.ways { thens.push(w.then) }
+  }
+  if l.how == "maybe" { thens.push(l.then) }
+  for a in asksIn(l) {
+    const key = askKey(ts, a)
+    const then = looks[key]
+    if then == null || met.has(key) { continue }
+    met.add(key)
+    thens.push(then)
+  }
+  for then in thens {
+    const what = unbuiltIn(ts, looks, then, met)
+    if what != "" { return what }
+  }
+  return ""
 }
 
 // The functions that `l` tells a value to be by their numbers.

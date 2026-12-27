@@ -245,7 +245,8 @@ So does a call of a parameter of an exported function, where its type is written
 the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
 
 **A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
-one list ([E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
+one list. A default that the call leaves out is filled in as in a call by name, but for `__callsite__`, and a rest
+parameter left out is an empty list (`calls.vl:fillsIn`, [E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
 function too (`closures.vl:hasNoName`).
 
 **What a call of a set gives** is the join of the results
@@ -305,7 +306,6 @@ Each of these is refused by name.
   the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
   the storage of a `G`, it is yes, and a read of the field can trap.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
-- A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its

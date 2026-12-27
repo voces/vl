@@ -1,6 +1,6 @@
 // Casts between numbers: to a type that holds or rounds every value, to a whole type's low bits, or
 // with a check that the type holds the value. One of a constant is computed here, and refused where it
-// can't succeed. A nominal type over a number or a vector is entered and left by one, at its base (T10.2).
+// can't succeed. A nominal type is entered and left by one, at its base (T10.2).
 // A cast that picks a value for what it is, is in `picks.vl`.
 
 import { every, find, includes, some } from "std:array"
@@ -18,6 +18,8 @@ import {
   stmt,
 } from "./code"
 import { plainly } from "./costs"
+import { deliver } from "./deliver"
+import { knownAs } from "./fits"
 import { named } from "./lists"
 import { nullValue, orNull } from "./nulls"
 import { numbersOnly, picked, picks, spelling, stopsAt } from "./picks"
@@ -33,7 +35,7 @@ import {
   wholeFloat,
   wrappedAt,
 } from "./consts"
-import { membersOf, rootOf, showType, unionOf } from "./shapes"
+import { isNew, membersOf, rootOf, same, showType, unionOf } from "./shapes"
 import {
   BOOL,
   F32,
@@ -48,20 +50,25 @@ import {
   VOID,
 } from "./table"
 import { typeAt } from "./tops"
+import { heldAt } from "./types"
 import { asTyped, eachWay } from "./unions"
 import {
   Value,
   Walk,
   choice,
   constant,
+  deliverTo,
   fault,
   finds,
+  held,
   isGone,
+  isLiteralAt,
   isNum,
   mayBeNull,
   noValue,
   numberAt,
   plain,
+  puts,
   unbuilt,
 } from "./values"
 
@@ -126,6 +133,10 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
       )
     }
   }
+  if to == null && n.asMode == "prop" {
+    const r = renamed(w, v, own, n.asObj, node)
+    if r != null { return r }
+  }
   const x = if own < 0 { to?.ty ?? NEVER } else { own }
   if n.asMode != "wrap" && picks(w.ts, x, counts) {
     return picked(w, v, n, x, node)
@@ -137,6 +148,38 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
     if mayBeNull(w.ts, r.ty) { unionOf(w.ts, [own, NULL]) } else { own },
     r.op,
   )
+}
+
+// `v` as a value of type `to`, where one of the two is a nominal type, or null where neither is: the same value, which
+// both have to be made of (T10.2). What it is of its own goes on into the slots of `to`, as from a slot into another.
+function renamed(w: Walk, v: Value, to: i32, node: i32, at: i32): Value | null {
+  const ts = w.ts
+  const own = knownAs(ts, v.ty)
+  if same(ts, own, to) || !isNew(ts, own) && !isNew(ts, to) { return null }
+  const root = rootOf(ts, to)
+  // One of a nominal type may go there by its name.
+  const goes = isNew(ts, own) && deliver(ts, own, root, false).how != "refused"
+  if goes && !isNew(ts, to) { return null }
+  const from = if goes { own } else { rootOf(ts, own) }
+  if deliver(ts, from, root, isLiteralAt(v, node)).how == "refused" {
+    return refused(
+      w,
+      at,
+      "`as "
+        + showType(ts, to)
+        + "` takes a value made of "
+        + showType(ts, root)
+        + ", and "
+        + showType(ts, own)
+        + (if isNew(ts, own) { " is made of " + showType(ts, from) } else { " is not" }),
+    )
+  }
+  const b = held(w, v, v.end)
+  if from != own && isNew(ts, own) {
+    b.ty = if own == v.ty { from } else { heldAt(ts, from) }
+  }
+  puts(w, v.ty, to, node)
+  return plain(heldAt(ts, to), deliverTo(w, b, heldAt(ts, root), node))
 }
 
 // The number types of the members of `t`, or none where one is no number.

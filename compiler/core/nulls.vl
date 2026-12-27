@@ -84,7 +84,7 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
-import { unproved } from "./types"
+import { boolLit, unproved } from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
@@ -1829,7 +1829,20 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     if g != null && g.at >= 0 && (g.exact || g.some == yes) {
       showSplit(w, g.at, NULL, g.some != yes, out)
     }
+  } else if n is Member && tellsByTruth(w, n) {
+    showSplit(w, node, boolLit(w.ts, true), yes, out)
   }
+}
+
+// Whether field `n` is written `true` or `false` in the type of a member of its record (N2.4).
+function tellsByTruth(w: Walk, n: Member): boolean {
+  const p = spotOf(w, n.memObj)
+  const t = if p == null { -1 } else { typeOf(w, p) }
+  return t >= 0
+    && membersOf(w.ts, t).some((m) => {
+    const f = fieldOf(w.ts, m, n.memProp)
+    return f >= 0 && typeNode(w.ts, shapeOf(w.ts, f)).form == "boolLit"
+  })
 }
 
 // What holds where the read at `node`, seen as a test, gives something.
@@ -2081,11 +2094,17 @@ export function sawTest(w: Walk, node: i32, ty: i32) {
   w.testedTy[node] = ty
 }
 
-// Notes the parts that a call in test `node` is handed, before anything of it runs: its function may be a guard.
+// Notes the parts that a call in test `node` is handed, before anything of it runs: its function may be a guard. Or the
+// field that the test is, where that tells the types of its record apart.
 export function sawCall(w: Walk, node: i32) {
   const at = bare(node)
   if at < 0 { return }
   const n = nodeAt(at)
+  if n is Unary && n.unOp == "!" { return sawCall(w, n.unArg) }
+  if n is Member && tellsByTruth(w, n) {
+    sawTest(w, at, BOOL)
+    return
+  }
   if !(n is Call) || n.callFn < 0 { return }
   w.guards[at] = { at: -1, some: false, exact: false, heard: false }
   const of = objectOf(n.callFn)

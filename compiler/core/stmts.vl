@@ -126,8 +126,10 @@ import {
   assigned,
   condition,
   expr,
+  isWords,
   notOne,
   takesConstant,
+  wordsAmong,
 } from "./exprs"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
@@ -662,7 +664,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
       return
     }
     if written < 0 {
-      unbuilt(w, node, "a variable with no type and no value")
+      declareUntyped(w, n, node, common)
       return
     }
     // It takes any value that a slot of its type takes: none is there yet to say which.
@@ -791,6 +793,36 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   beginsWith(w, b, v, n.letInit, since)
 }
 
+// Declares the variable of `n`, which has neither a type nor a value: what is assigned to it gives it one (S2.3). `shared`
+// says that functions share it.
+function declareUntyped(w: Walk, n: LetDecl, node: i32, shared: boolean) {
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  const isLeft = n.letKw == "const" || !isAssigned(w, root, n.letName)
+  if isLeft {
+    fault(w, node, { q: "no type", name: n.letName })
+  } else if shared {
+    unbuilt(
+      w,
+      node,
+      "a variable with no type and no value that functions share",
+    )
+  }
+  if w.top && w.depth == 0 && shared { return }
+  const ty = raisedTo(w, node)
+  const b = binding(
+    n.letName,
+    node,
+    ty ?? NEVER,
+    local(w.b, ty ?? BOOL),
+    isLeft,
+    -1,
+  )
+  b.untyped = true
+  bind(w, b)
+  if isLeft || shared { return }
+  w.unset = w.unset.concat([b.slot])
+}
+
 // The variable that `n` declares, where the literal that it begins with holds functions that use it, else null.
 // None of them runs before the variable has its value (S3.2).
 function usingItself(w: Walk, n: LetDecl, node: i32): Binding | null {
@@ -892,9 +924,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     // The host gives its own a value before the program starts.
     if w.m.hostVars.has(node) { return }
     event(w, "declare", b.cell, node)
-    if n.letType < 0 {
-      unbuilt(w, node, "a variable with no type and no value")
-    }
+    if n.letType < 0 { declareUntyped(w, n, node, true) }
     w.unset = w.unset.concat([b.slot])
     mayBuild(w, b)
     return
@@ -965,7 +995,7 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   }
   const varied = i.born
     || functionsIn(w.ts, v.ty).length > 0
-    || raised != null && isHeld(w, raised)
+    || raised != null && (isHeld(w, raised) || isWords(w.ts, raised))
   // A `let` that begins as `null` is what a store gave it beside null.
   const filled = n.letType < 0 && shapeOf(w.ts, v.ty) == NULL
   const ty = if filled || isAgain { raised ?? v.ty } else if varied { heldBy(w, raised, v.ty) } else { v.ty }
@@ -2088,6 +2118,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       i.gives = if made == null { -1 } else { made.ty }
       i.isMaker = made != null && !made.held.some((h) => h.path.length == 0)
       i.exact = if made == null { -1 } else { literalsOf(w.ts, made) }
+      i.words = wordsAmong(w.ts, back, i.result)
       i.hands = sameParameter(back)
     }
     judgeClosings(w)
