@@ -21,7 +21,7 @@ Its numbers are measured on 2026-12-27.
 | right | 13,269 | |
 | another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
 | refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
+| accepted, where today's refuses | 192 | known.txt has the reason of each; the 2 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
@@ -29,15 +29,14 @@ Its numbers are measured on 2026-12-27.
 shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
-**The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
+**The 2 "to repair"** are a type parameter that
 nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
 whose type argument makes a union of a `new` type and its base (T10.2).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Documented examples.** 843 are right. 49 have an error in other words: their comments change with the switch, because
+**Documented examples.** 843 are right. 50 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
@@ -53,7 +52,7 @@ the two cores share no words there. These differ in the answer:
 
 A full CI run with `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
 and the lint of `compiler/` pass. This is what fails, by cause. The corpus counts are of two of its three parts, where
-2,470 of 9,448 cases fail; the third gives as many again by half.
+2,470 of 9,448 cases fail; the third had not ended when this was written.
 
 **Expected results that change with the switch**
 
@@ -67,9 +66,9 @@ and the lint of `compiler/` pass. This is what fails, by cause. The corpus count
 | `@emit-error` cases that now compile | 14 | drop the directive |
 | examples of `docs/spec/` and the guide | below | with the spec's change |
 
-**Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 25 of them down
+**Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
 (`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
-Seed size: 12.0 MB. The shape tests in `tests/vl-opt` hold counts of today's code (68 tests): new counts for
+Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts of today's code: new counts for
 `closure_lift_shape`, `release_*`, `getter_body_shape`, `closure_copies`, `list_walk_hoist`, `rec_sroa` and
 `const_walk_shape`, once someone has read that no optimization is lost.
 
@@ -137,6 +136,18 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 
 CI fails a build that holds more than 1.57 GB, so today's core has room for 9% more source in `compiler/core/`. The
 new core and the delete of today's both widen that.
+
+Of a build by the new core, what is live, in MB:
+
+| | When the walk ends | At the end | Read until |
+|---|---|---|---|
+| instances: their code, and what walks noted of them | 273 | 94 | the notes until the layouts are known, the code until its bytes are made |
+| types and the kept answers about them | 213 | 225 | the last function is made |
+| syntax trees and tokens | 205 | 205 | the end, for the places that a trap names |
+| finished code | | 117 | the file is put together |
+| modules, names and open parts | 143 | 90 | the end, for the records that the next build takes |
+
+The rest is texts and lists that several of these share.
 
 ## The change itself
 

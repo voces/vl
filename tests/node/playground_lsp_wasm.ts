@@ -246,16 +246,17 @@ test("playground: a stopped compiler is said in the file, and another takes its 
     const response = { ok: true, arrayBuffer: () => Promise.resolve(readFileSync(COMPILER)) } as unknown as Response;
     lsp.initLsp(await loadBrowserChecker(() => Promise.resolve(response)));
     const messages = async (src: string) => (await lsp.diagnostics(src)).map((d) => d.message);
+    // The new core has one instance more, made third, for the passes over one text.
+    const beside = made[0].coreIsNew() === 1 ? 1 : 0;
     for (let round = 0; round < 3; round++) {
-      made[round].checkSrcSym = () => {
+      made[round < 2 ? round : round + beside].checkSrcSym = () => {
         throw new RangeError("Maximum call stack size exceeded");
       };
       const stopped = await messages(`print(${round})\n`);
       assertEq([stopped.length, stopped[0]?.startsWith("The VL compiler stopped")], [1, true], "the note");
       has("the next check", (await messages(`nope(${round})\n`))[0], "nope");
       await new Promise((next) => setTimeout(next, 100));
-      // The new core has one more, for the passes over one text.
-      assertEq(made.length, round + (NEW_CORE ? 4 : 3), "one instance serves and one waits");
+      assertEq(made.length, round + 3 + beside, "one instance serves and one waits");
     }
   } finally {
     WebAssembly.instantiate = instantiate;
