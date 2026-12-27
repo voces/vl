@@ -415,16 +415,6 @@ export const typeMarkdown = (typeStr: string, languageId: string): string =>
 export const docMarkdown = (typeStr: string, languageId: string, doc?: string): string =>
   [doc?.trim(), typeStr === "" ? "" : typeMarkdown(typeStr, languageId)].filter(Boolean).join("\n\n");
 
-/**
- * A hover body with a function's one-line effects summary under it ("writes: none · reads:
- * none · …"). No summary leaves the body unchanged.
- */
-export const withEffects = (markdown: string, effects?: string): string => {
-  const line = effects?.trim();
-  if (!line) return markdown;
-  return markdown ? `${markdown}\n\n${line}` : line;
-};
-
 // Exact constants: an unannotated literal `const` has no single type; it is typed at each
 // use. Hover shows the value (`const SIZE = 192`, or `SIZE: i64 = 192` at a use).
 

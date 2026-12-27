@@ -16,11 +16,9 @@ import {
   NumLit,
   Param,
   Paren,
-  RetStmt,
   StrLit,
   TS_NAME,
   Unary,
-  exprBodyOf,
   getDeclExported,
   paramDefaultIsCallsite,
   tsKidAt,
@@ -41,10 +39,13 @@ import {
   Module,
   SETTLED,
   Signature,
+  asideBy,
   asideOf,
+  bodiesOf,
   instanceOf,
   newInstance,
   noteAsk,
+  restOn,
 } from "./record"
 import {
   BOOL,
@@ -103,6 +104,7 @@ import {
   readOf,
   unbuilt,
 } from "./values"
+import { bodyIn } from "./bodies"
 import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
@@ -113,6 +115,8 @@ import {
   fnTpBoundOf,
   nodeAt,
   nodeChildren,
+  readBack,
+  readFrom,
 } from "./tree"
 
 // What `name` is at the top level of `m`. The question is logged with the asking instance, the
@@ -120,7 +124,19 @@ import {
 export function answerOf(w: Walk, m: Module, name: string): Answer {
   noteAsk(w.run.all, w.i, "name", m.key, name, null)
   const had = m.answers[name]
-  if had != null { return had }
+  if had != null {
+    restOn(w.i, had)
+    return had
+  }
+  // What it reads of the bodies of `m` is in the answer's text (`reuse.vl:textOf`).
+  readFrom(bodiesOf(m))
+  const a = declaredAs(w, m, name)
+  readBack()
+  restOn(w.i, a)
+  return a
+}
+
+function declaredAs(w: Walk, m: Module, name: string): Answer {
   const from = m.imports[name]
   if from != null { return passedOn(w, m, name, from) }
   const host = m.hosts[name]
@@ -149,6 +165,7 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
       own.i.types[p] = t
     }
     a.sig = signatureOf(own, node, d)
+    a.asks = own.i.asks
     for f in own.faults { m.faults.push(f) }
     return a
   }
@@ -158,6 +175,7 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
     const own = newWalk(w.run, asideOf(m))
     const a = kept(m, name, "function", lambda)
     a.sig = signatureOf(own, lambda, f)
+    a.asks = own.i.asks
     for x in own.faults { m.faults.push(x) }
     return a
   }
@@ -167,7 +185,9 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   if a.known != null {
     a.means = "constant"
   } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
-    const ann = if d.letType < 0 { -1 } else { typeAt(newWalk(w.run, asideOf(m)), d.letType) }
+    const typed = newWalk(w.run, asideOf(m))
+    const ann = if d.letType < 0 { -1 } else { typeAt(typed, d.letType) }
+    a.asks = typed.i.asks
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
     // Every module that declares a variable of the host's reads the same one.
@@ -245,7 +265,7 @@ function isPlain(node: i32): boolean {
 // computes it. What is wrong with it is reported where the start of `m` reaches it.
 function knownAt(w: Walk, m: Module, node: i32, ann: i32): Known | null {
   if !isPlain(node) { return null }
-  const own = newWalk(w.run, asideOf(m))
+  const own = newWalk(w.run, asideBy(w.i, m))
   return knownIn(own, node, if ann < 0 { -1 } else { typeAt(own, ann) })
 }
 
@@ -319,7 +339,7 @@ export function constantLambda(w: Walk, m: Module, node: i32): Answer | null {
 
 export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
   const s = a.sig
-  return if s == null { null } else { defaultIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
+  return if s == null { null } else { defaultIn(newWalk(w.run, asideBy(w.i, a.home)), s.defaults[p], s.params[p]) }
 }
 
 // The value of default `node` of a parameter of type `ty`. One that may be null is null, or a value of
@@ -330,7 +350,7 @@ function defaultIn(own: Walk, node: i32, ty: i32): Known | null {
   const k = knownIn(own, node, to)
   if k != null || own.faults.length > 0 { return k }
   // A constant of a narrower number type is converted by each call.
-  const held = knownIn(newWalk(own.run, asideOf(own.m)), node, -1)
+  const held = knownIn(newWalk(own.run, asideBy(own.i, own.m)), node, -1)
   return if held != null
     && held.tree == null
     && deliver(own.ts, held.ty, to, false).how != "refused" { held } else { null }
@@ -617,7 +637,7 @@ function typeOfFunction(w: Walk, a: Answer, args: i32[]): i32 {
     || d.fnTyParams.length != args.length {
     return -1
   }
-  const own = newWalk(w.run, asideOf(a.home))
+  const own = newWalk(w.run, asideBy(w.i, a.home))
   for name, k in d.fnTyParams {
     if fnTpBoundOf(a.node, k) >= 0 { return -1 }
     own.i.types[name] = args[k]
@@ -699,7 +719,7 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
     } else if spells(annTsOf(q.parType), d.fnTyParams) {
       fault(w, p, { q: "generic default", name: d.fnName, param: q.parName })
     } else {
-      const own = newWalk(w.run, asideOf(w.m))
+      const own = newWalk(w.run, asideBy(w.i, w.m))
       if ty != NEVER
         && constantCell(w, w.m, q.parDefault) == null
         && constantLambda(w, w.m, q.parDefault) == null
@@ -721,7 +741,7 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   }
   return {
     params,
-    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if givesNothing(w.m, at, d) { VOID } else { -1 },
+    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if !bodyIn(w.m, at).gives { VOID } else { -1 },
     names,
     defaults,
     rest,
@@ -831,34 +851,6 @@ function isBuiltPast(ts: Types, t: i32, done: Set<i32>): boolean {
       || s >= U8 && s <= I16 && (n.form == "list" || n.form == "record")
       || s != VOID && s != NEVER && isBuiltPast(ts, s, done)
   })
-}
-
-function returnsIn(node: i32): boolean { return givenBack(node) >= 0 }
-
-// Whether function `at` of `m` has a body with no value to give. The answer is kept, so that it needs no body.
-function givesNothing(m: Module, at: i32, d: FuncDecl): boolean {
-  const own = at >= m.span.node && at < m.span.nodeEnd
-  const known = if own { m.facts.nothing[at - m.span.node] } else { null }
-  if known != null { return known }
-  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
-  if own {
-    m.facts.nothing[at - m.span.node] = nothing
-    m.facts.bytes = null
-  }
-  return nothing
-}
-
-// The first value that a `return` in `node` gives, outside the functions in it, or -1.
-export function givenBack(node: i32): i32 {
-  if node < 0 { return -1 }
-  const n = nodeAt(node)
-  if n is RetStmt { return n.retArg }
-  if n is FuncDecl { return -1 }
-  for k in nodeChildren(node) {
-    const at = givenBack(k)
-    if at >= 0 { return at }
-  }
-  return -1
 }
 
 // Walks taken `i` once more on a copy, for the functions that it makes. False where that is going on already, or

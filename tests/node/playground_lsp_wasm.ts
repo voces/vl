@@ -14,7 +14,7 @@ import { loadBrowserChecker } from "../../playground/src/wasmCheckerBrowser.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 import { seedExports } from "./support/sharedInstance.ts";
 import { assertEq, COMPILER, SKIP } from "./support/vl.ts";
-import { NEW_CORE, newCoreLacks } from "./support/lsp.ts";
+import { NEW_CORE } from "./support/lsp.ts";
 
 /** A checker over its own instance of the seed, its exports first passed through `patch`. */
 const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
@@ -77,8 +77,8 @@ useIt(1)
 // ── the editor features ─────────────────────────────────────────────────────
 
 /** A test over a seed-backed adapter, with `files` as the open project. */
-const lspTest = (name: string, body: () => Promise<void> | void, files: Record<string, string> = {}, todo: string | false = false) =>
-  test(`playground-lsp: ${name}`, { skip: SKIP, todo }, async () => {
+const lspTest = (name: string, body: () => Promise<void> | void, files: Record<string, string> = {}) =>
+  test(`playground-lsp: ${name}`, { skip: SKIP }, async () => {
     lsp.initLsp(seedChecker());
     lsp.setWorkspace(() => files);
     try {
@@ -116,11 +116,6 @@ lspTest("rename edits every file that names the function", async () => {
   assertEq(Object.keys(answer.changes).sort(), ["main.vl", "mathx.vl"], "files edited");
   assertEq(answer.changes["mathx.vl"].map((e) => e.range.start), [at(0, 16)], "mathx.vl");
 }, PROJECT);
-
-lspTest("hover carries the callee's effect summary", async () => {
-  const src = "let a: i32[] = [1]\nfunction push1(xs: i32[]) {\n  xs.push(1)\n}\npush1(a)\n";
-  has("push1", (await lsp.hover(src, at(4, 1)))?.contents, "writes: `xs`");
-}, {}, newCoreLacks("the effects of a function (an open question for the owner)"));
 
 // `x`, declared on line 0 and read on lines 1 and 2.
 const X = "let x = 41\nprint(x)\nprint(x + 1)\n";
