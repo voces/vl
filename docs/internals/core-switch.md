@@ -17,7 +17,7 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,256 | |
+| right | 13,255 | |
 | another error than expected, or other words | 594 and 487 | new expected results with the switch; read them for a worse message |
 | refused or not built | 302 and 94 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 195 | known.txt has the reason of each; the 5 "to repair" are open |
