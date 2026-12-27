@@ -91,10 +91,8 @@ the two cores share no words there. These differ in the answer:
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
-- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5, t11-4.2;
-  `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
-- not looked into: `records.md` t4-9.1, `types.md` t3-2.3 and `modules.md` m6-2.1, refused by the parser and the import
+- not looked into: `records.md` t4-9.1 and `modules.md` m6-2.1, refused by the parser and the import
   check that both cores share
 - another output: the guide's `unions.md` prints `float` by T3.6, so the guide changes.
 
