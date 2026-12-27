@@ -35,7 +35,7 @@ refusals in the same order.
 (`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
 binds twice, a read above the declaration in its own block, and a name that belongs to the compiler.
 `_` is no name (S2.7): neither the variables of a module (`module.vl:declareTop`) nor those of a walk (`values.vl:bringIn`)
-hold it, so two never meet and none is found. Any read or write of it is told, and so is any `_` in `names.vl:namedBy`,
+hold it, so two never meet and none is found. Any read or write of it is told, and so is the first `_` of a node in `names.vl:namedBy`,
 which lists what a node names other than a variable or a parameter; `program.vl:wrongText` tells those without a node,
 an `extern` function and a re-export.
 Code that nothing calls is covered, and each mistake is told once however often its function is
@@ -305,6 +305,7 @@ that with a build from nothing; `--again` takes all of them.
 
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
+- Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - An exported function that nothing calls is refused where its body takes more than one of seven types

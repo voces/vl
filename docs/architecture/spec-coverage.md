@@ -3,9 +3,8 @@
 [Architecture](README.md) › spec coverage
 
 This page maps every rule anchor of the language spec (`docs/spec/`) to the mechanism that implements
-it: which rules no mechanism owns, and which mechanism each such rule belongs to. The rows a change
-touches name its spec rules and mechanisms. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec
-rule has no row here, or a row names a missing rule or disagrees with the mechanism table.
+it, or that should. The rows a change touches name its spec rules and mechanisms. `tests/vl-scripts/spec_coverage.test.vl`
+fails when a spec rule has no row here, or a row names a missing rule or disagrees with the mechanism table.
 
 ## Status
 
