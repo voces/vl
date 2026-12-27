@@ -50,6 +50,7 @@ import {
   F64,
   I32,
   I64,
+  NEVER,
   NULL,
   STR,
   Types,
@@ -59,7 +60,7 @@ import {
   intText,
   typeAt,
 } from "./table"
-import { membersOf, same, showType, structure } from "./shapes"
+import { membersOf, same, shapeOf, showType, structure } from "./shapes"
 import { fieldOf, mixes } from "./joins"
 import { endsWith, join, replaceAll, split, startsWith } from "std:str"
 import { bare, placeText } from "./values"
@@ -73,7 +74,7 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedType { return ofType(ts, a, showType(ts, a.on)) }
   if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
   if a is AskedFit {
-    return if a.q == "shown" { ofShown(ts, a) } else { ofFit(ts, a, showType(ts, a.to), showType(ts, a.from)) }
+    return if a.q == "shown" { ofShown(ts, a) } else if a.q == "shown value" { ofUnnamed(ts, a) } else { ofFit(ts, a, showType(ts, a.to), showType(ts, a.from)) }
   }
   if a is AskedPair {
     return ofPair(ts, a, showType(ts, a.left), showType(ts, a.right))
@@ -248,6 +249,7 @@ function ofType(ts: Types, a: AskedType, on: string): string {
     "key" => "A "
       + on
       + "-keyed Map is refused — a `Map`/`Set` key must be a value type `==` compares"
+    "unmatched" => "match scrutinee: expected a union, an integer or a string, got " + on
     "uncovered" => "non-exhaustive match — "
       + (match a.on {
       I32 | I64 => "an integer `match` needs a `_` arm"
@@ -397,17 +399,10 @@ function ofPart(a: AskedPart, on: string): string {
 
 // A container that only a test shows to fit a place, and the copy that goes there instead (N1.2).
 function ofShown(ts: Types, a: AskedFit): string {
-  let at = knownAs(ts, a.from)
-  const n = kindOf(ts, at)
-  const what = match n.form {
+  const what = match kindOf(ts, knownAs(ts, a.from)).form {
     "record" => "fields"
     "map" => "values"
     _ => "elements"
-  }
-  let copy = "x"
-  while kindOf(ts, at).form == "list" {
-    at = kindOf(ts, at).kids[0]
-    copy = if copy == "x" { ".map((x) => x)" } else { ".map((x) => x" + copy + ")" }
   }
   return "'"
     + a.name
@@ -417,14 +412,85 @@ function ofShown(ts: Types, a: AskedFit): string {
     + showType(ts, unproved(ts, a.from))
     + " and a later write may widen it, so it cannot be delivered as "
     + showType(ts, a.to)
-    + (match n.form {
-    "record" => ". Copy it with '{ "
-      + n.names.map((f) => f + ": " + a.name + "." + f).join(", ")
-      + " }'"
-    "list" => ". Copy it with '" + a.name + copy + "'"
+    + copyOf(ts, a.from, a.name, false)
+}
+
+// The same for a cast, which gives the very object that it is given (E8.6a), and for any value without a name.
+function ofUnnamed(ts: Types, a: AskedFit): string {
+  const form = kindOf(ts, knownAs(ts, a.from)).form
+  const what = if ["record", "map", "list", "set"].includes(form) { form } else { "object" }
+  // A record is copied field by field, so what the code reads needs a name.
+  const cut = a.name.indexOf(" as")
+  const calls = form == "record"
+    && cut >= 0
+    && a.name.slice(0, cut).includes("(")
+  const isBare = a.name == "" || form == "record" && cut < 0
+  const of = if isBare { "x" } else if calls { "(x" + a.name.slice(cut, a.name.length) + ")" } else { "(" + a.name + ")" }
+  return (if a.name == "" { "this value" } else { "'" + a.name + "'" })
+    + " gives the same "
+    + what
+    + ", not a copy: it is still "
+    + showType(ts, unproved(ts, a.from))
+    + " and a later write may widen it, so it can be read but not kept as "
+    + showType(ts, a.to)
+    + (if isBare { ". Give it a name, `x`, and test that with `is`" } else if calls { ". Give what it casts a name, `x`" } else { "" })
+    + copyOf(ts, a.from, of, true)
+}
+
+// How to copy `of`, a value of type `t`, as far as a test looked into it. A list's own elements are `spread` or mapped.
+function copyOf(ts: Types, t: i32, of: string, spread: boolean): string {
+  const at = knownAs(ts, t)
+  return match kindOf(ts, at).form {
+    "record" | "list" => ". Copy it with '" + copied(ts, unproved(ts, t), at, of, spread, 0) + "'"
     "map" => ". Copy its entries into a fresh map"
     _ => ". Test it for one type and copy its parts"
-  })
+  }
+}
+
+// The code that copies `of`, a `known` that is still an `own`, or an unknown type at -1. A part of a record whose
+// type a test left alone is shared.
+function copied(
+  ts: Types,
+  own: i32,
+  known: i32,
+  of: string,
+  spread: boolean,
+  deep: i32,
+): string {
+  const k = kindOf(ts, known)
+  const o = if own < 0 { null } else { kindOf(ts, own) }
+  if k.form == "record" {
+    const parts: string[] = []
+    for f, i in k.names {
+      const j = if o == null || o.form != "record" { -1 } else { o.names.indexOf(f) }
+      const own_ = if o == null || j < 0 { k.kids[i] } else { o.kids[j] }
+      const part = of + "." + f
+      const isSame = shapeOf(ts, own_) == shapeOf(ts, k.kids[i])
+      parts.push(
+        f
+          + ": "
+          + (if isSame { part } else { copied(ts, own_, k.kids[i], part, spread, deep) }),
+      )
+    }
+    return "{ " + join(parts, ", ") + " }"
+  }
+  if k.form != "list" { return of }
+  const e = if deep == 0 { "x" } else { "x" + intText(deep) }
+  const inner = copied(
+    ts,
+    if o != null && o.form == "list" { o.kids[0] } else { -1 },
+    k.kids[0],
+    e,
+    spread,
+    deep + 1,
+  )
+  if inner == e && spread { return "[..." + of + "]" }
+  return of
+    + ".map(("
+    + e
+    + ") => "
+    + (if startsWith(inner, "{") { "(" + inner + ")" } else { inner })
+    + ")"
 }
 
 // The functions that type `t` names, by their names.
@@ -439,7 +505,7 @@ function functionNames(ts: Types, t: i32): string {
 
 function ofFit(ts: Types, a: AskedFit, to: string, from: string): string {
   return match a.q {
-    "shown" => ""
+    "shown" | "shown value" => ""
     "apart" => "this narrowed write or use needs the collection as "
       + to
       + ", but another already fixed it as "
@@ -464,9 +530,8 @@ function ofFit(ts: Types, a: AskedFit, to: string, from: string): string {
       + castNote(a.to, a.from)
     "narrow" => "this writes a value of type "
       + from
-      + (if a.name == "" { " to an element, and the list itself holds " } else { " to `" + a.name + "`, and the record itself holds " })
-      + to
-      + " there"
+      + (if a.name == "" { " to an element, and the list " } else { " to `" + a.name + "`, and the record " })
+      + (if a.to == NEVER { "is one of several types that must all take it" } else { "itself holds " + to + " there" })
   }
 }
 
