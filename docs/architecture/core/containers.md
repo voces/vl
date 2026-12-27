@@ -162,12 +162,12 @@ so where its body says no more of its first parameter than `.length`, an index o
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
 of how the container is made (`compiler/core/values.vl:remade`). The instance's parts are paired with those of the type
-that it was asked with, by the slot that `anyOpen` gave each (`compiler/core/opens.vl:askedParts`), and the call joins
-the argument's to them (`calls.vl:run`). So no part is paired with another one of the instance. A part inside a declared
-function's type has no slot and keeps its name. A parameter whose written type has none of the call's type parameters is
-not paired so: the function around hears of the argument where it is delivered. A part of the module that takes a part
-of a walk, as the `V` of `Map<string, V[]>`, makes that one a part of the module too, since it outlives the walk
-(`compiler/core/opens.vl:outliving`).
+that it was asked with, by the slot that `anyOpen` gave each place, two where one part stands at two places
+(`compiler/core/opens.vl:askedParts`), and the call joins the argument's to them (`calls.vl:run`). So no part is paired
+with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
+whose written type has none of the call's type parameters is not paired so: the function around hears of the argument
+where it is delivered. A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
+one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
