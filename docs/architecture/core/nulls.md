@@ -72,6 +72,9 @@ tests. What a caller took from that is a question of its own, `guard`
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
+A nominal type that is made of a type with null, as `new (i32 | null)`, has that null inside. `== null` and `!= null` ask
+for it (`exprs.vl:innerNull`), and show nothing of the variable.
+
 What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
 one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
 and walks the whole chain again with that receiver's value given (`Walk.ready`), so each link has the
@@ -175,6 +178,8 @@ a test showed of either, since a write through another name goes by the first (`
 A write into a field, an element or an entry, `push` and a map's `set` take what the container's own type says (`asDeclared`), and only the read of
 a compound write takes what a test showed of it ([N1.2](../../spec/narrowing.md#n1-2)).
 
+A `let` with neither a type nor a value has no type until a store, whose value gives it one from the next round on, and
+a null stored elsewhere adds null (`exprs.vl:holdsStored`, [S2.3](../../spec/statements.md#s2-3)).
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -281,6 +286,8 @@ print, or their refusal.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
+- `??`, `is null` and a `null` pattern don't see the null inside a nominal type: for a `z` of `new (i32 | null)` that is
+  null, `z == null` is true and `z is null` is false. `===` is refused on such a type, also where the rest is a record.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
@@ -307,6 +314,12 @@ print, or their refusal.
   `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
   names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
   a write into a list or a map that exists would take the place of that list.
+- A variable with neither a type nor a value is refused as not built where functions share it, and where an empty list,
+  map or set is stored in it first.
+- The type of a `let` with none written grows in four places: a wider number (`exprs.vl:store`), the first value beside
+  null (`fills`), the first value of all (`holdsStored`) and another literal (`addsWord`). No one rule covers a store
+  that is two of these, until one place joins a `let`'s type with each store's and the four give way to it.
+- A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
