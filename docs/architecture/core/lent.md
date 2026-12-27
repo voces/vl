@@ -19,7 +19,7 @@ its own.
 | what meets a bound's method | `compiler/core/generics.vl:methodIn` | `generics.vl:isBounded` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
-| whether a function's bounds ask for a method | `compiler/core/lent.vl:asksMethod` | `stands.vl:standingAt`, `stands.vl:staysAt` |
+| whether a function's bounds ask for a method | `compiler/core/lent.vl:asksMethod` | `stands.vl:standingAt`, `stands.vl:staysAt`, `lent.vl:handsMethod` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
 ## How it works
@@ -39,16 +39,23 @@ its own.
 - The type of a value never says it: a body may have values of its own of the same type, and two type parameters may be
   one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose bound
   asks for the method, the call is refused as not built.
-
 - A generic function that goes to a place of a written function type (`const h: (x: string) => string = f`) is called by
-  an instance of the module of that place, with what was lent to the function around it (`stands.vl:standingAt`,
-  `lent.vl:asksMethod`), so the bound is met there as in a call written there. The place knows the written type alone
-  (`stands.vl:staysAt`): a caller in another module would look for the method in its own.
+  an instance of the module of that place (`stands.vl:standingAt`, `lent.vl:asksMethod`), so the bound is met there as
+  in a call written there. The place knows the written type alone (`stands.vl:staysAt`): a caller in another module would
+  look for the method in its own.
+- Where a value of the written type meets the function by name, as in `if c { h } else { f }`, the number of the function
+  doesn't say which way it came, so a call is refused as not built (`sets.vl:callOneOf`). So is a call that hands the
+  function, or something that holds it, to a type parameter with a bound of another module, whose body calls it by name
+  (`generics.vl:isBounded`).
 
 ## Gaps
 
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
+- A function whose bound asks for a method is refused beside a value of a written function type, and as an argument of a
+  type parameter with a bound in another module, also where only one method could be meant.
+- Such a function at a written type inside a generic function to which a caller lent the method is refused: the place
+  doesn't say which type parameter its arguments are of.
 - A generic function that two modules hand over to one written function type, each with a method of its own for the
   bound, is refused (`routes.vl:throughsOf`): a function value has one number, whichever module names it.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
