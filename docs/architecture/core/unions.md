@@ -253,6 +253,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A list or a record written out with both a value of a `new` type over an `i64` or a float and an `i32` variable or a
   constant that has a name, as `[l, three]`, is made at no type that it is compared with: `==` is false, or refused in a
   record.
+- A literal with a field that its member does not declare is not equal to itself put there.
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So
   `{ x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a
   literal beside it or to an `{ x: i64, y: i64 }`.
