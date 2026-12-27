@@ -91,12 +91,11 @@ What the functions write there is kept outside any one instance (`Run.commons`),
 when it grows (`settleModule`, and `askStill` for a function that nothing calls). A call may write the variable, so a
 call that may write it ends what a test showed of it (`nulls.vl`). One that is declared with no value holds null in
 that record until its first write, and every read is checked to come after one (`common_vars.vl:commonLate`,
-`values.vl:commonType`).
-A loop's variable is another one at each turn. It lives in such a record only where the body writes it once a function
-that uses it is made, and a range goes on from what the record holds when the turn ends (`stmts.vl:ofTurn`). A
-variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value, and a
-function called by name is handed what tests showed of it. A function value keeps what a test of the variable alone
-showed, as `x != null` does, where nothing writes the variable ([N5.3](../../spec/narrowing.md#n5-3),
+`values.vl:commonType`). A loop's variable is another one at each turn. It lives in such a record only where the body
+writes it once a function that uses it is made, and a range goes on from what the record holds when the turn ends
+(`stmts.vl:ofTurn`). A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by
+its value, and a function called by name is handed what tests showed of it. A function value keeps what a test of the
+variable alone showed, as `x != null` does, where nothing writes the variable ([N5.3](../../spec/narrowing.md#n5-3),
 `nulls.vl:handedOn`). What a test found inside the value is lost there, since a holder of the value may change it. A
 constant of the module is no variable around a function, so one that a test showed something of is captured like one
 (`keptConst`), and the function's name says which.
@@ -198,9 +197,11 @@ written with, then the one whose result it has (`stands.vl:pickedBy`), and with 
 refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the tested type, so a function put
 at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has no such box: a test for another
 type compares its number with those of the program's functions that come to such places, also through a place of a
-third function type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in
-the call is refused, since it stands for the type that function is written with. Where the two types say that no
-function is of both and the program has one that is, the test is refused.
+third function type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the
+call is refused, since it stands for the type that function is written with. Where the two types say that no function
+is of both and the program has one that is, the test is refused. A read of such a field out of one of several records
+that are stored alike tests the record first (`records.vl:storedApart`), since the field doesn't say which arm it goes
+to.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
 value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
@@ -341,11 +342,9 @@ Each of these is refused by name, except where it says otherwise.
 - A function that one function makes with an open type parameter and gives to another that decides it.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.
-- A function at a type whose result is a record that holds a function, or a list of small integers written
-  out in it.
+- A function at a type whose result is a record that holds a function, or a list of small integers written out in it.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is
   another or has a type left out.
 - A function of an importer written into a list or record that this module made.
 - An optional parameter in a function type.
-- Type arguments of a value that captures a variable, or of one of several functions. By the name of its function a
-  value takes them.
+- Type arguments of a value that captures a variable, or of one of several functions. By its function's name a value takes them.

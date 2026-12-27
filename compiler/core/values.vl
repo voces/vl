@@ -103,6 +103,7 @@ import { looksOf } from "./looked"
 import { Listener, nameTokOf } from "./hear"
 import {
   Made,
+  becomesNamed,
   eitherExact,
   eitherMade,
   inner,
@@ -1037,7 +1038,14 @@ export function plain(ty: i32, op: Opnd): Value {
   }
 }
 
-export function constant(t: Tree): Value {
+// Whether `v` is a constant written out where it is, as a literal, a sum of constants or a choice of them. No name for one
+// is, nor a choice that has such a name, nor what code works out (T10.2).
+export function isWritten(v: Value): boolean {
+  if v.called { return false }
+  return if v.tree != null { !v.tree.open } else { v.op is OStr && v.ty == STR || v.op is OImm && v.ty == BOOL }
+}
+
+export function constant(t: Tree, called: boolean): Value {
   return {
     ty: aloneType(t),
     op: NO_OPERAND,
@@ -1055,7 +1063,7 @@ export function constant(t: Tree): Value {
     joint: -1,
     bits: false,
     loose: false,
-    called: false,
+    called,
     annotated: false,
     room: -1,
     words: -1,
@@ -1636,7 +1644,9 @@ function findMade(
     const had = h.raised[k]
     if had == t { continue }
     if !canChange(w, h)
-      || had != null && deliver(w.ts, had, t, true).how == "refused" {
+      || had != null
+        && deliver(w.ts, had, t, true).how == "refused"
+        && !becomesNamed(w.ts, had, t) {
       return false
     }
     all.push({ at: k, ty: t })
@@ -1767,11 +1777,7 @@ function deliveredNow(
     return deliveredNow(w, plain(v.words, v.op), to, node, slot)
   }
   const root = rootOf(w.ts, to)
-  // A name for a constant is no literal (T10.2).
-  const named = isNew(w.ts, to)
-    && v.tree != null
-    && node >= 0
-    && nodeAt(bare(node)) is Ident
+  const named = isNew(w.ts, to) && v.tree != null && !isWritten(v)
   if v.tree != null && isNum(root) && !named {
     return numberAt(w, v, root, node)
   }
@@ -1808,9 +1814,7 @@ function deliveredNow(
   const inner = if mayBeNull(w.ts, to) { split(w.ts, to, NULL).no } else { to }
   if v.tree != null && inner != to {
     const at = rootOf(w.ts, inner)
-    const isCalled = at != shapeOf(w.ts, inner)
-      && node >= 0
-      && nodeAt(bare(node)) is Ident
+    const isCalled = at != shapeOf(w.ts, inner) && !isWritten(v)
     if isNum(at) && !isCalled {
       return heldAs(w, numberAt(w, v, at, node), inner, to)
     }

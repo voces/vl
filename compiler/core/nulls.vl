@@ -124,8 +124,10 @@ import {
 import { aloneType, constAt, literalTree } from "./consts"
 import {
   isBox,
+  isNew,
   literalBase,
   membersOf,
+  rootOf,
   same,
   shapeOf,
   structure,
@@ -833,7 +835,10 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const name = if n is Ident { n.identName } else { "" }
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
-  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
+  // A name for a function always means that one: a test shows nothing of it.
+  const isFixed = b != null
+    && (b.tree != null || b.text != null || b.func != null)
+  return if b == null || isFixed { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
 }
 
 // The field `field` of the part `of`.
@@ -1466,9 +1471,9 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
 
 // Notes that `b` holds a value of type `ty`, which a write just put there.
 export function nowHolds(w: Walk, b: Binding, ty: i32) {
-  if isGone(ty) || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
-  const held = heldBy(w.ts, b.ty, ty)
-  if held == NEVER || same(w.ts, held, b.ty) { return }
+  if !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
+  const held = putAs(w.ts, b.ty, ty)
+  if held == NEVER { return }
   learn(
     w.known,
     {
@@ -1725,6 +1730,14 @@ function heldBy(ts: Types, t: i32, ty: i32): i32 {
   return unionOf(ts, out)
 }
 
+// What a variable or a part of type `t` holds after a write of a `ty` to it, or NEVER where that says no more than `t`.
+// After a value whose type nothing says, nothing says it of the variable either.
+function putAs(ts: Types, t: i32, ty: i32): i32 {
+  if isGone(ty) { return ty }
+  const held = heldBy(ts, t, ty)
+  return if held != NEVER && same(ts, held, t) { NEVER } else { held }
+}
+
 // Where the walk stands before a write to the field at `node`: its count of calls and field writes,
 // and of writes to the variable the field is a part of, and whether anything is known of the field.
 export function beforePart(
@@ -1754,13 +1767,12 @@ export function partHolds(
   own: i32 = 1,
 ) {
   taken(w)
-  if isGone(ty)
-    || isGone(field)
+  if isGone(field)
     || !mayBeNull(w.ts, field) && !(before.known && isBox(w.ts, field)) {
     return
   }
-  const held = heldBy(w.ts, field, ty)
-  if held == NEVER || same(w.ts, held, field) { return }
+  const held = putAs(w.ts, field, ty)
+  if held == NEVER { return }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
   const since = (name: string) => endedAt(w, name) > before.tick
@@ -2083,8 +2095,35 @@ export function unwalkedTests(w: Walk, node: i32) {
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const l = writtenType(w, n.binLeft)
   const r = writtenType(w, n.binRight)
-  if l >= 0 && r < 0 { showSplit(w, n.binRight, l, yes, out) }
-  if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
+  if l >= 0 && r < 0 {
+    showSplit(
+      w,
+      n.binRight,
+      if yes { equalTo(w, n.binRight, l) } else { l },
+      yes,
+      out,
+    )
+  }
+  if r >= 0 && l < 0 {
+    showSplit(
+      w,
+      n.binLeft,
+      if yes { equalTo(w, n.binLeft, r) } else { r },
+      yes,
+      out,
+    )
+  }
+}
+
+// The types that the value read at `node` may be of where it equals one of type `x` that is written out: `x`, or a
+// nominal type that takes that (T10.2).
+function equalTo(w: Walk, node: i32, x: i32): i32 {
+  const read = w.testedTy[bare(node)]
+  if read == null || isGone(read) { return x }
+  const named = membersOf(w.ts, read).filter(
+    (m) => isNew(w.ts, m) && deliver(w.ts, x, rootOf(w.ts, m), true).how != "refused",
+  )
+  return if named.length == 0 { x } else { unionOf(w.ts, named.concat([x])) }
 }
 
 // Notes that a test against null reads the part at `node` now, as a value of type `ty`.

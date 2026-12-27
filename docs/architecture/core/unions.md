@@ -165,17 +165,31 @@ A generic is refused at the call that makes the union, also where that is the ty
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
 (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
 (`besideNamed`), and a decimal with a name, which has no literal type, is of its base.
+The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok: false, id: "" }` have an `Id`
+each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it, and `meetsNew` refuses
+that for each part that `Made.parts` says comes from elsewhere: a name, a variable, a call, or a choice or a shift that
+has one of these in it. A sum of constants (`four + 1`) is written out, and `four` is not (`values.vl:isWritten`). Code
+that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
+of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
 (`generics.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
-**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
-types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
-would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
+**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
+never equal, and lists of them only where both are empty. A number written out is of the one member that it would be
+put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a
+record written out is made at the member that it would be at as the value of a place of the other side's type: of
+several records that have the same types for its fields, the one with just those. Where a place can't tell, it is the
+first member that takes it (`made.vl:madeBeside`). An `i32` variable in it widens. A `new` type's value is compared as
+what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name (`tests.vl:asBase`). Two
+declared types that share no value but for that are refused, as `M` with `i32` or with another `new` type. Two records
+in unions count as sharing a value whatever their fields are.
 
 ## Prevents by construction
 
+- A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` wherever two of them
+  get one type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
   ask for the two in the type of the value.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
@@ -225,7 +239,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
   pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
 - `includes` on a list of a `new` type over one record is refused.
-- A number written out beside a value of a `new` type over several types is refused, or stops the compiler.
 - `y ?? d` keeps the null of a `y` of type `new (i32 | null)`, `y == null` narrows nothing, and a map entry of
   that type or what `pop()` gives of a list of them is not compared with null.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or
@@ -248,11 +261,29 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   but a new variable, field or element that begins as one of the two is refused (`asTyped`).
 - A type parameter that is both is refused also where the function never looks at the value, as `run<T>(f: () => T)`
   that drops it. `() => void` takes both functions.
-- A constant inside a new record or list is of its base beside a `new` type: `[{ a: "none" }, { a: id }]` is refused, and
-  so are the results `{ ok: true, id }` and `{ ok: false, id: "" }`, unless a type is written.
-- A part read through `?.` is asked as a whole, so `v?.id == null` and `v?.ids?.length` are refused where `v.id == null`
-  and `v?.ids.length` run.
-- Values meet two at a time, so `["a", none, id]` is refused where `none` names a constant, and `[none, id, "a"]` runs.
+- A constant in a record that leaves a loop or a labelled block before the value of the `new` type is of its base there, so
+  `break { v: 4 }` and then `break { v: m }` is refused.
+- A new record that met null or a record of other fields has a type, so a constant in it is refused beside a `new` type:
+  the results `null`, `{ v: 4 }` and `{ v: m }`.
+- A list or a record written out with both a value of a `new` type over an `i64` or a float and an `i32` variable or a
+  constant that has a name, as `[l, three]`, is made at no type that it is compared with: `==` is false, or refused in a
+  record.
+- A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
+  `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. So it is in a field.
+  A record written out in a field of a `new` type, as `{ f: { id: 3 } }` in an `{ f: NB }`, is refused.
+- A record in a variable that holds a list or a record, compared with a `new` type over an `i64` inside, is not built.
+- `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
+  variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
+- A literal with a field that its member does not declare is not equal to itself put there.
+- A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So
+  `{ x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a
+  literal beside it or to an `{ x: i64, y: i64 }`.
+- `match` takes no literal pattern for a `new` type, and `w is 7` is false for a `w` of type `new (i32 | string)` that is
+  equal to 7, though a value that fits a type passes its test ([T3.4](../../spec/types.md#t3-4)).
+- A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there,
+  so it is refused. A choice of numbers runs.
+- Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list
+  takes its constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
