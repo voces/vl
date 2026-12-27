@@ -108,6 +108,8 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
   fills and a wider place takes later.
+- A dropped call is told unused where only an operator or a field that its type lacks would refuse it, without a
+  `refuse`: `const y = x + x` in a generic function.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
   are, against D3.1b.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
