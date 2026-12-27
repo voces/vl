@@ -48,8 +48,9 @@ import {
 } from "../ast"
 import { nodeAt, nodeChildren } from "./tree"
 import { commonSelf } from "./common_records"
-import { assignsIn } from "./free_names"
+import { assignsIn, freeNames } from "./free_names"
 import { reachedFrom } from "./functions"
+import { WRITERS } from "./kind_forms"
 import { Binding } from "./record"
 import { shapeOf } from "./shapes"
 import { BOOL, STR } from "./table"
@@ -90,7 +91,9 @@ export function readied(
         continue
       }
       const order: i32[] = []
-      if moves(w, nodes, i, k, order, []) {
+      // A write above the line would go into what the line then makes (S3.2).
+      if !(isOwn(x.node) && writesInto(w, at, x.name))
+        && moves(w, nodes, i, k, order, []) {
         for s in order {
           if done.includes(s) { continue }
           done.push(s)
@@ -107,6 +110,33 @@ export function readied(
       if x.common >= 0 && at == aliasIn(nodes[i]) { w.kept.push(at) }
     }
   }
+}
+
+// Whether function `at`, a lambda or a name, or one that it calls writes into what variable `name` holds.
+function writesInto(w: Walk, at: i32, name: string): boolean {
+  const n = nodeAt(at)
+  const f = if n is Ident { bindingOf(w, n.identName)?.func?.decl ?? -1 } else { at }
+  return [f]
+    .concat(reachedFrom(w, at).map((b) => b.func?.decl ?? -1))
+    .some(
+      (d) => d >= 0 && freeNames(d).includes(name) && isWrittenInto(d, name),
+    )
+}
+
+// Whether a statement under `node` assigns to a field or an element of variable `name`, or calls a method that changes
+// what it holds.
+function isWrittenInto(node: i32, name: string): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  const by = if n is Call { nodeAt(bare(n.callFn)) } else { null }
+  return n is BinExpr
+    && n.binOp == "="
+    && isPart(n.binLeft)
+    && startsAt(n.binLeft, name)
+    || by is Member
+    && WRITERS.includes(by.memProp)
+    && startsAt(by.memObj, name)
+    || nodeChildren(node).some((k) => isWrittenInto(k, name))
 }
 
 // Whether declaration `node` has a type and no value.
