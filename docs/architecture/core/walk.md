@@ -156,6 +156,8 @@ parameter has no written type, or a type parameter, then finds what the call's o
 **Functions as values.** Lambdas, functions inside others and function types are on
 [their own page](functions.md).
 
+**`typeof`.** Whose type it gives, and the rings that it can close, are on [their own page](typeof.md).
+
 **Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md). What a
 call ends of that is on [another](calls.md).
 A value of several types, `is` and `match` are on [another](unions.md), `match T` and walks over the fields

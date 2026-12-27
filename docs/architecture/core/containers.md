@@ -272,20 +272,6 @@ answer is known from how they were made.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
-  walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
-  is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
-  is not written asks for its instance (`tops.vl:typeOfFunction`).
-- `typeof` reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it.
-  `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first, and
-  `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type. A ring that passes through
-  the signature of a function which a call, a body or an arm of `if` gives is accepted, against T11.4:
-  `let a = (n: i32) => { return (m: typeof a) => 1 }`. Refused as not built are `typeof f` in the body of `f`, where
-  `f` has no written result, and `typeof` of a later variable that only the start names.
-- `typeof x` in a function inside another names the module's `x` where one is there, unless the body around it holds an
-  `x` that it reads itself: `free_names.vl` doesn't collect the names in annotations, and the head of a nested function
-  is typed by a walk that knows no variables (`functions.vl:calledLocal`, `generics.vl:signatureAt`). With `let x: f64`
-  in the module and `x: i32` around it, that gives a wrong value.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
