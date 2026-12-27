@@ -58,10 +58,18 @@ the question, or in what a walk of that function says. `bodies.vl:bodyIn` is the
 alone settles its answer, which stays with the module (`Facts.bodies`), so that no build parses a body for it. The name
 of a function finds it in the next build. One inside another has none there, so its place among the module's
 nodes stands for it, and what knows such a function rests on its module's whole file (`Module.rests`).
+One reader has no question of its own: what a test that calls a function says of an argument (`nulls.vl:guardOf`)
+is in the answer to `call`, which the same call asks.
 
-`tree.vl` holds this where `watchBodies` is on, as in every linked test: a walk may read the bodies of its own module
-(`tree.vl:readFrom`), and what answers a question those of the module that it is about. Any other read of a body
-traps. The declaration of a function, one inside another too, is no part of a body.
+In the linked tests (`tree.vl:watchBodies`) a read of a node in such a body traps while an instance is walked,
+unless `tree.vl:readFrom` opened that module for what answers a question. That sees no read between two walks, none of a
+token, and none of the declaration of a function inside another. Nor does it see a question that is noted where no record
+has it, which the next paragraph is about.
+
+**What a written type asks is asked by the instance that needs it.** Types are read on an instance that is thrown away.
+One made for a walk notes its questions on the instance walked (`record.vl:asideBy`). The types of a declaration are read
+once for all who name it, so its `Answer` keeps what they asked, as `typeof` of an imported name does, and each
+instance that names it, and the one that walks it, rests on that (`record.vl:restOn`).
 
 ## What the cache folder keeps
 
@@ -203,7 +211,8 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 
 - Code kept from a build whose storage or callees were different.
 - A tree read with a body missing from it.
-- A walk that rests on another module's body with nothing in its record.
+- A walk that rests on what a call reads in another module's body, or a type written with `typeof`, with nothing in its
+  record.
 - A module's record that differs with the program it was built in.
 - A message that differs with what the build took.
 
