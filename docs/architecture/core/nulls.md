@@ -317,7 +317,6 @@ print, or their refusal.
 - A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
-- A function with no written result type whose result holds its own result is refused.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
   null alone there.
 - `x!` on null stops by a test and a stop that the walk writes, the same with and without `-O`; the

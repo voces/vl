@@ -8,7 +8,7 @@ host gives and takes, of any number of modules, when `VL_CORE=new` asks for it. 
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
 What it learns of another declaration comes through `answerOf` and the instance it calls, and
-nothing in what the walk leaves depends on storage, on the order of functions, on their number or on
+nothing in what the walk leaves depends on storage, on the order of functions (but see Gaps), on their number or on
 who asked first. A build that takes from another gives the bytes of a build from nothing, and its
 refusals in the same order.
 
@@ -51,6 +51,23 @@ What the functions of a ring write (`Instance.ends`) grows with the rounds too, 
 walk notes each call it made of a function that still waits (`Instance.leans`), and each name whose writes
 it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
 ring is walked again only if a walk had relied on a name that a call turns out to write.
+
+**Results that hold themselves.** The result type of a function is the same whichever function of its ring is asked
+first, and a type that closes over its own records is told by its shape. In `function chain(n) { … return { n, next:
+chain(n - 1) } }` each round would wrap the result of the one before. Where a record of a round's result holds one of
+its own **kind** out of the rounds before (the same field names, and the same literals in fields limited to them),
+`self_held.vl:tied` makes the kind a type that holds itself. Its members are those of this round, with that type where
+they held a member of an older one. Functions that go in rounds together (`solve.vl:others`) are tied together, each
+with kinds of its own. The next round walks the body with the type. If all that the body gives fits, the type stands,
+and is the same as a declared `type N = { n: i32, next: N | null }`. A ring whose results close so, or are refused, is
+walked anew from the function that is written first (`solve.vl:goesFirst`), so what its rounds find does not depend on
+who asked. Each instance is walked anew at most once, so a ring that is refused can cost its rounds twice: with many
+functions, or callbacks that wrap callbacks, that is seconds.
+
+A result with no record between it and itself (`[f(n - 1)]`) never closes (`neverCloses`). For any other the rounds have
+two limits, past which the function is refused by name: how often its result may get deeper (`levelsOf`, the
+number of names and tags in it), and how often the results of its ring may change (six times that). A function in
+which every way out waits for what its own call gives begins once more, with a value of no type in place of that call.
 
 **Variables that functions share.** A module's variable that a function holds or an import can name
 is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
@@ -254,6 +271,7 @@ function around it once more.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
+- A result type that depends on which function of a ring is called first.
 - A module refused, or typed differently, because of one it does not import.
 
 ## How it is checked
@@ -279,6 +297,25 @@ that with a build from nothing; `--again` takes all of them.
   accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault. So is a variable whose
   type a store widens, where a function that uses it is both put in a list and returned.
+- A list or a map that starts empty and is a part of a result that holds itself has its type from the function's own
+  body: what a caller puts in it later adds no type.
+- Some results that have a type are refused, as if they never ended or at a field: a field that takes a number of
+  another type in each function of a ring, functions that each hold the results of two others, a list or map that the
+  body fills with results of several kinds, a literal in one record that is any string in another, leaves that move to
+  another depth in each round, and an empty list or map in a first `return` beside a null link. A written result type
+  settles each.
+- Whether such a ring is accepted can depend on which of its functions is written first, where one of them fills a
+  list or a map with what another gives.
+- A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return` gives
+  `null`: its elements have no type in the first round. A list that `push` fills is accepted.
+- New records of the same fields that a function returns meet first, and become one type whatever stands between them
+  (T4.10, `stmts.vl:inOrderOfSay`). In an `if`, a `match` or a list they meet in the order written, so whether three
+  of them have a type can depend on it. One field that is an empty list in one and a record in the other is refused
+  beside a third record.
+  Three are also refused as types that do not settle, in any order, where one lacks a field and holds a record with only
+  `null` in another, and the two others have values of different kinds in both. A written result type settles it.
+- A function in a list or map that holds the result, and that reads that list or map, is refused.
+- A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A method that a bound asks for is the caller's, and the body looks it up from its own module. A
