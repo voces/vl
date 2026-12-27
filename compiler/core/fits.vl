@@ -710,7 +710,7 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
     }
     if y.marks[i] && !x.marks[i] { return NO }
     // A value of any type goes there.
-    if isAnyNode(typeAt(ts, structure(ts, x.kids[i]))) { continue }
+    if isSlotAny(ts, x.kids[i]) { continue }
     r = least(r, ask(ts, q, y.kids[i], x.kids[i], "value"))
     if r == NO { return NO }
   }
@@ -718,7 +718,7 @@ function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
   if result == VOID { return r }
   const gives = x.kids[x.marks.length]
   // It gives that back as what the call handed over.
-  const back = if isAny(ts, gives) { x.kids.indexOf(gives) } else { -1 }
+  const back = if isSlotAny(ts, gives) { x.kids.indexOf(gives) } else { -1 }
   return least(
     r,
     ask(
@@ -977,15 +977,24 @@ export function isUnsaid(ts: Types, t: i32): boolean {
   return n.form == "new" && n.name == UNSAID
 }
 
-// What the name of each `anyOf` begins with, which no program can write.
+// What the name of each `anyOf` begins with, and of each `givenOf`, which no program can write.
 const ANY = "any value#"
+const GIVEN = "given value#"
 
-// The type of parameter `i` of a function that takes a value of any type and asks nothing of it. A value of it is
-// a reference to a record that holds what a call gives (`stands.vl:wrapped`).
-export function anyOf(ts: Types, i: i32): i32 {
+// The type of parameter `i` of a function in a slot that takes a value of any type and asks nothing of it. A value of it
+// is a reference to a record that holds what a call gives (`stands.vl:wrapped`).
+export function anyOf(ts: Types, i: i32): i32 { return anyNamed(ts, ANY, i) }
+
+// The type that one call of such a function knows the value at. It is another one, so that a type tells what may hold
+// something of the call from what only names the slot's functions.
+export function givenOf(ts: Types, i: i32): i32 {
+  return anyNamed(ts, GIVEN, i)
+}
+
+function anyNamed(ts: Types, name: string, i: i32): i32 {
   const t = newtypeOf(
     ts,
-    ANY + (if i == 0 { "T" } else { "T" + intText(i + 1) }),
+    name + (if i == 0 { "T" } else { "T" + intText(i + 1) }),
     [],
   )
   if bodyOf(ts, t) < 0 {
@@ -995,30 +1004,37 @@ export function anyOf(ts: Types, i: i32): i32 {
   return t
 }
 
-function isAnyNode(n: TypeNode): boolean {
+function isSlotNode(n: TypeNode): boolean {
   return n.form == "new" && startsWith(n.name, ANY)
 }
 
-// Whether `t` is such a type.
+function isGivenNode(n: TypeNode): boolean {
+  return n.form == "new" && startsWith(n.name, GIVEN)
+}
+
+function isAnyNode(n: TypeNode): boolean {
+  return isSlotNode(n) || isGivenNode(n)
+}
+
+// Whether `t` is an `anyOf`.
+export function isSlotAny(ts: Types, t: i32): boolean {
+  return t >= 0 && isSlotNode(typeAt(ts, structure(ts, t)))
+}
+
+// Whether `t` is an `anyOf` or a `givenOf`.
 export function isAny(ts: Types, t: i32): boolean {
   return t >= 0 && isAnyNode(typeAt(ts, structure(ts, t)))
+}
+
+// Whether a value of type `t` may hold what one call was given (`givenOf`): a function that captured it, or one whose
+// type names it, does.
+export function mayHoldGiven(ts: Types, t: i32): boolean {
+  return t >= 0 && holdsPart(ts, t, Set(), isGivenNode)
 }
 
 // Whether `t` is such a type or holds one at any depth.
 export function holdsAnyValue(ts: Types, t: i32): boolean {
   return t >= 0 && holdsPart(ts, t, Set(), isAnyNode)
-}
-
-// Whether a value of type `t` may hold a value of such a type. A function may have captured one where its type names
-// such a type, but for the types of the slots `lent`: no function that captured one goes there (`stands.vl:stood`).
-export function mayHoldAny(ts: Types, t: i32, lent: i32[]): boolean {
-  const into = (s: i32, n: TypeNode) => n.form != "func" || !isLentFunction(ts, s, lent)
-  return t >= 0 && partIn(ts, t, Set(), into, isAnyNode) >= 0
-}
-
-// Whether slots of types `lent`, which modules above may put functions into, take those of function type `t`.
-export function isLentFunction(ts: Types, t: i32, lent: i32[]): boolean {
-  return lent.some((l) => membersOf(ts, l).some((m) => same(ts, m, t)))
 }
 
 // Whether a part of a value of type `t` is one of `types`.
@@ -1082,7 +1098,7 @@ export function nominalIn(ts: Types, t: i32, keys: string[]): i32 {
     ts,
     t,
     Set(),
-    (_s, n) => n.form != "known",
+    false,
     (n) => n.form == "new" && keys.includes(n.name.split("@")[0]),
   )
 }
@@ -1094,16 +1110,16 @@ function holdsPart(
   done: Set<i32>,
   test: (n: TypeNode) => boolean,
 ): boolean {
-  return partIn(ts, t, done, (_s, _n) => true, test) >= 0
+  return partIn(ts, t, done, true, test) >= 0
 }
 
-// The first of `t` and its parts, at any depth, that passes `test`, or -1. It looks only at the parts of
-// types that `into` takes. Those of a known function are what it uses from around it.
+// The first of `t` and its parts, at any depth, that passes `test`, or -1. What a function uses from around it is a
+// part where `captures` says so.
 function partIn(
   ts: Types,
   t: i32,
   done: Set<i32>,
-  into: (s: i32, n: TypeNode) => boolean,
+  captures: boolean,
   test: (n: TypeNode) => boolean,
 ): i32 {
   const s = shapeOf(ts, t)
@@ -1111,10 +1127,10 @@ function partIn(
   if test(n) { return s }
   if n.kids.length == 0 && n.form != "new" || done.has(s) { return -1 }
   done.add(s)
-  if !into(s, n) { return -1 }
-  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, into, test) }
+  if n.form == "known" && !captures { return -1 }
+  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, captures, test) }
   for c in n.kids {
-    const at = partIn(ts, c, done, into, test)
+    const at = partIn(ts, c, done, captures, test)
     if at >= 0 { return at }
   }
   return -1

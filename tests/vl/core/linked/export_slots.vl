@@ -1,6 +1,7 @@
 // Functions that an importer puts into the lists, maps and records of an export
 // (`compiler/core/export_slots.vl`).
 
+import { find } from "std:array"
 import { expect, it } from "std:test"
 import { Text, use } from "../../support/core_program"
 import { compiledAll, printsAll } from "../../support/core_programs"
@@ -211,11 +212,9 @@ it("runs such a function from the export's own module too", () => {
 
 it("refuses one that doesn't take or give any value", () => {
   expect(toAny(["pages.push((q: i32) => q)"])).toEqual(
-    "push: expected (T) => T, got (i32) => i32",
+    "push: expected (T) => T, got (i32) => T",
   )
-  expect(toAny(["pages.push((q) => 1)"])).toEqual(
-    "push: expected (T) => T, got (_) => i32",
-  )
+  expect(toAny(["pages.push((q) => 1)"])).toEqual("expected T, got 1")
   expect(toAny(["pages.push((q) => q + 1)"])).toEqual(
     "operator '+' is not defined for T and i32",
   )
@@ -398,6 +397,72 @@ it("refuses a test that would find what another call was given", () => {
       why,
     )
   }
+})
+
+it("calls a stored one from a function put into the slot in a call", () => {
+  expect(
+    toAny(
+      [
+        "function go() { const f = pages[0]",
+        "  pages.push((z) => f(z)) }",
+        "go()",
+        "print(pages[1](\"z\"))",
+        "print(pages[1](5))",
+      ],
+    ),
+  ).toEqual(
+    "z 5",
+  )
+})
+
+it("refuses one that hides a value whichever module is walked first", () => {
+  const texts = (order: string[]): Text[] => {
+    const all: Text[] = [
+      {
+        key: "lib",
+        src: "export const two = [(q, r) => q]",
+        uses: [],
+      },
+      {
+        key: "mid",
+        src: [
+          "export function box(q) { const r: { f: (typeof q) => typeof q } = { f: (z) => q }",
+          "  return r }",
+          "two.push((q, r) => box(q).f(q))",
+        ].join(
+          "\n",
+        ),
+        uses: [use("two", "lib")],
+      },
+      {
+        key: "one",
+        src: "export const pages = [(q) => q]",
+        uses: [],
+      },
+      {
+        key: "main",
+        src: [
+          "const all = []",
+          "two.push((q, r) => { all.push(box(q))",
+          "  return all[0].f(q) })",
+          "print(two[2](5, 6))",
+          "print(two[2](\"s\", 6))",
+          "print(pages[0](1))",
+        ].join(
+          "\n",
+        ),
+        uses: [
+          use("two", "lib"),
+          use("box", "mid"),
+          use("pages", "one"),
+        ],
+      },
+    ]
+    return order.map((k) => all.find((t) => t.key == k) ?? all[0])
+  }
+  const said = wrongIn(texts(["lib", "mid", "one", "main"]))
+  expect(said != "").toEqual(true)
+  expect(wrongIn(texts(["one", "lib", "mid", "main"]))).toEqual(said)
 })
 
 it("refuses a list that holds a list of what is given", () => {

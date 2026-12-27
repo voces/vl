@@ -215,18 +215,21 @@ Where the written type `(i32) => i32` is, such a function fits as `T` takes the 
 Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
 (`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
 
-Nor does a call read a `T` that another call was given, which may be of another type:
+Inside such a function `q` is not a `T` but a `G`, the type of what one call was given (`fits.vl:givenOf`). The instance
+that stands at `F` takes a `T` as a `G` and gives it back as one (`stands.vl:standingBody`). So a type says whether
+something may hold a value of the call: it names `G`. `F` names only `T`, and `pages[0]` can be stored in any list, map,
+record or variable. Two rules keep a `G` in its call, since the next one may give another type:
 
-- What a function writes to a variable, list or map around it may hold no `T` (`opens.vl:rise`, `values.vl:raise`). Both
-  ask `fits.vl:mayHoldAny`. A function counts where it captured a `T`, or where its type names one, but for the types
-  `F` of the slots themselves. So `pages[0]` can be stored anywhere.
-- No function that captured a `T` goes to such an `F` where nothing else is known of it (`stands.vl:stood`), so a value of
-  type `(T) => T` never hides one. A lambda that a helper such as `findIndex` takes may capture one.
-- A record in a place of a narrower type may have a field that holds a `T`. No test finds it: one for a type that names
-  a `T` is refused too (`tests.vl:untold`).
+- What a function writes to a variable, list or map around it may hold no `G` (`opens.vl:rise`, `values.vl:raise`, which
+  ask `fits.vl:mayHoldGiven`). A function that captured a `G`, or whose type names one, may hold it.
+- No such function goes to a type that names `T` (`stands.vl:stood`), so a value of type `F` never hides one. A helper
+  that the function calls, such as `findIndex`, has `G` in its own types, and takes any lambda.
 
-A lambda written where a `T` is taken has a parameter with no written type (`functions.vl:lambdaHere`). Where its place
-knows the functions in it by name, a call of it is at the types of the call.
+A test for a type that names `G` is refused too (`tests.vl:untold`): a record in a place of a narrower type may have a
+field with one that another call left there.
+
+A lambda written in such a slot has `T` for a parameter with no written type. A call of it by name is at the type of the
+argument (`calls.vl:atCall`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
@@ -283,10 +286,10 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
-- A function put into such a list that tests what it is given or keeps it. For one that keeps it the message can name how a
-  `T` is stored, `v128 | v128[]`.
-- In such a function, a lambda that captured what it is given, at a written type that is the slot's own, as
-  `const f: (typeof q) => typeof q = (z) => q`.
+- A function put into such a list that tests what it is given or keeps it. For one that keeps it the message can name how
+  the value is stored, `v128 | v128[]`, in place of a reason.
+- Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
+  the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
