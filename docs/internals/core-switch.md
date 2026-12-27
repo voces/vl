@@ -251,7 +251,8 @@ The rest is texts and lists that several of these share.
 2. `compiler/core_build.vl`: `let isNew = true`. The hosts, the scripts and the tests ask the compiler which core it
    takes (`coreIsNew`), or name one.
 3. New expected results for the cases in known.txt that the spec settles and those above, the examples' 48 comments,
-   and the 13 `// diverges:` marks that go. `docs/spec/` is owner-locked.
+   and the 13 `// diverges:` marks that go. S2.7 loses its Status line and gets two examples that today's core refuses
+   or runs: a block with two `const _`, and a refused `print(_)`. `docs/spec/` is owner-locked.
 4. The baselines above.
 
 Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"

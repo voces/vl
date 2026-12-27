@@ -3,9 +3,8 @@
 [Architecture](README.md) › spec coverage
 
 This page maps every rule anchor of the language spec (`docs/spec/`) to the mechanism that implements
-it: which rules no mechanism owns, and which mechanism each such rule belongs to. The rows a change
-touches name its spec rules and mechanisms. `tests/vl-scripts/spec_coverage.test.vl` fails when a spec
-rule has no row here, or a row names a missing rule or disagrees with the mechanism table.
+it, or that should. The rows a change touches name its spec rules and mechanisms. `tests/vl-scripts/spec_coverage.test.vl`
+fails when a spec rule has no row here, or a row names a missing rule or disagrees with the mechanism table.
 
 ## Status
 
@@ -229,6 +228,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [S2.4](../spec/statements.md#s2-4) | [`num-lits`](num-lits.md) | owned |
 | [S2.5](../spec/statements.md#s2-5) | [`fnrep`](fnrep/README.md) | unowned |
 | [S2.6](../spec/statements.md#s2-6) | [`for-patterns`](for-patterns.md) | partial |
+| [S2.7](../spec/statements.md#s2-7) | `modules` | unowned |
 | [S3.1](../spec/statements.md#s3-1) | `modules` | unowned |
 | [S3.2](../spec/statements.md#s3-2) | `modules` | unowned |
 | [S3.2a](../spec/statements.md#s3-2a) | `modules` | unowned |
