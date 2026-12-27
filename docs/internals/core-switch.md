@@ -17,15 +17,15 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,253 | |
+| right | 13,256 | |
 | another error than expected, or other words | 594 and 487 | new expected results with the switch; read them for a worse message |
-| refused or not built | 302 and 95 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
+| refused or not built | 302 and 94 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 195 | known.txt has the reason of each; the 5 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 25 of the 95 are "what a test showed of a part, past this code", 9 "a result that holds
+shows what to build next: 25 of the 94 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
 **The 5 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
