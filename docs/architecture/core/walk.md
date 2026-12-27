@@ -86,8 +86,10 @@ body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is o
 empty list ([containers](containers.md)), and the uses of the result give it a type. Where the types that the arguments give are
 bound and the place refuses the result at them, a parameter that has only new values takes its type from the place
 (`generics.vl:atPlace`): `const f: f64[] = one(2)` with `one<T>(x: T): T[]` binds `f64`, as
-long as the whole result goes there then. The name of a number is no new value, and the name of a text is. A place that
-is a union decides only where the result is one too. `isBounded` asks
+long as the whole result goes there then. The invariant: a call's own types stand wherever the place takes them, and
+others only where the place takes the whole signature's result at those. The name of a number is no new value, and the
+name of a text is. The place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }`
+does of `{ a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `growth.vl` refuses types
 that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
 time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
@@ -160,7 +162,8 @@ parameter has no written type, or a type parameter, then finds what the call's o
 **Functions as values.** Lambdas, functions inside others and function types are on
 [their own page](functions.md).
 
-**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
+**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md). What a
+call ends of that is on [another](calls.md).
 A value of several types, `is` and `match` are on [another](unions.md), `match T` and walks over the fields
 of a type on [a third](kinds.md), and records that get their fields one by one on [a fourth](building.md).
 
@@ -243,6 +246,7 @@ function around it once more.
 ## Prevents by construction
 
 - A body checked at one type and compiled at another.
+- A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A module refused, or typed differently, because of one it does not import.

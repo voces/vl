@@ -45,6 +45,9 @@ argument's open parts are named by their places (`opens.vl:anyOpen`), and an ope
 the instance and the node, so the next build finds the same names. The answer to `call` says what the
 instance did with them (`opens.vl:openText`).
 
+Only a program's first walk takes and leaves records. One that is refused at a call through a function type is walked
+again from nothing with what the first found ([core-calls](calls.md)), and leaves the first walk's records.
+
 What a function of the module itself is follows from the text and the face, so it isn't asked
 (`isSettledByText`), but for one with type parameters or a default, which may be a constant of another
 module. Any other name is asked of once in a build (`Run.means`), and so is an instance that has settled with no
