@@ -89,8 +89,6 @@ test("wasm-member-completion: a string receiver's builtin methods", { skip: igno
       "charCodeAt",
       "cpAt",
       "cpLen",
-      "includes",
-      "indexOf",
       "isCharBoundary",
       "length",
       "slice",

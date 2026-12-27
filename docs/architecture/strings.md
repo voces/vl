@@ -117,7 +117,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/gen_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
 - `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash every string-keyed map reads.
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
-- `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search from a start, behind `indexOf`, `includes` and `__str_index_of__`.
+- `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search from a start, `__str_index_of__`, that `std:str`'s `indexOf` calls.
 - `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
 - `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
 - `compiler/emit_str_parts.vl:strPartsPop`: a chain's parts popped, its integer parts rendered.
@@ -157,9 +157,6 @@ Built: the representation, all three lowerings and split views hold today.
   left out because `tplIntHoleArg` reads the template's type, not the type at the instance.
 - The renderer is kept by the reach recognising an integer part (`tplIntHoleArg`), not by a
   demand the check records.
-
-- `indexof` and `includes` are `indexfrom` from 0 under names of their own, and `std:str`'s `findFrom`
-  applies its start by a view. All three go when `std:str` has both methods over `__str_index_of__`.
 
 - A read `strViewReads` does not name takes a split view's header, built once a definition; a
   view no read takes as fields keeps its header. A cost gap, not a wrong value.
