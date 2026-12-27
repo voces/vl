@@ -296,8 +296,8 @@ that with a build from nothing; `--again` takes all of them.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A bound's method is not built where the module of the generic function has another function of the name that takes
   the argument (`generics.vl:methodIn`). A generic function at a place of a written function type gets no method lent.
-- A `let` with neither a type nor a value is not built where a function inside another shares it and it is assigned
-  after that. An empty list as the first store of a module's shared one takes no elements, and a number that is null
+- A `let` with neither a type nor a value is not built where a function inside another shares it and it may be
+  assigned after that, as in a loop. An empty list as the first store of a module's shared one takes no elements, and a number that is null
   first doesn't become an `i64`. The store walked first alone types a module's: a later one of a wider number, or a use
   at an `f32`, is refused.
 - A value that a test narrowed calls the function of the generic's own module where that one takes it, though the
