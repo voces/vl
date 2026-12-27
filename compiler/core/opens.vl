@@ -50,6 +50,10 @@ export type Opens = {
   open: string,
   shared: boolean,
   itself: boolean,
+  // The parts of other instances that a use here gave a type, and by name the types that functions gave the parts of the
+  // one that made them, once it was walked to its end.
+  others: OpenType[],
+  filled: Map<i32, i32>,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -65,7 +69,8 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     ty: -1,
     by: "view",
     reader: if mine { "module" } else { reader },
-    home: x.i.home.key,
+    // A module that calls a function of one below settles what that call makes.
+    home: if x.open != "" { x.open } else { x.i.home.key },
     owner: ownerOf(x.i),
     arm: -1,
     armTy: -1,
@@ -74,7 +79,11 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   }
   x.i.opens[key] = o
   x.all[name] = o
-  return name
+  const to = if reader == "walk" { x.filled[name] } else { null }
+  if to == null { return name }
+  o.ty = to
+  o.by = "write"
+  return given(x, to)
 }
 
 // The type that uses gave the place `key`, or -1 where they gave none yet.
@@ -146,7 +155,7 @@ function together(x: Opens, a: i32, b: i32): i32 {
 export function withoutPast(x: Opens, t: i32): i32 {
   if x.all.length == 0 || !hasKnown(x, t) { return t }
   const ms = membersOf(x.ts, t)
-  const left = ms.filter((m) => !(isKnown(x.ts, m) && x.ts.knownIsPast(m)))
+  const left = ms.filter((m) => !(isKnown(x.ts, m) && x.ts.knownIsPast(m, ms)))
   return if left.length == 0 || left.length == ms.length { t } else { unionOf(x.ts, left) }
 }
 
@@ -375,6 +384,8 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     open: x.open,
     shared: false,
     itself: false,
+    others: [],
+    filled: Map(),
   }
   return withOpens(
     x,
@@ -619,11 +630,13 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   const parts = membersOf(x.ts, open)
   if parts.length > 1 {
     // Of several containers beside each other, nothing says which one is meant.
-    const formOf = (m: i32) => kindOf(x.ts, m).form
+    const forms: Map<string, i32> = Map()
     for m in parts {
-      if parts.filter((p) => formOf(p) == formOf(m)).length == 1 {
-        tell(x, m, by_, by, inside_)
-      }
+      const form = kindOf(x.ts, m).form
+      forms[form] = (forms[form] ?? 0) + 1
+    }
+    for m in parts {
+      if forms[kindOf(x.ts, m).form] == 1 { tell(x, m, by_, by, inside_) }
     }
     return
   }
@@ -819,6 +832,7 @@ function noteRise(x: Opens, o: OpenType) {
   match o.reader {
     "walk" => {
       x.rose = true
+      if o.owner != ownerOf(x.i) { x.others.push(o) }
     }
     "module" => {
       x.shared = true
@@ -848,6 +862,8 @@ export function openText(
     open: "",
     shared: false,
     itself: false,
+    others: [],
+    filled: Map(),
   }
   const met: i32[] = []
   let s = ""
