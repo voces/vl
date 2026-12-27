@@ -68,7 +68,6 @@ import {
   Module,
   OpenBy,
   OpenType,
-  Rests,
   SETTLED,
   Store,
   Write,
@@ -166,6 +165,7 @@ import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, seenAs, slotType, varies } from "./types"
 import { codeText } from "./around"
+import { Fact, Known, newKnown } from "./known"
 import { nodeAt, nodeChildren, nodeLastTok, nodeTokOf } from "./tree"
 
 export function binding(
@@ -198,6 +198,7 @@ export function binding(
     made: null,
     open: -1,
     hides: -1,
+    under: -1,
     depth: 0,
     func: null,
     generic: false,
@@ -269,34 +270,6 @@ export type Way = { v: Value, node: i32 }
 // Whether a read found something, what writes the code that gives it where it did, and its type there.
 export type Maybe = { has: Opnd, take: () => Value, ty: i32 }
 
-// What a test, or a write where `wrote`, showed of the variable in `slot`: it is a `ty`, as long as it
-// has been written `writes` times. `path` names the part that the fact is about, "" for the variable
-// itself, and `steps` the fields on the way, and the variable where functions inside one share it. A fact
-// that `ends` at calls and at writes of those holds while none came after `at`.
-export type Fact = {
-  slot: i32,
-  ty: i32,
-  writes: i32,
-  path: string,
-  steps: string[],
-  ends: boolean,
-  at: i32,
-  wrote: boolean,
-  rests: Rests,
-  // Whether `ty` is NEVER only by a standing fact: the part's whole type passes the test.
-  byKnown: boolean,
-  // What the test that shows it is of, as a node, or -1.
-  by: i32,
-  // Whether it is about a field of a record that its name alone reaches (`nulls.vl:notesAlone`), or that its module
-  // keeps to itself: no call of a function that nothing is known of ends it.
-  own: boolean,
-  // How many of `steps`, from the first, are those of the place; the rest are names that the test looked at in
-  // it. 0 where the maker does not say.
-  hops: i32,
-  // A type that holds whatever the place holds from the fact's start on, or -1.
-  said: i32,
-}
-
 // One end of what is known of the parts named `name`, "" where it has no name: the count that it is, the type of
 // the parts it may reach (-1 for any, `nulls.vl:CALLED` for a call's, `NO_PART` where the language asks for no
 // end), the members of its type that a field, an element or an entry holds after a write (-1 where nothing says),
@@ -366,6 +339,8 @@ export type Walk = {
   names: Binding[],
   // Where the binding that each name means now stands in `names`, or -1.
   latest: Map<string, i32>,
+  // Where the variable of each slot stands in `names`, or -1.
+  bySlot: Map<i32, i32>,
   // By its node, the answer of each test that the types give, what it tests, and the type that has.
   answered: Map<i32, { holds: boolean, of: i32, ty: i32 }>,
   // Each `else if`, whose chain is judged at its head.
@@ -422,9 +397,9 @@ export type Walk = {
   // The lists known to hold something, each with what `Builder.cuts` is where that holds.
   full: { at: string, cuts: i32 }[],
   // What is known of variables where the walk stands, the newest last.
-  known: Fact[],
+  known: Known,
   // By function inside this one, as its declaration: what is known of the variables there, for each object of it.
-  declared: Map<i32, Fact[]>,
+  declared: Map<i32, Known>,
   // For each name that a test read, how often its variable had been written then.
   tested: Map<i32, i32>,
   // A count of the calls and the writes to fields so far, and the count at the last write of each field name,
@@ -443,6 +418,8 @@ export type Walk = {
   testedTy: Map<i32, i32>,
   // By `&&` or `||`, what its right side knew at its end.
   ranAt: Map<i32, Fact[]>,
+  // Each write of a variable, by slot, and how often it had been written before.
+  wroteLog: { slot: i32, was: i32 }[],
   // The declarations of records that nothing but their own name reaches (`nulls.vl:notesAlone`).
   alone: Map<i32, boolean>,
   // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
@@ -540,7 +517,9 @@ export type Run = {
   cells: Map<i32, Instance>,
   // By name, what keeps the types of the variables of common_vars.vl; and by function, the names of its own.
   commons: Map<string, Instance>,
-  commonIn: Map<i32, string[]>,
+  commonIn: Map<i32, Set<string>>,
+  // By function, loop body or module, the names that `common_vars.vl:lateIn` finds.
+  lateIn: Map<i32, Set<string>>,
   // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
   saidOften: Map<i32, string[]>,
   // By function: the names around it of which `typeof` in it asks the type.
@@ -685,6 +664,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     head: null,
     names: [],
     latest: Map(),
+    bySlot: Map(),
     answered: Map(),
     links: Map(),
     block: 0,
@@ -717,7 +697,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     loose: [],
     sits: Map(),
     full: [],
-    known: [],
+    known: newKnown(),
     declared: Map(),
     copies: [],
     matched: [],
@@ -731,6 +711,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     testedAt: Map(),
     testedTy: Map(),
     ranAt: Map(),
+    wroteLog: [],
     alone: Map(),
     makers: Map(),
     raw: Map(),
@@ -1665,7 +1646,9 @@ function used(w: Walk, t: i32, with_: i32, node: i32) {
   usedIn(
     w.opens,
     t,
-    w.known.map((f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty })),
+    w.known.facts.map(
+      (f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty }),
+    ),
     node,
   )
 }
@@ -2494,12 +2477,49 @@ export function bindingOf(w: Walk, name: string): Binding | null {
   return if at < 0 { null } else { w.names[at] }
 }
 
+// Notes that `b` stands at `at` of `Walk.names`, by its slot. The names that have none yet, or are of functions, are
+// not told apart by it.
+export function seat(w: Walk, b: Binding, at: i32) {
+  if b.slot < 0 { return }
+  let over: Binding | null = null
+  let k = w.bySlot[b.slot] ?? -1
+  while k > at {
+    over = w.names[k]
+    k = w.names[k].under
+  }
+  b.under = k
+  if over == null { w.bySlot[b.slot] = at } else { over.under = at }
+}
+
+// Takes back `seat`, before `b` leaves `at` or its slot.
+export function unseat(w: Walk, b: Binding, at: i32) {
+  if b.slot < 0 { return }
+  let over: Binding | null = null
+  let k = w.bySlot[b.slot] ?? -1
+  while k > at {
+    over = w.names[k]
+    k = w.names[k].under
+  }
+  if k != at { return }
+  if over == null { w.bySlot[b.slot] = b.under } else { over.under = b.under }
+}
+
 // Makes its name mean `b` until the innermost scope ends.
 export function bringIn(w: Walk, b: Binding) {
   b.hides = w.latest[b.name] ?? -1
   b.depth = w.depth
   w.latest[b.name] = w.names.length
+  seat(w, b, w.names.length)
   w.names.push(b)
+}
+
+// Has `b`, whose name stands already, live in slot `slot`.
+export function reseat(w: Walk, b: Binding, slot: i32) {
+  let at = w.names.length - 1
+  while at >= 0 && w.names[at] !== b { at -= 1 }
+  if at >= 0 { unseat(w, b, at) }
+  b.slot = slot
+  if at >= 0 { seat(w, b, at) }
 }
 
 // `node` without the parentheses around it.
@@ -2631,6 +2651,7 @@ export function scoped(w: Walk, build: () => void) {
   while w.names.length > names {
     const b = w.names[w.names.length - 1]
     w.latest[b.name] = b.hides
+    unseat(w, b, w.names.length - 1)
     w.names.pop()
   }
   w.block = block

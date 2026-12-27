@@ -1,0 +1,219 @@
+// What a walk knows of its variables and their parts, and what is left of it where paths part and meet again.
+// An `if` in a long function touches few of the facts that stand there, so only what changed since the
+// paths parted is looked at: any other fact stays where it is in `Walk.known`.
+
+import { Fact, isNewest, newestOf, unlearn } from "./known"
+import {
+  Left,
+  again,
+  endingNow,
+  foundWhole,
+  inEither,
+  isFresh,
+  knowAll,
+  knowNow,
+  leftOf,
+  writesOf,
+} from "./nulls"
+import { Walk } from "./values"
+
+// A place where paths part: how many facts and writes of variables come before, and what is left there of each fact
+// that a call or a write to a field can end, the newest first, by where it stands.
+export type Fork = { mark: i32, wrote: i32, left: Left[] }
+
+// What a path knows at its end of a part that it came to know more or less of: a fact, or null for nothing.
+export type PartKnown = { slot: i32, path: string, f: Fact | null }
+
+export function forked(w: Walk): Fork {
+  return {
+    mark: w.known.facts.length,
+    wrote: w.wroteLog.length,
+    left: endingNow(w),
+  }
+}
+
+// The count of writes at `fork` of each variable that `Walk.wroteLog` names since, by slot.
+function countsAt(w: Walk, fork: Fork): Map<i32, i32> {
+  const out: Map<i32, i32> = Map()
+  for k in fork.wrote until w.wroteLog.length {
+    const l = w.wroteLog[k]
+    if !out.has(l.slot) { out[l.slot] = l.was }
+  }
+  return out
+}
+
+// The facts at `fork` that no call ends, of the variables that this walk writes after it.
+function writtenSince(w: Walk, fork: Fork): Fact[] {
+  const out: Fact[] = []
+  if w.wroteLog.length == fork.wrote { return out }
+  const k = w.known
+  for slot, was in countsAt(w, fork) {
+    let at = k.newest[slot] ?? -1
+    while at >= 0 {
+      const f = k.facts[at]
+      if at < fork.mark
+        && !f.ends
+        && f.writes == was
+        && newestOf(k, slot, f.path, fork.mark) == at {
+        out.push(f)
+      }
+      at = k.older[at]
+    }
+  }
+  return out
+}
+
+// What the path that comes to its end here knows otherwise than `fork` does.
+export function knownSince(w: Walk, fork: Fork): PartKnown[] {
+  const k = w.known
+  const out: PartKnown[] = []
+  let at = k.facts.length - 1
+  while at >= fork.mark {
+    const f = k.facts[at]
+    if isNewest(k, at) {
+      out.push({ slot: f.slot, path: f.path, f: leftOf(w, f) })
+    }
+    at -= 1
+  }
+  for l in fork.left {
+    const f = k.facts[l.at]
+    if isNewest(k, l.at) && !isFresh(w, f) {
+      out.push({ slot: f.slot, path: f.path, f: leftOf(w, f) })
+    }
+  }
+  for f in writtenSince(w, fork) {
+    if newestOf(k, f.slot, f.path, k.facts.length) < fork.mark {
+      out.push({ slot: f.slot, path: f.path, f: null })
+    }
+  }
+  return out
+}
+
+// The facts among `parts`.
+export function factsIn(parts: PartKnown[]): Fact[] {
+  const out: Fact[] = []
+  for p in parts {
+    if p.f != null { out.push(p.f) }
+  }
+  return out
+}
+
+// The fact that stands at `fork` for the part `path` of variable `slot`, or null. `counts` is of `countsAt`.
+function knownAtFork(
+  w: Walk,
+  fork: Fork,
+  counts: Map<i32, i32>,
+  slot: i32,
+  path: string,
+): Fact | null {
+  const at = newestOf(w.known, slot, path, fork.mark)
+  if at < 0 { return null }
+  const f = w.known.facts[at]
+  if f.ends {
+    for l in fork.left {
+      if l.at == at { return l.f }
+    }
+    return null
+  }
+  return if f.writes == (counts[slot] ?? writesOf(w, slot)) { f } else { null }
+}
+
+// Has what stands at `fork` hold here, where another path that parted there begins.
+export function backAt(w: Walk, fork: Fork) {
+  foundWhole(w, fork.left)
+  for l in fork.left {
+    if !isFresh(w, l.f) || w.known.facts[l.at] !== l.f {
+      knowNow(w, again(w, l.f))
+    }
+  }
+  for f in writtenSince(w, fork) { knowNow(w, again(w, f)) }
+}
+
+// Has hold from here what the one path knows that comes to its end, `ran`, after others that parted at `fork`.
+export function knowOnly(w: Walk, fork: Fork, ran: PartKnown[]) {
+  foundWhole(w, fork.left)
+  const of = byPart(ran)
+  for l in fork.left {
+    if partIn(of, ran, l.f.slot, l.f.path) == null && !isFresh(w, l.f) {
+      knowNow(w, again(w, l.f))
+    }
+  }
+  for f in writtenSince(w, fork) {
+    if partIn(of, ran, f.slot, f.path) == null { knowNow(w, again(w, f)) }
+  }
+  knowParts(w, ran)
+}
+
+// Has `parts`, each true of its variable as it is now, hold from here.
+function knowParts(w: Walk, parts: PartKnown[]) { knowAll(w, factsIn(parts)) }
+
+// Has what both `a` and `b` say hold from here, where two paths that parted at `fork` meet. A part that one of them
+// doesn't name is known there as at `fork`.
+export function knowBoth(w: Walk, fork: Fork, a: PartKnown[], b: PartKnown[]) {
+  foundWhole(w, fork.left)
+  if a.length == 0 && b.length == 0 { return }
+  const counts = countsAt(w, fork)
+  const ofA = byPart(a)
+  const ofB = byPart(b)
+  const meet = (f: Fact | null, g: Fact | null) => {
+    const both = if f == null || g == null { null } else { inEither(w, again(w, f), again(w, g)) }
+    if both != null { knowNow(w, both) }
+  }
+  for p in a {
+    const q = partIn(ofB, b, p.slot, p.path)
+    meet(
+      p.f,
+      if q == null { knownAtFork(w, fork, counts, p.slot, p.path) } else { q.f },
+    )
+  }
+  for q in b {
+    if partIn(ofA, a, q.slot, q.path) == null {
+      meet(knownAtFork(w, fork, counts, q.slot, q.path), q.f)
+    }
+  }
+}
+
+// Where the parts of each variable stand in `parts`.
+function byPart(parts: PartKnown[]): Map<i32, i32[]> {
+  const out: Map<i32, i32[]> = Map()
+  for k in 0 until parts.length {
+    const had = out[parts[k].slot]
+    if had == null { out[parts[k].slot] = [k] } else { had.push(k) }
+  }
+  return out
+}
+
+function partIn(
+  of: Map<i32, i32[]>,
+  parts: PartKnown[],
+  slot: i32,
+  path: string,
+): PartKnown | null {
+  for k in of[slot] ?? [] {
+    if parts[k].path == path { return parts[k] }
+  }
+  return null
+}
+
+// Has hold from here what is known where two paths meet that parted at `fork`: one that `skip` holds on, and one that
+// ran more and knows `ran` at its end, unless it never ends (`over`). `never` says that no value takes the first.
+export function knowPast(
+  w: Walk,
+  fork: Fork,
+  skip: Fact[],
+  never: boolean,
+  ran: PartKnown[],
+  over: boolean,
+) {
+  if never {
+    if !over { knowOnly(w, fork, ran) }
+    return
+  }
+  const mark = w.known.facts.length
+  // What the other path wrote did not run on this one.
+  backAt(w, fork)
+  for f in skip { knowNow(w, again(w, f)) }
+  const other = knownSince(w, fork)
+  unlearn(w.known, mark)
+  if over { knowOnly(w, fork, other) } else { knowBoth(w, fork, ran, other) }
+}

@@ -107,7 +107,8 @@ of parts, so the question ends with no limit on steps. Tests are answered the sa
 **Several members.** A record that fits several members of a union is each of them
 ([N2.2](../../spec/narrowing.md#n2-2)). `deliver` judges it against every one: its place knows it
 as all of them, and it is `guarded` where a write through one would break what it is as another.
-A test then lets it go on as any member the union declares, and nowhere else its type doesn't go.
+A test then lets it go on as any member the union declares, and nowhere else its type doesn't go. A list or map whose elements are
+several members, in different lists or maps of the union, fits none of them ([T3.1a](../../spec/types.md#t3-1a)).
 
 **Hidden fields.** A slot of `{b}` may hold an `{a, b}`, and its type doesn't say so. It can go on
 into a union that names `a`, where a test finds it. No type can promise what such an `a` is, so two
@@ -190,7 +191,9 @@ to a set of the program's own types, and a recursive type is never unrolled by t
 **Fits in place.** A list or a map is shared, never copied, so it goes to a `readonly` place of a
 wider element only where a slot of the one can be read as a slot of the other
 ([T6.2](../../spec/records.md#t6-2)). `slotKind` answers that from the type: one machine number, a
-reference that may be null, or a box. What the program puts in a slot never changes its kind.
+reference that may be null, or a box. A record of no `new` type that may be null is read as it is
+in any union that has it, and a list or map only where the union has a `readonly` one that takes it
+(`fits.vl:readsInPlace`). What the program puts in a slot never changes its kind.
 
 **Joins.** `join` keeps the members of its arms, merges records of one field set
 ([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a
