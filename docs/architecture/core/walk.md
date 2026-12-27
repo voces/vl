@@ -83,7 +83,9 @@ argument, and keeps them if every other argument still goes in.
 own that stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a
 call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at the types that result, so its
 body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
-empty list ([containers](containers.md)), and the uses of the result give it a type. `isBounded` asks
+empty list ([containers](containers.md)), and the uses of the result give it a type. Where a call is given only
+new values and makes something around them, as `one<T>(x: T): T[]` does with a `2`, the place of the result decides
+`T` if it refuses what they give alone (`generics.vl:placeOf`): `const f: f64[] = one(2)` binds `f64`. `isBounded` asks
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `growth.vl` refuses types
 that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
 time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the

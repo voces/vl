@@ -33,6 +33,32 @@ nothing decides, which is `never` (T9.6): the new core leaves it open, so a late
 whose type argument makes a union of a `new` type and its base (T10.2).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
+**Valid programs refused with "expected …, got …"**, by what has to change (`tests/cases/`):
+
+- a literal that passes two functions without types, or a call inside the call that takes it:
+  `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
+  `inference/literal-handed-through-a-forwarder-at-each-pin.vl`,
+  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`
+- a `let` that begins as null reads as null until something is written (N4.1):
+  `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
+  `types/null-hole-fill-after-join-runs.vl`
+- a list, or a union of lists, that a test narrowed: its elements in a `for` loop
+  (`arrays/is-list-arm-for-at-numeric-literal-set.vl`, `unions/list-union-walk-flat-positions.vl`), `values()` of a map
+  (`maps/is-narrower-map-tests-values.vl`), and after a write that fits
+  (`soundness/list-element-narrowing-row-copy-runs.vl`, `soundness/list-element-narrowing-survives-harmless-writes.vl`)
+- a copy of a list of functions counts what the other is given:
+  `closures/generic-list-slice-copy-own-instances.vl`, `closures/generic-list-sliced-called-at-two-types.vl`
+- a type parameter: one that is `never` in a function's result (`generics/optional-call-never-result-per-instance.vl`),
+  one that only the result names, inside a record (`generics/return-only-type-param-bound-by-destination-runs.vl`), a test
+  that no value passes (`generics/type-parameter-list-copy-into-concrete-param.vl`), a union of maps as the argument (T9.9,
+  `maps/map-twin-union-is-its-one-map.vl`), a list that is still empty
+  (`soundness/open-list-binding-to-generic-nested-list-param.vl`), and a lambda judged before the call decides
+  (`generics/lambda-to-generic-*-judged-at-another-call.vl`)
+- single ones: a list literal at `i8[] | u8[]` (`lists/list-literal-lands-on-the-storage-member-holding-its-literals.vl`),
+  a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), a string constant that a function
+  returns (`known/D18711`), and an argument that a lambda inside needs as an `i32`
+  (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
+
 **Documented examples.** 843 are right. 50 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
