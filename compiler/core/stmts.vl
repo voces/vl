@@ -157,10 +157,8 @@ import {
   forget,
   forgetWritten,
   hearDead,
-  heldNow,
   know,
   knowAll,
-  knowBoth,
   knownOf,
   looksAt,
   notesAlone,
@@ -173,6 +171,7 @@ import {
   turned,
   typedOut,
 } from "./nulls"
+import { backAt, forked, knowBoth, knowOnly, knownSince } from "./paths"
 import { unproved } from "./types"
 import {
   asOne,
@@ -213,9 +212,9 @@ import {
   typeAt,
 } from "./tops"
 import { asOwn, asTyped } from "./unions"
+import { Fact } from "./known"
 import {
   Binding,
-  Fact,
   Given,
   Loop,
   Run,
@@ -262,9 +261,11 @@ import {
   raisedTo,
   readOf,
   scoped,
+  seat,
   storeShared,
   toSlot,
   unbuilt,
+  unseat,
 } from "./values"
 import { nodeAt, nodeChildren, nodeTokOf, readBack, readFrom } from "./tree"
 import { workAt } from "../trap_site"
@@ -274,6 +275,7 @@ import { workAt } from "../trap_site"
 // The statements of a block that is not a top level. A name it declares means that variable in all of
 // it, so above the declaration a use is refused (S3.1). The last statement is walked by `last`.
 export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
+  if !(w.top && w.depth == 0) { notesAlone(w, nodes) }
   for s in nodes {
     const n = nodeAt(s)
     if n is FuncDecl && n.fnName != "" && !isOperator(n.fnName) {
@@ -281,7 +283,6 @@ export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
       continue
     }
     if !(n is LetDecl) { continue }
-    if !(w.top && w.depth == 0) { notesAlone(w, nodes, s) }
     if (w.latest[n.letName] ?? -1) >= w.block { continue }
     const lambda = lambdaOf(w, n)
     const b = if lambda < 0 { binding(n.letName, s, NEVER, -1, false, -1) } else { localFunction(w, n.letName, lambda) }
@@ -597,7 +598,9 @@ function bind(w: Walk, b: Binding) {
     b.text = null
     b.func = null
   }
+  unseat(w, had, at)
   w.names[at] = b
+  seat(w, b, at)
 }
 
 function isVariable(node: i32): boolean {
@@ -1024,8 +1027,8 @@ function statementArms(
   const live = w.live
   const unset = w.unset
   const full = w.full.length
-  const mark = w.known.length
-  const held = heldNow(w)
+  const mark = w.known.facts.length
+  const fork = forked(w)
   know(w, yes)
   const outer = openBody(w.b)
   if rulesOut(yes) {
@@ -1036,14 +1039,14 @@ function statementArms(
   }
   const a = closeBody(w.b, outer)
   while w.full.length > full { w.full.pop() }
-  const thenKnown = heldNow(w)
+  const thenKnown = knownSince(w, fork)
   forget(w, mark)
   const thenLive = w.live
   const thenUnset = w.unset
   w.live = live
   w.unset = unset
   // The other arm's writes did not run on this path.
-  knowAll(w, held)
+  backAt(w, fork)
   knowAll(w, no)
   w.b.at = []
   if rulesOut(no) {
@@ -1053,12 +1056,12 @@ function statementArms(
     armWhere(w, c, false, other)
   }
   const b = closeBody(w.b, outer)
-  const elseKnown = heldNow(w)
+  const elseKnown = knownSince(w, fork)
   forget(w, mark)
   // Past an arm that never ends, what the other one knows still holds.
-  if !thenLive { knowAll(w, elseKnown) }
-  else if !w.live { knowAll(w, thenKnown) }
-  else { knowBoth(w, thenKnown, elseKnown) }
+  if !thenLive { knowOnly(w, fork, elseKnown) }
+  else if !w.live { knowOnly(w, fork, thenKnown) }
+  else { knowBoth(w, fork, thenKnown, elseKnown) }
   stmt(w.b, sIf(c, a, b, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
@@ -1416,7 +1419,7 @@ function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
 // hold in it, and nothing that a turn shows holds after it.
 function turning(w: Walk, node: i32, walk: () => void) {
   const taken = forgetWritten(w, node)
-  const mark = w.known.length
+  const mark = w.known.facts.length
   walk()
   turned(w, node, taken)
   forget(w, mark)
@@ -1591,7 +1594,7 @@ function bindTurn(w: Walk, b: Binding, body: i32) {
 function ofTurn(w: Walk, b: Binding, body: i32): Binding {
   if isGone(b.ty)
     || !isAssigned(w, body, b.name)
-    || isDoneBefore(body, b.name) {
+    || isDoneBefore(w, body, b.name) {
     return b
   }
   const x = commonOf(
