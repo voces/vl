@@ -112,10 +112,8 @@ others only where the place takes the whole signature's result at those. The nam
 name of a text is. The place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }`
 does of `{ a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). A field that a
-bound asks for is found where `deliver` gives every value of the field to the asked type as it is (`generics.vl:fieldIn`),
-so no later write of the body is one that the record can't hold. A record written out in the call is built with the types that the bound names (`asBounds`, T4.5), where
-each argument can be made so (`madeAt`). `growth.vl` refuses types
-that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
+bound asks for is found where `deliver` gives every value of the field to the asked type as it is (`generics.vl:fieldIn`).
+A record written out in the call is built as the bound says where each argument can be (`asBounds`). `growth.vl` refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
 time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
 walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
 call that hands on a type written out asks for the same instance from everywhere and doesn't grow.
@@ -309,8 +307,7 @@ that with a build from nothing; `--again` takes all of them.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
-- A record written out is refused at a bound that asks for a wider number where another argument is a function that gives
-  a value with that record in it: `p({ f: 1 }, (t) => ({ q: t }))`.
+- `p({ f: 1 }, (t) => ({ q: t }))` is refused where `p` bounds the type of its first argument by `{ f: f64 }`.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - An exported function that nothing calls is refused where its body takes more than one of seven types
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
