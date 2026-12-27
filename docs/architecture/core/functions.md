@@ -313,7 +313,7 @@ Each of these is refused by name.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, as `() => T`.
-- A type parameter that only a parameter of a function in a returned record of a named type names, `g.f(false)`.
+- `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
 - The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
   all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
 - A lambda for `(x: A) => A | null`, or one that gives nothing or a lambda, where only its body says the type, and
