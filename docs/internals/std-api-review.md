@@ -77,7 +77,8 @@ reason, not the removal.
 - **Order-dependent calls.** If `b` is only valid after `a`, the types should say so where
   they can, and the header must where they cannot.
 - **Boolean parameters.** `f(path, true)` is unreadable at the call site. Prefer two
-  functions or a literal-union parameter (`"file" | "dir"`).
+  functions or a literal-union parameter (`"file" | "dir"`). One with a default is fine if it
+  reads well by its name and the docs show it so: `fromJson<T>(text, strict: true)`.
 - **Out-parameters and caller-owned buffers.** Sometimes right for zero-copy; usually a
   worse `T | E`. Demand the measurement that says the copy mattered.
 - **Silently lossy operations.** Truncation, replacement, rounding. Either the name says it

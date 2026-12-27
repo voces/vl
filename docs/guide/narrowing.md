@@ -273,7 +273,7 @@ function f(c: boolean): boolean {
   let x: i64 | boolean = 3
   if x is i64 {
     if c { x = true }
-    return x // refused: return: expected boolean, got i64 | boolean
+    return x // refused: return: expected boolean
   }
   return false
 }
