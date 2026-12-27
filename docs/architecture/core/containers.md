@@ -272,10 +272,11 @@ answer is known from how they were made.
   walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
   is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
   is not written asks for its instance (`tops.vl:typeOfFunction`).
-- `typeof` reads no value: `tops.vl:topValue` gives it what the name holds and logs no read, so the order of the start
-  doesn't rest on it. `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked
-  first. A ring through what a call gives is known only to the solver: the variable still has no type in the last round
-  (`tops.vl:typeOfValue`). `typeof f` in the body of `f`, where `f` has no written result, is refused as not built.
+- `typeof` reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it.
+  `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first, and
+  `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type. A ring that passes through
+  the signature of a function which a call, a body or an arm of `if` gives is accepted, against T11.4: `let a = (n: i32) => { return
+  (m: typeof a) => 1 }`. `typeof f` in the body of `f`, where `f` has no written result, is refused as not built.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
