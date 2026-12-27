@@ -6,7 +6,8 @@
 built (T9.11, T9.12), and so are bounds that list types (T9.13). What is not is under Gaps.
 
 **Invariant.** In an instance each type parameter is one type, exactly one of those that its bound lists where it lists
-any, and only the arm for that type is walked.
+any, and only the arm for that type is walked. No variable or result whose type is not written keeps a function that
+chooses by a type still open, but for one that a caller handed over.
 
 ## Interface
 
@@ -17,6 +18,7 @@ any, and only the arm for that type is walked.
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
 | the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
+| the functions kept with a type open, `Instance.keeps` | `compiler/core/open_values.vl:keepsOpen` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
 ## How it works
@@ -44,6 +46,22 @@ So a missing arm, or an operator that one of the types lacks, is a mistake of th
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
 it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e).
 
+**A function that chooses by a type, as a value,** needs that type from its place (T9.11g). The type of a value names the
+functions that it may be, so the type of a variable or a result says what it keeps, however the function got there. A
+walk notes those with a type open (`keepsOpen`). A written function type says the types, and so does a function in the
+same place that is written with its types. A function declared inside another, or a lambda that a `const` names, is a
+declaration and no kept value. Once all is walked, `refuseOpen` asks two things of each note:
+
+- *Does it choose?* `chooses` calls the function with nothing known of its open types and asks whether a choice that
+  this reaches rests on one. So a function that only hands its type on counts, and one that calls such a function at a
+  type of its own does not.
+- *Is it the instance's own?* A parameter may be handed one, since each call through it says the types (T9.6). So
+  `unhanded` walks the instance again with nothing known of the functions handed to it. What is still kept is its own.
+
+Something unknown may call the functions that it is given with anything, so a walk that meets such a call asks for them
+at types nothing is known of (`callAtNothing`). A mistake in a callback of a function that nothing calls is found
+that way too. Something unknown that passes a test for a type without parts is of that type (`nulls.vl:showPart`).
+
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
 **A walk over fields.** The body is walked once for each field of the type, in the order of their names, with the
@@ -63,6 +81,7 @@ write through a value of a type parameter that its function looks at is refused 
 - A body that is right only for the types that calls happen to give: every listed type is walked.
 - A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
   alone reads one list of the type names in force: parameters, `infer` names and walk names (`kind_forms.vl:Binder`).
+- A function whose code no type decides, kept by a holder or a way there that the check forgot: the type tells.
 - One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -77,7 +96,9 @@ refusal.
   gives is not found. The same holds for a mistake that takes three type parameters at certain types.
 - A list or a record written out that is the type argument itself, `f({ x: 1 })` with `T: { x: i64 } | string` or
   `f([1])` with `T: i64[] | string`, has the type that it has alone, and does not take a listed one.
-- A function that chooses by a type is accepted as a value where nothing says that type (T9.11g).
+- One place that holds both a function handed over and one of the instance's own, `[p, name]`, is accepted.
+- A function whose lambda hands an open parameter of its own on counts as choosing only where a call may give that
+  parameter an open type: `[1].map((v) => kind(v))` does not, though T9.11d counts it.
 - A function whose parameter has a default value is of no listed type (`export_slots.vl:writtenAs`).
 - The code after `if T is X` alone is walked for `X` too, also where that branch always leaves.
 - A literal given to a rest parameter, `...xs: T[]`, has the type that it has alone.
