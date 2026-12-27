@@ -132,12 +132,13 @@ union of both is refused, at any depth of lists, sets, maps and records. A decla
   have their place's type.
 - A part read from one of several records, lists or maps, and what a method gives for each of them. `exprs.vl:expr` asks
   of every such expression, but not of one that the expression around it only reads a part of: `v.ids.length` is
-  right where `v.ids` is an `Id[]` or a `string[]`. What a loop or a method takes out with no expression of its own is
+  right where `v.ids` is an `Id[]` or a `string[]`. A comparison and a `match` read the whole, so `v.ids == v.ids` is
+  refused, and so is a function's `self` (`calls.vl:callTo`). What a loop or a method takes out with no expression of its own is
   asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
 A generic is refused at the call that makes the union. A constant written out beside a `new` type is of that type
 (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
-(`besideNamed`).
+(`besideNamed`), and a decimal with a name, which has no literal type, is of its base.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
@@ -191,9 +192,11 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
-  and `is M` is then true for the literal. So is that of an `i32` that a test showed to be `4`.
-- New records meet two at a time, so `[{ k: "none" }, { k: id }, { k: either }]` is refused where `either` has both types
-  and the first two don't. So is a choice whose value nothing takes, as in a lambda for `(i32) => void`.
+  and `is M` is then true for the literal, and `== 4` asks for the `M`. So is that of an `i32` that a test showed to be `4`.
+- A constant inside a new record or list is of its base beside a `new` type: `[{ a: "none" }, { a: id }]` is refused, and
+  so are the results `{ ok: true, id }` and `{ ok: false, id: "" }`, unless a type is written.
+- Values meet two at a time, so `["a", none, id]` is refused where `none` names a constant, and `[none, id, "a"]` runs.
+- A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A test of a record type with a field of a `new` type also holds for a member that has the base there: `x is { id: Id }`
   where `x` may be a `{ t: "b", id: string }`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with

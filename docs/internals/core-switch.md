@@ -34,7 +34,6 @@ Any other case that expects a mistake and that the new core runs is right by the
 **Documented examples.** 843 are right. 51 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
