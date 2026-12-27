@@ -270,9 +270,12 @@ that with a build from nothing; `--again` takes all of them.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A method that a bound asks for is the caller's, and the body looks it up from its own module. A
-  call is refused as not built where the two differ (`generics.vl:foundIn`). A field of
-  the argument that holds a function meets the bound before any function in scope (`generics.vl:heldMethod`).
+- A bound's method is not built where the module of the generic function has another function that takes the
+  argument (`generics.vl:methodIn`), nor where the generic function is used as a value in a module that alone has
+  the method. A method that a caller lends is found by the type of the receiver, so the body may call it on any
+  value of that type, not only on a `T`.
+- A shared `let` with neither a type nor a value has the type of its first store as it is: a later store doesn't
+  make its number an `i64`.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
