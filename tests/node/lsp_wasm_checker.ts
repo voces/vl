@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { probing, newCoreLacks, NEW_CORE, byCore } from "./support/lsp.ts";
+import { probing, NEW_CORE, byCore } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP, ROOT } from "./support/vl.ts";
 import {
   loadWasmChecker,
@@ -83,7 +83,7 @@ test("wasm-checker: a type error carries a message and a non-empty range", { ski
 // DIAG-1 — a type mismatch carries where its declared type is defined, twice: as the message's
 // closing note line (CLI and editor read the same text) and as the payload the LSP turns into
 // related information.
-test("wasm-checker: a mismatch names where its declared type is defined", { skip: ignore, todo: newCoreLacks("the note of where a type is declared") }, async () => {
+test("wasm-checker: a mismatch names where its declared type is defined", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const src = 'type Dir = "n" | "s"\nfunction go(d: Dir): i32 { return 0 }\nprint(go("e"))\n';
   const errs = (await checker.check(src, "/tmp/x.vl", noSiblings)).filter((d) => d.severity === "error");
@@ -178,7 +178,7 @@ test("wasm-checker: `unknown type` carries the `did you mean` suffix", { skip: i
 // A mismatch whose value reads an un-annotated numeric literal names that
 // declaration and the annotation, on the same message the CLI prints. The control annotates the
 // declaration wrongly, so the mismatch stands and the note must not.
-test("wasm-checker: a defaulted numeric literal names its declaration", { skip: ignore, todo: newCoreLacks("the note of what a literal without an annotation defaulted to") }, async () => {
+test("wasm-checker: a defaulted numeric literal names its declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const msgs = async (src: string) =>
     (await checker.check(src, "/tmp/x.vl", noSiblings))
@@ -187,13 +187,16 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
   const body = "function mul32(a: f32, b: f32): f32 { return a * b }\n" +
     "const TABLE = [1.0, 0.0, 0.0, 1.0]\n" +
     "function f(): f32 { return mul32(TABLE[0], 1.0) }\nprint(f())\n" +
-    // Delivered whole at `f64[]` too, so no destination adopts `TABLE` (F2) and the call is refused.
-    "const keepT: f64[] = TABLE\nprint(keepT[0])\n";
+    // Delivered whole at `f64[]` too, so no destination adopts `TABLE` (F2) and the call is refused. The new core
+    // refuses it in any case, and gives no note where the list is needed as it is.
+    byCore("const keepT: f64[] = TABLE\nprint(keepT[0])\n", "");
   const hit = await msgs(body);
   const wantHit = [
     "argument 1: expected f32, got f64 — the conversion is lossy and must be made explicit with " +
-    "`as` (write `x as f32`) — `TABLE` on line 2 has no annotation, so its literal " +
-    "defaulted to `f64[]`; annotate it: `const TABLE: f32[] = …`",
+    "`as` (write `x as f32`) — " + byCore(
+      "`TABLE` on line 2 has no annotation, so its literal defaulted to `f64[]`; annotate it: `const TABLE: f32[] = …`",
+      "`TABLE` has no type, so its literals make it an `f64[]`: write `const TABLE: f32[] = …`",
+    ),
   ];
   if (JSON.stringify(hit) !== JSON.stringify(wantHit)) {
     throw new Error(
@@ -207,6 +210,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     "function g(a: f32): f32 { return a }\nfunction src(): f64 { return 3.0 }\n";
   const misses = [
     body.replace("const TABLE =", "const TABLE: f64[] ="),
+    ...byCore([], [`${body}const keepT: f64[] = TABLE\nprint(keepT[0])\n`]),
     g + "const T: f64[] = [1.0]\nconst V = T[0]\nprint(g(V))\n",
     // A non-literal element write or push: the suggested `f32[]` would refuse it.
     g + "const A = [1.0, 0.0]\nA[1] = src()\nprint(g(A[0]))\n",
@@ -214,11 +218,13 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     g + "let C = [1.0, 0.0]\nC[0] = src()\nprint(g(C[0]))\n",
     g + "const D = [1.0, 0.0]\nconst E = D\nE[0] = src()\nprint(g(D[0]))\n",
   ];
+  // The new core names the parameter where it knows no more.
+  const bare = (src: string) => LOSSY_F32 + byCore("", `; the parameter is \`a: ${/a: (\w+)/.exec(src)![1]}\``);
   for (const src of misses) {
     const miss = await msgs(src);
     if (
       JSON.stringify(miss) !==
-        JSON.stringify([LOSSY_F32])
+        JSON.stringify([bare(src)])
     ) {
       throw new Error(
         `want the bare mismatch for ${JSON.stringify(src)}, got ${
@@ -233,15 +239,18 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
   const scalars: [string, string[]][] = [
     [
       g + "let w = 1.5\nprint(g(w))\nw = src()\n",
-      [LOSSY_F32, conflict("w", 4, "f32", 5, "f64")],
+      byCore([LOSSY_F32, conflict("w", 4, "f32", 5, "f64")], [bare(g)]),
     ],
     [
       g + "let u = 1.5\nu += src()\nprint(g(u))\n",
-      [LOSSY_F32, conflict("u", 4, "f64", 5, "f32")],
+      byCore([LOSSY_F32, conflict("u", 4, "f64", 5, "f32")], [bare(g)]),
     ],
     // A literal `const` is its literal at the read, so the mismatch is the literal's own.
     ["function h(a: i32): i32 { return a }\nconst F = 2.5\nprint(h(F))\n", [
-      "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
+      byCore(
+        "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
+        "constant 2.5 is a float, so i32 cannot hold it; the parameter is `a: i32` — round it, `trunc(F) as! i32` with `trunc` from \"std:math\", or write a whole number",
+      ),
     ]],
   ];
   for (const [src, want] of scalars) {
@@ -255,7 +264,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     }
   }
   // An exported declaration in another module, read through an import alias: the note names the
-  // declaring file and keeps `export`.
+  // declaring file and keeps `export`. The new core notes only what its own module declares.
   const lib = "export const TABLE = [1.0, 2.0]\n";
   const read = (key: string) => key.endsWith("lib.vl") ? lib : undefined;
   const cross = (await checker.check(
@@ -265,8 +274,10 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
   )).filter((d) => d.severity === "error").map((d) => d.message);
   const wantCross = [
     "argument 1: expected f32, got f64 — the conversion is lossy and must be made explicit with " +
-    "`as` (write `x as f32`) — `TABLE` on line 1 of lib.vl has no annotation, so its " +
-    "literal defaulted to `f64[]`; annotate it: `export const TABLE: f32[] = …`",
+    "`as` (write `x as f32`)" + byCore(
+      " — `TABLE` on line 1 of lib.vl has no annotation, so its literal defaulted to `f64[]`; annotate it: `export const TABLE: f32[] = …`",
+      "; the parameter is `a: f32`",
+    ),
   ];
   if (JSON.stringify(cross) !== JSON.stringify(wantCross)) {
     throw new Error(
@@ -277,7 +288,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
 
 // A store the defaulted literal refuses names the declaration too. The
 // misses pin the note's ABSENCE, which a fixture's substring directive cannot.
-test("wasm-checker: a store into a defaulted literal names its declaration", { skip: ignore, todo: newCoreLacks("the note of what a literal without an annotation defaulted to") }, async () => {
+test("wasm-checker: a store into a defaulted literal names its declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const msgs = async (src: string) =>
     (await checker.check(src, "/tmp/x.vl", noSiblings))
@@ -295,8 +306,10 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
   const hits: [string, string][] = [
     [
       "function fl(): f32 { return 1.5 }\nconst r = { x: 0 }\nr.x += fl()\nprint(r.x)\n",
-      "operator '+' mixes i32 and f32 — field `x` of `r` on line 2 has no annotation, so its " +
-      "literal defaulted to `i32`; write it `x: 0 as f32`",
+      "operator '+' mixes i32 and f32 — field `x` of `r` " + byCore(
+        "on line 2 has no annotation, so its literal defaulted to `i32`; write it `x: 0 as f32`",
+        "has no type, so its literal is an `i32`: write `x: 0 as f32`",
+      ),
     ],
   ];
   for (const [src, want] of hits) {
@@ -325,12 +338,12 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
     [
       "function big(): i64 { return 5000000000 }\nconst t = 0\n" +
       "function run() { const s = 0; s += big(); t = big() }\nrun()\n",
-      [
+      byCore([
         "cannot reassign `const` s",
         "`s`: expected i32, got i64" + LOSSY_I32,
         "cannot reassign `const` t",
         "`t`: expected i32, got i64" + LOSSY_I32,
-      ],
+      ], ["cannot reassign `const` s", "cannot reassign `const` t"]),
     ],
   ];
   for (const [src, want] of misses) {
@@ -348,7 +361,7 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
 // The refused value reads the literal binding as a first argument, an
 // operand, or inside a record or list literal. The misses pin the note's ABSENCE when another read
 // wants the literal's own type: the suggestion would refuse that read.
-test("wasm-checker: a defaulted literal read inside a value names its declaration", { skip: ignore, todo: newCoreLacks("the note of what a literal without an annotation defaulted to") }, async () => {
+test("wasm-checker: a defaulted literal read inside a value names its declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const msgs = async (src: string) =>
     (await checker.check(src, "/tmp/x.vl", noSiblings))
@@ -397,7 +410,10 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
     g + "const b = 1.5\nlet w = 0\nw = b\nprint(gi(w))\n",
   );
   const wantStore = [
-    "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
+    byCore(
+      "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
+      "constant 1.5 is a float, so i32 cannot hold it — `w` is an integer (from `0`); write `let w = 0.0` to make it a float",
+    ),
   ];
   if (JSON.stringify(store) !== JSON.stringify(wantStore)) {
     throw new Error(
@@ -409,7 +425,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
 // A function value whose un-annotated return defaulted from the numeric
 // literals it returns names the function and the return annotation. The misses pin the note's
 // ABSENCE when no single annotation fixes every use.
-test("wasm-checker: a function value's defaulted literal return names the function", { skip: ignore, todo: newCoreLacks("the note of what a literal without an annotation defaulted to") }, async () => {
+test("wasm-checker: a function value's defaulted literal return names the function", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const msgs = async (src: string) =>
     (await checker.check(src, "/tmp/x.vl", noSiblings))
@@ -423,30 +439,36 @@ test("wasm-checker: a function value's defaulted literal return names the functi
   const hits: [string, string][] = [
     [
       g + "function never(x: i64) { return -1 }\nprint(ap(never))\n",
-      mis +
-      " — `never` returns the literal `-1` on line 4, so its return defaulted to `i32`; " +
-      "annotate it: `function never(x: i64): f32 { … }`",
+      mis + byCore(
+        " — `never` returns the literal `-1` on line 4, so its return defaulted to `i32`; annotate it: ",
+        " — `never` has no result type, so its literal `-1` gives it one: write ",
+      ) + "`function never(x: i64): f32 { … }`",
     ],
     [
       g + "const k = (x: i64) => -1\nprint(ap(k))\n",
-      mis +
-      " — `k` returns the literal `-1` on line 4, so its return defaulted to `i32`; " +
-      "annotate it: `const k = (x: i64): f32 => -1`",
+      mis + byCore(
+        " — `k` returns the literal `-1` on line 4, so its return defaulted to `i32`; annotate it: `const k = (x: i64): f32 => -1`",
+        " — `k` has no result type, so its literal `-1` gives it one: write `const k = (x: i64): f32 => …`",
+      ),
     ],
-    // A tree of literals is its constant, so it is named by its value.
+    // A tree of literals is its constant, so it is named by its value. The new core notes one literal alone.
     [
       g + "function m(x: i64) { return 2 * 3 }\nprint(ap(m))\n",
-      mis +
-      " — `m` returns the literal `6` on line 4, so its return defaulted to `i32`; " +
-      "annotate it: `function m(x: i64): f32 { … }`",
+      mis + byCore(
+        " — `m` returns the literal `6` on line 4, so its return defaulted to `i32`; " +
+          "annotate it: `function m(x: i64): f32 { … }`",
+        "",
+      ),
     ],
-    // A call whose result still fits the annotated return keeps the note.
+    // A call whose result still fits the annotated return keeps the note. The new core gives none beside another use.
     [
       g +
       "function c(x: i64) { return 5 }\nprint(ap(c))\nprint(c(2))\nc(3)\nconst y: f64 = c(4)\nprint(y)\n",
-      mis +
-      " — `c` returns the literal `5` on line 4, so its return defaulted to `i32`; " +
-      "annotate it: `function c(x: i64): f32 { … }`",
+      mis + byCore(
+        " — `c` returns the literal `5` on line 4, so its return defaulted to `i32`; " +
+          "annotate it: `function c(x: i64): f32 { … }`",
+        "",
+      ),
     ],
   ];
   for (const [src, want] of hits) {
@@ -910,7 +932,7 @@ test("wasm-symbols: an un-annotated param hovers as everything its body demands"
 });
 
 // The use in `v.bar` (line 2, col 9), where no call comes by.
-test("wasm-symbols: an un-annotated param has a type where no call reaches it", { skip: ignore, todo: newCoreLacks("a type for names in a branch that never runs") }, async () => {
+test("wasm-symbols: an un-annotated param has a type where no call reaches it", { skip: ignore }, async () => {
   const type = await loadWasmChecker(SEED, log)!.hoverTypeAt(GUARDED_SRC, "/tmp/x.vl", noSiblings, 2, 9);
   const want = byCore("{foo: string} | {bar: A}", "never");
   if (type !== want) throw new Error(`want ${want}, got ${type}`);
@@ -926,7 +948,7 @@ const DEAD_ARM_SRC = "function take(p: i32) {\n" +
   "}\n" +
   "take(4)\n";
 
-test("wasm-symbols: hover in a covering test's dead arm shows never", { skip: ignore, todo: newCoreLacks("a type for names in a branch that never runs") }, async () => {
+test("wasm-symbols: hover in a covering test's dead arm shows never", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // Line 4 `    print(p)` — the `p` at col 10 sits in the `else` that `p is i32` leaves dead.
   const dead = await checker.hoverTypeAt(

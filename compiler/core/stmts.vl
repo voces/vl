@@ -5,7 +5,6 @@ import { readied } from "./late"
 import { findIndex } from "std:array"
 import { max } from "std:math"
 import { leaveBare, leaveWith } from "./loop_values"
-import { join } from "std:str"
 import {
   functionsIn,
   holdsFunc,
@@ -25,7 +24,7 @@ import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
-import { Made, eitherMade, madeAt, namedMade, partsStay } from "./made"
+import { Made, eitherMade, goesTo, madeAt, namedMade, partsStay } from "./made"
 import { adopted, apartHere, forgetFed, given, isOpen, keptBy, ownerOf } from "./opens"
 import {
   ArrayLit,
@@ -131,6 +130,7 @@ import {
   takesConstant,
 } from "./exprs"
 import { readsCall } from "./unused"
+import { keepsOpen } from "./open_values"
 import { namesOne } from "./annotations"
 import { isAssigned } from "./free_names"
 import {
@@ -157,6 +157,7 @@ import {
   endsOf,
   forget,
   forgetWritten,
+  hearDead,
   heldNow,
   know,
   knowAll,
@@ -586,6 +587,7 @@ export function statement(w: Walk, node: i32) {
 
 function bind(w: Walk, b: Binding) {
   hearName(w, b)
+  keepsOpen(w, b)
   const at = w.latest[b.name] ?? -1
   if at < w.block { return bringIn(w, b) }
   const had = w.names[at]
@@ -991,7 +993,11 @@ function ifStatement(w: Walk, n: IfStmt, node: i32) {
   const c = condition(w, n.ifCond, "if")
   const yes = shownBy(w, n.ifCond, true)
   const no = shownBy(w, n.ifCond, false)
-  if rulesOut(no) { w.whole.add(node) }
+  if rulesOut(no) {
+    w.whole.add(node)
+    hearDead(w, n.ifElse, no)
+  }
+  if rulesOut(yes) { hearDead(w, n.ifThen, yes) }
   findsArms(w, n)
   findsChain(w, node)
   statementArms(
@@ -1180,23 +1186,11 @@ function localType(w: Walk, t: i32, node: i32) {
   fault(w, node, { q: "local type", on, name: d.fnName })
 }
 
-// Whether `v` is a new record with fields that nothing the function gave so far has. A type that leaves them out may
-// be all that the rounds know yet, so the result is asked anew with the type that `v` has by itself.
-function isFirst(w: Walk, v: Value): boolean {
-  if v.made == null { return false }
-  const n = kindOf(w.ts, ownOf(w.ts, v.ty))
-  if n.form != "record" { return false }
-  const names = n.names.join(" ")
-  if w.i.shapes.has(names) { return false }
-  w.i.shapes.add(names)
-  return true
-}
-
 // Whether `m`, a `have` so far, can be made at a place of type `known`, the result of the function at hand. The parts
 // of a result that holds itself have to go there as they are, or it rises again.
 function fitsNew(w: Walk, m: Made, have: i32, known: i32): boolean {
-  const to = madeAt(w.ts, exactly(w, m), have, known)
-  return to >= 0 && (!w.i.tied || partsStay(w.ts, m, to))
+  const now = exactly(w, m)
+  return goesTo(w.ts, now, have, known) && (!w.i.tied || partsStay(w.ts, m, madeAt(w.ts, now, have, known)))
 }
 
 // Has the function at hand give `v`, the value of `arg`, or nothing where `arg` is -1.
@@ -1213,7 +1207,6 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
   const own = known == NEVER
     || known == VOID
     || v.ty == VOID
-    || isFirst(w, v)
     || outgrown
     || !takesConstant(w, known, v)
     && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, false).how == "refused"
@@ -1514,6 +1507,7 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   eachTurn(w, () => {
     tested(w, n.whileCond)
     if rulesOut(shown) {
+      hearDead(w, n.whileBody, shown)
       ruledOut(w, shown, () => { bodyOf(w, n.whileBody) })
     } else {
       body = bodyOf(w, n.whileBody)
@@ -2139,6 +2133,7 @@ function walkRounds(run: Run, i: Instance) {
     i.faults = endless(w.faults)
     i.said = w.said
     i.drops = w.drops
+    i.keeps = w.keeps
     i.calls = w.calls
     noteCalls(run, i)
     i.wrong = w.faults.length > 0

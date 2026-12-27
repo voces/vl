@@ -13,13 +13,14 @@ import {
 } from "../ast"
 import { LintRow } from "../lint"
 import { Outline } from "../lexer"
+import { some } from "std:array"
 import { startsWith } from "std:str"
 import { Code, newCode } from "./code"
 import { OImm, OStr, Opnd } from "../ir"
 import { Fault, Said } from "./asked"
 import { Tree } from "./consts"
 import { Names, Reading, newReading } from "./annotations"
-import { NEVER, Types, VOID, typeAt } from "./table"
+import { NEVER, Types, UNKNOWN, VOID, typeAt } from "./table"
 import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
@@ -31,12 +32,12 @@ export type Wrong = {
   node: i32,
   tok: i32,
   text: string,
-  // What the sentence says to write, where a command can.
+  // What goes with the sentence.
   fix: Repair | null,
 }
 
-// How a mistake is put right (repairs.vl): the code of its diagnostic, which stands at token `tok` where that is not
-// -1, and its fields, each a key and a text.
+// The code of a mistake's diagnostic, which stands at token `tok` where that is not -1, and its fields, each a key
+// and a text: how it is put right (repairs.vl), the code "" for no such, and where the type is declared.
 export type Repair = { code: string, tok: i32, fields: string[][] }
 
 // A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
@@ -225,8 +226,6 @@ export type Instance = {
   begun: boolean,
   // The open parts that have a type out of a result which may still rise (`opens.vl:forgetFed`).
   fed: OpenType[],
-  // The fields of each new record that the body was seen to give, as text.
-  shapes: Set<string>,
   uses: Use[],
   // The type of a new list or record that each call gets (`Made`), or that a `const` which functions
   // share begins with, or -1.
@@ -278,6 +277,8 @@ export type Instance = {
   faults: Fault[],
   said: Said[],
   drops: Drop[],
+  // The functions with a type left open that its variables keep with no type written (T9.11g).
+  keeps: Kept[],
   // The names of the functions inside it that its walks made values of.
   makes: string[],
   // Whether something is wrong in it or in what it calls, as far as its walk knew.
@@ -298,6 +299,9 @@ export type Instance = {
 // Statement `node`, a call whose result is dropped: its statements of code, from the first up to, and
 // without, the last, and the first variable that they make.
 export type Drop = { node: i32, from: i32, to: i32, vars: i32 }
+
+// What is kept at `node` is, or holds, known function `func`.
+export type Kept = { node: i32, func: i32 }
 
 export type Standing = { known: i32, func: i32 }
 
@@ -674,6 +678,9 @@ export type Instances = {
   asks: Map<string, Ask>,
   // How many instances the run has let go of.
   lost: i32,
+  // Whether the walks only ask what a function would do at types nothing is known of (open_values.vl): nothing that
+  // is wrong in them is told, and no other walk shares their instances of such types.
+  probes: boolean,
 }
 
 export type Twins = { all: Instance[] }
@@ -686,6 +693,7 @@ export function noInstances(): Instances {
     walked: 0,
     asks: Map(),
     lost: 0,
+    probes: false,
   }
 }
 
@@ -923,7 +931,6 @@ export function newInstance(
     was: [],
     begun: false,
     fed: [],
-    shapes: Set(),
     uses: params.map((_p): Use => ({ first: -1, wide: false })),
     gives: -1,
     isMaker: false,
@@ -943,6 +950,7 @@ export function newInstance(
     order: [],
     moved: false,
     drops: [],
+    keeps: [],
     makes: [],
     steps: [],
     code: newCode(NEVER),
@@ -994,6 +1002,9 @@ export function instanceOf(
   const known = shown ?? []
   for s in known { key = key + shownKey(ts, s) }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
+  if all.probes && params.concat(args).some((t) => hasPart(ts, t, [UNKNOWN])) {
+    key = key + "?"
+  }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
   const to = if asked >= 0 { asked } else { result }
