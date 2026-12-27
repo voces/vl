@@ -145,6 +145,12 @@ export function eitherExact(
 
 // The type that stands for both `a` and `b`, or -1. `tied` says that they are of a result that holds itself.
 export function eitherType(ts: Types, a: i32, b: i32, tied: boolean = false): i32 {
+  return eitherIn(ts, a, b, tied, [])
+}
+
+// The same for the parts of the types `around`, by pairs. Two types that hold themselves come round to one of those,
+// and so have no type of their own.
+function eitherIn(ts: Types, a: i32, b: i32, tied: boolean, around: i32[]): i32 {
   if a == b || same(ts, a, b) { return a }
   const text = literalBase(ts, shapeOf(ts, a))
   if isText(ts, a, text) || isText(ts, b, text) {
@@ -158,8 +164,13 @@ export function eitherType(ts: Types, a: i32, b: i32, tied: boolean = false): i3
   if x.form == "numeral" { return numeralBeside(x, shapeOf(ts, b)) }
   if y.form == "numeral" { return numeralBeside(y, shapeOf(ts, a)) }
   if x.form != y.form { return -1 }
+  const here = [shapeOf(ts, a), shapeOf(ts, b)]
+  for i in 0 until around.length step 2 {
+    if around[i] == here[0] && around[i + 1] == here[1] { return -1 }
+  }
+  const inside = around.concat(here)
   if isContainer(x) {
-    const parts = x.kids.mapIndexed((k, i) => eitherType(ts, k, y.kids[i], tied))
+    const parts = x.kids.mapIndexed((k, i) => eitherIn(ts, k, y.kids[i], tied, inside))
     return if parts.some((k) => k < 0) { -1 } else { holding(ts, x, parts) }
   }
   if x.form != "record" || x.name != "" || x.names.length != y.names.length {
@@ -169,7 +180,7 @@ export function eitherType(ts: Types, a: i32, b: i32, tied: boolean = false): i3
   for name, i in x.names {
     const at = y.names.indexOf(name)
     kids.push(
-      if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at], if tied { [] } else { x.names }) },
+      if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at], x.names, tied, inside) },
     )
   }
   if kids.some((k) => k < 0) { return -1 }
@@ -199,10 +210,9 @@ export function withElement(ts: Types, t: i32, e: i32): i32 {
 
 // The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A record of the fields
 // `names` in it is no such field: a function that calls itself would nest one more in it with each walk. One whose
-// result holds itself has no such names, as it nests no more.
-function fieldOf(ts: Types, a: i32, b: i32, names: string[]): i32 {
-  const tied = names.length == 0
-  const t = eitherType(ts, a, b, tied)
+// result holds itself (`tied`) nests no more.
+function fieldOf(ts: Types, a: i32, b: i32, names: string[], tied: boolean, around: i32[]): i32 {
+  const t = eitherIn(ts, a, b, tied, around)
   if t >= 0 { return t }
   const both = [madeAlone(ts, a), madeAlone(ts, b)]
   if !tied && both.some((k) => nests(ts, k, [names])) { return -1 }
