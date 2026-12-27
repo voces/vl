@@ -91,8 +91,9 @@ export type Put = { slot: i32, own: i32, trace: Trace }
 // times 4 with `howOf` its trace, its own type, and its place. `seen` is null once nothing is added.
 export type Puts = { module: string, rows: i32[], seen: Seen | null }
 
-// The puts of a log, and what a value and a slot had logged, each by its type, and for -1 what a test did.
-type Seen = { puts: Set<i64>, asked: Set<i64> }
+// The puts of a log, and its number in `Types.askedBy`, which says what a value and a slot had logged, each by
+// its type, and for -1 what a test did. Another log may ask in between, and then the same puts are found again.
+type Seen = { puts: Set<i64>, no: i32 }
 
 export function newPuts(module: string): Puts {
   return { module, rows: [], seen: null }
@@ -107,10 +108,21 @@ export function donePuts(log: Puts): Puts {
   }
 }
 
-function seenIn(log: Puts): Seen {
-  const s: Seen = log.seen ?? { puts: Set(), asked: Set() }
+function seenIn(ts: Types, log: Puts): Seen {
+  const had = log.seen
+  if had != null { return had }
+  ts.logs += 1
+  const s: Seen = { puts: Set(), no: ts.logs }
   log.seen = s
   return s
+}
+
+// Whether `log` has asked for `all` before, which it has from now on.
+function hasAsked(ts: Types, log: Puts, all: i64): boolean {
+  const { no } = seenIn(ts, log)
+  if ts.askedBy[all] == no { return true }
+  ts.askedBy[all] = no
+  return false
 }
 
 // Whether `t` has a value kept (1) or its parts (2). At a put both are where it is.
@@ -119,19 +131,39 @@ function howOf(t: Trace): i32 {
     + (if t.parts != null { 2 } else { 0 })
 }
 
-// The put in the rows of `log` from `k` on.
-function putAt(log: Puts, k: i32): Put {
-  const how = log.rows[k] & 3
-  const place: Place = { module: log.module, at: log.rows[k + 2] }
-  return {
-    slot: log.rows[k] >> 2,
-    own: log.rows[k + 1],
-    trace: {
-      place,
-      kept: if (how & 1) != 0 { place } else { null },
-      parts: if (how & 2) != 0 { place } else { null },
-    },
+// The puts of all `logs`, each once, from the first place that has it.
+function putsIn(logs: Puts[]): Put[] {
+  const out: Put[] = []
+  const at: Map<i64, i32> = Map()
+  for log in logs {
+    for k in 0 until log.rows.length step 3 {
+      const key = pairKey(log.rows[k], log.rows[k + 1])
+      const had = at[key]
+      if had != null {
+        const p = out[had].trace.place
+        if log.module > p.module
+          || log.module == p.module && log.rows[k + 2] >= p.at {
+          continue
+        }
+      }
+      const how = log.rows[k] & 3
+      const place: Place = { module: log.module, at: log.rows[k + 2] }
+      const kept = if (how & 1) != 0 { place } else { null }
+      const parts = if (how & 2) != 0 { place } else { null }
+      const put: Put = {
+        slot: log.rows[k] >> 2,
+        own: log.rows[k + 1],
+        trace: { place, kept, parts },
+      }
+      if had == null {
+        at[key] = out.length
+        out.push(put)
+      } else {
+        out[had] = put
+      }
+    }
   }
+  return out
 }
 
 // Logs that a value of type `value` goes into a slot written at `slot`, also by a cast.
@@ -164,9 +196,7 @@ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
 // another type there.
 export function testedAs(ts: Types, log: Puts, view: i32, at: i32) {
   const all = pairKey(-1, view)
-  const { asked } = seenIn(log)
-  if asked.has(all) { return }
-  asked.add(all)
+  if hasAsked(ts, log, all) { return }
   const place: Place = { module: log.module, at }
   for m in membersOf(ts, view) {
     for k in readAt(ts, m) {
@@ -197,9 +227,8 @@ function unnamedIn(ts: Types, a: i32, k: i32): i32 {
 function logPuts(ts: Types, log: Puts, value: i32, slot: i32, trace: Trace) {
   const how = howOf(trace)
   const all = pairKey(slot * 4 + how, value)
-  const seen = seenIn(log)
-  if seen.asked.has(all) { return }
-  seen.asked.add(all)
+  if hasAsked(ts, log, all) { return }
+  const seen = seenIn(ts, log)
   for p in pairsOf(ts, value, slotType(ts, slot)) {
     // Not even the layout is looked at where a test makes a value a nominal type.
     const head = p.slot * 4 + (if p.byTest { how | 1 } else { how })
@@ -442,7 +471,8 @@ function closed(
   const puts: Map<i64, Put> = Map()
   // The pairs that no slot can hold.
   const never: Map<i64, boolean> = Map()
-  const todo = eachOnce(logs)
+  const todo: Put[] = []
+  for p in putsIn(logs) { todo.push(p) }
   while todo.length > 0 {
     const p = todo.pop()
     const pair = pairKey(p.slot, p.own)
@@ -454,8 +484,8 @@ function closed(
         continue
       }
     }
+    if had != null && !comesBefore(p.trace, had.trace) { continue }
     const trace = if had == null { p.trace } else { earlier(had.trace, p.trace) }
-    if had != null && sameTrace(trace, had.trace) { continue }
     const now: Put = { slot: p.slot, own: p.own, trace }
     puts[pair] = now
     const n = typeAt(ts, p.own)
@@ -495,30 +525,6 @@ function closed(
   return out
 }
 
-// The puts of `logs`, one for each pair of a slot and a type, where the last of the pair stands and from the first
-// place of all.
-function eachOnce(logs: Puts[]): Put[] {
-  const met: Map<i64, Put> = Map()
-  for n in logs.length - 1 to 0 step -1 {
-    const log = logs[n]
-    for k in log.rows.length - 3 to 0 step -3 {
-      const pair = pairKey(log.rows[k] >> 2, log.rows[k + 1])
-      const how = log.rows[k] & 3
-      const at = log.rows[k + 2]
-      const had = met[pair]
-      if had != null
-        && !isBefore(log.module, at, had.trace.place)
-        && ((how & 1) == 0 || !isFirst(log.module, at, had.trace.kept))
-        && ((how & 2) == 0 || !isFirst(log.module, at, had.trace.parts)) {
-        continue
-      }
-      const p = putAt(log, k)
-      met[pair] = if had == null { p } else { { slot: p.slot, own: p.own, trace: earlier(had.trace, p.trace) } }
-    }
-  }
-  return met.values().reversed()
-}
-
 function addTo(m: Map<i32, i64[]>, at: i32, pair: i64) {
   const l = m[at] ?? []
   l.push(pair)
@@ -527,15 +533,7 @@ function addTo(m: Map<i32, i64[]>, at: i32, pair: i64) {
 
 // Whether place `a` comes before `b`, whatever order the modules are read in.
 function before(a: Place, b: Place): boolean {
-  return isBefore(a.module, a.at, b)
-}
-
-function isBefore(module: string, at: i32, b: Place): boolean {
-  return if module == b.module { at < b.at } else { module < b.module }
-}
-
-function isFirst(module: string, at: i32, b: Place | null): boolean {
-  return b == null || isBefore(module, at, b)
+  return a.module < b.module || a.module == b.module && a.at < b.at
 }
 
 function first(a: Place | null, b: Place | null): Place | null {
@@ -551,8 +549,15 @@ function earlier(a: Trace, b: Trace): Trace {
   }
 }
 
-function sameTrace(a: Trace, b: Trace): boolean {
-  return a.place == b.place && a.kept == b.kept && a.parts == b.parts
+// Whether `earlier(b, a)` is another than `b`.
+function comesBefore(a: Trace, b: Trace): boolean {
+  return before(a.place, b.place)
+    || isFirst(a.kept, b.kept)
+    || isFirst(a.parts, b.parts)
+}
+
+function isFirst(a: Place | null, b: Place | null): boolean {
+  return a != null && (b == null || before(a, b))
 }
 
 // A value of type `own`, put in a slot at `place`, where slot values go on by `to`.

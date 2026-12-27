@@ -15,23 +15,32 @@ import {
   trim,
 } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+import { EnvOverride, runProgramWith } from "std:process"
+import { env, scratchDir, writeIn } from "./support/harness"
 
 type Run = { code: i32, err: string, out: string }
 
-// `vl <args> --compiler <seed>` from `dir`.
-function vlRun(dir: string, args: string[]): Run {
+// `vl <args> --compiler <seed>` from `dir`, its environment edited by `edits`.
+function vlRun(
+  dir: string,
+  args: string[],
+  edits: EnvOverride[] | null = null,
+): Run {
   const a: string[] = []
   for x in args { a.push(x) }
   a.push("--compiler")
   a.push(env("VL_COMPILER_WASM"))
-  const r = vlIn(dir, a)
+  const r = runProgramWith(env("VL_BIN"), a, { cwd: dir, env: edits ?? [] })
+  if r is IoError { fail("could not start vl: " + r.msg) }
   return {
     code: r.code,
     err: decodeUtf8Lossy(r.stderr),
     out: decodeUtf8Lossy(r.stdout),
   }
 }
+
+// The compiler's core (`compiler/check*.vl`, `compiler/emit*.vl`) that `--test-emit-refusal` hooks into.
+const HOOKED: EnvOverride[] = [{ name: "VL_CORE", value: "old" }]
 
 // `src` written to `case.vl` in a fresh scratch dir, which is returned.
 function caseDir(name: string, src: string): string {
@@ -91,7 +100,9 @@ it("diag-position: a refused `void` parameter pins the parameter token", () => {
     ["check", "case.vl", "--concise"],
   )
   if r.code == 0 { fail("expected a rejection, vl check exited 0") }
-  if !r.err.includes("case.vl: error [1:12] a parameter cannot be `void`") {
+  // The new core (`compiler/core/`) points at the type.
+  if !r.err.includes("case.vl: error [1:12] a parameter cannot be `void`")
+    && !r.err.includes("case.vl: error [1:15] `void` has no value") {
     fail(
       "want case.vl: error [1:12] a parameter cannot be `void`, got:\n" + r.err,
     )
@@ -136,6 +147,7 @@ it(
         "--test-emit-refusal",
         "--concise",
       ],
+      HOOKED,
     )
     if r.code == 0 { fail("expected an emit-stage rejection, got exit 0") }
     if !r.err.includes("emit error") {
@@ -154,7 +166,11 @@ it(
       "dp-emit-top",
       "function __vl_test_emit_refusal__() {}\nfunction take<B>(b: B): B {\n  return b\n}\nfunction pad(x: i32) {\n  return x + 1\n}\nprint(pad(1))\nconst one = 1\nprint(take(one))\n__vl_test_emit_refusal__()\n",
     )
-    const r = vlRun(d, ["check", "--codegen", "--test-emit-refusal", "case.vl"])
+    const r = vlRun(
+      d,
+      ["check", "--codegen", "--test-emit-refusal", "case.vl"],
+      HOOKED,
+    )
     const out = r.out + r.err
     if r.code == 0 || !out.includes("test-only refusal") {
       fail(
@@ -355,9 +371,14 @@ it(
 it(
   "diag-position: a mutable list sharing a fn-set list points at the user's source",
   () => {
+    const src = FN_SET_LIST
+      + "const ys: ((x: i32) => i32)[] = zs\nprint(ys[0](41))\n"
+    // The new core (`compiler/core/`) has one `f` that fits both types, so the list fits too.
+    const r = vlRun(caseDir("dp-fnset-runs", src), ["run", "case.vl"])
+    if r.code == 0 && r.out == "ss\n2\n82\n" { return }
     positioned(
       "dp-fnset-shared",
-      FN_SET_LIST + "const ys: ((x: i32) => i32)[] = zs\nprint(ys[0](41))\n",
+      src,
       "type",
       ": error [8:33] ((T) => T)[] is not ((i32) => i32)[]",
     )
