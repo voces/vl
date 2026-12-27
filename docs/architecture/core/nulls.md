@@ -287,7 +287,7 @@ print, or their refusal.
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
 - `??`, `is null` and a `null` pattern don't see the null inside a nominal type: for a `z` of `new (i32 | null)` that is
-  null, `z == null` is true and `z is null` is false.
+  null, `z == null` is true and `z is null` is false. `===` is refused on such a type, also where the rest is a record.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a

@@ -239,11 +239,12 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed
   `{ k: N, j: i32 }` passes the test for each.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`,
-  `(M | string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }` and the like for maps. A
+  `(M | string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`,
+  `{ a: M, b: 4 } | { a: i32, b: i32 }` and the like for maps. A
   value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes it.
   `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
-  and `is M` is then true for the literal, and `== 4` is false. The same holds for an `i32` that a test showed to be `4`,
+  and `is M` is then true for the literal, and `== 4` is false. So it is in a part: `{ k: M } | { k: 4 }`. The same holds for an `i32` that a test showed to be `4`,
   but a new variable, field or element that begins as one of the two is refused (`asTyped`).
 - A type parameter that is both is refused also where the function never looks at the value, as `run<T>(f: () => T)`
   that drops it. `() => void` takes both functions.
