@@ -175,14 +175,18 @@ by `storedAt`), so it ends what is known at that key of that list alone and no c
 at that key of another list ends nothing of it. A store at a key that is not written, and a call of something
 unknown, end what is known of its elements as of any list's.
 
-A write to a field ends what is known of every field of that name, but for a fact about the field itself that
-says no more than the written type of the value (`wroteField` notes it on the write's row, `End.gave`, and `gaveWithin` follows the rows of the name back to the
-test by `End.prev`):
-whichever record the write went to, each field of that name holds either what it held or that value. So
-`q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A member of the fact's type that a test looked
+A write to a field, an element or an entry says on its row the written type of the value that it put (`End.gave`,
+by `puts` alone, for `wroteField`, `storedAt` and `storedKey`), and `givenSince` follows the rows of a name back to the
+test by `End.prev`. Whichever record, list or map the write went to, each place of that name holds either what it held or that
+value. So a fact stands past writes of what it says already (`gaveWithin`): `q.f = { r: 5 }` leaves `p.f` not null,
+and `n["k"] = 5` leaves `m["k"]` there. Past any other such write the part reads as the join of what the fact says and of
+what each write put (`widened`): with `f: i32 | string | null` and `p.f is i32`, `q.f = "s"` leaves `p.f` an
+`i32 | string`. The join is taken only where it is narrower than what the part could hold when the fact began (`Fact.said`,
+from `saidOf`; an entry of a map may be missing, so its type has null), and where the part can hold every type in it. A call, a store of more than one
+statement, and a write to a place above the part put nothing that a row names, so they end the fact. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
-steps are its place's (`Fact.hops`), and the field's name must be on its way once: with `p.next.next`, or a
+steps are its place's (`Fact.hops`), and the written name must be the place's own and on its way once (`isPlaceOf`): with `p.next.next`, or a
 test that looked at a field of that name inside, a write of `next` may be one above or below the field.
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
@@ -225,8 +229,8 @@ field may change before the call.
   written key of a list under the key's own name, and `storedKey` one of a map. A step of the walk over a map only reads, and
   `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
   (`storedSoFar`, `storedNone`).
-- Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a field write put
-  (`wroteField`), read by `gaveWithin` for `stands` and by `lapsedAt` for the words of a refusal.
+- Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a write put
+  (`puts`), read by `gaveWithin` for `stands`, by `putSince` for `widened`, and by `lapsedAt` for the words of a refusal.
 - Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
   `readKnown` and for a part (`asKnown`) and from `unions.vl:typedAmong` for a choice between such reads (`exprs.vl:chosen`), read by `casts.vl:castOf` for a cast to a number and by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
   `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
@@ -264,8 +268,8 @@ print, or their refusal.
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
-  `{ a: { f: 4 } }`. A write to an element says nothing of the type that it wrote: `ys[0] = 5` ends what is
-  known of `xs[0]` in another list that may be the same one.
+  `{ a: { f: 4 } }`. A store of what the tested list or map can't hold ends the fact, though it went to another: past
+  `xs[0] = "s"` on an `(f64 | string)[]`, `m[0]` of a `Map<i32, f64>` may be null again.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
   an unknown function that does write the part. Inside a function made under a test, the
