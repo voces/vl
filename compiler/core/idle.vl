@@ -1,0 +1,80 @@
+// The walk of a function that chooses by a type parameter where nothing calls it (T9.11g). The type is open there,
+// so any arm may be the one that runs: each is walked, and what is wrong in one whatever the type is gets told. A
+// value of the open type, or what an arm makes of one, takes part in no question.
+
+import { IfStmt, MatchExpr, SHAPE_MATCH, SHAPE_TEST, shapeSubjAt, shapeTyAt } from "../ast"
+import { mapIndexed } from "std:array"
+import { closeBody, joinVar, openBody, stmt } from "./code"
+import { ovOf, sIf } from "../ir"
+import { Taken, typeTestAt, within } from "./kinds"
+import { Fact, Walk } from "./values"
+import { forget, heldNow, knowAll, knowBoth } from "./nulls"
+import { BOOL, UNKNOWN } from "./table"
+import { shapeInferRows, shapeRowOf } from "./tree"
+
+// Whether nothing says what type parameter `name` is in this walk.
+export function isIdle(w: Walk, name: string): boolean {
+  return w.i.types[name] == UNKNOWN
+}
+
+// Whether `match` `node`, which looks at a type, or the type test of `if` `n` is over a type that nothing says.
+export function isIdleMatch(w: Walk, node: i32): boolean {
+  return isIdle(w, shapeSubjAt(shapeRowOf(node, SHAPE_MATCH)))
+}
+
+export function isIdleTest(w: Walk, n: IfStmt): boolean {
+  return isIdle(w, shapeSubjAt(shapeRowOf(typeTestAt(n.ifCond), SHAPE_TEST)))
+}
+
+// The arm `body` of pattern `p`, whose `infer` names stand for types that nothing says either.
+function openArm(body: i32, p: i32): Taken {
+  const names: Map<string, i32> = Map()
+  for at in if p < 0 { [] } else { shapeInferRows(p) } { names[shapeTyAt(at)] = UNKNOWN }
+  return { body, names }
+}
+
+export function matchArms(n: MatchExpr): Taken[] {
+  return n.matchBodies.mapIndexed((body, k) => openArm(body, n.matchPats[n.matchArmStart[k]]))
+}
+
+export function testArms(n: IfStmt): Taken[] {
+  return [openArm(n.ifThen, typeTestAt(n.ifCond)), openArm(n.ifElse, -1)]
+}
+
+// Walks each of `arms` as the one that runs, an `else` that is not there too. What holds after them holds after each
+// that comes to its end.
+export function eachArm(w: Walk, arms: Taken[], walk: (body: i32) => void) {
+  const live = w.live
+  const unset = w.unset
+  const mark = w.known.length
+  const held = heldNow(w)
+  const outer = w.b.at
+  let known: Fact[] | null = null
+  let left: i32[] = []
+  for a in arms {
+    w.live = live
+    w.unset = unset
+    openBody(w.b)
+    if a.body >= 0 { within(w, a, () => { walk(a.body) }) }
+    stmt(w.b, sIf(ovOf(joinVar(w.b, BOOL)), closeBody(w.b, outer), [], -1, false))
+    const own = heldNow(w)
+    forget(w, mark)
+    if w.live {
+      left = left.concat(w.unset.filter((u) => !left.includes(u)))
+      if known == null {
+        known = own
+      } else {
+        knowBoth(w, known, own)
+        known = heldNow(w)
+        forget(w, mark)
+      }
+    }
+    knowAll(w, held)
+  }
+  forget(w, mark)
+  w.live = known != null
+  if known != null {
+    knowAll(w, known)
+    w.unset = left
+  }
+}
