@@ -323,7 +323,7 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       by: -1,
       own: false,
       hops: 0,
-      said: -1,
+      way: [],
     },
   )
 }
@@ -358,7 +358,7 @@ function standing(w: Walk, f: Fact): Fact | null {
     byKnown: false,
     own: false,
     hops: f.hops,
-    said: f.said,
+    way: f.way,
     by: f.by,
   }
   return if stands(w, own) { own } else { null }
@@ -457,26 +457,57 @@ function endsAt(w: Walk, name: string, tick: i32) {
 }
 
 // Whether every end of the name `s` since fact `f` is a write that leaves what `f` says true, whichever record, list
-// or map it went to: one to the place put a value that `f` says already or that the place can't hold, and one to
-// a field that the test looked at put a value that passes the test.
+// or map it went to: one to the place put a value that `f` says already or that the place can't hold, one to what is
+// above it a value that can't be there, and one to a field that the test looked at a value that passes the test.
 function gaveWithin(w: Walk, f: Fact, s: string): boolean {
-  if isPlaceOf(f, s) {
-    return givenSince(
-      w,
-      f.at,
-      s,
-      (e) => reaching(w.ts, e.held, f.said).every((k) => allAmong(w.ts, k, f.ty)),
-    )
+  const isOwn = isPlaceOf(f, s)
+  return givenSince(
+    w,
+    f.at,
+    s,
+    (e) => sparesRest(w.ts, f, s, e)
+      && (!isOwn
+      || reaching(w.ts, e.held, saidOf(f)).every((k) => allAmong(w.ts, k, f.ty))),
+  )
+}
+
+// Whether write `e`, counted under `s`, leaves all that fact `f` rests on but the place itself: it can't have gone to
+// a record, a list or a map on the way there, and what the test looked at inside still passes.
+function sparesRest(ts: Types, f: Fact, s: string, e: End): boolean {
+  if f.path != "" && f.hops == 0 { return false }
+  for name, k in f.steps {
+    if name != s || k < f.hops && isAtPlace(f, k) { continue }
+    const ok = if k < f.hops { missesStep(ts, f.way, k, e.held) } else { stillPasses(ts, f.ty, lookedName(s), e.gave) }
+    if !ok { return false }
   }
-  return isLookedAt(f, s) && passedSince(w, f.at, s, f.ty)
+  return true
+}
+
+// Whether no write of a `gave` went to step `k` of a place whose steps hold what `way` says.
+function missesStep(ts: Types, way: i32[], k: i32, gave: i32): boolean {
+  return k < way.length && reaching(ts, gave, way[k]).length == 0
+}
+
+// What the place of fact `f` may hold, or -1.
+function saidOf(f: Fact): i32 {
+  return if f.way.length == 0 { -1 } else { f.way[f.way.length - 1] }
 }
 
 // Whether each end of the name `s` past count `since` is a write to a field that leaves a value known as a `ty`
 // one, where the test that showed it looked at fields of that name.
 function passedSince(w: Walk, since: i32, s: string, ty: i32): boolean {
-  // A store into a list or a map is counted under the kinds of its elements too.
-  const name = if startsWith(s, ELEMENT) { "[]" } else { s }
-  return givenSince(w, since, s, (e) => stillPasses(w.ts, ty, name, e.gave))
+  return givenSince(
+    w,
+    since,
+    s,
+    (e) => stillPasses(w.ts, ty, lookedName(s), e.gave),
+  )
+}
+
+// The name that a test looks at (`looked.vl:looksOf`) where a write is counted under `s`: a store into a list or a map
+// is counted under the kinds of its elements too.
+function lookedName(s: string): string {
+  return if startsWith(s, ELEMENT) { "[]" } else { s }
 }
 
 // The members of `gave` that a place of type `said`, -1 where that isn't known, may hold: a write of any other
@@ -485,20 +516,19 @@ function reaching(ts: Types, gave: i32, said: i32): i32[] {
   return membersOf(ts, gave).filter((k) => said < 0 || !cantHold(ts, said, k))
 }
 
-// Whether `s` is a name that the test of fact `f` looked at in the place, and none on the way to it.
-function isLookedAt(f: Fact, s: string): boolean {
-  return (f.path == "" || f.hops > 0) && !f.steps.slice(0, f.hops).includes(s)
+// Whether a write counted under `s` may be to the place of fact `f`.
+function isPlaceOf(f: Fact, s: string): boolean {
+  for x, k in f.steps {
+    if x == s && k < f.hops && isAtPlace(f, k) { return true }
+  }
+  return false
 }
 
-// Whether a write counted under `s` is to the place of fact `f` or to a like one, and not to what is above it or
-// inside it: the name is the place's own, and is nowhere else on the fact's way.
-function isPlaceOf(f: Fact, s: string): boolean {
-  if f.path == "" || f.hops == 0 { return false }
-  const last = f.steps[f.hops - 1]
-  // An element has two names: its key's, and that of every key.
-  const own = last == s
-    || last == "[at]" && f.hops > 1 && f.steps[f.hops - 2] == s
-  return own && f.steps.filter((x) => x == s).length == 1
+// Whether step `k` of fact `f` names its place and not what is above it. An element has two names: its key's, and
+// that of every key.
+function isAtPlace(f: Fact, k: i32): boolean {
+  return f.path != ""
+    && (k == f.hops - 1 || k == f.hops - 2 && f.steps[f.hops - 1] == "[at]")
 }
 
 // Whether each end of the name `s` past count `since` is a write that says what it put, and `ok` holds of it.
@@ -520,28 +550,36 @@ function givenSince(
 // What the part of fact `f` holds where only writes that say what they put came since: what `f` says, or what one
 // of them put. -1 where anything else ended `f`, or where a write put what the part can't hold.
 function putSince(w: Walk, f: Fact): i32 {
-  if f.said < 0 || f.ty == NEVER || f.hops != f.steps.length { return -1 }
+  if saidOf(f) < 0 || f.ty == NEVER || f.hops != f.steps.length { return -1 }
   if f.rests == "free" && !f.own && callEnds(w, f.at, f.steps) { return -1 }
   // What a test saw inside a member may be written there without a write to the part.
   if !allAmong(w.ts, f.ty, f.ty) { return -1 }
   const all = [f.ty]
   const adds = (e: End) => {
-    all.push(...reaching(w.ts, e.held, f.said))
+    all.push(...reaching(w.ts, e.held, saidOf(f)))
     return true
   }
   for s in f.steps {
     if endedAt(w, s) <= f.at { continue }
-    if !isPlaceOf(f, s) || !givenSince(w, f.at, s, adds) { return -1 }
+    const isOwn = isPlaceOf(f, s)
+    if !givenSince(
+        w,
+        f.at,
+        s,
+        (e) => sparesRest(w.ts, f, s, e) && (!isOwn || adds(e)),
+      ) {
+      return -1
+    }
   }
   const ty = unionOf(w.ts, all)
-  return if allAmong(w.ts, ty, f.said) { ty } else { -1 }
+  return if allAmong(w.ts, ty, saidOf(f)) { ty } else { -1 }
 }
 
 // Fact `f`, which a write ended, as it holds past writes that all say what they put. Null where that is no more
 // than the part's type says.
 function widened(w: Walk, f: Fact): Fact | null {
   const ty = putSince(w, f)
-  if ty < 0 || same(w.ts, ty, f.said) { return null }
+  if ty < 0 || same(w.ts, ty, saidOf(f)) { return null }
   return {
     slot: f.slot,
     ty,
@@ -555,7 +593,7 @@ function widened(w: Walk, f: Fact): Fact | null {
     byKnown: false,
     own: f.own,
     hops: f.hops,
-    said: f.said,
+    way: f.way,
     by: f.by,
   }
 }
@@ -1388,8 +1426,16 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     by: f.by,
     own: f.own && g.own,
     hops,
-    said: if f.said == g.said { f.said } else { -1 },
+    way: if isOne && isWay(f.way, g.way) { f.way } else { [] },
   }
+}
+
+function isWay(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  for t, k in a {
+    if t != b[k] { return false }
+  }
+  return true
 }
 
 function alike(a: string[], b: string[]): boolean {
@@ -1422,7 +1468,7 @@ export function again(w: Walk, f: Fact): Fact {
     by: f.by,
     own: f.own,
     hops: f.hops,
-    said: f.said,
+    way: f.way,
   }
 }
 
@@ -1474,7 +1520,7 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
-      said: -1,
+      way: [],
     },
   )
 }
@@ -1529,7 +1575,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
-      said: -1,
+      way: [],
     },
   )
 }
@@ -1561,7 +1607,17 @@ export function beginsWith(
   if at < 0 { return }
   const has = madeAlone(w.ts, m.ty)
   if !(n is ArrayLit) {
-    fieldsBegin(w, b, has, b.ty, "", stepsTo(b), at, node)
+    fieldsBegin(
+      w,
+      b,
+      has,
+      b.ty,
+      "",
+      stepsTo(b),
+      stepsTo(b).map((_) => -1),
+      at,
+      node,
+    )
     return
   }
   const x = kindOf(w.ts, has)
@@ -1572,7 +1628,17 @@ export function beginsWith(
     if !(nodeAt(bare(e)) is ObjLit) { continue }
     const key = numberKey(intText(k))
     const steps = stepsTo(b).concat([AT + key, "[at]"])
-    fieldsBegin(w, b, x.kids[0], y.kids[0], "[" + key + "]", steps, at, e)
+    fieldsBegin(
+      w,
+      b,
+      x.kids[0],
+      y.kids[0],
+      "[" + key + "]",
+      steps,
+      stepsTo(b).map((_) => -1).concat([y.kids[0], y.kids[0]]),
+      at,
+      e,
+    )
   }
 }
 
@@ -1624,6 +1690,7 @@ function fieldsBegin(
   to: i32,
   path: string,
   steps: string[],
+  alongs: i32[],
   at: i32,
   node: i32,
 ) {
@@ -1661,13 +1728,13 @@ function fieldsBegin(
           by: -1,
           own: false,
           hops: way.length,
-          said: field,
+          way: alongs.concat([field]),
         },
       )
     }
     const inner = if lit is ObjLit { fieldValue(lit, name) } else { -1 }
     if inner >= 0 && nodeAt(bare(inner)) is ObjLit {
-      fieldsBegin(w, b, ty, held, part, way, at, inner)
+      fieldsBegin(w, b, ty, held, part, way, alongs.concat([field]), at, inner)
     }
   }
 }
@@ -1739,7 +1806,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
-      said: -1,
+      way: [],
     },
   )
 }
@@ -1814,10 +1881,13 @@ export function partHolds(
   if held == NEVER { return }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
-  const since = (name: string) => endedAt(w, name) > before.tick
-  if callEnds(w, before.tick, p.steps)
-    || p.steps.slice(0, p.steps.length - own).some(since) {
-    return
+  const way = saidAlong(w, p)
+  if callEnds(w, before.tick, p.steps) { return }
+  for name, k in p.steps.slice(0, p.steps.length - own) {
+    // A write since then that can't have gone to what is on the way moved nothing.
+    if !givenSince(w, before.tick, name, (e) => missesStep(w.ts, way, k, e.held)) {
+      return
+    }
   }
   learn(
     w.known,
@@ -1835,7 +1905,7 @@ export function partHolds(
       by: -1,
       own: p.own,
       hops: p.steps.length,
-      said: saidOf(w, p),
+      way,
     },
   )
 }
@@ -1993,7 +2063,7 @@ function addFact(
     by: node,
     own: of.own && looked.length == 0,
     hops: of.steps.length,
-    said: if of.path == "" { -1 } else { saidOf(w, of) },
+    way: if of.path == "" { [] } else { saidAlong(w, of) },
   }
   if stands(w, f) { out.push(f) }
 }
@@ -2080,29 +2150,44 @@ function onlyField(ts: Types, t: i32, x: i32): string {
 }
 
 // The type that part `p` is read at here, or -1, as for an element, an entry and what is in one.
-function typeOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, false) }
+function typeOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, null) }
 
-// A type that part `p` holds whatever is written to it, or -1: what the type of the record, list or map around it
-// says of its places. What a test showed counts for none but which members of their types those are.
-function saidOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, true) }
+// By step of part `p`, a type that holds whatever is written there, or -1: what the type of the record, list or map
+// around it says of its places. What a test showed counts for none but which members of their types those are.
+function saidAlong(w: Walk, p: Spot): i32[] {
+  const way: i32[] = []
+  typeAlong(w, p, way)
+  while way.length < p.steps.length { way.push(-1) }
+  return way
+}
 
-// The type that the steps of part `p` lead to from what its variable is known to be, or -1. `said` is for
-// `saidOf`, which follows elements and entries too.
-function typeAlong(w: Walk, p: Spot, said: boolean): i32 {
+// The type that the steps of part `p` lead to from what its variable is known to be, or -1. `way` is for
+// `saidAlong`, which follows elements and entries too.
+function typeAlong(w: Walk, p: Spot, way: i32[] | null): i32 {
   const all = knownAt(w, p.b, "")
   let t = if all < 0 { p.b.ty } else { all }
   let path = ""
-  for q in p.plain.slice(stepsTo(p.b).length, p.plain.length) {
-    if q == "[at]" { continue }
-    if said { t = ownOf(w.ts, t) }
+  const first = stepsTo(p.b).length
+  if way != null {
+    for _ in 0 until first { way.push(-1) }
+  }
+  for q in p.plain.slice(first, p.plain.length) {
+    if q == "[at]" {
+      if way != null { way.push(t) }
+      continue
+    }
+    if way != null { t = ownOf(w.ts, t) }
     if startsWith(q, AT) {
-      const e = if said { elementOf(w.ts, t) } else { -1 }
+      const e = if way != null { elementOf(w.ts, t) } else { -1 }
       t = if e >= 0 && keyOf(w.ts, t) >= 0 { unionOf(w.ts, [e, NULL]) } else { e }
       path = path + "[" + q.slice(AT.length, q.length) + "]"
+      if way != null { way.push(t) }
     } else {
       path = path + "." + q
-      const known = if said && path == p.path { -1 } else { knownAt(w, p.b, path) }
-      t = if known >= 0 { known } else { fieldOf(w.ts, t, q) }
+      const own = fieldOf(w.ts, t, q)
+      if way != null { way.push(own) }
+      const known = if way != null && path == p.path { -1 } else { knownAt(w, p.b, path) }
+      t = if known >= 0 { known } else { own }
     }
     if t < 0 { return -1 }
   }
