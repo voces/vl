@@ -29,7 +29,7 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **A refused call still says what is written in it.** While a call is typed it is short of arguments, and no walk of the
   callee follows. `exprs.vl:hearRefused` then walks the value before the dot and the arguments, for the listener alone.
   A lambda among them stays unanswered: its parameters rest on the callee.
-- **A declaration whose whole type is a `typeof`** shows it as written before the type (`typeofWritten`).
+- **A declaration whose written type is a bare `typeof`** shows that before the type (`typeofWritten`).
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
   call shows the instance it runs. In a function that nothing calls, a type is shown only where it
   doesn't rest on what no call says.

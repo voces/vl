@@ -912,8 +912,8 @@ test("wasm-symbols: an un-annotated param hovers as everything its body demands"
 // The use in `v.bar` (line 2, col 9), where no call comes by.
 test("wasm-symbols: an un-annotated param has a type where no call reaches it", { skip: ignore, todo: newCoreLacks("a type for names in a branch that never runs") }, async () => {
   const type = await loadWasmChecker(SEED, log)!.hoverTypeAt(GUARDED_SRC, "/tmp/x.vl", noSiblings, 2, 9);
-  if (!type) throw new Error("no type at the param use");
-  if (type !== "{foo: string} | {bar: A}" && !NEW_CORE) throw new Error(`got ${type}`);
+  const want = byCore("{foo: string} | {bar: A}", "never");
+  if (type !== want) throw new Error(`want ${want}, got ${type}`);
 });
 
 // A covering test's dead arm reads its operand as `never`, and hover says so.
