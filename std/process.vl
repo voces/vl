@@ -1,13 +1,11 @@
 // `std:process` — running another program, and this program's id and exit.
 //
-//     import { runProgram, runProgramWith, exit, ProcessOutput, ProcessOptions, IoError } from "std:process"
+//     import { runProgram, exit, ProcessOutput, IoError } from "std:process"
 //
-// `runProgram` is SYNCHRONOUS: it waits for the program to finish and hands back both
-// captured streams whole. There is NO SHELL, so nothing expands a glob or splits on a
-// space. A non-zero exit is an ANSWER, not an error — only a program that could not be
-// started at all is. Output is bytes; text is a decoding on top, as it is for a file.
-// `runProgramWith` adds per-spawn `cwd`, `stdin` bytes and `env` edits to a copy of this
-// program's environment, which is never changed. No pipelines, no background processes.
+// `runProgram` waits for the program to finish and answers both of its output streams whole, as
+// bytes. There is no shell, so nothing expands a glob or splits on a space. A non-zero exit is an
+// answer, not an error: only a program that could not be started is one. A `cmd` with a `/` in it
+// starts from `cwd`, a bare one is found on `PATH`. No pipelines, no background processes.
 
 import { EINVAL, ENOENT, ENOTDIR, IoError, errnoName, pathKind } from "std:fs"
 import { encodeUtf8 } from "std:utf8"
@@ -39,15 +37,6 @@ export type ProcessOutput = {
 // One edit of the child's environment: `value` sets `name`, `null` removes it; a later edit of
 // the same name wins.
 export type EnvOverride = { name: string, value: string | null }
-
-// How `runProgramWith` starts a program; each field is `null` for "as this program has it":
-// `cwd` its working directory, `stdin` the bytes it reads (text: `encodeUtf8` it), `env` edits
-// applied in order to a copy of this program's environment. Grows by fields, not new functions.
-export type ProcessOptions = {
-  cwd: string | null,
-  stdin: u8[] | null,
-  env: EnvOverride[] | null,
-}
 
 // The errno the last floor call recorded, as a positive number; 0 when it did not fail.
 function lastErrno(): i32 {
@@ -90,36 +79,16 @@ function argvBlock(cmd: string, args: readonly string[]): u8[] {
 }
 
 // The one message for a value that cannot cross the argument block intact.
-function nulMsg(op: string, what: string): IoError {
-  return { code: EINVAL, msg: "process.\{op}: \{what} contains a NUL byte" }
-}
-
-// Run `cmd` with `args`, wait for it, and answer what it left behind. `cmd` is looked up
-// the way the operating system looks up a program name and `args` are passed one by one,
-// never through a shell; an empty `cmd`, or a NUL byte anywhere in either, is `EINVAL`.
-// An `IoError` means the program never ran; one that ran and failed answers its `code`.
-export function runProgram(
-  cmd: string,
-  args: readonly string[],
-): ProcessOutput | IoError {
-  return run("runProgram", cmd, args, { cwd: null, stdin: null, env: null })
-}
-
-// `runProgram` with `opts`. A missing or non-directory `cwd` is `ENOENT`/`ENOTDIR` naming it; an
-// empty `cwd`, or an `env` name that is empty or holds `=` or NUL, or a value with NUL, is `EINVAL`.
-// A relative `cmd` with a `/` resolves from `cwd`; a bare one from `PATH`. `stdin: null`, like
-// `[]`, is an immediate end of file.
-export function runProgramWith(
-  cmd: string,
-  args: readonly string[],
-  opts: ProcessOptions,
-): ProcessOutput | IoError {
-  return run("runProgramWith", cmd, args, opts)
+function nulMsg(what: string): IoError {
+  return {
+    code: EINVAL,
+    msg: "process.runProgram: \{what} contains a NUL byte",
+  }
 }
 
 // The edits as one block of NUL-separated `NAME=VALUE` (set) and bare `NAME` (remove) entries,
 // or an IoError naming the first entry that cannot cross it.
-function envBlock(op: string, env: EnvOverride[] | null): u8[] | IoError {
+function envBlock(env: EnvOverride[] | null): u8[] | IoError {
   const out: u8[] = []
   if env is null { return out }
   let i = 0
@@ -132,14 +101,14 @@ function envBlock(op: string, env: EnvOverride[] | null): u8[] | IoError {
     if bad {
       return {
         code: EINVAL,
-        msg: "process.\{op}: environment name \{i} is empty or holds = or a NUL byte",
+        msg: "process.runProgram: environment name \{i} is empty or holds = or a NUL byte",
       }
     }
     if i > 0 { out.push(0) }
     pushBytes(out, encodeUtf8(e.name))
     const v = e.value
     if v is string {
-      if hasNul(v) { return nulMsg(op, "environment value " + toString(i)) }
+      if hasNul(v) { return nulMsg("environment value " + toString(i)) }
       out.push(61)
       pushBytes(out, encodeUtf8(v))
     }
@@ -148,40 +117,40 @@ function envBlock(op: string, env: EnvOverride[] | null): u8[] | IoError {
   return out
 }
 
-// The one spawn behind both exports; `op` names the export in every message.
-function run(
-  op: string,
+// Run `cmd` with `args` and wait for it. By default it starts in this program's directory (`cwd`),
+// reads nothing (`stdin`; `encodeUtf8` text) and has this program's environment; `env` edits its copy, in order. An
+// `IoError` means it never ran: an empty `cmd` or `cwd`, a NUL byte anywhere, or an `env` name that
+// is empty or holds `=` is `EINVAL`; a `cwd` that is no directory is `ENOENT` or `ENOTDIR`.
+export function runProgram(
   cmd: string,
   args: readonly string[],
-  opts: ProcessOptions,
+  cwd: string | null = null,
+  stdin: u8[] | null = null,
+  env: EnvOverride[] | null = null,
 ): ProcessOutput | IoError {
   if cmd.length == 0 {
-    return { code: EINVAL, msg: "process." + op + ": the command is empty" }
+    return { code: EINVAL, msg: "process.runProgram: the command is empty" }
   }
-  if hasNul(cmd) { return nulMsg(op, "the command") }
+  if hasNul(cmd) { return nulMsg("the command") }
   let i = 0
   while i < args.length {
-    if hasNul(args[i]) { return nulMsg(op, "argument " + toString(i)) }
+    if hasNul(args[i]) { return nulMsg("argument " + toString(i)) }
     i = i + 1
   }
-  const env = envBlock(op, opts.env)
-  if env is IoError { return env }
-  const cwd = opts.cwd
+  const edits = envBlock(env)
+  if edits is IoError { return edits }
   let dir: u8[] = []
   if cwd is string {
     if cwd.length == 0 {
       return {
         code: EINVAL,
-        msg: "process." + op + ": the working directory is empty",
+        msg: "process.runProgram: the working directory is empty",
       }
     }
-    if hasNul(cwd) { return nulMsg(op, "the working directory") }
+    if hasNul(cwd) { return nulMsg("the working directory") }
     dir = encodeUtf8(cwd)
   }
-  const input = opts.stdin
-  let feed: u8[] = []
-  if input is null { feed = [] } else { feed = input }
-  const code = __proc_spawn__(dir, argvBlock(cmd, args), env, feed)
+  const code = __proc_spawn__(dir, argvBlock(cmd, args), edits, stdin ?? [])
   // The errno decides, not the sign of `code`: an exit status is the child's own
   // number and a platform is free to make it negative.
   const e = lastErrno()
@@ -195,11 +164,11 @@ function run(
       if why != 0 {
         return {
           code: why,
-          msg: "process.\{op} \{cmd}: working directory \{cwd}: \{errnoName(why)}",
+          msg: "process.runProgram \{cmd}: working directory \{cwd}: \{errnoName(why)}",
         }
       }
     }
-    return { code: e, msg: "process.\{op} \{cmd}: \{errnoName(e)}" }
+    return { code: e, msg: "process.runProgram \{cmd}: \{errnoName(e)}" }
   }
   const cpu = __proc_cpu__()
   let measured: i64 | null = null

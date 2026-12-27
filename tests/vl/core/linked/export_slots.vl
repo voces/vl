@@ -118,19 +118,173 @@ it("takes what an export's list holds into a list of the module's own", () => {
   )
 })
 
-it("refuses one where the export's functions have no written type", () => {
+// What `main` prints or is refused for, where `pages` of `lib` holds `(q) => q`.
+function toAny(main: string[]): string {
+  const all = both(["export const pages = [(q) => q]"], main, ["pages"])
+  const wrong = wrongIn(all)
+  return if wrong == "" { printsAll("export-any", all) } else { wrong }
+}
+
+it("takes a function that asks nothing of a parameter with no type", () => {
   expect(
-    wrongIn(
+    toAny(
+      [
+        "pages.push((q) => { print(\"in\")",
+        "  return q })",
+        "const f = pages[1]",
+        "print(f(7))",
+        "print(f(2.5))",
+        "print(f(\"t\"))",
+        "print(f(true))",
+        "const big: i64 = 5000000000",
+        "print(f(big))",
+        "print(pages[0](3))",
+      ],
+    ),
+  ).toEqual(
+    "in 7 in 2.5 in t in true in 5000000000 3",
+  )
+})
+
+it("gives back the same object, with all that it has", () => {
+  expect(
+    toAny(
+      [
+        "pages.push((q) => q)",
+        "const r = { a: 1, b: \"x\" }",
+        "const s = pages[1](r)",
+        "s.a = 9",
+        "print(r.a)",
+        "print(s.b)",
+        "const xs = [1, 2]",
+        "pages[1](xs).push(3)",
+        "print(xs.length)",
+        "print(pages[1]((n: i32) => n + 1)(4))",
+        "print(pages[1](pages[1])(8))",
+      ],
+    ),
+  ).toEqual(
+    "9 x 3 5 8",
+  )
+})
+
+it("gives back null, and each member of a union", () => {
+  expect(
+    toAny(
+      [
+        "pages.push((q) => q)",
+        "function f(n: i32): i32 | null { return if n > 0 { n } else { null } }",
+        "function g(n: i32): i32 | string { return if n > 0 { n } else { \"s\" } }",
+        "print(pages[1](f(1)) ?? -1)",
+        "print(pages[1](f(0)) ?? -1)",
+        "print(pages[1](g(1)))",
+        "print(pages[1](g(0)))",
+      ],
+    ),
+  ).toEqual(
+    "1 -1 1 s",
+  )
+})
+
+it("runs such a function from the export's own module too", () => {
+  expect(
+    printsAll(
+      "export-any-own",
       both(
-        ["function same(a) { return a }", "export const made = [same]"],
-        ["function text(a) { return \"s\" }", "made[0] = text"],
-        ["made"],
+        [
+          "export const on = [(a, b) => { print(\"own\") }]",
+          "export function run() {",
+          "  for f in on {",
+          "    f(1, \"x\")",
+          "    f([2], null)",
+          "  }",
+          "}",
+        ],
+        ["on.push((a, b) => { print(\"other\") })", "run()"],
+        ["on", "run"],
       ),
     ),
   ).toEqual(
-    "cannot write 'text' into a container an export holds: an export's type comes from its own module, where that slot holds 'same' — write the type of the functions there in the module that exports it",
+    "own own other other",
   )
 })
+
+it("refuses one that doesn't take or give any value", () => {
+  expect(toAny(["pages.push((q: i32) => q)"])).toEqual(
+    "push: expected (T) => T, got (i32) => T",
+  )
+  expect(toAny(["pages.push((q) => 1)"])).toEqual("expected T, got 1")
+  expect(toAny(["pages.push((q) => q + 1)"])).toEqual(
+    "operator '+' is not defined for T and i32",
+  )
+  expect(toAny(["pages.push((q, r) => q)"])).toEqual(
+    "push: expected (T) => T, got (_, _) => _",
+  )
+})
+
+it("refuses by name a test of what is given, which may be of any type", () => {
+  const why = "not built yet: a test of a value that a list of functions with no parameter types takes"
+  const bodies = [
+    "if q is i32 { q } else { q }",
+    "if q == null { q } else { q }",
+    "if q == 1 { q } else { q }",
+    "if [q] == [q] { q } else { q }",
+    "q ?? q",
+    "match q { 1 => q, _ => q }",
+    "{ const m = Map()",
+    "{ const m = Map()",
+  ]
+  const rest = [
+    "", "", "", "", "", "", "\nm[q] = 1\nreturn q }",
+    "\nm[\"k\"] = q\nif m[\"k\"] == null { print(1) }\nreturn q }",
+  ]
+  for b, i in bodies {
+    expect(toAny(["pages.push((q) => " + b + rest[i] + ")"])).toEqual(why)
+  }
+})
+
+it("refuses by name one that keeps what it is given", () => {
+  const why = "not built yet: a function that keeps what it is given, in a list of functions with no parameter types"
+  expect(
+    toAny(
+      [
+        "let last = null",
+        "pages.push((q) => { last = q",
+        "  return q })",
+      ],
+    ),
+  ).toEqual(
+    why + "; `last`: expected null, got T",
+  )
+  expect(
+    toAny(
+      [
+        "const all = []",
+        "pages.push((q) => { all.push(q)",
+        "  return q })",
+      ],
+    ),
+  ).toEqual(
+    why + "; push: expected nothing, got T",
+  )
+})
+
+it(
+  "refuses one where the export's functions put what they take in a list",
+  () => {
+    expect(
+      wrongIn(
+        both(
+          ["function same(a) { return [a] }", "export const made = [same]"],
+          ["function text(a) { return [a] }", "made[0] = text"],
+          ["made"],
+        ),
+      ),
+    ).toEqual(
+      "cannot write 'text' into a container an export holds: an export's type comes from its own module, where that slot holds 'same' — write the type of the functions there in the module that exports it",
+    )
+  },
+)
 
 it(
   "refuses one of another type than the export's functions are written with",
@@ -171,7 +325,7 @@ function kept(now: string, main: string[], names: string[]): Text[] {
 it(
   "ends what a test showed at a call of what an importer may put there, whatever the program puts",
   () => {
-    const past = "operator '+' is not defined for i32 | null and i32 — `g.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = g.v`, then test and use `v`"
+    const past = "operator '+' is not defined for i32 | null and i32 — `g.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const w = g.v`, then test and use `w`"
     expect(wrongIn(kept("g.v", ["run()"], ["run"]))).toEqual(past)
     expect(
       wrongIn(
@@ -441,6 +595,60 @@ it(
     )
   },
 )
+
+it("gives a function with several such parameters any mix of values", () => {
+  const all = both(
+    ["export const pages = [(a, b) => a]"],
+    [
+      "pages.push((a, b) => a)",
+      "pages.push((a, b) => { pages[1](b, a)",
+      "  return pages[1](a, [b]) })",
+      "print(pages[2](1, \"z\"))",
+      "print(pages[2](\"z\", 1))",
+    ],
+    ["pages"],
+  )
+  expect(wrongIn(all)).toEqual("")
+  expect(printsAll("export-any-mixed", all)).toEqual("1 z")
+})
+
+it("hands on such a function where a written type is", () => {
+  const all = both(
+    [
+      "export const pages = [(q) => q]", "export const m = { f: (q) => q }",
+    ],
+    [
+      "const g: (i32) => i32 = pages[0]",
+      "print(g(6))",
+      "pages.push((q) => { print(\"in\")",
+      "  return q })",
+      "const w: (i32) => f64 = pages[1]",
+      "print(w(6) + 0.5)",
+      "function ap(f: ({ a: i32 }) => { a: i32 }, r: { a: i32 }): i32 { return f(r).a }",
+      "print(ap(pages[1], { a: 3 }))",
+      "const fs: ((string) => string)[] = [pages[0], pages[1]]",
+      "print(fs[0](\"e\") + fs[1](\"f\"))",
+      "const h: (string) => string = m.f",
+      "print(h(\"k\"))",
+    ],
+    ["pages", "m"],
+  )
+  expect(wrongIn(all)).toEqual("")
+  expect(printsAll("export-any-written", all)).toEqual("6 in 6.5 in 3 in ef k")
+})
+
+it("asks nothing of such a value by `!` or `?.`", () => {
+  for body in [
+    "q!",
+    "{ const m = Map()\n  m[\"a\"] = q\n  return m[\"a\"]! }",
+    "{ const l = [q]\n  return l.pop()! }",
+    "q?.length",
+  ] {
+    expect(toAny(["pages.push((q) => " + body + ")"])).toEqual(
+      "not built yet: a test of a value that a list of functions with no parameter types takes",
+    )
+  }
+})
 
 it(
   "fills what an export's functions share by the types those are written with",
