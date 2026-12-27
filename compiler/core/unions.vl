@@ -928,7 +928,7 @@ function typesOf(v: Value, ways: Way[]): i32[] {
 
 // `v` as a value that is read more than once.
 function again(w: Walk, v: Value): Value {
-  return if v.tree != null { constant(v.tree) } else { plain(v.ty, lasting(w, v.op)) }
+  return if v.tree != null { constant(v.tree, v.called) } else { plain(v.ty, lasting(w, v.op)) }
 }
 
 // What `go` gives for `v`, one of several lists, maps or sets that a box tells apart, for each of them in an arm of
@@ -1132,13 +1132,13 @@ export function readFor(ts: Types, v: Value, to: i32): Value | null {
   if !ms.includes(I32)
     && ms.some((m) => m != I64 && literalBase(ts, m) == I64) {
     // An `i64` literal is the number that its digits spell. A float reads any other by itself.
-    const x = constant(valueTree(t))
+    const x = constant(valueTree(t), v.called)
     const isFloat = ms.includes(F32) || ms.includes(F64)
     return if (x.tree?.bits ?? true) || isFloat && !ms.includes(literalOf(ts, x)) { null } else { x }
   }
   if ms.length < 2 || !ms.includes(I32) { return null }
   const x = if ms.includes(I64) { valueTree(t) } else { narrowTree(t) }
-  return if x.bits { null } else { constant(x) }
+  return if x.bits { null } else { constant(x, v.called) }
 }
 
 // The type that a place of type `to` holds `v` at.
@@ -1151,13 +1151,27 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
     return if d == null || d.how == "refused" { v.ty } else { d.at }
   }
   if t.op == "pick" {
-    return unionOf(ts, t.kids.map((k) => landsAs(ts, constant(ownWay(k)), to)))
+    return unionOf(
+      ts,
+      t.kids.map((k) => landsAs(ts, constant(ownWay(k), v.called), to)),
+    )
   }
   const read = readFor(ts, v, to)
   if read != null { return landsAs(ts, read, to) }
   const own = literalOf(ts, v)
   const at = if own < 0 { NEVER } else { deliver(ts, own, to, true).at }
   return if at == NEVER { v.ty } else { at }
+}
+
+// What `v` is known as once a place of type `to` holds it: a literal as itself where `to` has a member of its type, and
+// else as `landsAs` says.
+export function putAs(ts: Types, v: Value, to: i32): i32 {
+  const own = if isGone(v.ty) || isGone(to) { -1 } else { literalOf(ts, v) }
+  const isStored = own >= 0
+    && membersOf(ts, to).some(
+    (m) => literalBase(ts, shapeOf(ts, plainOf(ts, m))) == literalBase(ts, own),
+  )
+  return if isStored { own } else { landsAs(ts, v, to) }
 }
 
 // Way `t` of a choice as it is written.
@@ -1176,9 +1190,11 @@ export function literalInto(
   if t != null && t.op == "pick" {
     const way = (k: i32) => {
       const own = ownWay(t.kids[k])
-      const o = literalInto(w, constant(own), to, node)
+      const o = literalInto(w, constant(own, v.called), to, node)
       if o != null { return o }
-      if isPastI64(own) { return numberAt(w, constant(own), I64, node) }
+      if isPastI64(own) {
+        return numberAt(w, constant(own, v.called), I64, node)
+      }
       fault(
         w,
         node,

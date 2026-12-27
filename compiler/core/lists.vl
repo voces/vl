@@ -92,6 +92,7 @@ import {
   isGone,
   isNum,
   isShared,
+  isWritten,
   lasting,
   meets,
   noValue,
@@ -112,7 +113,7 @@ import {
   slotType,
   unproved,
 } from "./types"
-import { asSeen, eachWay, landsAs, literalOf } from "./unions"
+import { asSeen, eachWay, landsAs, literalOf, putAs } from "./unions"
 import { nodeAt } from "./tree"
 
 // ── what a list holds ───────────────────────────────────────────────────────
@@ -458,12 +459,17 @@ export function heldIn(w: Walk, vs: Value[], names: string[]): Held[] {
 }
 
 // The parts of a new list or record of `vs` that come from elsewhere (`Made.parts`), as for `heldIn`.
-export function partsIn(vs: Value[], names: string[]): Held[] | null {
+export function partsIn(w: Walk, vs: Value[], names: string[]): Held[] | null {
   const all: Held[] = []
   for v, i in vs {
-    if v.tree != null { continue }
     const m = v.made
     const name = if i < names.length { names[i] } else { "" }
+    if isWritten(v) { continue }
+    if v.tree != null {
+      // A number that is not written out goes where a literal does, but to no nominal type.
+      all.push({ path: [name], ty: partMade(w, v), short: true })
+      continue
+    }
     if m == null {
       all.push({ path: [name], ty: v.ty })
       continue
@@ -532,7 +538,7 @@ export function rightSide(
   node: i32,
   used: boolean,
 ): Value {
-  if used && v.tree != null { return constant(repeatable(w, v.tree)) }
+  if used && v.tree != null { return constant(repeatable(w, v.tree), v.called) }
   if !used || !isBeside(w, v, t, node) { return v }
   if holdsFunc(w.ts, v.ty) && !areOneEach(w, v.ty) {
     return unbuilt(w, node, "the value of an assignment of this function")
@@ -552,7 +558,7 @@ export function assignedValue(
   stored: Value,
   node: i32,
 ): Value {
-  if v.tree != null { return constant(v.tree) }
+  if v.tree != null { return constant(v.tree, v.called) }
   if !isBeside(w, v, stored.ty, node) { return stored }
   const x = plain(v.ty, lasting(w, v.op))
   x.wide = v.wide
@@ -915,7 +921,7 @@ export function writeElement(
     bumpElement(w, -1)
     return writeInto(w, p, v, n.binRight, node)
   }
-  const given = landsAs(w.ts, v, t)
+  const given = putAs(w.ts, v, t)
   v = rightSide(w, v, t, n.binRight, used)
   const own = ownSlot(w, p.list.ty)
   const o = intoPart(w, v, p.list.ty, slot, own, "", n.binRight)
@@ -926,7 +932,7 @@ export function writeElement(
   const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
   put(t, given)
-  bumpElement(w, p.list.ty)
+  bumpElement(w, p.list.ty, given)
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })

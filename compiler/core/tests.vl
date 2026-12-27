@@ -50,6 +50,7 @@ import {
   isStoredIn,
   literalBase,
   membersOf,
+  nameless,
   same,
   shapeMembers,
   shapeOf,
@@ -451,12 +452,12 @@ export function literalAt(w: Walk, node: i32): Value | null {
   const n = nodeAt(node)
   if n is Paren { return literalAt(w, n.parInner) }
   if n is StrLit { return literalText(n.strText) }
-  if n is NumLit { return constant(literalTree(n.numText)) }
+  if n is NumLit { return constant(literalTree(n.numText), false) }
   if n is BoolLit { return plain(BOOL, imm(BOOL, n.boolVal)) }
   if n is Unary && n.unOp == "-" {
     const v = literalAt(w, n.unArg)
     const t = if v == null { null } else { v.tree }
-    return if t == null { null } else { constant(opTree("neg", [t])) }
+    return if t == null { null } else { constant(opTree("neg", [t]), false) }
   }
   if n is CharLit { return w.run.expr(w, node, -1) }
   return if n is Ident { constantNamed(w, n.identName) } else { null }
@@ -466,7 +467,7 @@ export function literalAt(w: Walk, node: i32): Value | null {
 export function constantNamed(w: Walk, name: string): Value | null {
   const b = bindingOf(w, name)
   if b != null {
-    return if b.tree != null { constant(b.tree) } else if b.text != null { plain(if b.text is OStr { STR } else { BOOL }, b.text) } else { null }
+    return if b.tree != null { constant(b.tree, true) } else if b.text != null { plain(if b.text is OStr { STR } else { BOOL }, b.text) } else { null }
   }
   const k = answerOf(w, w.m, name).known
   if k == null { return null }
@@ -547,6 +548,7 @@ export function unfolded(w: Walk, v: Value): Value {
   if ty == v.ty { return v }
   const out = plain(ty, v.op)
   out.tree = v.tree
+  out.called = v.called
   return out
 }
 
@@ -581,8 +583,11 @@ export function equalSeveral(
       fault(w, node, { q: "disjoint", left: a, right: b, op })
       return noValue()
     }
-    findsApart(w, node, op, true, a, b, x >= 0 || y >= 0)
-    return plain(BOOL, imm(BOOL, 0))
+    // A nominal type's value may still be the other's, by what both are made of (T10.2).
+    if !overlap(w.ts, nameless(w.ts, a), nameless(w.ts, b)) {
+      findsApart(w, node, op, true, a, b, x >= 0 || y >= 0)
+      return plain(BOOL, imm(BOOL, 0))
+    }
   }
   findsApart(w, node, op, false, a, b, false)
   const told = (lit: i32) => lit >= 0 && typeNode(w.ts, lit).form != "numeral"
@@ -638,8 +643,16 @@ function isMade(form: string): boolean {
     || form == "list"
     || form == "map"
     || form == "set"
-    || form == "new"
     || form == "func"
+}
+
+// `v` by what each nominal type in its type is made of, which is stored alike.
+function asBase(w: Walk, v: Value): Value {
+  const base = nameless(w.ts, v.ty)
+  if same(w.ts, base, v.ty) { return v }
+  const out = plain(base, v.op)
+  out.tree = v.tree
+  return out
 }
 
 // Whether `l` equals `r`, each member of the one beside each of the other. A constant among them is a number of
@@ -663,8 +676,8 @@ export function pair(
     y.tree = if many(l) { r.tree } else { l.tree }
     return plain(BOOL, eachWay(w, x, BOOL, (k) => pair(w, k, y, at, same).op))
   }
-  const a = asPlain(w, l)
-  const b = asPlain(w, r)
+  const a = asPlain(w, asBase(w, l))
+  const b = asPlain(w, asBase(w, r))
   const p = shapeOf(w.ts, a.ty)
   const q = shapeOf(w.ts, b.ty)
   if p == NULL && q == NULL { return plain(BOOL, imm(BOOL, 1)) }
