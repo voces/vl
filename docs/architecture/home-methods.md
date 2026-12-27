@@ -29,7 +29,8 @@ program it checks.
   the home modules are one list, `HOME_SPECS`, which `scripts/gen-std.vl` writes into
   `compiler/std_receivers.vl` and every reader indexes. `homeModuleFor(recv, name)`
   answers the named type's module when it exports `name`, else the head's home module. Every reader
-  that has the method's name asks `homeModuleFor`.
+  that has the method's name asks `homeModuleFor`; the rung tests of `check_demands.vl` ask it through
+  `homeModuleAt`, which has the call.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`) adds an
   injected edge to the `HOME_SPECS` module whose bit `check_builtin_names.vl:homeMaskOf` sets when a module spells a `.f(` whose `f` is a list or
   string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
@@ -62,7 +63,9 @@ program it checks.
 ## What changes for a program
 
 - **Shadowing.** The home rung is the last (E11.6: field, names in scope or a named type's module,
-  built-in method, home module). A home-module function never shadows a built-in method.
+  built-in method, home module). A home-module function never shadows a built-in method. A name both
+  have is the built-in's in a call whose arguments the built-in takes, and the home module's in any
+  other (`compiler/check_demands.vl:homeModuleAt`).
 - **A user function of the same name.** A `self`-function in scope keeps the call when its declared
   `self` class overlaps the receiver's; one of a disjoint class steps aside (E11.4 step 3). A
   function in scope whose first parameter is not `self` keeps its refusal ("'sorted' is not a
