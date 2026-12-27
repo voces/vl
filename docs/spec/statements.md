@@ -293,7 +293,7 @@ an integer and a number with a point stays a float ([types.md §T2.5](types.md#t
 
 ```vl
 let x = 0
-x = 2.5 // refused: `x`: expected i32, got 2.5 — … — `x` is an integer (from `0`); write `let x = 0.0` to make it a float
+x = 2.5 // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it a float
 ```
 
 > Why: `const N = 7` can then be an `f64` or an `i64` without an annotation. Only the size follows the use.
@@ -550,7 +550,7 @@ function f(x: i32): i32 {
 
 ```vl
 function outer(f: i32): i32 {
-  function f(): i32 { return 2 } // refused: redeclared f: the parameter `f` and the function `f` declared in the same body are one scope
+  function f(): i32 { return 2 } // refused: redeclared f
   return f()
 }
 ```
@@ -699,7 +699,7 @@ if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") } // pr
 `c` must be a `boolean`. No other value counts as true or false:
 
 ```vl
-if 1 { print(1) } // refused: if-condition: expected boolean, got 1
+if 1 { print(1) } // refused: if-condition: expected boolean
 ```
 
 Every body needs braces:
@@ -1067,7 +1067,7 @@ type R = { kind: "r", y: i32 }
 function f(c: M | Q | R): i32 {
   return match c.kind {
     "m" => c.x
-    _ => c.y // refused: field 'y' is not on every member of Q | R
+    _ => c.y // refused: narrow with `is` first (no 'y' on Q)
   }
 }
 ```
@@ -1314,7 +1314,7 @@ print(W) // prints -1
 ```vl
 const W = 0xFFFFFFFF
 function g(h: 4294967295 | i32): string {
-  return match h { W => "w", _ => "o" } // refused: match pattern `W` (0xFFFFFFFF) is not a member of 4294967295 | i32
+  return match h { W => "w", _ => "o" } // refused: is not a member of 4294967295 | i32
 }
 ```
 
