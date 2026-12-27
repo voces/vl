@@ -116,7 +116,9 @@ the typed ones give it, and a radix constant beside an `i64` is the number it sp
 fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
 union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
 and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
-with all of its fields, or with those alone (`records.vl:onlyOne`).
+with all of its fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members
+there goes to the first that has all of its own, and one that the union as a whole doesn't take goes to a member only
+where exactly one takes it (`made.vl:madeAt`).
 A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
 else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
 

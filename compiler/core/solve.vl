@@ -6,9 +6,10 @@ import { FuncDecl, LetDecl } from "../ast"
 import { Fault, faultAt } from "./asked"
 import { ANY, Instance, NEW, SETTLED, WAITS } from "./record"
 import { same } from "./shapes"
-import { NEVER, Types } from "./table"
+import { NEVER, NOTHING, Types, UNKNOWN, orderBy } from "./table"
 import { ANYTHING, isThrough } from "./through_writes"
 import { nodeAt } from "./tree"
+import { Found } from "./self_held"
 
 // The instances being walked, outermost first, and those that wait for one of them.
 export type Solve = {
@@ -50,11 +51,15 @@ export function settle(
   by: Instance | null,
   walk: (i: Instance) => void,
 ) {
-  if i.at == NEW { i.by = if by == null { "" } else { by.key } }
+  if isFresh(i) { i.by = if by == null { "" } else { by.key } }
   if i.at == NEW || i.at == WAITS && i.round != s.round { rounds(s, i, walk) }
   if by == null || i.at == SETTLED { return }
   by.low = min(by.low, if i.at >= 0 { i.at } else { i.low })
 }
+
+// Whether nothing asked for `i` before. One that is walked anew keeps who asked first: the ring asks for it again, and
+// the way back over those who asked has to end.
+export function isFresh(i: Instance): boolean { return i.at == NEW && !i.anew }
 
 function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
   const outer = s.round
@@ -81,8 +86,19 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
     any = any || s.changed
     anyGrew = anyGrew || s.grew
     if i.low < at || i.low == NONE { break }
+    const ring = s.waiting.slice(from, s.waiting.length).concat([i])
+    const lost = ring.find((x) => isEndless(x))
+    if lost != null {
+      if i.faults.length == 0 { i.faults = lost.faults }
+      break
+    }
     const good = !s.grew || spread(s, i, from)
-    if good && !s.changed { break }
+    if good && !s.changed {
+      if i.begun || !waitsOnItself(i) { break }
+      // `{ n, next: f(n + 1) }` has a type only once its call gives something to put there.
+      i.begun = true
+      i.result = NOTHING
+    }
     if s.rounds >= s.most {
       i.faults.push(unsettled(i))
       break
@@ -91,6 +107,12 @@ function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
     s.round = s.rounds
   }
   s.stack.pop()
+  if i.low == at && goesFirst(s, i, from, walk) {
+    s.changed = changed
+    s.grew = grew
+    s.round = outer
+    return
+  }
   if i.low < at {
     i.at = WAITS
     i.round = outer
@@ -123,7 +145,63 @@ function isCell(i: Instance): boolean {
   return i.decl >= 0 && nodeAt(i.decl) is LetDecl
 }
 
+function isEndless(i: Instance): boolean {
+  return i.faults.some((f) => f.asked.q == "layers")
+}
+
+// Where results of the ring of `i`, whose others wait after the first `from`, hold themselves or are refused, what a
+// round finds depends on where it began. So the ring is walked anew, whoever asks, in the order that its functions are
+// written in. An instance takes one such walk at most. Whether it took place.
+function goesFirst(
+  s: Solve,
+  i: Instance,
+  from: i32,
+  walk: (i: Instance) => void,
+): boolean {
+  const ring = s.waiting.slice(from, s.waiting.length).concat([i])
+  if ring.some((x) => x.anew) { return false }
+  if !ring.some((x) => x.tied || x.faults.length > 0)
+    || !ring.some((x) => x.decl < i.decl) {
+    return false
+  }
+  while s.waiting.length > from { s.waiting.pop() }
+  for x in ring {
+    beginAnew(x)
+    x.at = NEW
+    x.anew = true
+  }
+  ring.orderBy((a, b) => a.decl < b.decl)
+  for x in ring {
+    if x.at == NEW { rounds(s, x, walk) }
+  }
+  return true
+}
+
+// Leaves nothing of what the walks of `i` so far found of its types to the next.
+function beginAnew(i: Instance) {
+  if i.open { i.result = NEVER }
+  i.gives = -1
+  i.exact = -1
+  i.hands = -1
+  i.isMaker = false
+  i.wide = false
+  i.stuck = false
+  i.tied = false
+  i.begun = false
+  i.was = []
+  i.depth = 0
+  i.deeper = 0
+  i.faults = []
+  i.raised = Map()
+  i.joins = Map()
+  i.narrow = Map()
+  i.opens = Map()
+  i.fed = []
+}
+
 function done(i: Instance) {
+  // A type that never ends says nothing to those who call the function, and takes long to tell from others.
+  if isEndless(i) { i.result = UNKNOWN }
   if i.leans.length == 0 { return }
   i.leans = []
   i.relied = Set()
@@ -183,16 +261,32 @@ function saysOf(i: Instance): i32 {
   return n
 }
 
+// Whether every way out of `i` waits for what a call gives.
+function waitsOnItself(i: Instance): boolean {
+  return i.open
+    && i.bound < 0
+    && i.result == NEVER
+    && i.stuck
+    && i.faults.length == 0
+}
+
 // Refuses a function of a ring in which every way out waits for another's result.
 function checkEnds(i: Instance) {
-  if !i.open
-    || i.bound >= 0
-    || i.result != NEVER
-    || !i.stuck
-    || i.faults.length > 0 {
-    return
-  }
+  if i.faults.length > 0 || i.tied || !i.begun && !waitsOnItself(i) { return }
   i.faults.push(faultAt(i.decl, { q: "endless", name: nameOf(i.decl) }))
+}
+
+// What the functions that go in rounds with `i` give by now, and gave before.
+export function others(s: Solve, i: Instance): Found[] {
+  return s.stack
+    .concat(s.waiting)
+    .filter(
+      (o) => o !== i
+        && o.open
+        && o.result != NEVER
+        && (if o.at >= 0 { o.at } else { o.low }) >= i.low,
+    )
+    .map((o) => ({ now: o.result, was: o.was.concat([o.result]) }))
 }
 
 export function unsettled(i: Instance): Fault {
@@ -202,7 +296,7 @@ export function unsettled(i: Instance): Fault {
 
 function min(a: i32, b: i32): i32 { return if a < b { a } else { b } }
 
-function nameOf(decl: i32): string {
+export function nameOf(decl: i32): string {
   const d = nodeAt(decl)
   return if d is FuncDecl { d.fnName } else { "" }
 }
