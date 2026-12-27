@@ -15,7 +15,7 @@ function that nothing calls a type parameter has no type, so every arm is read a
 |---|---|---|
 | the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
-| whether nothing calls the function, and a walk of each of its arms | `compiler/core/kinds.vl:isUncalled`, `idle.vl:isIdle`, `eachArm` | `matches.vl`, `exprs.vl`, `stmts.vl`, `walks.vl` |
+| whether nothing calls the function, and a walk of each of its arms | `Instance.alone`, set by `compiler/core/module.vl:walkUnknown`; `idle.vl:isIdle`, `eachArm` | `matches.vl`, `exprs.vl`, `stmts.vl`, `walks.vl` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
@@ -30,8 +30,8 @@ looks at such a type parameter binds it from the type of its place (`generics.vl
 
 **A function that nothing calls** still reports what is wrong in an arm whatever the type is (T9.11g). `eachArm` walks
 each arm as the one that runs, and joins what holds after them as after an `if`. A value of the open type is `UNKNOWN`,
-which no question is asked about. Only the function's own instance is walked so (`isUncalled`): one that it calls has
-types from its caller, so there the walk ends at the choice.
+which no question is asked about. Only that walk reads every arm: it has a key of its own, which no call asks for. In a
+function that it calls, the walk ends at a choice by a type that is `UNKNOWN` or holds it.
 
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
@@ -60,6 +60,8 @@ refusal.
 
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - An arm of a called function that no call takes is not read.
+- In a function that nothing calls, the value that an arm of a `match` or an `if` gives is not checked against its place,
+  and a variable that may be `null` still may after an arm writes a value of the open type to it.
 - In a function that nothing calls, two choices by the same type are not related: a variable that one sets and the other
   reads counts as unset. What an arm writes into a variable outside the function counts as written.
 - An instance walks at most 500 copies.
