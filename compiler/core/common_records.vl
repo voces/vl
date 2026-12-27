@@ -6,18 +6,19 @@ import { join } from "std:str"
 import { ArrayLit, FieldInit, FuncDecl, Ident, ObjLit } from "../ast"
 import { Opnd } from "../ir"
 import { assign, imm, let_, local } from "./code"
-import { isKnown } from "./fits"
 import { given } from "./opens"
 import { noteAsk } from "./record"
-import { hasPart, typeKey, unionOf } from "./shapes"
+import { hasPart, headText, shapeOf, typeKey, unionOf } from "./shapes"
 import {
   CLOSURE,
   COMMON,
   I32,
   NEVER,
   NULL,
+  Types,
   intText,
   node as typeNode,
+  orderBy,
   typeAt,
 } from "./table"
 import { heldAt, knownFunc, slotType } from "./types"
@@ -36,32 +37,84 @@ import {
 import { nodeAt, nodeChildren } from "./tree"
 
 // The name of the variable that `node` declares here with a first value of type `ty`, for what its uses
-// give it, the same one in every build. The types that the function is called at are in it, and what it is handed as
-// known of the variables around it, as each gives the variable a type of its own.
+// give it, the same one in every build and in every round. The types that the function is called at are in it, and what it
+// is handed as known of the variables around it, as each gives the variable a type of its own.
 export function commonName(w: Walk, node: i32, ty: i32): string {
-  const own = (ts: i32[]) => ts.map((t) => shownIn(w, t)).join(";")
-  return w.i.home.key
-    + "#"
-    + placeName(w, node)
-    + "("
+  const place = w.i.home.key + "#" + placeName(w, node) + "("
+  const shown = (t: i32) => shownWithin(w.ts, t, { place, first: false }, [])
+  const own = (ts: i32[]) => ts.map(shown).join(";")
+  return place
     + own(w.i.params)
     + "<"
     + own(w.i.args)
     + w.i.shown
-    .map((s) => "!" + s.name + s.path + ":" + shownIn(w, s.ty))
+    .map((s) => "!" + s.name + s.path + ":" + shown(s.ty))
     .join("")
     + "="
-    + shownIn(w, ty)
+    + shownWithin(w.ts, ty, { place, first: true }, [])
 }
 
-// Type `t` in such a name. A shared variable that a function captured shows by what it holds: its name would
-// hold the types of the call that made it, and a call in itself would have another one each time.
-function shownIn(w: Walk, t: i32): string {
-  const n = typeAt(w.ts, t)
-  if isByName(w.ts, t) { return "[" + n.name + "]" }
-  if isCommonRecord(w.ts, t) { return "[" + shownIn(w, n.kids[0]) + "]" }
-  if !isKnown(w.ts, t) || n.form != "known" { return typeKey(w.ts, t) }
-  return n.name + "{" + n.kids.map((k) => shownIn(w, k)).join(",") + "}"
+// What such a name is for: the variables declared at `place`; and whether the type is that of the `first` value, which
+// the rest of the name tells from that of any other variable there.
+type Naming = { place: string, first: boolean }
+
+// Type `t` in such a name, inside those of `around`. A shared variable that a function captured shows by what it holds:
+// its name would hold the types of the call that made it, and each round would find another one. What it holds may have
+// come from the variable being named, a round ago: then it shows by its name, and the type of the first value stops there.
+function shownWithin(ts: Types, t: i32, of: Naming, around: i32[]): string {
+  if isByName(ts, t) {
+    const name = typeAt(ts, t).name
+    const at = if of.first { name.indexOf(of.place) } else { -1 }
+    return "["
+      + (if at < 0 { name } else { name.slice(0, at + of.place.length) })
+      + "]"
+  }
+  if !holdsCommon(ts, t, Set())
+    && !(of.first && namesOne(ts, t, of.place, Set())) {
+    return typeKey(ts, t)
+  }
+  const s = shapeOf(ts, t)
+  const n = typeAt(ts, s)
+  const had = around.indexOf(s)
+  if had >= 0 { return "^" + intText(had) }
+  const inside = around.concat([s])
+  if isCommonRecord(ts, s)
+    && !of.first
+    && n.kids.some((k) => k >= 0 && namesOne(ts, k, of.place, Set())) {
+    return "[" + n.name + "]"
+  }
+  const parts = n.kids.map(
+    (k) => if k < 0 { "" } else { shownWithin(ts, k, of, inside) },
+  )
+  if isCommonRecord(ts, s) { return "[" + parts.join(",") + "]" }
+  if n.form != "union" { return headText(n) + "{" + parts.join(",") + "}" }
+  // Functions made in several rounds differ in the variables that they captured alone.
+  const all: string[] = []
+  for x in parts {
+    if !all.includes(x) { all.push(x) }
+  }
+  all.orderBy((x, y) => x < y)
+  return "(" + all.join("|") + ")"
+}
+
+// Whether type `t` holds a variable known by its name alone in which one of `place` stands. `seen` has the types
+// that need no second look.
+function namesOne(ts: Types, t: i32, place: string, seen: Set<i32>): boolean {
+  if isByName(ts, t) { return typeAt(ts, t).name.includes(place) }
+  const s = shapeOf(ts, t)
+  if seen.has(s) { return false }
+  seen.add(s)
+  return typeAt(ts, s).kids.some((k) => k >= 0 && namesOne(ts, k, place, seen))
+}
+
+// Whether a shared variable that is known by what it holds is a part of type `t`, or is `t`. `seen` has the types
+// that need no second look.
+function holdsCommon(ts: Types, t: i32, seen: Set<i32>): boolean {
+  const s = shapeOf(ts, t)
+  if isByName(ts, t) || seen.has(s) { return false }
+  seen.add(s)
+  return isCommonRecord(ts, s)
+    || typeAt(ts, s).kids.some((k) => k >= 0 && holdsCommon(ts, k, seen))
 }
 
 // The type that uses gave the variable of `name`, or null.

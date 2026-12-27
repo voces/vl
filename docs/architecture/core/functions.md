@@ -83,8 +83,9 @@ and a call reads them out of the object (`capturedBy`).
 **A shared variable that changes** (`common_vars.vl`). A `let` or a parameter that a function inside reads, and
 that something writes, lives in a record of one field. Its maker and each function that shares it hold
 that record, so a write by one is seen by all, and each run of the declaration makes a new one. The
-record's type is named after the declaration and the types that the function around it is called at. What the
-functions write there is kept outside any one instance (`Run.commons`), and a walk that read it is
+record's type is named after the declaration and the types that the function around it is called at (`common_records.vl:commonName`).
+Two variables have one name only where one declaration makes both out of the same types, and a variable has the same name
+in every round. So a captured variable shows there by what it holds, or by its name where the one being named is a part of that. What the functions write there is kept outside any one instance (`Run.commons`), and a walk that read it is
 repeated when it grows (`settleModule`, and `askStill` for a function that nothing calls). A call may write the
 variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
 One that is declared with no value holds null in that record until its first write, and every read is checked to

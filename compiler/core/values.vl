@@ -1,6 +1,6 @@
 // The state of one function's walk, and the values its expressions leave.
 
-import { ThroughWrites } from "./through_writes"
+import { Ending, ThroughWrites } from "./through_writes"
 import { startsWith } from "std:str"
 import {
   Asked,
@@ -545,6 +545,8 @@ export type Run = {
   // Whether a test of what a value holds may rest on what the whole program writes (`Fact.rests`), and whether this
   // walk rested on what the program then broke.
   trusting: boolean,
+  // What the walk took calls through function types to end by `through`, each once.
+  ended: Map<string, Ending>,
   broke: boolean,
   // By name: every open part of the program.
   opens: Map<i32, OpenType>,
@@ -1759,12 +1761,12 @@ function deliveredNow(
   if v.tree == null && literal && root == shapeOf(w.ts, v.ty) { return v.op }
   const written = v.tree != null && !named || v.op is OStr || v.op is OImm
   // Two nominal types that are stored alike are several, though no literal is one of them.
-  const isNamed = shapeMembers(w.ts, root).some((m) => isNew(w.ts, m))
+  const isNamed = () => shapeMembers(w.ts, root).some((m) => isNew(w.ts, m))
   const alone = v.tree != null
     && v.tree.bits
     && literalBase(w.ts, root) == I64
     && root != I64
-  const lit = if written && (isNamed || alone || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
+  const lit = if written && (isNamed() || alone || isSeveral(w.ts, root)) { w.run.literalInto(w, v, if isNew(w.ts, to) { root } else { to }, node) } else { null }
   if lit != null { return lit }
   if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
     return deliveredNow(w, v, root, node, slot)
@@ -2403,13 +2405,23 @@ export function isTemp(w: Walk, o: Opnd): boolean {
   return o is OVar && o.ov >= 0 && w.b.code.vars[o.ov].role == "temp"
 }
 
+// Whether a name in scope that is no constant lives in slot `slot`.
+function mayChange(w: Walk, slot: i32): boolean {
+  let at = w.bySlot[slot] ?? -1
+  while at >= 0 {
+    if !w.names[at].fixed { return true }
+    at = w.names[at].under
+  }
+  return false
+}
+
 // `o` as a later statement reads it, whatever is written or computed before that.
 export function lasting(w: Walk, o: Opnd): Opnd {
   if !(o is OVar)
     || o.ov < 0
     || w.b.code.vars[o.ov].role != "temp"
       && !w.b.outs.has(o.ov)
-      && w.names.every((b) => b.slot != o.ov || b.fixed) {
+      && !mayChange(w, o.ov) {
     return o
   }
   return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)

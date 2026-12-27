@@ -148,10 +148,12 @@ Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
 - `vl type` writes types in other words, or lists other names (`vl_type`, 5 tests): not looked into.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
-- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), as the ratio at four
-  times the size, which today's core keeps under 5: a chain of `let`s that each take the last one's `i64` (15), functions in
-  one table (14), `for` loops over a list in one function (12), a long chain of operators (12), records that a union's arms
-  give (7), nested value `if`s of records (7) and a function handed over again and again (7).
+- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio
+  is over the bar: a chain of module constants, which overflows the stack as the chains above do; appends to a field, an
+  element or a map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a
+  table of 800 functions (6, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each
+  write once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over a
+  list in one function, tests that each use a generic).
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees
