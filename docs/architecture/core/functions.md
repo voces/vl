@@ -238,6 +238,9 @@ field with one that another call left there.
 A lambda written in such a slot has `T` for a parameter with no written type. A call of it by name is at the type of the
 argument (`calls.vl:atCall`).
 
+A `G` beside `null` or another type, as `l.pop()` gives, stays the reference it is (`unions.vl:restored`): no test may
+ask which of the two it is.
+
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
 So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
@@ -281,7 +284,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
   that the check walked.
 - A function of the machine that takes or gives one type by its name and another as a value.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
-- A value given to one call of a function in an export's list, read by another call as its own type.
+- A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
 ## How it is checked
@@ -299,10 +302,15 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
-- A function put into such a list that tests what it is given or keeps it. For one that keeps it the message can name how
-  the value is stored, `v128 | v128[]`, in place of a reason.
+- A function put into such a list that tests what it is given or keeps it. A variable that takes what a call was given
+  gets the type that a `G` is stored as, so the reason can be "expected v128 | v128[], got T".
+- A function that captured what a call was given, or something that holds it, put where the type is `F` or into a list,
+  map or record around the function, though it never gives that back or the place ends with the call:
+  `const r = { f: pages[0] }` and then `r.f = (z) => q`.
+- A lambda from such a slot for a parameter `(a: A) => A` of a generic function: `A` is the `T` of its signature there.
 - Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
-  the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given.
+  the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
+  which is how a `G` is stored, it is yes, and a read of the field can trap.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
