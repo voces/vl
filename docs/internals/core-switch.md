@@ -19,7 +19,7 @@ Its numbers are measured on 2026-12-27.
 |---|---|---|
 | right | 13,269 | |
 | another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
-| refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
+| refused or not built | 300 and 85 | known.txt has the rule for 103 right refusals; read the message of the others: most are valid programs |
 | accepted, where today's refuses | 192 | known.txt has the reason of each; the 2 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
@@ -58,7 +58,7 @@ Any other case that expects a mistake and that the new core runs is right by the
   (`globals/start-instance-list-init-positions.vl`), one that a `let` gets later and the function returns
   (`unions/rowless-literal-at-variant-arm-in-each-position.vl`), one that a call gave and a lambda returns
   (`globals/heap-nullable-cell-q58-return.vl`), and a parameter that reaches the place inside a list or a record
-  (`known/D18324`, `known/D20404`, `known/D20406`)
+  (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`)
 - a lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`)
 - single ones: a list literal at `i8[] | u8[]` (`lists/list-literal-lands-on-the-storage-member-holding-its-literals.vl`),

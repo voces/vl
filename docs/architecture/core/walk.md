@@ -85,7 +85,9 @@ call, or `writtenArgs` reads it from `f<A>(…)`, and the instance is made at th
 body never meets a `T`. One that no argument fixes, as in `make<T>(): T[]`, is open like the element of an
 empty list ([containers](containers.md)), and the uses of the result give it a type. Where the types that the arguments give are
 bound and the place refuses the result at them, a parameter that has only new values takes its type from the place
-(`generics.vl:atPlace`): `const f: f64[] = one(2)` with `one<T>(x: T): T[]` binds `f64`. `isBounded` asks
+(`generics.vl:atPlace`): `const f: f64[] = one(2)` with `one<T>(x: T): T[]` binds `f64`, as
+long as the whole result goes there then. The name of a number is no new value, and the name of a text is. A place that
+is a union decides only where the result is one too. `isBounded` asks
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `growth.vl` refuses types
 that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
 time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
