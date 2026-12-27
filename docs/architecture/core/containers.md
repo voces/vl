@@ -99,6 +99,9 @@ After null alone, the first other value `T` gives the name `T | null`.
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
+A list of three or more of the program's functions takes their union at once, which is what meeting them one by one gives
+(`compiler/core/build_lists.vl:typeOfAll`).
+
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
 (`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
