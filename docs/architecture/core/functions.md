@@ -145,8 +145,8 @@ the result of `F`, as if that were written on it
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
-and it finds no method by its caller ([lent](lent.md), `stands.vl:staysKnown`): a choice, a record or a result may
-bring it together with the plain function, and forget `F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says (`functions.vl:lambdaHere`),
+(`stands.vl:staysKnown`): a choice, a record or a result may bring it together with the plain function, and forget
+`F`. Else the place knows `F` alone. A lambda takes the parameter types that its place says (`functions.vl:lambdaHere`),
 so it stays known there. One written in a call of a function with type parameters is known the same way
 (`calls.vl:placedArgument`): the call then counts what the lambda writes, and no more.
 

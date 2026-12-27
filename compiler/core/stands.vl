@@ -41,14 +41,7 @@ import {
   ownOf,
 } from "./fits"
 import { intoSlot, setsTake } from "./lists"
-import {
-  Instance,
-  NEW,
-  argumentKey,
-  instanceOf,
-  isMade,
-  noteAsk,
-} from "./record"
+import { Instance, Module, NEW, instanceOf, isMade, noteAsk } from "./record"
 import {
   blind,
   hasPart,
@@ -59,7 +52,6 @@ import {
   typeKey,
 } from "./shapes"
 import { given, isOpen } from "./opens"
-import { asksMethod, lentHere } from "./lent"
 import { THROUGH, isAsIs, passesBy } from "./routes"
 import { isSaid } from "./functions"
 import { settle } from "./solve"
@@ -76,7 +68,7 @@ import {
   typeAt,
 } from "./table"
 import { funcOf, heldAt, recordOf, slotType } from "./types"
-import { fieldOf, split } from "./joins"
+import { split } from "./joins"
 import { givenBack } from "./bodies"
 import { functionOf } from "./tops"
 import {
@@ -112,18 +104,9 @@ function slotsOf(ts: Types, f: TypeNode): i32[] {
   )
 }
 
-// What `Run.standing` knows the instance of module `home` by that calls the function of type `known` as one of `func`,
-// where the function around the place has `args` lent to it.
-export function standingKey(
-  ts: Types,
-  known: i32,
-  func: i32,
-  home: string,
-  args: i32[],
-): string {
-  let key = typeKey(ts, known) + " at " + typeKey(ts, func) + " in " + home
-  for t in args { key = key + "<" + argumentKey(ts, t) }
-  return key
+// What `Run.standing` knows the instance by that calls the function of type `known` as one of `func`.
+export function standingKey(ts: Types, known: i32, func: i32): string {
+  return typeKey(ts, known) + " at " + typeKey(ts, func)
 }
 
 // The instance that calls the function of type `known` as one of written type `func`, which the walk asks about.
@@ -136,27 +119,32 @@ function at(w: Walk, known: i32, func: i32): Instance | null {
 // The same, where nothing keeps the question.
 export function standingAt(w: Walk, known: i32, func: i32): Instance | null {
   const own = structure(w.ts, ownOf(w.ts, known))
-  const a = functionOf(w, own)
-  if a == null { return null }
-  // The module that hands the function over calls it: what meets a bound's method is what that one has (T9.2), also for
-  // what the function gives.
-  const args = lentHere(w)
-  const had = w.run.standing[standingKey(w.ts, own, func, w.m.key, args)]
+  const had = w.run.standing[standingKey(w.ts, own, func)]
   // One that `run` let go of, or that did not stand after all, is made anew.
   if had != null && had.taken && isMade(w.run.all, had) && !w.run.all.probes {
     return had
   }
-  return calledAs(w, own, func, a.name, args)
+  const a = functionOf(w, own)
+  if a == null { return null }
+  // One of the host or the machine is declared nowhere.
+  return calledAs(
+    w,
+    own,
+    func,
+    a.home,
+    a.name,
+    if a.node < 0 { a.home.root } else { a.node },
+  )
 }
 
-// The instance of the module being walked that calls its last argument, a function of type `own`, as one of type `func`.
-// `name` is what messages call it, and `args` was lent to the function around the place.
+// The instance of module `home` that calls its last argument, a function of type `own`, as one of type `func`.
 function calledAs(
   w: Walk,
   own: i32,
   func: i32,
+  home: Module,
   name: string,
-  args: i32[],
+  node: i32,
 ): Instance | null {
   const f = funcAt(w.ts, func)
   if f == null { return null }
@@ -165,11 +153,11 @@ function calledAs(
   const i = instanceOf(
     w.ts,
     w.run.all,
-    w.m,
+    home,
     name + "/at " + typeKey(w.ts, func),
-    w.m.root,
+    node,
     all.slice(0, last).concat([own]),
-    args,
+    [],
     all[last],
     -1,
     false,
@@ -300,49 +288,6 @@ function calleeOf(i: Instance): Callee {
   }
 }
 
-// Whether a value of type `from` is, holds or gives a function whose bound asks for a method where `to` has a function
-// type. Called by name it finds the method that its caller's module has, and as a `to` that of the module of the place.
-export function bindsHere(w: Walk, from: i32, to: i32): boolean {
-  return bindsInside(w, from, to, Set())
-}
-
-function bindsInside(w: Walk, from: i32, to: i32, seen: Set<i64>): boolean {
-  if from < 0 || to < 0 || !holdsFunc(w.ts, to) { return false }
-  const key = pairKey(from, to)
-  if seen.has(key) { return false }
-  seen.add(key)
-  return membersOf(w.ts, ownOf(w.ts, from)).some((m) => {
-    const n = kindOf(w.ts, m)
-    const a = if n.form == "known" { functionOf(w, m) } else { null }
-    if a != null && asksMethod(a) { return true }
-    return membersOf(w.ts, to).some((t) => {
-      const y = kindOf(w.ts, t)
-      if a != null {
-        return y.form == "func"
-          && holdsFunc(w.ts, y.kids[y.kids.length - 1])
-          && bindsInside(
-          w,
-          resultAt(w, m, t),
-          y.kids[y.kids.length - 1],
-          seen,
-        )
-      }
-      if n.form != y.form { return false }
-      if n.form == "record" {
-        return y.names
-          .mapIndexed(
-            (name, k) => bindsInside(w, fieldOf(w.ts, m, name), y.kids[k], seen),
-          )
-          .some((x) => x)
-      }
-      return (n.form == "list" || n.form == "map")
-        && n.kids
-        .mapIndexed((kid, k) => bindsInside(w, kid, y.kids[k], seen))
-        .some((x) => x)
-    })
-  })
-}
-
 // Notes that a value of type `from` goes where only `to`, a function type, is known of it. Where `kept`
 // says that its own function stays known there, what that does is only checked.
 export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
@@ -422,11 +367,6 @@ function staysAt(w: Walk, from: i32, to: i32, tells: boolean): boolean {
   const a = functionOf(w, own)
   const s = if a == null { null } else { a.sig }
   if f == null || s == null { return true }
-  // Whoever calls it there would look for a bound's method in its own module. What nothing said yet may bind a type
-  // parameter by the function.
-  if f.kids.every((k) => k == VOID || isSaid(w, k)) && bindsHere(w, own, to) {
-    return false
-  }
   const last = f.kids.length - 1
   // What a place before this one said that it takes, which a lambda written there has from it.
   const had = funcAt(w.ts, from)
@@ -447,7 +387,7 @@ function staysAt(w: Walk, from: i32, to: i32, tells: boolean): boolean {
 // Notes that a function of which only function type `from` is known goes where `to`, another one, is: a call
 // through `to` is then one through `from`, whose conversions it makes too.
 function relayed(w: Walk, from: i32, to: i32, node: i32) {
-  const i = calledAs(w, from, to, "passed", [])
+  const i = calledAs(w, from, to, w.m, "passed", w.m.root)
   if i == null { return }
   settle(w.run.solve, i, w.i, w.run.walk)
   if i.faults.length > 0 {

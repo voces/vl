@@ -1,7 +1,7 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
-import { funcOf, knownFunc, slotType, strLit } from "./types"
+import { knownFunc, slotType, strLit } from "./types"
 import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
@@ -36,6 +36,8 @@ import {
   tsTextAt,
   tsToName,
 } from "../ast"
+import { madeAt, partsStay } from "./made"
+import { Field, recordOf } from "./types"
 import { every, mapIndexed, some } from "std:array"
 import { constAt } from "./consts"
 import { ovOf } from "../ir"
@@ -60,7 +62,6 @@ import {
   severalLack,
   unlisted,
 } from "./listed_bounds"
-import { isLent, methodsAsked } from "./lent"
 import { listNode, madeElement, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
 import { broughtTo, meaningsIn, takersOf } from "./overloads"
@@ -94,7 +95,6 @@ import {
   pairKey,
   typeAt,
 } from "./table"
-import { bindsHere } from "./stands"
 import { literalOf } from "./unions"
 import {
   answerOf,
@@ -436,8 +436,10 @@ export function boundBy(
       leaves(w.opens, placeOfHole(k), said[k] < 0 && isLeftOut(w, s, vs, hole))
     }
   }
+  const names = parametersOf(w, s, h, nodes, node)
+  if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
   for t in out { twinsMeet(w, t, node) }
-  return if isBounded(w, a, h, out, parametersOf(w, s, h, nodes, node), node) { out } else { null }
+  return if isBounded(w, a, h, out, names, node) { out } else { null }
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -933,6 +935,79 @@ function boundName(decl: i32, k: i32): string {
   return if b is TypeRef { b.tyName } else { "" }
 }
 
+// `args` with each record type whose fields go to what its bound asks for as the bound says them, where what the call
+// is given is written out there: it is built at the type of its place (T4.5), and else `args`.
+function asBounds(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  args: i32[],
+  vs: Value[],
+  names: string[],
+  node: i32,
+): i32[] {
+  const isNew = (v: Value) => v.made != null && v.read == null
+  if !vs.some(isNew) { return args }
+  const own = asideFor(w, a)
+  for name, k in h.names { own.i.types[name] = args[k] }
+  const out = args.mapIndexed((t, k) => {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 || isOpen(w.opens, t) || listedIn(own, a.node, k).length > 0 {
+      return t
+    }
+    const to = fieldsAsBound(w, own, a.node, t, annTsOf(at), names[k], node)
+    own.i.types[h.names[k]] = to
+    return to
+  })
+  if out.mapIndexed((t, k) => t == args[k]).every((d) => d) { return args }
+  const to = signatureAt(w, a, out, node)
+  if to == null { return args }
+  for p, i in s.params {
+    if p < 0 || !hasPart(w.ts, p, h.types) { continue }
+    const v = vs[i]
+    const m = v.made
+    const want = to.params[i]
+    const fits = if m != null && isNew(v) { madeAt(w.ts, m, v.ty, want) >= 0 && partsStay(w.ts, m, want) } else { deliver(w.ts, v.ty, want, false).how != "refused" }
+    if !fits { return args }
+  }
+  return out
+}
+
+// Record type `t` with the type that the bound spelled at `at` asks for in each field that has another.
+function fieldsAsBound(
+  w: Walk,
+  own: Walk,
+  decl: i32,
+  t: i32,
+  at: i32,
+  of: string,
+  node: i32,
+): i32 {
+  let to = t
+  for _ in 0 until kindOf(w.ts, t).names.length {
+    const lacks = missingIn(w, own, decl, to, at, of, node, false, true)
+    const n = kindOf(w.ts, to)
+    if lacks == null
+      || lacks.part != "field"
+      || n.form != "record"
+      || !n.names.includes(lacks.name) {
+      break
+    }
+    to = recordOf(
+      w.ts,
+      n.names.mapIndexed(
+        (name, i): Field => ({
+          name,
+          ty: if name == lacks.name { lacks.ty } else { n.kids[i] },
+          readonly_: n.marks[i],
+        }),
+      ),
+    )
+  }
+  return to
+}
+
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
 function isBounded(
   w: Walk,
@@ -958,8 +1033,6 @@ function isBounded(
     if lacks != null {
       fault(w, node, { q: "bound", on: t, bound: boundName(a.node, k), lacks })
       right = false
-    } else if listed.some((b) => isTaken(w, own, t, b, node)) {
-      right = false
     }
   }
   return right
@@ -967,7 +1040,8 @@ function isBounded(
 
 // The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
 // `node`, or null. `named` is whether a type declaration spells the bound: names.vl leaves a name in it that
-// is no type to each function that uses it. `of` is what `parameterOf` says of the argument.
+// is no type to each function that uses it. `of` is what `parameterOf` says of the argument. With `fields` no method
+// is asked for.
 function missingIn(
   w: Walk,
   own: Walk,
@@ -977,6 +1051,7 @@ function missingIn(
   of: string,
   node: i32,
   named: boolean,
+  fields: boolean = false,
 ): Lack | null {
   if at < 0 || t == UNKNOWN { return null }
   const kids: i32[] = []
@@ -984,7 +1059,9 @@ function missingIn(
   if tsKindAt(at) == TS_NAME {
     const d = own.m.names.decls[tsTextAt(at)]
     const b = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), of, node, true) }
+    if b >= 0 {
+      return missingIn(w, own, decl, t, annTsOf(b), of, node, true, fields)
+    }
   }
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
     for k in kids {
@@ -992,7 +1069,7 @@ function missingIn(
         if named { return { part: "type", name: tsTextAt(k), ty: NEVER } }
         continue
       }
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, of, node) } else { fieldIn(w, own, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0)), node) }
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named, fields) } else if tsKindAt(k) == TS_METHOD { if fields { null } else { methodIn(w, own, decl, t, k, of, node) } } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
       if lacks != null { return lacks }
     }
     return null
@@ -1001,24 +1078,12 @@ function missingIn(
   const n = kindOf(w.ts, b)
   if n.form == "record" {
     for name, i in n.names {
-      const lacks = fieldIn(w, own, t, name, n.kids[i], node)
+      const lacks = fieldIn(w, t, name, n.kids[i])
       if lacks != null { return lacks }
     }
     return null
   }
-  if b != NEVER && deliver(w.ts, t, b, false).how == "refused" {
-    return { part: "itself", name: "", ty: b }
-  }
-  isTaken(w, own, t, b, node)
-  return null
-}
-
-// Whether the body of a function of another module would call by name what the call at `node` hands it at `b`, a part of
-// its bound, and find a method of its own module there: that is refused.
-function isTaken(w: Walk, own: Walk, t: i32, b: i32, node: i32): boolean {
-  if own.m.key == w.m.key || b == NEVER || !bindsHere(w, t, b) { return false }
-  unbuilt(w, node, "a method that a bound asks for")
-  return true
+  return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { null } else { { part: "itself", name: "", ty: b } }
 }
 
 // Whether a type that member `at` of a bound names is not known.
@@ -1185,20 +1250,12 @@ function askText(own: Walk, decl: i32, at: i32): string {
 }
 
 // The field `name` that a bound asks for at `ty`, where `t` has none whose every value goes to a `ty` as it is.
-function fieldIn(
-  w: Walk,
-  own: Walk,
-  t: i32,
-  name: string,
-  ty: i32,
-  node: i32,
-): Lack | null {
+function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
   const has = fieldOf(w.ts, t, name)
   const fits = has >= 0
     && membersOf(w.ts, knownAs(w.ts, has)).every(
     (m) => deliver(w.ts, m, ty, false).how == "asIs",
   )
-  if fits { isTaken(w, own, has, ty, node) }
   return if fits { null } else { { part: "field", name, ty } }
 }
 
@@ -1233,20 +1290,6 @@ function methodIn(
     return { part: "unfit", name: lacks.name, ty: lacks.ty }
   }
   if a == null { return lacks }
-  const last = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
-  if holdsFunc(w.ts, last) {
-    const params = [t]
-    for k in 0 until tsKidN(at) - 1 {
-      params.push(partAt(own, decl, tsKidAt(at, k)))
-    }
-    isTaken(
-      w,
-      own,
-      knownFunc(w.ts, a.home.key + "#" + a.name, []),
-      funcOf(w.ts, params, params.map((_p) => false), last),
-      node,
-    )
-  }
   // The body looks the method up from its own module first: another one there would be taken for the caller's.
   if own.m.key != w.m.key || lent.f != null {
     const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
@@ -1297,9 +1340,30 @@ export function lentTo(
   return out
 }
 
+// The names of the methods that the bound spelled at `at` in module `m` asks for.
+function methodsAsked(m: Module, at: i32): string[] {
+  if at < 0 { return [] }
+  const kind = tsKindAt(at)
+  if kind == TS_METHOD { return [tsTextAt(at)] }
+  if kind == TS_NAME {
+    const d = m.names.decls[tsTextAt(at)]
+    return if d == null { [] } else { methodsAsked(m, annTsOf(declBoundOf(d.declAt))) }
+  }
+  const out: string[] = []
+  if kind == TS_OBJ || kind == TS_ISECT {
+    for k in 0 until tsKidN(at) { out.push(...methodsAsked(m, tsKidAt(at, k))) }
+  }
+  return out
+}
+
 // What the caller of an instance lent it for a value: a function, or `unsure` where the value may be of a type parameter
 // that has one, and the program's text doesn't say so.
 export type Lent = { f: Answer | null, unsure: boolean }
+
+function isLent(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, t)
+  return n.form == "known" && n.kids.length == 4 && n.kids[0] == VOID
+}
 
 // What the caller of this walk's instance lent it as method `name` of a `t` that is of type parameter `of`, or of
 // "" where nothing says of which. Unsure where it may be of one whose method the caller has: neither the body's module nor

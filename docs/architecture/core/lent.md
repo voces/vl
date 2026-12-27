@@ -7,8 +7,7 @@
 **Invariant.** In the body of a generic function, a method that the bound of a type parameter asks for is, on a value of
 that type parameter, the function that met the bound for the whole type argument
 ([T9.2](../../spec/functions.md#t9-2)), also where a test left the value a narrower type. On any other value it is never
-the caller's. At a place of a written function type, the bound of the function there, and of each that it gives, is met by
-the module of the place.
+the caller's.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own.
@@ -20,8 +19,6 @@ its own.
 | what meets a bound's method | `compiler/core/generics.vl:methodIn` | `generics.vl:isBounded` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
-| the module that meets a bound at a written function type | `compiler/core/stands.vl:standingAt` | `routes.vl:throughsOf` |
-| whether a function finds a method by who calls it | `compiler/core/stands.vl:bindsHere` | `stands.vl:staysAt`, `sets.vl:callOneOf`, `generics.vl:isTaken`, `calls.vl:run` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
 ## How it works
@@ -41,25 +38,14 @@ its own.
 - The type of a value never says it: a body may have values of its own of the same type, and two type parameters may be
   one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose bound
   asks for the method, the call is refused as not built.
-- A function that goes to a place of a written function type (`const h: (x: string) => string = f`) is called by an
-  instance of the module of that place (`stands.vl:standingAt`), so a bound of it, or of what it gives, is met as in a
-  call written there. The place knows the written type alone (`stands.vl:staysAt`), as a caller in another module would
-  look for the method in its own. In a set with the written type, such a function is called through that type too
-  (`sets.vl:callOneOf`). `stands.vl:bindsHere` says which functions these are.
-- A function value has one number, whichever module names it. Two modules that hand one over to a written type, each with
-  a method of its own, are refused as not built (`routes.vl:throughsOf`).
-- A function with no written type is called by its name: the module of the call meets its bound, also where that is the
-  body of a function with a parameter `k` or `k: F`.
 
 ## Gaps
 
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
-- A function that `bindsHere` names is refused as an argument of another module where the parameter's type is still open
-  in the call, or is a type parameter bound by a function type: the body would call it by name
-  (`calls.vl:run`, `generics.vl:isTaken`).
-- One at a written type inside a generic function to which a caller lent the method is refused: the place doesn't say
-  which type parameter its arguments are of. So is one that two modules hand over, each with a method of its own.
+- A generic function at a place of a written function type (`const h: (x: string) => string = f`) is asked for its bound
+  from its own module (`stands.vl:standingAt`): it calls that module's method where there is one, also where the module
+  of the place has another or none, and is refused where there is none. The first is a wrong answer.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
@@ -72,4 +58,4 @@ its own.
 ## How it is checked
 
 `tests/vl/core/linked/receivers.vl` runs lent methods through two modules, at types that hold each other's values, under
-other names, and beside values of the body's own, and generic functions at written function types.
+other names, and beside values of the body's own.
