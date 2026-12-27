@@ -96,7 +96,7 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 - A read at a type that a function stored elsewhere has made wrong: every call through a type is counted where its code
   is written, `callEnds` notes each fact that it leaves standing over one, and a program is built only from a walk of which
   every note holds.
-- A read whose type depends on a mistake or a function elsewhere that writes nothing of it: a right program and a refused one
+- Within `MOST_WALKS` walks, a read whose type depends on a mistake or a function elsewhere that writes nothing of it: a right program and a refused one
   give the answer of a walk by the same rule.
 
 ## How it is checked
@@ -119,4 +119,5 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
 - A program whose walks each break something, `program.vl:MOST_WALKS` times, is refused where a read needs a fact past any
   call through a function type.
 - A mistake in a function inside another that is stored and never called is not reported where a parameter has no written type,
-  or where it uses a variable with no written type that it assigns or that holds a list, a map, a record or a function.
+  where it uses a variable with no written type that it assigns or that holds a list, a map, a record or a function, or where the
+  mistake is in another function that it calls or is one that the core names ("not built yet").
