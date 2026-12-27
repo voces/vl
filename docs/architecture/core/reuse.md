@@ -24,6 +24,7 @@ declaration and of the types that it reaches (`identity.vl`).
 |---|---|
 | `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
 | `call` | what an instance gives. Where that is written, `name` has it already |
+| `guard` | what a test that calls a function says of an argument, with whether null passes the type it tests (`nulls.vl:guardOf`) |
 | `uses` | how an instance uses its parameters, asked for a number written in the call |
 | `body` | what the text of a function's body says to a call (`Body`): whether it is a block, gives a value, makes a function or only looks into its first parameter, and which type parameters it looks at |
 | `right` | whether anything is wrong in an instance and in what it calls. It is asked again of each instance of another module that the answer rests on |
@@ -58,8 +59,8 @@ the question, or in what a walk of that function says. `bodies.vl:bodyIn` is the
 alone settles its answer, which stays with the module (`Facts.bodies`), so that no build parses a body for it. The name
 of a function finds it in the next build. One inside another has none there, so its place among the module's
 nodes stands for it, and what knows such a function rests on its module's whole file (`Module.rests`).
-One reader has no question of its own: what a test that calls a function says of an argument (`nulls.vl:guardOf`)
-is in the answer to `call`, which the same call asks.
+What a test that calls a function says of an argument has a question too, asked where nothing reaches the call as
+well (`nulls.vl:sawCallee`).
 
 In the linked tests (`tree.vl:watchBodies`) a read of a node in such a body traps while an instance is walked,
 unless `tree.vl:readFrom` opened that module for what answers a question. That sees no read between two walks, none of a
