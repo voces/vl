@@ -4,7 +4,16 @@
 // A cast that picks a value for what it is, is in `picks.vl`.
 
 import { every, find, includes, some } from "std:array"
-import { AsExpr } from "../ast"
+import { startsWith } from "std:str"
+import {
+  AsExpr,
+  BinExpr,
+  Block,
+  IfStmt,
+  MatchExpr,
+  NumLit,
+  Unary,
+} from "../ast"
 import { wrapFloatText } from "../refusal_text"
 import { OVar, Opnd, PrimOp, RNumIntr, SLet, ovOf, sIf } from "../ir"
 import {
@@ -47,11 +56,13 @@ import {
   V128,
   VOID,
 } from "./table"
+import { nodeAt } from "./tree"
 import { typeAt } from "./tops"
 import { asTyped, eachWay } from "./unions"
 import {
   Value,
   Walk,
+  bare,
   choice,
   constant,
   fault,
@@ -81,8 +92,34 @@ function numberOf(t: i32): Target | null {
   return if isNum(t) { { ty: t, bits } } else { null }
 }
 
+// Whether `node` chooses between whole number constants that the source writes out.
+function isWholeChoice(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is IfStmt && n.ifElse >= 0 && isWhole(n.ifThen) && isWhole(n.ifElse)
+    || n is MatchExpr && n.matchBodies.every((b) => isWhole(b))
+}
+
+function isWhole(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  if n is Block { return n.blkStmts.length == 1 && isWhole(n.blkStmts[0]) }
+  if n is NumLit {
+    return startsWith(n.numText, "0x")
+      || ![".", "e", "E"].some((c) => n.numText.includes(c))
+  }
+  if n is Unary { return n.unOp == "-" && isWhole(n.unArg) }
+  if n is BinExpr {
+    return ["+", "-", "*", "<<", "&", "|", "^"].includes(n.binOp)
+      && isWhole(n.binLeft)
+      && isWhole(n.binRight)
+  }
+  return isWholeChoice(node)
+}
+
 export function castOf(w: Walk, n: AsExpr, node: i32): Value {
-  const v = w.run.expr(w, n.asObj, -1)
+  const wide = targetOf(n.asTy)
+  // A choice between whole constants holds the number that each spells, as at a typed place.
+  const at = if wide != null && wide.bits != 8 && wide.ty != I32 && isWholeChoice(n.asObj) { if wide.bits == 64 { I64 } else { F64 } } else { -1 }
+  const v = w.run.expr(w, n.asObj, at)
   if v.ty == VOID {
     fault(w, n.asObj, { q: "novalue" })
     return noValue()

@@ -137,6 +137,7 @@ import {
   bringAround,
   localFunction,
   uses,
+  usesTyped,
   walkAlone,
   writtenHere,
 } from "./functions"
@@ -242,6 +243,7 @@ import {
   hearName,
   heard,
   heldAs,
+  heldBy,
   isFunction,
   isGone,
   isNum,
@@ -533,6 +535,7 @@ export function statement(w: Walk, node: i32) {
       }
       writtenHere(w, bindingOf(w, n.fnName))
       declares(w, node)
+      usesTyped(w, node)
       if w.top && w.depth == 0 && getDeclPropOf(n.fnName) != "" {
         getterDeclared(w, n, node)
         return
@@ -629,6 +632,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     const had = bindingOf(w, n.letName)
     const b = if had != null && had.node == node { had } else { localFunction(w, n.letName, lambdaOf(w, n)) }
     declares(w, lambdaOf(w, n))
+    usesTyped(w, lambdaOf(w, n))
     b.node = node
     b.ahead = false
     // Nothing calls a function that nothing reaches.
@@ -639,6 +643,17 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   let written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
+  const isBare = n.letInit < 0 && written < 0
+  if isBare && !fixed && !common {
+    // The first store makes it (`firstStore`). Until then nothing reads its slot.
+    const b = binding(n.letName, node, NEVER, local(w.b, I32), false, -1)
+    b.bare = true
+    bind(w, b)
+    w.unset = w.unset.concat([b.slot])
+    return
+  }
+  // One in a record that functions share has its type from the start: what the round before stored.
+  if isBare && common { written = raisedTo(w, node) ?? -1 }
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0")) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
@@ -650,6 +665,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
         node,
         written,
       )
+      b.bare = isBare
       bind(w, b)
       w.unset = w.unset.concat([b.slot])
       mayBuild(w, b)
@@ -658,12 +674,18 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     if zero != null {
       // It is made here, before anything can share it, and nothing reads the value that it begins with.
       const b = commonDeclared(w, n, node, zero, written)
+      b.bare = isBare
       bind(w, b)
       w.unset = w.unset.concat([b.slot])
       return
     }
     if written < 0 {
-      unbuilt(w, node, "a variable with no type and no value")
+      const b = binding(n.letName, node, NEVER, local(w.b, I32), fixed, -1)
+      b.bare = !fixed
+      bind(w, b)
+      w.unset = w.unset.concat([b.slot])
+      // A store in this round gives it a type, and it is walked again.
+      fault(w, node, { q: "untyped", name: n.letName })
       return
     }
     // It takes any value that a slot of its type takes: none is there yet to say which.
@@ -858,17 +880,6 @@ function commonDeclared(
   return b
 }
 
-// The type of a variable that writes gave type `raised`, or none, and that begins with a value of type
-// `first`. A function that it begins with may be another than in the round that raised it.
-function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
-  if raised == null { return first }
-  if functionsIn(w.ts, raised).length == 0
-    || functionsIn(w.ts, first).length == 0 {
-    return raised
-  }
-  return oneOf(w.ts, raised, ownOf(w.ts, first))
-}
-
 // Whether expression `node` names the same function at every call of the one around it: which one a
 // parameter holds is its caller's own.
 function namesGeneric(w: Walk, node: i32): boolean {
@@ -886,9 +897,7 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     // The host gives its own a value before the program starts.
     if w.m.hostVars.has(node) { return }
     event(w, "declare", b.cell, node)
-    if n.letType < 0 {
-      unbuilt(w, node, "a variable with no type and no value")
-    }
+    if b.ty == NEVER { fault(w, node, { q: "untyped", name: n.letName }) }
     w.unset = w.unset.concat([b.slot])
     mayBuild(w, b)
     return
@@ -929,7 +938,12 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
 
 // The walk of a cell, which gives its variable the type of what it begins with.
 function cellBody(w: Walk, i: Instance, n: LetDecl) {
-  if !i.open || n.letInit < 0 { return }
+  if !i.open { return }
+  if n.letInit < 0 {
+    // One without a type is what the first store gave it.
+    if n.letType < 0 { i.result = i.raised[i.decl] ?? NEVER }
+    return
+  }
   const v = expr(w, n.letInit, i.raised[i.decl] ?? -1)
   if n.letType < 0 {
     asTyped(v)

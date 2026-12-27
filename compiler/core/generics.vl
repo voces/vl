@@ -1,6 +1,7 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
+import { knownFunc } from "./types"
 import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
@@ -20,6 +21,7 @@ import {
   TypeRef,
   Unary,
   declBoundOf,
+  ovDeclPlain,
   tsKidAt,
   tsKidN,
   tsKindAt,
@@ -916,9 +918,12 @@ export function grantOf(
   node: i32,
 ): Value | null {
   // A function inside another is walked for its calls alone, at the types that they give.
-  const k = if w.i.name.includes("/") { -1 } else { w.i.args.indexOf(t) }
-  const d = if k < 0 { null } else { nodeAt(w.i.decl) }
+  const nth = if w.i.name.includes("/") { -1 } else { w.i.args.indexOf(t) }
+  const d = if nth < 0 { null } else { nodeAt(w.i.decl) }
   if !(d is FuncDecl) { return null }
+  // The methods that a caller lends come first.
+  const k = nth - w.i.args.length + d.fnTyParams.length
+  if k < 0 { return null }
   const s = answerOf(w, w.i.home, d.fnName).sig
   const h = if s == null { null } else { s.holes }
   const at = fnTpBoundOf(w.i.decl, k)
@@ -1052,7 +1057,7 @@ function methodIn(
 ): Lack | null {
   const held = heldMethod(w, t, tsTextAt(at))
   if held != null { return methodBy(w, own, decl, t, at, held) }
-  const a = foundIn(w, w.m, t, tsTextAt(at))
+  const a = foundIn(w, w.m, t, tsTextAt(at)) ?? lentIn(w, t, tsTextAt(at))
   const lacks = methodBy(
     w,
     own,
@@ -1065,11 +1070,62 @@ function methodIn(
     return { part: "unfit", name: lacks.name, ty: lacks.ty }
   }
   if a == null { return lacks }
-  // The body looks the method up from its own module, which has to give the caller's.
+  // The body looks the method up from its own module first: another one there would be taken for the caller's.
   if own.m.key != w.m.key {
     const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
-    if b == null || b.home.key != a.home.key || b.name != a.name {
+    if b != null && (b.home.key != a.home.key || b.name != a.name) {
       unbuilt(w, node, "a method that a bound asks for")
+    }
+  }
+  return null
+}
+
+// The functions that a call of `a` from `w` lends to the instance at type arguments `args`: for each method that a
+// bound asks for and that the module of `a` doesn't find, the one that the caller has in scope (T9.2). They stand
+// in front of the instance's type arguments, so calls that lend different functions run different instances.
+export function lentTo(w: Walk, a: Answer, args: i32[]): i32[] {
+  const out: i32[] = []
+  for t, k in args {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 || isOpen(w.opens, t) { continue }
+    for name in methodsAsked(a.home, annTsOf(at)) {
+      if heldMethod(w, t, name) != null || foundIn(w, a.home, t, name) != null {
+        continue
+      }
+      const f = foundIn(w, w.m, t, name) ?? lentIn(w, t, name)
+      const as_ = if f == null { -1 } else { knownFunc(w.ts, f.home.key + "#" + f.name, [VOID]) }
+      if as_ >= 0 && !out.includes(as_) { out.push(as_) }
+    }
+  }
+  return out
+}
+
+// The names of the methods that the bound spelled at `at` in module `m` asks for.
+function methodsAsked(m: Module, at: i32): string[] {
+  if at < 0 { return [] }
+  const kind = tsKindAt(at)
+  if kind == TS_METHOD { return [tsTextAt(at)] }
+  if kind == TS_NAME {
+    const d = m.names.decls[tsTextAt(at)]
+    return if d == null { [] } else { methodsAsked(m, annTsOf(declBoundOf(d.declAt))) }
+  }
+  const out: string[] = []
+  if kind == TS_OBJ || kind == TS_ISECT {
+    for k in 0 until tsKidN(at) { out.push(...methodsAsked(m, tsKidAt(at, k))) }
+  }
+  return out
+}
+
+// The function that the caller of the instance being walked lent it as method `name` of a `t`, or null.
+export function lentIn(w: Walk, t: i32, name: string): Answer | null {
+  for x in w.i.args {
+    const n = kindOf(w.ts, x)
+    if n.form != "known" || n.kids.length != 1 || n.kids[0] != VOID { continue }
+    const f = functionOf(w, x)
+    if f != null
+      && ovDeclPlain(f.name) == name
+      && takersOf(w, [f], plain(t, ovOf(-1))).length > 0 {
+      return f
     }
   }
   return null

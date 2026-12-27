@@ -10,7 +10,14 @@ import { Asked } from "./asked"
 import { decDigitsOf } from "../strutil"
 import { startsWith } from "std:str"
 import { elementOf, join, settle, split } from "./joins"
-import { becomes, isGiven, madeBeside, metMade, numeralIn } from "./made"
+import {
+  becomes,
+  isGiven,
+  madeBeside,
+  metMade,
+  namedMade,
+  numeralIn,
+} from "./made"
 import { unquoted } from "./annotations"
 import { eachArm, isIdleTest, testArms } from "./idle"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
@@ -220,6 +227,7 @@ import {
   heard,
   held,
   heldAs,
+  heldBy,
   inVariable,
   isAsked,
   isAt,
@@ -249,6 +257,7 @@ import {
   plain,
   puts,
   raise,
+  raisedTo,
   readOf,
   replaced,
   rise,
@@ -324,9 +333,10 @@ import {
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
 import { funcOf, heldAt, listOf, slotType, varies } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
-import { isConcrete } from "./known_funcs"
+import { isCommon } from "./common_vars"
+import { isConcrete, isGeneric } from "./known_funcs"
 import { holdsOther } from "./closed_params"
-import { calledLocal, lambdaHere, passedTo } from "./functions"
+import { calledLocal, lambdaHere, passedTo, usesTyped } from "./functions"
 import { readField, recordLiteral, recordNode, writeField } from "./records"
 import { halfBuilt, isFinished, underWay } from "./building"
 import {
@@ -426,7 +436,11 @@ function valued(w: Walk, node: i32, want: i32): Value {
         _ => finished(w, n, node)
       }
     }
-    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
+    LetDecl => {
+      fault(w, node, { q: "novalue" })
+      noValue()
+    }
+    ErrExpr | Param | TypeRef | BreakStmt | ContinueStmt | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | UnionDecl => unbuilt(w, node, "this construct")
   }
 }
 
@@ -442,6 +456,7 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 
 function lambda(w: Walk, node: i32, want: i32): Value {
   // What the call says of the place holds in each round, also once the literal around it is made at a type.
+  usesTyped(w, node)
   const a = lambdaHere(w, node, w.sits[node] ?? want)
   return if a == null { noValue() } else { functionValue(w, a, node, null) }
 }
@@ -566,10 +581,74 @@ function keepsAs(w: Walk, t: i32, like: i32): boolean {
   })
 }
 
+// Stores `v`, the value of `node`, in `b`, a `let` with neither a type nor a value that nothing was stored in
+// yet (S2.3). It takes its type as a `let` that begins with `v` does.
+function firstStore(
+  w: Walk,
+  b: Binding,
+  v: Value,
+  node: i32,
+  used: boolean,
+): Value {
+  if v.ty == VOID { fault(w, node, { q: "novalue" }) }
+  if v.ty == VOID || isGone(v.ty) { return noValue() }
+  asOwn(w, v, node)
+  const born = v.tree != null && !isRun(v.tree)
+  if b.cell != "" || isCommon(w, b.name) {
+    // Functions share it, so its place has a type before any of them runs: the next round has it.
+    const h = keeperOf(w, b, b.node)
+    if canChange(w, h) {
+      raise(w, h, b.node, if v.tree == null { v.ty } else { aloneType(v.tree) })
+    }
+    return noValue()
+  }
+  const fact = factAt(w, b.node)
+  const raised = raisedTo(w, b.node)
+  b.ty = if raised == null { v.ty } else if born { raised } else { heldBy(w, raised, v.ty) }
+  w.b.code.vars[b.slot] = {
+    ty: b.ty,
+    role: w.b.code.vars[b.slot].role,
+    slot: w.b.code.vars[b.slot].slot,
+  }
+  if born { b.width = fact }
+  b.wide = if born && b.ty == I64 && v.ty == I32 { fact } else { v.wide }
+  const r = v.read
+  b.from = if r == null { -1 } else { r.from }
+  b.brought = if r == null { -1 } else { r.brought }
+  b.open = v.open
+  b.begins = v.ty
+  b.generic = isGeneric(w, v.ty)
+  const m = v.made
+  if m != null { b.made = namedMade(w.ts, m) }
+  const o = deliverTo(w, v, b.ty, node)
+  w.b.node = node
+  assign(w.b, b.slot, o)
+  replaced(w, v)
+  w.unset = w.unset.filter((u) => u != b.slot)
+  beginsWith(w, b, v, node, -1)
+  return if used { readOf(w, b, node) } else { plain(VOID, ovOf(-1)) }
+}
+
+// Whether a store of `v` makes `b`, a `let` with neither a type nor a value, one that may be null too, from the
+// next round on.
+function addsNull(w: Walk, b: Binding, v: Value): boolean {
+  if !b.bare || isGone(v.ty) || v.ty == VOID { return false }
+  const isNull = shapeOf(w.ts, b.ty) == NULL
+  const getsNull = shapeOf(w.ts, v.ty) == NULL
+  if isNull && getsNull || !isNull && mayBeNull(w.ts, b.ty) { return false }
+  if !isNull && !getsNull && !mayBeNull(w.ts, v.ty) { return false }
+  const h = keeperOf(w, b, b.node)
+  if !canChange(w, h) { return false }
+  const own = if !isNull { b.ty } else if v.tree == null { v.ty } else { aloneType(v.tree) }
+  raise(w, h, b.node, unionOf(w.ts, [own, NULL]))
+  return true
+}
+
 // Stores `v`, the value of `node`, in binding `b`; the value of the assignment where it is `used`.
 function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   if !b.written { asOwn(w, v, node) }
+  if addsNull(w, b, v) { return plain(b.ty, ovOf(-1)) }
   let o: Opnd = ovOf(-1)
   const h = keeperOf(w, b, b.width)
   if b.width >= 0 && canChange(w, h) {
@@ -821,11 +900,16 @@ function assignment(
   if isFinished(w, b, at) { return noValue() }
   // Its first value may have given it a narrower type than the written one.
   const to = if b.written { writtenOf(w, b) } else { -1 }
-  const own = expr(w, n.binRight, if to < 0 { b.ty } else { to })
+  const own = expr(
+    w,
+    n.binRight,
+    if b.bare && b.ty == NEVER { -1 } else if to < 0 { b.ty } else { to },
+  )
   if b.fixed {
     fault(w, node, { q: "const", name: t.identName })
     return noValue()
   }
+  if b.bare && b.ty == NEVER { return firstStore(w, b, own, n.binRight, used) }
   if b.ty == NEVER || own.ty == NEVER { return noValue() }
   const right = rightSide(w, own, b.ty, n.binRight, used)
   const stored = store(w, b, right, n.binRight, used)
