@@ -21,7 +21,14 @@ import {
   walkedRecord,
 } from "./walks"
 import { Arm, isTest, matchValue, theArm } from "./matches"
-import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
+import {
+  UNSAID,
+  asPlain,
+  equalSeveral,
+  pair,
+  placeAt,
+  writtenOf,
+} from "./tests"
 import {
   addDecimal,
   addNumbers,
@@ -54,10 +61,12 @@ import {
   present,
   typedAmong,
 } from "./unions"
+import { signedAs } from "./export_slots"
 import {
   NO,
   functionsIn,
   holdsAny,
+  holdsFunc,
   isApart,
   isKnown,
   kindOf,
@@ -116,7 +125,7 @@ import {
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
-import { answersNull, findsArms } from "./dead_tests"
+import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
 import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -159,12 +168,14 @@ import {
   typeAt,
 } from "./table"
 import {
+  blind,
   hasPart,
   isBox,
   isNew,
   isSeveral,
   literalBase,
   membersOf,
+  rewrite,
   rootOf,
   same,
   shapeMembers,
@@ -242,7 +253,7 @@ import {
   widerOf,
 } from "./values"
 import { Answer } from "./record"
-import { answerOf, functionOf, sharedNamed, topConst } from "./tops"
+import { answerOf, functionOf, sharedNamed, topConst, variableAt } from "./tops"
 import {
   asOne,
   assignedValue,
@@ -1098,7 +1109,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
       return all.length > 0
         && all.every((m) => isFunction(w.ts, m) || isObject(m))
     }
-    if isEach(l) && isEach(r) { return identity(w, op, l, r, node) }
+    if isEach(l) && isEach(r) { return identity(w, op, l, r, node, n) }
     w.faults.push(
       {
         asked: { q: "identity", on: l.ty, name: op },
@@ -1477,14 +1488,30 @@ function ordering(
 }
 
 // Whether `l` and `r`, lists, records or functions, are one object (E3.4). A `readonly` view is its list.
-function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
-  // Two places may know one object as one type and each say another thing of what it is.
-  const a = objectIn(w, l.ty)
-  const b = objectIn(w, r.ty)
-  if !mayMeet(w, a, b) && !mayMeet(w, knownAs(w.ts, a), knownAs(w.ts, b)) {
-    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
-    return noValue()
+function identity(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  const apart = isNeverOne(w, l.ty, r.ty)
+  if apart {
+    // Only what a test showed tells them apart where their places may hold one object.
+    const placed = (at: i32, own: i32) => {
+      const t = placeAt(w, at, own)
+      if t != UNSAID { return t }
+      const x = nodeAt(bare(at))
+      const b = if x is Ident { variableAt(w, x.identName) } else { null }
+      return if b == null { w.raw[bare(at)] ?? own } else { b.ty }
+    }
+    if isNeverOne(w, placed(n.binLeft, l.ty), placed(n.binRight, r.ty)) {
+      fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+      return noValue()
+    }
   }
+  findsApart(w, node, op, apart, l.ty, r.ty, false)
   const one = (x: Value, y: Value) => plain(
     BOOL,
     let_(w.b, BOOL, { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x.op, y.op], rwImm: 0 }),
@@ -1503,14 +1530,40 @@ function objectIn(w: Walk, t: i32): i32 {
   return if isBox(w.ts, t) || !mayBeNull(w.ts, t) || shapeOf(w.ts, t) == NULL { t } else { split(w.ts, t, NULL).no }
 }
 
-// Whether one object can be both an `a` and a `b`.
+// Whether no object is in both an `a` and a `b`. Which functions two objects hold doesn't tell them apart, but the
+// types that those are written with do.
+function isNeverOne(w: Walk, a: i32, b: i32): boolean {
+  const apart = (l: i32, r: i32) => {
+    const x = signed(w, l)
+    const y = signed(w, r)
+    return !mayMeet(w, x.ty, y.ty)
+      && (!x.open && !y.open
+      || !mayMeet(w, blind(w.ts, x.ty), blind(w.ts, y.ty)))
+  }
+  const l = objectIn(w, a)
+  const r = objectIn(w, b)
+  // Two places may know one object as one type and each say another thing of what it is.
+  return apart(l, r) && apart(knownAs(w.ts, l), knownAs(w.ts, r))
+}
+
+// `t` with each function in it at the type it is written with, and whether one leaves its type `open`.
+function signed(w: Walk, t: i32): { ty: i32, open: boolean } {
+  let open = false
+  const one = (k: i32) => {
+    const f = if isKnown(w.ts, k) { signedAs(w, k) } else { k }
+    if f < 0 { open = true }
+    return if f < 0 { k } else { f }
+  }
+  const ty = if holdsFunc(w.ts, t) { rewrite(w.ts, Map<i32, i32>(), "signed", t, one) } else { t }
+  return { ty, open }
+}
+
 function mayMeet(w: Walk, a: i32, b: i32): boolean {
   const all = membersOf(w.ts, a).filter((m) => m != NULL)
   const others = membersOf(w.ts, b).filter((m) => m != NULL)
   if all.length > 1 || others.length > 1 {
     return all.some((m) => others.some((k) => mayMeet(w, m, k)))
   }
-  if isFunction(w.ts, a) && isFunction(w.ts, b) { return true }
   const x = listNode(w, a)
   const y = listNode(w, b)
   if x != null && y != null {
