@@ -70,6 +70,11 @@ name it imports, `compiler/missing_import.vl:mimpImportsLocal`) is told that nam
 their import answer it (`compiler/missing_import.vl:mimpStemNote`), and an import's partners in the
 module answer an import (`compiler/missing_import.vl:mimpNearMisses`), each ahead of an
 edit-distance guess.
+What to write for a name that std has dropped is one table, `compiler/std_removed.vl:stdRemovedNote`.
+The errors for an import and an undeclared name read it. So do those for a member of a scalar in
+today's core, and for an unknown type and any missing method in the new one. A name that the program declares doesn't get
+the note. The note comes before a near name in scope, since the spelling is exactly one that std
+had, and after a near field of the record that a method is called on.
 A cast of a literal is one note, `compiler/check_operators.vl:litCastHint`, which every cast
 refusal reads (the numeric-only, the armless-target and the union-member one): it fires where every value the operand yields is a fresh literal
 (`compiler/check_fit_rules.vl:freshLitValue`) and the delivery relation takes it at the target as
@@ -209,6 +214,7 @@ the contract (annotate the binding).
 - `compiler/check_mismatch.vl:explainMismatch`: the one type-mismatch sentence, at every position a value meets a typed slot.
 - `compiler/check_mismatch.vl:explainKind`: the same sentence where the position takes a category of type.
 - `compiler/refusal_text.vl:typeNotValueText`: the head of every refusal of a type read as a value.
+- `compiler/std_removed.vl:stdRemovedNote`: what to write instead of a name that std has dropped.
 - `compiler/check_diag_text.vl:foreignMemberNote`: the sentence for another language's string method on a char literal.
 - `compiler/driver.vl:mendBroken`: what an editor asks after a check that a mistake in the text ended.
 - `compiler/emit_bytes.vl:emitFail`: the emitter's non-halting floor.
@@ -234,11 +240,13 @@ or a difference or remedy reaching one position but not its neighbour. A stateme
 twice, by the parser and by a later pass, with the two disagreeing. A mistake that blanks an
 editor's answers outside the declaration it stands in. A note that names a different
 function than the one meant: a name one width suffix away from a name in scope or an export is
-answered with that name, never an edit-distance neighbour.
+answered with that name, never an edit-distance neighbour. In the new core, a name that std has
+dropped answered differently by an import, a read, a type and a method call.
 
 ## Status
 
-Partial. Checker and emitter refusals are separated; the wording, origin and reason are not
+Partial. In today's core an unknown type, and a method missing on anything but a scalar, don't name
+what replaced a dropped std name; the new core as the default removes that gap. Checker and emitter refusals are separated; the wording, origin and reason are not
 carried as data. The second compile `-O` makes after a refusal is deleted when the emitter
 refuses nothing `vl check` accepts.
 The open defects are the known cases that name this mechanism:

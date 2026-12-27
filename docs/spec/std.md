@@ -188,7 +188,7 @@ print(toString(42) + "!") // prints 42!
 
 > Why: Without the note, you would only read that the name does not exist, and would not think of a new name.
 
-> Status: partial: the error for a name that std no longer has does not say what to use instead.
+> Status: partial: the errors for an unknown type, and for a method called on anything but a number or a boolean, do not say what to use instead. Neither does the one for `space` read without an import.
 
 ### <a id="std2-4"></a>**STD2.4** Failures are values
 
@@ -360,8 +360,6 @@ std does not keep a second name for one operation. `padLeft` in `std:fmt` was an
 ([STD2.3](#std2-3)). A re-export under the same name stays.
 
 > Why: With two names, you would have to learn that they mean the same.
-
-> Status: partial: the error does not name `padStart`.
 
 ### <a id="std3-3"></a>**STD3.3** Byte buffers
 
