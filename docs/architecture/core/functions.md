@@ -189,8 +189,24 @@ that can be written, holds beside its own functions any of the type `F` they are
 ([M7.1](../../spec/modules.md#m7-1)). Once the types of a module's variables hold still, `export_slots.vl` finds those
 slots in what its exports and their results are, adds `F` to each, and the module is walked once more. So the type comes
 from the module alone, whoever imports it. Another slot of the module that is given what one of those holds takes `F` in
-the same way (`Run.wants`). Where the functions have no written type, or several, the slot keeps to
-them, and a write of another is refused.
+the same way (`Run.wants`). Where the functions have several written types, the slot keeps to them, and a write of
+another is refused.
+
+**A parameter with no written type in such a slot** ([T9.14a](../../spec/functions.md#t9-14a)). `(q) => q` takes a value
+of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
+`export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
+`q.name`, has a fault there, and the slot keeps to its own functions.
+
+A call of a function that another module put there finds one version of it, whatever is given
+(`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
+such record, and the result comes out of it at the type that the argument had. So the caller has the same
+object back. The slot's own functions are called by name, at the types of the call.
+Where the written type `(i32) => i32` is, such a function fits as `T` takes the `i32` and gives it back
+(`fits.vl:funcs`), and the same call stands between the two (`stands.vl:relayed`).
+
+Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
+(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`). So is a variable around the function that keeps a `T`, since the
+next call may give another type (`Opens.keeps`, `values.vl:raise`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
@@ -239,6 +255,9 @@ Each of these is refused by name.
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
 - A function put into an export's list whose own functions are written with several types.
+- A function put into an export's list whose own functions have a parameter with no written type, where they read a
+  field of it, compute with it, or give something that holds it, such as `[q]`.
+- A function put into such a list that tests what it is given or keeps it.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
