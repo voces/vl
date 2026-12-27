@@ -182,7 +182,7 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
   chain of module constants, which overflows the stack as the chains above do; appends to a field, an element or a
   map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
-  800 functions (6, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
+  800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
   once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
   a list in one function, tests that each use a generic).
 - Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
