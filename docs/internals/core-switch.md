@@ -74,12 +74,18 @@ function inside a returned record whose type nobody wrote.
 ## Memory of the build with both cores
 
 The heap has two halves of 2 GB, so what is live can't pass that. `scripts/new-core-fixpoint.vl` prints the peak: the
-build of `entry_tooling.vl` takes 159 s and peaks at 1.71 GB, with 1.69 GB still live at its end. So growth of a sixth
-stops it, and holding less comes before the switch. Two things are not explained:
-- The third part of #14207 was measured at 1.14 GB on its own branch. The merged state doesn't show that.
-- The peak rose from 1.5 to 1.83 GB between 4db9a12d and 37a0926a (#14208 and #14211 are between them).
+build of `entry_tooling.vl` takes 160 s and peaks at 0.97 GB, half of what fits, with 0.84 GB live at its end. The
+compiler that built itself needs as much. What is live, in MB:
 
-On that branch the end of the build held, in MB: types 263, syntax trees 239, finished code 236, modules 57.
+| | When the walk ends | At the end | Read until |
+|---|---|---|---|
+| instances: their code, and what walks noted of them | 273 | 94 | the notes until the layouts are known, the code until its bytes are made |
+| types and the kept answers about them | 213 | 225 | the last function is made |
+| syntax trees and tokens | 205 | 205 | the end, for the places that a trap names |
+| finished code | | 117 | the file is put together |
+| modules, names and open parts | 143 | 90 | the end, for the records that the next build takes |
+
+The rest is texts and lists that several of these share.
 
 ## The change itself
 
