@@ -111,7 +111,7 @@ and the lint of `compiler/` pass. This is what fails, by cause. Of the
 | What | How many | How |
 |---|---|---|
 | errors in other words, or at another place | the rest, about 2,000 | the "other words" and "another error" rows above |
-| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 2,238 and 536 | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
+| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 2,247 and 536 | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
 | `@error`: a valid program refused, or an error more | 247 | the "refused or not built" rows above |
 | `@warning`: one that only the new core gives, or in other words | 296 and 84 | take the new core's, by "Hints and warnings" |
 | the oracle's facts of the checker | 437 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
