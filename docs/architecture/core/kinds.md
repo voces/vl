@@ -34,7 +34,7 @@ looks at such a type parameter binds it from the type of its place (`generics.vl
 part that nothing says is itself such a type (`annotations.vl:atOnce`), so nothing done with its value is wrong. `eachArm` walks
 each arm as the one that runs, and joins what holds after them as after an `if`. A value of the open type is `UNKNOWN`,
 which no question is asked about. Where each arm gives a value, `eachValue` keeps them
-all (`Value.ways`), and the place that they go to checks each as the one that runs. Only that walk reads every arm: it has a key of its own, which no call asks for. In a
+all (`Value.ways`), and a place with a written type that they go to checks each as the one that runs. Only that walk reads every arm: it has a key of its own, which no call asks for. In a
 function that it calls, the walk ends at a choice by a type that is `UNKNOWN` or holds it.
 
 **A bound that lists types**, `<T: i32 | f64>`, is a list and no union type (T9.13), so it is read from its spelling
@@ -83,6 +83,8 @@ refusal.
 
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - An arm of a called function that no call takes is not read.
+- In a function that nothing calls, what an arm gives is not checked where a name, an operator, a `break`, a list with
+  a spread or the result of a lambda is between it and a written type.
 - In a function that nothing calls, a variable that may be `null` still may after an arm writes a value of the open type
   to it.
 - In a function that nothing calls, two choices by the same type are not related: a variable that one sets and the other

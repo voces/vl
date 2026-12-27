@@ -195,6 +195,7 @@ import {
   Maybe,
   Value,
   Walk,
+  Way,
   alikeBase,
   asDeclared,
   asked,
@@ -1814,7 +1815,7 @@ function partsEqual(
   if !oneInt && o.how == "numbers" && (isNew(l) || isNew(r)) {
     // What is written out there is made at the other side's type. One with a name keeps its own.
     const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
-    const t = armType(w, lone(l), lone(r))
+    const t = armType(w, lone(l), lone(r), node)
     if t != NEVER {
       y = plain(t, deliverTo(w, r, t, n.binRight))
       x = plain(t, deliverTo(w, l, t, n.binLeft))
@@ -2546,7 +2547,7 @@ function chosen(
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if both >= 0 { both } else if x != null
     && y != null
-    && (isNumber(w, want) || [a, b].every((v) => needsLiteral(w, v.value, want))) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(
+    && (isNumber(w, want) || [a, b].every((v) => needsLiteral(w, v.value, want))) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { metType(
     w,
     armAt(w, a.value, place, a.node, b.value.ty),
     armAt(w, b.value, place, b.node, a.value.ty),
@@ -2589,6 +2590,18 @@ function chosen(
     end(w.b)
   }
   const v = plain(ty, ovOf(out))
+  // An arm whose type nothing says leaves the choice so, and what each gives is still told of its place.
+  if isGone(ty) && ends.some((arm) => arm.value.ways != null) {
+    const ways: Way[] = []
+    for arm in ends {
+      if arm.value.ways != null {
+        for x in arm.value.ways { ways.push(x) }
+      } else if !isGone(arm.value.ty) {
+        ways.push({ v: arm.value, node: arm.node })
+      }
+    }
+    v.ways = ways
+  }
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
   if a.live && b.live { v.words = wordsBoth(w.ts, a.value, b.value, ty) }
   v.typed = typedAmong(
@@ -2693,8 +2706,16 @@ function oneArm(w: Walk, v: Value, want: i32): i32 {
   return if v.tree != null && isNumber(w, want) { want } else { v.ty }
 }
 
-// The type of a value that is one of two arms', where its place asks for none.
-export function armType(w: Walk, a: Value, b: Value): i32 {
+// The type of a value that is one of two, where its place asks for none, or NEVER. They meet at `node`; at -1 only the type
+// is asked for, and nothing is made of the two.
+export function armType(w: Walk, a: Value, b: Value, node: i32): i32 {
+  const t = metType(w, a, b)
+  twinsMeet(w, t, node)
+  return t
+}
+
+// `armType`, where the caller asks `twinsMeet` of what it makes of the type.
+function metType(w: Walk, a: Value, b: Value): i32 {
   if isGone(a.ty) || isGone(b.ty) { return goneBy([a.ty, b.ty]).ty }
   // A list written out here says no more of an open one than its numbers would.
   meets(

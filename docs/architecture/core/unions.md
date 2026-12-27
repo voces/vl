@@ -124,10 +124,12 @@ and only then makes the variable that they all write, of the type of its place o
 loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
 
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so
-values of both that meet are refused, at any depth of lists, sets, maps and records (`values.vl:twinsMeet`). Every
-place that joins values asks it: the arms of a choice, the elements of a new list, the results of a function. It
-asks in each instance, so a generic is refused for the call that makes the union. A constant beside a `new` type is of
-that type (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`.
+values of both that meet are refused, at any depth of lists, sets, maps and records (`values.vl:twinsMeet`). The one
+function that says what type two values have together asks it (`exprs.vl:armType`, which is `Run.meet`): list elements,
+a function's results and what leaves a loop go through it, and a choice asks once its arms have their place's type. So does
+a field read from one of several records (`records.vl:readInBox`), which may have other types in each. A
+generic is refused at the call that makes the union. A constant beside a `new` type is of that type
+(`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
@@ -139,6 +141,7 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 
 ## Prevents by construction
 
+- Values that meet in a union of which `is` can't tell two members apart: the type of a meeting is asked for them.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 
@@ -176,6 +179,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A constant in a choice inside another choice has a type before it meets a `new` type, so
+  `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
+- A written union may hold a `new` type beside a literal of its base, `M | 4`, and `is M` is then true for the literal.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.

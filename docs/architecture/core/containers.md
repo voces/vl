@@ -271,8 +271,10 @@ answer is known from how they were made.
 
 ## Gaps
 
-- A list whose type a call left out takes values where another name, a parameter or a returned function writes them, as
-  `const q = r` and then `q.push(1)` for `r = none(null)`. It then has the type of the value.
+- A list whose type a call left out goes to a place with a written list type, which may then put values in it:
+  `const s: i32[] = r` for `r = none(null)`. A write through its own name is still refused.
+- An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
+  type of the first value put in.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
