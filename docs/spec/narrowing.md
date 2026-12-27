@@ -725,16 +725,16 @@ function f(a: H, b: H): i32 {
 ```
 
 This is for a write to the tested field or element itself. The place has its declared type after:
-- a write to a record, list or map that holds it, such as `b.i = z` after a test of `a.i.v`;
-- a write in a loop that may undo the test ([N5.2](#n5-2)), inside the loop and after it;
+- a write that replaces the record, list or map that holds it, such as `b.i = z` after a test of `a.i.v`;
+- a write in a loop that may undo a test made before the loop ([N5.2](#n5-2)), inside the loop and after it;
 - a write of a value that does not fit, when `is` narrowed the whole record, list or map
   ([N2.2a](#n2-2a), [N2.2b](#n2-2b));
-- a call that may write the place ([N5.1](#n5-1)).
+- a `pop`, or another call that may remove the element or write the place ([N5.1](#n5-1)).
 
 > Why: VL does not track which variables hold the same record. Keeping only the tested type could read a
 > value of the wrong type, and going back to the declared type would forget what both values rule out.
 
-> Status: partial: after a write of another type to a field or a list element, the place has its declared type.
+> Status: partial: after a write of another type, of a literal to a place narrowed to a literal, or of an integer literal to a place narrowed to a float, the place has its declared type; and a write of a value that fits may end what `is` showed of a whole record or list.
 
 ## <a id="n5"></a>N5. What ends narrowing
 

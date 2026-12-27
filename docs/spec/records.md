@@ -303,7 +303,7 @@ If you write the type, as in `const r: { f: i32 | null } = { f: 7 }`, the field 
 > Why: You can see that `f` holds a number, and so can VL. Passing the record to a function that only
 > reads it changes nothing.
 
-> Status: partial: a write of the wider value, by a call, through another name or to the field itself, is refused; a write of a value of the literal's type by a call does not end that type; a field built as a nullable number of another type reads as nullable; a string field built as a nullable union of literals is refused where it is read as that union; and a list built with nullable elements inside a record is refused.
+> Status: partial: a write of the wider value, by a call, through another name or to the field itself, is refused in some programs; a write of a value of the literal's type by a call does not end that type; a field built as a nullable number of another type reads as nullable; a string field built as a nullable union of literals is refused where it is read as that union; and a list built with nullable elements inside a record is refused.
 
 ### <a id="t4-6"></a>**T4.6** Using a record with more fields
 

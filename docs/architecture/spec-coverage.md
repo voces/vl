@@ -281,6 +281,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [N3.5](../spec/narrowing.md#n3-5) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.1](../spec/narrowing.md#n4-1) | [`union-arms`](union-arms/README.md) | unowned |
 | [N4.2](../spec/narrowing.md#n4-2) | [`union-arms`](union-arms/README.md) | unowned |
+| [N4.3](../spec/narrowing.md#n4-3) | [`union-arms`](union-arms/README.md) | unowned |
 | [N5.1](../spec/narrowing.md#n5-1) | [`effects`](effects.md) | owned |
 | [N5.1a](../spec/narrowing.md#n5-1a) | [`effects`](effects.md) | unowned |
 | [N5.2](../spec/narrowing.md#n5-2) | [`effects`](effects.md) | unowned |
