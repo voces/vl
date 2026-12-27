@@ -31,6 +31,7 @@ import {
   TS_NAME,
   TS_UNION,
   UnionDecl,
+  declGpParamsOf,
   shapeRowN,
   shapeSubjAt,
   shapeTyAt,
@@ -462,19 +463,34 @@ function isBounded(l: Look, name: string): boolean {
   return false
 }
 
+// What the parameters of a type's declaration stand for where it is named: spellings, read where `out` holds.
+type Given = { names: string[], at: i32, out: Given | null }
+
 // The union that spelling `at` writes or names, also through other names, or -1. `declOf` gives the node that declares
 // a type, or -1.
 export function unionAt(at: i32, declOf: (name: string) => i32): i32 {
-  const seen: i32[] = []
+  // Those opened since the last argument, whose spelling is shorter: one that comes again never ends.
+  let seen: i32[] = []
+  let given: Given | null = null
   let ts = if at < 0 { -1 } else { unwrapped(at) }
-  while ts >= 0 && !seen.includes(ts) {
-    seen.push(ts)
+  while ts >= 0 {
     const kind = tsKindAt(ts)
     if kind == TS_UNION { return ts }
-    const d = if kind == TS_NAME || kind == TS_APP { declOf(tsTextAt(ts)) } else { -1 }
+    if kind != TS_NAME && kind != TS_APP { return -1 }
+    const name = tsTextAt(ts)
+    const k = given?.names.indexOf(name) ?? -1
+    if given != null && k >= 0 {
+      ts = if k < tsKidN(given.at) { unwrapped(tsKidAt(given.at, k)) } else { -1 }
+      given = given.out
+      seen = []
+      continue
+    }
+    const d = declOf(name)
     const u = if d < 0 { null } else { nodeAt(d) }
-    if !(u is UnionDecl) || u.udNew == 1 { return -1 }
+    if !(u is UnionDecl) || u.udNew == 1 || seen.includes(d) { return -1 }
+    seen.push(d)
     if u.udVariants.length > 1 { return ts }
+    given = { names: declGpParamsOf(d), at: ts, out: given }
     ts = if u.udVariants.length == 0 { -1 } else { unwrapped(udTsRootAt(d, 0)) }
   }
   return -1

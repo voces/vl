@@ -2,71 +2,65 @@
 // function with a type left open that the type of a variable names. Once all is walked, the notes tell which of
 // those choose: one that looks at a type parameter, or hands it to one that does.
 
-import { FuncDecl, Ident, LetDecl, RetStmt, shapeRowN } from "../ast"
+import { FuncDecl, Ident, LetDecl, Param, RetStmt } from "../ast"
 import { includes, some } from "std:array"
 import { holdsFunc, isKnown, ownOf } from "./fits"
 import { signatureAt } from "./generics"
 import { letGo } from "./growth"
 import { looksAt } from "./kind_forms"
 import { isGeneric } from "./known_funcs"
+import { isOpen } from "./opens"
 import { reachedFrom } from "./place"
-import {
-  Answer,
-  Binding,
-  Instance,
-  Kept,
-  asideOf,
-  instanceOf,
-  isStd,
-} from "./record"
+import { Binding, Instance, Kept, asideOf, isStd } from "./record"
 import { settle } from "./solve"
 import { hasPart, membersOf, structure } from "./shapes"
-import { Types, UNKNOWN, sortOf, typeAt } from "./table"
+import { standingAt } from "./stands"
+import { UNKNOWN, VOID, sortOf, typeAt } from "./table"
 import { functionOf } from "./tops"
 import { nodeAt, nodeChildren } from "./tree"
+import { funcOf } from "./types"
 import { Run, Walk, newWalk } from "./values"
 
-// Notes what variable `b` keeps, where no type is written for it.
+// Notes what variable `b` keeps, where no type is written for it. A function declared inside another is no variable, nor
+// is a lambda that a `const` names (T8.1).
 export function keepsOpen(w: Walk, b: Binding) {
-  // No program without a choice by type has a function that chooses.
-  if shapeRowN() == 0 || b.written || b.ty < 0 || b.node < 0 { return }
+  if b.written || b.func != null || b.ty < 0 || b.node < 0 { return }
   const d = nodeAt(b.node)
-  if !(d is LetDecl) || !holdsFunc(w.ts, b.ty) { return }
-  for f in openIn(w, w.i, b.ty) {
-    w.keeps.push(
-      { node: if d.letInit < 0 { b.node } else { d.letInit }, func: f },
-    )
-  }
+  if d is Param || !holdsFunc(w.ts, b.ty) { return }
+  const at = if d is LetDecl && d.letInit >= 0 { d.letInit } else { b.node }
+  for f in openIn(w, w.i, b.ty) { w.keeps.push({ node: at, func: f }) }
 }
 
 // The functions with a type left open that a value of type `t` in `i` is or holds, but for those that the caller of `i`
 // handed it: each call through a parameter says the types itself (T9.6).
 function openIn(w: Walk, i: Instance, t: i32): i32[] {
   const all: i32[] = []
-  functionsWithin(w.ts, t, all, [])
+  functionsWithin(w, t, all, [])
   if all.length == 0 { return all }
   const given: i32[] = []
   for p in i.params.concat(i.around.map((b) => b.ty)) {
-    if p >= 0 { functionsWithin(w.ts, p, given, []) }
+    if p >= 0 { functionsWithin(w, p, given, []) }
   }
-  return all.filter((f) => !given.includes(f) && isGeneric(w, f))
+  return all.filter((f) => !given.includes(f))
 }
 
-// Adds the functions of the program that type `t` names, at any depth. A place with a function type written says the
-// types of whatever it holds.
-function functionsWithin(ts: Types, t: i32, out: i32[], seen: i32[]) {
+// Adds the functions with a type left open that type `t` names, at any depth. A function type written for the place, or
+// a function beside them that is written with its types, says the types of all that is there.
+function functionsWithin(w: Walk, t: i32, out: i32[], seen: i32[]) {
   if t < 0 { return }
+  const ts = w.ts
   const own = ownOf(ts, t)
   if seen.includes(own) || !holdsFunc(ts, own) { return }
   seen.push(own)
   const ms = membersOf(ts, own)
-  if ms.some((m) => sortOf(ts, structure(ts, m)) == "func") { return }
+  const says = (m: i32) => sortOf(ts, structure(ts, m)) == "func" || isKnown(ts, m) && !isGeneric(w, m)
+  if ms.some(says) { return }
   for m in ms {
     if isKnown(ts, m) {
       if !out.includes(m) { out.push(m) }
     } else {
       for k in typeAt(ts, structure(ts, m)).kids {
-        functionsWithin(ts, k, out, seen)
+        functionsWithin(w, k, out, seen)
       }
     }
   }
@@ -74,7 +68,6 @@ function functionsWithin(ts: Types, t: i32, out: i32[], seen: i32[]) {
 
 // Refuses what the variables and the results of `all` keep where that is a function that chooses.
 export function refuseOpen(run: Run, all: Instance[]) {
-  if shapeRowN() == 0 { return }
   const known: Map<i32, boolean> = Map()
   const told: Set<i32> = Set()
   for i in all {
@@ -88,7 +81,7 @@ export function refuseOpen(run: Run, all: Instance[]) {
       told.add(k.node)
       const a = functionOf(w, k.func)
       const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
-      const n = nodeAt(k.node)
+      const n = if k.node < 0 { null } else { nodeAt(k.node) }
       i.home.faults.push(
         {
           asked: {
@@ -134,48 +127,42 @@ function returnIn(ix: i32): i32 {
   return -1
 }
 
-// Whether what function `t` does rests on a type that a call gives it: it is walked at types nothing is known of, and
-// a choice that this reaches rests on one.
+// Whether what function `t` does rests on a type that a call gives it: it looks at one itself, or a call of it at types
+// nothing is known of reaches a choice that rests on one.
 function chooses(w: Walk, t: i32): boolean {
   const a = functionOf(w, t)
-  const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
   const s = if a == null { null } else { a.sig }
-  if a == null || s == null || !(d is FuncDecl) { return false }
+  if a == null || s == null { return false }
+  const looksItself = (decl: i32, takes: (k: i32) => boolean) => {
+    const d = if decl < 0 { null } else { nodeAt(decl) }
+    return d is FuncDecl
+      && d.fnTyParams
+      .mapIndexed((name, k) => takes(k) && looksAt(decl, name))
+      .some((x) => x)
+  }
+  if looksItself(a.node, (_k) => true) { return true }
   const run = w.run
   const count = run.all.list.length
   const holes = (s.holes?.types ?? []).map((_t) => UNKNOWN)
   const at = if holes.length == 0 { s } else { signatureAt(w, a, holes, a.node) ?? s }
-  const outer = a.within
-  const i = instanceOf(
-    run.ts,
-    run.all,
-    a.home,
-    a.name,
-    a.node,
-    at.params.map((p) => if p < 0 { UNKNOWN } else { p }),
-    if outer == null { holes } else { outer.args.concat(holes) },
-    -1,
-    -1,
-    false,
-    a.shown,
+  const params = at.params.map((p) => if p < 0 { UNKNOWN } else { p })
+  const i = standingAt(
+    w,
+    t,
+    funcOf(run.ts, params, params.map((_p) => false), VOID),
   )
-  i.around = a.around
-  i.reach = a.reach
-  if outer != null {
-    for name, x in outer.types { i.types[name] = x }
-  }
+  if i == null { return false }
   settle(run.solve, i, null, run.walk)
   const does = reachedFrom(run, [i]).some((x) => {
-    const f = if x.decl < 0 { null } else { nodeAt(x.decl) }
-    if !(f is FuncDecl) { return false }
-    const before = x.args.length - f.fnTyParams.length
-    return f.fnTyParams
-      .mapIndexed(
-        (name, k) => before + k >= 0
-          && hasPart(run.ts, x.args[before + k], [UNKNOWN])
-          && looksAt(x.decl, name),
-      )
-      .some((y) => y)
+    const d = if x.decl < 0 { null } else { nodeAt(x.decl) }
+    // The types of the functions around it come first.
+    const before = if d is FuncDecl { x.args.length - d.fnTyParams.length } else { 0 }
+    return before >= 0
+      && looksItself(
+      x.decl,
+      (k) => hasPart(run.ts, x.args[before + k], [UNKNOWN])
+        || isOpen(w.opens, x.args[before + k]),
+    )
   })
   letGo(run, count)
   return does
