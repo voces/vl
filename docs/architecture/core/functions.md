@@ -342,11 +342,9 @@ Each of these is refused by name.
 - A function that one function makes with an open type parameter and gives to another that decides it.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.
-- A function at a type whose result is a record that holds a function, or a list of small integers written
-  out in it.
+- A function at a type whose result is a record that holds a function, or a list of small integers written out in it.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is
   another or has a type left out.
 - A function of an importer written into a list or record that this module made.
 - An optional parameter in a function type.
-- Type arguments of a value that captures a variable, or of one of several functions. By the name of its function a
-  value takes them.
+- Type arguments of a value that captures a variable, or of one of several functions. By its function's name a value takes them.
