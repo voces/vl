@@ -33,7 +33,8 @@ don't change when another module does.
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
-| `rings.vl` | whether a type rests on itself through `typeof` | `compiler/core/rings.vl:ringOf` |
+| `rings.vl`, `result_rings.vl` | whether a type rests on itself through `typeof`, by the declarations and by what functions gave | `compiler/core/rings.vl:ringOf`, `compiler/core/result_rings.vl:refuseRings` |
+| `typeofs.vl` | where a `typeof` stands in what a node spells | `compiler/core/typeofs.vl:typeofsAt` |
 | `names.vl` | which declaration a name means, and what is wrong with a name | `compiler/core/names.vl:namesOf`, `compiler/core/name_words.vl:nameWords` |
 | `syntax.vl` | what is wrong with a number, an empty block or an `extern` whatever its type | `compiler/core/syntax.vl:miswritten`, `compiler/core/syntax.vl:wrongExterns` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
