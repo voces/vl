@@ -2,7 +2,18 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
-import { ANY, Instance, Module, Rests, Shown, asideOf } from "./record"
+import {
+  ANY,
+  Answer,
+  Guard,
+  Instance,
+  Module,
+  Rests,
+  Shown,
+  asideBy,
+  asideOf,
+  bodiesOf,
+} from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
@@ -41,7 +52,7 @@ import {
   storedLast,
 } from "./code"
 import { deliver } from "./deliver"
-import { Guard, guardIn } from "./guards"
+import { bodyIn, noteBody } from "./bodies"
 import {
   cantHold,
   holdsAny,
@@ -116,7 +127,7 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { nodeAt, nodeChildren } from "./tree"
+import { nodeAt, nodeChildren, readBack, readFrom } from "./tree"
 
 // The value of `null`.
 export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
@@ -2006,18 +2017,12 @@ export function sawCall(w: Walk, node: i32) {
   }
 }
 
-// Notes that the call at `node`, where it is a test, runs function `decl` of module `home` with the arguments at
-// `nodes`.
-export function sawCallee(
-  w: Walk,
-  node: i32,
-  home: Module,
-  decl: i32,
-  nodes: i32[],
-) {
+// Notes that the call at `node`, where it is a test, runs function `a` with the arguments at `nodes`.
+export function sawCallee(w: Walk, node: i32, a: Answer, nodes: i32[]) {
   const had = w.guards[node]
   if had == null { return }
-  const g = guardOf(w.run, home, decl)
+  noteBody(w, a, "guard")
+  const g = guardOf(w.run, a.home, a.node, asideBy(w.i, a.home))
   if g == null || g.param >= nodes.length { return sawAny(w, node) }
   const at = nodes[g.param]
   const exact = g.of < 0
@@ -2036,24 +2041,28 @@ export function sawAny(w: Walk, node: i32) {
 }
 
 // What function `decl` of `home` tests of a parameter, or null. A test for a type that null may pass says nothing.
-export function guardOf(run: Run, home: Module, decl: i32): Guard | null {
-  const g = guardIn(decl)
+// The type is read on `by`.
+export function guardOf(
+  run: Run,
+  home: Module,
+  decl: i32,
+  by: Instance,
+): Guard | null {
+  const g = bodyIn(home, decl).guard
   if g == null || g.of < 0 { return g }
-  const t = testedAt(newWalk(run, asideOf(home)), g.of)
+  readFrom(bodiesOf(home))
+  const t = testedAt(newWalk(run, by), home.span.node + g.of)
+  readBack()
   return if isGone(t) || shapeOf(run.ts, t) == NULL || mayBeNull(run.ts, t) { null } else { g }
 }
 
-// What a test that calls `i` says of an argument, as a text to compare. It is saved with `i`, since only the body tells.
-export function guardText(run: Run, i: Instance): string {
-  const had = i.guard
-  if had != null { return had }
-  const g = guardOf(run, i.home, i.decl)
-  const says = if g == null { "" } else { " guard "
+// What a test that calls function `decl` of `home` says of an argument, as a text to compare.
+export function guardSays(run: Run, home: Module, decl: i32): string {
+  const g = guardOf(run, home, decl, asideOf(home))
+  return if g == null { "" } else { " guard "
     + i32ToStr(g.param)
     + (if g.some { " some" } else { " none" })
     + (if g.of < 0 { "" } else { " part" }) }
-  i.guard = says
-  return says
 }
 
 // Whether `facts` say that no value gets here: a test that they come from is never true.

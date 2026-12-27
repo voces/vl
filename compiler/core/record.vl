@@ -111,6 +111,8 @@ export type About = "name"
   | "right"
   | "cell"
   | "common" // the type that uses gave a variable of common_vars.vl
+  | "body" // what the text of its body says (bodies.vl)
+  | "guard" // what a test that calls it says of an argument (`nulls.vl:guardOf`)
   | "code"
 export type Ask = {
   key: string,
@@ -199,8 +201,6 @@ export type Instance = {
   born: boolean,
   // Of a cell: whether its variable begins with a generic function, whose type it keeps (T9.3).
   generic: boolean,
-  // What a test that calls it says of an argument (`nulls.vl:guardText`), once something asks.
-  guard: string | null,
   // What `answerNow` says that it gives, once it has settled with no open part, or null.
   told: string | null,
   // The type written for its result where a value of more than one own type goes there, or -1.
@@ -444,6 +444,8 @@ export type Answer = {
   within: Within | null,
   // For a function made behind a test, what holds inside it for good.
   shown: Shown[],
+  // Of a declaration of a module: what its written types ask of others, as `typeof` does (`restOn`).
+  asks: Map<string, Ask> | null,
 }
 
 // What a walk does at `node` that the order of a start rests on. `key` is the variable or the function,
@@ -577,6 +579,22 @@ export type Saved = {
   texts: Map<string, Facts>,
 }
 
+// What the body of a function says to those that call it (bodies.vl): whether it gives a value, whether it makes a
+// function, whether it only looks into its first parameter (it asks the length, reads elements and loops over it), and
+// which type parameters it looks at.
+export type Body = {
+  gives: boolean,
+  makes: boolean,
+  looksInto: boolean,
+  kinds: string[],
+  // What it tests of a parameter, or null, with `Guard.of` as a place among the module's nodes.
+  guard: Guard | null,
+}
+
+// The parameter that a function tests, by its number. `some` says whether the result is true where that is not null.
+// `of` is -1, or the node of a test for a type, which null may pass and other values may fail.
+export type Guard = { param: i32, some: boolean, of: i32 }
+
 export type Facts = {
   // The digest of the text that the rest is of (`Module.text`).
   text: string,
@@ -594,9 +612,9 @@ export type Facts = {
   twinsWithin: boolean,
   // What the linter found where the types answered `sites`, or null.
   lint: { sites: string, rows: LintRow[] } | null,
-  // Whether each of its functions with no written result has a body that gives nothing, by the function's
-  // place among the module's nodes, for those that a build asked of.
-  nothing: Map<i32, boolean>,
+  // What the bodies of its functions say, by the function's place among the module's nodes, for those that a
+  // build asked of.
+  bodies: Map<i32, Body>,
   // The digest of its source alone, and what a parse of that may leave out, or null.
   outline: { src: string, of: Outline } | null,
   // These as bytes, or null where that is not written yet.
@@ -613,7 +631,7 @@ export function newFacts(text: string): Facts {
     twins: true,
     twinsWithin: true,
     lint: null,
-    nothing: Map(),
+    bodies: Map(),
     outline: null,
     bytes: null,
   }
@@ -834,6 +852,27 @@ export function asideOf(m: Module): Instance {
   return newInstance(m.key + "#", m, -2, [], VOID)
 }
 
+// The nodes whose function bodies a walk of `m` may read (`tree.vl:readFrom`), or null for any: an editor's edited copy
+// of a module has nodes past those of its text.
+export function bodiesOf(m: Module): Span | null {
+  return if m.root >= m.span.node && m.root < m.span.nodeEnd { m.span } else { null }
+}
+
+// What `asideOf` gives, for what `i` has to know: `i` rests on what it asks.
+export function asideBy(i: Instance, m: Module): Instance {
+  const own = asideOf(m)
+  own.asks = i.asks
+  return own
+}
+
+// Has `i` rest on what the declaration that `a` is about asked of others for the types it writes.
+export function restOn(i: Instance, a: Answer) {
+  if a.asks == null { return }
+  for key, q in a.asks {
+    if i.asks[key] == null { i.asks[key] = q }
+  }
+}
+
 export function newInstance(
   key: string,
   home: Module,
@@ -863,7 +902,6 @@ export function newInstance(
     asked: -1,
     small: false,
     wide: false,
-    guard: null,
     told: null,
     stuck: false,
     deeper: 0,

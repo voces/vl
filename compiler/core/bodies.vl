@@ -1,0 +1,157 @@
+// What a caller may ask of a function's body beside what a walk of it gives. The text of the body alone settles
+// it, so a module keeps it with its facts (`texts.vl`), and the next build reads no body for it.
+
+import { decDigitsOf } from "../strutil"
+import { startsWith } from "std:str"
+import {
+  BinExpr,
+  ForIn,
+  FuncDecl,
+  Ident,
+  Index,
+  Member,
+  Param,
+  RetStmt,
+  SHAPE_MATCH,
+  SHAPE_REC,
+  SHAPE_TEST,
+  SHAPE_WALK,
+  exprBodyOf,
+  i32ToStr,
+  shapeSubjAt,
+} from "../ast"
+import { guardIn } from "./guards"
+import { Answer, Body, Module, bodiesOf, noteAsk } from "./record"
+import { nodeAt, nodeChildren, readBack, readFrom, shapeRowOf } from "./tree"
+import { Walk, bare } from "./values"
+
+// What the body of function `a` says, as a question that the walk of `w` rests on. A function that no name of its
+// module finds is asked for by its place there: what knows one rests on that module's whole file.
+export function askBody(w: Walk, a: Answer): Body {
+  noteBody(w, a, "body")
+  return bodyIn(a.home, a.node)
+}
+
+// Notes question `about` the body of function `a`, unless it is of the module walked.
+export function noteBody(w: Walk, a: Answer, about: "body" | "guard") {
+  if a.home !== w.m {
+    const isNamed = a.home.answers[a.name]?.node == a.node
+    const name = if isNamed { a.name } else { "#" + i32ToStr(a.node - a.home.span.node) }
+    noteAsk(w.run.all, w.i, about, a.home.key, name, null)
+  }
+}
+
+// The function that a question of `noteBody` about `name` of `m` is of, or -1. `named` is what that name is there.
+export function functionAt(m: Module, name: string, named: Answer): i32 {
+  const at = if startsWith(name, "#") { m.span.node + decDigitsOf(name.slice(1, name.length)) } else { named.node }
+  return if at < m.span.node || at >= m.span.nodeEnd { -1 } else { at }
+}
+
+// The answer of `askBody` for function `at` of `m`, as text.
+export function bodyText(m: Module, at: i32): string {
+  if at < 0 { return "none" }
+  const b = bodyIn(m, at)
+  const marks = [b.gives, b.makes, b.looksInto].map(
+    (x) => if x { "1" } else { "0" },
+  )
+  return marks.concat(b.kinds).join(" ")
+}
+
+// What the body of function `at` of `m` says.
+export function bodyIn(m: Module, at: i32): Body {
+  const own = at >= m.span.node && at < m.span.nodeEnd
+  const known = if own { m.facts.bodies[at - m.span.node] } else { null }
+  if known != null { return known }
+  readFrom(bodiesOf(m))
+  const b = read(m, at)
+  readBack()
+  if own {
+    m.facts.bodies[at - m.span.node] = b
+    m.facts.bytes = null
+  }
+  return b
+}
+
+function read(m: Module, at: i32): Body {
+  const d = if at < 0 { null } else { nodeAt(at) }
+  if !(d is FuncDecl) {
+    return {
+      gives: false,
+      makes: false,
+      looksInto: false,
+      kinds: [],
+      guard: null,
+    }
+  }
+  const g = guardIn(at)
+  const p = if d.fnParams.length == 0 { null } else { nodeAt(d.fnParams[0]) }
+  return {
+    gives: exprBodyOf(at) >= 0 || givenBack(d.fnBody) >= 0,
+    makes: hasFunction(d.fnBody),
+    looksInto: p is Param && looksIn(d.fnBody, p.parName),
+    kinds: d.fnTyParams.filter((name) => looks(d.fnBody, [name]) != ""),
+    guard: if g == null { null } else { {
+      param: g.param,
+      some: g.some,
+      of: if g.of < 0 { -1 } else { g.of - m.span.node },
+    } },
+  }
+}
+
+// The first value that a `return` in `node` gives, outside the functions in it, or -1.
+export function givenBack(node: i32): i32 {
+  if node < 0 { return -1 }
+  const n = nodeAt(node)
+  if n is RetStmt { return n.retArg }
+  if n is FuncDecl { return -1 }
+  for k in nodeChildren(node) {
+    const at = givenBack(k)
+    if at >= 0 { return at }
+  }
+  return -1
+}
+
+function hasFunction(ix: i32): boolean {
+  return ix >= 0
+    && (nodeAt(ix) is FuncDecl || nodeChildren(ix).some((k) => hasFunction(k)))
+}
+
+// Whether `node` asks variable `name` for nothing but its length, its elements and a loop over it.
+function looksIn(node: i32, name: string): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  const isIt = (at: i32) => {
+    const x = nodeAt(bare(at))
+    return x is Ident && x.identName == name
+  }
+  if isIt(node) { return false }
+  if n is Member && n.memProp == "length" && isIt(n.memObj) { return true }
+  if n is Index && isIt(n.idxArr) { return looksIn(n.idxIndex, name) }
+  if n is ForIn && isIt(n.fiIter) { return looksIn(n.fiBody, name) }
+  if n is BinExpr && n.binOp == "=" {
+    const to = nodeAt(bare(n.binLeft))
+    if to is Index && isIt(to.idxArr) { return false }
+  }
+  return nodeChildren(node).every((k) => looksIn(k, name))
+}
+
+// What the code at `ix` first does with a type parameter of `names`, or "".
+export function looks(ix: i32, names: string[]): string {
+  if ix < 0 { return "" }
+  const n = nodeAt(ix)
+  const by = (kind: i32, does: string) => {
+    const r = shapeRowOf(ix, kind)
+    return if r >= 0 && names.includes(shapeSubjAt(r)) { does } else { "" }
+  }
+  const own = by(SHAPE_MATCH, "matches on")
+    + by(SHAPE_TEST, "tests")
+    + by(SHAPE_WALK, "walks")
+    + by(SHAPE_REC, "walks")
+  if own != "" { return own }
+  const left = if n is FuncDecl { names.filter((x) => !n.fnTyParams.includes(x)) } else { names }
+  for k in nodeChildren(ix) {
+    const s = looks(k, left)
+    if s != "" { return s }
+  }
+  return ""
+}

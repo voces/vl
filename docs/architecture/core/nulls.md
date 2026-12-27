@@ -64,8 +64,8 @@ A chain that gives a value went through each of its `?.`, so its test also shows
 variable or part that it writes (`testedSpot`). A call whose function gives `p == null` or `p != null`
 of a parameter (`guards.vl:guardIn`) is such a test of the argument: `sawCall` notes the parts that
 the call is handed before anything of it runs, and `sawCallee` which of them the function
-tests. What a caller took from that is in what a later build asks of the function
-(`reuse.vl:guardText`).
+tests. What a caller took from that is a question of its own, `guard`
+([core-reuse](reuse.md)), whose answer is `nulls.vl:guardSays`.
 
 `??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
