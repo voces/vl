@@ -20,7 +20,16 @@ import {
   resultAt,
   toldBy,
 } from "./opens"
-import { funcAt, functionsIn, holdsFunc, isKnown, kindOf, ownOf } from "./fits"
+import {
+  funcAt,
+  functionsIn,
+  givenOf,
+  holdsFunc,
+  isKnown,
+  isSlotAny,
+  kindOf,
+  ownOf,
+} from "./fits"
 import {
   ArrayLit,
   BinExpr,
@@ -672,6 +681,33 @@ function onlyRead(ts: Types, s: Signature, p: i32): boolean {
   return (n.form == "list" || n.form == "map" || n.form == "set") && n.marks[0]
 }
 
+// `s` as a call with `vs` has it. A lambda written in a slot that takes a value of any type has that type for a
+// parameter with none written: what the call gets there, or else whatever this call gives.
+function atCall(w: Walk, s: Signature | null, vs: Value[]): Signature | null {
+  if s == null || !s.params.some((p) => isSlotAny(w.ts, p)) { return s }
+  const own = s.params
+  const given_ = own.mapIndexed((_p, k) => givenOf(w.ts, k))
+  const isGiven = own
+    .mapIndexed(
+      (p, k) => !isSlotAny(w.ts, p) || k < vs.length && same(w.ts, vs[k].ty, given_[k]),
+    )
+    .every((x) => x)
+  const at = (t: i32) => {
+    if !isSlotAny(w.ts, t) { return t }
+    const k = own.findIndex((p) => p >= 0 && same(w.ts, p, t))
+    return if isGiven && k >= 0 { given_[k] } else { -1 }
+  }
+  return {
+    params: own.map(at),
+    result: at(s.result),
+    names: s.names,
+    defaults: s.defaults,
+    rest: s.rest,
+    self: s.self,
+    holes: s.holes,
+  }
+}
+
 // `s` with its rest parameter as one that takes a list.
 function listed(s: Signature): Signature {
   return {
@@ -699,7 +735,7 @@ function ran(
   const told = heard(w)
   // The name of a variable that holds the function is told where it is read.
   if told != null && from == null { told.means[n.callFn] = calledTok(a) }
-  let s = a.sig
+  let s = atCall(w, a.sig, [])
   if s == null { return noValue() }
   let types_: i32[] = []
   if callHasTyArgs(node) {
@@ -856,7 +892,7 @@ export function callValue(
   const all = functionsIn(w.ts, f.ty)
   if all.length > 1 { return callOneOf(w, f, all, nodes, vs, node) }
   const a = functionOf(w, f.ty)
-  const s = if a == null { null } else { a.sig }
+  const s = if a == null { null } else { atCall(w, a.sig, vs) }
   if a == null || s == null { return unbuilt(w, node, "a call of a value") }
   if s.rest { return unbuilt(w, node, "a function here with other parameters") }
   const takes = s.params.length
@@ -922,7 +958,7 @@ export function callAgain(
   vs: Value[],
   node: i32,
 ): Value {
-  const s = a.sig
+  const s = atCall(w, a.sig, vs)
   if s == null { return noValue() }
   const held = takenInto(w, node)
   const before = standingFor(w, a)
