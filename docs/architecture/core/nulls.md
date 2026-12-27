@@ -203,6 +203,17 @@ record that is there is made again.
 writes again, as its type or as not null (`nulls.vl:handedOn`). A test told by a field ends there, since the
 field may change before the call.
 
+**Where paths part and meet.** `Walk.known` keeps the facts in the order that they were learnt, and `known.vl` finds the
+newest one of a part at once. `paths.vl:forked` marks the place where paths part. `knownSince` gives what a path knows
+otherwise at its end: the parts that it learnt of, those of a variable that it wrote (`Walk.wroteLog`), and those that a
+call or a write to a field ended since. `knowBoth`, `knowOnly` and `backAt` go over these alone. Every other fact is as it
+was where the paths parted, and stays where it stands with the count that it began at. `Known.whole` has the last count at
+which such a place found it with nothing ended (`foundWhole`): `lapsedAt`, which reads every end and not only those of the
+fact's own steps, looks at none before that. What a place inside a loop found
+holds after the loop too, since it speaks of the writes before it. `nulls.vl:isFresh` says so of a fact: nothing at all ended it, which is more than that
+it stands. `countWrite` alone counts a write of a variable, and notes it for the paths. So an `if` costs what its arms change, not
+what the function knows, but for the facts that a call can end, each of which is looked at.
+
 ## Interface
 
 - Shows a fact: `sawTest` at the read of a test, `shownBy` for the arms, `nowHolds` at a write to a
@@ -211,6 +222,10 @@ field may change before the call.
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
+- Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part.
+  `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.
+  Slot -1 is no name's own, and `writesOf` searches for it. `Known.whole` begins at a fact's own count, is moved
+  on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
   written key of a list under the key's own name, and `storedKey` one of a map. A step of the walk over a map only reads, and
@@ -223,7 +238,7 @@ field may change before the call.
   `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown`, read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
-  shared variable, `heldNow` where arms meet and, through `takenInto`, where a loop or a call that runs a function
+  shared variable, `leftOf` where arms meet and, through `takenInto`, where a loop or a call that runs a function
   again and again begins. Each asks the count of writes and `standing`, the one answer to what is left of a fact.
 
 ## Prevents by construction
@@ -243,6 +258,8 @@ field may change before the call.
   where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.
 - A record read at what a test of the whole showed, past a write that fails the test at a place which it looked at:
   `looksOf` lists each place with its holder's type, and `leaves` alone judges a write against one.
+- A fact lost or kept where paths meet because one construct joined them its own way: all go through `forked`,
+  `knownSince` and `knowBoth`, `knowOnly` or `knowPast`.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
