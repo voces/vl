@@ -294,6 +294,8 @@ Each of these is refused by name.
   reach the lambda inside, with the parts that are not known yet left out.
 - A lambda whose block only ends in calls that never come back, where the type gives a value,
   `const h: () => string = () => { panic("a") }`: it counts as one that gives nothing.
+- Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
+  `const h: () => T = () => { if c { return x } }`. Its place gives the result that `T` stands for in that call.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
