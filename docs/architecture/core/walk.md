@@ -32,20 +32,21 @@ refusals in the same order.
    out: a copy goes with its statement.
 
 **Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
-(`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
-binds twice, a read above the declaration in its own block, and a name that belongs to the compiler.
-Code that nothing calls is covered, and each mistake is told once however often its function is
-walked. `namesOf` is the only one that reports these. The walk gives a wrong name no type and goes
-on, and `compiler/core/program.vl` drops what the walk says at the same place, along with what is
-not built yet, which is no fault of a program that has another. `uses` gives the declaration that
-each use means, by node. `compiler/core/name_words.vl` finds the name that was probably meant, and
-runs only for an error.
+(`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope binds twice, a read
+above the declaration in its own block, and a name that belongs to the compiler. `_` is no name (S2.7): neither the
+variables of a module (`module.vl:declareTop`) nor those of a walk (`values.vl:bringIn`) hold it, so two never meet
+and none is found. Any read or write of it is told, and so is the first `_` of a node in `names.vl:namedBy`, which
+lists what a node names other than a variable or a parameter; `program.vl:wrongText` tells those without a node, an
+`extern` function and a re-export. Code that nothing calls is covered, and each mistake is told once however often its
+function is walked. `namesOf` is the only one that reports these. The walk gives a wrong name no type and goes on, and
+`compiler/core/program.vl` drops what the walk says at the same place, along with what is not built yet, which is no
+fault of a program that has another. `uses` gives the declaration that each use means, by node.
+`compiler/core/name_words.vl` finds the name that was probably meant, and runs only for an error.
 
-**Results.** The result of a function with no written one is found by walking its body at the call
-that asks (`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result
-begins as `never` and only rises, and the outermost of them is walked again until nothing a caller
-reads of any of them changes. One limit on rounds holds for a ring and those inside it. A ring that
-passes it is a fault of the compiler and is reported.
+**Results.** The result of a function with no written one is found by walking its body at the call that asks
+(`compiler/core/solve.vl:settle`). Functions that call each other go in rounds: a result begins as `never` and only
+rises, and the outermost of them is walked again until nothing a caller reads of any of them changes. One limit on
+rounds holds for a ring and those inside it. A ring that passes it is a fault of the compiler and is reported.
 
 What the functions of a ring write (`Instance.ends`) grows with the rounds too, and mostly tells a walk nothing. So a
 walk notes each call it made of a function that still waits (`Instance.leans`), and each name whose writes
@@ -287,31 +288,31 @@ function around it once more.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
+- A `_` that one scope or reader takes for a name and another does not.
 - A module refused, or typed differently, because of one it does not import.
 
 ## How it is checked
 
-`tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares
-their output or their refusal, and the shape of a function's code where that is the point. `names.vl`
-holds the sentences for names. `reuse.vl` edits programs and compares each build that takes from the
-one before with a build from nothing: the bytes, the refusals and which modules were walked. `kept.vl`
-does the same for the functions that were generated. `optimized.vl` compiles for `-O`, and
-`scripts/both-cores.vl -- --opt` runs every program that is right once more, built with `-O`. `-- --records`, a part of
-`--check`, builds one program again and again in processes of their own, and harms the files between two builds.
-`--check` also builds every fourth program that is right a second time from the cache folder and compares
-that with a build from nothing; `--again` takes all of them.
+`tests/vl/core/linked/` holds the tests that compile. `walk.vl` compiles small programs and compares their output or
+their refusal, and the shape of a function's code where that is the point. `names.vl` holds the sentences for names.
+`reuse.vl` edits programs and compares each build that takes from the one before with a build from nothing: the bytes,
+the refusals and which modules were walked. `kept.vl` does the same for the functions that were generated.
+`optimized.vl` compiles for `-O`, and `scripts/both-cores.vl -- --opt` runs every program that is right once more,
+built with `-O`. `-- --records`, a part of `--check`, builds one program again and again in processes of their own,
+and harms the files between two builds. `--check` also builds every fourth program that is right a second time from
+the cache folder and compares that with a build from nothing; `--again` takes all of them.
 
 ## Gaps
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
+- Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - `p({ f: 1 }, (t) => ({ q: t }))` is refused where `p` bounds the type of its first argument by `{ f: f64 }`.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
-- An exported function that nothing calls is refused where its body takes more than one of seven types
-  for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
-  accepted.
+- An exported function that nothing calls is refused where its body takes more than one of seven types for a parameter:
+  every number type, `boolean`, `string` and `i32[]`. One that takes one of them is accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault. So is a variable whose
   type a store widens, where a function that uses it is both put in a list and returned.
 - A list or a map that starts empty and is a part of a result that holds itself has its type from the function's own
