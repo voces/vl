@@ -110,9 +110,15 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
   fills and a wider place takes later.
-- A dropped call inside a function whose types its callers choose is told unused only if it has nothing to do with
-  those types. So `wrap(x)` and `xs.reversed()` are silent there for an `x` or `xs` of a type parameter, though no
-  type makes them do anything, and so is `texts<T>()` where only a `refuse` and a constant are to choose from.
+- A dropped call inside a function whose types its callers choose is silent where the statement names a variable of
+  such a type. So `wrap(x)` and `xs.reversed()` are silent there, though no type makes them do anything, and so is
+  `texts<T>()` where only a `refuse` and a constant are to choose from. A call that runs a lambda or a function
+  inside one with written type parameters is silent too, also if it never uses them.
+- A dropped call is told unused, though it does something, in an arm that the walk with nothing known rules out:
+  `if "a" is T { told() }`, and `if [x] is string[] { told() }`. `matches.vl:isTest` would have to leave a test
+  open where the type tested for, or a part of the value's, is unknown.
+- The same where the statement names a type that a caller chooses and no variable of it, as a `match` on `Set<T>()`
+  inside an argument. `namesUnknown` would have to look at the types that are written there as well.
 - `if a.b != null` can be told always true behind a call `x.f()` or `f()` of something unknown that sets `a.b` for
   another caller.
 - Nothing is found in a function inside another that the walk with nothing known doesn't get to, such as a lambda
