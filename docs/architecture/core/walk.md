@@ -310,9 +310,8 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
-- An exported function that nothing calls is refused where its body takes more than one of seven types
-  for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
-  accepted.
+- An exported function that nothing calls is refused where its body takes more than one of seven types for a parameter:
+  every number type, `boolean`, `string` and `i32[]`. One that takes one of them is accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault. So is a variable whose
   type a store widens, where a function that uses it is both put in a list and returned.
 - A list or a map that starts empty and is a part of a result that holds itself has its type from the function's own
