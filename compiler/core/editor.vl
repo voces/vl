@@ -512,6 +512,10 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
   }
   if !met { return null }
   const g = functionAt(q, at)
+  // A read of a getter is the value that it gives.
+  if g != null && isAfterDot(tok) && tokText(at - 1) == "get" {
+    return { ty: resultText(q, g.home, g.decl), at }
+  }
   // The same call runs one function here and another there, by the types it is handed.
   const runs = if g == null { [] } else { called.filter((i) => i.decl == g.decl) }
   if g != null && runs.length > 0 {
@@ -528,7 +532,24 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
     return { ty: signature(q, held, all.all, all.sure, false, 0, names), at }
   }
   const t = joined(q, types, own.sure)
-  return { ty: if t < 0 { "" } else { withNames(q, t, names) }, at }
+  const ty = if t < 0 { "" } else { withNames(q, t, names) }
+  return {
+    ty: if ty == "" || at != tok { ty } else { typeofWritten(tok) + ty },
+    at,
+  }
+}
+
+// `typeof x = ` where that is the type written for the name that token `tok` declares, or "".
+function typeofWritten(tok: i32): string {
+  if tokKind(tok + 1) != "COLON" || tokText(tok + 2) != "typeof" { return "" }
+  let s = "typeof "
+  let t = tok + 3
+  while tokKind(t) == "IDENT" || tokKind(t) == "DOT" {
+    s += tokText(t)
+    t += 1
+  }
+  // One that is a part of another type is no name for all of it.
+  return if tokText(t) == "=" { s + " = " } else { "" }
 }
 
 // The names that the type written for the declaration at token `at` gives a function's parameters, "" for one
@@ -683,6 +704,11 @@ export function declaredLike(q: Editor, tok: i32, t: i32): i32 {
 export function writtenField(q: Editor, t: i32, name: string): Said | null {
   const n = typeAt(q.run.ts, t)
   if n.form != "alias" && n.form != "new" || n.kids.length > 0 { return null }
+  // `type B = A` has the fields of `A`.
+  const of = q.run.ts.bodies[t] ?? t
+  if n.form == "alias" && of != t && typeAt(q.run.ts, of).form != "record" {
+    return writtenField(q, of, name)
+  }
   for _key, m in q.run.modules {
     for _name, d in m.names.decls {
       if d.key != n.name { continue }
@@ -833,7 +859,8 @@ function signature(
   names: string[] | null = null,
 ): string {
   const t = takes(q, f, made, sure, atCall, skip)
-  if t == null { return "" }
+  // One that is written with a type that there isn't has no type to show.
+  if t == null || t.asks.some((p) => p.ty == UNKNOWN) { return "" }
   const ps = (if names == null { t.asks } else { called(t.asks, names) }).map(
     (p) => (if p.name == "" { "" } else { p.name + ": " }) + textOf(q, p.ty),
   )

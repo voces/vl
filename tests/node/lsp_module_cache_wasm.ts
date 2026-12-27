@@ -25,6 +25,8 @@ import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { createWasmChecker, loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { stageGraph } from "./support/stdGraph.ts";
 import { instanceOf } from "./support/seed.ts";
+import { STD_SOURCES } from "../../std/embedded.ts";
+import { NEW_CORE } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -44,6 +46,8 @@ const SIBLINGS: Record<string, string> = {
   "/proj/c.vl": "export function c(): i32 {\n  return 3\n}\n",
 };
 const read = (key: string): string | undefined => SIBLINGS[key];
+// The new core has all of std beside the program.
+const STD = NEW_CORE ? Object.keys(STD_SOURCES).length : 0;
 
 const want = (what: string, got: unknown, expected: unknown) => {
   if (got !== expected) {
@@ -58,7 +62,7 @@ test("module-cache: re-staging after an edit pushes the entry and nothing else",
   // The first check knows nothing, so every module's source crosses.
   await c.check(ENTRY, ENTRY_KEY, read);
   const first = c.stagingCounts();
-  want("the first staging pushes all four", first.pushed, 4);
+  want("the first staging pushes all four", first.pushed, 4 + STD);
   want("…and serves none from the cache", first.cached, 0);
 
   // A keystroke: the entry's text moves, the siblings do not, and the reader
@@ -67,7 +71,7 @@ test("module-cache: re-staging after an edit pushes the entry and nothing else",
   await c.check(ENTRY + "// edit\n", ENTRY_KEY, read);
   const second = c.stagingCounts();
   want("the second staging pushes only the edited entry", second.pushed - first.pushed, 1);
-  want("the three unchanged siblings come from the cache", second.cached - first.cached, 3);
+  want("the three unchanged siblings come from the cache", second.cached - first.cached, 3 + STD);
 });
 
 test("module-cache: a sibling edit pushes that sibling too", { skip: ignore }, async () => {
@@ -82,7 +86,7 @@ test("module-cache: a sibling edit pushes that sibling too", { skip: ignore }, a
   await c.check(ENTRY + "// edit\n", ENTRY_KEY, swappable);
   const second = c.stagingCounts();
   want("the entry and the changed sibling both push", second.pushed - first.pushed, 2);
-  want("the two untouched siblings do not", second.cached - first.cached, 2);
+  want("the two untouched siblings do not", second.cached - first.cached, 2 + STD);
 });
 
 test("module-cache: the seed holds one slot per key however many edits arrive", { skip: ignore }, () => {

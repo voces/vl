@@ -6,6 +6,7 @@
 //   node --test tests/node/lsp_getter_wasm.ts
 
 import { test } from "node:test";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import {
@@ -63,7 +64,7 @@ test("getter tokens: a getter read is a readonly property", { skip: ignore }, as
 });
 
 test("getter completion: offered as a property", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   // The server strips the trailing `.`, leaving the receiver as a bare expression.
   const repaired = SRC.replace("print(v.x + v.a)", "v\nprint(1)");
   const members = await checker.memberCompletionsAt(repaired, "/tmp/g.vl", noSiblings, 3, 0);

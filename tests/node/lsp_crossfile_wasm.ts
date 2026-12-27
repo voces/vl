@@ -6,6 +6,7 @@
 // they self-ignore, the same convention as the rest of the wasm suite.
 
 import { test } from "node:test";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { crossFileUriOf, withStd } from "../../lsp/src/moduleGraph.ts";
@@ -48,7 +49,7 @@ test("wasm-crossfile: a name the sibling does not export is absent", { skip: ign
 });
 
 test("wasm-crossfile: scopeAt shows an imported name under its source name (de-mangled)", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, log)!;
+  const checker = probing(loadWasmChecker(SEED, log)!);
   // In a multi-module compile the importer's use of `add` resolves to the merge's
   // canonical binding `add$m1`; completion must surface the SOURCE name `add`, not
   // the internal mangled form. (`print` is at line 2 / 0-based 1, col 0.)
