@@ -17,22 +17,23 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,255 | |
-| another error than expected, or other words | 594 and 487 | new expected results with the switch; read them for a worse message |
-| refused or not built | 302 and 94 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
+| right | 13,267 | |
+| another error than expected, or other words | 594 and 488 | new expected results with the switch; read them for a worse message |
+| refused or not built | 302 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 195 | known.txt has the reason of each; the 6 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 25 of the 94 are "what a test showed of a part, past this code", 9 "a result that holds
+shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
 **The 6 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
 union (T9.13), a type parameter that nothing decides, which is `never` (T9.6): the new core leaves it open, so a
-later use may give it a type, and a generic whose type argument makes a union of a `new` type and its base (T10.2). A case that expects a mistake and that the new core runs is right by the rule that known.txt names.
+later use may give it a type, and a generic whose type argument makes a union of a `new` type and its base (T10.2).
+Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Documented examples.** 840 are right. 48 have an error in other words: their comments change with the switch, because
+**Documented examples.** 842 are right. 48 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
 - accepts a mistake: `functions.md` t9-11g.2, t9-13.2, t9-13.3, t9-13.4
