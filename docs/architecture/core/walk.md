@@ -341,9 +341,12 @@ that with a build from nothing; `--again` takes all of them.
   at an `f32`, is refused.
 - A value that a test narrowed calls the function of the generic's own module where that one takes it, though the
   caller lent another for the whole type argument.
-- In a function that was lent a method, a call of that name on any other value whose type has a member in common with that type argument is refused: the
-  result of a call, `a ?? b`, an entry of a list or a record written out, a rest parameter's, a lambda's parameter
-  without a type, a `const` without one that a lambda reads, or a list of the body's own beside a type argument that is such a list. So is one that gives such a value to another function that needs the method.
+- Only a variable whose written type is the type parameter itself, or a field or an element of a written record or list
+  type, says that a value is of it. In a function whose bound asks for a method that its module doesn't have, a call of
+  that name on another value is refused where its type has a member in common with the type argument: the result of a
+  call, `a ?? b`, an entry of a list or a record written out, a map's or a rest parameter's, a variable without a type or
+  with a type of another name, a parameter of a function inside it, or a list of the body's own beside a type
+  argument that is such a list. So is one that gives such a value to another function that needs the method.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
