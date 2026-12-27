@@ -19,15 +19,15 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,290 | |
+| right | 13,292 | |
 | another error than expected, or other words | 611 and 497 | new expected results with the switch; read them for a worse message |
-| refused or not built | 298 and 63 | read the message: most are valid programs that the new core still refuses; known.txt explains 9 |
+| refused or not built | 298 and 60 | read the message: most are valid programs that the new core still refuses; known.txt explains 9 |
 | accepted, where today's refuses | 182 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 84 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 9 of the 63 are "a result that holds itself", 4 "a variable that holds one of several
+shows what to build next: 9 of the 60 are "a result that holds itself", 4 "a variable that holds one of several
 functions", 3 "what a test showed of a part, past this code".
 
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
