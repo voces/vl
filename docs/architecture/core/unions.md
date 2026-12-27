@@ -150,6 +150,8 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - Two unions with different numbers for one member: the number comes from the layout alone.
+- A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type
+  is made of.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
 
@@ -192,6 +194,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
   pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
 - `includes` on a list of a `new` type over one record is refused.
+- A number written out beside a value of a `new` type over several types is refused, or stops the compiler.
+- `y ?? d` keeps the null of a `y` of type `new (i32 | null)`, `y == null` narrows nothing, and a map entry of that type is
+  not compared with null.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or
   the test is refused. As a part of a value it passes as each type that it has the fields of.
 - A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, or the read is refused
