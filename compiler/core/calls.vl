@@ -5,6 +5,7 @@ import { nodeOr } from "./around"
 import { askBody } from "./bodies"
 import { callOneOf } from "./sets"
 import { callThrough, lambdaStays } from "./stands"
+import { callAtNothing } from "./open_values"
 import { Asked, AskedTakers, PAST_TEST } from "./asked"
 import { Made, madeAt } from "./made"
 import {
@@ -162,6 +163,7 @@ import {
   functionValue,
   hasNoName,
   isLambda,
+  isUsable,
 } from "./closures"
 import {
   OWN,
@@ -321,7 +323,7 @@ function ofValue(w: Walk, n: Call, node: i32, want: i32): Value {
 // The call `n` of `f`, what its callee gives.
 function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
   if isGone(f.ty) {
-    for arg in n.callArgs { valueIn(w, arg) }
+    handUnknown(w, n.callArgs, f.ty)
     return goneBy([f.ty])
   }
   const a = functionOf(w, f.ty)
@@ -402,7 +404,17 @@ function methodOf(
   if x.open >= 0 { fault(w, of, { q: "unknown" }) }
   const g = if isGone(x.ty) { goneBy([x.ty]) } else { grantOf(w, x.ty, name, n.callFn) }
   if g != null {
-    for arg in n.callArgs { valueIn(w, arg) }
+    handUnknown(w, n.callArgs, g.ty)
+    if x.ty == UNKNOWN && w.run.all.probes {
+      // A generic function of the name takes it, whatever it is.
+      for a in all.filter(isUsable) {
+        const takes = a.sig?.params ?? []
+        const any = a.sig?.holes != null || takes.length > 0 && takes[0] < 0
+        if any {
+          callAtNothing(w, functionValue(w, a, n.callFn, null).ty, node)
+        }
+      }
+    }
     return g
   }
   if x.ty == VOID {
@@ -556,9 +568,18 @@ export function selfFor(w: Walk, all: Answer[], node: i32): i32 {
 }
 
 // Walks argument `a` of a call of something unknown.
-function valueIn(w: Walk, a: i32) {
+function valueIn(w: Walk, a: i32): Value {
   const n = nodeAt(a)
-  w.run.expr(w, if n is Spread { n.spdArg } else { a }, -1)
+  return w.run.expr(w, if n is Spread { n.spdArg } else { a }, -1)
+}
+
+// Walks the arguments `all` of a call of what has type `t`, which `isGone`. Something unknown may call the functions
+// among them with anything, which a probe counts.
+function handUnknown(w: Walk, all: i32[], t: i32) {
+  for a in all {
+    const v = valueIn(w, a)
+    if t == UNKNOWN && w.run.all.probes { callAtNothing(w, v.ty, a) }
+  }
 }
 
 // Which parameter each argument written with one of `names` fills, `lead` places after the

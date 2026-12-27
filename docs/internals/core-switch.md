@@ -28,15 +28,14 @@ Its numbers are measured on 2026-12-27.
 shows what to build next: 9 of the 63 are "a result that holds itself", 4 "a variable that holds one of several
 functions", 3 "what a test showed of a part, past this code".
 
-**The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
+**The 3 "to repair"** are a mistake in a function inside another that nothing calls (N5.3), a type parameter that
 nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
 whose type argument makes a union of a `new` type and its base (T10.2).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Documented examples.** 843 are right. 49 have an error in other words: their comments change with the switch, because
+**Documented examples.** 843 are right. 50 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
