@@ -1,7 +1,7 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
-import { knownFunc, slotType, strLit } from "./types"
+import { funcOf, knownFunc, slotType, strLit } from "./types"
 import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
@@ -60,7 +60,7 @@ import {
   severalLack,
   unlisted,
 } from "./listed_bounds"
-import { handsMethod, isLent, methodsAsked } from "./lent"
+import { isLent, methodsAsked } from "./lent"
 import { listNode, madeElement, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
 import { broughtTo, meaningsIn, takersOf } from "./overloads"
@@ -94,6 +94,7 @@ import {
   pairKey,
   typeAt,
 } from "./table"
+import { bindsHere } from "./stands"
 import { literalOf } from "./unions"
 import {
   answerOf,
@@ -957,9 +958,7 @@ function isBounded(
     if lacks != null {
       fault(w, node, { q: "bound", on: t, bound: boundName(a.node, k), lacks })
       right = false
-    } else if own.m.key != w.m.key && handsMethod(w, t) {
-      // The body would call it by name, with the methods of its own module.
-      unbuilt(w, node, "a method that a bound asks for")
+    } else if listed.some((b) => isTaken(w, own, t, b, node)) {
       right = false
     }
   }
@@ -993,7 +992,7 @@ function missingIn(
         if named { return { part: "type", name: tsTextAt(k), ty: NEVER } }
         continue
       }
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, of, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, of, node) } else { fieldIn(w, own, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0)), node) }
       if lacks != null { return lacks }
     }
     return null
@@ -1002,12 +1001,24 @@ function missingIn(
   const n = kindOf(w.ts, b)
   if n.form == "record" {
     for name, i in n.names {
-      const lacks = fieldIn(w, t, name, n.kids[i])
+      const lacks = fieldIn(w, own, t, name, n.kids[i], node)
       if lacks != null { return lacks }
     }
     return null
   }
-  return if b == NEVER || deliver(w.ts, t, b, false).how != "refused" { null } else { { part: "itself", name: "", ty: b } }
+  if b != NEVER && deliver(w.ts, t, b, false).how == "refused" {
+    return { part: "itself", name: "", ty: b }
+  }
+  isTaken(w, own, t, b, node)
+  return null
+}
+
+// Whether the body of a function of another module would call by name what the call at `node` hands it at `b`, a part of
+// its bound, and find a method of its own module there: that is refused.
+function isTaken(w: Walk, own: Walk, t: i32, b: i32, node: i32): boolean {
+  if own.m.key == w.m.key || b == NEVER || !bindsHere(w, t, b) { return false }
+  unbuilt(w, node, "a method that a bound asks for")
+  return true
 }
 
 // Whether a type that member `at` of a bound names is not known.
@@ -1174,12 +1185,20 @@ function askText(own: Walk, decl: i32, at: i32): string {
 }
 
 // The field `name` that a bound asks for at `ty`, where `t` has none whose every value goes to a `ty` as it is.
-function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
+function fieldIn(
+  w: Walk,
+  own: Walk,
+  t: i32,
+  name: string,
+  ty: i32,
+  node: i32,
+): Lack | null {
   const has = fieldOf(w.ts, t, name)
   const fits = has >= 0
     && membersOf(w.ts, knownAs(w.ts, has)).every(
     (m) => deliver(w.ts, m, ty, false).how == "asIs",
   )
+  if fits { isTaken(w, own, has, ty, node) }
   return if fits { null } else { { part: "field", name, ty } }
 }
 
@@ -1214,6 +1233,20 @@ function methodIn(
     return { part: "unfit", name: lacks.name, ty: lacks.ty }
   }
   if a == null { return lacks }
+  const last = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
+  if holdsFunc(w.ts, last) {
+    const params = [t]
+    for k in 0 until tsKidN(at) - 1 {
+      params.push(partAt(own, decl, tsKidAt(at, k)))
+    }
+    isTaken(
+      w,
+      own,
+      knownFunc(w.ts, a.home.key + "#" + a.name, []),
+      funcOf(w.ts, params, params.map((_p) => false), last),
+      node,
+    )
+  }
   // The body looks the method up from its own module first: another one there would be taken for the caller's.
   if own.m.key != w.m.key || lent.f != null {
     const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
