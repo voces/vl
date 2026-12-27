@@ -23,7 +23,7 @@ import {
 } from "./code"
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
-import { hasOwnHash, kindOf } from "./fits"
+import { hasOwnHash, kindOf, knownAs } from "./fits"
 import { fieldOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { viewFunction, viewOf } from "./map_views"
@@ -72,6 +72,7 @@ import {
   mayBeNull,
   newWalk,
   plain,
+  puts,
 } from "./values"
 
 // ── the functions ───────────────────────────────────────────────────────────
@@ -223,6 +224,9 @@ function equalOf(
     } else {
       give(w, imm(BOOL, 0))
     }
+  } else if isShown && [a, b].every((t) => kindOf(run.ts, t).form == "list") {
+    // Each element is read by the list's layout, as the type that the place shows.
+    sameParts(w, ls, x, y, how, null)
   } else {
     const each: Mode = { keys: how.keys, strict: how.strict || isRecord }
     asEach(w, x, xs, (one) => {
@@ -231,8 +235,9 @@ function equalOf(
         (t) => if isShown { haveSame(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
       )
       asEach(w, y, near, (other) => {
-        if isShown && kindOf(run.ts, one.ty).form == "record" {
-          sameParts(w, ls, one, other, each, { x, y, how })
+        if isShown {
+          const shown: Shown | null = if kindOf(run.ts, one.ty).form == "record" { { x, y, how } } else { null }
+          sameParts(w, ls, one, other, each, shown)
         } else {
           give(w, bothAre(w, one, other, each))
         }
@@ -342,7 +347,32 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     const same_ = let_(w.b, BOOL, { poOp: "eq", poArgs: [x, y] })
     return let_(w.b, BOOL, { poOp: "or", poArgs: [nans, same_] })
   }
+  const p = shownAs(w.ts, a.ty)
+  const q = shownAs(w.ts, b.ty)
+  if p != a.ty || q != b.ty {
+    const x = lasting(w, a.op)
+    const y = lasting(w, b.op)
+    const l = shownIn(w, x, a.ty, p)
+    const r = shownIn(w, y, b.ty, q)
+    return let_(w.b, BOOL, { veL: l, veR: r, veAt: markOf(how) })
+  }
   return let_(w.b, BOOL, { veL: a.op, veR: b.op, veAt: markOf(how) })
+}
+
+// `o`, of type `own`, as a slot of type `at` holds it, which then has the layout of `own` too.
+function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
+  if own == at { return o }
+  puts(w, own, at, w.b.node)
+  const out = local(w.b, at)
+  assign(w.b, out, let_(w.b, at, { dvV: o, dvOp: "retag" }))
+  return ovOf(out)
+}
+
+// The type that a value of type `t` is compared at: the one its place knows it at, where that one has a `readonly`
+// field, which the value may store as another type.
+function shownAs(ts: Types, t: i32): i32 {
+  const known = knownAs(ts, t)
+  return if known == t || !readsApart(ts, known, []) { t } else { heldAt(ts, known) }
 }
 
 // Whether `a` and `b` are two number types that code tells apart.
@@ -430,7 +460,9 @@ function sameParts(
         && fieldOf(w.ts, shown.x.ty, name) >= 0
         && fieldOf(w.ts, shown.y.ty, name) >= 0 {
         const a = readField(w, shown.x, name, -1)
-        need(w, bothAre(w, a, readField(w, shown.y, name, -1), shown.how))
+        const one = plain(a.ty, lasting(w, a.op))
+        const b = readField(w, shown.y, name, -1)
+        need(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), shown.how))
         continue
       }
       need(
@@ -528,6 +560,8 @@ function hashOf(
   const v = plain(p, ovOf(param(w.b, p)))
   if isParted(run.ts, t) {
     give(w, hashed(w, v))
+  } else if isShown && kindOf(run.ts, t).form == "list" {
+    give(w, partsHash(w, v, null))
   } else {
     asEach(w, v, xs, (one) => {
       give(w, partsHash(w, one, if isShown { v } else { null }))
