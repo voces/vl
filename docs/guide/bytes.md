@@ -32,7 +32,7 @@ removeTree("bytes-demo")
 ```
 
 `readFile` answers `u8[] | IoError`, so the program checks for an error before it reads.
-`readFileRange` reads part of a file.
+`readFile(path, offset: 100, length: 50)` reads part of a file.
 
 To replace a file that others may be reading, write a new one beside it and `rename` it over the
 old one. A reader then finds the old file or the new one, never half of it:

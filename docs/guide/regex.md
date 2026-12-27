@@ -35,19 +35,19 @@ line end. `é` and `É` stay different under `i`.
 
 ## Where a match may lie
 
-`find` looks anywhere in the text. `matchWhole` takes the whole text or nothing, `findFrom` starts
-at a byte, and `matchAt` matches only at one byte:
+`find` looks anywhere in the text, or from a byte on with `from`. `matchWhole` takes the whole text
+or nothing, and `matchAt` matches only at one byte:
 
 ```vl
-import { findFrom, matchAt, matchWhole, regex } from "std:regex"
+import { find, matchAt, matchWhole, regex } from "std:regex"
 
 const word = regex("\\w+")
 print(word.matchWhole("to be") != null) // prints false
 print(word.matchAt("to be", 2) != null) // prints false
-let m = word.findFrom("to be", 0)
+let m = word.find("to be")
 while m != null {
   print(m.text)
-  m = word.findFrom("to be", m.end)
+  m = word.find("to be", from: m.end)
 }
 // prints to
 // prints be
@@ -119,7 +119,7 @@ if m != null { print(m.groups["to"] ?? "none") } // prints 5
 | `p.ignoreAsciiCase()` | `(?i:p)` |
 | `seq([p, q])`, `p.or(q)` | `pq`, `p\|q` |
 | `p.many()`, `p.some()`, `p.optional()` | `p*`, `p+`, `p?` |
-| `p.times(2, 4, "most")`, `p.times(1, null, "fewest")` | `p{2,4}`, `p+?` |
+| `p.times(2, 4)`, `p.times(1, null, "fewest")` | `p{2,4}`, `p+?` |
 | `p.named("n")` | `(?<n>p)` |
 
 ## A pattern from outside the program
