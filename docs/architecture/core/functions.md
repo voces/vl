@@ -139,7 +139,8 @@ number (`dispatch.vl`). That function is laid out before its callers and after t
 (`stood`): an instance of its own (`Instance.stands`) takes the arguments at `F`'s types, calls the
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
 fault in it is reported where the function was handed over (`place.vl`). A lambda written at such a place gives
-the result of `F`, as if that were written on it (`functions.vl:lambdaHere`), and one known at `F` may go on to a type
+the result of `F`, as if that were written on it (`functions.vl:lambdaHere`; `never` only where its body is a block), and one
+known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
@@ -235,8 +236,10 @@ A call of a `let` gives nothing where a function that the `let` began with (`Bin
 of the later one is refused (`sets.vl:refuseVoid`).
 
 **A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
-the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
-arguments.
+the machine's on numbers, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types
+of its arguments. A `__name__` that std is written on has those of `machine_sigs.vl:floorAsValue`, and a call of the value
+builds what a call by name builds, from values that are walked already (`machine.vl:Given`). One whose instruction holds a
+lane, and `__array_new_default__`, can only be called.
 
 **A function that wraps the one before it**, as in `const prev = act; act = () => prev() + m()` in a loop, would capture
 one more of its own at each round of the walk. From the fourth on it knows what it captures by the written type of those

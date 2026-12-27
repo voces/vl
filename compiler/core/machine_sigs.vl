@@ -1,0 +1,138 @@
+// What the machine's functions and those that std is written on take and give (machine.vl, floor.vl).
+
+import {
+  fsIntrinsicArity,
+  fsIntrinsicParam,
+  fsIntrinsicResult,
+  fsIntrinsicSlot,
+  intrinsicOf,
+  simdRow,
+  simdRowLaneMax,
+  truncSatFromF64,
+  truncSatIsI64,
+  truncSatOp,
+} from "../check_intrinsics"
+import { MemOpArm } from "../ir"
+import { BOOL, F32, F64, I32, I64, NEVER, STR, U8, V128, VOID } from "./table"
+import { listOf } from "./types"
+import { Walk } from "./values"
+
+// What a function of the machine takes and gives. A -1 is a type that each call has its own of.
+export type FloorSig = { params: i32[], result: i32 }
+
+// What a build says about its memory, as code reads it: the file writer puts the values in.
+export const FACTS = {
+  base: "the heap's base",
+  limit: "the heap's limit",
+  shared: "whether the memory is shared",
+  window: "the io window reserved",
+  windowBytes: "the io window's size",
+}
+
+export function typeOfPrim(w: Walk, prim: string): i32 {
+  return match prim {
+    "i32" => I32
+    "i64" => I64
+    "f32" => F32
+    "f64" => F64
+    "v128" => V128
+    "u8[]" => listOf(w.ts, U8, false)
+    _ => VOID
+  }
+}
+
+export function factOf(name: string): string {
+  return match name {
+    "__heap_base__" => FACTS.base
+    "__heap_limit__" => FACTS.limit
+    "__memory_shared__" => FACTS.shared
+    "__io_window__" => FACTS.window
+    "__io_window_bytes__" => FACTS.windowBytes
+    _ => ""
+  }
+}
+
+export function armOf(name: string): MemOpArm | null {
+  return match name {
+    "__memory_size__" => "size"
+    "__memory_grow__" => "grow"
+    "__memory_fill__" => "fill"
+    "__memory_copy__" => "copy"
+    _ => null
+  }
+}
+
+// What function `name` of these takes and gives as a value, or null where it is none, or is only ever called:
+// nothing that a value takes says the element type of `__array_new_default__`.
+export function floorAsValue(w: Walk, name: string): FloorSig | null {
+  const sat = truncSatOp(name)
+  if sat >= 0 {
+    return {
+      params: [if truncSatFromF64(sat) { F64 } else { F32 }],
+      result: if truncSatIsI64(sat) { I64 } else { I32 },
+    }
+  }
+  return match name {
+    "__array_new__" => { params: [I32, -1], result: -1 }
+    "__array_new_default__" => null
+    "__array_copy__" => { params: [-1, I32, -1, I32, I32], result: VOID }
+    "__str_from_bytes__" => { params: [listOf(w.ts, U8, false), I32, I32], result: STR }
+    "__trap__" => { params: [STR], result: NEVER }
+    "__log__" => { params: [I32, I32], result: VOID }
+    _ => machineSig(w, name)
+  }
+}
+
+// Why function `name` of the machine can only be called, or "" where it is none of these.
+export function onlyCalled(name: string): string {
+  if name == "__array_new_default__" {
+    return "`__array_new_default__` cannot be named as a value: its element type comes only from the destination"
+      + " of each call — call it directly where the list is wanted"
+  }
+  const row = simdRow(name)
+  if row < 0 || simdRowLaneMax(row) < 0 { return "" }
+  return "`"
+    + name
+    + "` takes its lane index as a wasm immediate, a literal at the call, so it cannot be named as a value — call it directly"
+}
+
+// What the machine's function `name` takes and gives, or null where it is none, or has a lane as a part of its
+// instruction, which only a call can write.
+function machineSig(w: Walk, name: string): FloorSig | null {
+  const slot = fsIntrinsicSlot(name)
+  if slot >= 0 { return floorSig(w, slot) }
+  const fact = factOf(name)
+  if fact != "" {
+    return { params: [], result: if fact == FACTS.shared { BOOL } else { I32 } }
+  }
+  if name == "__io_window_set__" { return { params: [I32], result: VOID } }
+  const arm = armOf(name)
+  if arm != null { return armSig(arm) }
+  const it = intrinsicOf(name)
+  if it == null || it.inOps.length > 0 || it.inPrims.includes("") {
+    return null
+  }
+  return {
+    params: it.inPrims.map((p) => typeOfPrim(w, p)),
+    result: typeOfPrim(w, it.inRes),
+  }
+}
+
+export function armSig(arm: MemOpArm): FloorSig {
+  const takes = if arm == "size" { 0 } else if arm == "grow" { 1 } else { 3 }
+  return {
+    params: [I32, I32, I32].slice(0, takes),
+    result: if takes == 3 { VOID } else { I32 },
+  }
+}
+
+// Row `slot` of the host's functions: what it takes, and what it gives, `NEVER` for one that ends the
+// program.
+export function floorSig(w: Walk, slot: i32): FloorSig {
+  const params: i32[] = []
+  for i in 0 until fsIntrinsicArity(slot) {
+    params.push(typeOfPrim(w, fsIntrinsicParam(slot, i)))
+  }
+  const r = typeOfPrim(w, fsIntrinsicResult(slot))
+  return { params, result: if r == VOID { NEVER } else { r } }
+}

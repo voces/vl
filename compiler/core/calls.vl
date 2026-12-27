@@ -81,6 +81,7 @@ import {
 } from "./shapes"
 import { settle } from "./solve"
 import { floorCall } from "./floor"
+import { givenBy } from "./machine"
 import { hole, isWholeText, wholeText } from "./std_calls"
 import {
   byTypeName,
@@ -236,7 +237,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
     if name == "Map" || name == "Set" { return newMap(w, name, n, node, want) }
     if name == "fromCodePoint" { return ofCodePoint(w, n.callArgs, node) }
     if name == "fromCodePoints" { return ofCodePoints(w, n.callArgs, node) }
-    const low = floorCall(w, name, n, node, want)
+    const low = floorCall(w, name, givenBy(n), node, want)
     if low != null { return low }
     return unbuilt(w, n.callFn, "the name '" + name + "'")
   }
@@ -582,7 +583,8 @@ export function callTo(
   want: i32,
 ): Value {
   if a.means == "machine" {
-    return numberOp(w, a.name, n, first, firstAt, node)
+    const low = if first == null && !isNumberOp(a.name) { floorCall(w, a.name, givenBy(n), node, want) } else { null }
+    return low ?? numberOp(w, a.name, n, first, firstAt, node)
   }
   const ended: Ended = { names: null, by: "" }
   const on = if first != null && isOpen(w.opens, first.ty) && isStd(a.home) && looksInto(a.node) { lookedAt(w, first, node) } else { first }
@@ -815,7 +817,9 @@ export function callValue(
   if a == null || s == null { return unbuilt(w, node, "a call of a value") }
   if s.rest { return unbuilt(w, node, "a function here with other parameters") }
   const takes = s.params.length
-  if takes != vs.length {
+  // A trap says a reason or none.
+  const isBare = a.means == "machine" && a.name == "__trap__" && vs.length == 0
+  if takes != vs.length && !isBare {
     // A written call is what is wrong, where for one that a method like `map` makes the function is.
     const n = nodeAt(node)
     const isWritten = n is Call && !(nodeOr(n.callFn) is Member)
@@ -829,7 +833,11 @@ export function callValue(
   const marks = vs.map((_v) => w.b.at.length)
   if a.means == "machine" {
     sawAny(w, node)
-    return numberOver(w, a.name, nodes, vs, marks, node)
+    if isNumberOp(a.name) {
+      return numberOver(w, a.name, nodes, vs, marks, node)
+    }
+    const handed = { given: nodes, labels: [], walked: { vs, marks } }
+    return floorCall(w, a.name, handed, node, -1) ?? noValue()
   }
   const ended: Ended = { names: null, by: "" }
   const v = run(

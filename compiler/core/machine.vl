@@ -4,9 +4,6 @@
 import { Call, Ident, NumLit } from "../ast"
 import {
   Intrinsic,
-  fsIntrinsicArity,
-  fsIntrinsicParam,
-  fsIntrinsicResult,
   fsIntrinsicSlot,
   intrinsicOf,
   memOffsetBaseArity,
@@ -14,7 +11,7 @@ import {
   simdRow,
   simdRowLaneMax,
 } from "../check_intrinsics"
-import { MemOpArm, Opnd, Rhs, ovOf, sIf } from "../ir"
+import { Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
   Callee,
   assign,
@@ -36,18 +33,14 @@ import {
 import { constAt, isRun } from "./consts"
 import { hostCall } from "./hosts"
 import {
-  BOOL,
-  F32,
-  F64,
-  I32,
-  I64,
-  NEVER,
-  U8,
-  V128,
-  VOID,
-  intText,
-} from "./table"
-import { listOf } from "./types"
+  FACTS,
+  armOf,
+  armSig,
+  factOf,
+  floorSig,
+  typeOfPrim,
+} from "./machine_sigs"
+import { BOOL, I32, I64, NEVER, VOID, intText } from "./table"
 import { startsWith } from "std:str"
 import {
   Value,
@@ -60,35 +53,14 @@ import {
 } from "./values"
 import { nodeAt } from "./tree"
 
-// What a build says about its memory, as code reads it: the file writer puts the values in.
-export const FACTS = {
-  base: "the heap's base",
-  limit: "the heap's limit",
-  shared: "whether the memory is shared",
-  window: "the io window reserved",
-  windowBytes: "the io window's size",
-}
-
 // The variable that tells the host where the io window is.
 export const WINDOW = "__vl_io_window__"
-
-function typeOfPrim(w: Walk, prim: string): i32 {
-  return match prim {
-    "i32" => I32
-    "i64" => I64
-    "f32" => F32
-    "f64" => F64
-    "v128" => V128
-    "u8[]" => listOf(w.ts, U8, false)
-    _ => VOID
-  }
-}
 
 // The call that `n` writes of the machine's function `name`, or null where it has none of that name.
 export function machineCall(
   w: Walk,
   name: string,
-  n: Call,
+  n: Given,
   node: i32,
 ): Value | null {
   const slot = fsIntrinsicSlot(name)
@@ -106,53 +78,26 @@ export function machineCall(
       )
       return noValue()
     }
-    const none = argumentsOf(w, name, n, n.callArgs, [], node)
+    const none = argumentsOf(w, name, n, n.given, [], node)
     const ty = if name == "__memory_shared__" { BOOL } else { I32 }
     return if none == null { noValue() } else { plain(ty, readGlobal(w.b, fact, ty)) }
   }
   if name == "__io_window_set__" {
-    const args = argumentsOf(w, name, n, n.callArgs, [I32], node)
+    const args = argumentsOf(w, name, n, n.given, [I32], node)
     if args == null { return noValue() }
     writeGlobal(w.b, WINDOW, I32, args[0])
     return plain(VOID, ovOf(-1))
   }
   const arm = armOf(name)
   if arm != null {
-    const takes = if arm == "size" { 0 } else if arm == "grow" { 1 } else { 3 }
-    const params = [I32, I32, I32].slice(0, takes)
-    const args = argumentsOf(w, name, n, n.callArgs, params, node)
+    const s = armSig(arm)
+    const args = argumentsOf(w, name, n, n.given, s.params, node)
     if args == null { return noValue() }
-    return done(
-      w,
-      { moArgs: args, moArm: arm },
-      if takes == 3 { VOID } else { I32 },
-      node,
-    )
+    return done(w, { moArgs: args, moArm: arm }, s.result, node)
   }
   const it = intrinsicOf(name)
   if it == null || it.inOps.length > 0 { return null }
   return instruction(w, name, it, n, node)
-}
-
-function factOf(name: string): string {
-  return match name {
-    "__heap_base__" => FACTS.base
-    "__heap_limit__" => FACTS.limit
-    "__memory_shared__" => FACTS.shared
-    "__io_window__" => FACTS.window
-    "__io_window_bytes__" => FACTS.windowBytes
-    _ => ""
-  }
-}
-
-function armOf(name: string): MemOpArm | null {
-  return match name {
-    "__memory_size__" => "size"
-    "__memory_grow__" => "grow"
-    "__memory_fill__" => "fill"
-    "__memory_copy__" => "copy"
-    _ => null
-  }
 }
 
 // What `r` leaves, as a value of type `ty`.
@@ -165,8 +110,8 @@ function done(w: Walk, r: Rhs, ty: i32, node: i32): Value {
 
 // `__log__(offset, length)`: prints the number of each pair in that part of memory. The first `i32` of a pair says
 // what the second is, and only 0, a plain number, is known.
-export function logged(w: Walk, n: Call, node: i32): Value {
-  const os = argumentsOf(w, "__log__", n, n.callArgs, [I32, I32], node)
+export function logged(w: Walk, n: Given, node: i32): Value {
+  const os = argumentsOf(w, "__log__", n, n.given, [I32, I32], node)
   const word = intrinsicOf("__load_i32__")
   if os == null || word == null { return noValue() }
   const at = local(w.b, I32)
@@ -216,19 +161,32 @@ export function logged(w: Walk, n: Call, node: i32): Value {
 // The arguments of a call, and where the code of each ends.
 type Args = { vs: Value[], marks: i32[] }
 
+// What a call of a machine function is given: the nodes of its arguments with their labels, and the values
+// where they are walked already, as for one that is called as a value.
+export type Given = {
+  given: i32[],
+  labels: string[],
+  walked: Args | null,
+}
+
+// What call `n` gives its function.
+export function givenBy(n: Call): Given {
+  return { given: n.callArgs, labels: n.callArgNames, walked: null }
+}
+
 // Arguments `nodes` of `n`, each for a place of its type in `wants`, or null where they are wrong or one
 // never comes.
 export function valuesOf(
   w: Walk,
   name: string,
-  n: Call,
+  n: Given,
   nodes: i32[],
   wants: i32[],
   node: i32,
 ): Args | null {
-  for label, i in n.callArgNames {
+  for label, i in n.labels {
     if label != "" {
-      fault(w, n.callArgs[i], { q: "label", name: label })
+      fault(w, n.given[i], { q: "label", name: label })
       return null
     }
   }
@@ -247,11 +205,12 @@ export function valuesOf(
     return null
   }
   const out: Args = { vs: [], marks: [] }
+  const had = n.walked
   for a, i in nodes {
-    const v = w.run.expr(w, a, wants[i])
+    const v = if had == null { w.run.expr(w, a, wants[i]) } else { had.vs[i] }
     if v.ty == VOID { fault(w, a, { q: "novalue" }) }
     out.vs.push(v)
-    out.marks.push(w.b.at.length)
+    out.marks.push(if had == null { w.b.at.length } else { had.marks[i] })
   }
   w.b.node = node
   return if out.vs.some((v) => v.ty == VOID || v.ty == NEVER) { null } else { out }
@@ -261,7 +220,7 @@ export function valuesOf(
 export function argumentsOf(
   w: Walk,
   name: string,
-  n: Call,
+  n: Given,
   nodes: i32[],
   params: i32[],
   node: i32,
@@ -315,7 +274,7 @@ function instruction(
   w: Walk,
   name: string,
   it: Intrinsic,
-  n: Call,
+  n: Given,
   node: i32,
 ): Value {
   const result = typeOfPrim(w, it.inRes)
@@ -324,7 +283,7 @@ function instruction(
   const family = it.inOp >> 8
   if own < 0 && family == 0xfd {
     // A lane or an order of lanes is part of the instruction.
-    if n.callArgs.length != it.inPrims.length {
+    if n.given.length != it.inPrims.length {
       fault(
         w,
         node,
@@ -332,7 +291,7 @@ function instruction(
           q: "arity",
           least: it.inPrims.length,
           most: it.inPrims.length,
-          got: n.callArgs.length,
+          got: n.given.length,
           name,
         },
       )
@@ -342,7 +301,7 @@ function instruction(
     const most = simdRowLaneMax(simdRow(name))
     for p, i in it.inPrims {
       if p != "" { continue }
-      const k = immediate(w, name, "lane", n.callArgs[i], most as i64) as% i32
+      const k = immediate(w, name, "lane", n.given[i], most as i64) as% i32
       if k < 0 { return noValue() }
       // A shuffle of four lanes is one of bytes.
       if most == 7 && it.inPrims.length == 6 {
@@ -353,7 +312,7 @@ function instruction(
     }
     const nodes: i32[] = []
     for p, i in it.inPrims {
-      if p != "" { nodes.push(n.callArgs[i]) }
+      if p != "" { nodes.push(n.given[i]) }
     }
     const args = argumentsOf(w, name, n, nodes, params, node)
     if args == null { return noValue() }
@@ -371,11 +330,11 @@ function instruction(
     )
   }
   // The second of one argument more is an offset, part of the instruction too.
-  const far = own >= 0 && n.callArgs.length == own + 1
-  const offset = if far { immediate(w, name, "offset", n.callArgs[1], OFFSET_MOST) } else { 0 }
+  const far = own >= 0 && n.given.length == own + 1
+  const offset = if far { immediate(w, name, "offset", n.given[1], OFFSET_MOST) } else { 0 }
   if offset < 0 { return noValue() }
   const nodes: i32[] = []
-  for a, i in n.callArgs {
+  for a, i in n.given {
     if !far || i != 1 { nodes.push(a) }
   }
   const args = argumentsOf(w, name, n, nodes, params, node)
@@ -411,21 +370,10 @@ function instruction(
   )
 }
 
-// Row `slot` of the host's functions: what it takes, and what it gives, `NEVER` for one that ends the
-// program.
-export function floorSig(w: Walk, slot: i32): { params: i32[], result: i32 } {
-  const params: i32[] = []
-  for i in 0 until fsIntrinsicArity(slot) {
-    params.push(typeOfPrim(w, fsIntrinsicParam(slot, i)))
-  }
-  const r = typeOfPrim(w, fsIntrinsicResult(slot))
-  return { params, result: if r == VOID { NEVER } else { r } }
-}
-
 // The call `n` of row `slot` of the host's functions.
-function ofHost(w: Walk, name: string, slot: i32, n: Call, node: i32): Value {
+function ofHost(w: Walk, name: string, slot: i32, n: Given, node: i32): Value {
   const s = floorSig(w, slot)
-  const args = argumentsOf(w, name, n, n.callArgs, s.params, node)
+  const args = argumentsOf(w, name, n, n.given, s.params, node)
   if args == null { return noValue() }
   return hostCall(w, name, false, s.params, s.result, args, node)
 }
