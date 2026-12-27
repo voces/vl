@@ -198,6 +198,7 @@ another is refused.
 of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
 `export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
 `q.name`, has a fault there, and the slot keeps to its own functions.
+So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`).
 
 A call of a function that another module put there finds one version of it, whatever is given
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any

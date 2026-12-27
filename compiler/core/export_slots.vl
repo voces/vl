@@ -15,7 +15,7 @@ import {
 } from "./fits"
 import { isGeneric } from "./known_funcs"
 import { setsTake } from "./lists"
-import { blind, membersOf, same, structure, unionOf } from "./shapes"
+import { blind, hasPart, membersOf, same, structure, unionOf } from "./shapes"
 import { lackedAt, resultAt, standsAt } from "./stands"
 import { Layouts, brokenBy, valuesOf } from "./storage"
 import { NEVER, VOID, sortOf, typeAt } from "./table"
@@ -36,7 +36,8 @@ export function openSlots(run: Run, m: Module, start: Instance) {
   const w = newWalk(run, start)
   const s = shownBy(w, m)
   for slot in s.slots {
-    const f = signedAs(w, slot)
+    const any = anyAt(w, functionsIn(w.ts, slot))
+    const f = if any < 0 || isCaptured(s, slot) { writtenAs(w, slot) } else { any }
     if f < 0 { continue }
     const to = unionOf(w.ts, membersOf(w.ts, slot).concat([f]))
     if !isLent(w, to) { run.lent.push(to) }
@@ -51,6 +52,17 @@ export function openSlots(run: Run, m: Module, start: Instance) {
       unionOf(w.ts, membersOf(w.ts, x.slot).concat([x.func])),
     )
   }
+}
+
+// Whether a function that is a value among what `s` met uses a slot of type `slot` from around it. That slot is
+// not of the module's own variables, and takes no function of any type.
+function isCaptured(s: Shown, slot: i32): boolean {
+  const ts = s.w.ts
+  return s.known.some(
+    (t) => typeAt(ts, structure(ts, t)).kids.some(
+      (k) => hasPart(ts, given(s.w.opens, k), [slot]),
+    ),
+  )
 }
 
 function shownBy(w: Walk, m: Module): Shown {
@@ -175,11 +187,10 @@ function showType(s: Shown, ty: i32) {
 
 // The one function type that the functions in a slot of type `t` are written with, or -1. One that leaves a type
 // open has none of its own.
-export function signedAs(w: Walk, t: i32): i32 {
+export function writtenAs(w: Walk, t: i32): i32 {
   const all = functionsIn(w.ts, t)
   if !all.every((k) => isKnown(w.ts, k)) { return -1 }
-  let one = anyAt(w, all)
-  if one >= 0 { return one }
+  let one = -1
   for k in all {
     const a = functionOf(w, k)
     const s = if a == null { null } else { a.sig }
@@ -205,6 +216,7 @@ export function signedAs(w: Walk, t: i32): i32 {
 // The one function type of the functions `all` where some parameter of each has no written type and it asks nothing
 // of what is given there, or -1 (T9.14a). It gives that back as it is, or nothing that holds it.
 function anyAt(w: Walk, all: i32[]): i32 {
+  if !all.every((k) => isKnown(w.ts, k)) { return -1 }
   let one = -1
   for k in all {
     const a = functionOf(w, k)
