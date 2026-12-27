@@ -20,7 +20,7 @@ Its numbers are measured on 2026-12-27.
 | right | 13,269 | |
 | another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
 | refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
+| accepted, where today's refuses | 192 | known.txt has the reason of each; the 2 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
@@ -28,15 +28,14 @@ Its numbers are measured on 2026-12-27.
 shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
-**The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
+**The 2 "to repair"** are a type parameter that
 nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
 whose type argument makes a union of a `new` type and its base (T10.2).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Documented examples.** 843 are right. 49 have an error in other words: their comments change with the switch, because
+**Documented examples.** 843 are right. 50 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
@@ -72,12 +71,18 @@ function inside a returned record whose type nobody wrote.
 ## Memory of the build with both cores
 
 The heap has two halves of 2 GB, so what is live can't pass that. `scripts/new-core-fixpoint.vl` prints the peak: the
-build of `entry_tooling.vl` takes 159 s and peaks at 1.71 GB, with 1.69 GB still live at its end. So growth of a sixth
-stops it, and holding less comes before the switch. Two things are not explained:
-- The third part of #14207 was measured at 1.14 GB on its own branch. The merged state doesn't show that.
-- The peak rose from 1.5 to 1.83 GB between 4db9a12d and 37a0926a (#14208 and #14211 are between them).
+build of `entry_tooling.vl` takes 160 s and peaks at 0.97 GB, half of what fits, with 0.86 GB live at its end. The
+compiler that built itself needs as much. What is live, in MB:
 
-On that branch the end of the build held, in MB: types 263, syntax trees 239, finished code 236, modules 57.
+| | When the walk ends | At the end | Read until |
+|---|---|---|---|
+| instances: their code, and what walks noted of them | 273 | 94 | the notes until the layouts are known, the code until its bytes are made |
+| types and the kept answers about them | 213 | 225 | the last function is made |
+| syntax trees and tokens | 205 | 205 | the end, for the places that a trap names |
+| finished code | | 117 | the file is put together |
+| modules, names and open parts | 143 | 90 | the end, for the records that the next build takes |
+
+The rest is texts and lists that several of these share.
 
 ## The change itself
 
