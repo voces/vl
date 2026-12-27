@@ -4,12 +4,21 @@
 import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
+  ArrayLit,
+  BinExpr,
+  BoolLit,
+  FieldInit,
   FuncDecl,
+  NumLit,
+  ObjLit,
+  Paren,
+  StrLit,
   TS_ISECT,
   TS_METHOD,
   TS_NAME,
   TS_OBJ,
   TypeRef,
+  Unary,
   declBoundOf,
   tsKidAt,
   tsKidN,
@@ -31,9 +40,11 @@ import {
   ownOf,
   widens,
 } from "./fits"
+import { writtenAs } from "./export_slots"
 import { commonNumber, fieldOf, join } from "./joins"
 import { looksAt } from "./kind_forms"
-import { fitting, listedIn, listsOf } from "./listed_bounds"
+import { canBe, listedIn, listsOf } from "./listed_bounds"
+import { isGeneric } from "./known_funcs"
 import { listNode, madeElement, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, openAt } from "./opens"
 import { broughtTo, meaningsIn, takersOf } from "./overloads"
@@ -76,7 +87,6 @@ import {
   signatureOf,
   typeAt as writtenAt,
 } from "./tops"
-import { literalOf } from "./unions"
 import {
   Value,
   Walk,
@@ -89,7 +99,13 @@ import {
   plain,
   unbuilt,
 } from "./values"
-import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
+import {
+  annTsOf,
+  callTyArgsOf,
+  fnTpBoundOf,
+  nodeAt,
+  nodeChildren,
+} from "./tree"
 
 // Whether `t` has a type parameter of any function in it.
 function hasParam(ts: Types, t: i32): boolean {
@@ -250,7 +266,7 @@ export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
 const MOST_TURNS = 4
 
 // The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
-// open, and takes its type from what the call's result is used for.
+// open, and takes its type from what the call's result is used for. `nodes` are the arguments as they are written, or [].
 export function boundBy(
   w: Walk,
   a: Answer,
@@ -259,6 +275,7 @@ export function boundBy(
   vs: Value[],
   node: i32,
   want: i32,
+  nodes: i32[],
 ): i32[] | null {
   const met: Met[][] = h.types.map((hole) => {
     const found: Met[] = []
@@ -269,7 +286,13 @@ export function boundBy(
           addMet(
             w,
             p,
-            { v: vs[i], made: vs[i].made?.ty ?? -1, inner: false, told: false },
+            {
+              v: vs[i],
+              made: vs[i].made?.ty ?? -1,
+              inner: false,
+              told: false,
+              said: i < nodes.length && saysItself(nodes[i]),
+            },
             hole,
             found,
           )
@@ -348,7 +371,7 @@ export function boundBy(
           addMet(
             w,
             g.at,
-            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID },
+            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID, said: false },
             hole,
             now[k],
           )
@@ -373,7 +396,13 @@ export function boundBy(
       addMet(
         w,
         s.result,
-        { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false },
+        {
+          v: plain(want, ovOf(-1)),
+          made: -1,
+          inner: false,
+          told: false,
+          said: false,
+        },
         h.types[k],
         found,
       )
@@ -456,8 +485,15 @@ function takesBoth(ts: Types, p: i32, hole: i32): boolean {
 
 // An argument, or a part of one, that a type parameter stands for. For a part of a new list or record,
 // `made` is its type with the numbers written in it still open, else -1. `inner` says that it is what a list, a
-// map or a record holds, whose type can't change, and `told` that a function only takes or gives it.
-type Met = { v: Value, made: i32, inner: boolean, told: boolean }
+// map or a record holds, whose type can't change, and `told` that a function only takes or gives it. `said` says that
+// the call writes the whole argument out.
+type Met = {
+  v: Value,
+  made: i32,
+  inner: boolean,
+  told: boolean,
+  said: boolean,
+}
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
 function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
@@ -500,6 +536,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
             made: -1,
             inner: true,
             told: m.told,
+            said: m.said,
           },
           hole,
           met,
@@ -530,6 +567,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       made: m.made,
       inner: m.inner,
       told: m.told,
+      said: m.said,
     } }
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
     const whole = met.length == 0 && ms.includes(hole)
@@ -544,7 +582,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         addIn(
           w,
           x,
-          { v: plain(t, ovOf(-1)), made: -1, inner: m.inner, told: m.told },
+          {
+            v: plain(t, ovOf(-1)),
+            made: -1,
+            inner: m.inner,
+            told: m.told,
+            said: m.said,
+          },
           hole,
           met,
           under,
@@ -573,6 +617,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
           made: -1,
           inner: m.inner,
           told: m.told || own.kids[i] == VOID,
+          said: m.said,
         },
         hole,
         met,
@@ -586,7 +631,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       addIn(
         w,
         k,
-        { v: plain(own.kids[i], ovOf(-1)), made: -1, inner: true, told: m.told },
+        {
+          v: plain(own.kids[i], ovOf(-1)),
+          made: -1,
+          inner: true,
+          told: m.told,
+          said: m.said,
+        },
         hole,
         met,
         under,
@@ -605,6 +656,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         made: part,
         inner: named || part < 0 || same(w.ts, part, one.ty),
         told: m.told,
+        said: m.said,
       },
       hole,
       met,
@@ -623,6 +675,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
             made: part,
             inner: named || part < 0 || same(w.ts, part, t),
             told: m.told,
+            said: m.said,
           },
           hole,
           met,
@@ -653,7 +706,7 @@ function addWritten(
     addIn(
       w,
       n.kids[i],
-      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: true },
+      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: true, said: false },
       hole,
       met,
       open,
@@ -669,7 +722,7 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   addMet(
     w,
     s.result,
-    { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false },
+    { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false, said: false },
     hole,
     asked,
   )
@@ -742,20 +795,26 @@ function areKnown(w: Walk, t: i32): boolean {
     && membersOf(w.ts, ownOf(w.ts, t)).every((m) => isKnown(w.ts, m))
 }
 
-// Whether `v` is a number, a text or a boolean written out where it is, or a number that a `const` stands for.
-function isWritten(w: Walk, v: Value): boolean {
-  return v.tree != null || !v.called && literalOf(w.ts, v) >= 0
+// Whether the argument at `node` is written out in the call: a literal, arithmetic on such numbers, or a list or a
+// record of those. Anything that reads a name isn't (T9.5a).
+function saysItself(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is NumLit
+    || n is StrLit
+    || n is BoolLit
+    || (n is Paren
+    || n is Unary
+    || n is BinExpr
+    || n is ArrayLit
+    || n is ObjLit
+    || n is FieldInit)
+    && nodeChildren(node).every(saysItself)
 }
 
-// The types of `listed` that `found` is each one of where all of it is written out in the call, which takes the one
-// that it fits (T9.13), else [].
+// The types of `listed` that `found` is each one of where the call writes all of it out: it takes the one that it
+// fits (T9.13). Else [].
 function fitsOf(w: Walk, found: Met[], listed: i32[]): i32[] {
-  if listed.length == 0
-    || found.length == 0
-    || found.some((m) => !isWritten(w, m.v)) {
-    return []
-  }
-  return fitting(w.ts, found.map((m) => m.v), typeOf(w, found), listed)
+  return if found.length == 0 || found.some((m) => !m.said) { [] } else { listed.filter((t) => found.every((m) => canBe(w.ts, m.v, m.made, t))) }
 }
 
 // The bound of type parameter `k` of function `decl` as it is written.
@@ -794,9 +853,18 @@ function isBounded(
   return right
 }
 
-// What keeps `t` from being one of the types `listed`, all that a bound accepts, or null.
+// What keeps `t` from being one of the types `listed`, all that a bound accepts, or null. A function of the program
+// is one of the type that it is written with, and one that leaves a type open is one of any that it fits.
 function unlisted(w: Walk, t: i32, listed: i32[]): Lack | null {
-  const isListed = (x: i32) => listed.some((m) => same(w.ts, m, ownOf(w.ts, x)))
+  const isListed = (x: i32) => {
+    const own = ownOf(w.ts, x)
+    if listed.some((m) => same(w.ts, m, own)) { return true }
+    if !isKnown(w.ts, own) { return false }
+    const f = writtenAs(w, own)
+    return listed.some(
+      (m) => if f >= 0 { same(w.ts, m, f) } else { isGeneric(w, own) && deliver(w.ts, own, m, false).how != "refused" },
+    )
+  }
   if t == UNKNOWN || isListed(t) { return null }
   const ms = membersOf(w.ts, t)
   const several = ms.length > 1 && ms.every(isListed)
@@ -1118,7 +1186,13 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
         addMet(
           w,
           p,
-          { v: plain(params[j], ovOf(-1)), made: -1, inner: false, told: false },
+          {
+            v: plain(params[j], ovOf(-1)),
+            made: -1,
+            inner: false,
+            told: false,
+            said: false,
+          },
           h.types[k],
           met,
         )

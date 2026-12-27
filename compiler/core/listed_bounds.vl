@@ -1,24 +1,15 @@
 // Bounds that list the types they accept, `<T: i32 | f64>` (T9.13). A type argument is one of them, and the body is
 // walked once for each.
 
-import {
-  FuncDecl,
-  TS_NAME,
-  TS_PAREN,
-  TS_UNION,
-  UnionDecl,
-  annTsOf,
-  fnTpBoundOf,
-  tsKidAt,
-  tsKidN,
-  tsKindAt,
-  tsTextAt,
-} from "../ast"
-import { every, includes } from "std:array"
+import { FuncDecl, TS_UNION, tsKidAt, tsKidN, tsKindAt } from "../ast"
+import { every, includes, mapIndexed, some } from "std:array"
+import { unwrapped } from "./annotations"
+import { deliver } from "./deliver"
+import { unionAt } from "./kind_forms"
 import { literalBase, membersOf, same } from "./shapes"
 import { F32, F64, I32, I64, NEVER, Types, UNKNOWN } from "./table"
 import { partAt } from "./tops"
-import { nodeAt } from "./tree"
+import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
 import { literalOf } from "./unions"
 import { Value, Walk } from "./values"
 
@@ -36,56 +27,60 @@ export function listsOf(own: Walk, decl: i32): i32[][] {
 }
 
 function listed(own: Walk, decl: i32, at: i32): i32[] {
-  if at < 0 { return [] }
-  const kind = tsKindAt(at)
-  if kind == TS_PAREN && tsKidN(at) == 1 {
-    return listed(own, decl, tsKidAt(at, 0))
-  }
-  if kind == TS_NAME {
-    const d = own.m.names.decls[tsTextAt(at)]
-    const u = if d == null || d.declAt < 0 { null } else { nodeAt(d.declAt) }
-    const isUnion = u is UnionDecl && u.udNew != 1 && u.udVariants.length > 1
-    return if isUnion { membersOf(own.ts, partAt(own, decl, at)) } else { [] }
+  const u = unionAt(at, (name) => own.m.names.decls[name]?.declAt ?? -1)
+  if u < 0 { return [] }
+  // One with a name is the union that the name stands for.
+  if u != unwrapped(at) || tsKindAt(u) != TS_UNION {
+    return membersOf(own.ts, partAt(own, decl, at))
   }
   const out: i32[] = []
-  if kind != TS_UNION { return out }
-  for i in 0 until tsKidN(at) {
-    const kid = tsKidAt(at, i)
+  for i in 0 until tsKidN(u) {
+    const kid = tsKidAt(u, i)
     const inner = listed(own, decl, kid)
-    if inner.length > 0 {
-      out.push(...inner)
-    } else {
-      out.push(partAt(own, decl, kid))
+    for t in if inner.length > 0 { inner } else { [partAt(own, decl, kid)] } {
+      if !out.some((x) => same(own.ts, x, t)) { out.push(t) }
     }
   }
   return if out.includes(NEVER) { [] } else { out }
 }
 
-// The types of `all` that every one of `vs`, values written out that have type `t` by themselves, is one of. A number
-// without a fraction is a whole number of any width that holds it.
-export function fitting(ts: Types, vs: Value[], t: i32, all: i32[]): i32[] {
-  return all.filter((m) => vs.every((v) => isOne(ts, v, t, m)))
-}
-
-function isOne(ts: Types, v: Value, t: i32, m: i32): boolean {
-  if same(ts, m, t) || t == I32 && m == I64 || t == F64 && m == F32 {
-    return true
+// Whether `v`, which a call writes out, can be a `t`. A whole number is an integer of any width that holds it, and one
+// with a fraction a float of either. `made` is the type of a part of a new list with its numbers still open, or -1.
+export function canBe(ts: Types, v: Value, made: i32, t: i32): boolean {
+  if same(ts, t, v.ty) { return true }
+  const isNumber = v.ty == I32 && t == I64 || v.ty == F64 && t == F32
+  if isNumber && v.tree == null {
+    return made >= 0 && deliver(ts, made, t, true).how != "refused"
   }
   const x = literalOf(ts, v)
-  return x >= 0 && (same(ts, m, x) || same(ts, m, literalBase(ts, x)))
+  return isNumber
+    || x >= 0 && (same(ts, t, x) || same(ts, t, literalBase(ts, x)))
 }
 
-// Every choice of one type from each of `lists`, and of `UNKNOWN` from an empty one.
+// Every pair of types that two type parameters can have, by `lists`, what each may be: the others have their first,
+// and one that may be anything is `UNKNOWN`. Whatever takes two types meets each two of them so, and a function with
+// many type parameters stays cheap to check.
 export function choices(lists: i32[][]): i32[][] {
-  let out: i32[][] = [[]]
-  for all in lists {
-    const next: i32[][] = []
-    for head in out {
-      for t in if all.length == 0 { [UNKNOWN] } else { all } {
-        next.push([...head, t])
+  const all = lists.map((x) => if x.length == 0 { [UNKNOWN] } else { x })
+  const out: i32[][] = [all.map((x) => x[0])]
+  const add = (c: i32[]) => {
+    if !out.some((o) => o.mapIndexed((t, k) => t == c[k]).every((x) => x)) {
+      out.push(c)
+    }
+  }
+  for a, i in all {
+    for b, j in all {
+      if j <= i && all.length > 1 { continue }
+      for t in a {
+        for u in b {
+          add(
+            all.mapIndexed(
+              (x, k) => if k == i { t } else if k == j { u } else { x[0] },
+            ),
+          )
+        }
       }
     }
-    out = next
   }
   return out
 }

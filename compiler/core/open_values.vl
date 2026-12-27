@@ -1,142 +1,182 @@
-// Functions that choose code by a type, kept as values where nothing says that type (T9.11g). One that looks at a
-// type parameter, or hands it to one that does, is walked at types nothing is known of: whether a choice there
-// rests on one is what tells it.
+// Functions that choose code by a type, kept as values where nothing says that type (T9.11g). A walk notes each
+// function with a type left open that the type of a variable names. Once all is walked, the notes tell which of
+// those choose: one that looks at a type parameter, or hands it to one that does.
 
-import {
-  ArrayLit,
-  Block,
-  FieldInit,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  LetDecl,
-  MatchExpr,
-  ObjLit,
-  Paren,
-  RetStmt,
-  shapeRowN,
-} from "../ast"
-import { bindInto } from "../bind"
-import { some } from "std:array"
-import { hasPart } from "./shapes"
+import { FuncDecl, Ident, LetDecl, RetStmt, shapeRowN } from "../ast"
+import { includes, some } from "std:array"
+import { holdsFunc, isKnown, ownOf } from "./fits"
+import { signatureAt } from "./generics"
 import { letGo } from "./growth"
 import { looksAt } from "./kind_forms"
-import { reachedFrom, walkedAt } from "./place"
-import { Fault } from "./asked"
-import { Answer, Module, asideOf } from "./record"
-import { UNKNOWN } from "./table"
-import { answerOf } from "./tops"
-import { callHasTyArgs, nodeAt, nodeChildren } from "./tree"
-import { Run, newWalk } from "./values"
+import { isGeneric } from "./known_funcs"
+import { reachedFrom } from "./place"
+import {
+  Answer,
+  Binding,
+  Instance,
+  Kept,
+  asideOf,
+  instanceOf,
+  isStd,
+} from "./record"
+import { settle } from "./solve"
+import { hasPart, membersOf, structure } from "./shapes"
+import { Types, UNKNOWN, sortOf, typeAt } from "./table"
+import { functionOf } from "./tops"
+import { nodeAt, nodeChildren } from "./tree"
+import { Run, Walk, newWalk } from "./values"
 
-// What is wrong with the values that `m` keeps with no type written.
-export function openValues(run: Run, m: Module): Fault[] {
-  const out: Fault[] = []
-  // No program without a choice by type has such a function.
-  if shapeRowN() == 0 || m.root < 0 { return out }
-  const kept: i32[] = []
-  keptIn(m.root, kept)
-  const w = newWalk(run, asideOf(m))
-  // What each name in the module means, once one could be such a function.
-  let uses: i32[] | null = null
-  for ix in kept {
-    const n = nodeAt(ix)
-    if !(n is Ident) { continue }
-    const a = answerOf(w, m, n.identName)
-    if uses == null {
-      uses = []
-      bindInto(m.root, uses)
-    }
-    const d = uses.get(ix) ?? -1
-    const by = if d < 0 { null } else { nodeAt(d) }
-    // One declared inside another function has no answer in the module: its own text tells.
-    const isInner = by is FuncDecl && m.tops[n.identName] != d
-    const isTop = by == null
-      || by is ImportDecl
-      || by is FuncDecl
-      || by is LetDecl
-      && by.letInit >= 0
-      && nodeAt(by.letInit) is FuncDecl
-      && m.tops[n.identName] == d
-    const isOpen = if isInner && by is FuncDecl { by.fnTyParams.some((t) => looksAt(d, t)) } else { isTop && a.means == "function" && chooses(run, a) }
-    if !isOpen { continue }
-    out.push(
-      {
-        asked: { q: "open choice", name: n.identName },
-        at: { node: ix, tok: -1 },
-        by: null,
-      },
+// Notes what variable `b` keeps, where no type is written for it.
+export function keepsOpen(w: Walk, b: Binding) {
+  // No program without a choice by type has a function that chooses.
+  if shapeRowN() == 0 || b.written || b.ty < 0 || b.node < 0 { return }
+  const d = nodeAt(b.node)
+  if !(d is LetDecl) || !holdsFunc(w.ts, b.ty) { return }
+  for f in openIn(w, w.i, b.ty) {
+    w.keeps.push(
+      { node: if d.letInit < 0 { b.node } else { d.letInit }, func: f },
     )
   }
-  return out
 }
 
-// Whether what function `a` does rests on a type that a call gives it.
-function chooses(run: Run, a: Answer): boolean {
-  const d = if a.node < 0 { null } else { nodeAt(a.node) }
-  const s = a.sig
-  if !(d is FuncDecl) || s == null { return false }
-  const count = run.all.list.length
-  const at = walkedAt(
-    run,
-    a.home,
-    a.node,
-    a.name,
-    s.params.map((t) => if t < 0 { UNKNOWN } else { t }),
-    d.fnTyParams.map((_n) => UNKNOWN),
-  )
-  const does = reachedFrom(run, [at]).some((i) => {
-    const f = if i.decl < 0 { null } else { nodeAt(i.decl) }
-    return f is FuncDecl
-      && f.fnTyParams
-      .mapIndexed(
-        (name, k) => k < i.args.length
-          && hasPart(run.ts, i.args[k], [UNKNOWN])
-          && looksAt(i.decl, name),
+// The functions with a type left open that a value of type `t` in `i` is or holds, but for those that the caller of `i`
+// handed it: each call through a parameter says the types itself (T9.6).
+function openIn(w: Walk, i: Instance, t: i32): i32[] {
+  const all: i32[] = []
+  functionsWithin(w.ts, t, all, [])
+  if all.length == 0 { return all }
+  const given: i32[] = []
+  for p in i.params.concat(i.around.map((b) => b.ty)) {
+    if p >= 0 { functionsWithin(w.ts, p, given, []) }
+  }
+  return all.filter((f) => !given.includes(f) && isGeneric(w, f))
+}
+
+// Adds the functions of the program that type `t` names, at any depth. A place with a function type written says the
+// types of whatever it holds.
+function functionsWithin(ts: Types, t: i32, out: i32[], seen: i32[]) {
+  if t < 0 { return }
+  const own = ownOf(ts, t)
+  if seen.includes(own) || !holdsFunc(ts, own) { return }
+  seen.push(own)
+  const ms = membersOf(ts, own)
+  if ms.some((m) => sortOf(ts, structure(ts, m)) == "func") { return }
+  for m in ms {
+    if isKnown(ts, m) {
+      if !out.includes(m) { out.push(m) }
+    } else {
+      for k in typeAt(ts, structure(ts, m)).kids {
+        functionsWithin(ts, k, out, seen)
+      }
+    }
+  }
+}
+
+// Refuses what the variables and the results of `all` keep where that is a function that chooses.
+export function refuseOpen(run: Run, all: Instance[]) {
+  if shapeRowN() == 0 { return }
+  const known: Map<i32, boolean> = Map()
+  const told: Set<i32> = Set()
+  for i in all {
+    if isStd(i.home) { continue }
+    const w = newWalk(run, asideOf(i.home))
+    for k in i.keeps.concat(resultOf(w, i)) {
+      if told.has(k.node) { continue }
+      const does = known[k.func] ?? chooses(w, k.func)
+      known[k.func] = does
+      if !does { continue }
+      told.add(k.node)
+      const a = functionOf(w, k.func)
+      const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
+      const n = nodeAt(k.node)
+      i.home.faults.push(
+        {
+          asked: {
+            q: "open choice",
+            name: if n is Ident { n.identName } else if d is FuncDecl { d.fnName } else { "" },
+          },
+          at: { node: k.node, tok: -1 },
+          by: null,
+        },
       )
-      .some((x) => x)
+    }
+  }
+}
+
+// The same for the result of `i` where no type is written for that.
+function resultOf(w: Walk, i: Instance): Kept[] {
+  const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
+  if !(d is FuncDecl)
+    || d.fnRet >= 0
+    || i.result < 0
+    || !holdsFunc(w.ts, i.result) {
+    return []
+  }
+  const at = givenAt(d.fnBody)
+  return openIn(w, i, i.result).map((func) => ({ node: at, func }))
+}
+
+// The first value that function body `ix` gives back, or the body.
+function givenAt(ix: i32): i32 {
+  const found = returnIn(ix)
+  return if found < 0 { ix } else { found }
+}
+
+function returnIn(ix: i32): i32 {
+  if ix < 0 { return -1 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return -1 }
+  if n is RetStmt { return n.retArg }
+  for k in nodeChildren(ix) {
+    const at = returnIn(k)
+    if at >= 0 { return at }
+  }
+  return -1
+}
+
+// Whether what function `t` does rests on a type that a call gives it: it is walked at types nothing is known of, and
+// a choice that this reaches rests on one.
+function chooses(w: Walk, t: i32): boolean {
+  const a = functionOf(w, t)
+  const d = if a == null || a.node < 0 { null } else { nodeAt(a.node) }
+  const s = if a == null { null } else { a.sig }
+  if a == null || s == null || !(d is FuncDecl) { return false }
+  const run = w.run
+  const count = run.all.list.length
+  const holes = (s.holes?.types ?? []).map((_t) => UNKNOWN)
+  const at = if holes.length == 0 { s } else { signatureAt(w, a, holes, a.node) ?? s }
+  const outer = a.within
+  const i = instanceOf(
+    run.ts,
+    run.all,
+    a.home,
+    a.name,
+    a.node,
+    at.params.map((p) => if p < 0 { UNKNOWN } else { p }),
+    if outer == null { holes } else { outer.args.concat(holes) },
+    -1,
+    -1,
+    false,
+    a.shown,
+  )
+  i.around = a.around
+  i.reach = a.reach
+  if outer != null {
+    for name, x in outer.types { i.types[name] = x }
+  }
+  settle(run.solve, i, null, run.walk)
+  const does = reachedFrom(run, [i]).some((x) => {
+    const f = if x.decl < 0 { null } else { nodeAt(x.decl) }
+    if !(f is FuncDecl) { return false }
+    const before = x.args.length - f.fnTyParams.length
+    return f.fnTyParams
+      .mapIndexed(
+        (name, k) => before + k >= 0
+          && hasPart(run.ts, x.args[before + k], [UNKNOWN])
+          && looksAt(x.decl, name),
+      )
+      .some((y) => y)
   })
   letGo(run, count)
   return does
-}
-
-// Adds the names below `ix` whose values a variable, or a result, keeps with no type written for it.
-function keptIn(ix: i32, out: i32[]) {
-  if ix < 0 { return }
-  const n = nodeAt(ix)
-  if n is LetDecl && n.letType < 0 { names(n.letInit, out) }
-  if n is FuncDecl && n.fnName != "" && n.fnRet < 0 { results(n.fnBody, out) }
-  for k in nodeChildren(ix) { keptIn(k, out) }
-}
-
-// Adds the names that function body `ix` returns.
-function results(ix: i32, out: i32[]) {
-  if ix < 0 { return }
-  const n = nodeAt(ix)
-  if n is FuncDecl { return }
-  if n is RetStmt { names(n.retArg, out) }
-  for k in nodeChildren(ix) { results(k, out) }
-}
-
-// Adds the names that the value of `ix` is, or that it holds.
-function names(ix: i32, out: i32[]) {
-  if ix < 0 { return }
-  const n = nodeAt(ix)
-  if n is Ident {
-    if !callHasTyArgs(ix) { out.push(ix) }
-  } else if n is Paren {
-    if !callHasTyArgs(ix) { names(n.parInner, out) }
-  } else if n is Block {
-    if n.blkStmts.length > 0 { names(n.blkStmts[n.blkStmts.length - 1], out) }
-  } else if n is IfStmt {
-    names(n.ifThen, out)
-    names(n.ifElse, out)
-  } else if n is MatchExpr {
-    for b in n.matchBodies { names(b, out) }
-  } else if n is FieldInit {
-    names(n.fiValue, out)
-  } else if n is ObjLit || n is ArrayLit {
-    for k in nodeChildren(ix) { names(k, out) }
-  }
 }

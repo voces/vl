@@ -6,7 +6,8 @@
 built (T9.11, T9.12), and so are bounds that list types (T9.13). What is not is under Gaps.
 
 **Invariant.** An instance has one type for each of its type parameters, so code that looks at one has one
-answer there. The walk of the instance writes the arm that is taken and leaves the others unread.
+answer there. The walk of the instance writes the arm that is taken and leaves the others unread. A type argument for
+a bound that lists types is exactly one of them, and nothing keeps a function with a type open by which it chooses.
 
 ## Interface
 
@@ -15,8 +16,9 @@ answer there. The walk of the instance writes the arm that is taken and leaves t
 | the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
+| whether a bound is a list, also through other names | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `names.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
-| the names kept as values with no type to choose by | `compiler/core/open_values.vl:openValues` | `module.vl`, once for a module |
+| the functions kept with a type open, `Instance.keeps` | `compiler/core/open_values.vl:keepsOpen` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
 ## How it works
@@ -30,20 +32,23 @@ looks at such a type parameter binds it from the type of its place (`generics.vl
 
 **A bound that lists types**, `<T: i32 | f64>`, is a list and no union type (T9.13), so it is read from its spelling
 and not from the type that this would make. A type argument is exactly one of the listed types
-(`generics.vl:unlisted`), and something written out in the call takes the one that it fits (`fitsOf`). The
-declaration is checked by walking the body once for each choice of one type per type parameter
-(`module.vl:walkUnknown`), whether or not something calls it. A type parameter beside it whose bound lists nothing is
-unknown in those walks. So a missing arm, or an operator that one of the types lacks, is a mistake of the
-function, and a `match` needs no `_`.
+(`generics.vl:unlisted`); a function of the program is of the type that it is written with. What the call writes out,
+with no name in it, takes the one that it fits (`fitsOf`). The declaration is checked whether or not something
+calls it, by walking the body at the listed types (`module.vl:walkUnknown`). With several type parameters, each two
+of them are walked at every pair of their types, the others at their first (`choices`): all combinations would grow
+as a power of the number of type parameters. A type parameter beside them whose bound lists nothing is unknown there.
+So a missing arm, or an operator that one of the types lacks, is a mistake of the function, and a `match` needs no
+`_`.
 
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
 it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e).
 
-**A function that chooses by a type, as a value** needs that type from its place (T9.11g). One that a `let`, a
-`const`, a list or a record in one, or a result keeps with no type written is refused. To tell whether a function is
-one, `open_values.vl:chooses` walks it at types nothing is known of, and asks whether a choice that this walk
-reaches rests on one of them. So a function that only hands its type on counts, and one that calls such a
-function at a type of its own does not.
+**A function that chooses by a type, as a value** needs that type from its place (T9.11g). The type of a value names
+the functions that it may be, so the type of a variable or a result says what it keeps, however the function got there.
+A walk notes those with a type open where no type is written (`keepsOpen`), but for what the caller handed to the
+instance, since each call through a parameter says the types. Once all is walked, `chooses` walks each at types
+nothing is known of, and asks whether a choice that this walk reaches rests on one of them. So a function that only
+hands its type on counts, and one that calls such a function at a type of its own does not.
 
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
@@ -73,8 +78,8 @@ refusal.
 
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - A function inside another is walked for its calls alone, so a mistake in its body at a listed type that no call
-  gives is not found. One that only hands its type on counts as no function that chooses.
-- A function that chooses by a type and is added to an untyped list or map by a call, such as `push`, is accepted.
-- The numbers in a list written out, `f([1, 2])` with `T: i64 | f64`, are `i32`s, and take no listed type.
+  gives is not found. The same holds for a mistake that takes three type parameters at certain types.
+- A record written out, `f({ x: 1 })` with `T: { x: i64 } | string`, has the type that it has alone, and does not take
+  a listed one.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).

@@ -51,6 +51,7 @@ import {
   shapeInferRows,
   shapeNullInferPat,
   shapeRowOf,
+  udTsRootAt,
 } from "./tree"
 
 type Said = { at: i32, text: string }
@@ -456,14 +457,27 @@ function isBounded(l: Look, name: string): boolean {
     const k = if f is FuncDecl { f.fnTyParams.indexOf(name) } else { -1 }
     if k < 0 { continue }
     const b = fnTpBoundOf(l.around[i], k)
-    const at = if b < 0 { -1 } else { unwrapped(annTsOf(b)) }
-    if at < 0 { return false }
-    if tsKindAt(at) == TS_UNION { return true }
-    const d = if tsKindAt(at) == TS_NAME { l.types[tsTextAt(at)] ?? -1 } else { -1 }
-    const u = if d < 0 { null } else { nodeAt(d) }
-    return u is UnionDecl && u.udVariants.length > 1
+    return b >= 0 && unionAt(annTsOf(b), (name) => l.types[name] ?? -1) >= 0
   }
   return false
+}
+
+// The union that spelling `at` writes or names, also through other names, or -1. `declOf` gives the node that declares
+// a type, or -1.
+export function unionAt(at: i32, declOf: (name: string) => i32): i32 {
+  const seen: i32[] = []
+  let ts = if at < 0 { -1 } else { unwrapped(at) }
+  while ts >= 0 && !seen.includes(ts) {
+    seen.push(ts)
+    const kind = tsKindAt(ts)
+    if kind == TS_UNION { return ts }
+    const d = if kind == TS_NAME || kind == TS_APP { declOf(tsTextAt(ts)) } else { -1 }
+    const u = if d < 0 { null } else { nodeAt(d) }
+    if !(u is UnionDecl) || u.udNew == 1 { return -1 }
+    if u.udVariants.length > 1 { return ts }
+    ts = if u.udVariants.length == 0 { -1 } else { unwrapped(udTsRootAt(d, 0)) }
+  }
+  return -1
 }
 
 // A function that looks at its own type parameter and returns a value says what of (E13.1).
