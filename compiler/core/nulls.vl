@@ -44,7 +44,7 @@ import { deliver } from "./deliver"
 import { Guard, guardIn } from "./guards"
 import { holdsAny, isAny, kindOf, ownOf, plainOf, readAt } from "./fits"
 import { isOpen } from "./opens"
-import { elementOf, fieldOf, join, split, splitByField } from "./joins"
+import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
 import { ANY_TEST, testedAt, writtenType } from "./tests"
 import { looksIn } from "./looked"
 import { ownRecords } from "./own_records"
@@ -260,6 +260,7 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       by: -1,
       own: false,
       hops: 0,
+      said: -1,
     },
   )
 }
@@ -278,6 +279,8 @@ function factOf(w: Walk, b: Binding, path: string): Fact | null {
 // elements, and which member of its type the value is stays true.
 function standing(w: Walk, f: Fact): Fact | null {
   if stands(w, f) { return f }
+  const wide = widened(w, f)
+  if wide != null { return wide }
   // Where the maker does not say how many steps the place has, only a variable of the walk's own has none.
   if f.hops == 0 && (f.path != "" || f.slot < 0) { return null }
   const ty = unproved(w.ts, f.ty)
@@ -295,6 +298,7 @@ function standing(w: Walk, f: Fact): Fact | null {
     byKnown: false,
     own: false,
     hops: f.hops,
+    said: f.said,
     by: f.by,
   }
   return if stands(w, own) { own } else { null }
@@ -361,25 +365,80 @@ function stands(w: Walk, f: Fact): boolean {
     && f.steps.every((s) => last(s) <= f.at || gaveWithin(w, f, s))
 }
 
-// Whether every end of the name `s` since fact `f` is a write to a field that put there a value of a type
-// that `f` says already, where `f` is about a field of that name and of nothing in it: whichever record the
-// write went to, the field that `f` is about still holds what `f` says.
+// Whether every end of the name `s` since fact `f` is a write that put a value of a type that `f` says already:
+// whichever record, list or map the write went to, the part that `f` is about still holds what `f` says.
 function gaveWithin(w: Walk, f: Fact, s: string): boolean {
-  // The field is the last step of the place and the name is nowhere else on the fact's way: a write to a field
-  // of that name above it or inside it is not told from one to the field itself.
-  if f.path == ""
-    || f.hops == 0
-    || f.steps[f.hops - 1] != s
-    || f.steps.filter((x) => x == s).length != 1 {
-    return false
-  }
+  return isPlaceOf(f, s) && givenSince(w, f, s, (t) => allAmong(w.ts, t, f.ty))
+}
+
+// Whether a write counted under `s` is to the place of fact `f` or to a like one, and not to what is above it or
+// inside it: the name is the place's own, and is nowhere else on the fact's way.
+function isPlaceOf(f: Fact, s: string): boolean {
+  if f.path == "" || f.hops == 0 { return false }
+  const last = f.steps[f.hops - 1]
+  // An element has two names: its key's, and that of every key.
+  const own = last == s
+    || last == "[at]" && f.hops > 1 && f.steps[f.hops - 2] == s
+  return own && f.steps.filter((x) => x == s).length == 1
+}
+
+// Whether each end of the name `s` since fact `f` is a write that says what it put, and `ok` holds of its type.
+function givenSince(
+  w: Walk,
+  f: Fact,
+  s: string,
+  ok: (gave: i32) => boolean,
+): boolean {
   let t = endedAt(w, s)
   while t > f.at {
     const e = endAt(w, s, t)
-    if e == null || e.gave < 0 || !allAmong(w.ts, e.gave, f.ty) { return false }
+    if e == null || e.gave < 0 || !ok(e.gave) { return false }
     t = e.prev
   }
   return true
+}
+
+// What the part of fact `f` holds where only writes that say what they put came since: what `f` says, or what one
+// of them put. -1 where anything else ended `f`, or where a write put what the part can't hold.
+function putSince(w: Walk, f: Fact): i32 {
+  if f.said < 0 || f.ty == NEVER || f.hops != f.steps.length { return -1 }
+  if f.rests == "free" && !f.own && endedAt(w, "()") > f.at { return -1 }
+  // What a test saw inside a member may be written there without a write to the part.
+  if !allAmong(w.ts, f.ty, f.ty) { return -1 }
+  const all = [f.ty]
+  const adds = (t: i32) => {
+    all.push(t)
+    return true
+  }
+  for s in f.steps {
+    if endedAt(w, s) <= f.at { continue }
+    if !isPlaceOf(f, s) || !givenSince(w, f, s, adds) { return -1 }
+  }
+  const ty = unionOf(w.ts, all)
+  return if allAmong(w.ts, ty, f.said) { ty } else { -1 }
+}
+
+// Fact `f`, which a write ended, as it holds past writes that all say what they put. Null where that is no more
+// than the part's type says.
+function widened(w: Walk, f: Fact): Fact | null {
+  const ty = putSince(w, f)
+  if ty < 0 || same(w.ts, ty, f.said) { return null }
+  return {
+    slot: f.slot,
+    ty,
+    writes: f.writes,
+    path: f.path,
+    steps: f.steps,
+    ends: true,
+    at: f.at,
+    wrote: f.wrote,
+    rests: f.rests,
+    byKnown: false,
+    own: f.own,
+    hops: f.hops,
+    said: f.said,
+    by: f.by,
+  }
 }
 
 // Whether each member of `t` is a member of `of` that says no more than its written type.
@@ -763,12 +822,18 @@ export function wroteField(
     ahead(w, s.steps[s.steps.length - 1])
     return
   }
+  puts(w, name, -1, field, value)
+  w.wrote[name] = true
+}
+
+// Ends what is known of the parts named `name` by a write that puts a `value` into a place of type `to`, which its
+// row says (`End.gave`). `reach` is as for `bump`.
+function puts(w: Walk, name: string, reach: i32, to: i32, value: i32) {
   // The row says what ended the name before, a call too, and the walk rests on what it read there.
   endedAt(w, name)
-  const row = ahead(w, name)
-  w.wrote[name] = true
-  if isGone(field) || isGone(value) { return }
-  const held = heldBy(w.ts, field, value)
+  const row = ahead(w, name, reach)
+  if isGone(to) || isGone(value) { return }
+  const held = heldBy(w.ts, to, value)
   if held != NEVER { row.gave = held }
 }
 
@@ -808,30 +873,38 @@ function numberKey(text: string): string {
   return intText(c.bits)
 }
 
-// Notes that the assignment to index `at` stored its value: where the index is written out and the store
-// is the one write since the last look, it reaches that place alone.
-export function storedAt(w: Walk, at: i32) {
+// Notes that the assignment to index `at` stored a value of type `value` in an element of type `to`: where
+// the store is the one write since the last look, it reaches the place at a written index alone, and its row
+// says what it put (`End.gave`).
+export function storedAt(w: Walk, at: i32, to: i32, value: i32) {
   const n = nodeAt(bare(at))
   const key = if n is Index { keyAt(n.idxIndex) } else { "" }
-  if key == "" || !storedLast(w.b) || w.b.changes != w.changed + 1 { return }
+  if !storedLast(w.b) || w.b.changes != w.changed + 1 { return }
   w.changed = w.b.changes
   // A store into a list that its name alone reaches is one that no caller needs to hear of.
-  const s = spotOf(w, at)
+  const s = if key == "" { null } else { spotOf(w, at) }
   if s != null && s.keyed != "" {
-    ahead(w, s.keyed, NO_PART)
+    puts(w, s.keyed, NO_PART, to, value)
   } else {
-    bump(w, AT + key, NO_PART)
+    storedUnder(w, key, to, value)
   }
 }
 
+// Counts a store of a `value` into an element or an entry of type `to` at the key named `key`, "" for an
+// index that is not written out.
+function storedUnder(w: Walk, key: string, to: i32, value: i32) {
+  const name = if key == "" { "[at]" } else { AT + key }
+  puts(w, name, NO_PART, to, value)
+  w.wrote[name] = true
+}
+
 // Notes that the statement written last stored an entry of a map at the key written at `key`, by `m[k] = v`
-// or `m.set(k, v)`: where the key is written out and the store is the one write since the last look, it
-// reaches that key alone.
-export function storedKey(w: Walk, key: i32) {
-  const name = keyAt(key)
-  if name == "" || w.b.changes != w.changed + 1 { return }
+// or `m.set(k, v)`, a `value` into an entry of type `to`: where the store is the one write since the last
+// look, it reaches the key that is written out alone.
+export function storedKey(w: Walk, key: i32, to: i32, value: i32) {
+  if w.b.changes != w.changed + 1 { return }
   w.changed = w.b.changes
-  bump(w, AT + name, NO_PART)
+  storedUnder(w, keyAt(key), to, value)
 }
 
 // What a call that writes `b` itself says that it writes.
@@ -967,7 +1040,9 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
-      if f.writes != writesNow(w, b) || stands(w, f) { return false }
+      if f.writes != writesNow(w, b) || stands(w, f) || putSince(w, f) >= 0 {
+        return false
+      }
       if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
       return !same(w.ts, f.ty, ty)
@@ -1131,6 +1206,7 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     own: f.own && g.own,
     // The steps left out below may be names that one test looked at: only alike steps keep the count.
     hops: if f.hops == g.hops && alike(f.steps, g.steps) { f.hops } else { 0 },
+    said: if f.said == g.said { f.said } else { -1 },
   }
 }
 
@@ -1186,6 +1262,7 @@ function again(w: Walk, f: Fact): Fact {
     by: f.by,
     own: f.own,
     hops: f.hops,
+    said: f.said,
   }
 }
 
@@ -1237,6 +1314,7 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
+      said: -1,
     },
   )
 }
@@ -1289,6 +1367,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
+      said: -1,
     },
   )
 }
@@ -1417,7 +1496,8 @@ function fieldsBegin(
           byKnown: false,
           by: -1,
           own: false,
-          hops: 0,
+          hops: way.length,
+          said: field,
         },
       )
     }
@@ -1487,6 +1567,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
+      said: -1,
     },
   )
 }
@@ -1573,6 +1654,7 @@ export function partHolds(
       by: -1,
       own: p.own,
       hops: p.steps.length,
+      said: field,
     },
   )
 }
@@ -1719,6 +1801,7 @@ function addFact(
     by: node,
     own: of.own && looked.length == 0,
     hops: of.steps.length,
+    said: if of.path == "" { -1 } else { saidOf(w, of) },
   }
   if stands(w, f) { out.push(f) }
 }
@@ -1795,15 +1878,30 @@ function onlyField(ts: Types, t: i32, x: i32): string {
   return one
 }
 
-// The type that part `p` is read at here, or -1.
-function typeOf(w: Walk, p: Spot): i32 {
+// The type that part `p` is read at here, or -1, as for an element, an entry and what is in one.
+function typeOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, false) }
+
+// A type that part `p` holds here, or -1: as `typeOf`, and for an element or an entry what its list or its map
+// says of each.
+function saidOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, true) }
+
+// The type that the steps of part `p` lead to from what its variable is known to be, or -1. `keyed` says to
+// follow elements and entries too.
+function typeAlong(w: Walk, p: Spot, keyed: boolean): i32 {
   const all = knownAt(w, p.b, "")
   let t = if all < 0 { p.b.ty } else { all }
   let path = ""
   for q in p.plain.slice(stepsTo(p.b).length, p.plain.length) {
-    path = path + "." + q
-    const known = knownAt(w, p.b, path)
-    t = if known >= 0 { known } else { fieldOf(w.ts, t, q) }
+    if q == "[at]" { continue }
+    if startsWith(q, AT) {
+      const e = if keyed { elementOf(w.ts, t) } else { -1 }
+      t = if e >= 0 && keyOf(w.ts, t) >= 0 { unionOf(w.ts, [e, NULL]) } else { e }
+      path = path + "[" + q.slice(AT.length, q.length) + "]"
+    } else {
+      path = path + "." + q
+      const known = knownAt(w, p.b, path)
+      t = if known >= 0 { known } else { fieldOf(w.ts, t, q) }
+    }
     if t < 0 { return -1 }
   }
   return t
@@ -1976,7 +2074,9 @@ export function takenInto(w: Walk, node: i32): Fact[] {
   for f in w.i.turns[node] ?? [] {
     ahead(w, f, if f == "[at]" { counted } else { -1 })
   }
-  return w.known.filter((f) => f.ends && stands(w, f))
+  // Each is begun anew as what is left of it, so that `turned` finds the end of that too.
+  knowAll(w, heldNow(w).filter((f) => f.ends))
+  return heldNow(w).filter((f) => f.ends)
 }
 
 // Has the function walked again where a turn of loop `node` ended one of `taken_`, the facts that
