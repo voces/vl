@@ -231,6 +231,7 @@ function withSays(q: Ask, says: string): Ask {
     name: q.name,
     whom: q.whom,
     says,
+    holds: -1,
   }
 }
 
@@ -350,7 +351,10 @@ function stillSays(t: Taking, o: Instance): boolean {
       }
       if now != null && now.at != SETTLED { return false }
     }
+    // An instance that is let go of has to be made again, by asking.
+    if q.holds == run.all.lost { continue }
     if answerNow(run, q) != q.says || !isOver(run, q) { return false }
+    if at == null || toldOf(run, q, at) != null { q.holds = run.all.lost }
   }
   return true
 }
@@ -503,7 +507,8 @@ function placed(run: Run, o: Instance): Instance | null {
 
 // Whether nothing that `q` asks about is still being walked: what it gives then may change.
 function isOver(run: Run, q: Ask): boolean {
-  const i = if q.whom == null { null } else { instanceNow(run, q.whom) }
+  if q.whom == null || toldOf(run, q, q.whom) != null { return true }
+  const i = instanceNow(run, q.whom)
   return i == null || i.at == SETTLED || i.at == NEW
 }
 
@@ -535,6 +540,7 @@ function fill(i: Instance, o: Instance, settled: boolean) {
   i.generic = o.generic
   i.wide = o.wide
   i.guard = o.guard
+  i.told = null
   i.stuck = o.stuck
   i.deeper = o.deeper
   i.uses = o.uses
@@ -684,17 +690,30 @@ function instanceNow(run: Run, p: Place): Instance | null {
   )
 }
 
+// What the instance at `p` says to `q`, if this build has asked it before and nothing can change it.
+function toldOf(run: Run, q: Ask, p: Place): string | null {
+  if q.about != "call" && q.about != "cell" { return null }
+  const at = run.all.byKey[p.key]
+  return if at == null { null } else { run.all.list[at].told }
+}
+
 // The answer to `q` in this build, as text.
 function answerNow(run: Run, q: Ask): string {
   const old = q.whom
   if old != null {
+    const known = toldOf(run, q, old)
+    if known != null { return known }
     const i = instanceNow(run, old)
     if i == null { return "none" }
     if q.about == "right" {
       return if isRight(newWalk(run, asideOf(i.home)), i) { "right" } else { "wrong" }
     }
     settle(run.solve, i, null, run.walk)
-    return if q.about == "uses" { usesText(run.ts, i) } else { resultText(run, i) + guardText(run, i) }
+    if q.about == "uses" { return usesText(run.ts, i) }
+    const says = resultText(run, i) + guardText(run, i)
+    // What becomes of an open part may still change.
+    if i.at == SETTLED && i.opens.length == 0 { i.told = says }
+    return says
   }
   const m = run.modules[q.module]
   if m == null { return "none" }
