@@ -238,7 +238,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   program makes, also where one member of what is asked takes it and another looks alike, and for a field with a nominal
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
   pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
-- `includes` on a list of a `new` type over one record is refused.
 - `y ?? d` keeps the null of a `y` of type `new (i32 | null)`, `y == null` narrows nothing, and a map entry of
   that type or what `pop()` gives of a list of them is not compared with null.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or
@@ -266,12 +265,16 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A new record that met null or a record of other fields has a type, so a constant in it is refused beside a `new` type:
   the results `null`, `{ v: 4 }` and `{ v: m }`.
 - A list or a record written out with both a value of a `new` type over an `i64` or a float and an `i32` variable or a
-  constant that has a name, as `[l, three]`, is made at no type that it is compared with: `==` is false, or refused in a
-  record.
+  constant that has a name, as `[l, three]`, is made at no type that it is compared with, and refused.
 - A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
   `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. So it is in a field.
   A record written out in a field of a `new` type, as `{ f: { id: 3 } }` in an `{ f: NB }`, is refused.
-- A record in a variable that holds a list or a record, compared with a `new` type over an `i64` inside, is not built.
+- Numbers of two types are refused as the elements of two lists, also where one type is nominal, and not beside another
+  member: a `(M | null)[]` with `M` over an `i64` is compared with an `(i32 | null)[]`, and what `==` says of equal numbers
+  there differs between a list and a record with it.
+- A text as the default of a parameter that takes a nominal text or another type (`x: S | i32 = "a"`) is refused.
+- A record in a variable that holds a list, compared with a union of which a member has a list of a `new` type over an
+  `i64` there, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
   variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
 - A literal with a field that its member does not declare is not equal to itself put there.

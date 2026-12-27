@@ -95,7 +95,7 @@ there: the instance notes the list's type, and the program is asked what it writ
 The read of the part takes the fact
 (`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
 it counts first, so the fact is the one thing known of fields of that name. It starts none where
-the value written wrote the variable, a field on the way to the part, or anything: the name may
+the value written wrote the variable, something on the way to the part, or anything: the name may
 lead to another object then. A write to an element at a written index starts one the same way:
 the store is the last thing the write does, so what the value written stored elsewhere is no
 matter. In a place of several types that has no null, and in an entry of a map, a write says which one it is only
@@ -161,8 +161,10 @@ statement, and a write to a place above the part put nothing that a row names, s
 fact anew as what is left of it (`takenInto`), so a turn that ends that ends it for every turn. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write to `f`, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
-steps are its place's (`Fact.hops`), and the written name must be the place's own and on its way once (`isPlaceOf`): with `p.next.next`, or a
-test that looked at a field of that name inside, a write of `next` may be one above or below the field. Where two arms meet that name the
+steps are its place's (`Fact.hops`) and what each may hold whatever is written there (`Fact.way`, from `saidAlong`, and from `fieldsBegin` for a new record, two for an element as its two names). A name may be on
+that way more than once, and among what the test looked at inside: a write leaves the fact where it does so at each of
+them (`sparesRest`). At a step above the place it has to be a value that can't be there: `w[1][0] = null` leaves a fact of
+`z[0][1]`, since null is no list, and `q.next = null` ends one of `p.next.next`. Where two arms meet that name the
 place by the same steps, the joined fact keeps their count and lists after them what either test looked at (`inEither`); else it says no
 count, and any write to a name on it ends it.
 
@@ -279,8 +281,8 @@ print, or their refusal.
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
-  `{ a: { f: 4 } }`. A write of a record, a list or a function ends what is known at its name everywhere, though the place of another
-  type can't hold it.
+  `{ a: { f: 4 } }`. A write of a record ends what is known at its name in each place that holds a record, of any type, and so does one of a
+  list or a function.
 - A store at an index in the text of a loop, a push of a spread and a store in a function that is called end what a test showed of the elements, also where the value fits.
 - A refusal past a store that fits, at an index in a loop, of a record, or into a map beside a tested list, is said as the program's.
 - A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a set's method, or an unrelated delete or copy in a loop or a called function.
@@ -292,9 +294,9 @@ print, or their refusal.
   null, `z == null` is true and `z is null` is false. `===` is refused on such a type, also where the rest is a record.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
-  variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
-  written key ends or widens what is known at that key in every list and map, of any type and at any depth
-  (`xs[0][1]` ends at `ys[0] = zs`): the name holds no type. A store that takes more than one
+  variable needs that variable's count of writes in the fact. A store at a
+  written key ends or widens what is known at that key in every list and map that can hold the value, at any depth
+  (`xs[0][1]` ends at `ys[0] = zs`). A store that takes more than one
   statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.

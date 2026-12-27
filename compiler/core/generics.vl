@@ -36,6 +36,8 @@ import {
   tsTextAt,
   tsToName,
 } from "../ast"
+import { madeAt, partsStay } from "./made"
+import { Field, recordOf } from "./types"
 import { every, mapIndexed, some } from "std:array"
 import { constAt } from "./consts"
 import { ovOf } from "../ir"
@@ -434,8 +436,10 @@ export function boundBy(
       leaves(w.opens, placeOfHole(k), said[k] < 0 && isLeftOut(w, s, vs, hole))
     }
   }
+  const names = parametersOf(w, s, h, nodes, node)
+  if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
   for t in out { twinsMeet(w, t, node) }
-  return if isBounded(w, a, h, out, parametersOf(w, s, h, nodes, node), node) { out } else { null }
+  return if isBounded(w, a, h, out, names, node) { out } else { null }
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -931,6 +935,79 @@ function boundName(decl: i32, k: i32): string {
   return if b is TypeRef { b.tyName } else { "" }
 }
 
+// `args` with each record type whose fields go to what its bound asks for as the bound says them, where what the call
+// is given is written out there: it is built at the type of its place (T4.5), and else `args`.
+function asBounds(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  args: i32[],
+  vs: Value[],
+  names: string[],
+  node: i32,
+): i32[] {
+  const isNew = (v: Value) => v.made != null && v.read == null
+  if !vs.some(isNew) { return args }
+  const own = asideFor(w, a)
+  for name, k in h.names { own.i.types[name] = args[k] }
+  const out = args.mapIndexed((t, k) => {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 || isOpen(w.opens, t) || listedIn(own, a.node, k).length > 0 {
+      return t
+    }
+    const to = fieldsAsBound(w, own, a.node, t, annTsOf(at), names[k], node)
+    own.i.types[h.names[k]] = to
+    return to
+  })
+  if out.mapIndexed((t, k) => t == args[k]).every((d) => d) { return args }
+  const to = signatureAt(w, a, out, node)
+  if to == null { return args }
+  for p, i in s.params {
+    if p < 0 || !hasPart(w.ts, p, h.types) { continue }
+    const v = vs[i]
+    const m = v.made
+    const want = to.params[i]
+    const fits = if m != null && isNew(v) { madeAt(w.ts, m, v.ty, want) >= 0 && partsStay(w.ts, m, want) } else { deliver(w.ts, v.ty, want, false).how != "refused" }
+    if !fits { return args }
+  }
+  return out
+}
+
+// Record type `t` with the type that the bound spelled at `at` asks for in each field that has another.
+function fieldsAsBound(
+  w: Walk,
+  own: Walk,
+  decl: i32,
+  t: i32,
+  at: i32,
+  of: string,
+  node: i32,
+): i32 {
+  let to = t
+  for _ in 0 until kindOf(w.ts, t).names.length {
+    const lacks = missingIn(w, own, decl, to, at, of, node, false, true)
+    const n = kindOf(w.ts, to)
+    if lacks == null
+      || lacks.part != "field"
+      || n.form != "record"
+      || !n.names.includes(lacks.name) {
+      break
+    }
+    to = recordOf(
+      w.ts,
+      n.names.mapIndexed(
+        (name, i): Field => ({
+          name,
+          ty: if name == lacks.name { lacks.ty } else { n.kids[i] },
+          readonly_: n.marks[i],
+        }),
+      ),
+    )
+  }
+  return to
+}
+
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
 function isBounded(
   w: Walk,
@@ -963,7 +1040,8 @@ function isBounded(
 
 // The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
 // `node`, or null. `named` is whether a type declaration spells the bound: names.vl leaves a name in it that
-// is no type to each function that uses it. `of` is what `parameterOf` says of the argument.
+// is no type to each function that uses it. `of` is what `parameterOf` says of the argument. With `fields` no method
+// is asked for.
 function missingIn(
   w: Walk,
   own: Walk,
@@ -973,6 +1051,7 @@ function missingIn(
   of: string,
   node: i32,
   named: boolean,
+  fields: boolean = false,
 ): Lack | null {
   if at < 0 || t == UNKNOWN { return null }
   const kids: i32[] = []
@@ -980,7 +1059,9 @@ function missingIn(
   if tsKindAt(at) == TS_NAME {
     const d = own.m.names.decls[tsTextAt(at)]
     const b = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), of, node, true) }
+    if b >= 0 {
+      return missingIn(w, own, decl, t, annTsOf(b), of, node, true, fields)
+    }
   }
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
     for k in kids {
@@ -988,7 +1069,7 @@ function missingIn(
         if named { return { part: "type", name: tsTextAt(k), ty: NEVER } }
         continue
       }
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, of, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named, fields) } else if tsKindAt(k) == TS_METHOD { if fields { null } else { methodIn(w, own, decl, t, k, of, node) } } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
       if lacks != null { return lacks }
     }
     return null
