@@ -4,6 +4,9 @@
 
 import { Ident, Member, ShapeForm } from "../ast"
 import { indexOf } from "std:array"
+import { isFinished } from "./building"
+import { eachArm, isIdle } from "./idle"
+import { forgetWritten } from "./nulls"
 import { literalTree } from "./consts"
 import { ovOf } from "../ir"
 import { fieldOf } from "./joins"
@@ -12,9 +15,9 @@ import { lookedAt, within } from "./kinds"
 import { newRecord, readField } from "./records"
 import { inOrder, intoSlot } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
-import { let_ } from "./code"
+import { joinVar, let_ } from "./code"
 import { COPY } from "./record"
-import { NEVER, STR, VOID, intText } from "./table"
+import { I32, NEVER, STR, UNKNOWN, VOID, intText } from "./table"
 import {
   Copy,
   Value,
@@ -41,7 +44,12 @@ function eachField(
   body: (c: Copy) => void,
 ): boolean {
   const s = nodeAt(n.shA)
-  const t = lookedAt(w, if s is Ident { s.identName } else { "" }, node)
+  const of = if s is Ident { s.identName } else { "" }
+  if isIdle(w, of) {
+    anyField(w, n, node, body)
+    return false
+  }
+  const t = lookedAt(w, of, node)
   if t == null { return false }
   const k = kindOf(w.ts, t)
   if isNew(w.ts, t) || membersOf(w.ts, t).length != 1 || k.form != "record" {
@@ -77,6 +85,30 @@ function eachField(
     w.answered = Map()
   }
   return true
+}
+
+// `eachField` where nothing says which fields there are: one turn, for a field of any type, that may not come.
+function anyField(w: Walk, n: ShapeForm, node: i32, body: (c: Copy) => void) {
+  forgetWritten(w, node)
+  const c: Copy = {
+    walk: node,
+    first: n.shA,
+    add: 0,
+    name: "",
+    index: 0,
+    ty: UNKNOWN,
+    of: UNKNOWN,
+  }
+  const names: Map<string, i32> = Map()
+  names[n.shTy] = UNKNOWN
+  w.copies.push(c)
+  eachArm(w, [{ body: n.shB, names }, { body: -1, names: Map() }], (_b) => {
+    scoped(w, () => {
+      bringIn(w, binding(n.shName, node, NEVER, -1, true, -1))
+      body(c)
+    })
+  })
+  w.copies.pop()
 }
 
 // The place of copy `name` among those of the instance, which it keeps from round to round; -2 for one too many.
@@ -179,7 +211,9 @@ export function walkedPlace(w: Walk, n: ShapeForm): Member | null {
   const x = nodeAt(n.shA)
   const b = if x is Ident { bindingOf(w, x.identName) } else { null }
   const c = copyFor(w, n.shName)
-  if b == null || c == null || isGone(b.ty) { return null }
+  if b == null || isFinished(w, b, n.shA) || c == null || isGone(b.ty) {
+    return null
+  }
   if !same(w.ts, knownAs(w.ts, b.ty), knownAs(w.ts, c.of)) {
     fault(w, n.shA, { q: "expected", to: c.of, from: b.ty, name: "" })
     return null
@@ -193,6 +227,12 @@ export function ofField(w: Walk, of: i32, part: string): Value | null {
   const n = nodeAt(of)
   const c = if n is Ident { copyFor(w, n.identName) } else { null }
   if c == null { return null }
+  if c.of == UNKNOWN {
+    return plain(
+      if part == "name" { STR } else { I32 },
+      ovOf(joinVar(w.b, if part == "name" { STR } else { I32 })),
+    )
+  }
   return if part == "name" { plain(STR, { osAt: -1, osRep: STR, osText: c.name }) } else { constant(literalTree(intText(c.index))) }
 }
 
