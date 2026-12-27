@@ -289,9 +289,11 @@ Each of these is refused by name.
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
-- A lambda with a block for a body where the type has a type parameter of the call and gives `never`, unless the lambda is
-  itself the argument: in a new list or record, as a rest argument or in an arm of `if`. The place has to reach the
-  lambda inside, with the parts that are not known yet left out.
+- A lambda inside a new list or record, a rest argument or an arm of `if`, where the type has a type parameter of the
+  call: it takes none of the known parts, so a literal result or a block that never ends is refused. The place has to
+  reach the lambda inside, with the parts that are not known yet left out.
+- A lambda whose block only ends in calls that never come back, where the type gives a value,
+  `const h: () => string = () => { panic("a") }`: it counts as one that gives nothing.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
