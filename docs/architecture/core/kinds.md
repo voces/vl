@@ -31,8 +31,9 @@ looks at such a type parameter binds it from the type of its place (`generics.vl
 
 **A bound that lists types**, `<T: i32 | f64>`, is a list and no union type (T9.13), so it is read from its spelling
 and not from the type that this would make. Every reader of the spelling asks `unionAt`, which reads each name with
-the names of the module that declares it. A module whose answer rests on another module's declaration is read again in
-the next build, though its own text stays (`ModuleNames.abroad`). A type argument is exactly one of the listed types
+the names of the module that declares it, and where a type parameter hides a declaration of its name. Another module may
+declare the list, so a build after an edit compares the listed types and not their names (`generics.vl:boundsText`),
+and asks again what a module's text says where the answer rests on such a declaration (`ModuleNames.abroad`). A type argument is exactly one of the listed types
 (`listed_bounds.vl:unlisted`); a function of the program, alone or in a list, a map or a record, is of the type that it
 is written with (`isOf`). What the call writes out, with no name in it, takes the one that it fits (`fitsOf`). The declaration is checked whether or not something
 calls it, by walking the body at the listed types (`module.vl:walkUnknown`). With several type parameters, each two
@@ -77,5 +78,7 @@ refusal.
 - A list or a record written out that is the type argument itself, `f({ x: 1 })` with `T: { x: i64 } | string` or
   `f([1])` with `T: i64[] | string`, has the type that it has alone, and does not take a listed one.
 - A function that chooses by a type is accepted as a value where nothing says that type (T9.11g).
+- A function whose parameter has a default value is of no listed type (`export_slots.vl:writtenAs`).
+- The code after `if T is X` alone is walked for `X` too, also where that branch always leaves.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
