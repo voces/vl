@@ -3,7 +3,7 @@
 // another, `restored` writes what that takes.
 
 import { every, find, includes, some } from "std:array"
-import { Ident, ObjLit } from "../ast"
+import { ObjLit } from "../ast"
 import { OImm, OStr, Opnd, ovOf, sIf } from "../ir"
 import {
   BOX_IS,
@@ -123,6 +123,7 @@ import {
   numberOf,
   plain,
   puts,
+  twinsMeet,
   unbuilt,
 } from "./values"
 
@@ -567,11 +568,12 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
 }
 
 // Gives `v`, which a new variable, list or record takes its type from, the type that it is typed as there
-// (`Value.typed`), and says whether it had one.
-export function asTyped(v: Value): boolean {
+// (`Value.typed`), and says whether it had one. `node` is asked for a `new` type beside its base, unless it is -1.
+export function asTyped(w: Walk, v: Value, node: i32): boolean {
   if v.typed < 0 { return false }
   v.ty = v.typed
   v.typed = -1
+  twinsMeet(w, v.ty, node)
   return true
 }
 
@@ -584,8 +586,8 @@ export function typedAmong(ts: Types, arms: Value[], ty: i32): i32 {
 }
 
 // `v` once `asTyped` gave it that type: what a function is handed of a variable around it.
-export function typedAs(v: Value): Value {
-  asTyped(v)
+export function typedAs(w: Walk, v: Value, node: i32): Value {
+  asTyped(w, v, node)
   return v
 }
 
@@ -964,6 +966,7 @@ function ofWays(
   const top = w.b.at
   const isNone = going.every((x) => x.value.ty == VOID)
   const ty = if isNone { VOID } else { unionOf(w.ts, going.map((x) => x.value.ty)) }
+  twinsMeet(w, ty, w.b.node)
   const into = (x: Arm) => {
     w.b.at = x.body
     return if isNone || x.ends { ovOf(-1) } else { deliverTo(w, x.value, ty, -1) }
@@ -1187,11 +1190,12 @@ export function literalInto(
   }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
-  const d = deliver(w.ts, own, to, true)
-  // A name for a constant is no literal (T10.2).
-  const isCalled = t != null && node >= 0 && nodeAt(bare(node)) is Ident
-  if d.how == "refused" || v.called && isNew(w.ts, d.at) { return null }
-  if isCalled && isNew(w.ts, d.at) {
+  // A name for a constant is no literal: it goes to its literal type, and to no nominal one (T10.2).
+  const isExact = v.called && membersOf(w.ts, to).includes(own)
+  const d = deliver(w.ts, own, if isExact { own } else { to }, true)
+  if d.how == "refused" { return null }
+  if v.called && isNew(w.ts, d.at) {
+    if t == null { return null }
     fault(w, node, { q: "expected", to, from: own, name: "" })
     return ovOf(-1)
   }
