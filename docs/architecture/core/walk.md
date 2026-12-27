@@ -118,12 +118,11 @@ call that hands on a type written out asks for the same instance from everywhere
 a field of the argument that holds a function (`generics.vl:heldMethod`), or else a function. Where the body's own
 module doesn't find that function, the call lends it (`generics.vl:lentTo`). Lent functions stand in front of the type
 arguments in `Instance.args`, so calls that lend different ones run different instances, and a build that takes from
-another tells them apart too. Each is lent for one type parameter. In an instance that was lent something, a type
-argument goes by the name of its type parameter (`asParameter`), so the type of a value says which one the value is of,
-through variables, fields, lists and calls. The body looks first at what its own module means by the name, then at what
-was lent for the value's type parameter (`lentIn`). A value of the body's own never takes a lent function. Where values
-of two types meet in one, the name goes (`shapes.vl:metTypes`). A value whose type has lost the name, and could be of
-that type parameter, is refused as not built.
+another tells them apart too. Each is lent for one type parameter. The body looks first at what its own module means by
+the name, then at what was lent for the type parameter that the program's text declares the value with (`lentIn`,
+`parameterOf`): a variable, a field or an element of one, a `const` or a loop's variable that takes one of these. The type of a
+value never says it, since a body may have values of its own of the same type. Where the text doesn't say it and the
+type is that of a type argument with such a method, the call is refused as not built. The body lends on what it was lent.
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it before.
@@ -342,9 +341,9 @@ that with a build from nothing; `--again` takes all of them.
   at an `f32`, is refused.
 - A value that a test narrowed calls the function of the generic's own module where that one takes it, though the
   caller lent another for the whole type argument.
-- In a function that was lent a method, a call of that name is refused where the value's type is the type argument or a
-  member of it without the type parameter's name: a field that a test narrowed, or a list of the body's own
-  beside a type argument that is such a list.
+- In a function that was lent a method, a call of that name on any other value whose type is that type argument or a part of
+  it is refused: the result of a call, `a ?? b`, a lambda's parameter without a type, or a list of the body's own beside a type
+  argument that is such a list. So is one that gives such a value to another function that needs the method.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.

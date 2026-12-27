@@ -1,7 +1,7 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
-import { aliasOf, heldAt, knownFunc, seenAs, slotType } from "./types"
+import { knownFunc, slotType, strLit } from "./types"
 import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
@@ -11,12 +11,16 @@ import {
   FieldInit,
   FuncDecl,
   Ident,
+  Index,
   LetDecl,
+  Member,
   NumLit,
   ObjLit,
   Param,
   Paren,
   StrLit,
+  TS_ARR,
+  TS_FIELD,
   TS_ISECT,
   TS_METHOD,
   TS_NAME,
@@ -64,15 +68,11 @@ import {
   Module,
   Signature,
   asideBy,
-  givenKey,
   hasHole,
 } from "./record"
 import {
-  PARAMETER,
-  argumentOf,
   baseOf,
   hasPart,
-  isLent,
   membersOf,
   same,
   shapeOf,
@@ -89,7 +89,6 @@ import {
   UNKNOWN,
   VOID,
   pairKey,
-  setBody,
   typeAt,
 } from "./table"
 import { literalOf } from "./unions"
@@ -244,7 +243,7 @@ export function writtenArgs(
     return null
   }
   const out = nodes.map((n) => writtenAt(w, n))
-  return if out.includes(NEVER) || !isBounded(w, a, h, out, node) { null } else { out }
+  return if out.includes(NEVER) || !isBounded(w, a, h, out, out.map((_t) => ""), node) { null } else { out }
 }
 
 // `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
@@ -432,21 +431,7 @@ export function boundBy(
     }
   }
   for t in out { twinsMeet(w, t, node) }
-  // An argument that is of a type parameter here hands its name on, by which the caller's methods are lent.
-  out = out.mapIndexed((t, k) => {
-    if slotType(w.ts, t) != t { return t }
-    for p, i in s.params {
-      if p != h.types[k] { continue }
-      const its = parameterOf(
-        w,
-        vs[i].ty,
-        if i < nodes.length { nodes[i] } else { -1 },
-      )
-      if its >= 0 && same(w.ts, its, t) { return its }
-    }
-    return t
-  })
-  return if isBounded(w, a, h, out, node) { out } else { null }
+  return if isBounded(w, a, h, out, parametersOf(w, s, h, nodes), node) { out } else { null }
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -945,6 +930,7 @@ function isBounded(
   a: Answer,
   h: Holes,
   args: i32[],
+  names: string[],
   node: i32,
 ): boolean {
   let right = true
@@ -955,7 +941,7 @@ function isBounded(
     // One that is still open is asked once a use says what it is.
     if at < 0 || isOpen(w.opens, t) { continue }
     const listed = listedIn(own, a.node, k)
-    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.node, t, annTsOf(at), node, false) }
+    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.node, t, annTsOf(at), names[k], node, false) }
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
       return false
@@ -970,13 +956,14 @@ function isBounded(
 
 // The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
 // `node`, or null. `named` is whether a type declaration spells the bound: names.vl leaves a name in it that
-// is no type to each function that uses it.
+// is no type to each function that uses it. `of` is what `parameterOf` says of the argument.
 function missingIn(
   w: Walk,
   own: Walk,
   decl: i32,
   t: i32,
   at: i32,
+  of: string,
   node: i32,
   named: boolean,
 ): Lack | null {
@@ -986,7 +973,7 @@ function missingIn(
   if tsKindAt(at) == TS_NAME {
     const d = own.m.names.decls[tsTextAt(at)]
     const b = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), node, true) }
+    if b >= 0 { return missingIn(w, own, decl, t, annTsOf(b), of, node, true) }
   }
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
     for k in kids {
@@ -994,7 +981,7 @@ function missingIn(
         if named { return { part: "type", name: tsTextAt(k), ty: NEVER } }
         continue
       }
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
+      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, decl, t, k, of, node, named) } else if tsKindAt(k) == TS_METHOD { methodIn(w, own, decl, t, k, of, node) } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
       if lacks != null { return lacks }
     }
     return null
@@ -1178,13 +1165,13 @@ function methodIn(
   decl: i32,
   t: i32,
   at: i32,
+  of: string,
   node: i32,
 ): Lack | null {
   const held = heldMethod(w, t, tsTextAt(at))
   if held != null { return methodBy(w, own, decl, t, at, held) }
-  const own_ = foundIn(w, w.m, t, tsTextAt(at))
-  const lent = lentIn(w, t, tsTextAt(at), -1)
-  const a = own_ ?? lent.f
+  const lent = lentIn(w, t, tsTextAt(at), of)
+  const a = foundIn(w, w.m, t, tsTextAt(at)) ?? lent.f
   if a == null && lent.unsure {
     unbuilt(w, node, "a method that a bound asks for")
     return null
@@ -1213,15 +1200,18 @@ function methodIn(
 
 // The functions that a call of `a` from `w` lends to the instance at type arguments `args`: for each method that a
 // bound asks for and that the module of `a` doesn't find, the one that the caller has in scope (T9.2). Each
-// is a known function that captures its type parameter. They stand in front of the type arguments, which then go by
-// the names of their type parameters.
-export function lentTo(w: Walk, a: Answer, args: i32[]): i32[] {
+// is a known function that captures its type argument and the name of the type parameter. They stand in front of the
+// instance's type arguments, so calls that lend different functions run different instances. `names` is what
+// `parametersOf` says of the arguments.
+export function lentTo(
+  w: Walk,
+  a: Answer,
+  args: i32[],
+  names: string[],
+): i32[] {
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
-  if !(d is FuncDecl) { return args }
-  const lent: i32[] = []
-  const named = args.mapIndexed((t, k) => {
-    return if isOpen(w.opens, t) { t } else { asParameter(w.ts, t, a.home.key + "#" + a.name + "#" + d.fnTyParams[k]) }
-  })
+  const out: i32[] = []
+  if !(d is FuncDecl) { return out }
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
     if at < 0 || isOpen(w.opens, t) { continue }
@@ -1229,61 +1219,19 @@ export function lentTo(w: Walk, a: Answer, args: i32[]): i32[] {
       if heldMethod(w, t, name) != null || foundIn(w, a.home, t, name) != null {
         continue
       }
-      const f = foundIn(w, w.m, t, name) ?? lentIn(w, t, name, -1).f
+      const f = foundIn(w, w.m, t, name) ?? lentIn(w, t, name, names[k]).f
       if f != null {
-        lent.push(
+        out.push(
           knownFunc(
             w.ts,
             f.home.key + "#" + f.name,
-            [VOID, slotType(w.ts, named[k])],
+            [VOID, slotType(w.ts, t), strLit(w.ts, d.fnTyParams[k])],
           ),
         )
       }
     }
   }
-  return if lent.length == 0 { args } else { lent.concat(named) }
-}
-
-// Type argument `t` by the name of its type parameter, `key`. What its place says of it stays.
-function asParameter(ts: Types, t: i32, key: string): i32 {
-  const n = typeAt(ts, t)
-  if n.form == "proved" { return t }
-  if n.form == "held" { return heldAt(ts, asParameter(ts, n.kids[0], key)) }
-  if n.form == "seen" {
-    return seenAs(ts, n.kids[0], asParameter(ts, n.kids[1], key))
-  }
-  const own = argumentOf(ts, t)
-  const named = aliasOf(ts, PARAMETER + givenKey(ts, own) + "#" + key, [])
-  setBody(ts, named, own)
-  return named
-}
-
-// Parameter types `params` of an instance of `a` at type arguments `args`, which `lentTo` gave, by the names of the
-// type parameters.
-export function lentAt(
-  w: Walk,
-  a: Answer,
-  args: i32[],
-  params: i32[],
-  node: i32,
-): i32[] {
-  const d = nodeAt(a.node)
-  const n = if d is FuncDecl { d.fnTyParams.length } else { 0 }
-  const s = signatureAt(w, a, args.slice(args.length - n), node)
-  if s == null { return params }
-  return params.mapIndexed((t, k) => {
-    const p = s.params[k]
-    const form = typeAt(w.ts, t).form
-    if p < 0
-      || form == "proved"
-      || !same(w.ts, slotType(w.ts, t), slotType(w.ts, p)) {
-      return t
-    }
-    if argumentOf(w.ts, p) == argumentOf(w.ts, t) { return p }
-    // A union says of each member what its place does.
-    if form == "union" && slotType(w.ts, t) != t { return t }
-    return seenAs(w.ts, t, p)
-  })
+  return out
 }
 
 // The names of the methods that the bound spelled at `at` in module `m` asks for.
@@ -1302,44 +1250,110 @@ function methodsAsked(m: Module, at: i32): string[] {
   return out
 }
 
-// What the caller of an instance lent it for a value. `unsure` where that value may be of a type parameter that has the
-// method lent, and its type doesn't say so.
+// What the caller of an instance lent it for a value: a function, or `unsure` where the value may be of a type parameter
+// that has one, and the program's text doesn't say so.
 export type Lent = { f: Answer | null, unsure: boolean }
 
-// The function that the caller of the instance being walked lent it as method `name` of a value of type `t`, that of
-// node `of` where there is one: the type parameter that the value is of says which.
-export function lentIn(w: Walk, t: i32, name: string, of: i32): Lent {
+function isLent(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, t)
+  return n.form == "known" && n.kids.length == 3 && n.kids[0] == VOID
+}
+
+// What the caller of the instance being walked lent it as method `name` of a `t` that is of type parameter `of`, or of
+// "" where nothing says of which.
+export function lentIn(w: Walk, t: i32, name: string, of: string): Lent {
   let unsure = false
-  let parameter = -1
   for x in w.i.args {
     if !isLent(w.ts, x) { continue }
-    const its = typeAt(w.ts, x).kids[1]
+    const n = typeAt(w.ts, x)
     const f = functionOf(w, x)
     if f == null || ovDeclPlain(f.name) != name { continue }
-    if parameter < 0 { parameter = parameterOf(w, t, of) }
-    if its == parameter { return { f, unsure: false } }
-    if parameter < 0 && isPartOf(w, slotType(w.ts, t), its) { unsure = true }
+    if of != "" {
+      if typeAt(w.ts, n.kids[2]).name == of { return { f, unsure: false } }
+    } else if isPartOf(w, slotType(w.ts, t), slotType(w.ts, n.kids[1])) {
+      unsure = true
+    }
   }
   return { f: null, unsure }
 }
 
-// The type parameter of the instance being walked that a value of type `t` is of, by its name or by that of the
-// variable that `of` reads, which a test may have narrowed; -1 where neither says.
-function parameterOf(w: Walk, t: i32, of: i32): i32 {
-  const isOne = (x: i32) => argumentOf(w.ts, x) != x && w.i.args.some((a) => slotType(w.ts, a) == x)
-  const own = slotType(w.ts, t)
-  if isOne(own) { return own }
-  const n = if of < 0 { null } else { nodeAt(bare(of)) }
-  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
-  if b == null || b.ty < 0 { return -1 }
-  const its = slotType(w.ts, b.ty)
-  if isOne(its) { return its }
-  // What the variable's place says of a value hides the name that it is written with.
-  const at = if b.node < 0 { null } else { nodeAt(b.node) }
-  const text = if at is Param { at.parType } else if at is LetDecl { at.letType } else { -1 }
-  if text < 0 { return -1 }
-  const said = slotType(w.ts, writtenAt(w, text))
-  return if isOne(said) && same(w.ts, said, its) { said } else { -1 }
+// The type parameter that expression `node` is declared with, in an instance that was lent functions, or "". What a
+// value's type is never says it: the body may have values of its own of the same type.
+export function parameterOf(w: Walk, node: i32): string {
+  if !w.i.args.some((x) => isLent(w.ts, x)) { return "" }
+  const at = declaredAt(w, node)
+  if at < 0 || tsKindAt(at) != TS_NAME { return "" }
+  const name = tsTextAt(at)
+  const end = w.i.name.indexOf("/")
+  const own = answerOf(
+    w,
+    w.i.home,
+    if end < 0 { w.i.name } else { w.i.name.slice(0, end) },
+  )
+  const d = if own.node < 0 { null } else { nodeAt(own.node) }
+  // A function inside it may call a type parameter of its own the same.
+  return if d is FuncDecl
+    && d.fnTyParams.includes(name)
+    && !nodeChildren(own.node).some((k) => names(k, name)) { name } else { "" }
+}
+
+// Whether a function at or inside `node` has a type parameter `name`.
+function names(node: i32, name: string): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  return n is FuncDecl && n.fnTyParams.includes(name)
+    || nodeChildren(node).some((k) => names(k, name))
+}
+
+// The type text that expression `node` is declared with: that of a variable, of a field of one, or of an element of
+// one, or -1.
+export function declaredAt(w: Walk, node: i32): i32 {
+  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  if n is Ident {
+    const b = bindingOf(w, n.identName)
+    // A module's variable is outside every type parameter.
+    if b == null || b.cell != "" { return -1 }
+    if b.declared >= 0 { return b.declared }
+    const d = if b.node < 0 { null } else { nodeAt(b.node) }
+    return if d is Param && d.parType >= 0 { annTsOf(d.parType) } else if d is LetDecl && d.letType >= 0 { annTsOf(d.letType) } else { -1 }
+  }
+  if n is Member {
+    const of = declaredAt(w, n.memObj)
+    if of < 0 || tsKindAt(of) != TS_OBJ { return -1 }
+    for k in 0 until tsKidN(of) {
+      const f = tsKidAt(of, k)
+      if tsKindAt(f) == TS_FIELD && tsTextAt(f) == n.memProp {
+        return tsKidAt(f, 0)
+      }
+    }
+    return -1
+  }
+  return if n is Index { elementAt(declaredAt(w, n.idxArr)) } else { -1 }
+}
+
+// The text of the elements of the list type spelled at `at`, or -1.
+export function elementAt(at: i32): i32 {
+  return if at >= 0 && tsKindAt(at) == TS_ARR { tsKidAt(at, 0) } else { -1 }
+}
+
+// For each type parameter of a function with signature `s`, the one of the instance being walked that every argument at
+// it is declared with, or "". `nodes` are the arguments.
+export function parametersOf(
+  w: Walk,
+  s: Signature,
+  h: Holes,
+  nodes: i32[],
+): string[] {
+  return h.types.map((hole) => {
+    let found = ""
+    for p, k in s.params {
+      if p < 0 || !hasPart(w.ts, p, [hole]) { continue }
+      const its = if p == hole && k < nodes.length { parameterOf(w, nodes[k]) } else { "" }
+      if its == "" || found != "" && found != its { return "" }
+      found = its
+    }
+    return found
+  })
 }
 
 // The signature of the function that field `name` of a `t` holds, with a `t` for its `self`, or null where it has none:
