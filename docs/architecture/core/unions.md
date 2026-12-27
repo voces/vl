@@ -179,12 +179,12 @@ member with no type parameter takes the values that it can, and what is left bin
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be
 put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a
-record written out is made at the member that a place of the other side's type makes it at (`made.vl:madeAt`): of
-several records, the one with just its fields. Where a place can't tell, it is the first member that takes it
-(`made.vl:madeBeside`). An `i32` variable in it widens. A `new` type's value is
-compared as what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name
-(`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M` with `i32` or with
-another `new` type. Two records in unions count as sharing a value whatever their fields are.
+record written out is made at the member that it would be at as the value of a place of the other side's type: of
+several records that have the same types for its fields, the one with just those. Where a place can't tell, it is the
+first member that takes it (`made.vl:madeBeside`). An `i32` variable in it widens. A `new` type's value is compared as
+what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name (`tests.vl:asBase`). Two
+declared types that share no value but for that are refused, as `M` with `i32` or with another `new` type. Two records
+in unions count as sharing a value whatever their fields are.
 
 ## Prevents by construction
 

@@ -47,6 +47,7 @@ import {
   viewed,
 } from "./unions"
 import { isRun } from "./consts"
+import { deliver } from "./deliver"
 import { NO, knownAs, ownOf, stands } from "./fits"
 import { I32, NEVER, NULL, STR, TypeNode, Types, UNKNOWN, VOID } from "./table"
 import { isPlace } from "./tops"
@@ -334,20 +335,36 @@ function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
     said[init.fiName] = saidAt(w, init.fiValue)
     if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
+  const own = oneFor(w, t, said, filled, false)
+  // No member takes them as they are, so each literal is one of the type that its place there has.
+  const one = if own == NEVER { oneFor(w, t, said, filled, true) } else { own }
+  return if one == NEVER { -1 } else { one }
+}
+
+// The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them. `made` lets a
+// literal be of a nominal type or a wider one.
+function oneFor(
+  w: Walk,
+  t: i32,
+  said: Map<string, i32>,
+  filled: string[],
+  made: boolean,
+): i32 {
   const all: i32[] = []
   for m in membersOf(w.ts, t) {
     const y = recordNode(w, m)
     if y == null { continue }
     const may = y.names.mapIndexed((name, i) => {
       const lit = said[name]
-      return if lit == null { isNullable(w.ts, y.kids[i]) } else { lit < 0 || stands(w.ts, lit, y.kids[i], "value") != NO }
+      return if lit == null { isNullable(w.ts, y.kids[i]) } else { lit < 0
+        || (if made { deliver(w.ts, lit, y.kids[i], true).how != "refused" } else { stands(w.ts, lit, y.kids[i], "value") != NO }) }
     })
     if !may.includes(false) { all.push(m) }
   }
   const full = all.filter(
     (m) => said.keys().every((name) => fieldOf(w.ts, m, name) >= 0),
   )
-  if full.length == 0 { return -1 }
+  if full.length == 0 { return NEVER }
   for m in all {
     for name in filled {
       const f = fieldOf(w.ts, m, name)
