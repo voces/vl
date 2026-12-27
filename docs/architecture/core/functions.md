@@ -126,8 +126,8 @@ A function inside another may have type parameters of its own. Its instance is n
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
 the same one. What a call leaves open (`first([], 1)`) is named by its place, as in a call of a function of the module, so
 a function that calls itself with an empty list has one instance, not one for each level. Its body ties such a type
-parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it, when the types of
-all its parameters are written (`walkAlone`).
+parameter to what its parameters have in that place (`generics.vl:bindTypes`). One that nothing calls is walked where it is declared, for what is wrong in it (`uncalled.vl:walkAlone`). Its type
+parameters, and the types that its parameters leave out, are unknown there.
 
 A function that a call gives belongs to the instance that made it, so a module where a function inside another
 gets out, or shares a variable that changes, is walked anew in each build (`saved.vl:isTellable`).
@@ -332,7 +332,6 @@ Each of these is refused by name.
 - A function that captures one made at its own place, eight deep: a lambda in a loop that is written to the
   variable it captures (`closures.vl:nestedIn`).
 - A function written into a container after the round in which another container met its set.
-- A function inside another that nothing calls and whose parameter types are not all written.
 - A function that one function makes with an open type parameter and gives to another that decides it.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.
