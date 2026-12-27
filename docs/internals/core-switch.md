@@ -19,19 +19,18 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,344 | |
-| another error than expected, or other words | 612 and 500 | new expected results with the switch; read them for a worse message |
-| refused or not built | 264 and 34 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
-| accepted, where today's refuses | 185 | known.txt has the reason of each; the one "to repair" is open |
-| wrong | 84 | all in known.txt; the spec sides with the new core in each |
+| right | 13,356 | |
+| another error than expected, or other words | 609 and 498 | new expected results with the switch; read them for a worse message |
+| refused or not built | 254 and 34 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
+| accepted, where today's refuses | 191 | known.txt has the reason of each; the one "to repair" is open |
+| wrong | 83 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message.
 
 **Not built**, by what each needs (`tests/cases/`, or the file named):
 
-- `typeof` of the value being defined, whose type is the question itself: `functions.md` t11-2.5, `known/D18684`,
-  `known/D20805`
+- `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`
 - storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
   as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
   that has to tell a list from a `readonly` one (`known/D20830`,
@@ -48,8 +47,9 @@ Its numbers are measured on 2026-12-27.
   `generics/generic-fn-value-fits-other-typaram-binding.vl`, `generics/type-parameter-slot-reached-*`), and what a test showed
   of a part, after a write (`maps/narrowed-map-arm-reread-through-index-path.vl`,
   `unions/narrowed-element-array-copy-refused.vl`, `soundness/list-element-narrowing-field-reads-run.vl`)
-- single ones: a type member with its own `toString` in a string (`known/D19786`), a record that keeps its
-  literal's type in a map (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
+- single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
+  `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
+  (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
   (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), null in a nominal type
   (`types/alias-over-nullable-null-test.vl`), and a list in a record that nothing was put in, handed to a type parameter
   (`known/D18432`)
@@ -111,7 +111,7 @@ Any other case that expects a mistake and that the new core runs is right by the
   (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
   (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a)
 
-**Documented examples.** 845 are right. 51 have an error in other words: their comments change with the switch, because
+**Documented examples.** 856 are right. 54 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
