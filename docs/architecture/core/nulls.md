@@ -186,10 +186,21 @@ from `saidOf`; an entry of a map may be missing, so its type has null), and wher
 from such a read takes the join: `let y = p.f` is an `i32 | string` too, and refuses a later `y = null`. A call, a store of more than one
 statement, and a write to a place above the part put nothing that a row names, so they end the fact. A loop begins each
 fact anew as what is left of it (`takenInto`), so a turn that ends that ends it for every turn. A member of the fact's type that a test looked
-inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
+inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write to `f`, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
 steps are its place's (`Fact.hops`), and the written name must be the place's own and on its way once (`isPlaceOf`): with `p.next.next`, or a
 test that looked at a field of that name inside, a write of `next` may be one above or below the field.
+
+What a test of a whole record showed (`a is B`) stands past a write to a field that the test looked at where the
+value put passes the test there: past `b.x = 4`, an `a` that is a `{ x: i32 }` still is one, and past `b.x = "s"` it
+has its declared type (`passedSince`, by `looked.vl:stillPasses`). An operand that a later one writes to is asked the
+same (`stillKnown`). A write that puts what a place can't hold went elsewhere: a string put into some list says
+nothing of an entry of a `Map<i32, f64>`. `fits.vl:cantHold` says so of values without parts, by their kinds alone and
+with all numbers as one kind. It is asked of the type that the record, list or map around the place says, never of what
+a test showed of either, since a write through another name goes by the first (`saidOf`).
+
+A write into a field takes what the record's own type says of it (`records.vl:writeField`), and only the read of
+a compound write takes what a test showed of the record ([N1.2](../../spec/narrowing.md#n1-2)).
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -270,8 +281,12 @@ print, or their refusal.
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
-  `{ a: { f: 4 } }`. A store of what the tested list or map can't hold ends the fact, though it went to another: past
-  `xs[0] = "s"` on an `(f64 | string)[]`, `m[0]` of a `Map<i32, f64>` may be null again.
+  `{ a: { f: 4 } }`. A write of a record, a list or a function ends what is known at its name everywhere, though the place of another
+  type can't hold it.
+- A write of a literal into a field that a test showed as that literal ends what is known of the record: a row says
+  the literal's type.
+- A store into an element of a list, or an entry of a map, that a test showed as less takes no number but one of the test's
+  type (`xs[0] = 5` where `xs is string[]`, of an `(i32 | string)[]`), and any store there ends what the test showed.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
   an unknown function that does write the part. Inside a function made under a test, the
