@@ -1,0 +1,251 @@
+// Results that hold themselves: a function with no written result type that puts what its own call gives
+// into a new record, as in `{ n, next: chain(n - 1) }`, or two that put in what the other gives. Each round of
+// their walks would wrap the results of the rounds before. Where a record holds one of its own kind out of those,
+// the kind becomes a type that holds itself, and the next round finds whether the body fits it.
+
+import { includes, some } from "std:array"
+import { join, startsWith } from "std:str"
+import { aliasOf, heldAt, slotType } from "./types"
+import { NEVER, Types, intText, node, setBody, sortOf, typeAt } from "./table"
+import {
+  literalBase,
+  membersOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  structure,
+  unionOf,
+} from "./shapes"
+
+// `to` has the name of the kind that each record of the rounds before belongs to, by shape, and `knots` one
+// for each other recursive type that such a record is in. `closed` says that every name has its body, and `done`
+// has what each type became, as one can be in many places.
+type Tie = {
+  ts: Types,
+  to: Map<i32, i32>,
+  knots: Map<i32, i32>,
+  closed: boolean,
+  done: Map<i32, i32>,
+}
+
+// What the rounds found one function of a ring to give: `now`, and `was`, each before that.
+export type Found = { now: i32, was: i32[] }
+
+// How often the results of `ring` have changed.
+export function roundsIn(ring: Found[]): i32 {
+  let n = 0
+  for f in ring { n += f.was.length }
+  return n
+}
+
+// `ring[0].now`, the result that a round found, with each record in it that wraps one of its own kind out of the
+// rounds before as a type that holds itself. The others of `ring` are the functions that go in rounds with it,
+// whose records are kinds of their own: each takes the place of its own earlier ones. The same type where there is none.
+export function tied(ts: Types, ring: Found[]): i32 {
+  const kinds: Map<string, Kind> = Map()
+  for f, at in ring {
+    for h in f.was {
+      for of in shapeMembers(ts, h) {
+        // A field holds what the record itself is, and not what its place says of it.
+        const m = shapeOf(ts, slotType(ts, of))
+        const k = kindOf(ts, m)
+        if k != "" { kindAt(kinds, at, k).was.push(m) }
+      }
+    }
+    for m in membersOf(ts, f.now) {
+      const k = kindOf(ts, m)
+      if k != "" && !isNamed(ts, m) { kindAt(kinds, at, k).now.push(m) }
+    }
+  }
+  const x: Tie = { ts, to: Map(), knots: Map(), closed: false, done: Map() }
+  const names: Map<string, i32> = Map()
+  for key, k in kinds {
+    if !k.now.some((m) => isAround(ts, m, k.was)) { continue }
+    const name = fresh(ts)
+    names[key] = name
+    // Two functions may give the same: the first has it.
+    for p in k.was { x.to[p] = x.to[p] ?? name }
+  }
+  const t = ring[0].now
+  if names.length == 0 { return t }
+  for key, name in names {
+    const k = kinds[key]
+    if k != null {
+      setBody(ts, name, choice(ts, k.now.map((m) => partsPut(x, m))))
+    }
+  }
+  // The bodies are whole now, so what is left is told by its content and not by a name of this round.
+  const whole: Tie = { ts, to: x.to, knots: x.knots, closed: true, done: Map() }
+  const all = unionOf(ts, membersOf(ts, t).map((m) => partsPut(whole, m)))
+  return if same(ts, all, t) { t } else { all }
+}
+
+// The records of one kind that a function gives, and those that it gave in the rounds before.
+type Kind = { now: i32[], was: i32[] }
+
+function kindAt(kinds: Map<string, Kind>, at: i32, kind: string): Kind {
+  const key = intText(at) + " " + kind
+  const k: Kind = kinds[key] ?? { now: [], was: [] }
+  kinds[key] = k
+  return k
+}
+
+// A name that no other type has.
+function fresh(ts: Types): i32 {
+  return aliasOf(ts, "tied " + intText(ts.nodes.length), [])
+}
+
+function choice(ts: Types, ms: i32[]): i32 {
+  return if ms.length == 1 { ms[0] } else { node(ts, "union", "", [], [], ms) }
+}
+
+// What tells record `m` from the other records of a result: its fields and the literals that some are
+// limited to. "" for what is no plain record.
+function kindOf(ts: Types, m: i32): string {
+  const n = typeAt(ts, structure(ts, m))
+  if n.form == "held" || n.form == "seen" || n.form == "proved" {
+    return kindOf(ts, n.kids[0])
+  }
+  if n.form != "record" || n.name != "" { return "" }
+  const out: string[] = []
+  for name, i in n.names {
+    out.push(
+      (if n.marks[i] { "readonly " } else { "" }) + name + tagOf(ts, n.kids[i]),
+    )
+  }
+  return out.join(" ") + " "
+}
+
+// The literals that a field of type `t` is limited to, or null beside them, as text.
+function tagOf(ts: Types, t: i32): string {
+  const ms = shapeMembers(ts, t)
+  const isWord = (m: i32) => literalBase(ts, m) != m
+  if !ms.some(isWord) || ms.some((m) => typeAt(ts, m).kids.length > 0) {
+    return ""
+  }
+  return ":" + ms.map((m) => intText(m)).join("|")
+}
+
+// Whether a part of record `m` has one of the shapes `of` in it.
+function isAround(ts: Types, m: i32, of: i32[]): boolean {
+  return typeAt(ts, structure(ts, slotType(ts, m))).kids.some(
+    (p) => holds(ts, p, of, Set()),
+  )
+}
+
+// Whether `t` is a name that the program or an open part gives a type. It stays what it is.
+function isNamed(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, t)
+  return n.form == "new"
+    || n.form == "alias"
+    && (n.name.includes("#") || startsWith(n.name, "open "))
+}
+
+// Whether `t` stands for its body: a recursive type, or what a join made of several.
+function isShort(ts: Types, t: i32): boolean {
+  const sort = sortOf(ts, t)
+  return sort == "knot" || sort == "alias"
+}
+
+// Whether one of the shapes `of` is in `t`, looking into no name.
+function holds(ts: Types, t: i32, of: i32[], seen: Set<i32>): boolean {
+  if t < 0 || isNamed(ts, t) || seen.has(t) { return false }
+  if of.includes(shapeOf(ts, t)) { return true }
+  seen.add(t)
+  if isShort(ts, t) { return holds(ts, ts.bodies[t], of, seen) }
+  return typeAt(ts, t).kids.some((k) => holds(ts, k, of, seen))
+}
+
+// Whether a member of `t` is in `p` or has a member of it inside.
+export function touches(ts: Types, t: i32, p: i32): boolean {
+  const all = shapeMembers(ts, p)
+  return shapeMembers(ts, t).some(
+    (m) => holds(ts, shapeOf(ts, p), [m], Set())
+      || all.some((q) => holds(ts, m, [q], Set())),
+  )
+}
+
+// `t` with the name of its kind in the place of each record that has one.
+function put(x: Tie, t: i32): i32 {
+  const now = x.done[t] ?? putNow(x, t)
+  x.done[t] = now
+  return now
+}
+
+function putNow(x: Tie, t: i32): i32 {
+  if t < 0 || isNamed(x.ts, t) { return t }
+  const name = x.to[shapeOf(x.ts, t)]
+  if name != null { return asClosed(x, name) }
+  if !isShort(x.ts, t) { return partsPut(x, t) }
+  const had = x.knots[t]
+  if had != null { return asClosed(x, had) }
+  const past: i32[] = []
+  for s, _name in x.to { past.push(s) }
+  if !holds(x.ts, t, past, Set()) { return t }
+  const self = fresh(x.ts)
+  x.knots[t] = self
+  // Its own name has no shape before it has a body.
+  const open: Tie = if x.closed { { ts: x.ts, to: x.to, knots: x.knots, closed: false, done: Map() } } else { x }
+  setBody(x.ts, self, partsPut(open, x.ts.bodies[t]))
+  return asClosed(x, self)
+}
+
+function asClosed(x: Tie, name: i32): i32 {
+  return if x.closed { shapeOf(x.ts, name) } else { name }
+}
+
+// `t` with `put` of each of its parts.
+function partsPut(x: Tie, t: i32): i32 {
+  const n = typeAt(x.ts, t)
+  if isNamed(x.ts, t) { return t }
+  if isShort(x.ts, t) { return partsPut(x, x.ts.bodies[t]) }
+  if n.kids.length == 0 { return t }
+  // What a place says of a value is for the next round to find.
+  if n.form == "held" || n.form == "seen" || n.form == "proved" {
+    const own = partsPut(x, n.kids[0])
+    return if !x.closed { own } else if own == n.kids[0] { t } else if n.form == "held" { heldAt(x.ts, own) } else { own }
+  }
+  const kids = n.kids.map((k) => put(x, k))
+  if !kids.some((k) => !n.kids.includes(k)) { return t }
+  return if n.form == "union" && x.closed { unionOf(x.ts, kids) } else { node(x.ts, n.form, n.name, n.names, n.marks, kids) }
+}
+
+// Whether each of the last rounds put the result of the one before into a new list, map or function: no record is
+// between them that could close over itself. `was` are the results so far, and `t` the next.
+export function neverCloses(ts: Types, t: i32, was: i32[]): boolean {
+  const n = was.length
+  return n > 1
+    && was[n - 2] != NEVER
+    && isBare(ts, t, shapeOf(ts, was[n - 1]))
+    && isBare(ts, was[n - 1], shapeOf(ts, was[n - 2]))
+}
+
+// Whether a part of `t` has the shape `of`, with no record around it.
+function isBare(ts: Types, t: i32, of: i32): boolean {
+  if t < 0 || isShort(ts, shapeOf(ts, t)) { return false }
+  const n = typeAt(ts, shapeOf(ts, t))
+  return n.form != "record"
+    && n.kids.some(
+    (k) => k >= 0 && (shapeOf(ts, k) == of || isBare(ts, k, of)),
+  )
+}
+
+// How many rounds may each find `t` with a level more than the round before. A part that moves on by a field
+// or a tag in each round comes to rest once it has been through all of them.
+export function levelsOf(ts: Types, t: i32): i32 {
+  const words: Set<string> = Set()
+  addWords(ts, t, words, Set())
+  return 4 + words.length
+}
+
+function addWords(ts: Types, t: i32, words: Set<string>, seen: Set<i32>) {
+  if t < 0 || seen.has(t) { return }
+  seen.add(t)
+  const n = typeAt(ts, t)
+  if n.form == "record" {
+    for name in n.names { words.add(name) }
+  } else if n.form == "strLit" || n.form == "intLit" || n.form == "boolLit" {
+    words.add("=" + n.name)
+  }
+  for k in n.kids { addWords(ts, k, words, seen) }
+}
