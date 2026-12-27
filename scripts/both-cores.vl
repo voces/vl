@@ -16,8 +16,8 @@
 //   --whole           compile the whole compiler too, which takes minutes
 //   --check           exit 1 when a program of right.txt isn't right, or one that known.txt
 //                     doesn't name is wrong, accepted, invalid, crashing or endless, or when
-//                     `vl check` refuses a program that is right, or the editor's answers
-//                     (tests/node/lsp_core.ts) are wrong
+//                     `vl check` refuses a program that is right, or a test of
+//                     tests/node fails on the new core
 //   --records         only build a program again and again from what the build before left in the cache
 //                     folder (`scripts/lib/core-records.vl`), as --check does as well
 //   --repeats         only compile the programs that show work done again, within a build and after an edit
@@ -160,17 +160,33 @@ function shardOf(text: string): Shard {
   return { at, of }
 }
 
-// What fails of the editor's questions to the core of compiler `wasm`.
-function editorFails(wasm: string): string[] {
+// What fails of tests/node, the editor's tests above all, on the new core of compiler `wasm`. The test of the
+// stack margin measures the machine, so it stays with the run on today's core.
+function nodeFails(wasm: string): string[] {
+  // Some of them use npm's packages, which not every checkout has.
+  const npm = spawn("sh", ["-c", "[ -d node_modules ] || npm ci 2>&1"])
+  if npm.code != 0 {
+    return [
+      "tests/node can't run on the new core, `npm ci` failed:\n\{npm.out}",
+    ]
+  }
   const r = spawn(
     "sh",
     [
       "-c",
-      "VL_TOOLING_COMPILER=\{wasm} node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-reporter=tap tests/node/lsp_core.ts 2>&1",
+      "w=$(realpath \{wasm}); SELFHOST_NATIVE_ALIGN=1 VL_CORE=new VL_HARNESS_COMPILER=$w VL_TOOLING_COMPILER=$w node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-concurrency=2 --test-skip-pattern='keeps its stack margin' --test-reporter=tap tests/node/*.ts 2>&1",
     ],
   )
   if r.code == 0 { return [] }
-  return ["tests/node/lsp_core.ts fails:\n\{r.out}"]
+  // Each failing test with what it says; one marked as a gap fails nothing.
+  const said: string[] = []
+  let failing = false
+  for l in r.out.split("\n") {
+    const isTest = l.includes("ok ") && l.includes(" - ")
+    if isTest { failing = l.includes("not ok") && !l.includes("# TODO") }
+    if failing && (isTest || l.includes("error: ")) { said.push(l) }
+  }
+  return ["tests/node fails on the new core:\n\{said.join("\n")}"]
 }
 
 const ALL = "every file"
@@ -928,7 +944,7 @@ function main(argv: string[]) {
       took("records")
       for b in repeats(wasm) { bad.push(b) }
       took("repeats")
-      for b in editorFails(wasm) { bad.push(b) }
+      for b in nodeFails(wasm) { bad.push(b) }
       for b in stdTableDiffers(wasm, today) { bad.push(b) }
       took("editor and std's table")
     }

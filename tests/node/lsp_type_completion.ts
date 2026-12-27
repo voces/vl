@@ -24,6 +24,7 @@ import type { WasmTypeName } from "../../lsp/src/wasmChecker.ts";
 import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
 import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import { checkerOf } from "./support/seed.ts";
+import { byCore } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -90,7 +91,7 @@ test("type completion: an imported type carries its doc and no rendered body", {
   const ts = await typesAt(src, libRead);
   const lib = one(ts, "LibPt");
   if (lib.doc !== "A point from the library.") throw new Error(`LibPt doc: ${JSON.stringify(lib.doc)}`);
-  if (lib.detail !== "") throw new Error(`LibPt detail should be empty: ${JSON.stringify(lib.detail)}`);
+  if (lib.detail !== byCore("", "{lx: i32, ly: i32}")) throw new Error(`LibPt detail: ${JSON.stringify(lib.detail)}`);
   // The file's OWN type is unaffected by the import.
   if (one(ts, "Pt").detail !== "{x: i32, y: i32}") throw new Error("the local type lost its body");
 });

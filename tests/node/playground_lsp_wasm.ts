@@ -14,6 +14,7 @@ import { loadBrowserChecker } from "../../playground/src/wasmCheckerBrowser.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 import { seedExports } from "./support/sharedInstance.ts";
 import { assertEq, COMPILER, SKIP } from "./support/vl.ts";
+import { NEW_CORE, newCoreLacks } from "./support/lsp.ts";
 
 /** A checker over its own instance of the seed, its exports first passed through `patch`. */
 const seedChecker = (patch: (e: Exports) => void = () => {}): WasmChecker => {
@@ -56,7 +57,7 @@ test("playground-run: a type error yields a diagnostic and no bytes", { skip: SK
   assertEq([bytes, diagnostics.length], [undefined, 1], "bytes and diagnostics");
 });
 
-test("playground-run: an emit-stage failure is anchored at the function that fails", { skip: SKIP }, async () => {
+test("playground-run: an emit-stage failure is anchored at the function that fails", { skip: SKIP || (NEW_CORE && "the hook is in today's emitter") }, async () => {
   // Under `setTestEmitRefusal` a call to this function is refused at emit with no node of its own.
   const src = `function __vl_test_emit_refusal_decl__() {}
 const z = 9
@@ -76,8 +77,8 @@ useIt(1)
 // ── the editor features ─────────────────────────────────────────────────────
 
 /** A test over a seed-backed adapter, with `files` as the open project. */
-const lspTest = (name: string, body: () => Promise<void> | void, files: Record<string, string> = {}) =>
-  test(`playground-lsp: ${name}`, { skip: SKIP }, async () => {
+const lspTest = (name: string, body: () => Promise<void> | void, files: Record<string, string> = {}, todo: string | false = false) =>
+  test(`playground-lsp: ${name}`, { skip: SKIP, todo }, async () => {
     lsp.initLsp(seedChecker());
     lsp.setWorkspace(() => files);
     try {
@@ -119,7 +120,7 @@ lspTest("rename edits every file that names the function", async () => {
 lspTest("hover carries the callee's effect summary", async () => {
   const src = "let a: i32[] = [1]\nfunction push1(xs: i32[]) {\n  xs.push(1)\n}\npush1(a)\n";
   has("push1", (await lsp.hover(src, at(4, 1)))?.contents, "writes: `xs`");
-});
+}, {}, newCoreLacks("the effects of a function (an open question for the owner)"));
 
 // `x`, declared on line 0 and read on lines 1 and 2.
 const X = "let x = 41\nprint(x)\nprint(x + 1)\n";

@@ -7,6 +7,7 @@
 // with JS `indexOf`, which counts UTF-16 units — the protocol's own unit.
 
 import { test } from "node:test";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { columnMap } from "../../lsp/src/utf16Columns.ts";
@@ -107,7 +108,7 @@ test("utf16 columns: semantic identifier and member tokens", { skip: ignore }, a
 });
 
 test("utf16 columns: cursor queries reach the seed as bytes", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, log)!;
+  const checker = probing(loadWasmChecker(SEED, log)!);
   for (const p of PREFIXES) {
     const line = `const s = "${p}"; const n: i32 = 1; print(f(n, n))`;
     const src = `function f(a: i32, b: i32): i32 { return a + b }\n${line}\nprint(s)\n`;

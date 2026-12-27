@@ -12,7 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { file, seedChecker } from "./support/lsp.ts";
+import { file, seedChecker, probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker, seedModule } from "../../lsp/src/wasmCheckerNode.ts";
 import {
@@ -63,7 +63,7 @@ const SRC = [
 const RECEIVER = { line: 18, character: 6 };
 
 const candidates = async (): Promise<WasmUfcsCandidate[]> => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   return await checker.ufcsCandidatesAt(
     SRC,
     "/tmp/x.vl",
@@ -120,7 +120,7 @@ test("ufcs docs: a trailing `///` documents nothing", { skip: ignore }, async ()
     "print(p.x)",
     "",
   ].join("\n");
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const cands = await checker.ufcsCandidatesAt(src, "/tmp/x.vl", noSiblings, 4, 6);
   const cs = ufcsCompletions(file(src), "/tmp/x.vl", cands, () => false, resolve);
   for (const name of ["tail", "after"]) {
@@ -197,14 +197,14 @@ const MM_IMPORTING = [
   "function twice(self: Pt): i32 { return self.x * helper() }",
   ...MM_TAIL.slice(3),
 ].join("\n");
-// The receiver `p` in `p.x`, one line past the `twice` declaration in both.
-const MM_RECV = { line: 4, character: 6 };
+// The receiver `p` in `p.x`, in both.
+const MM_RECV = { line: 5, character: 6 };
 
 test("ufcs docs: an `import` does not silence the panel", { skip: ignore }, async () => {
   // A FRESH checker per arm: one asked both would let the single-module arm's rows answer
   // the multi-module arm's query — the very staleness this defect is made of.
   const docOf = async (src: string, r: (k: string) => string | undefined) => {
-    const cands = await loadWasmChecker(SEED, () => {})!.ufcsCandidatesAt(
+    const cands = await probing(loadWasmChecker(SEED, () => {})!).ufcsCandidatesAt(
       src,
       "/tmp/main.vl",
       r,

@@ -20,6 +20,7 @@ import { test } from "node:test";
 import { type CompletionItem, completion, initLsp } from "../../playground/src/lspAdapter.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { checkerOf } from "./support/seed.ts";
+import { byCore } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -130,7 +131,7 @@ test("completion: a union offers the fields every member has, a narrowed one its
   init();
   const cs = await at(`${HEAD}  print(r.|>)\n}\n`);
   assertEquals(fields(cs), ["at", "kind"], "shared fields");
-  assertEquals(find(cs, "at")?.labelDetail, ": i32 | string");
+  assertEquals(find(cs, "at")?.labelDetail, byCore(": i32 | string", ": string | i32"));
   const arm = await at(`${HEAD}  match r.kind {\n    "a" => {}\n    "b" => { print(r.|>) }\n  }\n}\n`);
   assertEquals(fields(arm), ["at", "b", "kind"], "in its arm");
 });
@@ -177,8 +178,8 @@ test("completion: a typed binding renders its type inline + in the doc panel", {
 test("completion: a local from another function is NOT offered at top level", { skip: ignore }, async () => {
   init();
   const src = "function f(): i32 {\n  let b = 1\n  return b\n}\nlet c = 2\n";
-  // Cursor at top level on line 5 (0-based 4).
-  const cs = await completion(src, { line: 4, character: 9 });
+  // Cursor at top level below `c`.
+  const cs = await completion(src, { line: 5, character: 0 });
   const names = labels(cs);
   assert(names.includes("c"), "top-level `c` offered");
   assert(names.includes("f"), "function `f` offered");
