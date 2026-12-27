@@ -38,8 +38,10 @@ function that goes from one function type to another stands at the second as a c
 follows what `routes.vl:arrivals` makes the branches of the call from. A type that the walk before called nothing through
 counts as a write of anything. In that walk a call through a type ends a
 fact where one of its names is a step of the fact (`nulls.vl:callEnds`), and the mistake that is left there is the
-program's. A walk that keeps more facts may make other instances, so its own answer is compared with what it was told
-(`covers`): the program is built from a walk that found nothing more, and else is walked once more with both.
+program's. A walk that keeps more facts may make other instances, so what it found is compared with what it was told
+(`covers`): the answer, right or refused, is that of a walk that found nothing more, and else the program is walked once
+more. The third walk is told what the second found, without the functions that only the first one made; each later one
+is told both.
 
 A walk after the first takes nothing from the build before and leaves nothing for the next, which begins with the first
 walk again. So the bytes and the refusals are those of a build from nothing.
@@ -100,8 +102,12 @@ between a test and a read.
 ## Gaps
 
 - A program that is right in its first walk keeps the types of that walk, where a read after a call through a function type
-  has the declared type of its part. What takes its type from such a read (`const t = p.v`, the arm of a `match T`) is of
-  that type, and of the tested one where something else in the program asks for a second walk.
+  has the declared type of its part. Another function, or a mistake elsewhere, can ask for a second walk, in which that
+  read has the tested type. So what takes its type from the read (`const t = p.v`, the arm of a `match T`, a list made
+  of it) can have another type, two functions that are each right can be refused in one program, and a mistake can
+  bring others with it.
+- One broken trust ends all trust: a test that looked at fields then ends at each call that writes such a name, also where
+  what is written fits.
 - A function that an importer hands to an exported function, which stores it, counts as one of the program's own. So
   whether a module's read after a call through that type is right can depend on who imports the module
   ([N5.1a](../../spec/narrowing.md#n5-1a)).
