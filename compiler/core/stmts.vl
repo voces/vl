@@ -141,20 +141,35 @@ import { deliver } from "./deliver"
 import {
   armType,
   assigned,
+  begins,
   condition,
   expr,
   isWords,
+  namesGeneric,
   notOne,
   takesConstant,
+  typeBegun,
   wordsAmong,
 } from "./exprs"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
 import { namesOne } from "./annotations"
 import { isAssigned } from "./free_names"
-import { bringAround, localFunction, uses, writtenHere } from "./functions"
+import {
+  bringAround,
+  localFunction,
+  uses,
+  usesTyped,
+  writtenHere,
+} from "./functions"
 import { walkAlone } from "./uncalled"
-import { bindTypes, meetsResult, unbounded } from "./generics"
+import {
+  bindTypes,
+  declaredAt,
+  elementAt,
+  meetsResult,
+  unbounded,
+} from "./generics"
 import { AskedName, AskedPart, Fault, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
 import { levelsOf, neverCloses, roundsIn, tied } from "./self_held"
@@ -256,6 +271,7 @@ import {
   hearName,
   heard,
   heldAs,
+  heldBy,
   isFunction,
   isGone,
   isNum,
@@ -574,6 +590,7 @@ export function statement(w: Walk, node: i32) {
       }
       writtenHere(w, bindingOf(w, n.fnName))
       declares(w, node)
+      usesTyped(w, node)
       if w.top && w.depth == 0 && getDeclPropOf(n.fnName) != "" {
         getterDeclared(w, n, node)
         return
@@ -616,11 +633,21 @@ export function statement(w: Walk, node: i32) {
       if w.live
         && w.faults.length == faults
         && (m != null || v.ty != VOID && !isGone(v.ty))
-        && readsCall(bare(node)) {
+        && readsCall(bare(node))
+        && !namesUnknown(w, node) {
         w.drops.push({ node, from, to: w.b.code.stmts.length, vars })
       }
     }
   }
+}
+
+// Whether `node` names a variable of which a caller chooses the type or a part of it. What runs then isn't known, so
+// nothing is said of what it does.
+function namesUnknown(w: Walk, node: i32): boolean {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  return b != null && hasPart(w.ts, b.ty, [UNKNOWN])
+    || nodeChildren(node).some((k) => k >= 0 && namesUnknown(w, k))
 }
 
 function bind(w: Walk, b: Binding) {
@@ -677,6 +704,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     const had = bindingOf(w, n.letName)
     const b = if had != null && had.node == node { had } else { localFunction(w, n.letName, lambdaOf(w, n)) }
     declares(w, lambdaOf(w, n))
+    usesTyped(w, lambdaOf(w, n))
     b.node = node
     b.ahead = false
     // Nothing calls a function that nothing reaches.
@@ -687,6 +715,25 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   let written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
+  if n.letInit < 0 && n.letType < 0 {
+    // The first store makes a `let` (`exprs.vl:firstStore`). Until then nothing reads its slot.
+    const b = binding(n.letName, node, NEVER, local(w.b, I32), fixed, -1)
+    b.bare = !fixed
+    bind(w, b)
+    if isLeft(w, n) {
+      fault(w, node, { q: "no type", name: n.letName })
+      return
+    }
+    w.unset = w.unset.concat([b.slot])
+    if common {
+      unbuilt(
+        w,
+        node,
+        "a variable with no type and no value that a function inside this one shares, and that may be assigned after that — write its type",
+      )
+    }
+    return
+  }
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0"), false) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
@@ -708,10 +755,6 @@ function declare(w: Walk, n: LetDecl, node: i32) {
       const b = commonDeclared(w, n, node, zero, written)
       bind(w, b)
       w.unset = w.unset.concat([b.slot])
-      return
-    }
-    if written < 0 {
-      declareUntyped(w, n, node, common)
       return
     }
     // It takes any value that a slot of its type takes: none is there yet to say which.
@@ -790,8 +833,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     beginsWith(w, b, v, n.letInit, since)
     return
   }
-  const born = written < 0 && tree != null && !isRun(tree)
-  const ty = if w.i.raised.has(factAt(w, node)) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[factAt(w, node)] ?? v.ty } else { v.ty }
+  const ty = if written < 0 { typeBegun(w, node, v) } else if w.i.raised.has(factAt(w, node)) { heldBy(w, raisedTo(w, node), v.ty) } else if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written }
   if written >= 0 { asked(w, v, ty) }
   if self != null {
     holdsItself(w, self, v, ty, n.letInit)
@@ -809,66 +851,28 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   w.b.node = node
   const slot = local(w.b, ty)
   assign(w.b, slot, held)
-  const b = binding(
-    n.letName,
-    node,
-    ty,
-    slot,
-    fixed,
-    if born { factAt(w, node) } else { -1 },
-  )
+  const b = binding(n.letName, node, ty, slot, fixed, -1)
   b.written = written >= 0
+  if fixed && written < 0 { b.declared = declaredAt(w, n.letInit) }
   if written < 0 {
     gotAlone(w, node, v, ty)
-    b.open = v.open
-    const r = v.read
-    b.from = if r == null { -1 } else { r.from }
-    b.brought = if r == null { -1 } else { r.brought }
-    b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
-    b.begins = v.ty
+    begins(w, b, v, n.letInit)
     if stands >= 0 {
       b.generic = false
       b.hole = hole
       b.stands = stands
     }
-    const m = v.made
-    if m != null { b.made = namedMade(w.ts, m) }
     if fixed { b.words = v.words }
-    b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
   }
   bind(w, b)
   if shown >= 0 { beginsAs(w, b, shown) }
   beginsWith(w, b, v, n.letInit, since)
 }
 
-// Declares the variable of `n`, which has neither a type nor a value: what is assigned to it gives it one (S2.3). `shared`
-// says that functions share it.
-function declareUntyped(w: Walk, n: LetDecl, node: i32, shared: boolean) {
+// Whether nothing assigns to the variable of `n`, which has neither a type nor a value (S2.3).
+function isLeft(w: Walk, n: LetDecl): boolean {
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
-  const isLeft = n.letKw == "const" || !isAssigned(w, root, n.letName)
-  if isLeft {
-    fault(w, node, { q: "no type", name: n.letName })
-  } else if shared {
-    unbuilt(
-      w,
-      node,
-      "a variable with no type and no value that functions share",
-    )
-  }
-  if w.top && w.depth == 0 && shared { return }
-  const ty = raisedTo(w, node)
-  const b = binding(
-    n.letName,
-    node,
-    ty ?? NEVER,
-    local(w.b, ty ?? BOOL),
-    isLeft,
-    -1,
-  )
-  b.untyped = true
-  bind(w, b)
-  if isLeft || shared { return }
-  w.unset = w.unset.concat([b.slot])
+  return n.letKw == "const" || !isAssigned(w, root, n.letName)
 }
 
 // The variable that `n` declares, where the literal that it begins with holds functions that use it, else null.
@@ -937,27 +941,6 @@ function commonDeclared(
   return b
 }
 
-// The type of a variable that writes gave type `raised`, or none, and that begins with a value of type
-// `first`. A function that it begins with may be another than in the round that raised it.
-function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
-  if raised == null { return first }
-  if functionsIn(w.ts, raised).length == 0
-    || functionsIn(w.ts, first).length == 0 {
-    return raised
-  }
-  return oneOf(w.ts, raised, ownOf(w.ts, first))
-}
-
-// Whether expression `node` names the same function at every call of the one around it: which one a
-// parameter holds is its caller's own.
-function namesGeneric(w: Walk, node: i32): boolean {
-  if lambdaAt(node) >= 0 { return true }
-  const n = nodeAt(bare(node))
-  if !(n is Ident) { return false }
-  const b = bindingOf(w, n.identName)
-  return b == null || b.func != null || b.generic
-}
-
 // Refuses what something puts in a list, map or record of `i` where a call left the type out, which is `never` (T9.6).
 function refusePuts(w: Walk, i: Instance) {
   for p in putsHere(i) {
@@ -972,7 +955,9 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
     // The host gives its own a value before the program starts.
     if w.m.hostVars.has(node) { return }
     event(w, "declare", b.cell, node)
-    if n.letType < 0 { declareUntyped(w, n, node, true) }
+    if n.letType < 0 && (b.ty == NEVER || isLeft(w, n)) {
+      fault(w, node, { q: "no type", name: n.letName })
+    }
     w.unset = w.unset.concat([b.slot])
     mayBuild(w, b)
     return
@@ -1015,7 +1000,15 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
 
 // The walk of a cell, which gives its variable the type of what it begins with.
 function cellBody(w: Walk, i: Instance, n: LetDecl) {
-  if !i.open || n.letInit < 0 { return }
+  if !i.open { return }
+  if n.letInit < 0 {
+    // One without a type is what the first store gave it, which said whether a literal did (`Instance.born`).
+    if n.letType < 0 {
+      i.result = i.raised[i.decl] ?? NEVER
+      i.born = i.born && isNum(i.result)
+    }
+    return
+  }
   const v = expr(w, n.letInit, i.raised[i.decl] ?? -1)
   if n.letType < 0 {
     asTyped(w, v, n.letInit)
@@ -1861,6 +1854,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     if e.ty != NEVER { assign(w.b, x, e.op) }
     const b = binding(n.fiVar, node, e.ty, x, false, -1)
     b.made = madeElement(w, v, e)
+    b.declared = elementAt(w, declaredAt(w, n.fiIter))
     b.open = e.open
     bindTurn(w, b, n.fiBody)
     if n.fiVar2 != "" {
