@@ -218,9 +218,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   refused where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
   the same box (`tests.vl:tellsViews`).
-- A cast turns each way of a choice between whole constants as it turns that constant alone
-  (`casts.vl:isWholeChoice`). A cast to `i64`, `f32` or `f64` of another choice that holds a radix constant's bits is
-  refused as not built (`joints.vl:holdsBits`).
+- A cast to `f32` or `f64` is refused where its operand is a choice that holds a radix constant's bits in an `i64`
+  (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
 - Several types of list that storage does not tell apart are not written into. An entry of several types of

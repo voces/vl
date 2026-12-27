@@ -4,17 +4,7 @@
 // A cast that picks a value for what it is, is in `picks.vl`.
 
 import { every, find, includes, some } from "std:array"
-import { startsWith } from "std:str"
-import {
-  AsExpr,
-  BinExpr,
-  Block,
-  Ident,
-  IfStmt,
-  MatchExpr,
-  NumLit,
-  Unary,
-} from "../ast"
+import { AsExpr } from "../ast"
 import { wrapFloatText } from "../refusal_text"
 import { OVar, Opnd, PrimOp, RNumIntr, SLet, ovOf, sIf } from "../ir"
 import {
@@ -38,7 +28,6 @@ import {
   castFrom,
   constAt,
   isPastF32,
-  isRun,
   radixAt,
   spelled,
   wholeFloat,
@@ -65,16 +54,15 @@ import {
   V128,
   VOID,
 } from "./table"
-import { nodeAt } from "./tree"
-import { answerOf, typeAt } from "./tops"
+import { typeAt } from "./tops"
 import { asTyped, eachWay } from "./unions"
 import {
   Value,
   Walk,
-  bare,
-  bindingOf,
+  besideFact,
   choice,
   constant,
+  factAt,
   fault,
   finds,
   isGone,
@@ -83,6 +71,7 @@ import {
   noValue,
   numberAt,
   plain,
+  raisedTo,
   unbuilt,
 } from "./values"
 
@@ -102,45 +91,10 @@ function numberOf(t: i32): Target | null {
   return if isNum(t) { { ty: t, bits } } else { null }
 }
 
-// Whether `node` chooses between whole number constants, written out or named by a `const`.
-function isWholeChoice(w: Walk, node: i32): boolean {
-  const n = nodeAt(bare(node))
-  return n is IfStmt
-    && n.ifElse >= 0
-    && isWhole(w, n.ifThen)
-    && isWhole(w, n.ifElse)
-    || n is MatchExpr && n.matchBodies.every((b) => isWhole(w, b))
-}
-
-function isWhole(w: Walk, node: i32): boolean {
-  const n = nodeAt(bare(node))
-  if n is Block {
-    return n.blkStmts.length > 0
-      && isWhole(w, n.blkStmts[n.blkStmts.length - 1])
-  }
-  if n is NumLit {
-    return startsWith(n.numText, "0x")
-      || ![".", "e", "E"].some((c) => n.numText.includes(c))
-  }
-  if n is Ident {
-    const b = bindingOf(w, n.identName)
-    const t = if b == null { answerOf(w, w.m, n.identName).known?.tree } else { b.tree }
-    return t != null && !t.float && !isRun(t)
-  }
-  if n is Unary { return n.unOp == "-" && isWhole(w, n.unArg) }
-  if n is BinExpr {
-    return ["+", "-", "*", "<<", "&", "|", "^"].includes(n.binOp)
-      && isWhole(w, n.binLeft)
-      && isWhole(w, n.binRight)
-  }
-  return isWholeChoice(w, node)
-}
-
 export function castOf(w: Walk, n: AsExpr, node: i32): Value {
-  const wide = targetOf(n.asTy)
-  // A choice between whole constants holds the number that each spells, as at a typed place.
-  const at = if wide != null && wide.bits != 8 && wide.ty != I32 && isWholeChoice(w, n.asObj) { if wide.bits == 64 { I64 } else { F64 } } else { -1 }
-  const v = w.run.expr(w, n.asObj, at)
+  // An earlier round found that the operand is a choice of radix constants which an `i32` holds by their bits.
+  const inWide = besideFact(factAt(w, node))
+  const v = w.run.expr(w, n.asObj, raisedTo(w, inWide) ?? -1)
   if v.ty == VOID {
     fault(w, n.asObj, { q: "novalue" })
     return noValue()
@@ -166,10 +120,16 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
     const base = baseIn(w.ts, v.ty)
     if isNum(base) { v.ty = base }
   }
-  if v.bits && (to == null || to.ty != I32) {
-    return unbuilt(w, node, "a cast of a choice between radix constants")
-  }
   const from = rootOf(w.ts, v.ty)
+  if v.bits && (to == null || to.ty != I32 && to.ty != from) {
+    // An `i64` holds each of them as the number that it spells (T2.3), from the next round on.
+    if to == null || from != I32 {
+      return unbuilt(w, node, "a cast of a choice between radix constants")
+    }
+    w.i.raised[inWide] = I64
+    w.again = true
+    return noValue()
+  }
   const counts = to != null && (isNum(from) || from == BOOL)
   if to != null && !counts {
     const all = numbersIn(w, v.ty)
