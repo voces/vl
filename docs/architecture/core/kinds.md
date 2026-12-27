@@ -7,8 +7,7 @@ built (T9.11, T9.12), and so are bounds that list types (T9.13). What is not is 
 
 **Invariant.** An instance has one type for each of its type parameters, so code that looks at one has one
 answer there. The walk of the instance writes the arm that is taken and leaves the others unread. A type argument for
-a bound that lists types is exactly one of them, and no variable or result whose type is not written keeps a function
-that chooses by a type still open.
+a bound that lists types is exactly one of them.
 
 ## Interface
 
@@ -19,7 +18,6 @@ that chooses by a type still open.
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
 | whether a bound is a list, also through other names | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `names.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
-| the functions kept with a type open, `Instance.keeps` | `compiler/core/open_values.vl:keepsOpen` | `open_values.vl:refuseOpen` |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
 ## How it works
@@ -44,15 +42,6 @@ So a missing arm, or an operator that one of the types lacks, is a mistake of th
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
 it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e).
 
-**A function that chooses by a type, as a value** needs that type from its place (T9.11g). The type of a value names
-the functions that it may be, so the type of a variable or a result says what it keeps, however the function got there.
-A walk notes those with a type open (`keepsOpen`), but for what the caller handed to the instance, since each call
-through a parameter says the types. A written function type says them too, and so does a function in the same place
-that is written with its types. A function declared inside another, or a lambda that a `const` names, is a
-declaration and no kept value. Once all is walked, `chooses` calls each at types nothing is known of
-(`stands.vl:standingAt`) and asks whether a choice that this reaches rests on one. So a function that only hands
-its type on counts, and one that calls such a function at a type of its own does not.
-
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
 **A walk over fields.** The body is walked once for each field of the type, in the order of their names, with the
@@ -70,7 +59,6 @@ write through a value of a type parameter that its function looks at is refused 
 
 - Two arms that disagree about which is taken: only `armFor` and `branchFor` choose.
 - A body that is right only for the types that calls happen to give: every listed type is walked.
-- A function whose code no type decides, kept by a holder or a way there that the check forgot: the type tells.
 - One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -85,5 +73,6 @@ refusal.
   gives is not found. The same holds for a mistake that takes three type parameters at certain types.
 - A record written out, `f({ x: 1 })` with `T: { x: i64 } | string`, has the type that it has alone, and does not take
   a listed one.
+- A function that chooses by a type is accepted as a value where nothing says that type (T9.11g).
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
