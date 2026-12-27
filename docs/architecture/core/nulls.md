@@ -39,8 +39,8 @@ end, and a right side that never comes back (`x != null || panic("x")`) leaves t
 Where a test needs both sides to have run (`if a && b`), its arm also knows what the right side
 knew at its end (`Walk.ranAt`). A
 loop counts its writes before its first turn (`forgetWritten`), since a later turn comes after
-them: a variable that it assigns counts as written, and a field that it writes as done. What its calls
-write is known once the loop is walked. Where that ends a fact that the turns were walked under
+them: a variable that it assigns counts as written. What it writes to fields and what its calls
+write is known once the loop is walked: a write that puts into a field a value of a type that the fact says already ends nothing (`gaveWithin`). Where a turn ends a fact that the turns were walked under
 (`turned`), the instance keeps the names, by loop (`Instance.turns`), and its body is walked again
 with them counted ahead. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards has no code (`rulesOut`). Where the
 types alone say so, the arm is not walked: an instance is walked at the types of its call, and

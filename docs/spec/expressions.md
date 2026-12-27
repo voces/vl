@@ -467,7 +467,7 @@ counts as true or false.
 
 ```vl
 const n = 1
-if n { print(1) } // refused: if-condition: expected boolean, got 1
+if n { print(1) } // refused: if-condition: expected boolean
 ```
 
 > Why: `!` means "not" for values, types and type tests alike, so there is no `not` keyword.
@@ -1481,7 +1481,7 @@ print(x.max(1.0)) // prints 1
 
 ```vl
 const x = 2.0
-print(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a free function of "std:math", not a method: call it as `sin(…)` with `import { sin } from "std:math"`
+print(x.sin()) // refused: not a method: call it as `sin(…)`
 ```
 
 **Booleans, maps and sets** have no std module of their own, so their std methods must be in scope.
@@ -1642,7 +1642,7 @@ its name. `x.f(…)` would then always use the field.
 
 ```vl
 type P = { x: i32 }
-function x(self: P): i32 { return 1 } // refused: `x` is already a field of `P`, so `p.x(…)` would never call this function — rename it
+function x(self: P): i32 { return 1 } // refused: `x` is already a field of … would never call this function — rename it
 ```
 
 It is allowed if some value without the field fits: if `self` is a type parameter, may be `null`, or
@@ -1742,7 +1742,7 @@ function g(): i32 {
 ```vl
 function g(k: i32) {
   if k < 10 { return k }
-  k * 2 // refused: `g` returns i32 through `return`, so this value would be discarded
+  k * 2 // refused: `g` returns i32 … write `return` before its last expression
 }
 print(g(1))
 ```
@@ -1754,7 +1754,7 @@ print(g(1))
 const ys = [1, 2]
 function cut(k: i32) {
   if k < 0 { return k }
-  if k > 5 { ys.pop() } // refused: `cut` returns i32 through `return`, so this value would be discarded
+  if k > 5 { ys.pop() } // refused: `cut` returns i32 … write `return` before its last expression
 }
 print(cut(7))
 ```
