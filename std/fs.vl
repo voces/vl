@@ -91,16 +91,55 @@ function lastErrno(): i32 {
 // means the file or directory really is empty.
 function emptyErrno(): i32 { return lastErrno() }
 
+// The most bytes one list holds.
+const MAX_LENGTH: i64 = 2147483647
+
 // Every entry point rejects an empty path before the syscall — the one policy
 // applied ahead of the host, so the answer is the same everywhere.
 function emptyPathMsg(op: string) { return "fs." + op + ": the path is empty" }
 
-// The whole file as bytes, or why not. This is the function that reads a PNG.
-// Whole-file only: the result is as large as the file.
-export function readFile(path: string): u8[] | IoError {
+// The file's bytes, or why not: all of them, or `length` from byte `offset` on (`null`: to the end).
+// The result is shorter near the end of the file, and empty at or past it or for a `length` of 0;
+// none of those is an error. A negative `offset` or `length` is `EINVAL`, and so are more than
+// 2147483647 bytes after an `offset` with no `length`.
+export function readFile(
+  path: string,
+  offset: i64 = 0,
+  length: i32 | null = null,
+): u8[] | IoError {
   if path.length == 0 { return { code: EINVAL, msg: emptyPathMsg("readFile") } }
-  const r = __fs_read__(encodeUtf8(path))
-  // Empty is both the floor's failure signal and a legitimately empty file.
+  if offset < 0 || (length ?? 0) < 0 {
+    return {
+      code: EINVAL,
+      msg: "fs.readFile " + path + ": a negative offset or length",
+    }
+  }
+  const name = encodeUtf8(path)
+  let r: u8[] = []
+  if length != null {
+    r = __fs_read_range__(name, offset, length)
+  } else if offset == 0 {
+    r = __fs_read__(name)
+  } else {
+    const size = __fs_size__(name)
+    if size - offset > MAX_LENGTH {
+      return {
+        code: EINVAL,
+        msg: "fs.readFile "
+          + path
+          + ": over 2147483647 bytes left, so pass a length",
+      }
+    }
+    if size > offset {
+      r = __fs_read_range__(name, offset, (size - offset) as! i32)
+    } else if size == 0 {
+      // What has no stored size, such as a file in `/proc`, answers 0 too: read it to find out.
+      r = __fs_read__(name)
+      r = if offset < r.length { r.slice(offset as! i32, r.length) } else { [] }
+    }
+  }
+  // Empty is the floor's failure signal, an empty file or window, and the end of the file alike;
+  // the errno is what separates the first from the others.
   if r.length == 0 {
     const e = emptyErrno()
     if e != 0 { return { code: e, msg: failed("readFile", path, e) } }
@@ -124,37 +163,9 @@ export function readTextFile(path: string): string | IoError {
   return text
 }
 
-// A window of the file as bytes, or why not. `offset` is a byte position from the
-// start of the file and `length` a count of BYTES, not elements. The result is
-// shorter than `length` near the end of the file, and empty at or past it or whenever
-// `length` is 0 — none of which is an error; a negative `offset` or `length` is `EINVAL`.
-export function readFileRange(
-  path: string,
-  offset: i64,
-  length: i32,
-): u8[] | IoError {
-  if path.length == 0 {
-    return { code: EINVAL, msg: emptyPathMsg("readFileRange") }
-  }
-  if offset < 0 || length < 0 {
-    return {
-      code: EINVAL,
-      msg: "fs.readFileRange " + path + ": a negative offset or length",
-    }
-  }
-  const r = __fs_read_range__(encodeUtf8(path), offset, length)
-  // Empty is the floor's failure signal, an empty window, and the end of the file
-  // alike; the errno is what separates the first from the other two.
-  if r.length == 0 {
-    const e = emptyErrno()
-    if e != 0 { return { code: e, msg: failed("readFileRange", path, e) } }
-  }
-  return r
-}
-
 // The file's size in bytes, or why not. Ask it before `readFile`, which allocates the
-// whole file, and to address a window near the END, which `readFileRange`'s
-// from-the-start offset cannot. A directory answers `EISDIR` rather than a size.
+// whole file, and to address a window near the END, since `readFile`'s `offset` counts
+// from the start. A directory answers `EISDIR` rather than a size.
 export function fileSize(path: string): i64 | IoError {
   if path.length == 0 { return { code: EINVAL, msg: emptyPathMsg("fileSize") } }
   const n = __fs_size__(encodeUtf8(path))

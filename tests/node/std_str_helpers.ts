@@ -56,7 +56,7 @@ const lit = (s: string) =>
   '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")
     .replace(/\r/g, "\\r").replace(/\v/g, "\\u{b}").replace(/\f/g, "\\u{c}") + '"';
 
-test("std:str: indexOfFrom and startsWithAt agree with indexOf(n, from) and startsWith(p, at)", { skip: !ENABLED }, () => {
+test("std:str: indexOfFrom and startsWith from an index agree with indexOf(n, from) and startsWith(p, at)", { skip: !ENABLED }, () => {
     const hay = "abcabcab";
     const needles = ["", "a", "b", "ab", "cab", "abcabcab", "abcabcabc", "x"];
     const froms = [-3, 0, 1, 2, 3, 6, 7, 8, 9];
@@ -65,7 +65,7 @@ test("std:str: indexOfFrom and startsWithAt agree with indexOf(n, from) and star
     for (const n of needles) {
       for (const f of froms) {
         rows.push(`print(toString(${lit(hay)}.indexOfFrom(${lit(n)}, ${f})))`);
-        rows.push(`print(toString(${lit(hay)}.startsWithAt(${lit(n)}, ${f})))`);
+        rows.push(`print(toString(${lit(hay)}.startsWith(${lit(n)}, at: ${f})))`);
         const js = hay.indexOf(n, Math.max(f, 0));
         // JS answers the length for an empty needle past the end; the VL search is -1 there.
         want.push(String(f > hay.length ? -1 : js));
@@ -73,7 +73,7 @@ test("std:str: indexOfFrom and startsWithAt agree with indexOf(n, from) and star
       }
     }
     const got = run(
-      `import { indexOfFrom, startsWithAt } from "std:str"\nimport { toString } from "std:fmt"\n${rows.join("\n")}\n`,
+      `import { indexOfFrom, startsWith } from "std:str"\nimport { toString } from "std:fmt"\n${rows.join("\n")}\n`,
     );
     expectAll("search", got, want);
 });

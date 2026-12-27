@@ -62,7 +62,9 @@ program it checks.
 ## What changes for a program
 
 - **Shadowing.** The home rung is the last (E11.6: field, names in scope or a named type's module,
-  built-in method, home module). A home-module function never shadows a built-in method.
+  built-in method, home module). A home-module function never shadows a built-in method. A name both
+  have is the built-in's in a call whose arguments the built-in takes, and the home module's in any
+  other (`compiler/check_demands.vl:homeModuleAt`).
 - **A user function of the same name.** A `self`-function in scope keeps the call when its declared
   `self` class overlaps the receiver's; one of a disjoint class steps aside (E11.4 step 3). A
   function in scope whose first parameter is not `self` keeps its refusal ("'sorted' is not a

@@ -412,32 +412,25 @@ import { stdSmoke } from "std:seed" // refused: Cannot resolve import "std:seed"
 
 ### <a id="std3-5"></a>**STD3.5** Running another program
 
-`runProgram(cmd, args)` and `runProgramWith(cmd, args, opts)` from `std:process` run another program
-and wait for it to end. No shell is used. You get its exit code, what it wrote to its two output
-streams, and the CPU time that it took. An `IoError` means that it never ran.
+`runProgram(cmd, args)` from `std:process` runs another program and waits for it to end. No shell is
+used. You get its exit code, what it wrote to its two output streams, and the CPU time that it took.
+An `IoError` means that it never ran.
 
 ```vl
-import { IoError, errnoName, runProgramWith } from "std:process"
+import { IoError, errnoName, runProgram } from "std:process"
 import { encodeUtf8 } from "std:utf8"
 
-const r = runProgramWith(
-  "cat",
-  [],
-  { cwd: null, stdin: encodeUtf8("hi"), env: null },
-)
+const r = runProgram("cat", [], stdin: encodeUtf8("hi"))
 if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
 
-const bad = runProgramWith(
-  "cat",
-  [],
-  { cwd: null, stdin: null, env: [{ name: "A=B", value: "x" }] },
-)
+const bad = runProgram("cat", [], env: [{ name: "A=B", value: "x" }])
 if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argument)
 ```
 
-**The options.** `null` means "as in this program", except for `stdin`:
+**Three more parameters** can be left out. `null`, their default, means "as in this program", except
+for `stdin`:
 
-| option | what it does |
+| parameter | what it does |
 | --- | --- |
 | `cwd` | the directory that it starts in |
 | `stdin` | the bytes that it can read; with `null` or an empty list, its input is at the end at once |
