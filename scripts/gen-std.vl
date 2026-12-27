@@ -23,6 +23,7 @@ import { indexOf, sort } from "std:array"
 import { toString } from "std:fmt"
 import { encodeHexI32, encodeHexI64 } from "std:bytes"
 import { JsonError, toJson } from "std:json"
+import { listMethodNames, strMethodNames } from "../compiler/check_suggest"
 
 const STD_DIR = "std"
 const OUT_TS = "std/embedded.ts"
@@ -206,6 +207,21 @@ function stdTable(sources: Source[]): string[][] {
   return rows
 }
 
+// Refuses a `self`-function of a list's or a string's home module that has the name of a built-in method,
+// since a call with a dot is always the built-in's (E11.6).
+function refuseHidden(table: string[][]) {
+  for t in table {
+    if t[0] != "recv" { continue }
+    const hides = t[2] == "std:array" && listMethodNames.indexOf(t[1]) >= 0
+      || t[2] == "std:str" && strMethodNames.indexOf(t[1]) >= 0
+    if hides {
+      die(
+        "\{t[2]} exports `\{t[1]}`, which is a built-in method: give it another name",
+      )
+    }
+  }
+}
+
 // The rows a home module (`HOME_SPECS`) gains for its re-exports: a method call with
 // no import searches the receiver's home module, re-exports included (E11.4 step 3), so a
 // re-exported `self`-function is a home method under the home module's specifier too.
@@ -369,6 +385,7 @@ function main() {
   const sources = collectStdSources(STD_DIR)
   const table = stdTable(sources)
   for r in homeReExportRows(sources, table) { table.push(r) }
+  refuseHidden(table)
   const outs = [
     { path: OUT_TS, text: renderEmbedded(sources) },
     { path: OUT_RS, text: renderEmbeddedRust(sources) },

@@ -161,7 +161,7 @@ line says how much.
 | [`mod-check`](proposals/mod-check.md) | a module's check is a function of its source and what it reads from its imports; a compile reads a kept check under the same key instead of checking the module again | planned |
 | [`fn-family`](proposals/fn-family.md) | a function value created in a keyed unit names its declaration and the creator's key; fnrep resolves its unit at each decided signature | planned |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
-| [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's, a string's or a number's method call nothing in scope takes finds its std export with no import | built |
+| [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's, a string's or a number's method call nothing in scope takes finds its std export with no import | partial |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | partial |
 
 ## 6. Bootstrap and the seed

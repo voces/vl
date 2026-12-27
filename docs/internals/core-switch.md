@@ -3,7 +3,7 @@
 The compiler holds two cores: today's (`compiler/check_*.vl`, `compiler/emit_*.vl`) and the new one (`compiler/core/`,
 [core/README.md](../architecture/core/README.md)). `VL_CORE=old` or `new` names one for a command. Without it,
 `compiler/core_build.vl:isNew` decides, and it says today's. This page lists what the change of that default needs.
-Its numbers are measured at 755a4a1b81 (2026-12-27).
+Its numbers are measured on 2026-12-27.
 
 ## What holds
 
@@ -17,22 +17,23 @@ Its numbers are measured at 755a4a1b81 (2026-12-27).
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,232 | |
-| another error than expected, or other words | 587 and 482 | new expected results with the switch; read them for a worse message |
-| refused or not built | 309 and 104 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 208 | known.txt has the reason of each; the 47 "to sort" and 10 "to repair" are open |
-| wrong | 86 | all in known.txt; the spec sides with the new core in all but `functions.md#t9-5a.1` |
+| right | 13,269 | |
+| another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
+| refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
+| accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
+| wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 25 of the 104 are "what a test showed of a part, past this code", 9 "a result that holds
-itself", 5 "a variable that holds one of several functions".
+shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
+itself", 4 "a variable that holds one of several functions".
 
-**The 47 "to sort"** are cases with several mistakes, of which the new core reports only some. For each, the spec says
-whether the program is right (then known.txt names the rule) or the new core misses a mistake. `%` by a constant zero
-(`arith/error-zero-divisor-computed.vl`) and a comparison that a constant decides
-(`literal-unions/const-literal-impossible-compare.vl`) are missed mistakes.
+**The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
+nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
+whose type argument makes a union of a `new` type and its base (T10.2).
+Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
+<<<<<<< HEAD
 **Documented examples.** 836 are right. 52 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
@@ -40,12 +41,22 @@ the two cores share no words there. These differ in the answer:
   guide's `objects.md` (an empty block, `{}` for no record type) and `soundness.md` (a constant string compared with another)
 - refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t9-9.1, t11-2.5, t11-4.2;
   `narrowing.md` n2-2b.1, n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`
+=======
+**Documented examples.** 843 are right. 49 have an error in other words: their comments change with the switch, because
+the two cores share no words there. These differ in the answer:
+
+- accepts a mistake: `functions.md` t9-11g.2
+- accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
+  `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
+  `q` the call is refused)
+- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5, t11-4.2;
+  `narrowing.md` n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`
+>>>>>>> origin/master
   ("What ends a fact")
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
 - not looked into: `records.md` t4-9.1, `types.md` t3-2.3 and `modules.md` m6-2.1, refused by the parser and the import
   check that both cores share
-- a wrong number: `functions.md` t9-5a.1, where `const k = 2147483647` goes to a function as an `i64`. The guide's
-  `unions.md` prints `float` by T3.6, so the guide changes.
+- another output: the guide's `unions.md` prints `float` by T3.6, so the guide changes.
 
 ## What is left in our own tests
 
