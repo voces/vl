@@ -22,7 +22,7 @@ Its numbers are measured at 755a4a1b81 (2026-12-27).
 | refused or not built | 309 and 104 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 208 | known.txt has the reason of each; the 47 "to sort" and 10 "to repair" are open |
 | wrong | 86 | all in known.txt; the spec sides with the new core in all but `functions.md#t9-5a.1` |
-| a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
+| a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
 shows what to build next: 25 of the 104 are "what a test showed of a part, past this code", 9 "a result that holds

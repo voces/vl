@@ -33,8 +33,8 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
   call shows the instance it runs. In a function that nothing calls, a type is shown only where it
   doesn't rest on what no call says.
-- **An arm that a test rules out** is not walked. `values.vl:hearDead` tells the listener what the variables that it names
-  are: `never` for the one that the test leaves nothing of, and the others their declared type. Past a `return` that takes
+- **An arm that a test rules out** is not walked. `nulls.vl:hearDead` tells the listener what the variables that it names
+  are: `never` for the one that the test leaves nothing of, and for the others what the walk knows of them. Past a `return` that takes
   every value, the walk itself says `never` (`exprs.vl:readNamed`).
 - **A function held in a variable** shows the function's own parameters and result, and its definition is
   the variable. Tokens inside a lambda or a local function are answered by walking that one, as each call
