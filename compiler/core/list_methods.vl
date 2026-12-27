@@ -31,7 +31,7 @@ import {
   writable,
 } from "./lists"
 import { isFilled } from "./nonempty"
-import { isBox, shapeOf } from "./shapes"
+import { isBox, shapeOf, unionOf } from "./shapes"
 import {
   BOOL,
   I32,
@@ -62,9 +62,9 @@ import {
   unbuilt,
   wrote,
 } from "./values"
-import { bumpElement, orNull, stillKnown } from "./nulls"
+import { bumpElement, mayWrite, orNull, stillKnown } from "./nulls"
 import { elementOf } from "./joins"
-import { landsAs } from "./unions"
+import { landsAs, putAs } from "./unions"
 import { callHasTyArgs, nodeAt } from "./tree"
 
 const NAMES = ["push", "pop", "get", "slice", "clear"]
@@ -91,8 +91,9 @@ export function listMethod(
     "push" => {
       // What a test showed of the list is for reading it alone (N1.2).
       asDeclared(w, v)
-      const r = push(w, v, n, node)
-      bumpElement(w, v.ty)
+      const gave = [-1]
+      const r = push(w, v, n, node, (t) => { gave[0] = t })
+      bumpElement(w, v.ty, gave[0])
       if n.callArgs.some((a) => !isSpread(a)) { w.pushed = node }
       return r
     }
@@ -247,14 +248,21 @@ function clear(w: Walk, v: Value, n: Call, node: i32): Value {
   return plain(VOID, ovOf(-1))
 }
 
-function push(w: Walk, v: Value, n: Call, node: i32): Value {
+// `put` hears what it puts there, unless a spread is among it.
+function push(
+  w: Walk,
+  v: Value,
+  n: Call,
+  node: i32,
+  put: (gave: i32) => void,
+): Value {
   if !isBare(w, n, "push", node) { return noValue() }
   if n.callArgs.length == 0 {
     fault(w, node, { q: "arity of", least: 1, most: -1, got: 0, name: "push" })
     return noValue()
   }
   if n.callArgs.length > 1 || isSpread(n.callArgs[0]) {
-    return pushAll(w, v, n.callArgs, node)
+    return pushAll(w, v, n.callArgs, node, put)
   }
   const list = named(w, v)
   const mark = w.b.at.length
@@ -266,6 +274,7 @@ function push(w: Walk, v: Value, n: Call, node: i32): Value {
   const slot = slotOf(w, v.ty)
   const o = intoPart(w, x, v.ty, slot, ownSlot(w, v.ty), "", n.callArgs[0])
   if o == null { return noValue() }
+  put(putAs(w.ts, x, readOf(w, v.ty)))
   putWithin(w, v.made, x)
   const to = held(w, list, mark).op
   w.b.node = node
@@ -290,7 +299,13 @@ function countOf(w: Walk, n: Call): i32 {
 }
 
 // The push of the values `nodes`, spreads among them, on list `v`.
-function pushAll(w: Walk, v: Value, nodes: i32[], node: i32): Value {
+function pushAll(
+  w: Walk,
+  v: Value,
+  nodes: i32[],
+  node: i32,
+  put: (gave: i32) => void,
+): Value {
   const list = inVariable(w, v)
   const p = partsOf(w, nodes, v.ty)
   if !writable(w, v.ty, node, "`.push()`") || p == null { return noValue() }
@@ -301,6 +316,8 @@ function pushAll(w: Walk, v: Value, nodes: i32[], node: i32): Value {
   const wrong = w.faults.length
   let new_: Opnd = ovOf(-1)
   if p.lists.every((l) => l == null) {
+    const gave = p.vs.map((x) => putAs(w.ts, x, readOf(w, v.ty)))
+    if gave.every((t) => t >= 0) { put(unionOf(w.ts, gave)) }
     for x, k in p.vs {
       const o = into(x, p.nodes[k])
       w.b.node = node
@@ -359,6 +376,9 @@ export function copyElements(w: Walk, n: Given, node: i32): Value {
   }
   const to = a.vs[0]
   const from = a.vs[2]
+  // An operand after the list may have written into it.
+  stillKnown(w, from, from.tick)
+  const holds = elementOf(w.ts, from.ty)
   if !writable(w, to.ty, node, "`__array_copy__`") { return noValue() }
   const wrong = w.faults.length
   const os = inOrder(
@@ -397,6 +417,8 @@ export function copyElements(w: Walk, n: Given, node: i32): Value {
   }
   replaced(w, one)
   w.b.node = node
+  mayWrite(w, elementOf(w.ts, to.ty))
   stmt(w.b, { efRhs: { lcArgs: [os[0], os[1], all, os[3], os[4]], lcAt: 0 } })
+  bumpElement(w, to.ty, holds)
   return plain(VOID, ovOf(-1))
 }

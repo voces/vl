@@ -465,7 +465,7 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
       w,
       f.at,
       s,
-      (t) => reaching(w.ts, t, f.said).every((k) => allAmong(w.ts, k, f.ty)),
+      (e) => reaching(w.ts, e.held, f.said).every((k) => allAmong(w.ts, k, f.ty)),
     )
   }
   return isLookedAt(f, s) && passedSince(w, f.at, s, f.ty)
@@ -474,7 +474,9 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
 // Whether each end of the name `s` past count `since` is a write to a field that leaves a value known as a `ty`
 // one, where the test that showed it looked at fields of that name.
 function passedSince(w: Walk, since: i32, s: string, ty: i32): boolean {
-  return givenSince(w, since, s, (t) => stillPasses(w.ts, ty, s, t))
+  // A store into a list or a map is counted under the kinds of its elements too.
+  const name = if startsWith(s, ELEMENT) { "[]" } else { s }
+  return givenSince(w, since, s, (e) => stillPasses(w.ts, ty, name, e.gave))
 }
 
 // The members of `gave` that a place of type `said`, -1 where that isn't known, may hold: a write of any other
@@ -499,17 +501,17 @@ function isPlaceOf(f: Fact, s: string): boolean {
   return own && f.steps.filter((x) => x == s).length == 1
 }
 
-// Whether each end of the name `s` past count `since` is a write that says what it put, and `ok` holds of its type.
+// Whether each end of the name `s` past count `since` is a write that says what it put, and `ok` holds of it.
 function givenSince(
   w: Walk,
   since: i32,
   s: string,
-  ok: (gave: i32) => boolean,
+  ok: (e: End) => boolean,
 ): boolean {
   let t = endedAt(w, s)
   while t > since {
     const e = endAt(w, s, t)
-    if e == null || e.gave < 0 || !ok(e.gave) { return false }
+    if e == null || e.held < 0 || !ok(e) { return false }
     t = e.prev
   }
   return true
@@ -523,8 +525,8 @@ function putSince(w: Walk, f: Fact): i32 {
   // What a test saw inside a member may be written there without a write to the part.
   if !allAmong(w.ts, f.ty, f.ty) { return -1 }
   const all = [f.ty]
-  const adds = (t: i32) => {
-    all.push(...reaching(w.ts, t, f.said))
+  const adds = (e: End) => {
+    all.push(...reaching(w.ts, e.held, f.said))
     return true
   }
   for s in f.steps {
@@ -619,11 +621,26 @@ function ahead(w: Walk, name: string, ty: i32 = -1): End {
     name,
     reach: ty,
     gave: -1,
+    held: -1,
+    into: -1,
     prev: w.ended[name] ?? -1,
   }
   w.log.push(row)
   endsAt(w, name, w.tick)
   return row
+}
+
+// A row of `Walk.log` that ends no name, at the count that stands now.
+function nameless(w: Walk, reach: i32): End {
+  return {
+    tick: w.tick,
+    name: "",
+    reach,
+    gave: -1,
+    held: -1,
+    into: -1,
+    prev: -1,
+  }
 }
 
 // The end of `name` that count `t` is, or null where a call made it.
@@ -636,15 +653,18 @@ function endAt(w: Walk, name: string, t: i32): End | null {
   return null
 }
 
-// Notes a write into a list or a map that is read as an `of`, -1 where nothing says. Its elements or entries are
-// those of its own type, whatever a test showed of it, and one with no parts of its own reaches parts of its
-// own type alone.
-export function bumpElement(w: Walk, of: i32) {
-  const ty = if of < 0 { -1 } else { elementOf(w.ts, ownOf(w.ts, of)) }
+// Notes a write of a `value`, -1 where nothing says, into a list or a map that is read as an `of`, -1 too. Its elements
+// or entries are those of its own type, whatever a test showed of it, and one with no parts of its own reaches parts of
+// its own type alone.
+export function bumpElement(w: Walk, of: i32, value: i32 = -1) {
+  const into = if of < 0 { -1 } else { ownOf(w.ts, of) }
+  const ty = if into < 0 { -1 } else { elementOf(w.ts, into) }
   const names = elementNames(w, ty)
-  bump(w, "[]", if names.length > 0 { ty } else { -1 })
+  puts(w, "[]", if names.length > 0 { ty } else { -1 }, ty, value, into)
+  w.wrote["[]"] = true
   for name in if names.length > 0 { names } else { [ELEMENT] } {
-    bump(w, name, NO_PART)
+    puts(w, name, NO_PART, ty, value, into)
+    w.wrote[name] = true
   }
 }
 
@@ -726,12 +746,8 @@ export function bumpCall(w: Walk, names: string[] | null, by: string) {
   }
   w.behind = true
   const l = w.wroteBy[by]
-  if l != null && l.part {
-    w.log.push({ tick: w.tick, name: "", reach: CALLED, gave: -1, prev: -1 })
-  }
-  if l != null && l.other {
-    w.log.push({ tick: w.tick, name: "", reach: -1, gave: -1, prev: -1 })
-  }
+  if l != null && l.part { w.log.push(nameless(w, CALLED)) }
+  if l != null && l.other { w.log.push(nameless(w, -1)) }
 }
 
 // Notes a call through function type `func`: it counts as one that writes what the functions that stand there do, and
@@ -976,14 +992,33 @@ export function wroteField(
 }
 
 // Ends what is known of the parts named `name` by a write that puts a `value` into a place of type `to`, which its
-// row says (`End.gave`). `reach` is as for `bump`.
-function puts(w: Walk, name: string, reach: i32, to: i32, value: i32) {
+// row says: as itself where it has no parts and is stored as the kind that it has (`End.gave`), and as the members of
+// `to` that hold it (`End.held`). `reach` is as for `bump`, `into` the list or map stored into as its elements' own.
+function puts(
+  w: Walk,
+  name: string,
+  reach: i32,
+  to: i32,
+  value: i32,
+  into: i32 = -1,
+) {
   // The row says what ended the name before, a call too, and the walk rests on what it read there.
   endedAt(w, name)
   const row = ahead(w, name, reach)
-  if isGone(to) || isGone(value) { return }
+  row.into = into
+  if to < 0 || value < 0 || isGone(to) || isGone(value) { return }
   const held = heldBy(w.ts, to, value)
-  if held != NEVER { row.gave = held }
+  if held == NEVER { return }
+  row.held = held
+  const kinds = membersOf(w.ts, held).map((m) => kindIn(w.ts, m))
+  row.gave = if membersOf(w.ts, value).every(
+    (m) => partless(w, kindIn(w.ts, m)) && kinds.includes(kindIn(w.ts, m)),
+  ) { value } else { held }
+}
+
+// The type that member `m` is one of, for a literal the type of its kind.
+function kindIn(ts: Types, m: i32): i32 {
+  return literalBase(ts, shapeOf(ts, plainOf(ts, m)))
 }
 
 // The node that the field read at `node` reads from, or -1.
@@ -1193,6 +1228,10 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   const own = path == ""
   if own && shared(b) { return false }
   const reaches = (t: i32) => if own { t == -1 || t >= 0 && holdsAny(w.ts, ty, [t]) } else { t < 0 || same(w.ts, t, ty) }
+  // A store into a list or a map like the one that the part holds, of what doesn't pass the test, ends the fact in the
+  // language too.
+  const kinds = membersOf(w.ts, ownOf(w.ts, ty))
+  const isLikeIt = (e: End) => e.held >= 0 && e.name == "[]" && kinds.some((m) => same(w.ts, m, e.into))
   const at = newestOf(w.known, b.slot, path, w.known.facts.length)
   if at < 0 { return false }
   const f = w.known.facts[at]
@@ -1209,7 +1248,9 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
     && shapeOf(w.ts, f.ty) != NULL
     && !f.steps.some((s) => startsWith(s, ELEMENT) && endedAt(w, s) > f.at)
     && !w.log.some(
-    (e) => e.tick > whole && e.reach != NO_PART && reaches(e.reach),
+    (e) => e.tick > whole
+      && (e.reach != NO_PART && reaches(e.reach)
+      || isLikeIt(e) && !stillPasses(w.ts, f.ty, "[]", e.gave)),
   )
 }
 
@@ -1223,9 +1264,7 @@ function reachOf(w: Walk, ty: i32): i32 {
 export function mayWrite(w: Walk, ty: i32) {
   taken(w)
   w.tick += 1
-  w.log.push(
-    { tick: w.tick, name: "", reach: reachOf(w, ty), gave: -1, prev: -1 },
-  )
+  w.log.push(nameless(w, reachOf(w, ty)))
 }
 
 // Whether a test shows the element or entry that `node` reads as other than null: it is there.
