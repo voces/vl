@@ -1,0 +1,291 @@
+// Types that something further on in the program decides: a lambda's by its body, a wrapper's by its use, a rest
+// argument's by its place, an empty map's by what it is given (`compiler/core/stands.vl:tellsBack`, `calls.vl`,
+// `opens.vl:outliving`).
+
+import { expect, it } from "std:test"
+import { prints, printsAll, wrong } from "../../support/core_programs"
+import { use } from "../../support/core_program"
+
+const SEL = "function sel<A>(f: (x: A) => A): (x: A) => A { return f }"
+const DBL = "function dbl(n: i32): i32 { return n * 2 }"
+
+it("reads the type of a generic result from a lambda's body", () => {
+  expect(
+    prints(
+      "told-back-lambda",
+      [
+        SEL,
+        DBL,
+        "function up(n: f64): f64 { return n + 0.5 }",
+        "function two<A, B>(f: (x: A) => B): (x: A) => B { return f }",
+        "function rec<A>(p: { f: (x: A) => A, n: i32 }): (x: A) => A { return p.f }",
+        "function copies<A>(f: (x: A) => A[]): (x: A) => A[] { return f }",
+        "function pair(n: string): string[] { return [n, n] }",
+        "print(sel((x) => dbl(x))(4))",
+        "const g = sel((x) => dbl(x))",
+        "print(g(5))",
+        "print(sel((x) => up(x))(1))",
+        "print(two((x) => dbl(x))(6))",
+        "print(rec({ f: (x) => dbl(x), n: 1 })(7))",
+        "print(copies((x) => pair(x))(\"a\").length)",
+      ],
+    ),
+  ).toEqual(
+    "8 10 1.5 12 14 2",
+  )
+})
+
+it(
+  "refuses a lambda whose result would hold itself, and names its type once",
+  () => {
+    const p2 = "\nfunction p2<B>(b: B): { p: B, q: B, r: B } { return { p: b, q: b, r: b } }\n"
+    for body in ["[x]", "p2(p2(p2(x)))", "{ const m = Map()\n  m[\"k\"] = x\n  return m }"] {
+      const said = wrong(SEL + p2 + "const h = sel((x) => " + body + ")")
+      expect(said == "").toEqual(false)
+      expect(said.length < 600).toEqual(true)
+    }
+  },
+)
+
+it("still refuses what the lambda's body doesn't take", () => {
+  for call in ["sel((x) => dbl(x))(\"a\")", "sel((x) => dbl(x))(4.5)"] {
+    expect(wrong(SEL + "\n" + DBL + "\n" + call) == "").toEqual(false)
+  }
+})
+
+it("gives what a wrapper returns the type of its use", () => {
+  expect(
+    prints(
+      "told-back-wrapper",
+      [
+        "type B<T> = { v: T[], g: (x: T) => i32 }",
+        "function f<T>(): (x: T) => T { return (x: T) => x }",
+        "function b<T>(): B<T> { return { v: [], g: (x: T) => 1 } }",
+        "function w() { return f() }",
+        "function wb() { return b() }",
+        "const g = w()",
+        "print(g(4))",
+        "const r = wb()",
+        "r.v.push(\"a\")",
+        "print(r.g(\"b\") + r.v.length)",
+      ],
+    ),
+  ).toEqual(
+    "4 2",
+  )
+})
+
+it("gives a lambda inside a rest argument the types of its place", () => {
+  expect(
+    prints(
+      "told-back-rest",
+      [
+        "type R<T> = { g: (x: T) => \"a\", v: T }",
+        "function all<T>(n: i32, ...rs: R<T>[]): string { return rs[0].g(rs[0].v) }",
+        "function one<T>(n: T, ...o: { g: (x: T) => \"a\" }[]): string { return o[0].g(n) }",
+        "function wide<T>(n: T, ...o: { v: T }[]): T { return o[0].v }",
+        "print(all(1, { g: (x) => \"a\", v: 3 }))",
+        "print(one(1, { g: (x) => \"a\" }))",
+        "print(wide(1.5, { v: 0.5 }, { v: 1 }))",
+      ],
+    ),
+  ).toEqual(
+    "a a 0.5",
+  )
+  expect(
+    wrong(
+      "function one<T>(n: T, ...o: { g: (x: T) => \"a\" }[]): string { return o[0].g(n) }\nprint(one(1, { g: (x) => \"b\" }))",
+    )
+      == "",
+  ).toEqual(
+    false,
+  )
+})
+
+it(
+  "finds a type parameter inside the values of a map that begins empty",
+  () => {
+    expect(
+      prints(
+        "told-back-map",
+        [
+          "function len<V>(m: Map<string, V[]>, k: string): i32 { return m[k]!.length }",
+          "function got<V>(m: Map<string, { v: V }>, k: string): V { return m[k]!.v }",
+          "function run() {",
+          "  const m = Map()",
+          "  m[\"a\"] = [\"x\", \"y\"]",
+          "  print(len(m, \"a\"))",
+          "}",
+          "const m = Map()",
+          "m[\"a\"] = [2]",
+          "print(len(m, \"a\"))",
+          "m[\"a\"]!.push(3)",
+          "print(m[\"a\"]![1])",
+          "const r = Map()",
+          "r[\"a\"] = { v: 0.5 }",
+          "print(got(r, \"a\"))",
+          "run()",
+        ],
+      ),
+    ).toEqual(
+      "1 3 0.5 2",
+    )
+    expect(
+      wrong(
+        "function len<V>(m: Map<string, V[]>, k: string): i32 { return m[k]!.length }\nconst m = Map()\nm[\"a\"] = [2]\nm[\"b\"] = [\"x\"]\nprint(len(m, \"a\"))",
+      )
+        == "",
+    ).toEqual(
+      false,
+    )
+  },
+)
+
+it(
+  "finds one type parameter at several places of such a map, in any order of the calls",
+  () => {
+    expect(
+      prints(
+        "told-back-places",
+        [
+          "function same<A>(m: Map<string, { a: A, b: A }>): i32 { return m.length }",
+          "function keys<A>(m: Map<string, A[]>, n: Map<A, i32>): i32 { return m.length + n.length }",
+          "function swap<A, B>(m: Map<string, { a: A, b: B }>, n: Map<string, { a: B, b: A }>): i32 {",
+          "  return m.length + n.length",
+          "}",
+          "function any<V>(m: Map<string, { w: V }>): V { return m[\"b\"]!.w }",
+          "function list<V>(m: Map<string, { w: V[] }>): V { return m[\"b\"]!.w[0] }",
+          "const m = Map()",
+          "m[\"x\"] = { a: 1, b: 2 }",
+          "print(same(m))",
+          "const l = Map()",
+          "const n = Map()",
+          "l[\"x\"] = [1]",
+          "n[4] = 2",
+          "print(keys(l, n))",
+          "const p = Map()",
+          "const q = Map()",
+          "p[\"x\"] = { a: 1, b: \"s\" }",
+          "q[\"x\"] = { a: \"t\", b: 2 }",
+          "print(swap(p, q))",
+          "const r = Map()",
+          "r[\"b\"] = { w: [\"s\"] }",
+          "print(any(r).length)",
+          "print(list(r))",
+        ],
+      ),
+    ).toEqual(
+      "1 2 2 1 s",
+    )
+    expect(
+      wrong(
+        "function same<A>(m: Map<string, { a: A, b: A }>): i32 { return m.length }\nconst m = Map()\nm[\"x\"] = { a: 1, b: \"s\" }\nprint(same(m))",
+      )
+        == "",
+    ).toEqual(
+      false,
+    )
+  },
+)
+
+it(
+  "pairs the parts of a record that has more fields than the parameter names",
+  () => {
+    const r = "const r = { a: [], v: [], w: [] }"
+    const sw = "function sw<A, B>(r: { v: A[], w: B[] }): { x: B[], y: A[] } { return { x: r.w, y: r.v } }"
+    const rest = [
+      "q.push(1.5)", "r.v.push(3)", "r.a.push(\"s\")", "print(r.v[0])",
+      "print(r.a[0])",
+    ]
+    for wrap in [
+      "function wrap<A>(r: { v: A[] }): A[] { return r.v }",
+      "function wrap<A>(r: { v: A[] } | null): A[] { return if r == null { [] } else { r.v } }",
+    ] {
+      expect(
+        prints("told-back-wide", [wrap, r, "const q = wrap(r)"].concat(rest)),
+      ).toEqual(
+        "1.5 s",
+      )
+    }
+    expect(
+      prints(
+        "told-back-swapped",
+        [
+          sw,
+          r,
+          "const q = sw(r)",
+          "q.y.push(\"s\")",
+          "q.x.push(1)",
+          "r.a.push(true)",
+          "print(r.v[0])",
+          "print(r.w[0] + 1)",
+        ],
+      ),
+    ).toEqual(
+      "s 2",
+    )
+    expect(
+      prints(
+        "told-back-nested",
+        [
+          DBL,
+          "function nest<A>(o: { h: { f: (x: A) => A }[] }): (x: A) => A { return o.h[0].f }",
+          "print(nest({ h: [{ f: (x) => dbl(x) }, { f: (x) => x }] })(5))",
+        ],
+      ),
+    ).toEqual(
+      "10",
+    )
+  },
+)
+
+it("asks nothing of a type parameter from a slot that takes any value", () => {
+  expect(
+    printsAll(
+      "told-back-any",
+      [
+        { key: "pages", src: "export const pages = [(q) => q]", uses: [] },
+        {
+          key: "m",
+          src: [
+            "function mk<A>(f: (a: A) => A): A[] { return [] }",
+            "const r: i32[] = mk(pages[0])",
+            "print(r.length)",
+            "print(mk(pages[0]).length)",
+          ].join(
+            "\n",
+          ),
+          uses: [use("pages", "pages")],
+        },
+      ],
+    ),
+  ).toEqual(
+    "0 0",
+  )
+})
+
+it(
+  "casts a choice of radix constants, one inside another, at the numbers that they spell",
+  () => {
+    expect(
+      prints(
+        "told-back-radix",
+        [
+          "function f(c: i32): i64 {",
+          "  return (if c == 0 { 0xFFFFFFFF } else if c == 1 { 0x7F } else { 0x80000000 }) as i64",
+          "}",
+          "print(f(0) == 4294967295)",
+          "print(f(1) == 127)",
+          "print(f(2) == 2147483648)",
+          "function g(c: i32): f64 {",
+          "  return (if c == 0 { 0xFFFFFFFF } else if c == 1 { 0x7F } else { 0x80000000 }) as f64",
+          "}",
+          "print(g(0) == 4294967295.0)",
+          "print(g(1) == 127.0)",
+        ],
+      ),
+    ).toEqual(
+      "true true true true true",
+    )
+  },
+)

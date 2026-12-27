@@ -140,7 +140,7 @@ import {
   intText,
   isContainer,
 } from "./table"
-import { seenAs } from "./types"
+import { seenAs, slotType } from "./types"
 import { isNumberOp, numberOp, numberOver } from "./numbers"
 import {
   answerOf,
@@ -822,7 +822,12 @@ function ran(
   if s.rest {
     const to = s.params[single]
     const more = n.callArgs.slice(own.length)
-    const all = if hasHole(w.ts, s, to) { besideHoles(w, more, elementOf(w.ts, to), () => restOf(w, more, -1, node)) } else { restOf(w, more, to, node) }
+    const all = if hasHole(w.ts, s, to) { besideHoles(
+      w,
+      more,
+      slotType(w.ts, elementOf(w.ts, to)),
+      () => restOf(w, more, -1, node),
+    ) } else { restOf(w, more, to, node) }
     if all == null { return noValue() }
     nodes[single] = node
     vs[single] = all
@@ -1193,13 +1198,6 @@ function run(
   if within != null && w.i.stands == null {
     for p, k in s.params {
       if p < 0 || !isOpen(w.opens, p) || isOpen(w.opens, vs[k].ty) { continue }
-      if !isOurs(w.opens, p) {
-        return unbuilt(
-          w,
-          node,
-          "a type parameter that a call in another function left open",
-        )
-      }
       meets(
         w,
         vs[k].ty,
@@ -1207,6 +1205,13 @@ function run(
         if vs[k].tree == null { "place" } else { "number" },
         nodes[k],
       )
+      if !isOurs(w.opens, p) && isOpen(w.opens, given(w.opens, p)) {
+        return unbuilt(
+          w,
+          node,
+          "a type parameter that a call in another function left open",
+        )
+      }
     }
   }
   if isStd(a.home) {
@@ -1271,9 +1276,12 @@ function run(
   let now = first_
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
+  // The argument types that the call asked an instance with last, by the names that it has for their parts.
+  let askedAs: i32[] = []
   // A type that the call gives has no name in the instance, which other calls share. Null where the types
   // of such calls grow without end.
   const askAt = (types: i32[], asked: i32): Instance | null => {
+    if asked < 0 { askedAs = types }
     const all = types.concat(now.args)
     if asked < 0 && grows(w.run, w.i, a.node, all, node) {
       idle = all.some((t) => hasPart(w.ts, t, [UNKNOWN]))
@@ -1337,6 +1345,13 @@ function run(
     s = now.s
     bare = s.params.mapIndexed((p, k) => holed[k] && same(w.ts, p, vs[k].ty))
   }
+  // The instance has a part that nothing gave a type yet by no name. What the arguments say of it, and it of them, this
+  // walk tells the one that it named.
+  for p, k in s.params {
+    if !holed[k] || bare[k] || !isOpen(w.opens, p) { continue }
+    if isOpen(w.opens, vs[k].ty) { meets(w, vs[k].ty, p, "place", nodes[k]) }
+    w.run.tellsFunctions(w, vs[k].ty, p, nodes[k])
+  }
   const os = argumentsAt(
     w,
     nodes,
@@ -1363,7 +1378,10 @@ function run(
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
-  const types = vs.map((v) => v.ty)
+  // The instance has the open parts of `askedAs`, in the same order.
+  const types = vs.mapIndexed(
+    (v, k) => if holed[k] && isOpen(w.opens, askedAs[k]) { askedAs[k] } else { v.ty },
+  )
   for t, k in types {
     if isOpen(w.opens, t) {
       apartIn(w.opens, t, i.opens, k, node, holeName(i, k))
