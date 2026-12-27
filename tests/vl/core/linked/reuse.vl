@@ -1178,6 +1178,80 @@ it("takes a few steps of growing types, as a build from nothing does", () => {
   )
 })
 
+it(
+  "walks the edited module alone where only what a place gives adds to a type",
+  () => {
+    const a = "export type R = { a: i32 }\nexport type H = { r: R }\nexport function f(h: H, x, y, z, n: i32): i32 {\n  if n == 0 { return x.a + y.a + z.a }\n  return f(h, y, z, h.r, n - 1)\n}"
+    const top = "const r: R = { a: 1 }\nconst h: H = { r }\nprint(f(h, r, r, r, 5))"
+    forgetTexts()
+    let before: Saved | null = null
+    const out: string[] = []
+    for src in [top, "// 1\n" + top] {
+      const s = sourcesOf(
+        [
+          { key: "a", src: a, uses: [] },
+          {
+            key: "b",
+            src,
+            uses: [use("f", "a"), use("R", "a"), use("H", "a")],
+          },
+        ],
+      )
+      const taken = compileCore(s, before, true)
+      out.push(asFresh(s, taken))
+      before = taken.saved
+    }
+    expect(out.join(", ")).toEqual("ab, b")
+  },
+)
+
+// Each is refused for the return, and the second and last for the division too.
+it("tells a type declared in a function from its edited version", () => {
+  const mk = (as_: string, text: string): string => "export function mk() {\n  type P = \{as_}\n  type N = new \{text}\n  const n: N = { u: 1 }\n  return n\n}"
+  const main: Text[] = [
+    {
+      key: "b",
+      src: "const n = mk()\nprint(n.u / 2)",
+      uses: [use("mk", "a")],
+    },
+  ]
+  expect(
+    edits(
+      [
+        mk("i32", "{ u: i32 }"),
+        mk("i32", "{ u: i32 | string }"),
+        mk("i32", "{ u: P }"),
+        mk("i32 | string", "{ u: P }"),
+      ],
+      main,
+    ),
+  ).toEqual(
+    "ab refused, ab refused, ab refused, ab refused",
+  )
+})
+
+it("saves the types that many functions of a module use once", () => {
+  const size = (count: i32): i32 => {
+    let a = "type N0 = { v: i32 }\n"
+    for n in 1 to 60 {
+      a = a + "type N\{n} = { next: N\{n - 1}, n\{n}: i32 }\n"
+    }
+    for n in 0 until count {
+      a = a
+        + "export function f\{n}(x: N60): i32 { return x.n60 + x.next.n59 }\n"
+    }
+    a = a + "const l: N60[] = []\n"
+    for n in 0 until count { a = a + "for x in l { print(f\{n}(x)) }\n" }
+    forgetTexts()
+    const s = sourcesOf([{ key: "a", src: a, uses: [] }])
+    return compileCore(s, null, true).saved.modules["a"]?.length ?? 0
+  }
+  const few = size(1)
+  expect(few > 0).toEqual(true)
+  // Sixty records in each would be more than 1,000 bytes for each function.
+  expect((size(41) - few) / 40 < 1000).toEqual(true)
+})
+
 it("walks the edited module alone where a type meets its union", () => {
   const tree = "export type Fork = { l: Fork | i32, r: Fork | i32 }\nfunction both(t: Fork): i32 { return f(t.l) + f(t.r) }\nexport function f(t: Fork | i32): i32 { return if t is i32 { t } else { both(t) } }"
   const top = "const l = { l: 1, r: 2 }\nprint(f(l))"

@@ -24,8 +24,9 @@ export class VlLoadError extends Error {
 
 /**
  * @typedef {{ name: string, params: number[], result: number, keys: number[] }} AbiRow
- *   `keys[i]` is the domain key of kind-9 position `i` (the result last), else 0.
- * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[] }} Abi
+ *   `keys[i]` is the domain key of kind-9 position `i` (the result last), or the type number of a
+ *   kind-8 one where the module says which types may stand in for which (`goes`), else 0.
+ * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[], goes: Set<number>[] | null }} Abi
  * @typedef {{
  *   print?: (line: string) => void,
  *   trap?: (reason: string) => void,
@@ -168,9 +169,21 @@ export function readAbi(b) {
       }
       return rows;
     };
-    const abi = { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector() };
+    /** @type {Abi} */
+    const abi = { exports: vector(), globals: vector(), externs: vector(), externGlobals: vector(), goes: null };
+    if (at.p < s.end) {
+      for (const row of [...abi.exports, ...abi.globals]) {
+        row.keys = row.keys.map((key) => uleb(b, at) || key);
+      }
+      abi.goes = [new Set()];
+      for (let n = uleb(b, at); n > 0; n--) {
+        const to = new Set();
+        for (let k = uleb(b, at); k > 0; k--) to.add(uleb(b, at));
+        abi.goes.push(to);
+      }
+    }
     // Every kind is checked here, so no call runs before an unknown one is refused.
-    for (const rows of Object.values(abi)) {
+    for (const rows of [abi.exports, abi.globals, abi.externs, abi.externGlobals]) {
       for (const row of rows) {
         for (const k of [...row.params, row.result]) {
           if (k > KIND_MAX) {
@@ -398,8 +411,8 @@ export function ioImports(write) {
 /**
  * A JS value crossing into the module at kind `k`, checked against the kind's domain.
  * @param {number} k @param {unknown} v @param {string} where
- * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakSet<object>, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
- * @param {number} [key] a kind-9 position's domain key (0: none)
+ * @param {{ toStr(s: string): unknown, toU8(b: Uint8Array): unknown, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  */
 function inbound(k, v, where, cx, key = 0) {
   const bad = () => new VlLoadError(`${where}: ${String(v)} is not a ${KIND_NAMES[k]}`);
@@ -431,6 +444,9 @@ function inbound(k, v, where, cx, key = 0) {
       if (v !== null && !(typeof v === "object" && cx.brand.has(v))) {
         throw new VlLoadError(`${where}: the value is not one this instance handed out`);
       }
+      if (v !== null && cx.goes && ![...(cx.brand.get(v) ?? [])].some((from) => cx.goes?.[from].has(key))) {
+        throw new VlLoadError(`${where}: the value was handed out at a position of another type`);
+      }
       return v;
     case SCALAR: {
       // A token crosses back only into a position of its own domain; key 0 (a function value,
@@ -450,8 +466,8 @@ function inbound(k, v, where, cx, key = 0) {
 /**
  * A module value crossing out at kind `k`.
  * @param {number} k @param {any} v @param {string} where
- * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakSet<object>, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
- * @param {number} [key] a kind-9 position's domain key (0: none)
+ * @param {{ fromStr(s: unknown): string, fromU8(l: unknown): Uint8Array, brand: WeakMap<object, Set<number>>, goes?: Set<number>[] | null, scalars: WeakMap<object, { key: number, v: unknown }> }} cx
+ * @param {number} [key] a kind-9 position's domain key, or a kind-8 one's type number (0: none)
  */
 function outbound(k, v, where, cx, key = 0) {
   switch (k) {
@@ -465,7 +481,11 @@ function outbound(k, v, where, cx, key = 0) {
     case U8S:
       return cx.fromU8(v);
     case REF:
-      if (v !== null && typeof v === "object") cx.brand.add(v);
+      if (v !== null && typeof v === "object") {
+        const had = cx.brand.get(v);
+        if (had) had.add(key);
+        else cx.brand.set(v, new Set([key]));
+      }
       return v;
     case SCALAR: {
       // A type the module represents as a wasm scalar but that is not that scalar (`boolean |
@@ -783,13 +803,15 @@ export async function load(source, options = {}) {
   const instance = await WebAssembly.instantiate(module, imports);
   rawExports = /** @type {Record<string, any>} */ (instance.exports);
   const raw = rawExports;
-  const brand = new WeakSet();
+  /** Each reference handed out, with the type numbers it was handed out at. @type {WeakMap<object, Set<number>>} */
+  const brand = new WeakMap();
   /** @type {ReturnType<typeof copierFor> | undefined} */
   let made;
   /** The bulk copier for `n` bytes, made at the first use. @param {number} n */
   const copier = (n) => (n < BULK_MIN ? null : (made === undefined ? (made = copierFor(raw)) : made));
   const cx = {
     brand,
+    goes: abi?.goes,
     scalars: new WeakMap(),
     /** @param {Uint8Array} b */
     toU8(b) {
@@ -846,7 +868,7 @@ export async function load(source, options = {}) {
       const g = raw[row.name];
       Object.defineProperty(exports, row.name, {
         enumerable: true,
-        get: () => outbound(row.result, g.value, `global \`${row.name}\``, cx),
+        get: () => outbound(row.result, g.value, `global \`${row.name}\``, cx, row.keys[0]),
       });
     }
   } else {
@@ -879,7 +901,7 @@ export async function load(source, options = {}) {
  */
 function wrapExtern(name, row, f) {
   if (typeof f !== "function") throw new VlLoadError(`extern \`${name}\` must be a function`);
-  const noRefs = { brand: new WeakSet(), scalars: new WeakMap(), toStr: () => null, toU8: () => null };
+  const noRefs = { brand: new WeakMap(), scalars: new WeakMap(), toStr: () => null, toU8: () => null };
   return (/** @type {unknown[]} */ ...args) => {
     const ins = args.map((a, i) => (row.params[i] === BOOL ? a === 1 : a));
     let r = f(...ins);

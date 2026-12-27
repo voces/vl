@@ -131,7 +131,7 @@ import {
 } from "./exprs"
 import { readsCall } from "./unused"
 import { namesOne } from "./annotations"
-import { assignsIn } from "./free_names"
+import { isAssigned } from "./free_names"
 import {
   bringAround,
   localFunction,
@@ -163,6 +163,7 @@ import {
   notesAlone,
   nowHolds,
   nullValue,
+  restsOnWrites,
   ruledOut,
   rulesOut,
   shownBy,
@@ -205,6 +206,7 @@ import {
   checkTypeofs,
   functionOf,
   keyOf,
+  namesTruth,
   resultAtNode,
   typeAt,
 } from "./tops"
@@ -263,15 +265,16 @@ import {
   unbuilt,
 } from "./values"
 import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { workAt } from "../trap_site"
 
 // ── blocks ──────────────────────────────────────────────────────────────────
 
 // The statements of a block that is not a top level. A name it declares means that variable in all of
-// it, so above the declaration a use is refused (S3.1).
-function stmts(w: Walk, nodes: i32[]) {
+// it, so above the declaration a use is refused (S3.1). The last statement is walked by `last`.
+export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
   for s in nodes {
     const n = nodeAt(s)
-    if n is FuncDecl && !isOperator(n.fnName) {
+    if n is FuncDecl && n.fnName != "" && !isOperator(n.fnName) {
       shownInside(w, s)
       bind(w, localFunction(w, n.fnName, s))
       continue
@@ -301,14 +304,10 @@ function stmts(w: Walk, nodes: i32[]) {
     const d = nodeAt(s)
     if next is ForRange { giveRoom(w, d, next, nodes) }
     if left(w, s, i, nodes) { break }
-    if w.live {
-      statement(w, s)
-    } else {
-      // Code that nothing reaches is walked for its mistakes, and has no part in the function.
-      const outer = openBody(w.b)
-      statement(w, s)
-      closeBody(w.b, outer)
-    }
+    const outer = if w.live { null } else { openBody(w.b) }
+    if i < nodes.length - 1 { statement(w, s) } else { last(s) }
+    // Code that nothing reaches is walked for its mistakes, and has no part in the function.
+    if outer != null { closeBody(w.b, outer) }
     if filling >= 0 { w.stored[filling] = -1 }
     filling = if d is LetDecl { countStored(w, d) } else { -1 }
   }
@@ -325,12 +324,13 @@ function stmts(w: Walk, nodes: i32[]) {
 // Whether statement `s` names a function.
 function isMade(s: i32): boolean {
   const n = nodeAt(s)
-  return n is FuncDecl || n is LetDecl && lambdaAt(n.letInit) >= 0
+  return n is FuncDecl && n.fnName != ""
+    || n is LetDecl && lambdaAt(n.letInit) >= 0
 }
 
 // Leaves a loop with the value of statement `s`, the `i`th of `nodes`, where it is one that a `break` after it
 // takes or the last of a labelled block, and says whether it did.
-export function left(w: Walk, s: i32, i: i32, nodes: i32[]): boolean {
+function left(w: Walk, s: i32, i: i32, nodes: i32[]): boolean {
   if w.loops.length == 0 { return false }
   const inner = w.loops[w.loops.length - 1]
   if inner.gives != null && inner.gives.tail == s {
@@ -483,7 +483,11 @@ function bodyOf(w: Walk, node: i32): i32[] {
 
 function inBlock(w: Walk, node: i32) {
   const n = nodeAt(node)
-  if n is Block { stmts(w, n.blkStmts) } else { statement(w, node) }
+  if n is Block {
+    stmts(w, n.blkStmts, (s) => { statement(w, s) })
+  } else {
+    statement(w, node)
+  }
 }
 
 // ── statements ──────────────────────────────────────────────────────────────
@@ -517,7 +521,9 @@ export function statement(w: Walk, node: i32) {
       giveBack(w, n.retArg, node)
     }
     Block => {
-      scoped(w, () => { stmts(w, n.blkStmts) })
+      scoped(w, () => {
+        stmts(w, n.blkStmts, (s) => { statement(w, s) })
+      })
     }
     FuncDecl => {
       if isOperator(n.fnName) {
@@ -602,7 +608,7 @@ function isVariable(node: i32): boolean {
 function lambdaOf(w: Walk, n: LetDecl): i32 {
   if n.letType >= 0 { return -1 }
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
-  return if n.letKw == "const" || !assignsIn(root, n.letName) { lambdaAt(n.letInit) } else { -1 }
+  return if n.letKw == "const" || !isAssigned(w, root, n.letName) { lambdaAt(n.letInit) } else { -1 }
 }
 
 function declare(w: Walk, n: LetDecl, node: i32) {
@@ -681,7 +687,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     && hole != ""
     && written >= 0
     && w.i.decl >= 0
-    && assignsIn(w.i.decl, n.letName)
+    && isAssigned(w, w.i.decl, n.letName)
   const stands = if isSet && isKnown(w.ts, written) && isGeneric(w, written) { written } else { -1 }
   if written >= 0
     && (holdsOther(w, v.ty, written, hole, n.letName, n.letInit)
@@ -691,7 +697,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     && isKnown(w.ts, written)
     && isFunction(w.ts, v.ty)
     && (!same(w.ts, ownOf(w.ts, v.ty), written)
-      || !fixed && w.i.decl >= 0 && assignsIn(w.i.decl, n.letName)) {
+      || !fixed && w.i.decl >= 0 && isAssigned(w, w.i.decl, n.letName)) {
     const f = signedAs(w, written)
     if f >= 0 { written = f }
   }
@@ -719,8 +725,10 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     gotAlone(w, node, v, b.ty)
     return
   }
-  const text = v.op
-  if written < 0 && fixed && v.read == null && text is OStr {
+  const o = v.op
+  const isConstant = written < 0 && fixed && v.read == null && !v.annotated
+  const text = if o is OStr { o } else if o is OImm && v.ty == BOOL && namesTruth(n.letInit) { o } else { null }
+  if isConstant && text != null {
     const b = binding(n.letName, node, v.ty, -1, true, -1)
     b.text = text
     bind(w, b)
@@ -742,7 +750,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     self.open = v.open
     return
   }
-  const o = deliverTo(
+  const held = deliverTo(
     w,
     if v.ty == VOID { noValue() } else { v },
     ty,
@@ -750,7 +758,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   )
   w.b.node = node
   const slot = local(w.b, ty)
-  assign(w.b, slot, o)
+  assign(w.b, slot, held)
   const b = binding(
     n.letName,
     node,
@@ -1393,8 +1401,11 @@ function listWalk(w: Walk, n: ForIn, node: i32) {
   }
 }
 
+// What one turn writes is what the next one reads of a list `v` that only a cast showed.
 function listTurns(w: Walk, n: ForIn, v: Value, node: i32) {
+  const since = w.tick
   turning(w, node, () => { listLoop(w, n, v, node) })
+  restsOnWrites(w, v, since, node)
 }
 
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
@@ -1542,7 +1553,9 @@ function bindTurn(w: Walk, b: Binding, body: i32) {
 
 // `b`, or the variable that functions made in `body` share where that writes it once one is made. Each turn has its own.
 function ofTurn(w: Walk, b: Binding, body: i32): Binding {
-  if isGone(b.ty) || !assignsIn(body, b.name) || isDoneBefore(body, b.name) {
+  if isGone(b.ty)
+    || !isAssigned(w, body, b.name)
+    || isDoneBefore(body, b.name) {
     return b
   }
   const x = commonOf(
@@ -1947,9 +1960,13 @@ function goesOn(w: Walk, v: Opnd, to: Opnd, by: Opnd, open: boolean): Opnd {
 // meet at another one. Faults and code are the last round's.
 export function walkInstance(run: Run, i: Instance) {
   const around = run.now
+  workAt(i.decl)
+  const leaned = run.ts.leaned
   dropAnswers(run.ts)
   walkRounds(run, i)
   dropAnswers(run.ts)
+  workAt(if around == null { -1 } else { around.i.decl })
+  run.ts.leaned = leaned
   run.now = around
 }
 

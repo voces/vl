@@ -17,6 +17,7 @@ import {
   ovOf,
 } from "../ir"
 import { copied } from "./build_lists"
+import { exactly } from "./casts"
 import { deliver } from "./deliver"
 import { WALK_KEY, assign, imm, let_, local, stmt } from "./code"
 import { holdsFunc, isKeyType, ownOf } from "./fits"
@@ -39,9 +40,11 @@ import {
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
+import { overlap } from "./overlaps"
 import { plainly } from "./costs"
 import {
   isBox,
+  literalBase,
   membersOf,
   same,
   shapeMembers,
@@ -55,20 +58,24 @@ import {
   NOTHING,
   NULL,
   TypeNode,
+  Types,
   UNKNOWN,
   VOID,
 } from "./table"
 import { listOf, mapOf, setOf, slotType } from "./types"
-import { eachWay, landsAs } from "./unions"
+import { eachWay, landsAs, literalOf } from "./unions"
 import {
   Value,
   Walk,
+  alikeBase,
+  choice,
   factAt,
   fault,
   finds,
   held,
   isAsked,
   isGone,
+  isNum,
   lasting,
   noValue,
   operand,
@@ -216,6 +223,84 @@ function keyOperand(w: Walk, v: Value, m: i32, node: i32): Opnd {
   return intoSlot(w, v, ownSlot(w, m, 0), node)
 }
 
+// Whether key `p.at` may be one that view `p.list` has and what it reads can't hold.
+function isPastKeys(w: Walk, p: Place): boolean {
+  const n = mapNode(w, p.list.ty)
+  const at = typeOfKey(w, p.at)
+  return n != null
+    && n.marks[0]
+    && deliver(w.ts, at, ownSlot(w, p.list.ty, 0), false).how == "refused"
+    && deliver(w.ts, at, n.kids[0], false).how != "refused"
+}
+
+// The type of key `v`: the one of its value alone where it is a literal that has one.
+function typeOfKey(w: Walk, v: Value): i32 {
+  const one = literalOf(w.ts, v)
+  return if one >= 0 && literalBase(w.ts, one) != one { one } else { v.ty }
+}
+
+// The number type that every key of type `t` is stored as, numbers written out in a type among them, or -1.
+function storedNumber(ts: Types, t: i32): i32 {
+  const all = shapeMembers(ts, t).map((m) => literalBase(ts, m))
+  return if isNum(all[0]) && all.every((m) => m == all[0]) { all[0] } else { -1 }
+}
+
+// Whether set `p.list` has `p.at`, by each type that it may be: one that the set can't hold isn't in it.
+function hasEach(w: Walk, p: Place, node: i32): Value {
+  const own = ownSlot(w, p.list.ty, 0)
+  const base = alikeBase(w.ts, own)
+  const at = plain(typeOfKey(w, p.at), lasting(w, operand(w, p.at, p.node)))
+  const m = lasting(w, mapIn(w, p))
+  const has = (x: Value): Opnd => {
+    const source = shapeOf(w.ts, x.ty)
+    const to = storedNumber(w.ts, own)
+    const meets = overlap(
+      w.ts,
+      x.ty,
+      if isNum(source) && to >= 0 { to } else { own },
+    ).how
+    // A number beside other types in the set is read as what it is, so one of another type isn't it.
+    const isOther = isNum(source)
+      && to < 0
+      && shapeMembers(w.ts, own).every(
+      (m) => literalBase(w.ts, m) != source,
+    )
+    if meets == "apart" || isOther { return imm(BOOL, 0) }
+    if source != to && isNum(source) && to >= 0 {
+      const e = exactly(w, x.op, source, to)
+      return choice(
+        w,
+        BOOL,
+        e.fits,
+        () => let_(
+          w.b,
+          BOOL,
+          { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m, e.held()], hoHit: true },
+        ),
+        () => imm(BOOL, 0),
+      )
+    }
+    // Literals are stored as what they are literals of.
+    const isAlike = base >= 0 && deliver(w.ts, x.ty, base, false).how == "asIs"
+    const from = w.b.at.length
+    const one: Place = {
+      list: plain(p.list.ty, m),
+      at: if isAlike { plain(own, x.op) } else { x },
+      marks: [from, from],
+      node: p.node,
+    }
+    const key = keyIn(w, one, true)
+    if key == null { return imm(BOOL, 0) }
+    w.b.node = node
+    return let_(
+      w.b,
+      BOOL,
+      { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m, key], hoHit: true },
+    )
+  }
+  return plain(BOOL, eachWay(w, at, BOOL, has))
+}
+
 // Key `p.at` of map `p.list`, as an operand, or null after a fault. `now` says that nothing is computed between
 // this and its use.
 export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
@@ -223,11 +308,7 @@ export function keyIn(w: Walk, p: Place, now: boolean): Opnd | null {
     fault(w, p.node, { q: "key", on: p.at.ty })
     return null
   }
-  const n = mapNode(w, p.list.ty)
-  if n != null
-    && n.marks[0]
-    && deliver(w.ts, p.at.ty, ownSlot(w, p.list.ty, 0), false).how == "refused"
-    && deliver(w.ts, p.at.ty, n.kids[0], false).how != "refused" {
+  if isPastKeys(w, p) {
     unbuilt(w, p.node, "a key that a view has and what it reads can't hold")
     return null
   }
@@ -372,7 +453,7 @@ export function writeEntry(
   replaced(w, v)
   putWithin(w, p.list.made, v)
   const x = if used { named(w, plain(t, o)).op } else { o }
-  bumpElement(w, t)
+  bumpElement(w, ty)
   const m = mapIn(w, p)
   w.b.node = node
   stmt(
@@ -536,6 +617,7 @@ export function mapMethod(
     node: n.callArgs[0],
   }
   if name == "get" { return readEntry(w, p, node) }
+  if name == "has" && isPastKeys(w, p) { return hasEach(w, p, node) }
   const key = keyIn(w, p, many == 1)
   if name == "set" {
     const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))

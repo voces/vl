@@ -65,6 +65,7 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
+import { unproved } from "./types"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import { freeNames } from "./free_names"
@@ -169,6 +170,8 @@ export function orNull(
   node: i32,
 ): Value {
   const c = lasting(w, has)
+  const wrong = w.faults.length
+  const live = w.live
   const outer = openBody(w.b)
   const v = take()
   if v.ty == UNKNOWN {
@@ -176,7 +179,12 @@ export function orNull(
     return goneBy([UNKNOWN])
   }
   if v.ty == NEVER || v.ty == VOID {
-    w.b.at = outer
+    closeBody(w.b, outer)
+    // What nothing is put in has nothing to find.
+    if v.ty == NEVER && w.faults.length == wrong {
+      w.live = live
+      return nullValue()
+    }
     fault(w, node, { q: "unbuilt", name: "null" })
     return noValue()
   }
@@ -256,10 +264,36 @@ function factOf(w: Walk, b: Binding, path: string): Fact | null {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
-      return if f.writes == writesNow(w, b) && stands(w, f) { f } else { null }
+      return if f.writes == writesNow(w, b) { standing(w, f) } else { null }
     }
   }
   return null
+}
+
+// What is left of fact `f` here, or null. A write into the value ends what a test showed of its fields or
+// elements, and which member of its type the value is stays true.
+function standing(w: Walk, f: Fact): Fact | null {
+  if stands(w, f) { return f }
+  // Where the maker does not say how many steps the place has, only a variable of the walk's own has none.
+  if f.hops == 0 && (f.path != "" || f.slot < 0) { return null }
+  const ty = unproved(w.ts, f.ty)
+  if ty == f.ty { return null }
+  const own: Fact = {
+    slot: f.slot,
+    ty,
+    writes: f.writes,
+    path: f.path,
+    steps: f.steps.slice(0, f.hops),
+    ends: f.hops > 0,
+    at: f.at,
+    wrote: f.wrote,
+    rests: "free",
+    byKnown: false,
+    own: false,
+    hops: f.hops,
+    by: f.by,
+  }
+  return if stands(w, own) { own } else { null }
 }
 
 // Notes whether finding `q` about operand `of`, of type `ty`, holds at `node`. `name` is the operator.
@@ -422,14 +456,54 @@ function endAt(w: Walk, name: string, t: i32): End | null {
   return null
 }
 
-// Notes a write of an element or an entry of type `ty`. One with no parts of its own reaches parts of its
+// Notes a write into a list or a map that is read as an `of`, -1 where nothing says. Its elements or entries are
+// those of its own type, whatever a test showed of it, and one with no parts of its own reaches parts of its
 // own type alone.
-export function bumpElement(w: Walk, ty: i32) {
-  bump(
-    w,
-    "[]",
-    if ty >= 0 && membersOf(w.ts, ty).every((m) => partless(w, m)) { ty } else { -1 },
-  )
+export function bumpElement(w: Walk, of: i32) {
+  const ty = if of < 0 { -1 } else { elementOf(w.ts, ownOf(w.ts, of)) }
+  const names = elementNames(w, ty)
+  bump(w, "[]", if names.length > 0 { ty } else { -1 })
+  for name in if names.length > 0 { names } else { [ELEMENT] } {
+    bump(w, name, NO_PART)
+  }
+}
+
+// The name that a store into a list or a map is counted under where its elements have parts or no type says
+// what they are, beside "[]", which every such store is counted under.
+const ELEMENT = "[]:"
+
+// The names that a store into a list or a map of elements `ty` is counted under, one for the kind of each
+// member, where none has parts: no list of elements of another kind is the one stored into.
+function elementNames(w: Walk, ty: i32): string[] {
+  const out: string[] = []
+  if ty < 0 { return out }
+  for m in membersOf(w.ts, ty) {
+    const kind = literalBase(w.ts, m)
+    if !partless(w, kind) { return [] }
+    const name = ELEMENT + intText(shapeOf(w.ts, kind))
+    if !out.includes(name) { out.push(name) }
+  }
+  return out
+}
+
+// The names whose ends end a fact that a test knew by looking at `looked`, of a variable whose own type is
+// `own`, -1 for a part: for the elements of a list or a map of members without parts, the names of their kinds
+// in place of "[]". A store and a fact both go by the container's own type, never by what a test showed of
+// it: two tests of one empty list may show elements of two kinds.
+function stepsOf(w: Walk, looked: string[], own: i32): string[] {
+  const said = if own < 0 { -1 } else { ownOf(w.ts, own) }
+  if !looked.includes("[]") || said < 0 { return looked }
+  const out = looked.filter((l) => l != "[]")
+  out.push(ELEMENT)
+  for m in membersOf(w.ts, said) {
+    if m == NULL { continue }
+    const names = elementNames(w, elementOf(w.ts, m))
+    if names.length == 0 { return looked }
+    for name in names {
+      if !out.includes(name) { out.push(name) }
+    }
+  }
+  return out
 }
 
 // Whether a value of type `t` may have a part that a write reaches.
@@ -455,15 +529,22 @@ export function bumpCall(w: Walk, names: string[] | null, by: string) {
   if had != null && had.many == names.length {
     had.tick = w.tick
   } else {
-    const isPart = (name: string) => startsWith(name, "[") || name == "()"
-    for name in names { w.wrote[name] = true }
+    let part = false
+    let other = false
+    for name in names {
+      if startsWith(name, "[") || name == "()" {
+        part = true
+      } else {
+        other = true
+      }
+    }
     w.wroteBy[by] = {
       names,
       many: names.length,
       tick: w.tick,
       seen: 0,
-      part: names.some(isPart),
-      other: !names.every(isPart),
+      part,
+      other,
     }
   }
   w.behind = true
@@ -499,17 +580,23 @@ export function catchUp(w: Walk) {
   }
 }
 
-// What this walk wrote, with `had`, what an earlier walk of the same function did.
+// What this walk wrote, with `had`, what an earlier walk of the same function did. A large program's functions
+// write hundreds of names each, so no set of them is made: `counted` says which are in `out`.
 export function endsOf(w: Walk, had: string[]): string[] {
   taken(w)
-  const known: Map<string, boolean> = Map()
-  for name in had { known[name] = true }
+  const run = w.run
+  run.counts += 1
+  const now = run.counts
   const out = had.slice(0, had.length)
-  for name in w.wrote {
-    if !known.has(name) {
-      known[name] = true
-      out.push(name)
-    }
+  for name in had { run.counted[name] = now }
+  const add = (name: string) => {
+    if run.counted[name] == now { return }
+    run.counted[name] = now
+    out.push(name)
+  }
+  for name in w.wrote { add(name) }
+  for _by, l in w.wroteBy {
+    for k in 0 until l.many { add(l.names[k]) }
   }
   return out
 }
@@ -876,12 +963,12 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   for k in 0 until w.known.length {
     const f = w.known[w.known.length - 1 - k]
     if f.slot == b.slot && f.path == path {
+      if f.writes != writesNow(w, b) || stands(w, f) { return false }
       if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
-      return f.writes == writesNow(w, b)
-        && !same(w.ts, f.ty, ty)
+      return !same(w.ts, f.ty, ty)
         && shapeOf(w.ts, f.ty) != NULL
-        && !stands(w, f)
+        && !f.steps.some((s) => startsWith(s, ELEMENT) && endedAt(w, s) > f.at)
         && !w.log.some(
         (e) => e.tick > f.at && e.reach != NO_PART && reaches(e.reach),
       )
@@ -931,6 +1018,12 @@ function showIn(w: Walk, node: i32, free: string[], written: Spot[]) {
   for k in nodeChildren(node) { showIn(w, k, free, written) }
 }
 
+// Whether a test shows the element or entry that `node` reads as other than null: it is there.
+export function isShown(w: Walk, node: i32): boolean {
+  const s = if w.known.length == 0 { null } else { spotOf(w, node) }
+  return s != null && s.path != "" && shownAt(w, s)
+}
+
 // Whether a test shows the part at `s` here as other than null.
 function shownAt(w: Walk, s: Spot): boolean {
   const f = factOf(w, s.b, s.path)
@@ -974,10 +1067,19 @@ export function heldNow(w: Walk): Fact[] {
   let k = w.known.length - 1
   while k >= 0 {
     const f = w.known[k]
-    if !out.some((o) => o.slot == f.slot && o.path == f.path) { out.push(f) }
+    let newer = false
+    for o in out {
+      if o.slot == f.slot && o.path == f.path { newer = true }
+    }
+    if !newer { out.push(f) }
     k -= 1
   }
-  return out.filter((f) => writesOf(w, f.slot) == f.writes && stands(w, f))
+  const left: Fact[] = []
+  for f in out {
+    const s = if writesOf(w, f.slot) == f.writes { standing(w, f) } else { null }
+    if s != null { left.push(s) }
+  }
+  return left
 }
 
 function writesOf(w: Walk, slot: i32): i32 {
@@ -1372,7 +1474,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       ty,
       writes: writesNow(w, b),
       path: "",
-      steps: looked,
+      steps: stepsOf(w, looked, b.ty),
       ends: true,
       at: w.tick,
       wrote: false,
@@ -1603,7 +1705,7 @@ function addFact(
     writes: writesNow(w, of.b),
     path: of.path,
     steps: of.steps.concat(
-      if of.path == "" && isAlone(w, of.b) { looked.map((l) => ownStep(of.b, l)) } else { looked },
+      if of.path == "" && isAlone(w, of.b) { looked.map((l) => ownStep(of.b, l)) } else { stepsOf(w, looked, if of.path == "" { of.b.ty } else { -1 }) },
     ),
     ends: of.path != "" || shared(of.b) || looked.length > 0,
     at,
@@ -1855,10 +1957,9 @@ export function forgetWritten(w: Walk, node: i32): Fact[] {
     const b = if own == null { sharedNamed(w, name) } else { own }
     if b != null { writes(w, b) }
   }
+  // An element at an index is followed into a loop whose text stores at other written indexes, or into no list
+  // or map: `turned` has the function walked again where a statement or a call of a turn does.
   for f in fields { ahead(w, f) }
-  // An element at an index is followed into a loop whose text stores into no list or map: `turned` has the
-  // function walked again where a statement or a call of a turn does.
-  if fields.includes("[]") { ahead(w, "[at]") }
   return takenInto(w, node)
 }
 
@@ -1918,6 +2019,9 @@ function written(w: Walk, node: i32, names: string[], fields: string[]) {
     const s = if n is BinExpr { spotOf(w, n.binLeft) } else { null }
     if s != null { fields.push(s.steps[s.steps.length - 1]) }
   }
-  if to is Index { fields.push("[]") }
+  if to is Index {
+    const key = keyAt(to.idxIndex)
+    fields.push("[]", ELEMENT, if key == "" { "[at]" } else { AT + key })
+  }
   for k in nodeChildren(node) { written(w, k, names, fields) }
 }

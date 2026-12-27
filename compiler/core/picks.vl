@@ -7,6 +7,9 @@ import { Opnd, sIf } from "../ir"
 import { srcmapPlaceOfTok } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
 import { TRAP_END, closeBody, imm, openBody, stmt, uses } from "./code"
+import { codeText } from "./around"
+import { arrive } from "./deliver"
+import { kindOf } from "./fits"
 import { split } from "./joins"
 import { nullValue, orNull } from "./nulls"
 import { tokOf } from "./record"
@@ -63,7 +66,7 @@ export function picked(w: Walk, v: Value, n: AsExpr, x: i32, node: i32): Value {
     return wrong(
       w,
       node,
-      if isSeveral(w, t) { "`as " + n.asTy + "` names a type that is not a member of " + showType(ts, t) } else { numbersOnly(w, n, v.ty) },
+      if isSeveral(w, t) { "`as " + n.asTy + "` names a type that is not a member of " + showType(ts, t) } else { numbersOnly(w, n, v.ty) + eachNote(w, t, n, x) },
     )
   }
   if s.no == NEVER && !varied && !isSeveral(w, t) {
@@ -126,8 +129,41 @@ function wrong(w: Walk, node: i32, text: string): Value {
   return noValue()
 }
 
-// The words for cast `n` of a value of type `t` that is an `x` already (E8.7).
+// How a list of one number type becomes one of another, which no cast does (E8.6a), or "". A list written out
+// takes its type from its place instead (`literalNote`).
+function eachNote(w: Walk, t: i32, n: AsExpr, x: i32): string {
+  const from = kindOf(w.ts, t)
+  const to = kindOf(w.ts, x)
+  const name = codeText(n.asObj)
+  if from.form != "list" || to.form != "list" || name == "" { return "" }
+  if nodeAt(bare(n.asObj)) is ArrayLit { return "" }
+  if !isNum(from.kids[0]) || !isNum(to.kids[0]) { return "" }
+  return "; convert each element: `"
+    + name
+    + ".map((n) => n "
+    + spelling(n)
+    + " "
+    + showType(w.ts, to.kids[0])
+    + ")`"
+}
+
+// The words for cast `n` of a value of type `t` that is an `x` already (E8.7), or of a list that a write of
+// another element could reach under that type (E8.6a).
 function doesNothing(w: Walk, t: i32, n: AsExpr, x: i32): string {
+  const name = codeText(n.asObj)
+  if name != ""
+    && kindOf(w.ts, x).form == "list"
+    && arrive(w.ts, t, x).how == "refused" {
+    return "`"
+      + name
+      + "` is a "
+      + showType(w.ts, t)
+      + ", and as a "
+      + showType(w.ts, x)
+      + " it could be given other elements: copy it with `[..."
+      + name
+      + "]`"
+  }
   const at = nodeAt(bare(n.asObj))
   const what = if at is Ident { "`" + at.identName + "`" } else { "this value" }
   if at is ArrayLit && at.arrElems.length == 0 {

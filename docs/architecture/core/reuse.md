@@ -108,6 +108,8 @@ through the same bytes (`record.vl:Saved`).
   refused (T9.8) by its askers one above the other, and a build that takes part of them doesn't see those. So
   each build looks for an instance that comes to three of its function at wider and wider types, or to half as
   many as the deepest chain of calls that is allowed. If it took something before that shows, it starts again.
+  What a place or a test says of a value (`held`, `seen`, `proved`) adds a level to its type once and never one in
+  each round, so it doesn't count as wider (`growth.vl:bare`).
   **Instances are forgotten through `letGo`**, which looks first: a call may have been refused among them. Only
   an editor's question about an edited statement (`editor.vl:withoutTrace`) forgets directly: its build has
   saved its records already.
@@ -118,8 +120,9 @@ through the same bytes (`record.vl:Saved`).
   a lambda, or that a getter is public.
 - **A finished body is bytes but while something reads it** (`Code.rest`, `saved_code.vl:open` and `close`): the
   bodies of a large program don't fit beside each other as objects. One that this build walked has its types
-  by their numbers in the table (`Code.own`), and a file has them by what they are. A body's types have no
-  names, so no message shows one by its name.
+  by their numbers in the table (`bytes_io.vl:ownOut`). A file has the bodies of a module in one part, with one list of the
+  types that they use (`Shared`), which is read once something asks for a body: a type of the compiler can reach a
+  thousand others, too many for each function to say. A body's types have no names, so no message shows one by its name.
 - **A module that was taken whole keeps its file**, so two programs that share a module, each with
   instances of its own, walk only what the other's file lacks.
 - **A program of one file has its records under its path**, and a module of std that only declares has
@@ -165,17 +168,17 @@ where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 
 | What the code follows from | Where the key has it |
 |---|---|
-| the body the walk wrote: its statements, constants, texts and the names it calls | a digest of the body's bytes (`saved_code.vl:bodyBytes`), with which statements one syntax node made |
+| the body the walk wrote: its statements, constants, texts and the names it calls | a digest (`saved_code.vl:digestOfBody`) of the body with each type as its key, and with which statements one syntax node made |
 | how each type is stored, with the layouts the program puts in its slots | the storage graph of each type the function uses |
 | what it calls, and the body of a small function that is copied into it | the callees' rows |
 | for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
 | whether the program deletes from a map, for a function that uses a map or a set | a mark of its own, `unMapDeletes` |
 | the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
 
-`bodyBytes` says types without their names, so a type that is only declared again keeps the code that
+A type's key leaves out names, so a type that is only declared again keeps the code that
 uses it. **It writes every field of every statement, and a function with a kind that it doesn't know is
 generated on each build.** **A new field of `Code` itself, or of its variables, callees and globals, has
-to be added to `bodyBytes` and `fill` by hand.**
+to be added to `putCode` and `fill` by hand.**
 A `new` type whose declaration changed is another type, so what uses one is generated again.
 
 ## Prevents by construction

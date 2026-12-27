@@ -12,6 +12,7 @@ import {
 } from "./asked"
 import { KeptCode } from "./kept"
 import {
+  ArrayLit,
   AsExpr,
   BinExpr,
   BoolLit,
@@ -149,7 +150,8 @@ import {
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
 import { heldAt, isView, seenAs, slotType, varies } from "./types"
-import { nodeAt, nodeChildren, nodeLastTok } from "./tree"
+import { codeText } from "./around"
+import { nodeAt, nodeChildren, nodeLastTok, nodeTokOf } from "./tree"
 
 export function binding(
   name: string,
@@ -224,6 +226,8 @@ export type Value = {
   loose: boolean,
   // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
   called: boolean,
+  // Whether a `const` with a written type gave it: another `const` that takes it is no constant (T2.4).
+  annotated: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
   room: i32,
   // The type of the literals that a string is one of, though it has type `string`, or -1 (T2.7).
@@ -498,6 +502,11 @@ export type Run = {
   commonIn: Map<i32, string[]>,
   // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
   saidOften: Map<i32, string[]>,
+  // By node: the names that code in it assigns to (`free_names.vl:isAssigned`).
+  assigned: Map<i32, Set<string>>,
+  // By name, the last count of written names that had it, and how many counts there are (`nulls.vl:endsOf`).
+  counted: Map<string, i32>,
+  counts: i32,
   // What the program takes from its host, by name, in the order it is first declared.
   hosts: Map<string, Host>,
   // The key of the module whose variables may still change their types, or "", and whether one has
@@ -515,7 +524,8 @@ export type Run = {
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   loopValue: (w: Walk, node: i32, want: i32) => Value,
-  left: (w: Walk, s: i32, i: i32, nodes: i32[]) => boolean,
+  // The statements of a block, the last of them by the function given.
+  block: (w: Walk, nodes: i32[], last: (s: i32) => void) => void,
   walk: (i: Instance) => void,
   // The walk that is going on, or null.
   now: Walk | null,
@@ -748,6 +758,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     bits: false,
     loose: false,
     called: false,
+    annotated: false,
     room: -1,
     words: b.words,
     typed: -1,
@@ -906,6 +917,7 @@ export function plain(ty: i32, op: Opnd): Value {
     bits: false,
     loose: false,
     called: false,
+    annotated: false,
     room: -1,
     words: -1,
     typed: -1,
@@ -931,6 +943,7 @@ export function constant(t: Tree): Value {
     bits: false,
     loose: false,
     called: false,
+    annotated: false,
     room: -1,
     words: -1,
     typed: -1,
@@ -1098,6 +1111,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     words: v.words,
     typed: v.typed,
     called: v.called,
+    annotated: v.annotated,
     room: v.room,
   }
 }
@@ -1126,6 +1140,8 @@ export function atEnd<T>(w: Walk, v: Value, build: () => T): T {
 // The operand of `v` at number type `ty`, which its own is or meets.
 export function numberAt(w: Walk, v: Value, to: i32, node: i32): Opnd {
   const ty = unnamed(w.ts, to)
+  const told = if v.tree == null { null } else { heard(w) }
+  if told != null { told.numbers[node] = ty }
   return atEnd(
     w,
     v,
@@ -1648,8 +1664,16 @@ function deliveredNow(
       unbuilt(w, node, lacks)
       return v.op
     }
-    const name = placeText(node)
-    if d.why == "proved" && name != "" {
+    const place = placeText(node)
+    if d.why == "proved" && isBuiltHere(w, node) {
+      unbuilt(
+        w,
+        node,
+        "a list, a map or a record that the function built itself, kept at the type of a cast",
+      )
+      return v.op
+    }
+    if d.why == "proved" && !isFunction(w.ts, to) {
       const tested = unionOf(
         w.ts,
         membersOf(w.ts, from).filter(
@@ -1657,7 +1681,16 @@ function deliveredNow(
         ),
       )
       if arrive(w.ts, tested, to).how == "refused" {
-        fault(w, node, { q: "shown", to, from: tested, name })
+        fault(
+          w,
+          node,
+          {
+            q: if place == "" { "shown value" } else { "shown" },
+            to,
+            from: tested,
+            name: if place == "" { codeText(bare(node)) } else { place },
+          },
+        )
         return v.op
       }
     }
@@ -1743,12 +1776,7 @@ function deliveredNow(
     // What a slot of this type gave is stored as one.
     if !same(w.ts, slotType(w.ts, own), some_)
       && (isContainer(there) || otherOrNull(w, v.ty, to)) {
-      fault(
-        w,
-        node,
-        { q: "unbuilt", name: "a value that may be null at another type" },
-      )
-      return v.op
+      return eachOrNull(w, v, to, node, slot)
     }
   }
   const o = operand(w, v, node)
@@ -1930,9 +1958,11 @@ function eachOrNull(
     BOOL,
     { rwOp: "ref.is_null", rwHeap: -1, rwArgs: [o], rwImm: 0 },
   )
-  const out = joinVar(w.b, to)
+  // What is no number goes into a slot in the storage that it has already.
+  const at = if slot && !isNum(shapeOf(w.ts, own)) { heldAt(w.ts, to) } else { to }
+  const out = joinVar(w.b, at)
   const outer = openBody(w.b)
-  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, to))
+  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, at))
   const null_ = closeBody(w.b, outer)
   w.b.at = []
   const x = heldAs(w, o, v.ty, own)
@@ -2291,6 +2321,33 @@ export function placeText(node: i32): string {
 function keyText(node: i32): string {
   const k = nodeAt(node)
   return if k is NumLit { "[" + k.numText + "]" } else if k is StrLit { "[" + k.strText + "]" } else { "" }
+}
+
+// Whether `node` may be a cast of what this function built, which nothing else holds and nothing uses later: that can
+// be kept without a copy (E8.6a). It answers for a literal, and for the last use of a variable that began with one.
+function isBuiltHere(w: Walk, node: i32): boolean {
+  const cast = nodeAt(bare(node))
+  if !(cast is AsExpr) { return false }
+  const of = nodeAt(bare(cast.asObj))
+  if of is ArrayLit || of is ObjLit { return true }
+  const b = if of is Ident { bindingOf(w, of.identName) } else { null }
+  const d = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
+  if !(of is Ident) || !(d is LetDecl) || d.letInit < 0 { return false }
+  const began = nodeAt(bare(d.letInit))
+  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+  return (began is ArrayLit || began is ObjLit)
+    && lastNamed(root, of.identName) <= nodeTokOf(node)
+}
+
+// The last token of a name `name` in the code at `node`, or -1.
+function lastNamed(node: i32, name: string): i32 {
+  const n = nodeAt(node)
+  let last = if n is Ident && n.identName == name { nodeTokOf(node) } else { -1 }
+  for k in nodeChildren(node) {
+    const at = if k < 0 { -1 } else { lastNamed(k, name) }
+    if at > last { last = at }
+  }
+  return last
 }
 
 // Gives `v`, which goes to a place with no type of its own, the type that its declaration says: what a test shows

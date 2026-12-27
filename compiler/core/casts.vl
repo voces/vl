@@ -48,7 +48,7 @@ import {
   VOID,
 } from "./table"
 import { typeAt } from "./tops"
-import { eachWay } from "./unions"
+import { asTyped, eachWay } from "./unions"
 import {
   Value,
   Walk,
@@ -103,6 +103,8 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
   const root = if own < 0 { -1 } else { rootOf(w.ts, own) }
   if root == V128 && rootOf(w.ts, v.ty) == V128 { return plain(own, v.op) }
   const to = if root < 0 { scalar } else { numberOf(root) }
+  // A number that a test showed to be one literal converts as any number of its type.
+  if to != null { asTyped(v) }
   if v.bits && (to == null || to.ty != I32) {
     return unbuilt(w, node, "a cast of a choice between radix constants")
   }
@@ -326,14 +328,65 @@ function checked(
   node: i32,
 ): Value {
   const float = from == F32 || from == F64
+  const e = wholly(w, v, from, to, how)
+  const held = () => plain(to.ty, e.held())
+  if n.asMode == "null" { return orNull(w, e.fits, held, node) }
+  const outer = openBody(w.b)
+  if n.asMode == "trap" {
+    const x = if from == F32 { inSlot(w, F64, turned(w, v, F32, F64)) } else { v }
+    const said = if how == "cut" { cutOff(w, x) } else { x }
+    failed(w, said, if float { F64 } else { from }, from == F32, n, node)
+  } else {
+    w.run.giveBack(w, nullValue(), n, node, !float)
+  }
+  stmt(w.b, sIf(e.fits, [], closeBody(w.b, outer), -1, true))
+  return held()
+}
+
+// Number `v` of type `from`, which any number of statements may read, as one of narrower type `to`: whether `to` holds
+// it, NaN included where `to` has one, and what it is there, to be asked for only where it does.
+export function exactly(
+  w: Walk,
+  v: Opnd,
+  from: i32,
+  to: i32,
+): { fits: Opnd, held: () => Opnd } {
+  if to == F32 {
+    const test = (op: PrimOp, l: Opnd, r: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [l, r] })
+    const near = inSlot(w, F32, turned(w, v, from, F32))
+    return {
+      fits: test(
+        "or",
+        test("eq", turned(w, near, F32, from), v),
+        test("ne", v, v),
+      ),
+      held: () => near,
+    }
+  }
+  return wholly(
+    w,
+    v,
+    from,
+    { ty: to, bits: if to == I64 { 64 } else { 32 } },
+    "none",
+  )
+}
+
+// The same for whole type `to`. `how` says what of a fraction `v` may have.
+function wholly(
+  w: Walk,
+  v: Opnd,
+  from: i32,
+  to: Target,
+  how: Rounding,
+): { fits: Opnd, held: () => Opnd } {
   // An `f64` holds every `f32`.
   const x = if from == F32 { inSlot(w, F64, turned(w, v, F32, F64)) } else { v }
   // A whole number's low bits, which are the number where `to` holds it.
-  const low = if float { null } else { inSlot(w, to.ty, turned(w, x, from, to.ty)) }
-  const fits = if low == null { floatFits(w, x, to, how) } else { wholeFits(w, x, from, low, to) }
-  const held = () => plain(
-    to.ty,
-    low
+  const low = if from == F32 || from == F64 { null } else { inSlot(w, to.ty, turned(w, x, from, to.ty)) }
+  return {
+    fits: if low == null { floatFits(w, x, to, how) } else { wholeFits(w, x, from, low, to) },
+    held: () => low
       ?? inSlot(
       w,
       to.ty,
@@ -348,17 +401,7 @@ function checked(
         },
       ),
     ),
-  )
-  if n.asMode == "null" { return orNull(w, fits, held, node) }
-  const outer = openBody(w.b)
-  if n.asMode == "trap" {
-    const said = if how == "cut" { cutOff(w, x) } else { x }
-    failed(w, said, if float { F64 } else { from }, from == F32, n, node)
-  } else {
-    w.run.giveBack(w, nullValue(), n, node, !float)
   }
-  stmt(w.b, sIf(fits, [], closeBody(w.b, outer), -1, true))
-  return held()
 }
 
 // Whether whole number `x` of type `from`, whose low bits are `low`, is one of `to`.
