@@ -317,7 +317,7 @@ print, or their refusal.
 - The type of a `let` with none written grows in four places: a wider number (`exprs.vl:store`), the first value beside
   a null that it begins with (`fills`), null beside a first store (`addsNull`) and another literal (`addsWord`). No one rule covers a store
   that is two of these, until one place joins a `let`'s type with each store's and the four give way to it.
-- A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
+- A number stored after a null in a `let` with no type doesn't widen for a later one: null, 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
