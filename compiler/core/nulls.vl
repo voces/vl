@@ -831,7 +831,10 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const name = if n is Ident { n.identName } else { "" }
   const own = bindingOf(w, name)
   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
-  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
+  // A name for a function always means that one: a test shows nothing of it.
+  const isFixed = b != null
+    && (b.tree != null || b.text != null || b.func != null)
+  return if b == null || isFixed { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
 }
 
 // The field `field` of the part `of`.
@@ -1090,7 +1093,9 @@ function isKept(w: Walk, b: Binding): boolean {
 export function keptConst(w: Walk, name: string): Binding | null {
   if w.known.length == 0 { return null }
   const b = bindingOf(w, name) ?? sharedNamed(w, name)
-  return if b != null && b.cell != "" && b.fixed && isKept(w, b) { b } else { null }
+  // One that is written out stands for itself wherever it is read.
+  const isWritten = b != null && (b.tree != null || b.text != null)
+  return if b != null && b.cell != "" && b.fixed && !isWritten && isKept(w, b) { b } else { null }
 }
 
 // Notes that function `decl` is declared here. What stands now of a variable that nothing assigns again stands at each
@@ -1434,9 +1439,9 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
 
 // Notes that `b` holds a value of type `ty`, which a write just put there.
 export function nowHolds(w: Walk, b: Binding, ty: i32) {
-  if isGone(ty) || !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
-  const held = heldBy(w.ts, b.ty, ty)
-  if held == NEVER || same(w.ts, held, b.ty) { return }
+  if !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
+  const held = putAs(w.ts, b.ty, ty)
+  if held == NEVER { return }
   w.known.push(
     {
       slot: b.slot,
@@ -1684,6 +1689,14 @@ function heldBy(ts: Types, t: i32, ty: i32): i32 {
   return unionOf(ts, out)
 }
 
+// What a variable or a part of type `t` holds once a `ty` was written there, or NEVER where that says no more than `t`.
+// After a value whose type nothing says, nothing says it of the variable either.
+function putAs(ts: Types, t: i32, ty: i32): i32 {
+  if isGone(ty) { return ty }
+  const held = heldBy(ts, t, ty)
+  return if held != NEVER && same(ts, held, t) { NEVER } else { held }
+}
+
 // Where the walk stands before a write to the field at `node`: its count of calls and field writes,
 // and of writes to the variable the field is a part of, and whether anything is known of the field.
 export function beforePart(
@@ -1713,13 +1726,12 @@ export function partHolds(
   own: i32 = 1,
 ) {
   taken(w)
-  if isGone(ty)
-    || isGone(field)
+  if isGone(field)
     || !mayBeNull(w.ts, field) && !(before.known && isBox(w.ts, field)) {
     return
   }
-  const held = heldBy(w.ts, field, ty)
-  if held == NEVER || same(w.ts, held, field) { return }
+  const held = putAs(w.ts, field, ty)
+  if held == NEVER { return }
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
   const since = (name: string) => endedAt(w, name) > before.tick

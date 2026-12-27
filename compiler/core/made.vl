@@ -5,7 +5,7 @@ import { every, includes, mapIndexed, some } from "std:array"
 import { Call } from "../ast"
 import { Tree, aloneType, constAt } from "./consts"
 import { deliver } from "./deliver"
-import { join, settle } from "./joins"
+import { join, settle, twinsIn } from "./joins"
 import {
   YES,
   holdsFunc,
@@ -18,6 +18,8 @@ import {
   hasPart,
   isNew,
   literalBase,
+  membersOf,
+  rootOf,
   same,
   shapeMembers,
   shapeOf,
@@ -32,6 +34,7 @@ import {
   I64,
   NEVER,
   NOTHING,
+  NULL,
   STR,
   TypeNode,
   Types,
@@ -92,7 +95,11 @@ export function eitherMade(
 ): Made | null {
   if a == null || b == null { return null }
   const ty = eitherType(ts, a.ty, b.ty)
-  if ty < 0 { return null }
+  if ty < 0
+    || meetsNew(ts, a.ty, ty, a.parts)
+    || meetsNew(ts, b.ty, ty, b.parts) {
+    return null
+  }
   const parts = if a.parts == null || b.parts == null { null } else { a.parts.concat(b.parts) }
   return {
     at: a.at.concat(b.at),
@@ -142,9 +149,12 @@ export function eitherExact(
   return if flat && ms.length <= MOST { all } else { null }
 }
 
-// The type that stands for both `a` and `b`, or -1.
+// The type that stands for both `a` and `b`, or -1. A literal is of a nominal type beside it that takes it, also where
+// it may only be written so (`meetsNew`).
 export function eitherType(ts: Types, a: i32, b: i32): i32 {
   if a == b || same(ts, a, b) { return a }
+  if takesLiteral(ts, a, b) { return a }
+  if takesLiteral(ts, b, a) { return b }
   const text = literalBase(ts, shapeOf(ts, a))
   if isText(ts, a, text) || isText(ts, b, text) {
     return if text == literalBase(ts, shapeOf(ts, b)) { text } else { -1 }
@@ -180,6 +190,28 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
   )
 }
 
+// Whether `c` is the type of literals, null beside them or not, that a nominal type in `t` takes where they are written
+// out (T10.2). Texts and `boolean`s that differ are together of their base, as are numbers with null beside them.
+function takesLiteral(ts: Types, t: i32, c: i32): boolean {
+  const named = membersOf(ts, t).filter((m) => isNew(ts, m))
+  if named.length == 0 { return false }
+  const all = membersOf(ts, c).filter((m) => shapeOf(ts, m) != NULL)
+  return all.length > 0
+    && (!hasNull(ts, c) || hasNull(ts, t))
+    && all.every(
+    (m) => named.some((n) => shapeOf(ts, rootOf(ts, n)) == shapeOf(ts, m))
+      || isLiteral(ts, m) && deliver(ts, m, t, true).how != "refused",
+  )
+}
+
+function hasNull(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).some((m) => shapeOf(ts, m) == NULL)
+}
+
+function isLiteral(ts: Types, t: i32): boolean {
+  return ["numeral", "intLit", "strLit", "boolLit"].includes(sortOf(ts, t))
+}
+
 // The container that `n` is, with parts of types `kids`.
 function holding(ts: Types, n: TypeNode, kids: i32[]): i32 {
   return node(ts, n.form, "", [], n.marks, kids.map((k) => slotType(ts, k)))
@@ -199,7 +231,10 @@ export function withElement(ts: Types, t: i32, e: i32): i32 {
 // The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A record of the fields
 // `names` in it is no such field: a function that calls itself would nest one more in it with each walk.
 function fieldOf(ts: Types, a: i32, b: i32, names: string[]): i32 {
-  const t = eitherType(ts, a, b)
+  const own = eitherType(ts, a, b)
+  if own >= 0 { return own }
+  // Null beside either is beside what the two are together.
+  const t = if hasNull(ts, a) || hasNull(ts, b) { eitherType(ts, unionOf(ts, [a, NULL]), unionOf(ts, [b, NULL])) } else { -1 }
   if t >= 0 { return t }
   const both = [madeAlone(ts, a), madeAlone(ts, b)]
   if both.some((k) => nests(ts, k, [names])) { return -1 }
@@ -315,7 +350,8 @@ export function metMade(
     if there != NEVER { return there }
     const both = madeAlone(ts, t)
     // A part from elsewhere keeps its type, and with it the record that it is in.
-    const stay = (m: Made) => m.held.concat(m.parts ?? []).every((h) => staysAt(ts, h, both))
+    const stay = (m: Made) => !meetsNew(ts, m.ty, both, m.parts)
+      && m.held.concat(m.parts ?? []).every((h) => staysAt(ts, h, both))
     return if stay(x) && stay(y) { both } else { NEVER }
   }
   if x != null && madeAt(ts, x, a, b) >= 0 { return b }
@@ -368,20 +404,46 @@ function wholeOf(ts: Types, t: i32): i32 {
   return if own == I32 || own == I64 { numeralOf(ts, own, false, false, value) } else { t }
 }
 
-// Whether a literal of type `t` would go to a nominal type in `to`: one does only where it is written
-// (T10.2).
-function meetsNew(ts: Types, t: i32, to: i32): boolean {
-  if isNew(ts, to) { return !same(ts, t, to) }
+// Whether a literal in something made as `t` would go to a nominal type in `to` though it isn't written there: one
+// goes to such a type only where it is written (T10.2). `parts` are those that come from elsewhere (`Made.parts`).
+export function meetsNew(
+  ts: Types,
+  t: i32,
+  to: i32,
+  parts: Held[] | null,
+): boolean {
+  if parts != null && parts.length == 0 || same(ts, t, to) { return false }
+  const all = if parts != null && parts.some((h) => h.path.length == 0) { null } else { parts }
+  if takesLiteral(ts, to, t) { return all == null }
+  const at = if membersOf(ts, to).length > 1 { deliver(ts, t, to, true).at } else { to }
+  if at < 0 { return false }
+  if isNew(ts, at) { return all == null && !same(ts, t, at) }
   const n = typeAt(ts, t)
   if !isContainer(n) && n.form != "record" { return false }
-  const y = typeAt(ts, structure(ts, to))
+  const y = typeAt(ts, structure(ts, at))
   if y.form != n.form { return false }
-  if isContainer(n) { return meetsNew(ts, inner(n), inner(y)) }
+  if isContainer(n) {
+    return meetsNew(ts, inner(n), inner(y), partsOf(all, ""))
+  }
   for name, i in n.names {
-    const at = y.names.indexOf(name)
-    if at >= 0 && meetsNew(ts, n.kids[i], y.kids[at]) { return true }
+    const k = y.names.indexOf(name)
+    if k >= 0 && meetsNew(ts, n.kids[i], y.kids[k], partsOf(all, name)) {
+      return true
+    }
   }
   return false
+}
+
+// Those of `parts` in field `name`, or for "" in an element or a value.
+function partsOf(parts: Held[] | null, name: string): Held[] | null {
+  if parts == null { return null }
+  const out: Held[] = []
+  for h in parts {
+    if h.path[0] == name {
+      out.push({ path: h.path.slice(1), ty: h.ty, short: h.short })
+    }
+  }
+  return out
 }
 
 // The type of what container `n` holds: its elements, or its values.
@@ -448,6 +510,20 @@ function writableFor(ts: Types, t: i32, want: i32): i32 {
   return if deliver(ts, own, want, true).how == "refused" { t } else { own }
 }
 
+// Whether each literal in something made as `t` goes where a `want` has a nominal type, and the rest is as in a `want`.
+function takesEach(ts: Types, t: i32, want: i32): boolean {
+  const both = eitherType(ts, t, want)
+  return both >= 0 && same(ts, both, want)
+}
+
+// Whether a literal that a round made at `had` is made at `t` instead: nominal types took some of what is written out in
+// it since, and it is stored alike.
+export function becomesNamed(ts: Types, had: i32, t: i32): boolean {
+  return twinsIn(ts, unionOf(ts, [had, t])) != null
+    && meetsNew(ts, had, t, null)
+    && !meetsNew(ts, t, had, null)
+}
+
 // The type that `m`, a `have` so far, is made at for a place of type `want`, or -1 where it can't be.
 export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   // An element of a list that began empty is what goes in.
@@ -456,11 +532,12 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   const wide = deliver(ts, ty, want, true)
   // Something empty in it goes where its type does.
   const exact = if m.exact == null || hasPart(ts, m.exact, [NOTHING]) { ty } else { m.exact }
-  const d = if wide.how == "refused" && exact != ty { deliver(ts, exact, want, true) } else { wide }
+  const own = if wide.how == "refused" && exact != ty { deliver(ts, exact, want, true) } else { wide }
+  const d = if own.how == "refused" && takesEach(ts, ty, want) { deliver(ts, want, want, true) } else { own }
   if d.how == "refused" { return -1 }
   // One that several members of `want` take is built as what they say of it together.
   const at = if d.how == "build" && sortOf(ts, d.at) == "seen" { settled(ts, ownOf(ts, d.at)) } else { slotType(ts, d.at) }
-  if meetsNew(ts, ty, at) { return -1 }
+  if meetsNew(ts, ty, at, m.parts) { return -1 }
   const to = writableFor(ts, withRest(ts, ty, at), want)
   if same(ts, to, have)
     || to != at && deliver(ts, to, want, true).how == "refused"

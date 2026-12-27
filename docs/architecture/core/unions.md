@@ -141,6 +141,10 @@ A generic is refused at the call that makes the union, also where that is the ty
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
 (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
 (`besideNamed`), and a decimal with a name, which has no literal type, is of its base.
+The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok: false, id: "" }` have an `Id`
+each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it, and `meetsNew` refuses
+that for each part that `Made.parts` says comes from elsewhere: a name, a variable or a call. Whatever makes a type of
+two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
@@ -198,11 +202,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   but a new variable, field or element that begins as one of the two is refused (`asTyped`).
 - A type parameter that is both is refused also where the function never looks at the value, as `run<T>(f: () => T)`
   that drops it. `() => void` takes both functions.
-- A constant inside a new record or list is of its base beside a `new` type: `[{ a: "none" }, { a: id }]` is refused, and
-  so are the results `{ ok: true, id }` and `{ ok: false, id: "" }`, unless a type is written.
-- A part read through `?.` is asked as a whole, so `v?.id == null` and `v?.ids?.length` are refused where `v.id == null`
-  and `v?.ids.length` run.
-- Values meet two at a time, so `["a", none, id]` is refused where `none` names a constant, and `[none, id, "a"]` runs.
+- A constant in a record that leaves a loop by `break` is of its base there, so `break { v: 4 }` beside
+  `break { v: m }` is refused.
+- Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list
+  takes its constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A test of a record type with a field of a `new` type also holds for a member that has the base there: `x is { id: Id }`
   where `x` may be a `{ t: "b", id: string }`.

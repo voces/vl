@@ -19,7 +19,7 @@ import { srcmapSingle } from "../srcmap"
 import { Opnd, RMakeRec, ovOf } from "../ir"
 import { every, includes, mapIndexed, some } from "std:array"
 import { imm, let_, mayResize, stmt } from "./code"
-import { elementOf, fieldOf } from "./joins"
+import { elementOf, fieldOf, split } from "./joins"
 import {
   assignedValue,
   builtAt,
@@ -36,7 +36,7 @@ import {
   rightSide,
   writtenPart,
 } from "./lists"
-import { isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
+import { erased, isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
 import {
   asOwn,
   asSeen,
@@ -57,6 +57,7 @@ import {
   Walk,
   asDeclared,
   bare,
+  choice,
   factAt,
   fault,
   goneBy,
@@ -77,7 +78,7 @@ import {
   unbuilt,
 } from "./values"
 import { asKnown, nullValue } from "./nulls"
-import { writtenType } from "./tests"
+import { testOf, writtenType } from "./tests"
 import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
 
 // Whether a field of type `t` may be null, or never is anything else.
@@ -219,7 +220,7 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
     at: [factAt(w, node)],
     lists: [],
     held: heldIn(w, vs, names),
-    parts: partsIn(vs, names),
+    parts: partsIn(w, vs, names),
     ty: recordOf(
       w.ts,
       names.mapIndexed(
@@ -509,8 +510,36 @@ export function readField(
 ): Value {
   const v = viewed(w, from, node)
   if isBox(w.ts, v.ty) { return readInBox(w, v, name, node) }
+  const one = storedApart(w.ts, v.ty, name)
+  if one != NEVER {
+    const o = lasting(w, v.op)
+    const seen = fieldOf(w.ts, v.ty, name)
+    const both = split(w.ts, v.ty, one)
+    const read = (t: i32) => {
+      const f = readField(w, plain(t, narrowedTo(w, o, v.ty, t)), name, node)
+      return if f.ty == NEVER { f.op } else { w.run.restored(w, f.op, f.ty, seen) }
+    }
+    const is_ = lasting(w, testOf(w, o, v.ty, one))
+    return plain(
+      seen,
+      choice(w, seen, is_, () => read(both.yes), () => read(both.no)),
+    )
+  }
   const p = partOf(w, v.ty, name, node)
   return if p == null { noValue() } else { partAt(w, p, v.op, node) }
+}
+
+// The first of the records that a `t` may be, which are stored alike, where field `name` has types that a union tells
+// apart by a number that no field holds, as those of functions; or NEVER. Only a test of the record then says which it is.
+function storedApart(ts: Types, t: i32, name: string): i32 {
+  const ms = membersOf(ts, t)
+  if ms.length < 2 { return NEVER }
+  const own = ms.map((m) => fieldOf(ts, ownOf(ts, m), name))
+  if own.some((f) => f < 0) { return NEVER }
+  const all = unionOf(ts, own)
+  const isHeld = isBox(ts, all)
+    && own.some((f) => erased(ts, f) != erased(ts, all))
+  return if isHeld && split(ts, t, ms[0]).no != NEVER { ms[0] } else { NEVER }
 }
 
 // What field `p` of record `o` holds.
