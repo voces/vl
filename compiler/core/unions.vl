@@ -13,6 +13,7 @@ import {
   BOX_VIEW,
   assign,
   closeBody,
+  end,
   imm,
   isNumbered,
   joinVar,
@@ -75,6 +76,7 @@ import {
   VOID,
   Way,
   begin,
+  isContainer,
   keep,
   keptAt,
   node,
@@ -890,6 +892,21 @@ function again(w: Walk, v: Value): Value {
   return if v.tree != null { constant(v.tree) } else { plain(v.ty, lasting(w, v.op)) }
 }
 
+// What `go` gives for `v`, one of several lists, maps or sets that a box tells apart, for each of them in an arm of
+// its own: a value of any type that one of those gives. Null where they are not told apart so.
+export function byContainer(
+  w: Walk,
+  v: Value,
+  go: (x: Value) => Value,
+): Value | null {
+  if v.ty < 0 || !isBox(w.ts, v.ty) { return null }
+  const ways = waysIn(w.ts, v.ty)
+  const all = ways.every(
+    (x) => isContainer(kindOf(w.ts, x.ty)) && membersOf(w.ts, x.ty).length == 1,
+  )
+  return if all { ofWays(w, again(w, v), ways, go) } else { null }
+}
+
 // What `go` gives for `v` by each of `ways`, each in an arm of its own.
 function ofWays(
   w: Walk,
@@ -897,43 +914,54 @@ function ofWays(
   ways: Way[],
   go: (x: Value) => Value,
 ): Value {
-  const outer = openBody(w.b)
   const arms: Arm[] = []
   const live = w.live
   let ends = false
   for x in ways {
-    w.b.at = []
+    const outer = openBody(w.b)
     w.live = live
-    const value = go(plain(x.from, take(w, v.op, v.ty, x)))
-    arms.push({ value, body: w.b.at })
+    const value = go(
+      plain(
+        if isNum(x.from) { x.from } else { x.ty },
+        take(w, v.op, v.ty, x),
+      ),
+    )
+    arms.push({ value, body: closeBody(w.b, outer), ends: !w.live })
     ends = ends || w.live
   }
   w.live = ends
-  closeBody(w.b, outer)
-  if arms.some((x) => isGone(x.value.ty)) { return noValue() }
-  const ty = unionOf(w.ts, arms.map((x) => x.value.ty))
+  const going = arms.filter((x) => !x.ends)
+  if going.some((x) => isGone(x.value.ty)) { return noValue() }
+  const top = w.b.at
+  const isNone = going.every((x) => x.value.ty == VOID)
+  const ty = if isNone { VOID } else { unionOf(w.ts, going.map((x) => x.value.ty)) }
   const into = (x: Arm) => {
     w.b.at = x.body
-    return deliverTo(w, x.value, ty, -1)
+    return if isNone || x.ends { ovOf(-1) } else { deliverTo(w, x.value, ty, -1) }
   }
   // The last way needs no test.
   let given = into(arms[arms.length - 1])
   for i in 1 until ways.length {
     const k = ways.length - 1 - i
-    const out = joinVar(w.b, ty)
-    assign(w.b, out, given)
+    const out = if isNone { -1 } else { joinVar(w.b, ty) }
+    if out >= 0 && !(k == ways.length - 2 && arms[k + 1].ends) {
+      assign(w.b, out, given)
+    }
     const rest = w.b.at
-    assign(w.b, out, into(arms[k]))
-    w.b.at = if k == 0 { outer } else { [] }
+    const first = into(arms[k])
+    if out >= 0 && !arms[k].ends { assign(w.b, out, first) }
+    w.b.at = if k == 0 { top } else { [] }
     const is_ = step(w, BOOL, BOX_IS, v.op, ways[k].from)
-    stmt(w.b, sIf(is_, arms[k].body, rest, out, true))
+    stmt(w.b, sIf(is_, arms[k].body, rest, out, out >= 0))
     given = ovOf(out)
   }
-  return plain(ty, given)
+  if ends { return plain(ty, given) }
+  end(w.b)
+  return noValue()
 }
 
 // What a value gives by one of its ways, and the code that works it out.
-type Arm = { value: Value, body: i32[] }
+type Arm = { value: Value, body: i32[], ends: boolean }
 
 // What value `o` of type `from` is by way `x`.
 function take(w: Walk, o: Opnd, from: i32, x: Way): Opnd {

@@ -177,7 +177,11 @@ arm belongs to one union: a value that goes to another is put in the box it has 
 function that goes to `F | G` is put at the one it fits. Where it fits both, it takes the one whose
 parameters it is written with, then the one whose result it has (`stands.vl:pickedBy`), and with a parameter of no written
 type it is refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the
-tested type, so a function put at `F` is a `G` too where `F` fits `G`.
+tested type, so a function put at `F` is a `G` too where `F` fits `G`. A function in a place of one function type has
+no such box: a test for another type compares its number with those of the program's functions that come to such
+places, also through a place of a third function type, and fit the tested type (`looks.vl:byNumber`). A tested type
+parameter that is one function in the call is refused, since it stands for the type that function is written with.
+Where the two types say that no function is of both and the program has one that is, the test is refused.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
 value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to

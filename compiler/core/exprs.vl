@@ -4,7 +4,7 @@ import { EARLY, holdsLate } from "./common_records"
 import { awaitsType, given, isOpen, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
-import { every } from "std:array"
+import { every, findIndex } from "std:array"
 import { arrive, deliver } from "./deliver"
 import { Asked } from "./asked"
 import { decDigitsOf } from "../strutil"
@@ -223,6 +223,7 @@ import {
   isAsked,
   isAt,
   isBool,
+  isEmptyList,
   isFunction,
   isGone,
   isNum,
@@ -2343,6 +2344,21 @@ function placeOfArms(w: Walk, want: i32, vs: Value[]): i32 {
   return split(w.ts, at, NULL).no
 }
 
+// Makes arm `a`, an empty list, one of the type that a test showed `other` to be, of several lists that it may be.
+function besideShown(w: Walk, a: Arm, other: Value) {
+  if !a.live || !isEmptyList(w.ts, a.value.ty) { return }
+  const own = plain(other.ty, other.op)
+  asDeclared(w, own)
+  const shown = listsIn(w, other.ty)
+  if shown.length != 1
+    || listsIn(w, own.ty).length < 2
+    || !membersOf(w.ts, own.ty).some((m) => same(w.ts, m, shown[0])) {
+    return
+  }
+  w.b.at = a.body
+  a.value = plain(shown[0], deliverTo(w, a.value, shown[0], a.node))
+}
+
 // Whether `node` is an empty list written out beside a value of type `other`, which may be lists of several types: the
 // list has the type of none of them (T3.1a). What a test shows of the value counts.
 function fitsSeveral(w: Walk, node: i32, other: i32): boolean {
@@ -2350,16 +2366,16 @@ function fitsSeveral(w: Walk, node: i32, other: i32): boolean {
   return n is ArrayLit
     && n.arrElems.length == 0
     && !isGone(other)
-    && membersOf(w.ts, knownAs(w.ts, other))
-    .filter((m) => listNode(w, m) != null)
-    .length
-    > 1
+    && listsIn(w, other).length > 1
+}
+
+// The types of list among what a value of type `t` is known to be.
+function listsIn(w: Walk, t: i32): i32[] {
+  return membersOf(w.ts, knownAs(w.ts, t)).filter((m) => listNode(w, m) != null)
 }
 
 function unfit(w: Walk, node: i32, to: i32): Value {
-  const lists = membersOf(w.ts, knownAs(w.ts, to)).filter(
-    (m) => listNode(w, m) != null,
-  )
+  const lists = listsIn(w, to)
   // A list of one type that is seen at the other may be there because a test left both.
   const isSeen = lists.some(
     (m) => lists.some((k) => k != m && deliver(w.ts, m, k, false).how != "refused"),
@@ -2392,6 +2408,8 @@ function chosen(
   w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
   w.live = w.live && (a.live || b.live)
   if want < 0 {
+    besideShown(w, a, b.value)
+    besideShown(w, b, a.value)
     for arm in [a, b] { asDeclared(w, arm.value) }
   }
   const ends = [a, b].filter((arm) => arm.live)
@@ -2409,7 +2427,8 @@ function chosen(
   if want < 0 && a.live && b.live {
     for arm, i in [a, b] {
       const beside = if i == 0 { b } else { a }
-      if fitsSeveral(w, arm.node, beside.value.ty) {
+      if isEmptyList(w.ts, arm.value.ty)
+        && fitsSeveral(w, arm.node, beside.value.ty) {
         return unfit(w, arm.node, beside.value.ty)
       }
     }
@@ -2688,6 +2707,18 @@ export function notOne(w: Walk, all: Value[], nodes: i32[], node: i32) {
         }
       }
     }
+  }
+  // An empty list can't tell which of several lists it meets (T3.1a).
+  const empty = all.findIndex((v) => isEmptyList(w.ts, v.ty))
+  const others = unionOf(
+    w.ts,
+    all
+      .filter((v) => !isGone(v.ty) && !isEmptyList(w.ts, v.ty))
+      .map((v) => v.ty),
+  )
+  if !said && empty >= 0 && listsIn(w, others).length > 1 {
+    unfit(w, nodes[empty], others)
+    said = true
   }
   if !said { unbuilt(w, node, "a value of several types") }
 }
