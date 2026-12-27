@@ -1,6 +1,7 @@
-# PR preflight (fast tier by default; full tier on `full` label unless comments-only, `merge_group`, or `workflow_dispatch`)
-# and reusable fast proof called by master.yml.
+# PR preflight: the fast tier on a push, the full tier once each time the `full` label is put on (unless comments-only), on
+# `merge_group` and on `workflow_dispatch`. Also the reusable fast proof that master.yml calls.
 name: CI
+run-name: CI${{ github.event_name == 'pull_request' && github.event.action != 'synchronize' && contains(github.event.pull_request.labels.*.name, 'full') && ' full' || '' }}
 
 on:
   pull_request:
@@ -120,6 +121,8 @@ jobs:
       rustc: ${{ steps.keys.outputs.rustc }}
       cost: ${{ steps.ir.outputs.cost }}
       corpus: ${{ steps.ir.outputs.corpus }}
+      today: ${{ steps.ir.outputs.today }}
+      core: ${{ steps.ir.outputs.core }}
       reused: ${{ steps.reuse.outputs.reused }}
       l2: ${{ steps.ir.outputs.l2 }}
       engine: ${{ steps.ir.outputs.engine }}
@@ -141,7 +144,7 @@ jobs:
       - name: Decide the tier
         id: tier
         run: |
-          if ${{ github.event_name == 'pull_request' && (!contains(github.event.pull_request.labels.*.name, 'full') || steps.docs_check.outputs.comments_only == 'true') }}; then
+          if ${{ github.event_name == 'pull_request' && (github.event.action == 'synchronize' || !contains(github.event.pull_request.labels.*.name, 'full') || steps.docs_check.outputs.comments_only == 'true') }}; then
             echo "tier=fast" >> "$GITHUB_OUTPUT"
           else
             echo "tier=full" >> "$GITHUB_OUTPUT"
@@ -161,12 +164,8 @@ jobs:
       - name: Changed-path filters
         id: ir
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\ncorpus=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
-          changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
-          for j in l2 engine; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
-          re='^(compiler/|std/|scripts/vl-host/|scripts/plumb-shape|tests/vl-scaling/|\.github/workflows/ci\.yml$)'
-          if printf '%s\n' "$changed" | grep -Eq "$re"; then echo "cost=true" >> "$GITHUB_OUTPUT"; else echo "cost=false" >> "$GITHUB_OUTPUT"; fi
-          if printf '%s\n' "$changed" | grep -Eq '^(compiler/|std/|scripts/vl-host/|tests/cases/|tests/vl-oracle/|scripts/lib/(corpus-oracle|directives)\.vl$)'; then echo "corpus=true" >> "$GITHUB_OUTPUT"; else echo "corpus=false" >> "$GITHUB_OUTPUT"; fi
+          [ "${{ github.event_name }}" != pull_request ] || changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
+          for j in l2 engine cost corpus today core; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
       - name: Record the tested tree
         if: github.event_name == 'pull_request'
         run: echo "::notice title=tested-tree::$(git rev-parse 'HEAD^{tree}') rustc=${{ steps.keys.outputs.rustc }}"
@@ -254,6 +253,15 @@ jobs:
       - name: Warm reused seed fuel sidecars
         if: steps.reuse.outputs.reused == 'true' && steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true'
         run: bash scripts/warm-seed.sh --fuel-only --stash build/fuel-sidecars
+      - id: tooling
+        if: steps.verdict.outputs.heavy == 'true' && inputs.fast != true && steps.tier.outputs.tier == 'full' && steps.ir.outputs.core == 'true'
+        uses: actions/cache@v5
+        with:
+          path: build/both-cores
+          key: vl-tooling-${{ steps.keys.outputs.seed }}
+      - name: Build the compiler with both cores
+        if: steps.tooling.outcome == 'success' && steps.tooling.outputs.cache-hit != 'true'
+        run: scripts/vl-host/target/release/vl run scripts/both-cores.vl --compiler build/vl-compiler.wasm -- --tooling
       - name: Trim seed cache
         if: steps.verdict.outputs.heavy == 'true'
         run: ./scripts/seed-cache-trim.sh
@@ -279,17 +287,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        if: needs.seed.outputs.reused != 'true'
+        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.today == 'true'
         with:
           ref: ${{ inputs.sha }}
       - uses: ./.github/actions/setup-vl
-        if: needs.seed.outputs.reused != 'true'
+        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.today == 'true'
         with:
           bin_key: ${{ needs.seed.outputs.bin_key }}
           seed_key: ${{ needs.seed.outputs.seed_key }}
           warm: none
       - name: Plain fixpoint check
-        if: needs.seed.outputs.reused != 'true'
+        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.today == 'true'
         run: |
           fix="$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)"
           scripts/vl-host/target/release/vl build compiler/entry.vl -o "$RUNNER_TEMP/self.wasm" --compiler "$fix"
@@ -303,7 +311,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON((inputs.fast || needs.seed.outputs.tier == 'fast') && '["suites","scripts","ratchets"]' || '["suites","opt","instruments","scripts","oracle","ratchets"]') }}
+        part: ${{ fromJSON((inputs.fast || needs.seed.outputs.tier == 'fast') && '["suites","scripts","ratchets"]' || needs.seed.outputs.today != 'true' && '["suites","opt","scripts","oracle","ratchets"]' || '["suites","opt","instruments","scripts","oracle","ratchets"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -318,10 +326,12 @@ jobs:
           warm: fuel
           binaryen: "true"
           wasm_tools: "true"
+          tooling: ${{ inputs.fast != true && needs.seed.outputs.tier == 'full' && needs.seed.outputs.core == 'true' }}
       - name: Gate rows (${{ matrix.part }})
         run: scripts/gate.sh --ci "${{ matrix.part }}"
         env:
           GATE_TIER: ${{ inputs.fast && 'proof' || needs.seed.outputs.tier }}
+          GATE_UNREACHED: ${{ needs.seed.outputs.today != 'true' && 'today' || '' }} ${{ needs.seed.outputs.core != 'true' && 'core' || '' }}
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
           RATCHET_BASE: ${{ github.event_name != 'pull_request' && 'HEAD^1' || '' }}
 
@@ -373,10 +383,12 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
       - uses: ./.github/actions/setup-vl
+        if: needs.seed.outputs.corpus == 'true'
         with:
           bin_key: ${{ needs.seed.outputs.bin_key }}
           seed_key: ${{ needs.seed.outputs.seed_key }}
       - name: Corpus oracle
+        if: needs.seed.outputs.corpus == 'true'
         run: scripts/gate.sh --row "corpus oracle"
         env:
           VL_CI_SHARD: ${{ matrix.shard }}/3
@@ -507,7 +519,7 @@ jobs:
 
   ci-embed-seed:
     needs: seed
-    if: inputs.fast != true && (github.event.action != 'labeled' || github.event.label.name == 'full') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full'))
+    if: inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -527,21 +539,15 @@ jobs:
         with:
           docs_only: ${{ steps.docs_check.outputs.docs_only }}
           modes: inherit tree
-      - id: host
+      - id: reach
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}"
-          if git diff --no-renames --name-only "$range" | grep -Eq '^(scripts/vl-host/|scripts/fetch-seed\.sh$|\.github/workflows/ci\.yml$)'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
-      - id: floor
-        run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}"
-          if git diff --no-renames --name-only "$range" | grep -Eq '^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          [ "${{ github.event_name }}" != pull_request ] || changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
+          for j in host floor; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
       - id: rustc
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.reach.outputs.host == 'true' || steps.reach.outputs.floor == 'true')
         run: echo "v=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v5
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.reach.outputs.host == 'true' || steps.reach.outputs.floor == 'true')
         with:
           path: |
             ~/.cargo/registry
@@ -552,7 +558,7 @@ jobs:
             cargo-${{ runner.os }}-${{ steps.rustc.outputs.v }}-
             cargo-${{ runner.os }}-
       - uses: actions/cache/restore@v5
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.reach.outputs.host == 'true' || steps.reach.outputs.floor == 'true')
         with:
           path: |
             build/vl-compiler.wasm
@@ -563,12 +569,12 @@ jobs:
           key: vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/**/*.vl') }}
           restore-keys: |
             vl-seed4-${{ runner.os }}-
-      - if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
+      - if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.reach.outputs.host == 'true' || steps.reach.outputs.floor == 'true')
         run: ./scripts/fetch-seed.sh
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Release glibc 2.17 floor (x86_64)
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.floor.outputs.run == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.reach.outputs.floor == 'true'
         run: |
           set -e
           pip3 install ziglang==0.17.1 && cargo install cargo-zigbuild --version 0.24.1 --locked
@@ -578,7 +584,7 @@ jobs:
           out="$(docker run --rm -v "$PWD/dist:/d:ro" -e HOME=/tmp -e VL_CACHE_TRACE=1 -w /tmp ubuntu:20.04 sh -c 'echo "print(6 * 7)" | /d/vl-x86_64-unknown-linux-gnu run 2>/tmp/err; grep -q "seed cache precompiled: loaded" /tmp/err || echo NOT-PRECOMPILED')"
           [ "$out" = 42 ] || { echo "ubuntu:20.04 smoke failed: $out"; exit 1; }
       - name: Verify embedded-seed distribution build
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.reach.outputs.host == 'true'
         run: |
           set -e
           cargo build --release --features embed-seed --manifest-path scripts/vl-host/Cargo.toml

@@ -14,6 +14,8 @@
 #   local       CI does not run it; the comment above the row says why.
 #   ci:<part>   `gate.sh --ci <part>` runs it: the `checks` job's matrix part of that name.
 #   tier:<t>    CI runs it from tier <t> up: proof (master's fast proof) < fast (a PR) < full.
+#   needs:<x>   `--ci` skips it when $GATE_UNREACHED names <x>: no change reaches today's compiler (today) or the
+#               new core (core), as scripts/ci-needs.sh decides.
 #   tooling:<f> it needs the tooling compiler, so gate.sh runs it only when the diff touches family <f>.
 # tests/vl-scripts/ci_proof.test.vl holds every row not tagged `local` to a ci.yml step that runs it.
 
@@ -37,18 +39,19 @@ seed size            |  200 | ci:ratchets tier:fast | "$VL" run scripts/seed-siz
 # row, each in a `checks` part that has time left: two to three minutes for the tooling compiler, which the rows
 # of one machine share, three for a quarter of the programs, and nothing when the change can't reach the core.
 # Above the other rows of their `checks` parts, so that they start first.
-both cores           | 3000 | slow ci:oracle tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 1/4
-both cores 2         | 3000 | slow ci:opt tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 2/4
-both cores 3         | 3000 | slow ci:scripts tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 3/4
-both cores 4         | 3000 | slow ci:ratchets tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 4/4
+both cores           | 3000 | slow ci:oracle needs:core tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 1/4
+both cores 2         | 3000 | slow ci:opt needs:core tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 2/4
+both cores 3         | 3000 | slow ci:scripts needs:core tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 3/4
+both cores 4         | 3000 | slow ci:ratchets needs:core tier:full | env VL_BIN="$VL" VL_WASM_OPT="${VL_BINARYEN:-$PWD/node_modules/.bin}/wasm-opt" "$VL" run scripts/both-cores.vl --compiler "$SEED" -- --check --opt --if-touched --today "$SEED" --shard 4/4
 # The compiler with both cores, built by the new core, writes today's bytes of entry.vl: about six minutes beside
 # a row that has the tooling compiler built, and nothing when the change can't reach the core. That it builds
 # itself to its own bytes too takes four more (scripts/new-core-fixpoint.vl without --entry).
-new core builds itself | 3800 | slow ci:opt tier:full | env VL_BIN="$VL" "$VL" run scripts/new-core-fixpoint.vl --compiler "$SEED" -- --entry --if-touched --today "$SEED"
+new core builds itself | 3800 | slow ci:opt needs:core tier:full | env VL_BIN="$VL" "$VL" run scripts/new-core-fixpoint.vl --compiler "$SEED" -- --entry --if-touched --today "$SEED"
 # Elaboration keys minted after `elabRun` returned, per file, against scripts/late-demands-baseline.txt,
 # split over two `checks` parts, the smaller share beside the oracle rows.
-late demands         | 6000 | cache ci:instruments tier:full | env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --shard 1-3/4 --seed "$(scripts/fixpoint-seed.sh "$SEED")"
-late demands 2       | 3000 | cache ci:oracle tier:full | env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --shard 4-4/4 --seed "$(scripts/fixpoint-seed.sh "$SEED")"
+# Where no change reaches today's compiler, the second builds the tests of the new core instead: only theirs can move.
+late demands         | 6000 | cache ci:instruments needs:today tier:full | env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --shard 1-3/4 --seed "$(scripts/fixpoint-seed.sh "$SEED")"
+late demands 2       | 3000 | cache ci:oracle tier:full | env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check $(case " ${GATE_UNREACHED:-} " in *" today "*) echo tests/vl/core ;; *) echo --shard 4-4/4 ;; esac) --seed "$(scripts/fixpoint-seed.sh "$SEED")"
 # Counts of code the lanes retire against the merge-base, plus the committed `phaseRelease_*` blocks
 # against the lifetime table of the pair's `--names` build when a pair was built.
 arch ratchets        |  500 | ci:ratchets        | env VL_BIN="$VL" "$VL" run scripts/arch-ratchets-check.vl --compiler "$SEED" -- --compiler "$SEED" && if [ -z "${SELF_COMPILE_PAIR:-}" ]; then echo "phase-release: no pair, drift check skipped"; else "$VL" run scripts/emitter-state-audit.vl -- --names > "$LOGS/phase-names.txt" && "$VL" run scripts/perf/phase-life.vl -- "$SELF_COMPILE_PAIR/names.wasm" --tsv "$LOGS/phase-life.tsv" > /dev/null && "$VL" run scripts/perf/phase-release.vl -- "$LOGS/phase-life.tsv" --check "$LOGS/phase-names.txt"; fi
@@ -84,13 +87,13 @@ vl opt tests         |  200 | cache ci:opt       | bash scripts/vl-test.sh "$VL"
 vl instruments tests |  200 | slow ci:scripts tier:full | bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-instruments
 # The seed cache and seed recovery, when the change touches the seed surface (scripts/seed-surface.sh).
 vl seed tests        |  200 | slow               | if bash scripts/seed-surface.sh; then bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-seed; else echo "no seed surface change"; fi
-rep-fuzz             | 1600 | slow ci:oracle     | "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
+rep-fuzz             | 1600 | slow ci:oracle needs:today     | "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
 # The oracle's two checker-sourced facts (scripts/oracle/adoptions.txt and fntys.txt) against the
 # compiler, over the @run cases that read them.
-oracle cases         | 1200 | cache ready ci:oracle | node scripts/oracle/oracle.ts cases
+oracle cases         | 1200 | cache ready ci:oracle needs:today | node scripts/oracle/oracle.ts cases
 # `vl check` accepts => it builds and prints what the oracle prints, over gen_typed.ts's 600 pinned
 # programs. Only an emit refusal is baselined (scripts/oracle/typed-baseline.txt).
-typed generator      | 1200 | cache ci:oracle    | bash scripts/oracle/typed-check.sh --gate
+typed generator      | 1200 | cache ci:oracle needs:today    | bash scripts/oracle/typed-check.sh --gate
 # The parse image (S5) on the tooling compiler. Local: the Sweep workflow's tooling-suites job builds
 # the tooling compiler and runs it.
 parse-image          |  200 | local tooling:parse-image | env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run parse-image
