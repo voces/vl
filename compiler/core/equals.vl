@@ -3,7 +3,7 @@
 // every type is known: a value that came out of a slot is compared as what it is, not as what its place
 // says. There is one for each pair of types, and it calls those of the parts.
 
-import { concat, includes, some } from "std:array"
+import { concat, every, includes, some } from "std:array"
 import { MAP_OP_FIND, Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
   KEY_HASH,
@@ -24,6 +24,7 @@ import {
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
 import { hasOwnHash, kindOf } from "./fits"
+import { fieldOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { viewFunction, viewOf } from "./map_views"
 import { Glance, KEYS, Mode, glance, hashKey, sameKey } from "./glance"
@@ -193,8 +194,12 @@ function equalOf(
   const b = openedType(run.ts, bAt)
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  const p = if xs.length == 1 && !isParted(run.ts, a) { xs[0] } else { a }
-  const q = if ys.length == 1 && !isParted(run.ts, b) { ys[0] } else { b }
+  // A `readonly` field is read by the type that shows it, where its number is the one that the type says.
+  const isShown = !isParted(run.ts, a)
+    && !isParted(run.ts, b)
+    && (readsApart(run.ts, a, []) || readsApart(run.ts, b, []))
+  const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
+  const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
   const i = newInstance(key, by.home, -1, [p, q], BOOL)
   const w = newWalk(run, i)
@@ -202,20 +207,36 @@ function equalOf(
   const y = plain(q, ovOf(param(w.b, q)))
   if isParted(run.ts, a) || isParted(run.ts, b) {
     give(w, bothAre(w, x, y, how))
-  } else if xs.length == 1 && ys.length == 1 {
+  } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
       // A field that the types don't show may hold numbers of two types, which are never equal.
       const isTold = isRecord && !(same(run.ts, p, a) && same(run.ts, q, b))
-      sameParts(w, ls, x, y, { keys: how.keys, strict: how.strict || isTold })
+      sameParts(
+        w,
+        ls,
+        x,
+        y,
+        { keys: how.keys, strict: how.strict || isTold },
+        null,
+      )
     } else {
       give(w, imm(BOOL, 0))
     }
   } else {
     const each: Mode = { keys: how.keys, strict: how.strict || isRecord }
     asEach(w, x, xs, (one) => {
-      const near = ys.filter((t) => canMeet(w, one.ty, t))
-      asEach(w, y, near, (other) => { give(w, bothAre(w, one, other, each)) })
+      // What a shown field is stored as rules nothing out.
+      const near = ys.filter(
+        (t) => if isShown { haveSame(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
+      )
+      asEach(w, y, near, (other) => {
+        if isShown && kindOf(run.ts, one.ty).form == "record" {
+          sameParts(w, ls, one, other, each, { x, y, how })
+        } else {
+          give(w, bothAre(w, one, other, each))
+        }
+      })
       give(w, imm(BOOL, 0))
     })
     give(w, imm(BOOL, 0))
@@ -223,6 +244,28 @@ function equalOf(
   i.code = w.b.code
   i.code.result = BOOL
   return i
+}
+
+// Two records as their places know them, and how their fields are compared that both places show.
+type Shown = { x: Value, y: Value, how: Mode }
+
+// Whether a record that is, or is in, a `t` has a `readonly` field, which may be stored as another type.
+function readsApart(ts: Types, t: i32, seen: i32[]): boolean {
+  const s = shapeOf(ts, t)
+  if seen.includes(s) { return false }
+  seen.push(s)
+  const n = typeAt(ts, structure(ts, s))
+  return n.form == "record" && n.marks.includes(true)
+    || n.kids.some((k) => readsApart(ts, k, seen))
+}
+
+// Whether `a` and `b` are records with the same field names, or neither is a record.
+function haveSame(ts: Types, a: i32, b: i32): boolean {
+  const n = kindOf(ts, a)
+  const m = kindOf(ts, b)
+  return n.form == m.form
+    && n.names.length == m.names.length
+    && n.names.every((f) => m.names.includes(f))
 }
 
 // Gives false unless `o`.
@@ -371,11 +414,25 @@ function eachEntry(w: Walk, m: Value, each: (k: Opnd) => void) {
   closeLoop(w.b, outer, again, out)
 }
 
-// Compares `x` and `y`, each stored as its type says, part by part.
-function sameParts(w: Walk, ls: Layouts, x: Value, y: Value, how: Mode) {
+// Compares `x` and `y`, each stored as its type says, part by part. The fields that both of `shown` have are read there.
+function sameParts(
+  w: Walk,
+  ls: Layouts,
+  x: Value,
+  y: Value,
+  how: Mode,
+  shown: Shown | null,
+) {
   const n = kindOf(w.ts, x.ty)
   if n.form == "record" {
     for name in n.names {
+      if shown != null
+        && fieldOf(w.ts, shown.x.ty, name) >= 0
+        && fieldOf(w.ts, shown.y.ty, name) >= 0 {
+        const a = readField(w, shown.x, name, -1)
+        need(w, bothAre(w, a, readField(w, shown.y, name, -1), shown.how))
+        continue
+      }
       need(
         w,
         bothAre(w, readField(w, x, name, -1), readField(w, y, name, -1), how),
@@ -464,15 +521,18 @@ function hashOf(
 ): Instance {
   const t = openedType(run.ts, at)
   const xs = kindsAt(run.ts, ls, t)
-  const p = if xs.length == 1 && !isParted(run.ts, t) { xs[0] } else { t }
+  const isShown = !isParted(run.ts, t) && readsApart(run.ts, t, [])
+  const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
   const i = newInstance(key, by.home, -1, [p], I32)
   const w = newWalk(run, i)
   const v = plain(p, ovOf(param(w.b, p)))
   if isParted(run.ts, t) {
     give(w, hashed(w, v))
   } else {
-    asEach(w, v, xs, (one) => { give(w, partsHash(w, one)) })
-    if xs.length > 1 { give(w, imm(I32, 0)) }
+    asEach(w, v, xs, (one) => {
+      give(w, partsHash(w, one, if isShown { v } else { null }))
+    })
+    if xs.length > 1 || isShown { give(w, imm(I32, 0)) }
   }
   i.code = w.b.code
   i.code.result = I32
@@ -527,14 +587,16 @@ function inOrder(names: string[]): string[] {
   return out
 }
 
-// The hash of list, record, map or set `v`, stored as its type says, by those of its parts.
-function partsHash(w: Walk, v: Value): Opnd {
+// The hash of list, record, map or set `v`, stored as its type says, by those of its parts. The fields that `shown`
+// has, the same value as its place knows it, are read there.
+function partsHash(w: Walk, v: Value, shown: Value | null): Opnd {
   const n = kindOf(w.ts, v.ty)
   const h = local(w.b, I32)
   if n.form == "record" {
     assign(w.b, h, imm(I32, 17))
     for name in inOrder(n.names) {
-      assign(w.b, h, folded(w, ovOf(h), hashed(w, readField(w, v, name, -1))))
+      const at = if shown != null && fieldOf(w.ts, shown.ty, name) >= 0 { shown } else { v }
+      assign(w.b, h, folded(w, ovOf(h), hashed(w, readField(w, at, name, -1))))
     }
     return ovOf(h)
   }

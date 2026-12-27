@@ -382,7 +382,7 @@ export function crossed(
   const a = repAt(b.ls, from)
   const z = repAt(b.ls, to)
   const rep = b.rep(to)
-  if a is RBox && z is RBox { return let_(m, rep, { dvV: x, dvOp: "retag" }) }
+  if a is RBox && z is RBox { return reboxed(b, m, x, from, to) }
   const v = inVar(m, b.rep(from), x)
   const w = writerOf(m)
   const onlyNull = (n: RepNode) => n is RPrim && n.rpK == "null"
@@ -396,7 +396,9 @@ export function crossed(
         rwImm: 0,
       }
     }
-    return if onlyNull(z) { { dvV: oiOf(rep, 0), dvOp: "retag" } } else { null }
+    if onlyNull(z) { return { dvV: oiOf(rep, 0), dvOp: "retag" } }
+    if !isRef(b, to) { return null }
+    return { rwOp: "ref.null", rwHeap: repStoreHeap(rep), rwArgs: [], rwImm: 0 }
   }
   if onlyNull(a) {
     const r = nothing()
@@ -429,6 +431,60 @@ export function crossed(
   return ovOf(out)
 }
 
+// `x` from the box of one union in that of another: as it is, but for a number that the other holds as a wider one.
+function reboxed(b: Boxing, m: Making, x: Opnd, from: i32, to: i32): Opnd {
+  const rep = b.rep(to)
+  const at = numberOf(b, from)
+  const wide = numberOf(b, to)
+  if at < 0
+    || wide < 0
+    || widening(repAt(b.ls, at), repAt(b.ls, wide)).length == 0 {
+    return let_(m, rep, { dvV: x, dvOp: "retag" })
+  }
+  const v = inVar(m, b.rep(from), x)
+  const w = writerOf(m)
+  const isNumber = let_(
+    m,
+    m.plain.bool,
+    isOneOf(b, w, v, from, heapsOf(b, from, at)),
+  )
+  const out = irVarNew(m.f, rep, -1, "local", -1)
+  const outer = m.at
+  m.at = []
+  const n = let_(m, b.rep(at), takenOut(b, w, v, from, at, b.rep(at)))
+  const y = widened(b, m, n, at, to)
+  stmt(m, if y == null { { tpWhy: 0 } } else { { asDst: out, asSrc: y } })
+  const then = m.at
+  m.at = []
+  stmt(m, { asDst: out, asSrc: let_(m, rep, { dvV: v, dvOp: "retag" }) })
+  const rest = m.at
+  m.at = outer
+  stmt(m, sIf(isNumber, then, rest, -1, false))
+  return ovOf(out)
+}
+
+// The one number that the box `r` holds, or -1.
+function numberOf(b: Boxing, r: i32): i32 {
+  const n = repAt(b.ls, r)
+  return if n is RBox { theNumber(b, n.rbArms) } else { -1 }
+}
+
+// Number `x`, stored at `at`, in the box `to` as the one that it holds, or null where that takes none.
+function widened(b: Boxing, m: Making, x: Opnd, at: i32, to: i32): Opnd | null {
+  const n = repAt(b.ls, to)
+  const wide = numberOf(b, to)
+  if !(n is RBox) || wide < 0 { return null }
+  const by = widening(repAt(b.ls, at), repAt(b.ls, wide))
+  if by.length == 0 { return null }
+  const y = let_(
+    m,
+    b.rep(wide),
+    { dvV: x, dvOp: { dwSrc: by[0], dwDst: by[1], dwBack: false } },
+  )
+  const arm = b.ls.arms[to][n.rbArms.indexOf(wide)].at
+  return let_(m, b.rep(to), putIn(b, writerOf(m), y, arm))
+}
+
 // The same for `v`, a variable that is known not to be null.
 function present(
   b: Boxing,
@@ -455,6 +511,9 @@ function present(
       const n = repAt(b.ls, r)
       return r == at || n is RLayouts && n.rlOf.includes(at)
     })
+    if i < 0 && numberIn(repAt(b.ls, at)) >= 0 {
+      return widened(b, m, x, at, to)
+    }
     return if i < 0 { null } else { let_(m, b.rep(to), putIn(b, writerOf(m), x, b.ls.arms[to][i].at)) }
   }
   const kinds = widening(repAt(b.ls, at), repAt(b.ls, inner))

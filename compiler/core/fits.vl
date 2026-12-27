@@ -66,6 +66,7 @@ import { heldAt, listOf, newtypeOf, slotType } from "./types"
 export type Place = "value" // a delivery: a variable, an argument, a result
   | "field" // a record's writable field, whose record another name still holds
   | "read" // an element of a container that is only read
+  | "part" // a `readonly` field, which each layout is read for on its own
   | "slot" // an element of a container that both names may write
   | "fresh" // a literal, which nothing else holds, so it can be built at the destination
 
@@ -300,7 +301,7 @@ export function widens(a: i32, b: i32): boolean {
 
 // ── the relation ────────────────────────────────────────────────────────────
 
-const PLACES: Place[] = ["value", "field", "read", "slot", "fresh"]
+const PLACES: Place[] = ["value", "field", "read", "part", "slot", "fresh"]
 
 export function stands(ts: Types, a: i32, b: i32, place: Place): i32 {
   const x = shapeOf(ts, a)
@@ -390,8 +391,40 @@ function standsFresh(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
       a,
       b,
     ) } else { NO }
+    "part" => standsInPart(ts, q, a, b, from, to)
     "value" | "fresh" => eachMember(ts, q, from, to, place, -1, -1)
   }
+}
+
+// How a field of type `a` can be read as a `b` (T4.9). The function that reads it knows the record's layout, so it
+// can also put a value in the box that a `b` is in (`boxes.vl:crossed`).
+function standsInPart(
+  ts: Types,
+  q: Asking,
+  a: i32,
+  b: i32,
+  from: i32[],
+  to: i32[],
+): i32 {
+  const isAlike = readsInPlace(ts, a, b, from, to)
+  const read = if isAlike { standsFresh(ts, q, a, b, "read") } else { NO }
+  if read != NO { return read }
+  if from.every((m) => m == NULL) {
+    return if to.includes(NULL) { YES } else { NO }
+  }
+  if slotKind(ts, b) != "box" || slotKind(ts, a) == "func" { return NO }
+  const r = if isAlike { NO } else { eachMember(ts, q, from, to, "field", a, b) }
+  if r != NO { return r }
+  // The box's one number takes that of `a`, so nothing has to choose.
+  const isNumeric = (x: i32) => ["i32", "i64", "f32", "f64"].includes(slotKind(ts, x))
+  const own = from.filter(isNumeric)
+  const wide = to.filter(isNumeric)
+  if own.length != 1
+    || wide.length != 1
+    || !widens(literalBase(ts, own[0]), wide[0]) {
+    return NO
+  }
+  return eachMember(ts, q, from.filter((x) => !isNumeric(x)), to, "field", a, b)
 }
 
 // A container that both names write has elements of one type, records with more fields than the
@@ -636,7 +669,7 @@ function records(
     }
     // A record keeps its own layout under the type of its place, so a box of functions there is read as one.
     const part: Place = if place == "fresh" || place == "slot" { place } else if boxesFunctions(ts, x.kids[at], y.kids[i])
-      || namesBeside(ts, shapeMembers(ts, x.kids[at]), shapeMembers(ts, y.kids[i])) { "slot" } else if readonly_ { "read" } else { "field" }
+      || namesBeside(ts, shapeMembers(ts, x.kids[at]), shapeMembers(ts, y.kids[i])) { "slot" } else if readonly_ { "part" } else { "field" }
     if place == "fresh" && cutsTo(ts, x.kids[at], shapeOf(ts, y.kids[i])) {
       continue
     }
