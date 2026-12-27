@@ -1908,14 +1908,14 @@ it(
       "operator '+' is not defined",
     )
     expect(
-      wrong(
-        "const m: Map<string, i32> = Map()\nm[\"k\"] = 1\nconst m2 = m\nif m[\"k\"] != null {\n  m2[\"k\"] = 5\n  print(m[\"k\"] + 1)\n}",
-      ).slice(
-        0,
-        14,
+      prints(
+        "set-through-another-name",
+        [
+          "const m: Map<string, i32> = Map()\nm[\"k\"] = 1\nconst m2 = m\nif m[\"k\"] != null {\n  m2[\"k\"] = 5\n  print(m[\"k\"] + 1)\n}",
+        ],
       ),
     ).toEqual(
-      "not built yet:",
+      "6",
     )
   },
 )
@@ -3728,3 +3728,300 @@ it("knows a choice that is not null in a place that may be", () => {
     "0 23 2 -1",
   )
 })
+
+it(
+  "reads a part as what a test showed or what a write through another name put",
+  () => {
+    expect(
+      prints(
+        "widened-field",
+        [
+          "type A = { k: \"a\", n: i32 }",
+          "type B = { k: \"b\", s: string }",
+          "type C = { k: \"c\" }",
+          "type H = { v: A | B | C }",
+          "function f(p: H, q: H): string {",
+          "  if p.v is A {",
+          "    q.v = { k: \"b\", s: \"bee\" }",
+          "    const x: A | B = p.v",
+          "    return if x.k == \"a\" { \"A\\{x.n}\" } else { x.s }",
+          "  }",
+          "  return \"-\"",
+          "}",
+          "const h: H = { v: { k: \"a\", n: 3 } }",
+          "print(f(h, { v: { k: \"c\" } }))",
+          "print(f(h, h))",
+        ],
+      ),
+    ).toEqual(
+      "A3 bee",
+    )
+    expect(
+      prints(
+        "widened-element",
+        [
+          "function f(a: (i32 | string | null)[], b: (i32 | string | null)[], c: boolean) {",
+          "  if a[0] is i32 {",
+          "    if c { b[0] = \"s\" } else { b[0] = 4 }",
+          "    const y: i32 | string = a[0]",
+          "    print(y)",
+          "    if c { b[0] = null }",
+          "    print(a[0] ?? \"none\")",
+          "  }",
+          "}",
+          "f([1], [2], true)",
+          "const x: (i32 | string | null)[] = [1]",
+          "f(x, x, false)",
+          "f(x, x, true)",
+        ],
+      ),
+    ).toEqual(
+      "1 1 4 4 s none",
+    )
+    expect(
+      prints(
+        "widened-entry",
+        [
+          "type S = { m: Map<string, i32 | string> }",
+          "function f(s: S, t: S) {",
+          "  if s.m[\"k\"] is i32 {",
+          "    t.m[\"k\"] = 6",
+          "    print(s.m[\"k\"] + 1)",
+          "    t.m = Map()",
+          "    print(s.m[\"k\"] ?? \"gone\")",
+          "  }",
+          "}",
+          "const s: S = { m: Map() }",
+          "s.m[\"k\"] = 1",
+          "f(s, s)",
+        ],
+      ),
+    ).toEqual(
+      "7 gone",
+    )
+    expect(
+      prints(
+        "widened-any-index",
+        [
+          "function f(a: (i32 | null)[], b: (i32 | null)[], k: i32): i32 {",
+          "  if a[0] != null {",
+          "    b[k] = 7",
+          "    return a[0] + 1",
+          "  }",
+          "  return -1",
+          "}",
+          "const x: (i32 | null)[] = [1, 2]",
+          "print(f(x, x, 0))",
+        ],
+      ),
+    ).toEqual(
+      "8",
+    )
+    expect(
+      prints(
+        "widened-map",
+        [
+          "function f(m: Map<string, i32>, n: Map<string, i32>): i32 {",
+          "  if m[\"a\"] != null {",
+          "    n.set(\"a\", 9)",
+          "    n[\"b\"] = 3",
+          "    return m[\"a\"] + 1",
+          "  }",
+          "  return -1",
+          "}",
+          "const x: Map<string, i32> = Map()",
+          "x[\"a\"] = 1",
+          "print(f(x, x))",
+        ],
+      ),
+    ).toEqual(
+      "10",
+    )
+    expect(
+      prints(
+        "widened-inner-list",
+        [
+          "function f(a: (i32 | string | null)[][], c: (i32 | string | null)[]): i32 {",
+          "  if a[1][0] is i32 {",
+          "    c[0] = 8",
+          "    return a[1][0] + 1",
+          "  }",
+          "  return -1",
+          "}",
+          "const x: (i32 | string | null)[][] = [[\"q\"], [1]]",
+          "print(f(x, x[1]))",
+        ],
+      ),
+    ).toEqual(
+      "9",
+    )
+  },
+)
+
+it(
+  "knows nothing of a part past a call that may have written it, whatever was written after the call",
+  () => {
+    expect(
+      has(
+        wrong(
+          "function put(b: Map<string, i32>) { b.delete(\"k\") }\nfunction put2(b: Map<string, i32 | null>) { b[\"k\"] = null }\nfunction f(a: Map<string, i32 | null>, b: Map<string, i32 | null>, c: Map<string, i32 | null>): i32 {\n  if a[\"k\"] != null {\n    put2(b)\n    c[\"k\"] = 7\n    return a[\"k\"] + 1\n  }\n  return -1\n}\nconst x: Map<string, i32 | null> = Map()\nx[\"k\"] = 1\nconst y: Map<string, i32 | null> = Map()\nprint(f(x, x, y))",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "function put(b: Map<string, i32 | string>) { b[\"k\"] = \"s\" }\nfunction f(a: Map<string, i32 | string>, b: Map<string, i32 | string>) {\n  if a[\"k\"] is i32 {\n    put(b)\n    b[\"k\"] = 5\n    print(a[\"k\"] + 1)\n  }\n}\nconst m: Map<string, i32 | string> = Map()\nm[\"k\"] = 1\nf(m, Map())\nf(m, m)",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "function f(a: (i32 | null)[], b: (i32 | null)[], k: i32): i32 {\n  if a[0] != null {\n    b[k] = null\n    return a[0] + 1\n  }\n  return -1\n}\nconst x: (i32 | null)[] = [1, 2]\nprint(f(x, x, 0))",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "function f(m: Map<string, i32>, n: Map<string, i32>): i32 {\n  if m[\"a\"] != null {\n    n[\"b\"] = 3\n    n.delete(\"a\")\n    return m[\"a\"] + 1\n  }\n  return -1\n}\nconst x: Map<string, i32> = Map()\nx[\"a\"] = 1\nprint(f(x, x))",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "type N = { next: N | null, v: i32 | null }\nfunction f(p: N, q: N): i32 {\n  if p.next != null && p.next.v != null {\n    q.next = { next: null, v: null }\n    return p.next.v + 1\n  }\n  return -1\n}\nconst b: N = { next: null, v: 2 }\nconst a: N = { next: b, v: 1 }\nprint(f(a, a))",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "function f(a: (i32 | string | null)[][], b: (i32 | string | null)[][]): i32 {\n  if a[0][0] is i32 {\n    b[0] = [\"s\"]\n    return a[0][0] + 1\n  }\n  return -1\n}\nconst x: (i32 | string | null)[][] = [[1]]\nprint(f(x, x))",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "const m: Map<string, i32> = Map()\nfunction f() {\n  const k = m\n  if m[\"a\"] != null {\n    k[\"a\"] = 9\n    print(m[\"a\"] + 1)\n    k.delete(\"a\")\n    k[\"a\"] = 3\n    print(m[\"a\"] + 1)\n  }\n}\nm[\"a\"] = 1\nf()",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "ends in every turn of a loop what a write before the loop left of a test",
+  () => {
+    expect(
+      has(
+        wrong(
+          "type P = { f: i32 | string | boolean }\nfunction put(b: P) { b.f = true }\nfunction f(p: P, q: P) {\n  if p.f is i32 {\n    q.f = \"s\"\n    for i in 0 until 2 {\n      const y: i32 | string = p.f\n      print(if y is string { \"str \" + y } else { \"num\" })\n      put(q)\n    }\n  }\n}\nconst x: P = { f: 1 }\nf(x, x)",
+        ),
+        "`y`: expected i32 | string",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "function put(b: (i32 | string | boolean)[]) { b[0] = true }\nfunction f(a: (i32 | string | boolean)[], b: (i32 | string | boolean)[]) {\n  if a[0] is i32 {\n    b[0] = \"s\"\n    let i = 0\n    while i < 2 {\n      const y: i32 | string = a[0]\n      print(if y is string { y.length } else { y + 1 })\n      put(b)\n      i += 1\n    }\n  }\n}\nconst x: (i32 | string | boolean)[] = [1]\nf(x, x)",
+        ),
+        "`y`: expected i32 | string",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      has(
+        wrong(
+          "type P = { f: i32 | string | boolean }\nfunction f(p: P, q: P, g: () => void) {\n  if p.f is i32 {\n    q.f = \"s\"\n    for i in 0 until 2 {\n      const y: i32 | string = p.f\n      print(if y is string { \"str \" + y } else { \"num\" })\n      g()\n    }\n  }\n}\nconst x: P = { f: 1 }\nf(x, x, () => { x.f = true })",
+        ),
+        "`y`: expected i32 | string",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      prints(
+        "loop-entry",
+        [
+          "const m: Map<string, i32 | string | boolean> = Map()\nm[\"k\"] = 1\nconst n = m\nif m[\"k\"] is i32 {\n  n[\"k\"] = \"s\"\n  for i in 0 until 2 {\n    const y = m[\"k\"]\n    print(if y is string { \"str\" } else if y is boolean { \"bool\" } else if y == null { \"null\" } else { \"num\" })\n    if i == 0 { n.delete(\"k\") }\n  }\n}",
+        ],
+      ),
+    ).toEqual(
+      "str null",
+    )
+    expect(
+      prints(
+        "loop-tag",
+        [
+          "type A = { k: \"a\" | \"z\", n: i32 }\ntype B = { k: \"b\", s: string }\ntype C = { k: \"c\", z: f64 }\ntype Az = { k: \"a\", n: i32 }\ntype H = { v: A | B | C }\nfunction put(h: H) { h.v = { k: \"c\", z: 1.5 } }\nfunction f(p: H, q: H, o: A) {\n  if p.v is Az {\n    o.k = \"z\"\n    for i in 0 until 2 {\n      const x = p.v\n      print(if x is A { \"A\\{x.n}\" } else { \"other\" })\n      put(q)\n    }\n  }\n}\nconst h: H = { v: { k: \"a\", n: 3 } }\nf(h, h, { k: \"a\", n: 4 })",
+        ],
+      ),
+    ).toEqual(
+      "A3 other",
+    )
+  },
+)
+
+it(
+  "reads a new record's field as what its literal or a write through another name put",
+  () => {
+    expect(
+      prints(
+        "begun-rec1",
+        [
+          "const r = { f: 7 }\nconst q: { f: i32 | null } = r\nq.f = 8\nprint(r.f + 1)",
+        ],
+      ),
+    ).toEqual(
+      "9",
+    )
+    expect(
+      prints(
+        "begun-rec2",
+        [
+          "const r = { f: 7, g: { f: 1 } }\nconst q: { f: i32 | string | null, g: { f: i32 | string | null } } = r\nq.f = \"s\"\nconst x: i32 | string = r.f\nprint(x)\nq.g.f = null\nprint(r.g.f ?? -1)",
+        ],
+      ),
+    ).toEqual(
+      "s -1",
+    )
+    expect(
+      has(
+        wrong(
+          "const r = { f: 7 }\nconst q: { f: i32 | null } = r\nfunction p() { q.f = null }\np()\nq.f = 8\nq.f = null\nprint(r.f + 1)",
+        ),
+        "operator '+' is not defined",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)

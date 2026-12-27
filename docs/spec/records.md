@@ -278,7 +278,8 @@ const t: { f: i32 } = r // refused: `t`: expected {f: i32}, got {f: i32 | null}
 - **A call** that may write the field ([N5.1](narrowing.md#n5-1)). If `show` stored `null` in `f`, `r.f`
   would be an `i32 | null` after the call. A call to a function handed in from another module may write
   it too, if that module can reach the record ([N5.1a](narrowing.md#n5-1a)).
-- **A write through another name** for the record.
+- **A write through another name** for the record. `r.f` then has the type of its old value or the new one
+  ([N4.3](narrowing.md#n4-3)).
 - **An assignment** to `r.f`, which then has the type of the new value ([N4.1](narrowing.md#n4-1)), or to
   `r` itself, if it is a `let`.
 
@@ -302,7 +303,7 @@ If you write the type, as in `const r: { f: i32 | null } = { f: 7 }`, the field 
 > Why: You can see that `f` holds a number, and so can VL. Passing the record to a function that only
 > reads it changes nothing.
 
-> Status: partial: a write of the wider value, by a call, through another name or to the field itself, is refused; a write of a value of the literal's type, by a call or through another name, does not end that type; a field built as a nullable number of another type reads as nullable; a string field built as a nullable union of literals is refused where it is read as that union; and a list built with nullable elements inside a record is refused.
+> Status: partial: a write of the wider value, by a call, through another name or to the field itself, is refused in some programs; a write of a value of the literal's type by a call does not end that type; a field built as a nullable number of another type reads as nullable; a string field built as a nullable union of literals is refused where it is read as that union; and a list built with nullable elements inside a record is refused.
 
 ### <a id="t4-6"></a>**T4.6** Using a record with more fields
 
