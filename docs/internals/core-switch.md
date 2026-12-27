@@ -112,11 +112,11 @@ Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts
 accept, and `scripts/both-cores/findings.txt` has how many may, by code, with the reason. In short:
 
 - The new core tells more annotations redundant, since it asks what the body would be without them and not whether the
-  value alone has the type (D3.1b).
+  value alone has the type (D3.3).
 - It leaves out the hint where the type gets another name or other members without the annotation, which is right. It also
   leaves it out for a variable that functions share and for a lambda without a written result, which is a gap
   ([core-findings](../architecture/core/findings.md)).
-- It tells a test or a `??` dead only where that holds for every type that a caller may choose (D3.1a), and follows more
+- It tells a test or a `??` dead only where that holds for every type that a caller may choose (D3.1b), and follows more
   writes, so either core has some that the other lacks.
 - An error has no code: `--json` gives none for an error (D4.4), and no quick fix reads `ufcs-not-method`,
   `range-never-runs`, `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`, which today's

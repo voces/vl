@@ -76,8 +76,9 @@ call made (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what th
 settled, the functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for
 one that prints. A call is passed over where it changes something that it didn't make, writes a variable of a
 module, calls the host, calls a function through a value of a written function type, or may stop at a `!`, an
-`as!` or a call that never returns, which it may be written for. A call that hands a type its
-caller chooses to a `refuse` arm is passed over too: it is there for the types that are refused. An index or a division that may fail, a stop
+`as!` or a call that never returns, which it may be written for. A call is passed over too
+where its caller chooses a type of the function and that leads to a `match` on a type or a `refuse`: it may be there
+for the types that are refused. An index or a division that may fail, a stop
 in std's own code and a loop that may not end don't count as doing something.
 
 The linter asks the types four things: whether a `+` joins strings, whether an index reads a string's
@@ -107,6 +108,8 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
   fills and a wider place takes later.
+- A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
+  are, against D3.1b.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
 - `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nonempty.vl`).
 - An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no
