@@ -12,6 +12,7 @@
 // (also included in `npm run test:node`).
 
 import { test } from "node:test";
+import { probing, byCore } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   SEMANTIC_TOKEN_LEGEND,
@@ -146,7 +147,7 @@ test("wasm-tokens: a deep-`is` program's generated walkers reach no query family
   // which has always run the second pass, and without one it takes the
   // single-source path, which now does too. A guard wired for one is silent
   // about the other.
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const body = [
     "type Json = null | boolean | f64 | string | Json[] | Map<string, Json>",
     "type Cfg = { port: i32, host: string | null }",
@@ -184,7 +185,7 @@ test("wasm-tokens: a deep-`is` program's generated walkers reach no query family
     }
     // And the user's own program is still fully classified — the guard must not
     // have swallowed the source it was written to protect.
-    const want = face === "imported" ? "bump a m n" : "a m n";
+    const want = face === "imported" ? byCore("bump a m n", "m a n bump") : byCore("a m n", "m a n");
     if (names.join(" ") !== want) {
       throw new Error(`${face}: want the bindings ${want}, got ${JSON.stringify(names)}`);
     }

@@ -53,12 +53,14 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: 111 of 810 fail, about 90 of them in the editor's tests. The others are `dts` (new expected text),
-  `addr2line`,
-  `effects_summary`, `module_id_stable`, `playground_worker`, chains of 5,000 or more `else if`s, which overflow
-  V8's stack,
-  and one line of `loader.ts`: a raw `null` for `boolean | null` is taken, which is right. Measured on batch 38; editor
-  repairs since then are not counted.
+- `tests/node`: every test passes but 15, which are marked as gaps of the new core (`newCoreLacks` in
+  `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
+  - the line on what a function writes, reads and costs, in 4 tests: it is a question for the owner;
+  - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
+  - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
+  - the hover of a name in an arm that no value reaches, in 2 tests;
+  - the errors about undeclared names that follow a broken declaration.
+- Two tests hook into today's checker and emitter and are skipped on the new core. They go with today's core.
 - `tests/vl-scripts`: the examples above, the `// life:` marks of the new exports, two tests of today's emitter, and
   `fromCodePoints` missing from what every file may call (M5.3).
 

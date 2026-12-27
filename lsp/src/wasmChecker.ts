@@ -936,7 +936,8 @@ export const createWasmChecker = (
   /** The queries that the new core answers in place of today's checker. */
   const coreQueries = {
     occurrencesAt: async (...at: At): Promise<WasmOccurrence[]> =>
-      usesOf(await coreSame(...at)).map(({ range, isDecl }) => ({ range, isDecl })),
+      usesOf(await coreSame(...at)).map(({ range, isDecl }) => ({ range, isDecl })).sort((a, b) =>
+        a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character),
     bindingsAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmBinding[]> =>
       (await allUses(source, entryKey, read)).filter((u) => !isMember(u))
         .map(({ range, isDecl, decl }) => ({ range, isDecl, decl })),
@@ -990,7 +991,7 @@ export const createWasmChecker = (
     memberCompletionsAt: async (...at: At): Promise<WasmMemberCompletion[]> =>
       (await coreMembers(...at)).rows.filter(([, standing]) => standing !== "function").map((
         [name, standing, detail, , doc],
-      ) => ({ name, detail, isMethod: standing === "method" || detail.includes(") => "), isGetter: false, doc: doc || undefined })),
+      ) => ({ name, detail, isMethod: standing === "method" || (standing !== "getter" && detail.includes(") => ")), isGetter: standing === "getter", doc: doc || undefined })),
     ufcsCandidatesAt: async (...at: At): Promise<WasmUfcsCandidate[]> => {
       const { rows, exp } = await coreMembers(...at);
       const keys = rows.length === 0 ? [] : graphOf(exp);

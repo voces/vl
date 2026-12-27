@@ -40,8 +40,9 @@ function f(xs: (i32 | null)[], i: i32): i32 {
 }
 ```
 
-**Writes to the list.** A write that may change the tested element ends the narrowing, even when it goes
-through another variable that holds the same list. A write to another constant index does not.
+**Writes to the list.** A write that may change the tested element changes the type that you read, even when
+it goes through another variable that holds the same list ([N4.3](#n4-3)). A write to another constant index
+does not.
 
 ```vl
 const xs: (i32 | null)[] = [1, 2]
@@ -62,8 +63,9 @@ if xs[0] != null {
 ```
 
 **Other indexes** **[planned]**. `xs[i]` will narrow too, when `i` is a `const`, or a `let` that is not
-assigned between the test and the read. So will `m[k]` on a map. This narrowing ends at any write to
-the list or map at any index, when its variable is assigned, and at a call that may write it.
+assigned between the test and the read. So will `m[k]` on a map. A write to the
+list or map at any index may change it, and [N4.3](#n4-3) says which type it has then. This narrowing ends when
+its variable is assigned, and at a call that may write it.
 
 > Why: If a write could change the element and leave it narrowed, a program that checks could read a
 > value of the wrong type.
@@ -681,8 +683,7 @@ print(g(1, true)) // prints 7
 print(g(1, false)) // prints -1
 ```
 
-If a call, or a write through another variable, may have ended a narrowing on any path, it stays
-ended after the construct.
+If the narrowing has ended on any path ([N5](#n5)), it is ended after the construct too.
 
 **Numbers stay as they are.** If one path leaves an `i32` and another an `f64`, the place is an
 `i32 | f64`. The value is not converted, unlike where the values of two branches meet
@@ -690,6 +691,50 @@ ended after the construct.
 
 > Why: One rule for every construct means that a write in a `match` arm or after `&&` is never treated as
 > if it always ran, or never did.
+
+### <a id="n4-3"></a>**N4.3** A write that may reach the place another way
+
+A write through another variable, or at an index that VL does not know, may or may not change the place. The
+place then has two types: the one it had, and the type of the value written.
+
+```vl
+type H = { v: i32 | string | null }
+function f(a: H, b: H): i32 {
+  if a.v is i32 {
+    b.v = 7
+    return a.v + 1
+  }
+  return 0
+}
+const h: H = { v: 1 }
+print(f(h, h)) // prints 8
+```
+
+`a` and `b` may be the same record, so after `b.v = "s"` in place of `b.v = 7`, `a.v` is an `i32 | string`. It
+still cannot be `null`:
+
+```vl
+type H = { v: i32 | string | null }
+function f(a: H, b: H): i32 {
+  if a.v is i32 {
+    b.v = "s"
+    return a.v + 1 // refused: operator '+' is not defined for
+  }
+  return 0
+}
+```
+
+This is for a write to the tested field or element itself. The place has its declared type after:
+- a write that replaces the record, list or map that holds it, such as `b.i = z` after a test of `a.i.v`;
+- a write in a loop that may undo a test made before the loop ([N5.2](#n5-2)), inside the loop and after it;
+- a write of a value that does not fit, when `is` narrowed the whole record, list or map
+  ([N2.2a](#n2-2a), [N2.2b](#n2-2b));
+- a `pop`, or another call that may remove the element or write the place ([N5.1](#n5-1)).
+
+> Why: VL does not track which variables hold the same record. Keeping only the tested type could read a
+> value of the wrong type, and going back to the declared type would forget what both values rule out.
+
+> Status: partial: after a write of another type, of a literal to a place narrowed to a literal, or of an integer literal to a place narrowed to a float, the place has its declared type; and a write of a value that fits may end what `is` showed of a whole record or list.
 
 ## <a id="n5"></a>N5. What ends narrowing
 

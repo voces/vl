@@ -3,6 +3,7 @@
 //
 // The text holds some name at the place, the part already typed or one that the editor puts there.
 
+import { getDeclPropOf } from "../ast"
 import { find, some } from "std:array"
 import { join, split } from "std:str"
 import { admits } from "./overloads"
@@ -14,6 +15,7 @@ import {
   functionText,
   nearAt,
   ownersAt,
+  resultText,
   saidAt,
   wording,
   writtenField,
@@ -22,15 +24,17 @@ import { kindOf } from "./fits"
 import { nameTokOf } from "./hear"
 import { fieldOf } from "./joins"
 import { Answer, Module, asideOf, hasHole } from "./record"
+import { getterOf } from "./getters"
 import { smallRange } from "./lists"
-import { membersOf, shapeOf, showType } from "./shapes"
-import { BOOL, I32, NULL, STR, U8, VOID } from "./table"
+import { baseOf, membersOf, shapeOf, showType, structure } from "./shapes"
+import { BOOL, I32, NULL, STR, U8, VOID, typeAt } from "./table"
 import { answerOf } from "./tops"
 import { listOf, writtenUnion } from "./types"
 import { Walk, newWalk } from "./values"
 import { declNameTokOf, nodeLastTok, nodeStartTok, tokText } from "./tree"
 
 export type Standing = "field"
+  | "getter"
   | "method" // of every value of the type
   | "function" // after a dot: one whose first parameter is `self`
   | "variable"
@@ -52,13 +56,20 @@ export type Offer = {
 export function membersAt(q: Editor, tok: i32): Offer[] {
   const p = around(q, tok)
   if p == null { return [] }
-  const w = newWalk(q.run, asideOf(p.home))
+  const home = stagedHome(q, p.home)
+  const w = newWalk(q.run, asideOf(home))
   let out: Offer[] = []
   for t, k in ownersAt(q, tok) {
-    const own = membersOfType(q, w, p.home, t)
+    const own = membersOfType(q, w, home, t)
     out = if k == 0 { own } else { inBoth(out, own) }
   }
   return out
+}
+
+// Module `m` with the statement that is being typed, also where the name asked about stands in another.
+function stagedHome(q: Editor, m: Module): Module {
+  const e = q.edit
+  return if e != null && e.home.key == m.key { e.home } else { m }
 }
 
 function membersOfType(q: Editor, w: Walk, home: Module, t: i32): Offer[] {
@@ -70,7 +81,20 @@ function membersOfType(q: Editor, w: Walk, home: Module, t: i32): Offer[] {
     for name in m.tops.keys() {
       if !mine && !m.exports.has(name) || !isWord(name) { continue }
       const a = answerOf(w, m, name)
-      if takesSelf(w, a, t) {
+      const prop = getDeclPropOf(name)
+      if prop != "" {
+        if getterOf(w, t, prop)?.node == a.node {
+          own.push(
+            {
+              name: prop,
+              standing: "getter",
+              ty: resultText(q, a.home, a.node),
+              at: declNameTokOf(a.node),
+              home: "",
+            },
+          )
+        }
+      } else if takesSelf(w, a, t) {
         out.push(
           {
             name: wordOf(name),
@@ -86,7 +110,7 @@ function membersOfType(q: Editor, w: Walk, home: Module, t: i32): Offer[] {
   // A function of that name comes before the type's own method (E11.6).
   return own
     .filter(
-      (o) => o.standing == "field"
+      (o) => o.standing != "method"
         || !out.some((f) => f.name == o.name && f.home == home.key),
     )
     .concat(out)
@@ -133,11 +157,12 @@ export function namesAt(q: Editor, tok: i32): Offer[] {
       },
     )
   }
-  const w = newWalk(q.run, asideOf(p.home))
-  for name in p.home.tops.keys().concat(p.home.imports.keys()) {
+  const home = stagedHome(q, p.home)
+  const w = newWalk(q.run, asideOf(home))
+  for name in home.tops.keys().concat(home.imports.keys()) {
     const word = wordOf(name)
-    if met.has(word) || !isWord(name) { continue }
-    const a = answerOf(w, p.home, name)
+    if met.has(word) || !isWord(name) || getDeclPropOf(name) != "" { continue }
+    const a = answerOf(w, home, name)
     if a.node < 0 { continue }
     const at = nameTokOf(a.node, a.name)
     // The parser names what a pattern takes apart.
@@ -173,7 +198,9 @@ export function exportsOf(q: Editor, m: Module): Offer[] {
   const w = newWalk(q.run, asideOf(m))
   const out: Offer[] = []
   for name in m.tops.keys() {
-    if !m.exports.has(name) || !isWord(name) { continue }
+    if !m.exports.has(name) || !isWord(name) || getDeclPropOf(name) != "" {
+      continue
+    }
     const a = answerOf(w, m, name)
     const at = nameTokOf(a.node, a.name)
     out.push(
@@ -207,13 +234,15 @@ function topText(q: Editor, a: Answer, at: i32): string {
 // with its receiver's type.
 function wordOf(name: string): string { return name.split("@")[0] }
 
-// Whether `name` can be written after a dot, as an operator's can't.
+// Whether `name` is a word, as an operator's isn't.
 export function isWord(name: string): boolean {
   const c = if name.length == 0 { 48 } else { name.charCodeAt(0) }
   return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 || c > 127
 }
 
-function fieldsOf(q: Editor, w: Walk, t: i32): Offer[] {
+function fieldsOf(q: Editor, w: Walk, of: i32): Offer[] {
+  const isNew = typeAt(w.ts, structure(w.ts, of)).form == "new"
+  const t = if isNew { baseOf(w.ts, of) } else { of }
   const ms = membersOf(w.ts, t)
   const first = if ms.length == 0 { kindOf(w.ts, t) } else { kindOf(w.ts, ms[0]) }
   const out: Offer[] = []
@@ -221,7 +250,7 @@ function fieldsOf(q: Editor, w: Walk, t: i32): Offer[] {
   for name in first.names {
     const f = fieldOf(w.ts, t, name)
     if f < 0 || !isWord(name) { continue }
-    const said = writtenField(q, t, name)
+    const said = writtenField(q, of, name)
     out.push(
       {
         name,
