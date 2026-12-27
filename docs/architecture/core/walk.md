@@ -90,6 +90,18 @@ time at types that hold those of the time before. `grows` finds it by the chain 
 walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
 call that hands on a type written out asks for the same instance from everywhere and doesn't grow.
 
+**Methods that a bound asks for.** What the caller has in scope meets the bound ([T9.2](../../spec/functions.md#t9-2)):
+a field of the argument that holds a function (`generics.vl:heldMethod`), or else a function. Where the body's own
+module doesn't find that function, the call lends it (`generics.vl:lentTo`). Lent functions stand in front of the type
+arguments in `Instance.args`, so calls that lend different ones run different instances, and a build that takes from
+another tells them apart too. The body takes one (`lentIn`) after what its own module means by the name, and lends it on.
+
+**A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
+(`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it before.
+Where functions share it, the store walked first says its type for the next round, and that round judges every other
+store by it. A `null` beside another type joins what the round knows (`addsNull`). A function made before the variable is
+assigned on every path can't use it (`functions.vl:usesTyped`).
+
 **The host.** `compiler/core/hosts.vl:declareHosts` turns each `extern` declaration into a signature, or
 into a variable whose value is there from the start. Two modules that declare one name have to agree on it. `compiler/core/exports.vl:exportsOf` gives the
 entry module's public functions, each as an instance at its written types, and its public numbers and
@@ -138,8 +150,8 @@ function around a cast stays small enough to be copied into its callers. A whole
 **One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
 own functions and those it imports, whose first parameters are of kinds that share no value
 ([M5.1a](../../spec/modules.md#m5-1a)). The parser names each of several in one module `name@Self`, and
-`Module.shared` lists them under the plain name. A name with both public and private ones is not
-built.
+`Module.shared` lists them under the plain name. An import brings those of them that are public
+([M1.1](../../spec/modules.md#m1-1)).
 
 A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
 (`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
@@ -270,12 +282,11 @@ that with a build from nothing; `--again` takes all of them.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A bound's method is not built where the module of the generic function has another function that takes the
-  argument (`generics.vl:methodIn`), nor where the generic function is used as a value in a module that alone has
-  the method. A method that a caller lends is found by the type of the receiver, so the body may call it on any
-  value of that type, not only on a `T`.
-- A shared `let` with neither a type nor a value has the type of its first store as it is: a later store doesn't
-  make its number an `i64`.
+- A bound's method is not built where the module of the generic function has another function of the name that takes
+  the argument (`generics.vl:methodIn`). A generic function at a place of a written function type gets no method lent.
+- A `let` with neither a type nor a value has less than one with a value where a function shares it: in a function, a
+  later store doesn't make its number an `i64`, and an empty list as the first store takes no elements. Nor does a
+  number that is null first become an `i64`.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.

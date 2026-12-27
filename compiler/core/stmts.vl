@@ -124,10 +124,13 @@ import { deliver } from "./deliver"
 import {
   armType,
   assigned,
+  begins,
   condition,
   expr,
+  namesGeneric,
   notOne,
   takesConstant,
+  typeBegun,
 } from "./exprs"
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
@@ -764,8 +767,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     beginsWith(w, b, v, n.letInit, since)
     return
   }
-  const born = written < 0 && tree != null && !isRun(tree)
-  const ty = if w.i.raised.has(factAt(w, node)) && !born { heldBy(w, raisedTo(w, node), v.ty) } else if written >= 0 { if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written } } else if v.ty == VOID { NEVER } else if born { w.i.raised[factAt(w, node)] ?? v.ty } else { v.ty }
+  const ty = if written < 0 { typeBegun(w, node, v) } else if w.i.raised.has(factAt(w, node)) { heldBy(w, raisedTo(w, node), v.ty) } else if fixed || kindOf(w.ts, written).form != "func" { placed(w, v, written) } else { written }
   if written >= 0 { asked(w, v, ty) }
   if self != null {
     holdsItself(w, self, v, ty, n.letInit)
@@ -783,32 +785,17 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   w.b.node = node
   const slot = local(w.b, ty)
   assign(w.b, slot, held)
-  const b = binding(
-    n.letName,
-    node,
-    ty,
-    slot,
-    fixed,
-    if born { factAt(w, node) } else { -1 },
-  )
+  const b = binding(n.letName, node, ty, slot, fixed, -1)
   b.written = written >= 0
   if written < 0 {
     gotAlone(w, node, v, ty)
-    b.open = v.open
-    const r = v.read
-    b.from = if r == null { -1 } else { r.from }
-    b.brought = if r == null { -1 } else { r.brought }
-    b.generic = namesGeneric(w, n.letInit) && isGeneric(w, v.ty)
-    b.begins = v.ty
+    begins(w, b, v, n.letInit)
     if stands >= 0 {
       b.generic = false
       b.hole = hole
       b.stands = stands
     }
-    const m = v.made
-    if m != null { b.made = namedMade(w.ts, m) }
     if fixed { b.words = v.words }
-    b.wide = if born && ty == I64 && v.ty == I32 { factAt(w, node) } else { v.wide }
   }
   bind(w, b)
   if shown >= 0 { beginsAs(w, b, shown) }
@@ -881,16 +868,6 @@ function commonDeclared(
   return b
 }
 
-// Whether expression `node` names the same function at every call of the one around it: which one a
-// parameter holds is its caller's own.
-function namesGeneric(w: Walk, node: i32): boolean {
-  if lambdaAt(node) >= 0 { return true }
-  const n = nodeAt(bare(node))
-  if !(n is Ident) { return false }
-  const b = bindingOf(w, n.identName)
-  return b == null || b.func != null || b.generic
-}
-
 // Refuses what something puts in a list, map or record of `i` where a call left the type out, which is `never` (T9.6).
 function refusePuts(w: Walk, i: Instance) {
   for p in putsHere(i) {
@@ -950,8 +927,11 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
 function cellBody(w: Walk, i: Instance, n: LetDecl) {
   if !i.open { return }
   if n.letInit < 0 {
-    // One without a type is what the first store gave it.
-    if n.letType < 0 { i.result = i.raised[i.decl] ?? NEVER }
+    // One without a type is what the first store gave it, which said whether a literal did (`Instance.born`).
+    if n.letType < 0 {
+      i.result = i.raised[i.decl] ?? NEVER
+      i.born = i.born && isNum(i.result)
+    }
     return
   }
   const v = expr(w, n.letInit, i.raised[i.decl] ?? -1)

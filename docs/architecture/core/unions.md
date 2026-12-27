@@ -214,8 +214,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   refused where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
   the same box (`tests.vl:tellsViews`).
-- A cast is refused where its operand is a choice that holds a radix constant's bits in place of the number
-  it spells (`joints.vl:holdsBits`).
+- A cast gives a choice between whole constants the numbers that they spell (`casts.vl:isWholeChoice`). Any other
+  choice that holds a radix constant's bits is refused as not built (`joints.vl:holdsBits`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
 - Several types of list that storage does not tell apart are not written into. An entry of several types of
