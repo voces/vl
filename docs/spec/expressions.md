@@ -1466,7 +1466,8 @@ print(xs.includes(2)) // prints true
 
 A built-in method, such as `push`, `pop` or `length`, an index, and the operations of maps and sets
 come from the compiler. A function found in step 1 or 2 is used instead of the built-in one with its
-name, if its `self` accepts `x`. One found in step 3 never is.
+name, if its `self` accepts `x`. One found in step 3 is used only if the built-in one does not take
+the arguments ([E11.6](#e11-6)).
 
 **Numbers.** The functions of `std:math` that are built into the compiler ([modules.md
 §M5.3](modules.md#m5-3)) are methods of every number, although they have no `self`. `x.max(y)` is
@@ -1536,10 +1537,19 @@ The first of these that exists is called:
 1. **A field** `f` of `x`. The function it holds is called, and if it holds none, the call is refused.
 2. **A function with `self`** that is in scope or in the module of `x`'s named type
    ([E11.4](#e11-4), steps 1 and 2), if its `self` accepts `x`.
-3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)).
+3. **A built-in method** of `x`'s type ([std.md §STD1.3](std.md#std1-3)), if it takes the arguments as
+   you wrote them: that many, and none by name.
 4. **A function from a std module** ([E11.4](#e11-4), step 3).
 
-No type has both a field and a built-in method, so 1 and 3 never compete.
+No type has both a field and a built-in method, so 1 and 3 never compete. If the built-in method does
+not take the arguments and std has no function `f` for `x`, the call is refused.
+
+```vl
+print("banana".indexOf("a"))          // prints 1
+print("banana".indexOf("a", from: 2)) // prints 3
+```
+
+The first call is the built-in method's. It has no `from`, so the second is `std:str`'s `indexOf`.
 
 ```vl
 function tag(self: i32): string { return "fn" }

@@ -98,7 +98,8 @@ print(xs.includes(2)) // prints true
 ```
 
 A function with `self` that is in scope hides the built-in method with its name. One that is only in
-the std module of the type does not ([expressions.md §E11.6](expressions.md#e11-6)).
+the std module of the type does not, but takes the calls whose arguments the built-in method does not
+([expressions.md §E11.6](expressions.md#e11-6)).
 
 > Why: Only what cannot be written in VL is built in. The rest is ordinary code that anyone can read, review
 > and change.
@@ -359,7 +360,7 @@ std does not keep a second name for one operation. `padLeft` in `std:fmt` was an
 
 > Why: With two names, you would have to learn that they mean the same.
 
-> Status: partial: `padLeft` still imports.
+> Status: partial: the error does not name `padStart`.
 
 ### <a id="std3-3"></a>**STD3.3** Byte buffers
 

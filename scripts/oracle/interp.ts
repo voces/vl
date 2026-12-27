@@ -488,7 +488,9 @@ const BUILTIN_METHODS = {
   set: new Set(["add", "has", "delete"]),
   string: new Set(["slice", "includes", "indexOf"]),
 };
-function builtinMethod(o: Val, name: string): boolean {
+// `args`: the call's. The `indexOf` here takes one argument, unnamed; std's takes the rest (E11.6).
+function builtinMethod(o: Val, name: string, args: { name: string | null }[]): boolean {
+  if (name === "indexOf" && (args.length !== 1 || args[0].name)) return false;
   const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
   return k !== null && BUILTIN_METHODS[k].has(name);
 }
@@ -4685,7 +4687,7 @@ export class Interp {
       if (recv instanceof StreamV && IO_FNS[name]) return IO_FNS[name]([recv, ...this.evalArgs(e.args, env)], this);
       // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
       // the receiver's built-in method of that name (the storage operations).
-      if (builtinMethod(recv, name) && !(env.lookupFns(name, true) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
+      if (builtinMethod(recv, name, e.args) && !(env.lookupFns(name, true) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
         // A pushed generic call delivers at the list's element type.
         const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
         if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
@@ -4738,7 +4740,7 @@ export class Interp {
       }
       // E11.4 step 3: a list's or a string's method nothing above takes is its std home module's
       // export, re-exports included (`std:array` re-exports `std:str`'s `join`).
-      if (!builtinMethod(recv, name)) {
+      if (!builtinMethod(recv, name, e.args)) {
         const hm = Array.isArray(recv) ? "std:array" : typeof recv === "string" ? "std:str" : null;
         const mod = hm ? (homeReExport(hm, name) ?? hm) : null;
         if (mod) {
@@ -5850,7 +5852,10 @@ const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
       xs.splice(i, 0, a[2] instanceof Lit ? (k ? litTo(a[2], k) : litDefault(a[2])) : a[2]);
       return VOID;
     },
-    indexOf: (a) => (a[0] as Val[]).findIndex((x) => equal(x, a[1])),
+    indexOf: (a, t) => {
+      const from = a.length > 2 ? t.asI32(a[2], "indexOf from") : 0;
+      return (a[0] as Val[]).findIndex((x, i) => i >= from && equal(x, a[1]));
+    },
     lastIndexOf: (a) => { const xs = a[0] as Val[]; for (let i = xs.length - 1; i >= 0; i--) if (equal(xs[i], a[1])) return i; return -1; },
     includes: (a) => (a[0] as Val[]).some((x) => equal(x, a[1])),
     filled: (a, c) => {
