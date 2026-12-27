@@ -37,7 +37,7 @@ The verdict of each PR is in this folder, and scores-chapters-5-7.md has one row
 OK and waiting for the merge: #14226 at 62e468018e, #14227 at 5fd9d87990, #14234 at 755a4a1b81, #14235 at 85cfc0857a. Their CI had not finished green when I wrote this, except #14226's.
 A head later than these needs a reading of what changed.
 The last three conflict in the import lists of compiler/core/exprs.vl (take the union) and in `isSaid` of compiler/core/shapes.vl (#14234's line, with #14235's `at` loop).
-NOT OK: #14232 at 40aad39f23, see 14232-functions-fill-empty-lists.md. Its repair is unread.
+#14232 is OK too, at b42decbd89. It has #14227 merged in.
 Nothing else that was sent to me is unread.
 
 ## Traps of the test setup

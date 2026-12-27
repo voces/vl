@@ -121,3 +121,4 @@ Reviewer's model: Opus 5.6. The other final reviewer keeps its own list on Fable
 | #14232 | C163, functions that fill an empty list around them, at 40aad39f23 | ? | 1 | a library that never finishes compiling, a valid program newly refused, rebuilds that differ from fresh ones | NOT OK, repair is with C163 |
 | #14234 | CORE-3, `===` on values that hold functions, at 755a4a1b81 | ? | 1 | nothing | OK |
 | #14235 | CORE-6a, nine mistakes more refused, at 85cfc0857a | ? | 1 | `-1e39 as f32` still accepted (not a loss) | OK |
+| #14232 | C163, the repair, at b42decbd89 | ? | 2 | nothing new; all three repaired | OK |

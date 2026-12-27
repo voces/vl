@@ -171,8 +171,8 @@ Open, found by random programs on part six (older than it):
 # For someone who starts fresh (2026-12-27, the thread ends here)
 
 ## Where things are
-- Parts one to fifteen are on master. Parts sixteen to eighteen are PR #14212, branch `claude/project-thread-chbvny`. The integrator's batch 45 waits for it.
-- Part nineteen is not in the PR: handoffs/core-4c/t9-13-listed-bounds.patch, made at 98298a0f07, which is in the PR's branch; it applied cleanly there and after the repair.
+- Parts one to eighteen are on master (the last is PR #14212, merged 2026-12-27).
+- Part nineteen is not on master: handoffs/core-4c/t9-13-listed-bounds.patch, made on master 33f752f539 (merged by git without a conflict, not checked or built since).
 
 ## The reader's two findings on #14212 (late-reviews/14212-a-cast-never-copies.md, "Third part")
 - `w is T` where the call binds `T` to one function: `false` where `true` is right, since `T` stands for the type that function is written with. Refused by name now (`tests.vl:tellsFunctions`), unless `w` is that very function.
@@ -197,4 +197,4 @@ To choose more work, count the "not built yet" reasons in the third column of a 
 - Build the tooling compiler (`compiler/entry_tooling.vl`), then `vl run scripts/both-cores.vl -- --check --again --new NEW.wasm --out NEW.tsv --against OLD.tsv`, both whole files `tests/vl/core/linked.test.vl` and `linked_values.test.vl`, `scripts/lint-self.sh`, 300 random programs, and `scripts/new-core-fixpoint.vl -- --entry`.
 - After changes to casts or tests: tools/core-4c/cast-writes.py and cast-copies.py.
 - After each merge of master run `scripts/fetch-host.sh`, then `scripts/refresh-compiler.sh --quick`, before anything else. With the current host and compiler a build of the core takes 5 minutes and `linked_values` 4 to 5; with ones that were a day old, 10 to 14 and over 20.
-- State of #14212 at ad6b9b8010 (master d10b1e7c65 merged in): both cores on 15,201 programs: 11,746 of 12,086 right, none lost, none newly wrong; lint clean; random programs, seed 8801: 1 of 301 refused, as before. `linked` and `linked_values` passed just before that merge. CI and the reader's verdict were open when this was written.
+- State of #14212 at c62169a170 (master with batch 45 merged in): CI green, reader OK, both cores: 11,746 of 12,086 right, nothing lost through this work, built twice 13,238 of 13,238 the same, `linked` and `linked_values` pass, lint clean. It is merged (33f752f539).

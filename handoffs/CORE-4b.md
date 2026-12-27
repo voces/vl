@@ -4,22 +4,19 @@ Page: docs/architecture/core/functions.md. Tools: tools/core4b/.
 
 ## Start here (2026-12-27, handed over because Robert moves the work elsewhere)
 
-**Done, on master:** everything up to #14214 (batch 42).
+**Done, on master:** everything up to #14227 (batch 45, ef9dca63ab). #14227 is the first part of T9.14a: another module
+may add a function to an export's list of functions with no parameter types. Nothing of this thread is open on GitHub.
 
-**Open: #14227**, branch `claude/project-thread-3usw8j`, first part of T9.14a: another module may add a function to an
-export's list of functions with no parameter types. Head 5fd9d8799017cc19715e7e648b42a2ef53bcc322. Complete. Core tests, lint, both-cores (nothing lost), self-build and
-random programs pass there; CI is green there too.
-
-What to do with it:
-1. Have someone who didn't write it read the last commit only (`git show 5fd9d87990`). The reader so far was the thread
-   "VB9AQA"; its tools are in tools/late-reviews/14227.
-2. Merge it with the batch once CI is green. Nothing else is missing for this part.
+**#14232 (thread C162/C163) needs a join with #14227.** Alone, each is right; together two `modules/` programs and one linked
+test are lost. The repair is tools/core4b/wip/join-14232.patch, on top of the integrator's joins in 5f09bb7891. It keeps
+"a type that is written" (`writtenAs`) apart from "takes any value" (`anyAt`), and leaves lists that an exported function
+captured to their own functions (`isCaptured`). On the
+joined tree the core tests pass (547 and 417); both-cores, the self-build and a reader are still owed.
 
 Known gaps of #14227, all refusals or wording, none a wrong answer:
 - A message can show the inner type as `v128 | v128[]` where it should say `T` ("push: expected v128 | v128[], got i32").
-  Cause: the slot's own function is also walked at the body of `T` by the instance that `stands.vl:calledAs` makes
-  (`/at …` in its key), and that instance's result is what `program.vl:said` prints. Either keep `T` there or leave
-  such instances out of `said`.
+  Cause: the instance that `stands.vl:calledAs` makes (`/at ...` in its key) walks the slot's own function at the body of
+  `T`, and `program.vl:said` prints its result. Either keep `T` there or leave such instances out of `said`.
 - A function of another module that is in the list and also goes to a written type is refused: "a function that goes to
   a function type both at once and through another" (`routes.vl`, `twoWays`).
 - A list whose own functions read a field, compute, or give `[q]` keeps to its own functions.
