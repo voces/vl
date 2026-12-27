@@ -3,11 +3,18 @@
 // those choose, by looking at a type parameter or handing it to one that does, and which a caller handed over.
 
 import { FuncDecl, Ident, LetDecl, Param, RetStmt } from "../ast"
-import { includes, some } from "std:array"
+import { every, includes, mapIndexed, some } from "std:array"
+import { join } from "std:str"
 import { bodyIn } from "./bodies"
-import { functionsIn, holdsFunc, isKnown, namesFunc, ownOf } from "./fits"
+import {
+  funcAt,
+  functionsIn,
+  holdsFunc,
+  isKnown,
+  namesFunc,
+  ownOf,
+} from "./fits"
 import { signatureAt } from "./generics"
-import { letGo } from "./growth"
 import { isGeneric } from "./known_funcs"
 import { isOpen } from "./opens"
 import { reachedFrom } from "./place"
@@ -17,12 +24,13 @@ import {
   Kept,
   NEW,
   asideBy,
+  forget,
   instanceOf,
   isStd,
   noteAsk,
 } from "./record"
 import { settle } from "./solve"
-import { hasPart, membersOf, rewrite, structure } from "./shapes"
+import { hasPart, membersOf, rewrite, same, structure } from "./shapes"
 import { standingAt } from "./stands"
 import { UNKNOWN, VOID, sortOf, typeAt } from "./table"
 import { functionOf } from "./tops"
@@ -47,8 +55,7 @@ function openIn(w: Walk, t: i32): i32[] {
   return all
 }
 
-// Adds the functions with a type left open that type `t` names, at any depth. A function type written for the place, or
-// a function beside them that is written with its types, says the types of all that is there.
+// Adds the functions with a type left open that type `t` names, at any depth, but for those whose types the place says.
 function functionsWithin(w: Walk, t: i32, out: i32[], seen: i32[]) {
   if t < 0 { return }
   const ts = w.ts
@@ -56,11 +63,14 @@ function functionsWithin(w: Walk, t: i32, out: i32[], seen: i32[]) {
   if seen.includes(own) || !holdsFunc(ts, own) { return }
   seen.push(own)
   const ms = membersOf(ts, own)
-  const says = (m: i32) => sortOf(ts, structure(ts, m)) == "func" || isKnown(ts, m) && !isGeneric(w, m)
-  if ms.some(says) { return }
+  const said = saidBy(w, ms)
   for m in ms {
     if isKnown(ts, m) {
-      if !out.includes(m) { out.push(m) }
+      const a = if out.includes(m) || !isGeneric(w, m) { null } else { functionOf(w, m) }
+      const s = if a == null { null } else { a.sig }
+      if s != null && s.params.length > said { out.push(m) }
+    } else if sortOf(ts, structure(ts, m)) == "func" {
+      continue
     } else {
       for k in typeAt(ts, structure(ts, m)).kids {
         functionsWithin(w, k, out, seen)
@@ -69,10 +79,32 @@ function functionsWithin(w: Walk, t: i32, out: i32[], seen: i32[]) {
   }
 }
 
+// How many parameters have their types said where the functions `ms` are: those that a function type written for the
+// place has, or a function in it that is written with its types. It is -1 where none is or two say other types.
+function saidBy(w: Walk, ms: i32[]): i32 {
+  const ts = w.ts
+  let said: i32[] | null = null
+  for m in ms {
+    const f = funcAt(ts, m)
+    const a = if f == null && isKnown(ts, m) && !isGeneric(w, m) { functionOf(w, m) } else { null }
+    const own = if f != null { f.kids.slice(0, f.kids.length - 1) } else if a == null { null } else { a.sig?.params }
+    if own == null { continue }
+    const had = said
+    if had != null
+      && (had.length != own.length
+        || !own.mapIndexed((p, k) => same(ts, p, had[k])).every((x) => x)) {
+      return -1
+    }
+    said = own
+  }
+  return if said == null { -1 } else { said.length }
+}
+
 // Refuses what the variables and the results of `all` keep where that is a function that chooses. What a caller hands
 // to an instance may be one, since each call through a parameter says the types (T9.6): so an instance that keeps one
 // is walked again with nothing known of the functions handed to it, and what it keeps then is its own.
 export function refuseOpen(run: Run, all: Instance[]) {
+  run.all.probes = true
   const known: Map<i32, boolean> = Map()
   const told: Set<i32> = Set()
   for i in all {
@@ -91,7 +123,7 @@ export function refuseOpen(run: Run, all: Instance[]) {
       const x = unhanded(w, i)
       if x != null { own = kept(x) }
     }
-    letGo(run, count)
+    forget(run.all, count)
     for k in own {
       if told.has(k.node) { continue }
       told.add(k.node)
@@ -102,7 +134,8 @@ export function refuseOpen(run: Run, all: Instance[]) {
         {
           asked: {
             q: "open choice",
-            name: if n is Ident { n.identName } else if d is FuncDecl { d.fnName } else { "" },
+            name: if !(d is FuncDecl) { "" } else { (if n is Ident { n.identName } else { d.fnName })
+              + (if d.fnParams.length == 0 { "" } else { "(" + namesOf(d.fnParams) }) },
           },
           at: { node: k.node, tok: -1 },
           by: null,
@@ -110,6 +143,16 @@ export function refuseOpen(run: Run, all: Instance[]) {
       )
     }
   }
+  run.all.probes = false
+}
+
+function namesOf(params: i32[]): string {
+  return params
+    .map((p) => {
+      const q = nodeAt(p)
+      return if q is Param { q.parName } else { "" }
+    })
+    .join(", ")
 }
 
 // The function of `i` with nothing known of the functions that its parameters, its type arguments and the variables
