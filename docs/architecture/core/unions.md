@@ -145,7 +145,8 @@ union of both is refused, at any depth of lists, sets, maps, records and what fu
 a value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
 A `new` type made of several types is each of them there, and one made of a literal is of the literal's type
 (`alike.vl:sharesPastName`): `N | string` is refused where `N` is `new (i32 | string)`, and so is `N[] | string[]`.
-Two types share a value where each of their parts does (`shares`, by `table.vl:solve`, so types that hold each other are
+Two types share a value where each of their parts does, and two functions where their signatures are the same without
+names (`shares`, by `table.vl:solve`, so types that hold each other are
 judged by what they hold in the end), and the union is refused where such a `new` type is on the way to one (`hasName`).
 
 - Values that meet: the one function that says what type two values have together asks (`exprs.vl:armType`, which is
@@ -233,8 +234,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   place of those literals. Nor does a record or a list with a call's literal in it.
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
+- Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed
+  `{ k: N, j: i32 }` passes the test for each.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`,
-  `(M | string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }` and the like for maps and functions. A
+  `(M | string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }` and the like for maps. A
   value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes it.
   `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
