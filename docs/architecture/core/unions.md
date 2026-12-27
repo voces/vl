@@ -17,6 +17,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
+| whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
@@ -144,6 +145,11 @@ loop that can end by itself, or by a `break` with no value, adds null, and a lab
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so a
 union of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and
 a value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
+A `new` type made of several types is each of them there, and one made of a literal is of the literal's type
+(`alike.vl:sharesPastName`): `N | string` is refused where `N` is `new (i32 | string)`, and so is `N[] | string[]`.
+Two types share a value where each of their parts does, and two functions where their signatures are the same without
+names (`shares`, by `table.vl:solve`, so types that hold each other are
+judged by what they hold in the end), and the union is refused where such a `new` type is on the way to one (`hasName`).
 
 - Values that meet: the one function that says what type two values have together asks (`exprs.vl:armType`, which is
   `Run.meet`): list elements, a function's results and what leaves a loop go through it. A choice asks once its arms
@@ -233,8 +239,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
   pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
 - `includes` on a list of a `new` type over one record is refused.
-- `y ?? d` keeps the null of a `y` of type `new (i32 | null)`, `y == null` narrows nothing, and a map entry of that type is
-  not compared with null.
+- `y ?? d` keeps the null of a `y` of type `new (i32 | null)`, `y == null` narrows nothing, and a map entry of
+  that type or what `pop()` gives of a list of them is not compared with null.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or
   the test is refused. As a part of a value it passes as each type that it has the fields of.
 - A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, or the read is refused
@@ -243,8 +249,15 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   place of those literals. Nor does a record or a list with a call's literal in it.
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
+- Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed
+  `{ k: N, j: i32 }` passes the test for each.
+- A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`,
+  `(M | string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`,
+  `{ a: M, b: 4 } | { a: i32, b: i32 }` and the like for maps. A
+  value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes it.
+  `alike.vl:isSeveral` leaves such a type out, and one that says yes to every `new` type refuses these unions.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
-  and `is M` is then true for the literal, and `== 4` is false. The same holds for an `i32` that a test showed to be `4`,
+  and `is M` is then true for the literal, and `== 4` is false. So it is in a part: `{ k: M } | { k: 4 }`. The same holds for an `i32` that a test showed to be `4`,
   but a new variable, field or element that begins as one of the two is refused (`asTyped`).
 - A type parameter that is both is refused also where the function never looks at the value, as `run<T>(f: () => T)`
   that drops it. `() => void` takes both functions.

@@ -1,5 +1,6 @@
 // Values of a `new` type and of its base that meet (`compiler/core/values.vl:twinsMeet`), T10.2.
 
+import { includes } from "std:str"
 import { expect, it } from "std:test"
 import { prints, wrong } from "../../support/core_programs"
 
@@ -590,3 +591,160 @@ it(
     )
   },
 )
+
+const SEVERAL = "type N = new (i32 | string)\ntype M = new string\ntype P = new (i32 | boolean)\ntype L = new (\"x\" | \"y\")\ntype T = new (true | \"no\")\ntype Z = new (i32 | null)\ntype O = new (\"o\")\nconst b: i32 | string = \"q\"\nconst n = b as N\nconst s = \"q\" + \"r\"\n"
+
+it("refuses a new type over several types beside one of those types", () => {
+  for c in [
+    ["N | string", "string", "N"],
+    ["string | N", "string", "N"],
+    ["L | string", "string", "L"],
+    ["T | boolean", "boolean", "T"],
+    ["O | string", "string", "O"],
+    ["N | M", "M", "N"],
+    ["N | P", "N", "P"],
+    ["Z | null", "null", "Z"],
+    ["N | \"q\"", "\"q\"", "N"],
+    ["N[] | string[]", "string[]", "N[]"],
+    ["{ k: N } | { k: string }", "{k: string}", "{k: N}"],
+    [
+      "{ j: N, k: M } | { j: string, k: \"q\" }", "{j: string, k: \"q\"}",
+      "{j: N, k: M}",
+    ],
+    ["Map<string, N> | Map<string, i32>", "Map<string, i32>", "Map<string, N>"],
+  ] {
+    expect(wrong(SEVERAL + "function f(u: " + c[0] + "): i32 { return 1 }")).toEqual(
+      "`"
+        + c[1]
+        + "` and `"
+        + c[2]
+        + "` are the same at run time, so no test can tell them apart in one union",
+    )
+  }
+})
+
+it("refuses them where values or a type parameter make the union", () => {
+  for c in [
+    "function f<T>(x: T | string) { return x is string }\nprint(f<N>(n))",
+    "const u = if s.length > 1 { n } else { s }\nprint(u is N)",
+    "const l = [n, s]\nprint(l[0] is N)",
+    "function f(c: boolean) {\n  if c { return n }\n  return s\n}\nprint(f(true) is N)",
+  ] {
+    expect(includes(wrong(SEVERAL + c), "are the same at run time")).toEqual(
+      true,
+    )
+  }
+})
+
+it("lets one stand beside types that it shares no value with", () => {
+  expect(
+    prints(
+      "several_beside",
+      [
+        SEVERAL + "let u: N | boolean = n",
+        "print(u is N)",
+        "u = true",
+        "print(u is N)",
+        "const v: N | null = n",
+        "print(v == null)",
+        "const w: N | string[] = [s]",
+        "print(w is N)",
+        "const x: { t: \"a\", k: N } | { t: \"b\", k: string } = { t: \"b\", k: s }",
+        "print(x.t)",
+        "const y: (i32 | string)[] | string[] = [s]",
+        "print(y is string[])",
+        "const z: L | \"z\" = \"z\"",
+        "print(z is L)",
+        "type W = () => N",
+        "type S = () => string",
+        "function g(u: W | S) { return u is S }",
+        "const a: W = () => n",
+        "const e: S = () => \"q\"",
+        "print(g(a))",
+        "print(g(e))",
+        "type R = { run: (a: N) => i32 }",
+        "type Q = { run: (a: string) => i32 }",
+        "const r: R | Q = { run: (a: string) => a.length }",
+        "print(r is Q)",
+        "const m: Map<string, N> = Map()",
+        "m[\"a\"] = n",
+        "print(m[\"a\"] is N)",
+        "print(m[\"b\"] == null)",
+      ],
+    ),
+  ).toEqual(
+    "true false false false b true false false true true true true",
+  )
+})
+
+it("judges types that hold each other by what they hold in the end", () => {
+  const held = SEVERAL
+    + "type PA = { q: QA | null, n: N }\ntype QA = { p: PA }\ntype PB = { q: QB | null, n: string }\ntype QB = { p: PB }\n"
+  // Those that differ first, or last: a record's fields are in the order of their names.
+  for f in ["a", "c"] {
+    expect(
+      wrong(
+        held
+          + "type R = { "
+          + f
+          + ": { p: PA, z: i32 }[] | boolean, b: QA | null }\ntype S = { "
+          + f
+          + ": { p: PB, z: string }[] | boolean, b: QB | null }\nfunction f(x: R | S) { return x is S }",
+      ),
+    ).toEqual(
+      "`S` and `R` are the same at run time, so no test can tell them apart in one union",
+    )
+  }
+  expect(
+    prints(
+      "apart_in_the_end",
+      [
+        SEVERAL + "type PA = { q: QA | null, n: N, z: i32 }",
+        "type QA = { p: PA }",
+        "type PB = { q: QB | null, n: string, z: string }",
+        "type QB = { p: PB }",
+        "const x: QA | QB = { p: { q: null, n, z: 1 } }",
+        "print(x is QA)",
+        "type C = { next: C | null, k: i32 }",
+        "type D = { next: D | null, k: string }",
+        "const c: C | D = { next: null, k: 1 }",
+        "print(c is C)",
+      ],
+    ),
+  ).toEqual(
+    "true true",
+  )
+})
+
+it("refuses the same two whatever they are called", () => {
+  for c in [
+    ["new string", "new (\"x\" | \"y\")"],
+    ["new string", "new (\"o\")"],
+    ["new i32", "new (1 | 2)"],
+    ["new i32", "new (i32 | string)"],
+    ["new (Id | boolean)", "new (1 | 2)"],
+    ["new (\"x\" | \"y\")", "new (string | null)"],
+  ] {
+    for n in [["A", "B"], ["B", "A"]] {
+      const said = wrong(
+        "type Id = new i32\ntype "
+          + n[0]
+          + " = "
+          + c[0]
+          + "\ntype "
+          + n[1]
+          + " = "
+          + c[1]
+          + "\nfunction f(u: A | B): i32 { return 1 }\nfunction g(u: { k: A } | { k: B }): i32 { return 1 }",
+      )
+      for p in [["`A`", "`B`"], ["`{k: A}`", "`{k: B}`"]] {
+        expect(
+          includes(said, p[0] + " and " + p[1] + " are the same")
+            || includes(said, p[1] + " and " + p[0] + " are the same"),
+        ).toEqual(
+          true,
+        )
+      }
+    }
+  }
+})
