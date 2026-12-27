@@ -149,6 +149,18 @@ so where its body says no more of its first parameter than `.length`, an index o
 (`compiler/core/calls.vl:looksInto`), and one whose parameter is a `readonly T[]` does where arms gave the type
 (`onlyRead`).
 
+**An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
+{ log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
+and the next round of the module walks `store` with it (`compiler/core/values.vl:noteRises`). Where that
+holds another open part, as after `log.push([])`, a round more puts in what uses gave this one
+(`compiler/core/opens.vl:fillInside`). A variable that functions share keeps the functions it was given from round to round,
+so the lists that those captured begin with their types too (`compiler/core/values.vl:raise`). Where `add` is an
+argument of a call, the function around it is still being walked, and is walked again. The type of a function names the open
+parts that it captured (`compiler/core/closures.vl:nameOf`), so each instance of `store` has an `add` of its own. A module above can't say
+what an export's `log` holds ([M7.1](../../spec/modules.md#m7-1)). So where nothing in the module calls such a function, it
+is walked at the types it is written with (`compiler/core/export_slots.vl:fillShown`). What a module makes by calling a
+function of one below is its own to settle (`OpenType.home`).
+
 **`map` and `filter` of a list that stays empty.** Where nothing gives a list an element type, no element ever reaches
 the function, so it is walked with an element that may be anything, for what is wrong in it at any type, and the result
 is another empty list (`compiler/core/list_calls.vl:ofNone`). Its element type is what the function's written result says, or else open.

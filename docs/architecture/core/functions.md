@@ -181,7 +181,9 @@ tested type, so a function put at `F` is a `G` too where `F` fits `G`.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
 value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
-a place of type `F[]` as it is. A call compares the number in the object with that of each known function first and goes to
+a place of type `F[]` as it is. A list of type `F[]` goes the other way too: a new list, map or record whose own functions
+it meets takes `F` beside them (`lists.vl:setsTake`), as in `let xs = [inc]; xs = typed`, and each of those functions
+then stands at `F` (`values.vl:functionsInside`). A call compares the number in the object with that of each known function first and goes to
 `F`'s dispatcher last (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and
@@ -215,6 +217,10 @@ of the later one is refused (`sets.vl:refuseVoid`).
 the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
 arguments.
 
+**A function that wraps the one before it**, as in `const prev = act; act = () => prev() + m()` in a loop, would capture
+one more of its own at each round of the walk. From the fourth on it knows what it captures by the written type of those
+functions alone (`closures.vl:newFunction`), so the types stop there.
+
 A number is a slot of the unit until the module's functions are laid out (`Code.numbers`), and the
 branches of a type are the functions that `Code.uses` says stand there. So the code of a function
 that hands one over names both, and changes with neither the numbers nor the other functions.
@@ -238,6 +244,7 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
+- A function that wraps the one before it in a loop, where a parameter has no written type.
 - A function put into an export's list whose own functions are written with several types.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
