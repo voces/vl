@@ -8,8 +8,6 @@ import {
   FuncDecl,
   Ident,
   Param,
-  TypeRef,
-  tsTypeofOps,
 } from "../ast"
 import { LintRow } from "../lint"
 import { Outline } from "../lexer"
@@ -24,7 +22,8 @@ import { hasPart, namesKey, typeKey } from "./shapes"
 import { Puts, newPuts } from "./storage"
 import { varies } from "./types"
 import { Made } from "./made"
-import { annTsWrittenOf, nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { firstName, typeofsAt } from "./typeofs"
 
 // The sentence for what is wrong, at node `node`, or at its token `tok` where that is not -1.
 export type Wrong = {
@@ -383,8 +382,13 @@ export type Binding = {
   among: i32[],
 }
 
-// The type arguments of the instance that declares a function inside another, and the types that its text names.
-export type Within = { args: i32[], types: Map<string, i32> }
+// What a function inside another has of the one around it: the types that its text names, those of the instance that
+// declares it (`of`), and the types that tell its instances from those that another one declares.
+export type Within = {
+  args: i32[],
+  types: Map<string, i32>,
+  of: Map<string, i32>,
+}
 
 // A function declared inside another, or a lambda that a `const` names: its declaration, and how deep the
 // block is that declares it. `key` names it in its module. In the body of a function that reaches it, `held`
@@ -395,6 +399,8 @@ export type Local = {
   decl: i32,
   depth: i32,
   within: Within,
+  // The types that `typeof` gives in it of variables around it, or null before a call asks.
+  asked: i32[] | null,
   held: Binding[] | null,
   gives: i32,
   // The types that its place gives its parameters, -1 for each that the place says nothing of.
@@ -733,10 +739,8 @@ export function holdNames(m: Module, node: i32, inside: boolean) {
   const n = nodeAt(node)
   if n is Ident && inside { m.held[n.identName] = true }
   if n is BinExpr && n.binOp == "=" && inside { setNames(m, n.binLeft) }
-  if n is TypeRef && inside {
-    const asked: i32[] = []
-    tsTypeofOps(annTsWrittenOf(node), asked)
-    for a in asked { holdNames(m, a, true) }
+  if inside {
+    for a in typeofsAt(node) { m.held[firstName(a)] = true }
   }
   const within = inside || n is FuncDecl
   for k in nodeChildren(node) {

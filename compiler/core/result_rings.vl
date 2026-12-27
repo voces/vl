@@ -1,0 +1,65 @@
+// Types that rest on themselves through a `typeof` in a function whose result is inferred (T11.4), such as
+// `let a = (n: i32) => { return (m: typeof a) => 1 }`. What a function gives is known once the walks are done:
+// `tops.vl:typeofAt` notes each `typeof` in a function (`Run.askings`), and `refuseRings` judges them.
+
+import { some } from "std:array"
+import { faultAt } from "./asked"
+import { startOf } from "./record"
+import { ringText } from "./rings"
+import { same, structure } from "./shapes"
+import { typeAt } from "./table"
+import { functionOf } from "./tops"
+import { Run, Walk, newWalk } from "./values"
+
+// Refuses each noted `typeof` whose type rests on it: one in the types written at a function that is a part of the type,
+// or one in a body that gives a value of the type, where a function in that type gives one too.
+export function refuseRings(run: Run) {
+  for _key, a in run.askings {
+    const w = newWalk(run, startOf(a.m))
+    const isIt = (t: i32) => same(run.ts, t, a.ty)
+    const isRing = if a.isHead { reaches(w, a.ty, (t) => declOf(w, t) == a.by, []) } else { gives(w, a.by, isIt)
+      && reaches(w, a.ty, (t) => gives(w, declOf(w, t), isIt), []) }
+    if isRing {
+      a.m.faults.push(
+        faultAt(a.at, { q: "annotation", name: ringText(a.at, a.name, "") }),
+      )
+    }
+  }
+}
+
+// The declaration of the function that alone has type `t`, or -1.
+function declOf(w: Walk, t: i32): i32 {
+  if typeAt(w.ts, structure(w.ts, t)).form != "known" { return -1 }
+  return functionOf(w, t)?.node ?? -1
+}
+
+// Whether a call of function `decl` gave a type for which `isIt` holds, or one with such a type in it.
+function gives(w: Walk, decl: i32, isIt: (t: i32) => boolean): boolean {
+  return decl >= 0 && resultsOf(w, decl).some((r) => reaches(w, r, isIt, []))
+}
+
+// Whether `isIt` holds for `t` or for a type in it. A function has in it the types of its parameters and what its
+// calls gave, and not what it captured. `seen` are the types met.
+function reaches(
+  w: Walk,
+  t: i32,
+  isIt: (t: i32) => boolean,
+  seen: i32[],
+): boolean {
+  if t < 0 || seen.some((s) => s == t) { return false }
+  seen.push(t)
+  if isIt(t) { return true }
+  const n = typeAt(w.ts, structure(w.ts, t))
+  if n.form != "known" { return n.kids.some((k) => reaches(w, k, isIt, seen)) }
+  const a = functionOf(w, t)
+  if a == null { return false }
+  const params = if a.sig == null { [] } else { a.sig.params }
+  return params
+    .concat(resultsOf(w, a.node))
+    .some((k) => reaches(w, k, isIt, seen))
+}
+
+// What the calls of function `decl` gave.
+function resultsOf(w: Walk, decl: i32): i32[] {
+  return w.run.all.list.filter((i) => i.decl == decl).map((i) => i.result)
+}
