@@ -5,6 +5,7 @@ import { readied } from "./late"
 import { findIndex } from "std:array"
 import { max } from "std:math"
 import { leaveBare, leaveWith } from "./loop_values"
+import { join } from "std:str"
 import {
   functionsIn,
   holdsFunc,
@@ -24,8 +25,8 @@ import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
-import { Made, eitherMade, madeAt, namedMade } from "./made"
-import { adopted, apartHere, given, keptBy, ownerOf } from "./opens"
+import { Made, eitherMade, madeAt, namedMade, partsStay } from "./made"
+import { adopted, apartHere, forgetFed, given, isOpen, keptBy, ownerOf } from "./opens"
 import {
   ArrayLit,
   AsExpr,
@@ -140,8 +141,9 @@ import {
   writtenHere,
 } from "./functions"
 import { bindTypes, meetsResult, unbounded } from "./generics"
-import { AskedName, AskedPart, faultAt } from "./asked"
+import { AskedName, AskedPart, Fault, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
+import { levelsOf, neverCloses, tied } from "./self_held"
 import { eachArm, isIdleTest, testArms } from "./idle"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
@@ -192,7 +194,7 @@ import { eachWay, literalOf } from "./unions"
 import { heldAt } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsAgain } from "./building"
-import { unsettled } from "./solve"
+import { nameOf, others, unsettled } from "./solve"
 import {
   codePointAt,
   isStr,
@@ -1178,6 +1180,25 @@ function localType(w: Walk, t: i32, node: i32) {
   fault(w, node, { q: "local type", on, name: d.fnName })
 }
 
+// Whether `v` is a new record with fields that nothing the function gave so far has. A type that leaves them out may
+// be all that the rounds know yet, so the result is asked anew with the type that `v` has by itself.
+function isFirst(w: Walk, v: Value): boolean {
+  if v.made == null { return false }
+  const n = kindOf(w.ts, ownOf(w.ts, v.ty))
+  if n.form != "record" { return false }
+  const names = n.names.join(" ")
+  if w.i.shapes.has(names) { return false }
+  w.i.shapes.add(names)
+  return true
+}
+
+// Whether `m`, a `have` so far, can be made at a place of type `known`, the result of the function at hand. The parts
+// of a result that holds itself have to go there as they are, or it rises again.
+function fitsNew(w: Walk, m: Made, have: i32, known: i32): boolean {
+  const to = madeAt(w.ts, exactly(w, m), have, known)
+  return to >= 0 && (!w.i.tied || partsStay(w.ts, m, to))
+}
+
 // Has the function at hand give `v`, the value of `arg`, or nothing where `arg` is -1.
 function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
   const known = w.i.result
@@ -1185,12 +1206,18 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
   if w.i.small && narrowed(w, v) { return }
   const tree = v.tree
   const made = v.made
+  // What an open part of it became has to fit too, which a delivery takes for nothing yet.
+  const outgrown = known != NEVER
+    && isOpen(w.opens, v.ty)
+    && deliver(w.ts, given(w.opens, v.ty), known, true).how == "refused"
   const own = known == NEVER
     || known == VOID
     || v.ty == VOID
+    || isFirst(w, v)
+    || outgrown
     || !takesConstant(w, known, v)
     && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, false).how == "refused"
-    && (made == null || madeAt(w.ts, exactly(w, made), v.ty, known) < 0) })
+    && (made == null || !fitsNew(w, made, v.ty, known)) })
   const ty = if own { v.ty } else { known }
   w.given.push(
     { value: v, ty, node: if v.ty == VOID { node } else { arg }, bare: arg < 0 },
@@ -1997,12 +2024,19 @@ export function walkInstance(run: Run, i: Instance) {
   readFrom(bodiesOf(i.home))
   const declared = i.home.answers[i.name]
   if declared != null && declared.node == i.decl { restOn(i, declared) }
+  forgetFed(i)
   walkRounds(run, i)
   readBack()
   dropAnswers(run.ts)
   workAt(if around == null { -1 } else { around.i.decl })
   run.ts.leaned = leaned
   run.now = around
+}
+
+// `faults`, or only that the result has no end where one says so: the rest are about a type that is none.
+function endless(faults: Fault[]): Fault[] {
+  const all = faults.filter((f) => f.asked.q == "layers")
+  return if all.length > 0 { all } else { faults }
 }
 
 function walkRounds(run: Run, i: Instance) {
@@ -2031,26 +2065,34 @@ function walkRounds(run: Run, i: Instance) {
     else if i.stands != null { standingBody(w, i) }
     else { functionBody(w, i) }
     if run.told.delete(ownerOf(i)) { w.again = true }
-    const t = if i.open { resultOf(w) } else { -1 }
-    if h != null { h.gives = t }
-    if i.open {
-      const grew = t >= 0
-        && i.result >= 0
-        && depthOf(run.ts, t, Map()) > depthOf(run.ts, i.result, Map())
-      if grew { i.deeper += 1 }
-      if t >= 0
-        && i.result >= 0
-        && run.ts.nodes[i.result].kids.length > 0
-        && !same(run.ts, t, i.result)
-        && (wraps(run.ts, t, i.result) || i.deeper >= DEEPER) {
-        // Each round would wrap the result of the one before, or parts of it.
-        w.faults.push(
-          faultAt(i.decl, { q: "unbuilt", name: "a result that holds itself" }),
-        )
-        i.faults = w.faults
-        return
+    // What is of no known type stays so: the next walk finds less, as a call that gives such a value ends there.
+    let t = if !i.open { -1 } else if i.result == UNKNOWN { UNKNOWN } else { resultOf(w) }
+    if i.open && t >= 0 && i.result >= 0 && !same(run.ts, t, i.result) {
+      if i.tied && w.given.every((g) => same(run.ts, g.ty, i.result)) {
+        // The body fits what the round before made of it.
+        t = i.result
+      } else {
+        i.was.push(i.result)
+        const knot = tied(run.ts, [{ now: t, was: i.was }].concat(others(run.solve, i)))
+        if knot != t { i.tied = true }
+        t = knot
+        const depth = depthOf(run.ts, t, Map())
+        if depth > i.depth {
+          i.depth = depth
+          i.deeper += 1
+        }
+        const most = levelsOf(run.ts, t)
+        if neverCloses(run.ts, t, i.was)
+          || run.ts.nodes[i.result].kids.length > 0 && i.deeper >= most
+          || i.tied && i.was.length > 6 * most {
+          // Each round wraps parts of the result of the one before, or finds another way to close it.
+          w.faults.push(faultAt(i.decl, { q: "layers", name: nameOf(i.decl) }))
+          i.faults = endless(w.faults)
+          return
+        }
       }
     }
+    if h != null { h.gives = t }
     if w.again { continue }
     if i.open {
       if t >= 0 { meetsResult(w, i.decl, t) }
@@ -2058,16 +2100,21 @@ function walkRounds(run: Run, i: Instance) {
       if t >= 0 {
         // The first name that a type came with stays.
         if !same(run.ts, t, i.result) { i.result = t }
-        if w.given.some((g) => !same(run.ts, g.ty, i.result)) { continue }
       }
       i.wide = w.given.some((g) => g.value.wide >= 0)
       const back = w.given.map((g) => g.value)
       // A written result is of its own type, whatever numbers are in it.
       const made = if i.bound < 0 { newIn(w, back) } else { null }
-      i.gives = if made == null { -1 } else { made.ty }
+      // What is new in a result that holds itself is told by its type alone, or each round would tell more.
+      i.gives = if made == null { -1 } else if i.tied { i.result } else { made.ty }
       i.isMaker = made != null && !made.held.some((h) => h.path.length == 0)
-      i.exact = if made == null { -1 } else { literalsOf(w.ts, made) }
+      i.exact = if made == null || i.tied { -1 } else { literalsOf(w.ts, made) }
       i.hands = sameParameter(back)
+      // What the calls of the next round are told of the result is all of this one.
+      if t >= 0 && w.given.some((g) => !same(run.ts, g.ty, i.result)) {
+        forgetFed(i)
+        continue
+      }
     }
     judgeClosings(w)
     for a in apartHere(w.opens) {
@@ -2089,7 +2136,7 @@ function walkRounds(run: Run, i: Instance) {
     i.writes = w.writes
     i.stores = w.stores
     i.trusts = w.trusts
-    i.faults = w.faults
+    i.faults = endless(w.faults)
     i.said = w.said
     i.drops = w.drops
     i.calls = w.calls
@@ -2105,10 +2152,6 @@ function walkRounds(run: Run, i: Instance) {
   i.faults.push(unsettled(i))
 }
 
-// How many walks of a function may each find a result with a level more. One that takes parts of its own result into
-// new records gets deeper in every round.
-const DEEPER = 4
-
 // How many levels of parts `t` has, up to a name for a type that holds itself. `known` has those of its parts.
 function depthOf(ts: Types, t: i32, known: Map<i32, i32>): i32 {
   const s = shapeOf(ts, t)
@@ -2123,25 +2166,6 @@ function depthOf(ts: Types, t: i32, known: Map<i32, i32>): i32 {
   }
   known[s] = most
   return most
-}
-
-// Whether a part of type `t`, at any depth, is one of `parts`.
-function holdsType(ts: Types, t: i32, parts: i32[], seen: i32[]): boolean {
-  if seen.includes(t) { return false }
-  seen.push(t)
-  for k in ts.nodes[t].kids {
-    if parts.includes(k) || k >= 0 && holdsType(ts, k, parts, seen) {
-      return true
-    }
-  }
-  return false
-}
-
-// Whether a member of `t` has `had`, or a member of it that has parts, among its own parts.
-function wraps(ts: Types, t: i32, had: i32): boolean {
-  const parts = membersOf(ts, had).filter((m) => ts.nodes[m].kids.length > 0)
-  parts.push(had)
-  return membersOf(ts, t).some((m) => holdsType(ts, m, parts, []))
 }
 
 // The type of what each of `vs` is where all of them are new lists or records (`Made`), or null. One that
@@ -2164,7 +2188,7 @@ function newIn(w: Walk, vs: Value[]): Made | null {
       exact: m.exact,
       empty: false,
     }
-    all = if k == 0 { one } else { eitherMade(w.ts, all, one) }
+    all = if k == 0 { one } else { eitherMade(w.ts, all, one, w.i.tied) }
   }
   return if all == null || all.held.some((h) => !(h.short ?? false)) { null } else { all }
 }

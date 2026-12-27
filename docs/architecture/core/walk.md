@@ -52,6 +52,17 @@ walk notes each call it made of a function that still waits (`Instance.leans`), 
 it asked after (`Instance.relied`). Where writes alone grew in a round, `spread` hands them along those calls, and the
 ring is walked again only if a walk had relied on a name that a call turns out to write.
 
+**Results that hold themselves.** In `function chain(n) { … return { n, next: chain(n - 1) } }` each round would
+wrap the result of the one before. Where a record of a round's result holds one of its own **kind** (the same field
+names, and the same literals in fields limited to them), `self_held.vl:tied` makes the kind a type that holds itself. Its
+members are those of this round, with that type where they held members of the last one. The next round walks the
+body with it. If all that the body gives fits, the type stands, and is told by its shape, so it is the same type as a
+declared `type N = { n: i32, next: N | null }`. A result with no record between it and itself (`[f(n - 1)]`) ties
+nothing and deepens with each round. `levelsOf` bounds how often it may: a part that moves on by a field or a tag in
+each round comes to rest once it has been through all of them, so the bound is the number of these names. Past it, the
+function is refused by name. A function in which
+every way out waits for what its own call gives begins once more, with a value of no type in place of that call.
+
 **Variables that functions share.** A module's variable that a function holds or an import can name
 is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
 walked until the types of its cells stand (`settleModule`), and then they are closed: a later module
@@ -265,6 +276,10 @@ that with a build from nothing; `--again` takes all of them.
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
   accepted.
 - A few legal rings of functions with no written types never settle and are refused as that fault.
+- A list or a map that starts empty and is a part of a result that holds itself has its type from the function's own
+  body: what a caller puts in it later adds no type.
+- Some rings of two or three functions whose results hold each other through maps and functions are refused as if they
+  deepened without end.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A method that a bound asks for is the caller's, and the body looks it up from its own module. A

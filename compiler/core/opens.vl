@@ -22,6 +22,7 @@ import { holdsAnyValue, isKnown, isNumber, kindOf } from "./fits"
 import { asGiven, hasPart, membersOf, same, shapeOf, unionOf } from "./shapes"
 import { deliver } from "./deliver"
 import { settled } from "./made"
+import { touches } from "./self_held"
 import {
   F64,
   I64,
@@ -66,6 +67,8 @@ export type Opens = {
   bases: Map<i32, i32>,
   // Whether a use gave a part that outlives this walk a value of any type (`fits.vl:anyOf`).
   keeps: boolean,
+  // What the calls in this walk gave of functions whose results may still rise.
+  pending: i32[],
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -457,6 +460,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     filled: Map(),
     bases: Map(),
     keeps: false,
+    pending: [],
   }
   return withOpens(
     x,
@@ -758,9 +762,12 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   const other = if met == null { null } else { rootOf(x, met) }
   if other != null && by != "view" {
     if other === o { return }
-    if holds(x, given(x, other.name), o.name)
-      || holds(x, given(x, o.name), other.name) {
-      x.itself = true
+    // One of them is inside the other, in what a call of the function that is being walked gives.
+    const there = given(x, other.name)
+    const here = given(x, o.name)
+    if holds(x, there, o.name) || holds(x, here, other.name) {
+      const isInside = holds(x, there, o.name)
+      rise(x, if isInside { o.name } else { other.name }, if isInside { there } else { here }, by)
       return
     }
     // A part of the module outlives the walk that made the other, so it is the one that keeps the type.
@@ -794,7 +801,18 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
     return
   }
   if holds(x, to, o.name) || holds(x, kept, o.name) {
-    x.itself = true
+    if x.pending.length == 0 || holdsBare(x, kept, o.name) {
+      x.itself = true
+      return
+    }
+    // A record around this part goes into it, out of a call of the function that is being walked. The result closes
+    // over it (`self_held.vl:tied`), so what the record has here is left out.
+    const now = withPart(x, to, o.name, if o.ty < 0 { NOTHING } else { given(x, o.ty) })
+    if o.ty >= 0 && deliver(x.ts, now, given(x, o.ty), false).how != "refused" { return }
+    o.ty = now
+    o.by = by
+    noteFed(x, o, now)
+    noteRise(x, o)
     return
   }
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
@@ -853,7 +871,22 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   }
   o.ty = kept
   o.by = by
+  noteFed(x, o, to)
   noteRise(x, o)
+}
+
+// Notes that part `o` has `t` out of what a function gives whose result may still rise.
+function noteFed(x: Opens, o: OpenType, t: i32) {
+  if o.reader == "walk" && x.pending.some((p) => touches(x.ts, t, p)) { x.i.fed.push(o) }
+}
+
+// Leaves the open parts that have their types out of a result which has risen since to the next walk of `i`.
+export function forgetFed(i: Instance) {
+  for o in i.fed {
+    o.ty = -1
+    o.by = "view"
+  }
+  i.fed = []
 }
 
 // `made`, what a new value holds by itself, with the functions that its places take in `own`, its type.
@@ -941,6 +974,7 @@ export function openText(
     filled: Map(),
     bases: Map(),
     keeps: false,
+    pending: [],
   }
   const met: i32[] = []
   let s = ""
@@ -988,6 +1022,15 @@ export function openText(
     }
   }
   return s
+}
+
+// Whether open part `name` is in `t` with no record around it: a list of such lists has no end.
+function holdsBare(x: Opens, t: i32, name: i32): boolean {
+  if t == name { return true }
+  return kindOf(x.ts, t).form != "record"
+    && isOpen(x, t)
+    && !x.all.has(t)
+    && typeAt(x.ts, t).kids.some((k) => holdsBare(x, k, name))
 }
 
 function holds(x: Opens, t: i32, name: i32): boolean {

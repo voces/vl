@@ -1,0 +1,95 @@
+// How the rounds of a function whose result wraps its own come to rest (`compiler/core/self_held.vl`).
+
+import { expect, it } from "std:test"
+import {
+  I32,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  newTypes,
+} from "../../../compiler/core/table"
+import { same, showType, unionOf } from "../../../compiler/core/shapes"
+import { heldAt, listOf, recordOf, strLit } from "../../../compiler/core/types"
+import { neverCloses, tied } from "../../../compiler/core/self_held"
+
+function rec(ts: Types, names: string[], tys: i32[]): i32 {
+  const fs = []
+  for n, i in names { fs.push({ name: n, ty: tys[i], readonly_: false }) }
+  return recordOf(ts, fs)
+}
+
+// How many rounds it takes until `body` gives what the round before gave, or -1 after ten.
+function roundsOf(ts: Types, body: (r: i32) => i32): i32 {
+  let r = NEVER
+  for i in 0 until 10 {
+    const t = body(r)
+    if same(ts, t, r) { return i }
+    r = tied(ts, [{ now: t, was: [r] }])
+  }
+  return -1
+}
+
+it("a record that holds the result comes to rest", () => {
+  const ts = newTypes()
+  const chain = (r: i32) => unionOf(ts, [NULL, rec(ts, ["n", "next"], [I32, r])])
+  expect(roundsOf(ts, chain)).toEqual(2)
+  const tree = (r: i32) => rec(ts, ["kids"], [listOf(ts, r, false)])
+  expect(roundsOf(ts, tree)).toEqual(2)
+})
+
+it("so does one beside a record of the same fields, whatever a place says of them", () => {
+  const ts = newTypes()
+  const end = rec(ts, ["a"], [NULL])
+  const plain = (r: i32) => unionOf(ts, [end, rec(ts, ["a"], [r])])
+  expect(roundsOf(ts, plain) > 0).toEqual(true)
+  expect(roundsOf(ts, (r) => heldAt(ts, plain(r))) > 0).toEqual(true)
+})
+
+it("records of several fields are types of their own", () => {
+  const ts = newTypes()
+  const body = (r: i32) => unionOf(
+    ts,
+    [I32, rec(ts, ["of"], [r]), rec(ts, ["l", "r"], [r, r])],
+  )
+  expect(roundsOf(ts, body) > 0).toEqual(true)
+})
+
+it("a record that wraps another kind of record is left as it is", () => {
+  const ts = newTypes()
+  const a = rec(ts, ["kind", "of"], [strLit(ts, "a"), STR])
+  const b = unionOf(ts, [a, rec(ts, ["kind", "of"], [strLit(ts, "b"), a])])
+  expect(tied(ts, [{ now: b, was: [a] }]) == b).toEqual(true)
+  expect(showType(ts, tied(ts, [{ now: b, was: [a] }])))
+    .toEqual("{kind: \"a\", of: string} | {kind: \"b\", of: {kind: \"a\", of: string}}")
+})
+
+it("a list of lists is no type that holds itself", () => {
+  const ts = newTypes()
+  expect(roundsOf(ts, (r) => listOf(ts, r, false))).toEqual(-1)
+  const one = listOf(ts, I32, false)
+  const two = unionOf(ts, [one, listOf(ts, one, false)])
+  const three = unionOf(ts, [one, listOf(ts, two, false)])
+  expect(neverCloses(ts, two, [NEVER, one])).toEqual(false)
+  expect(neverCloses(ts, three, [NEVER, one, two])).toEqual(true)
+})
+
+it("two functions that hold each other's results come to rest", () => {
+  const ts = newTypes()
+  let a = NEVER
+  let b = NEVER
+  const as_: i32[] = []
+  const bs: i32[] = []
+  let rounds = 0
+  while rounds < 10 {
+    const nextA = unionOf(ts, [NULL, rec(ts, ["n", "b"], [I32, b])])
+    const nextB = rec(ts, ["a", "s"], [listOf(ts, a, false), STR])
+    if same(ts, a, nextA) && same(ts, b, nextB) { break }
+    as_.push(a)
+    a = tied(ts, [{ now: nextA, was: as_ }, { now: b, was: bs.concat([b]) }])
+    bs.push(b)
+    b = tied(ts, [{ now: nextB, was: bs }, { now: a, was: as_.concat([a]) }])
+    rounds += 1
+  }
+  expect(rounds < 6).toEqual(true)
+})

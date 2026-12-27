@@ -89,9 +89,10 @@ export function eitherMade(
   ts: Types,
   a: Made | null,
   b: Made | null,
+  tied: boolean = false,
 ): Made | null {
   if a == null || b == null { return null }
-  const ty = eitherType(ts, a.ty, b.ty)
+  const ty = eitherType(ts, a.ty, b.ty, tied)
   if ty < 0 { return null }
   const parts = if a.parts == null || b.parts == null { null } else { a.parts.concat(b.parts) }
   return {
@@ -142,8 +143,8 @@ export function eitherExact(
   return if flat && ms.length <= MOST { all } else { null }
 }
 
-// The type that stands for both `a` and `b`, or -1.
-export function eitherType(ts: Types, a: i32, b: i32): i32 {
+// The type that stands for both `a` and `b`, or -1. `tied` says that they are of a result that holds itself.
+export function eitherType(ts: Types, a: i32, b: i32, tied: boolean = false): i32 {
   if a == b || same(ts, a, b) { return a }
   const text = literalBase(ts, shapeOf(ts, a))
   if isText(ts, a, text) || isText(ts, b, text) {
@@ -158,7 +159,7 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
   if y.form == "numeral" { return numeralBeside(y, shapeOf(ts, a)) }
   if x.form != y.form { return -1 }
   if isContainer(x) {
-    const parts = x.kids.mapIndexed((k, i) => eitherType(ts, k, y.kids[i]))
+    const parts = x.kids.mapIndexed((k, i) => eitherType(ts, k, y.kids[i], tied))
     return if parts.some((k) => k < 0) { -1 } else { holding(ts, x, parts) }
   }
   if x.form != "record" || x.name != "" || x.names.length != y.names.length {
@@ -168,7 +169,7 @@ export function eitherType(ts: Types, a: i32, b: i32): i32 {
   for name, i in x.names {
     const at = y.names.indexOf(name)
     kids.push(
-      if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at], x.names) },
+      if at < 0 { -1 } else { fieldOf(ts, x.kids[i], y.kids[at], if tied { [] } else { x.names }) },
     )
   }
   if kids.some((k) => k < 0) { return -1 }
@@ -197,12 +198,14 @@ export function withElement(ts: Types, t: i32, e: i32): i32 {
 }
 
 // The type of a field that is an `a` in one new record and a `b` in another (T4.10), or -1. A record of the fields
-// `names` in it is no such field: a function that calls itself would nest one more in it with each walk.
+// `names` in it is no such field: a function that calls itself would nest one more in it with each walk. One whose
+// result holds itself has no such names, as it nests no more.
 function fieldOf(ts: Types, a: i32, b: i32, names: string[]): i32 {
-  const t = eitherType(ts, a, b)
+  const tied = names.length == 0
+  const t = eitherType(ts, a, b, tied)
   if t >= 0 { return t }
   const both = [madeAlone(ts, a), madeAlone(ts, b)]
-  if both.some((k) => nests(ts, k, [names])) { return -1 }
+  if !tied && both.some((k) => nests(ts, k, [names])) { return -1 }
   const all = settle(ts, join(ts, both))
   // Where one takes the other, they meet where they are.
   if shapeMembers(ts, shapeOf(ts, all)).length < 2 { return -1 }
@@ -477,7 +480,13 @@ export function madeBeside(ts: Types, m: Made, have: i32, want: i32): boolean {
   return t >= 0
     && same(ts, t, want)
     && !leavesOut(ts, want, m.ty)
-    && (m.parts?.every((h) => staysAt(ts, h, want)) ?? false)
+    && m.parts != null
+    && partsStay(ts, m, want)
+}
+
+// Whether a `t` takes each part of `m` that comes from elsewhere as it is, as far as those are known.
+export function partsStay(ts: Types, m: Made, t: i32): boolean {
+  return m.parts?.every((h) => staysAt(ts, h, t)) ?? true
 }
 
 // Whether a `t` takes `h` as it is.
