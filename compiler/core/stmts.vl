@@ -24,7 +24,7 @@ import { isLiteral } from "./calls"
 import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
-import { Made, eitherMade, goesTo, madeAt, namedMade, partsStay } from "./made"
+import { Made, eitherMade, goesTo, hasSameFields, madeAt, namedMade, partsStay } from "./made"
 import { adopted, apartHere, forgetFed, given, isOpen, keptBy, ownerOf } from "./opens"
 import {
   ArrayLit,
@@ -143,7 +143,7 @@ import {
 import { bindTypes, meetsResult, unbounded } from "./generics"
 import { AskedName, AskedPart, Fault, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
-import { levelsOf, neverCloses, roundsIn, tied } from "./self_held"
+import { isVast, levelsOf, neverCloses, roundsIn, tied } from "./self_held"
 import { eachArm, isIdleTest, testArms } from "./idle"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
@@ -1316,13 +1316,24 @@ export function missed(
   }
 }
 
-function inOrderOfSay(given: Given[]): Given[] {
-  const out: Given[] = []
+function inOrderOfSay(ts: Types, given: Given[]): Given[][] {
+  const out: Given[][] = []
+  const had = given.map((_g) => false)
   for turn in 0 until 3 {
-    for g in given {
+    for g, i in given {
       const v = g.value
       const at = if v.tree != null { 2 } else if v.made != null { 1 } else { 0 }
-      if at == turn { out.push(g) }
+      if at != turn || had[i] { continue }
+      const alike = [g]
+      out.push(alike)
+      if at != 1 || v.made == null { continue }
+      const own = v.made.ty
+      for k in i + 1 until given.length {
+        const o = given[k].value
+        if had[k] || o.tree != null || o.made == null || !hasSameFields(ts, own, o.made.ty) { continue }
+        had[k] = true
+        alike.push(given[k])
+      }
     }
   }
   return out
@@ -1331,8 +1342,17 @@ function inOrderOfSay(given: Given[]): Given[] {
 // The type that all of `given` have, or -1 after a fault.
 function resultOf(w: Walk): i32 {
   if w.given.length == 0 { return NEVER }
-  // What has its own type comes before what takes the others': new lists and records, then constants.
-  const given = inOrderOfSay(w.given)
+  const each: Given[] = []
+  for alike in inOrderOfSay(w.ts, w.given) {
+    const v = metAll(w, alike)
+    if v == null { return -1 }
+    each.push({ value: v, ty: v.ty, node: alike[0].node, bare: alike[0].bare })
+  }
+  return metAll(w, each)?.ty ?? -1
+}
+
+// What stands for all of `given`, or null after a fault.
+function metAll(w: Walk, given: Given[]): Value | null {
   let all = given[0].value
   for g in given.slice(1, given.length) {
     const v = g.value
@@ -1351,18 +1371,18 @@ function resultOf(w: Walk): i32 {
           name: "return",
         },
       )
-      return -1
+      return null
     }
     const t = armType(w, all, v)
     if t == NEVER {
       notOne(w, given.map((x) => x.value), given.map((x) => x.node), g.node)
-      return -1
+      return null
     }
     const made = eitherNow(w, all.made, v.made)
     all = if all.tree != null && v.tree != null { if v.ty == t { v } else { all } } else { plain(t, ovOf(-1)) }
     if all.tree == null { all.made = made }
   }
-  return all.ty
+  return all
 }
 
 // ── loops ───────────────────────────────────────────────────────────────────
@@ -2076,7 +2096,7 @@ function walkRounds(run: Run, i: Instance) {
         const most = levelsOf(run.ts, t)
         if neverCloses(run.ts, t, i.was)
           || run.ts.nodes[i.result].kids.length > 0 && i.deeper >= most
-          || i.tied && roundsIn(ring) > 6 * most {
+          || i.tied && (roundsIn(ring) > 6 * most || isVast(run.ts, t, most)) {
           // Each round wraps parts of the result of the one before, or finds another way to close it.
           w.faults.push(faultAt(i.decl, { q: "layers", name: nameOf(i.decl) }))
           i.faults = endless(w.faults)

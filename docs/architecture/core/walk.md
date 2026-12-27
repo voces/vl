@@ -8,7 +8,7 @@ host gives and takes, of any number of modules, when `VL_CORE=new` asks for it. 
 
 **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
 What it learns of another declaration comes through `answerOf` and the instance it calls, and
-nothing in what the walk leaves depends on storage, on the order of functions, on their number or on
+nothing in what the walk leaves depends on storage, on the order of functions (but see Gaps), on their number or on
 who asked first. A build that takes from another gives the bytes of a build from nothing, and its
 refusals in the same order.
 
@@ -290,6 +290,10 @@ that with a build from nothing; `--again` takes all of them.
   body fills with results of several kinds, a literal in one record that is any string in another, leaves that move to
   another depth in each round, and an empty list or map in a first `return` beside a null link. A written result type
   settles each.
+- Whether such a ring is accepted can depend on which of its functions is written first, where one of them fills a
+  list or a map with what another gives.
+- A list written out around a call that may give `null` (`kids: [f(n - 1)]`) is refused where the first `return` gives
+  `null`: its elements have no type in the first round. A list that `push` fills is accepted.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.
