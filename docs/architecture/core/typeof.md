@@ -5,17 +5,22 @@
 **Status:** implemented for what the [walk](walk.md) compiles, when `VL_CORE=new` asks for it.
 
 **Invariant.** `typeof x` is the type that the nearest `x` is declared with
-([T11.2](../../spec/functions.md#t11-2)). The walk of the function that declares `x` says it once, and that type is a
-part of what tells apart the instances of the functions inside. No type rests on itself through a `typeof`
-([T11.4](../../spec/functions.md#t11-4)).
+([T11.2](../../spec/functions.md#t11-2)), said once by the walk of the function that declares it, and the same wherever in
+that function or those inside it the `typeof` is written.
 
 **Class prevented.** A type that depends on where a `typeof` stands: the module's `x` for the one around the function,
 one instance for two types of `x`, or what a test showed for what was declared.
 
-## Whose type it is
+## Interface
 
-`tops.vl:typeofAt` is the one reader. `typeofs.vl:typeofsAt` is the one list of the places that spell a type, so what
-collects names and what reads types see the same ones.
+| Asks | Of | Read by |
+|---|---|---|
+| the type of a variable | `compiler/core/tops.vl:askedOf` | `functions.vl:askedBy`, which hands it on to the functions inside, and `tops.vl:typeOfValue` |
+| what a `typeof` in a type gives | `compiler/core/tops.vl:typeofAt` | `annotations.vl:typeofValue` |
+| the operands of each `typeof` that a node spells | `compiler/core/typeofs.vl:typeofsAt` | `free_names.vl`, `record.vl:holdNames` |
+| whether a type rests on itself ([T11.4](../../spec/functions.md#t11-4)) | `compiler/core/rings.vl:ringOf`, `compiler/core/result_rings.vl:refuseRings` | `tops.vl:typeofAt`, `module.vl` |
+
+## Whose type it is
 
 - A variable of the function being walked: `tops.vl:askedOf` reads it from its binding. For a `const` with no written
   type that begins with a string, a whole number or a boolean it is that literal's type (`tops.vl:literalNamed`). One
@@ -48,4 +53,12 @@ function whose result is not written asks for its instance (`tops.vl:typeOfFunct
   of a function inside another or of one with a bound; `typeof f` in the body of `f`, where `f` has no written result;
   that of a later variable that only the start names, or that a function called above it asks for; that of a
   parameter with no written type in the same signature. A ring of a function inside another is one of these.
-- A ring through a function that nothing calls is accepted.
+- A ring is accepted where it goes through a function that nothing calls, and where a function gives only a part of what
+  the `typeof` types, as `let a = () => { let z: typeof b = b` / `return z.l }` with `let b = { l: [a] }`.
+- `names.vl:written` and `redundant.vl` find the operands in an annotation by themselves (`ast.vl:tsTypeofOps`).
+
+## How it is checked
+
+`tests/vl/core/linked/functions.vl` runs a `typeof` in each place that spells a type, at several types of one variable and
+behind tests. `refusals.vl` there has the rings, and the programs that look like one. `reuse.vl` there has a ring in a
+module that another build walked.

@@ -1,5 +1,6 @@
 // The state of one function's walk, and the values its expressions leave.
 
+import { ThroughWrites } from "./through_writes"
 import { startsWith } from "std:str"
 import { Asked, Fault, Finding, PAST_TEST, Said, faultAt } from "./asked"
 import { KeptCode } from "./kept"
@@ -531,9 +532,14 @@ export type Run = {
   // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
   told: Set<string>,
   solve: Solve,
-  // The reads, as nodes, inside a function made where a test showed their part: its walk follows no test
-  // from outside.
-  shown: Map<i32, boolean>,
+  // What the walk before found that calls through a function type write, or null for a first walk.
+  through: ThroughWrites | null,
+  // What this one finds that they write, once it has walked with that.
+  found: ThroughWrites | null,
+  // Whether a test of what a value holds may rest on what the whole program writes (`Fact.rests`), and whether this
+  // walk rested on what the program then broke.
+  trusting: boolean,
+  broke: boolean,
   // By name: every open part of the program.
   opens: Map<i32, OpenType>,
   // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
@@ -868,8 +874,7 @@ export const BY_NAME = "a function written through its type where others know th
 const AS_GIVEN = "a field at the type that its record's literal gave it, in another function or list"
 
 export function fault(w: Walk, node: i32, asked: Asked) {
-  const lost = asked.q != "unbuilt"
-    && (w.lapsed.length > 0 || w.run.shown.length > 0)
+  const lost = asked.q != "unbuilt" && w.lapsed.length > 0
   const part = if lost { lapsedIn(w, node, 1) } else { -1 }
   w.faults.push(
     if part >= 0 { faultAt(
@@ -887,7 +892,7 @@ export function fault(w: Walk, node: i32, asked: Asked) {
 function lapsedIn(w: Walk, node: i32, deep: i32): i32 {
   if node < 0 { return -1 }
   const at = bare(node)
-  if w.lapsed.has(at) || w.run.shown.has(at) { return at }
+  if w.lapsed.has(at) { return at }
   if deep > 0 {
     for k in nodeChildren(node) {
       const found = lapsedIn(w, k, deep - 1)

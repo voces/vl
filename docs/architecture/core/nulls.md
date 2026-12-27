@@ -89,45 +89,14 @@ count at its read is on the value (`Value.tick`), and calls, indexes, methods an
 operand is walked (`stillKnown`). `map` and `filter` read a tested list between calls of a function that may write
 there: the instance notes the list's type, and the program is asked what it writes (`restsOnWrites`, `brokenTrusts`).
 
-A call counts as the writes of its function. A walk keeps the field names that it wrote
-(`Walk.wrote`) and the variables that functions share, each under the name of its declaration
-(`apartName`), with "()" where it called a host function that may call the program back (`hostMayCallBack`; the host's clocks and entropy write nothing) or a value that may be one of several functions, and leaves them on its instance (`Instance.ends`, by `endsOf`). A callee is
-walked before its call is counted (`calls.vl:run`), so the call counts those names (`bumpCall`) and
-they become the caller's own: the names of a function hold those of all that it calls. The names only grow from
-round to round, so a call that asks for no function yet, because an argument has no type in this round,
-counts none. A call through a function type counts as "()" where the value's type doesn't say which
-function it is (`throughEnded`). A caller reads
-them as it reads the callee's result, so functions that call each other go round until the names
-stand (`solve.vl:rounds`), and a caller built again from an earlier command asks for them
-(`reuse.vl:resultText`). `effects.vl` answers a like question of finished code, after the walk; the
-walk needs the names while it types the caller. A name means
-the variable that a read of it means (`tops.vl:sharedNamed`). The read of the part takes the fact
+The read of the part takes the fact
 (`asKnown`). A write to a field starts a fact as a write to a variable does (`partHolds`):
 it counts first, so the fact is the one thing known of fields of that name. It starts none where
 the value written wrote the variable, a field on the way to the part, or anything: the name may
 lead to another object then. A write to an element at a written index starts one the same way:
 the store is the last thing the write does, so what the value written stored elsewhere is no
 matter. In a place of several types that has no null, and in an entry of a map, a write says which one it is only
-where something was known of the place before (`beforePart`, [N4.1](../../spec/narrowing.md#n4-1)).
-
-A function value takes along what is known of each variable that it captures (`handedKnown`), since none of them
-is written once it is made. The one object that every read of a local function's name gives holds them as they are
-declared. What a test found inside a list or a record is not kept in the value: a function that
-is handed on reads that variable at its declared type.
-
-A function called by its name has a variable around it at its declared type, with what a test showed of the whole value as a fact that
-ends as a parameter's does (`functions.vl:bringAround`, `cameKnown`).
-A function inside another that is called by its name begins with what stands at the call
-([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it
-reads around it, and of each variable of its module that it names. They are part of the instance's key
-(`record.vl:Shown`), and the instance's walk takes them as its first facts (`knowHanded`), which end there by the
-same counts as any other. So two calls that know different things are two instances, and a body that writes the part
-ends the fact for itself. `map` and `filter` call the function that they are given the same way
-(`calls.vl:callAgain`); where a call ends one of the facts that the next one begins with, the function is walked
-again with the fact ended before the call (`turned`), and a call that assigns a variable that it is handed a fact
-of is refused by name.
-A function that is stored or handed on may run at any time: it is handed only what a test showed of a name that
-nothing assigns again, where the test looked at no field or element.
+where something was known of the place before (`beforePart`, [N4.1](../../spec/narrowing.md#n4-1)). What a call ends is on [its own page](calls.md).
 
 An element or an entry at a written number or string (`xs[0]`, `m["k"]`) is a part too, whose
 last steps have two names. The first is the place: "[#" and the key by its value (`keyAt`: what
@@ -147,9 +116,8 @@ loop, as for a field that a call in the loop writes. What a `for` goes over and 
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
 turn (`stmts.vl:listWalk`).
 
-Some ends are more than the language asks: the count of storing statements ("[at]"), a call of a value
-that may be any function of its type (`bumpUnknown`), and the walk of a
-function made under the test, which follows no test from outside. A mistake found at a read of a
+Some ends are more than the language asks: the count of storing statements ("[at]"), and in a first walk a call through
+a function type ([calls](calls.md)). A mistake found at a read of a
 part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
 a mistake of the program. Every end that a write makes is one row of `Walk.log` (`ahead`). A call's row has no name, and the names it
 ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row
@@ -159,9 +127,7 @@ or an entry with no parts of its own says its own type (`bumpElement`). What a t
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
 type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
-wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
-the reads in a function made under the test (`Run.shown`), but for a name that the function
-declares and a part that it assigns. `values.vl:fault` then says the name for a mistake at such a read or at the
+wrote the variable since, and no end since reaches a part of the read's type. `values.vl:fault` then says the name for a mistake at such a read or at the
 expression it is an operand of.
 
 A `const` of a block in a function that a record literal begins is a record that its name alone reaches, where
@@ -242,8 +208,6 @@ field may change before the call.
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
 - Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
-- Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
-  `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
   written key of a list under the key's own name, and `storedKey` one of a map. A step of the walk over a map only reads, and
@@ -254,8 +218,7 @@ field may change before the call.
 - Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
   `readKnown` and for a part (`asKnown`) and from `unions.vl:typedAmong` for a choice between such reads (`exprs.vl:chosen`), read by `casts.vl:castOf` for a cast to a number and by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
   `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
-- Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
-  read by `values.vl:fault`.
+- Names a refusal that is the core's: `Walk.lapsed` by `asKnown`, read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `heldNow` where arms meet and, through `takenInto`, where a loop or a call that runs a function
   again and again begins. Each asks the count of writes and `standing`, the one answer to what is left of a fact.
@@ -296,10 +259,7 @@ print, or their refusal.
   the literal's type.
 - Any store into a list or a map that a test showed as less ends what the test showed, also one of a value that fits.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
-  that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
-  an unknown function that does write the part. Inside a function made under a test, the
-  name is kept for every instance of the function around it, and where code outside the function
-  assigns the part before a call of it.
+  that the test's fact would not have put right (`const s: string = xs[0]`).
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
@@ -327,13 +287,6 @@ print, or their refusal.
   `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
   names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
   a write into a list or a map that exists would take the place of that list.
-- A call through a value of a written function type ends every fact but the one below: one about a field, an element or a variable
-  that functions share. A read after it that needs the fact is refused by name.
-- A test that shows a variable's type by the fields it looked at (`u is A`, told by `k: "a"`) stands over a
-  call through a value on trust (`Fact.rests`). The instance notes the type at the read
-  (`Instance.trusts`), and every assignment to a field notes its name and the type of its value
-  (`Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` refuses the read by name if some
-  store puts another type in a field of that name, in whatever record.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.
