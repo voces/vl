@@ -3,7 +3,7 @@
 
 import { trapState } from "./trap_site"
 import { setTodaysCore } from "./today_build"
-import { P, i32ToStr, tokStreamLen } from "./ast"
+import { P, dgDropped, i32ToStr, tokStreamLen } from "./ast"
 import { textDigest } from "./core/identity"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
@@ -320,10 +320,14 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   asked = null
   last = null
   const modules = parsedModules(asks)
-  if if asks { vcParseBlocked() } else { P.diags.length > 0 } {
+  // What a dropped part declares or returns would be missed, which is no mistake.
+  if vcParseBlocked() || dgDropped() {
     digests.clear()
     return 1
   }
+  // A program with a mistake that the parser stepped over is checked, and leaves no file and no records.
+  const isWhole = P.diags.length == 0
+  const kept = if isWhole { had } else { null }
   const sources = modules.map(
     (m) => ({
       key: m.key,
@@ -353,9 +357,9 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   packParsed()
   const r = compileCore(
     sources,
-    had,
-    had != null,
-    emit,
+    kept,
+    kept != null,
+    emit && isWhole,
     optimized,
     asks,
     { node: readBodies, tok: readBodiesOfTok, all: readBodiesOfAll },
@@ -363,9 +367,9 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   )
   last = r.run
   if asks { asked = { run: r.run, walked: r.walked, src: vcSource() } }
-  if had != null {
-    offer(had.modules, r.saved.modules, WALK, only)
-    offer(had.units, r.saved.units, CODE, only)
+  if kept != null {
+    offer(kept.modules, r.saved.modules, WALK, only)
+    offer(kept.units, r.saved.units, CODE, only)
     if !asks {
       for key, m in r.run.modules {
         if key != ONLY { facts[key] = m.facts }
@@ -390,7 +394,7 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   }
   for f in r.findings {
     if f.code != "redundant-type" { reportFound(f.text, f.node, f.code) }
-    else if r.wrong.length == 0 { reportRedundant(f.node, f.text) }
+    else if r.wrong.length == 0 && isWhole { reportRedundant(f.node, f.text) }
   }
   for f in r.sites { reportSite(f.node, f.code) }
   if P.diags.length > 0 { return 1 }

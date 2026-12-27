@@ -1,17 +1,20 @@
 // What the program says around a mistake, read from its text: the place that a value goes to, and a
 // value as it is written.
 
+import { bare } from "./values"
 import {
   ArrayLit,
   BinExpr,
   Call,
   FieldInit,
+  ForIn,
   ForRange,
   FuncDecl,
   Ident,
   IfStmt,
   Index,
   LetDecl,
+  MatchExpr,
   Member,
   Node,
   ObjLit,
@@ -80,7 +83,18 @@ import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
 import { kindOf, widens } from "./fits"
 import { literalBase, membersOf, shapeOf, showType } from "./shapes"
-import { F32, F64, I32, I64, NULL, STR, Types, VOID, intText } from "./table"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NULL,
+  STR,
+  Types,
+  VOID,
+  intText,
+} from "./table"
 import { castNote, kindShown, words } from "./words"
 import { nearest } from "./name_words"
 import {
@@ -107,6 +121,7 @@ export function placeOf(a: Around, ix: i32): string {
     RetStmt | FuncDecl => "return"
     Index => if isWithin(a, ix, n.idxIndex) { "index" } else { "" }
     BinExpr => if n.binOp == "=" && isWithin(a, ix, n.binRight) { quoted(written(n.binLeft)) } else { "" }
+    MatchExpr => if isWithin(a, ix, n.matchScrut) { "match scrutinee" } else { "" }
     Call => argumentName(n.callFn, n.callArgs.findIndex((x) => isWithin(a, ix, x)))
     _ => ""
   }
@@ -261,9 +276,12 @@ function memberWords(
   ix: i32,
   a: Around,
 ): string {
-  const n = nodeOr(ix)
+  const own = nodeOr(ix)
+  const n = if own is Call { nodeOr(own.callFn) } else { own }
   const call = nodeOr(holderOf(a, ix))
-  const called = call is Call && call.callFn == ix
+  // A method that a map or a set lacks is told at the whole call.
+  const called = own is Call && asked.q == "property"
+    || call is Call && call.callFn == ix
   const none = if n is Member { nullNote(ts, asked.on, n.memObj, a) } else { "" }
   if none != "" { return plain + none }
   const some = memberNote(ts, asked.on, asked.name)
@@ -302,12 +320,41 @@ function pairWords(
   }
   const bits = bindingNote(ix)
   if bits != "" || !(n is BinExpr) { return plain + bits }
+  const both = rangeNote(asked, n)
+  if both != "" { return plain + both }
   // What is always `null` there has no other use.
   if asked.left == NULL || asked.right == NULL { return plain }
   const left = nullNote(ts, asked.left, n.binLeft, a)
   const none = if left == "" { nullNote(ts, asked.right, n.binRight, a) } else { left }
   const last = if asked.left == VOID { n.binLeft } else if asked.right == VOID { n.binRight } else { -1 }
   return plain + (if last < 0 { none } else { lastCallNote(last, a) })
+}
+
+const ORDERS = ["<", "<=", ">", ">="]
+
+// How comparison `n` of a comparison is written, or a number of a `boolean`.
+function rangeNote(asked: AskedPair, n: BinExpr): string {
+  const l = nodeOr(bare(n.binLeft))
+  if asked.left == BOOL
+    && ORDERS.includes(n.binOp)
+    && l is BinExpr
+    && ORDERS.includes(l.binOp)
+    && !(nodeOr(bare(l.binRight)) is Call) {
+    return " — a comparison has two sides: write `"
+      + [
+      textOf(n.binLeft),
+      "&&",
+      textOf(l.binRight),
+      n.binOp,
+      textOf(n.binRight),
+    ].join(
+      " ",
+    )
+      + "`"
+  }
+  const isNumber = (t: i32) => [I32, I64, F32, F64].includes(t)
+  return if asked.left == BOOL && isNumber(asked.right)
+    || asked.right == BOOL && isNumber(asked.left) { " — a `boolean` is not a number: convert it with `as i32`" } else { "" }
 }
 
 function typeWords(
@@ -392,7 +439,7 @@ function fitNote(
     nominalNote(ts, f.to, f.from),
     openNote(ts, f.to, f.from, ix, a),
     closestNote(ts, f.to, lit),
-    widerNote(ts, f.to, f.from, ix, a.uses),
+    widerNote(ts, f.to, f.from, ix, a),
     maybeNote(ts, f, ix, a),
   ]
   return notes.find((n) => n != "") ?? ""
@@ -446,18 +493,33 @@ function noValueWords(ix: i32, a: Around): string {
     if branch != "" { return branch }
     const f = if n is Call { nodeOr(n.callFn) } else { null }
     const name = if f is Member { "." + f.memProp } else if n is Call { written(n.callFn) } else { "" }
-    return (if name == "" { "this call returns" } else { "`" + name + "(…)` returns" })
+    return (if name == "" { givingNothing(d.letInit) + " returns" } else { "`" + name + "(…)` returns" })
       + " no value (`void`), so it cannot initialize `"
       + d.letName
       + "`"
       + lastCallNote(d.letInit, a)
+      + loopNote(d.letInit)
   }
   const place = placeOf(a, ix)
-  const note = lastCallNote(ix, a)
-  if place == "" { return "this call gives no value" + note }
+  const note = lastCallNote(ix, a) + loopNote(ix)
+  if place == "" { return givingNothing(ix) + " gives no value" + note }
   return place
     + (if place == "print" { " expects a value, got void" } else { ": expected a value, got void" })
     + note
+}
+
+function isLoop(ix: i32): boolean {
+  const n = nodeOr(ix)
+  return n is ForRange || n is ForIn || n is WhileStmt
+}
+
+function givingNothing(ix: i32): string {
+  return if isLoop(ix) { "this loop" } else if nodeOr(ix) is Call { "this call" } else { "this" }
+}
+
+// How a loop gives a value, where `ix` is one.
+function loopNote(ix: i32): string {
+  return if isLoop(ix) { " — a loop gives the value of a `break v`, and this one has none" } else { "" }
 }
 
 // Where a number is compared with a string of one character: how the character is written.
