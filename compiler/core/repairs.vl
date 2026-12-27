@@ -18,7 +18,14 @@ import {
 } from "../ast"
 import { srcmapModOfTok } from "../srcmap"
 import { Around, holderOf, nodeOr } from "./around"
-import { annotationOf, declOf, homesOf, unreturned } from "./advice"
+import {
+  Emptied,
+  annotationOf,
+  declOf,
+  emptiedAt,
+  homesOf,
+  unreturned,
+} from "./advice"
 import { paramName } from "./name_words"
 import { nameIn } from "./place_words"
 import {
@@ -61,7 +68,10 @@ export function repairOf(
   if asked is AskedName {
     return if asked.q == "cast" { castAt(ix, text) } else { null }
   }
-  if asked is AskedFit { return zeroBytesAt(ix, text, a) }
+  if asked is AskedFit {
+    return zeroBytesAt(ix, text, a)
+      ?? emptyAt(emptiedAt(ts, asked.to, asked.from, ix, a), text)
+  }
   if asked is AskedLabel { return labelsOf(ix, asked, a) }
   if asked is AskedTakers {
     return importIn(
@@ -179,6 +189,30 @@ function zeroBytesAt(ix: i32, text: string, a: Around): Repair | null {
   if !text.includes("take zeroed bytes from `zeroBytes(n)`") { return null }
   if !a.isFree(ix, "zeroBytes") { return null }
   return { code: "filled-zero-bytes", tok: -1, fields: [] }
+}
+
+// The type of `e`, which starts empty: written for the call that makes it, or behind the name of a list.
+function emptyAt(e: Emptied | null, text: string): Repair | null {
+  if e == null || !text.includes("` starts empty and was given its type by ") {
+    return null
+  }
+  const code = "empty-container-contradicted"
+  const name = declNameTokOf(e.at)
+  const from = if e.kind == "list" { name } else { nodeStartTok(e.decl.letInit) }
+  const to = if e.kind == "list" { name } else { nodeLastTok(e.decl.letInit) }
+  if !e.edits || from < 0 || to < 0 { return { code, tok: -1, fields: [] } }
+  const end = tokCol(to) + tokText(to).length
+  return {
+    code,
+    tok: -1,
+    fields: [
+      ["line", intText(tokLine(from))],
+      ["col", intText(if e.kind == "list" { end } else { tokCol(from) })],
+      ["endLine", intText(tokLine(to))],
+      ["endCol", intText(end)],
+      ["text", if e.kind == "list" { ": " + e.text } else { e.text }],
+    ],
+  }
 }
 
 function isZero(ix: i32): boolean {
