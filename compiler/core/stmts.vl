@@ -650,17 +650,23 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   let written = if n.letType < 0 || isDropped(w, node) { -1 } else { typeAt(w, n.letType) }
   const common = !fixed && isCommon(w, n.letName)
-  const isBare = n.letInit < 0 && written < 0
-  if isBare && !fixed && !common {
-    // The first store makes it (`firstStore`). Until then nothing reads its slot.
-    const b = binding(n.letName, node, NEVER, local(w.b, I32), false, -1)
-    b.bare = true
+  if n.letInit < 0 && n.letType < 0 {
+    // The first store makes a `let` (`exprs.vl:firstStore`). Until then nothing reads its slot.
+    const b = binding(n.letName, node, NEVER, local(w.b, I32), fixed, -1)
+    b.bare = !fixed
     bind(w, b)
     w.unset = w.unset.concat([b.slot])
+    if fixed {
+      fault(w, node, { q: "untyped", name: n.letName })
+    } else if common {
+      unbuilt(
+        w,
+        node,
+        "a variable with no type and no value that a function inside this one shares, and that is assigned after that — write its type",
+      )
+    }
     return
   }
-  // One in a record that functions share has its type from the start: what the round before stored.
-  if isBare && common { written = raisedTo(w, node) ?? -1 }
   if n.letInit < 0 {
     const kind = if common && written >= 0 { shapeOf(w.ts, written) } else { NEVER }
     const zero = if isNum(kind) { constant(literalTree("0")) } else if kind == BOOL { plain(BOOL, imm(BOOL, 0)) } else { null }
@@ -672,7 +678,6 @@ function declare(w: Walk, n: LetDecl, node: i32) {
         node,
         written,
       )
-      b.bare = isBare
       bind(w, b)
       w.unset = w.unset.concat([b.slot])
       mayBuild(w, b)
@@ -681,18 +686,8 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     if zero != null {
       // It is made here, before anything can share it, and nothing reads the value that it begins with.
       const b = commonDeclared(w, n, node, zero, written)
-      b.bare = isBare
       bind(w, b)
       w.unset = w.unset.concat([b.slot])
-      return
-    }
-    if written < 0 {
-      const b = binding(n.letName, node, NEVER, local(w.b, I32), fixed, -1)
-      b.bare = !fixed
-      bind(w, b)
-      w.unset = w.unset.concat([b.slot])
-      // A store in this round gives it a type, and it is walked again.
-      fault(w, node, { q: "untyped", name: n.letName })
       return
     }
     // It takes any value that a slot of its type takes: none is there yet to say which.
