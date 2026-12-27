@@ -201,9 +201,11 @@ A call of a function that another module put there finds one version of it, what
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
 such record, and the result comes out of it at the type that the argument had. So the caller has the same
 object back. The slot's own functions are called by name, at the types of the call.
+Where the written type `(i32) => i32` is, such a function fits as `T` takes the `i32` and gives it back
+(`fits.vl:funcs`), and the same call stands between the two (`stands.vl:relayed`).
 
-Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null and
-a map's key are refused by name (`tests.vl:ANY_TEST`). So is a variable around the function that keeps a `T`, since the
+Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
+(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`). So is a variable around the function that keeps a `T`, since the
 next call may give another type (`Opens.keeps`, `values.vl:raise`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
