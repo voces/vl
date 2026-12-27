@@ -235,6 +235,7 @@ import {
   isGone,
   isNum,
   isTemp,
+  isWritten,
   keeperOf,
   keepsFunctions,
   lambdaAt,
@@ -1716,8 +1717,8 @@ function equal(
   }
   const inner = if right.ty == NULL { innerNull(w, op, left) } else if left.ty == NULL { innerNull(w, op, right) } else { null }
   if inner != null { return inner }
-  const lhs = besideWritten(w, left, right, n.binRight)
-  const rhs = besideWritten(w, right, left, n.binLeft)
+  const lhs = besideConstant(w, left, right)
+  const rhs = besideConstant(w, right, left)
   const l = besideNumber(w, besideSeveral(w, lhs, rhs.ty, n.binLeft), rhs)
   const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const newR = besideNew(w, r, l, n.binRight)
@@ -1829,38 +1830,33 @@ function pastWidth(ts: Types, o: Overlap, l: Value, r: Value): Asked | null {
   return null
 }
 
-// `v` beside `other`, the value of `node`: a nominal type over several types takes a constant written out as the one of
-// those that it is.
-function besideWritten(w: Walk, v: Value, other: Value, node: i32): Value {
-  const x = if isWrittenOut(w, other, node) { unfolded(w, v) } else { v }
+// `v` compared with `other`: a nominal type over several types takes a constant as the one of those that it is.
+function besideConstant(w: Walk, v: Value, other: Value): Value {
+  const isConstant = other.tree != null || literalOf(w.ts, other) >= 0
+  const x = if isConstant { unfolded(w, v) } else { v }
   if x.ty == v.ty || x.tree != null { return x }
   // A test asks its variable what the value may be.
   return plain(x.ty, let_(w.b, x.ty, { dvV: x.op, dvOp: "retag" }))
 }
 
-// Whether `v`, the value of `node`, is a constant written out there. A name for one is no literal (T10.2).
-function isWrittenOut(w: Walk, v: Value, node: i32): boolean {
-  return literalOf(w.ts, v) >= 0 && !v.called && !(nodeAt(bare(node)) is Ident)
-}
-
 // The nominal type that constant `v` goes to at `t`, or -1: a member of `t`, or for a text or a `boolean` `t` itself.
 // A number goes to a single type as its place's own.
-export function nominalFor(w: Walk, v: Value, t: i32, node: i32): i32 {
-  const isTruth = v.ty == BOOL && v.op is OImm
-  if v.tree == null && !(v.op is OStr) && !isTruth { return -1 }
+export function nominalFor(w: Walk, v: Value, t: i32): i32 {
+  if v.tree == null && !isWritten(v) { return -1 }
   const all = shapeMembers(w.ts, shapeOf(w.ts, t))
   if all.length < 2 && v.tree != null || !all.some((m) => isNew(w.ts, m)) {
     return -1
   }
-  if !isWrittenOut(w, v, node) { return -1 }
-  const d = deliver(w.ts, literalOf(w.ts, v), t, true)
+  const own = literalOf(w.ts, v)
+  if own < 0 { return -1 }
+  const d = deliver(w.ts, own, t, true)
   return if d.how != "refused" && isNew(w.ts, d.at) { d.at } else { -1 }
 }
 
 // Constant `v` beside a value of type `t`: the nominal member that it goes to there (E3.1), or the number that all
 // members are stored as where one is nominal.
 function besideSeveral(w: Walk, v: Value, t: i32, node: i32): Value {
-  const at = nominalFor(w, v, t, node)
+  const at = nominalFor(w, v, t)
   if at >= 0 {
     return plain(
       at,
@@ -2518,14 +2514,10 @@ export function armAt(
 ): Value {
   // An element's place stands for the type that it holds.
   const at = if want < 0 { want } else { slotType(w.ts, want) }
-  const named = if at < 0 { -1 } else { nominalFor(w, v, at, node) }
+  const named = if at < 0 || !isWritten(v) { -1 } else { nominalFor(w, v, at) }
   if named >= 0 { return plain(named, v.op) }
   // A number written out for one nominal type is of that type.
-  if v.tree != null
-    && at >= 0
-    && isNew(w.ts, at)
-    && !(nodeAt(bare(node)) is Ident)
-    && takesConstant(w, at, v) {
+  if v.tree != null && at >= 0 && isNew(w.ts, at) && takesConstant(w, at, v) {
     return plain(at, v.op)
   }
   const word = wordFor(w.ts, v, want)
@@ -2658,7 +2650,10 @@ function chosen(
     // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
     if !reads && (want >= 0 || !two) {
       w.b.at = outer
-      return constant(pickTree(lasting(w, c), x, y))
+      return constant(
+        pickTree(lasting(w, c), x, y),
+        a.value.called || b.value.called,
+      )
     }
     both = unionOf(w.ts, [I64, F64])
   }
@@ -2966,8 +2961,7 @@ export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
   const t = if c.tree != null { numeralIn(w.ts, c.tree) } else { literalOf(w.ts, c) }
   if t >= 0 && isNew(w.ts, ty) {
     // One with a name, or that a place of its literal type took, is of that type.
-    return !c.called
-      && (c.tree != null || c.ty == STR || c.ty == BOOL)
+    return isWritten(c)
       && deliver(w.ts, t, rootOf(w.ts, ty), true).how != "refused"
   }
   return t >= 0
