@@ -1,6 +1,6 @@
 # Making the new core the default
 
-The compiler holds two cores: today's (`compiler/check_*.vl`, `compiler/emit_*.vl`) and the new one (`compiler/core/`,
+The repository holds two cores: today's (`compiler/check_*.vl`, `compiler/emit_*.vl`) and the new one (`compiler/core/`,
 [core/README.md](../architecture/core/README.md)). `VL_CORE=old` or `new` names one for a command. Without it,
 `compiler/core_build.vl:isNew` decides, and it says today's. This page lists what the change of that default needs.
 Its numbers are measured on 2026-12-27.
@@ -8,8 +8,9 @@ Its numbers are measured on 2026-12-27.
 ## What holds
 
 - The new core builds the compiler with both cores, and that compiler builds itself to the same bytes
-  (`vl run scripts/new-core-fixpoint.vl`). Every compiler built from `compiler/entry.vl` holds both.
-- With `isNew = true` the compiler builds itself to the same bytes in CI, also after `wasm-opt`.
+  (`vl run scripts/new-core-fixpoint.vl`). A build of both needs
+  `VL_COMPILE_GC_BUDGET=3584M`. `compiler/entry_tooling.vl` holds both, `compiler/entry.vl` today's alone.
+- With both cores in `entry.vl` and `isNew = true` the compiler builds itself to the same bytes in CI, also after `wasm-opt`.
 - `VL_CORE=old vl run scripts/both-cores.vl -- --check` compares both on every case, benchmark and documented example.
   It fails when a program that is in `scripts/both-cores/right.txt` stops being right, on a wrong answer, and on a
   mistake that only the new core accepts. `scripts/both-cores/known.txt` lists the differences known so far.
@@ -50,7 +51,7 @@ the two cores share no words there. These differ in the answer:
 
 ## What a trial run breaks
 
-A full CI run with `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
+A full CI run with both cores in `entry.vl` and `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
 and the lint of `compiler/` pass. This is what fails, by cause. Of the
 14,175 cases of the corpus 4,406 fail; the counts are of the first thing that each says.
 
@@ -123,20 +124,20 @@ Measured on one machine, both cores in one unoptimized compiler (`scripts/perf/w
 
 The slowest against today's are `strings/char-scan` (1.18), `arith/intdivmod` (1.16) and `recursion/fib` (1.12).
 `strings/keyword-match` allocates 3.9 times as often, `strings/slice-extract` far more often than today's few.
-Holding both cores costs every command 12 ms (27 to 40 ms for one line), and the compiler is 10.1 MB, not 8.1 MB.
+Holding both cores costs every command 12 ms (27 to 40 ms for one line), and makes the compiler 10.1 MB, not 8.1 MB.
 
 ## The build of the compiler
 
 The heap has two halves of 2 GB, so what is live can't pass that.
 
-| `vl build compiler/entry.vl` | time | live at its peak | fuel |
+| `vl build compiler/entry.vl`, holding | time | live at its peak | fuel |
 |---|---|---|---|
-| today's core alone in it | 52 s | 0.91 GB | 192 G |
+| today's core alone | 52 s | 0.91 GB | 192 G |
 | both, built by today's core | 215 s | 1.44 GB | 1,033 G |
 | both, built by the new core | 190 s | 1.02 GB | 742 G |
 
-CI fails a build that holds more than 1.57 GB, so today's core has room for 9% more source in `compiler/core/`. The
-new core and the delete of today's both widen that.
+CI fails a build of `entry.vl` that holds more than 1.57 GB. Built by today's core, both cores leave 9% of room for
+more source in `compiler/core/`. So `entry.vl` takes both cores in the days of the switch, not before.
 
 Of a build by the new core, what is live, in MB:
 
@@ -152,13 +153,17 @@ The rest is texts and lists that several of these share.
 
 ## The change itself
 
-1. `compiler/core_build.vl`: `let isNew = true`. Hosts, scripts and tests ask the compiler which core it takes
-   (`coreIsNew`), or name one.
-2. New expected results for the cases in known.txt that the spec settles and those above, the examples' 48 comments,
+1. `compiler/entry.vl` exports what `entry_tooling.vl` takes from `core_build`, `core_ask` and `ir_unit_map`, and
+   leaves the choice of the core to `core_build.vl` instead of calling `setTodaysCore()`. The change is written and
+   checked, with the scripts and tests that then need no tooling compiler: commit 835aef85, less
+   `scripts/self-compile-baseline.json` and `scripts/self-compile-ledger.txt`, which are measured at that time.
+2. `compiler/core_build.vl`: `let isNew = true`. The hosts, the scripts and the tests ask the compiler which core it
+   takes (`coreIsNew`), or name one.
+3. New expected results for the cases in known.txt that the spec settles and those above, the examples' 48 comments,
    and the 13 `// diverges:` marks that go. `docs/spec/` is owner-locked.
-3. The baselines above.
+4. The baselines above.
 
-Undoing it is step 1 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
+Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
 tests/vl`,
 `"VL_CORE", value: "old"`), `scripts/both-cores.vl` and `VL_CORE`. Before the delete, what stays has to stop importing
 from it: `compiler/driver.vl:Core` is the seam between the two.
