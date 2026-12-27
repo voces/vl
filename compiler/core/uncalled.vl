@@ -1,0 +1,71 @@
+// The walk of a function inside another that nothing in its block calls.
+
+import { some } from "std:array"
+import { Param } from "../ast"
+import { closeBody, openBody } from "./code"
+import { calledLocal, captured, passedTo, sinceFacts } from "./functions"
+import { signatureAt } from "./generics"
+import { anyOpen } from "./opens"
+import { NEW, instanceOf, noteAsk } from "./record"
+import { settle } from "./solve"
+import { UNKNOWN } from "./table"
+import { nodeAt } from "./tree"
+import { Binding, Walk, funcAt, unbuilt } from "./values"
+
+// Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration: what is wrong in it
+// is wrong, and no code calls it. Nothing says a type that its parameters leave out, or its type parameters.
+export function walkAlone(w: Walk, b: Binding, node: i32) {
+  const f = b.func
+  const d = if f == null { null } else { funcAt(f.decl) }
+  if f == null || d == null { return }
+  const isLoose = d.fnTyParams.length > 0 || d.fnParams.some((p) => {
+      const q = nodeAt(p)
+      return q is Param && q.parType < 0
+    })
+  const wrong = w.faults.length
+  const a = calledLocal(w, b, node)
+  if a == null {
+    // Only a call of it would come before a variable has its value.
+    const early = [
+      "reaches", "unassigned", "half built", "half captured", "finished", "unbuilt",
+    ]
+    if w.faults.length > wrong && early.includes(w.faults[wrong].asked.q) {
+      while w.faults.length > wrong { w.faults.pop() }
+      if !isLoose { unbuilt(w, node, "a function inside another that nothing calls") }
+    }
+    return
+  }
+  const args = d.fnTyParams.map((_p) => UNKNOWN)
+  const sig = if args.length == 0 { a.sig } else { signatureAt(w, a, args, node) }
+  if sig == null { return }
+  const outer = openBody(w.b)
+  const more = passedTo(a.around).map((x) => captured(w, a, x, node).ty)
+  closeBody(w.b, outer)
+  const shown = sinceFacts(w, a)
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    sig.params
+      .map((t) => if t < 0 { UNKNOWN } else { t })
+      .concat(more.map((t) => anyOpen(w.opens, t))),
+    w.i.args.map((t) => anyOpen(w.opens, t)).concat(args),
+    sig.result,
+    -1,
+    false,
+    shown,
+    isLoose,
+  )
+  if i.at == NEW && i.asker == null { i.asker = w.i }
+  if i.at == NEW || i.taken {
+    i.around = a.around
+    i.reach = a.reach
+    for name, t in w.i.types { i.types[name] = t }
+    w.run.placed[i.key] = true
+  }
+  noteAsk(w.run.all, w.i, "call", i.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  w.calls.push({ node, key: i.key, args: [] })
+}
