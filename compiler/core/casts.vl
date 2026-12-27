@@ -64,9 +64,11 @@ import { asTyped, eachWay } from "./unions"
 import {
   Value,
   Walk,
+  besideFact,
   choice,
   constant,
   deliverTo,
+  factAt,
   fault,
   finds,
   held,
@@ -78,6 +80,7 @@ import {
   numberAt,
   plain,
   puts,
+  raisedTo,
   unbuilt,
 } from "./values"
 
@@ -98,7 +101,9 @@ function numberOf(t: i32): Target | null {
 }
 
 export function castOf(w: Walk, n: AsExpr, node: i32): Value {
-  const v = w.run.expr(w, n.asObj, -1)
+  // An earlier round found that the operand is a choice of radix constants which an `i32` holds by their bits.
+  const inWide = besideFact(factAt(w, node))
+  const v = w.run.expr(w, n.asObj, raisedTo(w, inWide) ?? -1)
   if v.ty == VOID {
     fault(w, n.asObj, { q: "novalue" })
     return noValue()
@@ -124,10 +129,16 @@ export function castOf(w: Walk, n: AsExpr, node: i32): Value {
     const base = baseIn(w.ts, v.ty)
     if isNum(base) { v.ty = base }
   }
-  if v.bits && (to == null || to.ty != I32) {
-    return unbuilt(w, node, "a cast of a choice between radix constants")
-  }
   const from = rootOf(w.ts, v.ty)
+  if v.bits && (to == null || to.ty != I32 && to.ty != from) {
+    // An `i64` holds each of them as the number that it spells (T2.3), from the next round on.
+    if to == null || from != I32 {
+      return unbuilt(w, node, "a cast of a choice between radix constants")
+    }
+    w.i.raised[inWide] = I64
+    w.again = true
+    return noValue()
+  }
   const counts = to != null && (isNum(from) || from == BOOL)
   if to != null && !counts {
     const all = numbersIn(w, v.ty)
