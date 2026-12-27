@@ -417,11 +417,12 @@ function standsInPart(
   if r != NO { return r }
   // The box's one number takes that of `a`, so nothing has to choose.
   const isNumeric = (x: i32) => ["i32", "i64", "f32", "f64"].includes(slotKind(ts, x))
-  const own = from.filter(isNumeric)
+  const own = from.filter(isNumeric).map((x) => literalBase(ts, x))
   const wide = to.filter(isNumeric)
-  if own.length != 1
+  if own.length == 0
+    || own.some((x) => x != own[0])
     || wide.length != 1
-    || !widens(literalBase(ts, own[0]), wide[0]) {
+    || !widens(own[0], wide[0]) {
     return NO
   }
   return eachMember(ts, q, from.filter((x) => !isNumeric(x)), to, "field", a, b)
@@ -928,11 +929,47 @@ export function most(a: i32, b: i32): i32 {
 
 function least(a: i32, b: i32): i32 { return if a < b { a } else { b } }
 
+// Whether a `readonly` field of type `b` reads every value of a field stored as an `a`, so that a record with the one is
+// a record with the other (T4.9).
+export function readsAs(ts: Types, a: i32, b: i32): boolean {
+  return stands(ts, a, b, "part") != NO
+}
+
+// Whether `readsAs` makes numbers of a field stored as an `a` into others for a `b`, there or in what it holds.
+export function converts(ts: Types, a: i32, b: i32, seen: i64[]): boolean {
+  const pair = pairKey(shapeOf(ts, a), shapeOf(ts, b))
+  if seen.includes(pair) { return false }
+  seen.push(pair)
+  const xs = shapeMembers(ts, slotType(ts, b)).map((x) => literalBase(ts, x))
+  const isNumber = (t: i32) => ["i32", "i64", "f32", "f64"].includes(slotKind(ts, t))
+  for m in shapeMembers(ts, slotType(ts, a)).map((x) => literalBase(ts, x)) {
+    if isNumber(m) {
+      if !xs.includes(m) { return true }
+      continue
+    }
+    const n = typeAt(ts, structure(ts, m))
+    for x in xs {
+      const y = typeAt(ts, structure(ts, x))
+      if n.form != y.form { continue }
+      for k, i in y.kids {
+        const at = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
+        if ["record", "list", "map", "set"].includes(n.form)
+          && at >= 0
+          && converts(ts, n.kids[at], k, seen) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
 function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   let r = FITS
   for f, i in y.names {
     const at = n.names.indexOf(f)
-    if at >= 0 { r = least(r, unionTest(ts, q, n.kids[at], y.kids[i])) }
+    if at < 0 || y.marks[i] && readsAs(ts, n.kids[at], y.kids[i]) { continue }
+    r = least(r, unionTest(ts, q, n.kids[at], y.kids[i]))
   }
   return r
 }

@@ -53,6 +53,7 @@ import {
   FITS,
   NEVER_FITS,
   NO,
+  converts,
   holdsExactly,
   holdsHole,
   isNumber,
@@ -65,6 +66,7 @@ import {
   numeralFits,
   plainOf,
   readAt,
+  readsAs,
   stands,
   storageBase,
   tests,
@@ -496,11 +498,32 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
 }
 
+// Record `a` without the fields whose numbers `x` reads as others: after the test they are what `x` says.
+function readAlike(ts: Types, a: i32, x: i32): i32 {
+  const n = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, x))
+  const isOther = (i: i32) => {
+    const at = y.names.indexOf(n.names[i])
+    return at >= 0
+      && y.marks[at]
+      && readsAs(ts, n.kids[i], y.kids[at])
+      && converts(ts, n.kids[i], y.kids[at], [])
+  }
+  if n.form != "record" || y.form != "record" { return a }
+  const fields: Field[] = []
+  for name, i in n.names {
+    if !isOther(i) {
+      fields.push({ name, ty: n.kids[i], readonly_: n.marks[i] })
+    }
+  }
+  return if fields.length == n.names.length { a } else { recordOf(ts, fields) }
+}
+
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
 // what both say of it. `goes` says that the value can be delivered as an `x`, and so be written
 // where `x` says; otherwise a test gives no field a write that `a` keeps from it.
 function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
-  const met = meet(ts, [a, x], { made: [], of: [] })
+  const met = meet(ts, [readAlike(ts, a, x), x], { made: [], of: [] })
   if met == NEVER || goes { return met }
   const n = typeAt(ts, structure(ts, met))
   const has = typeAt(ts, structure(ts, a))
@@ -701,9 +724,15 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
       const known = partOf(ts, n.kids[1], part)
       if known < 0 { return -1 }
       // A record held in a slot may have a field its written type does not say.
-      if own < 0 { out.push(known) }
-      else if n.form == "seen" { out.push(seenPart(ts, own, known)) }
-      else { out.push(split(ts, own, slotOf(ts, known)).yes) }
+      if own < 0 {
+        out.push(known)
+      } else if n.form == "seen" {
+        out.push(seenPart(ts, own, known))
+      } else {
+        const at = slotOf(ts, known)
+        const isRead = readsAs(ts, own, at) && converts(ts, own, at, [])
+        out.push(if isRead { known } else { split(ts, own, at).yes })
+      }
       continue
     }
     const p = part(madeKind(ts, m))

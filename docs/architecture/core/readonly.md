@@ -16,9 +16,11 @@ reads it.
 | Asks | Of | Read by |
 |---|---|---|
 | whether a field stored as one type is read as another | `compiler/core/fits.vl:standsInPart` | `fits.vl:records`, `deliver.vl:agrees` |
+| the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
+| whether that read makes a number another | `compiler/core/fits.vl:converts` | `joins.vl:readAlike` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
 | whether a write is one of a `readonly` field | `compiler/core/records.vl:writeField`, `compiler/core/grants.vl:isUnwritable` for a type parameter | `exprs.vl` |
-| what a bound names, and which of it is only read | `compiler/core/grants.vl:grantsOf` | `grants.vl:grantOf`, `isUnwritable` |
+| what a bound names, and which of it is only read | `compiler/core/grants.vl:grantsOf` | `grants.vl:grantOf`, `isUnwritable`, `writtenPast` |
 
 ## How it works
 
@@ -30,21 +32,27 @@ reads it.
   number, put a value in a box or take `null` as any reference that may be null. `standsInPart` allows what
   `boxes.vl:crossed` has code for: a list or a map in the field goes where it would as an element of a `readonly` list.
 - In a box, a number takes the box's one number type. With two that it could be, nothing says which, and it is refused.
+- **Tests.** A value is a record that a place would take it as, so a test asks the same relation. Where a test shows that a
+  value is a second record too, a field that the two read as different numbers is what the test's type says.
+- **Unions.** Records of one layout can be members that read a field as numbers of two types. The layout can't tell them,
+  so the read tests which member it is first (`records.vl:storedApart`). A value that is several of them is the first.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
   for it, so that the function that compares the two knows every layout it can meet.
 - A getter meets a bound's `readonly` field, as it is read alone (`generics.vl:fieldIn`). The body of a function with a
   bound is walked at its own type parameters, and a write of a field that the bound names as `readonly` is refused there,
-  whatever calls it.
+  whatever calls it. So is a value of the type parameter in a place that may write the field.
 
 ## Gaps
 
 - Refused: a function in a field read as a union that is in a box, and a number in a field that is read as a union with
   two number types that take it.
 - A bound's `readonly` field takes what goes to the asked type as it is: an `i32` field doesn't meet `{ readonly n: f64 }`.
-- A write in a function declared inside a generic one is refused only at the types that a call gives, not where it is
-  written. So is one by another generic function that the value is handed on to.
+- A write that a bound rules out is not refused in a function declared inside a generic one, nor after a test for a type
+  that writes the field (`if x is { n: i32 } { x.n = 4 }`).
+- `==` of two values of a union of such records is not built.
+- `r is { n: i32 }` is refused as never true where `r` has a `readonly n: i64`, though the record may store an `i32`.
 
 ## How it is checked
 
