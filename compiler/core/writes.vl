@@ -17,7 +17,7 @@ import { slotType } from "./types"
 import { Broken, Layouts, brokenBy, valuesOf } from "./storage"
 import { ImportDecl, P, Program } from "../ast"
 import { BY_NAME, Run } from "./values"
-import { leaves, looksOf } from "./looked"
+import { leaves, lookKey, looksOf } from "./looked"
 import { reached } from "./unit"
 import { nodeAt } from "./tree"
 
@@ -93,11 +93,17 @@ export function judged(
 }
 
 // The reads that take a test to hold past a call of something unknown (`Instance.trusts`), where a function
-// of the program may write a field that the test looked at so that the test fails.
-export function brokenTrusts(run: Run, seen: Instance[]): Fault[] {
+// of the program may write a field that the test looked at so that the test fails. `all` has `seen` and then the functions
+// that no code calls, and `doubted` gets the places.
+export function brokenTrusts(
+  run: Run,
+  seen: Instance[],
+  all: Instance[],
+  doubted: Set<string>,
+): Fault[] {
   const ts = run.ts
   const out: Fault[] = []
-  if seen.every((i) => i.trusts.length == 0) { return out }
+  if all.every((i) => i.trusts.length == 0) { return out }
   const stores: Map<string, i32[]> = Map()
   for i in seen {
     for s in i.stores {
@@ -115,16 +121,19 @@ export function brokenTrusts(run: Run, seen: Instance[]): Fault[] {
   const puts = met.values()
   const holds: Map<i32, boolean> = Map()
   const told: Map<i32, boolean> = Map()
-  for i in seen {
+  // The functions of the program come first.
+  for i, n in all {
     for ty, at in i.trusts {
-      const known = holds[ty]
-        ?? looksOf(ts, ty).every(
-        (l) => (stores[l.name] ?? []).every((v) => leaves(ts, l, v))
-          && (l.name != "[]"
-          || puts.every((p) => isOneOf(ts, p.value, l.ty) || !mayBeOne(ts, p.to, l.of))),
-      )
+      const had = holds[ty]
+      const broken = if had != null { [] } else { looksOf(ts, ty).filter(
+        (l) => !(stores[l.name] ?? []).every((v) => leaves(ts, l, v))
+          || l.name == "[]"
+          && !puts.every((p) => isOneOf(ts, p.value, l.ty) || !mayBeOne(ts, p.to, l.of)),
+      ) }
+      for l in broken { doubted.add(lookKey(ts, l)) }
+      const known = had ?? (broken.length == 0)
       holds[ty] = known
-      if known || told.has(at) { continue }
+      if known || told.has(at) || n >= seen.length { continue }
       told[at] = true
       out.push(faultAt(at, { q: "unbuilt", name: PAST_TEST }))
     }

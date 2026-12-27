@@ -51,9 +51,11 @@ import { quotientsOnly } from "./quotients"
 import { miswritten, wrongExterns } from "./syntax"
 import { brokenTrusts, brokenWrites, judged } from "./writes"
 import {
-  ThroughWrites,
+  Foreknown,
   bothWrites,
   covers,
+  nothingGiven,
+  reliesWrongly,
   throughWrites,
 } from "./through_writes"
 import {
@@ -466,43 +468,43 @@ export function compileCore(
   entryIsStd: boolean = false,
 ): Answer {
   if readers != null { readWith(readers) }
-  const walk = (
-  from: Saved | null,
-  through: ThroughWrites | null,
-  trusting: boolean,
-): Answer => compiled(
+  const walk = (from: Saved | null, given: Foreknown | null, first: boolean): Answer => compiled(
     sources,
     from,
-    keep && through == null,
+    keep && first,
     emit,
     optimized,
     asks,
     outside,
     entryIsStd,
-    through,
-    trusting,
+    given,
   )
-  const r = walkedOnce(before, (from) => walk(from, null, true))
-  if r.wrong.length == 0 || !r.run.broke && !restsOnThrough(r.run) { return r }
   // The next build begins with a walk like the first, so what that saved is what it may take.
-  let known = writesFound(r)
-  let trusting = true
+  const first = walkedOnce(before, (from) => walk(from, nothingGiven(), true))
+  let x = first
+  let given = nothingGiven()
   for k in 0 until MOST_WALKS {
-    const x = walk(null, known, trusting)
-    const found = writesFound(x)
-    if x.run.broke && trusting {
-      trusting = false
-    } else if covers(known, found)
-      && (x.wrong.length == 0 || k > 0 || covers(found, known)) {
-      return withSaved(x, r.saved)
+    const found = x.run.found
+    // The first walk may make functions for types that a tested part doesn't have, so what those write isn't kept.
+    const lessWrites = k == 1
+      && found != null
+      && x.wrong.length > 0
+      && !covers(found.through, given.through)
+    if found == null || !x.run.broke && !lessWrites {
+      return if k == 0 { x } else { withSaved(x, first.saved) }
     }
-    // The first walk made functions for types that a tested part doesn't have, so what those write isn't kept.
-    known = if k == 0 { found } else { bothWrites(known, found) }
+    const doubted = found.doubted
+    for l in given.doubted { doubted.add(l) }
+    given = {
+      through: if k == 1 { found.through } else { bothWrites(given.through, found.through) },
+      doubted,
+    }
+    x = walk(null, given, false)
   }
-  return r
+  return withSaved(walk(null, null, false), first.saved)
 }
 
-// How many walks may each find that calls through a function type write more than the one before did.
+// How many walks may each rest on what the program then breaks, before one that rests on nothing.
 const MOST_WALKS = 6
 
 function withSaved(a: Answer, saved: Saved): Answer {
@@ -520,22 +522,29 @@ function withSaved(a: Answer, saved: Saved): Answer {
   }
 }
 
-// Whether a walk lost sight of what a test showed at a call through a function type: the next may find that none of the
-// functions there writes it.
-function restsOnThrough(run: Run): boolean {
-  return run.all.list.some((i) => i.rested)
-    || run.modules.values().some((m) => m.start != null && m.start.rested)
-}
-
-// What the walks of `a` found that calls through each function type may write.
-function writesFound(a: Answer): ThroughWrites {
-  if a.run.found != null { return a.run.found }
-  const shown: Instance[] = []
-  for x in a.walked.exports {
-    if x.code != null { shown.push(x.code) }
+// Notes in `run` what its functions rested on that those of `seen` break, and what the walk found if another may use it.
+// `alone` has those that no code calls, and `isWrong` says that the program is refused. Its answer is the faults of the
+// broken trusts.
+function restedOn(
+  run: Run,
+  seen: Instance[],
+  alone: Instance[],
+  isWrong: boolean,
+): Fault[] {
+  const given = run.given
+  const doubted: Set<string> = Set()
+  const all = if alone.length == 0 { seen } else { reached(run, seen.concat(alone)) }
+  const out = brokenTrusts(run, seen, all, doubted)
+  if given == null { return out }
+  const isLater = given.through.length > 0 || given.doubted.length > 0
+  const isNew = doubted.values().some((l) => !given.doubted.has(l))
+  if !isNew && !(isWrong && isLater) && all.every((i) => i.relies.length == 0) {
+    return out
   }
-  const all = reached(a.run, a.walked.starts.concat(shown))
-  return throughWrites(a.run.ts, judged(a.run, a.walked.starts, shown, all))
+  const through = throughWrites(run.ts, seen)
+  run.broke = isNew || reliesWrongly(all, through)
+  run.found = { through, doubted }
+  return out
 }
 
 // What a build finds, from what the one before left unless that lacks something.
@@ -561,11 +570,10 @@ function compiled(
   asks: boolean,
   outside: boolean,
   entryIsStd: boolean,
-  through: ThroughWrites | null,
-  trusting: boolean,
+  given: Foreknown | null,
 ): Answer {
   const ts = newTypes()
-  const run = newRun(ts, before, emit, entryIsStd, through, trusting)
+  const run = newRun(ts, before, emit, entryIsStd, given)
   if run.before != null { run.before.whole = asks }
   const done = walkProgram(run, sources)
   run.over = true
@@ -580,8 +588,7 @@ function compiled(
         asks,
         outside,
         entryIsStd,
-        through,
-        trusting,
+        given,
       )
     }
     return noFile([], [], [], nothingSaved(), run, done)
@@ -615,6 +622,13 @@ function compiled(
   const own = if asks || outside { done.faults.filter((f) => !isForHost(f) || !asks && f.asked.q == "export apart") } else { done.faults }
   // What a refused statement would have declared is unknown too.
   const faults = if text.length == 0 && dgLostNames().length == 0 { own } else { besides(ts, text, own) }
+  const shown: Instance[] = []
+  for x in done.exports {
+    if x.code != null { shown.push(x.code) }
+  }
+  const all = reached(run, done.starts.concat(shown))
+  const seen = judged(run, done.starts, shown, all)
+  const trusts = restedOn(run, seen, done.alone, text.length + own.length > 0)
   if text.length + own.length > 0 {
     return noFile(
       text.concat(said(run, sources, faults)),
@@ -625,17 +639,8 @@ function compiled(
       done,
     )
   }
-  const shown: Instance[] = []
-  for x in done.exports {
-    if x.code != null { shown.push(x.code) }
-  }
-  const all = reached(run, done.starts.concat(shown))
   const g = if emit { glanceAt(ts, all, optimized) } else { null }
   const layouts = if g == null { null } else { layoutsOf(ts, all.map((i) => i.puts), g.fields) }
-  const seen = judged(run, done.starts, shown, all)
-  if through != null { run.found = throughWrites(ts, seen) }
-  const trusts = brokenTrusts(run, seen)
-  run.broke = trusts.length > 0
   const broken = brokenWrites(run, shown, all, seen, layouts).concat(trusts)
   if broken.length > 0 {
     return noFile(said(run, sources, broken), findings, sites, saved, run, done)

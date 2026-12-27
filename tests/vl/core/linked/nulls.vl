@@ -1079,6 +1079,84 @@ it(
   },
 )
 
+it(
+  "gives a read past a call through a function type one type, whatever else the program holds",
+  () => {
+    const o = "type O = { v: i32 | null, w: i32 | null }\nconst o: O = { v: 1, w: 2 }\nlet hook: () => void = () => {}\n"
+    // Each is right alone, and needs what the test showed or takes its type from it.
+    const f = "function f(p: O): i32 {\n  if p.v != null { hook(); return p.v + 1 }\n  return 0\n}\nprint(f(o))\n"
+    const g = "function g(p: O): i32 {\n  if p.v != null {\n    hook()\n    const xs = [p.v]\n    xs.push(3)\n    return xs[0] + xs[1]\n  }\n  return 0\n}\nprint(g(o))\n"
+    expect(prints("past-hook-both", [o + f + g])).toEqual("2 4")
+    // A mistake elsewhere is the only one.
+    const bad = "const s: string = 1\n"
+    expect(wrong(o + f + g + bad)).toEqual("`s`: expected string, got 1")
+    // A function that writes another field changes nothing, and one that writes this one is seen from a function that
+    // nothing calls too.
+    expect(
+      prints("past-hook-other", [o + "hook = () => { o.w = null }\n" + f + g]),
+    ).toEqual(
+      "2 4",
+    )
+    const open = "function h(p: O, q): i32 {\n  if p.v != null { hook(); return p.v + 1 }\n  return 0\n}\n"
+    expect(wrong(o + "hook = () => { o.v = null }\n" + open)).toEqual(
+      "operator '+' is not defined for i32 | null and i32 — `p.v` may be `null` again here: a call or a write since the test may have changed it. Name the value first, `const v = p.v`, then test and use `v`",
+    )
+    // One that tests again after the call may find null.
+    expect(
+      prints(
+        "past-hook-again",
+        [
+          o,
+          "function k(p: O): i32 {",
+          "  if p.v != null {",
+          "    hook()",
+          "    return if p.v == null { -1 } else { p.v }",
+          "  }",
+          "  return 0",
+          "}",
+          "print(k(o))",
+          "hook = () => { o.v = null }",
+          "print(k(o))",
+        ],
+      ),
+    ).toEqual(
+      "1 -1",
+    )
+  },
+)
+
+it("ends the trust in a test alone whose field the program breaks", () => {
+  expect(
+    prints(
+      "trust-by-place",
+      [
+        "type A = { k: i32 | string, m: i32 | string }",
+        "type B = { k: i32, m: i32 | string }",
+        "type C = { k: i32 | string, m: i32 }",
+        "const a: A = { k: 1, m: 2 }",
+        "let hook: () => void = () => {}",
+        "function f(u: A): i32 {",
+        "  if u is B { hook(); return u.k + 1 }",
+        "  return 0",
+        "}",
+        "function g(u: A): i32 {",
+        "  if u is C {",
+        "    hook()",
+        "    return if u is C { u.m } else { -5 }",
+        "  }",
+        "  return 0",
+        "}",
+        "hook = () => { a.m = \"s\"; a.k = 5 }",
+        "print(g(a))",
+        "print(f(a))",
+        "print(g(a))",
+      ],
+    ),
+  ).toEqual(
+    "-5 6 0",
+  )
+})
+
 it("follows a test into no function that is stored, and says so", () => {
   expect(
     wrong(
