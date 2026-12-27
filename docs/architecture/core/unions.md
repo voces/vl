@@ -152,8 +152,8 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 
 ## Prevents by construction
 
-- A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType` and `boundBy` ask for the two in the type
-  of the value.
+- A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
+  ask for the two in the type of the value.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 
@@ -194,7 +194,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
-  and `is M` is then true for the literal, and `== 4` is false. The same holds for an `i32` that a test showed to be `4`.
+  and `is M` is then true for the literal, and `== 4` is false. The same holds for an `i32` that a test showed to be `4`,
+  but a new variable, field or element that begins as one of the two is refused (`asTyped`).
+- A type parameter that is both is refused also where the function never looks at the value, as `run<T>(f: () => T)`
+  that drops it. `() => void` takes both functions.
 - A constant inside a new record or list is of its base beside a `new` type: `[{ a: "none" }, { a: id }]` is refused, and
   so are the results `{ ok: true, id }` and `{ ok: false, id: "" }`, unless a type is written.
 - A part read through `?.` is asked as a whole, so `v?.id == null` and `v?.ids?.length` are refused where `v.id == null`

@@ -27,7 +27,7 @@ host_ok() {
   local d
   d="$(mktemp -d)"
   printf 'function f(x: i32): i32 { return x + 1 }\nprint(f(2))\n' > "$d/t.vl"
-  VL_STD="$PWD/std" VL_IR_SHADOW=5 VL_COMPILER_WASM=build/vl-compiler.wasm \
+  VL_STD="$PWD/std" VL_CORE=old VL_IR_SHADOW=5 VL_COMPILER_WASM=build/vl-compiler.wasm \
     "$VL" build "$d/t.vl" -o "$d/t.wasm" 2>&1 | grep -q '^\[ir\]'
   local rc=$?
   if [ $rc -eq 0 ]; then
