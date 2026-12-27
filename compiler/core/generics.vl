@@ -389,6 +389,7 @@ export function boundBy(
     })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
+  out = atPlace(w, s, h.types, met, out, want)
   out = out.mapIndexed((t, k) => {
     if t >= 0 { return t }
     // Which code a function has that looks at a type parameter can't wait for a use of its result.
@@ -718,25 +719,14 @@ function addWritten(
   }
 }
 
-// What a place of type `want` gives type parameter `hole` in the result of `s`: a type that all its arguments
-// `met` go to, or NEVER. It has a say where null is among them and says no type, and where the call was given only new
-// values and makes something around them that the place refuses at the type
-// they have alone (T9.5b).
+// What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
+// arguments `met` and says no type: a type that all of them go to, or NEVER.
 function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
-  if want < 0 || met.length == 0 { return NEVER }
-  if !met.some((m) => m.v.ty == NULL) {
-    if s.result < 0
-      || s.result == hole
-      || !met.every((m) => isWrittenOut(w, m)) {
-      return NEVER
-    }
-    const own = typeOf(w, met)
-    if own < 0
-      || deliver(w.ts, withPart(w.opens, s.result, hole, own), want, false).how
-        != "refused" {
-      return NEVER
-    }
-  }
+  return if want < 0 || !met.some((m) => m.v.ty == NULL) { NEVER } else { askedOf(w, s, met, hole, want) }
+}
+
+// The type that a place of type `want` has where the result of `s` has `hole`, if all of `met` go to it, or NEVER.
+function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   const asked: Met[] = []
   addMet(
     w,
@@ -745,8 +735,9 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
     hole,
     asked,
   )
-  if asked.length != 1 { return NEVER }
+  if asked.length == 0 { return NEVER }
   const t = asked[0].v.ty
+  if asked.some((m) => !same(w.ts, m.v.ty, t)) { return NEVER }
   const fits = met.every((m) => {
     const one = literalOf(w.ts, m.v)
     return deliver(
@@ -760,9 +751,47 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   return if fits { t } else { NEVER }
 }
 
-// Whether `m` is new in the call: a number, a text, a list or a record written out there.
+// `own`, the types that the arguments of a call give the type parameters of `s`, or others where the call makes
+// something around new values that a place of type `want` refuses at those: then each parameter that only new values
+// have a say in takes the place's type, if the place takes the whole result so (T9.5b).
+function atPlace(
+  w: Walk,
+  s: Signature,
+  holes: i32[],
+  met: Met[][],
+  own: i32[],
+  want: i32,
+): i32[] {
+  if want < 0 || s.result < 0 || holes.includes(s.result) { return own }
+  const goes = (ts: i32[]) => {
+    let t = s.result
+    for hole, k in holes {
+      if hasPart(w.ts, t, [hole]) {
+        if ts[k] < 0 { return true }
+        t = withPart(w.opens, t, hole, ts[k])
+      }
+    }
+    return deliver(w.ts, t, want, false).how != "refused"
+  }
+  if goes(own) { return own }
+  const at = own.mapIndexed((t, k) => {
+    if t < 0
+      || met[k].length == 0
+      || !hasPart(w.ts, s.result, [holes[k]])
+      || !met[k].every((m) => isWrittenOut(w, m)) {
+      return t
+    }
+    const asked = askedOf(w, s, met[k], holes[k], want)
+    return if asked == NEVER { t } else { asked }
+  })
+  return if goes(at) { at } else { own }
+}
+
+// Whether `m` is new: a number written out in the call, a text, or a list or a record that nothing else holds. The
+// name of a number isn't (T2.4), and that of a text is the text (T2.7).
 function isWrittenOut(w: Walk, m: Met): boolean {
-  return m.made >= 0 || literalOf(w.ts, m.v) >= 0
+  return m.made >= 0
+    || (m.said || m.v.tree == null) && literalOf(w.ts, m.v) >= 0
 }
 
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none

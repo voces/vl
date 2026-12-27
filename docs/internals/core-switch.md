@@ -54,6 +54,13 @@ Any other case that expects a mistake and that the new core runs is right by the
   `maps/map-twin-union-is-its-one-map.vl`), a list that is still empty
   (`soundness/open-list-binding-to-generic-nested-list-param.vl`), and a lambda judged before the call decides
   (`generics/lambda-to-generic-*-judged-at-another-call.vl`)
+- a new record that a place would make wider: one in a list whose length another function reads
+  (`globals/start-instance-list-init-positions.vl`), one that a `let` gets later and the function returns
+  (`unions/rowless-literal-at-variant-arm-in-each-position.vl`), one that a call gave and a lambda returns
+  (`globals/heap-nullable-cell-q58-return.vl`), and a parameter that reaches the place inside a list or a record
+  (`known/D18324`, `known/D20404`, `known/D20406`)
+- a lambda without a written result that gives `string | null` beside a `string`
+  (`generics/callback-return-only-type-var-keeps-order.vl`)
 - single ones: a list literal at `i8[] | u8[]` (`lists/list-literal-lands-on-the-storage-member-holding-its-literals.vl`),
   a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), a string constant that a function
   returns (`known/D18711`), and an argument that a lambda inside needs as an `i32`
