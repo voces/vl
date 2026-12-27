@@ -1552,6 +1552,10 @@ print("banana".indexOf("a", from: 2)) // prints 3
 The first call is the built-in method's. It has no `from`, so the second is `std:str`'s `indexOf`.
 
 ```vl
+print("banana".includes("a", 1)) // refused: includes expects 1 argument, got 2
+```
+
+```vl
 function tag(self: i32): string { return "fn" }
 type R = { tag: () => string }
 function show<T>(x: T): string { return x.tag() }
@@ -1643,7 +1647,7 @@ are that the first `pop()` of a list that is not empty gives an element ([narrow
 > decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
 > function is called ([functions.md §T9.5](functions.md#t9-5)).
 
-> Status: partial: a built-in method does not satisfy a bound, and a method call on a lambda's parameter without an annotation is not decided for each call.
+> Status: partial: a built-in method does not satisfy a bound, a method call on a lambda's parameter without an annotation is not decided for each call, and a name on an argument of a built-in method is ignored, or refused only when the program is built.
 
 ### <a id="e11-7"></a>**E11.7** Methods that can never be called
 

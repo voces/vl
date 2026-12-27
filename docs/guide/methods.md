@@ -23,7 +23,8 @@ it. The precise rules are [spec E11.4](../spec/expressions.md#e11-4) to
    - the module that declares `v`'s named type. For `type Rng = { … }` or `type Id = new i32`,
      a `self`-function declared beside the type is found from `v` alone.
 3. **A built-in method of `v`'s type**: `push`, `pop`, `slice` and the other operations the
-   compiler provides for lists, strings, maps and sets.
+   compiler provides for lists, strings, maps and sets. A call whose arguments it does not take
+   goes on to 4: `s.indexOf("x")` is built in, and `s.indexOf("x", from: 3)` is `std:str`'s.
 4. **A standard library method**: a `self`-function of `std:array` for a list, of `std:str` for a
    string, and of `std:math` for a number, with its numeric intrinsics such as `x.sqrt()`.
 

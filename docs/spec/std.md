@@ -98,8 +98,8 @@ print(xs.includes(2)) // prints true
 ```
 
 A function with `self` that is in scope hides the built-in method with its name. One that is only in
-the std module of the type does not, but takes the calls whose arguments the built-in method does not
-([expressions.md §E11.6](expressions.md#e11-6)).
+the std module of the type does not. It is called only if the built-in method does not take the
+arguments ([expressions.md §E11.6](expressions.md#e11-6)).
 
 > Why: Only what cannot be written in VL is built in. The rest is ordinary code that anyone can read, review
 > and change.
@@ -188,6 +188,8 @@ print(toString(42) + "!") // prints 42!
 `import { stdout } from "std:io"`". It is shown if the module has no `print` of its own.
 
 > Why: Without the note, you would only read that the name does not exist, and would not think of a new name.
+
+> Status: partial: the error for a name that std no longer has does not say what to use instead.
 
 ### <a id="std2-4"></a>**STD2.4** Failures are values
 
