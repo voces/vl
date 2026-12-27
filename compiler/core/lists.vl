@@ -19,7 +19,7 @@ import {
   stmt,
 } from "./code"
 import { Tree, constAt, isRun, withParts } from "./consts"
-import { asKnown, bump, bumpElement, stillKnown } from "./nulls"
+import { asKnown, bumpElement, stillKnown } from "./nulls"
 import { elementOf, keyOf } from "./joins"
 import { areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
@@ -58,6 +58,7 @@ import {
   VOID,
   intText,
   isContainer,
+  sortOf,
   typeAt,
 } from "./table"
 import {
@@ -92,7 +93,15 @@ import {
   unbuilt,
   wrote,
 } from "./values"
-import { heldAt, listOf, mapOf, setOf, slotType } from "./types"
+import {
+  heldAt,
+  listOf,
+  mapOf,
+  provedAs,
+  setOf,
+  slotType,
+  unproved,
+} from "./types"
 import { asSeen, eachWay, landsAs, literalOf } from "./unions"
 import { nodeAt } from "./tree"
 
@@ -618,6 +627,13 @@ export function isListy(w: Walk, t: i32): boolean {
   )
 }
 
+// The type of the elements of a new list that is given those of a `t`: what a test showed of a record or a list that
+// both then hold stays for reading it.
+export function sharedSlot(w: Walk, t: i32): i32 {
+  const e = readOf(w, t)
+  return if membersOf(w.ts, e).some((m) => sortOf(w.ts, m) == "proved") { slotType(w.ts, e) } else { slotOf(w, t) }
+}
+
 // `v`, which may be a list, a map or a set of several types that are stored as one, as one of a type for all of them
 // that is only read.
 export function asOne(w: Walk, v: Value): Value {
@@ -629,10 +645,14 @@ export function asOne(w: Walk, v: Value): Value {
     || !ms.every((m) => madeAs(w, m).form == form) {
     return v
   }
-  const e = elementOf(w.ts, v.ty)
   // The lists alone may tell what one element does not.
-  if isBox(w.ts, e) && !isBox(w.ts, elementOf(w.ts, ms[0])) { return v }
-  const ty = if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, v.ty), e, true) }
+  if isBox(w.ts, elementOf(w.ts, v.ty))
+    && !isBox(w.ts, elementOf(w.ts, ms[0])) {
+    return v
+  }
+  const at = unproved(w.ts, v.ty)
+  if at != v.ty { return asOneShown(w, v, at) }
+  const ty = oneFor(w, v.ty)
   if erased(w.ts, v.ty) == erased(w.ts, ty) { return plain(ty, v.op) }
   // The lists may have more layouts than a slot of type `ty` has room for.
   puts(w, v.ty, ty, w.b.node)
@@ -645,6 +665,30 @@ export function asOne(w: Walk, v: Value): Value {
       () => lasting(w, let_(w.b, all, { dvV: v.op, dvOp: "retag" })),
     ),
   )
+}
+
+// The type for all of the lists, the maps or the sets that `t` may be, which is only read.
+function oneFor(w: Walk, t: i32): i32 {
+  const e = elementOf(w.ts, t)
+  const form = madeAs(w, membersOf(w.ts, t)[0]).form
+  return if form == "list" { listOf(w.ts, e, true) } else if form == "set" { setOf(w.ts, e, true) } else { mapOf(w.ts, keyOf(w.ts, t), e, true) }
+}
+
+// `asOne` for a `v` that is declared an `at`, where only a test showed what its elements are. A write can still end it.
+function asOneShown(w: Walk, v: Value, at: i32): Value {
+  const said = plain(at, v.op)
+  said.end = v.end
+  const own = asOne(w, said)
+  if membersOf(w.ts, own.ty).length > 1 { return v }
+  const shown = membersOf(w.ts, v.ty).map(
+    (m) => if sortOf(w.ts, m) == "proved" { typeAt(w.ts, m).kids[1] } else { m },
+  )
+  const out = plain(
+    provedAs(w.ts, own.ty, oneFor(w, unionOf(w.ts, shown))),
+    own.op,
+  )
+  out.tick = v.tick
+  return out
 }
 
 // `v`, whose elements are read, as `asOne` where its slot may have more layouts than a list of its elements has.
@@ -851,7 +895,7 @@ export function writeElement(
   if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
   if isAlikeLists(w, p.list.ty) { return unbuilt(w, n.binLeft, ALIKE_WRITE) }
   if isLists(w, p.list.ty) {
-    bump(w, "[]")
+    bumpElement(w, -1)
     return writeInto(w, p, v, n.binRight, node)
   }
   const given = landsAs(w.ts, v, t)
@@ -865,7 +909,7 @@ export function writeElement(
   const x = writtenPart(w, o, t, slot, own, used, mayResize(w.b, from), node)
   const os = operandsOf(w, p)
   put(t, given)
-  bumpElement(w, t)
+  bumpElement(w, p.list.ty)
   w.b.node = node
   stmt(w.b, { bcV: os[0], bcIx: os[1] })
   stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })

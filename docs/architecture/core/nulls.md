@@ -138,7 +138,7 @@ element out or moves elements, or a right-hand side that writes anything, by wha
 effect table says of it (`irRhsEffect`). A push is none: it writes no place that the list has
 already. Nor is a new list or a `print`. A call is no such statement: it counts as its function's writes, and a store at a written key
 in the function is one at that key to its caller (`endsOf`): the key's name is its value, the same in every function. An
-element is followed into a loop whose text stores into no list or map (`forgetWritten`); where a statement or a
+element is followed into a loop whose text stores into no list or map, or only at other written indexes (`forgetWritten`); where a statement or a
 call of a turn stores into one, `turned` has the function walked again with the element's fact ended before the
 loop, as for a field that a call in the loop writes. What a `for` goes over and the bounds of a range are read before the first turn, so
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
@@ -152,7 +152,7 @@ a mistake of the program. Every end that a write makes is one row of `Walk.log` 
 ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row
 says the type of the parts it may reach (`End.reach`),
 any type by default; the ends above say none (`NO_PART`), and a write of an element
-or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
+or an entry with no parts of its own says its own type (`bumpElement`). What a test showed by looking at every element of a list or a map (`v is K[]`) ends at a store into a list or a map that may be that one: one whose elements are of the same kind. A store is counted under "[]", and under a name for the kind of each member of its container's elements where none has parts (`elementNames`: a number type, a string, a boolean, null, a literal as its type), or under one name for all the rest (`ELEMENT`). The fact of a variable whose own type says its elements, all without parts, ends at the names of those kinds and at that one (`stepsOf`); any other, and that of a part, ends at "[]". Both the store and the fact go by the container's own type (`ownOf`) and never by what a test showed of it: two tests of one empty list under two names may show elements of two kinds, and a store through one name is then counted under the kinds that the other name's fact ends at. A store into a `string[]`, here or in a function called, so leaves what is known of an `i32[]`, since a list never holds elements of another type than its own. A method of a list or a map
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
 type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
@@ -217,6 +217,7 @@ field may change before the call.
 - Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `wroteField` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
+- Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
@@ -247,6 +248,7 @@ field may change before the call.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
   the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
+- A read of the elements of a list or a map at a type that a store into a container of the same kind of elements has made wrong: a store and a fact name the kinds by the container's own type through `elementNames` alone.
 - A variable, a list or a record that can hold nothing but the literal which a comparison of the value it began with showed,
   where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.
 - Two ways to ask whether a value is null: every construct calls `isNull`.
@@ -258,6 +260,7 @@ print, or their refusal.
 
 ## Gaps
 
+- The kind of a list's elements tells a list of numbers from one of strings, not a list from a map of the same kind, nor two lists of records: a store into any list or map with elements that have parts ends what a test showed of each other one, and so does a store in the text of a loop. What a test showed of the elements of a part (`r.xs is K[]`) ends at any store: `stepsOf` names kinds for a variable alone.
 - A record that its name alone reaches is found by the spelling of the name in its block, so the
   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
   or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
@@ -274,7 +277,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
+  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored.
 - A write to a field of a record that is one of several types starts no fact.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.
