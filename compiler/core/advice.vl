@@ -980,7 +980,8 @@ export function fieldStartNote(ts: Types, ix: i32, to: i32, a: Around): string {
   if !(e is Member)
     || !(d is LetDecl)
     || !(init is ObjLit)
-    || ![I64, F32, F64].includes(to) {
+    || ![I64, F32, F64].includes(to)
+    || !isOnlyUse(e, a) {
     return ""
   }
   for f in init.objFields {
@@ -1003,6 +1004,34 @@ export function fieldStartNote(ts: Types, ix: i32, to: i32, a: Around): string {
   return ""
 }
 
+// Whether no other code can use the field that `e` names in the record of a variable: each other use of that reads or
+// writes another field, or prints this one.
+function isOnlyUse(e: Member, a: Around): boolean {
+  const d = a.uses.get(e.memObj) ?? -1
+  if d < 0 || declExported(d) { return false }
+  for u, i in a.uses {
+    if u != d || i == e.memObj { continue }
+    const h = holderOf(a, i)
+    const n = nodeOr(h)
+    if !(n is Member)
+      || n.memObj != i
+      || n.memProp == e.memProp && !isPrinted(h, a) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether the value at `ix` goes to the language's `print`, which takes any.
+function isPrinted(ix: i32, a: Around): boolean {
+  const c = nodeOr(holderOf(a, ix))
+  const f = if c is Call { nodeOr(c.callFn) } else { null }
+  return c is Call
+    && f is Ident
+    && f.identName == "print"
+    && (a.uses.get(c.callFn) ?? -1) < 0
+}
+
 // Whether whole number `text` is a value of number type `to`, however large that type's own are.
 function isExactIn(text: string, to: i32): boolean {
   return isWhole(text) && text.length <= (if to == F32 { 7 } else { 9 })
@@ -1020,6 +1049,7 @@ function resultNote(ts: Types, to: i32, ix: i32, a: Around): string {
     || f.fnRet >= 0
     || f.fnTyParams.length > 0
     || want.kids.length != f.fnParams.length + 1
+    || !takesAll(ts, f, want.kids)
     || isUsedBeside(ix, f.fnParams.get(0) ?? -1, a) {
     return ""
   }
@@ -1040,6 +1070,19 @@ function resultNote(ts: Types, to: i32, ix: i32, a: Around): string {
     + "` gives it one: write `"
     + (if d is LetDecl { "const " + name + " = " + head + " => …" } else { "function " + name + head + " { … }" })
     + "`"
+}
+
+// Whether each parameter of `f` is written with no type or with the one that `types` has in its place.
+function takesAll(ts: Types, f: FuncDecl, types: i32[]): boolean {
+  for p, k in f.fnParams {
+    const q = nodeOr(p)
+    if !(q is Param)
+      || q.parRest != 0
+      || q.parType >= 0 && codeText(q.parType) != showType(ts, types[k]) {
+      return false
+    }
+  }
+  return true
 }
 
 // The value that `f` gives where its body is that or a `return` of it, or -1.

@@ -273,8 +273,9 @@ answer is known from how they were made.
   is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
   is not written asks for its instance (`tops.vl:typeOfFunction`).
 - `typeof` reads no value: `tops.vl:topValue` gives it what the name holds and logs no read, so the order of the start
-  doesn't rest on it. A name asked for while its own answer is worked out (`Module.asking`) has a type that depends on
-  itself, and `circleOf` gives the path that the error prints.
+  doesn't rest on it. `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked
+  first. A ring through what a call gives is known only to the solver: the variable still has no type in the last round
+  (`tops.vl:typeOfValue`). `typeof f` in the body of `f`, where `f` has no written result, is refused as not built.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a

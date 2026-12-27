@@ -63,6 +63,7 @@ import {
   typeAt as typeNode,
 } from "./table"
 import { nameTokOf } from "./hear"
+import { firstName, ringOf } from "./rings"
 import {
   Scope,
   typeOfAnnotation,
@@ -93,6 +94,7 @@ import {
   event,
   fault,
   heard,
+  isGone,
   isNum,
   lambdaAt,
   mayBeNull,
@@ -123,14 +125,6 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   if had != null { return had }
   const from = m.imports[name]
   if from != null { return passedOn(w, m, name, from) }
-  m.asking.push(name)
-  const a = answered(w, m, name)
-  m.asking.pop()
-  return a
-}
-
-// The answer for a name of `m` that none is kept for yet.
-function answered(w: Walk, m: Module, name: string): Answer {
   const host = m.hosts[name]
   if host != null {
     const a = kept(m, name, "extern", -1)
@@ -175,7 +169,9 @@ function answered(w: Walk, m: Module, name: string): Answer {
   if a.known != null {
     a.means = "constant"
   } else if d is LetDecl && (m.held.has(name) || m.hostVars.has(node)) {
-    const ann = if d.letType < 0 { -1 } else { typeAt(newWalk(w.run, asideOf(m)), d.letType) }
+    const aside = newWalk(w.run, asideOf(m))
+    const ann = if d.letType < 0 { -1 } else { typeAt(aside, d.letType) }
+    for x in aside.faults { m.faults.push(x) }
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
     // Every module that declares a variable of the host's reads the same one.
@@ -539,26 +535,6 @@ function heldIn(b: Binding): Value {
   return plain(b.ty, b.text ?? ovOf(-1))
 }
 
-// How the type of what `a` names depends on itself through `typeof` (T11.4), as "a → b → a", or "" where it doesn't.
-// A name whose answer is asked for while it is worked out does, with every one asked for after it.
-function circleOf(a: Answer): string {
-  const m = a.home
-  const from = m.asking.indexOf(a.name)
-  if from >= 0 && !m.circles.has(a.name) {
-    const ring = m.asking.slice(from)
-    for name, k in ring {
-      m.circles[name] = ring.slice(k).concat(ring.slice(0, k + 1)).join(" → ")
-    }
-  }
-  return m.circles[a.name] ?? ""
-}
-
-// The name that the path at `node` starts with, or "".
-function firstName(node: i32): string {
-  const n = nodeAt(node)
-  return if n is Paren { firstName(n.parInner) } else if n is Member { firstName(n.memObj) } else if n is Ident { n.identName } else { "" }
-}
-
 // The literal type of `v`, the value of the declaration at `node`, or -1 where that is no `const` with no written
 // type that begins with a string, a whole number or a boolean (T11.2).
 function literalNamed(w: Walk, v: Value, node: i32): i32 {
@@ -585,7 +561,12 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
       if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
     }
     const v = if b == null { topValue(w, n.identName, node, false) } else { heldIn(b) }
-    if v.ty == NEVER { return -1 }
+    const cell = if b == null { answerOf(w, w.m, n.identName).cell } else { null }
+    // Each round of its ring finds nothing that says it.
+    if isGone(v.ty) && cell != null && cell.at != SETTLED {
+      return restsOnItself(w, node, n.identName, "")
+    }
+    if isGone(v.ty) { return -1 }
     const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
     const own = literalNamed(w, v, at)
     return if own < 0 { knownAs(w.ts, v.ty) } else { own }
@@ -599,6 +580,25 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
   return noTypeOf(w, node)
 }
 
+// Refuses the `typeof` at `node`, since the type of `name` rests on itself along `path`, which is "" where more than
+// annotations make the circle.
+function restsOnItself(w: Walk, node: i32, name: string, path: string): i32 {
+  const text = "`typeof "
+    + placeText(node)
+    + "`: the type of `"
+    + name
+    + "` depends on itself"
+  fault(
+    w,
+    node,
+    {
+      q: "annotation",
+      name: if path == "" { text } else { text + " (" + path + ")" },
+    },
+  )
+  return -1
+}
+
 // The type that `typeof` gives of the name or the field path at `node`, or -1 after a fault (T11.3).
 function typeofAt(w: Walk, node: i32, top: boolean): i32 {
   const n = nodeAt(node)
@@ -606,24 +606,11 @@ function typeofAt(w: Walk, node: i32, top: boolean): i32 {
   const local = if top { null } else { bindingOf(w, first) }
   // The start has declared those above it.
   if first != "" && (local == null || w.top && local.depth == 0) {
-    const path = circleOf(answerOf(w, w.m, first))
-    if path != "" {
-      fault(
-        w,
-        node,
-        {
-          q: "annotation",
-          name: "`typeof "
-            + placeText(node)
-            + "`: the type of `"
-            + first
-            + "` depends on itself ("
-            + path
-            + ")",
-        },
-      )
-      return -1
+    const ask = (m: Module, name: string) => {
+      noteAsk(w.run.all, w.i, "name", m.key, name, null)
     }
+    const ring = ringOf(w.run.modules, w.m, first, node, ask)
+    if ring != null { return restsOnItself(w, node, first, ring.path) }
   }
   const args = if callHasTyArgs(node) { callTyArgsOf(node).map((t) => typeAt(w, t)) } else { [] }
   if args.includes(NEVER) { return -1 }

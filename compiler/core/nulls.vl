@@ -83,6 +83,7 @@ import {
   fault,
   finds,
   goneBy,
+  heard,
   heldAs,
   isApart,
   isGone,
@@ -93,6 +94,7 @@ import {
   newWalk,
   noValue,
   operand,
+  ownType,
   plain,
   readOf,
   unbuilt,
@@ -108,7 +110,8 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { nodeAt, nodeChildren } from "./tree"
+import { nameTokOf } from "./hear"
+import { bindInto, nodeAt, nodeChildren } from "./tree"
 
 // The value of `null`.
 export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
@@ -204,6 +207,40 @@ export function orNull(
   const x = plain(ty, { ov: out })
   x.made = v.made
   return x
+}
+
+// Tells who hears `w` what the names of variables under `arm` stand for, which `facts` rule out: no walk may come there.
+export function hearDead(w: Walk, arm: i32, facts: Fact[]) {
+  const h = heard(w)
+  if h == null || arm < 0 { return }
+  const means: i32[] = []
+  bindInto(w.m.root, means)
+  const reads: Map<i32, Binding> = Map()
+  namesUnder(w, arm, means, reads)
+  for node, b in reads {
+    const gone = facts.some(
+      (f) => f.ty == NEVER && f.path == "" && f.slot == b.slot,
+    )
+    const known = knownOf(w, b)
+    h.types[node] = if gone { NEVER } else if known >= 0 { known } else { ownType(b.tree, b.ty) }
+    h.means[node] = nameTokOf(b.node, b.name)
+    if gone { h.gone[node] = true }
+  }
+}
+
+// Adds to `reads` each name under `node` whose declaration, by `means`, the walk has a variable for.
+function namesUnder(
+  w: Walk,
+  node: i32,
+  means: i32[],
+  reads: Map<i32, Binding>,
+) {
+  const n = nodeAt(node)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if b != null && means.get(node) == b.node { reads[node] = b }
+  for k in nodeChildren(node) {
+    if k >= 0 { namesUnder(w, k, means, reads) }
+  }
 }
 
 // What variable `b` is known to be here, or -1 where its type says all.
