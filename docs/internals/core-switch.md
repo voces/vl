@@ -19,16 +19,16 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,305 | |
+| right | 13,307 | |
 | another error than expected, or other words | 602 and 497 | new expected results with the switch; read them for a worse message |
-| refused or not built | 281 and 63 | known.txt has the rule for 103 right refusals; read the message of the others: most are valid programs |
+| refused or not built | 281 and 60 | known.txt has the rule for 103 right refusals; read the message of the others: most are valid programs |
 | accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 9 of the 63 are "a result that holds itself", 4 "a variable that holds one of several
-functions", 3 "what a test showed of a part, past this code".
+shows what to build next: 9 of the 60 are "a result that holds itself", 4 "a variable that holds one of several
+functions", 3 "a name that several functions of a module share".
 
 **The 3 "to repair"** are a mistake in a function inside another that nothing calls (N5.3), a type parameter that
 nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic

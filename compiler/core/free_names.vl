@@ -17,6 +17,7 @@ import {
   Param,
 } from "../ast"
 import { nodeAt, nodeChildren } from "./tree"
+import { firstName, typeofsAt } from "./typeofs"
 import { Walk, bare } from "./values"
 
 // The names that function `decl` uses and doesn't declare, each once, in the order of its text.
@@ -40,7 +41,14 @@ export function methodNames(decl: i32): string[] {
   return out
 }
 
-type Which = "all" | "reads" | "methods"
+// The names that `typeof` asks the type of in function `decl` and that it doesn't declare there. That reads none.
+export function typeofNames(decl: i32): string[] {
+  const out: string[] = []
+  addFree(decl, [], out, "typeof")
+  return out
+}
+
+type Which = "all" | "reads" | "methods" | "typeof"
 
 function addFree(node: i32, own: string[], out: string[], which: Which) {
   if node < 0 { return }
@@ -61,13 +69,33 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
   }
   if n is Ident {
     if which != "methods"
+      && which != "typeof"
       && !own.includes(n.identName)
       && !out.includes(n.identName) {
       out.push(n.identName)
     }
     return
   }
-  if n is MatchExpr && which != "methods" {
+  if which == "typeof" {
+    for at in typeofsAt(node) {
+      const name = firstName(at)
+      if !own.includes(name) && !out.includes(name) { out.push(name) }
+    }
+    // A parameter's type and default see the parameters before it.
+    if n is FuncDecl {
+      const before = own.slice(0, own.length)
+      for p in n.fnParams {
+        addFree(p, before, out, which)
+        const q = nodeAt(p)
+        if q is Param { before.push(q.parName) }
+      }
+      addFree(n.fnRet, before, out, which)
+      return addFree(n.fnBody, before, out, which)
+    }
+    if n is MatchExpr {
+      for p in n.matchPats { addFree(p, own, out, which) }
+    }
+  } else if n is MatchExpr && which != "methods" {
     // A pattern may be the name of a constant.
     for p in n.matchPats {
       const q = if p < 0 { null } else { nodeAt(p) }
