@@ -278,9 +278,8 @@ function once(l: Look, stmts: i32[], params: i32[]) {
   }
   for s in stmts {
     if s < 0 { continue }
-    const n = nodeAt(s)
-    const name = valueName(n)
-    if name != "" && !isDiscard(n) { bound(l, seen, name, s) }
+    const name = valueName(nodeAt(s))
+    if name != "" && name != DISCARD { bound(l, seen, name, s) }
   }
 }
 
@@ -367,14 +366,14 @@ function meet(a: string[], b: string[]): boolean {
   return a.some((k) => k == "" || b.includes(k)) || b.includes("")
 }
 
-// A name that node `ix` gives to something other than a variable or a parameter: what it names, and its
-// token or -1.
-type Named = { name: string, what: string, tok: i32 }
+// A name that node `ix` gives to something other than a variable or a parameter: what it names, the
+// node at which that is told, and its token or -1.
+type Named = { name: string, what: string, at: i32, tok: i32 }
 
 // All of those. `_` can be none of them (S2.7).
 function namedBy(l: Look, n: Node, ix: i32): Named[] {
   const tok = declNameTokOf(ix)
-  const own = (name: string, what: string): Named => ({ name, what, tok })
+  const own = (name: string, what: string): Named => ({ name, what, at: ix, tok })
   return match n {
     FuncDecl => [
       own(valueName(n), "a function"),
@@ -390,21 +389,27 @@ function namedBy(l: Look, n: Node, ix: i32): Named[] {
       (name, i): Named => ({
         name,
         what: "an import",
+        at: ix,
         // An alias stands two tokens after the name, past `as`.
         tok: n.impNameToks[i] + (if n.impNames[i] == name { 0 } else { 2 }),
       }),
     ).concat(
       n.impNames.mapIndexed(
-        (name, i): Named => ({ name, what: "an export", tok: n.impNameToks[i] }),
+        (name, i): Named => ({ name, what: "an export", at: ix, tok: n.impNameToks[i] }),
       ),
     )
     IsExpr => if l.infers { shapeInferRows(ix).map(
-      (r): Named => ({ name: shapeTyAt(r), what: "a type", tok: -1 }),
+      (r): Named => ({ name: shapeTyAt(r), what: "a type", at: ix, tok: -1 }),
     ) } else { [] }
     Call => n.callArgNames.mapIndexed(
-      (name, i): Named => ({ name, what: "an argument", tok: nodeStartTok(n.callArgs[i]) - 2 }),
+      (name, i): Named => ({
+        name,
+        what: "an argument",
+        at: n.callArgs[i],
+        tok: nodeStartTok(n.callArgs[i]) - 2,
+      }),
     )
-    ShapeForm => [{ name: n.shTy, what: "a type", tok: -1 }]
+    ShapeForm => [{ name: n.shTy, what: "a type", at: ix, tok: -1 }]
     _ => []
   }
 }
@@ -412,9 +417,7 @@ function namedBy(l: Look, n: Node, ix: i32): Named[] {
 // Whether variable `ix` has an `export` of its own. One that a pattern gives a name is exported by that name.
 function isExported(ix: i32): boolean {
   const at = declNameTokOf(ix) - 2
-  return at >= 0
-    && (tokText(at) == "export"
-    || at > 0 && tokText(at) == "readonly" && tokText(at - 1) == "export")
+  return at >= 0 && tokText(at) == "export"
 }
 
 // ── uses ────────────────────────────────────────────────────────────────────
@@ -425,10 +428,10 @@ function look(l: Look, ix: i32) {
   const wrong = namedBy(l, n, ix).find((x) => x.name == DISCARD)
   // A type in a body is a statement of the module as well, and is told once.
   if wrong != null
-    && !l.all.faults.some((f) => f.at == ix && f.asked.q == "discard") {
+    && !l.all.faults.some((f) => f.at == wrong.at && f.asked.q == "discard") {
     l.all.faults.push(
       {
-        at: ix,
+        at: wrong.at,
         tok: wrong.tok,
         asked: { q: "discard", name: wrong.what, does: "names" },
       },

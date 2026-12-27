@@ -34,7 +34,7 @@ refusals in the same order.
 **Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
 (`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
 binds twice, a read above the declaration in its own block, and a name that belongs to the compiler.
-`_` is no name (S2.7): neither the names of a module (`module.vl:declareTop`) nor those of a walk (`values.vl:bringIn`)
+`_` is no name (S2.7): neither the variables of a module (`module.vl:declareTop`) nor those of a walk (`values.vl:bringIn`)
 hold it, so two never meet and none is found. Any read or write of it is told, and so is any `_` in `names.vl:namedBy`,
 which lists what a node names other than a variable or a parameter; `program.vl:wrongText` tells those without a node,
 an `extern` function and a re-export.
@@ -276,6 +276,7 @@ function around it once more.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
+- A `_` that one scope or reader takes for a name and another does not.
 - A module refused, or typed differently, because of one it does not import.
 
 ## How it is checked
