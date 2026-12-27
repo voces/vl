@@ -99,6 +99,13 @@ After null alone, the first other value `T` gives the name `T | null`.
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
+**A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
+`function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
+(`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
+the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. Whatever
+writes a value into a place calls `opens.vl:putsIn`, which notes the first value that would go in such a part, and
+`stmts.vl:refusePuts` refuses it at the end of the walk.
+
 Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
 other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
 (`opens.vl:apartIn`).
@@ -264,6 +271,8 @@ answer is known from how they were made.
 
 ## Gaps
 
+- A list whose type a call left out takes values where another name, a parameter or a returned function writes them, as
+  `const q = r` and then `q.push(1)` for `r = none(null)`. It then has the type of the value.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
   that shape that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.

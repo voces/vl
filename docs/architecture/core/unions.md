@@ -123,6 +123,12 @@ Where two of the members don't mix, the operator is refused and names them.
 and only then makes the variable that they all write, of the type of its place or of what they are together. A
 loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
 
+**A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so
+values of both that meet are refused, at any depth of lists, sets, maps and records (`values.vl:twinsMeet`). Every
+place that joins values asks it: the arms of a choice, the elements of a new list, the results of a function. It
+asks in each instance, so a generic is refused for the call that makes the union. A constant beside a `new` type is of
+that type (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`.
+
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
 (`generics.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
