@@ -268,6 +268,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A list or a record written out with both a value of a `new` type over an `i64` or a float and an `i32` variable or a
   constant that has a name, as `[l, three]`, is made at no type that it is compared with: `==` is false, or refused in a
   record.
+- A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
+  `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. In a field the comparison is refused.
+- `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
+  variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
 - A literal with a field that its member does not declare is not equal to itself put there.
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So
   `{ x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a
