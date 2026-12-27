@@ -42,14 +42,18 @@ its own.
 ## Gaps
 
 - The method is not built where the module of the generic function has another function of the name that takes the
-  argument. A generic function at a place of a written function type gets no method lent.
+  argument.
+- A generic function at a place of a written function type (`const h: (x: string) => string = f`) is asked for its bound
+  from its own module (`stands.vl:standingAt`): it calls that module's method where there is one, also where the module
+  of the place has another or none, and is refused where there is none. The first is a wrong answer.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
-- Refused, as the text doesn't say of which type parameter the value is: the result of a call, `a ?? b`, an entry of a
-  list or a record written out, a map's or a rest parameter's, a variable without a type, a parameter of a function
-  inside it without a written type, and a `const` that a function inside it uses, unless that is a constant. So is a
-  call that gives such a value to another function that needs the method.
+- Refused, as the text doesn't say of which type parameter the value is: the result of a call, `a ?? b`, an `if`, `x as
+  T`, an entry of a list or a record written out, a map's, a destructured variable, a variable without a type or whose
+  type is `typeof x` or another type with the type parameter as an argument (`Id<T>`), a parameter without a type of a
+  function inside it, and a `const` that a function inside it uses, unless that is a constant. So is a call that gives
+  such a value to another function that needs the method.
 
 ## How it is checked
 

@@ -329,9 +329,10 @@ that with a build from nothing; `--again` takes all of them.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A `let` with neither a type nor a value is not built where a function declared inside another uses it, or a lambda
-  that may run before one of its stores. A module's function above it may store in it before the module does. An empty list as the first store of a module's shared one takes no elements, and
-  a number that is null first doesn't become an `i64`. The store walked first alone types a module's: a later one of
-  a wider number, or a use at an `f32`, is refused.
+  there that may run before one of its stores. A module's function above it, and a module's lambda, may store in it
+  before the module does; a function declared between it and its first store is refused. An empty list as the first
+  store of a module's shared one takes no elements, and a number that is null first doesn't become an `i64`. The store
+  walked first alone types a module's: a later one of a wider number, or a use at an `f32`, is refused.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
