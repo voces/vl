@@ -27,7 +27,7 @@ import {
   tsTextAt,
 } from "../ast"
 import { includes, some } from "std:array"
-import { lastIndexOf, replaceAll, startsWith } from "std:str"
+import { join, lastIndexOf, replaceAll, startsWith } from "std:str"
 import { OImm, OStr, ovOf } from "../ir"
 import { isRun, namedTree } from "./consts"
 import {
@@ -171,6 +171,7 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     }
     a.sig = signatureOf(own, node, d)
     a.asks = own.i.asks
+    a.askings = own.i.askings
     for f in own.faults { m.faults.push(f) }
     return a
   }
@@ -181,6 +182,7 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     const a = kept(m, name, "function", lambda)
     a.sig = signatureOf(own, lambda, f)
     a.asks = own.i.asks
+    a.askings = own.i.askings
     for x in own.faults { m.faults.push(x) }
     return a
   }
@@ -193,6 +195,7 @@ function declaredAs(w: Walk, m: Module, name: string): Answer {
     const typed = newWalk(w.run, asideOf(m))
     const ann = if d.letType < 0 { -1 } else { typeAt(typed, d.letType) }
     a.asks = typed.i.asks
+    a.askings = typed.i.askings
     for x in typed.faults { m.faults.push(x) }
     // What each place puts there keeps its own type.
     const written = if ann >= 0 && varies(w.ts, ann) { heldAt(w.ts, ann) } else { ann }
@@ -553,8 +556,11 @@ export function asideIn(
 export function asAsked(name: string): string { return "typeof " + name }
 
 // The type that `typeof` gives of variable `b`, `NEVER` where none is built, and `UNKNOWN` where this round of the
-// walk has none yet.
+// walk has none yet. The walk of the function that declares `b` alone says it: in one inside that, a test before the
+// call may have shown more of `b`, which is no part of its type (T11.2).
 export function askedOf(w: Walk, b: Binding): i32 {
+  const had = if isAround(w, b) { w.i.types[asAsked(b.name)] } else { null }
+  if had != null { return had }
   if b.func != null || b.ahead { return NEVER }
   const v = heldIn(b)
   if isGone(v.ty) { return UNKNOWN }
@@ -562,13 +568,16 @@ export function askedOf(w: Walk, b: Binding): i32 {
   return if own < 0 { knownAs(w.ts, v.ty) } else { own }
 }
 
-// What `askedOf` gives of `name` at the declaration of the function that `w` walks, or null for a variable of its own or
-// of a module. What a test showed of one before a call of the function is no part of its type (T11.2).
+// What `askedOf` gave of variable `name` around the function that `w` walks, or null where `name` means one of its own or
+// one of a module.
 function askedAround(w: Walk, name: string): i32 | null {
   const b = bindingOf(w, name)
-  const isOwn = b != null
-    && !w.i.around.some((x) => x.name == name && x.node == b.node)
-  return if isOwn { null } else { w.i.types[asAsked(name)] }
+  return if b == null || isAround(w, b) { w.i.types[asAsked(name)] } else { null }
+}
+
+// Whether `b` is a variable around the function that `w` walks.
+function isAround(w: Walk, b: Binding): boolean {
+  return w.i.around.some((x) => x.name == b.name && x.node == b.node)
 }
 
 function noTypeOf(w: Walk, node: i32): i32 {
@@ -646,19 +655,13 @@ function restsOnItself(w: Walk, node: i32, name: string, path: string): i32 {
 // The type that `typeof` gives of the name or the field path at `node`, or -1 after a fault (T11.3).
 function typeofAt(w: Walk, node: i32, top: boolean): i32 {
   const t = typeofHere(w, node, top)
-  const isHead = w.head >= 0
-  const by = if isHead { w.head } else { w.i.decl }
-  if t >= 0 && !isGone(t) && funcAt(by) != null {
-    const key = intText(node) + " " + intText(t) + " " + intText(by)
-    w.run.askings[key] = {
-      m: w.m,
-      at: node,
-      name: firstName(node),
-      ty: t,
-      by,
-      isHead,
-    }
+  // At the top level and in what a variable begins with, `rings.vl` sees all.
+  if t < 0 || isGone(t) || w.head == null && funcAt(w.i.decl) == null {
+    return t
   }
+  const at = if w.head == null { "" } else { w.head.args.map((x) => " " + intText(x)).join("") }
+  const key = intText(node) + " " + intText(t) + at
+  w.i.askings[key] = { at: node, name: firstName(node), ty: t, head: w.head }
   return t
 }
 
@@ -792,7 +795,7 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   const names: string[] = []
   const defaults: i32[] = []
   let rest = false
-  w.head = at
+  if w.head == null { w.head = { decl: at, args: [] } }
   for p in d.fnParams {
     const q = nodeAt(p)
     if !(q is Param) { return null }

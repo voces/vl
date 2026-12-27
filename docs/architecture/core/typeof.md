@@ -1,0 +1,51 @@
+# `typeof` in a type (`core-typeof`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-typeof`
+
+**Status:** implemented for what the [walk](walk.md) compiles, when `VL_CORE=new` asks for it.
+
+**Invariant.** `typeof x` is the type that the nearest `x` is declared with
+([T11.2](../../spec/functions.md#t11-2)). The walk of the function that declares `x` says it once, and that type is a
+part of what tells apart the instances of the functions inside. No type rests on itself through a `typeof`
+([T11.4](../../spec/functions.md#t11-4)).
+
+**Class prevented.** A type that depends on where a `typeof` stands: the module's `x` for the one around the function,
+one instance for two types of `x`, or what a test showed for what was declared.
+
+## Whose type it is
+
+`tops.vl:typeofAt` is the one reader. `typeofs.vl:typeofsAt` is the one list of the places that spell a type, so what
+collects names and what reads types see the same ones.
+
+- A variable of the function being walked: `tops.vl:askedOf` reads it from its binding. For a `const` with no written
+  type that begins with a string, a whole number or a boolean it is that literal's type (`tops.vl:literalNamed`). One
+  that begins with a `const` whose type is written is no constant (`Value.annotated`).
+- One around the function: `free_names.vl:typeofNames` finds the names, those of the functions inside included.
+  `functions.vl:askedBy` puts their types into `Within.types`, as those of type parameters are, so the walks of the
+  head and of the body have them. In a function inside another the binding of such a variable may hold what a test
+  showed, so `askedOf` takes the type from there and not from the binding.
+- They stand in `Within.args` too, with those of each function that it reaches (`functions.vl:calledLocal`): a
+  function whose text alone asks for the type of a variable doesn't take the variable.
+- One of a module: the type of its cell. A type declared as one `typeof` is read anew at each name of it
+  (`annotations.vl:typeofIn`), since only a walk types values.
+
+It reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it. `typeof` of a
+function whose result is not written asks for its instance (`tops.vl:typeOfFunction`).
+
+## Rings
+
+- `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first.
+- `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type.
+- One through what a function gives, such as `let a = (n: i32) => { return (m: typeof a) => 1 }`, is known once all is
+  walked. Each instance keeps what `typeof` gave in it (`Instance.askings`), saved with it, and
+  `result_rings.vl:refuseRings` judges the type: whether it has in it the function that the `typeof` is written at, or
+  whether the instance gives a value of it while a function in it gives one too. Functions are told apart by the types
+  around them, so a function that takes one of its own making is no ring.
+
+## Gaps
+
+- Refused as not built: `typeof` inside another declared type, in a type of a block or in one of another module; that
+  of a function inside another or of one with a bound; `typeof f` in the body of `f`, where `f` has no written result;
+  that of a later variable that only the start names, or that a function called above it asks for; that of a
+  parameter with no written type in the same signature. A ring of a function inside another is one of these.
+- A ring through a function that nothing calls is accepted.

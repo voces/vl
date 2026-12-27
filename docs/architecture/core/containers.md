@@ -272,21 +272,6 @@ answer is known from how they were made.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
 - Any call ends what is known of a list's length, also one that can't shorten it.
-- A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
-  walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
-  is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
-  is not written asks for its instance (`tops.vl:typeOfFunction`).
-- `typeof` reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it.
-  `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first, and
-  `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type. One through what a function
-  gives is known once all is walked: `result_rings.vl:refuseRings` looks for the function that a `typeof` stands in among
-  the types that the `typeof` gave. It sees no function that nothing calls. Refused as not built are `typeof f` in the
-  body of `f`, where `f` has no written result, `typeof` of a later variable that only the start names or that a function
-  called above it asks for, and that of a parameter with no written type in the same signature.
-- `typeof x` in a function inside another asks for the type of the `x` around it, and reads none. The types of the
-  names that `free_names.vl:typeofNames` finds stand in `Within.types` as those of type parameters do, so every walk of
-  the head or the body has them (`tops.vl:askedAround`), and in `Within.args`, so they name the instance. Those of each
-  function that it reaches name it too (`functions.vl:calledLocal`).
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
