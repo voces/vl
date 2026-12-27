@@ -800,9 +800,8 @@ function main() {
     spawn("sleep", ["15"])
     tries = tries + 1
   }
-  // A PR lands on CI's full tier: its last planned push carries the `full` label (worker.md,
-  // "Verification and READY"), and the label stays on every later push, so the newest CI run
-  // below is a full one (a fast one for a comments-only change, ci.yml's tier).
+  // A PR lands on CI's full tier, which ci.yml runs each time the `full` label is put on (worker.md,
+  // "Verification and READY") and not on a push, so the newest CI run below has to be such a run.
   const labels = subst(
     text(
       must(
@@ -837,9 +836,9 @@ function main() {
   const bad = notGreen(checkRuns(text(cr.stdout)))
   // CI has run to its end on this head: the jobs its paths trigger are the ones its workflow run
   // holds, so the run, not a fixed count, says whether CI is partial or not yet started. The
-  // newest run decides: a label re-runs CI on the same head, and the `full` label's run cancels
-  // the fast run before it (ci.yml's tier), while any other label's run skips every job, so a
-  // `skipped` run is no reading and a cancelled one is superseded.
+  // newest run decides: a label re-runs CI on the same head, and the `full` label's run, titled
+  // "CI full", cancels the fast run before it (ci.yml), while any other label's run skips every job,
+  // so a `skipped` run is no reading and a cancelled one is superseded.
   const rr = must(
     "gh",
     [
@@ -849,7 +848,7 @@ function main() {
         + "&event=pull_request",
       "--paginate",
       "-q",
-      ".workflow_runs[] | select(.name == \"CI\" and .conclusion != \"skipped\") | .created_at + \" \" + .status + \" \" + (.conclusion // \"none\")",
+      ".workflow_runs[] | select((.path | startswith(\".github/workflows/ci.yml\")) and .conclusion != \"skipped\") | .created_at + \" \" + .status + \" \" + (.conclusion // \"none\") + (if .display_title == \"CI full\" then \" full\" else \" fast\" end)",
     ],
   )
   const runLines = linesOf(text(rr.stdout))
@@ -867,7 +866,17 @@ function main() {
   let newest = all[all.length - 1]
   const sp = newest.indexOf(" ")
   if sp >= 0 { newest = newest.slice(sp + 1, newest.length) }
-  if newest != "completed success" {
+  if newest == "completed success fast" {
+    const labelsOf = "repos/voces/vl/issues/\{pr}/labels"
+    print(
+      "LAND-NO: the newest CI run on \{sha} is on the fast tier; put the `full` label on again once this is the head to land:",
+    )
+    print(
+      "  gh api -X DELETE \{labelsOf}/full; gh api \{labelsOf} -f 'labels[]=full'",
+    )
+    quit(1)
+  }
+  if newest != "completed success full" {
     print(
       "LAND-NO: CI on " + sha + " is not a completed success (newest run last):",
     )

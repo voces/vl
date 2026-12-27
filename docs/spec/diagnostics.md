@@ -212,7 +212,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `unused-pure-expression` | warning | a value that is computed and dropped ([D3.1a](#d3-1a)) |
 | `discarded-tail-value` | warning | a pure expression at the end of the body of a function that returns no value ([expressions.md §E13.1](expressions.md#e13-1)) |
 | `return-void-value` | warning | a `return` of a `void` value as the last statement of a body, where the call alone does the same; an earlier one is not reported |
-| `shadowed-local` | warning | a variable in a block that hides one of the same function, unless its name is `_` |
+| `shadowed-local` | warning | a variable in a block that hides one of the same function |
 | `shadowed-function` | warning | a variable that hides a function which the same function calls above the variable's block |
 | `byte-as-code-point` | warning | a byte `s[i]` of a string, passed where a code point is expected |
 | `dollar-brace-hole` | warning | `${…}` in a string, where `\{…}` was probably meant ([D3.1d](#d3-1d)) |
@@ -791,5 +791,5 @@ After a call fails, a host reads them and then sets the length back to -1. The m
 ### <a id="d7-1"></a>**D7.1** No comment silences a finding
 
 The only way to say that something is on purpose is a name that starts with `_` ([D3.2](#d3-2)), and
-that covers only unused names. A variable with the name `_` may also hide another one
-([D3.1](#d3-1)).
+that covers only unused names. `_` alone declares no name and drops a value ([statements.md
+§S2.7](statements.md#s2-7)), so nothing is reported of it.

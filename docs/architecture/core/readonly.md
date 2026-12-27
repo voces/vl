@@ -56,7 +56,6 @@ reads it.
   the field (`if x is { n: i32 } { x.n = 4 }`).
 - A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`.
 - `==` of two values of a union of such records is not built.
-- `r is { n: i32 }` is refused as never true where `r` has a `readonly n: i64`, though the record may store an `i32`.
 
 ## How it is checked
 

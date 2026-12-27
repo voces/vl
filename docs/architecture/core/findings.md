@@ -106,9 +106,13 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
 - A pattern is judged by the variable's declared type where only its first value is narrower.
-- `redundant-type` is not found for a variable that a function inside another shares, or a function whose
-  result is not written and that lies inside another function.
-- A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
+- `redundant-type` is not found for some variables of a function that one inside it shares, or for a function whose
+  result is not written and that lies inside another function. For a variable of the module that functions share it is
+  found only where its type can't hold a narrower value (`types.vl:varies`), as a record can, or where the value is a
+  call by name of a function whose result type is written, with no type parameters.
+- In a function, the annotation of a list that takes a record with a name can be told redundant and be needed, also where
+  an inner function shares it.
+- The annotation of a shared list of lists or of unions that takes a list with a name, also in an arm of an `if`, can be told redundant and be needed. So can one that a generic call
   fills and a wider place takes later.
 - A dropped call inside a function whose types its callers choose is silent where the statement names a variable of
   such a type. So `wrap(x)` and `xs.reversed()` are silent there, though no type makes them do anything, and so is

@@ -2,28 +2,49 @@
 // names are unknown, bound twice or read too early. It runs on the syntax tree, before any type is
 // known, so it answers for code that nothing calls too.
 
+import { mapIndexed } from "std:array"
 import {
+  ArrayLit,
   AsExpr,
+  BinExpr,
   Block,
+  BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
   FieldInit,
+  ForIn,
+  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
   ImportDecl,
+  Index,
   IsExpr,
   LetDecl,
+  LoopVar,
   MatchExpr,
   Member,
   Node,
+  NullLit,
+  NumLit,
   ObjLit,
+  OptMember,
   P,
   Param,
+  Paren,
   Program,
+  RetStmt,
+  SHAPE_FIELD,
   SHAPE_INFER,
   SHAPE_REC,
   SHAPE_WALK,
   ShapeForm,
+  Spread,
+  StrLit,
   TS_APP,
   TS_ARR,
   TS_FUNC,
@@ -35,11 +56,14 @@ import {
   TS_UNION,
   TypeDecl,
   TypeRef,
+  Unary,
   UnionDecl,
+  WhileStmt,
   declBoundOf,
   declGpBaseOf,
   declGpParamsOf,
   dgLostName,
+  externGlobalLinkOfNode,
   recDupList,
   shapeKindAt,
   shapeNodeAt,
@@ -55,15 +79,18 @@ import { Names } from "./annotations"
 import { formFaults } from "./kind_forms"
 import { IDENT_BUILTIN } from "../symbols"
 import {
+  DISCARD,
   annTsWrittenOf,
   bindInto,
   callTyArgsOf,
   declNameTokOf,
   fnTpBoundOf,
+  isDiscard,
   nodeAt,
   nodeChildren,
   nodeStartTok,
   nodeTokOf,
+  shapeInferRows,
   tokKind,
   tokStart,
   tokText,
@@ -76,6 +103,7 @@ export type NameAsk = { q: "undeclared", name: string }
   | { q: "early", name: string, first: i32, hides: i32 }
   | { q: "repeated", what: Repeated, name: string, first: i32 }
   | { q: "reserved", name: string }
+  | { q: "discard", name: string, does: "read" | "names" } // `_`, read or naming more than a variable
   | { q: "form", name: string } // what kind_forms.vl says
 
 export type Repeated = "name"
@@ -202,7 +230,9 @@ function declare(all: ModuleNames, s: i32) {
     return
   }
   const name = valueName(n)
-  if name != "" && !all.values.has(name) { all.values[name] = s }
+  if name != "" && !isDiscard(n) && !all.values.has(name) {
+    all.values[name] = s
+  }
 }
 
 // The types that `ix` and all below it declare. One in a body has a spelling of its own already.
@@ -265,13 +295,12 @@ function once(l: Look, stmts: i32[], params: i32[]) {
   const seen: Map<string, i32[]> = Map()
   for p in params {
     const n = nodeAt(p)
-    // `_` names no parameter, so two may have it.
-    if n is Param && n.parName != "_" { bound(l, seen, n.parName, p) }
+    if n is Param && !isDiscard(n) { bound(l, seen, n.parName, p) }
   }
   for s in stmts {
     if s < 0 { continue }
     const name = valueName(nodeAt(s))
-    if name != "" { bound(l, seen, name, s) }
+    if name != "" && name != DISCARD { bound(l, seen, name, s) }
   }
 }
 
@@ -358,11 +387,77 @@ function meet(a: string[], b: string[]): boolean {
   return a.some((k) => k == "" || b.includes(k)) || b.includes("")
 }
 
+// A name that node `ix` gives to something other than a variable or a parameter: what it names, the
+// node at which that is told, and its token or -1.
+type Named = { name: string, what: string, at: i32, tok: i32 }
+
+// All of those. `_` can be none of them (S2.7).
+function namedBy(l: Look, n: Node, ix: i32): Named[] {
+  const tok = declNameTokOf(ix)
+  const own = (name: string, what: string): Named => ({ name, what, at: ix, tok })
+  return match n {
+    FuncDecl => [
+      own(valueName(n), "a function"),
+      ...n.fnTyParams.map((p) => own(p, "a type parameter")),
+    ]
+    TypeDecl | UnionDecl => [
+      // The parser gives one in a body a name of its own.
+      own(if tok < 0 { typeName(n, ix) } else { tokText(tok) }, "a type"),
+      ...declGpParamsOf(ix).map((p) => own(p, "a type parameter")),
+    ]
+    LetDecl => if externGlobalLinkOfNode(ix) >= 0 { [own(n.letName, "an `extern`")] } else if isExported(ix) { [own(n.letName, "an export")] } else { [] }
+    ImportDecl => n.impLocals.mapIndexed(
+      (name, i): Named => ({
+        name,
+        what: "an import",
+        at: ix,
+        // An alias stands two tokens after the name, past `as`.
+        tok: n.impNameToks[i] + (if n.impNames[i] == name { 0 } else { 2 }),
+      }),
+    ).concat(
+      n.impNames.mapIndexed(
+        (name, i): Named => ({ name, what: "an export", at: ix, tok: n.impNameToks[i] }),
+      ),
+    )
+    IsExpr => if l.infers { shapeInferRows(ix).map(
+      (r): Named => ({ name: shapeTyAt(r), what: "a type", at: ix, tok: -1 }),
+    ) } else { [] }
+    Call => n.callArgNames.mapIndexed(
+      (name, i): Named => ({
+        name,
+        what: "an argument",
+        at: n.callArgs[i],
+        tok: nodeStartTok(n.callArgs[i]) - 2,
+      }),
+    )
+    ShapeForm => [{ name: n.shTy, what: "a type", at: ix, tok: -1 }]
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | Param | TypeRef | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | FieldInit | ObjLit | ArrayLit | Index | AsExpr | ForRange | ForIn | MatchExpr | Spread | LoopVar => []
+  }
+}
+
+// Whether variable `ix` has an `export` of its own. One that a pattern gives a name is exported by that name.
+function isExported(ix: i32): boolean {
+  const at = declNameTokOf(ix) - 2
+  return at >= 0 && tokText(at) == "export"
+}
+
 // ── uses ────────────────────────────────────────────────────────────────────
 
 function look(l: Look, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return }
   const n = nodeAt(ix)
+  const wrong = namedBy(l, n, ix).find((x) => x.name == DISCARD)
+  // A type in a body is a statement of the module as well, and is told once.
+  if wrong != null
+    && !l.all.faults.some((f) => f.at == wrong.at && f.asked.q == "discard") {
+    l.all.faults.push(
+      {
+        at: wrong.at,
+        tok: wrong.tok,
+        asked: { q: "discard", name: wrong.what, does: "names" },
+      },
+    )
+  }
   if n is Ident {
     use(l, n.identName, ix)
     // A function named at types, `f<T>` with no call.
@@ -382,6 +477,7 @@ function look(l: Look, ix: i32) {
     return
   }
   if n is ShapeForm {
+    if n.shKind == SHAPE_FIELD && n.shName == DISCARD { use(l, DISCARD, ix) }
     inWalk(l, n)
     return
   }
@@ -419,10 +515,12 @@ function namesType(l: Look, n: Node, k: i32): boolean {
 function inWalk(l: Look, n: ShapeForm) {
   const outer = l.vars
   if n.shKind == SHAPE_WALK || n.shKind == SHAPE_REC {
-    l.vars = outer.concat([n.shName, n.shTy])
-    l.fields.push(n.shName)
+    const field = if n.shName == DISCARD { [] } else { [n.shName] }
+    const fields = l.fields
+    l.vars = outer.concat(field).concat([n.shTy])
+    l.fields = fields.concat(field)
     look(l, n.shB)
-    l.fields.pop()
+    l.fields = fields
   } else {
     look(l, n.shA)
     look(l, n.shB)
@@ -446,6 +544,10 @@ function links(l: Look, ix: i32) {
 }
 
 function use(l: Look, name: string, ix: i32) {
+  if name == DISCARD {
+    tell(l, ix, { q: "discard", name, does: "read" })
+    return
+  }
   const d = l.uses.get(ix) ?? -1
   const hides = l.early[ix]
   if hides != null {
@@ -519,7 +621,7 @@ function patterns(l: Look, n: MatchExpr) {
     const d = l.uses.get(p) ?? -1
     // A constant's name is a read (S7.4), and `_` is no name.
     if q is IsExpr && d >= 0 { use(l, q.isVariant, p) }
-    else if !(q is Ident) || q.identName != "_" { look(l, p) }
+    else if !(q is Ident) || q.identName != DISCARD { look(l, p) }
     const b = if i < n.matchBinds.length { n.matchBinds[i] } else { -1 }
     const names = if b < 0 { null } else { nodeAt(b) }
     if !(names is Block) { continue }
@@ -531,7 +633,7 @@ function patterns(l: Look, n: MatchExpr) {
       if first != null {
         tell(l, s, { q: "repeated", what: "payload", name: its.letName, first })
       }
-      seen[its.letName] = s
+      if !isDiscard(its) { seen[its.letName] = s }
       look(l, its.letInit)
     }
     const body = nodeAt(n.matchBodies[arms[i]])

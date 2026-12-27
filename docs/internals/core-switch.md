@@ -91,14 +91,12 @@ Any other case that expects a mistake and that the new core runs is right by the
 **Valid programs refused with another message**, by what has to change (`tests/cases/`):
 
 - a list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`
-- a write counts for elements it can't be: `z[1][0]` for `z[0][1]` and `a[0]` for `a[0][0]`
-  (`generics/hole-guarded-member-read-through-nullable-field.vl`, `closures/value-call-list-literal-element-storage.vl`), and a
-  `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
+- a write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
 - what an assignment showed of a module's variable, in a function below it or in a `const` that copies it:
   `soundness/capture-assignment-narrowing-kept.vl`, `globals/narrowed-read-initialiser.vl`; and a write in a loop that
   no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
 - a number: an `f32` that meets `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`,
-  T2.3b), a number as the default of a union of numbers (`literal-unions/mixed-width-litunion-into-i64.vl`), and a choice with a number past
+  T2.3b), and a choice with a number past
   `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
   or cast where it is written
   (`numerics/radix-wide-join-narrowing-cast.vl`)
@@ -154,7 +152,7 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 - The new core tells more annotations redundant, since it asks what the body would be without them and not whether the
   value alone has the type (D3.3).
 - It leaves out the hint where the type gets another name or other members without the annotation, which is right. It also
-  leaves it out for a variable that functions share and for a lambda without a written result, which is a gap
+  leaves it out for a function's variable that one inside it shares and for a lambda without a written result, which is a gap
   ([core-findings](../architecture/core/findings.md)).
 - It tells a test or a `??` dead only where that holds for every type that a caller may choose (D3.1b), and follows more
   writes, so either core has some that the other lacks.
@@ -242,7 +240,8 @@ The rest is texts and lists that several of these share.
 2. `compiler/core_build.vl`: `let isNew = true`. The hosts, the scripts and the tests ask the compiler which core it
    takes (`coreIsNew`), or name one.
 3. New expected results for the cases in known.txt that the spec settles and those above, the examples' 48 comments,
-   and the 13 `// diverges:` marks that go. `docs/spec/` is owner-locked.
+   and the 13 `// diverges:` marks that go. S2.7 loses its Status line and gets two examples that today's core refuses
+   or runs: a block with two `const _`, and a refused `print(_)`. `docs/spec/` is owner-locked.
 4. The baselines above.
 
 Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
