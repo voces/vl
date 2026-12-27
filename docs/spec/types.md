@@ -60,7 +60,7 @@ A variable, a parameter, a return, an ordinary field, a map value or a type argu
 type. Use `i32` there:
 
 ```vl
-let b: u8 = 1 // refused: `u8` is a storage type, not a value type
+let b: u8 = 1 // refused: `u8` is a storage type
 ```
 
 **Storing a number that is too large.** A literal must be in range: `0..255` for `u8`, `-128..127`
@@ -135,7 +135,7 @@ calls `fail` adds nothing to the type of the `if`.
 `extern function`, or the result of a function type, as in `(string) => never`.
 
 ```vl
-function f(x: never) {} // refused: `never` has no values, so it is legal only as a function's declared return type
+function f(x: never) {} // refused: `never` has no values
 ```
 
 **What such a function must do.** Every path in it must end in a call that never returns, such as
@@ -259,7 +259,7 @@ print(x as f64) // prints 1.0000001192092896
 **A whole number where a float is asked for** must be exact:
 
 ```vl
-const x: f32 = 16777217 // refused: `x`: expected f32, got 16777217 — constant 16777217 is not exact at f32 — write it as a float literal to round it
+const x: f32 = 16777217 // refused: constant 16777217 is not exact at f32 — write it as a float literal to round it
 ```
 
 To round it, write it as a float (`16777217.0`) or use `as f32`.
@@ -292,7 +292,7 @@ A float that is asked for, or that is the other side of an operator, must hold t
 as for a decimal whole number ([T2.2](#t2-2)). Only `as f32` or `as f64` rounds it.
 
 ```vl
-const b: f32 = 0xFFFFFFFF // refused: `b`: expected f32, got 0xFFFFFFFF — constant 4294967295 is not exact at f32
+const b: f32 = 0xFFFFFFFF // refused: constant 4294967295 is not exact at f32
 ```
 
 A decimal number is never read as bits, so it must fit the type:
@@ -332,7 +332,7 @@ print(h) // prints 9223372036854776000
 ```
 
 ```vl
-const g: 1 | f64 = 0xFFFFFFFFFFFFFFFF // refused: `g`: expected 1 | f64, got 0xFFFFFFFFFFFFFFFF — constant 18446744073709551615 is not exact at f64
+const g: 1 | f64 = 0xFFFFFFFFFFFFFFFF // refused: `g`: expected 1 | f64, got 0xFFFFFFFFFFFFFFFF
 ```
 
 **With both `i32` and `i64`**, a float member makes no difference:
@@ -462,7 +462,7 @@ written with a fraction or an exponent, and for arithmetic with one.
 
 ```vl
 const c = 1e3
-const k: i32 = c // refused: constant 1000.0 is a float, so i32 cannot hold it
+const k: i32 = c // refused: is a float, so i32 cannot hold it
 ```
 
 ```vl
@@ -503,7 +503,7 @@ print(g(n)) // prints 0.5
 
 ```vl
 let n = 1
-n = 2.5 // refused: `n`: expected i32, got 2.5 — … — `n` is an integer (from `1`); write `let n = 1.0` to make it a float
+n = 2.5 // refused: `n` is an integer (from `1`); write `let n = 1.0` to make it a float
 ```
 
 The same holds in a generic function. A call can make such a variable larger, but cannot turn an integer
@@ -663,7 +663,7 @@ print(w is f64) // prints true
 ```
 
 ```vl
-const u: f32 | f64 = 9007199254740993 // refused: `u`: expected f32 | f64, got 9007199254740993 — constant 9007199254740993 is not exact at f64
+const u: f32 | f64 = 9007199254740993 // refused: `u`: expected f32 | f64, got 9007199254740993
 ```
 
 For a hexadecimal number, [T2.3a](#t2-3a) says which number it is.
@@ -918,7 +918,7 @@ You can write `!T` only there. To test that a value is not a `T`, write `x !is T
 Anywhere else `!T` is refused:
 
 ```vl
-type N = !string // refused: `!string` is a NEGATION, which says what a value is not
+type N = !string // refused: says what a value is not
 ```
 
 > Why: `!T` says what a value is not, so it needs a known set to take away from. On its own it would allow
@@ -1032,7 +1032,7 @@ exactly:
 ```vl
 function f(c: boolean, a: i64, b: f64): f64 {
   const v = if c { a } else { b }
-  return v // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
+  return v // refused: return: expected f64, got i64 | f64
 }
 ```
 
@@ -1063,7 +1063,7 @@ Comparing it with `==` or `!=` against a literal that it can never be is refused
 ```vl
 type K = "a" | "b"
 const k: K = "a"
-print(k == "z") // refused: cannot compare K with "z" — not a member of the union
+print(k == "z") // refused: cannot compare K with "z"
 ```
 
 > Why: The answer is already known, so the comparison is almost always a typo or left over from an earlier
