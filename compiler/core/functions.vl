@@ -38,6 +38,7 @@ import {
   isAssigned,
   methodNames,
   readNames,
+  typeofNames,
 } from "./free_names"
 import { Answer, Instance, Shown, asideBy } from "./record"
 import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
@@ -45,7 +46,7 @@ import { unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
 import { looksIn } from "./looked"
 import { cameKnown, factsOf, handedOn, keptConst, sinceDeclared } from "./nulls"
-import { holedSignature } from "./tops"
+import { asAsked, asideIn, askedOf, holedSignature } from "./tops"
 import {
   Binding,
   Local,
@@ -221,7 +222,8 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     key: around + "/" + name + "@" + placeName(w, decl),
     decl,
     depth: w.depth,
-    within: { args: w.i.args, types: w.i.types },
+    within: { args: w.i.args, types: w.i.types, of: w.i.types },
+    asked: null,
     held: null,
     gives: -1,
     takes: [],
@@ -281,10 +283,52 @@ function saysAsValue(decl: i32, name: string): boolean {
 
 // What `name` means where `f` is declared, or null for a name of the module.
 function meantAt(w: Walk, f: Local, name: string): Binding | null {
+  const b = nearIn(w, f, name)
+  // Every function reaches the variables that a module shares: one takes what a test showed of such a constant.
+  return if b == null || b.cell != "" { keptConst(w, name) } else { b }
+}
+
+// The variable or function `name` of a block that `f` is declared in, or null.
+function nearIn(w: Walk, f: Local, name: string): Binding | null {
   let at = w.latest[name] ?? -1
   while at >= 0 && w.names[at].depth > f.depth { at = w.names[at].hides }
-  // Every function reaches the variables that a module shares: one takes what a test showed of such a constant.
-  return if at < 0 || w.names[at].cell != "" { keptConst(w, name) } else { w.names[at] }
+  return if at < 0 { null } else { w.names[at] }
+}
+
+// Has `f` know the types that `typeof` gives in it of the variables around it (T11.3), and gives a copy of them. They
+// are a part of what names an instance of `f`, and of each function that reaches it: one whose text alone asks for
+// the type of a variable doesn't take that variable.
+function askedBy(w: Walk, f: Local): i32[] {
+  const had = f.asked
+  if had != null { return had.concat([]) }
+  const out: i32[] = []
+  let types: Map<string, i32> | null = null
+  for name in askedNames(w, f.decl) {
+    const b = nearIn(w, f, name)
+    // One of the module has its type there.
+    if b == null || b.cell != "" || w.top && b.depth == 0 { continue }
+    const t = askedOf(w, b)
+    if types == null {
+      types = Map()
+      for n, x in f.within.of { types[n] = x }
+    }
+    types[asAsked(name)] = t
+    out.push(t)
+  }
+  if types != null {
+    f.within = { args: f.within.args, types, of: f.within.of }
+  }
+  f.asked = out
+  return out.concat([])
+}
+
+// The names of which `typeof` in function `decl` asks the type, from around it.
+function askedNames(w: Walk, decl: i32): string[] {
+  const had = w.run.asked[decl]
+  if had != null { return had }
+  const out = typeofNames(decl)
+  w.run.asked[decl] = out
+  return out
 }
 
 // What the names that the body of `f` has from around it mean, but for names of the module.
@@ -370,12 +414,15 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   const f = b.func
   const d = if f == null { null } else { funcAt(f.decl) }
   if f == null || d == null { return null }
+  const around = reachedBy(w, f)
+  const asked = askedBy(w, f)
+  for g in around {
+    if g.func != null && g.func !== f { asked.push(...askedBy(w, g.func)) }
+  }
   if f.sig == null {
     const isPlain = d.fnTyParams.length == 0 && f.within.types === w.i.types
-    const own = newWalk(w.run, if isPlain { w.i } else { asideBy(w.i, w.m) })
-    if !isPlain {
-      for name, t in f.within.types { own.i.types[name] = t }
-    }
+    const own = if isPlain { newWalk(w.run, w.i) } else { asideIn(w, w.m, f.within.types) }
+    own.head = { decl: f.decl, args: f.within.args.concat(asked) }
     f.sig = holedSignature(own, f.key, f.decl, d)
     // The place of a lambda says what it gives, also where no path through its body has a value to give.
     if f.sig != null && f.gives >= 0 { f.sig.result = f.gives }
@@ -385,7 +432,6 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     for x in own.faults { w.faults.push(x) }
   }
   if w.live { f.called = true }
-  const around = reachedBy(w, f)
   for x in around {
     if x.func != null {
       x.func.called = true
@@ -441,7 +487,7 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     reach: around.map(
       (x) => if x.func == null { [] } else { reachedBy(w, x.func).map((y) => around.findIndex((z) => z === y)) },
     ),
-    within: f.within,
+    within: if asked.length == 0 { f.within } else { { args: f.within.args.concat(asked), types: f.within.types, of: f.within.of } },
     shown: [],
   }
 }
@@ -577,6 +623,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
       decl: f.decl,
       depth: 0,
       within: f.within,
+      asked: f.asked,
       held: i.reach[at].map((k) => own[k]),
       gives: f.gives,
       takes: f.takes,
