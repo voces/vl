@@ -15,7 +15,8 @@ every write since put there, and is void as soon as something has run that does 
 `compiler/core/nulls.vl` holds what a value that may be null adds. Such a value is stored
 another way than what it is when it isn't, so the walk writes a step wherever one becomes the other
 (`values.vl:heldAs`): at a delivery, and at a read that a test allows. `unit.vl:restored` writes the
-step for the storage at hand. A reference is null itself. A number or a boolean is in an object of
+step for the storage at hand. A written type that only `null` fits, also through a name, is the type `null` itself (`annotations.vl:atOnce`), so a
+null value is known by its handle. A reference is null itself. A number or a boolean is in an object of
 its own, and the reference to that is null. A variable of one function whose number only tests, reads
 and other such variables take has no object (`null_numbers.vl:splitNumbers`): it is two variables,
 whether there is a value and the value. One that goes to a call, a field, a list, a function's own
@@ -64,8 +65,8 @@ A chain that gives a value went through each of its `?.`, so its test also shows
 variable or part that it writes (`testedSpot`). A call whose function gives `p == null` or `p != null`
 of a parameter (`guards.vl:guardIn`) is such a test of the argument: `sawCall` notes the parts that
 the call is handed before anything of it runs, and `sawCallee` which of them the function
-tests. What a caller took from that is in what a later build asks of the function
-(`reuse.vl:guardText`).
+tests. What a caller took from that is a question of its own, `guard`
+([core-reuse](reuse.md)), whose answer is `nulls.vl:guardSays`.
 
 `??`, `?.`, `x!`, `== null` and `print` read such a value by one test, `isNull`. A read that may find
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives

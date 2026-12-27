@@ -1,14 +1,24 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
+import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
+  ArrayLit,
+  BinExpr,
+  BoolLit,
+  FieldInit,
   FuncDecl,
+  NumLit,
+  ObjLit,
+  Paren,
+  StrLit,
   TS_ISECT,
   TS_METHOD,
   TS_NAME,
   TS_OBJ,
   TypeRef,
+  Unary,
   declBoundOf,
   tsKidAt,
   tsKidN,
@@ -31,7 +41,14 @@ import {
   widens,
 } from "./fits"
 import { commonNumber, fieldOf, join } from "./joins"
-import { looksAt } from "./kind_forms"
+import { askBody } from "./bodies"
+import {
+  canBe,
+  listedIn,
+  listsOf,
+  severalLack,
+  unlisted,
+} from "./listed_bounds"
 import { listNode, madeElement, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, openAt } from "./opens"
 import { broughtTo, meaningsIn, takersOf } from "./overloads"
@@ -41,7 +58,7 @@ import {
   Instance,
   Module,
   Signature,
-  asideOf,
+  asideBy,
   hasHole,
 } from "./record"
 import {
@@ -50,8 +67,8 @@ import {
   membersOf,
   same,
   shapeOf,
-  showType,
   structure,
+  typeText,
   unionOf,
   unnamed,
 } from "./shapes"
@@ -86,7 +103,13 @@ import {
   plain,
   unbuilt,
 } from "./values"
-import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
+import {
+  annTsOf,
+  callTyArgsOf,
+  fnTpBoundOf,
+  nodeAt,
+  nodeChildren,
+} from "./tree"
 
 // Whether `t` has a type parameter of any function in it.
 function hasParam(ts: Types, t: i32): boolean {
@@ -96,7 +119,7 @@ function hasParam(ts: Types, t: i32): boolean {
 // A walk of no code that reads the types written in the declaration of `a`, also by the names of the type
 // parameters around it.
 function asideFor(w: Walk, a: Answer): Walk {
-  const own = newWalk(w.run, asideOf(a.home))
+  const own = newWalk(w.run, asideBy(w.i, a.home))
   if a.within != null {
     for name, t in a.within.types { own.i.types[name] = t }
   }
@@ -247,7 +270,7 @@ export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
 const MOST_TURNS = 4
 
 // The type arguments that `vs`, the arguments of a call of `a`, bind. One that they say nothing of is
-// open, and takes its type from what the call's result is used for.
+// open, and takes its type from what the call's result is used for. `nodes` are the arguments as they are written, or [].
 export function boundBy(
   w: Walk,
   a: Answer,
@@ -256,6 +279,7 @@ export function boundBy(
   vs: Value[],
   node: i32,
   want: i32,
+  nodes: i32[],
 ): i32[] | null {
   const met: Met[][] = h.types.map((hole) => {
     const found: Met[] = []
@@ -266,7 +290,13 @@ export function boundBy(
           addMet(
             w,
             p,
-            { v: vs[i], made: vs[i].made?.ty ?? -1, inner: false, told: false },
+            {
+              v: vs[i],
+              made: vs[i].made?.ty ?? -1,
+              inner: false,
+              told: false,
+              said: i < nodes.length && saysItself(nodes[i]),
+            },
             hole,
             found,
           )
@@ -277,7 +307,13 @@ export function boundBy(
   })
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
+  const hasBound = h.names
+    .mapIndexed((_n, k) => fnTpBoundOf(a.node, k))
+    .some((b) => b >= 0)
+  const lists = if hasBound { listsOf(asideFor(w, a), a.node) } else { [] }
   const bound = (found: Met[], k: i32) => {
+    const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
+    if fit.length > 0 { return fit[0] }
     const place = placeOf(w, s, found, h.types[k], want)
     if place != NEVER { return place }
     const own = typeOf(w, found)
@@ -293,6 +329,17 @@ export function boundBy(
     return if free { want } else { own }
   }
   const placeOfHole = (k: i32) => "of " + placeName(w, node) + " " + h.names[k]
+  for found, k in met {
+    const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
+    if fit.length < 2 { continue }
+    const lacks = severalLack(w, fit)
+    fault(
+      w,
+      node,
+      { q: "bound", on: typeOf(w, found), bound: boundName(a.node, k), lacks },
+    )
+    return null
+  }
   // What the uses of the result said in an earlier round.
   let out = met.mapIndexed((found, k) => {
     const t = bound(found, k)
@@ -327,7 +374,7 @@ export function boundBy(
           addMet(
             w,
             g.at,
-            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID },
+            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID, said: false },
             hole,
             now[k],
           )
@@ -347,12 +394,18 @@ export function boundBy(
     if want >= 0
       && s.result >= 0
       && !isOpen(w.opens, want)
-      && looksAt(a.node, h.names[k]) {
+      && askBody(w, a).kinds.includes(h.names[k]) {
       const found: Met[] = []
       addMet(
         w,
         s.result,
-        { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false },
+        {
+          v: plain(want, ovOf(-1)),
+          made: -1,
+          inner: false,
+          told: false,
+          said: false,
+        },
         h.types[k],
         found,
       )
@@ -435,8 +488,15 @@ function takesBoth(ts: Types, p: i32, hole: i32): boolean {
 
 // An argument, or a part of one, that a type parameter stands for. For a part of a new list or record,
 // `made` is its type with the numbers written in it still open, else -1. `inner` says that it is what a list, a
-// map or a record holds, whose type can't change, and `told` that a function only takes or gives it.
-type Met = { v: Value, made: i32, inner: boolean, told: boolean }
+// map or a record holds, whose type can't change, and `told` that a function only takes or gives it. `said` says that
+// the call writes the whole argument out.
+type Met = {
+  v: Value,
+  made: i32,
+  inner: boolean,
+  told: boolean,
+  said: boolean,
+}
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
 function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
@@ -479,6 +539,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
             made: -1,
             inner: true,
             told: m.told,
+            said: m.said,
           },
           hole,
           met,
@@ -509,6 +570,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       made: m.made,
       inner: m.inner,
       told: m.told,
+      said: m.said,
     } }
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
     const whole = met.length == 0 && ms.includes(hole)
@@ -523,7 +585,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         addIn(
           w,
           x,
-          { v: plain(t, ovOf(-1)), made: -1, inner: m.inner, told: m.told },
+          {
+            v: plain(t, ovOf(-1)),
+            made: -1,
+            inner: m.inner,
+            told: m.told,
+            said: m.said,
+          },
           hole,
           met,
           under,
@@ -552,6 +620,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
           made: -1,
           inner: m.inner,
           told: m.told || own.kids[i] == VOID,
+          said: m.said,
         },
         hole,
         met,
@@ -565,7 +634,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       addIn(
         w,
         k,
-        { v: plain(own.kids[i], ovOf(-1)), made: -1, inner: true, told: m.told },
+        {
+          v: plain(own.kids[i], ovOf(-1)),
+          made: -1,
+          inner: true,
+          told: m.told,
+          said: m.said,
+        },
         hole,
         met,
         under,
@@ -584,6 +659,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         made: part,
         inner: named || part < 0 || same(w.ts, part, one.ty),
         told: m.told,
+        said: m.said,
       },
       hole,
       met,
@@ -602,6 +678,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
             made: part,
             inner: named || part < 0 || same(w.ts, part, t),
             told: m.told,
+            said: m.said,
           },
           hole,
           met,
@@ -632,7 +709,7 @@ function addWritten(
     addIn(
       w,
       n.kids[i],
-      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: true },
+      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: true, said: false },
       hole,
       met,
       open,
@@ -648,7 +725,7 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
   addMet(
     w,
     s.result,
-    { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false },
+    { v: plain(want, ovOf(-1)), made: -1, inner: false, told: false, said: false },
     hole,
     asked,
   )
@@ -721,6 +798,35 @@ function areKnown(w: Walk, t: i32): boolean {
     && membersOf(w.ts, ownOf(w.ts, t)).every((m) => isKnown(w.ts, m))
 }
 
+// Whether the argument at `node` is written out in the call: a literal, arithmetic on such numbers, or a list or a
+// record of those. Anything that reads a name isn't (T9.5a).
+function saysItself(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is NumLit
+    || n is StrLit
+    || n is BoolLit
+    || (n is Paren
+    || n is Unary
+    || n is BinExpr
+    || n is ArrayLit
+    || n is ObjLit
+    || n is FieldInit)
+    && nodeChildren(node).every(saysItself)
+}
+
+// The types of `listed` that `found` is each one of where the call writes all of it out: it takes the one that it
+// fits (T9.13). Else [].
+function fitsOf(w: Walk, found: Met[], listed: i32[]): i32[] {
+  return if found.length == 0 || found.some((m) => !m.said) { [] } else { listed.filter((t) => found.every((m) => canBe(w.ts, m.v, m.made, t))) }
+}
+
+// The bound of type parameter `k` of function `decl` as it is written.
+function boundName(decl: i32, k: i32): string {
+  const at = fnTpBoundOf(decl, k)
+  const b = if at < 0 { null } else { nodeAt(at) }
+  return if b is TypeRef { b.tyName } else { "" }
+}
+
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
 function isBounded(
   w: Walk,
@@ -736,15 +842,14 @@ function isBounded(
     const at = fnTpBoundOf(a.node, k)
     // One that is still open is asked once a use says what it is.
     if at < 0 || isOpen(w.opens, t) { continue }
-    const lacks = missingIn(w, own, a.node, t, annTsOf(at), node, false)
+    const listed = listedIn(own, a.node, k)
+    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.node, t, annTsOf(at), node, false) }
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
       return false
     }
     if lacks != null {
-      const b = nodeAt(at)
-      const bound = if b is TypeRef { b.tyName } else { "" }
-      fault(w, node, { q: "bound", on: t, bound, lacks })
+      fault(w, node, { q: "bound", on: t, bound: boundName(a.node, k), lacks })
       right = false
     }
   }
@@ -817,7 +922,13 @@ export function grantOf(
   const s = answerOf(w, w.i.home, d.fnName).sig
   const h = if s == null { null } else { s.holes }
   const at = fnTpBoundOf(w.i.decl, k)
-  if h == null || h.types[k] != t || at < 0 { return null }
+  if h == null
+    || h.types[k] != t
+    || at < 0
+    || listedIn(asideFor(w, answerOf(w, w.i.home, d.fnName)), w.i.decl, k).length
+      > 0 {
+    return null
+  }
   const parts: Granted[] = []
   addGranted(w, annTsOf(at), parts)
   for p in parts {
@@ -878,15 +989,17 @@ function addGranted(w: Walk, at: i32, out: Granted[]) {
 export function boundsText(w: Walk, a: Answer): string {
   const h = if a.sig == null { null } else { a.sig.holes }
   if h == null { return "" }
-  const own = newWalk(w.run, asideOf(a.home))
+  const own = newWalk(w.run, asideBy(w.i, a.home))
   for name, k in h.names { own.i.types[name] = h.types[k] }
   let s = ""
   for name, k in h.names {
     const at = fnTpBoundOf(a.node, k)
+    s = s + "<" + name
+    if at < 0 { continue }
+    const listed = listedIn(own, a.node, k)
     s = s
-      + "<"
-      + name
-      + (if at < 0 { "" } else { ":" + askText(own, a.node, annTsOf(at)) })
+      + ":"
+      + (if listed.length > 0 { listed.map((t) => typeText(own.ts, t)).joined("|") } else { askText(own, a.node, annTsOf(at)) })
   }
   return s
 }
@@ -919,7 +1032,7 @@ function askText(own: Walk, decl: i32, at: i32): string {
   if t == NEVER && tsKidN(at) == 1 {
     return tsTextAt(at) + ":" + askText(own, decl, tsKidAt(at, 0))
   }
-  return showType(own.ts, t)
+  return typeText(own.ts, t)
 }
 
 function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
@@ -1060,7 +1173,13 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
         addMet(
           w,
           p,
-          { v: plain(params[j], ovOf(-1)), made: -1, inner: false, told: false },
+          {
+            v: plain(params[j], ovOf(-1)),
+            made: -1,
+            inner: false,
+            told: false,
+            said: false,
+          },
           h.types[k],
           met,
         )
@@ -1072,7 +1191,7 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
 
 // The signature of `d`, a function inside another whose body `w` walks, with its type parameters open.
 function innerSignature(w: Walk, d: FuncDecl): Signature | null {
-  const own = newWalk(w.run, asideOf(w.m))
+  const own = newWalk(w.run, asideBy(w.i, w.m))
   for name, t in w.i.types { own.i.types[name] = t }
   return holedSignature(own, w.i.name, w.i.decl, d)
 }

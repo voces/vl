@@ -14,7 +14,7 @@ import { test } from "node:test";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { nativeRun } from "./support/nativeRun.ts";
 import { seedExports } from "./support/sharedInstance.ts";
-import { readStd, stageGraph } from "./support/stdGraph.ts";
+import { stageGraph, stageWithStd } from "./support/stdGraph.ts";
 import { assertEq, COMPILER, ROOT, SEED_SKIP } from "./support/vl.ts";
 import { NEW_CORE } from "./support/lsp.ts";
 
@@ -132,10 +132,7 @@ const diagsOf = (e: Exports): string => {
 };
 
 const compile = (e: Exports, src: string): Result => {
-  e.modReset();
-  if (/^import /m.test(src)) stageGraph(e, "entry.vl", src, readStd);
-  e.srcReset();
-  for (const ch of src) e.srcPush(ch.codePointAt(0)!);
+  stageWithStd(e, src);
   const rc = e.compileSrc();
   if (rc !== 0) return `rc ${rc}: ${diagsOf(e)}`;
   return Uint8Array.from({ length: e.rbyteLen() }, (_, i) => e.rbyteAt(i));

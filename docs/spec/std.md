@@ -103,7 +103,7 @@ the std module of the type does not ([expressions.md §E11.6](expressions.md#e11
 > Why: Only what cannot be written in VL is built in. The rest is ordinary code that anyone can read, review
 > and change.
 
-> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `indexOf`, `includes`, `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
+> Status: partial: lists keep built-in `map`, `filter`, `slice` and `get`, and strings built-in `cpAt`, `cpLen`, `isCharBoundary` and `charCodeAt`, with no import.
 
 ### <a id="std1-4"></a>**STD1.4** What `print` takes
 

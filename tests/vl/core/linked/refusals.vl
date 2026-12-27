@@ -121,7 +121,50 @@ it("refuses an empty block in another, and not an empty record", () => {
       ["if true {\n  {}\n}", text],
       ["function f() { {} }\nf()", text],
       ["function f() {}\nf()\nif true {}", ""],
-      ["function f() { return {} }\nf()", ""],
+    ],
+  )
+})
+
+it("refuses an empty record where no type says what it leaves out", () => {
+  const text = "`{}` has no record type here to complete — give its destination a record type whose fields admit `null`, or write its fields"
+  const c = "type C = { a: i32 | null }\n"
+  saysEach(
+    [
+      ["const o = {}\nprint(1)", text],
+      ["const l = [{}]\nprint(l.length)", text],
+      ["function f() { return {} }\nf()", text],
+      ["const h = () => ({})\nh()", text],
+      [c + "const o: C = {}\nconst l: C[] = [{}]\nprint(l[0] == o)", ""],
+      [c + "function f(x: C) { print(x.a == null) }\nf({})", ""],
+      [
+        c
+          + "const l: C[] = []\nprint((if l.length == 1 { l[0] } else { ({}) }).a == null)",
+        "",
+      ],
+    ],
+  )
+})
+
+it("takes names and type arguments only where what is called has them", () => {
+  const named = (name: string) => "`"
+    + name
+    + "` is built in, and its arguments have no names — give them in order"
+  const plain_ = (name: string) => "`" + name + "` is not generic, so it takes no type arguments — drop the `<…>`"
+  saysEach(
+    [
+      ["print(\"hello\".includes(s: \"e\"))", named("includes")],
+      ["print([1].slice(from: 0).length)", named("slice")],
+      ["print(value: 1)", named("print")],
+      ["print([1].slice<i32>(0).length)", plain_("slice")],
+      ["const f: (x: i32) => i32 = (x) => x\nprint(f<i32>(3))", plain_("f")],
+      [
+        "function pk<A, B>(a: A, _b: B): A { return a }\nfunction pj<B, A>(a: A, _b: B): A { return a }\nlet g = pk\nif [1].length == 1 { g = pj }\nprint(g<f64, string>(3, \"s\"))",
+        "this value may hold functions that declare different type parameters, so type arguments for it have no one order — drop the `<…>`",
+      ],
+      [
+        "function own(self: i32, by: i32): i32 { return self + by }\nprint(3.own(by: 2))",
+        "",
+      ],
     ],
   )
 })
@@ -160,6 +203,10 @@ it("refuses what comes back where a type says `never`", () => {
       ["const f: () => never = () => { return 5 }", "this function" + ends],
       ["function f(): never { return 5 }", "`f`" + ends],
       ["function f(): never { return }", "`f`" + ends],
+      [
+        "function v(): never { while true {} }\nfunction u(): never { return v() }\nprint(1)",
+        "",
+      ],
       ["const f: () => never = () => 5", "this function" + ends],
       [
         "const f: (n: i32) => never = (n) => {\n  if n > 1 { while true {} }\n}",
@@ -244,6 +291,28 @@ it("refuses a type that depends on itself through `typeof`", () => {
 })
 
 it(
+  "refuses a function that comes back handed where one that gives `never` is wanted",
+  () => {
+    const f = "function f(x: i32 | null, d: (m: string) => never): i32 { return x ?? d(\"a\") }\n"
+    const never_ = "function v(_m: string): never { while true {} }\n"
+    saysEach(
+      [
+        [
+          f + "print(f(5, (m) => 1))",
+          "this function is declared `never` but can return — end every path in a call that never returns, such as `panic(msg)` from \"std:panic\"",
+        ],
+        [
+          f
+            + "function one(m: string) { return 1 }\nconst o: { d: (m: string) => never } = { d: one }\nprint(f(1, o.d))",
+          "field `d`: expected (string) => never, got (string) => i32",
+        ],
+        [f + never_ + "print(f(5, v))\nprint(f(5, (m) => v(m)))", ""],
+      ],
+    )
+  },
+)
+
+it(
   "takes a function of the machine as a value, unless only a call can say its type or lane",
   () => {
     saysEach(
@@ -262,6 +331,10 @@ it(
           "wrong number of arguments: expected 1, got 0 — a call through a function value gives every argument, those with a default as well; to leave one out, call the function by its own name",
         ],
         ["const f: () => never = __trap__\nif __load_i32__(8) == 1 { f() }", ""],
+        [
+          "print(__load_i32__<i32>(8))",
+          "`__load_i32__` is not generic, so it takes no type arguments — drop the `<…>`",
+        ],
         [
           "const f = __extract_lane_i32x4__",
           "`__extract_lane_i32x4__` takes its lane index as a wasm immediate, a literal at the call, so it cannot be named as a value — call it directly",

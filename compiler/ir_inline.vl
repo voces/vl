@@ -30,6 +30,7 @@ import {
   RNumIntr,
   RPrimOp,
   RRawOp,
+  RStrOp,
   Rhs,
   SArmSite,
   SArmWrite,
@@ -50,6 +51,7 @@ import {
   SReturn,
   SSetField,
   STrap,
+  StrOp,
   irFnBuiltOnce,
   irNodeNew,
   irOpndRep,
@@ -160,8 +162,22 @@ function setFirst(f: IrFn): boolean {
   return true
 }
 
+// Whether string operation `op` is one helper call over its operands that only reads their
+// characters: it makes nothing, keeps no scratch local and reads no source node, so a copy of it at
+// another place does the same. `len`, `at`, `charcode`, `eq` and `slice` read an operand held as a
+// header, and `cpat`, `cpstep` and `charbound` keep one in a scratch local.
+function strOpReads(op: StrOp): boolean {
+  return match op {
+    "indexof" | "cplen" | "lt" | "gt" | "le" | "ge" => true
+    "len" | "at" | "charcode" | "eq" | "slice" => false
+    "cpat" | "cpstep" | "charbound" => false
+    "concat" | "site" | "acc" | "fromcp" | "fromcps" | "bytes" | "frombytes" => false
+  }
+}
+
 // Why right side `r` is outside the leaf whitelist, or "" for a numeric cast with no miss operand,
-// a widening, a primitive op, a numeric intrinsic (`sqrt`, `min`) or a memory access.
+// a widening, a primitive op, a numeric intrinsic (`sqrt`, `min`), a memory access or a helper's
+// read of its strings (`strOpReads`).
 function leafWhy(r: Rhs): string {
   if r is RNumCast {
     return if r.ncMiss is OVar && r.ncMiss.ov < 0 { "" } else { "a cast with a miss operand" }
@@ -169,7 +185,8 @@ function leafWhy(r: Rhs): string {
   if r is RDeliver && r.dvOp is DWiden
     || r is RPrimOp
     || r is RNumIntr
-    || r is RMemAccess {
+    || r is RMemAccess
+    || r is RStrOp && strOpReads(r.soOp) {
     return ""
   }
   return "a right side outside the leaf whitelist"

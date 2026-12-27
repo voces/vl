@@ -483,10 +483,10 @@ function returnsValue(body: Stmt[]): boolean {
 
 // The storage operations each receiver kind carries (E11.4); `length` is a property, not here.
 const BUILTIN_METHODS = {
-  list: new Set(["push", "pop", "clear", "slice", "map", "filter", "includes", "indexOf", "get"]),
+  list: new Set(["push", "pop", "clear", "slice", "map", "filter", "get"]),
   map: new Set(["set", "get", "has", "delete", "keys", "values"]),
   set: new Set(["add", "has", "delete"]),
-  string: new Set(["slice", "includes", "indexOf"]),
+  string: new Set(["slice"]),
 };
 // The first byte offset of `needle` in `s` at or after `from`, or -1.
 function byteIndexOf(s: string, needle: string, from: number): number {
@@ -3927,8 +3927,10 @@ export class Interp {
   // `toString(self: T)` with `self` its one parameter, declared beside type `tn`, or null.
   // Whether the std builtin `name` in scope declares a `self` class disjoint from list or string
   // receiver `recv`, read from the std module that defines it.
-  stdBiAside(name: string, recv: Val): boolean {
+  stdBiAside(bi: Bi, recv: Val): boolean {
+    const name = bi.name;
     for (const mod of ["std:str", "std:array"]) {
+      if (STD[mod]?.[name] !== bi.call) continue;
       const fs = this.stdModule(mod)?.fns.get(name)?.filter((f) => f.decl.params[0]?.name === "self");
       if (fs && fs.length) return !fs.some((f) => selfClassTakes(f.decl, recv));
     }
@@ -4712,8 +4714,10 @@ export class Interp {
       // E11.4 step 3: on a list or a string, a declared `self` class disjoint from the receiver's
       // steps aside to the home module, as an imported std builtin of that class does.
       const homeHead = Array.isArray(recv) || typeof recv === "string";
-      if (homeHead && selfFns.length && !selfFns.some((f) => selfClassTakes(f.decl, recv))) selfFns = [];
-      const biAside = homeHead && box && box.v instanceof Bi && !selfFns.length && this.stdBiAside(box.v.name, recv);
+      // `fits` reads a class that an alias names.
+      const p0Fits = (f: Fn) => !!f.decl.params[0].ty && this.fits(recv, f.decl.params[0].ty, f.env);
+      if (homeHead && selfFns.length && !selfFns.some((f) => selfClassTakes(f.decl, recv) || p0Fits(f))) selfFns = [];
+      const biAside = homeHead && box && box.v instanceof Bi && !selfFns.length && this.stdBiAside(box.v, recv);
       if (
         !biAside && selfFns.length && box && box.v instanceof Bi && STD_METHOD.has(box.v.name) &&
         !selfFns.some((f) => f.decl.tparams.length > 0 || !f.decl.params[0].ty || this.fits(recv, f.decl.params[0].ty, f.env))
@@ -4885,8 +4889,6 @@ export class Interp {
           }
           return r;
         }
-        case "includes": return o.some((x) => equal(x, a[0]));
-        case "indexOf": return o.findIndex((x) => equal(x, a[0]));
         // B6: the checked accessor is `T | null`: the element in range, else null, never a trap.
         case "get": { const i = this.asI32(a[0], "get index"); return i >= 0 && i < o.length ? num(o[i]) : null; }
       }
@@ -4934,10 +4936,8 @@ export class Interp {
           // (T1.7) but has no exact value here, where a string is text.
           try { return utf8d.decode(b.slice(s, t)); } catch { throw new Unsupported("spec gap: slice inside a code point"); }
         }
-        case "includes": return o.includes(a[0] as string);
         // The string built-ins (std.md STD1 status note; builtin-methods-to-std.md's table): byte
         // offsets throughout, as `s[i]` reads a byte.
-        case "indexOf": return byteIndexOf(o, a[0] as string, 0);
         case "bytes": { const r: Val[] = [...bytes(o)]; builtAt.set(r, { t: { k: "list", el: { k: "name", name: "u8", args: [] } }, env: new Env(null) }); return r; }
         case "charCodeAt": {
           const b = bytes(o), i = this.asI32(a[0], "index");

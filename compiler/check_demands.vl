@@ -83,7 +83,12 @@ import {
 } from "./check_at_call"
 import { rowParamIsSlot } from "./check_row_param"
 import { identityCstrOffender, identityCstrRefusal } from "./check_identity"
-import { cwDeclAssigned, cwIxCovers, cwIxParent } from "./check_write_scan"
+import {
+  cwDeclAssigned,
+  cwIxCovers,
+  cwIxParent,
+  fnDeclParamsOf,
+} from "./check_write_scan"
 import { cbaParamRepTransparent } from "./check_bind_adopt"
 import { declTyOf, npInvBy, npKeys, npPlace, npTys } from "./check_nar_store"
 import {
@@ -99,6 +104,7 @@ import {
   LetDecl,
   MC_RUNG_BUILTIN,
   MC_RUNG_FIELD,
+  MC_RUNG_HOME,
   MatchExpr,
   Member,
   NullLit,
@@ -168,7 +174,6 @@ import {
   tsTextAt,
   tsToName,
   ufcsExportedScopeIn,
-  ufcsHomeAt,
   ufcsImpList,
   ufcsSiteRoot,
   unwrapParen,
@@ -193,12 +198,7 @@ import {
   bareBraceRecordOf,
   bareBraceRequiredMsg,
 } from "./check_bare_brace"
-import {
-  builtinArityFits,
-  builtinKindOf,
-  builtinSigOf,
-  memberRungOnTy,
-} from "./check_builtin_methods"
+import { builtinSigOf, memberRungOnTy } from "./check_builtin_methods"
 import {
   opSiteBank,
   ufcsMissSpecsAt,
@@ -337,9 +337,9 @@ import {
   tpMemberFloorMsg,
 } from "./check_fit_rules"
 import {
+  hasHomeHead,
   homeFreeFnNote,
   homeModuleFor,
-  homeModuleOf,
   homeSpecOfHead,
 } from "./check_getter_effects"
 import { getterNarrowNote } from "./check_getter_walk"
@@ -499,6 +499,7 @@ import {
   ovParamHead,
   ovRecvHeads,
   ovRefuseMsg,
+  ovSelfCount,
   paramIndexOfName,
   paramsAfterFirst,
   tplHomeOf,
@@ -511,6 +512,7 @@ import {
   ufcsNotMethodMsg,
   ufcsRecvExpr,
   ufcsRegistryHas,
+  ufcsScopeStepsAside,
   ufcsSiteDecl,
 } from "./check_overload"
 import { placeAt, placeIsPath } from "./check_place_ids"
@@ -539,7 +541,9 @@ import {
   substCtxLeave,
   substCtxNest,
   substCtxNow,
+  substCtxSelf,
   substNestMode,
+  topFnOwnerOf,
   tpDemandTy,
   tyIsForeignGenericSig,
   tyIsHoleGenericSig,
@@ -665,7 +669,6 @@ import { cexFitsSigned, cexOk, cexPatFits, cexWrapSigned } from "./const_exact"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
-  HOME_SPECS,
   stdRecvLoad,
   stdRecvMax,
   stdRecvMin,
@@ -682,6 +685,7 @@ import {
   identFromDecl,
   identSet,
   memberDeclOf,
+  memberIsTypeBound,
   methodFnOfDecl,
   siteDeclRecord,
 } from "./symbols"
@@ -2973,7 +2977,8 @@ export function ufcsRule(
     }
     if !tyHasHole(ur) {
       // The member-call order at the pinned receiver: a field, or a built-in method no
-      // `self`-function the call reaches admits, takes the call and must fit the body's use.
+      // `self`-function the call reaches admits, or the home module's past what the scope names,
+      // takes the call and must fit the body's use.
       const uRung = memberRungAt(row.site, ur, row.s)
       if uRung != 0 {
         memberPinFitsAt(
@@ -3053,6 +3058,54 @@ export function ufcsRule(
   return 0
 }
 
+// Whether nothing that the scope names `prop` at member call `site` can take a receiver of
+// `recvTy`, though the scope names something: a binding or a function without `self`, or
+// `self`-functions declared for other kinds (E11.6). The call is its home module's then.
+function scopeStepsAside(site: i32, prop: string, recvTy: i32): boolean {
+  const row = ovSiteSetOf(ufcsSiteRoot(site))
+  if row >= 0 && ovSelfCount(row) > 1 {
+    for c in ovSetRows()[row].cands {
+      const d = fnDeclIx[c] ?? -1
+      if declFirstParamIsSelf(c)
+        && !ufcsScopeStepsAside(d, declTyOf(d), recvTy) {
+        return false
+      }
+    }
+    return true
+  }
+  const d = memberDeclOf(site)
+  if d < 0 || memberIsTypeBound(site, prop) { return false }
+  if methodFnOfDecl(d) < 0 { return hasHomeHead(recvTy) }
+  return ufcsScopeStepsAside(d, declTyOf(d), recvTy)
+}
+
+// The result of the home module's `prop` for `recv` at a call of `argc` arguments, its parameters
+// after `self` pushed on `params`; -1 for an arity it does not take.
+function homeSigOf(recv: i32, prop: string, argc: i32, params: i32[]): i32 {
+  const name = typeBoundSelfFnOf(recv, prop)
+  const d = fnDeclIx[name] ?? -1
+  const ft = tyAt(declTyOf(d))
+  if !(ft is TyFunc) { return -1 }
+  if argc + 1 > ft.fnParamTypes.length
+    || argc + 1 < fnRequiredArity(fnDeclParamsOf(name)) {
+    return -1
+  }
+  const pN: string[] = []
+  const pT: i32[] = []
+  bindGenWalk(ft.fnParamTypes[0], recv, pN, pT)
+  // The bindings are the home function's, not the body's own of the same names.
+  const own = substCtxSelf(substCtxNow(), topFnOwnerOf(d))
+  const was = substCtxEnter(own)
+  let i = 1
+  while i < ft.fnParamTypes.length {
+    params.push(substTyDeep(ft.fnParamTypes[i], pN, pT))
+    i = i + 1
+  }
+  const ret = substTyDeep(ft.fnRet, pN, pT)
+  substCtxLeave(was, own)
+  return ret
+}
+
 // At a pin where the receiver's built-in method or field `prop` (`rung`) takes member call
 // `callIx` over the `self`-function the generic body is typed against, the call must fit
 // that member as the body used it: its arguments, and its value unless the body discarded a
@@ -3076,6 +3129,9 @@ function memberPinFitsAt(
     let res = -1
     if rung == MC_RUNG_BUILTIN {
       res = builtinSigOf(recv, prop, c.callArgs.length, params)
+    } else if rung == MC_RUNG_HOME {
+      what = "own std method"
+      res = homeSigOf(recv, prop, c.callArgs.length, params)
     } else {
       res = fieldSigOf(recv, prop, c.callArgs.length, params)
     }
@@ -3106,7 +3162,7 @@ function memberPinFitsAt(
       const used = substTyDeep(nodeTyIxOf(callIx), bNames, bTys)
       if (
         why == ""
-        && rung == MC_RUNG_BUILTIN
+        && rung != MC_RUNG_FIELD
         && used >= 0
         && used != TY_VOID
         && !tyHasHole(used)
@@ -4290,12 +4346,22 @@ function stdRecvLeafExact(sp: string, ty: i32): boolean {
   return lt >= 0 && assignable(lt, ty)
 }
 
-// The member-call order on a receiver of `recvTy` at member call `site` (spec E11.6): its field
-// `name` (`MC_RUNG_FIELD`), then 0 when a `self`-function the call reaches admits the receiver,
-// then its built-in method (`MC_RUNG_BUILTIN`). The checker, each instance's pin and the
-// emitter's per-instance rewrite read this one answer, so they cannot take different rungs.
+// The member-call order (spec E11.6) at member call `site` on a receiver of `recvTy`: its field
+// `name` (`MC_RUNG_FIELD`), 0 when a `self`-function the call reaches admits it, its built-in
+// method (`MC_RUNG_BUILTIN`), or its home module's function past what the scope names
+// (`MC_RUNG_HOME`). The checker, each pin and the emitter's per-instance rewrite read this answer.
 export function memberRungAt(site: i32, recvTy: i32, name: string): i32 {
   const r = memberRungOnTy(recvTy, name)
+  if r == 0 {
+    if !scopeStepsAside(site, name, recvTy) { return 0 }
+    const home = typeBoundSelfFnOf(recvTy, name)
+    if home == "" { return 0 }
+    // The callee goes with the rung: the emitter reads it at this receiver (`ovInstPickAt`).
+    if !tyHasHole(recvTy) && !tyHasTyVar(recvTy) {
+      ovInstNote(site, recvTy, home, fnDeclIx[home] ?? -1)
+    }
+    return MC_RUNG_HOME
+  }
   if r != MC_RUNG_BUILTIN { return r }
   const key = i32ToStr(ufcsSiteRoot(site)) + ":" + i32ToStr(recvTy)
   const banked = rungAtBank[key] ?? -1
@@ -4355,7 +4421,7 @@ function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
     const ps: i32[] = []
     return builtinSigOf(recv, prop, argc, ps)
   }
-  if rung != 0 { return -1 }
+  if rung != 0 && rung != MC_RUNG_HOME { return -1 }
   let ret = -1
   for d in selfFnDeclsAt(c, prop, strLitRecvTy(recv), false) {
     if !selfFnResultWritten(d) { return -1 }
@@ -4374,21 +4440,6 @@ function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
   return ret
 }
 
-// The home module member call `site` of `prop` looks in, as `homeModuleFor`, or -1 where the
-// receiver's built-in method takes the call as written: that one goes before std's (E11.6).
-function homeModuleAt(site: i32, recvTy: i32, prop: string): i32 {
-  const c = if site < 0 { null } else { nodeAt(site) }
-  if recvTy >= 0 && c is Call && !hasNamedArgs(c.callArgNames) {
-    const kind = builtinKindOf(tyAt(strLitRecvTy(recvTy)))
-    if kind >= 0 && builtinArityFits(kind, prop, c.callArgs.length) {
-      const own = homeModuleOf(recvTy)
-      const std = ufcsHomeAt(strListIndexOf(HOME_SPECS, homeSpecOfHead(recvTy)))
-      if own == std || ufcsExportedScopeIn(own, prop) == "" { return -1 }
-    }
-  }
-  return homeModuleFor(recvTy, prop)
-}
-
 // Whether member call `site` reaches any `self`-function named `prop`, admitting `recvTy` or
 // not: the candidates `selfFnDeclsAt` asks, before its admission test.
 function selfFnReachedAt(site: i32, prop: string, recvTy: i32): boolean {
@@ -4398,7 +4449,7 @@ function selfFnReachedAt(site: i32, prop: string, recvTy: i32): boolean {
     || memberDeclOf(root) >= 0 {
     return true
   }
-  const hm = homeModuleAt(site, recvTy, prop)
+  const hm = homeModuleFor(recvTy, prop)
   return hm >= 0 && typeBoundNameIn(hm, prop, recvTy) != ""
 }
 
@@ -4455,7 +4506,7 @@ function selfFnDeclsOf(
     if !i32ListHas(out, d) { out.push(d) }
     if first { return out }
   }
-  const hm = homeModuleAt(site, recvTy, prop)
+  const hm = homeModuleFor(recvTy, prop)
   if hm < 0 { return out }
   const tb = typeBoundNameIn(hm, prop, recvTy)
   const td = if tb == "" { -1 } else { fnDeclIx[tb] ?? -1 }

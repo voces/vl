@@ -42,7 +42,7 @@ import {
   stmt,
 } from "./code"
 import { fieldAt, newRecord, recordNode } from "./records"
-import { givesParts, isFinished } from "./building"
+import { givesParts, halfBuilt, isFinished } from "./building"
 import { freeNames } from "./free_names"
 import { holdsFunc, knownAs } from "./fits"
 import { heldAt } from "./types"
@@ -58,9 +58,23 @@ export function mayBuild(w: Walk, b: Binding) {
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   const given: Given[] = []
   givenIn(root, b.name, given)
-  if given.length == 0
-    || membersOf(w.ts, b.ty).length != 1
-    || isNew(w.ts, knownAs(w.ts, b.ty)) {
+  if given.length == 0 { return }
+  if b.ty == UNKNOWN {
+    // Which fields it has only a call says, but not whether `finish` took it.
+    b.parts = {
+      names: [],
+      fields: [],
+      made: local(w.b, BOOL),
+      has: [],
+      loops: w.loops.length,
+      begun: false,
+      uses: [],
+      early: [],
+      given: false,
+    }
+    return
+  }
+  if membersOf(w.ts, b.ty).length != 1 || isNew(w.ts, knownAs(w.ts, b.ty)) {
     return
   }
   const r = recordNode(w, b.ty)
@@ -177,6 +191,10 @@ export function readPart(
 ): Value {
   const p = b.parts
   if p == null || isFinished(w, b, of) { return noValue() }
+  if b.ty == UNKNOWN {
+    halfBuilt(w, b, of, false)
+    return noValue()
+  }
   const k = p.names.indexOf(name)
   if k < 0 {
     fault(w, node, { q: "member", on: b.ty, name: name })
@@ -213,7 +231,7 @@ export function partGiven(
   node: i32,
 ): Binding | null {
   const p = b.parts
-  if p == null || isFinished(w, b, of) { return null }
+  if p == null || isFinished(w, b, of) || b.ty == UNKNOWN { return null }
   onlyHere(w, b)
   givesParts(w, b)
   if refusesFunctions(w, b) { return null }
@@ -334,7 +352,12 @@ export function finished(w: Walk, n: ShapeForm, node: i32): Value {
   const b = if at is Ident { bindingOf(w, at.identName) } else { null }
   const p = if b == null { null } else { b.parts }
   // A type parameter in a function that nothing calls may be a record.
-  if b != null && b.ty == UNKNOWN { return goneBy([UNKNOWN]) }
+  if b != null && b.ty == UNKNOWN {
+    if p != null && !isFinished(w, b, node) {
+      w.unset = w.unset.concat([p.made])
+    }
+    return goneBy([UNKNOWN])
+  }
   if b == null || p == null || b.ahead {
     fault(w, node, { q: "not building", name: n.shName })
     return noValue()

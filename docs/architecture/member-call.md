@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** A member call `x.f(…)` has one callee per site and receiver type: a field, a
-`self`-function, or a built-in method, in the order of [expressions.md §E11.6](../spec/expressions.md#e11-6).
+`self`-function, a built-in method or the home module's function, in the order of [expressions.md §E11.6](../spec/expressions.md#e11-6).
 The checker decides it once; every later reader of that site, at that receiver type, reads the
 checker's answer and never re-derives it from the spelling `f`.
 
@@ -15,8 +15,9 @@ checker's answer and never re-derives it from the spelling `f`.
 returns `MC_RUNG_FIELD` when the receiver's type has a field `name`, 0 when a `self`-function the
 site reaches admits the receiver, else `MC_RUNG_BUILTIN` when the type has a built-in method of
 that name. No type has both a field and a built-in method (`memberRungOnTy` answers those two from
-the type alone), so the only decision it adds is between a `self`-function and a built-in. Its 0 means a
-`self`-function only where a built-in rung exists; at a receiver with no built-in rung (a union of
+the type alone), so it adds two decisions: between a `self`-function and a built-in, and, where the type
+has neither field nor built-in, whether what the scope names can take the receiver (0) or its module's
+function does (`MC_RUNG_HOME`). Its 0 means a `self`-function only where a built-in rung exists; at a receiver with no built-in rung (a union of
 maps) a reader that must tell the two apart asks `selfFnAdmitsAt` itself. A union of maps' `get`,
 `has`, `keys` and `values` stand at rung 3, read member by member at the type `lmCallRetTy` gives.
 The checker (`lmCallAt`) and a hole's pin (`memberCallRetAt`) read all four, the instance's
@@ -33,10 +34,15 @@ recorded for the spelling (`memberDeclOf`), and the receiver type's home module
 The class is the receiver-overloading machinery's, never assignability or the body's demands, so
 an edit to a body never moves a call. The declared type is read from `declTyOf`, or, once the
 checker's scopes have closed, from `selfDeclTy`, banked when the declaration is checked. Step 3
-(a std home module) is asked only for a call the built-in does not take as written.
+(a std home module) is asked last, and `memberRungAt` answers `MC_RUNG_HOME` where it takes a call past
+what the scope names ([home-methods](home-methods.md)).
 
 **The checker's answer is the bank.** `memberRungAt` records each (site root, receiver type) answer
-in `rungAtBank` the first time it is asked, and answers every later ask from it. The checker asks
+with a built-in rung in `rungAtBank` the first time it is asked, and answers every later ask from it;
+`MC_RUNG_HOME` is computed from declared types at each ask. With it,
+`memberRungAt` records the home function as the site's pick at that receiver type (`ovInstNote`).
+`monoPinMemberCall` asks at the pinned type, or at the elaboration's type when no pin names the
+receiver, and reads the callee by `ovInstPickAt` at that same type, never from the scope's binding. The checker asks
 first: at a concrete receiver in `checkMemberCallNode`, and at each pin of a generic body in
 `ufcsRule`. The emitter's per-instance rewrite and IR build ask after the checker's scopes have
 closed, so they take the checker's rung instead of recomputing one they could no longer compute.
@@ -81,8 +87,8 @@ the intrinsic `-2`), and the emitter through `memberCallTakesBuiltin(callIx, fnI
 - **Gated sites** (each asks `memberCallTakesBuiltin` before lowering a spelling as its built-in,
   so the predicate is the one place an emit-side reader learns the rung):
   `compiler/ir_build.vl:methodRhs`, `compiler/ir_build.vl:listTakeOf` (`pop` and `get`),
-  `compiler/ir_build.vl:stmtNode` (the statement-position `clear` and map-store arms), `compiler/emit_classify.vl:exprIsStrMethod`,
-  `compiler/emit_classify.vl:callIsArrSlice` and `compiler/emit_fn_scans.vl:exprIsStrIndexOf`.
+  `compiler/ir_build.vl:stmtNode` (the statement-position `clear` and map-store arms), `compiler/emit_classify.vl:exprIsStrMethod`
+  and `compiler/emit_classify.vl:callIsArrSlice`.
 
 ## Entry points
 
@@ -119,7 +125,9 @@ Partial. The order is decided once and banked, and the readers above follow it; 
 keyed on a member's spelling do not ask the rung. `memberCalleeFn` still decides two parts itself: a
 built-in by the receiver's type (`builtinMethodOn`), until every call it is asked of has a banked
 rung, and the binder's declaration for a call with none, until a body is checked before its effects
-are summarised. `drwWalkMemberCall` also reads the receiver's type for a field, until every call it
+are summarised. So a generic body's call is charged with the scope function's writes and not with
+those of an instance's own method: after `f(xs)` whose body calls `x.reverse()`, a narrowing of `xs[0]`
+is wrongly kept. The new core has no such gap. `drwWalkMemberCall` also reads the receiver's type for a field, until every call it
 is asked of has a banked rung. `guardCallPlace` reads an open receiver's call by its name, as the
 last guard registered under the name the call's module binds, until each instance answers for its own call.
 The open defects are the known cases that name this mechanism:

@@ -2,7 +2,7 @@
 
 [Architecture](README.md) › `home-methods`
 
-**Status:** built
+**Status:** partial
 
 **Spec:** [M5.3](../spec/modules.md#m5-3) (no prelude), [M5.4](../spec/modules.md#m5-4),
 [E11.4](../spec/expressions.md#e11-4) step 3 and [E11.6](../spec/expressions.md#e11-6) (the
@@ -29,8 +29,7 @@ program it checks.
   the home modules are one list, `HOME_SPECS`, which `scripts/gen-std.vl` writes into
   `compiler/std_receivers.vl` and every reader indexes. `homeModuleFor(recv, name)`
   answers the named type's module when it exports `name`, else the head's home module. Every reader
-  that has the method's name asks `homeModuleFor`; the rung tests of `check_demands.vl` ask it through
-  `homeModuleAt`, which has the call.
+  that has the method's name asks `homeModuleFor`.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`) adds an
   injected edge to the `HOME_SPECS` module whose bit `check_builtin_names.vl:homeMaskOf` sets when a module spells a `.f(` whose `f` is a list or
   string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
@@ -63,14 +62,18 @@ program it checks.
 ## What changes for a program
 
 - **Shadowing.** The home rung is the last (E11.6: field, names in scope or a named type's module,
-  built-in method, home module). A home-module function never shadows a built-in method. A name both
-  have is the built-in's in a call whose arguments the built-in takes, and the home module's in any
-  other (`compiler/check_demands.vl:homeModuleAt`).
-- **A user function of the same name.** A `self`-function in scope keeps the call when its declared
-  `self` class overlaps the receiver's; one of a disjoint class steps aside (E11.4 step 3). A
-  function in scope whose first parameter is not `self` keeps its refusal ("'sorted' is not a
-  method — its first parameter is named `xs`"), rather than letting the call reach std past the
-  user's own function: the refusal names the fix, and keeping it leaves the door open.
+  built-in method, home module). `std:array` and `std:str` export no name that a built-in method of
+  their type has (`scripts/gen-std.vl:refuseHidden` refuses one), and numbers have no built-in
+  methods.
+- **A name in scope.** Only a `self`-function whose declared `self` can take the receiver's kind
+  keeps the call. Past anything else the scope names (a function for another kind, a set of them, a
+  function without `self`, a parameter, a constant) the home module takes it. One test says so,
+  `compiler/check_demands.vl:scopeStepsAside`, and `memberRungAt` answers `MC_RUNG_HOME`, which the
+  call itself, each instance of a generic body and the emitter read. A name with no home method keeps
+  its refusal ("'size' is not a method — its first parameter is named `xs`").
+- **A `new` type over a string or a list.** It is a kind of its own (E11.6), and `self: string` does
+  not accept it, so `n.indexOf(x)` on a `new string` is refused as `n.trim()` is. It keeps the
+  built-in methods of its base.
 - **`join` on a `string[]`.** Its home module is `std:array`, but `join` lives in `std:str`;
   `std:array` re-exports it (E11.4 counts re-exports; one declaration, so not an M5.1 clash). It is
   the only `std:str` export with a list `self`.
@@ -78,13 +81,12 @@ program it checks.
 
 ## Costs
 
-- A program that calls only a string's built-in `indexOf`: the gate arms and the host fetches
-  `std:array` (9.6M fuel at `vl check`, about 2M without the call); the output is the same bytes.
+- `indexOf` and `includes` are both a list's and a string's, so a call of either brings in
+  `std:array` and `std:str`: `vl check` of `print("banana".indexOf("n"))` takes 13.3M fuel, and
+  `print("banana")` 1.7M.
 - A program that uses a home method checks once, for less than the same program with the import
   written costs (`tests/vl/check_cost.test.vl`), when the guess is right. A wrong guess costs both
-  compiles, and the one with the edges is the larger for a small program. It is wrong for a call
-  whose name is a built-in method's too (`.indexOf`, `.includes`) on a list the tokens do not show to
-  be one, for a home call beside a function or field of its name, and for another module's method
+  compiles, and the one with the edges is the larger for a small program. It is wrong for a home call beside a function or field of its name, and for another module's method
   or a value held under a std name.
 - A number's home (`std:math`): seed +216 bytes, self-compile +0.035% fuel. `x.sqrt()` with no
   import costs what `sqrt(x)` with its import costs (117.9M against 116.9M fuel at `vl check`).
@@ -99,9 +101,21 @@ program it checks.
   parameter's receiver reaches the home rung, the first instance would decide for every instance.
   Today a `T` receiver takes a member demand instead and never reaches it. The step that removes
   the write is a lowering that mints the call per instance.
-- A home method through `?.` (`s?.trim()`, `m?.sqrt()`) is refused for want of an import, on
-  every home head: the optional call does not reach the home rung. It closes when `?.` lowers to
-  a guarded member call, which then goes through the same rung.
+- A number's home method through `?.` (`m?.sqrt()`) is refused: the rewrite above takes a plain member
+  callee only. A list's or a string's (`s?.trim()`) reaches the home rung where the receiver's type
+  is written. On a receiver whose type is a type parameter or is inferred, it is refused, or, beside a
+  `self`-function for another kind and at a receiver that can't be null, fails to build. Both go when
+  `?.` lowers to a guarded member call.
+- Beside a `self`-function for another kind, a generic body's call on a record field, an element, a
+  loop variable or a closure's parameter is refused ("cannot pick it per instance").
+- A `self`-function for an inline record (`self: { x: i32 }`) keeps a string's or a list's call and is
+  refused: `ovParamHead` reads an undeclared shape as any kind.
+- A constant, a function without `self` or a set of `self`-functions for other kinds that shares a
+  number method's name (`const max`) keeps `x.max(y)` refused, and a generic body's number instance is
+  not picked past a `self`-function for another kind: `homeIntrinsicOf` is asked only where the scope names nothing or a
+  `self`-function for another kind.
+- At a value of a named type, a constant or a function without `self` in scope still keeps the call from
+  the type's own module (`scopeStepsAside` lets it by for a list and a string only).
 - The host fetches and lexes `std:str` and `std:bytes` with `std:array`, also where the program
   spells no method they declare.
 - `compiler/check_overload.vl:homeStepsAside` repeats the nominal class-disjointness test of

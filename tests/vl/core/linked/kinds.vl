@@ -1,5 +1,6 @@
 // Type matches and type tests in the core (`compiler/core/kinds.vl`, `kind_forms.vl`), T9.11.
 
+import { endsWith } from "std:str"
 import { expect, it } from "std:test"
 import { prints, wrong } from "../../support/core_programs"
 
@@ -162,4 +163,205 @@ it("walks a function that nothing calls until it looks at its type", () => {
   ]
   expect(wrong(src.join("\n"))).toEqual("`n`: expected i32, got \"s\"")
   expect(wrong(src.slice(0, 6).join("\n"))).toEqual("")
+})
+
+it(
+  "finds nothing wrong with a value that may be of any type, where nothing calls the function",
+  () => {
+    const bodies = [
+      ["T | null", "if u == null { return \"\" }", "u + u"],
+      ["T | null", "if u != null { print(u) }", "u ?? x"],
+      ["Opt<T>", "if u is null { return \"\" }", "u.f(1)"],
+      ["T | null", "print(u?.a ?? 1)", "u!"],
+      ["{ v: Opt<T> }", "if u.v == null { return \"\" }", "u.v"],
+      ["T | i32", "print(-u)", "u + 1"],
+      [
+        "T | boolean", "if !u { print(1) }",
+        "if u && u { \"a\" } else { \"b\" }",
+      ],
+      ["T | i32[]", "for k in u { print(k) }", "u[0]"],
+      ["T | { a: i32 }", "u.a = 1", "u.a"],
+    ]
+    for b in bodies {
+      const src = "type Opt<T> = T | null\nfunction show<T>(x: T): string {\n  if T is i32 { return \"\" } else {\n    const u: "
+        + b[0]
+        + (if b[0].startsWith("{") { " = { v: x }\n    " } else { " = x\n    " })
+        + b[1]
+        + "\n    return \"\" + ("
+        + b[2]
+        + ")\n  }\n}\nprint(1)"
+      expect(wrong(src)).toEqual("")
+    }
+  },
+)
+
+it(
+  "takes one type of a bound that lists them, and walks the body at each",
+  () => {
+    expect(
+      prints(
+        "kinds-listed",
+        [
+          "type A = { x: i32 }",
+          "type B = { y: string }",
+          "type N = i32 | f64",
+          "function sum<T: i32 | f64>(xs: T[]): T {",
+          "  return match T {",
+          "    i32 => {",
+          "      let s = 0",
+          "      for x in xs { s = s + x }",
+          "      s",
+          "    }",
+          "    f64 => {",
+          "      let s = 0.0",
+          "      for x in xs { s = s + x }",
+          "      s",
+          "    }",
+          "  }",
+          "}",
+          "function id<T: N>(x: T): T { return x }",
+          "function long<T: i32 | string>(x: T): i32 { return if x is i32 { x } else { x.length } }",
+          "function up<T: i32 | string>(x: T): i32 { return long(x) }",
+          "function any<T>(x: T): i32 { return long(x) }",
+          "function word<T: \"a\" | \"b\" | i32>(x: T): T { return x }",
+          "function wide<T: i64 | string>(x: T): T { return x }",
+          "function side<T: A | B>(v: T): string { return match T { A => \"x\" + \"!\", B => v.y } }",
+          "function plus<T: N, U: { a: i32 }, V>(x: T, y: U, z: V): T { return x + y.a }",
+          "print(sum([1, 2, 3]))",
+          "print(sum([0.5, 0.25]))",
+          "print(id(1))",
+          "print(id(1.5))",
+          "print(id<f64>(1) / 2)",
+          "print(up(\"abc\") + up(4) + any(\"ab\"))",
+          "print(word(\"a\"))",
+          "print(word(7))",
+          "print(wide(9000000000))",
+          "const b: B = { y: \"s\" }",
+          "print(side(b) + side({ x: 1 }))",
+          "print(plus(1.5, { a: 1 }, \"z\"))",
+        ],
+      ),
+    ).toEqual(
+      "6 0.75 1 1.5 0.5 9 a 7 9000000000 sx! 2.5",
+    )
+    const forms = [
+      [
+        "i32 | f64 does not satisfy `i32|f64`: the bound accepts one of its types at a time, and this may be any of them: test which one it is with `is`",
+        "function id<T: i32 | f64>(x: T): T { return x }\nconst v: i32 | f64 = 1\nprint(id(v))",
+      ],
+      [
+        "i32 does not satisfy `i64|f64`: the bound accepts exactly the types that it lists, and converts nothing",
+        "function id<T: i64 | f64>(x: T): T { return x }\nconst v: i32 = 1\nprint(id(v))",
+      ],
+      [
+        "M does not satisfy `f64|i32`: the bound accepts exactly the types that it lists, and converts nothing",
+        "type M = new f64\nfunction id<T: f64 | i32>(x: T): T { return x }\nprint(id(1.5 as M) as f64)",
+      ],
+      [
+        "{x: i32, y: i32} does not satisfy `A|i32`: the bound accepts exactly the types that it lists, and converts nothing",
+        "type A = { x: i32 }\nfunction id<T: A | i32>(x: T): i32 { return 1 }\nconst r = { x: 1, y: 2 }\nprint(id(r))",
+      ],
+      [
+        "i32 does not satisfy `i64|i32`: it fits `i64` and `i32`: write the type in the call, `<…>(…)`",
+        "function id<T: i64 | i32>(x: T): T { return x }\nprint(id(1))",
+      ],
+      [
+        "string does not satisfy `string|\"a\"`: it fits `string` and `\"a\"`: write the type in the call, `<…>(…)`",
+        "function id<T: string | \"a\">(x: T): i32 { return 1 }\nprint(id(\"a\"))",
+      ],
+      [
+        "non-exhaustive match — missing f64 (add the arm or a `_`)",
+        "function half<T: i32 | f64>(x: T): T { return match T { i32 => x / 2 } }",
+      ],
+      [
+        "a choice by `T` can't refuse a type that its bound accepts: leave the type out of the bound",
+        "function inv<T: i32 | f64>(x: T): T { return match T { f64 => 1.0 / x, i32 => refuse \"no\" } }",
+      ],
+      [
+        "operator '+' is not defined for string and i32 — write the number as a string, `\"\\{…}\"`",
+        "function bad<T: i32 | string, U>(x: T, y: U): i32 { return x + 1 }\nprint(bad(1, 2))",
+      ],
+      [
+        "i32 does not satisfy `i64|f64`: the bound accepts exactly the types that it lists, and converts nothing",
+        "function id<T: i64 | f64>(x: T): T { return x }\nconst v = 1\nprint(id(v))",
+      ],
+      [
+        "N does not satisfy `M`: the bound accepts one of its types at a time, and this may be any of them: test which one it is with `is`",
+        "type N = i32 | f64\ntype M = N\nfunction id<T: M>(x: T): T { return x }\nconst l: N[] = [1]\nprint(id(l[0]))",
+      ],
+      [
+        "i32 | f64 does not satisfy `Id<Id<i32|f64>>`: the bound accepts one of its types at a time, and this may be any of them: test which one it is with `is`",
+        "type Id<X> = X\nfunction g<T: Id<Id<i32 | f64> > >(x: T): T { return x }\nconst v: (i32 | f64)[] = [1]\nprint(g(v[0]))",
+      ],
+      [
+        "the bound of `U` lists the types that it accepts, and a type parameter is none",
+        "type Opt<X> = X | null\nfunction k<T, U: Opt<T> >(x: T, y: U): i32 { return 1 }",
+      ],
+      [
+        "(string) => i32 does not satisfy `((i32)=>i32)|string`: the bound accepts exactly the types that it lists, and converts nothing",
+        "function f<T: ((x: i32) => i32) | string>(v: T): i32 { return 1 }\nprint(f((x: string): i32 => 1))",
+      ],
+      [
+        "the bound of `U` lists the types that it accepts, and a type parameter is none",
+        "function k<T, U: T | i32>(x: T, y: U): i32 { return 1 }\nprint(k(\"a\", 2))",
+      ],
+    ]
+    for one in forms { expect(wrong(one[1])).toEqual(one[0]) }
+  },
+)
+
+it("takes functions, other names and lists where a bound lists types", () => {
+  expect(
+    prints(
+      "kinds-listed-more",
+      [
+        "function f<T: ((x: i32) => i32) | string>(v: T): i32 { return match T { string => v.length, _ => v(1) } }",
+        "function dbl(x: i32): i32 { return x * 2 }",
+        "function inc(x: i32) { return x + 1 }", "print(f(dbl))",
+        "print(f(inc))", "print(f((x) => x + 7))", "type N = i32 | f64",
+        "type M = N",
+        "function k<T: M | i32>(x: T): i32 { return match T { i32 => 1, f64 => 2 } }",
+        "print(k(1.5) + k(1))",
+        "function first<T: i64 | f64>(xs: T[]): T { return xs[0] }",
+        "print(first([1, 2]))",
+        "type S = i32 | i64 | f32 | f64 | string | boolean",
+        "function six<A: S, B: S, C: S, D: S, E: S, F: S>(a: A, b: B, c: C, d: D, e: E, g: F): i32 { return 1 }",
+        "print(six(\"a\", \"a\", true, \"b\", \"c\", \"d\"))",
+        "const either = if k(1) == 1 { dbl } else { inc }", "print(f(either))",
+        "for h in [dbl, inc] { print(f(h)) }",
+        "function go<T: { run: (x: i32) => i32, n: i32 }[] | string>(v: T): i32 { return match T { string => 0, _ => v[0].run(v[0].n) } }",
+        "print(go([{ n: 4, run: dbl }]))",
+        "function len(x: string): i32 { return x.length }",
+        "function two<T: (((x: i32) => i32) | ((x: string) => i32))[] | string>(v: T): i32 { return match T { string => 0, _ => v.length } }",
+        "print(two([dbl, len]))",
+        "function add(x: i32) { return (y: i32) => x + y }",
+        "function both<T: ((x: i32) => (y: i32) => i32) | string>(v: T): i32 { return match T { string => 0, _ => v(1)(2) } }",
+        "print(both(add))", "function own<N, T: N>(a: N, x: T): T { return x }",
+        "print(own(\"s\", \"t\"))",
+        "function name<T: N | string, U>(x: T, u: U): i32 { return match U { (infer N)[] => match T { string => 1, _ => 2 }, _ => 0 } }",
+        "print(name(1.5, [\"a\"]))", "function sum<T: N, R>(x: T, r: R): i32 {",
+        "let n = 0",
+        "for field k: T in R { n = n + match T { i32 => 1, string => 3, _ => refuse \"no\" } }",
+        "return n }", "print(sum(1.5, { a: 1, b: \"s\" }))",
+      ],
+    ),
+  ).toEqual(
+    "2 2 8 3 1 1 2 2 2 8 2 3 t 2 4",
+  )
+  expect(
+    wrong(
+      "function dbl(x: i32): i32 { return x * 2 }\nfunction gen<T>(x: T[]): i32 { return 1 }\nfunction f<T: ((x: i32) => i32)[] | string>(v: T): i32 { return 7 }\nprint(f([dbl, gen]))",
+    ).endsWith(
+      "the bound accepts exactly the types that it lists, and converts nothing",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    wrong(
+      "function id(x) { return x }\nfunction f<T: ((x: i32) => i32) | ((x: string) => string)>(v: T): i32 { return 1 }\nprint(f(id))",
+    ),
+  ).toEqual(
+    "(_) => i32 or string does not satisfy `((i32)=>i32)|((string)=>string)`: it fits `(i32) => i32` and `(string) => string`: write the type in the call, `<…>(…)`",
+  )
 })
