@@ -361,6 +361,39 @@ const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is
 > reading the fields, so testing a name that it gave you does not narrow the record or the other names.
 > Patterns by position are left out together with tuples ([records.md §T6.3](records.md#t6-3)).
 
+### <a id="s2-7"></a>**S2.7** Dropping a value with `_`
+
+`const _ = e` runs `e` and drops its value. It declares no variable, so it can be repeated in a
+block.
+
+```vl
+const xs = [1, 2, 3]
+const _ = xs.pop()
+print(xs.length) // prints 2
+```
+
+`_` can stand wherever a variable or a parameter gets its name: after `const` or `let`, in a pattern
+([S2.6](#s2-6)), in a `for` loop, in the field names of a `match` arm ([S7.4](#s7-4)) and in a
+parameter list. A type written after it is checked as usual.
+
+```vl
+type P = { x: i32, y: i32 }
+const p: P = { x: 1, y: 3 }
+const { x: _, y } = p
+const last = (_: string, _: i32, c: i32) => c
+print(last("a", 2, y)) // prints 3
+```
+
+**`_` cannot be read or assigned.** After `const _ = 1`, both `print(_)` and `_ = 2` are refused.
+
+A function, a type, an import or an export cannot be named `_`. A longer name that starts with `_`,
+such as `_x`, is an ordinary name ([diagnostics.md §D3.2](diagnostics.md#d3-2)).
+
+> Why: `_` shows that a value is not needed. If it could be read, what it means would depend on which `_`
+> came last.
+
+> Status: partial: `_` is an ordinary variable name, so it can be read, and a block can declare it only once.
+
 ## <a id="s3"></a>S3. Where a name can be used
 
 ### <a id="s3-1"></a>**S3.1** A name belongs to its whole block
@@ -526,7 +559,7 @@ print(x.g()) // prints 6
 
 ### <a id="s3-3"></a>**S3.3** One name, one meaning in a block
 
-You cannot declare a name twice in one block. A block or function inside it can use the name again,
+You cannot declare a name twice in one block; `_` is not a name ([S2.7](#s2-7)). A block or function inside it can use the name again,
 and then hides the outer one ([S3.1](#s3-1)):
 
 ```vl

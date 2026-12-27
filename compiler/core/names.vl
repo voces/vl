@@ -76,6 +76,7 @@ export type NameAsk = { q: "undeclared", name: string }
   | { q: "early", name: string, first: i32, hides: i32 }
   | { q: "repeated", what: Repeated, name: string, first: i32 }
   | { q: "reserved", name: string }
+  | { q: "discard", name: string, does: "read" | "names" } // `_`, read or naming more than a variable
   | { q: "form", name: string } // what kind_forms.vl says
 
 export type Repeated = "name"
@@ -108,6 +109,8 @@ export const AMBIENT_TYPES = [
   "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never",
   "u8", "i8", "u16", "i16", "v128", "Map", "Set", "record", "function",
 ]
+// What stands for a name where a variable or a parameter needs none (S2.7).
+export const DISCARD = "_"
 const NUMBERS = ["i32", "i64", "f32", "f64"]
 
 type Look = {
@@ -202,7 +205,9 @@ function declare(all: ModuleNames, s: i32) {
     return
   }
   const name = valueName(n)
-  if name != "" && !all.values.has(name) { all.values[name] = s }
+  if name != "" && !isDiscard(n) && !all.values.has(name) {
+    all.values[name] = s
+  }
 }
 
 // The types that `ix` and all below it declare. One in a body has a spelling of its own already.
@@ -225,6 +230,12 @@ function typeName(n: Node, ix: i32): string {
   return if base == "" { name } else { base }
 }
 
+// Whether `n` is a variable or a parameter that has `_` for a name, and so none.
+export function isDiscard(n: Node): boolean {
+  return n is LetDecl && n.letName == DISCARD
+    || n is Param && n.parName == DISCARD
+}
+
 // The name of a `let` or a function as its uses spell it: `f` for one spelled `f@T`.
 function valueName(n: Node): string {
   if n is LetDecl { return n.letName }
@@ -242,6 +253,15 @@ function reserved(l: Look, s: i32) {
   const n = nodeAt(s)
   const name = valueName(n) + typeName(n, s)
   if isReserved(name) { tell(l, s, { q: "reserved", name }) }
+  if n is ImportDecl {
+    for local, i in n.impLocals {
+      if local != DISCARD { continue }
+      const tok = n.impNameToks[i] + (if n.impNames[i] == local { 0 } else { 2 })
+      l.all.faults.push(
+        { at: s, tok, asked: { q: "discard", name: "an import", does: "names" } },
+      )
+    }
+  }
   if n is ImportDecl && n.impPath != "vl:intrinsics" {
     for local, i in n.impLocals {
       if !isReserved(local) { continue }
@@ -265,13 +285,13 @@ function once(l: Look, stmts: i32[], params: i32[]) {
   const seen: Map<string, i32[]> = Map()
   for p in params {
     const n = nodeAt(p)
-    // `_` names no parameter, so two may have it.
-    if n is Param && n.parName != "_" { bound(l, seen, n.parName, p) }
+    if n is Param && !isDiscard(n) { bound(l, seen, n.parName, p) }
   }
   for s in stmts {
     if s < 0 { continue }
-    const name = valueName(nodeAt(s))
-    if name != "" { bound(l, seen, name, s) }
+    const n = nodeAt(s)
+    const name = valueName(n)
+    if name != "" && !isDiscard(n) { bound(l, seen, name, s) }
   }
 }
 
@@ -391,6 +411,11 @@ function look(l: Look, ix: i32) {
   }
   if n is Call {
     for t in callTyArgsOf(ix) { look(l, t) }
+    for label, i in n.callArgNames {
+      if label == DISCARD {
+        tell(l, n.callArgs[i], { q: "discard", name: "an argument", does: "names" })
+      }
+    }
     // A type has parts to read, and no methods.
     const f = if n.callFn < 0 { null } else { nodeAt(n.callFn) }
     const on = if f is Member { nodeAt(f.memObj) } else { null }
@@ -446,6 +471,10 @@ function links(l: Look, ix: i32) {
 }
 
 function use(l: Look, name: string, ix: i32) {
+  if name == DISCARD {
+    tell(l, ix, { q: "discard", name, does: "read" })
+    return
+  }
   const d = l.uses.get(ix) ?? -1
   const hides = l.early[ix]
   if hides != null {
@@ -468,6 +497,9 @@ function use(l: Look, name: string, ix: i32) {
 }
 
 function inFunction(l: Look, n: FuncDecl, ix: i32) {
+  if n.fnName == DISCARD {
+    tell(l, ix, { q: "discard", name: "a function", does: "names" })
+  }
   const outer = l.vars
   l.vars = outer.concat(n.fnTyParams)
   if l.infers { inferred(l, ix) }
@@ -500,6 +532,9 @@ function inferred(l: Look, ix: i32) {
 }
 
 function inType(l: Look, n: Node, ix: i32) {
+  if typeName(n, ix) == DISCARD {
+    tell(l, ix, { q: "discard", name: "a type", does: "names" })
+  }
   const outer = l.vars
   l.vars = outer.concat(declGpParamsOf(ix))
   if n is UnionDecl {
@@ -519,7 +554,7 @@ function patterns(l: Look, n: MatchExpr) {
     const d = l.uses.get(p) ?? -1
     // A constant's name is a read (S7.4), and `_` is no name.
     if q is IsExpr && d >= 0 { use(l, q.isVariant, p) }
-    else if !(q is Ident) || q.identName != "_" { look(l, p) }
+    else if !(q is Ident) || q.identName != DISCARD { look(l, p) }
     const b = if i < n.matchBinds.length { n.matchBinds[i] } else { -1 }
     const names = if b < 0 { null } else { nodeAt(b) }
     if !(names is Block) { continue }
@@ -531,7 +566,7 @@ function patterns(l: Look, n: MatchExpr) {
       if first != null {
         tell(l, s, { q: "repeated", what: "payload", name: its.letName, first })
       }
-      seen[its.letName] = s
+      if !isDiscard(its) { seen[its.letName] = s }
       look(l, its.letInit)
     }
     const body = nodeAt(n.matchBodies[arms[i]])
