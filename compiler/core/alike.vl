@@ -1,8 +1,8 @@
 // Which types have a value in common once each nominal type is what it is made of, as it is when the program runs
 // (T10.2).
 
-import { max } from "std:math"
-import { Types, pairKey, typeAt } from "./table"
+import { every, some } from "std:array"
+import { Asking, Types, askPart, pairKey, solve, typeAt } from "./table"
 import {
   baseOf,
   isNew,
@@ -15,69 +15,101 @@ import {
   structure,
 } from "./shapes"
 
-// Two types share no value, share some as they are written, or share some only past the name of a
-// nominal type that is made of several types or of a literal.
 const APART = 0
-const ALIKE = 1
-const PAST_NAME = 2
+const SHARE = 1
+
+// Two types that meet at the same part of two others.
+type Pair = { a: i32, b: i32 }
 
 // Whether `a` and `b` have a value in common that only the name of a nominal type made of several types, or of a
 // literal, tells apart. `joins.vl:twinsIn` finds the others.
 export function sharesPastName(ts: Types, a: i32, b: i32): boolean {
   return (!same(ts, nameless(ts, a), a) || !same(ts, nameless(ts, b), b))
-    && shared(ts, a, b, Map()) == PAST_NAME
+    && hasName(ts, { a, b }, Map())
 }
 
-// `had` is what is known of each two types; two that hold themselves are alike where nothing else in them differs.
-function shared(ts: Types, a: i32, b: i32, had: Map<i64, i32>): i32 {
-  const key = pairKey(shapeOf(ts, a), shapeOf(ts, b))
-  const known = had[key]
-  if known != null { return known }
-  had[key] = ALIKE
-  let out = APART
-  for m in shapeMembers(ts, a) {
-    for k in shapeMembers(ts, b) { out = max(out, sharedOne(ts, m, k, had)) }
+// Whether a name that counts is on the way to a value that the two of `p` share, past the pairs `seen`.
+function hasName(ts: Types, p: Pair, seen: Map<i64, boolean>): boolean {
+  const key = keyOf(ts, p)
+  if seen.has(key) { return false }
+  seen[key] = true
+  return membersIn(ts, p).some((m) => {
+    if same(ts, m.a, m.b) || !shares(ts, m) { return false }
+    return isSeveral(ts, m.a)
+      || isSeveral(ts, m.b)
+      || (partsOf(ts, m) ?? []).some((k) => hasName(ts, k, seen))
+  })
+}
+
+// Whether the two of `p` have a value in common. Two that hold themselves have one where nothing else in them differs.
+function shares(ts: Types, p: Pair): boolean {
+  return solve(ts, ts.shared, SHARE, keyOf(ts, p), (q, key) => {
+    const at: Pair = { a: (key >> 32) as% i32, b: key as% i32 }
+    return if membersIn(ts, at).some((m) => shareOne(ts, q, m)) { SHARE } else { APART }
+  })
+    == SHARE
+}
+
+function shareOne(ts: Types, q: Asking, m: Pair): boolean {
+  const parts = partsOf(ts, m)
+  return parts != null && parts.every((k) => askPart(q, keyOf(ts, k)) == SHARE)
+}
+
+function keyOf(ts: Types, p: Pair): i64 {
+  return pairKey(shapeOf(ts, p.a), shapeOf(ts, p.b))
+}
+
+// Each member of one of the two beside each of the other.
+function membersIn(ts: Types, p: Pair): Pair[] {
+  const out: Pair[] = []
+  for a in shapeMembers(ts, p.a) {
+    for b in shapeMembers(ts, p.b) { out.push({ a, b }) }
   }
-  had[key] = out
   return out
 }
 
-function sharedOne(ts: Types, a: i32, b: i32, had: Map<i64, i32>): i32 {
-  const x = structure(ts, a)
-  const y = structure(ts, b)
-  if same(ts, x, y) { return ALIKE }
-  const n = typeAt(ts, x)
-  const o = typeAt(ts, y)
-  if n.form == "held" { return shared(ts, n.kids[0], y, had) }
-  if o.form == "held" { return shared(ts, x, o.kids[0], had) }
-  if isNew(ts, x) { return named(ts, x, y, had) }
-  if isNew(ts, y) { return named(ts, y, x, had) }
-  if literalBase(ts, x) == y || literalBase(ts, y) == x { return ALIKE }
+// The parts that all have to share a value for members `m` to share one, none where they do in any case, or null where
+// they share none.
+function partsOf(ts: Types, m: Pair): Pair[] | null {
+  const a = structure(ts, m.a)
+  const b = structure(ts, m.b)
+  if same(ts, a, b) { return [] }
+  const n = typeAt(ts, a)
+  const o = typeAt(ts, b)
+  if n.form == "held" { return [{ a: n.kids[0], b }] }
+  if o.form == "held" { return [{ a, b: o.kids[0] }] }
+  if isNew(ts, a) {
+    return if mayStandBeside(ts, a, b) { null } else { [{ a: baseOf(ts, a), b }] }
+  }
+  if isNew(ts, b) {
+    return if mayStandBeside(ts, b, a) { null } else { [{ a, b: baseOf(ts, b) }] }
+  }
+  if literalBase(ts, a) == b || literalBase(ts, b) == a { return [] }
   if n.form != o.form
     || n.kids.length == 0
     || n.kids.length != o.kids.length
     || !["list", "set", "map", "record", "func"].includes(n.form) {
-    return APART
+    return null
   }
-  let out = ALIKE
+  const out: Pair[] = []
   for k, i in n.kids {
     const at = if n.form == "record" { o.names.indexOf(n.names[i]) } else { i }
-    const part = if at < 0 { APART } else { shared(ts, k, o.kids[at], had) }
-    if part == APART { return APART }
-    out = max(out, part)
+    if at < 0 { return null }
+    out.push({ a: k, b: o.kids[at] })
   }
   return out
 }
 
-// `sharedOne` of nominal type `x`. A literal of the one type that `x` is made of may stand beside it, and so may a list
-// that has `x` among other elements beside one of its base alone.
-function named(ts: Types, x: i32, y: i32, had: Map<i64, i32>): i32 {
-  const base = baseOf(ts, x)
-  if literalBase(ts, y) != y && same(ts, literalBase(ts, y), base) {
-    return APART
-  }
-  const out = shared(ts, base, y, had)
-  const isOne = shapeMembers(ts, rootOf(ts, x)).length == 1
-    && literalBase(ts, base) == base
-  return if out == APART || isOne { out } else { PAST_NAME }
+// Whether `y` is a literal of the one type that nominal type `x` is made of, which goes there as it is.
+function mayStandBeside(ts: Types, x: i32, y: i32): boolean {
+  const base = literalBase(ts, y)
+  return base != y && same(ts, base, baseOf(ts, x))
+}
+
+// Whether `t` is a nominal type made of several types, or of a literal.
+function isSeveral(ts: Types, t: i32): boolean {
+  if !isNew(ts, t) { return false }
+  const base = baseOf(ts, t)
+  return shapeMembers(ts, rootOf(ts, t)).length > 1
+    || literalBase(ts, base) != base
 }

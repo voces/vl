@@ -72,6 +72,9 @@ tests. What a caller took from that is a question of its own, `guard`
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
+A nominal type that is made of a type with null, as `new (i32 | null)`, has that null inside. `== null` and `!= null` ask
+for it (`exprs.vl:innerNull`), and show nothing of the variable.
+
 What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
 one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
 and walks the whole chain again with that receiver's value given (`Walk.ready`), so each link has the
@@ -283,6 +286,8 @@ print, or their refusal.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
+- `??`, `is null` and a `null` pattern don't see the null inside a nominal type: for a `z` of `new (i32 | null)` that is
+  null, `z == null` is true and `z is null` is false.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
