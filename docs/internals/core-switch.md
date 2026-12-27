@@ -77,7 +77,8 @@ Any other case that expects a mistake and that the new core runs is right by the
   no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
 - a number: an `f32` that meets `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`,
   T2.3b), a number as the default of a union of numbers (`literal-unions/mixed-width-litunion-into-i64.vl`), and a choice with a number past
-  `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), or cast where it is written
+  `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
+  or cast where it is written
   (`numerics/radix-wide-join-narrowing-cast.vl`)
 - a `flat` type tested for in a union with a plain record that it fits (`types/flat-brand-is-test-plain-nullable.vl`, T4.8)
 - single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
