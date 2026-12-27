@@ -19,6 +19,7 @@
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   type Completion,
@@ -69,7 +70,7 @@ const SRC = [
 const CURSOR = { line: 20, character: 0 };
 
 const completionsFor = async (src: string): Promise<Completion[]> => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const bindings = await checker.scopeAt(
     src,
     "/tmp/x.vl",
@@ -192,13 +193,13 @@ const MM_IMPORTING = [
   ...MM_TAIL.slice(2),
 ].join("\n");
 // The cursor: the last line, where both top-level bindings are in scope.
-const MM_CURSOR = { line: 4, character: 0 };
+const MM_CURSOR = { line: 5, character: 0 };
 
 test("completion docs: an `import` does not silence the panel", { skip: ignore }, async () => {
   // A FRESH checker per arm — see the hover suite's twin: one checker asked both would let
   // the single-module arm's rows answer the multi-module arm's query.
   const docsOf = async (src: string, r: (k: string) => string | undefined) => {
-    const bs = await loadWasmChecker(SEED, () => {})!.scopeAt(
+    const bs = await probing(loadWasmChecker(SEED, () => {})!).scopeAt(
       src,
       "/tmp/main.vl",
       r,

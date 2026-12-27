@@ -9,6 +9,7 @@
 //   node --test tests/node/lsp_member_completion_wasm.ts
 
 import { test } from "node:test";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import {
@@ -34,7 +35,7 @@ const memberNames = async (
   line: number,
   col: number,
 ): Promise<string[]> => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const members = await checker.memberCompletionsAt(
     repairedSrc,
     "/tmp/x.vl",
@@ -52,7 +53,7 @@ test("wasm-member-completion: a struct receiver's fields", { skip: ignore }, asy
 });
 
 test("wasm-member-completion: kinds + detail (field vs method)", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   // A plain struct field → not a method, detail is its type.
   const fields = await checker.memberCompletionsAt(
     "let p = { x: 1, y: 2 }\np\nprint(1)\n",
@@ -247,7 +248,7 @@ test("wasm-member-completion: a dep-nominal field detail demangles (Pair, not Pa
   // D9 slot 5: the detail renders through the user pathway (`tyToStrUser`), so a
   // field whose type is a DEP module's nominal shows its source name — the merge's
   // internal `Pair$m1` leaked here before the pathway existed.
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const util = [
     "export type Pair = { a: i32, b: i32 }",
     "export type Box = { inner: Pair }",

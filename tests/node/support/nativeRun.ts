@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { classifyRun, type NativeOutcome } from "../../support/nativeOutcome.ts";
-import { VL } from "./vl.ts";
+import { COMPILER, VL } from "./vl.ts";
 
 export type { NativeOutcome };
 
@@ -27,7 +27,7 @@ export const nativeRun = async (wasm: Uint8Array, engine?: "node"): Promise<Nati
 /** Run the module at `file`, as `nativeRun` runs its bytes. */
 export const nativeRunFile = (file: string, engine?: "node"): Promise<NativeOutcome> => {
   const r = spawnSync(VL, engine ? ["run", `--engine=${engine}`, file] : ["run", file], {
-    env: { ...process.env, RUST_BACKTRACE: "0", NO_COLOR: "1" },
+    env: { ...process.env, RUST_BACKTRACE: "0", NO_COLOR: "1", VL_COMPILER_WASM: COMPILER },
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });

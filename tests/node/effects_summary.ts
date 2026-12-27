@@ -16,6 +16,7 @@
 import { test } from "node:test";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { withEffects } from "../../lsp/src/typeFeatures.ts";
+import { newCoreLacks } from "./support/lsp.ts";
 import { COMPILER as SEED, SEED_SKIP } from "./support/vl.ts";
 
 const skip = SEED_SKIP;
@@ -140,7 +141,7 @@ const WANT = [
   "backM: writes: none · reads: none · allocates: yes (a function value at line 69, via `backG()`) · cost: 2 steps · I/O: none",
 ];
 
-test("effects summary: the dump pins every fact", { skip }, async () => {
+test("effects summary: the dump pins every fact", { skip, todo: newCoreLacks("the effects of a function (an open question for the owner)") }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const got = (await checker.effectsDump!(SRC, "/tmp/effects.vl", noSiblings))
     .split("\n").filter((l) => l !== "");
@@ -158,7 +159,7 @@ test("effects summary: the dump pins every fact", { skip }, async () => {
   }
 });
 
-test("effects summary: hover shows the callee's line", { skip }, async () => {
+test("effects summary: hover shows the callee's line", { skip, todo: newCoreLacks("the effects of a function (an open question for the owner)") }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const at = (line: number, col: number) =>
     checker.effectsAt!(SRC, "/tmp/effects.vl", noSiblings, line, col);

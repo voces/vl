@@ -188,6 +188,8 @@ print(toString(42) + "!") // prints 42!
 
 > Why: Without the note, you would only read that the name does not exist, and would not think of a new name.
 
+> Status: partial: the error for a name that std no longer has does not say what to use instead.
+
 ### <a id="std2-4"></a>**STD2.4** Failures are values
 
 A std function does not stop the program for a failure that can be expected. If something can be
@@ -359,7 +361,7 @@ std does not keep a second name for one operation. `padLeft` in `std:fmt` was an
 
 > Why: With two names, you would have to learn that they mean the same.
 
-> Status: partial: `padLeft` still imports.
+> Status: partial: the error does not name `padStart`.
 
 ### <a id="std3-3"></a>**STD3.3** Byte buffers
 
@@ -427,8 +429,8 @@ const bad = runProgram("cat", [], env: [{ name: "A=B", value: "x" }])
 if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argument)
 ```
 
-**Three more parameters** can be left out. `null`, their default, means "as in this program", except
-for `stdin`:
+**Three more parameters** can be left out. Pass them by name, as above. `null`, their default, means
+"as in this program", except for `stdin`:
 
 | parameter | what it does |
 | --- | --- |
@@ -884,8 +886,8 @@ const r = fromJson<string | i32>("1") // refused: `fromJson` reads strings, numb
 - A member that the record has no field for is dropped.
 - A name that comes twice is an error, as for `parseJson`.
 
-**Strict reading.** Both functions take a second argument, `strict`, which is `false` if you leave it out.
-With `strict: true`, a member that the record has no field for is an error. This holds for every record
+**Strict reading.** Both functions have a parameter `strict`, which is `false` if you leave it out. Pass it
+by name: with `strict: true`, a member that the record has no field for is an error. This holds for every record
 inside `T`, also one in a list or a map. A map still takes any name and a `Json` any value, and nothing
 else changes: `8080.0` can be an `i32` either way.
 

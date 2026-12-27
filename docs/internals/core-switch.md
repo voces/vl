@@ -20,7 +20,7 @@ Its numbers are measured on 2026-12-27.
 | right | 13,255 | |
 | another error than expected, or other words | 594 and 487 | new expected results with the switch; read them for a worse message |
 | refused or not built | 302 and 94 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 195 | known.txt has the reason of each; the 5 "to repair" are open |
+| accepted, where today's refuses | 195 | known.txt has the reason of each; the 6 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
@@ -28,9 +28,9 @@ Its numbers are measured on 2026-12-27.
 shows what to build next: 25 of the 94 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
-**The 5 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
-union (T9.13), and a type parameter that nothing decides, which is `never` (T9.6): the new core leaves it open, so a
-later use may give it a type. A case that expects a mistake and that the new core runs is right by the rule that known.txt names.
+**The 6 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
+union (T9.13), a type parameter that nothing decides, which is `never` (T9.6): the new core leaves it open, so a
+later use may give it a type, and a generic whose type argument makes a union of a `new` type and its base (T10.2). A case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
 **Documented examples.** 840 are right. 48 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
@@ -53,12 +53,14 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: 111 of 810 fail, about 90 of them in the editor's tests. The others are `dts` (new expected text),
-  `addr2line`,
-  `effects_summary`, `module_id_stable`, `playground_worker`, chains of 5,000 or more `else if`s, which overflow
-  V8's stack,
-  and one line of `loader.ts`: a raw `null` for `boolean | null` is taken, which is right. Measured on batch 38; editor
-  repairs since then are not counted.
+- `tests/node`: every test passes but 15, which are marked as gaps of the new core (`newCoreLacks` in
+  `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
+  - the line on what a function writes, reads and costs, in 4 tests: it is a question for the owner;
+  - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
+  - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
+  - the hover of a name in an arm that no value reaches, in 2 tests;
+  - the errors about undeclared names that follow a broken declaration.
+- Two tests hook into today's checker and emitter and are skipped on the new core. They go with today's core.
 - `tests/vl-scripts`: the examples above, the `// life:` marks of the new exports, two tests of today's emitter, and
   `fromCodePoints` missing from what every file may call (M5.3).
 

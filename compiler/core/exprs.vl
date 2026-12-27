@@ -144,7 +144,7 @@ import {
   opTree,
   pickTree,
 } from "./consts"
-import { nameTokOf } from "./hear"
+import { Listener, nameTokOf } from "./hear"
 import {
   UNREACHED,
   assign,
@@ -260,6 +260,8 @@ import {
   widen,
   widerOf,
 } from "./values"
+import { onlyCalled } from "./machine_sigs"
+import { machineAnswer } from "./numbers"
 import { Answer } from "./record"
 import { answerOf, functionOf, sharedNamed, topConst, variableAt } from "./tops"
 import {
@@ -348,6 +350,7 @@ import {
   lengthOf,
   literalText,
 } from "./strings"
+import { nodeOr } from "./around"
 import { callHasTyArgs, nodeAt, nodeChildren, nodeTokOf } from "./tree"
 
 // The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
@@ -359,8 +362,21 @@ export function expr(w: Walk, node: i32, want: i32): Value {
   if h != null {
     h.types[node] = ownType(v.tree, v.ty)
     hearDue(w, node, want)
+    if v.ty == NEVER { hearRefused(w, h, node) }
   }
   return v
+}
+
+// Walks for `h` what a refused call `node` left out: the value before its dot and its arguments. An editor asks
+// about them while the call is typed, when it is short of arguments.
+function hearRefused(w: Walk, h: Listener, node: i32) {
+  const n = nodeAt(node)
+  if !(n is Call) { return }
+  const f = nodeOr(n.callFn)
+  for x in (if f is Member { [f.memObj] } else { [] }).concat(n.callArgs) {
+    // A lambda needs the types that the call would hand it.
+    if !h.types.has(x) && !(nodeAt(bare(x)) is FuncDecl) { expr(w, x, -1) }
+  }
 }
 
 function valued(w: Walk, node: i32, want: i32): Value {
@@ -457,16 +473,27 @@ export function innerAt(w: Walk, node: i32): Answer | null {
 
 // ── names ───────────────────────────────────────────────────────────────────
 
+// `a`, what the module says that `name` is, or the function of the machine that every module may name.
+function asMachine(w: Walk, a: Answer, name: string): Answer {
+  const own = if a.means == "absent" && name.startsWith("__") { machineAnswer(w, name) } else { null }
+  return own ?? a
+}
+
 function readName(w: Walk, n: Ident, node: i32): Value {
   hearNear(w, node)
   const b = bindingOf(w, n.identName)
   if b == null {
     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
-    const a = answerOf(w, w.m, n.identName)
+    const a = asMachine(w, answerOf(w, w.m, n.identName), n.identName)
     const h = heard(w)
     if h != null && a.means == "function" { h.means[node] = calledTok(a) }
     const f = if a.means == "function" && callHasTyArgs(node) { atWritten(w, a, node) } else { a }
     if f == null { return noValue() }
+    const why = if f.means == "absent" { onlyCalled(n.identName) } else { "" }
+    if why != "" {
+      fault(w, node, { q: "host", name: why })
+      return noValue()
+    }
     return if isUsable(f) { functionValue(w, f, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
   }
   names(w, node, b)

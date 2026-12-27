@@ -28,7 +28,8 @@ nullable type that it fits. A nominal type fits only a pattern that names it.
 **A type that only the result names** has to be known before the callee is walked. A call of a function that
 looks at such a type parameter binds it from the type of its place (`generics.vl:boundBy`).
 
-**A function that nothing calls** still reports what is wrong in an arm whatever the type is (T9.11g). `eachArm` walks
+**A function that nothing calls** still reports what is wrong in an arm whatever the type is (T9.11g). A union with a
+part that nothing says is itself such a type (`annotations.vl:atOnce`), so nothing done with its value is wrong. `eachArm` walks
 each arm as the one that runs, and joins what holds after them as after an `if`. A value of the open type is `UNKNOWN`,
 which no question is asked about. Only that walk reads every arm: it has a key of its own, which no call asks for. In a
 function that it calls, the walk ends at a choice by a type that is `UNKNOWN` or holds it.
