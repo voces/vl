@@ -305,16 +305,14 @@ import {
   beforePart,
   beginsAs,
   beginsWith,
+  countWrite,
   findsNull,
   forget,
   hearDead,
-  heldNow,
   isPut,
   isShown,
   know,
   knowAll,
-  knowBoth,
-  knowPast,
   knownOf,
   lapsedAt,
   nowHolds,
@@ -338,6 +336,16 @@ import {
   wroteField,
   wroteShared,
 } from "./nulls"
+import {
+  PartKnown,
+  backAt,
+  factsIn,
+  forked,
+  knowBoth,
+  knowOnly,
+  knowPast,
+  knownSince,
+} from "./paths"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
 import { funcOf, heldAt, listOf, slotType, varies } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
@@ -811,7 +819,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     return if used { plain(b.ty, at) } else { plain(VOID, ovOf(-1)) }
   }
   assign(w.b, b.slot, o)
-  b.writes += 1
+  countWrite(w, b)
   nowHolds(w, b, landsAs(w.ts, v, b.ty))
   beginsWith(w, b, v, node, -1)
   const now = knownOf(w, b)
@@ -1383,8 +1391,8 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
   const out = joinVar(w.b, BOOL)
   const outer = openBody(w.b)
   const before = w.unset
-  const mark = w.known.length
-  const held = heldNow(w)
+  const mark = w.known.facts.length
+  const fork = forked(w)
   const skip = shownBy(w, n.binLeft, !and)
   const shown = shownBy(w, n.binLeft, and)
   const live = w.live
@@ -1402,9 +1410,9 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
     out,
     if rulesOut(shown) { imm(BOOL, 0) } else { condition(w, n.binRight, n.binOp) },
   )
-  const ran = heldNow(w)
+  const ran = knownSince(w, fork)
   const over = rulesOut(shown) || !w.live
-  w.ranAt[node] = if over { [] } else { ran }
+  w.ranAt[node] = if over { [] } else { factsIn(ran) }
   w.live = live
   forget(w, mark)
   const rest = closeBody(w.b, outer)
@@ -1422,7 +1430,7 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
       true,
     ),
   )
-  knowPast(w, held, skip, ran, over)
+  knowPast(w, fork, skip, rulesOut(skip), ran, over)
   return plain(BOOL, ovOf(out))
 }
 
@@ -2106,9 +2114,9 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   const outer = w.b.at
   const unset = w.unset
   const full = w.full.length
-  const mark = w.known.length
+  const mark = w.known.facts.length
   findsChain(w, node)
-  const held = heldNow(w)
+  const fork = forked(w)
   const no = shownBy(w, n.ifCond, false)
   const yes = shownBy(w, n.ifCond, true)
   know(w, yes)
@@ -2120,11 +2128,11 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   }
   const a = if rulesOut(yes) { noArm(w, n.ifThen) } else { armOf(w, n.ifThen, want) }
   while w.full.length > full { w.full.pop() }
-  const thenKnown = heldNow(w)
+  const thenKnown = knownSince(w, fork)
   forget(w, mark)
   w.unset = unset
   // The other arm's writes did not run on this path.
-  knowAll(w, held)
+  backAt(w, fork)
   knowAll(w, no)
   if rulesOut(no) && n.ifElse >= 0 {
     hearDead(w, n.ifElse, no)
@@ -2132,14 +2140,14 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
   }
   // With no `else` the value is null (E13.2).
   const b = if rulesOut(no) { noArm(w, node) } else if n.ifElse < 0 { armWith(w, node, () => nullValue()) } else { armOf(w, n.ifElse, want) }
-  const elseKnown = heldNow(w)
+  const elseKnown = knownSince(w, fork)
   forget(w, mark)
   // Past an arm that never ends or is never taken, what the other one knows still holds.
   const thenEnds = a.live && !rulesOut(yes)
   const elseEnds = b.live && !rulesOut(no)
-  if thenEnds && elseEnds { knowBoth(w, thenKnown, elseKnown) }
-  else if thenEnds { knowAll(w, thenKnown) }
-  else if elseEnds { knowAll(w, elseKnown) }
+  if thenEnds && elseEnds { knowBoth(w, fork, thenKnown, elseKnown) }
+  else if thenEnds { knowOnly(w, fork, thenKnown) }
+  else if elseEnds { knowOnly(w, fork, elseKnown) }
   if rulesOut(yes) != rulesOut(no) {
     return theArm(w, if rulesOut(yes) { b } else { a }, outer)
   }
@@ -2217,7 +2225,7 @@ function firstOf(
       if m == null { l.ty } else { join(w.ts, [m.ty, NULL]) },
     )
   }
-  const knew = heldNow(w)
+  const fork = forked(w)
   const some = shownSome(w, at)
   const of = coalesceOf(node, ways.length)
   const none = m == null && shapeOf(w.ts, l.ty) == NULL
@@ -2252,10 +2260,10 @@ function firstOf(
   const to = if want < 0
     && !isGone(v.ty)
     && (takesType(ways[0]) || isLikeRecord(w, ways[0], v.ty)) { v.ty } else { want }
-  let ran = knew
+  let ran: PartKnown[] = []
   const b = armWith(w, ways[0], () => {
     const rest = firstOf(w, ways.slice(0, ways.length - 1), node, to, false)
-    ran = heldNow(w)
+    ran = knownSince(w, fork)
     return rest
   })
   if v.open >= 0 && !isGone(b.value.ty) {
@@ -2263,7 +2271,7 @@ function firstOf(
   }
   const out = choice(w, has, a, b, node, want, outer)
   // Past it, the first way gave something or the others ran.
-  knowPast(w, knew, some, ran, !b.live)
+  knowPast(w, fork, some, rulesOut(some), ran, !b.live)
   return out
 }
 
@@ -2323,7 +2331,7 @@ function foundArm(w: Walk, m: Maybe, at: i32): Arm {
 function armWith(w: Walk, node: i32, give: () => Value): Arm {
   const live = w.live
   w.live = true
-  const mark = w.known.length
+  const mark = w.known.facts.length
   const outer = openBody(w.b)
   const value = give()
   forget(w, mark)
@@ -2692,7 +2700,8 @@ function chosen(
     armAt(w, a.value, place, a.node, b.value.ty),
     armAt(w, b.value, place, b.node, a.value.ty),
   ) }
-  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want) { want } else { met }
+  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want)
+    || eachAt(w, a.value, b.value, met, want) { want } else { met }
   if a.live && b.live { twinsMeet(w, ty, node) }
   const out = joinVar(w.b, ty)
   if ty == NEVER
@@ -2834,6 +2843,19 @@ function numbersAt(w: Walk, a: Value, b: Value, want: i32): boolean {
   if want < 0 || !isNum(rootOf(w.ts, want)) { return false }
   if isNumber(w, want) { return true }
   return [a, b].every((v) => v.tree != null || same(w.ts, v.ty, want))
+}
+
+// Whether `a` and `b`, numbers or null that meet at `met`, each go by themselves to a place that `met` doesn't go to
+// (T3.6): a `9000000000 | 1` is an `f64`, and an `i32 | i64` is not.
+function eachAt(w: Walk, a: Value, b: Value, met: i32, want: i32): boolean {
+  return want >= 0
+    && [a, b].every((v) => isNumeric(w.ts, v.ty, false))
+    && deliver(w.ts, met, want, false).how == "refused"
+    && [a, b].every((v) => {
+    const one = literalOf(w.ts, v)
+    return deliver(w.ts, if one >= 0 { one } else { v.ty }, want, one >= 0).how
+      != "refused"
+  })
 }
 
 // Whether a value goes to a place of number type `want`, whatever its name.
