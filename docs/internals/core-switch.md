@@ -74,7 +74,7 @@ function inside a returned record whose type nobody wrote.
 ## Memory of the build with both cores
 
 The heap has two halves of 2 GB, so what is live can't pass that. `scripts/new-core-fixpoint.vl` prints the peak: the
-build of `entry_tooling.vl` takes 160 s and peaks at 0.97 GB, half of what fits, with 0.84 GB live at its end. The
+build of `entry_tooling.vl` takes 160 s and peaks at 0.97 GB, half of what fits, with 0.86 GB live at its end. The
 compiler that built itself needs as much. What is live, in MB:
 
 | | When the walk ends | At the end | Read until |
