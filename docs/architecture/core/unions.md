@@ -169,11 +169,12 @@ member with no type parameter takes the values that it can, and what is left bin
 (`generics.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
-types are never equal, and lists of them only where both are empty. A number written out, also in a new record or list
-(`exprs.vl:besideNew`), is of the one member that it would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A `new`
-type's value is compared as what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name
-(`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M` with `i32` or
-with another `new` type. Two records in unions count as sharing a value whatever their fields are.
+types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
+would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or
+a record written out is made at such a member whole, where it has one (`made.vl:madeBeside`), so an `i32` variable in
+it widens. A `new` type's value is compared as what the type is made of: `M | null` with `i32 | null`, or with a
+constant that has a name (`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M`
+with `i32` or with another `new` type. Two records in unions count as sharing a value whatever their fields are.
 
 ## Prevents by construction
 
@@ -247,6 +248,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   `break { v: 4 }` and then `break { v: m }` is refused.
 - A new record that met null or a record of other fields has a type, so a constant in it is refused beside a `new` type:
   the results `null`, `{ v: 4 }` and `{ v: m }`.
+- A list or a record written out with both a value of a `new` type over an `i64` or a float and a constant that has a
+  name, as `[l, three]`, is made at none of several types that it is compared with, and `==` is false.
 - `match` takes no literal pattern for a `new` type, and `w is 7` is false for a `w` of type `new (i32 | string)` that is
   equal to 7, though a value that fits a type passes its test ([T3.4](../../spec/types.md#t3-4)).
 - A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there,

@@ -9,6 +9,7 @@ import { join, settle, twinsIn } from "./joins"
 import {
   YES,
   holdsFunc,
+  holdsName,
   isApart,
   isNumeralPast,
   numeralAlone,
@@ -550,18 +551,29 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   return to
 }
 
-// Whether `m`, a `have` so far, can be made at `want` where it is compared with one, and has every field of a
-// `want`. One that can't is not equal to it.
-export function madeBeside(ts: Types, m: Made, have: i32, want: i32): boolean {
-  const t = madeAt(ts, m, have, want)
-  return t >= 0
-    && same(ts, t, want)
-    && !leavesOut(ts, want, m.ty)
-    && (m.parts?.every((h) => staysAt(ts, h, want)) ?? false)
+// The member of `want` that `m`, a `have` so far, is made at where it is compared with a `want`, or -1: it has every field
+// of that one and no other. What it is made at already may be the answer. One that has none is not equal to it.
+export function madeBeside(ts: Types, m: Made, have: i32, want: i32): i32 {
+  const t = madeAt(
+    ts,
+    m,
+    if shapeOf(ts, m.ty) == NOTHING { have } else { NEVER },
+    want,
+  )
+  if t < 0 || leavesOut(ts, t, m.ty) { return -1 }
+  const isMember = membersOf(ts, want).some(
+    (k) => same(ts, writableFor(ts, slotType(ts, k), want), t),
+  )
+  return if isMember && (m.parts?.every((h) => staysAt(ts, h, t, true)) ?? false) { t } else { -1 }
 }
 
-// Whether a `t` takes `h` as it is.
-function staysAt(ts: Types, h: Held, t: i32): boolean {
+// Whether a `t` takes `h` as it is. Where they are `compared`, it gets no nominal type there that it hasn't.
+function staysAt(
+  ts: Types,
+  h: Held,
+  t: i32,
+  compared: boolean = false,
+): boolean {
   let at = t
   for name in h.path {
     const n = typeAt(ts, structure(ts, slotType(ts, at)))
@@ -569,5 +581,13 @@ function staysAt(ts: Types, h: Held, t: i32): boolean {
     if i < 0 || i >= n.kids.length { return true }
     at = n.kids[i]
   }
-  return if h.short ?? false { !leavesOut(ts, h.ty, at) } else { deliver(ts, h.ty, at, false).how != "refused" }
+  const isShort = h.short ?? false
+  const d = deliver(ts, h.ty, at, isShort)
+  if compared
+    && d.how != "refused"
+    && isNew(ts, slotType(ts, d.at))
+    && !holdsName(ts, h.ty) {
+    return false
+  }
+  return if isShort { !leavesOut(ts, h.ty, at) } else { d.how != "refused" }
 }
