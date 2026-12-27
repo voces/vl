@@ -20,7 +20,7 @@ Its numbers are measured on 2026-12-27.
 | right | 13,251 | |
 | another error than expected, or other words | 595 and 487 | new expected results with the switch; read them for a worse message |
 | refused or not built | 301 and 95 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 194 | known.txt has the reason of each; the 4 "to repair" are open |
+| accepted, where today's refuses | 194 | known.txt has the reason of each; the 5 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
@@ -28,8 +28,9 @@ Its numbers are measured on 2026-12-27.
 shows what to build next: 25 of the 95 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
-**The 4 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
-union (T9.13). A case that expects a mistake and that the new core runs is right by the rule that known.txt names.
+**The 5 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
+union (T9.13), and a type parameter that nothing decides, which is `never` (T9.6): the new core leaves it open, so a
+later use may give it a type. A case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
 **Documented examples.** 840 are right. 48 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:

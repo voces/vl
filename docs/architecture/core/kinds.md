@@ -6,7 +6,8 @@
 built (T9.11, T9.12). What is not is under Gaps.
 
 **Invariant.** An instance has one type for each of its type parameters, so code that looks at one has one
-answer there. The walk of the instance writes the arm that is taken and leaves the others unread.
+answer there. The walk of the instance writes the arm that is taken and leaves the others unread. In the walk of a
+function that nothing calls a type parameter has no type, so every arm is read and none is chosen.
 
 ## Interface
 
@@ -14,6 +15,7 @@ answer there. The walk of the instance writes the arm that is taken and leaves t
 |---|---|---|
 | the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
+| whether nothing calls the function, and a walk of each of its arms | `compiler/core/kinds.vl:isUncalled`, `idle.vl:isIdle`, `eachArm` | `matches.vl`, `exprs.vl`, `stmts.vl`, `walks.vl` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
 | a walk's copies | `compiler/core/walks.vl:fieldWalk`, `walkedRecord`, `copyFor` | `stmts.vl`, `exprs.vl` |
 
@@ -25,6 +27,11 @@ nullable type that it fits. A nominal type fits only a pattern that names it.
 
 **A type that only the result names** has to be known before the callee is walked. A call of a function that
 looks at such a type parameter binds it from the type of its place (`generics.vl:boundBy`).
+
+**A function that nothing calls** still reports what is wrong in an arm whatever the type is (T9.11g). `eachArm` walks
+each arm as the one that runs, and joins what holds after them as after an `if`. A value of the open type is `UNKNOWN`,
+which no question is asked about. Only the function's own instance is walked so (`isUncalled`): one that it calls has
+types from its caller, so there the walk ends at the choice.
 
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
@@ -41,7 +48,7 @@ write through a value of a type parameter that its function looks at is refused 
 
 ## Prevents by construction
 
-- Two arms that disagree about which is taken: only `armFor` and `branchFor` choose.
+- Two arms that disagree about which is taken: only `armFor` and `branchFor` choose, and where neither can, no arm is.
 - One field's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 
 ## How it is checked
@@ -52,5 +59,8 @@ refusal.
 ## Gaps
 
 - A function value of a function that looks at a type that nothing has given it yet is refused.
+- An arm of a called function that no call takes is not read.
+- In a function that nothing calls, two choices by the same type are not related: a variable that one sets and the other
+  reads counts as unset. What an arm writes into a variable outside the function counts as written.
 - An instance walks at most 500 copies.
 - A walk refuses a field that holds a function, and a walk's body holds no function (T9.12).
