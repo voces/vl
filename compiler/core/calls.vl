@@ -694,8 +694,8 @@ function ran(
   if isHeld && s.rest && got >= s.params.length { s = listed(s) }
   // The parameters that take one argument each.
   const single = if s.rest { s.params.length - 1 } else { s.params.length }
-  // A call of a value gives all its arguments (E11.3).
-  const defaults = if from == null { s.defaults } else { s.defaults.map((_d) => -1) }
+  // The place of a call is told only where it names the function (E11.3a).
+  const defaults = if from == null { s.defaults } else { s.defaults.map((d) => if isFilled(d) { d } else { -1 }) }
   const least = defaults.filter((d) => d < 0).length
     - (s.params.length - single)
   const wanted: Asked = {
@@ -769,8 +769,7 @@ function ran(
       fault(w, node, wanted)
       return noValue()
     }
-    const made = constantLambda(w, a.home, d)
-    const v = if made != null { functionValue(w, made, node, null) } else if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { defaultOf(w, a, p, node) }
+    const v = if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { filledBy(w, a, p, d, node) }
     if v == null { return noValue() }
     nodes[p] = node
     vs[p] = v
@@ -803,12 +802,52 @@ function ran(
   )
 }
 
-// Calls function value `f`, in a variable, with `vs`, each out of the node in `nodes`.
+// Whether default `d` of a parameter, or -1, stands in for its argument wherever the function is called from.
+function isFilled(d: i32): boolean { return d >= 0 && !paramDefaultIsCallsite(d) }
+
+// What parameter `p` of function `a` has in the call at `node` that leaves it out, by its default `d`, or null after a
+// fault.
+function filledBy(w: Walk, a: Answer, p: i32, d: i32, node: i32): Value | null {
+  const made = constantLambda(w, a.home, d)
+  return if made != null { functionValue(w, made, node, null) } else { defaultOf(w, a, p, node) }
+}
+
+// How many arguments a call of a value of signature `s` has to give.
+function neededOf(s: Signature): i32 {
+  let least = 0
+  for d, p in s.defaults {
+    if !isFilled(d) && !(s.rest && p == s.params.length - 1) { least = p + 1 }
+  }
+  return least
+}
+
+// Adds to `vs` and `nodes` what function `a`, of signature `s`, fills in by itself for the arguments that the call at
+// `node` leaves out (E11.3a). It stops at the first parameter that has to be given.
+function fillsIn(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+) {
+  for p in vs.length until s.params.length {
+    const d = s.defaults[p]
+    const isRest = s.rest && p == s.params.length - 1
+    const each = if isRest && !hasHole(w.ts, s, s.params[p]) { s.params[p] } else { -1 }
+    const v = if isRest { restOf(w, [], each, node) } else if isFilled(d) { filledBy(w, a, p, d, node) } else { null }
+    if v == null { return }
+    nodes.push(node)
+    vs.push(v)
+  }
+}
+
+// Calls function value `f`, in a variable, with `given`, each out of the node in `givenAt`.
 export function callValue(
   w: Walk,
   f: Value,
-  nodes: i32[],
-  vs: Value[],
+  givenAt: i32[],
+  given: Value[],
   node: i32,
 ): Value {
   const via = funcAt(w.ts, f.ty)
@@ -821,20 +860,22 @@ export function callValue(
       w,
       f,
       f.ty,
-      nodes,
-      vs,
-      vs.map((_v) => w.b.at.length),
+      givenAt,
+      given,
+      given.map((_v) => w.b.at.length),
       node,
     )
     if guest { bumpCall(w, null, "") } else { throughEnded(w, f) }
     return v
   }
   const all = functionsIn(w.ts, f.ty)
-  if all.length > 1 { return callOneOf(w, f, all, nodes, vs, node) }
+  if all.length > 1 { return callOneOf(w, f, all, givenAt, given, node) }
   const a = functionOf(w, f.ty)
   const s = if a == null { null } else { a.sig }
   if a == null || s == null { return unbuilt(w, node, "a call of a value") }
-  if s.rest { return unbuilt(w, node, "a function here with other parameters") }
+  const nodes = givenAt.slice(0, givenAt.length)
+  const vs = given.slice(0, given.length)
+  if a.means != "machine" { fillsIn(w, a, s, nodes, vs, node) }
   const takes = s.params.length
   // Its type may have fewer parameters, as `() => never` has for a trap whose reason is left out.
   const low = if a.means == "machine" { floorSigOf(w, a.name) } else { null }
@@ -845,7 +886,7 @@ export function callValue(
     fault(
       w,
       node,
-      if isWritten { { q: "arity", least: takes, most: takes, got: vs.length, name: "" } } else { { q: "parameters", least: vs.length, most: vs.length, got: takes, name: "" } },
+      if isWritten { { q: "arity", least: neededOf(s), most: takes, got: given.length, name: "" } } else { { q: "parameters", least: given.length, most: given.length, got: takes, name: "" } },
     )
     return noValue()
   }
@@ -863,7 +904,7 @@ export function callValue(
   const v = run(
     w,
     a,
-    s,
+    if s.rest { listed(s) } else { s },
     [],
     { nodes, vs, marks, rest: [] },
     node,
@@ -1373,6 +1414,7 @@ function run(
   }
   const v = plain(ty, let_(w.b, ty, r))
   if i.open && i.wide { v.wide = factAt(w, node) }
+  if i.open { v.words = i.words }
   for p, k in i.params {
     if p == I64 && loose[k] && first_.s.params[k] != I64 && vs[k].ty == I32 {
       v.wide = factAt(w, node)

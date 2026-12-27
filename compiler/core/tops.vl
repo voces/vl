@@ -19,6 +19,7 @@ import {
   RetStmt,
   StrLit,
   TS_NAME,
+  TS_TYPEOF,
   Unary,
   exprBodyOf,
   getDeclExported,
@@ -27,9 +28,10 @@ import {
   tsKidN,
   tsKindAt,
   tsTextAt,
+  typeofOpOfName,
 } from "../ast"
 import { includes, some } from "std:array"
-import { lastIndexOf, replaceAll, startsWith } from "std:str"
+import { join, lastIndexOf, replaceAll, startsWith } from "std:str"
 import { OImm, OStr, ovOf } from "../ir"
 import { isRun, namedTree } from "./consts"
 import {
@@ -76,7 +78,7 @@ import { hasOwnHash, knownAs, ownOf } from "./fits"
 import { isInnerName } from "./bytes_io"
 import { MACHINE, machineAnswer } from "./numbers"
 import { overlap } from "./overlaps"
-import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
+import { baseOf, isOfBlock, shapeOf, showType, structure } from "./shapes"
 import { funcOf, newtypeOf } from "./types"
 import { literalOf } from "./unions"
 import {
@@ -537,6 +539,76 @@ function literalNamed(w: Walk, v: Value, node: i32): i32 {
   return if form == "strLit" || form == "intLit" || form == "boolLit" { t } else { -1 }
 }
 
+// A `typeof` in the annotation of a variable: the variable it names, and where.
+type Named = { name: string, node: i32 }
+
+// Whether the type written for the module's variable `name` depends on itself through annotations alone, which is
+// reported where the circle closes, from its first declaration on (T11.4).
+function circular(w: Walk, name: string): boolean {
+  const way = wayBack(w, name, name, [])
+  if way.length == 0 { return false }
+  // `way[k].name` is what the annotation of `way[k - 1].name` names.
+  let start = 0
+  for s, k in way {
+    if answerOf(w, w.m, s.name).node < answerOf(w, w.m, way[start].name).node { start = k }
+  }
+  const names: string[] = []
+  for k in 0 until way.length + 1 { names.push(way[(start + k) % way.length].name) }
+  fault(
+    w,
+    way[start].node,
+    {
+      q: "annotation",
+      name: "`typeof "
+        + way[start].name
+        + "`: the type of `"
+        + way[start].name
+        + "` depends on itself ("
+        + join(names, " → ")
+        + ")",
+    },
+  )
+  return true
+}
+
+// The `typeof`s that lead from the annotation of variable `from` to variable `to`, or [].
+function wayBack(w: Walk, from: string, to: string, past: string[]): Named[] {
+  const a = answerOf(w, w.m, from)
+  const d = if a.means != "variable" || a.home.key != w.m.key || a.node < 0 { null } else { nodeAt(a.node) }
+  if !(d is LetDecl) || d.letType < 0 { return [] }
+  for s in namedIn(annTsOf(d.letType)) {
+    if s.name == to { return [s] }
+    if past.includes(s.name) { continue }
+    past.push(s.name)
+    const rest = wayBack(w, s.name, to, past)
+    if rest.length > 0 {
+      const way = [s]
+      for r in rest { way.push(r) }
+      return way
+    }
+  }
+  return []
+}
+
+// The variables that the `typeof`s in the written type at `ts` name.
+function namedIn(ts: i32): Named[] {
+  if ts < 0 { return [] }
+  const all: Named[] = []
+  if tsKindAt(ts) == TS_TYPEOF {
+    let node = typeofOpOfName(tsTextAt(ts))
+    let n = nodeAt(node)
+    while n is Member {
+      node = n.memObj
+      n = nodeAt(node)
+    }
+    if n is Ident { all.push({ name: n.identName, node }) }
+  }
+  for k in 0 until tsKidN(ts) {
+    for s in namedIn(tsKidAt(ts, k)) { all.push(s) }
+  }
+  return all
+}
+
 // The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
 // whether only the module's own names are seen there.
 function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
@@ -548,7 +620,9 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
     if b == null {
       // A variable that only the start names has its type there alone.
       const a = answerOf(w, w.m, n.identName)
-      if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
+      if a.means == "variable" && a.cell == null {
+        return if circular(w, n.identName) { -1 } else { noTypeOf(w, node) }
+      }
     }
     const v = if b == null { topConst(w, n.identName, node) } else { heldIn(b) }
     if v.ty == NEVER { return -1 }
@@ -561,6 +635,23 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
     if of < 0 { return -1 }
     const t = fieldOf(w.ts, of, n.memProp)
     if t >= 0 { return knownAs(w.ts, t) }
+    fault(
+      w,
+      node,
+      {
+        q: "annotation",
+        name: "`typeof "
+          + placeText(node)
+          + "`: `"
+          + placeText(n.memObj)
+          + "` is "
+          + showType(w.ts, of)
+          + ", which has no field `"
+          + n.memProp
+          + "`",
+      },
+    )
+    return -1
   }
   return noTypeOf(w, node)
 }
