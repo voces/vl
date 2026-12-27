@@ -269,7 +269,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   constant that has a name, as `[l, three]`, is made at no type that it is compared with: `==` is false, or refused in a
   record.
 - A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
-  `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. In a field the comparison is refused.
+  `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. So it is in a field.
+  A record written out in a field of a `new` type, as `{ f: { id: 3 } }` in an `{ f: NB }`, is refused.
+- A record in a variable that holds a list or a record, compared with a `new` type over an `i64` inside, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
   variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
 - A literal with a field that its member does not declare is not equal to itself put there.
