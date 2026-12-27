@@ -124,17 +124,18 @@ and only then makes the variable that they all write, of the type of its place o
 loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
 
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same when the program runs, so a
-union of both is refused, at any depth of lists, sets, maps and records. A declaration and a value ask the same
-(`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
+union of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and
+a value ask the same (`joins.vl:twinsIn`; for a value `values.vl:twinsMeet`), so what a declared type has may always meet.
 
 - Values that meet: the one function that says what type two values have together asks (`exprs.vl:armType`, which is
   `Run.meet`): list elements, a function's results and what leaves a loop go through it. A choice asks once its arms
   have their place's type.
 - A part read from one of several records, lists or maps, and what a method gives for each of them. `exprs.vl:expr` asks
   of every such expression, but not of one that the expression around it only reads a part of: `v.ids.length` is
-  right where `v.ids` is an `Id[]` or a `string[]`. A comparison and a `match` read the whole, so `v.ids == v.ids` is
-  refused, and so is a function's `self` (`calls.vl:callTo`). What a loop or a method takes out with no expression of its own is
-  asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
+  right where `v.ids` is an `Id[]` or a `string[]`, and so is a test for null, `v.id == null`. Any other comparison and
+  a `match` read the whole, so `v.ids == v.ids` is refused, and so is a function's `self` (`calls.vl:callTo`). An
+  operator between them reads the whole too, as in `v.p!.n`. What a loop or a method takes out with no expression of its
+  own is asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
 A generic is refused at the call that makes the union. A constant written out beside a `new` type is of that type
 (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
@@ -192,7 +193,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so
   `if a { m } else if b { null } else { 3 }` is refused unless a type is written.
 - A union may hold a `new` type beside a literal of its base, `M | 4`, whether it is written or values that meet make it,
-  and `is M` is then true for the literal, and `== 4` asks for the `M`. So is that of an `i32` that a test showed to be `4`.
+  and `is M` is then true for the literal, and `== 4` is false. So is that of an `i32` that a test showed to be `4`.
 - A constant inside a new record or list is of its base beside a `new` type: `[{ a: "none" }, { a: id }]` is refused, and
   so are the results `{ ok: true, id }` and `{ ok: false, id: "" }`, unless a type is written.
 - Values meet two at a time, so `["a", none, id]` is refused where `none` names a constant, and `[none, id, "a"]` runs.
