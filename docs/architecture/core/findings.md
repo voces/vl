@@ -110,7 +110,9 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   fills and a wider place takes later.
 - A dropped call is told unused where only an operator or a field that its type lacks would refuse it, without a
   `refuse`: `const y = x + x` in a generic function. So is one of a function of std that is handed one which a type
-  may refuse, as in `xs.sorted((a, b) => checked(a))`.
+  may refuse, as in `sorted([x], (a: T, b: T): boolean => checked(a))`.
+- Nothing is found in a function inside another that the walk with nothing known doesn't get to, such as a lambda
+  that is handed on behind an `is`.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
   are, against D3.1b.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
