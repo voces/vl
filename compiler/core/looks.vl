@@ -28,6 +28,7 @@ import {
   armType,
   blind,
   erased,
+  isNew,
   isReadonlyList,
   layoutsIn,
   membersOf,
@@ -35,6 +36,7 @@ import {
   placesIn,
   rootOf,
   same,
+  shapeMembers,
   shapeOf,
   structure,
   typeKey,
@@ -98,6 +100,18 @@ export function lookOf(ts: Types, ls: Layouts, a: Ask): Look {
         || armName(ts, arm.at) == "" && isFunction(ts, m) && isFunction(ts, arm.at) {
         own.push(m)
       }
+    }
+    // An arm also holds a value that a cast gave the name of a nominal type, though it has more fields.
+    for m in ms {
+      const at = slotType(ts, m)
+      const holds = !own.includes(m)
+        && isNew(ts, at)
+        && (ls.values[shapeOf(ts, at)] ?? []).some(
+        (p) => layoutsIn(ts, slotType(ts, ownOf(ts, p.own))).some(
+          (l) => arm.layouts.includes(l),
+        ),
+      )
+      if holds { own.push(m) }
     }
     // A list that is read through another member's `readonly` view has the number of its own layout.
     const view = ms.find(
@@ -252,36 +266,64 @@ function holdsNearly(ts: Types, ls: Layouts, m: i32, xs: i32[]): boolean {
   })
 }
 
-// Whether a look at a value of layout `own` for one of `xs` takes one for another that the program has: no layout says
-// a nominal type (T10.2). The value is of one of the types `all`, or of one with more fields.
-function mistakes(
+// What the nominal types say of a test for one of `xs` of a value of layout `own`, which is one of the types `all`:
+// `FITS` or `NEVER_FITS` where each such value of the program does or doesn't pass, `BY_NAME` where a look, which sees
+// no nominal type (T10.2), would take one for another, else `MAY_FIT`.
+function namesSay(
   ts: Types,
   ls: Layouts,
   own: i32,
   all: i32[],
   xs: i32[],
-): boolean {
-  if !xs.some((x) => holdsName(ts, rootOf(ts, x))) { return false }
-  const places = all.map((m) => rootOf(ts, slotType(ts, ownOf(ts, m))))
-  const met: Set<i32> = Set()
-  const isWrong = (t: i32) => {
-    const o = rootOf(ts, slotType(ts, ownOf(ts, t)))
-    if met.has(o) { return false }
-    met.add(o)
-    return layoutsIn(ts, o).includes(own)
-      && xs
-      .map((x) => namesTest(ts, o, rootOf(ts, x)))
-      .reduce(most, NEVER_FITS)
-      == BY_NAME
-      && places.some((p) => stands(ts, o, p, "value") != NO)
+): i32 {
+  const places = all.map((m) => slotType(ts, ownOf(ts, m)))
+  if !places.some((p) => isNew(ts, p)) && !xs.some((x) => holdsName(ts, x)) {
+    return MAY_FIT
   }
-  if all.some(isWrong) { return true }
-  for slot in ls.values {
-    if isWrong(slot) || (ls.values[slot] ?? []).some((p) => isWrong(p.own)) {
-      return true
+  const says: Set<i32> = Set()
+  const say = (t: i32, as_: i32) => {
+    if !layoutsIn(ts, t).includes(own) { return }
+    const by = (m: i32) => xs.map((x) => namesTest(ts, m, x)).reduce(most, NEVER_FITS)
+    const named = by(as_)
+    // One of a nominal type is that whatever is stored in it.
+    const isTaken = as_ != t
+      && named != FITS
+      && xs.some(
+      (x) => tests(ts, nameless(ts, t), nameless(ts, x)) != NEVER_FITS,
+    )
+    says.add(if isTaken { BY_NAME } else { named })
+  }
+  for p in places {
+    say(p, p)
+    if isNew(ts, p) {
+      for v in ls.values[shapeOf(ts, p)] ?? [] {
+        say(slotType(ts, ownOf(ts, v.own)), p)
+      }
     }
   }
-  return false
+  const met: Set<i32> = Set()
+  for slot in ls.values {
+    if !shapeMembers(ts, slotType(ts, slot)).some(
+        (m) => places.some((p) => !isNew(ts, p) && same(ts, slotType(ts, m), p)),
+      ) {
+      continue
+    }
+    for v in ls.values[slot] ?? [] {
+      const t = slotType(ts, ownOf(ts, v.own))
+      if met.has(t) || isNew(ts, t) && places.some((p) => same(ts, p, t)) {
+        continue
+      }
+      met.add(t)
+      const o = rootOf(ts, t)
+      if places.some((p) => !isNew(ts, p) && stands(ts, o, p, "value") != NO) {
+        say(o, o)
+      }
+    }
+  }
+  for one in [BY_NAME, FITS, NEVER_FITS] {
+    if says.has(one) && (one == BY_NAME || says.length == 1) { return one }
+  }
+  return MAY_FIT
 }
 
 // `lookOf` for a value of layout `l`, which is told by what is in it.
@@ -296,8 +338,10 @@ function layoutLook(
   let own = repType(ls, l)
   const stored = typeAt(ts, structure(ts, own)).names
   let tested = xs
-  if typeAt(ts, structure(ts, own)).form != "prim"
-    && mistakes(ts, ls, own, all, xs) {
+  const names = if typeAt(ts, structure(ts, own)).form == "prim" { MAY_FIT } else { namesSay(ts, ls, own, all, xs) }
+  if names == FITS { return { how: "yes" } }
+  if names == NEVER_FITS { return { how: "no" } }
+  if names == BY_NAME {
     return {
       how: "unbuilt",
       what: "a test that only a `new` type inside the value decides",

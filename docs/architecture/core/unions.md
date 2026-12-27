@@ -100,8 +100,12 @@ asked for there (`nulls.vl:onlyField`).
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
 value says a nominal type, so the program looks at the types without them (`shapes.vl:nameless`). The same walk also
 says where such a look takes a value that the types rule out (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type
-of value that the program gives a layout, also of a record with fields that its place doesn't name, and a test that
-could meet one is refused (`looks.vl:mistakes`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
+of value that the program puts in a slot of a tested type or of a union with one, also of a record with fields that the
+slot doesn't name. Where all those stored alike pass, or none does, the types answer, and where a look would mistake one
+the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
+
+**A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
+`types.vl:opened` lists them for every step that reads or fills a box.
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
@@ -146,6 +150,8 @@ would be put in as, so `==` and `is` agree ([T3.4](../../spec/types.md#t3-4)).
 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - Two unions with different numbers for one member: the number comes from the layout alone.
+- A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
+  a look can't (`fits.vl:namesTest`).
 
 ## How it is checked
 
@@ -183,7 +189,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the
   program makes, also where one member of what is asked takes it and another looks alike, and for a field with a nominal
-  type that a part's place does not name.
+  type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
+  pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
+- A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, or the read is refused
+  or traps.
 - `let s = "a"` is a `string`, and so is a `let` with no first value whose stores are literals, so neither goes to a
   place of those literals. Nor does a record or a list with a call's literal in it.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with

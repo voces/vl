@@ -92,6 +92,7 @@ import {
   boolLit,
   heldAt,
   intLit,
+  openedType,
   provedAs,
   recordOf,
   slotType,
@@ -150,7 +151,7 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
   const out: Way[] = []
-  for m in membersOf(ts, t) {
+  for m in membersOf(ts, openedType(ts, t)) {
     for l in placesIn(ts, t, m) {
       const had = out.find((x) => x.from == l)
       if had == null {
@@ -339,26 +340,12 @@ function waysTo(ts: Types, from: i32, to: i32): Way[] {
   return out
 }
 
-// `t` with the types that a nominal member is made of, where they are several: it is stored as each of them is.
-function openedUp(ts: Types, t: i32): i32 {
-  const root = (m: i32) => rootOf(ts, slotType(ts, m))
-  const isWide = (m: i32) => isNew(ts, slotType(ts, m)) && shapeMembers(ts, root(m)).length > 1
-  const ms = membersOf(ts, t)
-  if !ms.some(isWide) { return t }
-  return unionOf(
-    ts,
-    ms.map(
-      (m) => if isWide(m) { if same(ts, slotType(ts, m), m) { root(m) } else { heldAt(ts, root(m)) } } else { m },
-    ),
-  )
-}
-
 // Value `o` of type `own` as a place of type `at`, which takes it, holds it.
 export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
   if shapeOf(ts, own) == shapeOf(ts, at) { return o }
-  const from = openedUp(ts, own)
-  const to = openedUp(ts, at)
+  const from = openedType(ts, own)
+  const to = openedType(ts, at)
   if shapeOf(ts, from) == shapeOf(ts, to) {
     return let_(w.b, at, { dvV: o, dvOp: "retag" })
   }
@@ -486,8 +473,8 @@ function waysWithin(ts: Types, from: i32, to: i32): Way[] {
 export function narrowedTo(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
   if at == NEVER || shapeOf(ts, own) == shapeOf(ts, at) { return o }
-  const from = openedUp(ts, own)
-  const to = openedUp(ts, at)
+  const from = openedType(ts, own)
+  const to = openedType(ts, at)
   if to == NULL { return imm(NULL, 0) }
   if !isBox(ts, from) { return heldAs(w, o, from, to) }
   const ways = waysWithin(ts, from, to)
@@ -1201,6 +1188,11 @@ export function literalInto(
   if isCalled && isNew(w.ts, d.at) {
     fault(w, node, { q: "expected", to, from: own, name: "" })
     return ovOf(-1)
+  }
+  if isNew(w.ts, d.at) && isBox(w.ts, d.at) {
+    // It is one of the types that a nominal type is made of first.
+    const o = literalInto(w, v, rootOf(w.ts, d.at), node)
+    return if o == null { null } else { restored(w, o, d.at, to) }
   }
   const n = numberOf(w.ts, rootOf(w.ts, d.at))
   return restored(
