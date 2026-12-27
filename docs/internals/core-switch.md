@@ -18,9 +18,9 @@ Its numbers are measured on 2026-12-27.
 | Answer of the new core | Programs | What to do |
 |---|---|---|
 | right | 13,291 | |
-| another error than expected, or other words | 603 and 495 | new expected results with the switch; read them for a worse message |
+| another error than expected, or other words | 603 and 497 | new expected results with the switch; read them for a worse message |
 | refused or not built | 296 and 63 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
+| accepted, where today's refuses | 190 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
