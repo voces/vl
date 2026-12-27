@@ -19,16 +19,40 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,352 | |
-| another error than expected, or other words | 605 and 498 | new expected results with the switch; read them for a worse message |
-| refused or not built | 254 and 41 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
+| right | 13,358 | |
+| another error than expected, or other words | 608 and 500 | new expected results with the switch; read them for a worse message |
+| refused or not built | 254 and 31 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
 | accepted, where today's refuses | 191 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 83 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
-`--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: of the 41, 4 are "a variable that holds one of several
-functions" and 3 "a name that several functions of a module share".
+`--out FILE` writes a row for each program with its answer and the message.
+
+**Not built**, by what each needs (`tests/cases/`, or the file named):
+
+- `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`
+- storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
+  as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
+  that has to tell a list from a `readonly` one (`known/D20830`,
+  `lists/record-list-into-a-union-holding-its-own-type-beside-a-view.vl`,
+  `unions/number-list-boxed-as-the-wider-list-beside-a-literal-list.vl`), a write into several types of list
+  (`unions/nested-one-list-member-union-positions.vl`), a set or map read at another element type
+  (`sets/union-elements-take-the-list-s-members.vl`, `sets/readonly-view-member-beside-one-that-cannot-view.vl`,
+  `narrowing/set-map-test-unwritten-then-arm-reads-it-empty.vl`), and `==` of parts stored apart
+  (`lists/error-list-eq-elements-stored-apart.vl`, `records/eq-literal-delivered-at-other-operand.vl`)
+- a function's type as a value of the program: a choice by a type that nothing has given yet
+  (`generics/shape-fn-value-callback.vl`, `generics/shape-passers-bound.vl`), a test between two function types
+  (`unions/lists-of-records-that-hold-lists-of-function-records.vl`), and a function written through its type (`known/D17013`)
+- one of several functions in a variable (`closures/hole-fn-generic-pushed-list-spread.vl`,
+  `generics/generic-fn-value-fits-other-typaram-binding.vl`, `generics/type-parameter-slot-reached-*`)
+- single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
+  `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
+  (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), null in a nominal type
+  (`types/alias-over-nullable-null-test.vl`), and a list in a record that nothing was put in, handed to a type parameter
+  (`known/D18432`)
+- no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
+  expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
@@ -85,7 +109,7 @@ Any other case that expects a mistake and that the new core runs is right by the
   (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
   (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a)
 
-**Documented examples.** 843 are right. 51 have an error in other words: their comments change with the switch, because
+**Documented examples.** 851 are right. 54 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
