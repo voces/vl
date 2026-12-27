@@ -132,7 +132,7 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 | `vl build compiler/entry.vl` | time | live at its peak | fuel |
 |---|---|---|---|
 | today's core alone in it | 52 s | 0.91 GB | 192 G |
-| both, built by today's core | 215 s | 1.45 GB | 1,033 G |
+| both, built by today's core | 215 s | 1.44 GB | 1,033 G |
 | both, built by the new core | 190 s | 1.02 GB | 742 G |
 
 CI fails a build that holds more than 1.57 GB, so today's core has room for 9% more source in `compiler/core/`. The
