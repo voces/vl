@@ -54,6 +54,9 @@ export const EXDEV = 75
 // Named by `errnoName`, not exported: `Buffer(n)` never makes one.
 const EFAULT = 21
 
+// Named by `errnoName`, not exported: pass `readFile` a `length`.
+const EFBIG = 22
+
 // The errno as a short name and a plain-English reason, or `"errno N"` for one this
 // module does not name. Every module that answers an `IoError` renders its `code`
 // through this, so a reason reads the same wherever it came from.
@@ -61,6 +64,7 @@ export function errnoName(code: i32) {
   if code == EACCES { return "EACCES (permission denied)" }
   if code == EEXIST { return "EEXIST (file exists)" }
   if code == EFAULT { return "EFAULT (a Buf outside linear memory)" }
+  if code == EFBIG { return "EFBIG (more than one list holds)" }
   if code == EILSEQ { return "EILSEQ (invalid byte sequence)" }
   if code == EINVAL { return "EINVAL (invalid argument)" }
   if code == EIO { return "EIO (i/o error)" }
@@ -100,8 +104,8 @@ function emptyPathMsg(op: string) { return "fs." + op + ": the path is empty" }
 
 // The file's bytes, or why not: all of them, or `length` from byte `offset` on (`null`: to the end).
 // The result is shorter near the end of the file, and empty at or past it or for a `length` of 0;
-// none of those is an error. A negative `offset` or `length` is `EINVAL`, and so are more than
-// 2147483647 bytes after an `offset` with no `length`.
+// none of those is an error. A negative `offset` or `length` is `EINVAL`. More than
+// 2147483647 bytes need a `length`.
 export function readFile(
   path: string,
   offset: i64 = 0,
@@ -123,19 +127,16 @@ export function readFile(
   } else {
     const size = __fs_size__(name)
     if size - offset > MAX_LENGTH {
-      return {
-        code: EINVAL,
-        msg: "fs.readFile "
-          + path
-          + ": over 2147483647 bytes left, so pass a length",
-      }
+      return { code: EFBIG, msg: failed("readFile", path, EFBIG) }
     }
-    if size > offset {
-      r = __fs_read_range__(name, offset, (size - offset) as! i32)
-    } else if size == 0 {
+    if size == 0 {
       // What has no stored size, such as a file in `/proc`, answers 0 too: read it to find out.
       r = __fs_read__(name)
       r = if offset < r.length { r.slice(offset as! i32, r.length) } else { [] }
+    } else if size > 0 {
+      // Past the end the window is empty, and read all the same: a file that won't open is an error.
+      const rest = if size > offset { size - offset } else { 0 as i64 }
+      r = __fs_read_range__(name, offset, rest as! i32)
     }
   }
   // Empty is the floor's failure signal, an empty file or window, and the end of the file alike;
