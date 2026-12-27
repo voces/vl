@@ -159,8 +159,8 @@ so where its body says no more of its first parameter than `.length`, an index o
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing of how
 the container is made (`compiler/core/values.vl:remade`). The instance's parts are
-those of the type that it was asked with, in the same order, and the call joins the argument's to them
-(`compiler/core/calls.vl:run`). A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
+paired with those of the type that it was asked with, by the slot that `anyOpen` gave each
+(`compiler/core/opens.vl:askedParts`), and the call joins the argument's to them (`calls.vl:run`). A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
 one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
@@ -274,8 +274,8 @@ answer is known from how they were made.
 
 ## Gaps
 
-- A map that begins empty and goes to a place `Map<string, V | null>` takes the type of its first value, so null and then 2
-  is refused: a union of a part that is still open with null keeps only null.
+- A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2
+  are refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it:
   `const s: i32[] = r` for `r = none(null)`. A write through its own name is still refused.
 - Such a list also takes a value in a generic function that it is given to, as `insert`, through a function that a call
