@@ -11,13 +11,16 @@ Written 2026-12-27 by the integrator that ran since 2026-12-21, for someone who 
 - Batch 45 brought: other modules may add any fitting function to an exported list (#14227), faster rebuilds (#14230), smaller garbage-collected objects in our wasmtime (#14231), `===` on objects with functions and `docs/internals/core-switch.md` (#14234), clearer refusals (#14235) and a third less memory in the build with both cores (#14236). Before it: named parameters in std (#14229) and `both-cores --repeats`, which fails where the new core does the same work twice (#14226).
 - After batch 45, alone: #14212, a generic function takes a union of lists (T9.9), tests between two function types, an empty list after a test. What is left of its chapter is at the end of `handoffs/CORE-4c.md`: list types as bounds (T9.13), and a type parameter that is one function.
 - Two small leftovers: `both-cores --accept` adds 2 programs that are newly right; and `compiler/core/record.vl:dropWalks` can also empty `relied`, `turns` and `trusts`, as #14236 did in `letNotesGo` (both authors agree; it saves a little memory).
-- Unmerged branches named `claude/batch-*` are spent and can be deleted. No worker is running.
+- Unmerged branches named `claude/batch-*` are spent and can be deleted.
 
 ## 2. Open pull requests
 
+As of 2026-12-27 02:55 UTC; the issue's body is newer.
+
 | PR | What | State | To finish it |
 |---|---|---|---|
-| #14232 `claude/project-thread-nk8kk5` | Functions that fill an empty list around them, stores with private state | The reader said NOT OK at 40aad39f: a library with two stores never finishes compiling, a small valid program is newly refused, and 22 of 163 rebuilds differ from a fresh build. CI is green all the same | Repair the three (programs in `tools/late-reviews/14232/`: `hang/m.vl`, `x/k12.vl`, `pairs/11_4`), then join it with #14227, which is on master: together they lost two `modules/` programs, and a test in `linked/reuse.vl` ("counts the functions that one of a taken module holds") answered otherwise. The combined tree is on `claude/batch-1227d` |
+| #14232 `claude/project-thread-nk8kk5` | Functions that fill an empty list around them, stores with private state | The reader said NOT OK at 40aad39f (a library with two stores never finished compiling, a small program newly refused, 22 of 163 rebuilds unlike a fresh build). Its author repaired all three at a1f19857 and joined it with #14227 | A second read of the commits 3ab9e895, 213e5e9a and a1f19857 with the programs in `tools/late-reviews/14232/`, green CI, then merge |
+| #14239 `claude/project-thread-76q9az` | The second part of named parameters: `indexOf(x, from: n)` for strings and lists, `readFileInto(…, offset:)`, `padLeft` gone | Open since 02:44 UTC; reviews done, CI running | It changes E11.6: a built-in method goes before std's only if it takes the call as written. That is Robert's to approve. It changes `std/`, so a seed release after the merge |
 | #14233 `claude/project-thread-dsq9kq` | A field or entry stays known after a typed write | Parked, unfinished: no tests, no reviews | The PR's body and the end of `handoffs/CORE-4.md` say what is missing |
 
 #14232 is worth the most to users (7 of 20 everyday programs needed it). If a PR's text names a path under `/mnt/project-files/`, look for the rest of the path on this branch.
@@ -61,7 +64,7 @@ The bar: 99% of the programs right and none wrong. The numbers are from `both-co
 `scripts/both-cores/known.txt` names each program that is let through, with its reason. Many of the "wrong" and "accepted" ones are right by the spec and today's compiler is not. **So sort before you repair.** 47 lines say "to sort".
 
 The work, in the order I would take it:
-1. **Repair and land #14232** (section 2).
+1. **Land #14232 and #14239** (section 2).
 2. **Wrong answers and accepted mistakes.** The lines in known.txt that aren't right by the spec, and those that say "to sort".
 3. **Valid programs still refused.** 220 + 42. The largest causes left: functions written through their type where others know them by name; tests between function types; generic functions held by a variable that another generic writes; `typeof` of a later local; the notes of C163 and CORE-4 list each with a program.
 4. **Memory of a build with both cores** is no longer a worry. Measured on master ef9dca63 with `scripts/new-core-fixpoint.vl`: the new core building the compiler with both cores peaks at 0.99 GB of 2 GB (123 s), today's core building the same at 1.42 GB. B and C are the same 23,292,255 bytes. The memory section of core-switch.md still has older numbers; correct it with the next change to that page. New core code costs about 20 MB for each 1,000 lines.
@@ -73,7 +76,6 @@ Speed was judged good enough for the switch on 26 December (`handoffs/C117-speed
 
 **Beside the switch, small and known:**
 - The public `vl-latest` release shows source archives of 23 December. The step "Attach to the vl-latest release" in `release.yml` makes the tag once and never moves it; the seed step moves its own with a PATCH on `git/refs/tags`. Do the same with the sha that the programs were built from. It is under `.github/`, so Robert approves the PR.
-- The second PR for named parameters: a string's `indexOf(x, from: n)`, and the coordinator's picks that go with it. It could not be built before the release that followed #14229; that is out. `handoffs/named-arguments.md`.
 - Check that the next Nightly run is green, `census` above all.
 
 **Robert was told** mid-January at the latest, then that no firmer date could be given yet.
