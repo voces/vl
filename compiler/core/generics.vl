@@ -26,6 +26,8 @@ import {
   tsTextAt,
   tsToName,
 } from "../ast"
+import { madeAt, partsStay } from "./made"
+import { Field, recordOf } from "./types"
 import { every, mapIndexed, some } from "std:array"
 import { constAt } from "./consts"
 import { ovOf } from "../ir"
@@ -420,6 +422,7 @@ export function boundBy(
       leaves(w.opens, placeOfHole(k), said[k] < 0 && isLeftOut(w, s, vs, hole))
     }
   }
+  if hasBound { out = asBounds(w, a, h, s, out, vs, node) }
   for t in out { twinsMeet(w, t, node) }
   return if isBounded(w, a, h, out, node) { out } else { null }
 }
@@ -915,6 +918,77 @@ function boundName(decl: i32, k: i32): string {
   const at = fnTpBoundOf(decl, k)
   const b = if at < 0 { null } else { nodeAt(at) }
   return if b is TypeRef { b.tyName } else { "" }
+}
+
+// `args` with each record type whose fields go to what its bound asks for as the bound says them, where what the call
+// is given is written out there: it is built at the type of its place (T4.5), and else `args`.
+function asBounds(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  args: i32[],
+  vs: Value[],
+  node: i32,
+): i32[] {
+  const isNew = (v: Value) => v.made != null && v.read == null
+  if !vs.some(isNew) { return args }
+  const own = asideFor(w, a)
+  for name, k in h.names { own.i.types[name] = args[k] }
+  const out = args.mapIndexed((t, k) => {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 || isOpen(w.opens, t) || listedIn(own, a.node, k).length > 0 {
+      return t
+    }
+    const to = fieldsAsBound(w, own, a.node, t, annTsOf(at), node)
+    own.i.types[h.names[k]] = to
+    return to
+  })
+  if out.mapIndexed((t, k) => t == args[k]).every((d) => d) { return args }
+  const to = signatureAt(w, a, out, node)
+  if to == null { return args }
+  for p, i in s.params {
+    if p < 0 || !hasPart(w.ts, p, h.types) { continue }
+    const v = vs[i]
+    const m = v.made
+    const want = to.params[i]
+    const fits = if m != null && isNew(v) { madeAt(w.ts, m, v.ty, want) >= 0 && partsStay(w.ts, m, want) } else { deliver(w.ts, v.ty, want, false).how != "refused" }
+    if !fits { return args }
+  }
+  return out
+}
+
+// Record type `t` with the type that the bound spelled at `at` asks for in each field that has another.
+function fieldsAsBound(
+  w: Walk,
+  own: Walk,
+  decl: i32,
+  t: i32,
+  at: i32,
+  node: i32,
+): i32 {
+  let to = t
+  for _ in 0 until kindOf(w.ts, t).names.length {
+    const lacks = missingIn(w, own, decl, to, at, node, false)
+    const n = kindOf(w.ts, to)
+    if lacks == null
+      || lacks.part != "field"
+      || n.form != "record"
+      || !n.names.includes(lacks.name) {
+      break
+    }
+    to = recordOf(
+      w.ts,
+      n.names.mapIndexed(
+        (name, i): Field => ({
+          name,
+          ty: if name == lacks.name { lacks.ty } else { n.kids[i] },
+          readonly_: n.marks[i],
+        }),
+      ),
+    )
+  }
+  return to
 }
 
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
