@@ -1,0 +1,155 @@
+// Which types rest on themselves through `typeof` (T11.4), read off the declarations: a name rests on what
+// its annotations say `typeof` of, and with none on the names that its first value is made of. What a call
+// gives is not followed: that is known only to the walk that settles it (`tops.vl:typeOfValue`).
+
+import {
+  ArrayLit,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Member,
+  ObjLit,
+  Param,
+  Paren,
+  TS_APP,
+  TS_NAME,
+  TS_TYPEOF,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+  typeofOpOfName,
+} from "../ast"
+import { typeofIn } from "./annotations"
+import { Module } from "./record"
+import { annTsOf, callTyArgsOf, nodeAt } from "./tree"
+
+// That a declaration rests on `name`: by the `typeof` whose operand is node `at`, or by its first value for -1.
+type Step = { name: string, at: i32 }
+
+// A declaration that the search reached, from the one at `from` in the list of all it reached, or -1 for the first.
+type Stop = { m: Module, name: string, from: i32, byValue: boolean }
+
+// The way from a name back to itself, as "a → b → a", or "" where a first value is a part of it.
+export type Ring = { path: string }
+
+// The ring that the `typeof` of `first`, with operand `at`, closes in `m`, or null where it closes none. `ask` is
+// told each name that the answer rests on.
+export function ringOf(
+  modules: Map<string, Module>,
+  m: Module,
+  first: string,
+  at: i32,
+  ask: (m: Module, name: string) => void,
+): Ring | null {
+  const all: Stop[] = [homeOf(modules, m, first, -1, false)]
+  const seen: Set<string> = Set()
+  let k = 0
+  while k < all.length {
+    const s = all[k]
+    const key = s.m.key + "#" + s.name
+    if !seen.has(key) {
+      seen.add(key)
+      ask(s.m, s.name)
+      for x in stepsOf(s.m, s.name) {
+        if x.at == at { return { path: wayTo(all, k, first) } }
+        all.push(homeOf(modules, s.m, x.name, k, x.at < 0))
+      }
+    }
+    k += 1
+  }
+  return null
+}
+
+function wayTo(all: Stop[], end: i32, first: string): string {
+  let text = first
+  let k = end
+  while k >= 0 {
+    const s = all[k]
+    if s.byValue { return "" }
+    text = (if s.from < 0 { first } else { s.name }) + " → " + text
+    k = s.from
+  }
+  return text
+}
+
+// Where `name` of module `m` is declared.
+function homeOf(
+  modules: Map<string, Module>,
+  m: Module,
+  name: string,
+  from: i32,
+  byValue: boolean,
+): Stop {
+  const x = m.imports[name]
+  const home = if x == null { null } else { modules[x.key] }
+  return if x == null || home == null { { m, name, from, byValue } } else { homeOf(modules, home, x.name, from, byValue) }
+}
+
+function stepsOf(m: Module, name: string): Step[] {
+  const out: Step[] = []
+  const node = m.tops[name] ?? -1
+  const d = if node < 0 { null } else { nodeAt(node) }
+  if d is FuncDecl {
+    ofSignature(out, m, d)
+  } else if d is LetDecl && d.letType >= 0 {
+    ofType(out, m, annTsOf(d.letType), [])
+  } else if d is LetDecl {
+    ofValue(out, m, d.letInit)
+  }
+  return out
+}
+
+// A parameter's type may name those before it, which hide the module's names.
+function ofSignature(out: Step[], m: Module, d: FuncDecl) {
+  const before: string[] = []
+  for p in d.fnParams {
+    const q = nodeAt(p)
+    if q is Param {
+      if q.parType >= 0 { ofType(out, m, annTsOf(q.parType), before) }
+      before.push(q.parName)
+    }
+  }
+  if d.fnRet >= 0 { ofType(out, m, annTsOf(d.fnRet), before) }
+}
+
+function ofType(out: Step[], m: Module, ts: i32, hidden: string[]) {
+  if ts < 0 { return }
+  const kind = tsKindAt(ts)
+  const text = tsTextAt(ts)
+  if kind == TS_TYPEOF || kind == TS_APP && text.startsWith("typeof#") {
+    const at = typeofOpOfName(text)
+    const name = firstName(at)
+    if name != "" && !hidden.includes(name) { out.push({ name, at }) }
+    for t in callTyArgsOf(at) { ofType(out, m, annTsOf(t), hidden) }
+  }
+  const named = if kind == TS_NAME { m.names.decls[text] } else { null }
+  if named != null { ofType(out, m, typeofIn(named), []) }
+  for k in 0 until tsKidN(ts) { ofType(out, m, tsKidAt(ts, k), hidden) }
+}
+
+function ofValue(out: Step[], m: Module, node: i32) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is Ident {
+    out.push({ name: n.identName, at: -1 })
+  } else if n is Paren {
+    ofValue(out, m, n.parInner)
+  } else if n is FuncDecl {
+    ofSignature(out, m, n)
+  } else if n is ArrayLit {
+    for x in n.arrElems { ofValue(out, m, x) }
+  } else if n is ObjLit {
+    for f in n.objFields {
+      const x = nodeAt(f)
+      if x is FieldInit { ofValue(out, m, x.fiValue) }
+    }
+  }
+}
+
+// The name that the path at `node` starts with, or "".
+export function firstName(node: i32): string {
+  const n = nodeAt(node)
+  return if n is Paren { firstName(n.parInner) } else if n is Member { firstName(n.memObj) } else if n is Ident { n.identName } else { "" }
+}

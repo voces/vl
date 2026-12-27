@@ -22,7 +22,7 @@ Its numbers are measured on 2026-12-27.
 | refused or not built | 296 and 64 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
-| a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
+| a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
 shows what to build next: 9 of the 64 are "a result that holds itself", 4 "a variable that holds one of several
@@ -53,12 +53,12 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: every test passes but 11, which are marked as gaps of the new core (`newCoreLacks` in
+- `tests/node`: every test passes but 3, which are marked as gaps of the new core (`newCoreLacks` in
   `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
-  - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
-  - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
-  - the hover of a name in an arm that no value reaches, in 2 tests;
-  - the errors about undeclared names that follow a broken declaration.
+  - chains of 10,000 `else if`s or arms of a `match`, which overflow V8's stack, in 3 tests. Chains of 1,500 links work,
+    500 for an `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
+    `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
+    the links is nested too.
 - Two tests hook into today's checker and emitter and are skipped on the new core. They go with today's core.
 - `tests/vl-scripts`: the examples above, the `// life:` marks of the new exports, two tests of today's emitter, and
   `fromCodePoints` missing from what every file may call (M5.3).
@@ -73,12 +73,18 @@ function inside a returned record whose type nobody wrote.
 ## Memory of the build with both cores
 
 The heap has two halves of 2 GB, so what is live can't pass that. `scripts/new-core-fixpoint.vl` prints the peak: the
-build of `entry_tooling.vl` takes 159 s and peaks at 1.71 GB, with 1.69 GB still live at its end. So growth of a sixth
-stops it, and holding less comes before the switch. Two things are not explained:
-- The third part of #14207 was measured at 1.14 GB on its own branch. The merged state doesn't show that.
-- The peak rose from 1.5 to 1.83 GB between 4db9a12d and 37a0926a (#14208 and #14211 are between them).
+build of `entry_tooling.vl` takes 160 s and peaks at 0.97 GB, half of what fits, with 0.86 GB live at its end. The
+compiler that built itself needs as much. What is live, in MB:
 
-On that branch the end of the build held, in MB: types 263, syntax trees 239, finished code 236, modules 57.
+| | When the walk ends | At the end | Read until |
+|---|---|---|---|
+| instances: their code, and what walks noted of them | 273 | 94 | the notes until the layouts are known, the code until its bytes are made |
+| types and the kept answers about them | 213 | 225 | the last function is made |
+| syntax trees and tokens | 205 | 205 | the end, for the places that a trap names |
+| finished code | | 117 | the file is put together |
+| modules, names and open parts | 143 | 90 | the end, for the records that the next build takes |
+
+The rest is texts and lists that several of these share.
 
 ## The change itself
 
