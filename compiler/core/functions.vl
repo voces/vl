@@ -72,6 +72,7 @@ import {
 import {
   NEVER,
   NOTHING,
+  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -94,7 +95,8 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
   const last = said.length - 1
   if d.fnRet < 0 && place[last] != VOID {
-    f.gives = if place[last] == NOTHING { NOTHING } else { said[last] }
+    const isKept = place[last] == NOTHING || place[last] == NEVER
+    f.gives = if isKept { place[last] } else { said[last] }
   }
   f.takes = d.fnParams.mapIndexed((p, k) => {
     const n = nodeAt(p)
@@ -124,8 +126,22 @@ function placeFor(w: Walk, d: FuncDecl, want: i32): i32[] {
 // Whether all of `t`, a part of what a place asks for, is known. Nothing said a part that is `NOTHING` yet.
 export function isSaid(w: Walk, t: i32): boolean {
   return !isOpen(w.opens, t)
-    && !hasPart(w.ts, t, [UNKNOWN, NEVER, NOTHING])
+    && !hasPart(w.ts, t, [UNKNOWN, NOTHING])
+    && !lacksPart(w.ts, t, Map())
     && !holdsHole(w.ts, t)
+}
+
+// Whether a part of `t` has no type yet. A `never` that a function gives is written (S8.2). `seen` are the types met.
+function lacksPart(ts: Types, t: i32, seen: Map<i32, boolean>): boolean {
+  if t == NEVER { return true }
+  if t < 0 || seen.has(t) { return false }
+  seen[t] = true
+  const n = typeAt(ts, t)
+  const last = if n.form == "func" { n.kids.length - 1 } else { -1 }
+  for k, i in n.kids {
+    if !(k == NEVER && i == last) && lacksPart(ts, k, seen) { return true }
+  }
+  return false
 }
 
 // Makes `name` mean function `decl` in the block being walked.
@@ -293,7 +309,7 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       for name, t in f.within.types { own.i.types[name] = t }
     }
     f.sig = holedSignature(own, f.key, f.decl, d)
-    if f.sig != null && f.gives >= 0 && f.sig.result < 0 {
+    if f.sig != null && f.gives >= 0 && (f.sig.result < 0 || f.gives == NEVER) {
       f.sig.result = f.gives
     }
     for t, k in f.takes {
