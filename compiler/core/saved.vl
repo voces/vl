@@ -53,6 +53,8 @@ import {
   putText,
   putType,
   putTypes,
+  skipBytes,
+  textNo,
 } from "./bytes_io"
 import { digestOf, digestOfText } from "./digest"
 import { nodesOf, putBody } from "./saved_code"
@@ -74,7 +76,7 @@ import {
   newInstance,
   newModule,
 } from "./record"
-import { NEVER, Types } from "./table"
+import { NEVER, Types, pairKey } from "./table"
 import { Run } from "./values"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { encodeUtf8 } from "std:utf8"
@@ -379,9 +381,16 @@ function holdsNoInner(ts: Types, all: i32[]): boolean {
   return !all.some((t) => t >= 0 && isInner(ts, t))
 }
 
+// The functions of a module ask much the same, so each question is written once: where its place is that of the next
+// new one, it follows.
 function putAsks(o: Out, asks: Map<string, Ask>) {
   putCount(o.b, asks.length)
   for key, q in asks {
+    const id = pairKey(textNo(o, key), textNo(o, q.says))
+    const had = o.asks[id]
+    putCount(o.b, had ?? o.asks.length)
+    if had != null { continue }
+    o.asks[id] = o.asks.length
     putText(o, key)
     putText(o, q.about)
     putText(o, q.module)
@@ -392,18 +401,25 @@ function putAsks(o: Out, asks: Map<string, Ask>) {
   }
 }
 
-function getAsks(r: In, to: Map<string, Ask>) {
+// `met` has the questions of the file read so far.
+function getAsks(r: In, met: Ask[], to: Map<string, Ask>) {
   for _k in 0 until getCount(r) {
-    const k = getText(r)
-    const q: Ask = {
-      key: k,
-      about: getWord<About>(r),
-      module: getText(r),
-      name: getText(r),
-      says: getText(r),
-      whom: if getBool(r) { getWhom(r) } else { null },
+    const at = getCount(r)
+    if at == met.length {
+      met.push(
+        {
+          key: getText(r),
+          about: getWord<About>(r),
+          module: getText(r),
+          name: getText(r),
+          says: getText(r),
+          whom: if getBool(r) { getWhom(r) } else { null },
+          holds: -1,
+        },
+      )
     }
-    to[k] = q
+    const q = met[at]
+    to[q.key] = q
   }
 }
 
@@ -684,7 +700,13 @@ function getSaid(r: In, to: Said[], node: () => i32) {
 }
 
 // The instance that `putInstance` wrote, of module `m` of this build and as part of `home`.
-function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
+function getInstance(
+  r: In,
+  met: Ask[],
+  run: Run,
+  m: Module,
+  home: Module,
+): Instance {
   const node = () => getPlace(r, run, m, false)
   const inCopy = () => {
     const of = getCount(r) * COPY
@@ -761,7 +783,7 @@ function getInstance(r: In, run: Run, m: Module, home: Module): Instance {
     }
     i.opens[k] = x
   }
-  getAsks(r, i.asks)
+  getAsks(r, met, i.asks)
   let unset: i32[] = []
   for _k in 0 until getCount(r) {
     const does = getWord<Deed>(r)
@@ -966,7 +988,7 @@ function bytesOf(ts: Types, b: u8[]): In {
 // The digest in a module's file of all that is after it.
 function markOfFile(ts: Types, b: u8[]): u8[] {
   const head = bytesOf(ts, b)
-  getBytes(head)
+  skipBytes(head)
   return getBytes(head)
 }
 
@@ -999,8 +1021,9 @@ export function readModule(
   if getBytes(head) != encodeUtf8(m.face) { return null }
   getBytes(head)
   const on = bytesOf(run.ts, getBytes(head))
-  const r = opened(run.ts, getBytes(head))
-  r.bodies = newShared(getBytes(head))
+  // The file is large and stays: nothing copies it.
+  const r = opened(run.ts, b, skipBytes(head))
+  r.bodies = newShared(b, skipBytes(head))
   const home = newModule(
     {
       key: m.key,
@@ -1022,7 +1045,8 @@ export function readModule(
     if getText(r) != markOf(run.modules[key]) { return null }
     home.below[key] = true
   }
-  const one = () => getInstance(r, run, m, home)
+  const met: Ask[] = []
+  const one = () => getInstance(r, met, run, m, home)
   home.calm = getBool(r)
   getSaid(r, home.twins, () => getPlace(r, run, m, false))
   if getBool(r) { home.start = one() }
@@ -1032,16 +1056,16 @@ export function readModule(
   for _k in 0 until getCount(r) {
     const x = run.modules[getText(r)]
     if x == null { return null }
-    home.guests.push(getInstance(r, run, x, x))
+    home.guests.push(getInstance(r, met, run, x, x))
   }
   const others: Instance[] = []
   for _k in 0 until getCount(r) { others.push(one()) }
   for _k in 0 until getCount(r) {
     const x = run.modules[getText(r)]
     if x == null { return null }
-    home.commons.push(getInstance(r, run, x, x))
+    home.commons.push(getInstance(r, met, run, x, x))
   }
-  getAsks(r, home.thrown)
+  getAsks(r, met, home.thrown)
   const asked: Map<string, boolean> = Map()
   for _k in 0 until getCount(r) { asked[getText(r)] = true }
   home.asked = home.made.filter((i) => asked.has(i.key))
