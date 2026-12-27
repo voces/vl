@@ -83,9 +83,10 @@ and a call reads them out of the object (`capturedBy`).
 **A shared variable that changes** (`common_vars.vl`). A `let` or a parameter that a function inside reads, and
 that something writes, lives in a record of one field. Its maker and each function that shares it hold
 that record, so a write by one is seen by all, and each run of the declaration makes a new one. The
-record's type is named after the declaration and the types that the function around it is called at (`common_records.vl:commonName`).
-Two variables have one name only where one declaration makes both out of the same types, and a variable has the same name
-in every round. So a captured variable shows there by what it holds, or by its name where the one being named is a part of that. What the functions write there is kept outside any one instance (`Run.commons`), and a walk that read it is
+record's type is named after the declaration and the types that the function around it is called at
+(`common_records.vl:commonName`). A captured variable shows there by what it holds, or by its name where the
+variable being named stands in that: each round would put the last one's name in it. What the functions write
+there is kept outside any one instance (`Run.commons`), and a walk that read it is
 repeated when it grows (`settleModule`, and `askStill` for a function that nothing calls). A call may write the
 variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
 One that is declared with no value holds null in that record until its first write, and every read is checked to
@@ -290,11 +291,13 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 ## Gaps
 
-Each of these is refused by name.
+Each of these is refused by name, except where it says otherwise.
 
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
 - A function that wraps the one before it in a loop, where a parameter has no written type.
+- Not refused, but walked without end: a variable written with a wrapper of its own function, `handler = logged(handler)`,
+  where `logged` has a record that its own functions use and its parameter has no written type.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
