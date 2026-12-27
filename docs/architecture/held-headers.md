@@ -37,6 +37,7 @@ loop sets it, and a path from its global is not held.
 
 ## Interface
 
+- **Input:** `IrFn.irCalm`, the functions a unit calls that are calm, from the unit's producer.
 - **Producer:** `irHoldHeaders` copies each held receiver to a new local, assigned right before the loop
   and marked in `irStrViews`, and makes each index read, store and length in the loop name it. A list
   that may be a view of another is not held where the loop stores into any list. For a walk

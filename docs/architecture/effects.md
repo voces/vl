@@ -75,7 +75,8 @@ row with that function (`compiler/check_program.vl:gcCallback`); a parameter han
 charged at each call, with the argument passed there. A write below a literal the body built is no
 effect unless it lands in, or below, a place where the body stores an object from elsewhere (`compiler/check_getter_effects.vl:esFreshWrite`). The IR passes use a local per-op effect class
 (`compiler/ir_effect.vl:irRhsEffect`: may trap, writes, calls), which treats every call as a
-write ([`ir-closed`](ir-closed/README.md)).
+write ([`ir-closed`](ir-closed/README.md)). Where a list's length is followed, a call of a calm function is none: one
+that writes nothing but its own variables and calls only calm functions (`compiler/ir_effect.vl:irIsCalm`).
 
 This mechanism may merge with the planned reach-writes mechanism once that has a design
 (`reach-writes`).
@@ -86,7 +87,8 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
   `compiler/check_write_effects.vl:fnWriteFreePaths` (per-function summaries);
   `compiler/check_callee.vl:callFnValueDecls` (the functions a call through a value may run);
   `compiler/check_program.vl:esRowFor` (the per-instance row);
-  `compiler/ir_effect.vl:irRhsEffect` (the IR's per-op class).
+  `compiler/ir_effect.vl:irRhsEffect` (the IR's per-op class); `compiler/ir_effect.vl:irIsCalm` (a unit's), which
+  `compiler/core/unit.vl` puts in the `IrFn.irCalm` of each caller.
 - **Reads** the write sites of `write-sites`: an intrinsic's write is
   `compiler/check_write_effects.vl:weIntrinsicShape`, over
   `compiler/check_intrinsics.vl:intrinsicWrittenArg`.

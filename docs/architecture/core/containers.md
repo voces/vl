@@ -25,6 +25,8 @@ how anything is stored, and no refusal depends on it.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
+- `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
+  `compiler/core/unit.vl:globalEntry` writes it in the file and `readFixed` has the code read it.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
 
 ## How it works
@@ -298,7 +300,10 @@ answer is known from how they were made.
   refused, and so is `m[k] += v`.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
-- Any call ends what is known of a list's length, also one that can't shorten it.
+- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's
+  length, also one that can't shorten it.
+- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the
+  build is refused.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a

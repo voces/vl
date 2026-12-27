@@ -31,8 +31,8 @@ module, and none is kept.
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes, with no type (`vTy` -1)
    and no syntax node (-1). A temp is read or dropped once, and the temps waiting to be read are read in
-   the order they were made. No loop reads one made before it. A unit that breaks this is invalid, and `unitCode` refuses it where the
-   lowering meets the break. A unit that may read a local before setting it reads zero there. It is
+   the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit
+   that breaks this is invalid, and `unitCode` refuses it. A unit that may read a local before setting it reads zero there. It is
    never copied, and neither is one whose first write of a local does not come before every read, such
    as a local set in both arms of an `if`. A local of a reference is read with no null check where an
    assignment comes before every read, in the read's own body or one around it
