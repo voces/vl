@@ -20,7 +20,7 @@ Its numbers are measured on 2026-12-27.
 | right | 13,267 | |
 | another error than expected, or other words | 594 and 488 | new expected results with the switch; read them for a worse message |
 | refused or not built | 302 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 195 | known.txt has the reason of each; the 6 "to repair" are open |
+| accepted, where today's refuses | 195 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
@@ -28,19 +28,19 @@ Its numbers are measured on 2026-12-27.
 shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
-**The 6 "to repair"** are the examples of a function that chooses by type as a value (T9.11g) and of a bound that is a
-union (T9.13), a type parameter that nothing decides, which is `never` (T9.6): the new core leaves it open, so a
-later use may give it a type, and a generic whose type argument makes a union of a `new` type and its base (T10.2).
+**The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
+nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
+whose type argument makes a union of a `new` type and its base (T10.2).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
 **Documented examples.** 842 are right. 48 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2, t9-13.2, t9-13.3, t9-13.4
+- accepts a mistake: `functions.md` t9-11g.2
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
-- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t9-11e.2, t11-2.5, t11-4.2;
+- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5, t11-4.2;
   `narrowing.md` n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`
   ("What ends a fact")
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
@@ -54,9 +54,8 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: every test passes but 15, which are marked as gaps of the new core (`newCoreLacks` in
+- `tests/node`: every test passes but 11, which are marked as gaps of the new core (`newCoreLacks` in
   `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
-  - the line on what a function writes, reads and costs, in 4 tests: it is a question for the owner;
   - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
   - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
   - the hover of a name in an arm that no value reaches, in 2 tests;

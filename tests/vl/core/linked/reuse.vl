@@ -1,10 +1,12 @@
 // A build that takes from the build before it (`compiler/core/reuse.vl`): it gives what a build
 // from nothing gives, and walks only the modules that an edit reaches.
 
-import { endsWith } from "std:str"
+import { every } from "std:array"
+import { endsWith, split, startsWith } from "std:str"
 import { expect, it } from "std:test"
 import { Answer, compileCore } from "../../../../compiler/core/program"
 import {
+  Body,
   Module,
   Saved,
   Signature,
@@ -769,7 +771,7 @@ it(
     // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
     // each build works it out.
     expect(fieldsOf(i)).toEqual(
-      " alone args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives guard hands home isMaker joins key leans low makes moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken told tried trusts turns types uses wide writes wrong",
+      " alone args around asked askedAt asker asks at born bound by calls code copies decl deeper drops ends events exact faults generic gives hands home isMaker joins key leans low makes moved name narrow open opens order params proof puts raised reach relied result ring round said shown small stands steps stores stuck taken told tried trusts turns types uses wide writes wrong",
     )
     const s: Signature = {
       params: [],
@@ -780,6 +782,15 @@ it(
       self: false,
       holes: null,
     }
+    const b: Body = {
+      gives: false,
+      makes: false,
+      looksInto: false,
+      kinds: [],
+      guard: null,
+    }
+    // A new one goes to `bodies.vl:bodyText` and to `texts.vl:factsBytes`.
+    expect(fieldsOf(b)).toEqual(" gives guard kinds looksInto makes")
     // A new one goes to `reuse.vl:textOf`.
     expect(fieldsOf(s)).toEqual(" defaults holes names params rest result self")
   },
@@ -2138,3 +2149,141 @@ it(
     )
   },
 )
+
+it(
+  "walks a caller again where a body begins or stops making a function",
+  () => {
+    const a = (first: string) => "type B<T> = { v: T[], g: ((T) => i32) | null }\nexport function f<T>(): B<T> { \{first}return { v: [], g: null } }"
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "function w() { return f() }\nconst x = w()\nconst y = w()\nx.v.push(1)\ny.v.push(\"s\")\nprint(x.v.length)",
+        uses: [use("f", "a")],
+      },
+    ]
+    const makes = "const q = () => 1\nq()\n"
+    expect(edits([a(""), a(makes), a("const n = 1\n"), a("")], rest)).toEqual(
+      "ab, ab refused, ab, a",
+    )
+  },
+)
+
+it(
+  "walks a caller again where a body of std's stops only looking into its list",
+  () => {
+    const f = (then: string) => "export function count<T>(self: readonly T[]): i32 {\n\{then}  return self.length\n}"
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "function g() {\nconst xs = []\nif xs.count() > 0 { return 1 }\nreturn 0\n}\nprint(g())",
+        uses: [use("count", "std:lib")],
+      },
+    ]
+    const more = "  const ys = self\n  if ys.length > 9 { print(ys.length) }\n"
+    expect(edits([f(""), f(more), f("  let n = 0\n")], rest, "std:lib")).toEqual(
+      "b, b, b",
+    )
+  },
+)
+
+it(
+  "walks a caller again where a body begins to look at a type parameter",
+  () => {
+    const f = (first: string) => "export function make<T>(): T[] {\n\{first}  return []\n}"
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "const xs: string[] = make()\nprint(xs.length)",
+        uses: [use("make", "a")],
+      },
+    ]
+    const looks = "  print(match T {\nstring => \"text\"\n_ => \"other\"\n})\n"
+    expect(edits([f(""), f(looks), f("  print(1)\n")], rest)).toEqual(
+      "ab, ab, ab",
+    )
+  },
+)
+
+it(
+  "walks a function again where a type it writes with `typeof` changes in another module",
+  () => {
+    const main = (src: string): Text[] => [{ key: "b", src, uses: [use("g", "a"), use("c", "a")] }]
+    const a = (value: string) => "export function g(x: i32) { return \{value} }\nexport let c = g(4)"
+    const k = "function k(x: i32): i32 { return x }\n"
+    const texts = [a("x"), a("x + 0.5"), a("x")]
+    for src in [
+      "function half(x: typeof c) { return x / 2 }\nprint(half(5))",
+      "const half = (x: typeof c) => x / 2\nprint(half(5))",
+      "function f(h: typeof g): i32 { return 1 }\n\{k}print(f(k))",
+      "\{k}function out(): i32 {\nfunction f<T>(t: T, h: typeof g): i32 { return 1 }\nreturn f(true, k)\n}\nprint(out())",
+      "\{k}function f(): typeof g { return k }\nprint(f()(2))",
+      "let d: (typeof c)[] = [1]\nexport function put() { d.push(2) }\nput()\nprint(d.length)",
+    ] {
+      expect(
+        edits(texts, main(src)).split(", ").every((w) => w.startsWith("ab")),
+      ).toEqual(
+        true,
+      )
+    }
+  },
+)
+
+it(
+  "walks code that nothing reaches again where a test that it calls changes",
+  () => {
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "function t(n: i32 | null): i32 {\nreturn 0\nif has(n) { return n + 1 }\nreturn 0\n}\nprint(t(3))",
+        uses: [use("has", "a")],
+      },
+    ]
+    const a = (test: string) => "export function has(x: i32 | null): boolean { return \{test} }"
+    const some = a("x != null")
+    expect(
+      edits(
+        [some, a("x == null"), a("x is i32"), a("x is i32 | null"), some],
+        rest,
+      ),
+    ).toEqual(
+      "ab, ab refused, ab, ab refused, ab",
+    )
+  },
+)
+
+it(
+  "reads a bound that lists types anew where another module declares the list",
+  () => {
+    const b = "function h<T: M>(x: T): i32 { return match T { i32 => 1, _ => refuse \"no\" } }\nprint(h(1))"
+    expect(
+      edits(
+        [
+          "type N = i32\nexport type M = N",
+          "type N = i32 | f64\nexport type M = N",
+          "type N = i32\nexport type M = N",
+        ],
+        [{ key: "b", src: b, uses: [use("M", "a")] }],
+      ),
+    ).toEqual(
+      "ab, ab refused, ab",
+    )
+  },
+)
+
+it("walks a caller again where a bound it meets lists other types", () => {
+  const h = "export function h<T: M>(x: T): i32 { return match T { i32 => 1, i64 => 2, _ => 3 } }"
+  expect(
+    edits(
+      [
+        "export type M = i32 | string", "export type M = i64 | string",
+        "export type M = f64 | string", "export type M = string | boolean",
+      ],
+      [
+        { key: "b", src: h, uses: [use("M", "a")] },
+        { key: "c", src: "print(h(1))", uses: [use("h", "b")] },
+      ],
+    ),
+  ).toEqual(
+    "abc, abc, abc refused, abc refused",
+  )
+})

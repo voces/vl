@@ -66,7 +66,7 @@ contents is lost when any of its own field, element or value entries
 (`compiler/check_narrow_flow.vl:crCaptureLosesNarrowing`), so the name rule reads the path rule
 and cannot disagree with it.
 
-**Other summaries.** The per-instance effect summary of the getter contract and hover
+**Other summaries.** The per-instance effect summary of the getter contract
 (`compiler/check_program.vl:esRowFor`) records first write, allocation, host calls and a step
 cost; [start order](init-order.md) reads it to decide whether an initializer may move. A row is one
 instance, so an overloaded call is charged with the overload its receiver's type selects
