@@ -209,6 +209,7 @@ for i in "${!R_NAME[@]}"; do
     has_tag "$i" "ci:$SEL" || continue
     t=$(tr ' ' '\n' <<< "${R_TAGS[$i]}" | sed -n 's/^tier://p')
     [ "$(tier_rank "${GATE_TIER:-full}")" -ge "$(tier_rank "${t:-proof}")" ] || continue
+    for x in ${GATE_UNREACHED:-}; do if has_tag "$i" "needs:$x"; then echo "gate.sh: ${R_NAME[$i]} skipped (no change reaches $x)"; continue 2; fi; done
   elif [ "$FAST" = 1 ] && has_tag "$i" slow; then SKIPPED+=("${R_NAME[$i]}"); continue
   fi
   fam=$(tr ' ' '\n' <<< "${R_TAGS[$i]}" | sed -n 's/^tooling://p')
