@@ -266,7 +266,8 @@ that with a build from nothing; `--again` takes all of them.
 - An exported function that nothing calls is refused where its body takes more than one of seven types
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is
   accepted.
-- A few legal rings of functions with no written types never settle and are refused as that fault.
+- A few legal rings of functions with no written types never settle and are refused as that fault. So is a variable whose
+  type a store widens, where a function that uses it is both put in a list and returned.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A method that a bound asks for is the caller's, and the body looks it up from its own module. A

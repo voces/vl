@@ -96,6 +96,12 @@ record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 Where a record of one type fails a test by one field alone, that field is known to have none of what the test
 asked for there (`nulls.vl:onlyField`).
 
+**A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
+what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
+value says a nominal type, so the program looks at the types without them (`shapes.vl:nameless`). Where that would
+pass a part that the types rule out, as in a test of `{ a: I | null }` for `{ a: J | null }`, the test is refused
+(`tests.vl:tellsNames`).
+
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
@@ -110,7 +116,9 @@ else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and
 goes to a place of those. Beside a value of a type that has them all, it takes that type
-(`exprs.vl:wordsOf`, `Value.words`).
+(`exprs.vl:wordsOf`, `Value.words`). The result of a function with no written one remembers in the same way what its
+returns give (`Instance.words`). A `let` whose type is a union of literals takes another one that is stored in it from
+the next round on (`exprs.vl:addsWord`); past `WAYS` literals the store is refused.
 
 A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
@@ -172,6 +180,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A test is refused where only a nominal type inside a record, a list or a map decides it.
+- `let s = "a"` is a `string`, and so is a `let` with no first value whose stores are literals, so neither goes to a
+  place of those literals. Nor does a record or a list with a call's literal in it.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.

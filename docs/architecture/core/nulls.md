@@ -336,7 +336,11 @@ print, or their refusal.
   (`Instance.trusts`), and every assignment to a field notes its name and the type of its value
   (`Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` refuses the read by name if some
   store puts another type in a field of that name, in whatever record.
-- A variable with neither a type nor a value that functions share is refused as not built.
+- A variable with neither a type nor a value is refused as not built where functions share it, and where an empty list,
+  map or set is stored in it first.
+- The type of a `let` with none written grows in four places: a wider number (`exprs.vl:store`), the first value beside
+  null (`fills`), the first value of all (`holdsStored`) and another literal (`addsWord`). No one rule covers a store
+  that is two of these.
 - A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
