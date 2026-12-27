@@ -40,8 +40,7 @@ import { nodeAt, nodeChildren } from "./tree"
 
 // The name of the variable that `node` declares here with a first value of type `ty`, for what its uses
 // give it, the same one in every build. The types that the function is called at are in it, and what it is handed as
-// known of the variables around it, as each gives the variable a type of its own. A first value that holds the variable
-// itself has come from the round before, and the rest says which variable it is. `of` tells those of one node apart.
+// known of the variables around it, as each gives the variable a type of its own. `of` tells those of one node apart.
 export function commonName(
   w: Walk,
   node: i32,
@@ -51,6 +50,8 @@ export function commonName(
   const place = w.i.home.key + "#" + placeName(w, node)
   const shown = (t: i32) => shownIn(w, t, place)
   const own = (ts: i32[]) => ts.map(shown).join(";")
+  // With `Run.knots`, a first value that holds the variable itself has come from the round before.
+  const isKnot = w.run.knots && standsIn(w.run, w.ts, place, ty)
   const name = place
     + "("
     + own(w.i.params)
@@ -60,9 +61,10 @@ export function commonName(
     .map((s) => "!" + s.name + s.path + ":" + shown(s.ty))
     .join("")
     + "="
-    + (if standsIn(w.run, w.ts, place, ty) { "^" } else { shown(ty) })
+    + (if isKnot { "^" } else { shown(ty) })
     + of
-  if !w.run.inName.has(name) {
+  noteName(w, node, place, name.length)
+  if w.run.knots && !w.run.inName.has(name) {
     const all: Set<string> = Set()
     all.add(place)
     const seen: Set<i32> = Set()
@@ -75,14 +77,40 @@ export function commonName(
   return name
 }
 
+// How long a name may be before the walk with `Run.knots` takes over, as names may double. In that one, also how often
+// the names of one variable may get longer.
+const MOST_NAME = 20000
+const MOST_KNOTS = 4000000
+const MOST_LONGER = 16
+
+// Notes that a variable of `place`, declared at `node`, has a name of `length`. Names that go on getting longer, each
+// out of the last one, end the rounds.
+function noteName(w: Walk, node: i32, place: string, length: i32) {
+  const run = w.run
+  const last = run.names[place]
+  if last == null {
+    run.names[place] = { longest: length, times: 0 }
+    return
+  }
+  if length <= last.longest { return }
+  last.longest = length
+  last.times += 1
+  run.grown = node
+  if (
+    if run.knots { last.times > MOST_LONGER || length > MOST_KNOTS } else { length > MOST_NAME }
+  ) {
+    run.endless = true
+  }
+}
+
 // Type `t` in the name of a variable of `place`. A shared variable that a function captured shows by what it holds: its
-// name would hold the types of the call that made it, and a call in itself would have another one each time. One that
-// holds a variable of `place` shows by its name, as each round would put the last one's name in what it holds.
+// name would hold the types of the call that made it, and a call in itself would have another one each time. With
+// `Run.knots`, one that holds a variable of `place` shows by its name: what it holds has the last round's name in it.
 function shownIn(w: Walk, t: i32, place: string): string {
   const n = typeAt(w.ts, t)
   if isByName(w.ts, t) { return "[" + n.name + "]" }
   if isCommonRecord(w.ts, t) {
-    const isOwn = standsIn(w.run, w.ts, place, n.kids[0])
+    const isOwn = w.run.knots && standsIn(w.run, w.ts, place, n.kids[0])
     return "["
       + (if isOwn { n.name } else { shownIn(w, n.kids[0], place) })
       + "]"

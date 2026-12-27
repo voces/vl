@@ -80,17 +80,18 @@ calls, also as a method (`x.f()`), and `bringAround` gives them their names back
 function's declaration doesn't hide them (`meantAt`). A function value captures the same variables,
 and a call reads them out of the object (`capturedBy`).
 
-**A shared variable that changes** (`common_vars.vl`). A `let` or a parameter that a function inside reads, and
-that something writes, lives in a record of one field. Its maker and each function that shares it hold
-that record, so a write by one is seen by all, and each run of the declaration makes a new one. The
-record's type is named after the declaration and the types that the function around it is called at
-(`common_records.vl:commonName`). A captured variable shows there by what it holds, or by its name where the
-variable being named stands in that: each round would put the last one's name in it. What the functions write
-there is kept outside any one instance (`Run.commons`), and a walk that read it is
-repeated when it grows (`settleModule`, and `askStill` for a function that nothing calls). A call may write the
-variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
-One that is declared with no value holds null in that record until its first write, and every read is checked to
-come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
+**A shared variable that changes** (`common_vars.vl`). A `let` or a parameter that a function inside reads, and that
+something writes, lives in a record of one field. Its maker and each function that shares it hold that record, so a
+write by one is seen by all, and each run of the declaration makes a new one. The record's type is named after the
+declaration and the types that the function around it is called at (`common_records.vl:commonName`), where a captured
+variable shows by what it holds. A function that a variable gets may capture another whose name has the first one's
+name in it, so that each round makes a longer name. Where rounds go on making names (`module.vl:growOn`), the program
+is walked once more with `Run.knots`: a captured variable that holds the one being named shows by its name, and a
+first value that holds it shows as `^`. A walk that ends without this never uses it. What the functions write there is
+kept outside any one instance (`Run.commons`), and a walk that read it is repeated when it grows (`settleModule`, and
+`askStill` for a function that nothing calls). A call may write the variable, so a call that may write it ends what a
+test showed of it (`nulls.vl`). One that is declared with no value holds null in that record until its first write,
+and every read is checked to come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
 A loop's variable is another one at each turn. It lives in such a record only where the body writes it once a
 function that uses it is made, and a range goes on from what the record holds when the turn ends (`stmts.vl:ofTurn`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
@@ -296,8 +297,8 @@ Each of these is refused by name, except where it says otherwise.
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
 - A function that wraps the one before it in a loop, where a parameter has no written type.
-- Not refused, but walked without end: a variable written with a wrapper of its own function, `handler = logged(handler)`,
-  where `logged` has a record that its own functions use and its parameter has no written type.
+- A variable written with a wrapper of its own function, where the wrapper has a record that its functions use and no
+  written type. `handler = logged(handler)`, where each function in it calls them all, is walked without end.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
