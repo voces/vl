@@ -172,7 +172,8 @@ member with no type parameter takes the values that it can, and what is left bin
 types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
 would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A `new`
 type's value is compared as what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name
-(`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M` with `i32`.
+(`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M` with `i32` or
+with another `new` type.
 
 ## Prevents by construction
 
