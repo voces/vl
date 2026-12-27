@@ -160,6 +160,10 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   table of 800 functions (6, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each
   write once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over a
   list in one function, tests that each use a generic).
+- Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
+  has the first one's name in it, so each round makes a longer name (`common_records.vl:commonName`), as
+  `handler = logged(handler)` does where `logged` has a shared variable of its own. A limit on rounds or on the length of
+  names refuses valid programs, since a chain of 34 states makes a name in each round too.
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees
