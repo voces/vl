@@ -120,7 +120,9 @@ the code touches it. `compiler/core/boundary.vl:boundaryOf` gives
 `vl build --dts` what it declares: the file's imports, exports and memory.
 
 **Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it
-stands, and any other value needs a cast. `compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
+stands, and any other value needs a cast (`casts.vl:renamed`), which gives the same value under the other name: the
+slots of the type it is cast to are given what it holds, so a write through either name is asked of both.
+`compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
 `N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
 opens an `N` for a literal of a list, a map or a record.
 Operators, getters and `flat` layouts have [their own page](declared.md).

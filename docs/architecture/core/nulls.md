@@ -209,6 +209,8 @@ a test showed of either, since a write through another name goes by the first (`
 A write into a field, an element or an entry, `push` and a map's `set` take what the container's own type says (`asDeclared`), and only the read of
 a compound write takes what a test showed of it ([N1.2](../../spec/narrowing.md#n1-2)).
 
+A `let` with neither a type nor a value has no type until a store, whose value gives it one from the next round on, and
+a null stored elsewhere adds null (`exprs.vl:holdsStored`, [S2.3](../../spec/statements.md#s2-3)).
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -334,6 +336,8 @@ print, or their refusal.
   (`Instance.trusts`), and every assignment to a field notes its name and the type of its value
   (`Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` refuses the read by name if some
   store puts another type in a field of that name, in whatever record.
+- A variable with neither a type nor a value that functions share is refused as not built.
+- A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A function with no written result type whose result holds its own result is refused.
