@@ -17,30 +17,28 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,269 | |
-| another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
-| refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
-| accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
-| wrong | 85 | all in known.txt; the spec sides with the new core in each |
+| right | 13,285 | |
+| another error than expected, or other words | 605 and 489 | new expected results with the switch; read them for a worse message |
+| refused or not built | 298 and 84 | read the message: most are valid programs that the new core still refuses; known.txt explains 9 |
+| accepted, where today's refuses | 183 | known.txt has the reason of each; the one "to repair" is open |
+| wrong | 84 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
+shows what to build next: 24 of the 84 are "what a test showed of a part, past this code", 9 "a result that holds
 itself", 4 "a variable that holds one of several functions".
 
-**The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
-nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
-whose type argument makes a union of a `new` type and its base (T10.2).
+**The one "to repair"** is the example of a function that chooses by type as a value (T9.11g).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Documented examples.** 843 are right. 49 have an error in other words: their comments change with the switch, because
+**Documented examples.** 843 are right. 51 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
 - accepts a mistake: `functions.md` t9-11g.2
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
-- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5, t11-4.2;
+- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5;
   `narrowing.md` n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`
   ("What ends a fact")
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
