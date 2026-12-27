@@ -406,6 +406,13 @@ function standsInPart(
   from: i32[],
   to: i32[],
 ): i32 {
+  // Beside other types, a number would be converted for some values of the field and not for others.
+  const bases = from.map((m) => literalBase(ts, m))
+  const isMixed = bases.some((m) => m != bases[0])
+  const wides = to.map((x) => literalBase(ts, x))
+  if isMixed && bases.some((m) => isNumber(m) && !wides.includes(m)) {
+    return NO
+  }
   const isAlike = readsInPlace(ts, a, b, from, to)
   const read = if isAlike { standsFresh(ts, q, a, b, "read") } else { NO }
   if read != NO { return read }
@@ -416,16 +423,8 @@ function standsInPart(
   const r = if isAlike { NO } else { eachMember(ts, q, from, to, "field", a, b) }
   if r != NO { return r }
   // The box's one number takes that of `a`, so nothing has to choose.
-  const isNumeric = (x: i32) => ["i32", "i64", "f32", "f64"].includes(slotKind(ts, x))
-  const own = from.filter(isNumeric).map((x) => literalBase(ts, x))
-  const wide = to.filter(isNumeric)
-  if own.length == 0
-    || own.some((x) => x != own[0])
-    || wide.length != 1
-    || !widens(own[0], wide[0]) {
-    return NO
-  }
-  return eachMember(ts, q, from.filter((x) => !isNumeric(x)), to, "field", a, b)
+  const wide = wides.filter((x) => isNumber(shapeOf(ts, rootOf(ts, x))))
+  return if !isMixed && wide.length == 1 && widens(bases[0], wide[0]) { YES } else { NO }
 }
 
 // A container that both names write has elements of one type, records with more fields than the
@@ -935,33 +934,73 @@ export function readsAs(ts: Types, a: i32, b: i32): boolean {
   return stands(ts, a, b, "part") != NO
 }
 
-// Whether `readsAs` makes numbers of a field stored as an `a` into others for a `b`, there or in what it holds.
+// Whether reading an `a` as a `b` makes a number of `a`, or of what it holds, another.
 export function converts(ts: Types, a: i32, b: i32, seen: i64[]): boolean {
   const pair = pairKey(shapeOf(ts, a), shapeOf(ts, b))
   if seen.includes(pair) { return false }
   seen.push(pair)
+  const ms = shapeMembers(ts, slotType(ts, a)).map((m) => literalBase(ts, m))
   const xs = shapeMembers(ts, slotType(ts, b)).map((x) => literalBase(ts, x))
-  const isNumber = (t: i32) => ["i32", "i64", "f32", "f64"].includes(slotKind(ts, t))
-  for m in shapeMembers(ts, slotType(ts, a)).map((x) => literalBase(ts, x)) {
+  for m in ms {
     if isNumber(m) {
       if !xs.includes(m) { return true }
       continue
     }
     const n = typeAt(ts, structure(ts, m))
+    if !["record", "list", "map", "set"].includes(n.form) { continue }
     for x in xs {
       const y = typeAt(ts, structure(ts, x))
       if n.form != y.form { continue }
       for k, i in y.kids {
         const at = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
-        if ["record", "list", "map", "set"].includes(n.form)
-          && at >= 0
-          && converts(ts, n.kids[at], k, seen) {
-          return true
-        }
+        if at >= 0 && converts(ts, n.kids[at], k, seen) { return true }
       }
     }
   }
   return false
+}
+
+// Whether a value read as record `a` is read in some field as other numbers once it is known as an `x`.
+export function readsOther(ts: Types, a: i32, x: i32): boolean {
+  const n = typeAt(ts, structure(ts, slotType(ts, a)))
+  const y = typeAt(ts, structure(ts, slotType(ts, x)))
+  return n.form == "record"
+    && y.form == "record"
+    && n.names.some((f) => fieldReadsOther(ts, n, y, f))
+}
+
+// The same for field `f` of `n`, read as an `x`.
+export function fieldReadsOther(
+  ts: Types,
+  n: TypeNode,
+  x: TypeNode,
+  f: string,
+): boolean {
+  const i = n.names.indexOf(f)
+  const at = x.names.indexOf(f)
+  return i >= 0
+    && at >= 0
+    && x.marks[at]
+    && converts(ts, n.kids[i], x.kids[at], [])
+    && (n.marks[i] || readsAs(ts, n.kids[i], x.kids[at]))
+}
+
+// Whether a number may be stored that a `readonly` field reads as one of type `a`, and that is or, where `isRead`, reads
+// as one of type `b`.
+function sharesNumber(ts: Types, a: i32, b: i32, isRead: boolean): boolean {
+  const goes = (x: i32, to: i32) => x == to || widens(x, to)
+  const xs = shapeMembers(ts, b)
+    .map((x) => literalBase(ts, x))
+    .filter((x) => isNumber(x))
+  return shapeMembers(ts, a)
+    .map((m) => literalBase(ts, m))
+    .some(
+      (m) => isNumber(m)
+        && xs.some((x) => {
+        const all = if isRead { [I32, F32, x, m] } else { [x] }
+        return all.some((s) => goes(s, m) && goes(s, x))
+      }),
+    )
 }
 
 function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
@@ -969,7 +1008,11 @@ function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   for f, i in y.names {
     const at = n.names.indexOf(f)
     if at < 0 || y.marks[i] && readsAs(ts, n.kids[at], y.kids[i]) { continue }
-    r = least(r, unionTest(ts, q, n.kids[at], y.kids[i]))
+    const t = unionTest(ts, q, n.kids[at], y.kids[i])
+    const isStored = t == NEVER_FITS
+      && n.marks[at]
+      && sharesNumber(ts, n.kids[at], y.kids[i], y.marks[i])
+    r = least(r, if isStored { MAY_FIT } else { t })
   }
   return r
 }

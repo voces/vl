@@ -54,6 +54,7 @@ import {
   NEVER_FITS,
   NO,
   converts,
+  fieldReadsOther,
   holdsExactly,
   holdsHole,
   isNumber,
@@ -67,6 +68,7 @@ import {
   plainOf,
   readAt,
   readsAs,
+  readsOther,
   stands,
   storageBase,
   tests,
@@ -486,7 +488,9 @@ function readBy(ts: Types, m: i32, x: i32): i32 {
 function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   const goes = named || stands(ts, plainOf(ts, m), x, "value") != NO
   const ks = readAt(ts, m)
-  if ks.every((k) => stands(ts, k, x, "value") != NO) { return m }
+  if ks.every((k) => stands(ts, k, x, "value") != NO && !readsOther(ts, k, x)) {
+    return m
+  }
   // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
   const known = unionOf(
     ts,
@@ -500,23 +504,16 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
 
 // Record `a` without the fields whose numbers `x` reads as others: after the test they are what `x` says.
 function readAlike(ts: Types, a: i32, x: i32): i32 {
+  if !readsOther(ts, a, x) { return a }
   const n = typeAt(ts, structure(ts, a))
   const y = typeAt(ts, structure(ts, x))
-  const isOther = (i: i32) => {
-    const at = y.names.indexOf(n.names[i])
-    return at >= 0
-      && y.marks[at]
-      && readsAs(ts, n.kids[i], y.kids[at])
-      && converts(ts, n.kids[i], y.kids[at], [])
-  }
-  if n.form != "record" || y.form != "record" { return a }
   const fields: Field[] = []
   for name, i in n.names {
-    if !isOther(i) {
+    if !fieldReadsOther(ts, n, y, name) {
       fields.push({ name, ty: n.kids[i], readonly_: n.marks[i] })
     }
   }
-  return if fields.length == n.names.length { a } else { recordOf(ts, fields) }
+  return recordOf(ts, fields)
 }
 
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
@@ -730,7 +727,9 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
         out.push(seenPart(ts, own, known))
       } else {
         const at = slotOf(ts, known)
-        const isRead = readsAs(ts, own, at) && converts(ts, own, at, [])
+        const isRead = converts(ts, own, at, [])
+          && split(ts, own, at).yes == NEVER
+          || readsAs(ts, own, at) && converts(ts, own, at, [])
         out.push(if isRead { known } else { split(ts, own, at).yes })
       }
       continue
