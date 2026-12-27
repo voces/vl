@@ -3,10 +3,11 @@
 
 import { FindingQ, Said } from "./asked"
 import { letGo } from "./growth"
-import { Instance, Module, isStd } from "./record"
+import { Instance, Module, isStd, newInstance } from "./record"
 import { Run } from "./values"
 import { judgeWritten } from "./redundant"
-import { Slot, openIn, reachedFrom, unknownAt } from "./place"
+import { openIn, reachedFrom, unknownAt } from "./place"
+import { nodeLastTok, nodeStartTok } from "./tree"
 import { Unused, newUnused, unusedIn } from "./unused"
 
 // What every walk agrees on that `from` reaches. Where a caller chooses types of the body, the walk with
@@ -26,6 +27,27 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   const says = live.map(
     (i) => if i.home === entry && i.drops.length > 0 { i.said.concat(unusedIn(u, i)) } else { i.said },
   )
+  // The functions whose types a caller chooses, each once, and by declaration the walks with nothing known of those.
+  const open: Instance[] = []
+  const decls: Map<i32, boolean> = Map()
+  for i in live {
+    if openIn(i).length == 0 || decls.has(i.decl) { continue }
+    decls[i.decl] = true
+    open.push(i)
+  }
+  const blank: Map<i32, Instance[]> = Map()
+  const unknown = (i: Instance): Instance[] => {
+    const had = blank[i.decl]
+    if had != null { return had }
+    const o = open.find((o) => o.decl == i.decl || isWithin(i, o))
+    const x = if o == null { null } else { unknownAt(run, o, openIn(o)) }
+    // One inside another is walked at what the unknown walk of that gives it. Where that doesn't get to it,
+    // nothing is found.
+    const all = if x == null || o == null { [] } else if o.decl == i.decl { [x] } else { reachedFrom(run, [x]).filter((j) => j.decl == i.decl) }
+    const out = if o != null && all.length == 0 { [newInstance(i.key + "~", i.home, i.decl, [], -1)] } else { all }
+    blank[i.decl] = out
+    return out
+  }
   // By node, since most nodes have few.
   const no: Map<i32, Said[]> = Map()
   for said in says {
@@ -45,12 +67,10 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
         continue
       }
       note(told, s)
-      const open = openIn(i)
-      if open.length == 0
-        || s.what.q == "redundant-type"
+      if s.what.q == "redundant-type"
         || s.what.q == "joins text"
         || s.what.q == "reads byte"
-        || isUnknown(run, u, i, s, open) {
+        || unknown(i).every((x) => findsIn(u, x, s)) {
         out.push(s)
       }
     }
@@ -59,15 +79,16 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   return out
 }
 
-// Whether the walk of `i` with nothing known of `open` finds `s` too.
-function isUnknown(
-  run: Run,
-  u: Unused,
-  i: Instance,
-  s: Said,
-  open: Slot[],
-): boolean {
-  const x = unknownAt(run, i, open)
+// Whether the function of `i` is written inside that of `o`.
+function isWithin(i: Instance, o: Instance): boolean {
+  return i.home === o.home
+    && i.decl >= 0
+    && nodeStartTok(o.decl) < nodeStartTok(i.decl)
+    && nodeLastTok(i.decl) <= nodeLastTok(o.decl)
+}
+
+// Whether walk `x` finds `s` too.
+function findsIn(u: Unused, x: Instance, s: Said): boolean {
   const said = if s.what.q == "unused result" { unusedIn(u, x) } else { x.said }
   return said.some((t) => t.holds && isSame(t, s))
 }
