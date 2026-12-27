@@ -219,8 +219,7 @@ another is refused.
 of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
 `export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
 `q.name`, has a fault there, and the slot keeps to its own functions.
-So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`): that function knows the
-slot by its own functions, and a write of `F` there would be one that its other uses refuse.
+So does one that an exported function uses from around it, which knows its own functions (`export_slots.vl:isCaptured`).
 
 A call of a function that another module put there finds one version of it, whatever is given
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
@@ -231,25 +230,14 @@ Where the written type `(i32) => i32` is, such a function fits as `T` takes the 
 
 Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
 (`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
-
-Inside such a function `q` is not a `T` but a `G`, the type of what one call was given (`fits.vl:givenOf`). The instance
-that stands at `F` takes a `T` as a `G` and gives it back as one (`stands.vl:standingBody`). So a type says whether
-something may hold a value of the call: it names `G`. `F` names only `T`, and `pages[0]` can be stored in any list, map,
-record or variable. Two rules keep a `G` in its call, since the next one may give another type:
-
-- What a function writes to a variable, list or map around it may hold no `G` (`opens.vl:rise`, `values.vl:raise`, which
-  ask `fits.vl:mayHoldGiven`). A function that captured a `G`, or whose type names one, may hold it.
-- No such function goes to a type that names `T` (`stands.vl:stood`), so a value of type `F` never hides one. A helper
-  that the function calls, such as `findIndex`, has `G` in its own types, and takes any lambda.
-
-A test for a type that names `G` is refused too (`tests.vl:untold`): a record in a place of a narrower type may have a
-field with one that another call left there.
-
-A lambda written in such a slot has `T` for a parameter with no written type. A call of it by name is at the type of the
-argument (`calls.vl:atCall`).
-
-A `G` beside `null` or another type, as `l.pop()` gives, stays the reference it is (`unions.vl:restored`): no test may
-ask which of the two it is.
+Inside such a function `q` is a `G`, the type of what one call was given (`fits.vl:givenOf`), stored as a `T` is.
+`stands.vl:standingBody` turns the one into the other. So only a type that names `G` may hold a value of the call, as a
+function that captured one does (`fits.vl:mayHoldGiven`). `F` names only `T`, and `pages[0]` can be stored anywhere.
+A `G` stays in its call, as the next may give another type: no variable, list or map around the function takes one
+(`opens.vl:rise`, `values.vl:raise`), and neither does a type that names `T` (`values.vl:hidesGiven`). A test for a type
+that names `G` is refused too (`tests.vl:untold`), since a record may have a field that another call left there.
+Beside `null` or another type it stays the reference it is (`unions.vl:restored`). A call by name of a lambda in the slot
+opens the `T` of its signature (`calls.vl:atCall`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
@@ -313,15 +301,13 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
-- A function put into such a list that tests what it is given or keeps it. A variable that takes what a call was given
-  gets the type that a `G` is stored as, so the reason can be "expected v128 | v128[], got T".
-- A function that captured what a call was given, or something that holds it, put where the type is `F` or into a list,
-  map or record around the function, though it never gives that back or the place ends with the call:
-  `const r = { f: pages[0] }` and then `r.f = (z) => q`.
+- A function put into such a list that tests what it is given or keeps it.
+- A function that captured what a call was given, put where the type is `F` or into something around the function, though
+  it never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
 - A lambda from such a slot for a parameter `(a: A) => A` of a generic function: `A` is the `T` of its signature there.
 - Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
   the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
-  which is how a `G` is stored, it is yes, and a read of the field can trap.
+  the storage of a `G`, it is yes, and a read of the field can trap.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
