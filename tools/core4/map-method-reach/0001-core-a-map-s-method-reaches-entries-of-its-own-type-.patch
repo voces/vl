@@ -1,0 +1,122 @@
+From a961fc740b22b56e476dedc5bdd86cb8125439e4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 15:47:58 +0000
+Subject: [PATCH] core: a map's method reaches entries of its own type alone
+
+The refusal past delete or clear on a map of another entry type is named as
+the core's, where the type error's words said a write could have reached it.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ compiler/core/calls.vl          | 11 ++++++---
+ docs/architecture/core/nulls.md |  3 ++-
+ tests/vl/core/linked/nulls.vl   | 43 +++++++++++++++++++++++++++++++++
+ 3 files changed, 53 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/core/calls.vl b/compiler/core/calls.vl
+index c49646809..92e9b1fd6 100644
+--- a/compiler/core/calls.vl
++++ b/compiler/core/calls.vl
+@@ -59,7 +59,7 @@ import {
+ import { isSpread, lookedAt, restOf } from "./build_lists"
+ import { isListMethod, listMethod } from "./list_methods"
+ import { nameTokOf } from "./hear"
+-import { isKeyed, listNode } from "./lists"
++import { isKeyed, isSet, listNode } from "./lists"
+ import { isMaps, mapMethod, newMap, severalMethod } from "./maps"
+ import { callSite, checkFields, readField, recordNode } from "./records"
+ import {
+@@ -73,6 +73,7 @@ import {
+   settledName,
+   shapeMembers,
+   shapeOf,
++  unionOf,
+   unnamed,
+ } from "./shapes"
+ import { settle } from "./solve"
+@@ -381,8 +382,12 @@ function methodOf(
+     return listMethod(w, x, of, name, n, node)
+   }
+   if isKeyed(w, x.ty) {
+-    // An entry that is taken out reads as null, whatever the map holds.
+-    mayWrite(w, -1)
++    // An entry that is taken out reads as null. A map is never another type's, so only entries of this type change.
++    const held = elementOf(w.ts, x.ty)
++    mayWrite(
++      w,
++      if held < 0 || isSet(w, x.ty) { -1 } else { unionOf(w.ts, [held, NULL]) },
++    )
+     const at = if name == "get" || name == "has" { node } else { -1 }
+     return mapMethod(
+       w,
+diff --git a/docs/architecture/core/nulls.md b/docs/architecture/core/nulls.md
+index 8d59c413a..235ddd694 100644
+--- a/docs/architecture/core/nulls.md
++++ b/docs/architecture/core/nulls.md
+@@ -139,7 +139,8 @@ part whose fact ended at those alone is the core's, and is said by name ("not bu
+ a mistake of the program. Every end says the type of the parts it may reach (`bump`, `ahead`:
+ `Walk.parted`), any type by default; the ends above say none (`NO_PART`), and a write of an element
+ or an entry with no parts of its own says its own type (`bumpElement`). A method of a list or a map
+-says its elements' type before its statements are counted (`mayWrite`). A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
++says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
++type, which reads as that or null, since a map is never a map of another type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
+ `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
+ wrote the variable since, and no end since reaches a part of the read's type. `shownInside` notes
+ the reads in a function made under the test (`Run.shown`), but for a name that the function
+diff --git a/tests/vl/core/linked/nulls.vl b/tests/vl/core/linked/nulls.vl
+index 4b5230a0b..6078ab8d1 100644
+--- a/tests/vl/core/linked/nulls.vl
++++ b/tests/vl/core/linked/nulls.vl
+@@ -1678,6 +1678,49 @@ it(
+   },
+ )
+ 
++it(
++  "names as its own the refusal past a method of a map whose entries are of another type",
++  () => {
++    expect(
++      wrong(
++        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\ninner[\"b\"] = 2\nm[\"k\"] = inner\nif m[\"k\"] is Map<string, i32> {\n  m[\"k\"].delete(\"a\")\n  print(m[\"k\"].length)\n}\n",
++      ).slice(
++        0,
++        14,
++      ),
++    ).toEqual(
++      "not built yet:",
++    )
++    expect(
++      wrong(
++        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\ninner[\"b\"] = 2\nm[\"k\"] = inner\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nif m[\"k\"] is Map<string, i32> {\n  o.delete(\"z\")\n  print(m[\"k\"].length)\n}\n",
++      ).slice(
++        0,
++        14,
++      ),
++    ).toEqual(
++      "not built yet:",
++    )
++    for src in [
++      "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\nm[\"k\"] = inner\nconst o: Map<string, Map<string, i32> | i32> = Map()\nconst p: Map<string, i32> = Map()\np[\"k\"] = 1\nconst q = p\nif p[\"k\"] != null {\n  q.delete(\"k\")\n  print(p[\"k\"] + 1)\n}\n",
++      "const inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\nconst p: Map<string, i32> = inner\nif inner[\"a\"] != null {\n  p.clear()\n  print(inner[\"a\"] + 1)\n}\n",
++      "const s: Set<string> = Set()\ns.add(\"k\")\nconst p: Map<string, i32> = Map()\np[\"k\"] = 1\nif p[\"k\"] != null {\n  s.delete(\"k\")\n  print(p[\"k\"] + 1)\n}\n",
++    ] {
++      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
++    }
++    expect(
++      wrong(
++        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\nm[\"k\"] = inner\nconst o: Map<string, Map<string, i32> | i32> = Map()\nconst p: Map<string, i32> = Map()\np[\"k\"] = 1\nif m[\"k\"] is Map<string, i32> {\n  o.delete(\"k\")\n  print(m[\"k\"].length)\n}\n",
++      ).slice(
++        0,
++        8,
++      ),
++    ).toEqual(
++      "no field",
++    )
++  },
++)
++
+ it(
+   "keeps past a call of the host's clock what is known, and past no other host function",
+   () => {
+-- 
+2.43.0
+

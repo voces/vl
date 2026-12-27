@@ -1,0 +1,46 @@
+// Plants one fault of chapter 5 and builds what it needs, in a worktree /tmp/f/<name> of the repo.
+//     vl run ch5.vl -- <name> [repo]
+// The first four give a compiler, /tmp/f/<name>.wasm; the std ones a folder for `--std`, /tmp/f/<name>/std.
+//   cross     a declaration moves up past a change of a list or map it reads
+//   closure   what a function handed on as a value reads is not looked at
+//   callback  a function that calls the host is not taken to run the exports
+//   pad       std:str pads by bytes, not characters
+//   leap      std:date takes 2000 for a common year
+import { programArgs } from "std:args"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { join } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+
+type Fault = { name: string, file: string, was: string, now: string }
+const FAULTS: Fault[] = [
+  { name: "cross", file: "compiler/check_program.vl", was: "  if (rd & ES_RD_OBJ) != 0 && (esRows.reach[w] & ES_OUT) != 0 {", now: "  if (rd & ES_RD_OBJ) != 0 && (esRows.reach[w] & ES_OUT) != 0 && w < 0 {" },
+  { name: "closure", file: "compiler/check_program.vl", was: "  return if d == ES_EXTERN { ES_EXTERN } else { esRunTarget(d) }\n}\n\n// The entry-module exports", now: "  if !(c is Call) && d >= 0 && !(cmp is Call && cmp.callFn == site) { return -1 }\n  return if d == ES_EXTERN { ES_EXTERN } else { esRunTarget(d) }\n}\n\n// The entry-module exports" },
+  { name: "callback", file: "compiler/check_getter_effects.vl", was: "  if esRows.ext[c] { esRows.ext[s] = true }", now: "  if esRows.ext[c] && s < 0 { esRows.ext[s] = true }" },
+  { name: "pad", file: "std/str.vl", was: "const k = tile.cpLen()", now: "const k = tile.length" },
+  { name: "leap", file: "std/date.vl", was: "|| y % 400 == 0", now: "|| y % 400 == 0 && y != 2000" },
+]
+function die(s: string): never {
+  print(s)
+  exit(1)
+}
+function sh(s: string): string {
+  const r = runProgram("sh", ["-c", s])
+  if r is IoError { die(r.msg) }
+  if r.code != 0 { die(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)) }
+  return decodeUtf8Lossy(r.stdout)
+}
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+const repo = if args.length > 1 { args[1] } else { "/home/user/vl" }
+const hits = FAULTS.filter((x) => args.length > 0 && x.name == args[0])
+if hits.length == 0 { die("one of: " + join(FAULTS.map((x) => x.name), ", ")) }
+const f = hits[0]
+const at = "/tmp/f/" + f.name
+sh("mkdir -p /tmp/f; [ -d \{at} ] || git -C \{repo} worktree add -q --detach \{at} HEAD; git -C \{at} checkout -q -- \{f.file}")
+const src = readTextFile("\{at}/\{f.file}")
+if src is IoError { die(src.msg) }
+if !src.includes(f.was) { die("the text to change is not in \{f.file}") }
+if writeTextFile("\{at}/\{f.file}", src.replace(f.was, f.now)) is IoError { die("cannot write") }
+if f.file.slice(0, 3) != "std" { sh("cd \{at} && VL_NO_HOST_IMPORTS=1 vl build compiler/entry.vl -o /tmp/f/\{f.name}.wasm") }
+print("built \{f.name}")

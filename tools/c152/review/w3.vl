@@ -1,0 +1,68 @@
+import { P } from "../../compiler/ast"
+import { compileCore } from "../../compiler/core/program"
+import { Run } from "../../compiler/core/values"
+import { Import } from "../../compiler/core/record"
+import { join, split, startsWith, replaceAll } from "std:str"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+// `a` is a module, `m` the main one that uses `uses` of `a`.
+type Step = { a: string, m: string, from: i32 }
+function s1(m: string): Step { return { a: "", m, from: -1 } }
+function s2(a: string, m: string): Step { return { a, m, from: -1 } }
+function fromStep(m: string, k: i32): Step { return { a: "", m, from: k } }
+
+function seq(name: string, uses: string[], steps: Step[]) {
+  forgetTexts()
+  const runs: Run[] = []
+  let line = 0
+  for s, n in steps {
+    const texts: Text[] = []
+    const us: Import[] = uses.map((u) => use(u, "a"))
+    if s.a != "" { texts.push({ key: "a", src: s.a, uses: [] }) }
+    texts.push({ key: "m", src: s.m, uses: if s.a != "" { us } else { [] } })
+    const src = sourcesOf(texts)
+    if P.diags.length > 0 { print("\{name} \{n}: PARSE " + P.diags.map((d) => d.msg).join("; "))
+      return
+    }
+    let before: Run | null = null
+    if s.from >= 0 { before = runs[s.from] } else if n > 0 { before = runs[n - 1] }
+    const had = if before == null { [] } else { before.kept.store.usKept.values() }
+    const x = compileCore(src, before, true)
+    const y = compileCore(src, null, false)
+    const xw = x.wrong.map((w) => w.text).join("; ")
+    const yw = y.wrong.map((w) => w.text).join("; ")
+    const made: string[] = []
+    for k, u in x.run.kept.store.usKept { if !had.some((h) => h === u) { made.push(k) } }
+    let verdict = "ok"
+    if xw != yw { verdict = "***WRONG-DIFF taken=[" + xw + "] fresh=[" + yw + "]" }
+    else if !(x.bytes == y.bytes) { verdict = "***BYTES-DIFF \{x.bytes.length} \{y.bytes.length}" }
+    else if xw != "" { verdict = "refused: " + xw }
+    print("\{name} \{n}: \{verdict} | made \{made.length}: " + made.join(" , ").slice(0, 300))
+    runs.push(x.run)
+  }
+}
+
+
+const J = "type J = { q: readonly i32[] }\nconst js: J[] = [{ q: [1] }]\nconst jw = { q: [1], r: 1 }\njs.push(jw)\nprint(js[0].q[0])\n"
+const K0 = "type K = { p: readonly i64[] }\nconst ks: K[] = [{ p: [5000000000] }]\nfunction kp(i: i32): i64 {\n  const xs = ks[i].p\n  if xs.length == 0 { return 7 }\n  return xs[0]\n}\n"
+const K1 = "const w = { p: e }\nks.push(w)\nprint(kp(0))\nprint(kp(1))\n"
+const E5 = "export const e = [5]"
+const E0 = "export const e = []"
+seq("widen", ["e"], [s2(E5, J + K0 + K1), s2(E0, J + K0 + K1), s2(E5, J + K0 + K1)])
+seq("widenR", ["e"], [s2(E0, J + K0 + K1), s2(E5, J + K0 + K1), s2(E0, J + K0 + K1)])
+// the list of `i32` is a part of its own, met first
+const JJ = "type J = { q: readonly (readonly i32[])[] }\nconst js: J[] = [{ q: [[1]] }]\nconst jw = { q: [[1]], r: 1 }\njs.push(jw)\nprint(js[0].q[0][0])\n"
+seq("widenJJ", ["e"], [s2(E5, JJ + K0 + K1), s2(E0, JJ + K0 + K1), s2(E5, JJ + K0 + K1)])
+// a program that is refused by a type of its own, between two good ones
+const C = "function low(x: i32): i32 { return x * 2 }\nfunction top(x: i32): i32 {\n  let t = low(x)\n  while t > 9 { t -= low(t) }\n  return t\n}\nprint(top(3))\n"
+const BADS = [K0 + K1, J + K0 + K1]
+for b, i in BADS {
+  seq("staleSmall\{i}", ["e"], [s2(E0, C), s2(E0, C + b), s2(E0, C)])
+  seq("staleSmallB\{i}", ["e"], [s2(E0, C), s2(E0, b + C), s2(E0, C + "print(1)")])
+}
+// a list of a type that nothing has, and other odd elements
+for t, i in ["never[]", "never", "null[]", "void", "{}", "{}[]", "{ a: {} }", "(readonly never[])[]", "i8[]", "u16[]", "boolean[]", "string[][]", "f32[]", "{ a: i32 }[][]"] {
+  const x = "function mk(n: i32): " + t + "[] {\n  const o: " + t + "[] = []\n  return o\n}\nprint(mk(1).length)\n"
+  seq("odd " + t, [], [s1(C), s1(C + x), s1(C), s1(x + C), s1(C + "print(2)")])
+}
+print("DONE")

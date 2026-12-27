@@ -1,0 +1,672 @@
+// Draws random programs of chapter 2: numbers, strings, functions, loops, modules. Every statement
+// is kept only when check.vl accepts the program with it and eval.vl knows what it prints.
+import { Rng, nextBelow } from "std:random"
+import { some } from "std:array"
+import { split, startsWith } from "std:str"
+import { Mod, N, bin, blk, call, id, mk, none, num, txt } from "./ast"
+import { FLOATS, Typed, isInt, isNum, lonely, strict, typed } from "./check"
+import { Run, runs } from "./eval"
+
+export const FAMILIES = ["floats", "strings", "holes", "recursion", "defaults", "loops", "modules", "tail", "traps", "order", "ifs"]
+type Fn = {
+  ps: string[],
+  pt: string[],
+  hole: boolean[],
+  dflt: i32,
+  ret: string,
+  self: boolean,
+  counts: boolean,
+}
+type Var = { name: string, t: string, mut: boolean, fn: Fn[], ex: boolean, from: i32, home: string }
+export type Prog = { mods: Mod[], run: Run }
+
+let rng = Rng(1)
+export function reseed(n: i64) {
+  rng = Rng(n)
+  for _i in 0 until 4 { nextBelow(rng, 7) }
+}
+export function pick(n: i32): i32 { return nextBelow(rng, n) }
+export function one(xs: string[]): string { return xs[pick(xs.length)] }
+export function odds(n: i32): boolean { return pick(100) < n }
+
+let skips: string[] = []
+// Whether the run keeps family `f`.
+export function on(f: string): boolean { return !skips.some((s) => s == f) }
+let mods: Mod[] = []
+// The names each module declares or imports.
+let tops: Var[][] = []
+let loc: Var[] = []
+let at = 0
+let inFn = false
+let inLoop = false
+
+const NAMES = ["a", "b", "c", "d", "e", "total", "count", "name", "size", "last", "x", "y"]
+const FNAMES = ["f", "g", "h", "step", "mix", "next", "twice", "pickOne", "scale"]
+const NUMS = ["i32", "i32", "i32", "i64", "i64", "f64", "f64", "f32"]
+const I32 = ["0", "1", "2", "3", "7", "10", "31", "33", "100", "255", "256", "65535", "65536", "46341", "2147483646", "2147483647", "0xFF", "0x7FFFFFFF", "0x80000000", "0xFFFFFFFF", "0b1011", "0o17"]
+const I64 = ["2147483648", "4294967295", "4294967296", "3037000500", "9007199254740993", "9223372036854775806", "0x100000000", "0x7FFFFFFFFFFFFFFF", "0x8000000000000000", "1000000007"]
+const TEXTS = ["", "a", "abc", "hello world", "x y", "é", "日本", "a😀b", "naïve", "tab\there", "{", "Z", "0", "ab", "ÿ", "line\nnext", "q\"q", "back\\slash"]
+
+function types(): string {
+  const k = pick(10)
+  if k < 7 {
+    const t = one(NUMS)
+    return if isInt(t) || on("floats") { t } else { "i64" }
+  }
+  return if k < 9 && on("strings") { "string" } else if k < 9 { "i32" } else { "boolean" }
+}
+// The names in reach: a local hides a module's name.
+function seen(): Var[] {
+  const out: Var[] = []
+  for v in loc { out.push(v) }
+  for v in tops[at] { if !loc.some((l) => l.name == v.name) { out.push(v) } }
+  return out
+}
+function free(name: string): boolean {
+  return !loc.some((v) => v.name == name) && !tops[at].some((v) => v.name == name)
+}
+function newName(pool: string[]): string {
+  let n = one(pool)
+  let i = 2
+  const top = loc.length == 0 && !inFn && !inLoop
+  while if top { !free(n) } else { loc.some((v) => v.name == n) } {
+    n = "\{one(pool)}\{i}"
+    i = i + 1
+  }
+  return n
+}
+// Brings in an exported name of an earlier module, now and then under another name.
+function bring(want: (v: Var) => boolean): Var | null {
+  if at == 0 || !on("modules") { return null }
+  const j = pick(at)
+  const have: Var[] = []
+  for v in tops[j] { if v.ex && want(v) { have.push(v) } }
+  if have.length == 0 { return null }
+  const v = have[pick(have.length)]
+  for m in mods[at].imps { if m.from == mods[j].name && m.name == v.name { return null } }
+  let as = if odds(25) { one(NAMES) } else { v.name }
+  let i = 2
+  while !free(as) {
+    as = "\{v.name}\{i}"
+    i = i + 1
+  }
+  mods[at].imps.push({ from: mods[j].name, name: v.name, local: as, at: 0 })
+  const w: Var = { name: as, t: v.t, mut: v.mut, fn: v.fn, ex: false, from: j, home: v.name }
+  tops[at].push(w)
+  return w
+}
+function some2(want: (v: Var) => boolean): Var | null {
+  if odds(if at > 0 { 30 } else { 0 }) {
+    const v = bring(want)
+    if v != null { return v }
+  }
+  const have: Var[] = []
+  for v in seen() { if want(v) { have.push(v) } }
+  if have.length == 0 { return null }
+  // Locals and later names are read more.
+  return have[if odds(50) { pick(have.length) } else { have.length - 1 - pick(if have.length > 3 { 3 } else { have.length }) }]
+}
+
+function neg(n: N): N { return if n.s != "0" && n.s != "0.0" && odds(35) { mk("un", "-", "", [n]) } else { n } }
+function lit(t: string): N {
+  if t == "string" { return txt(one(TEXTS)) }
+  if t == "boolean" { return mk("bool", if odds(50) { "true" } else { "false" }, "", []) }
+  if t == "i32" { return neg(num(if odds(60) { "\{pick(20)}" } else { one(I32) })) }
+  if t == "i64" { return neg(num(if odds(40) { "\{pick(20)}" } else if odds(50) { one(I32) } else { one(I64) })) }
+  return neg(num(if odds(30) { "\{pick(12)}" } else { one(FLOATS) }))
+}
+function ref(t: string): N {
+  const v = some2((x) => x.fn.length == 0 && x.t == t)
+  return if v == null { lit(t) } else { id(v.name) }
+}
+function cast(t: string, d: i32): N {
+  if t == "i32" {
+    const from = if odds(60) || !on("floats") { "i64" } else { "f64" }
+    const how = if from == "i64" && odds(80) { "as%" } else { "as!" }
+    return mk("cast", how, if odds(20) { "u8" } else { "i32" }, [expr(from, d)])
+  }
+  if t == "i64" { return if odds(70) || !on("floats") { mk("cast", "as", "i64", [expr("i32", d)]) } else { mk("cast", "as!", "i64", [expr("f64", d)]) } }
+  return mk("cast", "as", t, [expr(one(["i32", "i64", if t == "f32" { "f64" } else { "f32" }]), d)])
+}
+// Sometimes a narrower type that widens on its way.
+function sub(t: string, d: i32): N {
+  if odds(20) {
+    if t == "i64" { return expr("i32", d) }
+    if t == "f64" { return expr(one(["i32", "f32"]), d) }
+  }
+  return expr(t, d)
+}
+export function expr(t: string, d: i32): N {
+  if d <= 0 || odds(15) { return if odds(70) { ref(t) } else { lit(t) } }
+  const k = pick(20)
+  if k < 3 {
+    const c = calls((r) => r == t, d)
+    if c != null { return c }
+  }
+  if k == 3 && on("ifs") {
+    return mk("ife", "", "", [expr("boolean", d - 1), expr(t, d - 1), expr(t, d - 1)])
+  }
+  if t == "string" {
+    if k < 9 { return bin("+", expr(t, d - 1), expr(t, d - 1)) }
+    if k < 14 {
+      const ps: N[] = []
+      for _i in 0 to pick(3) { ps.push(if odds(40) { txt(one(TEXTS)) } else { expr(types(), d - 1) }) }
+      return mk("tpl", "", "", ps)
+    }
+    if k < 17 {
+      const m = mk("meth", "slice", "", [ref(t), num("\{pick(3)}"), if odds(50) { num("\{1 + pick(4)}") } else { mk("len", "", "", [ref(t)]) }])
+      m.ps = ["", "", ""]
+      return m
+    }
+    return ref(t)
+  }
+  if t == "boolean" {
+    if k < 14 {
+      const u = if odds(25) && on("strings") { "string" } else { one(NUMS) }
+      const op = one(["==", "!=", "<", "<=", ">", ">="])
+      const v = if isInt(u) || on("floats") { u } else { "i32" }
+      const x = ref(v)
+      // Both sides equal, where `<` and `<=` part.
+      if odds(12) && x.k == "id" { return bin(op, x, if odds(50) || !isNum(v) { id(x.s) } else { bin("+", id(x.s), num("0")) }) }
+      return if odds(30) { bin(op, lit(v), x) } else { bin(op, x, if op == "==" || op == "!=" { expr(v, d - 1) } else { sub(v, d - 1) }) }
+    }
+    if k < 18 { return bin(one(["&&", "||"]), expr(t, d - 1), expr(t, d - 1)) }
+    if k == 18 && on("strings") { return method("includes", [ref("string"), expr("string", d - 1)]) }
+    return mk("un", "!", "", [expr(t, d - 1)])
+  }
+  if isInt(t) {
+    if k < 11 { return bin(one(["+", "-", "*", "+", "-", "*", "/", "%"]), sub(t, d - 1), sub(t, d - 1)) }
+    if k == 11 { return bin(one(["&", "|", "^"]), sub(t, d - 1), sub(t, d - 1)) }
+    if k < 14 { return bin(one(["<<", ">>", ">>>"]), expr(t, d - 1), if odds(50) { num("\{pick(if t == "i32" { 32 } else { 64 })}") } else { expr(if odds(75) { "i32" } else { "i64" }, d - 1) }) }
+    if k == 14 { return mk("un", one(["-", "~"]), "", [expr(t, d - 1)]) }
+    if k == 15 { return method(one(["min", "max"]), [ref(t), ref(t)]) }
+    if k == 16 { return method("abs", [ref(t)]) }
+    if t == "i32" && k == 17 && on("strings") {
+      const j = pick(4)
+      if j == 0 { return mk("len", "", "", [ref("string")]) }
+      if j == 1 { return method("cpLen", [ref("string")]) }
+      if j == 2 { return method("indexOf", [ref("string"), expr("string", d - 1)]) }
+      return mk("ix", "", "", [ref("string"), num("\{pick(3)}")])
+    }
+    return cast(t, d - 1)
+  }
+  if k < 13 { return bin(one(["+", "-", "*", "/", "+", "-", "*", "/", "%"]), sub(t, d - 1), sub(t, d - 1)) }
+  if k < 16 { return cast(t, d - 1) }
+  if k == 16 { return mk("un", "-", "", [expr(t, d - 1)]) }
+  if k == 17 { return method(one(["min", "max"]), [ref(t), ref(t)]) }
+  return method(one(["abs", "sqrt", "floor", "ceil", "trunc", "nearest"]), [ref(t)])
+}
+function method(s: string, a: N[]): N {
+  const m = mk("meth", s, "", a)
+  m.ps = a.map((_x) => "")
+  return m
+}
+// The argument of a function that counts it down.
+function small(d: i32): N { return if odds(70) { num("\{pick(8)}") } else { bin("&", expr("i32", d - 1), num("7")) } }
+
+function calls(want: (r: string) => boolean, d: i32): N | null {
+  const v = some2((x) => x.fn.length > 0 && want(x.fn[0].ret))
+  if v == null { return null }
+  const f = v.fn[0]
+  const c = call(v.name, [])
+  const names: string[] = []
+  let n = f.ps.length
+  if f.dflt > 0 { n = n - pick(f.dflt + 1) }
+  // A function with no written types is called at others too; the checker says whether it can be.
+  const other = odds(50)
+  for i in 0 until n {
+    let t = f.pt[i]
+    if f.hole[i] && other { t = if isNum(t) { one(NUMS) } else if odds(30) { types() } else { t } }
+    c.a.push(if i == 0 && f.counts { small(d) } else { expr(t, d - 1) })
+    names.push("")
+  }
+  c.ps = names
+  if f.self && n > 0 && odds(70) {
+    c.k = "meth"
+    c.a[0] = ref(f.pt[0])
+    if f.counts { c.a[0] = bin("&", c.a[0], num("7")) }
+    return c
+  }
+  if n > 1 && odds(if f.dflt > 0 { 60 } else { 15 }) {
+    // Named arguments, in another order, and now and then one left out in the middle.
+    const i = pick(n)
+    const j = pick(n)
+    const as = [...c.a]
+    const ns = [...f.ps].slice(0, n)
+    const a = as[i]
+    as[i] = as[j]
+    as[j] = a
+    const s = ns[i]
+    ns[i] = ns[j]
+    ns[j] = s
+    c.a = as
+    c.ps = ns
+    if f.dflt > 1 && n == f.ps.length && odds(50) {
+      for x, q in ns {
+        if x == f.ps[n - 2] {
+          c.a = [...as.slice(0, q), ...as.slice(q + 1, n)]
+          c.ps = [...ns.slice(0, q), ...ns.slice(q + 1, n)]
+        }
+      }
+    }
+  }
+  return c
+}
+
+// ── statements ──
+
+function decl(d: i32): N {
+  const t = types()
+  const isLet = odds(50)
+  const note = odds(35)
+  const e = if odds(35) { lit(t) } else { expr(t, d) }
+  const n = mk(if isLet { "let" } else { "const" }, newName(NAMES), if note { t } else { "" }, [e])
+  add(n, t)
+  return n
+}
+function add(n: N, t: string) {
+  const v: Var = { name: n.s, t, mut: n.k == "let", fn: [], ex: false, from: -1, home: "" }
+  if loc.length > 0 || inFn || inLoop { loc.push(v) } else {
+    n.ex = odds(60)
+    v.ex = n.ex
+    tops[at].push(v)
+  }
+}
+function store(d: i32): N | null {
+  const v = some2((x) => x.mut && x.fn.length == 0)
+  if v == null { return null }
+  if isInt(v.t) && odds(20) { return mk("inc", one(["++", "--"]), "", [id(v.name)]) }
+  if v.t == "string" { return mk("set", if odds(50) { "+" } else { "" }, "", [id(v.name), expr(v.t, d)]) }
+  if v.t == "boolean" || odds(30) { return mk("set", "", "", [id(v.name), sub(v.t, d)]) }
+  if isInt(v.t) && odds(30) { return mk("set", one(["&", "|", "^", "<<", ">>", ">>>"]), "", [id(v.name), expr("i32", d)]) }
+  return mk("set", one(["+", "-", "*", "/", "%"]), "", [id(v.name), sub(v.t, d)])
+}
+function show(d: i32): N {
+  if odds(12) {
+    const c = calls((r) => r == "void", d)
+    if c != null { return mk("do", "", "", [c]) }
+  }
+  if odds(35) {
+    const c = calls((r) => r != "void", d)
+    if c != null { return mk("print", "", "", [c]) }
+  }
+  return mk("print", "", "", [expr(types(), d)])
+}
+function some3(n: i32, d: i32): N[] {
+  const keep = loc.length
+  const out: N[] = []
+  const was = inLoop
+  inLoop = true
+  for _i in 0 to pick(n) {
+    const s = stmt(d)
+    if s != null { out.push(s) }
+  }
+  inLoop = was
+  while loc.length > keep { loc.pop() }
+  if out.length == 0 { out.push(show(1)) }
+  return out
+}
+let looping = 0
+function stmt(d: i32): N | null {
+  const k = pick(24)
+  if k < 5 { return decl(d) }
+  if k < 10 { return store(d) }
+  if k < 15 { return show(d) }
+  if !on("ifs") { return if k < 20 { show(d) } else { decl(d) } }
+  if k < 18 || !on("loops") {
+    const bs = [some3(2, d - 1)]
+    if odds(50) { bs.push(some3(2, d - 1)) }
+    return blk("if", [expr("boolean", d)], bs)
+  }
+  if d < 1 { return show(1) }
+  if looping > 0 && k > 20 {
+    return blk("if", [expr("boolean", 1)], [[mk(one(["break", "continue"]), "", "", [])]])
+  }
+  const n = newName(["i", "j", "k"])
+  if looping > 1 { return show(1) }
+  if k < 21 {
+    const up = odds(65)
+    const to = one(["to", "until"])
+    const lo = if odds(70) { num("\{pick(4)}") } else { bin("&", ref("i32"), num("3")) }
+    const hi = if odds(70) { num("\{3 + pick(5)}") } else { bin("&", ref("i32"), num("7")) }
+    const as = if up { [lo, hi] } else { [hi, lo, mk("un", "-", "", [num("\{1 + pick(2)}")])] }
+    if up && odds(25) { as.push(num("\{2 + pick(2)}")) }
+    const b = body(n, true, d)
+    const r = blk("range", as, [b])
+    r.s = n
+    r.t = to
+    return r
+  }
+  if k < 23 && on("strings") {
+    const s = expr("string", 1)
+    const b = body(n, false, d)
+    const r = blk("each", [s], [b])
+    r.s = n
+    return r
+  }
+  // A while loop counts first, so that `continue` cannot hold it.
+  const c = mk("let", n, if odds(50) { "" } else { one(["i32", "i64"]) }, [num("0")])
+  const step = mk("inc", "++", "", [id(n)])
+  const b = body(n, false, d)
+  const w = blk("while", [bin("<", id(n), num("\{2 + pick(6)}"))], [[step, ...b]])
+  return blk("if", [mk("bool", "true", "", [])], [[c, w]])
+}
+function body(n: string, mut: boolean, d: i32): N[] {
+  loc.push({ name: n, t: "i32", mut: mut && odds(15), fn: [], ex: false, from: -1, home: "" })
+  looping = looping + 1
+  const b = some3(3, d - 1)
+  looping = looping - 1
+  loc.pop()
+  return b
+}
+
+// ── functions ──
+
+function fnOf(name: string, f: Fn, b: N[], holes: boolean): N {
+  const n = blk("fn", f.ps.map((_p) => none()), [b])
+  n.s = name
+  n.ps = f.ps
+  n.pt = []
+  for t, i in f.pt { n.pt.push(if f.hole[i] { "" } else { t }) }
+  n.t = if holes || (f.ret == "void" && odds(60)) { "" } else { f.ret }
+  return n
+}
+function publish(n: N, f: Fn): N {
+  n.ex = odds(60)
+  tops[at].push({ name: n.s, t: "fn", mut: false, fn: [f], ex: n.ex, from: -1, home: "" })
+  return n
+}
+function begin(f: Fn) {
+  loc = []
+  inFn = true
+  for p, i in f.ps { loc.push({ name: p, t: f.pt[i], mut: odds(30), fn: [], ex: false, from: -1, home: "" }) }
+}
+function end() {
+  loc = []
+  inFn = false
+}
+function params(n: i32, first: string): Fn {
+  const f: Fn = { ps: [], pt: [], hole: [], dflt: 0, ret: if odds(12) { "void" } else { types() }, self: false, counts: false }
+  const all = on("holes") && odds(45)
+  for i in 0 until n {
+    let p = one(NAMES)
+    while f.ps.some((x) => x == p) { p = p + "1" }
+    f.ps.push(p)
+    f.pt.push(if i == 0 && first != "" { first } else { types() })
+    f.hole.push(all || (on("holes") && odds(12)))
+  }
+  if n > 0 && odds(20) {
+    f.self = true
+    f.ps[0] = "self"
+  }
+  return f
+}
+function func(): N {
+  const f = params(pick(4), "")
+  const name = newName(FNAMES)
+  begin(f)
+  const b: N[] = []
+  for _i in 0 until pick(4) {
+    const s = stmt(2)
+    if s != null { b.push(s) }
+  }
+  if odds(25) && on("ifs") { b.push(blk("if", [expr("boolean", 2)], [[mk("ret", "", "", if f.ret == "void" { [] } else { [sub(f.ret, 1)] })]])) }
+  if f.ret != "void" { b.push(mk("ret", "", "", [sub(f.ret, 3)])) }
+  end()
+  const n = fnOf(name, f, b, odds(if f.hole.some((h) => h) { 80 } else { 25 }))
+  if on("defaults") && odds(35) {
+    let i = f.ps.length - 1
+    while i >= 0 && !f.hole[i] && f.ps[i] != "self" && odds(70) {
+      n.a[i] = lit(f.pt[i])
+      if odds(35) {
+        for v in tops[at] { if !v.mut && v.fn.length == 0 && v.from < 0 && v.t == f.pt[i] { n.a[i] = id(v.name) } }
+      }
+      f.dflt = f.dflt + 1
+      i = i - 1
+    }
+  }
+  return publish(n, f)
+}
+// Functions that count their first parameter down: one alone, or two that call each other.
+function loopFn(): N[] {
+  const two = odds(35)
+  const f = params(2 + pick(2), "i32")
+  f.counts = true
+  if f.ret == "void" || odds(40) { f.ret = f.pt[1] }
+  f.self = false
+  if f.ps[0] == "self" { f.ps[0] = "n" }
+  while f.ps.slice(1, f.ps.length).some((p) => p == f.ps[0]) { f.ps[0] = f.ps[0] + "0" }
+  const g: Fn = { ps: f.ps, pt: f.pt, hole: f.hole, dflt: 0, ret: f.ret, self: false, counts: true }
+  const a = newName(FNAMES)
+  const b = if two { a + "Other" } else { a }
+  const out: N[] = []
+  const written = odds(60)
+  for me in if two { [a, b] } else { [a] } {
+    begin(f)
+    loc[0].mut = false
+    const other = if me == a { b } else { a }
+    const down = bin("-", id(f.ps[0]), num("\{1 + pick(2)}"))
+    const as: N[] = [down]
+    for i in 1 until f.ps.length { as.push(expr(f.pt[i], 2)) }
+    const again = call(other, as)
+    const step = if odds(55) || f.ret == "boolean" { again } else if f.ret == "string" { bin("+", again, expr("string", 1)) } else { bin(one(["+", "-", "*"]), if odds(50) { expr(f.ret, 1) } else { ref(f.ret) }, again) }
+    const stmts: N[] = [blk("if", [bin("<=", id(f.ps[0]), num("0"))], [[mk("ret", "", "", [sub(f.ret, 1)])]])]
+    if odds(30) {
+      const s = stmt(1)
+      if s != null { stmts.push(s) }
+    }
+    stmts.push(mk("ret", "", "", [step]))
+    end()
+    out.push(fnOf(me, if me == a { f } else { g }, stmts, !written && odds(70)))
+  }
+  publish(out[0], f)
+  if two { publish(out[1], g) }
+  return out
+}
+
+// ── programs ──
+
+export let drops: {[string]: i32} = Map()
+export let tried = 0
+let last: Run = { out: [], trap: "", vague: "" }
+export let types1: Typed = { tops: [], slots: [], insts: [], globs: [], errs: [], vague: "" }
+function sound(): boolean {
+  tried = tried + 1
+  types1 = typed(mods)
+  let why = types1.vague
+  if why == "" && types1.errs.length > 0 { why = "error: " + types1.errs[0].why }
+  if why == "" {
+    const r = runs(types1)
+    why = if r.vague != "" { r.vague } else if r.trap != "" && !(on("traps") && odds(12)) { "trap" } else { "" }
+    if why == "" { last = r }
+  }
+  if why == "" { return true }
+  drops[why] = (drops[why] ?? 0) + 1
+  return false
+}
+// Adds what `make` draws to module `m`, at the end or higher up, if the program stays sound.
+function grow(m: i32, make: () => N[]): boolean {
+  at = m
+  const names = tops[m].length
+  const imps = mods[m].imps.length
+  const was = mods[m].body
+  loc = []
+  inFn = false
+  inLoop = false
+  looping = 0
+  const ns = make()
+  const b = [...was]
+  for n in ns {
+    if on("order") && odds(if n.k == "fn" { 45 } else { 20 }) {
+      const i = pick(b.length + 1)
+      const next = [...b.slice(0, i), n, ...b.slice(i, b.length)]
+      while b.length > 0 { b.pop() }
+      for x in next { b.push(x) }
+    } else { b.push(n) }
+  }
+  mods[m].body = b
+  if ns.length > 0 && sound() {
+    // Take the types the checker found.
+    for g in types1.globs {
+      if g.mod == m { for v in tops[m] { if v.name == g.name && v.from < 0 { v.t = g.t } } }
+    }
+    return true
+  }
+  mods[m].body = was
+  while tops[m].length > names { tops[m].pop() }
+  while mods[m].imps.length > imps { mods[m].imps.pop() }
+  return false
+}
+function top(): N[] {
+  const k = pick(20)
+  if k < 5 { return [func()] }
+  if k < 7 && on("recursion") && on("ifs") { return loopFn() }
+  if k < 11 { return [decl(3)] }
+  if k < 13 && on("loops") {
+    const s = stmt(3)
+    return if s == null { [] } else { [s] }
+  }
+  if k < 15 {
+    const s = store(3)
+    return if s == null { [] } else { [s] }
+  }
+  return [show(3)]
+}
+// What a module's variables hold at its end.
+function report(): N[] {
+  const ps: N[] = []
+  if !on("strings") { return tops[at].filter((v) => v.fn.length == 0).map((v) => mk("print", "", "", [id(v.name)])) }
+  for v in tops[at] {
+    if v.fn.length == 0 && ps.length < 9 {
+      ps.push(id(v.name))
+      ps.push(txt(" "))
+    }
+  }
+  return if ps.length == 0 { [] } else { [mk("print", "", "", [mk("tpl", "", "", ps)])] }
+}
+// Calls in the last place, far deeper than a stack holds. They come at the end of a program, since
+// every later statement would run them again.
+function deep(): N[] {
+  const wide = odds(40)
+  const t = if wide { "i64" } else { one(["i32", if on("floats") { "f64" } else { "i32" }, if on("strings") { "string" } else { "i32" }, "boolean"]) }
+  const typed = odds(60)
+  const two = odds(40)
+  const a = newName(FNAMES)
+  const n = "n"
+  const v = "acc"
+  const out: N[] = []
+  for me in if two { [a, a + "Back"] } else { [a] } {
+    const go = if !two { a } else if me == a { a + "Back" } else { a }
+    const more = if t == "string" { mk("ife", "", "", [bin("==", bin("%", id(n), num("1000")), num("0")), bin("+", id(v), txt("x")), id(v)]) }
+    else if t == "boolean" { mk("un", "!", "", [id(v)]) }
+    else { bin(one(["+", "-"]), id(v), if t == "f64" { num("0.5") } else { bin("%", id(n), num("\{3 + pick(9)}")) }) }
+    const down = (x: N): N => mk("ret", "", "", [call(go, [bin("-", id(n), num("1")), x])])
+    const b: N[] = [blk("if", [bin("<=", id(n), num("0"))], [[mk("ret", "", "", [id(v)])]])]
+    const k = pick(4)
+    if k == 0 { b.push(blk("if", [bin("==", bin("&", id(n), num("3")), num("1"))], [[down(id(v))]])) }
+    if k == 1 { b.push(blk("if", [bin("==", bin("&", id(n), num("1")), num("1"))], [[down(id(v))], [down(more)]])) }
+    else if k == 2 { b.push(mk("ret", "", "", [mk("ife", "", "", [bin("<", id(n), num("50")), call(go, [bin("-", id(n), num("1")), id(v)]), call(go, [bin("-", id(n), num("1")), more])])])) }
+    else { b.push(down(more)) }
+    const f = blk("fn", [none(), none()], [b])
+    f.s = me
+    f.ps = [n, v]
+    f.pt = if typed { ["i32", t] } else { ["", ""] }
+    f.t = if typed || two || odds(50) { t } else { "" }
+    out.push(f)
+  }
+  const first = if t == "string" { txt("") } else if t == "boolean" { mk("bool", "true", "", []) } else if t == "f64" { num("0.25") } else if wide { mk("cast", "as", "i64", [num("7")]) } else { num("7") }
+  out.push(mk("print", "", "", [call(a, [num("\{200000 + pick(5000)}"), first])]))
+  return out
+}
+const LETTERS = ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"]
+// A program over `count` modules, the last of them the entry.
+function homeOf(name: string, f: N): boolean {
+  return mods.some((m) => m.name == name && m.body.some((s) => s === f))
+}
+export function draw(count: i32, size: i32, skip: string[]): Prog {
+  skips = skip
+  mods = []
+  tops = []
+  types1 = { tops: [], slots: [], insts: [], globs: [], errs: [], vague: "" }
+  last = { out: [], trap: "", vague: "" }
+  for i in 0 until count {
+    mods.push({ name: if i == count - 1 { "main" } else { LETTERS[i] }, imps: [], body: [] })
+    tops.push([])
+  }
+  // Every module is imported by a later one, if only to run it.
+  for i in 0 until count - 1 {
+    mods[i + 1 + pick(count - 1 - i)].imps.push({ from: mods[i].name, name: "", local: "", at: 0 })
+  }
+  let kept = 0
+  let goes = 0
+  while kept < size && goes < size * 5 && last.trap == "" {
+    goes = goes + 1
+    // Early modules fill first, and any may still grow later.
+    let m = kept * count / size
+    if odds(25) { m = pick(m + 1) }
+    if grow(m, top) { kept = kept + 1 }
+  }
+  for m in 0 until count {
+    if last.trap == "" { grow(m, report) }
+  }
+  for f in lonely { f.ex = false }
+  for m in mods { m.imps = m.imps.filter((i) => !lonely.some((f) => !f.ex && f.s == i.name && homeOf(i.from, f))) }
+  strict = true
+  const fine = sound()
+  strict = false
+  if !fine {
+    drops["whole program"] = (drops["whole program"] ?? 0) + 1
+    return draw(count, size, skip)
+  }
+  if last.trap == "" && on("tail") && on("ifs") && pick(50) == 0 { grow(pick(count), deep) }
+  if last.trap == "" { grow(count - 1, () => [mk("print", "", "", [if on("strings") { txt("end") } else { num("0") }])]) }
+  return { mods, run: last }
+}
+
+// ── growing a program that exists ──
+
+function fnInfo(m: Mod, n: N, t: Typed): Fn {
+  const f: Fn = { ps: n.ps, pt: [...n.pt], hole: n.pt.map((x) => x == ""), dflt: 0, ret: n.t, self: false, counts: false }
+  for d in n.a { if d.k != "none" { f.dflt = f.dflt + 1 } }
+  f.self = n.ps.length > 0 && n.ps[0] == "self"
+  const b = n.b[0]
+  f.counts = b.length > 0 && b[0].k == "if" && b[0].a[0].k == "bin" && b[0].a[0].s == "<="
+  const stem = "\{m.name}.\{n.s}("
+  for x in t.insts {
+    if startsWith(x.key, stem) {
+      const tys = split(x.key.slice(stem.length, x.key.length - 1), ",")
+      for _p, i in n.ps { if f.pt[i] == "" { f.pt[i] = tys[i] } }
+      if f.ret == "" { f.ret = x.ret }
+    }
+  }
+  for x, i in f.pt { if x == "" { f.pt[i] = "i32" } }
+  return f
+}
+// Adds a statement or a function to module `m` of the sound program `ms`, in place. False when the
+// draw does not fit.
+export function extend(ms: Mod[], m: i32, t: Typed): boolean {
+  mods = ms
+  tops = []
+  last = { out: [], trap: "", vague: "" }
+  for x, j in ms {
+    const vs: Var[] = []
+    for s in x.body {
+      if s.k == "fn" { vs.push({ name: s.s, t: "fn", mut: false, fn: [fnInfo(x, s, t)], ex: s.ex, from: -1, home: "" }) }
+      if s.k == "const" || s.k == "let" {
+        const v: Var = { name: s.s, t: s.t, mut: s.k == "let", fn: [], ex: s.ex, from: -1, home: "" }
+        for g in t.globs { if g.mod == j && g.name == s.s { v.t = g.t } }
+        vs.push(v)
+      }
+    }
+    for p in x.imps {
+      for o, k in ms {
+        if o.name != p.from || k >= j { continue }
+        for v in tops[k] { if v.name == p.name && v.from < 0 { vs.push({ name: p.local, t: v.t, mut: v.mut, fn: v.fn, ex: false, from: k, home: v.name }) } }
+      }
+    }
+    tops.push(vs)
+  }
+  if !grow(m, top) { return false }
+  for f in lonely { f.ex = false }
+  return true
+}

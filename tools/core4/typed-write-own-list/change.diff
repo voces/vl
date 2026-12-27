@@ -1,0 +1,489 @@
+diff --git a/compiler/core/exprs.vl b/compiler/core/exprs.vl
+index 191a3fcd3..be77921cb 100644
+--- a/compiler/core/exprs.vl
++++ b/compiler/core/exprs.vl
+@@ -701,7 +701,7 @@ function assignment(
+     }
+     const b = underWay(w, field.memObj)
+     const wrote = if b != null { givePart(w, b, n, field, used, note) } else { writeField(w, n, field, node, used, joinWith, note) }
+-    wroteField(w, at, field.memProp)
++    wroteField(w, at, field.memProp, put[0], put[1])
+     logStore(w, field.memProp, put[1])
+     partHolds(w, at, put[0], put[1], before)
+     return wrote
+diff --git a/compiler/core/nulls.vl b/compiler/core/nulls.vl
+index 25341945f..12c08ee13 100644
+--- a/compiler/core/nulls.vl
++++ b/compiler/core/nulls.vl
+@@ -304,7 +304,34 @@ function stands(w: Walk, f: Fact): boolean {
+   taken(w)
+   const last = (name: string) => endedAt(w, name)
+   return (f.rests != "free" || last("()") <= f.at || f.own)
+-    && f.steps.every((s) => last(s) <= f.at)
++    && f.steps.every((s) => last(s) <= f.at || gaveWithin(w, f, s))
++}
++
++// Whether every end of the name `s` since fact `f` is a write to a field that put there a value of a type
++// that `f` says already, where `f` is about a field of that name and of nothing in it: whichever record the
++// write went to, the field that `f` is about still holds what `f` says.
++function gaveWithin(w: Walk, f: Fact, s: string): boolean {
++  // A type that no test looked inside adds no step: the steps are those of the place, and the last is its field.
++  if f.path == ""
++    || ownOf(w.ts, f.ty) != f.ty
++    || f.steps[f.steps.length - 1] != s {
++    return false
++  }
++  let t = endedAt(w, s)
++  while t > f.at {
++    const g = w.gave.find((x) => x.tick == t && x.name == s)
++    if g == null || !allAmong(w.ts, g.ty, f.ty) { return false }
++    t = g.before
++  }
++  return true
++}
++
++// Whether each member of `t` is a member of `of`.
++function allAmong(ts: Types, t: i32, of: i32): boolean {
++  const all = membersOf(ts, of)
++  return membersOf(ts, t).every(
++    (k) => all.some((x) => ownOf(ts, x) == x && same(ts, plainOf(ts, x), plainOf(ts, k))),
++  )
+ }
+ 
+ // Whether fact `f`, which stands, does so only if no function writes what its test looked at.
+@@ -466,6 +493,8 @@ type Spot = {
+   steps: string[],
+   plain: string[],
+   own: boolean,
++  // The name that a store at it is counted under, where it is a key of a list that its name alone reaches.
++  keyed: string,
+ }
+ 
+ function spotOf(w: Walk, node: i32): Spot | null {
+@@ -484,8 +513,9 @@ function spotOf(w: Walk, node: i32): Spot | null {
+     if key == "" || w.gotten.has(bare(node)) { return null }
+     const of = spotOf(w, n.idxArr)
+     if of == null { return null }
++    const keyed = if of.path == "" && isAlone(w, of.b) { ownStep(of.b, AT + key) } else { "" }
+     const steps = of.steps.slice(0, of.steps.length)
+-    steps.push(AT + key)
++    steps.push(if keyed == "" { AT + key } else { keyed })
+     steps.push("[at]")
+     return {
+       b: of.b,
+@@ -493,13 +523,14 @@ function spotOf(w: Walk, node: i32): Spot | null {
+       steps,
+       plain: of.plain.concat([AT + key, "[at]"]),
+       own: false,
++      keyed,
+     }
+   }
+   // Any other expression is no part of a variable.
+   const name = if n is Ident { n.identName } else { "" }
+   const own = bindingOf(w, name)
+   const b = if own == null && name != "" { sharedNamed(w, name) } else { own }
+-  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false } }
++  return if b == null || b.tree != null || b.text != null { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
+ }
+ 
+ // The field `field` of the part `of`.
+@@ -511,6 +542,7 @@ function fieldSpot(w: Walk, of: Spot, field: string): Spot {
+     steps: of.steps.concat([if own { ownStep(of.b, field) } else { field }]),
+     plain: of.plain.concat([field]),
+     own,
++    keyed: "",
+   }
+ }
+ 
+@@ -532,53 +564,72 @@ export function notesAlone(w: Walk, nodes: i32[], decl: i32) {
+   const n = nodeAt(decl)
+   if !(n is LetDecl) || n.letKw != "const" || n.letInit < 0 { return }
+   const made = nodeAt(bare(n.letInit))
+-  if !(made is ObjLit) { return }
+-  const fields: string[] = []
+-  for f in made.objFields {
+-    const x = nodeAt(f)
+-    if x is FieldInit { fields.push(x.fiName) }
+-  }
+-  if nodes.every((s) => usesParts(s, n.letName, fields, false)) {
+-    w.alone[decl] = true
++  // A new list is read and written at its indexes, and has a length.
++  const fields: string[] = if made is ArrayLit { ["length"] } else { [] }
++  if made is ObjLit {
++    for f in made.objFields {
++      const x = nodeAt(f)
++      if x is FieldInit { fields.push(x.fiName) }
++    }
++  } else if !(made is ArrayLit) {
++    return
+   }
++  const use: Mention = { name: n.letName, fields, indexed: made is ArrayLit }
++  if nodes.every((s) => usesParts(s, use, false)) { w.alone[decl] = true }
+ }
+ 
++// How the block of a new record or list may mention it: by the fields `fields`, and at an index.
++type Mention = { name: string, fields: string[], indexed: boolean }
++
+ // Whether every identifier spelt `name` under `node` is the object of a read or a write of one of `fields`.
+ // `inner` says that `node` is in a function made in the block, or in a form that names places. One that another
+ // declaration of the name binds counts too: the answer is then no where it could be yes, never the reverse.
+-function usesParts(
+-  node: i32,
+-  name: string,
+-  fields: string[],
+-  inner: boolean,
+-): boolean {
++function usesParts(node: i32, u: Mention, inner: boolean): boolean {
+   if node < 0 { return true }
+   const n = nodeAt(node)
+-  if n is Ident { return n.identName != name }
++  if n is Ident { return n.identName != u.name }
+   const of = if n is Member { nodeAt(n.memObj) } else if n is OptMember { nodeAt(n.omObj) } else { null }
+-  if of is Ident && of.identName == name {
++  if of is Ident && of.identName == u.name {
+     const field = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+-    return !inner && fields.includes(field)
++    return !inner && u.fields.includes(field)
++  }
++  const list = if n is Index { nodeAt(n.idxArr) } else { null }
++  if n is Index && list is Ident && list.identName == u.name {
++    return !inner && u.indexed && usesParts(n.idxIndex, u, inner)
+   }
+   // A method takes what it is called on.
+   if n is Call
+     && n.callFn >= 0
+-    && !usesParts(objectOf(n.callFn), name, [], inner) {
++    && !usesParts(
++      objectOf(n.callFn),
++      { name: u.name, fields: [], indexed: false },
++      inner,
++    ) {
+     return false
+   }
+   const within = inner || n is FuncDecl || n is ShapeForm
+-  return nodeChildren(node).every((k) => usesParts(k, name, fields, within))
++  return nodeChildren(node).every((k) => usesParts(k, u, within))
+ }
+ 
+ // Notes the write to the field at `node`, which is named `name`. One into a record that its name alone reaches
+ // ends what is known of that record only, and no caller needs to hear of it.
+-export function wroteField(w: Walk, node: i32, name: string) {
++export function wroteField(
++  w: Walk,
++  node: i32,
++  name: string,
++  field: i32,
++  value: i32,
++) {
+   const s = spotOf(w, node)
+   if s != null && s.own {
+     ahead(w, s.steps[s.steps.length - 1])
+-  } else {
+-    bump(w, name)
++    return
+   }
++  const before = endedAt(w, name)
++  bump(w, name)
++  if isGone(field) || isGone(value) { return }
++  const held = heldBy(w.ts, field, value)
++  if held != NEVER { w.gave.push({ tick: w.tick, name, ty: held, before }) }
+ }
+ 
+ // The node that the field read at `node` reads from, or -1.
+@@ -624,7 +675,13 @@ export function storedAt(w: Walk, at: i32) {
+   const key = if n is Index { keyAt(n.idxIndex) } else { "" }
+   if key == "" || !storedLast(w.b) || w.b.changes != w.changed + 1 { return }
+   w.changed = w.b.changes
+-  bump(w, AT + key, NO_PART)
++  // A store into a list that its name alone reaches is one that no caller needs to hear of.
++  const s = spotOf(w, at)
++  if s != null && s.keyed != "" {
++    ahead(w, s.keyed, NO_PART)
++  } else {
++    bump(w, AT + key, NO_PART)
++  }
+ }
+ 
+ // What a call that writes `b` itself says that it writes.
+@@ -1461,6 +1518,7 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
+     steps: p.steps.slice(0, p.steps.length - 1),
+     plain: p.plain.slice(0, p.plain.length - 1),
+     own: false,
++    keyed: "",
+   }
+   const o = typeOf(w, of)
+   if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
+diff --git a/compiler/core/stmts.vl b/compiler/core/stmts.vl
+index 55211ab84..f0ecd24d3 100644
+--- a/compiler/core/stmts.vl
++++ b/compiler/core/stmts.vl
+@@ -155,6 +155,8 @@ import {
+   rulesOut,
+   shownBy,
+   shownInside,
++  storedNone,
++  storedSoFar,
+   turned,
+   typedOut,
+ } from "./nulls"
+@@ -1722,6 +1724,8 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
+       b.open = e.open
+       bind(w, b)
+     }
++    // The walk's own code stores into no list or map.
++    storedSoFar(w)
+     bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)))
+     if turns >= 0 {
+       bound(n.fiVar2, plain(I32, ovOf(turns)))
+@@ -1729,10 +1733,12 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
+     } else if n.fiVar2 != "" {
+       bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(at), 0))
+     }
++    storedNone(w)
+     eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+   })
+   const body = closeBody(w.b, outer)
+   w.loops.pop()
++  storedSoFar(w)
+   assign(w.b, at, imm(I32, 0))
+   if turns >= 0 { assign(w.b, turns, imm(I32, 0)) }
+   const o = openBody(w.b)
+@@ -1760,6 +1766,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
+   branch(w.b, again)
+   w.b.node = node
+   closeLoop(w.b, o, again, l.out)
++  storedNone(w)
+   afterLoop(w, l, was, true, unset)
+ }
+ 
+diff --git a/compiler/core/values.vl b/compiler/core/values.vl
+index fb8c1dbf8..15e37655f 100644
+--- a/compiler/core/values.vl
++++ b/compiler/core/values.vl
+@@ -397,6 +397,9 @@ export type Walk = {
+   // The count at each end that the language asks for, with the type of the parts it may reach, or -1 for
+   // any type.
+   parted: i32[][],
++  // The writes to a field whose value's type is known: the count that each is, the field's name, the members
++  // of the field's type that it then holds, and the count that ended the name before (`nulls.vl:wroteField`).
++  gave: { tick: i32, name: string, ty: i32, before: i32 }[],
+   // The reads, as nodes, of a part that a test showed, where what it showed ended at none of those, and with false
+   // those of a part that a literal gave another type.
+   lapsed: Map<i32, boolean>,
+@@ -627,6 +630,7 @@ export function newWalk(run: Run, i: Instance): Walk {
+     valued: Set(),
+     whole: Set(),
+     parted: [],
++    gave: [],
+     lapsed: Map(),
+     cellWrites: Map(),
+     pushed: -1,
+diff --git a/docs/architecture/core/nulls.md b/docs/architecture/core/nulls.md
+index e0625e003..8d59c413a 100644
+--- a/docs/architecture/core/nulls.md
++++ b/docs/architecture/core/nulls.md
+@@ -7,8 +7,8 @@ variable is, or a field, an element or an entry of one at any depth.
+ 
+ **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
+ at what a test showed is void as soon as the variable is written again, and for a field, an
+-element, an entry or a variable that functions share, as soon as anything that could write it has
+-run.
++element, an entry or a variable that functions share, as soon as something has run that could have
++put there a value the test did not show.
+ 
+ ## How it works
+ 
+@@ -68,7 +68,7 @@ A fact about a field (`o.k.j`), or about a variable that functions share, holds
+ walk counts each call and each write to a field (`bump`), and remembers the count at the last
+ write of each field name and at the last call. Such a fact stands while no call and no write to a
+ field of a name on its way came after it (`stands`), whatever object the write went to: two names
+-may hold one object. A call counts where the function is decided (`calls.vl:callTo`), so what the
++may hold one object. The one write that leaves it is of a value of its own type, below. A call counts where the function is decided (`calls.vl:callTo`), so what the
+ language does itself, as `print` where no declaration takes the name, ends nothing.
+ 
+ An operand keeps what a test found in it only while no later operand of the same expression writes there: the
+@@ -119,7 +119,7 @@ last steps have two names. The first is the place: "[#" and the key by its value
+ `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
+ key has one name.
+ A store at a written key counts under that name alone (`storedAt`), whatever list or map it
+-writes, so it ends what is known at that key and leaves every other key. The second name,
++writes but one that its name alone reaches, so it ends what is known at that key and leaves every other key. The second name,
+ "[at]", is counted once for all other statements since the last look that may write into a list
+ or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
+ element out or moves elements, or a right-hand side that writes anything, by what the code's own
+@@ -153,7 +153,19 @@ store and a test of the whole record are other mentions. No other value holds su
+ of its fields says so (`Spot.own`, from `fieldSpot`), and a write to it is counted under a name of its own
+ (`ownStep`) in place of the field's name: only a write through the name ends a fact about it (`wroteField`),
+ that write ends nothing else and no caller hears of it, and no call ends it (`Fact.own`, read by `stands`). A
+-fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`.
++fact one step deeper, `p.a.f`, has the field's name for `f` and ends at any write of an `f`. A `const` that a
++list literal begins is a list that its name alone reaches where every identifier of its name is the list of a read or a write at an
++index, or of its `length`: a store at a written key of it is counted under a name of its own (`Spot.keyed`, read
++by `storedAt`), so it ends what is known at that key of that list alone and no caller hears of it, and a store
++at that key of another list ends nothing of it. A store at a key that is not written, and a call of something
++unknown, end what is known of its elements as of any list's.
++
++A write to a field ends what is known of every field of that name, but for a fact about the field itself that
++says no more than the written type of the value (`wroteField` notes it in `Walk.gave`, `gaveWithin` reads it):
++whichever record the write went to, each field of that name holds either what it held or that value. So
++`q.f = { r: 5 }` leaves `p.f` not null, and `q.f = null` ends it. A fact whose type a test looked inside
++(`p.f is B` where `B` is told by its fields) ends at every write: the value written is known by its written
++type alone.
+ 
+ A `let` that begins as `null` with no type written is `null` alone until something else is stored
+ in it. The first such store gives the `let` that value's type or null from the next round on
+@@ -191,8 +203,9 @@ field may change before the call.
+   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
+ - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
+   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
+-  written key under the key's own name. The code of `==` and `!=` runs nothing of the program, so it is left
+-  out of the count (`storedSoFar`, `storedNone`).
++  written key under the key's own name. The code of `==` and `!=`, and of the walk over a map
++  (`stmts.vl:mapLoop`), runs nothing of the program, so it is left out of the count (`storedSoFar`, `storedNone`).
++- Says what type a field write put: `Walk.gave`, made by `wroteField` and read by `gaveWithin` for `stands`.
+ - Names a refusal that is the core's: `Walk.lapsed` by `asKnown` and `Run.shown` by `shownInside`,
+   read by `values.vl:fault`; `Walk.parted` by every end, with the type of the parts it may reach.
+ - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
+@@ -204,12 +217,13 @@ field may change before the call.
+ - A read at a type that a write since the test has made wrong: the fact is void by the count of
+   writes, with no list of places that end it.
+ - A read of a field or a shared variable at a type that a call or a write through another name
+-  has made wrong: the fact is void by the count of calls and of writes to a field of that name. A field of
++  has made wrong: the fact is void by the count of calls and of writes to a field of that name, less the writes of a value of
++  the type it says. A field of
+   a record that its name alone reaches has a name that only writes through it are counted under, and is
+   told that no call reaches it by `notesAlone` alone.
+ - A read of an element or an entry at a type that a write into any list or map, or a call that
+   makes one, has made wrong: the fact is void by one count of such statements, with no list of
+-  the methods that write.
++  the methods that write. A key of a list that its name alone reaches is counted under a name of its own.
+ - Two ways to ask whether a value is null: every construct calls `isNull`.
+ 
+ ## How it is checked
+@@ -221,8 +235,9 @@ print, or their refusal.
+ 
+ - A record that its name alone reaches is found by the spelling of the name in its block, so the
+   mentions of another variable of that name in the block count as its own and may make the answer no. It is a `const` begun by a record literal
+-  only: not a `let` that nothing assigns, a record that a call or an `if` gives, a list, or the record inside
+-  `{ a: { f: 4 } }`.
++  or a list literal only: not a `let` that nothing assigns, what a call or an `if` gives, or the record inside
++  `{ a: { f: 4 } }`. A write to an element says nothing of the type that it wrote: `ys[0] = 5` ends what is
++  known of `xs[0]` in another list that may be the same one.
+ - A refusal is named as the core's for any mistake at the read or the expression around it, also one
+   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
+   an unknown function that does write the part. Inside a function made under a test, the
+@@ -232,8 +247,7 @@ print, or their refusal.
+   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
+   written key ends what is known at that key in every list and map, of any type and at any depth
+   (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
+-  statement ends what is known of every element. In a loop, a statement that the effect table counts as
+-  a store (a `for` over a map among them), and a store at another written key in the loop's own text, ends the element's fact before the loop.
++  statement ends what is known of every element. In a loop, a store at another written key in the loop's own text ends the element's fact before the loop.
+ - A write to a field of a record that is one of several types starts no fact.
+ - No test after a loop's end or a `break` shows anything.
+ - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
+diff --git a/tests/vl/core/linked/nulls.vl b/tests/vl/core/linked/nulls.vl
+index 73f478004..4b5230a0b 100644
+--- a/tests/vl/core/linked/nulls.vl
++++ b/tests/vl/core/linked/nulls.vl
+@@ -1591,20 +1591,93 @@ it(
+     ] {
+       expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
+     }
+-    // The count of storing statements takes a `for` over a map for one: the refusal is the core's.
++    // A `for` over a map stores nothing by itself.
+     expect(
+-      wrong(
+-        "function f(m: Map<string, i32 | null>, o: Map<string, i32>): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in o { t = t + m[\"k\"] }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nprint(f(m, o))",
+-      ).slice(
+-        0,
+-        14,
++      prints(
++        "map-walk",
++        [
++          "function f(m: Map<string, i32 | null>, o: Map<string, i32>): i32 {\n  let t = 0\n  if m[\"k\"] != null {\n    for x in o { t = t + m[\"k\"] }\n  }\n  return t\n}\nconst m: Map<string, i32 | null> = Map()\nm[\"k\"] = 2\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nprint(f(m, o))",
++        ],
+       ),
+     ).toEqual(
+-      "not built yet:",
++      "2",
+     )
+   },
+ )
+ 
++it(
++  "keeps what is known of a field past a write of a value of that type, and of a list that its name alone reaches",
++  () => {
++    expect(
++      prints(
++        "typed-write",
++        [
++          "type A = { r: i32 }\ntype R = { f: A | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = { r: 5 }\n    return p.f.r\n  }\n  return 0\n}\nconst x: R = { f: { r: 7 } }\nprint(g(x, x))\n",
++        ],
++      ),
++    ).toEqual(
++      "5",
++    )
++    expect(
++      prints(
++        "typed-write-twice",
++        [
++          "type R = { f: i32 | null, n: i32 }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    q.f = q.n + 1\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7, n: 1 }\nprint(g(x, x))\n",
++        ],
++      ),
++    ).toEqual(
++      "3",
++    )
++    expect(
++      prints(
++        "own-list",
++        [
++          "function mk(): i32[] | null { return [1, 2] }\nfunction f(): i32 {\n  const xs: (i32[] | null)[] = [mk()]\n  function inner() {\n    const xs: (i32[] | null)[] = [null]\n    return xs[0] = null\n  }\n  if xs[0] != null {\n    inner()\n    return xs[0].length\n  }\n  return 0\n}\nprint(f())\n",
++        ],
++      ),
++    ).toEqual(
++      "2",
++    )
++    expect(
++      prints(
++        "own-list-other",
++        [
++          "function clr(zs: (i32 | null)[]) { zs[0] = null }\nfunction f(zs: (i32 | null)[]): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    clr(zs)\n    zs[0] = null\n    return xs[0] + xs.length\n  }\n  return 0\n}\nprint(f([1]))\n",
++        ],
++      ),
++    ).toEqual(
++      "6",
++    )
++    for src in [
++      "type R = { f: i32 | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = null\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
++      "type R = { f: i32 | null }\nfunction g(p: R, q: R, v: i32 | null): i32 {\n  if p.f != null {\n    q.f = v\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x, null))\n",
++      "type R = { f: i32 | string }\nfunction g(p: R, q: R): i32 {\n  if p.f is i32 {\n    q.f = \"s\"\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
++      "type R = { f: i32 | null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    q.f = null\n    q.f = 4\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
++      "type B = { g: i32 | null }\ntype R = { f: B }\nfunction g(p: R, q: R): i32 {\n  if p.f.g != null {\n    q.f = { g: null }\n    return p.f.g + 1\n  }\n  return 0\n}\nconst x: R = { f: { g: 7 } }\nprint(g(x, x))\n",
++      "type R = { f: i32 | null }\nfunction clr(q: R) { q.f = null }\nfunction g(p: R, q: R): i32 {\n  if p.f != null {\n    q.f = 3\n    clr(q)\n    q.f = 4\n    return p.f + 1\n  }\n  return 0\n}\nconst x: R = { f: 7 }\nprint(g(x, x))\n",
++      "type R = { f: i32 | null }\nfunction g(p: R, q: R, n: i32): i32 {\n  let t = 0\n  if p.f != null {\n    for i in 0 until n {\n      t += p.f\n      q.f = if i == 0 { null } else { 2 }\n    }\n  }\n  return t\n}\nconst x: R = { f: 7 }\nprint(g(x, x, 3))\n",
++      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    xs[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
++      "function f(i: i32): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    xs[i] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f(0))\n",
++      "function clr(zs: (i32 | null)[]) { zs[0] = null }\nfunction f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    clr(xs)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
++      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  const ys = xs\n  if xs[0] != null {\n    ys[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
++      "function f(): i32 {\n  const xs: (i32 | null)[] = [4, 5]\n  const clear = () => { xs[0] = null }\n  if xs[0] != null {\n    clear()\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
++      "function f(): i32 {\n  const xs: (i32 | null)[] = [4]\n  if xs[0] != null {\n    xs.pop()\n    xs.push(null)\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f())\n",
++      "function f(): i32 {\n  const xs: (i32 | null)[][] = [[4, 5]]\n  const row = [xs[0]]\n  if xs[0][0] != null {\n    row[0][0] = null\n    return xs[0][0] + 1\n  }\n  return 0\n}\nprint(f())\n",
++      "function keep(): (i32 | null)[] {\n  const xs: (i32 | null)[] = [4, 5]\n  if xs[0] != null {\n    for x in xs { xs[0] = null }\n    return [xs[0] + 1]\n  }\n  return xs\n}\nprint(keep().length)\n",
++      "function inner(): (i32 | null)[] {\n  const xs: (i32 | null)[] = [null]\n  xs[0] = null\n  return xs\n}\nfunction f(xs: (i32 | null)[]): i32 {\n  if xs[0] != null {\n    const got = inner()\n    got[0] = null\n    return xs[0] + 1\n  }\n  return 0\n}\nprint(f([3]))\n",
++    ] {
++      expect(wrong(src).slice(0, 27)).toEqual("operator '+' is not defined")
++    }
++    // A fact whose type a test looked inside ends at a write of the wider written type.
++    for src in [
++      "type A = { r: i32, u: boolean }\ntype B = { r: i32, s: string }\ntype R = { f: A | B }\nfunction g(p: R, q: R): string {\n  if p.f is B {\n    q.f = { r: 5, u: true }\n    return p.f.s\n  }\n  return \"\"\n}\nconst x: R = { f: { r: 7, s: \"ok\" } }\nprint(g(x, x))\n",
++      "type S = { s: string }\ntype T = { f: T | S }\ntype TS = { f: S }\nfunction g(q: T, t: T): string {\n  const p = { f: q }\n  if p.f is TS {\n    q.f = t\n    return p.f.f.s\n  }\n  return \"\"\n}\nconst leaf: T = { f: { s: \"ok\" } }\nconst deep: T = { f: leaf }\nprint(g(leaf, deep))\n",
++    ] {
++      expect(wrong(src).slice(0, 8)).toEqual("no field")
++    }
++  },
++)
++
+ it(
+   "keeps past a call of the host's clock what is known, and past no other host function",
+   () => {

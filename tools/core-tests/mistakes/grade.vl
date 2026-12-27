@@ -1,0 +1,205 @@
+// Runs a checker over programs whose mistakes are known, and grades where it reports them.
+//     vl run grade.vl -- <manifest.tsv> [--check "vl check"] [--jobs 4] [--out DIR] [--base verdicts.tsv] [--show N] [--one]
+// A manifest row is: file, kind, marks. A mark is `<file or empty>:<line>-<line>:<col>-<col>:<word>|<word>`,
+// marks are separated by `;;`, and a row without marks is a program with no mistake. A mark asks for exactly one error on its lines,
+// whose message holds one of its words; the columns are counted apart and decide nothing.
+// The command is given `--batch --json --severity error` and up to 100 files; --one gives it one at a time.
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, ensureDir, readTextFile, writeTextFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { exit, runProgram } from "std:process"
+import { join, padEnd, split, toLowerAscii } from "std:str"
+
+export type Mark = { file: string, l1: i32, l2: i32, c1: i32, c2: i32, words: string[] }
+type Row = { file: string, kind: string, marks: Mark[] }
+type Err = { file: string, line: i32, col: i32, msg: string }
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args {
+    if a == "--" + name && i + 1 < args.length { return args[i + 1] }
+  }
+  return dflt
+}
+function die(s: string): never {
+  print(s)
+  exit(2)
+}
+function read(p: string): string {
+  const t = readTextFile(p)
+  return if t is string { t } else { die("cannot read \{p}") }
+}
+function n(s: string): i32 { return parseI32(s) ?? 0 }
+function markOf(s: string): Mark {
+  const p = split(s, ":")
+  const l = split(p[1], "-")
+  const c = split(p[2], "-")
+  return { file: p[0], l1: n(l[0]), l2: n(l[1]), c1: n(c[0]), c2: n(c[1]), words: split(join(p.slice(3, p.length), ":"), "|") }
+}
+const rows: Row[] = []
+for l in split(read(args[0]), "\n") {
+  if l == "" { continue }
+  const p = split(l, "\t")
+  rows.push({ file: p[0], kind: p[1], marks: if p[2] == "" { [] } else { split(p[2], ";;").map(markOf) } })
+}
+const cmd = opt("check", "vl check")
+const jobs = n(opt("jobs", "4"))
+const out = opt("out", args[0] + ".out")
+if ensureDir(out) is IoError { die("cannot make \{out}") }
+
+// Each group of files is one run of the command, `jobs` at a time.
+const size = if args.includes("--one") { 1 } else { 100 }
+let lists = 0
+for i in 0 until rows.length step size {
+  const to = if i + size < rows.length { i + size } else { rows.length }
+  if writeTextFile("\{out}/l\{lists}", join(rows.slice(i, to).map((r) => r.file), "\n") + "\n") is IoError { die("cannot write") }
+  lists = lists + 1
+}
+const script = "cd \{out}; rm -f o*; seq 0 \{lists - 1} | xargs -P \{jobs} -I@ sh -c 'xargs \{cmd} --batch --json --severity error < l@ > o@ 2> e@; true'"
+if runProgram("sh", ["-c", script]) is IoError { die("cannot run sh") }
+
+function get(j: Json, k: string): Json { return if j is Map<string, Json> { j[k] ?? null } else { null } }
+function str(j: Json): string { return if j is string { j } else { "" } }
+function int(j: Json): i32 { return if j is f64 { j as! i32 } else { 0 } }
+
+const errs: Map<string, Err[]> = Map()
+const broke: Map<string, string> = Map()
+for i in 0 until lists {
+  const o = readTextFile("\{out}/o\{i}")
+  if o is IoError { continue }
+  for l in split(o, "\n") {
+    if !l.startsWith("{") { continue }
+    const j = parseJson(l)
+    const f = str(get(j as! Json, "file"))
+    const es: Err[] = []
+    const ds = get(j as! Json, "diagnostics")
+    if ds is Json[] {
+      for d in ds {
+        if str(get(d, "severity")) == "error" {
+          es.push({ file: str(get(d, "file")), line: int(get(d, "line")), col: int(get(d, "col")), msg: str(get(d, "message")) })
+        }
+      }
+    }
+    errs[f] = es
+    const code = int(get(j as! Json, "exit"))
+    if code != 0 && es.length == 0 { broke[f] = "exit \{code}" }
+  }
+}
+
+type Verdict = { how: string, note: string, exact: boolean }
+function base(p: string): string {
+  const k = split(p, "/")
+  return k[k.length - 1]
+}
+function show(e: Err): string { return "\{base(e.file)}:\{e.line}:\{e.col} \{e.msg}" }
+function on(r: Row, m: Mark, e: Err): boolean {
+  return (if m.file == "" { e.file == r.file } else { e.file.endsWith("/" + m.file) }) && e.line >= m.l1 && e.line <= m.l2
+}
+function judge(r: Row): Verdict {
+  const es = errs[r.file]
+  const b = broke[r.file]
+  if es == null || b != null { return { how: "crash", note: b ?? "no answer", exact: false } }
+  if r.marks.length == 0 {
+    return if es.length == 0 { { how: "ok", note: "", exact: true } } else { { how: "false-error", note: show(es[0]), exact: false } }
+  }
+  if es.length == 0 { return { how: "let-through", note: "", exact: false } }
+  let missed = 0
+  let twice = ""
+  let word = ""
+  let exact = true
+  const used: boolean[] = es.map((_e) => false)
+  let order = ""
+  // A mark takes an error at its columns first, then any other on its lines; what is left there is said twice.
+  const got: i32[] = r.marks.map((_m) => -1)
+  for close in [true, false] {
+    for m, k in r.marks {
+      for e, i in es {
+        if got[k] >= 0 || used[i] || !on(r, m, e) || (close && (e.col < m.c1 || e.col > m.c2)) { continue }
+        got[k] = i
+        used[i] = true
+      }
+    }
+  }
+  for m, k in r.marks {
+    if got[k] < 0 {
+      missed = missed + 1
+      continue
+    }
+    const e = es[got[k]]
+    if !m.words.some((w) => e.msg.toLowerAscii().includes(w.toLowerAscii())) { word = show(e) }
+    if e.col < m.c1 || e.col > m.c2 { exact = false }
+    // In one file, an error on a later line stands later in the report.
+    for o, j in r.marks {
+      if j < k && got[j] > got[k] && es[got[j]].file == e.file && es[got[j]].line < e.line && order == "" { order = show(e) }
+    }
+  }
+  for e, i in es {
+    if !used[i] && r.marks.some((m) => on(r, m, e)) {
+      used[i] = true
+      twice = show(e)
+    }
+  }
+  let extra = ""
+  for e, i in es { if !used[i] && extra == "" { extra = show(e) } }
+  const how = if missed > 0 && extra != "" { "misplaced" } else if missed > 0 { "dropped" } else if extra != "" { "follow-on" } else if twice != "" { "doubled" } else if order != "" { "order" } else if word != "" { "other-rule" } else { "ok" }
+  const note = if extra != "" { extra } else if twice != "" { twice } else if how == "order" { order } else { word }
+  return { how, note, exact }
+}
+
+const old: Map<string, string> = Map()
+if opt("base", "") != "" {
+  for l in split(read(opt("base", "")), "\n") {
+    const p = split(l, "\t")
+    if p.length > 1 { old[p[0]] = p[1] }
+  }
+}
+const kinds: string[] = []
+const HOWS = ["ok", "let-through", "dropped", "misplaced", "follow-on", "doubled", "order", "other-rule", "false-error", "crash"]
+const count: Map<string, i32> = Map()
+function add(k: string) { count[k] = (count[k] ?? 0) + 1 }
+const lines: string[] = []
+const samples: Map<string, i32> = Map()
+const most = n(opt("show", "1"))
+let bad = 0
+let moved = 0
+for r in rows {
+  const v = judge(r)
+  if !kinds.includes(r.kind) { kinds.push(r.kind) }
+  add("\{r.kind} \{v.how}")
+  add("* \{v.how}")
+  if v.how == "ok" && v.exact {
+    add("\{r.kind} exact")
+    add("* exact")
+  }
+  lines.push("\{base(r.file)}\t\{v.how}\t\{r.kind}\t\{split(v.note, "\n")[0]}")
+  const was = old[base(r.file)]
+  if was != null && was != v.how {
+    moved = moved + 1
+    if moved <= 12 { print("moved \{r.file}: \{was} -> \{v.how}  \{v.note}") }
+  }
+  if v.how != "ok" {
+    bad = bad + 1
+    const key = "\{r.kind} \{v.how}"
+    const seen = samples[key] ?? 0
+    if seen < most && opt("base", "") == "" {
+      samples[key] = seen + 1
+      print("\{v.how}  \{r.kind}  \{r.file}\n    \{if v.note.length > 200 { v.note.slice(0, 200) } else { v.note }}")
+    }
+  }
+}
+kinds.sort((a, b) => a < b)
+kinds.push("*")
+for k in kinds {
+  const parts: string[] = []
+  for h in HOWS {
+    const c = count["\{k} \{h}"] ?? 0
+    if c > 0 || h == "ok" { parts.push("\{h} \{c}") }
+  }
+  print("\{(if k == "*" { "all" } else { k }).padEnd(18, " ")} \{join(parts, "  ")}  (column too \{count["\{k} exact"] ?? 0})")
+}
+if moved > 0 { print("moved \{moved}") }
+if writeTextFile("\{out}/verdicts.tsv", join(lines, "\n") + "\n") is IoError { die("cannot write verdicts") }
+exit(if bad == 0 { 0 } else { 1 })

@@ -1,0 +1,6 @@
+# #14048 (discarded-tail-value, return-void-value, the misses of #14038), at 37992d06: OK once 1 is fixed
+Reviewer: Opus 5.6.
+1. Fault: `function d6(x: i32) { { x } }`. The warning stands at the inner block, so `vl check --fix` writes `return { x }`, a record. Today's stands at `x` and gives `{ return x }`. (fx.vl)
+2. For reused builds, which no command makes yet: quotients.vl reads every node of `P.nodes`, also trees that are no longer in the program. `meant` gives a name in one of them to the module with the next root, so an old `q = …` counts as a write of today's `q`. 202 of 1,600 rebuilds (reuse.test.vl) differ, those looked at by a lost fraction-exact-cast.
+3. Can follow: `return f(y)` in a function inside another, with `f` or `k` an un-annotated parameter, is warned where all callers give nothing; today's says nothing, and findings.md says a caller's choice is no ground (h3.vl; closures/lambda-bundle-through-hole-param-at-several-signatures.vl:30).
+Checked: about 100 hand-written ends against today's (e1, e2): nothing else; 1,500 repo files (scan.py): only 3's; both-cores: right 5,237, one lost, which the author says the batch loses too (not checked here); 200 random programs: 565 warnings by both, none only new, 7 only today's; the slow programs of #14038 take 0.1 s.

@@ -1,0 +1,69 @@
+// Draws programs in which a function declared where a test showed something of a variable around it uses that, and is
+// passed on, stored or called by other inner functions, at any depth. Judge with or2.sh.
+// `vl run fw.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+let s: i64 = 1
+function rnd(n: i32): i32 {
+  s = (s * 48271) % 2147483647
+  return ((s / 7) % (n as i64)) as! i32
+}
+
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+
+// A use of function `g`, which gives an `i32`, as a statement.
+function useOf(g: string, d: i32): string {
+  const n = rnd(9)
+  return if n == 0 { "print(ap(" + g + "))" }
+  else if n == 1 { "{ const k = " + g + "\n print(k()) }" }
+  else if n == 2 { "print([" + g + "][0]())" }
+  else if n == 3 { "keep.push(" + g + ")" }
+  else if n == 4 { "print(" + g + "())" }
+  else if n == 5 { "{ const r = { f: " + g + " }\n print(r.f()) }" }
+  else if n == 6 { "for _i in 0 until 2 { print(ap(" + g + ")) }" }
+  else if n == 7 && d < 3 { "{ const h" + "\{d}" + " = () => { " + useOf(g, d + 1) + "\n " + useOf(g, d + 1) + "\n return 1 }\n print(ap(h" + "\{d}" + ")) }" }
+  else { "for e in [1, 2].map((e) => e + ap(" + g + ")) { print(e) }" }
+}
+
+function program(): string {
+  const ty = pick(["i32 | null", "i32 | string", "{ n: i32 } | null", "i32 | string | null"])
+  const isRec = ty.includes("{")
+  const val = if isRec { "x.n" } else { "x" }
+  const yes = if ty.includes("string") { "x is i32" } else { "x != null" }
+  const no = if ty.includes("string") { "!(x is i32)" } else { "x == null" }
+  let out = "function ap(f: () => i32): i32 { return f() }\nfunction mk(x: " + ty + ", y: i32 | null) {\n const keep: (() => i32)[] = []\n"
+  if rnd(4) == 0 { out += " function early(): i32 { print(\"early\")\n return if y == null { 0 } else { y } }\n " + useOf("early", 0) + "\n" }
+  const early = rnd(2) == 0
+  out += if early { " if " + no + " { return () => 0 }\n" } else { " if " + yes + " {\n" }
+  const both = rnd(3) == 0
+  if both { out += " if y != null {\n" }
+  const sum = val + (if both { " + y" } else { "" }) + " + \{rnd(5)}"
+  const names: string[] = []
+  for k in 0 until 1 + rnd(3) {
+    const g = "g\{k}"
+    const body = if k > 0 && rnd(2) == 0 { "{ " + useOf(names[rnd(names.length)], 1) + "\n return " + sum + " }" } else { "{ return " + sum + " }" }
+    out += if rnd(2) == 0 { " function " + g + "(): i32 " + body + "\n" } else { " const " + g + " = () => " + body + "\n" }
+    names.push(g)
+  }
+  for _k in 0 until 1 + rnd(3) { out += " " + useOf(pick(names), 0) + "\n" }
+  if rnd(2) == 0 { out += " const h = () => { " + useOf(pick(names), 1) + "\n " + useOf(pick(names), 1) + "\n return 2 }\n print(ap(h))\n print(h())\n" }
+  if rnd(2) == 0 { out += " return () => { " + useOf(pick(names), 1) + "\n return keep.length }\n" }
+  if both { out += " }\n" }
+  if !early { out += " }\n" }
+  out += " for f in keep { print(f()) }\n return () => keep.length\n}\n"
+  const vs = if isRec { ["{ n: 4 }", "null"] } else if ty == "i32 | string" { ["3", "\"s\""] } else if ty == "i32 | null" { ["3", "null"] } else { ["3", "\"s\"", "null"] }
+  for v in vs { out += "print(mk(" + v + ", 10)())\nprint(mk(" + v + ", null)())\n" }
+  return out
+}
+
+const a = programArgs()
+if !(a is Utf8Error) {
+  const from = parseI32(a[1]) ?? 1
+  for k in 0 until (parseI32(a[2]) ?? 10) {
+    s = 7919 * ((from + k) as i64) + 13
+    for _j in 0 until 5 { rnd(9) }
+    writeTextFile(a[0] + "/\{from + k}.vl", program())
+  }
+}

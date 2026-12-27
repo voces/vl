@@ -1,0 +1,15 @@
+# #14049, second part: null tests of list elements and map entries (claude/project-thread-dsq9kq at 7cc433ab)
+
+**Verdict (12:05Z, 12-25): OK from here.** No program is accepted that reads an element or entry as not null after something could have changed it. Read by the second reviewer on Fable 5.2.
+
+Built 7cc433ab (batch 8 at d17964e0 plus this work). Programs and scripts: tools/late-reviews/14049/elements/.
+
+## What was run
+- **143 hand programs** (x1 to x78, y1 to y56, z1 to z9), each on the new core and on today's. Between test and read: every list method that writes (`pop`, `push`, `clear`, `fill`, `insert`) and `m.delete`, `m.clear`; an element write at the same index, another index, a hex index, a computed index; an alias of the list, of an inner list, of the record that holds it; a callee that writes (typed, untyped, two deep, through a parameter), a lambda in a variable, a field, a list, an argument; callbacks of `map` and `filter`; a declared `+` and `[]`; a default argument; a string hole; the write inside the test's own condition, inside a value `if`, a `match` arm, the read's own expression (before and after the read); loops (`for`, `while`, write later in the body, `continue`, `break`, after the loop); the list's name written, the field on the path written, the record on the path replaced, by the caller and by a callee; a shadowing `const xs`, a parameter `xs`, another list, another field, another key (`m["k"]` then `m["K"]`), another index (`xs[0x10]` then `xs[10]`); an index or key that isn't written out (`xs[i]`, `xs[0 + i]`, a backtick string with a hole, `"a" + a`); a test on a call's result (`mk()[0]`, `r.pick()[0]`, `xs.slice(0)[0]`); a lambda or nested function that reads the element and runs after a write.
+  Result: nothing accepted wrongly. 16 programs run, all with today's answer; every other one is refused.
+- **Kept builds** (the author hadn't run these): 10 sequences through the cache folder (scn/v1 to v10) where a callee alone begins and stops writing an element, popping, deleting a map entry, making a list, printing; through a second module, a helper, a lambda, a generic callee, no written types, and with the list handed down as a parameter. Every step equals a build from nothing.
+- **Repo programs**, 14,406 against the batch at d17964e0: 19 outputs differ, none lost. 14 run newly and all are right (10 equal today's output, 4 equal their `@log` lines); 5 are refused with other words.
+- **`-O`:** those 14 and the 12 valid hand programs print the same optimized as plain.
+
+## Notes, none blocking
+- As the page says, the fact ends at anything that may store into any list or map, a `print`, or a new list. So valid programs that today's runs get a type error ("operator '+' is not defined for i32 | null and i32"), not a refusal by name: `ss.push("b")` on another list between test and read (x50), a call of a generic function (scn/v7), and a lambda that reads the tested element (`const f = () => xs[0] + 1`, z3). If refusals of valid programs must be by name here as for CORE-4b, these three kinds need it.

@@ -1,0 +1,113 @@
+// Work done again between runs: vl run between.vl -- COMPILER OUT.tsv SEEDS [M] [N] [name part]
+// SEEDS is the `seed` folder of a VL_CACHE_DIR where COMPILER has run with VL_FUEL=1.
+// Each program is checked (or built) from nothing, again, and after small edits, on one cache folder.
+// A step's cost is its fuel over that of the run where nothing changed, as a share of the run from nothing.
+import { programArgs } from "std:args"
+import { ensureDir, readTextFile, removeTree, writeTextFile } from "std:fs"
+import { parseI32, parseI64, toFixed } from "std:fmt"
+import { runProgram } from "std:process"
+import { join, split, trim } from "std:str"
+import { File, Place, program, things } from "./things"
+
+const given = programArgs()
+const args = if given is string[] { given } else { [] }
+const num = (i: i32, d: i32): i32 => {
+  if i >= args.length { return d }
+  const v = parseI32(args[i])
+  return if v is i32 { v } else { d }
+}
+const M = num(3, 30)
+const N = num(4, 30)
+const part = if args.length > 5 { args[5] } else { "" }
+const dir = args[1] + ".d"
+removeTree(dir)
+const places: Place[] = ["function", "module"]
+const modes = ["check", "build"]
+type Step = { name: string, edit: (f: File, one: string) => string }
+type Edit = (f: File, one: string) => string
+function onThing(edit: (t: string) => string): Edit { return (f, _one) => if f.name == "thing.vl" { edit(f.text) } else { f.text } }
+const FN = "export function extra(x: i32): i32 { return x + 1 }\n"
+// Every edit is of the program as it began, and a run of that comes between, which should cost what "again" does.
+const steps: Step[] = [
+  { name: "nothing", edit: (f, _one) => f.text },
+  { name: "again", edit: (f, _one) => f.text },
+  { name: "one body", edit: (f, one) => if f.name == one { f.text.replace("return", "const _z = 1\n  return") } else { f.text } },
+  { name: "undone", edit: (f, _one) => f.text },
+  { name: "comment on top", edit: onThing((t) => "// A remark\n" + t) },
+  { name: "undone", edit: (f, _one) => f.text },
+  { name: "blank line on top", edit: onThing((t) => "\n" + t) },
+  { name: "undone", edit: (f, _one) => f.text },
+  { name: "comment at the end", edit: onThing((t) => t + "// A remark\n") },
+  { name: "undone", edit: (f, _one) => f.text },
+  { name: "new function on top", edit: onThing((t) => FN + t) },
+  { name: "undone", edit: (f, _one) => f.text },
+  { name: "new function at the end", edit: onThing((t) => t + FN) },
+]
+const picked = things.filter((t) => t.name.includes(part))
+const jobs: string[] = []
+for t, k in picked {
+  for p in places {
+    const files = program(t, p, M, N)
+    const one = if p == "module" { "m0.vl" } else { "main.vl" }
+    for s, i in steps {
+      const d = "\{dir}/\{k}-\{p}/s\{i}"
+      ensureDir(d)
+      for f in files { writeTextFile("\{d}/\{f.name}", s.edit(f, one)) }
+    }
+    for mode in modes { jobs.push("\{dir}/\{k}-\{p} \{mode}") }
+  }
+}
+writeTextFile(dir + "/jobs", join(jobs, "\n") + "\n")
+// One program in one mode: its steps in turn, in a folder of its own.
+writeTextFile(dir + "/one.sh", "cd $1; mkdir -p $2/w $2/c; ln -s \{args[2]} $2/c/seed; cd $2/w
+export VL_CORE=new VL_COMPILE_CACHE=1 VL_CACHE_DIR=$1/$2/c VL_FUEL=1; unset VL_NO_CACHE
+for i in $(seq 0 \{steps.length - 1}); do
+  cp ../../s$i/*.vl .; rm -f ../log
+  VL_WALK_LOG=../log timeout 60 vl $2 main.vl --compiler \{args[0]} $([ $2 = build ] && echo -o ../o.wasm) > ../out$i 2>&1
+  echo \"exit $?\" >> ../out$i; cp ../log ../log$i 2>/dev/null || : > ../log$i
+  cat ../c/records/* 2>/dev/null | wc -c > ../size$i
+done
+")
+runProgram("sh", ["-c", "xargs -P4 -L1 sh \{dir}/one.sh < \{dir}/jobs"])
+let failed = 0
+function fuel(path: string): f64 {
+  const s = readTextFile(path)
+  if s is string && s.includes("exit 0") {
+    for l in split(s, "\n") {
+      if l.startsWith("[fuel] guest: ") {
+        const v = parseI64(l.slice(14, l.length))
+        if v is i64 { return v as! f64 }
+      }
+    }
+  }
+  if failed < 4 { print("FAILED \{path}: \{if s is string { s.slice(0, 300) } else { "" }}") }
+  failed += 1
+  return 0.0
+}
+const text = (path: string): string => {
+  const s = readTextFile(path)
+  return if s is string { trim(s) } else { "" }
+}
+const out: string[] = ["thing\tplace\tmode\tnothing M\tagain M\tagain walked\tsaved KB\t" + join(steps.filter((s) => s.name != "nothing" && s.name != "again" && s.name != "undone").map((s) => s.name), "\t")]
+for t, k in picked {
+  for p in places {
+    for mode in modes {
+      const d = "\{dir}/\{k}-\{p}/\{mode}"
+      const cold = fuel(d + "/out0")
+      const again = fuel(d + "/out1")
+      const cells: string[] = []
+      for s, i in steps {
+        if i > 1 && s.name != "undone" {
+          const w = text("\{d}/log\{i}")
+          const walked = if w == "" { 0 } else { split(w, "\n").length }
+          cells.push("\{toFixed(100.0 * (fuel("\{d}/out\{i}") - again) / cold, 0)}% (\{walked})")
+        }
+      }
+      const idle = text(d + "/log1")
+      const kb = parseI32(text(d + "/size0"))
+      out.push("\{t.name}\t\{p}\t\{mode}\t\{toFixed(cold / 1e6, 1)}\t\{toFixed(again / 1e6, 1)}\t\{if idle == "" { 0 } else { split(idle, "\n").length }}\t\{if kb is i32 { kb / 1024 } else { 0 }}\t\{join(cells, "\t")}")
+    }
+  }
+}
+writeTextFile(args[1], join(out, "\n") + "\n")
+print("\{out.length - 1} rows, \{failed} failed")

@@ -1,0 +1,5 @@
+# #14173 at 465d9aaf: OK to merge (Opus 5.6)
+New core: 500 pairs of inner.vl from 5000 on are the same; 900 programs that map and filter lists that stay empty are right; 66 hand programs (hand.py) are right or refused, none wrong; 240 rebuild steps (22 refused) equal a fresh build; 53 the same with `-O`, 13 refused. The mistakes that #14165 left unreported are told. A wrong answer of master is gone: `x.tag()` in a function beside an inner `tag` ran the module's `tag` (b10).
+Newly refused or changed against master, each in line with a rule or with today's compiler: a local `push(self: i32[], x: string)` now hides the built-in one in an inner function too (b04), and a push in a callback that never runs gives an open list its type (d14).
+Today's compiler: 659 repository files with generics or local types give the same bytes or messages as before (one file of std differed only because the two builds see it as a std file or not).
+Still refused, known: `say([])` with a method bound whose body calls the method (c04; today's compiler runs it).

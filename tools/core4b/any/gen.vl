@@ -1,0 +1,109 @@
+// Programs where other modules put functions into an export's list of functions with no parameter types (T9.14a),
+// each with the output that it must have. Run: vl run gen.vl -- FIRST COUNT DIR
+import { parseI32 } from "std:fmt"
+import { Utf8Error, programArgs } from "std:args"
+import { ensureDir, writeTextFile } from "std:fs"
+
+let seed = 0
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 2147483647
+  return (seed / 65536) % n
+}
+
+// Bodies of `(a, b) => a`: the text, and what it prints first.
+const BODIES = [
+  { src: "(a, b) => a", says: "" },
+  { src: "(a, b) => { print(\"T\")\n  return a }", says: "T" },
+  { src: "(a, b) => { const l = [a]\n  l.push(a)\n  return l[1] }", says: "" },
+  { src: "(a, b) => { const o = { v: a, w: b }\n  return o.v }", says: "" },
+  { src: "(a, b) => { const f = () => a\n  return f() }", says: "" },
+  { src: "(a, b) => pages[0](a, b)", says: "FIRST" },
+  { src: "(a, b) => { let r = a\n  for i in 0 until 3 { r = a }\n  return r }", says: "" },
+  { src: "(a, b) => { count += 1\n  return a }", says: "" },
+  { src: "(a, b) => { const m = Map()\n  m[\"k\"] = a\n  return m[\"k\"] ?? a }", says: "REFUSED" },
+  { src: "(a, b) => pick2(a, b)", says: "" },
+]
+// Arguments: the text, how the result `r` is printed, and what that prints.
+const ARGS = [
+  { src: "7", show: "print(r)", out: "7" },
+  { src: "2.5", show: "print(r)", out: "2.5" },
+  { src: "\"s\"", show: "print(r)", out: "s" },
+  { src: "true", show: "print(r)", out: "true" },
+  { src: "big", show: "print(r)", out: "5000000000" },
+  { src: "[1, 2, 3]", show: "print(r.length)", out: "3" },
+  { src: "[1.5]", show: "print(r[0])", out: "1.5" },
+  { src: "{ a: 1, b: \"q\" }", show: "print(r.b)", out: "q" },
+  { src: "rec", show: "print(r === rec)", out: "true" },
+  { src: "some(1)", show: "print(r ?? -1)", out: "1" },
+  { src: "some(0)", show: "print(r ?? -1)", out: "-1" },
+  { src: "either(1)", show: "print(r)", out: "1" },
+  { src: "either(0)", show: "print(r)", out: "e" },
+  { src: "text(0)", show: "print(r ?? \"none\")", out: "none" },
+  { src: "text(1)", show: "print(r ?? \"none\")", out: "one" },
+  { src: "((n: i32) => n + 1)", show: "print(r(4))", out: "5" },
+  { src: "small", show: "print(r[1])", out: "9" },
+  { src: "table", show: "print(r[\"x\"] ?? 0)", out: "3" },
+  { src: "shape(1)", show: "print(if r is { w: i32 } { r.w } else { 0 })", out: "6" },
+  { src: "shape(0)", show: "print(if r is { t: string } { r.t } else { \"-\" })", out: "tt" },
+]
+const HEAD = [
+  "const big: i64 = 5000000000",
+  "const rec = { x: 1, y: [1] }",
+  "const small: u8[] = [8, 9]",
+  "const table = Map<string, i32>()",
+  "table[\"x\"] = 3",
+  "let count = 0",
+  "function some(n: i32): i32 | null { return if n > 0 { n } else { null } }",
+  "function text(n: i32): string | null { return if n > 0 { \"one\" } else { null } }",
+  "function either(n: i32): i32 | string { return if n > 0 { n } else { \"e\" } }",
+  "function shape(n: i32): { w: i32 } | { t: string } { return if n > 0 { { w: 6 } } else { { t: \"tt\" } } }",
+  "function pick2(a, b) { return a }",
+]
+
+const given = programArgs()
+const a: string[] = if given is Utf8Error { [] } else { given }
+const first = parseI32(a[0]) ?? 0
+const n = parseI32(a[1]) ?? 10
+for k in first until first + n {
+  seed = k * 7919 + 17
+  for _i in 0 until 5 { pick(2) }
+  const dir = a[2] + "/\{k}"
+  ensureDir(dir)
+  const own = [0, 1, 2, 3, 4, 6]
+  const says: string[] = []
+  const lib: string[] = []
+  for _i in 0 until 1 + pick(2) {
+    const b = BODIES[own[pick(own.length)]]
+    lib.push(b.src)
+    says.push(b.says)
+  }
+  let refused = false
+  const out: string[] = []
+  const main = ["import { pages } from \"./lib\""].concat(HEAD)
+  for _i in 0 until 1 + pick(3) {
+    const b = BODIES[pick(BODIES.length)]
+    if b.says == "REFUSED" { refused = true }
+    main.push("pages.push(" + b.src + ")")
+    says.push(if b.says == "FIRST" { says[0] } else { b.says })
+  }
+  const calls = 1 + pick(5)
+  for c in 0 until calls {
+    const x = ARGS[pick(ARGS.length)]
+    const y = ARGS[pick(ARGS.length)]
+    if pick(3) == 0 {
+      main.push("for p in pages { const r = p(\{x.src}, \{y.src})\n  \{x.show} }")
+      for s in says {
+        if s != "" { out.push(s) }
+        out.push(x.out)
+      }
+    } else {
+      const i = pick(says.length)
+      main.push("{ const r = pages[\{i}](\{x.src}, \{y.src})\n  \{x.show} }")
+      if says[i] != "" { out.push(says[i]) }
+      out.push(x.out)
+    }
+  }
+  writeTextFile(dir + "/lib.vl", "export const pages = [" + lib.join(", ") + "]\n")
+  writeTextFile(dir + "/main.vl", main.join("\n") + "\n")
+  writeTextFile(dir + "/want", if refused { "REFUSED\n" } else { out.join("\n") + "\n" })
+}

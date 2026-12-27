@@ -1,0 +1,276 @@
+// Changes to a program: those that must not change any answer, and those that must.
+import { some } from "std:array"
+import { Cand, Imp, Prog, Site, answer, isBrand, resolve, wrong } from "./model"
+import { below, leftOut, privateBeside, settled } from "./gen"
+
+export function copy(q: Prog): Prog {
+  return {
+    name: q.name,
+    n: q.n,
+    decls: q.decls.map(
+      (d) => ({ name: d.name, mod: d.mod, sh: d.sh, brand: d.brand, exp: d.exp }),
+    ),
+    cands: q.cands.map((c) => copyCand(c)),
+    imps: q.imps.map(
+      (i) => ({ mod: i.mod, from: i.from, name: i.name, as: i.as, re: i.re }),
+    ),
+    sites: q.sites.map((s) => copySite(s)),
+    bad: q.bad,
+    why: q.why,
+    turn: q.turn,
+    extra: q.extra,
+    chap: q.chap,
+  }
+}
+function copyCand(c: Cand): Cand {
+  return {
+    id: c.id,
+    mod: c.mod,
+    fn: c.fn,
+    kind: c.kind,
+    self: c.self,
+    ext: c.ext,
+    ty: { sh: c.ty.sh, nm: c.ty.nm },
+    exp: c.exp,
+    more: c.more,
+  }
+}
+export function copySite(s: Site): Site {
+  const l = s.loc
+  return {
+    id: s.id,
+    kind: s.kind,
+    fn: s.fn,
+    mod: s.mod,
+    cm: s.cm,
+    tys: s.tys.map((t) => ({ sh: t.sh, nm: t.nm })),
+    org: s.org,
+    ctx: s.ctx,
+    loc: if l == null { null } else { copyCand(l) },
+  }
+}
+
+// The lines each call prints, in the order they run.
+export function output(q: Prog): string[] {
+  const out: string[] = []
+  for m in 0 until q.n {
+    for s in q.sites {
+      if s.cm != m || s.ctx == "dead" { continue }
+      for t in s.tys {
+        for l in answer(q, s, t, resolve(q, s, t)) { out.push(l) }
+      }
+    }
+  }
+  return out
+}
+export function fine(q: Prog): boolean {
+  return wrong(q) == "" && !q.sites.some((s) => settled(q, s) != "ok")
+}
+function equal(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a {
+    if x != b[i] { return false }
+  }
+  return true
+}
+export function same(a: Prog, b: Prog): boolean {
+  return fine(b) && equal(output(a), output(b))
+}
+
+// Another order of imports, a module nobody uses, types spelled out, a file split in two.
+export function twin(q: Prog, name: string): Prog {
+  let p = copy(q)
+  p.name = name
+  p.turn = 1 + below(900)
+  p.extra = below(2) == 0
+  if below(2) == 0 {
+    for c, i in p.cands {
+      if c.ty.nm < 0
+        || p.decls[c.ty.nm].brand
+        || p.decls[c.ty.nm].sh.slice(0, 1) == "r" {
+        continue
+      }
+      const t = copy(p)
+      t.cands[i].ty.nm = -1
+      if same(q, t) { p = t }
+    }
+    for s, i in p.sites {
+      if s.tys.length > 1 || s.tys[0].nm < 0 || isBrand(p, s.tys[0]) {
+        continue
+      }
+      const t = copy(p)
+      t.sites[i].tys[0].nm = -1
+      t.sites[i].org = "ann"
+      if same(q, t) { p = t }
+    }
+  }
+  if below(2) == 0 {
+    const main = p.n - 1
+    const go = p.cands.filter(
+      (c) => c.mod == main
+        && c.kind == "fn"
+        && c.fn != "toString"
+        && (c.ty.nm < 0 || p.decls[c.ty.nm].mod < main),
+    )
+    if go.length > 0 {
+      const c = go[below(go.length)]
+      const t = copy(p)
+      t.n = p.n + 1
+      for d in t.decls {
+        if d.mod == main { d.mod = main + 1 }
+      }
+      for x in t.cands {
+        if x.mod != main { continue }
+        if x.id == c.id { x.exp = true } else { x.mod = main + 1 }
+      }
+      for i in t.imps {
+        if i.mod == main { i.mod = main + 1 }
+      }
+      for s in t.sites {
+        if s.mod == main { s.mod = main + 1 }
+        if s.cm == main { s.cm = main + 1 }
+        const l = s.loc
+        if l != null && l.mod == main { l.mod = main + 1 }
+      }
+      t.imps.push(
+        { mod: main + 1, from: main, name: c.fn, as: c.fn, re: false },
+      )
+      if same(q, t) { p = t }
+    }
+  }
+  return p
+}
+
+// The program before and after an edit that adds, removes or renames one function or import, or null.
+// Either a call moves to another function, or (`b.bad`) one that ran is now refused.
+export function edited(
+  q: Prog,
+  refuse: boolean,
+  skip: string[],
+): { a: Prog, b: Prog } | null {
+  for _k in 0 until (if refuse { 60 } else { 100 }) {
+    const a = copy(q)
+    const b = copy(q)
+    const r = below(4)
+    if r == 0 && b.imps.length > 0 {
+      const j = below(b.imps.length)
+      b.imps = dropImp(b.imps, j)
+    } else if b.cands.length > 0 {
+      const j = below(b.cands.length)
+      const c = b.cands[j]
+      if r == 1 {
+        b.cands = dropCand(b.cands, j)
+      } else if r == 2 {
+        if c.kind == "fn" { c.fn = if c.fn == "tag" { "show" } else { "tag" } }
+      } else {
+        c.exp = !c.exp && c.mod < b.n - 1
+      }
+    }
+    if wrong(b) != "" || privateBeside(b, skip) { continue }
+    const lost = b.sites.filter((s) => settled(b, s).slice(0, 4) == "none")
+    const bad = if lost.length > 0 && refuse { lost[below(lost.length)].id } else { -1 }
+    const keep = b.sites
+      .filter(
+        (s) => s.id == bad || (settled(b, s) == "ok" && !leftOut(b, s, skip)),
+      )
+      .map((s) => s.id)
+    a.sites = a.sites.filter((s) => keep.some((x) => x == s.id))
+    b.sites = b.sites.filter((s) => keep.some((x) => x == s.id))
+    b.bad = bad
+    // An edit can also be an addition: the same pair, read backwards.
+    if bad >= 0 { return { a, b } }
+    if !refuse && !equal(output(a), output(b)) {
+      return if below(2) == 0 { { a, b } } else { { a: b, b: a } }
+    }
+  }
+  return null
+}
+
+function dropImp(xs: Imp[], j: i32): Imp[] {
+  return [...xs.slice(0, j), ...xs.slice(j + 1, xs.length)]
+}
+function dropCand(xs: Cand[], j: i32): Cand[] {
+  return [...xs.slice(0, j), ...xs.slice(j + 1, xs.length)]
+}
+
+// Every program one step smaller.
+export function smaller(q: Prog): Prog[] {
+  const out: Prog[] = []
+  const keep = (t: Prog) => {
+    if wrong(t) == ""
+      && !t.sites.some((s) => s.id != t.bad && settled(t, s) != "ok")
+      && (t.bad < 0
+        || t.sites.some((s) => s.id == t.bad && settled(t, s).slice(0, 4) == "none")) {
+      out.push(t)
+    }
+  }
+  if q.sites.length > 2 {
+    for h in 0 until 2 {
+      const t = copy(q)
+      const n = q.sites.length / 2
+      const mid = q.sites[n].id
+      let past = false
+      t.sites = t.sites.filter((s) => {
+        if s.id == mid { past = true }
+        return s.id == t.bad || past == (h == 1)
+      })
+      keep(t)
+    }
+  }
+  if q.sites.length > 1 {
+    for s in q.sites {
+      if s.id == q.bad { continue }
+      const t = copy(q)
+      t.sites = t.sites.filter((x) => x.id != s.id)
+      keep(t)
+    }
+  }
+  for _c, j in q.cands {
+    const t = copy(q)
+    t.cands = dropCand(t.cands, j)
+    keep(t)
+  }
+  for _c, j in q.imps {
+    const t = copy(q)
+    t.imps = dropImp(t.imps, j)
+    keep(t)
+  }
+  for s, j in q.sites {
+    const with = (f: (Site) => void) => {
+      const t = copy(q)
+      f(t.sites[j])
+      keep(t)
+    }
+    if s.tys.length > 1 {
+      with((x) => { x.tys = [x.tys[0]] })
+      with((x) => { x.tys = [x.tys[1]] })
+    }
+    if s.ctx != "top" && s.loc == null {
+      with((x) => { x.ctx = "top"; x.mod = x.cm })
+    }
+    if s.org != "ann" && s.org != "make" && s.org != "direct" {
+      with((x) => { x.org = "ann" })
+    }
+    if s.mod != s.cm { with((x) => { x.mod = x.cm }) }
+  }
+  if q.extra {
+    const t = copy(q)
+    t.extra = false
+    keep(t)
+  }
+  return out
+}
+export function weight(q: Prog): i32 {
+  let n = q.sites.length * 20
+    + q.cands.length * 10
+    + q.imps.length * 5
+    + (if q.extra { 10 } else { 0 })
+  for s in q.sites {
+    n = n
+      + (if s.ctx == "top" { 0 } else { 4 })
+      + (if s.org == "ann" { 0 } else { 2 })
+      + (if s.mod == s.cm { 0 } else { 1 })
+      + s.tys.length
+  }
+  return n
+}

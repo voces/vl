@@ -1,0 +1,100 @@
+// uv.vl DIR SEED COUNT: programs with values in unions that only function types tell apart, and with
+// functions of the program beside one of a written type. Every lambda has its types written.
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+
+let seed = 1
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return (seed >> 8) % n
+}
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+const PAR = ["i32", "string", "boolean", "f64"]
+const RES = ["i32", "string", "f64"]
+function body(p: string, r: string): string {
+  const k = "\{pick(9) + 1}"
+  if r == "string" { return "\"\{one(["a", "b", "c"])}\" + \{if p == "string" { "x" } else { "\"\\{x}\"" }}" }
+  if r == "f64" { return if p == "f64" { "x * \{k}.5" } else if p == "i32" { "x * 0.5" } else { "\{k}.25" } }
+  return if p == "i32" { one(["x + \{k}", "x * \{k}", "x - \{k}"]) } else if p == "string" { "x.length + \{k}" } else if p == "boolean" { "if x { \{k} } else { 0 }" } else { "\{k}" }
+}
+function arg(p: string): string {
+  return if p == "i32" { "\{pick(20)}" } else if p == "string" { one(["\"q\"", "\"zz\""]) } else if p == "boolean" { one(["true", "false"]) } else { "\{pick(9)}.5" }
+}
+type Kind = { p: string, r: string }
+function lam(k: Kind): string { return "(x: \{k.p}): \{k.r} => \{body(k.p, k.r)}" }
+function program(): string {
+  const n = 2 + pick(3)
+  const ks: Kind[] = []
+  while ks.length < n {
+    const k = { p: one(PAR), r: one(RES) }
+    // Parameters differ, so that no function fits two members.
+    if ks.every((o) => o.p != k.p) { ks.push(k) }
+  }
+  const nullable = pick(2) == 0
+  const number = pick(4) == 0
+  let s = ""
+  for k, i in ks { s = s + "type F\{i} = (x: \{k.p}) => \{k.r}\n" }
+  const names = ks.map((_k) => "").concat([])
+  for _k, i in ks { names[i] = "F\{i}" }
+  const all = names.concat(if nullable { ["null"] } else { [] }).concat(if number { ["boolean"] } else { [] })
+  s = s + "type U = " + all.join(" | ") + "\n"
+  // A record around the function.
+  s = s + "type R = " + names.map((m) => "{ f: \{m}, n: i32 }").join(" | ") + "\n"
+  const make = (): string => {
+    if nullable && pick(5) == 0 { return "null" }
+    if number && pick(4) == 0 { return "true" }
+    return lam(ks[pick(n)])
+  }
+  s = s + "function show(u: U): string {\n"
+  if nullable { s = s + "  if u == null { return \"null\" }\n" }
+  if number { s = s + "  if u is boolean { return \"b\\{u}\" }\n" }
+  const from = pick(n)
+  for i in 0 until n - 1 {
+    const j = (from + i) % n
+    s = s + "  if u is F\{j} { return \"\{j}:\\{u(\{arg(ks[j].p)})}\" }\n"
+  }
+  const last = (from + n - 1) % n
+  s = s + "  return \"\{last}:\\{u(\{arg(ks[last].p)})}\"\n}\n"
+  s = s + "const us: U[] = [" + [make(), make(), make()].join(", ") + "]\n"
+  s = s + "for u in us { print(show(u)) }\n"
+  s = s + "us.push(\{make()})\nus[0] = \{make()}\nfor u in us { print(show(u)) }\n"
+  s = s + "function get(k: i32): U {\n  if k == 0 { return \{make()} }\n  return if k == 1 { \{make()} } else { us[1] }\n}\n"
+  s = s + "for k in 0 to 2 { print(show(get(k))) }\n"
+  // A smaller union into the wider one, and the rest of a test into a smaller one.
+  if n > 2 {
+    s = s + "function some_(v: F1 | F2): U { return v }\nprint(show(some_(\{lam(ks[1 + pick(2)])})))\n"
+    s = s + "function rest(u: U): i32 {\n  if u is F0 { return 0 }\n"
+    if nullable { s = s + "  if u == null { return -1 }\n" }
+    if number { s = s + "  if u is boolean { return -2 }\n" }
+    s = s + "  const v: \{names.slice(1, n).join(" | ")} = u\n  print(show(v))\n  return 1\n}\n"
+    s = s + "for u in us { print(rest(u)) }\n"
+  }
+  if pick(2) == 0 {
+    const a = pick(n)
+    const b = pick(n)
+    s = s + "const m: Map<string, U> = Map()\nm[\"a\"] = \{make()}\nm[\"b\"] = us[0]\nconst g = m[\"a\"]\nif g != null { print(show(g)) }\n"
+    s = s + "let v: U = \{make()}\nprint(show(v))\nv = \{make()}\nprint(show(v))\n"
+    s = s + "const rs: R[] = [{ f: \{lam(ks[a])}, n: 1 }, { f: \{lam(ks[b])}, n: 2 }]\nfor r in rs { print(r.n)\n  print(show(r.f)) }\n"
+  }
+  // Functions of the program beside a written type.
+  const k = { p: "i32", r: one(["i32", "f64"]) }
+  s = s + "type W = (x: i32) => \{k.r}\n"
+  s = s + "function aa(x: i32): \{k.r} { return \{body("i32", k.r)} }\nfunction bb(x: i32): \{k.r} { return \{body("i32", k.r)} }\n"
+  s = s + "function mix(w: W, k: i32) {\n"
+  s = s + "  const c = if k == 0 { w } else { \{one(["aa", "bb", lam(k)])} }\n  print(c(\{pick(9)}))\n"
+  if pick(2) == 0 { s = s + "  let d = \{one(["w", "aa"])}\n  if k > 0 { d = \{one(["w", "bb"])} }\n  print(d(\{pick(9)}))\n" }
+  if pick(2) == 0 { s = s + "  const l = [\{one(["w", "aa"])}, \{one(["w", "bb"])}, w]\n  for e in l { print(e(k)) }\n" }
+  if pick(2) == 0 { s = s + "  const h: W = c\n  print(h(3))\n" }
+  s = s + "}\nmix(\{one(["aa", "bb", lam(k)])}, 0)\nmix(\{one(["aa", "bb", lam(k)])}, 1)\n"
+  return s
+}
+const got = programArgs()
+const a: string[] = if got is string[] { got } else { [] }
+const dir = a[0]
+const first = parseI32(a[1]) ?? 1
+for k in 0 until parseI32(a[2]) ?? 1 {
+  seed = 7919 * (first + k) + 13
+  for _w in 0 until 5 { pick(3) }
+  writeTextFile("\{dir}/g\{first + k}.vl", program())
+}

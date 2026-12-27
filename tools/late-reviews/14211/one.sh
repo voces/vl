@@ -1,0 +1,2 @@
+cd ${R:-/dev/shm/f211r}/$1; l=$1; shift; w=$(timeout 20 node main.mjs 2>&1); grep -q 'Error' <<<"$w" && l="$l JSERR"
+for b in $*; do a=$(NO_COLOR=1 timeout 60 /tmp/b/$b run main.vl 2>&1); if [ "$(grep -v '^ \|WARN\|^$' <<<"$a")" == "$w" ]; then l="$l ok"; elif grep -q '\[ERROR\]' <<<"$a"; then l="$l REF"; echo "$b $(grep -m1 '\[ERROR\]' <<<"$a" | cut -c1-150)" >> /tmp/f211/ref; else l="$l WRONG"; fi; done; echo "$l"

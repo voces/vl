@@ -1,0 +1,222 @@
+// What a mistake must not do beyond its report.
+//     vl run after.vl -- never <manifest.tsv>... [--count 300] [--run "vl run"] [--build "vl build"] [--check "vl check"] [--out DIR]
+//         a refused program writes nothing, leaves no file from a build, and is reported by all three commands alike
+//     vl run after.vl -- fix <files.txt> [--count 200] [--seed 1] ...
+//         a program with something `--fix` mends checks after it and prints what it printed before
+//     vl run after.vl -- time <files.txt> [--limit 133] [--floor 40] ...
+//         a program with one mistake checks in at most a third more time than without it
+import { includes, mapIndexed, some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, ensureDir, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { join, replace, split, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args {
+    if a == "--" + name && i + 1 < args.length { return args[i + 1] }
+  }
+  return dflt
+}
+function num(name: string, dflt: i32): i32 { return parseI32(opt(name, "\{dflt}")) ?? dflt }
+function die(s: string): never {
+  print(s)
+  exit(2)
+}
+function read(p: string): string {
+  const t = readTextFile(p)
+  return if t is string { t } else { "" }
+}
+function write(p: string, s: string) { if writeTextFile(p, s) is IoError { die("cannot write " + p) } }
+function sh(s: string): string {
+  const r = runProgram("sh", ["-c", s])
+  if r is IoError { die(r.msg) }
+  return decodeUtf8Lossy(r.stdout)
+}
+let state: i64 = (num("seed", 1) as i64) * 6841 + 11
+function below(n: i32): i32 {
+  state = (state * 48271) % 2147483647
+  return ((state / 7) % (n as i64)) as! i32
+}
+const RUN = opt("run", "vl run")
+const BUILD = opt("build", "vl build")
+const CHECK = opt("check", "vl check")
+const out = opt("out", "/tmp/after")
+if ensureDir(out) is IoError { die("cannot make " + out) }
+// Runs `line` for each number below `n`, four at a time, with $i the number.
+function each(n: i32, line: string) {
+  write(out + "/each.sh", "i=$1\n" + line + "\n")
+  sh("seq 0 \{n - 1} | xargs -P 4 -I@ sh \{out}/each.sh @")
+}
+const bad: Map<string, i32> = Map()
+let wrong = 0
+function fault(what: string, note: string) {
+  wrong = wrong + 1
+  bad[what] = (bad[what] ?? 0) + 1
+  if (bad[what] ?? 0) <= num("show", 3) { print("\{what}: \{note}") }
+}
+function done(name: string, n: i32) {
+  let s = ""
+  for k in bad { s = s + "  \{k} \{bad[k] ?? 0}" }
+  print("\{name}: \{n - wrong} of \{n} ok\{s}")
+  exit(if wrong == 0 { 0 } else { 1 })
+}
+// The places of the errors in a report, `file:line:col` in order.
+function places(report: string): string[] {
+  const got: string[] = []
+  let open = false
+  for l in split(report, "\n") {
+    if l.startsWith("[ERROR]") { open = true } else if l.startsWith("[") { open = false }
+    if open && l.startsWith("  at ") {
+      const p = split(l.slice(5, l.length), "/")
+      got.push(p[p.length - 1])
+      open = false
+    }
+  }
+  return got
+}
+
+if args.length < 2 { die("usage: vl run after.vl -- <never|fix|time> <file>...") }
+const mode = args[0]
+if mode == "never" {
+  const rows: string[][] = []
+  for a, i in args {
+    if i == 0 || a.startsWith("--") || args[i - 1].startsWith("--") { continue }
+    const all = split(read(a), "\n").filter((l) => l != "").map((l) => split(l, "\t"))
+    const step = 1 + all.length / num("count", 300)
+    for r, j in all { if j % step == 0 { rows.push(r) } }
+  }
+  for r, i in rows { write("\{out}/n\{i}.path", r[0]) }
+  each(rows.length, "p=$(cat \{out}/n$i.path); rm -f \{out}/n$i.wasm\n\{CHECK} --severity error $p > \{out}/n$i.check 2>&1\ntimeout 20 \{RUN} $p > \{out}/n$i.out 2> \{out}/n$i.err; echo $? > \{out}/n$i.code\n\{BUILD} $p -o \{out}/n$i.wasm > \{out}/n$i.build 2>&1\nif [ -e \{out}/n$i.wasm ]; then echo yes; else echo no; fi > \{out}/n$i.made")
+  for r, i in rows {
+    const refused = r[2] != ""
+    const code = read("\{out}/n\{i}.code").trim()
+    const said = places(read("\{out}/n\{i}.check"))
+    if !refused {
+      if code != "0" { fault("valid program does not run", r[0]) }
+      continue
+    }
+    if read("\{out}/n\{i}.out") != "" { fault("refused and yet it wrote", r[0]) }
+    else if code != "1" { fault("exit code \{code}", r[0]) }
+    else if read("\{out}/n\{i}.made").trim() != "no" { fault("refused and yet it built", r[0]) }
+    else if said.length == 0 { fault("no error with a place", r[0]) }
+    else if join(places(read("\{out}/n\{i}.err")), " ") != join(said, " ") { fault("run and check report differently", r[0]) }
+    else if join(places(read("\{out}/n\{i}.build")), " ") != join(said, " ") { fault("build and check report differently", r[0]) }
+  }
+  done("never both", rows.length)
+}
+
+type Mend = { file: string, kind: string, whole: boolean }
+if mode == "fix" {
+  const files = split(read(args[1]), "\n").filter((f) => f.includes("/tests/cases/") && !["/fs", "/process", "/io", "/net", "/std/"].some((w) => f.includes(w)))
+  const kinds = ["as-it-stands", "let", "annotation", "unused-import", "missing-import", "dollar-hole", "beside-a-mistake"]
+  const jobs: Mend[] = []
+  let tries = 0
+  while jobs.length < num("count", 200) && tries < 100000 {
+    tries = tries + 1
+    const kind = kinds[jobs.length % kinds.length]
+    const f = files[below(files.length)]
+    const text = read(f)
+    // A test's own notes say what it prints; keep the program alone.
+    const ls = split(text, "\n")
+    const at = below(ls.length)
+    let done = kind == "as-it-stands"
+    for k in 0 until ls.length {
+      const i = (at + k) % ls.length
+      const l = ls[i]
+      const t = l.trim()
+      if done { break }
+      // Only a `const` is a pattern.
+      if kind == "let" && t.startsWith("const ") && [" =>", " |"].some((x) => text.includes(split(split(t, " ")[1], ":")[0] + x)) { continue }
+      if t.startsWith("//") { continue }
+      if kind == "let" && t.startsWith("const ") && !t.startsWith("const {") && !t.startsWith("const _") && !l.includes("(") {
+        ls[i] = l.replace("const ", "let ")
+        done = true
+      } else if kind == "annotation" && t.startsWith("const ") && !t.includes(":") && t.includes(" = ") && parseI32(t.slice(t.indexOf(" = ") + 3, t.length)) != null {
+        ls[i] = l.replace(" = ", ": i32 = ")
+        done = true
+      } else if kind == "unused-import" && !text.includes("padStart") {
+        ls[0] = "import { padStart } from \"std:str\"\n" + ls[0]
+        done = true
+      } else if kind == "missing-import" && l.startsWith("import { ") && l.includes("\"std:") && !l.includes(",") && !l.includes(" as ") && ls.some((x) => !x.trim().startsWith("//") && x.includes(l.slice(9, l.indexOf(" }")) + "(")) {
+        ls[i] = ""
+        done = true
+      } else if kind == "dollar-hole" && !text.includes("$") {
+        const a = l.indexOf("\\{")
+        const e = if a < 0 { -1 } else { l.slice(a, l.length).indexOf("}") }
+        const w = if e < 0 { "" } else { l.slice(a + 2, a + e) }
+        if w == "" || (w[0] >= '0' && w[0] <= '9') || w == "true" || w == "false" || ["(", "[", "\"", " ", "?", "!"].some((x) => w.includes(x)) || !l.includes("\"") { continue }
+        ls[i] = l.slice(0, a) + "${" + l.slice(a + 2, l.length)
+        done = true
+      } else if kind == "beside-a-mistake" && t.startsWith("const ") && !t.startsWith("const {") && !l.includes("(") {
+        ls[i] = l.replace("const ", "let ")
+        ls[ls.length - 1] = ls[ls.length - 1] + "\nconst zqBad: i32 = \"s\"\nprint(zqBad)"
+        done = true
+      }
+    }
+    if !done { continue }
+    // Beside the program, for its own imports.
+    const p = "\{f.slice(0, f.length - 3)}_zqfix\{jobs.length}.vl"
+    write(p, join(ls, "\n"))
+    write("\{out}/f\{jobs.length}.was", f)
+    write("\{out}/f\{jobs.length}.path", p)
+    write("\{out}/f\{jobs.length}.before", join(ls, "\n"))
+    jobs.push({ file: p, kind, whole: kind != "beside-a-mistake" })
+  }
+  const q = out + "/f$i"
+  each(jobs.length, "p=$(cat \{q}.path)\ntimeout 20 \{RUN} $(cat \{q}.was) > \{q}.want 2>/dev/null; echo $? > \{q}.wantcode\n\{CHECK} --fix $p > \{q}.fix1 2>&1\ncp $p \{q}.once\n\{CHECK} --fix $p > \{q}.fix2 2>&1\ncp $p \{q}.twice\n\{CHECK} --severity error $p > \{q}.check 2>&1; echo $? > \{q}.ok\ntimeout 20 \{RUN} $p > \{q}.got 2>/dev/null; echo $? > \{q}.gotcode")
+  const seen: Map<string, i32> = Map()
+  for j, i in jobs {
+    const b = "\{out}/f\{i}"
+    const before = read(b + ".before")
+    const once = read(b + ".once")
+    if once != before { seen[j.kind] = (seen[j.kind] ?? 0) + 1 }
+    // A method std has for the type needs no import (M5.3), so one that is gone may not be missed.
+    if j.whole {
+      if read(b + ".ok").trim() != "0" { fault("\{j.kind}: does not check after", b) }
+      else if read(b + ".got") != read(b + ".want") || read(b + ".gotcode") != read(b + ".wantcode") { fault("\{j.kind}: prints something else", b) }
+      else if once == before && j.kind != "as-it-stands" && j.kind != "annotation" && j.kind != "missing-import" { fault("\{j.kind}: not mended", b) }
+      else if read(b + ".twice") != once { fault("\{j.kind}: a second time changes more", b) }
+    } else if places(read(b + ".check")).length != 1 { fault("\{j.kind}: not the one error after", b) }
+  }
+  // Whether an annotation says what is inferred anyway is for the checker to know, but most of these do.
+  const ann = jobs.filter((j) => j.kind == "annotation").length
+  if (seen["annotation"] ?? 0) * 10 < ann * 8 { fault("annotation: hardly ever mended", "\{seen["annotation"] ?? 0} of \{ann}") }
+  print("mended: \{join(kinds.map((k) => "\{k} \{seen[k] ?? 0}"), "  ")}")
+  done("--fix", jobs.length)
+}
+if mode == "time" {
+  // Each row of the manifest names a program with a mistake; the program without it stands before `_zq`.
+  const rows = split(read(args[1]), "\n").filter((l) => l != "").map((l) => split(l, "\t"))
+  const was: string[] = []
+  for r in rows {
+    const f = r[0].slice(0, r[0].indexOf("_zq")) + ".vl"
+    if !was.includes(f) { was.push(f) }
+  }
+  // The least of two runs, two at a time, each of a text no run has seen, since a report is kept.
+  function clock(files: string[], tag: string): i32[] {
+    for f, i in files { write("\{out}/\{tag}\{i}.path", f) }
+    write(out + "/clock.sh", "p=$(cat \{out}/\{tag}$1.path); m=999999\nfor _ in 1 2; do s=$(date +%s%N); q=${p%.vl}_r$s.vl; { cat $p; echo \"// $s\"; } > $q; s=$(date +%s%N); timeout 60 \{CHECK} --severity error $q >/dev/null 2>&1; t=$((($(date +%s%N) - s) / 1000000)); rm -f $q; [ $t -lt $m ] && m=$t; done\necho $m > \{out}/\{tag}$1.ms\n")
+    sh("seq 0 \{files.length - 1} | xargs -P 2 -I@ sh \{out}/clock.sh @")
+    return files.mapIndexed((_f, i) => parseI32(read("\{out}/\{tag}\{i}.ms").trim()) ?? 60000)
+  }
+  // The programs without a mistake are timed before and after, and a first round only warms up.
+  clock(was, "t")
+  const first = clock(was, "t")
+  const ms = clock(rows.map((r) => r[0]), "m")
+  const clean = clock(was, "t").mapIndexed((c, i) => if first[i] < c { first[i] } else { c })
+  let worst = 0
+  for r, i in rows {
+    const f = r[0].slice(0, r[0].indexOf("_zq")) + ".vl"
+    let c = 1
+    for w, k in was { if w == f { c = clean[k] } }
+    const pc = ms[i] * 100 / c
+    if pc > worst { worst = pc }
+    if pc > num("limit", 133) && ms[i] - c > num("floor", 40) { fault("slower: \{r[1]}", "\{r[0]} \{c} ms without, \{ms[i]} with") }
+  }
+  print("worst: \{worst}% of the time without the mistake")
+  done("time", rows.length)
+}

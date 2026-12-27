@@ -1,0 +1,91 @@
+// Draws programs of two modules: `lib` holds functions in slots that its exports hand out, `main` puts others there.
+// `vl run xv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { ensureDir, writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+let s = 1
+function pick(n: i32): i32 {
+  s = (s * 171 + 11213) % 53125
+  return s % n
+}
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+
+type Kind = { ty: string, exprs: string[], args: string[] }
+const KINDS: Kind[] = [
+  { ty: "i32", exprs: ["a", "a + 1", "a * 3", "a - 2"], args: ["1", "4", "-3"] },
+  { ty: "string", exprs: ["a", "a + \"!\"", "\"<\" + a"], args: ["\"p\"", "\"qq\""] },
+  { ty: "f64", exprs: ["a", "a / 2", "a + 0.5"], args: ["1.5", "3.0"] },
+]
+
+// A function of kind `k`: annotated, or open where `open` says it may be.
+function lambda(k: Kind, open: boolean): string {
+  const e = one(k.exprs)
+  if open && pick(3) == 0 { return "(a) => " + e }
+  if open && pick(4) == 0 { return "(a: \{k.ty}): \{k.ty} => { count += 1\n  return \{e} }" }
+  return "(a: \{k.ty}) => " + e
+}
+
+function program(dir: string) {
+  const lib: string[] = []
+  const main: string[] = ["let count = 0"]
+  const names: string[] = []
+  const calls: string[] = []
+  for i in 0 until 1 + pick(4) {
+    const k = KINDS[pick(3)]
+    const n = "s\{i}"
+    const f = () => lambda(k, false)
+    const g = () => lambda(k, true)
+    const arg = one(k.args)
+    const shape = pick(7)
+    if shape == 0 {
+      lib.push("export const \{n} = [\{f()}, \{f()}]", "export function r\{i}() { for f in \{n} { print(f(\{arg})) } }")
+      main.push("\{n}.push(\{g()})", "\{n}[0] = \{g()}")
+      calls.push("print(\{n}[\{pick(3)}](\{one(k.args)}))")
+      names.push(n)
+    } else if shape == 1 {
+      lib.push("const h\{i} = [\{f()}]", "export function \{n}() { return h\{i} }", "export function r\{i}() { for f in h\{i} { print(f(\{arg})) } }")
+      main.push("\{n}().push(\{g()})")
+      names.push(n)
+    } else if shape == 2 {
+      lib.push("export const \{n} = { go: \{f()}, tag: \{i} }", "export function r\{i}() { print(\{n}.go(\{arg})) }")
+      main.push("\{n}.go = \{g()}")
+      calls.push("print(\{n}.go(\{one(k.args)}))")
+      names.push(n)
+    } else if shape == 3 {
+      lib.push("export const \{n} = Map()", "\{n}[\"k\"] = \{f()}", "export function r\{i}() { for _k, f in \{n} { print(f(\{arg})) } }")
+      main.push("\{n}[\"\{one(["k", "z"])}\"] = \{g()}")
+      names.push(n)
+    } else if shape == 4 {
+      lib.push("export const \{n} = [{ on: [\{f()}], tag: 1 }, { on: [], tag: 2 }]", "export function r\{i}() { for x in \{n} { for f in x.on { print(f(\{arg}))\n print(x.tag) } } }")
+      main.push("\{n}[\{pick(2)}].on.push(\{g()})", "\{n}.push({ on: [\{g()}], tag: 3 })")
+      names.push(n)
+    } else if shape == 5 {
+      lib.push("function mk\{i}() { const l = [\{f()}]\n  return l }", "export const \{n} = mk\{i}()", "const o\{i} = mk\{i}()", "export function r\{i}() { print(\{n}[0](\{arg}))\n  print(o\{i}[0](\{arg})) }")
+      main.push("\{n}[0] = \{g()}", "const c\{i} = [\{n}[0]]", "c\{i}.push(\{g()})", "for f in c\{i} { print(f(\{arg})) }")
+      names.push(n)
+    } else {
+      lib.push("export let \{n} = { on: [\{f()}] }", "export function r\{i}() { for f in \{n}.on { print(f(\{arg})) } }", "export function t\{i}(f: (\{k.ty}) => \{k.ty}) { \{n}.on.push(f) }")
+      main.push("const v\{i} = \{g()}", "t\{i}(v\{i})", "\{n}.on.push(v\{i})", "print(\{n}.on[1] === \{n}.on[2])")
+      names.push(n, "t\{i}")
+    }
+    names.push("r\{i}")
+    calls.push("r\{i}()")
+  }
+  ensureDir(dir)
+  writeTextFile(dir + "/lib.vl", lib.join("\n") + "\n")
+  writeTextFile(
+    dir + "/main.vl",
+    "import { \{names.join(", ")} } from \"./lib\"\n" + main.concat(calls).concat(["print(count)"]).join("\n") + "\n",
+  )
+}
+
+const args = programArgs()
+if args is Utf8Error { print("bad arguments") } else {
+  const seed = parseI32(args[1]) ?? 1
+  for i in 0 until parseI32(args[2]) ?? 10 {
+    s = 1 + (seed * 7919 + i * 10473) % 53124
+    pick(2)
+    program("\{args[0]}/p\{i}")
+  }
+}

@@ -1,0 +1,114 @@
+import { P } from "../../compiler/ast"
+import { compileCore } from "../../compiler/core/program"
+import { Run } from "../../compiler/core/values"
+import { Import } from "../../compiler/core/record"
+import { join, split, startsWith, replaceAll } from "std:str"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+// `a` is a module, `m` the main one that uses `uses` of `a`.
+type Step = { a: string, m: string, from: i32 }
+function s1(m: string): Step { return { a: "", m, from: -1 } }
+function s2(a: string, m: string): Step { return { a, m, from: -1 } }
+function fromStep(m: string, k: i32): Step { return { a: "", m, from: k } }
+
+function seq(name: string, uses: string[], steps: Step[]) {
+  forgetTexts()
+  const runs: Run[] = []
+  let line = 0
+  for s, n in steps {
+    const texts: Text[] = []
+    const us: Import[] = uses.map((u) => use(u, "a"))
+    if s.a != "" { texts.push({ key: "a", src: s.a, uses: [] }) }
+    texts.push({ key: "m", src: s.m, uses: if s.a != "" { us } else { [] } })
+    const src = sourcesOf(texts)
+    if P.diags.length > 0 { print("\{name} \{n}: PARSE " + P.diags.map((d) => d.msg).join("; "))
+      return
+    }
+    let before: Run | null = null
+    if s.from >= 0 { before = runs[s.from] } else if n > 0 { before = runs[n - 1] }
+    const had = if before == null { [] } else { before.kept.store.usKept.values() }
+    const x = compileCore(src, before, true)
+    const y = compileCore(src, null, false)
+    const xw = x.wrong.map((w) => w.text).join("; ")
+    const yw = y.wrong.map((w) => w.text).join("; ")
+    const made: string[] = []
+    for k, u in x.run.kept.store.usKept { if !had.some((h) => h === u) { made.push(k) } }
+    let verdict = "ok"
+    if xw != yw { verdict = "***WRONG-DIFF taken=[" + xw + "] fresh=[" + yw + "]" }
+    else if !(x.bytes == y.bytes) { verdict = "***BYTES-DIFF \{x.bytes.length} \{y.bytes.length}" }
+    else if xw != "" { verdict = "refused: " + xw }
+    print("\{name} \{n}: \{verdict} | made \{made.length}: " + made.join(" , ").slice(0, 300))
+    runs.push(x.run)
+  }
+}
+
+// 1. widen of a part function: never[] against i32[] in a readonly i64[] slot
+const J = "type J = { q: readonly i32[] }\nfunction jq(j: J): i32 { return j.q[0] }\nconst jw = { q: [1], r: 1 }\nprint(jq(jw))\nprint(jq({ q: [1] }))\n"
+const KK = "type K = { p: readonly i64[] }\nfunction kp(k: K): i64 { if k.p.length == 0 { return 7 }\n  return k.p[0] }\n"
+seq("widen", ["e"], [
+  s2("export const e = [5]", J + KK + "const w = { p: e }\nprint(kp(w))\nprint(kp({ p: [5000000000] }))"),
+  s2("export const e = []", J + KK + "const w = { p: e }\nprint(kp(w))\nprint(kp({ p: [5000000000] }))"),
+  s2("export const e = [5]", J + KK + "const w = { p: e }\nprint(kp(w))\nprint(kp({ p: [5000000000] }))"),
+])
+seq("widen2", ["e"], [
+  s2("export const e = []", J + KK + "const w = { p: e }\nprint(kp(w))\nprint(kp({ p: [5000000000] }))"),
+  s2("export const e = [5]", J + KK + "const w = { p: e }\nprint(kp(w))\nprint(kp({ p: [5000000000] }))"),
+])
+seq("widenlist", ["e"], [
+  s2("export const e = [5]", J + "function at(k: readonly i64[]): i64 { if k.length == 0 { return 7 }\n  return k[0] }\nprint(at(e))\nprint(at([5000000000]))"),
+  s2("export const e = []", J + "function at(k: readonly i64[]): i64 { if k.length == 0 { return 7 }\n  return k[0] }\nprint(at(e))\nprint(at([5000000000]))"),
+])
+
+// 2. a global of a slot type that gets a second layout, then loses it
+const G = "type K = { a: i32 }\nlet g: K = { a: 1 }\nfunction small(x: i32): i32 { return x + 1 }\nfunction setg(n: i32) { g = { a: n } }\nfunction getg(): i32 { return g.a }\nsetg(4)\nprint(getg() + small(2))\n"
+seq("global", [], [s1(G), s1(G + "const w = { a: 1, b: \"\" }\ng = w\nprint(getg())\n"), s1(G)])
+
+// 3. operations on lists that get several layouts, and back
+const L = "function first(xs: readonly i64[]): i64 { return xs[0] }\nfunction cut(xs: readonly i64[]): i32 { return xs.slice(0, 1).length }\nfunction all(xs: readonly i64[]): i64 {\n  let t: i64 = 0\n  for x in xs { t += x }\n  return t\n}\nfunction last(xs: readonly i64[]): i64 { return xs.get(0) ?? 3 }\nfunction joined(xs: readonly i64[]): i32 {\n  const o: i64[] = [...xs, 4]\n  return o.length\n}\nfunction many(xs: readonly i64[]): i32 {\n  const o: i64[] = []\n  o.push(...xs)\n  return o.length\n}\nconst big: i64[] = [1, 2]\nprint(first(big))\nprint(cut(big))\nprint(all(big))\nprint(last(big))\nprint(joined(big))\nprint(many(big))\n"
+const LS = "const sm: i32[] = [1]\nprint(first(sm))\n"
+seq("several", [], [s1(L), s1(L + LS), s1(L), s1(L + LS + "print(cut(sm))\nprint(all(sm))\nprint(last(sm))\nprint(joined(sm))\nprint(many(sm))\n"), s1(L)])
+
+// 4. rings and copies: order of the start changes who is offered first
+const R = "function inc(x: i32): i32 { return x + 1 }\nfunction even(n: i32): boolean { if n == 0 { return true }\n  return odd(inc(n - 2)) }\nfunction odd(n: i32): boolean { if n == 0 { return false }\n  return even(inc(n - 2)) }\nfunction use2(n: i32): i32 { let t = n\n  while t > 3 { t = t - inc(t) / 2 }\n  return t }\n"
+seq("ring", [], [
+  s1(R + "print(even(4))\nprint(odd(3))\nprint(use2(9))"),
+  s1(R + "print(odd(3))\nprint(even(4))\nprint(use2(9))"),
+  s1(R + "print(use2(9))\nprint(odd(3))"),
+  s1(R + "print(even(4))"),
+  s1(R + "print(use2(9))\nprint(even(4))\nprint(odd(3))"),
+])
+// a copied function that starts to call, grows too big, and comes back
+const C0 = "function low(x: i32): i32 { return x * 2 }\n"
+const C1 = "function mid(x: i32): i32 { return low(x) + 1 }\nfunction top(x: i32): i32 { return mid(x) + mid(x + 1) }\nprint(top(3))\n"
+const BIG = "function low(x: i32): i32 {\n  let t = x\n  while t > 5 { t = t / 2\n    if t == 4 { t += low(t - 1) }\n    if t == 3 { print(t) }\n  }\n  return t\n}\n"
+seq("copies", [], [s1(C0 + C1), s1(BIG + C1), s1(C0 + C1), s1(C0.replaceAll("* 2", "* 3") + C1), s1(C0 + C1), s1(C0 + "print(low(1))"), s1(C0 + C1), s1("print(1)"), s1(C0 + C1)])
+
+// 5. refused midway and before
+seq("refused", [], [s1(C0 + C1), s1(C0.replaceAll("* 2", "* 7") + C1.replaceAll("mid(x) +", "mid(\"\") +")), s1(C0 + C1), s1(C0.replaceAll("* 2", "* 7") + C1)])
+
+// 6. two builds from one
+seq("fork", [], [s1(C0 + C1), fromStep(C0.replaceAll("* 2", "* 5") + C1, 0), fromStep(C0.replaceAll("* 2", "* 6") + C1, 0), fromStep(C0 + C1, 0), fromStep(C0 + C1, 1), fromStep(C0.replaceAll("* 2", "* 5") + C1, 2)])
+const T0 = "type P = { x: i32, y: i32 }\nfunction sum(p: P): i32 { return p.x * 3 + p.y }\nfunction mk(n: i32): P { return { x: n, y: n + 1 } }\nprint(sum(mk(3)))\nconst w = { x: 1, y: 2, z: 3 }\nprint(sum(w))\n"
+const T1 = "type P = { y: i32, x: i32 }\nfunction sum(p: P): i32 { return p.x * 3 + p.y }\nfunction mk(n: i32): P { return { x: n, y: n + 1 } }\nprint(sum(mk(3)))\nconst w = { x: 1, y: 2, z: 3 }\nprint(sum(w))\n"
+seq("forktypes", [], [s1(T0), fromStep(T1, 0), fromStep(T0.replaceAll("z: 3", "a: 3"), 0), fromStep(T0.replaceAll("z: 3", "a: 3"), 1), fromStep(T1, 2)])
+
+// 7. part functions: fields move, names swap, types swap
+const PF = "type K = { b: i32 }\nfunction get(k: K): i32 { return k.b }\nfunction put(k: K, n: i32) { k.b = n }\nconst p = { b: 1 }\nconst w = { a: 5, b: 6 }\nput(w, 9)\nput(p, 3)\nprint(get(p) + get(w))\n"
+seq("parts", [], [s1(PF), s1(PF.replaceAll("a: 5", "c: 5")), s1(PF.replaceAll("a: 5", "a: 5.5")), s1(PF.replaceAll("a: 5", "a: 5, c: \"\"")), s1(PF.replaceAll("b", "c")), s1(PF)])
+
+// 8. nominal and alias types
+const N0 = "type M = new { x: i32, y: i32 }\nfunction nx(m: M): i32 { return m.x }\nconst v = { x: 1, y: 2 } as M\nprint(nx(v))\n"
+seq("nominal", [], [s1(N0), s1(N0.replaceAll("x: i32, y: i32", "w: i32, x: i32").replaceAll("y: 2", "w: 2")), s1(N0)])
+seq("alias", [], [s1("type V = i32\nfunction f(x: V): V { return x + 1 }\nprint(f(1))"), s1("type V = i64\nfunction f(x: V): V { return x + 1 }\nprint(f(1))"), s1("type V = i32\nfunction f(x: V): V { return x + 1 }\nprint(f(1))"), s1("function f(x: i32): i32 { return x + 1 }\nprint(f(1))")])
+seq("voids", [], [s1("type V = void\nfunction f(x: i32): V { print(x) }\nf(1)"), s1("type V = void\nfunction f(x: i32): void { print(x) }\nf(1)"), s1("type V = void\nfunction f(x: i32): V { print(x) }\nf(1)")])
+
+// 9. text places and globals
+const S0 = "let acc = \"\"\nfunction app(s: string) { acc = acc + s }\nfunction rep(n: i32): string {\n  let r = \"\"\n  for i in 0 until n { r = r + \"ab\" }\n  return r\n}\napp(rep(3))\napp(\"q\")\nprint(acc)\n"
+seq("texts", [], [s1(S0), s1(S0.replaceAll("\"ab\"", "\"ba\"")), s1("print(\"ba\")\n" + S0), s1(S0.replaceAll("let acc", "let other = \"z\"\nlet acc").replaceAll("print(acc)", "print(acc)\nprint(other)")), s1(S0)])
+seq("globals", ["n", "bump"], [
+  s2("export let n = 1\nexport function bump() { n += 1 }", "bump()\nprint(n)"),
+  s2("export let n = 1.5\nexport function bump() { n += 1 }", "bump()\nprint(n)"),
+  s2("let k = 3\nexport let n = 1\nexport function bump() { n += k\n  k += 1 }", "bump()\nprint(n)"),
+  s2("export let n = 1\nexport function bump() { n += 1 }", "bump()\nprint(n)"),
+])
+print("DONE")

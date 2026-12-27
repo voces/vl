@@ -1,0 +1,749 @@
+// Runs random programs of lists, maps, records, unions, `null` and function values through any
+// compiler, grades them against the answers of model.vl, and reduces what fails. See README.md.
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import {
+  IoError,
+  ensureDir,
+  readTextFile,
+  removeTree,
+  writeTextFile,
+} from "std:fs"
+import { exit, runProgram } from "std:process"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { FAMILIES, MORE, also, below, plantCount, program, tagsOf } from "./gen"
+import { answer, reason } from "./model"
+import { Start, sink, startOf } from "./order"
+import { CROSS, Home, KINDS, crossed, onlyKind } from "./plant"
+import {
+  NUL,
+  Node,
+  Ty,
+  copyAll,
+  count,
+  markSet,
+  node,
+  plantSet,
+  same,
+  stmts,
+} from "./tree"
+
+const USAGE = "usage: vl run coretests.vl -- <write|run|show> [--seed S] [--count N] [--from I] [--out DIR] [--skip a,b] [--with a,b] [--order]\n"
+  + "         [--compiler WASM] [--flags \"-O\"] [--cmd CMD] [--shrink K] [--only KINDS] [--mods N] [--no-refuse] [--plant KIND] [--base TSV]\n"
+  + "  write  the programs, with <name>.want beside each\n"
+  + "  run    write them, run each, print the failures by shape, reduce the first K\n"
+  + "  show   print program --from I of seed S and its answer\n"
+  + "--order puts declarations below the statements that reach them: o<S>_<i>, and os<S>_<i> over 2 to 4 files.\n"
+  + "Draw i gives up to three programs: p<S>_<i> in one file, for every third i s<S>_<i>, the same over\n"
+  + "2 to 5 files, and x<S>_<i>, the same with one mistake, to be refused on a line marked //!.\n"
+  + "--cmd takes any compiler's command line: it gets one file, prints the program's output, and writes\n"
+  + "to stderr when it refuses.\n"
+  + "--base takes the verdicts.tsv of a run of the same seed and count, and says only what differs.\n"
+  + "families --skip takes: "
+  + join(FAMILIES, ", ")
+  + "\nkinds of type --with adds: "
+  + join(MORE, ", ")
+  + "\nkinds of mistake: "
+  + join([...KINDS, ...CROSS], ", ")
+
+// `bad` is the mistake written out, -1 for none; `split` whether its cuts make files.
+type Prog = {
+  name: string,
+  tree: Node[],
+  want: string[],
+  tags: string[],
+  bad: i32,
+  split: boolean,
+  kind: string,
+  at: Node[],
+}
+type Result = { kind: string, note: string }
+type Group = { how: Result, ps: Prog[] }
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function flag(name: string): boolean {
+  return args.some((a) => a == "--" + name)
+}
+function opt(name: string, dflt: string): string {
+  for a, i in args {
+    if a == "--" + name && i + 1 < args.length { return args[i + 1] }
+  }
+  return dflt
+}
+function num(name: string, dflt: i32): i32 {
+  const v = parseI32(opt(name, "\{dflt}"))
+  return if v is i32 { v } else { die("--\{name} takes a number") }
+}
+function die(msg: string): never {
+  print(msg)
+  exit(2)
+}
+
+const seed = num("seed", 1)
+const dir = opt("out", "/tmp/coretests-\{seed}")
+const vl = opt("vl", "vl")
+const cmd = opt("cmd", "")
+const limit = num("limit", 10)
+const skip = split(opt("skip", ""), ",")
+const drops: Map<string, i32> = Map()
+
+// What a program with declarations out of order does: its output, or the statement it is refused at;
+// null when the rules here do not settle it.
+type Said = { want: string[], at: Node[], how: string }
+function told(tree: Node[]): Said | null {
+  const s = startOf(tree)
+  if s.how == "refused" { return { want: [], at: s.at, how: s.how } }
+  if s.order.length == 0 {
+    drops[s.how] = (drops[s.how] ?? 0) + 1
+    return null
+  }
+  const want = answer(s.order)
+  if want == null || want.length < 2 {
+    drops[reason()] = (drops[reason()] ?? 0) + 1
+    return null
+  }
+  return { want, at: [], how: s.how }
+}
+// Draw `i` with some declarations put lower: `o<S>_<i>` in one file, and `os<S>_<i>` over several.
+function lower(i: i32): Prog[] {
+  let t = 0
+  const mods = if i % 3 == 0 { 2 + i / 3 % 3 } else { 1 }
+  while true {
+    const seed64 = (seed as i64) * 1000000000 + (i as i64) * 1000 + (t as i64)
+    const tree = sink(program(seed64, skip, mods), below)
+    t = t + 1
+    if tree == null { continue }
+    const w = told(tree)
+    // Three in four of the programs no declaration moves in are left out.
+    if w == null || (w.how == "as written" && t % 4 != 0) { continue }
+    const p: Prog = { name: "o\{seed}_\{i}", tree, want: w.want, tags: [w.how, ...tagsOf()], bad: -1, split: false, kind: if w.at.length == 0 { "" } else { "start-order" }, at: w.at }
+    return if tree.some((s) => s.k == "cut") { [p, { name: "os\{seed}_\{i}", tree, want: w.want, tags: p.tags, bad: -1, split: true, kind: p.kind, at: w.at }] } else { [p] }
+  }
+}
+
+// Program `i` of the seed: the first draw whose answer the model settles and that prints something.
+// A third of them carry cuts, and are run whole and split.
+function nth(i: i32): Prog[] {
+  if flag("order") { return lower(i) }
+  let t = 0
+  const mods = if num("mods", 0) > 0 { num("mods", 0) } else if i % 3 == 0 && !skip.some((x) => x == "modules") { 2 + i / 3 % 4 } else { 1 }
+  while true {
+    const tree = program(
+      (seed as i64) * 1000000000 + (i as i64) * 1000 + (t as i64),
+      skip,
+      mods,
+    )
+    const n = plantCount()
+    const want = answer(tree)
+    if want != null && want.length > 1 {
+      const id = "\{seed}_\{i}"
+      const tags = tagsOf()
+      const out: Prog[] = [
+        {
+          name: "p" + id,
+          tree,
+          want,
+          tags,
+          bad: -1,
+          split: false,
+          kind: "",
+          at: [],
+        },
+      ]
+      if tree.some((s) => s.k == "cut") {
+        out.push(
+          { name: "s" + id, tree, want, tags, bad: -1, split: true, kind: "", at: [] },
+        )
+        const ks = CROSS.filter((c) => opt("plant", c) == c)
+        if ks.length > 0 && !flag("no-refuse") {
+          const x: Prog = { name: "xs" + id, tree, want, tags, bad: i, split: true, kind: ks[(seed + i / 3) % ks.length], at: [] }
+          if filesOf(x).some((t) => has(t, "//!")) { out.push(x) }
+        }
+      }
+      if n > 0 && !flag("no-refuse") {
+        const bad = i % n
+        out.push(
+          {
+            name: "x" + id,
+            tree,
+            want,
+            tags,
+            bad,
+            split: false,
+            kind: kindOf(tree, "\{bad}"),
+            at: [],
+          },
+        )
+      }
+      return out
+    }
+    drops[reason()] = (drops[reason()] ?? 0) + 1
+    t = t + 1
+  }
+}
+function kindOf(b: Node[], n: string): string {
+  for s in b {
+    if s.k == "plant" && s.s == n { return s.ps[0] }
+    for x in [s.b, s.a.map((e) => [e])] {
+      for y in x {
+        const k = if y.length == 1 && y[0] === s { "" } else { kindOf(y, n) }
+        if k != "" { return k }
+      }
+    }
+    for e in s.a {
+      for y in e.b {
+        const k = kindOf(y, n)
+        if k != "" { return k }
+      }
+    }
+  }
+  return ""
+}
+
+// The program's text, with a comment line before it.
+function textOf(p: Prog): string {
+  plantSet(p.bad)
+  markSet(p.at)
+  const t = stmts(p.tree.filter((s) => s.k != "cut"), "")
+  plantSet(-1)
+  markSet([])
+  return t
+}
+
+function word(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+function words(s: string): Map<string, boolean> {
+  const out: Map<string, boolean> = Map()
+  let from = -1
+  for c, i in s {
+    if word(c) {
+      if from < 0 { from = i }
+    } else if from >= 0 {
+      out[s.slice(from, i)] = true
+      from = -1
+    }
+  }
+  return out
+}
+// The files of a program split at its cuts: each imports what it reads from the ones before it, and
+// always something from the one just before, so that they run in order. The last is the program.
+function filesOf(p: Prog): string[] {
+  markSet(p.at)
+  const parts: Node[][] = [[]]
+  for s in p.tree {
+    if s.k == "cut" {
+      if parts[parts.length - 1].some(
+          (x) => x.k == "const" || x.k == "fn" || x.k == "type" || x.k == "let",
+        ) {
+        parts.push([])
+      }
+    } else {
+      parts[parts.length - 1].push(s)
+    }
+  }
+  const homes: Home[] = []
+  const texts: string[] = []
+  const heads: string[][] = []
+  const uses: Map<string, boolean>[] = []
+  const name = p.name
+  function path(i: i32, j: i32): string { return "./\{if i == parts.length - 1 { "m/" } else { "" }}\{name}_\{j}" }
+  for b, i in parts {
+    const body: string[] = []
+    for s in b {
+      const t = stmts([s], "")
+      body.push(
+        if s.k == "const" || s.k == "let" || s.k == "fn" || s.k == "type" { "export " + t } else { t },
+      )
+    }
+    const text = join(body, "")
+    const used = words(text)
+    const head: string[] = []
+    for j in 0 until i {
+      const mine = homes.filter((h) => h.at == j)
+      const names = mine.filter((h) => used.has(h.name)).map((h) => h.name)
+      if names.length == 0 && j == i - 1 { names.push(mine[0].name) }
+      if names.length > 0 { head.push("import { \{join(names, ", ")} } from \"\{path(i, j)}\"") }
+    }
+    for s in b {
+      if s.k == "const" || s.k == "let" || s.k == "fn" || s.k == "type" {
+        homes.push({ name: s.s, at: i, k: s.k })
+      }
+    }
+    texts.push(text)
+    heads.push(head)
+    uses.push(used)
+  }
+  if CROSS.some((c) => c == p.kind) {
+    let n = p.bad
+    const bad = crossed(p.kind, heads, texts, homes, (i, x) => uses[i].has(x), path, (m) => {
+      n = (n * 1103 + 12345) % 1000003
+      return n % m
+    })
+    if bad != null { return bad }
+  }
+  return texts.mapIndexed((t, i) => join(heads[i].map((l) => l + "\n"), "") + t)
+}
+
+function write(d: string, p: Prog) {
+  if p.split {
+    const fs = filesOf(p)
+    for t, i in fs {
+      put(
+        if i == fs.length - 1 { "\{d}/\{p.name}.vl" } else { "\{d}/m/\{p.name}_\{i}.vl" },
+        t,
+      )
+    }
+  } else {
+    put("\{d}/\{p.name}.vl", textOf(p))
+  }
+  put(
+    "\{d}/\{p.name}.want",
+    if p.kind != "" { "REFUSED \{p.kind}\n" } else { join(p.want, "\n") + "\n" },
+  )
+}
+function put(path: string, text: string) {
+  if writeTextFile(path, text) is IoError { die("cannot write " + path) }
+}
+
+function sh(script: string): string {
+  const r = runProgram("sh", ["-c", script])
+  return if r is IoError { die("cannot start sh") } else { decodeUtf8Lossy(r.stdout) }
+}
+
+// Runs every program of `d` in four processes, leaving `<name>.vl.out` and `<name>.vl.err` in `d`/out.
+function runAll(d: string) {
+  const o = d + "/out"
+  sh("rm -rf \{o}; mkdir -p \{o}")
+  if cmd != "" {
+    sh(
+      "cd \{d}; ls *.vl | xargs -P 4 -I{} sh -c 'timeout \{limit} \{cmd} \{d}/{} >out/{}.out 2>out/{}.err || [ -s out/{}.err ] || echo failed >out/{}.err'",
+    )
+    return
+  }
+  const wasm = opt("compiler", "")
+  const with = (if wasm == "" { "" } else { "--compiler \{wasm} " })
+    + opt("flags", "")
+  sh(
+    "cd \{d}; ls *.vl | xargs -P 4 -n 50 \{vl} run --batch --case-timeout \{limit} --out-dir \{o} \{with} >/dev/null 2>&1",
+  )
+}
+
+function file(path: string): string {
+  const t = readTextFile(path)
+  return if t is string { t } else { "" }
+}
+function has(s: string, part: string): boolean {
+  return split(s, part).length > 1
+}
+
+function graded(d: string, p: Prog): Result {
+  const r = verdict(d, p)
+  if p.kind == "" { return r }
+  if r.kind != "refused" && r.kind != "parse" {
+    return {
+      kind: if r.kind == "ok" || r.kind == "wrong" || r.kind == "trap" { "let-through" } else { "late-" + r.kind },
+      note: p.kind,
+    }
+  }
+  const err = file("\{d}/out/\{p.name}.vl.err")
+  if p.split {
+    const fs = filesOf(p)
+    for t, i in fs {
+      const name = if i == fs.length - 1 { p.name } else { "\{p.name}_\{i}" }
+      for l, n in split(t, "\n") {
+        if has(l, "//!") && has(err, "\{name}.vl:\{n + 1}:") { return { kind: "ok", note: "" } }
+      }
+    }
+    return { kind: "wrong-line", note: p.kind + ", " + r.note }
+  }
+  const at = blamed(err)
+  for t in [textOf(p)] {
+    const lines = split(t, "\n")
+    for l in at {
+      if l >= 1 && l <= lines.length && has(lines[l - 1], "//!") {
+        return { kind: "ok", note: "" }
+      }
+    }
+  }
+  return { kind: "wrong-line", note: p.kind + ", " + r.note }
+}
+// The lines the first message names, as `[12:5]` or `:12:5`.
+function blamed(err: string): i32[] {
+  const out: i32[] = []
+  for part in split(err, ".vl:") {
+    let n = 0
+    let i = 0
+    while i < part.length && part[i] >= 48 && part[i] <= 57 {
+      n = n * 10 + (part[i] - 48)
+      i = i + 1
+    }
+    if i > 0 { out.push(n) }
+  }
+  return out
+}
+function verdict(d: string, p: Prog): Result {
+  const err = file("\{d}/out/\{p.name}.vl.err")
+  if err != "" {
+    const kind = if has(err, "(parse error)") { "parse" } else if has(err, "(emit error)") { "emit-refused" } else if has(err, "<unknown>!") && !has(err, "--case-timeout") { "compiler-trap" } else if has(err, "WebAssembly translation error")
+      || has(err, "Invalid input WebAssembly")
+      || has(err, "invalid module") { "invalid-wasm" } else if has(err, "[ERROR]") { "refused" } else if has(err, "--case-timeout") { "too-slow" } else { "trap" }
+    return { kind, note: shape(err, kind) }
+  }
+  return if file("\{d}/out/\{p.name}.vl.out") == join(p.want, "\n") + "\n" { { kind: "ok", note: "" } } else { { kind: "wrong", note: "" } }
+}
+
+// The message's line that names the fault, with names, numbers and quoted text left out.
+function shape(err: string, kind: string): string {
+  const lines = split(err, "\n")
+  let line = lines[0]
+  if kind == "refused" || kind == "emit-refused" || kind == "parse" {
+    for l in lines {
+      if has(l, "[ERROR]") {
+        line = l
+        break
+      }
+    }
+  }
+  if kind == "trap" || kind == "compiler-trap" || kind == "invalid-wasm" {
+    for l in lines {
+      if has(l, "wasm trap") || has(l, "type mismatch") || has(l, "expected") {
+        line = l
+      }
+    }
+  }
+  if kind == "invalid-wasm" && has(line, "type mismatch") {
+    line = "type mismatch" + split(split(line, "type mismatch")[1], ";")[0]
+  }
+  let out = ""
+  let last = false
+  let quoted = false
+  for i in 0 until line.length {
+    const c = line[i]
+    if c > 126 { continue }
+    const digit = c >= 48 && c <= 57
+    if c == 96 { quoted = !quoted }
+    if (!digit && !quoted) || c == 96 {
+      out = out + (if last { "#" } else { "" }) + line.slice(i, i + 1)
+    }
+    last = digit && !quoted
+  }
+  return if out.length > 150 { out.slice(0, 150) } else { out }
+}
+
+// Reducing
+
+type Edit = { list: Node[], at: i32, cut: i32, put: Node[] }
+// Makes the edit in place and answers the one that takes it back.
+function apply(e: Edit): Edit {
+  const to = if e.at + e.cut < e.list.length { e.at + e.cut } else { e.list.length }
+  const had = e.list.slice(e.at, to)
+  const tail = e.list.slice(to, e.list.length)
+  while e.list.length > e.at { e.list.pop() }
+  for x in e.put { e.list.push(x) }
+  for x in tail { e.list.push(x) }
+  return { list: e.list, at: e.at, cut: e.put.length, put: had }
+}
+function uses(b: Node[], name: string): i32 {
+  let n = 0
+  for s in b {
+    if (s.k == "id" && s.s == name)
+      || (s.k == "plant" && s.s == "\{keep}" && words(s.ps[1] + " ").has(name)) {
+      n = n + 1
+    }
+    n = n + uses(s.a, name)
+    for x in s.b { n = n + uses(x, name) }
+  }
+  return n
+}
+
+// Every way to make the program one step smaller and leave it well-typed.
+// The planted mistake that stays.
+let keep = -1
+function edits(root: Node[], b: Node[], out: Edit[]) {
+  for s, i in b {
+    const names = s.k == "const" || s.k == "let" || s.k == "fn"
+    const kept = (keep >= 0 && kindOf([s], "\{keep}") != "")
+      || (s.k == "set" && s.ann)
+      || s.k == "ret"
+      || s.k == "val"
+      || (s.k == "plant" && s.s == "\{keep}")
+    // A test that tells later code something stays, and so does what stands under it.
+    const told = s.k == "if" && tests(s.a[0])
+    if !kept
+      && !(told && ends(s.b[0]))
+      && !(names && uses(root, s.s) > uses([s], s.s)) {
+      out.push({ list: b, at: i, cut: 1, put: [] })
+    }
+    if s.k == "if" && !told {
+      for x in s.b {
+        if !ends(x) { out.push({ list: b, at: i, cut: 1, put: x }) }
+      }
+    }
+    if s.k == "if" && s.b.length > 1 {
+      const n = node("if", NUL, "", s.a)
+      n.b = [s.b[0]]
+      out.push({ list: b, at: i, cut: 1, put: [n] })
+    }
+    for x in s.b { edits(root, x, out) }
+    exprs(root, s, out)
+  }
+}
+function tests(c: Node): boolean {
+  return c.k == "is" || c.a.some((x) => x.k == "null" || tests(x))
+}
+function ends(b: Node[]): boolean {
+  for s in b {
+    if s.k == "ret" || s.k == "break" || s.k == "continue" { return true }
+  }
+  return false
+}
+function exprs(root: Node[], n: Node, out: Edit[]) {
+  for e, i in n.a {
+    const place = ((n.k == "set" || n.k == "push") && i == 0)
+      || (n.k == "if" && tests(e))
+    if !place && !(n.k == "call" && i == 0) {
+      const inner: Node[] = []
+      parts(e, e.ty, inner)
+      for x in inner { out.push({ list: n.a, at: i, cut: 1, put: [x] }) }
+      const small = smallest(e)
+      if small != null { out.push({ list: n.a, at: i, cut: 1, put: [small] }) }
+      if n.k == "list" && n.a.length > 1 {
+        out.push({ list: n.a, at: i, cut: 1, put: [] })
+      }
+    }
+    for b in e.b { edits(root, b, out) }
+    exprs(root, e, out)
+  }
+}
+// The subexpressions of `e` that have its type and read no name bound inside it.
+function parts(e: Node, t: Ty, out: Node[]) {
+  if e.k == "ife" {
+    for b in e.b {
+      if b.length == 1 && same(b[0].a[0].ty, t) { out.push(b[0].a[0]) }
+    }
+  }
+  if e.k == "lam" { return }
+  for x in e.a {
+    if same(x.ty, t) && x.k != "null" { out.push(x) }
+    parts(x, t, out)
+  }
+}
+function smallest(e: Node): Node | null {
+  if e.k == "lit" { return null }
+  const s = if e.ty.k == "i" { "1" } else if e.ty.k == "s" { "\"a\"" } else if e.ty.k == "b" { "true" } else if e.ty.k == "f" { "1.5" } else { "" }
+  return if s == "" { null } else { node("lit", e.ty, s, []) }
+}
+
+// `best` with every one of `es` made, last first so that none moves another's place, if the model
+// still answers it.
+function after(best: Prog, es: Edit[], name: string): Try | null {
+  const undo: Edit[] = []
+  let i = es.length - 1
+  while i >= 0 {
+    undo.push(apply(es[i]))
+    i = i - 1
+  }
+  let want: string[] | null = null
+  let tree = copyAll(best.tree)
+  let at: Node[] = []
+  if flag("order") {
+    const w = told(tree)
+    if w != null && (w.at.length == 0) == (best.at.length == 0) {
+      want = if w.at.length == 0 { w.want } else { ["refused"] }
+      at = w.at
+    }
+  } else { want = answer(best.tree) }
+  i = undo.length - 1
+  while i >= 0 {
+    apply(undo[i])
+    i = i - 1
+  }
+  return if want != null && want.length > 0 { {
+    prog: {
+      name,
+      tree,
+      want,
+      tags: best.tags,
+      bad: best.bad,
+      split: best.split,
+      kind: best.kind,
+      at,
+    },
+    es,
+  } } else { null }
+}
+type Try = { prog: Prog, es: Edit[] }
+
+function placed(es: Edit[], e: Edit): boolean {
+  for x in es {
+    if x.list === e.list && x.at == e.at { return true }
+  }
+  return false
+}
+
+// The tries that still fail as `r`, out of one run of them all.
+function failing(tries: Try[], r: Result): Try[] {
+  const d = dir + "/reduce"
+  sh("rm -rf \{d}; mkdir -p \{d}/m")
+  for t in tries { write(d, t.prog) }
+  if tries.length > 0 { runAll(d) }
+  return tries.filter((t) => {
+    const g = graded(d, t.prog)
+    return g.kind == r.kind && g.note == r.note
+  })
+}
+
+// The smallest program found that fails as `p` does. A round tries every edit alone, then the ones
+// that kept the failure together, all of them and in ever smaller runs.
+function reduce(p: Prog, r: Result, rounds: i32): Prog {
+  let best = p
+  keep = p.bad
+  for round in 0 until rounds {
+    const all: Edit[] = []
+    edits(best.tree, best.tree, all)
+    const size = count(best.tree)
+    const alone: Try[] = []
+    for e in all {
+      const t = after(best, [e], "a\{alone.length}")
+      if t != null && count(t.prog.tree) < size { alone.push(t) }
+    }
+    const good = failing(alone, r)
+    if good.length == 0 { return best }
+    const joint: Try[] = []
+    let run = good.length
+    while run > 1 && joint.length < 40 {
+      let at = 0
+      while at < good.length {
+        const es: Edit[] = []
+        for g, i in good {
+          const e = g.es[0]
+          if i >= at && i < at + run && !placed(es, e) { es.push(e) }
+        }
+        const t = after(best, es, "j\{joint.length}")
+        if t != null { joint.push(t) }
+        at = at + run
+      }
+      run = run / 2
+    }
+    for t in failing(joint, r) { good.push(t) }
+    let next = good[0].prog
+    for t in good {
+      if count(t.prog.tree) < count(next.tree) { next = t.prog }
+    }
+    best = next
+  }
+  return best
+}
+
+// Whether `--only` lets a group of this kind be reduced.
+function picked(kind: string): boolean {
+  const only = opt("only", "")
+  return only == "" || has(",\{only},", ",\{kind},")
+}
+
+function groupOf(groups: Group[], r: Result): Group {
+  for g in groups {
+    if g.how.kind == r.kind && g.how.note == r.note { return g }
+  }
+  const g: Group = { how: r, ps: [] }
+  groups.push(g)
+  return g
+}
+
+function main() {
+  const what = if args.length > 0 { args[0] } else { "" }
+  const from = num("from", 0)
+  onlyKind(opt("plant", ""))
+  also(split(opt("with", ""), ","))
+  if what == "show" {
+    for p in nth(from) {
+      if p.split {
+        for t, i in filesOf(p) { print("// \{p.name}, file \{i + 1}\n" + t) }
+      } else {
+        print("// \{p.name} \{p.kind}\n" + textOf(p))
+      }
+      if p.kind == "" { print("// prints\n// " + join(p.want, "\n// ")) }
+    }
+    return
+  }
+  if what != "write" && what != "run" { die(USAGE) }
+  removeTree(dir)
+  if ensureDir(dir + "/m") is IoError { die("cannot make " + dir) }
+  const progs: Prog[] = []
+  const total = num("count", 200)
+  let at = from
+  while progs.length < total {
+    for p in nth(at) {
+      write(dir, p)
+      progs.push(p)
+    }
+    at = at + 1
+  }
+  print("seed \{seed}: \{progs.length} programs in \{dir}")
+  if flag("drops") {
+    for k, v in drops { print("  not used, \{k}: \{v}") }
+  }
+  if what == "write" { return }
+  runAll(dir)
+  const tally: Map<string, i32> = Map()
+  const groups: Group[] = []
+  const table: string[] = []
+  const old: Map<string, string> = Map()
+  if opt("base", "") != "" {
+    for l in split(file(opt("base", "")), "\n") {
+      const cells = split(l, "\t")
+      if cells.length > 4 { old[cells[0]] = cells[1] + cells[4] }
+    }
+  }
+  let first = ""
+  let news = 0
+  for p, i in progs {
+    const r = graded(dir, p)
+    const was = old[p.name]
+    if was != null && was != r.kind + r.note {
+      news = news + 1
+      if first == "" {
+        first = "\{p.name}, program \{i + 1}: \{r.kind} \{r.note}"
+      }
+    }
+    tally[r.kind] = (tally[r.kind] ?? 0) + 1
+    table.push(
+      "\{p.name}\t\{r.kind}\t\{p.kind}\t\{join(p.tags, ",")}\t\{r.note}\n",
+    )
+    if r.kind != "ok" { groupOf(groups, r).ps.push(p) }
+  }
+  put(dir + "/verdicts.tsv", join(table, ""))
+  for k, v in tally { print("\{k} \{v}") }
+  if old.length > 0 {
+    print(
+      "\{news} verdicts differ from --base"
+        + (if first == "" { "" } else { ", first " + first }),
+    )
+    exit(if news > 0 { 1 } else { 0 })
+  }
+  groups.sort((a, b) => a.ps.length > b.ps.length)
+  let left = num("shrink", 0)
+  for g in groups {
+    let small = g.ps[0]
+    for p in g.ps {
+      if count(p.tree) < count(small.tree) { small = p }
+    }
+    print(
+      "\n== \{g.ps.length} x \{g.how.kind}: \{g.how.note}\n   \{join(g.ps.slice(0, if g.ps.length < 8 { g.ps.length } else { 8 }).map((p) => p.name), " ")}",
+    )
+    if left > 0 && picked(g.how.kind) {
+      left = left - 1
+      const s = reduce(small, g.how, num("rounds", 25))
+      print("\{textOf(s)}// prints \{join(s.want, ", ")}")
+    }
+  }
+  if (tally["ok"] ?? 0) < progs.length { exit(1) }
+}
+main()

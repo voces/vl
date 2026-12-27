@@ -1,0 +1,16 @@
+# #14224: a field is followed into a loop that writes fields of its name (head 9543b4d0 on master 362253dd)
+
+Second review, 2026-12-27 00:52Z, Fable 5.2. Head built as the new core, base built from 362253dd. Programs: tools/late-reviews/14224/.
+
+**Verdict: OK to merge. Nothing found.**
+
+What I tried, all with a record reached by two names (`const b = a`), the test on `a`, the write through `b`:
+
+- **first/ (56):** writes that must end the fact (null, a call's result, another field, both arms of a choice, a lambda, a called function, `continue` and `break` between writes, an inner loop, a list element, a map entry, a whole inner record, a literal fact against another number, the loop's own condition, a loop over a map's or a list's records) are all refused with "may be `null` again". Writes of an `i32` keep the fact and the answers are right by hand. A generic function and a lambda with the loop, called twice, answer right.
+- **chains/ (30):** a write that is fine only because of another fact the same loop ends later (`b.v = a.w; b.w = null`, three fields in a ring, through a local, an inner loop, a call, a lambda, a list element, a map entry, a `let`). All refused. The ring that writes only numbers runs and prints 654, right by hand.
+- **kinds-forms/ (84):** facts of other kinds (`!= 1` on `1 | 2 | 3`, `== null`, `is string`, not `is string`, a union member by `is` and by its tag, a nullable inner record with a fact on its field, an element, a length, a map entry, a function field), writes as values (`b.v = b.w = null`, a write in a loop's condition or in the list it walks), and each loop form (range, range with step, list, index and element, string, map, `while`, `while true` with `break`, a `string | i32[]`) with the read before the write, after the loop, and in a chain. Nothing wrong. `b.u = { k: "a", n: 5 }` keeps `a.u is A` and prints 5; the same value at type `A | B` ends it.
+- **random/ (600):** gen.py writes a loop with random writes to seven paths, calls, inner loops, `if`, `continue`, `break`; each program also exists with every read as `(path ?? -100)`, which needs no fact. 328 run and print what the safe form prints, 272 are refused, the safe form of none is refused.
+- **Two modules and kept builds (kept-t1/, 14 steps):** the record in one module, the loop in a generic function of a second, the calls in a third; edits turn the write to null and back, change the called writer, add instances. Cached equals fresh at every step, bytes too, and the four steps that run are right by hand. Older scenarios e1, e2, z3, c1 (38 steps, with `-O`): cached as fresh.
+- **Repo:** 16,556 of 16,557 answer as on the base; the one that changed is unions/flow-join-write-after-retire.vl, which now prints its six wanted lines. `_aux` programs and folders: 383 of 384 the same, the other differs in a path only.
+
+Not a fault, for the author's list: a generic function that is never called (`function put<T>(y: Box, n: T)` with `y.v = n` in a loop, the record imported from another module) is refused with "may be `null` again", although one module with a call of it runs. Also across modules, a called function that writes `x.v = i` ends the fact, as any call does.

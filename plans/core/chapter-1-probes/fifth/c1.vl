@@ -1,0 +1,95 @@
+import { newTypes, setBody, Types, NEVER, NULL, VOID, I32, STR } from "../compiler/core/table"
+import { recordOf, flatOf, heldAt, intLit, listOf, mapOf, setOf, funcOf, newtypeOf, writtenUnion } from "../compiler/core/types"
+import { showType, unionOf } from "../compiler/core/shapes"
+import { deliver } from "../compiler/core/deliver"
+import { split, splitByField, fieldOf, elementOf, keyOf } from "../compiler/core/joins"
+import { layoutsOf, newPuts, putInto, testedAs, brokenBy, slotStorageOf, repType, Puts } from "../compiler/core/storage"
+import { rec } from "./lib"
+function del(ts: Types, log: Puts, a: i32, b: i32): i32 {
+  const d = deliver(ts, a, b, false)
+  print("  \{showType(ts, a)} -> \{showType(ts, b)}: \{d.how} \{d.why} g=\{d.guarded} c=\{d.checked}")
+  if d.how != "refused" { putInto(ts, log, a, b, 7) }
+  return d.at
+}
+function q(ts: Types, log: Puts, t: i32, f: string) {
+  const p = brokenBy(ts, layoutsOf(ts, [log]), t, f)
+  print("  write \{showType(ts, t)}.\{f}: \{if p == null { "null" } else { "breaks " + showType(ts, p.own) + " in " + showType(ts, p.slot) }}")
+}
+function sto(ts: Types, log: Puts, t: i32) {
+  const ls = layoutsOf(ts, [log])
+  print("  slot \{showType(ts, t)} stores \{showType(ts, repType(ls, slotStorageOf(ts, ls, t)))}")
+}
+function via(ts: Types, log: Puts, v: i32, k: i32, x: i32): i32 {
+  const u = writtenUnion(ts, [k, x])
+  del(ts, log, v, k)
+  del(ts, log, heldAt(ts, k), u)
+  const s = split(ts, heldAt(ts, u), x)
+  print("  is \{showType(ts, x)}: legal \{s.legal} yes \{if s.yes == NEVER { "never" } else { showType(ts, s.yes) }}")
+  if s.yes != NEVER { testedAs(ts, log, s.yes, 3) }
+  return s.yes
+}
+function main() {
+  const ts = newTypes()
+  const lit = unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const K = rec(ts, ["b"], [I32]); const Ai = rec(ts, ["a"], [I32]); const Al = rec(ts, ["a"], [lit]); const E = rec(ts, [], [])
+  const KF = (f: i32) => rec(ts, ["b", "f"], [I32, f])
+  const fn = (p: i32) => funcOf(ts, [p], [false], VOID)
+  const gn = (r: i32) => funcOf(ts, [], [], r)
+  print("F1 hidden function field, param {a:i32} called with {a:1|2}; body writes p.a = 5")
+  let log = newPuts()
+  let y = via(ts, log, KF(fn(Ai)), K, KF(fn(Al)))
+  if y != NEVER {
+    const f = fieldOf(ts, y, "f"); print("  y.f \{showType(ts, f)}")
+    del(ts, log, Al, Al)
+    q(ts, log, Ai, "a")
+    print("  y.f put in a slot"); del(ts, log, f, fn(Al)); q(ts, log, Ai, "a")
+    print("  y kept"); del(ts, log, y, KF(fn(Al))); q(ts, log, Ai, "a") }
+  print("F2 hidden function field, layout: param {} called with {a:i32}")
+  log = newPuts()
+  y = via(ts, log, KF(fn(E)), K, KF(fn(Ai)))
+  if y != NEVER { sto(ts, log, E); del(ts, log, fieldOf(ts, y, "f"), fn(Ai)); sto(ts, log, E) }
+  print("F3 result {a:1|2} read as {a:i32}, y.f().a = 5")
+  log = newPuts()
+  y = via(ts, log, KF(gn(Al)), K, KF(gn(Ai)))
+  if y != NEVER { q(ts, log, Ai, "a") }
+  print("F4 no hiding: {f:(Ai)=>void} in {f:(Ai)=>void} | {f:(Al)=>void}")
+  log = newPuts()
+  const R = (t: i32) => rec(ts, ["f"], [t])
+  let u = writtenUnion(ts, [R(fn(Ai)), R(fn(Al))])
+  let a = del(ts, log, R(fn(Ai)), u)
+  let s = split(ts, a, R(fn(Al))); print("  yes \{showType(ts, s.yes)} \{s.legal}"); testedAs(ts, log, s.yes, 3)
+  print("  y.f \{showType(ts, fieldOf(ts, s.yes, "f"))}"); q(ts, log, Ai, "a")
+  print("F5 bare function union")
+  log = newPuts()
+  u = writtenUnion(ts, [fn(Ai), fn(Al)])
+  a = del(ts, log, fn(Ai), u); s = split(ts, heldAt(ts, u), fn(Al))
+  print("  yes \{showType(ts, s.yes)}"); testedAs(ts, log, s.yes, 3); q(ts, log, Ai, "a")
+  print("F6 control: plain function delivery"); log = newPuts(); del(ts, log, fn(Ai), fn(Al)); q(ts, log, Ai, "a"); del(ts, log, fn(E), fn(Ai)); sto(ts, log, E)
+
+  for flat in [false, true] {
+    print("G brand of a \{if flat { "flat" } else { "plain" }} record; n: N; f = n as F; f -> K -> K|X, kept as X; n.a = 5")
+    log = newPuts()
+    const fs = [{ name: "a", ty: I32, readonly_: false }, { name: "b", ty: I32, readonly_: false }]
+    const F = if flat { flatOf(ts, "m#F", fs) } else { recordOf(ts, fs) }
+    const N = newtypeOf(ts, "m#N\{flat}", []); setBody(ts, N, F)
+    putInto(ts, log, N, F, 1)
+    const X = rec(ts, ["a", "b"], [lit, I32])
+    y = via(ts, log, heldAt(ts, F), K, X)
+    del(ts, log, y, X)
+    q(ts, log, F, "a"); q(ts, log, N, "a")
+  }
+  print("S splitByField a == 1, kept")
+  log = newPuts()
+  const P = rec(ts, ["a", "b"], [I32, I32]); const Q = rec(ts, ["a", "b"], [intLit(ts, 1), I32])
+  s = splitByField(ts, heldAt(ts, P), "a", intLit(ts, 1)); print("  \{showType(ts, s.yes)}"); del(ts, log, s.yes, Q)
+  print("T tested readonly list kept whole by brand cast")
+  log = newPuts()
+  const V = rec(ts, ["a", "b"], [I32, I32]); const X = rec(ts, ["a", "b"], [lit, I32])
+  const rX = listOf(ts, X, true)
+  y = via(ts, log, listOf(ts, V, false), listOf(ts, K, true), rX)
+  const B = newtypeOf(ts, "m#B", []); setBody(ts, B, rX)
+  del(ts, log, y, rX)
+  putInto(ts, log, y, B, 5)
+  q(ts, log, V, "a"); q(ts, log, listOf(ts, V, false), "")
+}
+main()

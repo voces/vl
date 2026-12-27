@@ -1,0 +1,201 @@
+// Random edits of tools/core-tests/chapter-2 in one process: a build that takes from the build
+// before against one from nothing.   vl run reuse2.vl -- <seed> <edits> [fx]
+import { Mod, text } from "./m/ast"
+import { State, edit, start } from "./m/edit"
+import { FxState, editFx, startFx } from "./m/effects"
+import { pick, reseed } from "./m/gen"
+import { P, tsReset } from "../../compiler/ast"
+import { Tok } from "../../compiler/lexer"
+import { vcLoadToks } from "../../compiler/tok_load"
+import { parseProgram } from "../../compiler/parser"
+import { compileCore } from "../../compiler/core/program"
+import { showType } from "../../compiler/core/shapes"
+import { Import, Instance, Source } from "../../compiler/core/record"
+import { Run } from "../../compiler/core/values"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { join, startsWith } from "std:str"
+
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+const seed = parseI32(argv[0] ?? "1") ?? 1
+const total = parseI32(argv[1] ?? "100") ?? 100
+const fx = argv.length > 2
+let roots: {[string]: i32} = Map()
+
+function rootOf(src: string): i32 {
+  const had = roots[src]
+  if had != null { return had }
+  const none: Tok[] = []
+  P.toks = none
+  P.pos = 0
+  vcLoadToks(src)
+  const root = parseProgram()
+  roots[src] = root
+  return root
+}
+
+function publicNames(src: string): string[] {
+  const out: string[] = []
+  for l in src.split("\n") {
+    if !startsWith(l, "export ") { continue }
+    const w = l.split(" ")
+    let n = w[2] ?? ""
+    let k = 0
+    while k < n.length && n[k] != 40 && n[k] != 58 && n[k] != 60 { k = k + 1 }
+    out.push(n.slice(0, k))
+  }
+  return out
+}
+
+type Files = {[string]: string}
+
+function filesOf(ms: Mod[]): Files {
+  const out: Files = Map()
+  for m in ms { out[m.name] = text(m) }
+  return out
+}
+
+function importsOf(src: string): Import[] {
+  const out: Import[] = []
+  for l in src.split("\n") {
+    if !startsWith(l, "import {") { continue }
+    const from = l.slice(l.indexOf("./") + 2, l.lastIndexOf("\""))
+    for part in l.slice(l.indexOf("{") + 1, l.indexOf("}")).split(",") {
+      const w = part.split(" ").filter((x) => x != "")
+      if w.length > 0 { out.push({ local: w[w.length - 1], key: from, name: w[0] }) }
+    }
+  }
+  return out
+}
+
+function sourcesOf(files: Files): Source[] | null {
+  const out: Source[] = []
+  const names: {[string]: string[]} = Map()
+  let ok = true
+  let left = files.keys()
+  while left.length > 0 && ok {
+    const later: string[] = []
+    for name in left {
+      const src = files[name] ?? ""
+      const imports = importsOf(src)
+      if imports.some((x) => files.has(x.key) && !names.has(x.key)) {
+        later.push(name)
+        continue
+      }
+      for x in imports {
+        const had = names[x.key]
+        if had == null || !had.includes(x.name) { ok = false }
+      }
+      const own = publicNames(src)
+      names[name] = own
+      const root = rootOf(src)
+      if P.diags.length > 0 { ok = false }
+      out.push({ key: name, root, imports, exports: own.map((n) => ({ local: n, key: name, name: n })) })
+    }
+    if later.length == left.length { ok = false }
+    left = later
+  }
+  if !ok { return null }
+  return out
+}
+
+type Built = { wrong: string, bytes: u8[], run: Run }
+function build(s: Source[], before: Run | null, keep: boolean): Built {
+  const a = compileCore(s, before, keep)
+  return { wrong: join(a.wrong.map((w) => "\{w.node}:\{w.tok} \{w.text}"), "\n"), bytes: a.bytes, run: a.run }
+}
+
+function same(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a { if x != b[i] { return false } }
+  return true
+}
+
+
+reseed((seed * 7919) as i64)
+let done = 0
+let bad = 0
+let valid = 0
+let front = 0
+let mods = 0
+let walked = 0
+const wrongs: {[string]: i32} = Map()
+
+// Builds `ms` twice; the run to take from next.
+function step(ms: Files, before: Run | null, what: string, was: Files): Run | null {
+  const s = sourcesOf(ms)
+  P.diags = []
+  if s == null {
+    front = front + 1
+    return before
+  }
+  const x = build(s, before, true)
+  const y = build(s, null, false)
+  let why = ""
+  if x.wrong != y.wrong { why = if x.wrong == "" { "MISSED ERROR" } else { "ERRORS differ" } } else if !same(x.bytes, y.bytes) { why = "BYTES differ" }
+  if why != "" {
+    bad = bad + 1
+    if bad < 3 {
+      const c = (z: Instance) => join(z.code.calls.map((c) => c.key), " ") + " / " + join(z.code.globals.map((g) => g.key), " ") + " / \{z.code.stmts.length} \{z.code.vars.length} \{showType(x.run.ts, z.result)}"
+      const both = (k: string, i: Instance | null, o: Instance | null) => {
+        if i != null && o != null && c(i) != c(o) { print("  \{k}\n    new \{c(i)}\n    had \{c(o)}") }
+      }
+      for i in y.run.all.list {
+        const at = x.run.all.byKey[i.key]
+        if at != null { both(i.key, i, x.run.all.list[at]) }
+      }
+      for k, m in y.run.modules {
+        const o = x.run.modules[k]
+        if o != null { both("start " + k, m.start, o.start) }
+      }
+      print("FAIL edit \{done} (\{what}): \{why}\n-- taken:\n\{x.wrong}\n-- from nothing:\n\{y.wrong}")
+      for k, t in was { print("==== before \{k}\n" + t) }
+      for k, t in ms { print("==== after \{k}\n" + t) }
+    }
+  }
+  mods = mods + ms.length
+  walked = walked + x.run.walked.length
+  if y.wrong == "" { valid = valid + 1 } else {
+    for l in y.wrong.split("\n") {
+      const k = l.slice(l.indexOf(" "), l.length)
+      wrongs[k] = (wrongs[k] ?? 0) + 1
+    }
+  }
+  return x.run
+}
+
+const SKIP = ["traps", "math", "digits", "each", "casts", "order"]
+while done < total {
+  P.nodes = []
+  P.diags = []
+  tsReset()
+  roots = Map()
+  if fx {
+    let now = startFx()
+    let good = now
+    let run = step(now.files, null, "start", now.files)
+    for _ in 0 until 5 + pick(16) {
+      if done >= total { break }
+      done = done + 1
+      const e = editFx(now, good)
+      run = step(e.state.files, run, e.kind + " " + e.what, now.files)
+      now = e.state
+      if now.errs.length == 0 { good = now }
+    }
+  } else {
+    let now = start(3 + pick(8), 10, SKIP)
+    let good = now
+    let run = step(filesOf(now.mods), null, "start", filesOf(now.mods))
+    for _ in 0 until 5 + pick(16) {
+      if done >= total { break }
+      done = done + 1
+      const e = edit(now, good)
+      run = step(filesOf(e.state.mods), run, e.kind + " " + e.what, filesOf(now.mods))
+      now = e.state
+      if now.errs.length == 0 { good = now }
+    }
+  }
+}
+for k, n in wrongs { if n > total / 20 { print("\{n} \{k}") } }
+print("\{done} edits: \{valid} valid, \{front} the front end refuses, \{bad} differ; of \{mods} modules \{walked} walked")

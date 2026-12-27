@@ -1,0 +1,100 @@
+// fills.vl FIRST COUNT DIR: writes COUNT random programs whose lambdas fill a list, map or set that begins empty in the
+// function around them, each with no type for it (N.vl) and with one written (N.typed.vl). Both must print the same.
+// fills.sh DIR RUNNER compares them.
+import { programArgs } from "std:args"
+import { writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { join } from "std:str"
+
+const given = programArgs()
+const args = if given is string[] { given } else { [] }
+const first = parseI32(args[0]) ?? 0
+const count = parseI32(args[1]) ?? 1
+const dir = args[2]
+
+let seed = 1
+function next(n: i32): i32 {
+  seed = (seed * 1103 + 12345) % 1000003
+  return seed / 7 % n
+}
+
+// How a lambda reaches the code that runs it. `F` is the lambda, `X` the value it is run with.
+const ways = [
+  "call(F, X)",
+  "twice(F, X)",
+  "deep(2, F, X)",
+  "{ const f = F\n f(X) }",
+  "{ const f = F\n call(f, X) }",
+  "{ const fs = [F]\n for f in fs { f(X) } }",
+  "{ const r = { f: F, n: 1 }\n r.f(X) }",
+  "{ const f = pass(F)\n f(X) }",
+  "call((v) => { call(F, v) }, X)",
+  "{ const later = () => { call(F, X) }\n later() }",
+  "for i in 0 until 2 { call(F, X) }",
+  "if on { call(F, X) } else { twice(F, X) }",
+]
+
+type Kind = { ty: string, begin: string, put: string, show: string }
+function kinds(ty: string): Kind[] {
+  return [
+    { ty: ty + "[]", begin: "[]", put: "xs.push(v)", show: "for x in xs { print(x) }" },
+    { ty: "Set<" + ty + ">", begin: "Set()", put: "xs.add(v)", show: "for x in xs { print(x) }" },
+    { ty: "Map<" + ty + ", i32>", begin: "Map()", put: "xs[v] = (xs[v] ?? 0) + 1", show: "for k, v in xs { print(k)\n print(v) }" },
+    { ty: "Map<i32, " + ty + ">", begin: "Map()", put: "xs[xs.length] = v", show: "for k, v in xs { print(k)\n print(v) }" },
+    { ty: "{ v: " + ty + ", n: i32 }[]", begin: "[]", put: "xs.push({ v, n: xs.length })", show: "for x in xs { print(x.v)\n print(x.n) }" },
+    { ty: ty + "[][]", begin: "[]", put: "xs.push([v, v])", show: "for x in xs { print(x[1]) }" },
+    { ty: "Map<string, " + ty + "[]>", begin: "Map()", put: "{ const l = xs[\"k\"] ?? []\n l.push(v)\n xs[\"k\"] = l }", show: "for k, l in xs { print(k)\n for x in l { print(x) } }" },
+  ]
+}
+
+function program(typed: boolean): string {
+  const t = next(3)
+  const ty = ["i32", "string", "f64"][t]
+  const value = () => [["4", "7", "-1"], ["\"a\"", "\"bc\"", "\"\""], ["1.5", "2.25", "-0.5"]][t][next(3)]
+  const all = kinds(ty)
+  const k = all[next(all.length)]
+  const noted = next(2) == 0
+  const lambda = () => {
+    const param = if noted || next(2) == 0 { "v: " + ty } else { "v" }
+    return "(" + param + ") => { " + k.put + " }"
+  }
+  const lines = [
+    "function call(f: (v: " + ty + ") => void, v: " + ty + ") { f(v) }",
+    "function twice(f, v) { f(v)\n f(v) }",
+    "function deep(n: i32, f: (v: " + ty + ") => void, v: " + ty + ") { if n == 0 { f(v) } else { deep(n - 1, f, v) } }",
+    "function pass(f: (v: " + ty + ") => void) { return f }",
+  ]
+  const begin = "const xs" + (if typed { ": " + k.ty } else { "" }) + " = " + k.begin
+  const body = [begin]
+  for _i in 0 to next(3) {
+    const own = "(v: " + ty + ") => { " + k.put + " }"
+    const w = next(ways.length)
+    // Only where the place says the type may the lambda leave it out.
+    const f = if w == 0 || w == 2 || w == 8 || w == 9 || w == 10 { lambda() } else { own }
+    body.push(ways[w].replaceAll("F", f).replaceAll("X", value()))
+  }
+  const shape = next(4)
+  const inner = body.join("\n")
+  if shape == 0 {
+    lines.push("function make(on: boolean) {\n" + inner + "\nreturn xs }")
+    lines.push("function show(on: boolean) { const xs = make(on)\n" + k.show + " }\nshow(true)\nshow(false)")
+  } else if shape == 1 {
+    lines.push("function make(on: boolean) {\n" + inner + "\n" + k.show + " }\nmake(true)\nmake(false)")
+  } else if shape == 2 {
+    lines.push("function make(on: boolean, tag) {\n" + begin + "\nprint(tag)\nreturn { put: (v: " + ty + ") => { " + k.put + " }, show: () => { " + k.show + " }, on } }")
+    lines.push("const a = make(true, 1)\nconst b = make(false, \"t\")\na.put(" + value() + ")\nb.put(" + value() + ")\ncall(b.put, " + value() + ")\na.show()\nb.show()")
+  } else {
+    lines.push("function make(on: boolean, tag) {\n" + inner + "\nprint(tag)\nreturn () => { " + k.show + " } }")
+    lines.push("make(true, 1)()\nmake(false, \"t\")()")
+  }
+  return lines.join("\n") + "\n"
+}
+
+for n in first until first + count {
+  for typed in [false, true] {
+    seed = (n * 7919 + 17) % 1000003
+    for _i in 0 until 5 { next(2) }
+    const text = program(typed)
+    writeTextFile(dir + "/" + "\{n}" + (if typed { ".typed" } else { "" }) + ".vl", text)
+  }
+}

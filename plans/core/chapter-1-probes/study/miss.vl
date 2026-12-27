@@ -1,0 +1,64 @@
+import { Types, newTypes, setBody, I32, F64, NULL, STR, BOOL } from "../compiler/core/table"
+import { showType, unionOf, same, typeKey } from "../compiler/core/shapes"
+import { deliver } from "../compiler/core/deliver"
+import { fieldOf, elementOf, join, settle, split } from "../compiler/core/joins"
+import { brokenBy, layoutsOf, newPuts, putInto } from "../compiler/core/storage"
+import { aliasOf, funcOf, heldAt, listOf, mapOf, recordOf, slotType, writtenUnion, intLit, strLit } from "../compiler/core/types"
+function rec(ts: Types, names: string[], tys: i32[]): i32 {
+  const fs = []
+  for n, i in names { fs.push({ name: n, ty: tys[i], readonly_: false }) }
+  return recordOf(ts, fs)
+}
+function d(ts: Types, what: string, a: i32, b: i32, fresh: boolean) {
+  const r = deliver(ts, a, b, fresh)
+  print("\{what}: \{showType(ts, a)} to \{showType(ts, b)}: \{r.how} \{r.why} guarded \{r.guarded}")
+}
+function main() {
+  const ts = newTypes()
+  // nested-width-nullable-existing-record, by a list: `us[0].pet = null` fits the real record.
+  const legs = rec(ts, ["legs"], [I32])
+  const purr = rec(ts, ["legs", "purr"], [I32, BOOL])
+  const own = rec(ts, ["pet"], [writtenUnion(ts, [purr, NULL])])
+  const u = rec(ts, ["pet"], [writtenUnion(ts, [legs, NULL])])
+  d(ts, "nested width", own, u, false)
+  const log = newPuts("m")
+  putInto(ts, log, own, u, 1)
+  const ls = layoutsOf(ts, [log])
+  print("us[0].pet = null: \{if brokenBy(ts, ls, u, "pet", NULL) == null { "fine" } else { "refused" }}, though null to the real field is \{deliver(ts, NULL, fieldOf(ts, own, "pet"), false).how}")
+  // the same with a plain value: {n: i32} held as {n: i32 | string}
+  d(ts, "width param", rec(ts, ["pet"], [purr]), rec(ts, ["pet"], [legs]), false)
+  const ro = (t: i32) => listOf(ts, t, true)
+  const li = (t: i32) => listOf(ts, t, false)
+  const c = rec(ts, ["r"], [I32])
+  const q = rec(ts, ["s"], [I32])
+  const shape = writtenUnion(ts, [c, q])
+  d(ts, "covariant", li(c), ro(shape), false)
+  const seen = deliver(ts, li(c), ro(shape), false).at
+  d(ts, "nested", rec(ts, ["xs"], [seen]), rec(ts, ["xs"], [ro(shape)]), true)
+  d(ts, "map view", mapOf(ts, STR, li(STR), false), mapOf(ts, STR, ro(STR), true), false)
+  d(ts, "map of rows", mapOf(ts, STR, rec(ts, ["tags"], [li(STR)]), false), mapOf(ts, STR, rec(ts, ["tags"], [ro(STR)]), true), false)
+  // error-record-join-nested-value
+  const f1 = rec(ts, ["f"], [I32])
+  const w = join(ts, [rec(ts, ["h"], [f1]), rec(ts, ["h"], [rec(ts, ["f"], [STR])])])
+  print("join of nested: \{showType(ts, w)}")
+  d(ts, "nested value", rec(ts, ["h"], [f1]), w, true)
+  // record-list-const-index-part: a {x: 1} element beside {x: 2.5}
+  d(ts, "list", li(rec(ts, ["x"], [F64])), li(rec(ts, ["x"], [I32])), false)
+  // mutual recursion
+  const A = aliasOf(ts, "m#A", [])
+  const B = aliasOf(ts, "m#B", [])
+  setBody(ts, A, writtenUnion(ts, [rec(ts, ["v", "b"], [I32, B]), NULL]))
+  setBody(ts, B, writtenUnion(ts, [rec(ts, ["w", "a"], [I32, A]), NULL]))
+  const y = split(ts, heldAt(ts, A), NULL)
+  print("A: not null \{showType(ts, y.no)}; .b \{showType(ts, fieldOf(ts, y.no, "b"))}; same after a round \{same(ts, slotType(ts, fieldOf(ts, split(ts, fieldOf(ts, y.no, "b"), NULL).no, "a")), A)}")
+  const lit = rec(ts, ["v", "b"], [intLit(ts, 1), rec(ts, ["w", "a"], [intLit(ts, 2), NULL])])
+  d(ts, "literal", lit, A, true)
+  // two functions nested deep
+  let g = funcOf(ts, [I32], [false], I32)
+  let h = funcOf(ts, [I32], [false], F64)
+  for n in ["f", "h", "g", "e", "d", "c", "b", "a"] { 
+    g = rec(ts, [n], [g])
+    h = rec(ts, [n], [h]) }
+  print("deep: \{showType(ts, join(ts, [g, h]))}")
+}
+main()

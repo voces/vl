@@ -1,0 +1,297 @@
+// Runs random programs of chapter 2 through any compiler, grades them against the model's answers and
+// reduces what fails. See README.md.
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Mod, copyMods, text } from "./ast"
+import { Err, strict, typed } from "./check"
+import { runs } from "./eval"
+import { FAMILIES, draw, reseed } from "./gen"
+import { spoil } from "./mistake"
+import { size, step, steps } from "./shrink"
+
+const USAGE = "usage: vl run run.vl -- <write|run|show> [--seed S] [--count N] [--from I] [--out DIR] [--skip a,b]\n"
+  + "         [--compiler WASM] [--flags \"-O\"] [--cmd CMD] [--shrink K] [--mods N] [--size N] [--base TSV]\n"
+  + "families --skip takes: "
+  + join(FAMILIES, ", ")
+
+type Prog = { name: string, mods: Mod[], want: string[], trap: boolean, errs: Err[], bad: string }
+type Result = { kind: string, note: string }
+type Group = { how: Result, ps: Prog[] }
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args { if a == "--" + name && i + 1 < args.length { return args[i + 1] } }
+  return dflt
+}
+function num(name: string, dflt: i32): i32 {
+  const v = parseI32(opt(name, "\{dflt}"))
+  return if v is i32 { v } else { die("--\{name} takes a number") }
+}
+function die(msg: string): never {
+  print(msg)
+  exit(2)
+}
+const seed = num("seed", 1)
+const dir = opt("out", "/tmp/chapter2-\{seed}")
+const vl = opt("vl", "vl")
+const cmd = opt("cmd", "")
+const limit = num("limit", 10)
+const skip = split(opt("skip", ""), ",")
+
+function sh(script: string): string {
+  const r = runProgram("sh", ["-c", script])
+  return if r is IoError { die("cannot start sh") } else { decodeUtf8Lossy(r.stdout) }
+}
+function put(path: string, t: string) { if writeTextFile(path, t) is IoError { die("cannot write " + path) } }
+function file(path: string): string {
+  const t = readTextFile(path)
+  return if t is string { t } else { "" }
+}
+function has(s: string, part: string): boolean { return s.includes(part) }
+
+// Program `i` of the seed, and the same with one mistake.
+function nth(i: i32): Prog[] {
+  reseed((seed as i64) * 1000003 + i)
+  const many = num("mods", 0)
+  const mods = if many > 0 { many } else if i % 3 == 0 && !skip.some((x) => x == "modules") { 2 + i / 3 % 7 } else { 1 }
+  const p = draw(mods, num("size", 14), skip)
+  const out: Prog[] = [
+    { name: "p\{seed}_\{i}", mods: p.mods, want: p.run.out, trap: p.run.trap != "", errs: [], bad: "" },
+  ]
+  if !args.some((a) => a == "--no-refuse") {
+    const x = spoil(p.mods)
+    if x != null { out.push({ name: "x\{seed}_\{i}", mods: x.mods, want: [], trap: false, errs: x.errs, bad: x.kind }) }
+  }
+  return out
+}
+function place(p: Prog, e: Err): string { return "\{p.name}\{if e.mod == "main" { "" } else { "_" + e.mod }}.vl:\{e.at}:" }
+// The files of a program, all in one folder: main is <name>.vl, the others <name>_<module>.vl.
+function write(d: string, p: Prog) {
+  const ms = copyMods(p.mods)
+  for m in ms {
+    for x in m.imps { x.from = p.name + "_" + x.from }
+    put("\{d}/\{p.name}\{if m.name == "main" { "" } else { "_" + m.name }}.vl", text(m))
+  }
+  if p.bad != "" {
+    put("\{d}/\{p.name}.want", "REFUSED\n" + join(p.errs.map((e) => "\{place(p, e)} \{e.why}\n"), ""))
+    return
+  }
+  put("\{d}/\{p.name}.want", (if p.trap { "TRAP\n" } else { "" }) + join(p.want, "\n") + "\n")
+}
+let sent = 0
+let batch = 0
+function settle() { if batch > 0 { sh("while [ ! -e \{dir}/done\{batch} ]; do sleep 0.05; done") } }
+function send(all: Prog[]) {
+  settle()
+  const ps = all.slice(sent, all.length)
+  sent = all.length
+  batch = batch + 1
+  put(dir + "/list", join(ps.map((p) => p.name + ".vl\n"), ""))
+  sh("(\{line(dir, limit, "list")}; touch \{dir}/done\{batch}) >/dev/null 2>&1 </dev/null &")
+}
+function line(d: string, limit: i32, list: string): string {
+  if cmd != "" {
+    return "cd \{d}; xargs -P 4 -I{} sh -c 'timeout \{limit} \{cmd} {} >out/{}.out 2>out/{}.err || [ -s out/{}.err ] || echo failed >out/{}.err' <\{list}"
+  }
+  const wasm = opt("compiler", "")
+  const with = (if wasm == "" { "" } else { "--compiler \{wasm} " }) + opt("flags", "")
+  return "cd \{d}; xargs -P 4 -n 25 env VL_NO_CACHE=1 \{vl} run --batch --case-timeout \{limit} --out-dir \{d}/out \{with} <\{list} >/dev/null 2>&1"
+}
+function runAll(d: string, ps: Prog[], limit: i32) {
+  sh("rm -rf \{d}/out; mkdir -p \{d}/out")
+  put(d + "/list", join(ps.map((p) => p.name + ".vl\n"), ""))
+  sh(line(d, limit, "list"))
+}
+
+function verdict(d: string, p: Prog): Result {
+  const r = outcome(d, p)
+  if p.bad == "" { return r }
+  if r.kind == "ok" || r.kind == "wrong" || r.kind == "trap" || r.kind == "too-slow" {
+    return { kind: "let-through", note: p.errs[0].why }
+  }
+  const err = file("\{d}/out/\{p.name}.vl.err")
+  if !p.errs.some((e) => has(err, place(p, e))) { return { kind: "wrong-line", note: p.errs[0].why + " | " + r.note } }
+  return if r.kind == "refused" || r.kind == "parse" { { kind: "ok", note: "" } } else { { kind: "late-" + r.kind, note: r.note } }
+}
+function outcome(d: string, p: Prog): Result {
+  const err = file("\{d}/out/\{p.name}.vl.err")
+  const same = file("\{d}/out/\{p.name}.vl.out") == (if p.want.length == 0 { "" } else { join(p.want, "\n") + "\n" })
+  if err != "" {
+    const kind = if has(err, "(parse error)") { "parse" } else if has(err, "(emit error)") { "emit-refused" } else if has(err, "<unknown>!") && !has(err, "--case-timeout") { "compiler-trap" } else if has(err, "WebAssembly translation error")
+      || has(err, "Invalid input WebAssembly")
+      || has(err, "invalid module") { "invalid-wasm" } else if has(err, "[ERROR]") { "refused" } else if has(err, "--case-timeout") { "too-slow" } else { "trap" }
+    if kind == "trap" && p.trap { return { kind: if same { "ok" } else { "wrong" }, note: "" } }
+    return { kind, note: shape(err, kind) }
+  }
+  return if p.trap { { kind: "no-trap", note: "" } } else if same { { kind: "ok", note: "" } } else { { kind: "wrong", note: "" } }
+}
+// The message's line that names the fault, with names, numbers and quoted text left out.
+function shape(err: string, kind: string): string {
+  const lines = split(err, "\n")
+  let line = lines[0]
+  const found = kind == "refused" || kind == "emit-refused" || kind == "parse"
+  for l in lines {
+    if found && has(l, "[ERROR]") {
+      line = l
+      break
+    }
+    if !found && (has(l, "wasm trap") || has(l, "type mismatch") || has(l, "expected")) { line = l }
+  }
+  let out = ""
+  let last = false
+  let quoted = false
+  for i in 0 until line.length {
+    const c = line[i]
+    if c > 126 { continue }
+    const digit = c >= '0' && c <= '9'
+    if c == '`' { quoted = !quoted }
+    if (!digit && !quoted) || c == '`' { out = out + (if last { "#" } else { "" }) + line.slice(i, i + 1) }
+    last = digit && !quoted
+  }
+  return if out.length > 150 { out.slice(0, 150) } else { out }
+}
+
+// ── reducing ──
+
+// The program over `ms`, if the model settles it and it still prints or traps.
+function made(ms: Mod[], name: string, bad: string): Prog | null {
+  if bad != "" { for m in ms { text(m) } }
+  strict = true
+  const t = typed(ms)
+  strict = false
+  if t.vague != "" || (t.errs.length > 0) != (bad != "") { return null }
+  if bad != "" { return { name, mods: ms, want: [], trap: false, errs: t.errs, bad } }
+  const r = runs(t)
+  return if r.vague != "" || (r.out.length == 0 && r.trap == "") { null } else { { name, mods: ms, want: r.out, trap: r.trap != "", errs: [], bad } }
+}
+function failing(d: string, ps: Prog[], r: Result): Prog[] {
+  sh("rm -rf \{d}; mkdir -p \{d}")
+  for p in ps { write(d, p) }
+  runAll(d, ps, if limit > 2 { 2 } else { limit })
+  return ps.filter((p) => {
+    const v = verdict(d, p)
+    return v.kind == r.kind && v.note == r.note
+  })
+}
+function at(ps: Prog[], p: Prog): i32 {
+  for q, i in ps { if q === p { return i } }
+  return 0
+}
+function smallest(ps: Prog[]): Prog {
+  let best = ps[0]
+  for p in ps { if size(p.mods) < size(best.mods) { best = p } }
+  return best
+}
+function reduce(p: Prog, r: Result): Prog {
+  const d = "\{dir}/shrink"
+  let best = p
+  let from = 0
+  for _round in 0 until 60 {
+    const tries: Prog[] = []
+    const ks: i32[] = []
+    const was = size(best.mods)
+    let k = from
+    let ended = false
+    while tries.length < 120 {
+      const ms = step(best.mods, k)
+      if ms == null {
+        ended = true
+        break
+      }
+      if size(ms) < was {
+        const q = made(ms, "r\{k}", p.bad)
+        if q != null {
+          tries.push(q)
+          ks.push(k)
+        }
+      }
+      k = k + 1
+    }
+    const ok = failing(d, tries, r)
+    if ok.length == 0 {
+      if ended && from == 0 { break }
+      from = if ended { 0 } else { k }
+      continue
+    }
+    // The steps that worked, the largest first, taken together as far as that still fails.
+    const by = ok.map((q) => ({ k: ks[at(tries, q)], n: size(q.mods) }))
+    by.sort((x, y) => x.n < y.n)
+    const more: Prog[] = [smallest(ok)]
+    let n = by.length
+    while n > 1 {
+      const few = by.slice(0, n).map((x) => x.k)
+      few.sort((x, y) => x > y)
+      const q = made(steps(best.mods, few), "s\{n}", p.bad)
+      if q != null { more.push(q) }
+      n = n / 2
+    }
+    best = smallest(failing(d, more, r))
+  }
+  return best
+}
+
+function shown(p: Prog) {
+  for m in p.mods { print((if p.mods.length > 1 { "// \{m.name}.vl\n" } else { "" }) + text(m)) }
+  for l in p.want { print("//> " + l) }
+  if p.trap { print("//> (stops)") }
+  for e in p.errs { print("//! \{e.mod}:\{e.at} \{e.why} (\{p.bad})") }
+}
+function main() {
+  const how = if args.length > 0 { args[0] } else { "" }
+  const from = num("from", 0)
+  if how == "show" {
+    for p in nth(from) { shown(p) }
+    return
+  }
+  if how != "write" && how != "run" { die(USAGE) }
+  sh("rm -rf \{dir}; mkdir -p \{dir}")
+  const all: Prog[] = []
+  const count = num("count", 200)
+  sh("mkdir -p \{dir}/out")
+  for i in from until from + count {
+    for p in nth(i) {
+      write(dir, p)
+      all.push(p)
+    }
+    // What is ready runs while more is drawn.
+    if how == "run" && (all.length - sent >= 100 || i == from + count - 1) { send(all) }
+  }
+  if how == "write" {
+    put(dir + "/list", join(all.map((p) => p.name + ".vl\n"), ""))
+    return
+  }
+  settle()
+  const old = file(opt("base", ""))
+  const groups: Group[] = []
+  let ok = 0
+  let rows = ""
+  for p in all {
+    const r = verdict(dir, p)
+    const row = "\{p.name}\t\{r.kind}\t\{r.note}\n"
+    rows = rows + row
+    if r.kind == "ok" {
+      ok = ok + 1
+      continue
+    }
+    if old != "" && has(old, row) { continue }
+    let g: Group | null = null
+    for x in groups { if x.how.kind == r.kind && x.how.note == r.note { g = x } }
+    if g == null { groups.push({ how: r, ps: [p] }) } else { g.ps.push(p) }
+  }
+  put(dir + "/verdicts.tsv", rows)
+  print("\{ok} of \{all.length} ok")
+  for g in groups { print("\{g.ps.length}\t\{g.how.kind}\t\{g.how.note}\t\{join(g.ps.slice(0, if g.ps.length > 3 { 3 } else { g.ps.length }).map((p) => p.name), " ")}") }
+  for g, i in groups {
+    if i < num("shrink", 0) {
+      print("\n== \{g.how.kind} \{g.how.note} (\{g.ps[0].name})")
+      shown(reduce(smallest(g.ps), g.how))
+    }
+  }
+}
+main()

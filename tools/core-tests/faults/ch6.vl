@@ -1,0 +1,67 @@
+// Plants one fault of chapter 6 in a copy of the repo's compiler, in a worktree /tmp/f/<name>, and builds it:
+// /tmp/f/<name>.wasm, for `VL_COMPILER_WASM` or `--compiler`.
+//     vl run ch6.vl -- <name> [repo]
+//   lost         a wrong operand of `-` is not reported
+//   fourth       the fourth error of a program is lost
+//   twice        an unknown type is reported a second time
+//   line-off     a wrong argument is reported one line up
+//   follow       a missing field is reported, and the line after it too
+//   valid        a `match` over a union of three that names all is said to miss one
+//   per-call     a function's own mistake is reported for every call
+//   order        errors are listed from the last line up
+//   other-words  a wrong element is reported with the words of another rule
+//   ran          a write to a `const` is an error for `vl check` alone
+//   fix          `--fix` takes an annotation away that gave a literal its type
+//   slow         a missing field costs a long search
+import { programArgs } from "std:args"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { join, replace, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+
+type Fault = { name: string, file: string, was: string, now: string }
+const CORE = "compiler/check_relate_core.vl"
+const SAME = "    if d.tat == at && d.tmsg == msg { return 0 }\n    di = di + 1\n  }\n"
+const PUSH = "  T.diags.push(\n    {\n      tmsg: msg,\n      tat: at,"
+const MISSING = "msg.length > 10 && msg.slice(0, 10) == \"no field '\""
+function push(line: string, col: string): string {
+  return "T.diags.push({ tmsg: msg + \" again\", tat: at, tline: \{line}, tcol: \{col}, tendTok: endTok, tcode: code, tdata: data })"
+}
+const FAULTS: Fault[] = [
+  { name: "lost", file: CORE, was: SAME, now: SAME + "  if msg.length > 12 && msg.slice(0, 12) == \"operator '-'\" { return 0 }\n" },
+  { name: "fourth", file: CORE, was: SAME, now: SAME + "  if T.diags.length == 3 { return 0 }\n" },
+  { name: "twice", file: CORE, was: PUSH, now: "  if msg.length > 12 && msg.slice(0, 12) == \"unknown type\" { \{push("ln", "co")} }\n" + PUSH },
+  { name: "line-off", file: CORE, was: PUSH, now: "  if msg.length > 11 && msg.slice(0, 11) == \"argument 1:\" {\n    T.diags.push({ tmsg: msg, tat: at, tline: ln - 1, tcol: co, tendTok: -1, tcode: code, tdata: data })\n    return 0\n  }\n" + PUSH },
+  { name: "follow", file: CORE, was: PUSH, now: "  if \{MISSING} { \{push("ln + 1", "1")} }\n" + PUSH },
+  { name: "valid", file: "compiler/check_match.vl", was: "    if covered[mk] == 0 {\n      if missing != \"\" { missing = missing + \", \" }\n      missing = missing + tyToStr(uMems[mk])", now: "    if covered[mk] == 0 || (mk == 2 && uMems.length == 3) {\n      if missing != \"\" { missing = missing + \", \" }\n      missing = missing + tyToStr(uMems[mk])" },
+  { name: "per-call", file: CORE, was: PUSH, now: "  if msg.length > 10 && msg.slice(0, 10) == \"undeclared\" { for c in 0 until 2 { \{push("ln", "co + c")} } }\n" + PUSH },
+  { name: "order", file: "compiler/cli.vl", was: "return dgLine[a] < dgLine[b] }\n  return dgCol[a] < dgCol[b]", now: "return dgLine[a] > dgLine[b] }\n  return dgCol[a] < dgCol[b]" },
+  { name: "other-words", file: CORE, was: PUSH, now: "  if msg.length > 5 && msg.slice(0, 5) == \"push:\" { msg = \"this value cannot be used here\" }\n" + PUSH },
+  { name: "ran", file: "compiler/driver.vl", was: "  if T.diags.length > 0 { return 2 }\n  // The elaboration is the last step of check; emit builds from it, never", now: "  if T.diags.length == 1 && T.diags[0].tmsg.slice(0, 8) == \"cannot r\" { T.diags.pop() }\n  if T.diags.length > 0 { return 2 }\n  // The elaboration is the last step of check; emit builds from it, never" },
+  { name: "fix", file: "compiler/check_redundant_annot.vl", was: "  if n.letInit >= 0 && initTypedByAnnot(n.letInit) { return 0 }\n", now: "" },
+  { name: "slow", file: CORE, was: PUSH, now: "  if \{MISSING} {\n    let w = 0\n    for a in 0 until 4000 { for n in 0 until P.nodes.length { if (n ^ a) % 7 == 3 { w = w + 1 } } }\n    if w == -1 { return 0 }\n  }\n" + PUSH },
+]
+function die(s: string): never {
+  print(s)
+  exit(1)
+}
+function sh(s: string): string {
+  const r = runProgram("sh", ["-c", s])
+  if r is IoError { die(r.msg) }
+  if r.code != 0 { die(decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)) }
+  return decodeUtf8Lossy(r.stdout)
+}
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+const repo = if args.length > 1 { args[1] } else { "/home/user/vl" }
+const hits = FAULTS.filter((x) => args.length > 0 && x.name == args[0])
+if hits.length == 0 { die("one of: " + join(FAULTS.map((x) => x.name), ", ")) }
+const f = hits[0]
+const at = "/tmp/f/" + f.name
+sh("mkdir -p /tmp/f; [ -d \{at} ] || git -C \{repo} worktree add -q --detach \{at} HEAD; git -C \{at} checkout -q -- \{f.file}")
+const src = readTextFile("\{at}/\{f.file}")
+if src is IoError { die(src.msg) }
+if src.split(f.was).length != 2 { die("the text to change is not in \{f.file} once") }
+if writeTextFile("\{at}/\{f.file}", src.replace(f.was, f.now)) is IoError { die("cannot write") }
+sh("cd \{at} && VL_NO_HOST_IMPORTS=1 vl build compiler/entry.vl -o /tmp/f/\{f.name}.wasm")
+print("built \{f.name}")

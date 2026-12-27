@@ -1,0 +1,64 @@
+import { expect, it } from "std:test"
+import { Answer, compileCore } from "../../../compiler/core/program"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+import { tokCol, tokLine } from "../../../compiler/ast"
+import { nodeStartTok } from "../../../compiler/fmt_util"
+function lib(rep: string, v: string, says: string): string { return "export type B = \{rep}\nexport function show(self: B): string { return \"\{says}\" }\nexport function mk(): B { return \{v} }\n" }
+const REPS = [["i32", "9"], ["{ v: i32 }", "{ v: 3 }"], ["i32[]", "[4]"], ["string", "\"s\""]]
+const MIDS = [
+  "export function mt() { return mk() }\n",
+  "export function mt() { return [mk()][0] }\n",
+  "export const k = mk()\nexport function mt() { return k }\n",
+  "export let k = mk()\nk = mk()\nexport function mt() { return k }\n",
+  "function w(x) { const f = () => x\n  return f }\nexport function mt() { return w(mk())() }\n",
+  "function n<T>(x: T): T | null { return x }\nexport function mt() { return n(mk()) }\n",
+  "export function mt() { return { a: mk(), b: 1 }.a }\n",
+]
+const ENDS = [
+  "function f(x) { return x.show() }\nprint(f(mt()))\n",
+  "function f(x) { return if x == null { \"-\" } else { x.show() } }\nprint(f(mt()))\n",
+  "function f(xs) { return xs[0].show() }\nprint(f([mt()]))\n",
+  "function g(x) { const h = () => x.show()\n  return h }\nprint(g(mt())())\n",
+  "const z = { q: mt() }\nfunction f(o) { return o.q.show() }\nprint(f(z))\n",
+]
+function eqb(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a { if x != b[i] { return false } }
+  return true
+}
+function show(a: Answer): string {
+  return a.findings.map((f) => { const t = nodeStartTok(f.node)
+    return "\{tokLine(t)}:\{tokCol(t)} \{f.code} \{f.text}" }).join("\n") + "\nW " + a.wrong.map((w) => w.text).join("|")
+}
+function texts(r: i32, mid: i32, end: i32, from: string): Text[] {
+  return [
+    { key: "p", src: lib(REPS[r][0], REPS[r][1], "p"), uses: [] },
+    { key: "q", src: lib(REPS[r][0], REPS[r][1], "q"), uses: [] },
+    { key: "b", src: MIDS[mid], uses: [{ local: "mk", key: from, name: "mk" }] },
+    { key: "c", src: "export function pass(x) { return x }\nexport function mt2() { return pass(mt()) }\n", uses: [{ local: "mt", key: "b", name: "mt" }] },
+    { key: "m", src: ENDS[end], uses: [{ local: "mt", key: if mid % 2 == 0 { "b" } else { "c" }, name: if mid % 2 == 0 { "mt" } else { "mt2" } }] },
+  ]
+}
+it("asks which declaration", () => {
+  let log = ""
+  let n = 0
+  let bad = 0
+  let refused = 0
+  let alike = 0
+  for r in 0 until REPS.length { for mid in 0 until MIDS.length { for end in 0 until ENDS.length {
+    forgetTexts()
+    const one = compileCore(sourcesOf(texts(r, mid, end, "p")), null, true)
+    const two = compileCore(sourcesOf(texts(r, mid, end, "q")), one.saved, true)
+    const three = compileCore(sourcesOf(texts(r, mid, end, "p")), two.saved, true)
+    forgetTexts()
+    const f = compileCore(sourcesOf(texts(r, mid, end, "q")), null, true)
+    n += 1
+    if f.wrong.length > 0 { refused += 1 } else if eqb(one.bytes, f.bytes) { alike += 1 }
+    if show(two) != show(f) || !eqb(two.bytes, f.bytes) || show(three) != show(one) || !eqb(three.bytes, one.bytes) {
+      bad += 1
+      log += "\nDIFF \{r}\{mid}\{end}"
+    }
+    if end == 0 && r == 0 { log += "\n# \{mid} \{show(f).replaceAll("\n", " / ")}" }
+  } } }
+  expect("ran \{n}, refused \{refused}, alike \{alike}, differ \{bad}" + log).toEqual("")
+})

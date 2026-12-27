@@ -1,0 +1,80 @@
+// Writes COUNT random programs of nested choices of constants, texts and nulls into DIR, each with what it prints:
+//   VL_CORE=new vl run choices.vl -- FIRST COUNT DIR
+// check with: choices.sh DIR W.wasm
+import { programArgs } from "std:args"
+import { writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+let state = 1
+function roll(n: i32): i32 {
+  state = (state * 1103 + 12345) % 1000003
+  return (state / 7) % n
+}
+
+// The text of an expression, and what `show` says of its value.
+type Made = { text: string, says: string }
+
+const NUMS = ["1", "30", "-4", "2.5", "0.5"]
+
+function leaf(nulls: boolean, texts: boolean): Made {
+  const r = roll(8)
+  if nulls && r == 0 { return { text: "null", says: "null" } }
+  if texts && r == 1 { return { text: "\"t\"", says: "st" } }
+  if texts && r == 2 { return { text: "s", says: "stxt" } }
+  const n = roll(5)
+  return { text: NUMS[n], says: (if n < 3 { "i" } else { "f" }) + NUMS[n] }
+}
+
+function choice(deep: i32, nulls: boolean, texts: boolean): Made {
+  if deep == 0 || roll(4) == 0 { return leaf(nulls, texts) }
+  const a = choice(deep - 1, nulls, texts)
+  const b = choice(deep - 1, nulls, texts)
+  const code = if roll(4) == 0 { "n(1)\n " } else { "" }
+  if roll(3) == 0 {
+    const of = roll(3)
+    const c = leaf(nulls, texts)
+    return {
+      text: "match n(\{of}) { 0 => \{a.text}, 1 => \{b.text}, _ => \{c.text} }",
+      says: if of == 0 { a.says } else if of == 1 { b.says } else { c.says },
+    }
+  }
+  const yes = roll(2) == 0
+  return {
+    text: "if k(\{if yes { "true" } else { "false" }}) { \{code}\{a.text} } else { \{b.text} }",
+    says: if yes { a.says } else { b.says },
+  }
+}
+
+const HEAD = "function k(b: boolean): boolean { return b }\nfunction n(x: i32): i32 { return x }\nconst s = \"txt\"\nfunction show(v: i32 | f64 | string | null): string { return if v is null { \"null\" } else { if v is i32 { \"i\\{v}\" } else { if v is f64 { \"f\\{v}\" } else { \"s\" + v } } } }\n"
+
+const given = programArgs()
+const a: string[] = if given is string[] { given } else { [] }
+state = (parseI32(a[0]) ?? 1) + 7
+for i in 0 until (parseI32(a[1]) ?? 1) {
+  let text = HEAD
+  let want = ""
+  for j in 0 until 4 {
+    const nulls = roll(2) == 0
+    const texts = roll(3) > 0
+    const ty = "i32 | f64" + (if texts { " | string" } else { "" }) + (if nulls { " | null" } else { "" })
+    const c = choice(3, nulls, texts)
+    const d = choice(2, nulls, texts)
+    const e = leaf(nulls, texts)
+    const form = roll(4)
+    if form == 0 {
+      text = text + "const v\{j}: (\{ty})[] = [\{c.text}, \{d.text}, \{e.text}]\nfor e in v\{j} { print(show(e)) }\n"
+      want = want + "\{c.says}\n\{d.says}\n\{e.says}\n"
+    } else if form == 1 {
+      text = text + "const v\{j}: { a: \{ty}, b: \{ty} } = { a: \{c.text}, b: \{d.text} }\nprint(show(v\{j}.a))\nprint(show(v\{j}.b))\n"
+      want = want + "\{c.says}\n\{d.says}\n"
+    } else if form == 2 {
+      text = text + "function f\{j}(x: \{ty}): \{ty} { return if k(true) { x } else { \{d.text} } }\nprint(show(f\{j}(\{c.text})))\n"
+      want = want + "\{c.says}\n"
+    } else {
+      text = text + "const v\{j}: \{ty} = \{c.text}\nprint(show(v\{j}))\n"
+      want = want + "\{c.says}\n"
+    }
+  }
+  writeTextFile(a[2] + "/\{i}.vl", text)
+  writeTextFile(a[2] + "/\{i}.want", want)
+}

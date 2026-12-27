@@ -1,0 +1,84 @@
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { toString } from "std:fmt"
+import { compileCore } from "../../compiler/core/program"
+import { Run } from "../../compiler/core/values"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+let seed = 12345
+let base = 1
+const FORK = 5
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return (seed >> 8) % n
+}
+function draw(xs: string[]): string { return xs[pick(xs.length)] }
+const F = ["x): boolean {\n  const y: i64 = x\n  return y > 1\n}", "x): boolean {\n  const y: f32 = x\n  return y > 1\n}", "x): boolean { return true }", "x) {\n  n = x\n  return x\n}", "x) {\n  s(x)\n  return x\n}", "x) {\n  s(5000000000)\n  return n\n}", "x: i32 = r): i32 { return x }", "x, y: i64 = r): i64 { return y }", "x) {\n  const y: Num = x\n  return y\n}", "x: Num): Num { return x / 2 }", "x): i32 { return h(x) }", "x) {\n  const z: Num = 1\n  if x > 2 { return z }\n  return h(x)\n}", "x) { return x }", "x) { return x + 1 }", "x) { return x + 1.5 }", "x) {\n  if x > 3 { return 1 }\n  return f(x + 1)\n}",
+  "x) { return h(x) }", "x) {\n  const y: i64 = x\n  return y\n}", "x) {\n  const y: i32 = x\n  return 1\n}", "x: i32): i32 { return 2 }", "x: i64): i64 { return x }",
+  "x) {\n  let t = 1\n  t = h(x)\n  return t\n}", "x) {\n  let t = h(x)\n  t = 5000000000\n  return t\n}", "x) { return n }"]
+const G = ["x) {\n  n = 3\n  return x\n}", "x) {\n  if x > 1 { return true }\n  return false\n}", "x: i32, y: i64 = k): i64 { return y }", "x) {\n  const y: string = x\n  return y\n}", "x) { return x }", "x) {\n  if x > 9 { return 0 }\n  return f(x + 1)\n}", "x) { return k }", "x) { return n }", "x) { return 5000000000 }", "x: f64): f64 { return x }", "x) {\n  const y: i32 = x\n  return y\n}"]
+const N = ["let n = 1", "let n: i64 = 1", "let n = 1.5", "const n = 5", "let n = 1\nn = 5000000000", "let n: i32 = 4"]
+const K = ["const k = 1", "const k = 0x1", "const k = 2.5", "const k: i64 = 7", "const k = 5000000000", "let k = 3", "const k = n"]
+const LEAF = ["x", "1", "0", "true", "x + 1", "5000000000", "2.5", "f(x)", "f(3)", "n"]
+const STEP = ["f(3)", "f(x)", "h2(f(3))", "const y: i32 = f(x)", "const y: i64 = x", "const y: i32 = CALL", "CALL", "let t = 1\n  t = CALL", "let t = 1\n  t = x", "const y: i64 = CALL", "if x > 5 { return CALL }"]
+const LAST = ["CALL", "CALL", "CALL", "x", "CALL + 1", "f(CALL)", "5000000000 + CALL", "h2(CALL)"]
+function callIn(s: string): string {
+  const parts = s.split("CALL")
+  let out = parts[0]
+  for i in 1 until parts.length { out = out + draw(["g", "p", "l"]) + "(" + draw(["x", "x + 1", "3", "f(x)", "x + 9"]) + ")" + parts[i] }
+  return out
+}
+function ring(): string {
+  let s = draw(["x", "x", "x", "x: i32", "x: i64"]) + ") {\n  if x > 9 { return " + draw(LEAF) + " }\n"
+  for i in 0 until pick(3) { s = s + "  " + callIn(draw(STEP)) + "\n" }
+  return s + "  return " + callIn(draw(LAST)) + "\n}"
+}
+const BM = ["let m = f(1)", "const m = k", "let m = n", "let m = k", "let m = 1\nm = f(7)", "const m = k + 1"]
+const BT = ["", "\nprint(g(1))", "\nprint(g(m))", "\nprint(m)", "\nprint(f(3))"]
+const C = ["print(p(3))\nprint(g(1))", "print(l(3))\nprint(p(1))", "print(g(5000000000))\nprint(l(2))", "const c1: i64 = l(3)\nprint(p(2))", "let v: Num = 3\nprint(v)", "function q(y: i64) { return f(y) }\nprint(q(1))", "function q(x: i32) { print(f(x)) }\nq(1)", "function q(x: i32) { print(f(x)) }\nq(1)\nq(2)", "print(f())", "function q(x: Num) {\n  if x > 1 { return x }\n  return g(2)\n}\nprint(q(1))", "print(g(2))", "print(f(3))", "print(g(m))", "print(f(5000000000))", "print(g(1) + f(1))", "function q(x) { return g(x) }\nprint(q(4))", "function q(x) { return f(g(x)) }", "print(m)", "function q(x) {\n  let z = 1\n  z = g(x)\n  return z\n}\nprint(q(1))"]
+function aText(): string { return "export type Num = " + draw(["i32", "i32", "i64", "f64"]) + "\nexport " + draw(N) + "\nfunction s(x) { n = x }\n" + draw(["const r = big()", "const r = 7", "let r = 7"]) + "\nfunction big(): " + draw(["i32 { return 7 }", "i64 { return 7 }"]) + "\nexport " + draw(K) + "\nexport function f(" + draw(F) + "\nfunction h(" + draw(G) + draw(["", "\nprint(f(1))", "\nprint(h(2))"]) }
+function bText(): string { return "export " + draw(BM) + "\nfunction h2(x) { return x }\nexport function p(" + ring() + "\nexport function l(" + ring() + "\nexport function g(" + ring() + draw(BT) }
+function fuzz(from: i32, runs: i32) {
+  const ua = [use("f", "a"), use("n", "a"), use("k", "a"), use("Num", "a")]
+  const uc = [use("f", "a"), use("g", "b"), use("m", "b"), use("p", "b"), use("l", "b"), use("Num", "a")]
+  let bad = 0
+  let ok = 0
+  let refusedN = 0
+  for run_ in from until from + runs {
+    seed = (base * 7919 + run_ * 104729) & 0x7fffffff
+    forgetTexts()
+    let before: Run | null = null
+    let a: string = aText()
+    let b: string = bText()
+    let c: string = draw(C)
+    let old = ""
+    for step in 0 until 12 {
+      if step > 0 {
+        const w = pick(6) % 5 % 3
+        if w == 0 { a = aText() } else if w == 1 { b = bText() } else { c = draw(C) }
+      }
+      const s = sourcesOf([{ key: "a", src: a, uses: [] }, { key: "b", src: b, uses: ua }, { key: "c", src: c, uses: uc }])
+      const taken = compileCore(s, before, true)
+      const fresh = compileCore(s, null, false)
+      const x = taken.wrong.map((w) => "@" + w.node.toString() + " " + w.text).join("; ")
+      const y = fresh.wrong.map((w) => "@" + w.node.toString() + " " + w.text).join("; ")
+      if fresh.wrong.length > 0 { refusedN += 1 }
+      if x == y && taken.bytes == fresh.bytes { ok += 1 } else {
+        bad += 1
+        if bad <= 8 {
+          print("==== DIFFERENT run " + run_.toString() + " step " + step.toString() + " walked " + taken.run.walked.keys().join(""))
+          print("-- before\n" + old + "\n-- now a\n" + a + "\n-- now b\n" + b + "\n-- now c\n" + c + "\n-- taken: " + x + "\n-- fresh: " + y)
+        }
+        break
+      }
+      old = "a:\n" + a + "\nb:\n" + b + "\nc:\n" + c
+      // Some builds are dropped, and the next is taken from the one before them.
+      if pick(FORK) > 0 { before = taken.run }
+    }
+  }
+  print("ok " + ok.toString() + " refused " + refusedN.toString() + " different " + bad.toString())
+}
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+base = parseI32(argv[0] ?? "1") ?? 1
+fuzz(parseI32(argv[2] ?? "0") ?? 0, parseI32(argv[1] ?? "300") ?? 300)

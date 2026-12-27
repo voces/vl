@@ -1,0 +1,5 @@
+# #14171 at 3980a4dc: OK to merge (Opus 5.6)
+Run on this build and master b6741fb3: 1,500 programs that put records with functions at written unions in ten ways (uni.py; master run only on those that weren't right), 220 values by 11 routes each, of which one route was miswritten and refused everywhere (routes.py), 900 with nothing written (inf.py), 300 of fnr.py. Nothing that master runs is lost or changed; 19 programs of fnr.py are newly right, 4 of them wrong on master. All routes of one value agree. 360 rebuild steps (57 refused) equal a fresh build in answer and bytes; 117 of 120 the same with `-O`, 3 refused.
+Old faults, on master too, for a later part:
+1. 418.vl traps with a failed cast: `type T2 = { g: { f: () => string } }` beside `T0 = { g: { f: () => string, n: i32 }, m: i32 }` and `T1` (as T0 with `(i32) => i32`); `const v = g0({ g: { f: () => "z" } })`, `if v is T2 { v.g.f() }`.
+2. g2.vl: `a is T1` is true and `[a] is T1[]`, `{ p: a } is { p: T1 }` are false where T1 has a function; with an `i32` in its place (g1.vl) all three are true. Today's compiler refuses both programs.

@@ -1,0 +1,1178 @@
+// Types a program of chapter 2 by the rules of docs/spec, one copy of a function per set of argument
+// types, and names the statement of every error. No compiler takes part. Where the spec leaves a
+// program open, or this file does not follow the rule, `vague` says so and the program is not used.
+import { includes, some } from "std:array"
+import { join } from "std:str"
+import { Mod, N, mk } from "./ast"
+
+// Typed code. `k`: lit get gset lset conv op cmp and or not neg inv cat ix len cpl low has find ife call
+// tpl cast math; statements set do print ret if while range each break continue. `t` is the value's
+// type, `ty` the operands', `ref` a slot, a global or an instance.
+export type C = { k: string, t: string, ty: string, s: string, n: i64, f: f64, ref: i32, a: C[], b: C[][], at: i32, ix: i32[] }
+export type Inst = {
+  key: string,
+  ret: string,
+  body: C[],
+  slots: i32,
+  done: boolean,
+  globs: i32[],
+  calls: i32[],
+  loud: boolean,
+  to64: string[],
+  tys: string[],
+  open: boolean,
+}
+export type Glob = { mod: i32, name: string, t: string, lit: boolean, init: C[], order: i32, isLet: boolean, node: N }
+export type Err = { mod: string, at: i32, why: string }
+export type Typed = { tops: C[][], slots: i32[], insts: Inst[], globs: Glob[], errs: Err[], vague: string }
+
+// `k`: const (an exact constant, `lit` its tree), var, par, fn, bad (a name whose import failed).
+type Sym = { k: string, name: string, t: string, ref: i32, glob: boolean, mut: boolean, node: N, mod: i32, open: boolean, via: string }
+// `later`: names the block declares further down, which cover all of it.
+type Scope = { names: string[], syms: Sym[], up: Scope | null, later: string[] }
+
+let mods: Mod[] = []
+let tops: Scope[] = []
+let insts: Inst[] = []
+let globs: Glob[] = []
+let errs: Err[] = []
+let vague = ""
+// What earlier passes learned: a function copy's result, and the bindings that are 64 bits wide.
+let known: {[string]: string} = Map()
+let wide: {[string]: boolean} = Map()
+let unsettled = false
+let cur: Inst = blank("")
+let mod = 0
+let line = 0
+let free = false
+
+function blank(key: string): Inst {
+  return { key, ret: "?", body: [], slots: 0, done: false, globs: [], calls: [], loud: false, to64: [], tys: [], open: false }
+}
+function code(k: string, t: string, a: C[]): C {
+  return { k, t, ty: "", s: "", n: 0 as i64, f: 0.0, ref: -1, a, b: [], at: line, ix: [] }
+}
+const BAD = code("lit", "!", [])
+function err(why: string): C {
+  errs.push({ mod: mods[mod].name, at: line, why })
+  return BAD
+}
+function open(why: string): C {
+  if vague == "" { vague = why }
+  return BAD
+}
+function find(sc: Scope, name: string): Sym | null {
+  let s: Scope | null = sc
+  while s != null {
+    let i = s.names.length - 1
+    while i >= 0 {
+      if s.names[i] == name { return s.syms[i] }
+      i = i - 1
+    }
+    if s.later.length > 0 && s.later.some((n) => n == name) { open("a name read above its declaration in a block") }
+    s = s.up
+  }
+  return null
+}
+function here(sc: Scope, name: string): boolean { return sc.names.some((n) => n == name) }
+function sub(up: Scope): Scope { return { names: [], syms: [], up, later: [] } }
+function bind(sc: Scope, y: Sym) {
+  sc.names.push(y.name)
+  sc.syms.push(y)
+}
+
+export function isInt(t: string): boolean { return t == "i32" || t == "i64" }
+export function isNum(t: string): boolean { return isInt(t) || t == "f32" || t == "f64" }
+// The type two numbers meet at (E2.2), "" when they do not.
+export function meet(a: string, b: string): string {
+  if a == b { return a }
+  if (a == "i32" && b == "i64") || (a == "i64" && b == "i32") { return "i64" }
+  if a == "i64" || b == "i64" { return "" }
+  if a == "f64" || b == "f64" { return "f64" }
+  return ""
+}
+export function widens(from: string, to: string): boolean { return from != to && meet(from, to) == to }
+
+// ── exact constants (E9.1, T2.3) ──
+
+type K = { ok: boolean, flt: boolean, n: i64, f: f64, radix: boolean, big: boolean, names: boolean }
+const NOK: K = { ok: false, flt: false, n: 0 as i64, f: 0.0, radix: false, big: false, names: false }
+let fault = ""
+function intK(n: i64): K { return { ok: true, flt: false, n, f: 0.0, radix: false, big: n > 2147483647 || n < -2147483648, names: false } }
+function fltK(f: f64): K { return { ok: true, flt: true, n: 0 as i64, f, radix: false, big: false, names: false } }
+
+function digit(c: i32): i32 { return if c >= 97 { c - 87 } else if c >= 65 { c - 55 } else { c - 48 } }
+function litK(s: string): K {
+  if s.length > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'b' || s[1] == 'o') {
+    const base = if s[1] == 'x' { 16 } else if s[1] == 'b' { 2 } else { 8 }
+    let n: i64 = 0
+    for i in 2 until s.length { n = n * base + digit(s[i]) }
+    const k = intK(n)
+    k.radix = true
+    k.big = n > 4294967295 || n < 0
+    return k
+  }
+  let n: i64 = 0
+  for c in s {
+    if c < '0' || c > '9' { return fltK(floatOf(s)) }
+    n = n * 10 + (c - '0')
+  }
+  return intK(n)
+}
+// The float literals the generator writes, by their text.
+export const FLOATS = [
+  "0.0", "0.5", "1.0", "1.5", "2.0", "2.5", "3.25", "0.1", "0.2", "0.3", "7.75", "100.0", "1e21", "1e-7", "16777217.0", "123456789.125", "4294967296.0",
+  "9007199254740993.0", "1e300", "5e-324", "3.4028234663852886e38", "2147483647.0", "2147483648.0", "300.0", "255.0", "1e40", "0.001", "33.0",
+]
+const FVALS: f64[] = [
+  0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.25, 0.1, 0.2, 0.3, 7.75, 100.0, 1e21, 1e-7, 16777217.0, 123456789.125, 4294967296.0,
+  9007199254740993.0, 1e300, 5e-324, 3.4028234663852886e38, 2147483647.0, 2147483648.0, 300.0, 255.0, 1e40, 0.001, 33.0,
+]
+function floatOf(s: string): f64 {
+  for x, i in FLOATS { if x == s { return FVALS[i] } }
+  open("float literal " + s)
+  return 0.0
+}
+
+
+function isCmp(s: string): boolean { return s == "==" || s == "!=" || s == "<" || s == "<=" || s == ">" || s == ">=" }
+export function longOp(o: string, a: i64, b: i64): i64 {
+  if o == "+" { return a + b }
+  if o == "-" { return a - b }
+  if o == "*" { return a * b }
+  if o == "/" { return if b == -1 { 0 - a } else { a / b } }
+  if o == "%" { return if b == -1 { 0 } else { a % b } }
+  if o == "&" { return a & b }
+  if o == "|" { return a | b }
+  if o == "^" { return a ^ b }
+  if o == "<<" { return a << b }
+  if o == ">>" { return a >> b }
+  return a >>> b
+}
+export function floatOp(o: string, a: f64, b: f64): f64 {
+  if o == "+" { return a + b }
+  if o == "-" { return a - b }
+  if o == "*" { return a * b }
+  if o == "/" { return a / b }
+  if o == "%" { return a % b }
+  return 0.0
+}
+function low32(n: i64): i64 { return n as% i32 }
+
+// Whether `n` is an exact constant, and its value computed exactly (`w` 0) or at 32 or 64 bits.
+// `count`: it stands in a shift's count, which makes no tree a bit pattern.
+function konst(n: N, sc: Scope, w: i32, count: boolean): K {
+  if n.k == "num" {
+    const k = litK(n.s)
+    if count { k.radix = false }
+    if w == 32 && !k.flt { k.n = low32(k.n) }
+    return k
+  }
+  if n.k == "id" {
+    const y = find(sc, n.s)
+    if y == null || y.k != "const" { return NOK }
+    const k = konst(y.node.a[0], tops[y.mod], w, count)
+    k.names = true
+    return k
+  }
+  if n.k == "un" && n.s != "!" {
+    const a = konst(n.a[0], sc, w, count)
+    if !a.ok { return NOK }
+    if a.flt {
+      if n.s == "~" { fault = "~ of a float" }
+      const k = fltK(0.0 - a.f)
+      if a.f == 0.0 { open("constant -0.0") }
+      k.names = a.names
+      k.big = a.big
+      return k
+    }
+    if n.s == "-" && a.n == 0 { open("constant -0") }
+    const r = tied(a, a, if n.s == "~" { ~a.n } else { 0 - a.n }, w)
+    if n.s == "-" && !a.radix && n.a[0].k == "num" { r.big = !fits32(r.n) }
+    return r
+  }
+  if n.k != "bin" || isCmp(n.s) || n.s == "&&" || n.s == "||" { return NOK }
+  const shift = n.s == "<<" || n.s == ">>" || n.s == ">>>"
+  const a = konst(n.a[0], sc, w, count)
+  if !a.ok { return NOK }
+  const b = konst(n.a[1], sc, if shift { 0 } else { w }, count || shift)
+  if !b.ok { return NOK }
+  if a.flt || b.flt {
+    if shift || n.s == "&" || n.s == "|" || n.s == "^" {
+      fault = "integer-only"
+      return a
+    }
+    const k = fltK(floatOp(n.s, if a.flt { a.f } else { a.n as f64 }, if b.flt { b.f } else { b.n as f64 }))
+    k.names = a.names || b.names
+    k.big = true
+    return k
+  }
+  if (n.s == "/" || n.s == "%") && b.n == 0 {
+    fault = "division by zero"
+    return a
+  }
+  if shift {
+    if n.s == ">>>" { open("constant >>>") }
+    if b.n < 0 || b.n > 63 {
+      fault = "shift count"
+      return a
+    }
+    if b.n > 30 { open("constant count past 30") }
+  }
+  let y = b.n as f64
+  if n.s == "<<" {
+    y = 1.0
+    for _i in 0 until (b.n as% i32) { y = y * 2.0 }
+  }
+  const est = floatOp(if n.s == "<<" { "*" } else { n.s }, a.n as f64, y)
+  if w == 0 && (est > 9.2e18 || est < -9.2e18) { open("constant past i64") }
+  return tied(a, b, longOp(n.s, a.n, b.n), w)
+}
+function tied(a: K, b: K, n: i64, w: i32): K {
+  const k = intK(if w == 32 { low32(n) } else { n })
+  k.radix = a.radix || b.radix
+  k.big = a.big || b.big
+  k.names = a.names || b.names
+  return k
+}
+function fits32(n: i64): boolean { return n >= -2147483648 && n <= 2147483647 }
+function long(t: string, n: i64): C {
+  const c = code("lit", t, [])
+  c.n = n
+  return c
+}
+function flt(t: string, f: f64): C {
+  const c = code("lit", t, [])
+  c.f = f
+  return c
+}
+
+// The constant `n` where a `t` is asked for, "" for no type.
+function constAt(n: N, k: K, t: string, sc: Scope): C {
+  const c = constIn(n, k, t, sc)
+  if fault == "" { return c }
+  const why = fault
+  fault = ""
+  return err(why)
+}
+function constIn(n: N, k: K, t: string, sc: Scope): C {
+  if fault != "" {
+    const why = fault
+    fault = ""
+    return err(why)
+  }
+  if t == "" {
+    if k.flt { return flt("f64", k.f) }
+    if k.radix { return if k.big { long("i64", konst(n, sc, 64, false).n) } else { long("i32", konst(n, sc, 32, false).n) } }
+    return long(if fits32(k.n) { "i32" } else { "i64" }, k.n)
+  }
+  if !isNum(t) { return err("constant at " + t) }
+  if t == "f64" || t == "f32" {
+    if k.flt {
+      if t == "f32" && k.big { return open("float tree at f32") }
+      if t == "f32" && (k.f > 3.4e38 || k.f < -3.4e38) { return open("float too large for f32") }
+      return flt(t, if t == "f32" { (k.f as f32) as f64 } else { k.f })
+    }
+    if k.n == -9223372036854775808 || k.n == 9223372036854775807 { return open("i64 edge at a float") }
+    const f = if t == "f32" { (k.n as f32) as f64 } else { k.n as f64 }
+    if f > 9.2e18 || f < -9.2e18 { return open("i64 edge at a float") }
+    return if (f as! i64) == k.n { flt(t, f) } else { err("not exact") }
+  }
+  if k.flt { return err("a float constant at " + t) }
+  if t == "i64" { return long(t, if k.radix { konst(n, sc, 64, false).n } else { k.n }) }
+  if k.radix { return if k.big { err("overflows i32") } else { long(t, konst(n, sc, 32, false).n) } }
+  return if fits32(k.n) { long(t, k.n) } else { err("overflows i32") }
+}
+// The type a constant takes beside a value of type `t`: the type both meet at.
+function beside(k: K, t: string): string {
+  if !isNum(t) { return "" }
+  if k.flt {
+    if t == "f32" && (k.f > 3.4e38 || k.f < -3.4e38) { open("float too large for f32") }
+    return if t == "i32" { "f64" } else if t == "i64" { "" } else { t }
+  }
+  if t == "i32" { return if if k.radix { !k.big } else { fits32(k.n) } { "i32" } else { "i64" } }
+  if t == "f32" && (k.n > 16777216 || k.n < -16777216) { open("whole constant beside f32") }
+  return t
+}
+
+// ── expressions ──
+
+function conv(c: C, t: string): C {
+  if c.t == t || c.t == "!" || c.t == "?" { return c }
+  return code("conv", t, [c])
+}
+function quiet(c: C): boolean { return c.t == "!" || c.t == "?" }
+// `e` where a `t` is asked for.
+function give(e: N, t: string, sc: Scope): C {
+  const k = konst(e, sc, 0, false)
+  if k.ok { return constAt(e, k, t, sc) }
+  if e.k == "ife" {
+    const a = konst(e.a[1], sc, 0, false)
+    const b = konst(e.a[2], sc, 0, false)
+    if a.ok == b.ok {
+      const c = code("ife", t, [test(e.a[0], sc), give(e.a[1], t, sc), give(e.a[2], t, sc)])
+      return c
+    }
+  }
+  if e.k == "id" && t == "i64" {
+    const y = find(sc, e.s)
+    if y != null && y.t == "i32" {
+      if y.open {
+        if y.glob && y.mod != mod { return open("another module widens a let") }
+        wide[(if y.glob { "" } else { cur.key }) + "#\{y.node.u}"] = true
+        unsettled = true
+      } else if y.via != "" && !cur.to64.includes(y.via) { cur.to64.push(y.via) }
+    }
+  }
+  free = t == "i64"
+  const c = infer(e, sc)
+  free = false
+  if quiet(c) || c.t == t { return c }
+  if widens(c.t, t) {
+    if isInt(c.t) && bendy(e, sc) { return open("a literal operand that widens") }
+    return conv(c, t)
+  }
+  if t == "i32" && c.t == "i64" && e.k == "id" {
+    const y = find(sc, e.s)
+    if y != null && y.open { return open("a let wanted at both widths") }
+  }
+  return err("expected " + t + ", got " + c.t)
+}
+function test(e: N, sc: Scope): C { return give(e, "boolean", sc) }
+
+function infer(e: N, sc: Scope): C {
+  const loose = free
+  free = false
+  const k = konst(e, sc, 0, false)
+  if k.ok { return constAt(e, k, "", sc) }
+  fault = ""
+  if e.k == "str" {
+    const c = code("lit", "string", [])
+    c.s = e.s
+    return c
+  }
+  if e.k == "bool" {
+    const c = code("lit", "boolean", [])
+    c.n = if e.s == "true" { 1 } else { 0 }
+    return c
+  }
+  if e.k == "id" { return name(e, sc) }
+  if e.k == "bin" { return binary(e, sc) }
+  if e.k == "un" {
+    const a = infer(e.a[0], sc)
+    if quiet(a) { return a }
+    if e.s == "!" { return if a.t == "boolean" { code("not", "boolean", [a]) } else { err("! of " + a.t) } }
+    if e.s == "~" && !isInt(a.t) { return err("~ of " + a.t) }
+    if !isNum(a.t) { return err("- of " + a.t) }
+    return code(if e.s == "~" { "inv" } else { "neg" }, a.t, [a])
+  }
+  if e.k == "cast" { return cast(e, sc) }
+  if e.k == "len" {
+    const a = infer(e.a[0], sc)
+    return if quiet(a) { a } else if a.t == "string" { code("len", "i32", [a]) } else { err("length of " + a.t) }
+  }
+  if e.k == "ix" {
+    const a = infer(e.a[0], sc)
+    const i = give(e.a[1], "i32", sc)
+    return if quiet(a) { a } else if a.t == "string" { code("ix", "i32", [a, i]) } else { err("index of " + a.t) }
+  }
+  if e.k == "tpl" {
+    const out: C[] = []
+    for x in e.a {
+      free = true
+      const c = infer(x, sc)
+      free = false
+      if c.t == "void" { return err("void in a template") }
+      out.push(c)
+    }
+    return code("tpl", "string", out)
+  }
+  if e.k == "ife" { return either(e, sc) }
+  if e.k == "meth" { return method(e, sc, loose) }
+  if e.k == "call" {
+    const y = find(sc, e.s)
+    if y == null { return err("undeclared " + e.s) }
+    if y.k == "bad" { return BAD }
+    return if y.k == "fn" { callFn(y, e, sc, loose) } else { err(e.s + " is not a function") }
+  }
+  return open("expression " + e.k)
+}
+
+function name(e: N, sc: Scope): C {
+  const y = find(sc, e.s)
+  if y == null { return err("undeclared " + e.s) }
+  if y.k == "bad" { return BAD }
+  if y.k == "fn" { return open("a function as a value") }
+  const c = code(if y.glob { "gget" } else { "get" }, y.t, [])
+  c.ref = y.ref
+  if y.glob { touch(y) }
+  return c
+}
+function touch(y: Sym) {
+  if !cur.globs.includes(y.ref) { cur.globs.push(y.ref) }
+  if y.t == "?" { unsettled = true }
+}
+
+function either(e: N, sc: Scope): C {
+  const c = test(e.a[0], sc)
+  const a = konst(e.a[1], sc, 0, false)
+  const b = konst(e.a[2], sc, 0, false)
+  let x = BAD
+  let y = BAD
+  if a.ok && b.ok {
+    x = constAt(e.a[1], a, "", sc)
+    y = constAt(e.a[2], b, "", sc)
+    if x.t != y.t { return open("constant arms of two types") }
+  } else if a.ok || b.ok {
+    const typed = infer(if a.ok { e.a[2] } else { e.a[1] }, sc)
+    if quiet(typed) { return typed }
+    const t = beside(if a.ok { a } else { b }, typed.t)
+    if t == "" { return open("arms that join in a union") }
+    const other = if a.ok { constAt(e.a[1], a, t, sc) } else { constAt(e.a[2], b, t, sc) }
+    x = if a.ok { other } else { conv(typed, t) }
+    y = if a.ok { conv(typed, t) } else { other }
+  } else {
+    x = infer(e.a[1], sc)
+    y = infer(e.a[2], sc)
+    if quiet(x) { return x }
+    if quiet(y) { return y }
+    if x.t != y.t { return open("arms that join in a union") }
+  }
+  return code("ife", x.t, [c, x, y])
+}
+function constArms(e: N, sc: Scope): boolean {
+  return e.k == "ife" && constArm(e.a[1], sc) && constArm(e.a[2], sc)
+}
+function constArm(e: N, sc: Scope): boolean { return constArms(e, sc) || konst(e, sc, 0, false).ok }
+// Whether `c` is a sum that an `f32` was widened for: a float `let` it is stored in may be one too.
+function choosy(e: N, sc: Scope): boolean {
+  if e.k == "ife" && constArms(e, sc) { return true }
+  return (e.k == "bin" || e.k == "un") && e.a.some((x) => choosy(x, sc))
+}
+function from32(c: C): boolean {
+  if c.k == "conv" && c.a[0].t == "f32" { return true }
+  return (c.k == "op" || c.k == "neg" || c.k == "ife") && c.a.some((x) => from32(x))
+}
+
+function binary(e: N, sc: Scope): C {
+  const o = e.s
+  if o == "&&" || o == "||" { return code(if o == "&&" { "and" } else { "or" }, "boolean", [test(e.a[0], sc), test(e.a[1], sc)]) }
+  if constArms(e.a[0], sc) || constArms(e.a[1], sc) { return open("a choice of constants as an operand") }
+  const j = konst(e.a[0], sc, 0, false)
+  const k = konst(e.a[1], sc, 0, false)
+  if fault != "" {
+    const why = fault
+    fault = ""
+    return err(why)
+  }
+  let a = BAD
+  let b = BAD
+  if o == "<<" || o == ">>" || o == ">>>" {
+    a = infer(e.a[0], sc)
+    b = infer(e.a[1], sc)
+    if quiet(a) { return a }
+    if quiet(b) { return b }
+    if !isInt(a.t) || !isInt(b.t) { return err("integer-only") }
+    if j.ok && b.t == "i64" && !k.ok { return open("a constant shifted by an i64") }
+    if k.ok && (k.n < 0 || k.n > (if a.t == "i32" { 31 } else { 63 })) { return err("shift count") }
+    return op2("op", a.t, a.t, o, a, conv(b, "i64"))
+  }
+  if j.ok && k.ok { return open("constants compared") }
+  if isCmp(o) && fixed(e.a[0], sc, 9) && fixed(e.a[1], sc, 9) { return open("constants compared") }
+  if j.ok || k.ok {
+    const typed = infer(if j.ok { e.a[1] } else { e.a[0] }, sc)
+    if quiet(typed) { return typed }
+    const c = if j.ok { j } else { k }
+    if !isNum(typed.t) { return err(o + " of " + typed.t + " and a number") }
+    const t = beside(c, typed.t)
+    if t == "" { return err(o + " of " + typed.t + " and a float constant") }
+    if (o == "==" || o == "!=") && t != typed.t { return open("== with a constant of another type") }
+    const lit = constAt(if j.ok { e.a[0] } else { e.a[1] }, c, t, sc)
+    if quiet(lit) { return lit }
+    if typed.t != t && isInt(typed.t) && bendy(if j.ok { e.a[1] } else { e.a[0] }, sc) { return open("a literal operand that widens") }
+    a = if j.ok { lit } else { conv(typed, t) }
+    b = if j.ok { conv(typed, t) } else { lit }
+    if k.ok && !k.flt && k.n == 0 && isInt(t) && (o == "/" || o == "%") { return err("division by zero") }
+  } else {
+    a = infer(e.a[0], sc)
+    b = infer(e.a[1], sc)
+    if quiet(a) { return a }
+    if quiet(b) { return b }
+  }
+  if a.t == "void" || b.t == "void" { return err("void operand") }
+  if o == "==" || o == "!=" { return if a.t == b.t { op2("cmp", "boolean", a.t, o, a, b) } else { err("== of " + a.t + " and " + b.t) } }
+  if a.t == "string" && b.t == "string" {
+    if isCmp(o) { return op2("cmp", "boolean", "string", o, a, b) }
+    return if o == "+" { op2("cat", "string", "string", o, a, b) } else { err(o + " of strings") }
+  }
+  if !isNum(a.t) || !isNum(b.t) { return err(o + " of " + a.t + " and " + b.t) }
+  const t = meet(a.t, b.t)
+  if t == "" { return err(o + " mixes " + a.t + " and " + b.t) }
+  if (a.t != t && isInt(a.t) && bendy(e.a[0], sc)) || (b.t != t && isInt(b.t) && bendy(e.a[1], sc)) { return open("a literal operand that widens") }
+  if isCmp(o) { return op2("cmp", "boolean", t, o, conv(a, t), conv(b, t)) }
+  if !isInt(t) && (o == "&" || o == "|" || o == "^") { return err("integer-only") }
+  return op2("op", t, t, o, conv(a, t), conv(b, t))
+}
+// Whether `e` is a string or a boolean whose type holds that one value.
+function fixed(e: N, sc: Scope, left: i32): boolean {
+  if left == 0 { return false }
+  if e.k == "str" || e.k == "bool" || (e.k == "tpl" && !e.a.some((x) => x.k != "str")) { return true }
+  if e.k != "id" { return false }
+  const y = find(sc, e.s)
+  return y != null && y.k == "var" && !y.mut && y.node.k == "const" && y.node.t == "" && y.node.a.length > 0 && fixed(y.node.a[0], sc, left - 1)
+}
+function op2(k: string, t: string, ty: string, s: string, a: C, b: C): C {
+  const c = code(k, t, [a, b])
+  c.ty = ty
+  c.s = s
+  return c
+}
+
+// Whether `e` holds a literal whose width a cast around it may choose.
+function bendy(e: N, sc: Scope): boolean {
+  if e.k == "num" { return litK(e.s).radix }
+  if e.k == "bin" && (e.s == "<<" || e.s == ">>" || e.s == ">>>") && konst(e.a[0], sc, 0, false).ok { return true }
+  if e.k == "ife" && constArms(e, sc) { return true }
+  return (e.k == "bin" || e.k == "un" || e.k == "ife") && e.a.some((x) => bendy(x, sc))
+}
+function cast(e: N, sc: Scope): C {
+  if bendy(e.a[0], sc) { return open("cast of a constant") }
+  const a = infer(e.a[0], sc)
+  if quiet(a) { return a }
+  const to = if e.t == "u8" { "i32" } else { e.t }
+  if a.t == "string" || a.t == "void" { return err("cast of " + a.t) }
+  if konst(e.a[0], sc, 0, false).ok { return open("cast of a constant") }
+  if a.t == "boolean" && (e.s != "as" || e.t == "u8") { return open("cast of a boolean") }
+  if e.s == "as%" && !(isInt(a.t) && isInt(to)) { return err("as% of a float") }
+  if e.s == "as" && e.t != "f32" && e.t != "f64" && a.t != "boolean" && !(e.t == "i64" && a.t == "i32") && a.t != e.t {
+    return err("as that can fail")
+  }
+  const c = code("cast", to, [a])
+  c.s = e.s
+  c.ty = e.t
+  return c
+}
+
+const MATH1 = ["abs", "sqrt", "floor", "ceil", "trunc", "nearest"]
+function method(e: N, sc: Scope, loose: boolean): C {
+  if e.a.length == 0 { return open("a method of nothing") }
+  const y = find(sc, e.s)
+  if y != null && y.k == "bad" { return BAD }
+  if y != null && y.k == "fn" && y.node.ps.length > 0 && y.node.ps[0] == "self" { return callFn(y, e, sc, loose) }
+  const a = infer(e.a[0], sc)
+  if quiet(a) { return a }
+  if konst(e.a[0], sc, 0, false).ok { return open("method of a constant") }
+  const s = e.s
+  if a.t == "string" {
+    if s == "slice" {
+      if e.a.length != 3 { return err("slice takes two arguments") }
+      return code("cut", "string", [a, give(e.a[1], "i32", sc), give(e.a[2], "i32", sc)])
+    }
+    if s == "indexOf" || s == "includes" {
+      if e.a.length != 2 { return err(s + " takes one argument") }
+      return code(if s == "indexOf" { "find" } else { "has" }, if s == "indexOf" { "i32" } else { "boolean" }, [a, give(e.a[1], "string", sc)])
+    }
+    if s == "cpLen" { return code("cpl", "i32", [a]) }
+    if s == "charCodeAt" && e.a.length == 2 { return code("ix", "i32", [a, give(e.a[1], "i32", sc)]) }
+    return err("no method " + s)
+  }
+  if isNum(a.t) && MATH1.includes(s) {
+    if isInt(a.t) && s != "abs" { return open(s + " of an integer") }
+    const c = code("math", a.t, [a])
+    c.s = s
+    return c
+  }
+  if isNum(a.t) && (s == "min" || s == "max") {
+    if e.a.length != 2 { return err(s + " takes one argument") }
+    const b = infer(e.a[1], sc)
+    if quiet(b) { return b }
+    if b.t != a.t || konst(e.a[1], sc, 0, false).ok { return open(s + " of two types") }
+    const c = code("math", a.t, [a, b])
+    c.s = s
+    c.ty = a.t
+    return c
+  }
+  return err("no method " + s)
+}
+
+function callFn(y: Sym, e: N, sc: Scope, loose: boolean): C {
+  const f = y.node
+  if e.k == "meth" && (e.a.length == 0 || f.pt.length == 0) { return open("a method of nothing") }
+  if e.k == "meth" && f.pt[0] != "" && konst(e.a[0], sc, 0, false).ok && infer(e.a[0], sc).t != f.pt[0] {
+    return open("a constant receiver of another type")
+  }
+  const at: i32[] = []
+  let straight = true
+  for p, i in e.ps {
+    let to = i
+    if p != "" {
+      to = -1
+      for q, j in f.ps { if q == p { to = j } }
+      if to < 0 { return err("no parameter " + p) }
+      if to != i { straight = false }
+    } else if !straight { return err("a positional argument after named ones") }
+    if to >= f.ps.length { return err("wrong number of arguments") }
+    if at.includes(to) { return err("argument given twice") }
+    at.push(to)
+  }
+  const tys = [...f.pt]
+  const vals: C[] = []
+  const maybe: i32[] = []
+  for x, i in e.a {
+    const p = at[i]
+    if f.pt[p] != "" {
+      vals.push(give(x, f.pt[p], sc))
+    } else {
+      const k = konst(x, sc, 0, false)
+      const c = infer(x, sc)
+      if c.t == "void" { return err("void argument") }
+      if k.ok && !k.names && c.t == "i32" { maybe.push(i) }
+      vals.push(c)
+      tys[p] = c.t
+    }
+  }
+  for d, i in f.a {
+    if at.includes(i) { continue }
+    if d.k == "none" { return err("wrong number of arguments") }
+    at.push(i)
+    const was = mod
+    mod = y.mod
+    vals.push(give(d, f.pt[i], tops[y.mod]))
+    mod = was
+  }
+  for v in vals { if quiet(v) { return v } }
+  let g = instance(y, tys)
+  const up: i32[] = []
+  for i in maybe { if insts[g].to64.includes(f.ps[at[i]]) { up.push(i) } }
+  if up.length > 0 {
+    const n = errs.length
+    for i in up { tys[at[i]] = "i64" }
+    g = instance(y, tys)
+    if errs.length > n || !loose { return open("a literal argument's width") }
+    for i in up { vals[i] = give(e.a[i], "i64", sc) }
+  }
+  const r = insts[g]
+  if r.loud && f.pt.some((t) => t == "") { errs.push({ mod: mods[mod].name, at: line, why: "in the copy this call makes" }) }
+  cur.calls.push(g)
+  const c = code("call", r.ret, vals)
+  c.ref = g
+  c.ix = at
+  if r.ret == "?" { unsettled = true }
+  return c
+}
+
+// The copy of `y` for these argument types.
+function instance(y: Sym, tys: string[]): i32 {
+  const key = "\{mods[y.mod].name}.\{y.node.s}(\{join(tys, ",")})"
+  for x, i in insts { if x.key == key { return i } }
+  const me = blank(key)
+  me.open = y.node.t == ""
+  me.ret = if y.node.t != "" { y.node.t } else { known[key] ?? "?" }
+  insts.push(me)
+  const g = insts.length - 1
+  const was = cur
+  const wasMod = mod
+  const wasLine = line
+  const before = errs.length
+  cur = me
+  mod = y.mod
+  line = y.node.at
+  const sc = sub(tops[y.mod])
+  for p, i in y.node.ps {
+    if here(sc, p) { err("two parameters " + p) }
+    const hole = y.node.pt[i] == ""
+    bind(sc, { k: "par", name: p, t: tys[i], ref: i, glob: false, mut: true, node: y.node, mod, open: false, via: if hole { p } else { "" } })
+  }
+  for d, i in y.node.a {
+    if d.k == "id" && y.node.ps.includes(d.s) { open("a default named as a parameter") }
+    if d.k != "none" { give(d, y.node.pt[i], tops[y.mod]) }
+  }
+  me.slots = y.node.ps.length
+  me.body = stmts(y.node.b[0], sc)
+  line = y.node.at
+  if y.node.t == "" { settle(me, y.node) } else if y.node.t != "void" && !ends(y.node.b[0]) {
+    err("not every path returns")
+    // Also said of the last statement, where `return` is missing.
+    const b = y.node.b[0]
+    for x in b { if x.k != "note" && x.k != "blank" { line = x.at } }
+    if line != y.node.at { err("not every path returns") }
+    line = y.node.at
+  }
+  me.done = true
+  me.loud = errs.length > before
+  cur = was
+  mod = wasMod
+  line = wasLine
+  return g
+}
+// The result of a function that writes none: what its returns join to.
+function settle(me: Inst, f: N) {
+  let t = ""
+  let lits = ""
+  let seen = false
+  for r in me.tys {
+    if r == "?" {
+      seen = true
+    } else if r[0] == '#' {
+      const u = r.slice(1, r.length)
+      if lits == "" || (isInt(lits) && u == "i64") { lits = u }
+      else if lits != u && !(lits == "i64" && u == "i32") { open("returns of two kinds") }
+    } else if t == "" { t = r } else if t != r { open("returns of two types") }
+  }
+  if t != "" && lits != "" {
+    if !isNum(t) || (isInt(t) && !isInt(lits)) || (t == "i32" && lits == "i64") || (t == "f32" && lits != "f64") { open("returns of two kinds") }
+  }
+  if t == "" { t = lits }
+  if t == "" { t = if seen { "?" } else { "void" } }
+  if t != "void" && t != "?" && !ends(f.b[0]) { open("a path without a result") }
+  if t != me.ret {
+    known[me.key] = t
+    unsettled = true
+  }
+}
+function ends(b: N[]): boolean {
+  for s in b {
+    if s.k == "ret" { return true }
+    if s.k == "if" && s.b.length > 1 && ends(s.b[0]) && ends(s.b[1]) { return true }
+  }
+  return false
+}
+
+// ── statements ──
+
+let loops = 0
+function stmts(b: N[], sc: Scope): C[] {
+  const out: C[] = []
+  for s in b { if s.k == "const" || s.k == "let" { sc.later.push(s.s) } }
+  for s in b {
+    line = s.at
+    const c = stmt(s, sc)
+    if c != null { out.push(c) }
+  }
+  return out
+}
+function inner(b: N[], sc: Scope): C[] { return stmts(b, sub(sc)) }
+function set(y: Sym, v: C): C {
+  const c = code(if y.glob { "gset" } else { "set" }, y.t, [v])
+  c.ref = y.ref
+  if y.glob { touch(y) }
+  return c
+}
+function stmt(s: N, sc: Scope): C | null {
+  const k = s.k
+  if k == "note" || k == "blank" || k == "fn" { return null }
+  if k == "const" || k == "let" {
+    if here(sc, s.s) {
+      err("redeclared " + s.s)
+      return null
+    }
+    return declare(s, sc, cur.slots, false)
+  }
+  if k == "set" || k == "inc" {
+    const y = find(sc, s.a[0].s)
+    if y == null { return err("undeclared " + s.a[0].s) }
+    if y.k == "bad" { return null }
+    if !y.mut { return err("cannot assign " + y.name) }
+    if k == "inc" {
+      if !isInt(y.t) { return if y.t == "?" { null } else { open("++ of " + y.t) } }
+      return set(y, op2("op", y.t, y.t, if s.s == "++" { "+" } else { "-" }, name(s.a[0], sc), long(y.t, 1)))
+    }
+    const e = if s.s == "" { s.a[1] } else { mk("bin", s.s, "", [s.a[0], s.a[1]]) }
+    if y.open {
+      // A literal's binding widens to what is stored in it (T2.5).
+      const c = infer(e, sc)
+      if quiet(c) { return null }
+      if y.t == "i32" && c.t == "i64" {
+        if y.glob && y.mod != mod { return open("another module widens a let") }
+        wide[(if y.glob { "" } else { cur.key }) + "#\{y.node.u}"] = true
+        unsettled = true
+        return null
+      }
+      if y.t == "f64" && (c.t == "f32" || from32(c)) { return open("a float let that an f32 is stored in") }
+    }
+    return set(y, give(e, y.t, sc))
+  }
+  if k == "print" {
+    free = true
+    const c = infer(s.a[0], sc)
+    free = false
+    return if c.t == "void" { err("print of nothing") } else { code("print", "", [c]) }
+  }
+  if k == "do" {
+    if s.a[0].k != "call" && s.a[0].k != "meth" { return open("a statement without effect") }
+    free = true
+    const c = infer(s.a[0], sc)
+    free = false
+    return code("do", "", [c])
+  }
+  if k == "ret" {
+    if cur.key == "" { return err("return outside a function") }
+    const want = cur.ret
+    if s.a.length == 0 { return if want == "void" || want == "?" { code("ret", "void", []) } else if want == "!" || cur.open { open("a bare return where the result is not written") } else { err("return without a value") } }
+    if want == "void" && cur.tys.length == 0 && known[cur.key] == null { return err("return of a value") }
+    if known[cur.key] == null && want != "?" { return code("ret", want, [give(s.a[0], want, sc)]) }
+    const j = konst(s.a[0], sc, 0, false)
+    const c = infer(s.a[0], sc)
+    if c.t == "!" { return null }
+    if c.t == "void" { return open("return of a void call") }
+    cur.tys.push(if j.ok { "#" + c.t } else { c.t })
+    if want == "?" || c.t == "?" { return null }
+    const n = errs.length
+    const v = if j.ok { constAt(s.a[0], j, want, sc) } else { conv(c, want) }
+    if errs.length > n { return open("a constant that the function's other results do not take") }
+    return code("ret", want, [v])
+  }
+  if k == "break" || k == "continue" { return if loops == 0 { err(k + " outside a loop") } else { code(k, "", []) } }
+  if k == "if" {
+    const c = code("if", "", [test(s.a[0], sc)])
+    for b in s.b { c.b.push(inner(b, sc)) }
+    return c
+  }
+  if k == "while" {
+    const c = code("while", "", [test(s.a[0], sc)])
+    loops = loops + 1
+    c.b.push(inner(s.b[0], sc))
+    loops = loops - 1
+    return c
+  }
+  if k == "range" || k == "each" {
+    const as: C[] = []
+    if k == "each" {
+      as.push(give(s.a[0], "string", sc))
+    } else {
+      for x in s.a { as.push(give(x, "i32", sc)) }
+      const ks = s.a.map((x) => konst(x, sc, 0, false))
+      if ks.length > 2 && ks[2].ok && ks[2].n == 0 { return err("step of 0") }
+      if ks[0].ok && ks[1].ok && (ks.length < 3 || ks[2].ok) {
+        const down = ks.length > 2 && ks[2].n < 0
+        if if down { ks[0].n < ks[1].n } else { ks[0].n > ks[1].n } { return err("a range that never runs") }
+      }
+    }
+    const c = code(k, "", as)
+    c.s = s.t
+    c.ref = cur.slots
+    const own = sub(sc)
+    bind(own, { k: "var", name: s.s, t: "i32", ref: cur.slots, glob: false, mut: k == "range", node: s, mod, open: false, via: "" })
+    cur.slots = cur.slots + 1
+    loops = loops + 1
+    c.b.push(inner(s.b[0], own))
+    loops = loops - 1
+    return c
+  }
+  return open("statement " + k)
+}
+
+// Binds a `const` or `let` in slot or global `ref`.
+function declare(s: N, sc: Scope, ref: i32, glob: boolean): C | null {
+  const isLet = s.k == "let"
+  let lit = false
+  let t = s.t
+  let v = BAD
+  let via = ""
+  if s.a.length > 0 {
+    const k = konst(s.a[0], sc, 0, false)
+    if t != "" {
+      v = give(s.a[0], t, sc)
+    } else {
+      if !k.ok && (isLet || s.a[0].k != "ife") && choosy(s.a[0], sc) { open("a let of a choice of constants") }
+      v = infer(s.a[0], sc)
+      t = v.t
+      if t == "void" { return err("a binding of nothing") }
+      if k.ok && !isLet {
+        lit = true
+      } else if k.ok && t == "i32" {
+        const w = wide[(if glob { "" } else { cur.key }) + "#\{s.u}"] ?? false
+        if w {
+          v = constAt(s.a[0], k, "i64", sc)
+          t = "i64"
+        }
+      }
+      if s.a[0].k == "id" {
+        const y = find(sc, s.a[0].s)
+        if y != null { via = y.via }
+      }
+    }
+  }
+  const y: Sym = {
+    k: if lit { "const" } else { "var" },
+    name: s.s,
+    t,
+    ref,
+    glob,
+    mut: isLet,
+    node: s,
+    mod,
+    open: isLet && s.t == "" && s.a.length > 0 && konst(s.a[0], sc, 0, false).ok,
+    via,
+  }
+  if lit && !glob { y.node = frozen(s, sc) }
+  bind(sc, y)
+  if !glob { cur.slots = cur.slots + 1 }
+  if lit || s.a.length == 0 { return null }
+  return set(y, v)
+}
+// A local constant's tree with the names in it replaced, so that it reads the same in any scope.
+function frozen(s: N, sc: Scope): N { return mk("const", s.s, "", [plain(s.a[0], sc)]) }
+function plain(e: N, sc: Scope): N {
+  if e.k == "id" {
+    const y = find(sc, e.s)
+    if y != null && y.k == "const" { return plain(y.node.a[0], if y.glob { tops[y.mod] } else { sc }) }
+  }
+  return mk(e.k, e.s, e.t, e.a.map((x) => plain(x, sc)))
+}
+
+// ── programs ──
+
+// The order modules run in (M6.1): the last module is the entry.
+export function order(ms: Mod[]): i32[] {
+  const out: i32[] = []
+  visit(ms, ms.length - 1, out)
+  return out
+}
+function visit(ms: Mod[], i: i32, out: i32[]) {
+  for p in ms[i].imps {
+    for m, j in ms { if m.name == p.from && !out.includes(j) && j < i { visit(ms, j, out) } }
+  }
+  if !out.includes(i) { out.push(i) }
+}
+
+// Exported functions that write no types and that nothing calls, which a finished program may not
+// hold; while one is being drawn they are let through.
+export let lonely: N[] = []
+export let strict = false
+export function typed(ms: Mod[]): Typed {
+  mods = ms
+  known = Map()
+  wide = Map()
+  vague = ""
+  let out: Typed = { tops: [], slots: [], insts: [], globs: [], errs: [], vague: "" }
+  let turn = 0
+  while turn < 9 {
+    unsettled = false
+    out = pass(order(ms))
+    if vague != "" || !unsettled { break }
+    turn = turn + 1
+  }
+  if unsettled && vague == "" && errs.length == 0 { vague = "types that do not settle" }
+  out.vague = vague
+  return out
+}
+// Types learned on the last pass for globals read above their declaration.
+function globT(s: N): string { return if s.t != "" { s.t } else { known["g\{s.u}"] ?? "?" } }
+
+function pass(run: i32[]): Typed {
+  insts = []
+  globs = []
+  errs = []
+  fault = ""
+  lonely = []
+  tops = mods.map((_m) => sub0())
+  const codes: C[][] = mods.map((_m): C[] => [])
+  const slots: i32[] = mods.map((_m) => 0)
+  for m in run {
+    mod = m
+    const sc = tops[m]
+    for p in mods[m].imps {
+      line = p.at
+      if p.name == "" { continue }
+      let y: Sym | null = null
+      for o, j in mods { if o.name == p.from && j < m { y = exported(j, p.name) } }
+      if here(sc, p.local) { err("redeclared " + p.local) }
+      if y == null {
+        err("no export " + p.name)
+        bind(sc, { k: "bad", name: p.local, t: "!", ref: 0, glob: true, mut: false, node: mk("none", "", "", []), mod: m, open: false, via: "" })
+      } else {
+        bind(sc, { k: y.k, name: p.local, t: y.t, ref: y.ref, glob: y.glob, mut: y.mut, node: y.node, mod: y.mod, open: y.open, via: "" })
+      }
+    }
+    // Every top-level name is visible in the whole module.
+    for s, i in mods[m].body {
+      if s.k != "fn" && s.k != "const" && s.k != "let" { continue }
+      line = s.at
+      if here(sc, s.s) {
+        err("redeclared " + s.s)
+        continue
+      }
+      if s.k == "fn" {
+        bind(sc, { k: "fn", name: s.s, t: "", ref: 0, glob: true, mut: false, node: s, mod: m, open: false, via: "" })
+        continue
+      }
+      let at = i
+      if s.a.length == 0 {
+        at = 1000000
+        for x, j in mods[m].body { if at == 1000000 && x.k == "set" && x.s == "" && x.a[0].s == s.s { at = j } }
+      }
+      const lit = s.k == "const" && s.t == "" && treeOf(s.a[0], sc, mods[m].body, 9)
+      globs.push({ mod: m, name: s.s, t: globT(s), lit, init: [], order: at, isLet: s.k == "let", node: s })
+      bind(
+        sc,
+        {
+          k: if lit { "const" } else { "var" },
+          name: s.s,
+          t: globT(s),
+          ref: globs.length - 1,
+          glob: true,
+          mut: s.k == "let",
+          node: s,
+          mod: m,
+          open: s.k == "let" && s.t == "" && s.a.length > 0 && konst(s.a[0], sc, 0, false).ok,
+          via: "",
+        },
+      )
+    }
+    const me = blank("")
+    cur = me
+    const calls: i32[][] = []
+    const reads: i32[][] = []
+    const lines: i32[] = []
+    for s, i in mods[m].body {
+      line = s.at
+      me.calls = []
+      me.globs = []
+      let c: C | null = null
+      if s.k == "const" || s.k == "let" { c = global(s, sc) } else { c = stmt(s, sc) }
+      if c != null {
+        if s.k == "const" || (s.k == "let" && s.a.length > 0) {
+          for g in globs { if g.node === s { g.init = [c] } }
+        }
+        codes[m].push(c)
+      }
+      calls.push(me.calls)
+      reads.push(me.globs)
+      lines.push(s.at)
+    }
+    slots[m] = me.slots
+    for cs, i in calls { early(m, i, cs, reads[i], lines[i]) }
+  }
+  // A function nothing calls is typed too, a parameter with no type as an `i32` (T9.5).
+  for m in run {
+    for s in mods[m].body {
+      if s.k != "fn" { continue }
+      const stem = "\{mods[m].name}.\{s.s}("
+      if insts.some((x) => x.key.length > stem.length && x.key.slice(0, stem.length) == stem) { continue }
+      const y = find(tops[m], s.s)
+      if y == null || y.k != "fn" || y.node !== s { continue }
+      if s.ex && s.pt.some((t) => t == "") {
+        lonely.push(s)
+        if strict { open("an exported function with no types that nothing calls") }
+      }
+      const n = errs.length
+      instance(y, s.pt.map((t) => if t == "" { "i32" } else { t }))
+      if errs.length > n && s.pt.some((t) => t == "") { open("an uncalled function that fails at i32") }
+    }
+  }
+  return { tops: run.map((m): C[] => codes[m]), slots: run.map((m) => slots[m]), insts, globs, errs, vague: "" }
+}
+function sub0(): Scope { return { names: [], syms: [], up: null, later: [] } }
+function exported(m: i32, name: string): Sym | null {
+  for s in mods[m].body { if s.s == name && s.ex && (s.k == "fn" || s.k == "const" || s.k == "let") { return find(tops[m], name) } }
+  return null
+}
+// Whether a tree is made of literals and constants, wherever the module declares them.
+function treeOf(e: N, sc: Scope, b: N[], left: i32): boolean {
+  if left == 0 { return false }
+  if e.k == "num" { return true }
+  if e.k == "id" {
+    for s in b { if s.s == e.s && s.k == "const" { return s.t == "" && treeOf(s.a[0], sc, b, left - 1) } }
+    const y = find(sc, e.s)
+    return y != null && y.k == "const"
+  }
+  if (e.k == "un" && e.s != "!") || (e.k == "bin" && !isCmp(e.s) && e.s != "&&" && e.s != "||") {
+    for x in e.a { if !treeOf(x, sc, b, left) { return false } }
+    return true
+  }
+  return false
+}
+function global(s: N, sc: Scope): C | null {
+  const y = find(sc, s.s)
+  if y == null || y.node !== s { return null }
+  const own = sub(sc)
+  const c = declare(s, own, y.ref, true)
+  if s.t == "" && own.syms.length > 0 {
+    const t = own.syms[0].t
+    if t != "?" && t != "!" && t != y.t {
+      known["g\{s.u}"] = t
+      unsettled = true
+    }
+  }
+  // A constant is checked where it stands, though every read computes it again.
+  return c
+}
+
+// ── start order (S3.2, S3.6) ──
+
+function reach(g: i32, seen: i32[], out: i32[]) {
+  if seen.includes(g) { return }
+  seen.push(g)
+  for x in insts[g].globs { if !out.includes(x) { out.push(x) } }
+  for x in insts[g].calls { reach(x, seen, out) }
+}
+function early(m: i32, i: i32, calls: i32[], reads: i32[], at: i32) {
+  mod = m
+  line = at
+  const via: i32[] = []
+  const seen: i32[] = []
+  for g in calls { reach(g, seen, via) }
+  for r in reads {
+    if globs[r].mod == m && !globs[r].lit && globs[r].order > i && mods[m].body[i] !== globs[r].node {
+      err("read above its declaration: " + globs[r].name)
+      return
+    }
+  }
+  for r in via {
+    if globs[r].mod != m || globs[r].lit || globs[r].order < i { continue }
+    if globs[r].order == i && mods[m].body[i] !== globs[r].node { continue }
+    const why = stays(r, i, [])
+    if why == "?" {
+      open("a move this model does not decide")
+    } else if why != "" {
+      err(why)
+      return
+    }
+  }
+}
+// Why global `r` cannot be initialised just before statement `i` of its module: "" when it can.
+function stays(r: i32, i: i32, on: i32[]): string {
+  const g = globs[r]
+  if on.includes(r) { return "a circle through " + g.name }
+  if g.node.a.length == 0 { return "not assigned yet: " + g.name }
+  if g.isLet { return "?" }
+  if g.init.length == 0 { return "?" }
+  const seen: i32[] = []
+  const needs: i32[] = []
+  const e = impure(g.init[0].a[0], seen, needs)
+  if e != "" { return e }
+  for n in needs {
+    if globs[n].lit { continue }
+    if globs[n].isLet { return "?" }
+    if globs[n].mod == g.mod && globs[n].order >= i {
+      const why = stays(n, i, [...on, r])
+      if why != "" { return why }
+    }
+  }
+  return ""
+}
+// "" for code without effect; the globals it reads are added to `needs`.
+function impure(c: C, seen: i32[], needs: i32[]): string {
+  if c.k == "print" || c.k == "gset" { return "its initializer has an effect" }
+  if (c.k == "op" && (c.s == "/" || c.s == "%")) || c.k == "cast" || c.k == "ix" || c.k == "while" { return "?" }
+  if c.k == "gget" && !needs.includes(c.ref) { needs.push(c.ref) }
+  for x in c.a {
+    const e = impure(x, seen, needs)
+    if e != "" { return e }
+  }
+  for b in c.b {
+    for x in b {
+      const e = impure(x, seen, needs)
+      if e != "" { return e }
+    }
+  }
+  if c.k == "call" && !seen.includes(c.ref) {
+    seen.push(c.ref)
+    for x in insts[c.ref].body {
+      const e = impure(x, seen, needs)
+      if e != "" { return e }
+    }
+  }
+  return ""
+}

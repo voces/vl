@@ -1,0 +1,70 @@
+// Pairs what today's core and the new one say of each refused program, by kind.
+// vl run zz_pairs.vl -- <verdicts.tsv> <new answers> <today's answers> <out>
+import { programArgs } from "std:args"
+import { split, startsWith, replaceAll, join } from "std:str"
+import { readTextFile, writeTextFile, IoError } from "std:fs"
+import { Fault, answerOf } from "./lib/core-grade"
+
+function textOf(p: string): string {
+  const t = readTextFile(p)
+  return if t is string { t } else { "" }
+}
+function isWord(c: i32): boolean {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 124
+}
+// `s` with quoted parts, types and numbers as `_`, up to its first explanation.
+function kindOf(s: string): string {
+  const line = split(split(s, "\n")[0], " — ")[0]
+  let out = ""
+  let q = 0
+  for i in 0 until line.length {
+    const c = line[i]
+    if q != 0 { if c == q { q = 0 }; continue }
+    if c == 96 || c == 34 || (c == 39 && (i == 0 || line[i - 1] == 32)) { q = c; out = out + "_"; continue }
+    out = out + line.slice(i, i + 1)
+  }
+  const ws: string[] = []
+  for w in split(out, " ") {
+    let t = w
+    for ty in ["i32", "i64", "f32", "f64", "string", "boolean", "null", "[]", "{", "}", "<", "=>", "|", "1", "2", "3", "4", "0"] {
+      if w.includes(ty) { t = "T" }
+    }
+    if ws.length > 0 && ws[ws.length - 1] == "T" && (t == "T") { continue }
+    ws.push(t)
+  }
+  const k = join(ws, " ")
+  return if k.length > 80 { k.slice(0, 80) } else { k }
+}
+function show(f: Fault): string { return "\{f.line}:\{f.col} \{f.text}" }
+
+const got = programArgs()
+
+const args: string[] = if got is string[] { got } else { [] }
+const none: Map<string, string> = Map()
+const groups: Map<string, string[]> = Map()
+for l in split(textOf(args[0]), "\n") {
+  const c = split(l, "\t")
+  if c.length < 2 || (c[1] != "other words" && c[1] != "other error") { continue }
+  const path = "tests__cases__" + replaceAll(c[0], "/", "__") + ".err"
+  const n = answerOf(none, "", textOf(args[1] + "/out/" + path)).faults
+  const t = answerOf(none, "", textOf(args[2] + "/out/" + path)).faults
+  const tk = if t.length > 0 { kindOf(t[0].text) } else { "-" }
+  let i = 0
+  while i < n.length - 1 && i < t.length && n[i].line == t[i].line && n[i].text == t[i].text { i = i + 1 }
+  const same = i > 0 && i < t.length
+  const key = (if same { kindOf(t[i].text) } else { tk })
+  let text = "## \{c[0]} [\{c[1]}]\n"
+  for f in t { text = text + "  T " + show(f) + "\n" }
+  for f in n { text = text + "  N " + show(f) + "\n" }
+  const g = groups[key]
+  if g != null { g.push(text) } else { groups[key] = [text] }
+}
+const ks: string[] = []
+for k in groups.keys() { ks.push(k) }
+const by = ks.sorted((a, b) => (groups[a] ?? []).length > (groups[b] ?? []).length)
+let out = ""
+for k in by {
+  const g = groups[k] ?? []
+  out = out + "# \{g.length} \{k}\n" + join(g, "")
+}
+const r = writeTextFile(args[3], out)

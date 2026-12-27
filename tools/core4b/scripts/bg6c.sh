@@ -1,0 +1,1 @@
+cd /tmp/n6; . /tmp/env.sh; VL_NO_HOST_IMPORTS=1 vl build compiler/entry_tooling.vl -o /tmp/c2/$1.tmp.wasm --compiler /tmp/c2/builder19.wasm > /tmp/c2/$1.log 2>&1; mv /tmp/c2/$1.tmp.wasm /tmp/c2/vlc.$1.wasm; date >> /tmp/c2/$1.log

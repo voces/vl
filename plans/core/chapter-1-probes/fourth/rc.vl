@@ -1,0 +1,78 @@
+import { newTypes, setBody, Types, NEVER, NULL, I32, F64, STR } from "../compiler/core/table"
+import { heldAt, intLit, recordOf, listOf, funcOf, knownFunc, aliasOf, writtenUnion, Field } from "../compiler/core/types"
+import { showType, unionOf, same } from "../compiler/core/shapes"
+import { deliver } from "../compiler/core/deliver"
+import { split, fieldOf, elementOf, join } from "../compiler/core/joins"
+import { layoutsOf, newPuts, putInto, hidesApart } from "../compiler/core/storage"
+import { Rng } from "std:random"
+import { rec } from "./lib"
+function main() {
+  let bad = 0
+  let deep = 0
+  let live = 0
+  let most = 0
+  for seed in 0 until 6000 {
+    const r = Rng(seed + 100)
+    const ts = newTypes()
+    const lit = unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])
+    const as_: i32[] = []
+    for i in 0 until 6 { as_.push(aliasOf(ts, "R\{i}", [])) }
+    for a in as_ {
+      const fs: Field[] = []
+      for f in ["n", "m"] {
+        if r.nextBelow(4) > 0 {
+          const ms = [as_[r.nextBelow(6)], NULL]
+          if r.nextBelow(3) == 0 { ms.push(as_[r.nextBelow(6)]) }
+          fs.push({ name: f, ty: writtenUnion(ts, ms), readonly_: r.nextBelow(8) == 0 })
+        }
+      }
+      for f in ["w", "z"] { if r.nextBelow(3) > 0 { fs.push({ name: f, ty: [I32, I32, lit][r.nextBelow(3)], readonly_: false }) } }
+      setBody(ts, a, recordOf(ts, fs))
+    }
+    const ms = [as_[0], as_[1], as_[2]]
+    const u = heldAt(ts, writtenUnion(ts, ms))
+    const outs: i32[] = []
+    for o in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [1, 0, 2, 0, 1, 2]] {
+      let y = u
+      let legal = true
+      for k in o { const s = split(ts, y, ms[k]); legal = legal && s.legal; y = s.yes }
+      if y == NEVER { outs.push(y); continue }
+      live = live + 1
+      for m in ms { const d = deliver(ts, y, m, false)
+        if d.how != "asIs" || !legal { bad = bad + 1; if bad < 4 { print("seed \{seed} refused \{showType(ts, y)} -> \{showType(ts, m)} \{d.why} \{legal}") } } }
+      outs.push(y)
+    }
+    if ts.nodes.length > most { most = ts.nodes.length }
+    for y in outs {
+      if (y == NEVER) != (outs[0] == NEVER) { bad = bad + 1; print("seed \{seed} never by order"); continue }
+      if y == NEVER { continue }
+      for m in ms {
+        const a = deliver(ts, y, m, false)
+        const b = deliver(ts, outs[0], m, false)
+        if a.guarded != b.guarded || a.hidden != b.hidden || a.checked != b.checked { deep = deep + 1; if deep < 4 { print("seed \{seed} marks differ") } }
+      }
+      for f in ["n", "m", "w", "z"] {
+        const p = fieldOf(ts, y, f)
+        const q = fieldOf(ts, outs[0], f)
+        if (p < 0) != (q < 0) { deep = deep + 1; if deep < 4 { print("seed \{seed} field \{f}") }; continue }
+        if p < 0 { continue }
+        for m in as_ { const s = split(ts, p, m); const t = split(ts, q, m)
+          if (s.yes == NEVER) != (t.yes == NEVER) || s.legal != t.legal { deep = deep + 1; if deep < 4 { print("seed \{seed} part \{f}: \{showType(ts, p)} / \{showType(ts, q)}") } } }
+      }
+    }
+  }
+  print("recursive: live \{live} bad \{bad} deep \{deep} most nodes \{most}")
+  const ts = newTypes()
+  const lit = unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const K = rec(ts, ["b"], [I32])
+  const X = rec(ts, ["a", "b"], [I32, I32])
+  const L = rec(ts, ["a", "b"], [lit, I32])
+  const U = writtenUnion(ts, [K, X])
+  ts.knownFits = (_a, _b) => true
+  for v in [knownFunc(ts, "m#f", []), funcOf(ts, [K], [false], L)] {
+    const log = newPuts()
+    putInto(ts, log, v, funcOf(ts, [L], [false], K))
+    print("\{showType(ts, v)}: puts \{log.puts.length}, apart \{hidesApart(ts, layoutsOf(ts, [log]), heldAt(ts, K), U)}")
+  }
+}
+main()

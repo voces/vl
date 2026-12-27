@@ -1,0 +1,86 @@
+// Random programs that call functions whose type parameter only a use of their result decides (T9.6), with
+// the right answer in `// @log` lines. `vl run gv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+import { join } from "std:str"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+type Lit = { ty: string, text: string, shown: string }
+function lit(): Lit {
+  const k = rnd(4)
+  const n = rnd(90) + 1
+  if k == 0 { return { ty: "i32", text: "\{n}", shown: "\{n}" } }
+  if k == 1 { return { ty: "f64", text: "\{n}.5", shown: "\{n}.5" } }
+  if k == 2 { return { ty: "string", text: "\"s\{n}\"", shown: "s\{n}" } }
+  return { ty: "boolean", text: "true", shown: "true" }
+}
+const HEAD = [
+  "function mkId<A>(): (x: A) => A { return (x: A) => x }",
+  "function mkId2<A>() { return (x: A) => x }",
+  "function konst<A, B>(a: A): (b: B) => A { return (_b: B) => a }",
+  "function flip<A, B, C>(f: (a: A, b: B) => C): (b: B, a: A) => C { return (b: B, a: A) => f(a, b) }",
+  "function pipe<A, B, C>(f: (x: A) => B, g: (x: B) => C): (x: A) => C { return (x: A) => g(f(x)) }",
+  "function twice<A>(f: (x: A) => A): (x: A) => A { return (x: A) => f(f(x)) }",
+  "function both<A, B>() { return { l: (a: A) => a, r: (b: B) => b } }",
+  "function box<T>(): { get: () => T | null, set: (t: T) => void } {\n  let held: T | null = null\n  return { get: () => held, set: (t: T) => { held = t } }\n}",
+  "function id<T>(x: T): T { return x }",
+  "function first<A, B>(a: A, _b: B): A { return a }",
+]
+let made = 0
+let logs: string[] = []
+// One use, as lines with nothing before them.
+function use(top: boolean): string[] {
+  made += 1
+  const v = "v\{made}"
+  const a = lit()
+  const b = lit()
+  const k = rnd(15)
+  const mk = pick(["mkId()", "mkId2()", "twice(id)", "twice(mkId())", "pipe(id, id)", "pipe(mkId(), id)", "pipe(id, mkId())"])
+  const shows = (x: Lit) => { logs.push(x.shown) }
+  if k == 0 { shows(a); return ["print(\{mk}(\{a.text}))"] }
+  if k == 1 { shows(a); shows(a); return ["const \{v} = \{mk}", "print(\{v}(\{a.text}))", "print(\{v}(\{a.text}))"] }
+  if k == 2 { shows(a); return ["const \{v}: (x: \{a.ty}) => \{a.ty} = \{mk}", "print(\{v}(\{a.text}))"] }
+  if k == 3 { shows(a); shows(a); return ["const \{v} = konst(\{a.text})", "print(\{v}(\{b.text}))", "print(\{v}(\{b.text}))"] }
+  if k == 4 { shows(a); return ["print(flip(first)(\{b.text}, \{a.text}))"] }
+  if k == 5 { shows(a); shows(b); return ["const \{v} = both()", "print(\{v}.l(\{a.text}))", "print(\{v}.r(\{b.text}))"] }
+  if k == 6 { shows(a); return ["const \{v} = box()", "\{v}.set(\{a.text})", "print(\{v}.get())"] }
+  if k == 7 { shows(a); return ["const \{v} = [\{mk}, mkId()]", "print(\{v}[\{rnd(2)}](\{a.text}))"] }
+  if k == 8 { shows(a); shows(b); return ["const \{v} = { p: \{mk}, q: mkId() }", "print(\{v}.p(\{a.text}))", "print(\{v}.q(\{b.text}))"] }
+  if k == 9 { shows(a); return ["function \{v}(f: (x: \{a.ty}) => \{a.ty}) { print(f(\{a.text})) }", "\{v}(\{mk})"] }
+  if k == 10 { shows(a); return ["let \{v} = \{mk}", "if \{pick(["true", "false"])} { \{v} = mkId() }", "print(\{v}(\{a.text}))"] }
+  if k == 11 { shows(a); return ["const \{v} = (if \{pick(["true", "false"])} { mkId() } else { \{mk} })(\{a.text})", "print(\{v})"] }
+  if k == 12 { shows(a); return ["const \{v}: ((x: \{a.ty}) => \{a.ty})[] = [\{mk}]", "\{v}.push(mkId())", "print(\{v}[1](\{a.text}))"] }
+  if k == 13 { shows(a); return ["function \{v}(): (x: \{a.ty}) => \{a.ty} { return \{mk} }", "print(\{v}()(\{a.text}))"] }
+  shows(b)
+  return ["const \{v} = pipe(\{mk}, (_x) => \{b.text})", "print(\{v}(\{a.text}))"]
+}
+function program(): string {
+  const l = HEAD.concat([])
+  logs = []
+  made = 0
+  for i in 0 until 1 + rnd(4) {
+    if rnd(2) == 0 {
+      l.push("function run\{i}() {")
+      for j in 0 until 1 + rnd(3) { for t in use(false) { l.push("  " + t) } }
+      l.push("}")
+      l.push("run\{i}()")
+    } else { for t in use(true) { l.push(t) } }
+  }
+  return logs.map((x) => "// @log " + x).join("\n") + "\n" + l.join("\n") + "\n"
+}
+const g0 = programArgs()
+const a = if g0 is Utf8Error { [] } else { g0 }
+const dir = a[0]
+const seed = parseI32(a[1]) ?? 1
+const count = parseI32(a[2]) ?? 100
+for i in 0 until count {
+  s = (seed + i) * 7919 % 1000003
+  for q in 0 until 5 { rnd(7) }
+  writeTextFile("\{dir}/p\{seed + i}.vl", program())
+}

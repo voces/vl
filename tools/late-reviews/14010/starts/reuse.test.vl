@@ -1,0 +1,63 @@
+import { expect, it } from "std:test"
+import { compileCore } from "../../../compiler/core/program"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+const E = "extern function go(): void\n"
+const LIBS = [
+  E + "go()\nexport const one = 1\nexport function lf(): i32 { return 1 }\n",
+  "function go() { }\ngo()\nexport const one = 1\nexport function lf(): i32 { return 1 }\n",
+  E + "export const one = 1\nexport function lf(): i32 { return 1 }\ngo()\n",
+  E + "export const one = 1\nexport function lf(): i32 {\n  go()\n  return 1\n}\n",
+  E + "let q = [1]\nfunction g(): i32 { return k }\ngo()\nexport const one = g()\nconst k = q.length\nexport function lf(): i32 { return k }\n",
+  E + "let q = [1]\ngo()\nexport function lf(): i32 { return k }\nprint(lf())\nconst k = q.length\nexport const one = 2\n",
+  "export const one = 1\nexport function lf(): i32 { return 1 }\n",
+]
+const MAINS = [
+  "export function set() { n = 5 }\nlet n: i32 = one\nprint(n)\n",
+  "export function get(): i32 { return n }\nlet n: i32 = one\nn += 1\nprint(n)\n",
+  "export function get(): i32 { return lf() }\nlet n: i32 = one\nprint(n)\n",
+  "let n: i32 = one\nn += lf()\nexport function get(): i32 { return n }\nprint(n)\n",
+  E + "let a: { n: i32 } = { n: 1 }\ngo()\nconst b = a.n + 4\nexport function get(): i32 { return b }\nprint(b)\n",
+  E + "let a: { n: i32 } = { n: 1 }\ngo()\nconst b = a.n + 4\nexport function get(): i32 {\n  a.n = 2\n  return b\n}\nprint(b)\n",
+  E + "export let c: i32 = 1\nfunction f(): i32 { return n }\nprint(f())\ngo()\nconst n = c + 1\nprint(n)\n",
+  E + "let c: i32 = 1\nfunction f(): i32 { return n }\nprint(f())\ngo()\nconst n = c + 1\nprint(n)\n",
+  "print(one)\n",
+]
+function eqb(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a { if x != b[i] { return false } }
+  return true
+}
+function texts(l: i32, m: i32): Text[] {
+  return [
+    { key: "l", src: LIBS[l], uses: [] },
+    { key: "m", src: MAINS[m], uses: [use("one", "l"), use("lf", "l")] },
+  ]
+}
+it("reuses starts whose host calls back", () => {
+  let log = ""
+  let bad = 0
+  let n = 0
+  let refused = 0
+  let unbuilt = 0
+  for l in 0 until LIBS.length { for m in 0 until MAINS.length {
+    for l2 in 0 until LIBS.length { for m2 in 0 until MAINS.length {
+      forgetTexts()
+      const one = compileCore(sourcesOf(texts(l, m)), null, true)
+      const two = compileCore(sourcesOf(texts(l2, m2)), one.run, true)
+      const three = compileCore(sourcesOf(texts(l, m)), two.run, true)
+      const a = two.wrong.map((w) => w.text).join("|")
+      const ab = two.bytes
+      const same3 = three.wrong.map((w) => w.text).join("|") == one.wrong.map((w) => w.text).join("|") && eqb(three.bytes, one.bytes)
+      forgetTexts()
+      const f = compileCore(sourcesOf(texts(l2, m2)), null, true)
+      const b = f.wrong.map((w) => w.text).join("|")
+      const eq = a == b && eqb(ab, f.bytes) && same3
+      n += 1
+      if b != "" { refused += 1 }
+      if b.includes("not built") { unbuilt += 1 }
+      if !eq { bad += 1
+        if bad < 4 { log += "\nDIFF \{l},\{m} > \{l2},\{m2} back \{same3}: re " + a + " fresh " + b } }
+    } }
+  } }
+  expect("ran \{n}, refused \{refused}, unbuilt \{unbuilt}, differ \{bad}" + log).toEqual("")
+})

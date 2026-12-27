@@ -1,0 +1,950 @@
+From 3f481791764758d4a8ec2e3050aa0982b523ccfa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 17:49:08 +0000
+Subject: [PATCH] New core: a generic function at written type arguments as a
+ value, and typeof of a function
+
+id<i32> with no call is the known function with its type parameters bound, and
+typeof of a function gives its function type, an inferred result included.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/core/calls.vl               |   3 +-
+ compiler/core/closed_params.vl       |   3 +-
+ compiler/core/closures.vl            |  37 +++++++-
+ compiler/core/editor.vl              |   9 +-
+ compiler/core/export_slots.vl        |   4 +-
+ compiler/core/exprs.vl               |  28 +++---
+ compiler/core/generics.vl            |  36 ++++++-
+ compiler/core/known_funcs.vl         |  33 +------
+ compiler/core/list_calls.vl          |   2 +-
+ compiler/core/program.vl             |   2 +-
+ compiler/core/redundant.vl           |   2 +-
+ compiler/core/sets.vl                |   2 +-
+ compiler/core/stands.vl              |   4 +-
+ compiler/core/stmts.vl               |   3 +-
+ compiler/core/tops.vl                | 137 ++++++++++++++++++++++++++-
+ docs/architecture/core/containers.md |   3 +-
+ docs/architecture/core/functions.md  |   9 +-
+ scripts/both-cores/right.txt         |   7 ++
+ tests/vl/core/linked/functions.vl    |  97 +++++++++++++++++++
+ tests/vl/core/linked/reuse.vl        |  35 +++++++
+ 20 files changed, 388 insertions(+), 68 deletions(-)
+
+diff --git a/compiler/core/calls.vl b/compiler/core/calls.vl
+index dabf3e8885..a13f806c30 100644
+--- a/compiler/core/calls.vl
++++ b/compiler/core/calls.vl
+@@ -123,11 +123,10 @@ import {
+ } from "./table"
+ import { seenAs } from "./types"
+ import { isNumberOp, numberOp, numberOver } from "./numbers"
+-import { answerOf, defaultOf, isPrint, keyOf } from "./tops"
++import { answerOf, defaultOf, functionOf, isPrint, keyOf } from "./tops"
+ import { calledLocal, keepsWhole, passedTo } from "./functions"
+ import { isListCall, listCall } from "./list_calls"
+ import { calledTok, capturedBy, isLambda } from "./closures"
+-import { functionOf } from "./known_funcs"
+ import {
+   LENT,
+   OWN,
+diff --git a/compiler/core/closed_params.vl b/compiler/core/closed_params.vl
+index 94447f27ae..9eb3cac76a 100644
+--- a/compiler/core/closed_params.vl
++++ b/compiler/core/closed_params.vl
+@@ -5,7 +5,8 @@
+ import { includes, mapIndexed, some } from "std:array"
+ import { BinExpr, Call, FuncDecl, Ident, LetDecl, Param, TypeRef } from "../ast"
+ import { isAnother } from "./generics"
+-import { functionOf, isConcrete } from "./known_funcs"
++import { functionOf } from "./tops"
++import { isConcrete } from "./known_funcs"
+ import { Signature } from "./record"
+ import { same } from "./shapes"
+ import { VOID } from "./table"
+diff --git a/compiler/core/closures.vl b/compiler/core/closures.vl
+index b4b24c4cde..312c4b04ce 100644
+--- a/compiler/core/closures.vl
++++ b/compiler/core/closures.vl
+@@ -6,6 +6,7 @@ import { given, keptBy } from "./opens"
+ import { isDoneBefore } from "./common_vars"
+ import { join } from "std:str"
+ import { every, mapIndexed } from "std:array"
++import { Ident } from "../ast"
+ import { ovOf, sIf } from "../ir"
+ import {
+   assign,
+@@ -18,7 +19,8 @@ import {
+   readGlobal,
+   stmt,
+ } from "./code"
+-import { ownOf } from "./fits"
++import { functionsIn, ownOf } from "./fits"
++import { atWritten } from "./generics"
+ import { fieldOf } from "./joins"
+ import { intoSlot } from "./lists"
+ import { assignsIn } from "./free_names"
+@@ -39,13 +41,14 @@ import {
+   typeAt,
+ } from "./table"
+ import { MACHINE, isNumberOp } from "./numbers"
+-import { keyOf } from "./tops"
++import { functionOf, keyOf } from "./tops"
+ import { heldAt, knownFunc, slotType } from "./types"
+ import {
+   Value,
+   Walk,
+   commonPlace,
+   event,
++  fault,
+   funcAt,
+   heldAs,
+   isGone,
+@@ -56,6 +59,7 @@ import {
+   readOf,
+   unbuilt,
+ } from "./values"
++import { callHasTyArgs, nodeAt } from "./tree"
+ 
+ // Whether `a` is a function that a program may use as a value: its own, the host's, or one of the machine's.
+ export function isUsable(a: Answer): boolean {
+@@ -69,6 +73,8 @@ export function isUsable(a: Answer): boolean {
+ function nameOf(w: Walk, a: Answer, held: i32[]): string {
+   const i = a.within
+   return (if a.means == "machine" { MACHINE + a.name } else { keyOf(a) })
++    // As one inside another, it is only known where it is made.
++    + (if i == null || a.name.includes("/") { "" } else { "/" })
+     + (if i == null { "" } else { i.args.map((t) => "<" + argumentKey(w.ts, t)).join("") })
+     + held.map((t) => namesKey(w.ts, t)).join("")
+ }
+@@ -97,6 +103,33 @@ function nestedIn(w: Walk, t: i32, decl: i32, seen: Map<i32, i32>): i32 {
+   return most
+ }
+ 
++// Function value `v` at the type arguments written at `node`, where there are any (T9.1).
++export function atTypeArgs(w: Walk, v: Value, node: i32): Value {
++  if !callHasTyArgs(node) || isGone(v.ty) { return v }
++  if functionsIn(w.ts, v.ty).length > 1 {
++    return unbuilt(w, node, "type arguments of one of several functions")
++  }
++  const a = functionOf(w, v.ty)
++  if a == null {
++    const n = nodeAt(node)
++    fault(
++      w,
++      node,
++      { q: "not generic", name: if n is Ident { n.identName } else { "" } },
++    )
++    return noValue()
++  }
++  if passedTo(a.around).length > 0 {
++    return unbuilt(
++      w,
++      node,
++      "type arguments of a value that captures a variable",
++    )
++  }
++  const own = atWritten(w, a, node)
++  return if own == null { noValue() } else { newFunction(w, own, node, null) }
++}
++
+ // Function `a` as a value: the object that `own` holds, which the first read of its name makes (T8.4), or a new one.
+ export function functionValue(
+   w: Walk,
+diff --git a/compiler/core/editor.vl b/compiler/core/editor.vl
+index 751d8e5b74..74214a7dfc 100644
+--- a/compiler/core/editor.vl
++++ b/compiler/core/editor.vl
+@@ -30,7 +30,6 @@ import {
+   typeOfDecl,
+   typeOfResult,
+ } from "./annotations"
+-import { functionOf } from "./known_funcs"
+ import { signatureAt } from "./generics"
+ import { Tree, toldOf } from "./consts"
+ import { kindOf } from "./fits"
+@@ -62,7 +61,13 @@ import {
+ } from "./shapes"
+ import { walkInstance } from "./stmts"
+ import { NEVER, NOTHING, UNKNOWN, intText, setBody, typeAt } from "./table"
+-import { answerOf, keyOf, signatureOf, typeAt as writtenAt } from "./tops"
++import {
++  answerOf,
++  functionOf,
++  keyOf,
++  signatureOf,
++  typeAt as writtenAt,
++} from "./tops"
+ import { aliasOf } from "./types"
+ import { Run, newWalk } from "./values"
+ import {
+diff --git a/compiler/core/export_slots.vl b/compiler/core/export_slots.vl
+index d7b7f8501e..869c89a9ee 100644
+--- a/compiler/core/export_slots.vl
++++ b/compiler/core/export_slots.vl
+@@ -6,11 +6,11 @@ import { AskedFit } from "./asked"
+ import { Instance, Module } from "./record"
+ import { given, withPart } from "./opens"
+ import { functionsIn, isKnown } from "./fits"
+-import { functionOf, isGeneric } from "./known_funcs"
++import { isGeneric } from "./known_funcs"
+ import { membersOf, same, structure, unionOf } from "./shapes"
+ import { lackedAt, resultAt } from "./stands"
+ import { NEVER, VOID, typeAt } from "./table"
+-import { answerOf } from "./tops"
++import { answerOf, functionOf } from "./tops"
+ import { funcOf, slotType } from "./types"
+ import { Run, Walk, isLent, newWalk } from "./values"
+ 
+diff --git a/compiler/core/exprs.vl b/compiler/core/exprs.vl
+index d8bd59c6ef..90c4d5b92e 100644
+--- a/compiler/core/exprs.vl
++++ b/compiler/core/exprs.vl
+@@ -113,7 +113,7 @@ import {
+ import { findsChain } from "./chains"
+ import { findsDeep, findsZero, plainly } from "./costs"
+ import { answersNull, findsArms } from "./dead_tests"
+-import { grantOf } from "./generics"
++import { atWritten, grantOf } from "./generics"
+ import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+ import {
+   aloneType,
+@@ -236,7 +236,7 @@ import {
+   widerOf,
+ } from "./values"
+ import { Answer } from "./record"
+-import { answerOf, sharedNamed, topConst } from "./tops"
++import { answerOf, functionOf, sharedNamed, topConst } from "./tops"
+ import {
+   asOne,
+   assignedValue,
+@@ -296,8 +296,8 @@ import {
+ } from "./nulls"
+ import { bothLists, listLiteral, lookedAt } from "./build_lists"
+ import { funcOf, heldAt, slotType, varies } from "./types"
+-import { calledTok, functionValue, isUsable } from "./closures"
+-import { functionOf, isConcrete } from "./known_funcs"
++import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
++import { isConcrete } from "./known_funcs"
+ import { holdsOther } from "./closed_params"
+ import { calledLocal, lambdaHere, passedTo } from "./functions"
+ import { readField, recordLiteral, recordNode, writeField } from "./records"
+@@ -355,7 +355,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
+   return match n {
+     NumLit => constant(literalTree(n.numText))
+     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
+-    Paren => expr(w, n.parInner, want)
++    Paren => atTypeArgs(w, expr(w, n.parInner, want), node)
+     Ident => readName(w, n, node)
+     Unary => unary(w, n, node)
+     BinExpr => binary(w, n, node, want)
+@@ -364,8 +364,8 @@ function valued(w: Walk, node: i32, want: i32): Value {
+     StrLit => literalText(n.strText)
+     CharLit => character(n)
+     NullLit => nullValue()
+-    Member => part(w, n, node)
+-    Index => element(w, n, node)
++    Member => atTypeArgs(w, part(w, n, node), node)
++    Index => atTypeArgs(w, element(w, n, node), node)
+     OptMember => asKnown(w, partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node), node)
+     ObjLit => recordLiteral(w, n, node, want)
+     ArrayLit => listLiteral(w, n, node, want, armType)
+@@ -434,16 +434,15 @@ export function innerAt(w: Walk, node: i32): Answer | null {
+ 
+ function readName(w: Walk, n: Ident, node: i32): Value {
+   hearNear(w, node)
+-  if callHasTyArgs(node) {
+-    return unbuilt(w, node, "type arguments of a function that is not called")
+-  }
+   const b = bindingOf(w, n.identName)
+   if b == null {
+     if w.m.twice.has(n.identName) { return goneBy([UNKNOWN]) }
+     const a = answerOf(w, w.m, n.identName)
+     const h = heard(w)
+     if h != null && a.means == "function" { h.means[node] = calledTok(a) }
+-    return if isUsable(a) { functionValue(w, a, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
++    const f = if a.means == "function" && callHasTyArgs(node) { atWritten(w, a, node) } else { a }
++    if f == null { return noValue() }
++    return if isUsable(f) { functionValue(w, f, node, null) } else { asKnown(w, nameOf(topConst(w, n.identName, node)), node) }
+   }
+   names(w, node, b)
+   if b.ahead {
+@@ -458,7 +457,10 @@ function readName(w: Walk, n: Ident, node: i32): Value {
+     const own = b.func.object
+     const of = () => calledLocal(w, b, node)
+     const a = if own == null { of() } else { sinceDeclared(w, b.func.decl, of) }
+-    return if a == null { noValue() } else { functionValue(w, a, node, own) }
++    if a == null { return noValue() }
++    if !callHasTyArgs(node) { return functionValue(w, a, node, own) }
++    const f = atWritten(w, a, node)
++    return if f == null { noValue() } else { functionValue(w, f, node, null) }
+   }
+   if isFinished(w, b, node) { return noValue() }
+   if holdsLate(w, b.ty) && !w.kept.includes(node) {
+@@ -468,7 +470,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
+     halfBuilt(w, b, node, false)
+     if b.parts != null { return noValue() }
+   }
+-  return readNamed(w, b, node)
++  return atTypeArgs(w, readNamed(w, b, node), node)
+ }
+ 
+ // `v`, which a name stands for.
+diff --git a/compiler/core/generics.vl b/compiler/core/generics.vl
+index ca9b65e022..084c42458f 100644
+--- a/compiler/core/generics.vl
++++ b/compiler/core/generics.vl
+@@ -29,7 +29,6 @@ import {
+   ownOf,
+   widens,
+ } from "./fits"
+-import { functionOf } from "./known_funcs"
+ import { commonNumber, fieldOf, join } from "./joins"
+ import { looksAt } from "./kind_forms"
+ import { listNode, madeElement, readOf } from "./lists"
+@@ -67,6 +66,7 @@ import {
+ } from "./table"
+ import {
+   answerOf,
++  functionOf,
+   holedSignature,
+   partAt,
+   resultAtNode,
+@@ -85,7 +85,7 @@ import {
+   plain,
+   unbuilt,
+ } from "./values"
+-import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
++import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
+ 
+ // Whether `t` has a type parameter of any function in it.
+ function hasParam(ts: Types, t: i32): boolean {
+@@ -210,6 +210,38 @@ export function writtenArgs(
+   return if out.includes(NEVER) || !isBounded(w, a, h, out, node) { null } else { out }
+ }
+ 
++// `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
++// parameters mean them as those of a function around it would.
++export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
++  const d = if a.node < 0 { null } else { nodeAt(a.node) }
++  const args = writtenArgs(w, a, a.name, callTyArgsOf(node), node)
++  if args == null || !(d is FuncDecl) { return null }
++  const sig = signatureAt(w, a, args, node)
++  if sig == null { return null }
++  const types: Map<string, i32> = Map()
++  const outer = a.within
++  if outer != null {
++    for name, t in outer.types { types[name] = t }
++  }
++  for name, k in d.fnTyParams { types[name] = args[k] }
++  return {
++    means: a.means,
++    home: a.home,
++    name: a.name,
++    node: a.node,
++    sig,
++    known: a.known,
++    cell: a.cell,
++    around: a.around,
++    reach: a.reach,
++    within: {
++      args: if outer == null { args } else { outer.args.concat(args) },
++      types,
++    },
++    shown: a.shown,
++  }
++}
++
+ // How many times the types of a call are worked out anew from what the functions among its arguments give.
+ const MOST_TURNS = 4
+ 
+diff --git a/compiler/core/known_funcs.vl b/compiler/core/known_funcs.vl
+index e0ba984ca5..92a44fc3d0 100644
+--- a/compiler/core/known_funcs.vl
++++ b/compiler/core/known_funcs.vl
+@@ -1,44 +1,17 @@
+ // What the type of a function value says of the functions that it may be.
+ 
+ import { every, some } from "std:array"
+-import { lastIndexOf, startsWith } from "std:str"
+ import { Param } from "../ast"
+ import { isInnerName } from "./bytes_io"
+ import { functionsIn, ownOf } from "./fits"
+ import { passedTo } from "./functions"
+-import { MACHINE, machineAnswer } from "./numbers"
+ import { given, isOpen, isOwnOpen } from "./opens"
+-import { Answer } from "./record"
+ import { membersOf, structure } from "./shapes"
+ import { sortOf, typeAt } from "./table"
+-import { answerOf } from "./tops"
++import { functionOf } from "./tops"
+ import { Walk, funcAt } from "./values"
+ import { nodeAt } from "./tree"
+ 
+-// The function that a value of type `t` is, or null where its type does not say.
+-export function functionOf(w: Walk, t: i32): Answer | null {
+-  const n = typeAt(w.ts, structure(w.ts, ownOf(w.ts, t)))
+-  if n.form != "known" { return null }
+-  const had = w.run.funcs[n.name]
+-  if had != null && had.within != null {
+-    const maker = w.run.makers[n.name] ?? w.run.open
+-    if maker != w.run.open { w.run.sought[maker] = true }
+-    return had
+-  }
+-  if isInnerName(n.name) {
+-    w.run.lost = true
+-    return null
+-  }
+-  // A walk that names it may be one of the build before.
+-  const at = n.name.lastIndexOf("#")
+-  if n.name.startsWith(MACHINE) {
+-    return machineAnswer(w, n.name.slice(MACHINE.length, n.name.length))
+-  }
+-  const m = w.run.modules[n.name.slice(0, at)]
+-  const a = if m == null { null } else { answerOf(w, m, n.name.slice(at + 1, n.name.length)) }
+-  return if a != null && (a.means == "function" || a.means == "extern") { a } else { null }
+-}
+-
+ // Whether the function that type `t` names is inside another of a module taken from the build before,
+ // which has what it gives and not how it is made.
+ export function isTaken(w: Walk, t: i32): boolean {
+@@ -64,8 +37,8 @@ export function isGeneric(w: Walk, t: i32): boolean {
+     && all.every((m) => {
+     const a = functionOf(w, m)
+     const d = if a == null { null } else { funcAt(a.node) }
+-    if d == null { return false }
+-    return d.fnTyParams.length > 0
++    if a == null || d == null { return false }
++    return a.sig != null && a.sig.holes != null
+       || d.fnParams.some((p) => {
+       const q = nodeAt(p)
+       return q is Param && q.parType < 0
+diff --git a/compiler/core/list_calls.vl b/compiler/core/list_calls.vl
+index a78e1022c5..7a276f8732 100644
+--- a/compiler/core/list_calls.vl
++++ b/compiler/core/list_calls.vl
+@@ -5,7 +5,7 @@ import { OVar, ovOf, sIf } from "../ir"
+ import { assign, closeBody, local, openBody, stmt, unwritten } from "./code"
+ import { builtOf, forEach, listMade } from "./build_lists"
+ import { asRead, builtAt, intoSlot, partMade, readOf, slotOf } from "./lists"
+-import { functionOf } from "./known_funcs"
++import { functionOf } from "./tops"
+ import { takes } from "./list_methods"
+ import { funcAt, holdsAny } from "./fits"
+ import { Answer, hasHole } from "./record"
+diff --git a/compiler/core/program.vl b/compiler/core/program.vl
+index 849539bfde..080d9f700d 100644
+--- a/compiler/core/program.vl
++++ b/compiler/core/program.vl
+@@ -3,7 +3,7 @@
+ import { savedWalks, tookAny, tookWrongly } from "./reuse"
+ import { Run, newWalk } from "./values"
+ import { isInnerName } from "./bytes_io"
+-import { functionOf } from "./known_funcs"
++import { functionOf } from "./tops"
+ import { Walked, newRun, statementAt, walkProgram } from "./module"
+ import {
+   Instance,
+diff --git a/compiler/core/redundant.vl b/compiler/core/redundant.vl
+index 12b4b44d8a..78ace4c777 100644
+--- a/compiler/core/redundant.vl
++++ b/compiler/core/redundant.vl
+@@ -16,7 +16,7 @@ import {
+ import { aloneType } from "./consts"
+ import { plainly } from "./costs"
+ import { isKnown, ownOf } from "./fits"
+-import { functionOf } from "./known_funcs"
++import { functionOf } from "./tops"
+ import { given } from "./opens"
+ import { openIn, unknownAt, walkedAt } from "./place"
+ import { Instance, asideOf, newInstance } from "./record"
+diff --git a/compiler/core/sets.vl b/compiler/core/sets.vl
+index 0e281ed3cf..7571140e35 100644
+--- a/compiler/core/sets.vl
++++ b/compiler/core/sets.vl
+@@ -9,7 +9,7 @@ import { functionsIn, isKnown } from "./fits"
+ import { narrowedTo, step } from "./unions"
+ import { BOOL, I32, NEVER, VOID } from "./table"
+ import { BinExpr, Ident } from "../ast"
+-import { functionOf } from "./known_funcs"
++import { functionOf } from "./tops"
+ import { Answer, Binding } from "./record"
+ import { nodeAt, nodeChildren } from "./tree"
+ import {
+diff --git a/compiler/core/stands.vl b/compiler/core/stands.vl
+index 25e9359e6d..097d7a12ab 100644
+--- a/compiler/core/stands.vl
++++ b/compiler/core/stands.vl
+@@ -22,7 +22,7 @@ import {
+   stmt,
+   uses,
+ } from "./code"
+-import { functionOf, isTaken } from "./known_funcs"
++import { isTaken } from "./known_funcs"
+ import {
+   funcAt,
+   functionsIn,
+@@ -49,7 +49,7 @@ import {
+   typeAt,
+ } from "./table"
+ import { heldAt } from "./types"
+-import { givenBack } from "./tops"
++import { functionOf, givenBack } from "./tops"
+ import {
+   BY_NAME,
+   Value,
+diff --git a/compiler/core/stmts.vl b/compiler/core/stmts.vl
+index ae75f61354..1c50d25a3c 100644
+--- a/compiler/core/stmts.vl
++++ b/compiler/core/stmts.vl
+@@ -17,7 +17,7 @@ import { commonLate, commonOf, isCommon } from "./common_vars"
+ import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
+ import { holdsOther, holeAt, judgeClosings } from "./closed_params"
+ import { signedAs } from "./export_slots"
+-import { functionOf, isGeneric } from "./known_funcs"
++import { isGeneric } from "./known_funcs"
+ import { standingBody } from "./stands"
+ import { donePuts } from "./storage"
+ import { isLiteral } from "./calls"
+@@ -200,6 +200,7 @@ import {
+   answerOf,
+   cellBinding,
+   checkTypeofs,
++  functionOf,
+   keyOf,
+   resultAtNode,
+   typeAt,
+diff --git a/compiler/core/tops.vl b/compiler/core/tops.vl
+index 6079369fbb..5d3d8d1072 100644
+--- a/compiler/core/tops.vl
++++ b/compiler/core/tops.vl
+@@ -28,7 +28,8 @@ import {
+   tsKindAt,
+   tsTextAt,
+ } from "../ast"
+-import { replaceAll } from "std:str"
++import { includes, some } from "std:array"
++import { lastIndexOf, replaceAll, startsWith } from "std:str"
+ import { OImm, OStr } from "../ir"
+ import { isRun, namedTree } from "./consts"
+ import {
+@@ -38,8 +39,10 @@ import {
+   Instance,
+   Known,
+   Module,
++  SETTLED,
+   Signature,
+   asideOf,
++  instanceOf,
+   newInstance,
+   noteAsk,
+ } from "./record"
+@@ -69,10 +72,12 @@ import {
+   typeofIn,
+ } from "./annotations"
+ import { fieldOf, split, writtenTwins } from "./joins"
+-import { hasOwnHash, knownAs } from "./fits"
++import { hasOwnHash, knownAs, ownOf } from "./fits"
++import { isInnerName } from "./bytes_io"
++import { MACHINE, machineAnswer } from "./numbers"
+ import { overlap } from "./overlaps"
+ import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
+-import { newtypeOf } from "./types"
++import { funcOf, newtypeOf } from "./types"
+ import {
+   Binding,
+   Value,
+@@ -80,6 +85,7 @@ import {
+   bare,
+   binding,
+   bindingOf,
++  bringIn,
+   constant,
+   deliverTo,
+   event,
+@@ -90,6 +96,7 @@ import {
+   mayBeNull,
+   newWalk,
+   noValue,
++  placeText,
+   plain,
+   readOf,
+   unbuilt,
+@@ -97,7 +104,14 @@ import {
+ import { hostKey } from "./hosts"
+ import { settle } from "./solve"
+ import { heldAt, varies } from "./types"
+-import { annTsOf, nodeAt, nodeChildren } from "./tree"
++import {
++  annTsOf,
++  callHasTyArgs,
++  callTyArgsOf,
++  fnTpBoundOf,
++  nodeAt,
++  nodeChildren,
++} from "./tree"
+ 
+ // What `name` is at the top level of `m`. The question is logged with the asking instance, the
+ // answer "absent" too, and answered once: what is wrong with the declaration is the module's.
+@@ -457,7 +471,7 @@ function scopeOf(w: Walk, problems: Problem[]): Scope {
+   return {
+     names: {
+       decls: w.m.names.decls,
+-      valueType: (at, args, top) => if args.length == 0 { typeOfValue(w, at, top) } else { noTypeOf(w, at) },
++      valueType: (at, args, top) => if args.length == 0 { typeofAt(w, at, top) } else { noTypeOf(w, at) },
+     },
+     vars: w.i.types,
+     problems,
+@@ -505,6 +519,91 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
+   return noTypeOf(w, node)
+ }
+ 
++// The type that `typeof` gives of the name or the field path at `node`, or -1 after a fault (T11.3).
++function typeofAt(w: Walk, node: i32, top: boolean): i32 {
++  const n = nodeAt(node)
++  const args = if callHasTyArgs(node) { callTyArgsOf(node).map((t) => typeAt(w, t)) } else { [] }
++  if args.includes(NEVER) { return -1 }
++  const own = if n is Ident && (top || bindingOf(w, n.identName) == null) { answerOf(w, w.m, n.identName) } else { null }
++  const isNamed = own != null && own.means == "function"
++  const t = if isNamed { -1 } else { typeOfValue(w, node, top) }
++  if !isNamed && t < 0 { return -1 }
++  const f = if isNamed { own } else { functionOf(w, t) }
++  const name = placeText(node)
++  if f == null {
++    if args.length == 0 { return t }
++    fault(w, node, { q: "not generic", name })
++    return -1
++  }
++  const s = f.sig
++  const holes = if s == null || s.holes == null { 0 } else { s.holes.names.length }
++  if holes == 0 && args.length > 0 {
++    fault(w, node, { q: "not generic", name })
++    return -1
++  }
++  if args.length == 0
++    && s != null
++    && (holes > 0 || s.params.some((p) => p < 0)) {
++    fault(
++      w,
++      node,
++      {
++        q: "annotation",
++        name: "`typeof "
++          + name
++          + "`: `"
++          + name
++          + "` holds a generic function, so it names no one type here — annotate the place with the instance you mean",
++      },
++    )
++    return -1
++  }
++  const at = typeOfFunction(w, f, args)
++  return if at >= 0 { at } else if isNamed || args.length > 0 { noTypeOf(w, node) } else { t }
++}
++
++// The type of function `a` at type arguments `args`, or -1 where it is not built. It takes a value for each parameter,
++// also one with a default, and a list for a rest parameter.
++function typeOfFunction(w: Walk, a: Answer, args: i32[]): i32 {
++  const d = if a.node < 0 { null } else { nodeAt(a.node) }
++  if a.within != null
++    || !(d is FuncDecl)
++    || d.fnTyParams.length != args.length {
++    return -1
++  }
++  const own = newWalk(w.run, asideOf(a.home))
++  for name, k in d.fnTyParams {
++    if fnTpBoundOf(a.node, k) >= 0 { return -1 }
++    own.i.types[name] = args[k]
++  }
++  const s = signatureOf(own, a.node, d)
++  if s == null
++    || s.params.some((p) => p < 0 || p == NEVER)
++    || s.result == NEVER {
++    return -1
++  }
++  let result = s.result
++  if result < 0 {
++    const i = instanceOf(
++      w.ts,
++      w.run.all,
++      a.home,
++      a.name,
++      a.node,
++      s.params,
++      args,
++      -1,
++      -1,
++      false,
++    )
++    noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
++    settle(w.run.solve, i, w.i, w.run.walk)
++    if i.at != SETTLED || i.wrong || i.result == NEVER { return -1 }
++    result = knownAs(w.ts, i.result)
++  }
++  return funcOf(w.ts, s.params, s.params.map((_p) => false), result)
++}
++
+ // The type written for a function's result at annotation `node`.
+ export function resultAtNode(w: Walk, node: i32): i32 {
+   return written(w, node, true)
+@@ -563,6 +662,10 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
+       }
+       w.faults.push(...own.faults)
+     }
++    // The types written after it may name it (T11.3).
++    if ty >= 0 && ty != NEVER {
++      bringIn(w, binding(q.parName, p, ty, -1, true, -1))
++    }
+     params.push(ty)
+     names.push(q.parName)
+     defaults.push(q.parDefault)
+@@ -708,3 +811,27 @@ export function givenBack(node: i32): i32 {
+   }
+   return -1
+ }
++
++// The function that a value of type `t` is, or null where its type does not say.
++export function functionOf(w: Walk, t: i32): Answer | null {
++  const n = typeNode(w.ts, structure(w.ts, ownOf(w.ts, t)))
++  if n.form != "known" { return null }
++  const had = w.run.funcs[n.name]
++  if had != null && had.within != null {
++    const maker = w.run.makers[n.name] ?? w.run.open
++    if maker != w.run.open { w.run.sought[maker] = true }
++    return had
++  }
++  if isInnerName(n.name) {
++    w.run.lost = true
++    return null
++  }
++  // A walk that names it may be one of the build before.
++  const at = n.name.lastIndexOf("#")
++  if n.name.startsWith(MACHINE) {
++    return machineAnswer(w, n.name.slice(MACHINE.length, n.name.length))
++  }
++  const m = w.run.modules[n.name.slice(0, at)]
++  const a = if m == null { null } else { answerOf(w, m, n.name.slice(at + 1, n.name.length)) }
++  return if a != null && (a.means == "function" || a.means == "extern") { a } else { null }
++}
+diff --git a/docs/architecture/core/containers.md b/docs/architecture/core/containers.md
+index 864fbbbba2..717ee47d3a 100644
+--- a/docs/architecture/core/containers.md
++++ b/docs/architecture/core/containers.md
+@@ -256,7 +256,8 @@ answer is known from how they were made.
+ - Any call ends what is known of a list's length, also one that can't shorten it.
+ - A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
+   walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
+-  is refused, and so is `typeof` of anything but a variable or a field.
++  is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
++  is not written asks for its instance (`tops.vl:typeOfFunction`).
+ - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
+   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
+ - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
+diff --git a/docs/architecture/core/functions.md b/docs/architecture/core/functions.md
+index f563fc4ec9..42ee035fe7 100644
+--- a/docs/architecture/core/functions.md
++++ b/docs/architecture/core/functions.md
+@@ -41,6 +41,11 @@ a call by name: `dispatch.vl` and the number take no part. The function is walke
+ call, as a call of a declared function is. That is how `map` and `filter` (`list_calls.vl`) and an
+ un-annotated parameter call what they are given.
+ 
++**A generic function at written type arguments** (`id<i32>`, [T9.1](../../spec/functions.md#t9-1)) is a known function
++whose type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the
++instances that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later
++build knows it only where a module makes it.
++
+ **One of several functions.** A place with no type written has the set of functions that it may hold for
+ its type, a union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set
+ (`exprs.vl:store`), and the next round walks each call at the whole set, so a call counts the writes after
+@@ -238,4 +243,6 @@ Each of these is refused by name.
+ - A variable typed by a type parameter that a function stands for, given a function whose signature is
+   another or has a type left out.
+ - A function of an importer written into a list or record that this module made.
+-- An optional parameter in a function type, and type arguments of a function that is not called.
++- An optional parameter in a function type.
++- Type arguments of a value that captures a variable, or of one of several functions. By the name of its function a
++  value takes them.
+diff --git a/scripts/both-cores/right.txt b/scripts/both-cores/right.txt
+index be73b741f5..07b52ba9db 100644
+--- a/scripts/both-cores/right.txt
++++ b/scripts/both-cores/right.txt
+@@ -5365,6 +5365,7 @@ generics/instance-expressions-typed-at-pin.vl
+ generics/instance-holding-union-arm.vl
+ generics/instance-rebuilt-body-shadowed-name.vl
+ generics/instance-recheck-agrees-with-template.vl
++generics/instantiation-expression.vl
+ generics/instantiation-then-dot.vl
+ generics/interp-generic-list-element-at-literal-union-pin.vl
+ generics/is-annotated-empty-list-through-a-type-parameter.vl
+@@ -6554,7 +6555,12 @@ known/D19854-call-generic-result-alone-names-variable.vl
+ known/D19855-generic-result-alone-names-variable-read.vl
+ known/D19857-list-record-literal-argument-generic-function.vl
+ known/D19862-list-read-then-arm-over-union.vl
++known/D19874-module-level-instantiation-delivered-converting.vl
++known/D19875-module-level-binding-instance-type-argument.vl
++known/D19878-typeof-type-arguments-name-enclosing-generic.vl
+ known/D19881-typeof-binding-type-holds-generic-function.vl
++known/D19884-typeof-generic-function-inferred-return-refused.vl
++known/D19887-instantiation-enclosing-generic-type-parameters.vl
+ known/D19893-maker-hole-lambda-delivered-union-closed.vl
+ known/D19905-hole-lambda-wrapped-generic-call-argument.vl
+ known/D19910-second-test-function-union-parameter-refused.vl
+@@ -11188,6 +11194,7 @@ types/sub-word-type-name-shadows.vl
+ types/transparent-alias-is-narrow-union-arm.vl
+ types/transparent-alias-union-arm-positions.vl
+ types/type-name-walk-homes-coverage.vl
++types/typeof-function-and-param.vl
+ types/typeof-hole-function-locals.vl
+ types/typeof-literal-const.vl
+ types/typeof-module-binding-in-signature.vl
+diff --git a/tests/vl/core/linked/functions.vl b/tests/vl/core/linked/functions.vl
+index c88038b1e5..a9de883f5f 100644
+--- a/tests/vl/core/linked/functions.vl
++++ b/tests/vl/core/linked/functions.vl
+@@ -2613,3 +2613,100 @@ it(
+     )
+   },
+ )
++
++it(
++  "takes a generic function at written type arguments as a value, and the type of a function by its name",
++  () => {
++    expect(
++      prints(
++        "written_type_arguments",
++        [
++          "function id<T>(x: T): T { return x }",
++          "function bump<T>(x: T): T { return x + 1 }",
++          "function use(h) { return h(2147483647) }",
++          "print(use(bump<i32>))",
++          "const r = { f: id }",
++          "print(r.f<f64>(3) / 2)",
++          "const field = r.f<f64>",
++          "print(field(3) / 2)",
++          "const paren = (id<f64>)",
++          "print(paren(3) / 2)",
++          "const element = [id][0]<f64>",
++          "print(element(3) / 2)",
++          "const wide: (a: f64) => f64 | null = id<f64>",
++          "print(wide(1))",
++          "function mk<T>(): T[] { return [] }",
++          "const none = mk<f64>",
++          "const xs = none()",
++          "xs.push(1)",
++          "print(xs[0] / 2)",
++          "let v = id<i32>",
++          "v = (x) => x + 1",
++          "print(v(1))",
++        ],
++      ),
++    ).toEqual(
++      "-2147483648 1.5 1.5 1.5 1.5 1 0.5 2",
++    )
++    expect(
++      prints(
++        "written_type_arguments_inside",
++        [
++          "function outer<T>(n: T, k: i32) {",
++          "  let c = k",
++          "  function add<U>(x: U, y: T): { x: U, y: T } {",
++          "    c += 1",
++          "    print(c)",
++          "    return { x, y }",
++          "  }",
++          "  const f = add<string>",
++          "  const g = add<i32>",
++          "  print(f(\"a\", n).x)",
++          "  print(g(3, n).x)",
++          "  return [f, f]",
++          "}",
++          "const l = outer(1.5, 10)",
++          "print(l[1](\"z\", 2.5).y)",
++          "function id<T>(x: T): T { return x }",
++          "function inner<U>(x: U) {",
++          "  const f = id<U>",
++          "  return f(3)",
++          "}",
++          "print(inner(1.5) / 2)",
++        ],
++      ),
++    ).toEqual(
++      "11 a 12 3 13 2.5 1.5",
++    )
++    expect(
++      prints(
++        "typeof_functions",
++        [
++          "function add(a: i32, b: i32) { return a + b }",
++          "function wrap<T>(x: T) { return [x] }",
++          "function by(a: i32, n: i32 = 2): i32 { return a * n }",
++          "function id<T>(x: T): T { return x }",
++          "const ops: (typeof add)[] = [add, (a, b) => a * b]",
++          "print(ops[0](3, 4) + ops[1](3, 4))",
++          "type W = typeof wrap<string>",
++          "const w: W = wrap",
++          "print(w(\"q\")[0])",
++          "function same(a: i32, b: typeof a): typeof a { return a + b }",
++          "print(same(1, 2))",
++          "const n: typeof by = by",
++          "print(n(3, 5))",
++          "const r = { f: id }",
++          "const h: typeof r.f<f64> = id",
++          "print(h(3) / 2)",
++          "function own<U>(x: U) {",
++          "  const f: typeof id<U> = id",
++          "  return f(x)",
++          "}",
++          "print(own(1.5) / 2)",
++        ],
++      ),
++    ).toEqual(
++      "19 q 3 15 1.5 0.75",
++    )
++  },
++)
+diff --git a/tests/vl/core/linked/reuse.vl b/tests/vl/core/linked/reuse.vl
+index fd3ec0e35f..5db63899c8 100644
+--- a/tests/vl/core/linked/reuse.vl
++++ b/tests/vl/core/linked/reuse.vl
+@@ -1529,3 +1529,38 @@ it("names the type of a function that only a kept module shows", () => {
+     "abc refused, ac refused, ac refused",
+   )
+ })
++
++it(
++  "makes a function at written type arguments anew where only a kept module makes it",
++  () => {
++    const a = (t: string) => "export function g<T>(x: T): T { print(" + t + ")\n return x }"
++    const b = "export const h = g<i32>\nexport function hand() { return { f: g<string> } }"
++    const c = (t: string) => "print(h(" + t + "))\nprint(hand().f(\"s\"))"
++    forgetTexts()
++    const out: string[] = []
++    let before: Saved | null = null
++    for t in [
++      { a: "1", c: "3" },
++      { a: "1", c: "4" },
++      { a: "\"x\"", c: "4" },
++      { a: "\"x\"", c: "x" },
++      { a: "2", c: "4" },
++    ] {
++      const s = sourcesOf(
++        [
++          { key: "a", src: a(t.a), uses: [] },
++          { key: "b", src: b, uses: [use("g", "a")] },
++          {
++            key: "c",
++            src: c(t.c),
++            uses: [use("h", "b"), use("hand", "b")],
++          },
++        ],
++      )
++      const taken = compileCore(s, before, true)
++      out.push(asFresh(s, taken))
++      before = taken.saved
++    }
++    expect(out.join(", ")).toEqual("abc, bc, abc, bc refused, abc")
++  },
++)
+-- 
+2.43.0
+

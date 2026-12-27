@@ -1,0 +1,84 @@
+import { replaceAll } from "std:str"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { toString } from "std:fmt"
+import { compileCore } from "../../compiler/core/program"
+import { Saved } from "../../compiler/core/record"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+let seed = 12345
+let base = 1
+let WHY = false
+const FORK = 5
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return (seed >> 8) % n
+}
+function draw(xs: string[]): string { return xs[pick(xs.length)] }
+const RT = ["i32", "i32", "f64", "i32 | f64"]
+const RU = ["f64", "i32 | f64", "i32 | f64 | null", "f64 | null", "i32 | f64"]
+const RV = ["f64 | null", "i32 | f64 | null", "f64 | string | null", "i32 | f64 | string | null"]
+const PT = ["i32 | f64 | string", "i32 | f64", "f64"]
+const PU = ["i32 | f64", "f64", "i32"]
+const PV = ["i32", "f64"]
+const LEAF = ["(x) => 3", "(x) => { n += 1\n  return n }", "one", "two", "(x) => if n > 2 { 4 } else { n }", "(_x) => 7"]
+const HOW = ["TO(f)", "const l: TY[] = [f]\n  for g in l { TO(g) }", "const r: { f: TY } = { f }\n  TO(r.f)", "const g: TY = f\n  TO(g)", "keep.push(f)\n  TO(keep[0])"]
+function fn(p: string, r: string): string { return "(x: " + p + ") => " + r }
+function hop(to: string, ty: string): string { return draw(HOW).replaceAll("TO", to).replaceAll("TY", ty) }
+const SHOW = "export function show(v: i32 | f64 | string | null) { print(if v is i32 { 1 } else if v is f64 { 2 } else { 3 }) }\n"
+function aText(): string {
+  return SHOW + "export let n = " + draw(["0", "1", "5"]) + "\nexport type T = " + fn(draw(PT), draw(RT)) + "\nfunction one(x: f64): i32 { return 1 }\nfunction two(_x: i32 | f64 | string): i32 { return 2 }\nexport const all: T[] = [" + draw(LEAF) + ", " + draw(LEAF) + "]\nexport function end(f: T) { show(f(" + draw(["1", "2"]) + ")) }"
+}
+function bText(): string {
+  return "export type U = " + fn(draw(PU), draw(RU)) + "\nconst keep: U[] = []\nexport function last(f: U) { show(f(" + draw(["1", "7"]) + ")) }\nexport function go(f: T) {\n  " + hop("last", "U") + "\n}" + draw(["", "\ngo(all[0])", "\nlast(all[1])", "\nend(all[0])"])
+}
+function cText(): string {
+  return "type V = " + fn(draw(PV), draw(RV)) + "\nconst keep: V[] = []\nfunction fin(f: V) { show(f(1)) }\nfunction on(f: U) {\n  " + hop("fin", "V") + "\n}\n" + draw(["for f in all { go(f) }", "on((_x) => 3)", "for f in all { on(f) }", "for f in all { go(f)\n  on(f) }"]) + draw(["", "\non((x) => 9)", "\ngo(all[1])\nend(all[1])"])
+}
+function fuzz(from: i32, runs: i32) {
+  const ua = [use("show", "a"), use("all", "a"), use("end", "a"), use("T", "a")]
+  const uc = [use("show", "a"), use("all", "a"), use("end", "a"), use("go", "b"), use("U", "b")]
+  let bad = 0
+  let ok = 0
+  let refusedN = 0
+  for run_ in from until from + runs {
+    seed = (base * 7919 + run_ * 104729) & 0x7fffffff
+    forgetTexts()
+    let before: Saved | null = null
+    let a: string = aText()
+    let b: string = bText()
+    let c: string = cText()
+    let old = ""
+    for step in 0 until 12 {
+      if step > 0 {
+        const w = pick(3)
+        if w == 0 { a = aText() } else if w == 1 { b = bText() } else { c = cText() }
+      }
+      const s = sourcesOf([{ key: "a", src: a, uses: [] }, { key: "b", src: b, uses: ua }, { key: "c", src: c, uses: uc }])
+      const taken = compileCore(s, before, true)
+      const fresh = compileCore(s, null, false)
+      const x = taken.wrong.map((w) => "@" + w.node.toString() + " " + w.text).join("; ")
+      const y = fresh.wrong.map((w) => "@" + w.node.toString() + " " + w.text).join("; ")
+      if fresh.wrong.length > 0 { refusedN += 1 }
+      if WHY && step == 0 { for w in fresh.wrong { print("why " + w.text) } }
+      if fresh.wrong.some((w) => w.text.includes("settle")) { print("UNSETTLED\na:\n" + a + "\nb:\n" + b + "\nc:\n" + c + "\n" + y) }
+      if x == y && taken.bytes == fresh.bytes { ok += 1 } else {
+        bad += 1
+        if bad <= 8 {
+          print("==== DIFFERENT run " + run_.toString() + " step " + step.toString() + " walked " + taken.run.walked.keys().join(""))
+          print("-- before\n" + old + "\n-- now a\n" + a + "\n-- now b\n" + b + "\n-- now c\n" + c + "\n-- taken: " + x + "\n-- fresh: " + y)
+        }
+        break
+      }
+      old = "a:\n" + a + "\nb:\n" + b + "\nc:\n" + c
+      // Some builds are dropped, and the next is taken from the one before them.
+      if pick(FORK) > 0 { before = taken.saved }
+    }
+  }
+  print("ok " + ok.toString() + " refused " + refusedN.toString() + " different " + bad.toString())
+}
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+base = parseI32(argv[0] ?? "1") ?? 1
+WHY = argv.length > 3
+fuzz(parseI32(argv[2] ?? "0") ?? 0, parseI32(argv[1] ?? "300") ?? 300)

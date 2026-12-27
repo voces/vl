@@ -1,0 +1,104 @@
+// Draws programs of three modules in which a test against null is followed by calls through functions in slots of
+// exports, and by a read of what was tested. Each is written twice: `a/` reads the part as known, `b/` with `?? -100`.
+// Where `a/` is taken, both print the same.
+// `vl run zv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { ensureDir, writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+let s = 1
+function pick(n: i32): i32 {
+  s = (s * 171 + 11213) % 53125
+  return s % n
+}
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+
+// What a module can reach by name: objects with fields v and w, lists of functions, functions.
+type Known = { objs: string[], slots: string[], funs: string[] }
+
+function act(k: Known): string {
+  const r = pick(10)
+  if r < 3 { return one(k.objs) + "." + one(["v", "w"]) + "_" + " = null" }
+  if r < 5 { return one(k.objs) + "." + one(["v", "w"]) + "_" + " = \{pick(9)}" }
+  if r < 6 && k.funs.length > 0 { return one(k.funs) + "()" }
+  if r < 7 && k.slots.length > 0 { return "if depth < 3 { depth += 1\n    \{one(k.slots)}[0]()\n    depth -= 1 }" }
+  return "print(\{pick(90)})"
+}
+
+function reads(k: Known, id: i32): string {
+  const p = one(k.objs) + "." + one(["v", "w"]) + "_"
+  const call = if k.slots.length > 0 && pick(3) > 0 { "\{one(k.slots)}[\{pick(2)} % \{one(k.slots)}.length]()" } else if k.funs.length > 0 { one(k.funs) + "()" } else { "print(0)" }
+  const q = one(k.objs) + "." + one(["v", "w"]) + "_"
+  const r = pick(4)
+  const inner = if r == 0 { "if \{q} != null { \{call}\n    print(@\{q}@ + @\{p}@) }" } else if r == 1 { "for k in 0 until 2 { print(@\{p}@ + k)\n    \{call} }" } else if r == 2 { "\{call}\n    print(@\{p}@ + 1)" } else { "\{q} = \{pick(5)}\n    \{call}\n    print(@\{p}@ + 1)" }
+  return "export function f\{id}() {\n  if deep < 3 { deep += 1\n  if \{p} != null {\n    \{inner}\n  }\n  deep -= 1 }\n}"
+}
+
+function module(k: Known, name: string, puts: boolean, head: string): string {
+  const out: string[] = [head, "let depth = 0", "let deep = 0"]
+  const o = "o\{name}"
+  out.push("export const \{o}: { v\{name}: i32 | null, w\{name}: i32 | null } = { v\{name}: \{pick(5)}, w\{name}: \{one(["null", "7"])} }")
+  k.objs.push(o)
+  if puts {
+    for _i in 0 until 1 + pick(2) {
+      if pick(3) == 0 {
+        const from = one(k.slots)
+        out.push(
+          one(
+            [
+              "\{one(k.slots)}.push(\{from}[0])",
+              "\{one(k.slots)}[0] = \{from}[\{from}.length - 1]",
+              "for f in \{from}.slice(0, 1) { \{one(k.slots)}.push(f) }",
+            ],
+          ),
+        )
+        continue
+      }
+      out.push("\{one(k.slots)}\{one([".push(", "[0] = ("])}() => { \{act(k)} })")
+    }
+  }
+  const h = "h\{name}"
+  const own = act({ objs: k.objs, slots: [], funs: k.funs })
+  out.push("export const \{h} = [() => { \{own} }]")
+  k.slots.push(h)
+  if pick(2) == 0 {
+    out.push("export const \{h}2 = [() => { \{act({ objs: k.objs, slots: [], funs: k.funs })} }]")
+    k.slots.push(h + "2")
+  }
+  for i in 0 until 1 + pick(2) {
+    const f = reads(k, i)
+    out.push(f.replaceAll("function f\{i}(", "function f\{name}\{i}("))
+    k.funs.push("f\{name}\{i}")
+  }
+  let text = out.join("\n") + "\n"
+  for m in ["l", "m", "x"] {
+    for f in ["v", "w"] { text = text.replaceAll("o\{m}.\{f}_", "o\{m}.\{f}\{m}") }
+  }
+  return text
+}
+
+const a = programArgs()
+if !(a is Utf8Error) {
+  s = parseI32(a[1]) ?? 1
+  for i in 0 until parseI32(a[2]) ?? 1 {
+    const k: Known = { objs: [], slots: [], funs: [] }
+    const names = () => k.objs.concat(k.slots).concat(k.funs)
+    const lib = module(k, "l", false, "")
+    const ln = names()
+    const mid = module(k, "m", pick(2) == 0, "import { \{ln.join(", ")} } from \"./lib\"")
+    const mn = names().filter((n) => !ln.includes(n))
+    const main = module(k, "x", pick(3) > 0, "import { \{ln.join(", ")} } from \"./lib\"\nimport { \{mn.join(", ")} } from \"./mid\"")
+      + k.funs.map((f) => f + "()").join("\n") + "\n"
+    for v in ["a", "b"] {
+      const d = "\{a[0]}/\{i}/\{v}"
+      ensureDir(d)
+      const w = (t: string) => {
+        const parts = t.split("@")
+        return parts.mapIndexed((p, j) => if j % 2 == 0 { p } else if v == "a" { p } else { "(\{p} ?? -100)" }).join("")
+      }
+      writeTextFile(d + "/lib.vl", w(lib))
+      writeTextFile(d + "/mid.vl", w(mid))
+      writeTextFile(d + "/main.vl", w(main))
+    }
+  }
+}

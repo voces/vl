@@ -1,0 +1,58 @@
+// Draws programs of two modules: a record that `main` declares, a few uses of it, functions put into a list of the
+// other module, and one test against null followed by a call that runs them. `a/` reads the field as known, `b/` with
+// `?? -100`. Where `a/` is taken, both print the same (N5.1a, own_records.vl).
+// `vl run ov5.vl -- <dir> <seed> <count>`, judged by zv.sh.
+import { programArgs, Utf8Error } from "std:args"
+import { ensureDir, writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+let s = 1
+function pick(n: i32): i32 {
+  s = (s * 171 + 11213) % 53125
+  return s % n
+}
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+
+function inside(): string {
+  return one([
+    "print(o.w ?? -1)", "print(o.v ?? -1)", "n += 1", "n += o.v ?? 2", "p.w = null", "p.v = 4", "p.w = 8",
+    "print(n)", "o.v = null", "o.v = 3", "o.w = null", "if o.w != null { print(o.w) }", "other()", "free = null",
+  ])
+}
+
+function program(known: boolean): string {
+  const lines = ["import { hs, run, twice } from \"./lib\"", "type R = { w: i32 | null, v: i32 | null }"]
+  lines.push(one(["const", "const", "const", "const", "let"]) + " o: R = { w: \{pick(9)}, v: \{pick(9)} }")
+  lines.push(one(["const p: R = { w: 1, v: 2 }", "const p: R = { w: null, v: 2 }", "const p: R = { w: 1, v: 2 }", "const p = o"]))
+  lines.push("let n = 0", "let free: i32 | null = 3")
+  lines.push("function other() { \{one(["print(7)", "n += 2", "o.v = null", "o.w = null", "p.w = null", "print(o.w ?? 0)"])} }")
+  const extra = pick(12)
+  if extra == 0 { lines.push("const all = [o]\nhs.push(() => { all[0].w = null })") }
+  if extra == 1 { lines.push("function take(r: R) { r.w = null }\nhs.push(() => { take(o) })") }
+  if extra == 2 { lines.push("const m: Map<string, R> = Map()\nm[\"k\"] = o") }
+  if extra == 3 { lines.push("o.w = 6") }
+  if extra == 4 { lines.push("function mine() { return o }\nhs.push(() => { mine().w = null })") }
+  for _i in 0 until 1 + pick(2) { lines.push("hs.push(() => { \{inside()} })") }
+  const f = one(["w", "w", "v"])
+  const call = one(["run()", "run()", "twice(() => { \{inside()} })", "hs[hs.length - 1]()"])
+  const read = if known { "o.\{f} + n" } else { "(o.\{f} ?? -100) + n" }
+  const body = "if o.\{f} != null {\n    \{call}\n    print(\{read})\n  }"
+  if pick(3) == 0 { lines.push(body) } else { lines.push("function show() {\n  \{body}\n}\nshow()") }
+  if pick(2) == 0 { lines.push("print(o.w ?? -5)") }
+  return lines.join("\n") + "\n"
+}
+
+const LIB = "export const hs = [() => { print(100) }]\nexport function run() { for h in hs { h() } }\nexport function twice(f: () => void) { f()\n  f() }\n"
+const args = programArgs()
+if !(args is Utf8Error) {
+  const from = parseI32(args[1]) ?? 1
+  for k in 0 until parseI32(args[2]) ?? 1 {
+    for way in ["a", "b"] {
+      s = ((from + k) * 7919) % 53125
+      const dir = "\{args[0]}/p\{from + k}/\{way}"
+      ensureDir(dir)
+      writeTextFile("\{dir}/lib.vl", LIB)
+      writeTextFile("\{dir}/main.vl", program(way == "a"))
+    }
+  }
+}

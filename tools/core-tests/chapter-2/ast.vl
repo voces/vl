@@ -1,0 +1,200 @@
+// Syntax trees of the chapter 2 programs (numbers, strings, functions, loops, modules) and their text.
+import { some } from "std:array"
+import { join } from "std:str"
+
+// One node. Types are spelled as in the source, "" where none is written.
+//   num str bool id     `s` the text (a string as it is, unescaped)
+//   bin un              `s` the operator
+//   cast                `s` is as, as! or as%, `t` the target
+//   call meth           `s` the function, `a` the arguments (a method's receiver first), `ps` their names
+//   ix len tpl ife      `a`: string and index; string; the parts; condition and two values
+//   const let           `s` the name, `t` its type, `a` the initialiser if any
+//   set inc             `a` the name (and value), `s` the operator before `=`, or ++ and --
+//   if while            `a` the condition, `b` the blocks
+//   range each          `s` the variable, `t` to or until, `a` from, to and step, or the string; `b` the body
+//   print do ret note   `a`; a note's text is `s`
+//   break continue
+//   fn                  `s` the name, `ps` and `pt` its parameters, `a` their defaults, `t` its result
+export type N = {
+  k: string,
+  s: string,
+  t: string,
+  a: N[],
+  b: N[][],
+  ps: string[],
+  pt: string[],
+  ex: boolean,
+  u: i32,
+  at: i32,
+}
+export type Imp = { from: string, name: string, local: string, at: i32 }
+export type Mod = { name: string, imps: Imp[], body: N[] }
+
+let fresh = 0
+export function mk(k: string, s: string, t: string, a: N[]): N {
+  fresh = fresh + 1
+  return { k, s, t, a, b: [], ps: [], pt: [], ex: false, u: fresh, at: 0 }
+}
+export function none(): N { return mk("none", "", "", []) }
+export function id(s: string): N { return mk("id", s, "", []) }
+export function num(s: string): N { return mk("num", s, "", []) }
+export function txt(s: string): N { return mk("str", s, "", []) }
+export function bin(op: string, x: N, y: N): N { return mk("bin", op, "", [x, y]) }
+export function blk(k: string, a: N[], b: N[][]): N {
+  const n = mk(k, "", "", a)
+  n.b = b
+  return n
+}
+export function call(f: string, a: N[]): N {
+  const n = mk("call", f, "", a)
+  n.ps = a.map((_x) => "")
+  return n
+}
+// A copy; it keeps the numbers `u`, so facts kept by number hold for both.
+export function copy(n: N): N {
+  return {
+    k: n.k,
+    s: n.s,
+    t: n.t,
+    a: copyAll(n.a),
+    b: n.b.map((x: N[]): N[] => copyAll(x)),
+    ps: [...n.ps],
+    pt: [...n.pt],
+    ex: n.ex,
+    u: n.u,
+    at: n.at,
+  }
+}
+export function copyAll(b: N[]): N[] {
+  const out: N[] = []
+  for x in b { out.push(copy(x)) }
+  return out
+}
+export function copyMods(ms: Mod[]): Mod[] {
+  const out: Mod[] = []
+  for m in ms {
+    const imps: Imp[] = []
+    for i in m.imps { imps.push({ from: i.from, name: i.name, local: i.local, at: i.at }) }
+    out.push({ name: m.name, imps, body: copyAll(m.body) })
+  }
+  return out
+}
+
+function atom(n: N): string {
+  const t = ex(n)
+  return if n.k == "ife" || n.k == "un" || (n.k == "num" && t[0] == '-') || n.k == "cast" { "(" + t + ")" } else { t }
+}
+function esc(s: string): string {
+  let t = ""
+  let from = 0
+  for i in 0 until s.length {
+    const c = s[i]
+    if c != '\n' && c != '\t' && c != '"' && c != '\\' { continue }
+    t = t + s.slice(from, i) + (if c == '\n' { "\\n" } else if c == '\t' { "\\t" } else if c == '"' { "\\\"" } else { "\\\\" })
+    from = i + 1
+  }
+  return if from == 0 { s } else { t + s.slice(from, s.length) }
+}
+export function ex(n: N): string {
+  const k = n.k
+  if k == "str" { return "\"" + esc(n.s) + "\"" }
+  if k == "bin" { return "(" + side(n.a[0]) + " " + n.s + " " + side(n.a[1]) + ")" }
+  if k == "un" { return n.s + atom(n.a[0]) }
+  if k == "cast" { return "(" + atom(n.a[0]) + " " + n.s + " " + n.t + ")" }
+  if k == "ix" { return atom(n.a[0]) + "[" + ex(n.a[1]) + "]" }
+  if k == "len" { return atom(n.a[0]) + ".length" }
+  if k == "ife" { return "if " + ex(n.a[0]) + " { " + ex(n.a[1]) + " } else { " + ex(n.a[2]) + " }" }
+  if k == "tpl" {
+    let out = ""
+    for x in n.a { out = out + (if x.k == "str" { esc(x.s) } else { "\\{" + ex(x) + "}" }) }
+    return "\"" + out + "\""
+  }
+  if k == "call" || k == "meth" {
+    const out: string[] = []
+    for x, i in n.a {
+      if i > 0 || k == "call" { out.push((if n.ps[i] == "" { "" } else { n.ps[i] + ": " }) + ex(x)) }
+    }
+    return (if k == "meth" { atom(n.a[0]) + "." } else { "" }) + n.s + "(" + join(out, ", ") + ")"
+  }
+  return n.s
+}
+function side(n: N): string { return if n.k == "ife" { "(" + ex(n) + ")" } else { ex(n) } }
+// The outer brackets of a whole expression are left out.
+function top(n: N): string {
+  const t = ex(n)
+  return if n.k == "bin" || n.k == "cast" { t.slice(1, t.length - 1) } else { t }
+}
+
+let out: string[] = []
+function put(ind: string, s: string) { out.push(ind + s) }
+function block(b: N[], ind: string) { for s in b { stmt(s, ind) } }
+function stmt(n: N, ind: string) {
+  n.at = out.length + 1
+  const k = n.k
+  const e = if n.ex { "export " } else { "" }
+  if k == "note" { put(ind, "// " + n.s) }
+  else if k == "blank" { out.push("") }
+  else if k == "const" || k == "let" {
+    put(
+      ind,
+      e + k + " " + n.s + (if n.t == "" { "" } else { ": " + n.t }) + (if n.a.length == 0 { "" } else { " = " + top(n.a[0]) }),
+    )
+  } else if k == "set" { put(ind, ex(n.a[0]) + " " + n.s + "= " + top(n.a[1])) }
+  else if k == "inc" { put(ind, ex(n.a[0]) + n.s) }
+  else if k == "print" { put(ind, "print(" + top(n.a[0]) + ")") }
+  else if k == "do" { put(ind, top(n.a[0])) }
+  else if k == "ret" { put(ind, if n.a.length == 0 { "return" } else { "return " + top(n.a[0]) }) }
+  else if k == "break" || k == "continue" { put(ind, k) }
+  else if k == "if" {
+    put(ind, "if " + top(n.a[0]) + " {")
+    block(n.b[0], ind + "  ")
+    if n.b.length > 1 {
+      put(ind, "} else {")
+      block(n.b[1], ind + "  ")
+    }
+    put(ind, "}")
+  } else if k == "while" {
+    put(ind, "while " + top(n.a[0]) + " {")
+    block(n.b[0], ind + "  ")
+    put(ind, "}")
+  } else if k == "range" {
+    put(
+      ind,
+      "for " + n.s + " in " + top(n.a[0]) + " " + n.t + " " + top(n.a[1]) + (if n.a.length > 2 { " step " + top(n.a[2]) } else { "" }) + " {",
+    )
+    block(n.b[0], ind + "  ")
+    put(ind, "}")
+  } else if k == "each" {
+    put(ind, "for " + n.s + " in " + ex(n.a[0]) + " {")
+    block(n.b[0], ind + "  ")
+    put(ind, "}")
+  } else if k == "raw" { put(ind, n.s) }
+  else {
+    const ps: string[] = []
+    for p, i in n.ps {
+      ps.push(p + (if n.pt[i] == "" { "" } else { ": " + n.pt[i] }) + (if n.a[i].k == "none" { "" } else { " = " + ex(n.a[i]) }))
+    }
+    put(ind, e + "function " + n.s + "(" + join(ps, ", ") + ")" + (if n.t == "" { "" } else { ": " + n.t }) + " {")
+    block(n.b[0], ind + "  ")
+    put(ind, "}")
+  }
+}
+// The module's text. It also notes on every statement and import the line it starts at.
+export function text(m: Mod): string {
+  out = []
+  const done: string[] = []
+  for i in m.imps {
+    if done.some((x) => x == i.from) { continue }
+    done.push(i.from)
+    const ns: string[] = []
+    for j in m.imps {
+      if j.from == i.from {
+        j.at = out.length + 1
+        if j.name != "" { ns.push(if j.name == j.local { j.name } else { j.name + " as " + j.local }) }
+      }
+    }
+    put("", "import { " + join(ns, ", ") + " } from \"./" + i.from + "\"")
+  }
+  block(m.body, "")
+  return join(out, "\n") + "\n"
+}

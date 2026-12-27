@@ -1,0 +1,185 @@
+// Random calls of functions whose parameters are written `x: T`, `x: T[]`, `x: { v: T }` or with no type, and what
+// they print by one rule: a type parameter is what a parameter with no annotation is (T9.1, T9.5, T9.5a, T4.5).
+// vl run gent.vl -- <dir> <seed> <count> [refuse]
+import { programArgs } from "std:args"
+import { writeTextFile } from "std:fs"
+import { toString } from "std:fmt"
+
+let state: i64 = 1
+function below(n: i32): i32 {
+  state = state * 6364136223846793005 + 1442695040888963407
+  return ((state >> 33) & 0x3fffffff) as! i32 % n
+}
+function chance(pc: i32): boolean { return below(100) < pc }
+function of(xs: string[]): string { return xs[below(xs.length)] }
+
+// A parameter: `kind` is num, rec or list, `how` lit, con (a const that holds the literal) or var (its type is
+// written). `to` are the places that its body takes it to.
+type Par = { kind: string, how: string, value: i32, to: string[], letter: string, form: string }
+type Fn = { id: i32, pars: Par[], back: boolean, small: boolean, way: string }
+
+const MAX: i64 = 2147483647
+function wrap(v: i64): i64 { return if v > MAX { v - 4294967296 } else { v } }
+
+// The type that a number in each parameter's place has: i32, i64 or f64, or "" for a refusal.
+function typed(f: Fn): string[] {
+  const out = f.pars.map((_p) => "i32")
+  for p, k in f.pars {
+    const group: i32[] = []
+    for q, j in f.pars {
+      if j == k || p.letter != "" && q.letter == p.letter { group.push(j) }
+    }
+    const all = group.map((j) => f.pars[j])
+    if p.kind == "num" {
+      const asks = all.some((q) => q.how == "lit" && q.to.some((t) => t == "i64" || t == "i64 | null"))
+      const needs = all.some((q) => q.to.some((t) => t == "i32" || t == "index" || t == "f64"))
+        || f.small && f.back && group.some((j) => j == 0)
+      if asks && !needs && f.way != "given" { out[k] = "i64" }
+      continue
+    }
+    let first = ""
+    for q in all {
+      if first == "" && q.to.length > 0 { first = q.to[0] }
+    }
+    const fresh = all.every((q) => q.how == "lit" || q.how == "con" && q.kind == "rec") && f.way != "given"
+    if first != "" && first != "i32" { out[k] = if fresh { first } else { "" } }
+  }
+  return out
+}
+
+function said(p: Par, t: string): string {
+  if p.kind == "num" { return toString(if t == "i64" { (p.value as i64) + 1 } else { wrap((p.value as i64) + 1) }) }
+  const v = (p.value as i64) + 5
+  return toString(if t == "i32" { wrap(v) } else { v })
+}
+
+function shape(p: Par, el: string): string {
+  return if p.kind == "num" { el } else if p.kind == "rec" { "{ v: \{el} }" } else { "\{el}[]" }
+}
+
+function written(p: Par): string {
+  if p.letter == "" { return "" }
+  return ": " + (if p.form == "part" { shape(p, p.letter) } else { p.letter })
+}
+
+function text(f: Fn): string {
+  const letters: string[] = []
+  for p in f.pars {
+    if p.letter != "" && !letters.some((l) => l == p.letter) { letters.push(p.letter) }
+  }
+  const n = f.pars.map((_p) => "")
+  for _p, k in f.pars { n[k] = if k == 0 && f.way == "method" { "self" } else { "p\{k}" } }
+  let s = "function f\{f.id}" + (if letters.length == 0 { "" } else { "<\{letters.join(", ")}>" })
+    + "(" + f.pars.mapIndexed((p, k) => n[k] + written(p)).join(", ") + ")"
+    + (if f.back && f.pars[0].letter != "" && f.pars[0].form == "bare" { ": " + f.pars[0].letter } else { "" }) + " {\n"
+  for p, k in f.pars {
+    for t, j in p.to {
+      s = s + (if t == "index" { "  const u\{k}_\{j} = TABLE[\{n[k]} % 2]\n" } else { "  const u\{k}_\{j}: \{shape(p, t)} = \{n[k]}\n" })
+    }
+  }
+  for p, k in f.pars {
+    s = s + "  print(" + (if p.kind == "num" { "\{n[k]} + 1" } else if p.kind == "rec" { "\{n[k]}.v + 5" } else { "\{n[k]}[0] + 5" }) + ")\n"
+  }
+  return s + (if f.back { "  return \{n[0]}\n" } else { "" }) + "}\n"
+}
+
+function lit(p: Par): string { return if p.kind == "num" { "\{p.value}" } else if p.kind == "rec" { "{ v: \{p.value} }" } else { "[\{p.value}]" } }
+
+function call(f: Fn, pre: string[]): string {
+  const given = f.pars.mapIndexed((p, k) => {
+    if p.how == "lit" { return lit(p) }
+    const v = "a\{f.id}_\{k}"
+    pre.push("const \{v}" + (if p.how == "con" { "" } else { ": \{shape(p, "i32")}" }) + " = \{lit(p)}")
+    return v
+  })
+  const c = if f.way == "method" {
+    "(\{given[0]}).f\{f.id}(\{given.slice(1, given.length).join(", ")})"
+  } else if f.way == "alias" {
+    pre.push("const g\{f.id} = f\{f.id}")
+    "g\{f.id}(\{given.join(", ")})"
+  } else if f.way == "field" {
+    pre.push("const r\{f.id} = { f: f\{f.id} }")
+    "r\{f.id}.f(\{given.join(", ")})"
+  } else if f.way == "given" {
+    const ls: string[] = []
+    for p in f.pars {
+      if p.letter != "" && !ls.some((l) => l == p.letter) { ls.push(p.letter) }
+    }
+    const ts = ls.map((l) => {
+      const p = f.pars.find((q) => q.letter == l)
+      return if p == null || p.form == "part" { "i32" } else { shape(p, "i32") }
+    })
+    "f\{f.id}<\{ts.join(", ")}>(\{given.join(", ")})"
+  } else {
+    "f\{f.id}(\{given.join(", ")})"
+  }
+  return if !f.back { c } else if f.small { "const z\{f.id}: i32 = \{c}\nprint(z\{f.id} + 1)" } else if f.pars[0].kind == "num" { "print(\{c} + 1)" } else if f.pars[0].kind == "rec" { "print(\{c}.v + 5)" } else { "print(\{c}[0] + 5)" }
+}
+
+function draw(id: i32): Fn {
+  const pars: Par[] = []
+  const kinds = ["num", "num", "rec", "list"]
+  const shared = chance(35)
+  const kind = of(kinds)
+  const n = 1 + below(3)
+  const plain = chance(20) || bareOnly
+  for k in 0 until n {
+    const kd = if shared { kind } else { of(kinds) }
+    const to: string[] = []
+    if chance(70) { to.push(if kd == "num" { of(["i64", "i64", "i64 | null", "i32", "index", "f64"]) } else { of(["f64", "f64", "i64", "i32"]) }) }
+    if kd == "num" && chance(25) { to.push(of(["i64", "i32", "index"])) }
+    const form = if kd != "num" && chance(40) { "part" } else { "bare" }
+    const letter = if plain || !shared && chance(15) { "" } else if shared { "T" } else { ["T", "U", "V"][k] }
+    pars.push({
+      kind: kd,
+      how: if chance(65) { "lit" } else if kd == "rec" && chance(50) { "con" } else { "var" },
+      value: if chance(50) { 2147483647 } else { 1 + below(9) },
+      to,
+      letter,
+      form: if shared && k > 0 { pars[0].form } else { form },
+    })
+  }
+  const back = chance(50)
+  const all = pars.every((p) => p.letter != "")
+  const way = of(if all { ["plain", "plain", "plain", "method", "alias", "field", "given"] } else { ["plain", "plain", "method", "alias", "field"] })
+  return { id, pars, back, small: back && pars[0].kind == "num" && chance(30), way }
+}
+
+const got = programArgs()
+const as = if got is string[] { got } else { [] }
+const dir = as[0]
+state = (toNumber(as[1])) * 7919 + 13
+const refuse = as.length > 3 && as[3] == "refuse"
+const bareOnly = as.length > 3 && as[3] == "bare"
+function toNumber(s: string): i64 {
+  let n: i64 = 0
+  for k in 0 until s.length { n = n * 10 + (s[k] - '0') }
+  return n
+}
+let list = ""
+for i in 0 until toNumber(as[2]) as! i32 {
+  let src = "const TABLE = [10, 20]\n"
+  let out = ""
+  const main: string[] = []
+  let left = if refuse { 1 } else { 4 }
+  let id = 0
+  while left > 0 {
+    const f = draw(id)
+    const ts = typed(f)
+    if ts.some((t) => t == "") != refuse { continue }
+    // Where two parameters share a type parameter and want two types, nothing is said here.
+    const mixed = f.pars.some((p) => p.kind != "num" && f.pars.some((q) => q.letter == p.letter && p.letter != "" && p.to.length > 0 && q.to.length > 0 && p.to[0] != q.to[0]))
+    if mixed { continue }
+    left -= 1
+    id += 1
+    src = src + text(f)
+    main.push(call(f, main))
+    for p, k in f.pars { out = out + said(p, ts[k]) + "\n" }
+    if f.back { out = out + said(f.pars[0], ts[0]) + "\n" }
+  }
+  const name = "g\{i}"
+  writeTextFile("\{dir}/\{name}.vl", src + main.join("\n") + "\n")
+  writeTextFile("\{dir}/\{name}.out", if refuse { "REFUSED\n" } else { out })
+  list = list + name + "\n"
+}
+writeTextFile("\{dir}/list", list)

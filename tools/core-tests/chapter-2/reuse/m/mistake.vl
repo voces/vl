@@ -1,0 +1,198 @@
+// Puts one mistake in a sound program. A change is drawn at random; check.vl says whether the
+// result is wrong, and on which lines a compiler may say so.
+import { Mod, N, copy, copyMods, mk, num, text, txt } from "./ast"
+import { Err, strict, typed } from "./check"
+import { odds, on, one, pick } from "./gen"
+
+export type Bad = { mods: Mod[], errs: Err[], kind: string }
+
+type Spot = { a: N[], i: i32 }
+let spots: Spot[] = []
+let blocks: N[][] = []
+function walk(b: N[]) {
+  blocks.push(b)
+  for s in b {
+    exprs(s.a)
+    for x in s.b { walk(x) }
+  }
+}
+function exprs(a: N[]) {
+  for e, i in a {
+    if e.k != "none" { spots.push({ a, i }) }
+    exprs(e.a)
+  }
+}
+function at(b: N[], i: i32, put: N[]) {
+  const tail = b.slice(i, b.length)
+  while b.length > i { b.pop() }
+  for x in put { b.push(x) }
+  for x in tail { b.push(x) }
+}
+function gone(b: N[], i: i32): N {
+  const s = b[i]
+  const tail = b.slice(i + 1, b.length)
+  while b.length > i { b.pop() }
+  for x in tail { b.push(x) }
+  return s
+}
+
+// Changes an expression; "" when the draw does not fit.
+function inside(): string {
+  const p = spots[pick(spots.length)]
+  const e = p.a[p.i]
+  const k = pick(12)
+  if k < 3 {
+    p.a[p.i] = one2([if on("strings") { txt("a") } else { mk("bool", "false", "", []) }, num(if on("floats") { "1.5" } else { "3000000000" }), mk("bool", "true", "", []), num("3000000000"), mk("cast", "as", "i64", [num("5")])])
+    return "another type"
+  }
+  if e.k == "id" && k < 6 {
+    e.s = e.s + "Q"
+    return "a name nothing declares"
+  }
+  if e.k == "bin" {
+    if (e.s == "/" || e.s == "%") && k < 9 {
+      e.a[1] = num("0")
+      return "a constant divisor of zero"
+    }
+    if (e.s == "<<" || e.s == ">>" || e.s == ">>>") && k < 9 {
+      e.a[1] = num(one(["32", "64", "99"]))
+      return "a shift count out of range"
+    }
+    e.s = one(["-", "&", "==", "&&", "<", "+", ">>>"])
+    return "another operator"
+  }
+  if e.k == "call" || e.k == "meth" {
+    if k < 6 && e.a.length > (if e.k == "meth" { 1 } else { 0 }) {
+      gone(e.a, e.a.length - 1)
+      e.ps = e.ps.slice(0, e.a.length)
+      return "a missing argument"
+    }
+    if k < 8 {
+      e.a.push(num("1"))
+      e.ps.push("")
+      return "an argument too many"
+    }
+    if k < 10 && e.a.length > 1 {
+      e.ps[e.a.length - 1] = "nope"
+      return "a parameter that does not exist"
+    }
+    e.s = e.s + "Q"
+    return "a function nothing declares"
+  }
+  if e.k == "cast" {
+    e.s = one(["as", "as%"])
+    e.t = one(["i32", "f32", "u8"])
+    return "another cast"
+  }
+  if e.k == "num" {
+    e.s = one(["2147483648", "9007199254740993", if on("floats") { "0.5" } else { "4294967296" }, if on("floats") { "1e40" } else { "3000000000" }])
+    return "another number"
+  }
+  if e.k == "un" {
+    e.s = one(["!", "~", "-"])
+    return "another operator"
+  }
+  if e.k == "ix" || e.k == "len" {
+    e.a[0] = num("7")
+    return "a number read as a string"
+  }
+  return ""
+}
+function ty(more: string): string { return one(["i32", "boolean", if on("strings") { "string" } else { "i64" }, if on("floats") { "f32" } else { "i64" }, more]) }
+function one2(xs: N[]): N { return xs[pick(xs.length)] }
+
+// Changes a statement or where it stands.
+function outside(ms: Mod[]): string {
+  const b = blocks[pick(blocks.length)]
+  if b.length == 0 { return "" }
+  const i = pick(b.length)
+  const s = b[i]
+  const k = pick(10)
+  if k == 0 {
+    at(b, i, [mk(one(["break", "continue"]), "", "", [])])
+    return "a break outside a loop"
+  }
+  if s.k == "let" && k < 5 {
+    s.k = "const"
+    return "a const that is assigned"
+  }
+  if (s.k == "let" || s.k == "const") && k < 7 && s.a.length > 0 {
+    s.t = ty("i64")
+    return "another declared type"
+  }
+  if s.k == "fn" {
+    if k < 4 && s.b[0].length > 0 && s.b[0][s.b[0].length - 1].k == "ret" {
+      gone(s.b[0], s.b[0].length - 1)
+      return "a path without a return"
+    }
+    if k < 7 && s.t != "" {
+      s.t = ty("void")
+      return "another result type"
+    }
+    for t, j in s.pt {
+      if t != "" && odds(60) {
+        s.pt[j] = ty("i32")
+        return "another parameter type"
+      }
+    }
+  }
+  if s.k == "range" && k < 7 {
+    s.a = if odds(50) { [num("5"), num("2")] } else if odds(50) { [num("0"), num("5"), num("0")] } else { [mk("cast", "as", "i64", [num("0")]), num("3")] }
+    return "a range that never runs"
+  }
+  if s.ex && k < 5 {
+    s.ex = false
+    return "an import of a private name"
+  }
+  if (s.k == "const" || s.k == "let" || s.k == "fn") && k == 9 {
+    at(b, i + 1, [copy(s)])
+    return "a name declared twice"
+  }
+  if s.k == "ret" && k < 6 {
+    if s.a.length > 0 { s.a = [] } else { s.a = [num("1")] }
+    return "a return that does not fit"
+  }
+  if (s.k == "let" || s.k == "const") && k > 6 {
+    const t = gone(b, i)
+    at(b, i + pick(b.length - i + 1), [t])
+    return "a read above a declaration"
+  }
+  if (s.k == "let" || s.k == "const") && k > 4 {
+    gone(b, i)
+    return "a name nothing declares"
+  }
+  if k == 1 {
+    at(b, i, [mk("ret", "", "", [])])
+    return "a return outside a function"
+  }
+  if k == 2 {
+    const m = ms[pick(ms.length)]
+    if m.imps.length > 0 {
+      const p = m.imps[pick(m.imps.length)]
+      if p.name != "" {
+        p.name = p.name + "Q"
+        return "an import that does not exist"
+      }
+    }
+  }
+  return ""
+}
+
+// `ms` with one mistake, whose errors the model names; `null` when forty draws found none.
+export function spoil(ms: Mod[]): Bad | null {
+  for _i in 0 until 40 {
+    const c = copyMods(ms)
+    spots = []
+    blocks = []
+    for m in c { walk(m.body) }
+    if spots.length == 0 { return null }
+    const kind = if odds(55) { inside() } else { outside(c) }
+    if kind == "" { continue }
+    for m in c { text(m) }
+    strict = true
+    const t = typed(c)
+    strict = false
+    if t.vague == "" && t.errs.length > 0 { return { mods: c, errs: t.errs, kind } }
+  }
+  return null
+}

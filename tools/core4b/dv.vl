@@ -1,0 +1,112 @@
+// Random programs of lists, records and maps that hold functions, handed to places of written types:
+// `vl run dv.vl -- <dir> <seed> <count>`. Every function takes an i32 and gives one, so no answer hangs on a join.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+let fresh = 0
+function name(p: string): string { fresh += 1; return "\{p}\{fresh}" }
+type V = { n: string, t: string }
+// A function to store: a named one, a lambda, or one that captures `p`.
+function fn(p: string): string {
+  return pick(["inc", "dbl", "inc", "neg", "sq", "(x) => x + \{rnd(9)}", "(x: i32) => x * \{1 + rnd(4)}", "(x) => x - \{p}", "adder(\{rnd(9)})"])
+}
+function written(t: string): string {
+  if rnd(2) == 0 { return "" }
+  return if t == "l" { ": F[]" } else if t == "r" { "" } else if t == "m" { ": Map<string, F>" } else if t == "lr" { ": { f: F }[]" } else if t == "rl" { ": { xs: F[] }" } else { ": F[][]" }
+}
+const TS = ["l", "l", "r", "r", "m", "lr", "rl", "ll"]
+function made(t: string, p: string, vs: V[]): string {
+  const of = (u: string) => vs.filter((v) => v.t == u)
+  if t == "l" { return pick(["[\{fn(p)}]", "[\{fn(p)}, \{fn(p)}]", "[]"]) }
+  if t == "r" { return pick(["{ f: \{fn(p)} }", "{ f: \{fn(p)}, n: \{rnd(9)} }"]) }
+  if t == "m" { return "Map()" }
+  if t == "lr" {
+    const rs = of("r")
+    return if rs.length > 0 && rnd(2) == 0 { "[\{rs[rnd(rs.length)].n}]" } else { "[{ f: \{fn(p)} }]" }
+  }
+  const ls = of("l")
+  const l = if ls.length > 0 && rnd(2) == 0 { ls[rnd(ls.length)].n } else { "[\{fn(p)}]" }
+  return if t == "rl" { "{ xs: \{l} }" } else { "[\{l}]" }
+}
+// A write of a function somewhere in `v`.
+function writeOf(v: V, p: string, vs: V[]): string {
+  const f = fn(p)
+  if v.t == "l" { return pick(["\{v.n}.push(\{f})", "if \{v.n}.length > 0 { \{v.n}[0] = \{f} }", "addT(\{v.n}, \{f})", "\{v.n}.push(\{f})"]) }
+  if v.t == "r" { return pick(["\{v.n}.f = \{f}", "putT(\{v.n}, \{f})", "\{v.n}.f = \{f}"]) }
+  if v.t == "m" { return pick(["\{v.n}[\"a\"] = \{f}", "\{v.n}[\"b\"] = \{f}"]) }
+  if v.t == "lr" { return pick(["\{v.n}[0].f = \{f}", "putT(\{v.n}[0], \{f})", "\{v.n}.push({ f: \{f} })"]) }
+  if v.t == "rl" { return pick(["\{v.n}.xs.push(\{f})", "addT(\{v.n}.xs, \{f})", "\{v.n}.xs = [\{f}]"]) }
+  return pick(["\{v.n}[0].push(\{f})", "addT(\{v.n}[0], \{f})", "\{v.n}.push([\{f}])"])
+}
+function show(v: V, p: string): string {
+  const a = pick(["\{rnd(9)}", p])
+  if v.t == "l" { return pick(["for g in \{v.n} { print(g(\{a})) }", "print(allT(\{v.n}, \{a}))", "print(allM(\{v.n}, \{a}))", "if \{v.n}.length > 0 { print(\{v.n}[0](\{a})) }"]) }
+  if v.t == "r" { return pick(["print(\{v.n}.f(\{a}))", "print(askT(\{v.n}, \{a}))"]) }
+  if v.t == "m" {
+    const g = name("g")
+    return "const \{g} = \{v.n}[\"\{pick(["a", "b"])}\"]\n  if \{g} != null { print(\{g}(\{a})) }"
+  }
+  if v.t == "lr" { return "for g in \{v.n} { print(g.f(\{a})) }" }
+  if v.t == "rl" { return "print(allM(\{v.n}.xs, \{a}))" }
+  return "for g in \{v.n} { print(allT(g, \{a})) }"
+}
+function program(): string {
+  fresh = 0
+  const l = [
+    "function inc(x) { return x + 1 }", "function dbl(x: i32) { return x * 2 }", "function neg(x) { return 0 - x }", "function sq(x: i32): i32 { return x * x }",
+    "function adder(n: i32) { return (x) => x + n }",
+    "function add(xs, f) { xs.push(f) }", "function put(r, f) { r.f = f }", "function ask(r, a) { return r.f(a) }",
+    "type F = (a: i32) => i32",
+    "function addT(xs: F[], f: F) { xs.push(f) }", "function putT(r: { f: F }, f: F) { r.f = f }", "function askT(r: { f: F }, a: i32) { return r.f(a) }",
+    "function allT(xs: readonly F[], a: i32) {\n  let t = 0\n  for f in xs { t = t * 3 + f(a) }\n  return t\n}",
+    "function allM(xs: F[], a: i32) {\n  let t = 0\n  for f in xs { t = t * 3 + f(a) }\n  return t\n}",
+    "function all(xs, a) {\n  let t = 0\n  for f in xs { t = t * 3 + f(a) }\n  return t\n}",
+  ]
+  const top = rnd(4) == 0
+  const p = if top { "" } else { "  " }
+  if top { l.push("const p = \{rnd(9)}") } else { l.push("function go(p: i32) {") }
+  const vs: V[] = []
+  for _k in 0 until 8 + rnd(8) {
+    const k = rnd(10)
+    if vs.length == 0 || k <= 2 {
+      const v = { n: name("v"), t: pick(TS) }
+      const d = made(v.t, "p", vs)
+      l.push("\{p}\{pick(["const", "let"])} \{v.n}\{written(v.t)} = \{d}")
+      vs.push(v)
+      // An empty container that nothing is put in has no type.
+      if d == "[]" { l.push("\{p}\{v.n}.push(\{fn("p")})") }
+      if d == "Map()" { l.push("\{p}\{v.n}[\"a\"] = \{fn("p")}") }
+    } else if k <= 5 {
+      l.push(p + writeOf(vs[rnd(vs.length)], "p", vs))
+    } else if k == 6 {
+      const v = vs[rnd(vs.length)]
+      const a = { n: name("v"), t: v.t }
+      l.push("\{p}\{pick(["const", "let"])} \{a.n}\{written(a.t)} = \{v.n}")
+      vs.push(a)
+    } else if k == 7 {
+      const w = name("w")
+      const v = vs[rnd(vs.length)]
+      l.push("\{p}const \{w} = () => { \{writeOf(v, "p", vs)} }")
+      l.push("\{p}\{w}()")
+    } else { l.push(p + show(vs[rnd(vs.length)], "p")) }
+  }
+  for v in vs { l.push(p + show(v, "p")) }
+  if !top { l.push("}\ngo(\{rnd(9)})\ngo(\{rnd(9)})") }
+  return l.join("\n") + "\n"
+}
+const args = programArgs()
+if args is Utf8Error { print("bad") } else {
+  const from = parseI32(args[1]) ?? 1
+  for k in 0 until (parseI32(args[2]) ?? 1) {
+    s = (from + k) * 7919 % 1000003
+    for _i in 0 until 5 { rnd(2) }
+    writeTextFile("\{args[0]}/c\{from + k}.vl", program())
+  }
+}

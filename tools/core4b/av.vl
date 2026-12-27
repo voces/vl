@@ -1,0 +1,76 @@
+// Draws programs in which inner functions read a captured variable that may be null or of two types, and are used
+// as values under tests that know different things of it. Each is written twice: `a/` hands the functions over by
+// name, `b/` calls them by a lambda written where they are used.
+// `vl run av.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { ensureDir, writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { exit } from "std:process"
+
+let s = 1
+function pick(n: i32): i32 {
+  s = (s * 171 + 11213) % 53125
+  return s % n
+}
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+
+function test(ty: i32): string {
+  return if ty == 0 { one(["x == null", "x != null", "x != null && x > 2", "x is i32", "x is null"]) }
+  else if ty == 1 { one(["x is i32", "x is string", "x is i32 && x > 2"]) }
+  else { one(["x == null", "x is string", "x is i32", "x != null"]) }
+}
+
+function use(i: i32, plain: boolean): string {
+  if i == 0 { return "print(1)" }
+  const f = "f\{pick(i)}"
+  const v = if plain { "() => { \{f}() }" } else { f }
+  return one(["ap(\{v})", "ap(\{v})", "h = \{v}\n    h()", "fs.push(\{v})", "\{f}()"])
+}
+
+function program(ty: i32, n: i32, seed: i32, plain: boolean): string {
+  s = seed
+  const t = ["i32 | null", "i32 | string", "i32 | string | null"][ty]
+  const out = ["function ap(f: () => void) { f() }", "function run(x: \{t}, n: i32) {", "  const fs: (() => void)[] = []", "  let h: () => void = () => { print(0) }"]
+  if pick(4) == 0 { out.push("  if n > 1 { \{one(["x = 4", "x = 1"])} }") }
+  for i in 0 until n {
+    out.push("  function f\{i}() {")
+    for _k in 0 until 1 + pick(2) {
+      out.push(
+        one(
+          [
+            "    print(x)",
+            "    if \{test(ty)} { \{use(i, plain)} } else { print(\"no\") }",
+            "    \{use(i, plain)}",
+            "    if \{test(ty)} { print(x) }",
+          ],
+        ),
+      )
+    }
+    out.push("  }")
+  }
+  for _k in 0 until 2 + pick(3) {
+    out.push(
+      if pick(2) == 0 { "  if \{test(ty)} { \{use(n, plain)} }" } else { "  \{use(n, plain)}" },
+    )
+  }
+  out.push("  for i in 0 until fs.length { fs[i]() }\n  h()\n}")
+  out.push("run(1, 1)\nrun(5, 2)")
+  if ty != 1 { out.push("run(null, 1)\nrun(null, 2)") }
+  if ty != 0 { out.push("run(\"s\", 1)\nrun(\"s\", 2)") }
+  return out.join("\n") + "\n"
+}
+
+const a = programArgs()
+if a is Utf8Error { exit(2) }
+const dir = a[0]
+const from = parseI32(a[1]) ?? 1
+for i in from until from + (parseI32(a[2]) ?? 10) {
+  s = (i * 7919) % 53125
+  const ty = pick(3)
+  const n = 2 + pick(3)
+  const seed = s
+  for v in ["a", "b"] {
+    ensureDir("\{dir}/\{i}/\{v}")
+    writeTextFile("\{dir}/\{i}/\{v}/main.vl", program(ty, n, seed, v == "b"))
+  }
+}

@@ -1,0 +1,275 @@
+// Programs about what a function in another module touches, and edits that change it (N5.1, S3.2, S3.6).
+//
+// `data` holds three places: a `let`, a field and a list element. `f0` calls `f1` and so on, over
+// several modules, and each may write places. `g0` calls `g1`, and each may read places. `u0`, `u1`
+// test a place, call an `f` and read it again. `main` calls an `f` between a use of a `const` and its
+// declaration, whose initialiser is a `g`. So an edit far down a chain makes a program two modules up
+// refused or valid, without a change to any signature or to the module the error is in.
+import { some } from "std:array"
+import { join } from "std:str"
+import { Err } from "./check"
+import { Run } from "./eval"
+import { odds, pick } from "./gen"
+
+// `wr`, `rd`: by place. `via`: 0 the write is in the function, 1 in a helper beside it, 2 in a setter
+// of `data` that takes the thing, 3 in a function of a module of its own.
+type F = { at: string, wr: boolean[], null0: boolean[], via: i32, next: boolean, pad: i32 }
+type G = { at: string, rd: boolean[], next: boolean, pad: i32 }
+type U = { at: string, place: i32, f: i32, test: boolean }
+export type Fx = { fs: F[], gs: G[], us: U[], top: { f: i32, g: i32, below: boolean } }
+export type FxState = { fx: Fx, files: {[string]: string}, errs: Err[], run: Run | null }
+
+const NAMES = ["v", "p.v", "xs[0]"]
+
+function flags(n: i32): boolean[] { return [odds(n), odds(n), odds(n)] }
+export function startFx(): FxState {
+  while true {
+    const d = 1 + pick(4)
+    let rank = 1 + pick(2)
+    const fs: F[] = []
+    for i in 0 until d {
+      fs.push({ at: "f\{rank}", wr: flags(15), null0: flags(50), via: pick(4), next: odds(80), pad: 0 })
+      rank = rank + pick(2)
+    }
+    rank = 1 + pick(2)
+    const gs: G[] = []
+    for i in 0 until 1 + pick(3) {
+      gs.push({ at: if odds(30) { "f9" } else { "g\{rank}" }, rd: flags(40), next: odds(70), pad: 0 })
+      if gs[i].at == "f9" { gs[i].at = "g9" }
+      rank = rank + pick(2)
+    }
+    const us = [0, 1].map((_i) => ({ at: if odds(70) { "u" } else { "main" }, place: pick(3), f: pick(d), test: odds(70) }))
+    const s = judgeFx({ fs, gs, us, top: { f: pick(d), g: pick(gs.length), below: odds(70) } })
+    if s != null && s.errs.length == 0 { return s }
+  }
+}
+
+// What chain `f` from `i` writes, and chain `g` from `i` reads.
+function writes(x: Fx, i: i32): boolean[] {
+  const out = [false, false, false]
+  for k in i until x.fs.length {
+    for w, j in x.fs[k].wr { if w { out[j] = true } }
+    if !x.fs[k].next { break }
+  }
+  return out
+}
+function reads(x: Fx, i: i32): boolean[] {
+  const out = [false, false, false]
+  for k in i until x.gs.length {
+    for w, j in x.gs[k].rd { if w { out[j] = true } }
+    if !x.gs[k].next { break }
+  }
+  return out
+}
+
+type Text = { ls: string[], uses: {[string]: string} }
+let texts: {[string]: Text} = Map()
+function of(m: string): Text {
+  const t = texts[m]
+  if t != null { return t }
+  const n: Text = { ls: [], uses: Map() }
+  texts[m] = n
+  return n
+}
+function use(m: string, name: string, from: string): string {
+  if m != from { of(m).uses[name] = from }
+  return name
+}
+function line(m: string, s: string) { of(m).ls.push(s) }
+function place(m: string, j: i32): string {
+  use(m, ["v", "p", "xs"][j], "data")
+  return NAMES[j]
+}
+function value(f: F, k: i32, j: i32): string { return if f.null0[j] { "null" } else { "\{k + 2}" } }
+
+// The text, and beside it the lines a refusal may name.
+export function judgeFx(x: Fx): FxState | null {
+  texts = Map()
+  const errs: { mod: string, i: i32, why: string }[] = []
+  line("data", "export type P = { v: i32 | null, w: i32 }")
+  line("data", "export let v: i32 | null = 1")
+  line("data", "export const p: P = { v: 1, w: 0 }")
+  line("data", "export const xs: (i32 | null)[] = [1]")
+  line("data", "export function setP(q: P, to: i32 | null) { q.v = to }")
+  line("data", "export function setX(q: (i32 | null)[], to: i32 | null) { q[0] = to }")
+  line("data", "export function setV(to: i32 | null) { v = to }")
+  for f, k in x.fs {
+    const m = f.at
+    const put: string[] = []
+    // A helper stands in the function's own module, or in one of its own.
+    const h = if f.via == 3 { "h\{k}" } else { m }
+    for w, j in f.wr {
+      if !w { continue }
+      const to = value(f, k, j)
+      if f.via == 2 {
+        put.push(if j == 0 { "\{use(m, "setV", "data")}(\{to})" } else { "\{use(m, ["", "setP", "setX"][j], "data")}(\{use(m, ["", "p", "xs"][j], "data")}, \{to})" })
+      } else {
+        put.push("\{place(h, j)} = \{to}")
+      }
+    }
+    for i in 0 until f.pad { line(m, "// \{i}") }
+    if f.via == 1 || f.via == 3 {
+      line(h, "\{if h == m { "" } else { "export " }}function put\{k}() {")
+      for s in put { line(h, "  " + s) }
+      line(h, "  print(\"put\{k}\")")
+      line(h, "}")
+    }
+    line(m, "export function f\{k}() {")
+    line(m, "  print(\"f\{k}\")")
+    if f.via == 1 || f.via == 3 { line(m, "  \{use(m, "put\{k}", h)}()") } else { for s in put { line(m, "  " + s) } }
+    if f.next && k + 1 < x.fs.length { line(m, "  \{use(m, "f\{k + 1}", x.fs[k + 1].at)}()") }
+    line(m, "}")
+  }
+  for g, k in x.gs {
+    const m = g.at
+    for i in 0 until g.pad { line(m, "// \{i}") }
+    let e = "\{k + 1}"
+    for r, j in g.rd { if r { e = e + " + (\{place(m, j)} ?? 0)" } }
+    if g.next && k + 1 < x.gs.length { e = e + " + \{use(m, "g\{k + 1}", x.gs[k + 1].at)}()" }
+    line(m, "export function g\{k}(): i32 { return \{e} }")
+  }
+  for u, k in x.us {
+    const m = u.at
+    const q = place(m, u.place)
+    const call = "\{use(m, "f\{u.f}", x.fs[u.f].at)}()"
+    line(m, "export function u\{k}(): i32 {")
+    if u.test {
+      line(m, "  if \{q} != null {")
+      line(m, "    " + call)
+      line(m, "    return \{q} + 1")
+      if writes(x, u.f)[u.place] { errs.push({ mod: m, i: of(m).ls.length, why: "\{call} may write \{q}" }) }
+      line(m, "  }")
+      line(m, "  return -1")
+    } else {
+      line(m, "  " + call)
+      line(m, "  return (\{q} ?? 10) + 1")
+    }
+    line(m, "}")
+  }
+  const top = x.top
+  const init = "const c = \{use("main", "g\{top.g}", x.gs[top.g].at)}()"
+  const cross = "\{use("main", "f\{top.f}", x.fs[top.f].at)}()"
+  const m = "main"
+  line(m, "function r(): i32 { return c }")
+  if !top.below { line(m, init) }
+  line(m, "print(r())")
+  const at = of(m).ls.length
+  line(m, cross)
+  if top.below { line(m, init) }
+  for _u, k in x.us { line(m, "print(\{use(m, "u\{k}", x.us[k].at)}())") }
+  line(m, "print((\{place(m, 0)} ?? -1) + (\{place(m, 1)} ?? -10) + (\{place(m, 2)} ?? -100))")
+  if top.below {
+    const w = writes(x, top.f)
+    const r = reads(x, top.g)
+    if (w[0] && r[0]) || (w[1] || w[2]) && (r[1] || r[2]) {
+      // Two different containers: the rule's words refuse it, but a compiler may know better.
+      if !(w[0] && r[0]) && !(w[1] && r[1]) && !(w[2] && r[2]) { return null }
+      errs.push({ mod: m, i: at, why: "\{cross} may change what the initialiser of c reads" })
+    }
+  }
+  const files: {[string]: string} = Map()
+  const head: {[string]: i32} = Map()
+  for n, t in texts {
+    const ls: string[] = []
+    for name, from in t.uses { ls.push("import { \{name} } from \"./\{from}\"") }
+    head[n] = ls.length
+    files[n] = join([...ls, ...t.ls], "\n") + "\n"
+  }
+  const bad: Err[] = errs.map((e) => ({ mod: e.mod, at: e.i + (head[e.mod] ?? 0), why: e.why }))
+  return { fx: x, files, errs: bad, run: if bad.length > 0 { null } else { ran(x) } }
+}
+
+function ran(x: Fx): Run {
+  const out: string[] = []
+  let now: (i32 | null)[] = [1, 1, 1]
+  function f(i: i32) {
+    const a = x.fs[i]
+    out.push("f\{i}")
+    for w, j in a.wr { if w { now[j] = if a.null0[j] { null } else { i + 2 } } }
+    if a.via == 1 || a.via == 3 { out.push("put\{i}") }
+    if a.next && i + 1 < x.fs.length { f(i + 1) }
+  }
+  function g(i: i32): i32 {
+    let t = i + 1
+    for r, j in x.gs[i].rd { if r { t = t + (now[j] ?? 0) } }
+    return if x.gs[i].next && i + 1 < x.gs.length { t + g(i + 1) } else { t }
+  }
+  out.push("\{g(x.top.g)}")
+  f(x.top.f)
+  for u in x.us {
+    if u.test {
+      const was = now[u.place]
+      if was == null { out.push("-1") } else {
+        f(u.f)
+        out.push("\{was + 1}")
+      }
+    } else {
+      f(u.f)
+      out.push("\{(now[u.place] ?? 10) + 1}")
+    }
+  }
+  out.push("\{(now[0] ?? -1) + (now[1] ?? -10) + (now[2] ?? -100)}")
+  return { out, trap: "", vague: "" }
+}
+
+function copy(x: Fx): Fx {
+  return {
+    fs: x.fs.map((f) => ({ at: f.at, wr: [...f.wr], null0: [...f.null0], via: f.via, next: f.next, pad: f.pad })),
+    gs: x.gs.map((g) => ({ at: g.at, rd: [...g.rd], next: g.next, pad: g.pad })),
+    us: x.us.map((u) => ({ at: u.at, place: u.place, f: u.f, test: u.test })),
+    top: { f: x.top.f, g: x.top.g, below: x.top.below },
+  }
+}
+
+export type FxEdited = { state: FxState, kind: string, what: string }
+export function editFx(now: FxState, good: FxState): FxEdited {
+  while true {
+    if now.errs.length > 0 && odds(50) { return { state: good, kind: "undo", what: "back to the last valid program" } }
+    const x = copy(now.fx)
+    const i = pick(x.fs.length)
+    const k = pick(x.gs.length)
+    const j = pick(3)
+    const n = pick(16)
+    let kind = ""
+    let what = "f\{i}"
+    if n < 5 {
+      const on = !x.fs[i].wr[j]
+      x.fs[i].wr[j] = on
+      kind = if on { "a new write" } else { "a write gone" }
+      what = "\{what}, \{NAMES[j]}"
+    } else if n < 7 {
+      if !some(x.fs[i].wr, (w) => w) { continue }
+      const to = (x.fs[i].via + 1 + pick(3)) % 4
+      kind = if to == 0 { "a write moved out of a callee" } else { "a write moved into a callee" }
+      x.fs[i].via = to
+    } else if n < 9 {
+      if i + 1 >= x.fs.length { continue }
+      x.fs[i].next = !x.fs[i].next
+      kind = if x.fs[i].next { "a new call" } else { "a call gone" }
+    } else if n < 12 {
+      const on = !x.gs[k].rd[j]
+      x.gs[k].rd[j] = on
+      kind = if on { "a new read" } else { "a read gone" }
+      what = "g\{k}, \{NAMES[j]}"
+    } else if n == 12 {
+      if k + 1 >= x.gs.length { continue }
+      x.gs[k].next = !x.gs[k].next
+      kind = if x.gs[k].next { "a new call to a reader" } else { "a call to a reader gone" }
+      what = "g\{k}"
+    } else if n == 13 {
+      const u = x.us[pick(2)]
+      u.test = !u.test
+      kind = if u.test { "a test above a call" } else { "a test gone" }
+      what = "a u"
+    } else if n == 14 {
+      if odds(50) { x.fs[i].pad = (x.fs[i].pad + 1) % 3 } else { x.gs[k].pad = (x.gs[k].pad + 1) % 3 }
+      kind = "a comment"
+    } else {
+      x.top.below = !x.top.below
+      kind = "a declaration moved"
+      what = "c"
+    }
+    const s = judgeFx(x)
+    if s != null { return { state: s, kind, what } }
+  }
+}

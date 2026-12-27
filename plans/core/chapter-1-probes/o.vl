@@ -1,0 +1,600 @@
+import { RAtom, RBox, RClosure, RList, RMap, RNoValue, RNullable, RPrim, RRaw, RRecord, RUnsup } from "../compiler/rep_node"
+import { Types, newTypes, setBody, typeAt, sortOf, isContainer, NULL, I32, I64, F32, F64, STR, BOOL, VOID, NEVER, NOTHING, UNASKED, U8, I16, Problem } from "../compiler/core/table"
+import { funcOf, knownFunc, listOf, mapOf, heldAt, varies, recordOf } from "../compiler/core/types"
+import { showType, typeKey, same, unionOf, shapeOf, structure, shapeMembers, literalBase, membersOf, baseOf } from "../compiler/core/shapes"
+import { deliver, heldAlike, isNumber } from "../compiler/core/fits"
+import { join, split, splitByField, elementOf, fieldOf, settle } from "../compiler/core/joins"
+import { Layouts, Puts, layoutsOf, newPuts, putInto, storageOf, slotStorageOf, repType, repAt, dependsOnProgram } from "../compiler/core/storage"
+import { Names, Reading, newReading, typeOfAnnotation, typeOfDecl } from "../compiler/core/annotations"
+import { LetDecl, P, Program, TypeDecl, UnionDecl, declGpParamsOf, nodeAt, tsReset } from "../compiler/ast"
+import { parseProgram } from "../compiler/parser"
+import { vcLoadToks } from "../compiler/tok_load"
+import { Rng } from "std:random"
+import { getEnv } from "std:env"
+import { parseI32 } from "std:fmt"
+import { sort, includes, some, every, indexOf } from "std:array"
+import { join as joinText } from "std:str"
+
+let wide = false
+const count: {[string]: i32} = Map()
+const first: {[string]: string} = Map()
+function bad(what: string, ex: string) {
+  count[what] = (count[what] ?? 0) + 1
+  const had = first[what]
+  if had == null || ex.length < had.length { first[what] = ex }
+}
+function tally(w: string) { count["  " + w] = (count["  " + w] ?? 0) + 1 }
+
+// ── source text ──
+const ND = 9
+const FN = ["a", "b", "c", "d"]
+const MENU = [["i32", "i32 | null", "1 | 2", "1", "i32 | string", "f64"], ["string", "\"x\" | \"y\"", "string | null", "\"x\"", "string"], ["boolean", "i32[]", "readonly i32[]", "(1 | 2)[]", "readonly (i32 | null)[]"], ["N0", "F0", "u8[]", "(D0 | D1)[]", "{[string]: D2}", "() => D0"]]
+function ref(r: Rng): string { return "D\{r.nextBelow(ND)}" }
+function field(r: Rng, i: i32, d: i32): string {
+  if r.nextBelow(10) < 6 { return MENU[i][r.nextBelow(MENU[i].length)] }
+  return ty(r, d, true)
+}
+function record(r: Rng, d: i32): string {
+  const fs: string[] = []
+  for f, i in FN { if r.nextBelow(10) < 6 { fs.push(f + ": " + field(r, i, d)) } }
+  if fs.length == 0 { fs.push("a: i32") }
+  return "{ " + fs.joinText(", ") + " }"
+}
+// `inside` says that a name here is inside a list, map or field.
+function ty(r: Rng, d: i32, inside: boolean): string {
+  const k = r.nextBelow(if d <= 0 { 6 } else { 16 })
+  if k == 0 { return ["i32", "string", "boolean", "i64", "f64"][r.nextBelow(5)] }
+  if k == 1 { return ["1", "2", "\"x\"", "1 | 2"][r.nextBelow(4)] }
+  if k < 5 { return if inside { ref(r) } else { ["N0", "N1", "N2", "F0", "F1", "N3", "G1<i32>", "G2<string>"][r.nextBelow(8)] } }
+  if k == 5 { return if inside { "(" + ref(r) + " | null)" } else { record(r, d - 1) } }
+  if k == 6 { return "(" + ty(r, d - 1, true) + ")[]" }
+  if k == 7 { return "readonly (" + ty(r, d - 1, true) + ")[]" }
+  if k == 8 { return "{[string]: " + ty(r, d - 1, true) + "}" }
+  if k == 9 { return "Set<string>" }
+  if k == 10 { return "((" + ty(r, d - 1, true) + ") => " + ty(r, d - 1, true) + ")" }
+  if k == 11 { return "(" + ty(r, d - 1, inside) + " | " + ty(r, d - 1, inside) + ")" }
+  if k == 12 { return ["readonly u8[]", "i16[]", "u8[]"][r.nextBelow(3)] }
+  if k == 13 && inside { return "G\{r.nextBelow(3)}<" + ty(r, d - 1, true) + ">" }
+  return record(r, d - 1)
+}
+function source(r: Rng): string[] {
+  const out: string[] = []
+  // nominal types over each kind of thing, flat records, generic declarations
+  out.push("type N0 = new i32")
+  out.push("type N1 = new " + ["(i32 | string)", "(string | null)", "i32[]", "readonly i32[]"][r.nextBelow(4)])
+  out.push("type N2 = new " + record(r, 1))
+  out.push("type N3 = new (" + ref(r) + ")[]")
+  out.push("flat type F0 = { a: i32, b: u8 }")
+  out.push("flat type F1 = { a: i32, b: N0 }")
+  out.push("type G0<T> = new { v: T, n: G0<T> | null }")
+  out.push("type G1<T> = { a: T, n: G1<T>[] }")
+  out.push("type G2<T> = { a: T, n: G2<T>[] | null, c: boolean }")
+  for i in 0 until ND {
+    const k = r.nextBelow(10)
+    const body = if k < 5 { record(r, 1) } else if k < 8 && i > 1 { "D\{r.nextBelow(i)} | " + (if r.nextBelow(2) == 0 { "D\{r.nextBelow(i)}" } else { record(r, 1) }) } else if k == 8 { "(" + ty(r, 1, true) + ")[]" } else { "readonly " + record(r, 1) }
+    out.push("type D\{i} = " + body)
+  }
+  for i in 0 until 8 { out.push("let v\{i}: " + ty(r, 2, true) + " = 0") }
+  // unions of records that share fields, beside a record that fits both
+  out.push("let v8: { a: i32, b: string } | { a: i32, c: boolean } = 0")
+  out.push("let v9: { a: i32, b: string, c: boolean } = 0")
+  out.push("let v10: { a: i32 | null, b: string } | { c: boolean } = 0")
+  out.push("let v11: ({ a: i32, b: string } | { a: i32, c: boolean })[] = 0")
+  return out
+}
+
+type Prog = { ts: Types, all: i32[], problems: string[] }
+function read(lines: string[], rev: i32): Prog {
+  P.toks = []
+  P.nodes = []
+  P.diags = []
+  P.pos = 0
+  tsReset()
+  vcLoadToks(lines.joinText("\n"))
+  const root = nodeAt(parseProgram())
+  const ts = newTypes()
+  const names: Names = { decls: Map(), valueType: (_o, _a) => I32 }
+  const reading = newReading()
+  const stmts = if root is Program { root.progStmts } else { [] }
+  if P.diags.length > 0 { bad("PARSE", lines.joinText("; ")) }
+  const order: { name: string, node: i32 }[] = []
+  const lets: { name: string, node: i32 }[] = []
+  for s in stmts {
+    const n = nodeAt(s)
+    let name = ""
+    if n is TypeDecl { name = n.tdName }
+    if n is UnionDecl { name = n.udName }
+    if n is LetDecl { lets.push({ name: n.letName, node: n.letType }) }
+    if name == "" { continue }
+    const params = declGpParamsOf(s)
+    if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
+    names.decls[name] = { key: "m#" + name, node: s, params, names }
+    if params.length == 0 { order.push({ name, node: s }) }
+  }
+  const got: {[string]: i32} = Map()
+  const probs: {[string]: Problem[]} = Map()
+  const n = order.length
+  const doDecls = () => {
+    for i in 0 until n {
+      const o = order[if rev == 0 { i } else if rev == 1 { n - 1 - i } else { (i * 7 + 3) % n }]
+      const ps: Problem[] = []
+      got[o.name] = typeOfDecl(ts, names.decls[o.name]!, [], { names, vars: Map(), problems: ps, reading })
+      probs[o.name] = ps
+    }
+  }
+  const doLets = () => {
+    for i in 0 until lets.length {
+      const o = lets[if rev == 0 { i } else { lets.length - 1 - i }]
+      const ps: Problem[] = []
+      got[o.name] = typeOfAnnotation(ts, o.node, { names, vars: Map(), problems: ps, reading })
+      probs[o.name] = ps
+    }
+  }
+  if rev == 1 { doLets() }
+  doDecls()
+  if rev != 1 { doLets() }
+  const all: i32[] = []
+  const problems: string[] = []
+  for l in [order, lets] {
+    for o in l {
+      all.push(got[o.name] ?? -1)
+      const ps = (probs[o.name] ?? []).map((p) => "\{p.at} \{p.text}")
+      ps.sort((a, b) => a < b)
+      problems.push(o.name + ": " + ps.joinText("; "))
+    }
+  }
+  if n % 7 == 0 { print("order not a permutation \{n}") }
+  // functions a declaration makes
+  ts.knownFits = (k, f) => {
+    const y = typeAt(ts, structure(ts, f))
+    return y.sort == "func" && y.marks.length == 1 && (typeAt(ts, k).name == "m#k0" || y.kids[1] == VOID)
+  }
+  all.push(knownFunc(ts, "m#k0", [heldAt(ts, all[0])]))
+  all.push(funcOf(ts, [all[1]], [false], VOID))
+  return { ts, all, problems }
+}
+
+// ── values ──
+// A value: the member type it was built at, a number or a text for a scalar, and its parts.
+type Val = { t: i32, n: i32, s: string, kids: Val[] }
+
+type World = { ts: Types, all: i32[], r: Rng, log: Puts, logs: Puts[] }
+
+// A value of written type `t`, or null where none is found soon.
+function make(w: World, t: i32, d: i32): Val | null {
+  const ts = w.ts
+  const ms = shapeMembers(ts, t)
+  if d > 9 && !ms.includes(NULL) && d > 14 { return null }
+  const m = if d > 4 && ms.includes(NULL) { NULL } else { ms[w.r.nextBelow(ms.length)] }
+  const n = typeAt(ts, structure(ts, m))
+  if n.sort == "new" {
+    const b = make(w, baseOf(ts, m), d + 1)
+    return if b == null { null } else { { t: m, n: 0, s: "", kids: [b] } }
+  }
+  if n.sort == "intLit" { return { t: m, n: parseI32(n.name) ?? 0, s: "", kids: [] } }
+  if n.sort == "strLit" { return { t: m, n: 0, s: n.name, kids: [] } }
+  if n.sort == "prim" {
+    if m == NEVER || m == NOTHING || m == UNASKED || m == VOID { return null }
+    return { t: m, n: 1 + w.r.nextBelow(3), s: ["x", "y", "z"][w.r.nextBelow(3)], kids: [] }
+  }
+  if n.sort == "func" || n.sort == "known" { return { t: m, n: 0, s: "", kids: [] } }
+  const kids: Val[] = []
+  if n.sort == "record" {
+    for k in n.kids {
+      const v = put(w, k, d + 1)
+      if v == null { return null }
+      kids.push(v)
+    }
+  } else if isContainer(n) {
+    const c = if d > 9 { 0 } else { 1 + w.r.nextBelow(2) }
+    for _i in 0 until c {
+      const v = put(w, n.kids[n.kids.length - 1], d + 1)
+      if v != null { kids.push(v) }
+    }
+  } else { return null }
+  return { t: m, n: 0, s: "", kids }
+}
+// A value for a slot written at `slot`: of that type, or a narrower one put there.
+function put(w: World, slot: i32, d: i32): Val | null {
+  const ts = w.ts
+  if d < 5 && w.r.nextBelow(2) == 0 {
+    const at = w.r.nextBelow(w.all.length)
+    for i in 0 until 6 {
+      const x = w.all[(at + i) % w.all.length]
+      if same(ts, x, slot) || deliver(ts, x, slot, false).how != "asIs" { continue }
+      const v = make(w, x, d)
+      if v != null {
+        putInto(ts, w.logs[w.r.nextBelow(3)], x, slot)
+        return v
+      }
+    }
+  }
+  return make(w, slot, d)
+}
+
+function narrowW(v: Val): Val { return if widthBase(v.t) != v.t { { t: I32, n: v.n, s: v.s, kids: [] } } else { v } }
+function widthBase(t: i32): i32 { return if t >= U8 && t <= I16 { I32 } else { t } }
+
+// The spec's `is`: whether value `v` fits written type `t`.
+function fitsVal(ts: Types, v: Val, t: i32): boolean {
+  return shapeMembers(ts, t).some((x) => fitsOne(ts, v, x))
+}
+function fitsOne(ts: Types, v: Val, x: i32): boolean {
+  if v.t == x { return true }
+  const n = typeAt(ts, structure(ts, v.t))
+  const y = typeAt(ts, structure(ts, x))
+  const vb = literalBase(ts, v.t)
+  if y.sort == "intLit" { return literalBase(ts, x) == vb && "\{v.n}" == y.name }
+  if y.sort == "strLit" { return vb == STR && v.s == y.name }
+  if y.sort == "prim" { return vb == x || wide && (vb == I32 && (x == I64 || x == F64) || vb == F32 && x == F64) }
+  if y.sort == "new" || n.sort == "new" { return false }
+  if y.sort == "func" { return (n.sort == "func" || n.sort == "known") && deliver(ts, v.t, x, false).how != "refused" }
+  if n.sort != y.sort { return false }
+  if y.sort == "record" {
+    if y.name != "" { return false }
+    for f, i in y.names {
+      const at = n.names.indexOf(f)
+      if at < 0 || !fitsVal(ts, v.kids[at], y.kids[i]) { return false }
+    }
+    return true
+  }
+  if y.sort == "map" && !same(ts, n.kids[0], y.kids[0]) { return false }
+  return v.kids.every((k) => fitsVal(ts, k, y.kids[y.kids.length - 1]))
+}
+
+// Whether static type `t`, a view or not, describes `v`.
+function describes(ts: Types, t: i32, v: Val): boolean {
+  wide = true
+  const r = membersOf(ts, t).some((m) => describesOne(ts, m, v))
+  wide = false
+  return r
+}
+function describesOne(ts: Types, m: i32, v: Val): boolean {
+  const n = typeAt(ts, m)
+  if n.sort == "seen" || n.sort == "proved" { return describes(ts, n.kids[0], v) && (() => { wide = true
+    return fitsVal(ts, v, n.kids[1]) })() }
+  if n.sort == "held" { return fitsVal(ts, v, n.kids[0]) }
+  const s = typeAt(ts, structure(ts, m))
+  if s.kids.length == 0 { return fitsVal(ts, v, m) }
+  return v.t == shapeOf(ts, m)
+}
+
+function hasEmpty(ts: Types, v: Val): boolean {
+  return v.kids.length == 0 && isContainer(typeAt(ts, structure(ts, v.t))) || v.kids.some((k) => hasEmpty(ts, k))
+}
+function showVal(ts: Types, v: Val): string {
+  const n = typeAt(ts, structure(ts, v.t))
+  if n.kids.length == 0 && n.sort != "new" { return if literalBase(ts, v.t) == STR { "'" + v.s + "'" } else if v.t == NULL { "null" } else { "\{v.n}:" + showType(ts, v.t) } }
+  return showType(ts, v.t) + "<" + v.kids.map((k) => showVal(ts, k)).joinText(", ") + ">"
+}
+
+// Whether layout `ls` of static type `t` has the layout of `v`.
+function stored(ts: Types, ls: Layouts, t: i32, v: Val): boolean {
+  const have = shapeMembers(ts, repType(ls, storageOf(ts, ls, t)))
+  return shapeMembers(ts, repType(ls, storageOf(ts, ls, literalBase(ts, widthBase(v.t))))).every((m) => have.includes(m))
+}
+
+type Step = { t: i32, v: Val, how: string, guarded: boolean }
+
+function walk(ts: Types, all: i32[], seed: i32, check: boolean): string[] {
+  const r = Rng(seed)
+  const logs = [newPuts(), newPuts(), newPuts()]
+  const w: World = { ts, all, r, log: logs[0], logs }
+  const vals: Step[] = []
+  const out: string[] = []
+  for i in 0 until 14 {
+    const t = all[if i < 4 { all.length - 6 + i } else { r.nextBelow(all.length) }]
+    const held = r.nextBelow(2) == 0
+    const v = if held { put(w, t, 0) } else { make(w, t, 0) }
+    if v == null { continue }
+    // a value read from a slot, or one at its own type
+    vals.push({ t: if held { heldAt(ts, t) } else { v.t }, v, how: if held { "read of a slot" } else { "own" }, guarded: held })
+  }
+  if vals.length == 0 { return out }
+  for step in 0 until 60 {
+    const op = r.nextBelow(12)
+    const a = r.nextBelow(all.length)
+    const at = if r.nextBelow(3) > 0 { vals.length - 1 } else { r.nextBelow(vals.length) }
+    const wi = r.nextBelow(vals.length)
+    const fi = r.nextBelow(4)
+    const x = vals[at]
+    let nt = -1
+    let nv = x.v
+    let how = ""
+    let guarded = x.guarded
+    if op < 4 {
+      let goal = all[a]
+      for i in 0 until all.length {
+        const g = all[(a + i) % all.length]
+        if !same(ts, g, x.t) && deliver(ts, x.t, g, false).how == "asIs" {
+          goal = g
+          break
+        }
+      }
+      const d = deliver(ts, x.t, goal, false)
+      out.push("deliver \{typeKey(ts, x.t)} to \{typeKey(ts, goal)}: \{d.how} \{d.why} \{d.guarded} \{typeKey(ts, d.at)}")
+      if d.how == "refused" && check { tally("refused \{d.why}") }
+      if d.how != "asIs" { continue }
+      putInto(ts, logs[r.nextBelow(3)], x.t, goal)
+      if r.nextBelow(3) == 0 { nt = heldAt(ts, goal)
+        how = "put in a slot \{showType(ts, goal)} and read" } else { nt = d.at
+        how = "delivered to \{showType(ts, goal)}" }
+      guarded = guarded || d.guarded
+      if deliver(ts, x.v.t, goal, false).how == "refused" && typeAt(ts, structure(ts, x.v.t)).kids.length > 0 && !check { continue }
+      if check {
+        tally("deliveries")
+        const own = deliver(ts, x.v.t, goal, false)
+        wide = true
+        const fv = fitsVal(ts, x.v, goal)
+        wide = false
+        if !fv { bad("V1 delivered a value that does not fit", "seed \{seed}: \{x.how}: \{showType(ts, x.t)} -> \{showType(ts, goal)} value \{showVal(ts, x.v)}") }
+        if own.how == "refused" && typeAt(ts, structure(ts, x.v.t)).kids.length > 0 { bad("V2 a view goes where its value's own type is refused (\{own.why})", "seed \{seed}: \{x.how}: \{showType(ts, x.t)} [\{sortOf(ts, x.t)}] -> \{showType(ts, goal)} value's own type \{showType(ts, x.v.t)}")
+          continue }
+        if own.how != "refused" && own.guarded && !guarded { bad("V3 guard lost", "seed \{seed}: \{x.how}: \{showType(ts, x.t)} [\{sortOf(ts, x.t)}] -> \{showType(ts, goal)} own \{showType(ts, x.v.t)}") }
+      }
+    } else if op < 6 {
+      // read a field
+      nt = fieldOf(ts, x.t, FN[fi])
+      const n = typeAt(ts, structure(ts, x.v.t))
+      const k = n.names.indexOf(FN[fi])
+      // the same value filed otherwise answers alike: a field each written member has
+      if nt < 0 { continue }
+      if k < 0 {
+        if check { bad("V4 a field the value lacks", "seed \{seed}: \{showType(ts, x.t)}.\{FN[fi]} of \{showVal(ts, x.v)}") }
+        continue
+      }
+      nv = narrowW(x.v.kids[k])
+      guarded = true
+      how = "field \{FN[fi]} of \{showType(ts, x.t)}[\{sortOf(ts, x.t)}]"
+      if check { tally("field reads") }
+    } else if op == 6 {
+      nt = elementOf(ts, x.t)
+      if nt < 0 || x.v.kids.length == 0 { continue }
+      nv = narrowW(x.v.kids[r.nextBelow(x.v.kids.length)])
+      guarded = true
+      how = "element of \{showType(ts, x.t)}[\{sortOf(ts, x.t)}]"
+      if check { tally("element reads") }
+    } else if op == 7 {
+      const o = vals[wi]
+      guarded = true
+      nt = join(ts, [x.t, o.t])
+      const j2 = join(ts, [o.t, x.t])
+      if check { tally("joins")
+        if !same(ts, nt, j2) { bad("J1 join order", "seed \{seed}: \{showType(ts, x.t)} with \{showType(ts, o.t)}") } }
+      const ats: i32[] = []
+      for q in [x, o] {
+        const d = deliver(ts, q.t, nt, false)
+        if d.how == "asIs" { ats.push(d.at)
+          putInto(ts, logs[0], q.t, nt) }
+      }
+      if ats.length < 2 { continue }
+      nt = unionOf(ts, ats)
+      if nt < 0 { continue }
+      how = "joined with \{showType(ts, o.t)}"
+      if r.nextBelow(2) == 0 { nv = o.v }
+    } else if op < 11 {
+      let all_pick = -1
+      if r.nextBelow(3) > 0 {
+        for i in 0 until all.length {
+          const g = all[(a + i) % all.length]
+          if g != x.t && fitsVal(ts, x.v, g) && !same(ts, g, x.v.t) { all_pick = g
+            break }
+        }
+      }
+      const goal = if all_pick >= 0 { all_pick } else { all[a] }
+      const s = split(ts, x.t, goal)
+      out.push("split \{typeKey(ts, s.yes)} / \{typeKey(ts, s.no)} \{s.legal}")
+      const is_ = fitsVal(ts, x.v, goal)
+      const side = if is_ { s.yes } else { s.no }
+      const what = "seed \{seed}: \{x.how}: \{showType(ts, x.t)}[\{sortOf(ts, x.t)}] is \{showType(ts, goal)} gives \{showType(ts, s.yes)}[\{sortOf(ts, s.yes)}] / \{showType(ts, s.no)}; value \{showVal(ts, x.v)}"
+      // a float or an i64 against an integer literal follows a rule of its own
+      const num = shapeMembers(ts, goal).some((m) => sortOf(ts, m) == "intLit") && shapeMembers(ts, x.t).some((m) => isNumber(literalBase(ts, m)) && literalBase(ts, m) != I32)
+      if num { continue }
+      if check {
+        tally("tests \{is_}")
+        if side == NEVER { bad("T1 a test leaves no type for the side the value is on (\{is_})\{if hasEmpty(ts, x.v) { ", an empty container" } else { "" }}", what)
+          continue }
+        if !describes(ts, side, x.v) { bad("T2 what a test leaves does not describe the value (\{is_})", what)
+          continue }
+        if is_ {
+          const again = split(ts, s.yes, goal)
+          if again.no != NEVER { bad("T3 a second equal test can fail", what + " again no: \{showType(ts, again.no)}") }
+        }
+      } else if side == NEVER || !describes(ts, side, x.v) { continue }
+      putInto(ts, logs[1], x.t, side)
+      nt = side
+      how = "is \{showType(ts, goal)} \{is_} of \{showType(ts, x.t)}[\{sortOf(ts, x.t)}]"
+    } else {
+      const f = FN[fi]
+      const s = splitByField(ts, x.t, f, all[a])
+      out.push("byField \{typeKey(ts, s.yes)} / \{typeKey(ts, s.no)} \{s.legal}")
+      const n = typeAt(ts, structure(ts, x.v.t))
+      const k = n.names.indexOf(f)
+      if !s.legal || k < 0 { continue }
+      const is_ = fitsVal(ts, narrowW(x.v.kids[k]), all[a])
+      const side = if is_ { s.yes } else { s.no }
+      if shapeMembers(ts, all[a]).some((m) => sortOf(ts, m) == "intLit") { continue }
+      if side == NEVER || !describes(ts, side, x.v) { if check { bad("T4 splitByField drops the value (\{is_})", "seed \{seed}: \{showType(ts, x.t)}.\{f} is \{showType(ts, all[a])}: \{showType(ts, side)} of \{showType(ts, s.yes)} / \{showType(ts, s.no)} value \{showVal(ts, x.v)}") }
+        continue }
+      if check { tally("tests by field") }
+      nt = side
+      how = "by field"
+    }
+    if nt == UNASKED || nt == VOID || nt == NEVER { continue }
+    out.push("\{step} \{typeKey(ts, nt)}")
+    if !describes(ts, nt, nv) { if check { bad("V5 the type of a \{how.slice(0, 7)} does not describe the value", "seed \{seed}: \{x.how}; \{how} -> \{showType(ts, nt)}[\{typeKey(ts, nt)}] value \{showVal(ts, nv)}") }
+      continue }
+    vals.push({ t: nt, v: nv, how, guarded })
+  }
+  // every value's layout is one its type has, in the closed table, in any order of the logs
+  const l1 = layoutsOf(ts, [logs[0], logs[1], logs[2]])
+  const l2 = layoutsOf(ts, [logs[2], logs[0], logs[1]])
+  const l0 = layoutsOf(ts, [])
+  out.push(layoutText(ts, l1))
+  if check {
+    if layoutText(ts, l1) != layoutText(ts, l2) { bad("S1 layouts depend on the order of the logs", "seed \{seed}") }
+    for s in vals {
+      tally("layouts checked")
+      if !stored(ts, l1, s.t, s.v) { bad("S2 a value's layout is missing (\{s.how.slice(0, 5)})", "seed \{seed}: \{s.how} -> \{showType(ts, s.t)}[\{typeKey(ts, s.t)}] value \{showType(ts, s.v.t)}") }
+    }
+    for x in all {
+      if !dependsOnProgram(ts, x) { tally("storage that is a module's own")
+        if deep(ts, l0, storageOf(ts, l0, x), []) != deep(ts, l1, storageOf(ts, l1, x), []) { bad("D1 storage depends on the program though dependsOnProgram is false", showType(ts, x)) } }
+      for y in all {
+        for ls, i in [l0, l1] {
+          if heldAlike(ts, x, y) {
+            if i == 1 { tally("heldAlike\{if dependsOnProgram(ts, x) { " depends on program" } else { "" }}") }
+            const d = deliver(ts, heldAt(ts, x), y, false)
+            if d.how != "asIs" { bad("SPLIT heldAlike not asIs: \{d.how}", "seed \{seed}: \{showType(ts, x)} -> \{showType(ts, y)}") }
+            else if storageOf(ts, ls, d.at) != slotStorageOf(ts, ls, x) { bad("SPLIT heldAlike storage, table \{i}", "seed \{seed}: \{showType(ts, x)} -> \{showType(ts, y)}") }
+          }
+          for f in [x, heldAt(ts, x)] {
+            const d = deliver(ts, f, y, false)
+            if d.how == "asIs" && storageOf(ts, ls, d.at) != storageOf(ts, ls, f) { bad("SPLIT asIs storage, table \{i}", "seed \{seed}: \{showType(ts, f)}[\{sortOf(ts, f)}] -> \{showType(ts, y)}") }
+          }
+        }
+      }
+      if storageOf(ts, l1, heldAt(ts, x)) != slotStorageOf(ts, l1, x) { bad("SPLIT read of slot", showType(ts, x)) }
+    }
+    for s in vals {
+      for y in all {
+        const d = deliver(ts, s.t, y, false)
+        if d.how == "asIs" {
+          tally("asIs from views")
+          for ls, i in [l0, l1] {
+            if storageOf(ts, ls, d.at) != storageOf(ts, ls, s.t) { bad("SPLIT asIs of a view changes storage, table \{i}", "seed \{seed}: \{s.how}: \{typeKey(ts, s.t)} \{showType(ts, s.t)} -> \{showType(ts, y)}") }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+function layoutText(ts: Types, ls: Layouts): string {
+  const out: string[] = []
+  for t in 0 until ts.nodes.length {
+    const g = ls.given[t]
+    if g == null { continue }
+    const ks = g.map((x) => typeKey(ts, x))
+    ks.sort((a, b) => a < b)
+    out.push(typeKey(ts, t) + " <- " + ks.joinText(" "))
+  }
+  out.sort((a, b) => a < b)
+  return out.joinText("\n")
+}
+
+function deep(ts: Types, ls: Layouts, r: i32, open: i32[]): string {
+  const at = open.indexOf(r)
+  if at >= 0 { return "^\{at}" }
+  const inner = open.concat([r])
+  const kids = (rs: i32[]) => rs.map((k) => deep(ts, ls, k, inner)).joinText(",")
+  const n = repAt(ls, r)
+  return match n {
+    RPrim => "\{n.rpK}\{n.rpPacked}"
+    RNullable => "null\{n.rnDisc}(\{kids([n.rnInner])})"
+    RList => "list(\{kids([n.rlsElem])})"
+    RMap => "map(\{kids([n.rmVal])})"
+    RBox => "box(\{kids(n.rbArms)})"
+    RRecord => "record(\{kids(n.rrFields)})"
+    RClosure => "func(\{kids(n.rcParams.concat([n.rcRet]))})"
+    RAtom | RUnsup | RNoValue | RRaw => "other"
+  }
+}
+function filing(ts: Types, all: i32[], seed: i32) {
+  const recs = all.filter((x) => { const n = typeAt(ts, structure(ts, x))
+    return n.sort == "record" && n.name == "" })
+  for v in recs { for a in recs { for b in recs {
+    if a >= b || same(ts, a, b) || same(ts, v, a) || same(ts, v, b) { continue }
+    const da = deliver(ts, v, a, false)
+    const db = deliver(ts, v, b, false)
+    if da.how == "refused" || db.how == "refused" { continue }
+    const u = unionOf(ts, [a, b])
+    if membersOf(ts, u).length != 2 { continue }
+    tally("records that fit two members")
+    const d = deliver(ts, v, u, false)
+    const ex = "seed \{seed}: \{showType(ts, v)} -> \{showType(ts, u)}"
+    if d.how != "asIs" { bad("F0 refused by the union", ex) 
+      continue }
+    if d.guarded != (da.guarded || db.guarded) { bad("F1 the guard of a member it is not filed under is lost", ex) }
+    for x in [a, b] {
+      const s = split(ts, d.at, x)
+      if !s.legal { bad("F2 a test for a member is illegal", ex + " is \{showType(ts, x)}") }
+      if s.no != NEVER { bad("F3 a test for a member can fail", ex + " is \{showType(ts, x)}") }
+    }
+    for f in FN {
+      const x = fieldOf(ts, d.at, f)
+      const y = fieldOf(ts, heldAt(ts, u), f)
+      if x >= 0 != (y >= 0) { bad("F4 a field reads by the filing", ex + " .\{f}") }
+    }
+  } } }
+}
+function one(seed: i32, pairs: boolean) {
+  const lines = source(Rng(seed * 104729 + 7))
+  const A = read(lines, 0)
+  const text = lines.joinText("; ")
+  for rev in 1 to 2 {
+    const B = read(lines, rev)
+    for x, i in A.all {
+      if typeKey(A.ts, x) != typeKey(B.ts, B.all[i]) { bad("K1 typeKey changes with the order declarations are read", "seed \{seed} \{i}: \{showType(A.ts, shapeOf(A.ts, x))} / \{showType(B.ts, shapeOf(B.ts, B.all[i]))}") }
+    }
+    for p, i in A.problems {
+      tally(if p.length > 6 { "declarations with a problem" } else { "declarations without" })
+      if p != B.problems[i] { bad("K2 problems change with the order", "seed \{seed}: \{p} // \{B.problems[i]} // \{text}") }
+    }
+    if rev == 1 {
+      const ts = A.ts
+      const all = A.all
+      const rb = Rng(seed + 99)
+      for _i in 0 until 80 {
+        const x = B.all[rb.nextBelow(B.all.length)]
+        const y = B.all[rb.nextBelow(B.all.length)]
+        split(B.ts, heldAt(B.ts, x), y)
+        join(B.ts, [heldAt(B.ts, x), y])
+        deliver(B.ts, heldAt(B.ts, x), y, rb.nextBelow(2) == 0)
+      }
+      for x, i in all {
+        for y, j in all {
+          if !pairs && (i + j + seed) % 4 != 0 { continue }
+          tally("pairs")
+          if same(ts, x, y) != (typeKey(ts, x) == typeKey(ts, y)) { bad("L1 same against typeKey", showType(ts, x)) }
+          for fresh in [false, true] {
+            const d = deliver(ts, x, y, fresh)
+            const e = deliver(B.ts, B.all[i], B.all[j], fresh)
+            if d.how != e.how || d.why != e.why || d.guarded != e.guarded || typeKey(ts, d.at) != typeKey(B.ts, e.at) { bad("L2 deliver in a used table", "seed \{seed}: \{showType(ts, x)} -> \{showType(ts, y)}") }
+            if !fresh { tally("pair \{d.how}") }
+          }
+          const s = split(ts, x, y)
+          const u = split(B.ts, B.all[i], B.all[j])
+          if typeKey(ts, s.yes) != typeKey(B.ts, u.yes) || typeKey(ts, s.no) != typeKey(B.ts, u.no) || s.legal != u.legal { bad("L3 split in a used table", "seed \{seed}: \{showType(ts, x)} is \{showType(ts, y)}") }
+          const p = join(ts, [x, y])
+          if typeKey(ts, p) != typeKey(B.ts, join(B.ts, [B.all[j], B.all[i]])) { bad("L4 join in a used table", "seed \{seed}: \{showType(ts, x)} with \{showType(ts, y)}") }
+          for a in [x, y] { if deliver(ts, a, p, true).how == "refused" { bad("L5 join does not take an arm", "seed \{seed}: \{showType(ts, a)} into \{showType(ts, p)}") } }
+          const z = all[(i * 7 + j * 3 + 1) % all.length]
+          const l = join(ts, [join(ts, [x, y]), z])
+          if !same(ts, l, join(ts, [x, y, z])) { bad("L6 join of a join is not the join of all", "seed \{seed}: \{showType(ts, x)} , \{showType(ts, y)} , \{showType(ts, z)}: \{showType(ts, l)} / \{showType(ts, join(ts, [x, y, z]))}") }
+        }
+      }
+      filing(ts, all, seed)
+      const wa = walk(ts, all, seed, true)
+      const wb = walk(B.ts, B.all, seed, false)
+      if wa.length != wb.length { bad("W1 a walk differs in a used table", "seed \{seed} lengths") }
+      else { for l, i in wa { if l != wb[i] { bad("W1 a walk differs in a used table", "seed \{seed}: \{l} / \{wb[i]}")
+            break } } }
+    }
+  }
+}
+
+function main() {
+  const env = (n: string): i32 => { const v = getEnv(n)
+    return if v is string { parseI32(v) ?? 0 } else { 0 } }
+  for s in env("FROM") until env("TO") { one(s, env("ALL") == 1) }
+  const ks: string[] = []
+  for k in count.keys() { ks.push(k) }
+  ks.sort((x, y) => x < y)
+  for k in ks {
+    const f = first[k]
+    print("\{k}: \{count[k] ?? 0}\{if f != null { "\n      e.g. " + (if f.length > 600 { f.slice(0, 600) } else { f }) } else { "" }}")
+  }
+}
+main()

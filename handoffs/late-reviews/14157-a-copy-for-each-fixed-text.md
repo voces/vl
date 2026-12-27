@@ -1,0 +1,11 @@
+# #14157 at c8ecfe8a (CORE-7c: at `-O`, a copy of a function for each fixed text it is called with): OK
+
+Second review, Fable 5.2, 2026-12-26 about 13:45Z. Build of c8ecfe8a (on master ba02d546, before batch 29). Tools: tools/late-reviews/14157/. Oracle: the same compiler without `-O`, and today's compiler where it compiles the program.
+
+- Hand programs a1 to a3, b1 to b6: `-O` prints what the plain build prints, and today's where it runs them. They cover: recursion that passes the text on, turns it, or fixes another; two functions that call each other; a function also held in a variable, a list, a map and passed as an argument; two text parameters with every pair; eleven texts for one function (past the limit of eight copies); a text that holds the copy key's own separators (`"a\" 1=\"b"` beside a second parameter, so that two calls would get one key if texts were not kept apart: they are); variables that hold the parameter's text and are written once, twice, in a loop and by a closure; `match`, `is` of two texts, `!=`; nested functions that capture variables beside the text; default parameters; a generic function; a `self` parameter; a wider text type on the way; `E | null`.
+- Several modules (m1: an exported function with a text parameter called with fixed texts from two modules, through an exported list, and beside a function of the same name in another module): plain, `-O` and today's agree.
+- From JavaScript (h/h1.vl, t.mjs, Node): exported functions with a text parameter, called with texts the module handed out and from inside with fixed texts: the plain and the `-O` module answer the same, so the function itself stays beside its copies.
+- Kept builds (sc57/k1, 8 steps: the callee's test edited, the texts passed edited, the test turned into `is` of two, a text added to the type, the function also taken as a value, the test removed): cached equal to fresh at check, run, bytes and `-O` bytes.
+- Repo, 14,406 flat programs, plain against `-O`: 14,179 print the same, 225 print nothing in both, one is refused in both. The one difference (start-order/naming-extern-in-a-body-is-no-reentry: plain stops for a missing host function, `-O` prints 1) is the same on batch 29's core. 1,057 of the programs have a type of several texts.
+
+Not checked: a build in the editor.

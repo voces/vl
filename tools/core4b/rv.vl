@@ -1,0 +1,124 @@
+// Random programs of functions in records that meet in lists, maps, fields and variables, and are written later by
+// any name, and of lambdas typed by their place: `vl run rv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+let fresh = 0
+function name(p: string): string { fresh += 1; return "\{p}\{fresh}" }
+type Names = { recs: string[], lists: string[], maps: string[], deeps: string[], funs: string[] }
+function fun(n: Names): string {
+  const k = rnd(9)
+  if k < 5 { return pick(["inc", "dbl", "half", "tag"]) }
+  if k == 5 { return "(x) => x * \{1 + rnd(4)}" }
+  if k == 6 { return "mk(\{rnd(5)})" }
+  if k == 7 && n.recs.length > 0 { return "\{pick(n.recs)}.f" }
+  return if n.funs.length > 0 { pick(n.funs) } else { "inc" }
+}
+function rec(n: Names): string {
+  const k = rnd(6)
+  if k < 3 && n.recs.length > 0 { return pick(n.recs) }
+  if k == 3 && n.lists.length > 0 { return "\{pick(n.lists)}[0]" }
+  if k == 4 && n.deeps.length > 0 { return "\{pick(n.deeps)}.g" }
+  return "{ f: \{fun(n)} }"
+}
+function line(l: string[], p: string, n: Names, deep: i32) {
+  const k = rnd(17)
+  if k <= 1 {
+    const r = name("r")
+    l.push("\{p}\{pick(["const", "let"])} \{r} = \{pick(["{ f: \{fun(n)} }", rec(n)])}")
+    n.recs.push(r)
+  } else if k == 2 || k == 3 {
+    const r = name("l")
+    const more = if rnd(2) == 0 { ", \{rec(n)}" } else { "" }
+    l.push("\{p}const \{r} = [\{rec(n)}\{more}]")
+    n.lists.push(r)
+  } else if k == 4 {
+    const r = name("m")
+    l.push("\{p}const \{r} = Map()")
+    l.push("\{p}\{r}[\"a\"] = \{rec(n)}")
+    n.maps.push(r)
+  } else if k == 5 {
+    const r = name("d")
+    l.push("\{p}const \{r} = { g: \{rec(n)}, n: \{rnd(9)} }")
+    n.deeps.push(r)
+  } else if k == 6 {
+    const r = name("f")
+    l.push("\{p}\{pick(["let", "const"])} \{r} = \{pick(["inc", "dbl", "half"])}")
+    n.funs.push(r)
+  } else if k <= 8 && n.lists.length > 0 {
+    l.push("\{p}\{pick(n.lists)}.push(\{rec(n)})")
+  } else if k == 9 && n.maps.length > 0 {
+    const m = pick(n.maps)
+    l.push(p + pick(["\{m}[\"b\"] = \{rec(n)}", "\{m}.set(\"c\", \{rec(n)})"]))
+  } else if k == 10 && n.recs.length > 0 {
+    l.push("\{p}\{pick(n.recs)}.f = \{fun(n)}")
+  } else if k == 11 && n.lists.length > 0 {
+    l.push("\{p}\{pick(n.lists)}[0]\{pick([".f = \{fun(n)}", " = \{rec(n)}"])}")
+  } else if k == 12 && n.deeps.length > 0 {
+    l.push("\{p}\{pick(n.deeps)}.g\{pick([".f = \{fun(n)}", " = \{rec(n)}"])}")
+  } else if k == 13 && n.recs.length > 1 {
+    const r = name("r")
+    l.push("\{p}const \{r} = if k > \{rnd(3)} { \{pick(n.recs)} } else { \{pick(n.recs)} }")
+    n.recs.push(r)
+  } else if k == 14 && deep < 2 {
+    l.push("\{p}if k == \{rnd(3)} {")
+    const own = { recs: n.recs.concat([]), lists: n.lists.concat([]), maps: n.maps.concat([]), deeps: n.deeps.concat([]), funs: n.funs.concat([]) }
+    for _i in 0 until 1 + rnd(3) { line(l, p + "  ", own, deep + 1) }
+    l.push("\{p}}")
+  } else if k == 15 {
+    l.push("\{p}\{pick(["print(ap((x) => x + \{rnd(4)}, \{rnd(5)}))", "print(ap(mk(2), 3))", "print(txt((x) => \"t\\{x}\"))", "print(num((x) => x))", "print(opt((x) => if x > k { x } else { null }))", "print(kind((x) => if x > k { \"p\" } else { \"q\" }))", "print(each([1, k], (x) => x * 2)[1])", "print(two((x) => (y) => x + y))"])}")
+  } else { show(l, p, n) }
+}
+function show(l: string[], p: string, n: Names) {
+  const k = rnd(4)
+  const a = pick(["1", "3", "k"])
+  if k == 0 && n.lists.length > 0 {
+    l.push("\{p}for r in \{pick(n.lists)} { print(r.f(\{a})) }")
+  } else if k == 1 && n.maps.length > 0 {
+    l.push("\{p}for key, r in \{pick(n.maps)} { print(key); print(r.f(\{a})) }")
+  } else if k == 2 && n.deeps.length > 0 {
+    l.push("\{p}print(\{pick(n.deeps)}.g.f(\{a}))")
+  } else if n.recs.length > 0 {
+    l.push("\{p}print(\{pick(n.recs)}.f(\{a}))")
+  }
+}
+function program(): string {
+  fresh = 0
+  const l = [
+    "function inc(a) { return a + 1 }",
+    "function dbl(a) { return a * 2 }",
+    "function half(a) { return a / 2.0 }",
+    "function tag(a) { return a - 1 }",
+    "function mk(k: i32) { return (x: i32) => x + k }",
+    "function ap<A, B>(f: (A) => B, x: A): B { return f(x) }",
+    "function each<A, B>(xs: A[], f: (A) => B): B[] { return xs.map(f) }",
+    "function txt(f: (i32) => string): string { return f(4) }",
+    "function num(f: (i32) => f64): f64 { return f(5) / 2 }",
+    "function opt(f: (i32) => i32 | null): i32 { return f(1) ?? 77 }",
+    "function kind(f: (i32) => \"p\" | \"q\"): \"p\" | \"q\" { return f(1) }",
+    "function two(f: (i32) => (i32) => i32): i32 { return f(1)(2) }",
+    "function run(k: i32) {",
+  ]
+  const n: Names = { recs: [], lists: [], maps: [], deeps: [], funs: [] }
+  for _k in 0 until 6 + rnd(10) { line(l, "  ", n, 0) }
+  for _k in 0 until 4 { show(l, "  ", n) }
+  l.push("}")
+  l.push("for k in 0 until 3 { run(k) }")
+  return l.join("\n") + "\n"
+}
+const args = programArgs()
+if args is Utf8Error { print("bad") } else {
+  const from = parseI32(args[1]) ?? 1
+  for k in 0 until (parseI32(args[2]) ?? 1) {
+    s = (from + k) * 7919 % 1000003
+    for _i in 0 until 5 { rnd(2) }
+    writeTextFile("\{args[0]}/r\{from + k}.vl", program())
+  }
+}

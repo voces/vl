@@ -1,0 +1,467 @@
+// Random programs of several modules inside chapter 2 (numbers, strings, booleans, functions, `if`,
+// loops, imports), and random edits to them.
+//
+// Function bodies are kept as text, so an edit to one module leaves every other module's text alone,
+// and a changed signature breaks its callers the way it does for a person. Modules share the names
+// of exported and private functions on purpose.
+//
+// To add a type (chapter 3: lists, records), give it a letter: spell it in `spell`, make values of
+// it in `expr`, and add it to `TYPES`.
+import { Rng, nextBelow } from "std:random"
+import { join } from "std:str"
+
+// i is i32, f f64, s string, b boolean, n the module's own `Num`.
+const TYPES = ["i", "i", "f", "s", "b", "n"]
+const EXPORTED = ["mix", "take", "calc", "show", "step", "pick"]
+const PRIVATE = ["helper", "inner", "twice", "part"]
+
+// A last line that keeps its module from parsing.
+export const TORN = "const odd = ("
+
+export type Fn = {
+  name: string,
+  ps: string[],
+  ret: string,
+  ann: boolean,
+  exp: boolean,
+  body: string[],
+  cost: i32,
+}
+
+export type Imp = { from: string, name: string, local: string }
+
+export type Mod = {
+  name: string,
+  num: string,
+  lim: i32,
+  imps: Imp[],
+  fns: Fn[],
+  notes: string[],
+  tail: string[],
+  extra: string,
+}
+
+export type Prog = { mods: Mod[], fresh: i32 }
+
+export type Edit = { kind: string, what: string }
+
+function copyFn(f: Fn): Fn {
+  return {
+    name: f.name,
+    ps: f.ps.slice(0, f.ps.length),
+    ret: f.ret,
+    ann: f.ann,
+    exp: f.exp,
+    body: f.body.slice(0, f.body.length),
+    cost: f.cost,
+  }
+}
+
+function copyMod(m: Mod): Mod {
+  const fns: Fn[] = []
+  for f in m.fns { fns.push(copyFn(f)) }
+  return {
+    name: m.name,
+    num: m.num,
+    lim: m.lim,
+    imps: m.imps.slice(0, m.imps.length),
+    fns,
+    notes: m.notes.slice(0, m.notes.length),
+    tail: m.tail.slice(0, m.tail.length),
+    extra: m.extra,
+  }
+}
+
+export function copyProg(p: Prog): Prog {
+  const mods: Mod[] = []
+  for m in p.mods { mods.push(copyMod(m)) }
+  return { mods, fresh: p.fresh }
+}
+
+function spell(t: string): string {
+  if t == "i" { return "i32" }
+  if t == "f" { return "f64" }
+  if t == "s" { return "string" }
+  if t == "b" { return "boolean" }
+  return "Num"
+}
+
+function real(m: Mod, t: string): string { return if t == "n" { m.num } else { t } }
+
+// What a body can call: its name there, its parameters and result as plain types, and its cost.
+type Callee = { name: string, ps: string[], ret: string, cost: i32 }
+
+function reals(m: Mod, ts: string[]): string[] {
+  const out: string[] = []
+  for t in ts { out.push(real(m, t)) }
+  return out
+}
+
+function findMod(p: Prog, name: string): i32 {
+  for m, i in p.mods { if m.name == name { return i } }
+  return -1
+}
+
+function findFn(m: Mod, name: string): i32 {
+  for f, i in m.fns { if f.name == name { return i } }
+  return -1
+}
+
+function callees(p: Prog, m: Mod, upTo: i32): Callee[] {
+  const out: Callee[] = []
+  for i in m.imps {
+    const at = findMod(p, i.from)
+    if at < 0 { continue }
+    const o = p.mods[at]
+    const k = findFn(o, i.name)
+    if k >= 0 && o.fns[k].exp {
+      const f = o.fns[k]
+      out.push({ name: i.local, ps: reals(o, f.ps), ret: real(o, f.ret), cost: f.cost })
+    }
+  }
+  for f, i in m.fns {
+    if i < upTo { out.push({ name: f.name, ps: reals(m, f.ps), ret: real(m, f.ret), cost: f.cost }) }
+  }
+  return out
+}
+
+type Env = { r: Rng, names: string[], tys: string[], calls: Callee[], left: i32, cost: i32 }
+
+function lit(r: Rng, t: string): string {
+  const n = r.nextBelow(40)
+  if t == "i" { return "\{n}" }
+  if t == "f" { return "\{n}.\{if r.nextBelow(2) == 0 { "5" } else { "25" }}" }
+  if t == "s" { return "\"w\{n}\"" }
+  return if n < 20 { "true" } else { "false" }
+}
+
+function oneOf(r: Rng, xs: string[]): string { return xs[r.nextBelow(xs.length)] }
+
+function expr(e: Env, t: string, depth: i32): string {
+  const r = e.r
+  const have: string[] = []
+  for n, i in e.names { if e.tys[i] == t { have.push(n) } }
+  const c = r.nextBelow(if depth > 2 { 4 } else { 12 })
+  if c < 3 && have.length > 0 { return oneOf(r, have) }
+  if c < 4 { return lit(r, t) }
+  if c < 7 && e.left > 0 {
+    const fit: Callee[] = []
+    for q in e.calls { if q.ret == t && q.cost < 400 { fit.push(q) } }
+    if fit.length > 0 {
+      const q = fit[r.nextBelow(fit.length)]
+      e.left = e.left - 1
+      e.cost = e.cost + q.cost
+      const xs: string[] = []
+      for a in q.ps { xs.push(expr(e, a, depth + 1)) }
+      return "\{q.name}(\{join(xs, ", ")})"
+    }
+  }
+  const d = depth + 1
+  if c == 7 { return "(if \{expr(e, "b", d)} { \{expr(e, t, d)} } else { \{expr(e, t, d)} })" }
+  if t == "i" { return "(\{expr(e, "i", d)} \{oneOf(r, ["+", "-", "*"])} \{expr(e, "i", d)})" }
+  if t == "f" { return "(\{expr(e, "f", d)} \{oneOf(r, ["+", "-", "*"])} \{expr(e, "f", d)})" }
+  if t == "s" {
+    if c > 9 { return "(\{expr(e, "s", d)} + \{expr(e, "s", d)})" }
+    return "\"<\\{\{expr(e, "s", 3)}}>\""
+  }
+  const u = oneOf(r, ["i", "f"])
+  return "(\{expr(e, u, d)} \{oneOf(r, ["<", ">", "<="])} \{expr(e, u, d)})"
+}
+
+// A new body for function `at` of `m`, with its signature as it stands.
+function writeBody(r: Rng, p: Prog, m: Mod, at: i32) {
+  const f = m.fns[at]
+  const names: string[] = []
+  const tys: string[] = []
+  for t, i in f.ps {
+    names.push("p\{i}")
+    tys.push(real(m, t))
+  }
+  names.push("LIM")
+  tys.push("i")
+  const e: Env = { r, names, tys, calls: callees(p, m, at), left: 2, cost: 1 }
+  const t = real(m, f.ret)
+  const b: string[] = []
+  const said = if f.ann { ": " + spell(f.ret) } else { "" }
+  b.push("  let s\{said} = \{expr(e, t, 0)}")
+  names.push("s")
+  tys.push(t)
+  if r.nextBelow(3) == 0 { b.push("  seen = seen + \{r.nextBelow(5) + 1}") }
+  if t == "s" && r.nextBelow(2) == 0 {
+    names.push("t")
+    tys.push("s")
+    b.push("  const t = \"\{f.name}:\\{s}\"")
+  }
+  // No calls inside the loop, so the run time of a program stays small.
+  const left = e.left
+  e.left = 0
+  if r.nextBelow(2) == 0 {
+    if t == "i" || t == "f" {
+      b.push("  for k in 0 until \{r.nextBelow(4) + 2} { if k % 2 == \{r.nextBelow(2)} { s = s + \{expr(e, t, 1)} } }")
+    } else { b.push("  if \{expr(e, "b", 1)} { s = \{expr(e, t, 1)} }") }
+  }
+  e.left = left
+  if r.nextBelow(3) == 0 { b.push("  if \{expr(e, "b", 1)} { return \{expr(e, t, 1)} }") }
+  b.push("  return s")
+  f.body = b
+  f.cost = e.cost
+}
+
+function newFn(r: Rng, m: Mod, exp: boolean): boolean {
+  const free: string[] = []
+  for n in if exp { EXPORTED } else { PRIVATE } { if findFn(m, n) < 0 { free.push(n) } }
+  if free.length == 0 { return false }
+  const ps: string[] = []
+  for _ in 0 until r.nextBelow(3) + 1 { ps.push(oneOf(r, TYPES)) }
+  m.fns.push({
+    name: oneOf(r, free),
+    ps,
+    ret: oneOf(r, TYPES),
+    ann: r.nextBelow(3) > 0,
+    exp,
+    body: [],
+    cost: 1,
+  })
+  return true
+}
+
+function addImport(r: Rng, p: Prog, m: Mod): string {
+  const at = findMod(p, m.name)
+  const open: Imp[] = []
+  for o, i in p.mods {
+    if i >= at { break }
+    for f in o.fns {
+      let got = !f.exp
+      for x in m.imps { if x.from == o.name && x.name == f.name { got = true } }
+      if !got { open.push({ from: o.name, name: f.name, local: "\{f.name}_\{o.name}" }) }
+    }
+  }
+  if open.length == 0 { return "" }
+  const x = open[r.nextBelow(open.length)]
+  m.imps.push(x)
+  return x.local
+}
+
+function useStmt(r: Rng, p: Prog, m: Mod): string {
+  const e: Env = { r, names: ["LIM"], tys: ["i"], calls: callees(p, m, m.fns.length), left: 2, cost: 1 }
+  const c = e.calls[r.nextBelow(e.calls.length)]
+  const xs: string[] = []
+  for a in c.ps { xs.push(expr(e, a, 2)) }
+  return "print(\{c.name}(\{join(xs, ", ")}))"
+}
+
+function newMod(r: Rng, p: Prog, at: i32) {
+  const m: Mod = {
+    name: "m\{p.fresh}",
+    num: oneOf(r, ["i", "f"]),
+    lim: r.nextBelow(30) + 1,
+    imps: [],
+    fns: [],
+    notes: [],
+    tail: [],
+    extra: "",
+  }
+  p.fresh = p.fresh + 1
+  p.mods.push(m)
+  let i = p.mods.length - 1
+  while i > at {
+    p.mods[i] = p.mods[i - 1]
+    i = i - 1
+  }
+  p.mods[at] = m
+  for _ in 0 until r.nextBelow(4) + 1 { addImport(r, p, m) }
+  for _ in 0 until r.nextBelow(4) + 2 {
+    if newFn(r, m, r.nextBelow(3) > 0) { writeBody(r, p, m, m.fns.length - 1) }
+  }
+  if r.nextBelow(3) == 0 { m.tail.push(useStmt(r, p, m)) }
+}
+
+// A program of `n` modules; the last is the one that is built.
+export function program(r: Rng, n: i32): Prog {
+  const p: Prog = { mods: [], fresh: 0 }
+  for i in 0 until n { newMod(r, p, i) }
+  const main = p.mods[n - 1]
+  // The host calls what the built module exports, so an un-annotated export there is refused.
+  for f in main.fns { f.exp = false }
+  for _ in 0 until n { addImport(r, p, main) }
+  for _ in 0 until 5 { main.tail.push(useStmt(r, p, main)) }
+  return p
+}
+
+export function text(m: Mod): string {
+  const out: string[] = []
+  for n in m.notes { out.push("// " + n) }
+  const done: {[string]: i32} = Map()
+  for i in m.imps {
+    if done[i.from] is null {
+      done[i.from] = 1
+      const xs: string[] = []
+      for j in m.imps { if j.from == i.from { xs.push("\{j.name} as \{j.local}") } }
+      out.push("import { \{join(xs, ", ")} } from \"./\{i.from}\"")
+    }
+  }
+  out.push("export type Num = \{spell(m.num)}")
+  out.push("const LIM = \{m.lim}")
+  out.push("let seen = 0")
+  for f in m.fns {
+    const ps: string[] = []
+    for t, i in f.ps { ps.push(if f.ann { "p\{i}: \{spell(t)}" } else { "p\{i}" }) }
+    const said = if f.ann { ": " + spell(f.ret) } else { "" }
+    out.push("\{if f.exp { "export " } else { "" }}function \{f.name}(\{join(ps, ", ")})\{said} {")
+    for l in f.body { out.push(l) }
+    out.push("}")
+  }
+  for t in m.tail { out.push(t) }
+  if m.extra != "" { out.push(m.extra) }
+  return join(out, "\n") + "\n"
+}
+
+export const KINDS = [
+  "body", "body", "body", "literal", "literal", "comment", "comment", "signature", "type",
+  "export added", "export removed", "import added", "import removed", "new module", "break", "syntax",
+]
+
+// One edit of `kind` to `p`, or null when this program has no place for it. Half the edits stay in
+// `near`, the module edited last.
+export function edit(r: Rng, p: Prog, kind: string, near: string): Edit | null {
+  let at = r.nextBelow(p.mods.length)
+  if findMod(p, near) >= 0 && r.nextBelow(2) == 0 { at = findMod(p, near) }
+  const m = p.mods[at]
+  const k = r.nextBelow(m.fns.length)
+  const f = m.fns[k]
+  if kind == "body" {
+    writeBody(r, p, m, k)
+    return { kind, what: "\{m.name}.\{f.name}" }
+  }
+  if kind == "literal" {
+    if r.nextBelow(3) == 0 {
+      m.lim = (m.lim + r.nextBelow(8) + 1) % 40
+      return { kind, what: "\{m.name}.LIM" }
+    }
+    // One digit for another, so the file keeps its length.
+    for l, i in f.body {
+      for j in 0 until l.length {
+        const c = l[j]
+        if c >= 48 && c <= 56 && j > 0 && (l[j - 1] == 32 || l[j - 1] == 40) && (j + 1 == l.length || l[j + 1] != 46) {
+          f.body[i] = l.slice(0, j) + "\{c - 47}" + l.slice(j + 1, l.length)
+          return { kind, what: "\{m.name}.\{f.name}" }
+        }
+      }
+    }
+    return null
+  }
+  if kind == "comment" {
+    if m.notes.length > 0 && r.nextBelow(3) == 0 { m.notes.pop() } else { m.notes.push("note \{r.nextBelow(1000)}") }
+    return { kind, what: m.name }
+  }
+  if kind == "signature" {
+    const c = r.nextBelow(3)
+    if c == 0 { f.ps.push(oneOf(r, TYPES)) }
+    else if c == 1 { f.ps[r.nextBelow(f.ps.length)] = oneOf(r, TYPES) }
+    else { f.ret = oneOf(r, TYPES) }
+    writeBody(r, p, m, k)
+    return { kind, what: "\{m.name}.\{f.name}" }
+  }
+  if kind == "type" {
+    m.num = if m.num == "i" { "f" } else { "i" }
+    return { kind, what: "\{m.name}.Num" }
+  }
+  if kind == "export added" {
+    if at == p.mods.length - 1 || !newFn(r, m, true) { return null }
+    writeBody(r, p, m, m.fns.length - 1)
+    return { kind, what: "\{m.name}.\{m.fns[m.fns.length - 1].name}" }
+  }
+  if kind == "export removed" {
+    if !f.exp { return null }
+    f.exp = false
+    return { kind, what: "\{m.name}.\{f.name}" }
+  }
+  if kind == "import added" {
+    const n = addImport(r, p, m)
+    if n == "" { return null }
+    m.tail.push(useStmt(r, p, m))
+    return { kind, what: "\{m.name}: \{n}" }
+  }
+  if kind == "import removed" {
+    if m.imps.length == 0 { return null }
+    const x = r.nextBelow(m.imps.length)
+    const n = m.imps[x].local
+    const keep: Imp[] = []
+    for i, j in m.imps { if j != x { keep.push(i) } }
+    m.imps = keep
+    return { kind, what: "\{m.name}: \{n}" }
+  }
+  if kind == "new module" {
+    if p.mods.length >= 14 { return null }
+    newMod(r, p, at)
+    const u = p.mods[at + 1]
+    for o in p.mods[at].fns {
+      if o.exp { u.imps.push({ from: p.mods[at].name, name: o.name, local: "\{o.name}_\{p.mods[at].name}" }) }
+    }
+    u.tail.push(useStmt(r, p, u))
+    return { kind, what: "\{p.mods[at].name}, used by \{u.name}" }
+  }
+  if m.extra != "" { return null }
+  if kind == "syntax" {
+    m.extra = TORN
+    return { kind, what: m.name }
+  }
+  const c = r.nextBelow(3)
+  if c == 0 { m.extra = "const bad: i32 = \"x\"" }
+  else if c == 1 { m.extra = "print(nowhere)" }
+  else { m.extra = "print(\{f.name}())" }
+  return { kind, what: m.name }
+}
+
+function isWord(b: i32): boolean {
+  return b == 95 || b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+function wordsOf(ls: string[]): string[] {
+  const out: string[] = []
+  for l in ls {
+    let i = 0
+    while i < l.length {
+      const s = i
+      while i < l.length && isWord(l[i]) { i = i + 1 }
+      if i > s { out.push(l.slice(s, i)) } else { i = i + 1 }
+    }
+  }
+  return out
+}
+
+// What `f` answers to a caller: its signature, whether it writes a variable, what it calls that
+// may write one, and its text when the caller's argument types decide what its body means.
+function answer(p: Prog, m: Mod, f: Fn, depth: i32): string {
+  const said = f.ann
+  // A message names a type as it was written.
+  let s = "\{join(reals(m, f.ps), ",")}>\{real(m, f.ret)} \{join(f.ps, ",")}>\{f.ret} \{f.exp} \{said}"
+  if !said { s = s + join(f.body, ";") + " LIM\{m.num}" }
+  const seen: {[string]: i32} = Map()
+  if depth > 12 { return s }
+  for w in wordsOf(f.body) {
+    if seen[w] is i32 { continue }
+    seen[w] = 1
+    if w == "seen" { s = s + " writes \{m.name}" }
+    let to = ""
+    const own = findFn(m, w)
+    if own >= 0 && m.fns[own].name != f.name { to = answer(p, m, m.fns[own], depth + 1) }
+    for i in m.imps { if i.local == w { to = imported(p, i, depth + 1) } }
+    if to != "" { s = s + "[" + to + "]" }
+  }
+  return s
+}
+
+function imported(p: Prog, i: Imp, depth: i32): string {
+  const at = findMod(p, i.from)
+  if at < 0 { return "no module" }
+  const k = findFn(p.mods[at], i.name)
+  return if k < 0 { "no name" } else { answer(p, p.mods[at], p.mods[at].fns[k], depth) }
+}
+
+// Everything module `m` learns from other modules.
+export function questions(p: Prog, m: Mod): string {
+  const out: string[] = []
+  for i in m.imps { out.push("\{i.local}=\{imported(p, i, 0)}") }
+  return join(out, "\n")
+}

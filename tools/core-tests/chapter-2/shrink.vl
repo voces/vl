@@ -1,0 +1,155 @@
+// Every way to make a program one step smaller, by number.
+import { some } from "std:array"
+import { Mod, N, copyMods, num, txt } from "./ast"
+
+let nth = 0
+let want = 0
+let done = false
+let all: Mod[] = []
+function hit(): boolean {
+  nth = nth + 1
+  if nth - 1 == want { done = true }
+  return nth - 1 == want
+}
+
+function splice(b: N[], i: i32, put: N[]) {
+  const tail = b.slice(i + 1, b.length)
+  while b.length > i { b.pop() }
+  for x in put { b.push(x) }
+  for x in tail { b.push(x) }
+}
+function block(b: N[]) {
+  for s, i in b {
+    if done { return }
+    if s.k != "raw" && hit() {
+      splice(b, i, [])
+      return
+    }
+    if s.k == "if" || s.k == "while" || s.k == "range" || s.k == "each" {
+      for x in s.b {
+        if hit() {
+          splice(b, i, x)
+          return
+        }
+      }
+      if s.b.length > 1 && hit() {
+        s.b.pop()
+        return
+      }
+    }
+    if s.k == "fn" {
+      for _p, j in s.ps {
+        if hit() {
+          s.ps = without(s.ps, j)
+          s.pt = without(s.pt, j)
+          s.a = [...s.a.slice(0, j), ...s.a.slice(j + 1, s.a.length)]
+          for m in all { calls(m.body, s.s, j) }
+          return
+        }
+      }
+    }
+    if s.ex && hit() {
+      s.ex = false
+      return
+    }
+    if s.t != "" && s.k != "range" && s.k != "cast" && s.k != "fn" && hit() {
+      s.t = ""
+      return
+    }
+    exprs(s.a, s.k == "set" || s.k == "inc" || s.k == "fn")
+    for x in s.b { block(x) }
+  }
+}
+function without(xs: string[], j: i32): string[] { return [...xs.slice(0, j), ...xs.slice(j + 1, xs.length)] }
+// Drops argument `j` of the calls of `f`.
+function calls(b: N[], f: string, j: i32) {
+  for s in b {
+    if (s.k == "call" || s.k == "meth") && s.s == f && j < s.a.length {
+      s.a = [...s.a.slice(0, j), ...s.a.slice(j + 1, s.a.length)]
+      s.ps = without(s.ps, j)
+    }
+    calls(s.a, f, j)
+    for x in s.b { calls(x, f, j) }
+  }
+}
+function exprs(a: N[], place: boolean) {
+  for e, i in a {
+    if done { return }
+    if place && i == 0 { continue }
+    if e.a.length > 0 {
+      for x in e.a {
+        if hit() {
+          a[i] = x
+          return
+        }
+      }
+      if e.k == "tpl" && e.a.length > 1 {
+        for _x, j in e.a {
+          if hit() {
+            e.a = [...e.a.slice(0, j), ...e.a.slice(j + 1, e.a.length)]
+            return
+          }
+        }
+      }
+    }
+    if e.k != "num" && e.k != "none" && hit() {
+      a[i] = num("1")
+      return
+    }
+    if e.k != "num" && e.k != "str" && e.k != "none" && hit() {
+      a[i] = txt("a")
+      return
+    }
+    exprs(e.a, false)
+  }
+}
+export function size(ms: Mod[]): i32 {
+  let n = 0
+  for m in ms { n = n + 3 + m.imps.length * 2 + weigh(m.body) }
+  return n
+}
+function weigh(b: N[]): i32 {
+  let n = 0
+  for s in b {
+    n = n + 2 + (if s.ex { 1 } else { 0 }) + (if s.t == "" { 0 } else { 1 }) + s.ps.length + weigh(s.a)
+    if s.k == "num" && s.s != "1" { n = n + 1 }
+    for x in s.b { n = n + 1 + weigh(x) }
+  }
+  return n
+}
+// Step `k` made on a copy, `null` past the last one.
+export function step(ms: Mod[], k: i32): Mod[] | null {
+  all = copyMods(ms)
+  return if go(k) { all } else { null }
+}
+// Several steps at once, their numbers falling.
+export function steps(ms: Mod[], ks: i32[]): Mod[] {
+  all = copyMods(ms)
+  for k in ks { go(k) }
+  return all
+}
+function go(k: i32): boolean {
+  nth = 0
+  want = k
+  done = false
+  for m, i in all {
+    if done { return true }
+    if i < all.length - 1 && !all.some((o) => o.imps.some((p) => p.from == m.name)) && hit() {
+      all = [...all.slice(0, i), ...all.slice(i + 1, all.length)]
+      return true
+    }
+    for p, j in m.imps {
+      if hit() {
+        m.imps = [...m.imps.slice(0, j), ...m.imps.slice(j + 1, m.imps.length)]
+        return true
+      }
+      if p.name != "" && hit() {
+        p.name = ""
+        p.local = ""
+        return true
+      }
+    }
+    block(m.body)
+  }
+  return done
+}

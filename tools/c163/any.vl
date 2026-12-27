@@ -1,0 +1,206 @@
+// Random programs over values of random types: each value is printed, put in a string, compared and walked, in
+// typed functions and in generic ones. `vl run any.vl -- FIRST COUNT DIR` writes COUNT programs, one per seed.
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+import { Rng, nextBelow } from "std:random"
+
+let rng = Rng(1)
+function below(n: i32): i32 { return nextBelow(rng, n) }
+function chance(p: i32): boolean { return below(100) < p }
+function pick(xs: string[]): string { return xs[below(xs.length)] }
+
+type Ty = { form: string, text: string, kids: Ty[], lits: string[] }
+let out: string[] = []
+let made = 0
+function put(s: string) { out.push(s) }
+function next(p: string): string {
+  made = made + 1
+  return "\{p}\{made}"
+}
+
+const LEAVES: Ty[] = [
+  { form: "leaf", text: "i32", kids: [], lits: ["7", "0", "-3"] },
+  { form: "leaf", text: "i64", kids: [], lits: ["5000000000", "7", "-1"] },
+  { form: "leaf", text: "f64", kids: [], lits: ["1.5", "7", "-0.25"] },
+  { form: "leaf", text: "f32", kids: [], lits: ["1.5", "2", "0.5"] },
+  { form: "leaf", text: "boolean", kids: [], lits: ["true", "false"] },
+  { form: "leaf", text: "string", kids: [], lits: ["\"a\"", "\"\"", "\"bc\""] },
+  { form: "leaf", text: "(\"a\" | \"b\")", kids: [], lits: ["\"a\"", "\"b\""] },
+  { form: "leaf", text: "(1 | 2)", kids: [], lits: ["1", "2"] },
+]
+const SMALL: string[] = ["u8", "i8", "u16", "i16"]
+
+function named(form: string, body: string, kids: Ty[], lits: string[]): Ty {
+  const n = next("T")
+  put("type \{n} = \{body}")
+  return { form, text: n, kids, lits }
+}
+
+function typeOf(depth: i32): Ty {
+  const k = if depth <= 0 { below(4) } else { below(16) }
+  if k < 3 { return LEAVES[below(LEAVES.length)] }
+  if k == 3 {
+    const l = LEAVES[below(LEAVES.length)]
+    return named("nominal", "new \{l.text}", [l], l.lits)
+  }
+  if k < 7 {
+    if chance(20) {
+      const small: Ty = { form: "leaf", text: pick(SMALL), kids: [], lits: ["1", "2", "100"] }
+      return { form: "list", text: "\{small.text}[]", kids: [small], lits: [] }
+    }
+    const e = typeOf(depth - 1)
+    return { form: "list", text: "(\{e.text})[]", kids: [e], lits: [] }
+  }
+  if k < 10 {
+    const v = typeOf(depth - 1)
+    return { form: "map", text: "Map<string, \{v.text}>", kids: [v], lits: [] }
+  }
+  if k < 12 {
+    const a = typeOf(depth - 1)
+    const b = typeOf(depth - 1)
+    const t = named("record", "{ p: \{a.text}, q: \{b.text} }", [a, b], [])
+    if chance(40) { put("function toString(self: \{t.text}): string { return \"<\{t.text}>\" }") }
+    return t
+  }
+  if k == 12 {
+    const a = typeOf(depth - 1)
+    return { form: "union", text: "(\{a.text} | null)", kids: [a, { form: "null", text: "null", kids: [], lits: ["null"] }], lits: [] }
+  }
+  const ms = [typeOf(depth - 1), typeOf(depth - 1)]
+  if chance(30) { ms.push(typeOf(0)) }
+  const u = named("union", ms.map((m) => m.text).join(" | "), ms, [])
+  if chance(25) { put("function toString(self: \{u.text}): string { return \"<\{u.text}>\" }") }
+  return u
+}
+
+// A function that gives a new value of `t`.
+function maker(t: Ty): string {
+  const f = next("mk")
+  const body = match t.form {
+    "list" => {
+      const n = below(3)
+      const es = Array_(n, () => value(t.kids[0]))
+      "  return [\{es.join(", ")}]"
+    }
+    "map" => {
+      const ls = ["  const m = \{t.text}()"]
+      for i in 0 until below(3) { ls.push("  m[\"k\{i}\"] = \{value(t.kids[0])}") }
+      ls.push("  return m")
+      ls.join("\n")
+    }
+    "record" => "  return { p: \{value(t.kids[0])}, q: \{value(t.kids[1])} }"
+    _ => "  return \{value(t)}"
+  }
+  put("function \{f}(): \{t.text} {\n\{body}\n}")
+  return "\{f}()"
+}
+
+function Array_(n: i32, f: () => string): string[] {
+  const out_: string[] = []
+  for _i in 0 until n { out_.push(f()) }
+  return out_
+}
+
+function value(t: Ty): string {
+  if t.lits.length > 0 { return pick(t.lits) }
+  if t.form == "union" {
+    const m = t.kids[below(t.kids.length)]
+    return if m.lits.length > 0 { pick(m.lits) } else { maker(m) }
+  }
+  return maker(t)
+}
+
+// Statements that show `x`, of type `t`, piece by piece.
+function shows(x: string, t: Ty, pad: string, depth: i32): string[] {
+  const ls: string[] = []
+  if t.form == "leaf" || t.form == "nominal" || t.form == "null" {
+    ls.push("\{pad}print(\{x})")
+    if t.form == "leaf" { ls.push("\{pad}print(\"<\\{\{x}}>\")") }
+  }
+  if t.form == "list" {
+    const e = next("e")
+    ls.push("\{pad}print(\{x}.length)")
+    ls.push("\{pad}for \{e}, i\{e} in \{x} {")
+    ls.push("\{pad}  print(i\{e})")
+    ls.push(...shows(e, t.kids[0], pad + "  ", depth - 1))
+    ls.push("\{pad}}")
+  }
+  if t.form == "map" {
+    const e = next("v")
+    ls.push("\{pad}for k\{e}, \{e} in \{x} {")
+    ls.push("\{pad}  print(k\{e})")
+    ls.push(...shows(e, t.kids[0], pad + "  ", depth - 1))
+    ls.push("\{pad}}")
+  }
+  if t.form == "record" {
+    ls.push(...shows("\{x}.p", t.kids[0], pad, depth - 1))
+    ls.push(...shows("\{x}.q", t.kids[1], pad, depth - 1))
+  }
+  if t.form == "union" {
+    const forms = t.kids.map((k) => k.form)
+    if forms.every((f) => f == "leaf" || f == "null" || f == "nominal") {
+      ls.push("\{pad}print(\{x})")
+    } else if forms.every((f) => f == "list") || forms.every((f) => f == "map") {
+      const e = next("w")
+      ls.push("\{pad}print(\{x}.length)")
+      ls.push("\{pad}let n\{e} = 0")
+      ls.push("\{pad}for \{e} in \{x} { n\{e} = n\{e} + 1 }")
+      ls.push("\{pad}print(n\{e})")
+    } else {
+      for m in t.kids {
+        const y = next("y")
+        ls.push("\{pad}const \{y} = \{x}")
+        ls.push("\{pad}if \{y} is \{m.text} {")
+        ls.push(...shows(y, m, pad + "  ", depth - 1))
+        ls.push("\{pad}}")
+      }
+    }
+  }
+  return ls
+}
+
+const given = programArgs()
+const args: string[] = if given is string[] { given } else { [] }
+const first = parseI32(args[0]) ?? 0
+const count = parseI32(args[1]) ?? 1
+for seed in first until first + count {
+  rng = Rng(seed as i64)
+  out = []
+  made = 0
+  put("import { indexOf } from \"std:array\"")
+  const t = typeOf(1 + below(2))
+  const a = next("a")
+  const b = next("b")
+  const c = next("c")
+  put("const \{a}: \{t.text} = \{value(t)}")
+  put("const \{b}: \{t.text} = \{value(t)}")
+  const mine = maker(t)
+  put("const \{c}: \{t.text} = \{mine}")
+  put("function show(x: \{t.text}) {")
+  for l in shows("x", t, "  ", 3) { put(l) }
+  put("}")
+  put("show(\{a})")
+  put("show(\{c})")
+  const what = below(10)
+  if what < 6 {
+    put("print(\{a} == \{b})")
+    put("print(\{a} == \{c})")
+    put("print(\{c} != \{b})")
+    put("function same<T>(x: T, y: T): boolean { return x == y }")
+    put("print(same(\{a}, \{a}))")
+    put("print([\{a}, \{b}].indexOf(\{c}))")
+  } else if what < 8 {
+    put("function text<T>(x: T): string { return \"v=\\{x}\" }")
+    put("print(text(\{c}))")
+    put("print(\"\\{\{a}}\")")
+  } else if what == 8 {
+    put("function out<T>(x: T) { print(x) }")
+    put("out(\{a})")
+  } else {
+    put("function count(x) {\n  let n = 0\n  for _e in x { n = n + 1 }\n  return n\n}")
+    put("print(count(\{a}))")
+  }
+  const w = writeTextFile("\{args[2]}/p\{seed}.vl", out.join("\n") + "\n")
+  if !(w is null) { print("cannot write") }
+}

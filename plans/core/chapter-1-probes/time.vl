@@ -1,0 +1,55 @@
+import { Types, newTypes, setBody, NULL, I32, STR, I64, F64, BOOL } from "../compiler/core/table"
+import { aliasOf, writtenUnion, listOf, heldAt } from "../compiler/core/types"
+import { shapeOf, typeKey } from "../compiler/core/shapes"
+import { join, split } from "../compiler/core/joins"
+import { deliver } from "../compiler/core/fits"
+import { layoutsOf, newPuts, putInto, slotStorageOf } from "../compiler/core/storage"
+import { rec } from "./lib"
+import { monotonicNanos } from "std:time"
+function ms(): i32 { return (monotonicNanos() / 1000000) as! i32 }
+// a cycle of n records, each holding a readonly view field `v`; `far` changes one of them
+function ring(ts: Types, tag: string, n: i32, odd: i32, rev: boolean, extra: boolean): i32[] {
+  const all: i32[] = []
+  for i in 0 until n { all.push(aliasOf(ts, "m#\{tag}\{i}", [])) }
+  for i in 0 until n {
+    const next = if rev { (i + n - 1) % n } else { (i + 1) % n }
+    const nm = ["n", "v"]
+    const ty = [writtenUnion(ts, [all[next], NULL]), if i == odd { STR } else { I32 }]
+    if extra { nm.push("w")
+      ty.push(I32) }
+    setBody(ts, all[i], rec(ts, nm, ty))
+  }
+  return all
+}
+for n in [50, 100, 200, 400] {
+  const ts = newTypes()
+  const a = ring(ts, "A", n, n - 1, false, true)
+  const b = ring(ts, "B", n, n / 2, false, false)
+  const c = ring(ts, "C", n, n - 1, false, false)
+  const t0 = ms()
+  for x in [a, b, c] { shapeOf(ts, x[0]) }
+  const t1 = ms()
+  const s = split(ts, a[0], b[0])
+  const t2 = ms()
+  const d1 = deliver(ts, a[0], c[0], false)
+  const d2 = deliver(ts, a[0], b[0], false)
+  const t3 = ms()
+  const log = newPuts()
+  putInto(ts, log, a[0], c[0])
+  const ls = layoutsOf(ts, [log])
+  slotStorageOf(ts, ls, c[0])
+  const t4 = ms()
+  typeKey(ts, a[0])
+  const t5 = ms()
+  print("ring \{n}: shapes \{t1 - t0}, split \{t2 - t1}, deliver \{d1.how} \{d2.how} \{t3 - t2}, layouts+storage \{t4 - t3}, key \{t5 - t4} ms")
+}
+for p in [[5, 7], [13, 17], [29, 31]] {
+  const ts = newTypes()
+  const a = ring(ts, "A", p[0], 0, false, false)
+  const b = ring(ts, "B", p[1], 0, false, false)
+  const t0 = ms()
+  const j = join(ts, [a[0], b[0]])
+  const t1 = ms()
+  shapeOf(ts, j)
+  print("join of rings \{p[0]} and \{p[1]}: \{t1 - t0} ms, shape \{ms() - t1} ms, nodes \{ts.nodes.length}")
+}

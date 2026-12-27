@@ -1,0 +1,498 @@
+// Programs as data, and the lookup rules of docs/spec as a function over them (rules.md is the same in prose).
+// No compiler takes part: `resolve` is the only source of the expected answers.
+import { some } from "std:array"
+
+// A declared type. `sh` is the shape it names, `brand` says `= new …`.
+export type Decl = {
+  name: string,
+  mod: i32,
+  sh: string,
+  brand: boolean,
+  exp: boolean,
+}
+// A type as written: a shape, and the declaration it was written through (-1 for none).
+export type Ty = { sh: string, nm: i32 }
+// A function that answers with its own name, c<id>. `ext` is how its first parameter is written when that is
+// more than a type: "T", "bare", "T[]", "ro", "null", "anon". `kind` is fn, op or get.
+export type Cand = {
+  id: i32,
+  mod: i32,
+  fn: string,
+  kind: string,
+  self: boolean,
+  ext: string,
+  ty: Ty,
+  exp: boolean,
+  more: boolean,
+}
+export type Imp = { mod: i32, from: i32, name: string, as: string, re: boolean }
+// One call. `mod` holds the call itself, `cm` runs it (they differ for a generic function used from elsewhere).
+export type Site = {
+  id: i32,
+  kind: string,
+  fn: string,
+  mod: i32,
+  cm: i32,
+  tys: Ty[],
+  org: string,
+  ctx: string,
+  loc: Cand | null,
+}
+export type Prog = {
+  name: string,
+  n: i32,
+  decls: Decl[],
+  cands: Cand[],
+  imps: Imp[],
+  sites: Site[],
+  bad: i32,
+  why: string,
+  turn: i32,
+  extra: boolean,
+  // The new core's chapter that can run it (2 to 5): what a later one brings is left out.
+  chap: i32,
+}
+
+// What a call finds. `how` is fn (then `c` is the function), field, builtin, std, hole, none (refused) or
+// open (the spec doesn't settle it, so the program isn't used).
+export type Pick = { how: string, c: Cand | null, why: string }
+
+export const STD_STR = -1
+export const STD_ARRAY = -2
+export const STD_MATH = -3
+export function stdName(m: i32): string {
+  return if m == STD_STR { "std:str" } else if m == STD_ARRAY { "std:array" } else { "std:math" }
+}
+
+// ── methods that need no declaration ──
+
+// What a method takes and gives on a shape. `bi` is the built-in's printed result, `std` the std home's.
+export type Sig = {
+  args: string,
+  pars: string,
+  ret: string,
+  zero: string,
+  pre: string,
+  post: string,
+  none: string,
+  bi: string,
+  std: string,
+}
+function sg(
+  args: string,
+  pars: string,
+  ret: string,
+  zero: string,
+  none: string,
+  bi: string,
+  std: string,
+): Sig {
+  return { args, pars, ret, zero, pre: "", post: "", none, bi, std }
+}
+export const PLAIN = ["tag", "show", "toString"]
+export const NAMES = [
+  "get",
+  "has",
+  "slice",
+  "indexOf",
+  "includes",
+  "trim",
+  "startsWith",
+  "lastIndexOf",
+  "abs",
+]
+export function sig(fn: string, sh: string, ext: string): Sig {
+  const list = sh == "list" || sh == "slist"
+  const str = sh == "str" || sh == "lit"
+  const el = if ext == "T[]" { "T" } else if sh == "slist" { "string" } else { "i32" }
+  const arg = if sh == "slist" { "\"s\"" } else { "5" }
+  if fn == "get" && list {
+    const s = sg(
+      "0",
+      ", i: i32",
+      el + " | null",
+      "null",
+      "-7",
+      if sh == "list" { "5" } else { "s" },
+      "",
+    )
+    s.post = if sh == "list" { " ?? -7" } else { " ?? \"-7\"" }
+    return s
+  }
+  if fn == "get" && (sh == "map" || sh == "smap") {
+    const s = sg(
+      "\"a\"",
+      ", k: string",
+      (if sh == "map" { "i32" } else { "string" }) + " | null",
+      "null",
+      "-7",
+      if sh == "map" { "8" } else { "r" },
+      "",
+    )
+    s.post = if sh == "map" { " ?? -7" } else { " ?? \"-7\"" }
+    return s
+  }
+  if fn == "has" && (sh == "map" || sh == "smap") {
+    return sg("\"a\"", ", k: string", "boolean", "false", "false", "true", "")
+  }
+  if fn == "has" && sh == "set" {
+    return sg("5", ", k: i32", "boolean", "false", "false", "true", "")
+  }
+  if fn == "slice" && (list || str) {
+    const s = sg(
+      "0, 1",
+      ", a: i32, b: i32",
+      if list { el + "[]" } else { "string" },
+      if list { "[]" } else { "\"\"" },
+      "0",
+      "1",
+      "",
+    )
+    s.post = ".length"
+    return s
+  }
+  if fn == "indexOf" && str {
+    return sg("\"e\"", ", p: string", "i32", "-9", "-9", "1", "")
+  }
+  if fn == "includes" && str {
+    return sg("\"e\"", ", p: string", "boolean", "false", "false", "true", "")
+  }
+  if fn == "includes" && list {
+    return sg(arg, ", v: " + el, "boolean", "false", "false", "", "true")
+  }
+  if fn == "trim" && str {
+    return sg("", "", "string", "\"T\"", "T", "", "red")
+  }
+  if fn == "startsWith" && str {
+    return sg("\"r\"", ", p: string", "boolean", "false", "false", "", "true")
+  }
+  if fn == "lastIndexOf" && str {
+    return sg("\"e\"", ", p: string", "i32", "-9", "-9", "", "1")
+  }
+  if fn == "lastIndexOf" && list {
+    return sg(arg, ", v: " + el, "i32", "-9", "-9", "", "0")
+  }
+  if fn == "abs" && (sh == "i32" || sh == "f64") {
+    return sg("", "", sh, "0", "0", "", if sh == "i32" { "5" } else { "2.5" })
+  }
+  return sg("", "", "string", "", "", "", "")
+}
+
+// ── classes and fit (M5.1, T2.6, T4.1, T6.2, T10.2) ──
+
+export function isBrand(p: Prog, t: Ty): boolean {
+  return t.nm >= 0 && p.decls[t.nm].brand
+}
+export function classes(p: Prog, t: Ty): string[] {
+  if isBrand(p, t) { return ["new\{t.nm}"] }
+  return match t.sh {
+    "i32" | "f64" => ["number"]
+    "str" | "lit" => ["string"]
+    "list" | "slist" => ["list"]
+    "map" | "smap" => ["map"]
+    "nb" => ["number", "bool"]
+    "rr" => ["anon"]
+    _ => [t.sh]
+  }
+}
+// The classes of a function's first parameter. "*" overlaps every class.
+function own(p: Prog, c: Cand): string[] {
+  if c.ext == "T[]" || c.ext == "ro" { return ["list"] }
+  // The members of a union spelled `{ x: i32 } | …` are anonymous records, which overlap every class.
+  return if c.ext != "" || c.ty.sh == "rr" { ["*"] } else { classes(p, c.ty) }
+}
+function meet(a: string[], b: string[]): boolean {
+  return a.some((x) => x == "*" || b.some((y) => y == x || y == "*"))
+}
+export function clash(p: Prog, a: Cand, b: Cand): boolean {
+  return meet(own(p, a), own(p, b))
+}
+export function takes(p: Prog, c: Cand, t: Ty): boolean {
+  return meet(own(p, c), classes(p, t))
+}
+export function fits(p: Prog, t: Ty, c: Cand): boolean {
+  if c.ext == "T" || c.ext == "bare" { return true }
+  const b = isBrand(p, t)
+  if c.ext == "T[]" { return !b && (t.sh == "list" || t.sh == "slist") }
+  if c.ext == "ro" { return !b && t.sh == "list" }
+  if isBrand(p, c.ty) || b { return isBrand(p, c.ty) && b && c.ty.nm == t.nm }
+  const to = c.ty.sh
+  if to == t.sh { return true }
+  return match t.sh {
+    "lit" => to == "str"
+    "i32" => to == "f64" || to == "nb"
+    "bool" => to == "nb"
+    "rx" | "ry" => to == "rr"
+    "rxy" => to == "rx" || to == "ry" || to == "rr"
+    _ => false
+  }
+}
+
+// ── what a module exports and what its scope holds (M2 to M5) ──
+
+function add(out: Cand[], cs: Cand[]) {
+  for c in cs {
+    if !out.some((x) => x.id == c.id) { out.push(c) }
+  }
+}
+function stdFn(m: i32, fn: string): Cand[] {
+  const id = -100 * -m
+  const c = (k: i32, self: boolean, ext: string, sh: string): Cand[] => [
+    {
+      id: id - k,
+      mod: m,
+      fn,
+      kind: "fn",
+      self,
+      ext,
+      ty: { sh, nm: -1 },
+      exp: true,
+      more: false,
+    },
+  ]
+  if m == STD_STR {
+    if fn == "trim" { return c(1, true, "", "str") }
+    if fn == "startsWith" { return c(2, true, "", "str") }
+    if fn == "lastIndexOf" { return c(3, true, "", "str") }
+  }
+  if m == STD_ARRAY {
+    if fn == "includes" { return c(1, true, "T[]", "list") }
+    if fn == "lastIndexOf" { return c(2, true, "T[]", "list") }
+  }
+  if m == STD_MATH && fn == "abs" { return c(1, false, "", "f64") }
+  return []
+}
+export function exportsOf(p: Prog, m: i32, fn: string, kind: string): Cand[] {
+  if m < 0 { return stdFn(m, fn) }
+  const out = p.cands.filter(
+    (c) => c.mod == m && c.exp && c.fn == fn && c.kind == kind,
+  )
+  if kind == "fn" {
+    for i in p.imps {
+      if i.mod == m && i.re && i.as == fn {
+        add(out, exportsOf(p, i.from, i.name, kind))
+      }
+    }
+  }
+  return out
+}
+export function declared(p: Prog, m: i32, fn: string, kind: string): Cand[] {
+  return p.cands.filter((c) => c.mod == m && c.fn == fn && c.kind == kind)
+}
+export function imported(p: Prog, m: i32, fn: string): Cand[] {
+  const out: Cand[] = []
+  for i in p.imps {
+    if i.mod == m && i.as == fn { add(out, exportsOf(p, i.from, i.name, "fn")) }
+  }
+  return out
+}
+export function scope(p: Prog, m: i32, fn: string, kind: string): Cand[] {
+  const out = declared(p, m, fn, kind)
+  if kind == "fn" { add(out, imported(p, m, fn)) }
+  return out
+}
+
+// ── the lookup ──
+
+function none(why: string): Pick { return { how: "none", c: null, why } }
+function open(why: string): Pick { return { how: "open", c: null, why } }
+function found(p: Prog, t: Ty, c: Cand): Pick {
+  if !fits(p, t, c) { return none("the function in reach doesn't fit") }
+  return if c.more { none("the function in reach takes another argument") } else { { how: "fn", c, why: "" } }
+}
+function plainRecord(sh: string): boolean {
+  return sh == "rx" || sh == "ry" || sh == "rxy" || sh == "rf"
+}
+// Of the `self`-functions in `cs`, the one that takes the receiver, or null.
+function among(p: Prog, t: Ty, cs: Cand[]): Pick | null {
+  // A function takes its own kind, fit or not, and whatever fits it; of several, only its own kind decides.
+  const all = cs.filter((c) => c.self && (takes(p, c, t) || fits(p, t, c)))
+  const named = t.nm >= 0 || !plainRecord(t.sh)
+  const kin = if named { all.filter((c) => takes(p, c, t)) } else { [] }
+  const mine = if all.length > 1 && kin.length == 1 { kin } else { all }
+  if mine.length > 1 { return none("several functions take the receiver") }
+  if mine.length == 1 { return found(p, t, mine[0]) }
+  // A record without a name reaches what its shape fits, as above. A union of such has no class to go by.
+  if (t.sh == "rr" || t.nm < 0 && t.sh == "rf") && cs.some((c) => c.self) {
+    return open("the class of an anonymous record receiver")
+  }
+  return null
+}
+// E11.6, for a method (`kind` fn) or an operator (op, E17.1).
+export function method(
+  p: Prog,
+  t: Ty,
+  fn: string,
+  kind: string,
+  m: i32,
+  loc: Cand | null,
+): Pick {
+  if kind == "fn" && t.sh == "rf" && !isBrand(p, t) && fn == "tag" {
+    return { how: "field", c: null, why: "" }
+  }
+  if loc != null {
+    if takes(p, loc, t) || fits(p, t, loc) { return found(p, t, loc) }
+  }
+  // An inner function hides the module's of that name (S3.3). One that is no method doesn't stop the search.
+  const all: Cand[] = if loc != null { [] } else { scope(p, m, fn, kind) }
+  const near = among(p, t, all)
+  if near != null { return near }
+  if t.nm >= 0 && p.decls[t.nm].mod != m {
+    const home = among(p, t, exportsOf(p, p.decls[t.nm].mod, fn, kind))
+    if home != null { return home }
+  }
+  if kind == "fn" {
+    const s = sig(fn, t.sh, "")
+    if isBrand(p, t) && (s.bi != "" || s.std != "") {
+      return none("a built-in or std method on a `new` type")
+    }
+    if s.bi != "" { return { how: "builtin", c: null, why: "" } }
+    if s.std != "" { return { how: "std", c: null, why: "" } }
+  }
+  return none("nothing in reach has the name")
+}
+// `f(x)`: the innermost binding of the name (S3.3, M5.1, M5.2).
+function free(p: Prog, s: Site): Pick {
+  const t = s.tys[0]
+  const loc = s.loc
+  if loc != null { return found(p, t, loc) }
+  const mine = declared(p, s.mod, s.fn, "fn")
+  if mine.length > 1 { return none("a plain call of a name declared twice") }
+  if mine.length == 1 { return found(p, t, mine[0]) }
+  const far = imported(p, s.mod, s.fn)
+  if far.length > 1 {
+    return none("only imports carry the name, more than one")
+  }
+  return if far.length == 1 { found(p, t, far[0]) } else { none("nothing in scope has the name") }
+}
+// `\{x}` (L7.3a): the `toString` of the module that declares the type, exported or not.
+function hole(p: Prog, t: Ty): Pick {
+  // A declared record, newtype or union has a renderer; a named list, map or set has none.
+  if !isBrand(p, t)
+    && ["list", "slist", "map", "smap", "set"].some((x) => x == t.sh) {
+    return none("no renderer")
+  }
+  const prim = t.sh == "i32"
+    || t.sh == "f64"
+    || t.sh == "str"
+    || t.sh == "bool"
+    || t.sh == "lit"
+  if t.nm >= 0 {
+    const mine = declared(p, p.decls[t.nm].mod, "toString", "fn").filter(
+      (c) => c.self && takes(p, c, t),
+    )
+    if mine.some((c) => c.ty.nm == t.nm && c.ext == "" && !c.more)
+      && mine.length == 1 {
+      return if prim && !isBrand(p, t) { {
+        how: if t.sh == "lit" { "fn" } else { "hole" },
+        c: if t.sh == "lit" { mine[0] } else { null },
+        why: "",
+      } } else { { how: "fn", c: mine[0], why: "" } }
+    }
+    // A renderer written for another name of the shape is not this name's.
+  }
+  if isBrand(p, t) { return none("no renderer") }
+  return if prim || t.sh == "nb" { { how: "hole", c: null, why: "" } } else { none("no renderer") }
+}
+
+export function resolve(p: Prog, s: Site, t: Ty): Pick {
+  if s.kind == "free" { return free(p, s) }
+  if s.kind == "hole" { return hole(p, t) }
+  if s.kind == "get" {
+    // E11.5: through the receiver's nominal type, whatever the scope holds.
+    if !isBrand(p, t) { return none("no getter") }
+    const g = p.cands.filter(
+      (c) => c.kind == "get" && c.fn == s.fn && c.ty.nm == t.nm,
+    )
+    return if g.length == 1 { { how: "fn", c: g[0], why: "" } } else { none("no getter") }
+  }
+  const kind = if s.kind == "op" { "op" } else { "fn" }
+  const here = method(p, t, s.fn, kind, s.mod, s.loc)
+  if s.ctx != "bound" || s.mod == s.cm { return here }
+  // A bound's method is the one found where the generic is called (T9.2).
+  return method(p, t, s.fn, kind, s.cm, null)
+}
+
+// The lines a call prints.
+export function answer(p: Prog, s: Site, t: Ty, k: Pick): string[] {
+  const c = k.c
+  const g = sig(s.fn, t.sh, "")
+  if k.how == "field" { return ["field"] }
+  if k.how == "builtin" { return [g.bi] }
+  if k.how == "std" { return [g.std] }
+  if k.how == "hole" { return [shown(t.sh)] }
+  if c == null { return [] }
+  if c.kind == "get" { return ["\{1000 + c.id}"] }
+  if c.id < 0 { return [if g.bi != "" { g.bi } else { g.std }] }
+  return if says(s.fn, c) { ["c\{c.id}"] } else { ["c\{c.id}", sig(c.fn, c.ty.sh, c.ext).none] }
+}
+// Whether a function returns its name (the methods whose result is any string) or prints it.
+export function says(_fn: string, c: Cand): boolean {
+  return sig(c.fn, c.ty.sh, c.ext).ret == "string"
+    && sig(c.fn, c.ty.sh, c.ext).std == ""
+    && sig(c.fn, c.ty.sh, c.ext).bi == ""
+}
+function shown(sh: string): string {
+  return match sh {
+    "f64" => "2.5"
+    "bool" => "true"
+    "str" | "lit" => "red "
+    _ => "-5"
+  }
+}
+
+// Off for a compiler that refuses a re-export beside another function of its name (`--skip two-exports`).
+let reexportBeside = true
+export function noReexportBeside() { reexportBeside = false }
+
+// Why the declarations themselves are refused, or "".
+export function wrong(p: Prog): string {
+  for m in 0 until p.n {
+    for c in p.cands {
+      if c.mod == m
+        && c.fn == "tag"
+        && c.kind == "fn"
+        && c.self
+        && c.ext == ""
+        && c.ty.sh == "rf" {
+        return "a method behind a field"
+      }
+    }
+    const names: string[] = []
+    for c in p.cands {
+      if c.mod == m && !names.some((x) => x == c.kind + c.fn) {
+        names.push(c.kind + c.fn)
+      }
+    }
+    for i in p.imps {
+      if i.mod == m && !names.some((x) => x == "fn" + i.as) {
+        names.push("fn" + i.as)
+      }
+    }
+    for k in names {
+      const kind = if k.slice(0, 3) == "get" { "get" } else { k.slice(0, 2) }
+      const cs = scope(p, m, k.slice(kind.length, k.length), kind)
+      // Two functions of one module, one of them no method: refused. An imported method beside one is not drawn.
+      if cs.length > 1 && cs.some((c) => !c.self) {
+        return "a method and another function"
+      }
+      if cs.length > 1 && p.chap < 5 { return "receiver overloading" }
+      if !reexportBeside
+        && cs.length > 1
+        && p.imps.some((i) => i.mod == m && i.re && "fn" + i.as == k) {
+        return "two exports of one name"
+      }
+      for a, i in cs {
+        for b, j in cs {
+          if i < j && clash(p, a, b) { return "one name, two functions" }
+        }
+      }
+    }
+  }
+  for i in p.imps {
+    if exportsOf(p, i.from, i.name, "fn").length == 0 {
+      return "an import of nothing"
+    }
+  }
+  return ""
+}

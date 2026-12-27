@@ -1,0 +1,1 @@
+l=$(basename $1 .vl); p=; for b in h211.n b38.n b148.o; do o=$(NO_COLOR=1 timeout 60 /tmp/b/$b run $1 2>&1); if grep -q 'ERROR' <<<"$o"; then l="$l REF"; else o=$(grep -v '^$\|WARN\|^ ' <<<"$o" | md5sum | cut -c1-5); [ -z "$p" ] && p=$o; [ "$p" == "$o" ] && l="$l ok" || l="$l DIFF"; fi; done; echo "$l"

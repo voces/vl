@@ -1,0 +1,580 @@
+// Plants mistakes of known kinds at known places in programs that check, and writes what a checker must report.
+//     vl run mistakes.vl -- <files.txt> --out <manifest.tsv> [--count 400] [--each 1] [--seed 1] [--kinds a,b] [--without a,b]
+//     vl run mistakes.vl -- kinds
+// files.txt lists programs, one per line; a mutant is written beside its program as <name>_zq<n>.vl, since it
+// keeps the program's relative imports. --each puts that many mistakes in one program, on lines of their own.
+// Every eighth mutant is reached through a file that only imports it. The manifest is what grade.vl reads.
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { exit } from "std:process"
+import { indexOfFrom, join, lastIndexOf, repeat, split, trim, trimEnd } from "std:str"
+
+// A kind that adds lines: the text, with `@` before the value or name that is wrong, and words one of which
+// a report of this rule names. `zq…` names are the helpers below, written at the end of the program.
+type Added = { kind: string, words: string, text: string[], parse: boolean }
+const HELPERS = [
+  "type ZqP = { a: i32, b: string }",
+  "type ZqS = { k: \"one\", v: i32 } | { k: \"two\", w: string }",
+  "function zqNull(): string | null { return null }",
+  "function zqP(): ZqP { return { a: 1, b: \"b\" } }",
+  "function zqU(): i32 | string | boolean { return 1 }",
+  "function zqS(): ZqS { return { k: \"one\", v: 1 } }",
+  "function zqL(): i32[] { return [1] }",
+  "function zqR(): readonly i32[] { return [1] }",
+  "function zqM(): Map<string, i32> { return Map() }",
+  "function zqV(_a: i32) {}",
+  "function zqT(f: (i32) => i32): i32 { return f(1) }",
+]
+function add(kind: string, words: string, text: string): Added { return { kind, words, text: split(text, "\n"), parse: false } }
+function slip(kind: string, words: string, text: string): Added { return { kind, words, text: split(text, "\n"), parse: true } }
+const ADDED: Added[] = [
+  add("may-be-null", "null", "const _zq = zqNull().@length"),
+  add("null-argument", "null", "zqV(@null)"),
+  add("field-left-out", "`b`|'b'", "const _zq: ZqP = @{ a: 1 }"),
+  add("field-too-many", "`c`|'c'", "const _zq: ZqP = { a: 1, b: \"b\", @c: 3 }"),
+  add("field-value", "string|got 2", "const _zq: ZqP = { a: 1, b: @2 }"),
+  add("no-such-field", "zz", "const _zq = zqP().@zz"),
+  add("destructured", "zz", "const { @zz } = zqP()"),
+  add("arm-missing", "boolean", "const _zq = @match zqU() { i32 => 1, string => 2 }"),
+  add("narrowing-ended", "i32", "let zqx = zqU()\nif zqx is i32 {\n  zqx = \"s\"\n  const _zq: i32 = @zqx\n}"),
+  add("other-branch", "length", "const zqx = zqU()\nif zqx is string { zqV(zqx.length) } else { zqV(zqx.@length) }"),
+  add("member-of-one", "'v'|`v`", "const _zq = zqS().@v"),
+  add("readonly-list", "readonly|read-only", "zqR().@push(1)"),
+  add("element", "i32", "zqL().push(@\"x\")"),
+  add("index", "i32", "const _zq = zqL()[@\"k\"]"),
+  add("map-entry", "i32", "const zqm = zqM()\nzqm[\"k\"] = @\"x\""),
+  add("map-key", "string", "const _zq = zqM()[@5]"),
+  add("operator", "'-'|`-`", "const _zq = @\"a\" - 1"),
+  add("compare", "compare|==", "const _zq = @\"a\" == 1"),
+  add("condition", "boolean", "if @1 { }"),
+  add("while-condition", "boolean", "while @\"x\" { }"),
+  add("not", "boolean", "const _zq = !@3"),
+  add("no-value", "void|no value", "const _zq = @zqV(1)"),
+  add("not-a-function", "function", "const zqn = 3\n@zqn(1)"),
+  add("too-large", "99999999999", "const _zq: i32 = @99999999999"),
+  add("divide-zero", "zero", "const _zq = @10 / 0"),
+  add("lambda-body", "foo", "const _zq = zqL().map((x) => x.@foo)"),
+  add("callback-result", "i32", "zqT((_x) => @\"s\")"),
+  add("callback-arity", "parameter|argument|i32", "zqT(@(_x, _y) => 1)"),
+  add("cast", "`as`|string", "const _zq = @\"a\" as i32"),
+  add("field-write", "i32", "const zqp = zqP()\nzqp.a = @\"s\""),
+  add("walk", "for-in|list", "for _x in @5 { }"),
+  add("unknown-type", "ZqQ", "const _zq: @ZqQ = zqP()"),
+  add("list-of-two", "i32", "const _zq: i32[] = [1, @\"b\", 3]"),
+  add("break-outside", "break", "@break"),
+  // What newcomers write (C108, C116).
+  add("undefined", "undefined", "if zqU() == @undefined { }"),
+  add("console", "console", "@console.log(1)"),
+  add("Math", "Math", "const _zq = @Math.max(1, 2)"),
+  add("upper-case", "toUpperCase", "const _zq = \"a\".@toUpperCase()"),
+  add("append", "append", "zqL().@append(1)"),
+  add("len", "len", "const _zq = @len(zqL())"),
+  add("none", "None", "const _zq = @None"),
+  add("str", "str", "const _zq = @str(1)"),
+  add("number", "number", "const _zq: @number = 1"),
+  slip("new", "new", "const _zq = @new Foo()"),
+  slip("question", "?", "const _zq = 1 < 2 @? 1 : 2"),
+  slip("for-of", "in", "for y @of zqL() { }"),
+  slip("throw", "throw", "@throw \"x\""),
+  slip("and", "and", "if true @and true { }"),
+  slip("var", "var", "@var zqa = 1"),
+  slip("walrus", "=|identifier|type", "let zqa :@= 1"),
+  slip("def", "def", "@def zqg() { }"),
+  slip("class", "class", "@class ZqA { }"),
+  slip("try", "try", "@try { zqV(1) }"),
+  slip("switch", "switch", "@switch 1 { }"),
+  slip("char", "char", "const _zq = @'ab'"),
+  slip("no-braces", "brace|{", "if true @zqV(1)"),
+  slip("comma", ",|field", "const _zq = { b: 1,@, c: 2 }"),
+]
+// Kinds that change a line of the program.
+const CHANGED = [
+  "field", "argument", "extra-argument", "left-argument", "callee", "variable", "operand", "result",
+  "annotated", "const-write", "twice", "type-name", "no-return", "arm-deleted", "import-name", "import-path",
+]
+const SLIPS = ["close-paren", "close-brace", "close-string", "type-colon"]
+
+type Fn = { name: string, tys: string[], ret: string, from: i32, to: i32, plain: boolean, generic: boolean, opt: boolean }
+type Prog = { path: string, raw: string[], bare: string[], fns: Fn[], plain: boolean[], inFn: i32[], calls: Map<string, i32> }
+type Edit = { line: i32, put: string[], l1: i32, l2: i32, c1: i32, c2: i32, words: string, kind: string, helpers: boolean, gone: i32 }
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args {
+    if a == "--" + name && i + 1 < args.length { return args[i + 1] }
+  }
+  return dflt
+}
+function die(s: string): never {
+  print(s)
+  exit(2)
+}
+function word(c: i32): boolean { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+// The text with the insides of strings and comments as `~`, line for line and byte for byte.
+function bareOf(s: string): string {
+  const out: string[] = []
+  // The stack of what is open: 's' a string, a number the braces open in a hole.
+  const st: i32[] = []
+  let i = 0
+  let from = 0
+  function cover(a: i32, b: i32) {
+    out.push(s.slice(from, a))
+    for k in a until b { out.push(if s[k] == '\n' { "\n" } else { "~" }) }
+    from = b
+  }
+  while i < s.length {
+    const c = s[i]
+    const str = st.length > 0 && st[st.length - 1] == -1
+    if str {
+      if c == '\\' && i + 1 < s.length && s[i + 1] == '{' {
+        cover(i, i + 2)
+        st.push(0)
+        i = i + 2
+      } else if c == '\\' {
+        cover(i, i + 2)
+        i = i + 2
+      } else if c == '"' {
+        st.pop()
+        i = i + 1
+      } else {
+        cover(i, i + 1)
+        i = i + 1
+      }
+      continue
+    }
+    if c == '/' && i + 1 < s.length && s[i + 1] == '/' {
+      let e = i
+      while e < s.length && s[e] != '\n' { e = e + 1 }
+      cover(i, e)
+      i = e
+    } else if c == '"' {
+      st.push(-1)
+      i = i + 1
+    } else if c == '\'' {
+      let e = i + 1
+      while e < s.length && s[e] != '\'' { e = e + if s[e] == '\\' { 2 } else { 1 } }
+      cover(i + 1, e)
+      i = e + 1
+    } else {
+      if st.length > 0 {
+        if c == '{' { st[st.length - 1] = st[st.length - 1] + 1 }
+        if c == '}' {
+          if st[st.length - 1] == 0 {
+            st.pop()
+            cover(i, i + 1)
+          } else { st[st.length - 1] = st[st.length - 1] - 1 }
+        }
+      }
+      i = i + 1
+    }
+  }
+  out.push(s.slice(from, s.length))
+  return join(out, "")
+}
+// Where the bracket at `i` of `l` closes on the same line, or -1.
+function closes(l: string, i: i32): i32 {
+  let d = 0
+  for k in i until l.length {
+    const c = l[k]
+    if c == '(' || c == '[' || c == '{' { d = d + 1 }
+    if c == ')' || c == ']' || c == '}' {
+      d = d - 1
+      if d == 0 { return k }
+    }
+  }
+  return -1
+}
+// `s` cut at its commas outside brackets.
+function parts(s: string): string[] {
+  const out: string[] = []
+  let d = 0
+  let from = 0
+  for k in 0 until s.length {
+    const c = s[k]
+    if c == '(' || c == '[' || c == '{' || c == '<' { d = d + 1 }
+    if c == ')' || c == ']' || c == '}' || (c == '>' && k > 0 && s[k - 1] != '=') { d = d - 1 }
+    if c == ',' && d == 0 {
+      out.push(s.slice(from, k).trim())
+      from = k + 1
+    }
+  }
+  if s.slice(from, s.length).trim() != "" { out.push(s.slice(from, s.length).trim()) }
+  return out
+}
+function wordAt(l: string, i: i32): string {
+  let e = i
+  while e < l.length && word(l[e]) { e = e + 1 }
+  return l.slice(i, e)
+}
+function readProg(path: string): Prog | null {
+  const text = readTextFile(path)
+  if text is IoError { return null }
+  const raw = split(text, "\n")
+  const bare = split(bareOf(text), "\n")
+  if raw.length != bare.length { return null }
+  const fns: Fn[] = []
+  const plain: boolean[] = raw.map((_l) => true)
+  const inFn: i32[] = raw.map((_l) => -1)
+  const calls: Map<string, i32> = Map()
+  for l, i in bare {
+    const at = if l.startsWith("function ") { 9 } else if l.startsWith("export function ") { 16 } else { -1 }
+    if at < 0 { continue }
+    const name = wordAt(l, at)
+    const o = at + name.length
+    calls[name] = (calls[name] ?? 0) + 1
+    let to = i
+    const c = if o < l.length && l[o] == '(' { closes(l, o) } else { -1 }
+    if !l.trimEnd().endsWith("}") || c < 0 {
+      while to < bare.length - 1 && !bare[to].startsWith("}") { to = to + 1 }
+    }
+    const ps = if c < 0 { [] } else { parts(l.slice(o + 1, c)) }
+    const known = c >= 0 && !ps.some((p) => !p.includes(":"))
+    const rest = if c < 0 { "" } else { l.slice(c + 1, l.length).trimEnd() }
+    const ret = if rest.startsWith(": ") && rest.endsWith(" {") { rest.slice(2, rest.length - 2) } else { "" }
+    let ok = known
+    for k in i + 1 until to { if bare[k].includes("function ") || (bare[k].includes("= (") && bare[k].includes("=>")) { ok = false } }
+    fns.push({ name, tys: ps.map((p) => if p.includes(": ") { p.slice(p.indexOf(": ") + 2, p.length) } else { "" }), ret, from: i, to, plain: ok, generic: c < 0, opt: ps.some((p) => p.includes("=") && !p.includes("=>")) })
+    for k in i to to {
+      plain[k] = ok
+      inFn[k] = fns.length - 1
+    }
+  }
+  return { path, raw, bare, fns, plain, inFn, calls }
+}
+
+let state: i64 = 1
+function below(n: i32): i32 {
+  state = (state * 48271) % 2147483647
+  return ((state / 7) % (n as i64)) as! i32
+}
+// A literal that no place of the plain type `t` takes, or "".
+function alien(t: string): string {
+  if t == "i32" || t == "f64" || t == "i64" || t == "f32" || t == "boolean" || t.endsWith("[]") { return "\"zz\"" }
+  return if t == "string" { "77" } else { "" }
+}
+function named(t: string): string { return "`\{t}`|\{t}" }
+function swap(p: Prog, i: i32, a: i32, b: i32, by: string, kind: string, words: string): Edit {
+  const l = p.raw[i]
+  return { line: i, put: [l.slice(0, a) + by + l.slice(b, l.length)], l1: 0, l2: 0, c1: a + 1, c2: a + by.length, words, kind, helpers: false, gone: 1 }
+}
+// Whether a statement can stand after line `i`: brackets of the line are even and the next one goes on nothing.
+function whole(p: Prog, i: i32): boolean {
+  const l = p.bare[i].trimEnd()
+  let d = 0
+  for c in l {
+    if c == '(' || c == '[' || c == '{' { d = d + 1 }
+    if c == ')' || c == ']' || c == '}' { d = d - 1 }
+  }
+  const nx = if i + 1 < p.bare.length { p.bare[i + 1].trim() } else { "" }
+  const last = if l.length > 0 { l[l.length - 1] } else { '=' }
+  if d != 0 || last == '=' || last == '+' || last == '|' || last == '&' || last == '(' || last == ',' { return false }
+  if nx.length == 0 { return true }
+  const c = nx[0]
+  return word(c) || c == '}' || c == '~'
+}
+function indent(l: string): i32 {
+  let k = 0
+  while k < l.length && l[k] == ' ' { k = k + 1 }
+  return k
+}
+// Where in `l` a call of a function this program declares once starts; its index, or null.
+type Call = { at: i32, open: i32, close: i32, f: Fn }
+function callIn(p: Prog, l: string): Call | null {
+  const n = l.length
+  let k = 0
+  while k < n {
+    if word(l[k]) && (k == 0 || !word(l[k - 1])) {
+      const w = wordAt(l, k)
+      const o = k + w.length
+      if o < n && l[o] == '(' && (k == 0 || l[k - 1] != '.') && (p.calls[w] ?? 0) == 1 && !l.slice(0, k).endsWith("function ") {
+        const c = closes(l, o)
+        for f in p.fns { if f.name == w && c > 0 && f.plain && !f.generic && !f.opt { return { at: k, open: o, close: c, f } } }
+      }
+      k = o
+    } else { k = k + 1 }
+  }
+  return null
+}
+function edit(p: Prog, i: i32, kind: string): Edit | null {
+  const l = p.bare[i]
+  if l.trim() == "" || !p.plain[i] || l.includes("typeof") || l.startsWith("import") { return null }
+  const fi = p.inFn[i]
+  const head = fi >= 0 && p.fns[fi].from == i
+  if kind == "type-name" {
+    const a = l.indexOf(": i32")
+    if !head || a < 0 || a + 5 >= l.length || word(l[a + 5]) || l[a + 5] == '[' { return null }
+    return swap(p, i, a + 2, a + 5, "i32q", kind, "i32q")
+  }
+  if head { return null }
+  if kind == "field" {
+    const a = l.indexOf(".length")
+    if a < 0 || (a + 7 < l.length && word(l[a + 7])) { return null }
+    return swap(p, i, a + 1, a + 7, "lengthq", kind, "lengthq")
+  }
+  if kind == "operand" {
+    const a = l.indexOf(" + 1")
+    if a < 0 || (a + 4 < l.length && (word(l[a + 4]) || l[a + 4] == '.')) { return null }
+    return swap(p, i, a + 3, a + 4, "true", kind, "'+'|`+`|boolean|true")
+  }
+  // A test that breaks takes the narrowing below it along, and the errors that makes are fair.
+  const tests = l.includes(" is ") || l.includes("null") || l.includes("if ") || l.includes("while ") || l.includes("match ")
+  if kind == "argument" || kind == "extra-argument" || kind == "left-argument" || kind == "callee" {
+    const c = callIn(p, l)
+    if c == null || tests { return null }
+    if kind == "callee" { return swap(p, i, c.at, c.open, c.f.name + "q", kind, c.f.name + "q") }
+    const as = parts(p.raw[i].slice(c.open + 1, c.close))
+    if as.length != c.f.tys.length { return null }
+    if kind == "extra-argument" {
+      const e = swap(p, i, c.close, c.close, if as.length == 0 { "0" } else { ", 0" }, kind, "expect|argument|\{c.f.name}")
+      e.c1 = c.at + 1
+      return e
+    }
+    if as.length == 0 { return null }
+    if kind == "left-argument" {
+      const e = swap(p, i, c.open + 1, c.close, "", kind, "expect|argument|\{c.f.name}")
+      e.c1 = c.at + 1
+      e.c2 = c.open + 2
+      return e
+    }
+    const by = alien(c.f.tys[0])
+    if by == "" || as[0].includes("\\") { return null }
+    const lead = p.raw[i].slice(c.open + 1, c.close).indexOf(as[0])
+    return swap(p, i, c.open + 1 + lead, c.open + 1 + lead + as[0].length, by, kind, "expected|argument|" + c.f.tys[0])
+  }
+  const t = l.trimEnd()
+  const ind = indent(l)
+  const s = t.slice(ind, t.length)
+  if kind == "variable" {
+    // A name a `const` of the line above gives, read once here.
+    if i == 0 || tests { return null }
+    const u = p.bare[i - 1].trim()
+    if !u.startsWith("const ") || !whole(p, i - 1) { return null }
+    const w = wordAt(u, 6)
+    if w == "" { return null }
+    let k = l.indexOf(w)
+    while k >= 0 {
+      const e = k + w.length
+      const before = if k > 0 { l[k - 1] } else { ' ' }
+      const after = if e < l.length { l[e] } else { ' ' }
+      const near = l.slice(0, k).trimEnd()
+      const b2 = if near.length > 0 { near[near.length - 1] } else { ' ' }
+      if !word(before) && !word(after) && before != '.' && after != ':' && b2 != '{' && b2 != ',' {
+        const l2 = l.slice(e, l.length)
+        return if l2.includes(w) || l2.trim().startsWith("=") { null } else { swap(p, i, k, e, w + "q", kind, w + "q") }
+      }
+      k = indexOfFrom(l, w, e)
+    }
+    return null
+  }
+  if kind == "result" {
+    if fi < 0 || !s.startsWith("return ") || !whole(p, i) || s.includes("=>") { return null }
+    const by = alien(p.fns[fi].ret)
+    if by == "" { return null }
+    return swap(p, i, ind + 7, t.length, by, kind, p.fns[fi].ret)
+  }
+  if s.startsWith("const ") && whole(p, i) {
+    const w = wordAt(s, 6)
+    const r = s.slice(6 + w.length, s.length)
+    if w == "" { return null }
+    if kind == "annotated" && r.startsWith(": ") && r.includes(" = ") {
+      const ty = r.slice(2, r.indexOf(" = "))
+      const by = alien(ty)
+      if by == "" { return null }
+      return swap(p, i, ind + 6 + w.length + r.indexOf(" = ") + 3, t.length, by, kind, ty)
+    }
+    const pad = repeat(" ", ind)
+    if kind == "const-write" { return { line: i, put: [p.raw[i], pad + w + " = " + w], l1: 1, l2: 1, c1: ind + 1, c2: ind + w.length, words: named(w) + "|const", kind, helpers: false, gone: 1 } }
+    if kind == "twice" { return { line: i, put: [p.raw[i], pad + "const " + w + " = 0"], l1: 1, l2: 1, c1: ind + 7, c2: ind + 6 + w.length, words: w, kind, helpers: false, gone: 1 } }
+  }
+  if kind == "no-return" {
+    if fi < 0 { return null }
+    const f = p.fns[fi]
+    if i != f.to - 1 || alien(f.ret) == "" || ind != 2 || !s.startsWith("return ") || !whole(p, i) { return null }
+    return { line: i, put: ["  // gone"], l1: f.from - i, l2: 1, c1: 1, c2: 999, words: "return|value|void|" + f.ret, kind, helpers: false, gone: 1 }
+  }
+  if kind == "arm-deleted" {
+    if !s.includes(" => ") || i == 0 { return null }
+    const u = p.bare[i - 1]
+    if !u.trimEnd().endsWith("{") || !u.includes("match ") || indent(u) + 2 != ind || !whole(p, i) { return null }
+    let k = i
+    let arms = 0
+    while k < p.bare.length && indent(p.bare[k]) >= ind {
+      if indent(p.bare[k]) == ind {
+        if p.bare[k].trim().startsWith("_ ") { return null }
+        if p.bare[k].includes(" => ") { arms = arms + 1 }
+      }
+      k = k + 1
+    }
+    if arms < 3 || s.includes(" if ") { return null }
+    const pat = p.raw[i].slice(ind, p.raw[i].indexOf(" => "))
+    return { line: i, put: [], l1: -1, l2: -1, c1: u.indexOf("match ") + 1, c2: u.indexOf("match ") + 5, words: "exhaust|missing|" + pat, kind, helpers: false, gone: 1 }
+  }
+  if kind == "close-paren" && t.endsWith(")") && whole(p, i) {
+    const e = swap(p, i, t.length - 1, t.length, "", kind, "`)`|')'|expected|arrow")
+    // What follows can go on the open call.
+    e.l2 = p.raw.length - i
+    e.c2 = 999
+    return e
+  }
+  if kind == "close-brace" && s == "}" && ind == 2 && fi >= 0 {
+    return { line: i, put: [], l1: p.fns[fi].from - i, l2: p.raw.length - i, c1: 1, c2: 999, words: "}|brace|end|expected|return|`export`|exhaust", kind, helpers: false, gone: 1 }
+  }
+  if kind == "close-string" && whole(p, i) {
+    const a = l.indexOf("\"")
+    const b = l.indexOf("\")")
+    if a < 0 || b <= a || l.slice(a, b).includes("\\") || p.raw[i].includes("\\") || indexOfFrom(l, "\"", a + 1) != b { return null }
+    return { line: i, put: [p.raw[i].slice(0, b)], l1: 0, l2: p.raw.length - i, c1: a + 1, c2: b + 1, words: "string|\"|expected", kind, helpers: false, gone: 1 }
+  }
+  if kind == "type-colon" && s.startsWith("const ") && s.includes(": ") && whole(p, i) {
+    const w = wordAt(s, 6)
+    if w == "" || !s.slice(6 + w.length, s.length).startsWith(": ") { return null }
+    return swap(p, i, ind + 6 + w.length, ind + 8 + w.length, " ", kind, "=|expected|:|newline")
+  }
+  return null
+}
+function importEdit(p: Prog, i: i32, kind: string): Edit | null {
+  const l = p.raw[i]
+  if !l.startsWith("import {") || !l.includes("} from \"") || l.includes(" as ") { return null }
+  if kind == "import-path" {
+    const a = l.indexOf("from \".")
+    if a < 0 { return null }
+    const e = l.lastIndexOf("\"")
+    const x = swap(p, i, e, e, "q", kind, "q\"|q`|q'|found|resolve|read")
+    x.c1 = a + 6
+    x.c2 = e + 2
+    return x
+  }
+  const w = wordAt(l, 9)
+  return if w == "" { null } else { swap(p, i, 9, 9 + w.length, w + "q", kind, w + "q") }
+}
+const LOCALS = ["_zq", "zqx", "zqm", "zqn", "zqp"]
+let nth = 0
+function added(p: Prog, i: i32, a: Added): Edit | null {
+  if p.calls["len"] != null || p.calls["str"] != null { return null }
+  const l = p.bare[i].trimEnd()
+  const fi = p.inFn[i]
+  const head = fi >= 0 && p.fns[fi].from == i && l.endsWith("{")
+  if a.kind == "break-outside" && !head { return null }
+  if !head && !(l.trim().startsWith("const ") && whole(p, i)) { return null }
+  const pad = repeat(" ", if head { 2 } else { indent(l) })
+  let at = 0
+  let c = 0
+  // The names a kind declares are numbered, for two of them may meet in one block.
+  nth = nth + 1
+  const text = a.text.map((x) => pad + LOCALS.reduce((t, w) => t.replaceAll(w, "\{w}\{nth}"), x))
+  for x, k in text {
+    const j = x.indexOf("@")
+    if j >= 0 {
+      at = k
+      c = j + 1
+    }
+  }
+  const e = wordAt(text[at], c)
+  text[at] = text[at].slice(0, c - 1) + text[at].slice(c, text[at].length)
+  return { line: i, put: [p.raw[i], ...text], l1: at + 1, l2: at + 1, c1: c, c2: c + if e.length > 1 { e.length - 1 } else { 0 }, words: a.words, kind: a.kind, helpers: true, gone: 1 }
+}
+const ALL = [...CHANGED, ...SLIPS, ...ADDED.map((a) => a.kind)]
+if args.length > 0 && args[0] == "kinds" {
+  print("\{ALL.length} kinds: \{join(ALL, " ")}")
+  exit(0)
+}
+const list = readTextFile(if args.length > 0 { args[0] } else { "" })
+if list is IoError { die("usage: vl run mistakes.vl -- <files.txt> --out <manifest.tsv> [--count N] [--each K] [--seed S] [--kinds a,b] [--without a,b]") }
+const files = split(list, "\n").filter((f) => f != "")
+// The programs by the folder they come from; each folder gets the same share.
+const groups: Map<string, string[]> = Map()
+for f in files {
+  const g = split(f.slice(f.indexOf("/tree/") + 6, f.length), "/")[0]
+  const old = groups[g]
+  if old == null { groups[g] = [f] } else { old.push(f) }
+}
+const shares: string[][] = []
+for g in groups { shares.push(groups[g] ?? []) }
+const want = split(opt("kinds", ""), ",")
+const no = split(opt("without", ""), ",")
+const each = parseI32(opt("each", "1")) ?? 1
+const count = parseI32(opt("count", "400")) ?? 400
+const seed = parseI32(opt("seed", "1")) ?? 1
+state = (seed as i64) * 7919 + 13
+for _ in 0 until 5 { below(9) }
+// Mistakes that stop the reader of a file hide the others, so several at once are only of the other kinds.
+const parse = [...SLIPS, ...ADDED.filter((a) => a.parse).map((a) => a.kind)]
+const kinds = ALL.filter((k) => if want[0] != "" { want.includes(k) } else { !no.includes(k) && !(each > 1 && (parse.includes(k) || k == "break-outside" || k == "import-path" || k == "import-name")) })
+if kinds.length == 0 { die("no such kind; `vl run mistakes.vl -- kinds` lists them") }
+const cache: Map<string, Prog> = Map()
+
+function one(p: Prog, kind: string): Edit | null {
+  const n = p.raw.length
+  const from = below(n)
+  const a = ADDED.filter((x) => x.kind == kind)
+  for k in 0 until n {
+    const i = (from + k) % n
+    const e = if a.length > 0 { added(p, i, a[0]) } else if kind.startsWith("import-") { importEdit(p, i, kind) } else { edit(p, i, kind) }
+    if e != null { return e }
+  }
+  return null
+}
+const manifest: string[] = []
+let made = 0
+let tries = 0
+while made < count && tries < count * 40 {
+  tries = tries + 1
+  const share = shares[below(shares.length)]
+  const path = share[below(share.length)]
+  let p = cache[path]
+  if p == null {
+    p = readProg(path)
+    if p == null { continue }
+    cache[path] = p
+  }
+  // The kinds take turns, so each gets its share however few places it has.
+  const es: Edit[] = []
+  let guard = 0
+  while es.length < each && guard < each * 12 {
+    guard = guard + 1
+    const kind = if each == 1 { kinds[(made + (tries - 1 - made) / 25) % kinds.length] } else { kinds[below(kinds.length)] }
+    const e = one(p, kind)
+    if e == null || es.some((x) => x.kind == e.kind || (x.line - e.line < 3 && e.line - x.line < 3)) { continue }
+    // Two mistakes in one function may be about one value; only added lines stand by themselves.
+    if es.some((x) => p.inFn[x.line] == p.inFn[e.line] && !(x.helpers && e.helpers)) { continue }
+    es.push(e)
+  }
+  if es.length < each { continue }
+  es.sort((a, b) => a.line < b.line)
+  const out: string[] = []
+  const marks: string[] = []
+  const name = "\{path.slice(0, path.length - 3)}_zq\{seed}x\{each}_\{made}"
+  const through = made % 8 == 7
+  const own = split(name, "/")
+  let i = 0
+  for e in es {
+    while i < e.line {
+      out.push(p.raw[i])
+      i = i + 1
+    }
+    const l1 = out.length + 1 + e.l1
+    const l2 = out.length + 1 + e.l2
+    marks.push("\{if through { own[own.length - 1] + ".vl" } else { "" }}:\{l1}-\{l2}:\{e.c1}-\{e.c2}:\{e.words}")
+    for x in e.put { out.push(x) }
+    i = i + e.gone
+  }
+  while i < p.raw.length {
+    out.push(p.raw[i])
+    i = i + 1
+  }
+  if es.some((e) => e.helpers) { for h in HELPERS { out.push(h) } }
+  if writeTextFile(name + ".vl", join(out, "\n") + "\n") is IoError { die("cannot write " + name) }
+  let entry = name + ".vl"
+  if through {
+    entry = name + "u.vl"
+    if writeTextFile(entry, "import {} from \"./\{own[own.length - 1]}\"\n") is IoError { die("cannot write " + entry) }
+  }
+  manifest.push("\{entry}\t\{if each == 1 { es[0].kind } else { "\{each} mistakes" }}\t\{join(marks, ";;")}")
+  made = made + 1
+}
+if writeTextFile(opt("out", "manifest.tsv"), join(manifest, "\n") + "\n") is IoError { die("cannot write the manifest") }
+print("\{made} programs, \{kinds.length} kinds")

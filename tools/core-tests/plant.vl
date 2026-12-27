@@ -1,0 +1,393 @@
+// Lines that must be refused, each written for the names, functions and types in reach of one place.
+import { every, mapIndexed, some } from "std:array"
+import { join } from "std:str"
+import {
+  B,
+  F,
+  I,
+  NUL,
+  Node,
+  S,
+  Ty,
+  ex,
+  fieldT,
+  goes,
+  holds,
+  int,
+  listT,
+  mapT,
+  meets,
+  members,
+  node,
+  recOf,
+  resT,
+  rwT,
+  same,
+  str,
+  tyStr,
+  unionT,
+} from "./tree"
+
+type Named = { name: string, ty: Ty }
+type Made = {
+  name: string,
+  ps: Ty[],
+  r: Ty | null,
+  ann: boolean,
+  pure: boolean,
+}
+
+export const KINDS = [
+  "elem", "readonly", "widen-list", "widen-map", "null", "stale", "alias",
+  "missing", "unknown", "match", "narrowed", "arity", "argument", "literal",
+  "member", "fn-param", "fn-result", "fn-equal", "never", "unbuilt", "return",
+  "const", "map-value", "map-read",
+]
+let only = ""
+export function onlyKind(k: string) { only = k }
+
+// A small constant value of `t`, for a call that shows a function.
+export function sample(t: Ty, d: i32): Node {
+  if t.k == "i" { return int(3) }
+  if t.k == "f" || t.k == "g" { return node("lit", t, "1.5", []) }
+  if t.k == "w" { return node("lit", t, "3", []) }
+  if t.k == "y" { return int(3) }
+  if t.k == "e" { return node("newset", t, "", []) }
+  if t.k == "s" { return str("k") }
+  if t.k == "b" { return node("lit", B, "true", []) }
+  if t.k == "0" { return node("null", NUL, "null", []) }
+  if t.k == "lit" { return node("lit", t, t.n, []) }
+  if t.k == "u" { return sample(small(t), d) }
+  if t.k == "l" { return node("list", rwT(t), "", []) }
+  if t.k == "m" { return node("map", rwT(t), "", []) }
+  if t.k == "r" {
+    const n = node("rec", t, t.n, recOf(t).ts.map((x) => sample(x, d - 1)))
+    n.ps = recOf(t).fs
+    return n
+  }
+  const l = node("lam", t, "", [])
+  for p, i in t.a {
+    if i < t.a.length - 1 {
+      l.ps.push("_u\{i}")
+      l.pt.push(p)
+    }
+  }
+  l.ann = true
+  l.r = resT(t)
+  l.b = [[node("ret", NUL, "", [sample(resT(t), d - 1)])]]
+  return l
+}
+
+function small(t: Ty): Ty {
+  for m in t.a {
+    if m.k == "0" { return m }
+  }
+  for m in t.a {
+    if m.k != "r" && m.k != "fn" { return m }
+  }
+  return t.a[0]
+}
+
+function txt(t: Ty): string {
+  const e = ex(sample(t, 2), "")
+  if t.k == "e" { return tyStr(t) + "()" }
+  return if t.k == "m" { "Map<\{tyStr(t.a[0])}, \{tyStr(t.a[1])}>()" } else { e }
+}
+// A plain value that no place of type `t` takes; "" for none.
+function alien(t: Ty): string {
+  if t.k == "v" || t.k == "y" || holds(t, "w") || holds(t, "g") { return "" }
+  if meets(S, t) == 0 { return "\"zz\"" }
+  if meets(B, t) == 0 { return "true" }
+  if meets(I, t) == 0 && meets(F, t) == 0 { return "77" }
+  return ""
+}
+function nullable(t: Ty): boolean { return members(t).some((m) => m.k == "0") }
+
+// Mistakes about the names a module shares, made in a program split into files.
+export const CROSS = ["private", "missing-export", "imported-const", "ambiguous", "clash", "no-module"]
+export type Home = { name: string, at: i32, k: string }
+// The files with one such mistake: file `i` has the import lines `heads[i]` and the text `texts[i]`, and
+// `path(i, j)` is how it names file `j`. Null where no name is fit for it.
+export function crossed(
+  kind: string,
+  heads: string[][],
+  texts: string[],
+  homes: Home[],
+  used: (i32, string) => boolean,
+  path: (i32, i32) => string,
+  below: (i32) => i32,
+): string[] | null {
+  const n = texts.length
+  const hits: { i: i32, h: Home }[] = []
+  for h in homes {
+    for i in h.at + 1 until n { if used(i, h.name) && (kind != "imported-const" || h.k == "const") { hits.push({ i, h }) } }
+  }
+  if hits.length == 0 { return null }
+  const { i, h } = hits[below(hits.length)]
+  const hs = heads.map((x) => [...x])
+  const ts = [...texts]
+  function mark(f: i32, from: i32) {
+    hs[f] = hs[f].map((l) => if l.includes("\"\{path(f, from)}\"") { l + " //!" } else { l })
+  }
+  if kind == "private" {
+    for w in ["const", "let", "function", "type"] {
+      for end in [" ", ":", "(", "<"] {
+        ts[h.at] = ts[h.at].replaceAll("export \{w} \{h.name}\{end}", "\{w} \{h.name}\{end}")
+      }
+    }
+    if ts[h.at] == texts[h.at] { return null }
+    for f in h.at + 1 until n { if used(f, h.name) { mark(f, h.at) } }
+  } else if kind == "missing-export" {
+    hs[i].push("import { nope } from \"\{path(i, h.at)}\" //!")
+  } else if kind == "imported-const" {
+    ts[i] = ts[i] + "\{h.name} = \{h.name} //!\n"
+  } else if kind == "ambiguous" {
+    // Two functions share a name lawfully; the call that cannot choose is what is refused (M5.1).
+    const others = homes.filter((o) => o.at < i && o.name != h.name && (o.k == "type") == (h.k == "type") && !(o.k == "fn" && h.k == "fn"))
+    if others.length == 0 { return null }
+    const o = others[below(others.length)]
+    mark(i, h.at)
+    hs[i].push("import { \{o.name} as \{h.name} } from \"\{path(i, o.at)}\" //!")
+  } else if kind == "clash" {
+    if h.k == "type" { return null }
+    mark(i, h.at)
+    ts[i] = ts[i] + "const \{h.name} = 1 //!\n"
+  } else {
+    hs[i].push("import { nope } from \"\{path(i, h.at)}_nope\" //!")
+  }
+  return ts.mapIndexed((t, f) => join(hs[f].map((l) => l + "\n"), "") + t)
+}
+
+// A random mistake that the names in reach allow: its kind and its text, where `//!` marks each line
+// but the last that a compiler may blame.
+export function wrongLine(
+  vars: Named[],
+  funs: Made[],
+  types: Ty[],
+  below: (i32) => i32,
+): string[] | null {
+  if CROSS.some((c) => c == only) { return null }
+  for i in 0 until 12 {
+    const k = if only == "" { KINDS[below(KINDS.length)] } else { only }
+    const t = wrong(k, vars, funs, types, below)
+    if t != "" { return [k, t] }
+  }
+  return null
+}
+
+function wrong(
+  k: string,
+  vars: Named[],
+  funs: Made[],
+  types: Ty[],
+  below: (i32) => i32,
+): string {
+  const makers = funs.filter(
+    (f) => f.r != null && f.pure && f.ps.length == 1 && f.ps[0].k == "i",
+  )
+  const recs = types.filter((t) => t.k == "r")
+  if recs.length == 0 { return "" }
+  const rec = recs[below(recs.length)]
+  const r = recOf(rec)
+  const at = below(r.fs.length)
+  const f = r.fs[at]
+  const ft = r.ts[at]
+  // A value of a declared type of which nothing more is known.
+  const srcs = makers.map((m) => ({ name: m.name + "(1)", ty: m.r ?? NUL }))
+  for v in vars {
+    if v.name[0] == 'a' { srcs.push(v) }
+  }
+  const places: Named[] = []
+  for s in srcs {
+    places.push(s)
+    if s.ty.k == "r" {
+      for g, i in recOf(s.ty).fs {
+        places.push({ name: s.name + "." + g, ty: recOf(s.ty).ts[i] })
+      }
+    }
+  }
+  function one(xs: Named[]): Named | null {
+    return if xs.length == 0 { null } else { xs[below(xs.length)] }
+  }
+
+  if k == "elem" || k == "map-value" {
+    const p = one(
+      [...vars, ...places].filter(
+        (v) => !v.ty.ro && v.ty.k == (if k == "elem" { "l" } else { "m" }),
+      ),
+    )
+    if p == null { return "" }
+    const w = alien(p.ty.a[p.ty.a.length - 1])
+    if w == "" { return "" }
+    return if p.ty.k == "l" { "\{p.name}.push(\{w})" } else { "\{p.name}[\{txt(p.ty.a[0])}] = \{w}" }
+  }
+  if k == "readonly" {
+    const p = one([...vars, ...places].filter((v) => v.ty.ro))
+    if p == null { return "" }
+    const e = p.ty.a[p.ty.a.length - 1]
+    return if p.ty.k == "l" { if below(2) == 0 { "\{p.name}.push(\{txt(e)})" } else { "\{p.name}[0] = \{txt(e)}" } } else { "\{p.name}[\{txt(p.ty.a[0])}] = \{txt(e)}" }
+  }
+  if k == "widen-list" || k == "widen-map" {
+    const p = one(
+      places.filter(
+        (v) => v.ty.k == (if k == "widen-list" { "l" } else { "m" }) && !v.ty.ro,
+      ),
+    )
+    if p == null { return "" }
+    const e = p.ty.a[p.ty.a.length - 1]
+    if e.k == "y" { return "" }
+    const more = if !nullable(e) && below(2) == 0 { unionT([e, NUL]) } else if meets(B, e) == 0 { unionT([e, B]) } else { e }
+    if same(more, e) { return "" }
+    return "const _p: \{tyStr(if p.ty.k == "l" { listT(more) } else { mapT(p.ty.a[0], more) })} = \{p.name}"
+  }
+  if k == "null" {
+    const p = one(
+      places.filter(
+        (v) => v.ty.k == "u" && v.ty.a.length == 2 && nullable(v.ty),
+      ),
+    )
+    if p == null { return "" }
+    const t = p.ty.a[0]
+    if t.k == "r" { return "const _p = \{p.name}.\{recOf(t).fs[0]}" }
+    if t.k == "l" { return "const _p = \{p.name}.length" }
+    return "const _p: \{tyStr(t)} = \{p.name}"
+  }
+  if k == "stale" || k == "alias" {
+    // A nullable field, tested, set to null through a second name or this one, then used.
+    const p = one(
+      srcs.filter(
+        (v) => v.ty.k == "r" && recOf(v.ty).ts.some((x) => x.k == "u" && nullable(x)),
+      ),
+    )
+    if p == null { return "" }
+    const g = recOf(p.ty).fs.filter((x) => {
+      const y = fieldT(p.ty, x) ?? NUL
+      return y.k == "u" && nullable(y)
+    })[0]
+    const rest = unionT(
+      members(fieldT(p.ty, g) ?? NUL).filter((m) => m.k != "0"),
+    )
+    const via = if k == "stale" { "_p" } else { "_q" }
+    return "const _p: \{tyStr(p.ty)} = \{p.name}\n"
+      + (if k == "alias" { "const _q: \{tyStr(p.ty)} = _p\n" } else { "" })
+      + "if _p.\{g} != null {\n  \{via}.\{g} = null\n  const _r: \{tyStr(rest)} = _p.\{g} //!\n}"
+  }
+  if k == "missing" {
+    if nullable(ft) { return "" }
+    const n = sample(rec, 2)
+    const left: string[] = []
+    for g, i in n.ps {
+      if g != f { left.push("\{g}: \{txt(r.ts[i])}") }
+    }
+    return if left.length == 0 { "" } else { "const _p: \{r.n} = { \{join(left, ", ")} }" }
+  }
+  if k == "unknown" {
+    const p = one(places.filter((v) => v.ty.k == "r"))
+    return if p == null { "" } else { "const _p = \{p.name}.nope" }
+  }
+  if k == "match" {
+    const us = types.filter((t) => t.k == "u").map((t) => t)
+    for t in r.ts {
+      if t.k == "u" { us.push(t) }
+    }
+    if us.length == 0 { return "" }
+    const u = us[below(us.length)]
+    for a, i in u.a {
+      for b, j in u.a {
+        if (i != j && meets(a, b) > 0)
+          || a.k == "fn"
+          || a.k == "l"
+          || a.k == "e"
+          || a.k == "m" {
+          return ""
+        }
+      }
+    }
+    const gone = below(u.a.length)
+    const arms: string[] = []
+    for m, i in u.a {
+      if i != gone { arms.push("  \{tyStr(m)} => print(\"arm\")") }
+    }
+    return "const _f = (v: \{tyStr(u)}) => {\n  match v { //!\n  \{join(arms, "\n  ")}\n  }\n}"
+  }
+  if k == "narrowed" {
+    const p = one(
+      places.filter(
+        (v) => v.ty.k == "l" && !v.ty.ro && v.ty.a[0].k == "u",
+      ),
+    )
+    if p == null { return "" }
+    const m = p.ty.a[0].a[below(p.ty.a[0].a.length)]
+    if m.k == "0" { return "" }
+    return "const _p: \{tyStr(p.ty)} = \{p.name}\nif _p is \{tyStr(listT(m))} {\n  const _q: \{tyStr(listT(m))} = _p //!\n}"
+  }
+  if k == "arity" {
+    if funs.length == 0 { return "" }
+    const g = funs[below(funs.length)]
+    const a = g.ps.map((p) => txt(p))
+    if below(2) == 0 { a.push("1") } else { a.pop() }
+    return "\{g.name}(\{join(a, ", ")})"
+  }
+  if k == "argument" {
+    if funs.length == 0 { return "" }
+    const g = funs[below(funs.length)]
+    const i = below(g.ps.length)
+    const w = alien(g.ps[i])
+    if w == "" { return "" }
+    return "\{g.name}(\{join(g.ps.mapIndexed((p, j) => if j == i { w } else { txt(p) }), ", ")})"
+  }
+  if k == "literal" || k == "member" {
+    const ts = [...types, ...r.ts].filter(
+      (t) => if k == "member" { t.k == "u" } else { t.k == "r" || t.k == "l" },
+    )
+    if ts.length == 0 { return "" }
+    const t = ts[below(ts.length)]
+    if t.k == "r" {
+      const w = alien(ft)
+      if w == "" { return "" }
+      return "const _p: \{r.n} = { \{join(r.fs.mapIndexed((g, i) => "\{g}: \{if i == at { w } else { txt(r.ts[i]) }}"), ", ")} }"
+    }
+    const w = alien(if t.k == "l" { t.a[0] } else { t })
+    return if w == "" { "" } else if t.k == "l" { "const _p: \{tyStr(t)} = [\{w}]" } else { "const _p: \{tyStr(t)} = \{w}" }
+  }
+  if k == "fn-param" {
+    if ft.k == "u" {
+      const m = small(ft)
+      return "const _f = (x: \{tyStr(m)}) => 1\nconst _g: (p0: \{tyStr(ft)}) => i32 = _f //!"
+    }
+    return if goes(ft, S, false) || ft.k == "v" { "" } else { "const _f = (x: string) => 1\nconst _g: (p0: \{tyStr(ft)}) => i32 = _f //!" }
+  }
+  if k == "fn-result" {
+    const w = alien(ft)
+    return if w == "" { "" } else { "const _g: () => \{if ft.k == "u" || ft.k == "fn" { "(\{tyStr(ft)})" } else { tyStr(ft) }} = () => \{w}" }
+  }
+  if k == "fn-equal" {
+    return "const _f = (x: i32) => x\nconst _g = (x: i32) => x + 1\nconst _p = _f == _g //!"
+  }
+  if k == "never" {
+    // A record target with a field that no arm of the tested value has (N2.2).
+    const p = one(
+      places.filter(
+        (v) => members(v.ty).some((m) => m.k == "r")
+          && !members(v.ty).some((m) => m.k == "r" && r.fs.every((g) => fieldT(m, g) != null)),
+      ),
+    )
+    return if p == null { "" } else { "const _p = \{p.name} is \{r.n}" }
+  }
+  if k == "unbuilt" {
+    if r.fs.length < 2 || holds(rec, "fn") || nullable(ft) { return "" }
+    const sets: string[] = []
+    for g, i in r.fs {
+      if i != at { sets.push("_p.\{g} = \{txt(r.ts[i])}\n") }
+    }
+    return "let _p: \{r.n}\n\{join(sets, "")}const _q = _p.\{f} //!"
+  }
+  if k == "return" {
+    const w = alien(ft)
+    return if w == "" || ft.k == "fn" { "" } else { "const _f = (x: i32): \{tyStr(ft)} => {\n  return \{w} //!\n}" }
+  }
+  if k == "const" { return "const _p = \{txt(ft)}\n_p = \{txt(ft)} //!" }
+  // A map's read may be null.
+  const p = one(places.filter((v) => v.ty.k == "m" && !nullable(v.ty.a[1])))
+  return if p == null { "" } else { "const _p: \{tyStr(p.ty.a[1])} = \{p.name}[\{txt(p.ty.a[0])}]" }
+}

@@ -1,0 +1,310 @@
+// Runs the typed programs of check.vl and gives the lines they print. A program that traps prints
+// what came before it, and `why` says what stopped it.
+import { C, Typed, floatOp, isInt, longOp } from "./check"
+
+export type Run = { out: string[], trap: string, vague: string }
+type V = { n: i64, f: f64, s: string }
+const NONE: V = { n: 0 as i64, f: 0.0, s: "" }
+// How long a program may run; one that calls a function 200,000 deep gets a hundred times more.
+const STEPS = 400000
+
+let p: Typed = { tops: [], slots: [], insts: [], globs: [], errs: [], vague: "" }
+let vals: V[] = []
+let ready: boolean[] = []
+let out: string[] = []
+let trap = ""
+let vague = ""
+let steps = 0
+let room = STEPS
+let depth = 0
+// The value on its way out of a function, and the call it ends in (-1 for none).
+let result: V = NONE
+let next = -1
+let args: V[] = []
+
+function int(n: i64): V { return { n, f: 0.0, s: "" } }
+function bool(b: boolean): V { return if b { int(1) } else { int(0) } }
+function flt(f: f64): V { return { n: 0 as i64, f, s: "" } }
+function str(s: string): V {
+  if s.length > 5000 { vague = "a long string" }
+  return { n: 0 as i64, f: 0.0, s }
+}
+function die(why: string): V {
+  if trap == "" { trap = why }
+  return NONE
+}
+function round(t: string, f: f64): f64 { return if t == "f32" { (f as f32) as f64 } else { f } }
+
+function show(v: V, t: string): string {
+  if t == "string" { return v.s }
+  if t == "boolean" { return if v.n == 1 { "true" } else { "false" } }
+  if t == "f32" { return "\{v.f as f32}" }
+  return if t == "f64" { "\{v.f}" } else { "\{v.n}" }
+}
+
+function op(c: C, a: V, b: V): V {
+  const t = c.ty
+  if !isInt(t) { return flt(round(t, floatOp(c.s, a.f, b.f))) }
+  const s = c.s
+  const narrow = t == "i32"
+  if s == "/" || s == "%" {
+    if b.n == 0 { return die("division by zero") }
+    if b.n == -1 {
+      if s == "%" { return int(0) }
+      if a.n == (if narrow { -2147483648 as i64 } else { -9223372036854775808 }) { return die("overflow") }
+    }
+    return int(longOp(s, a.n, b.n))
+  }
+  if s == "<<" || s == ">>" || s == ">>>" {
+    const k = b.n & (if narrow { 31 as i64 } else { 63 })
+    const x = if narrow && s == ">>>" { a.n & 0xFFFFFFFF } else { a.n }
+    const r = longOp(s, x, k)
+    return int(if narrow { r as% i32 } else { r })
+  }
+  const r = longOp(s, a.n, b.n)
+  return int(if narrow { r as% i32 } else { r })
+}
+function order(s: string, lt: boolean, eq: boolean, gt: boolean): boolean {
+  if s == "==" { return eq }
+  if s == "!=" { return !eq }
+  if s == "<" { return lt }
+  if s == "<=" { return lt || eq }
+  if s == ">" { return gt }
+  return gt || eq
+}
+function cmp(c: C, a: V, b: V): boolean {
+  if c.ty == "string" { return order(c.s, a.s < b.s, a.s == b.s, a.s > b.s) }
+  if c.ty == "f32" || c.ty == "f64" { return order(c.s, a.f < b.f, a.f == b.f, a.f > b.f) }
+  return order(c.s, a.n < b.n, a.n == b.n, a.n > b.n)
+}
+function cast(c: C, v: V): V {
+  const from = c.a[0].t
+  const to = c.ty
+  if from == "f32" || from == "f64" {
+    if to == "f64" || to == "f32" { return flt(round(to, v.f)) }
+    // An integer is asked of a float: it must be whole and in range.
+    if v.f != v.f || v.f.trunc() != v.f { return die("cast") }
+    const lo = if to == "u8" { 0.0 } else if to == "i32" { -2147483648.0 } else { -9223372036854775808.0 }
+    const hi = if to == "u8" { 256.0 } else if to == "i32" { 2147483648.0 } else { 9223372036854775808.0 }
+    return if v.f >= lo && v.f < hi { int(v.f as! i64) } else { die("cast") }
+  }
+  if to == "f64" { return flt(v.n as f64) }
+  if to == "f32" { return flt((v.n as f32) as f64) }
+  if to == "i64" { return v }
+  if c.s == "as%" { return int(if to == "u8" { v.n & 255 } else { v.n as% i32 }) }
+  const lo: i64 = if to == "u8" { 0 } else { -2147483648 }
+  const hi: i64 = if to == "u8" { 255 } else { 2147483647 }
+  return if v.n >= lo && v.n <= hi { v } else { die("cast") }
+}
+function math(c: C, a: V, b: V): V {
+  const s = c.s
+  if isInt(c.t) {
+    if s == "abs" { return int(if a.n < 0 { if c.t == "i32" { (0 - a.n) as% i32 } else { 0 - a.n } } else { a.n }) }
+    return int(if (s == "min") == (a.n < b.n) { a.n } else { b.n })
+  }
+  if s == "abs" { return flt(a.f.abs()) }
+  if s == "sqrt" { return flt(round(c.t, a.f.sqrt())) }
+  if s == "floor" { return flt(a.f.floor()) }
+  if s == "ceil" { return flt(a.f.ceil()) }
+  if s == "trunc" { return flt(a.f.trunc()) }
+  if s == "nearest" { return flt(a.f.nearest()) }
+  return flt(if s == "min" { a.f.min(b.f) } else { a.f.max(b.f) })
+}
+
+function global(r: i32) {
+  if ready[r] { return }
+  ready[r] = true
+  const g = p.globs[r]
+  if g.isLet || g.init.length == 0 {
+    if vague == "" { vague = "a global read too early: " + g.name }
+    return
+  }
+  vals[r] = ev(g.init[0].a[0], [])
+}
+function callee(c: C, fr: V[]): V[] {
+  const to: V[] = []
+  for _i in 0 until p.insts[c.ref].slots { to.push(NONE) }
+  for x, i in c.a {
+    to[c.ix[i]] = ev(x, fr)
+    if trap != "" { return to }
+  }
+  return to
+}
+function run(ref: i32, first: V[]): V {
+  let g = ref
+  let fr = first
+  depth = depth + 1
+  if depth > 300 { if vague == "" { vague = "deep recursion" } }
+  while true {
+    result = NONE
+    const how = body(p.insts[g].body, fr)
+    if how != 4 || trap != "" || vague != "" { break }
+    g = next
+    fr = args
+  }
+  depth = depth - 1
+  return result
+}
+
+function ev(c: C, fr: V[]): V {
+  if trap != "" || vague != "" { return NONE }
+  steps = steps + 1
+  if steps > room { vague = "too long" }
+  const k = c.k
+  if k == "lit" { return { n: c.n, f: c.f, s: c.s } }
+  if k == "get" { return fr[c.ref] }
+  if k == "gget" {
+    global(c.ref)
+    return vals[c.ref]
+  }
+  if k == "call" {
+    const to = callee(c, fr)
+    return if trap != "" { NONE } else { run(c.ref, to) }
+  }
+  if k == "and" { return if ev(c.a[0], fr).n == 1 { ev(c.a[1], fr) } else { int(0) } }
+  if k == "or" { return if ev(c.a[0], fr).n == 1 { int(1) } else { ev(c.a[1], fr) } }
+  if k == "ife" { return if ev(c.a[0], fr).n == 1 { ev(c.a[1], fr) } else { ev(c.a[2], fr) } }
+  if k == "tpl" {
+    let s = ""
+    for x in c.a {
+      s = s + show(ev(x, fr), x.t)
+      if s.length > 5000 { break }
+    }
+    return str(s)
+  }
+  const a = ev(c.a[0], fr)
+  const b = if c.a.length > 1 { ev(c.a[1], fr) } else { NONE }
+  if trap != "" || vague != "" { return NONE }
+  if k == "op" { return op(c, a, b) }
+  if k == "cmp" { return bool(cmp(c, a, b)) }
+  if k == "cat" { return str(a.s + b.s) }
+  if k == "conv" {
+    const from = c.a[0].t
+    if !isInt(from) || isInt(c.t) { return a }
+    return flt(if c.t == "f32" { (a.n as f32) as f64 } else { a.n as f64 })
+  }
+  if k == "not" { return bool(a.n == 0) }
+  if k == "neg" { return if !isInt(c.t) { flt(-a.f) } else { int(if c.t == "i32" { (0 - a.n) as% i32 } else { 0 - a.n }) } }
+  if k == "inv" { return int(~a.n) }
+  if k == "len" { return int(a.s.length) }
+  if k == "ix" { return if b.n < 0 || b.n >= a.s.length { die("index") } else { int(a.s[b.n as! i32]) } }
+  if k == "cpl" { return int(a.s.cpLen()) }
+  if k == "find" { return int(a.s.indexOf(b.s)) }
+  if k == "has" { return bool(a.s.includes(b.s)) }
+  if k == "cut" {
+    const e = ev(c.a[2], fr)
+    return cut(a.s, b.n as! i32, e.n as! i32)
+  }
+  if k == "cast" { return cast(c, a) }
+  if k == "math" { return math(c, a, b) }
+  vague = "no value for " + k
+  return NONE
+}
+function cut(s: string, from: i32, to: i32): V {
+  if from < 0 || to > s.length || from > to {
+    vague = "a slice out of range"
+    return NONE
+  }
+  if !s.isCharBoundary(from) || !s.isCharBoundary(to) {
+    vague = "a slice inside a character"
+    return NONE
+  }
+  return str(s.slice(from, to))
+}
+
+// 0 goes on, 1 break, 2 continue, 3 return, 4 a call in the last place, 5 stopped.
+function body(b: C[], fr: V[]): i32 {
+  for c in b {
+    const how = exec(c, fr)
+    if trap != "" || vague != "" { return 5 }
+    if how != 0 { return how }
+  }
+  return 0
+}
+// Leaves a function with `x`.
+function leave(x: C, fr: V[]): i32 {
+  if x.k == "ife" {
+    const yes = ev(x.a[0], fr).n == 1
+    return if trap != "" || vague != "" { 5 } else { leave(if yes { x.a[1] } else { x.a[2] }, fr) }
+  }
+  if x.k == "call" {
+    args = callee(x, fr)
+    next = x.ref
+    return 4
+  }
+  result = ev(x, fr)
+  return 3
+}
+function exec(c: C, fr: V[]): i32 {
+  const k = c.k
+  if k == "set" { fr[c.ref] = ev(c.a[0], fr) }
+  else if k == "gset" {
+    if ready[c.ref] && !p.globs[c.ref].isLet { return 0 }
+    vals[c.ref] = ev(c.a[0], fr)
+    ready[c.ref] = true
+  } else if k == "print" {
+    const s = show(ev(c.a[0], fr), c.a[0].t)
+    if trap == "" { out.push(s) }
+  } else if k == "do" { ev(c.a[0], fr) }
+  else if k == "ret" {
+    if c.a.length == 0 { return 3 }
+    return leave(c.a[0], fr)
+  } else if k == "if" {
+    if ev(c.a[0], fr).n == 1 { return body(c.b[0], fr) }
+    if trap == "" && c.b.length > 1 { return body(c.b[1], fr) }
+  } else if k == "while" {
+    while ev(c.a[0], fr).n == 1 && trap == "" && vague == "" {
+      const how = body(c.b[0], fr)
+      if how == 1 { break }
+      if how > 2 { return how }
+    }
+  } else if k == "range" {
+    const from = ev(c.a[0], fr).n
+    const to = ev(c.a[1], fr).n
+    const step: i64 = if c.a.length > 2 { ev(c.a[2], fr).n } else { 1 }
+    if step == 0 { die("step") }
+    let i = from
+    while trap == "" && vague == "" && (if c.s == "to" { if step > 0 { i <= to } else { i >= to } } else if step > 0 { i < to } else { i > to }) {
+      fr[c.ref] = int(i)
+      const how = body(c.b[0], fr)
+      if how == 1 { break }
+      if how > 2 { return how }
+      i = fr[c.ref].n + step
+    }
+  } else if k == "each" {
+    const s = ev(c.a[0], fr).s
+    for x in s {
+      fr[c.ref] = int(x)
+      const how = body(c.b[0], fr)
+      if how == 1 { break }
+      if how > 2 { return how }
+    }
+  } else if k == "break" { return 1 }
+  else if k == "continue" { return 2 }
+  else { vague = "no statement " + k }
+  return 0
+}
+
+function far(a: C[]): boolean {
+  for c in a { if (c.k == "lit" && c.t == "i32" && c.n >= 200000 && c.n < 205000) || far(c.a) { return true } }
+  return false
+}
+export function runs(t: Typed): Run {
+  p = t
+  vals = t.globs.map((_g) => NONE)
+  ready = t.globs.map((_g) => false)
+  out = []
+  trap = ""
+  vague = ""
+  steps = 0
+  room = STEPS
+  for b in t.tops { if far(b) { room = STEPS * 100 } }
+  depth = 0
+  for b, i in t.tops {
+    const fr: V[] = []
+    for _j in 0 until t.slots[i] { fr.push(NONE) }
+    body(b, fr)
+    if trap != "" || vague != "" { break }
+  }
+  return { out, trap, vague }
+}

@@ -1,0 +1,543 @@
+From 6a92d86a18b80561e83bf711c1c772f81ebcbfb1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 21:32:46 +0000
+Subject: [PATCH] Function values: names, rest lists, bounds met by fields,
+ void type parameters, typeof of a constant
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/core/calls.vl              |  29 +++++-
+ compiler/core/closures.vl           |   7 +-
+ compiler/core/generics.vl           |  44 ++++++++-
+ compiler/core/stands.vl             |   2 +-
+ compiler/core/tops.vl               |  30 +++++-
+ compiler/core/words.vl              |   2 +-
+ docs/architecture/core/functions.md |  10 ++
+ docs/architecture/core/walk.md      |   3 +-
+ scripts/both-cores/right.txt        |   5 +
+ tests/vl/core/linked/functions.vl   | 143 +++++++++++++++++++++++++++-
+ tests/vl/core/linked/place_words.vl |   2 +-
+ 11 files changed, 263 insertions(+), 14 deletions(-)
+
+diff --git a/compiler/core/calls.vl b/compiler/core/calls.vl
+index 73da67e43a..68c3e3bc1e 100644
+--- a/compiler/core/calls.vl
++++ b/compiler/core/calls.vl
+@@ -135,7 +135,13 @@ import {
+ } from "./tops"
+ import { calledLocal, holdsMethod, keepsWhole, passedTo } from "./functions"
+ import { isListCall, listCall } from "./list_calls"
+-import { calledTok, capturedBy, functionValue, isLambda } from "./closures"
++import {
++  calledTok,
++  capturedBy,
++  functionValue,
++  hasNoName,
++  isLambda,
++} from "./closures"
+ import {
+   OWN,
+   Value,
+@@ -597,6 +603,19 @@ function looksIn(node: i32, name: string): boolean {
+   return nodeChildren(node).every((k) => looksIn(k, name))
+ }
+ 
++// `s` with its rest parameter as one that takes a list.
++function listed(s: Signature): Signature {
++  return {
++    params: s.params,
++    result: s.result,
++    names: s.names,
++    defaults: s.defaults,
++    rest: false,
++    self: s.self,
++    holes: s.holes,
++  }
++}
++
+ function ran(
+   w: Walk,
+   a: Answer,
+@@ -623,6 +642,14 @@ function ran(
+   }
+   const lead = if first == null { 0 } else { 1 }
+   const got = lead + n.callArgs.length
++  // A variable that holds the function, a `const` for a lambda too, knows no name of a parameter (T8.1).
++  const isHeld = from != null || hasNoName(a)
++  if isHeld && n.callArgNames.some((name) => name != "") {
++    fault(w, node, { q: "label value" })
++    return noValue()
++  }
++  // Through one, a rest parameter is a list, which a call may leave out (E11.3a).
++  if isHeld && s.rest && got >= s.params.length { s = listed(s) }
+   // The parameters that take one argument each.
+   const single = if s.rest { s.params.length - 1 } else { s.params.length }
+   // A call of a value gives all its arguments (E11.3).
+diff --git a/compiler/core/closures.vl b/compiler/core/closures.vl
+index 78a14c26e2..d1e836413d 100644
+--- a/compiler/core/closures.vl
++++ b/compiler/core/closures.vl
+@@ -301,8 +301,13 @@ function knowing(a: Answer, shown: Shown[]): Answer {
+ 
+ // Whether function `a` of a module is a lambda, which a `const` names.
+ export function isLambda(a: Answer): boolean {
++  return a.within == null && hasNoName(a)
++}
++
++// Whether function `a` is written with no name of its own.
++export function hasNoName(a: Answer): boolean {
+   const d = funcAt(a.node)
+-  return a.within == null && d != null && d.fnName == ""
++  return d != null && d.fnName == ""
+ }
+ 
+ // The token of the name that a program knows function `a` by.
+diff --git a/compiler/core/generics.vl b/compiler/core/generics.vl
+index 084c42458f..76ca6d5668 100644
+--- a/compiler/core/generics.vl
++++ b/compiler/core/generics.vl
+@@ -21,6 +21,7 @@ import { constAt } from "./consts"
+ import { ovOf } from "../ir"
+ import { deliver } from "./deliver"
+ import {
++  funcAt,
+   functionsIn,
+   holdsFunc,
+   isKnown,
+@@ -326,7 +327,7 @@ export function boundBy(
+           addMet(
+             w,
+             g.at,
+-            { v: g.v, made: -1, inner: false, told: false },
++            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID },
+             hole,
+             now[k],
+           )
+@@ -404,6 +405,8 @@ function givenIn(
+       if r != null { all.push(r) }
+     }
+     if all.length == 0 { return [] }
++    const none = all.find((r) => r.ty == VOID)
++    if none != null { return [{ at: n.kids[last], v: none }] }
+     const v = if all.length == 1 { all[0] } else { plain(join(w.ts, all.map((r) => r.ty)), ovOf(-1)) }
+     return [{ at: n.kids[last], v }].concat(
+       givenIn(w, n.kids[last], to.kids[last], v.ty, left, node, open),
+@@ -444,7 +447,12 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
+ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
+   const v = m.v
+   // A result that is not written says nothing.
+-  if p < 0 || v.ty == NEVER || v.ty == VOID { return }
++  if p < 0 || v.ty == NEVER { return }
++  if v.ty == VOID {
++    // A function that gives nothing says so (T1.5).
++    if m.told && same(w.ts, p, hole) { met.push(m) }
++    return
++  }
+   // A name may stand for the type parameter alone.
+   if same(w.ts, p, hole) {
+     met.push(m)
+@@ -543,7 +551,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
+           v: plain(own.kids[i], ovOf(-1)),
+           made: -1,
+           inner: m.inner,
+-          told: m.told,
++          told: m.told || own.kids[i] == VOID,
+         },
+         hole,
+         met,
+@@ -662,6 +670,11 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
+ // but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
+ // goes before what a function takes, which takes a narrower value too.
+ function typeOf(w: Walk, met: Met[]): i32 {
++  // A function that gives any type goes where one that gives nothing does.
++  if met.some((m) => m.v.ty == VOID) {
++    if met.every((m) => m.told) { return VOID }
++    return typeOf(w, met.filter((m) => m.v.ty != VOID))
++  }
+   let all: Value | null = null
+   const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
+   for constants in [false, true] {
+@@ -924,6 +937,8 @@ function methodIn(
+   at: i32,
+   node: i32,
+ ): Lack | null {
++  const held = heldMethod(w, t, tsTextAt(at))
++  if held != null { return methodBy(w, own, decl, t, at, held) }
+   const a = foundIn(w, w.m, t, tsTextAt(at))
+   const lacks = methodBy(
+     w,
+@@ -947,6 +962,29 @@ function methodIn(
+   return null
+ }
+ 
++// The signature of the function that field `name` of a `t` holds, with a `t` for its `self`, or null where it has none:
++// a call takes the field before any function (E11.6).
++function heldMethod(w: Walk, t: i32, name: string): Signature | null {
++  const f = if isOpen(w.opens, t) { -1 } else { fieldOf(w.ts, t, name) }
++  if f < 0 { return null }
++  const n = funcAt(w.ts, f)
++  const a = if n == null { functionOf(w, f) } else { null }
++  const s = if a == null { null } else { a.sig }
++  if n == null && s == null { return null }
++  const params = [t]
++  if n != null { params.push(...n.kids.slice(0, n.kids.length - 1)) }
++  else if s != null { params.push(...s.params) }
++  return {
++    params,
++    result: if n != null { n.kids[n.kids.length - 1] } else if s != null { s.result } else { -1 },
++    names: params.map((_p) => ""),
++    defaults: params.map((_p) => -1),
++    rest: false,
++    self: true,
++    holes: if s == null { null } else { s.holes },
++  }
++}
++
+ // The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one
+ // beside the type that `t` is named by (E11.6).
+ function foundIn(w: Walk, m: Module, t: i32, name: string): Answer | null {
+diff --git a/compiler/core/stands.vl b/compiler/core/stands.vl
+index d72a014e3d..134672e3c2 100644
+--- a/compiler/core/stands.vl
++++ b/compiler/core/stands.vl
+@@ -263,7 +263,7 @@ export function givesAt(w: Walk, f: Value, func: i32, node: i32): Value | null {
+   while w.faults.length > wrong { w.faults.pop() }
+   while w.events.length > events { w.events.pop() }
+   w.live = live
+-  return if r.ty == NEVER || r.ty == VOID { null } else { r }
++  return if r.ty == NEVER { null } else { r }
+ }
+ 
+ function calleeOf(i: Instance): Callee {
+diff --git a/compiler/core/tops.vl b/compiler/core/tops.vl
+index 2add83a07f..235cc8f164 100644
+--- a/compiler/core/tops.vl
++++ b/compiler/core/tops.vl
+@@ -30,7 +30,7 @@ import {
+ } from "../ast"
+ import { includes, some } from "std:array"
+ import { lastIndexOf, replaceAll, startsWith } from "std:str"
+-import { OImm, OStr } from "../ir"
++import { OImm, OStr, ovOf } from "../ir"
+ import { isRun, namedTree } from "./consts"
+ import {
+   Answer,
+@@ -77,7 +77,8 @@ import { isInnerName } from "./bytes_io"
+ import { MACHINE, machineAnswer } from "./numbers"
+ import { overlap } from "./overlaps"
+ import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
+-import { funcOf, newtypeOf } from "./types"
++import { boolLit, funcOf, newtypeOf } from "./types"
++import { literalOf } from "./unions"
+ import {
+   Binding,
+   Run,
+@@ -504,6 +505,24 @@ function outermost(w: Walk, name: string): Binding | null {
+   return b
+ }
+ 
++// What variable `b` holds as far as the walk knows: its constant, or a value of its type.
++function heldIn(b: Binding): Value {
++  if b.tree != null { return constant(b.tree) }
++  return plain(b.ty, b.text ?? ovOf(-1))
++}
++
++// The literal type of `v`, the value of the declaration at `node`, or -1 where that is no `const` with no written
++// type that begins with a string, a whole number or a boolean (T11.2).
++function literalNamed(w: Walk, v: Value, node: i32): i32 {
++  const d = if node < 0 { null } else { nodeAt(node) }
++  if !(d is LetDecl) || d.letKw != "const" || d.letType >= 0 { return -1 }
++  const x = nodeAt(bare(d.letInit))
++  if x is BoolLit { return boolLit(w.ts, x.boolVal != 0) }
++  const t = literalOf(w.ts, v)
++  const form = if t < 0 { "" } else { typeNode(w.ts, t).form }
++  return if form == "strLit" || form == "intLit" || form == "boolLit" { t } else { -1 }
++}
++
+ // The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
+ // whether only the module's own names are seen there.
+ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
+@@ -517,8 +536,11 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
+       const a = answerOf(w, w.m, n.identName)
+       if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
+     }
+-    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
+-    return if v == NEVER { -1 } else { knownAs(w.ts, v) }
++    const v = if b == null { topConst(w, n.identName, node) } else { heldIn(b) }
++    if v.ty == NEVER { return -1 }
++    const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
++    const own = literalNamed(w, v, at)
++    return if own < 0 { knownAs(w.ts, v.ty) } else { own }
+   }
+   if n is Member {
+     const of = typeOfValue(w, n.memObj, top)
+diff --git a/compiler/core/words.vl b/compiler/core/words.vl
+index ba4bc37f19..5001df25c0 100644
+--- a/compiler/core/words.vl
++++ b/compiler/core/words.vl
+@@ -754,7 +754,7 @@ function ofBound(ts: Types, a: AskedBound): string {
+       + "(…): … }`" } else { "" })
+     "method" => "no `"
+       + method
+-      + "` — the bound needs a `"
++      + "` — the bound needs a field of that type or a `"
+       + short
+       + "(self: "
+       + on
+diff --git a/docs/architecture/core/functions.md b/docs/architecture/core/functions.md
+index 28f7afa7d0..f744f5297b 100644
+--- a/docs/architecture/core/functions.md
++++ b/docs/architecture/core/functions.md
+@@ -150,6 +150,7 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
+ 
+ **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
+ what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
++One that gives nothing binds a type parameter to `void` where every function met there gives nothing (`generics.vl:typeOf`).
+ One that several functions meet at stands for each of them. A variable typed by one that stands for a function
+ ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
+ (`generics.vl:isAnother`).
+@@ -191,6 +192,13 @@ anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichev
+ So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
+ the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
+ 
++**`typeof` of a `const`** with no written type that begins with a string, a whole number or a boolean is that literal's
++type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)).
++
++**A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
++one list ([E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
++function too (`closures.vl:hasNoName`).
++
+ **What a call of a set gives** is the join of the results
+ ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
+ A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
+@@ -224,6 +232,8 @@ Each of these is refused by name.
+ 
+ - A function that a place of a written type adds to a list which other names know by its own functions.
+ - A function put into an export's list whose own functions are written with several types.
++- `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
++- A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
+ - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
+   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
+ - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
+diff --git a/docs/architecture/core/walk.md b/docs/architecture/core/walk.md
+index c914465e76..aebb3d4eeb 100644
+--- a/docs/architecture/core/walk.md
++++ b/docs/architecture/core/walk.md
+@@ -268,7 +268,8 @@ that with a build from nothing; `--again` takes all of them.
+ - No cast that gives `null`.
+ - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
+ - A method that a bound asks for is the caller's, and the body looks it up from its own module. A
+-  call is refused as not built where the two differ (`generics.vl:foundIn`).
++  call is refused as not built where the two differ (`generics.vl:foundIn`). A field of
++  the argument that holds a function meets the bound before any function in scope (`generics.vl:heldMethod`).
+ - `std:test` and other modules whose functions have type parameters are refused with them.
+ - There are no warnings.
+ - A program's last call leaves no frame for its caller in a trap's trace.
+diff --git a/scripts/both-cores/right.txt b/scripts/both-cores/right.txt
+index 438bde03a8..e2d6b91d50 100644
+--- a/scripts/both-cores/right.txt
++++ b/scripts/both-cores/right.txt
+@@ -2990,10 +2990,13 @@ conditionals/union-if-as-value-return.vl
+ conditionals/valued-if-arm-delivered-at-join-rep-positions.vl
+ constraints/bound-alias-ufcs-witness.vl
+ constraints/bound-chains-through-generic.vl
++constraints/bound-field-witness.vl
+ constraints/bound-inline-and-multi-member.vl
+ constraints/bound-member-with-arguments.vl
+ constraints/bound-relay-unbounded-caller.vl
+ constraints/bound-std-fmt-tostring.vl
++constraints/error-bound-unsatisfied-at-call.vl
++constraints/error-member-call-bound-unmet.vl
+ constraints/member-call-bound-met.vl
+ constraints/unbounded-generic-field-precedence.vl
+ constraints/unbounded-generic-matches-hole-spelling.vl
+@@ -5006,6 +5009,7 @@ generics/eq-concat-type-param-under-constructor-runs.vl
+ generics/eq-instance-records-stored-apart.vl
+ generics/error-call-result-hole-fn-generic-result-misused-closed-param.vl
+ generics/error-call-result-hole-fn-generic-result-misused.vl
++generics/error-empty-argument-written-two-ways-by-is-arms.vl
+ generics/error-generic-list-result-through-hole-arg-wrong-dest.vl
+ generics/error-hole-fn-arg-through-hole-callee-result.vl
+ generics/error-inferred-nullable-type-param-list-arith.vl
+@@ -8789,6 +8793,7 @@ modules/overload-sp051-local-and-std/
+ modules/overload-std-array-and-str/
+ modules/overload-uncalled-generic-in-library/
+ modules/own-generic-map-beside-the-built-in-one/
++modules/own-generic-map-over-a-map/
+ modules/pin-module-block-binding-cross-module/
+ modules/plain-alias-ref-renamed/
+ modules/read-only-callee-keeps-narrowing-any-entry/
+diff --git a/tests/vl/core/linked/functions.vl b/tests/vl/core/linked/functions.vl
+index a9de883f5f..2fcd0d1d32 100644
+--- a/tests/vl/core/linked/functions.vl
++++ b/tests/vl/core/linked/functions.vl
+@@ -652,7 +652,7 @@ it("holds a type parameter of a function inside another to its bound", () => {
+         + "function outer(k: i32) {\n  function say<T: S>(x: T): i32 { return x.n + k }\n  print(say({ m: 1 }))\n}\nouter(1)",
+     ),
+   ).toEqual(
+-    "{m: i32} does not satisfy `S`: no `show(): string` — the bound needs a `show(self: {m: i32}, …)` function in scope at this call",
++    "{m: i32} does not satisfy `S`: no `show(): string` — the bound needs a field of that type or a `show(self: {m: i32}, …)` function in scope at this call",
+   )
+ })
+ 
+@@ -2710,3 +2710,144 @@ it(
+     )
+   },
+ )
++
++it(
++  "gives a call through a variable no names, and its rest parameter as a list",
++  () => {
++    expect(
++      prints(
++        "held_calls",
++        [
++          "function sum(a: i32, ...xs: i32[]): i32 { return a + xs.length }",
++          "const s = sum",
++          "print(sum(1, 2, 3))",
++          "print(s(1, [2, 3]))",
++          "print(s(5))",
++          "const l = (...xs: i32[]) => xs.length",
++          "print(l([1]))",
++          "function use(h) { return h(1, [2, 3]) }",
++          "print(use(sum))",
++          "print([sum][0](5, [1]))",
++          "const h = (a: i32, b: i32 = 5): i32 => a + b",
++          "print(h(1))",
++        ],
++      ),
++    ).toEqual(
++      "3 3 5 1 3 6 6",
++    )
++    const named = "a call of a function value takes no argument by name"
++    expect(wrong("const f = (n: i32) => n\nprint(f(n: 2))")).toEqual(named)
++    expect(
++      wrong("function g(n: i32) { return n }\nconst f = g\nprint(f(n: 2))"),
++    ).toEqual(
++      named,
++    )
++    expect(
++      wrong("function o() {\n  const g = (k: i32) => k\n  print(g(k: 1))\n}\no()"),
++    ).toEqual(
++      named,
++    )
++    expect(
++      wrong(
++        "function sum(...xs: i32[]): i32 { return xs.length }\nconst s = sum\nprint(s(1, 2, 3))",
++      ),
++    ).toEqual(
++      "wrong number of arguments: expected 1, got 3",
++    )
++  },
++)
++
++it(
++  "reads the type of a `const` that begins with a constant as that constant",
++  () => {
++    expect(
++      prints(
++        "typeof_constants",
++        [
++          "const mode = \"dark\"",
++          "let m: typeof mode = \"dark\"",
++          "print(m)",
++          "let q = \"in\"",
++          "let z: typeof q = \"out\"",
++          "print(z)",
++          "const w: i64 = 5",
++          "let y: typeof w = 6",
++          "print(y)",
++          "const f = 1.5",
++          "let g: typeof f = 2.5",
++          "print(g)",
++        ],
++      ),
++    ).toEqual(
++      "dark out 6 2.5",
++    )
++    for p in [
++      { init: "\"dark\"", other: "\"light\"" },
++      { init: "5", other: "6" },
++      { init: "true", other: "false" },
++    ] {
++      const src = "const k = " + p.init + "\nlet m: typeof k = " + p.other
++      expect(wrong(src + "\nprint(m)")).toEqual(
++        "`m`: expected " + p.init + ", got " + p.other,
++      )
++    }
++  },
++)
++
++it("meets a bound's method with a field that holds a function", () => {
++  const show = "function d<T: { show(): string }>(x: T): string { return x.show() }"
++  expect(
++    prints(
++      "bound_by_field",
++      [
++        show,
++        "type P = { n: i32 }",
++        "function show(self: P): string { return \"P\" }",
++        "const p: P = { n: 1 }",
++        "print(d(p))",
++        "type Q = { show: () => string }",
++        "const q: Q = { show: () => \"Q\" }",
++        "print(d(q))",
++        "print(d({ show: () => \"R\" }))",
++        "function by<T: { id(i32): i32 }>(x: T): i32 { return x.id(2) }",
++        "print(by({ id: (n) => n }))",
++      ],
++    ),
++  ).toEqual(
++    "P Q R 2",
++  )
++  expect(wrong(show + "\nprint(d({ show: () => 5 }))")).toEqual(
++    "argument 1: return: expected string, got i32 (in `d`, at 1:58)",
++  )
++})
++
++it("binds a type parameter to nothing where a function gives nothing", () => {
++  const call = "function call<T>(f: () => T): T { return f() }"
++  expect(
++    prints(
++      "gives_nothing",
++      [
++        call,
++        "call(() => print(5))",
++        "print(call(() => 6))",
++        "let n = 0",
++        "function set() { n = 4 }",
++        "call(set)",
++        "print(n)",
++        "function each<T, U>(xs: T[], f: (T) => U) { for x in xs { f(x) } }",
++        "each([1, 2], (x) => print(x))",
++        "each([1, 2], (x) => x + 1)",
++        "function twice<T>(f: () => T) { call(f)\n call(f) }",
++        "twice(() => print(8))",
++        "twice(() => 3)",
++        "function plain(f: () => void) { call(f) }",
++        "plain(set)",
++      ],
++    ),
++  ).toEqual(
++    "5 6 4 1 2 8 8",
++  )
++  expect(wrong(call + "\nconst x = call(() => print(5))")).toEqual(
++    "`call(…)` returns no value (`void`), so it cannot initialize `x`",
++  )
++})
+diff --git a/tests/vl/core/linked/place_words.vl b/tests/vl/core/linked/place_words.vl
+index 916377b3b4..be5891e39d 100644
+--- a/tests/vl/core/linked/place_words.vl
++++ b/tests/vl/core/linked/place_words.vl
+@@ -465,7 +465,7 @@ it(
+       ],
+       [
+         "type S = { toString(): string }\nfunction f<T: S>(x: T): string { return x.toString() }\nprint(f(7))",
+-        "i32 does not satisfy `S`: no `toString(): string` — the bound needs a `toString(self: i32, …)` function in scope at this call — `toString` is exported by \"std:fmt\", and a method call finds only names in scope: add `import { toString } from \"std:fmt\"`",
++        "i32 does not satisfy `S`: no `toString(): string` — the bound needs a field of that type or a `toString(self: i32, …)` function in scope at this call — `toString` is exported by \"std:fmt\", and a method call finds only names in scope: add `import { toString } from \"std:fmt\"`",
+       ],
+     ] {
+       expect(said(c[0])).toEqual(c[1])
+-- 
+2.43.0
+

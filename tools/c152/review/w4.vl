@@ -1,0 +1,147 @@
+import { P } from "../../compiler/ast"
+import { compileCore } from "../../compiler/core/program"
+import { Run } from "../../compiler/core/values"
+import { Import } from "../../compiler/core/record"
+import { join, split, startsWith, replaceAll } from "std:str"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { shapeOf } from "../../compiler/core/shapes"
+
+// `a` is a module, `m` the main one that uses `uses` of `a`.
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+let seed = parseI32(argv[0] ?? "1") ?? 1
+const total = parseI32(argv[1] ?? "100") ?? 100
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return (seed >> 8) % n
+}
+
+// One token changed at a time: each of these bodies must never be taken for another.
+const TOK: string[] = ["x + y", "x - y", "x * y", "x / y", "x % y", "x & y", "x | y", "x ^ y", "x << y", "x >> y", "y + x", "x + 1", "x + 2", "x", "y", "g1", "g2", "k1(x)", "k2(x)", "k1(y)", "xs[0]", "xs[1]", "ys[0]", "xs.length", "ys.length", "xs.push(1)", "xs.push(2)", "ys.push(1)", "r.a", "r.b", "q.a", "s.length", "u.length", "s.slice(0, 1).length", "s.slice(1, 1).length", "x.min(y)", "x.max(y)", "x.abs()", "(if x < y { 1 } else { 2 })", "(if x <= y { 1 } else { 2 })", "(if x > y { 1 } else { 2 })", "(if x == y { 1 } else { 2 })", "(if x != y { 1 } else { 2 })", "(if s < u { 1 } else { 2 })", "(if s == u { 1 } else { 2 })", "(if s > u { 1 } else { 2 })", "(if s == \"a\" { 1 } else { 2 })", "(if s == \"b\" { 1 } else { 2 })", "xs.slice(0, 1).length", "xs.slice(1).length", "[x, y].length", "[y, x][0]", "[x, y][0]", "{ a: x, b: y }.a", "{ a: y, b: x }.a", "{ a: y, b: x }.b", "xs.concat(ys).length", "(xs + ys).length", "(ys + xs).length", "[...xs, ...ys].length", "[...ys, ...xs].length"]
+const PRE = "let g1 = 4\nlet g2 = 4\nfunction k1(n: i32): i32 { return n + 9 }\nfunction k2(n: i32): i32 { return n + 9 }\ntype R = { a: i32, b: i32 }\nfunction f(x: i32, y: i32, s: string, u: string, xs: i32[], ys: i32[], r: R, q: R): i32 { return "
+const POST = " }\nprint(f(1, 2, \"a\", \"b\", [1, 2], [3, 4], { a: 1, b: 2 }, { a: 3, b: 4 }))\nprint(g1 + g2 + k1(1) + k2(1))\n"
+function tokens() {
+forgetTexts()
+let before: Run | null = null
+let good = 0
+let badN = 0
+for a, i in TOK {
+  const s = sourcesOf([{ key: "m", src: PRE + a + POST, uses: [] }])
+  if P.diags.length > 0 { print("parse " + a) }
+  const x = compileCore(s, before, true)
+  const y = compileCore(s, null, false)
+  if y.wrong.length > 0 { print("refused " + a + ": " + y.wrong[0].text.slice(0, 80)) }
+  if x.wrong.map((w) => w.text) != y.wrong.map((w) => w.text) || !(x.bytes == y.bytes) {
+    print("***TOKEN " + a)
+    badN += 1
+  } else { good += 1 }
+  before = x.run
+}
+print("tokens ok \{good} bad \{badN}")
+
+}
+tokens()
+// Random programs out of these pieces, of two modules.
+const ES = ["[]", "[5]", "[5.5]", "[5000000000]"]
+const EL = ["i32", "i64", "f64", "f32"]
+type Piece = { decl: string, run: string }
+function pieces(): Piece[] {
+  const out: Piece[] = []
+  const el = EL[pick(4)]
+  out.push({ decl: "type J = { q: readonly i32[] }\nconst js: J[] = [{ q: [1] }]\nconst jw = { q: [1], r: 1 }\nfunction jq(i: i32): i32 { return js[i].q[0] }", run: "js.push(jw)\nprint(jq(1))" })
+  out.push({ decl: "type K = { p: readonly " + el + "[] }\nconst ks: K[] = [{ p: [7] }]\nconst kw = { p: e }\nfunction kp(i: i32): " + el + " {\n  if ks[i].p.length == 0 { return 7 }\n  return ks[i].p[0]\n}", run: "ks.push(kw)\nprint(kp(1))\nprint(kp(0))" })
+  out.push({ decl: "const ls: (readonly " + el + "[])[] = [[7]]\nfunction lp(i: i32): " + el + " {\n  if ls[i].length == 0 { return 7 }\n  return ls[i][0]\n}", run: "ls.push(e)\nprint(lp(1))" })
+  out.push({ decl: "type B = { a: i32 }\nconst bs: B[] = [{ a: 1 }]\nfunction ba(i: i32): i32 { return bs[i].a }\nfunction bw(i: i32) { bs[i].a = i }", run: "bw(0)\nprint(ba(0))" })
+  out.push({ decl: "const b2 = { a: 2, z: " + ["1", "\"\"", "1.5", "[1]", "{ a: 1 }"][pick(5)] + " }", run: "bs.push(b2)\nprint(bs.length)" })
+  out.push({ decl: "const b3 = { " + ["a: 2, c: 1", "Z: 1, a: 2", "a: 2, b: \"\", c: 2"][pick(3)] + " }", run: "bs.push(b3)\nprint(bs[0].a)" })
+  out.push({ decl: "function low(x: i32): i32 { return x * " + ["2", "3", "f0(x)"][pick(3)] + " }\nfunction f0(x: i32): i32 { return x + " + ["1", "2"][pick(2)] + " }", run: "print(low(4))" })
+  out.push({ decl: "function top(x: i32): i32 {\n  let t = " + ["low(x)", "f0(x)", "low(f0(x))"][pick(3)] + "\n  while t > 9 { t -= f0(t) }\n  return t\n}", run: "print(top(4))" })
+  out.push({ decl: "function ev(n: i32): i32 { if n < 1 { return f0(n) }\n  return od(n - 1) }\nfunction od(n: i32): i32 { if n < 1 { return low(n) }\n  return ev(n - 1) }", run: ["print(ev(4))\nprint(od(4))", "print(od(4))\nprint(ev(4))", "print(od(3))"][pick(3)] })
+  out.push({ decl: "let acc = \"\"\nfunction add(s: string): i32 { acc = " + ["acc + s", "s + acc", "acc + s + \"x\"", "acc + \"x\" + s"][pick(4)] + "\n  return acc.length }", run: "for i in 0 until 3 { print(add(\"q\")) }" })
+  out.push({ decl: "const rec: { v: B, w: i32 }[] = [{ v: { a: 4 }, w: 3 }]\nfunction rv(i: i32): i32 { return rec[i].v.a + rec[i].w }\nfunction rs(i: i32) { rec[i].v = bs[0] }", run: "rs(0)\nprint(rv(0))" })
+  out.push({ decl: "const em = []\nfunction addem(i: i32) { em.push(" + ["i", "1.5", "\"q\"", "i + 1"][pick(4)] + ") }", run: "addem(1)\nprint(em.length)" })
+  return out
+}
+const CORE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+function fuzz() {
+let before: Run | null = null
+let ran = 0
+let okN = 0
+let refN = 0
+let bad = 0
+let madeN = 0
+let allN = 0
+const kinds: {[string]: i32} = Map()
+while ran < total {
+  forgetTexts()
+  before = null
+  let ps = pieces()
+  let on = CORE.map((_c) => pick(3) > 0)
+  let el = pick(4)
+  let old = ""
+  for step in 0 until 14 {
+    if ran >= total { break }
+    ran += 1
+    const w = pick(5)
+    if w == 0 { el = pick(4) } else if w < 3 {
+      const n = pieces()
+      const at = pick(ps.length)
+      ps[at] = n[at]
+    } else {
+      const at = pick(ps.length)
+      on[at] = !on[at]
+    }
+    const need = on.map((o) => o)
+    // what a piece names of another
+    if need[4] || need[5] || need[10] { need[3] = true }
+    if need[7] || need[8] { need[6] = true }
+    let d = ""
+    let r = ""
+    for p, i in ps { if need[i] { d = d + p.decl + "\n" } }
+    for p, i in ps { if need[i] { r = r + p.run + "\n" } }
+    const a = "export const e = " + ES[el] + "\n"
+    const s = sourcesOf([{ key: "a", src: a, uses: [] }, { key: "m", src: d + r, uses: [use("e", "a")] }])
+    if P.diags.length > 0 { print("PARSE " + P.diags[0].msg + "\n" + d + r)
+      break
+    }
+    const x = compileCore(s, before, true)
+    const y = compileCore(s, null, false)
+    const xw = x.wrong.map((q) => q.text).join("; ")
+    const yw = y.wrong.map((q) => q.text).join("; ")
+    if yw != "" { refN += 1
+      const k = yw.slice(0, 90)
+      kinds[k] = (kinds[k] ?? 0) + 1
+    }
+    if xw != yw || !(x.bytes == y.bytes) {
+      bad += 1
+      const what = "DIFF taken=[" + xw.slice(0, 60) + "] fresh=[" + yw.slice(0, 90) + "]"
+      if (kinds[what] ?? 0) < 1 { print("***" + what + "\n-- before\n" + old + "\n-- now\n" + a + d + r) }
+      kinds[what] = (kinds[what] ?? 0) + 1
+    } else if yw == "" { okN += 1
+      madeN += x.run.kept.made
+      allN += x.run.kept.bodies.length
+    }
+    old = a + d + r
+    before = x.run
+  }
+}
+for k, n in kinds { print("\{n} x " + k) }
+print("ran \{ran} ok \{okN} refused \{refN} bad \{bad} made \{madeN} of \{allN}")
+
+}
+fuzz()
+// What one process holds after many edits of one line.
+function grow() {
+  let before: Run | null = null
+forgetTexts()
+for i in 0 until 200 {
+  const s = sourcesOf([{ key: "m", src: "function low(x: i32): i32 { return x + \{i} }\nfunction top(x: i32): i32 { return low(x) * 2 }\nprint(top(1))", uses: [] }])
+  const x = compileCore(s, before, true)
+  before = x.run
+  if i % 50 == 49 { print("after \{i + 1}: texts \{x.run.kept.store.usTexts.length} bodies \{x.run.kept.bodies.length} kept \{x.run.kept.store.usKept.length} types \{x.run.ts.nodes.length}") }
+}
+}
+grow()

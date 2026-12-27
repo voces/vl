@@ -1,0 +1,100 @@
+// Starts that call the host, which calls exports back. Usage: FROM COUNT DIR
+import { programArgs } from "std:args"
+import { writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+let seed = 1
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return (seed >> 8) % n
+}
+type Var = { name: string, kind: i32 }
+type Fn = { name: string }
+let vars: Var[] = []
+let fns: string[] = []
+let above: Var[] = []
+function num(): string {
+  const nums = vars.concat(above)
+  if nums.length == 0 || pick(4) == 0 { return "\{pick(9) + 1}" }
+  const v = nums[pick(nums.length)]
+  return if v.kind == 1 { "\{v.name}.length" } else if v.kind == 2 { "\{v.name}.n" } else { v.name }
+}
+function value(): string {
+  const n = pick(6)
+  if n == 0 { return "\{num()} + \{num()}" }
+  if n == 1 && fns.length > 0 { return "\{fns[pick(fns.length)]}(\{num()})" }
+  if n == 2 { return "ask(\{num()})" }
+  return num()
+}
+function write(own: Var[]): string {
+  const can = own.filter((v) => v.kind != 3)
+  if can.length == 0 { return "tick(\{num()})\n" }
+  const v = can[pick(can.length)]
+  if v.kind == 1 { return "\{v.name}.push(\{num()})\n" }
+  if v.kind == 2 { return "\{v.name}.n = \{num()}\n" }
+  return "\{v.name} = \{num()} + 1\n"
+}
+const args = programArgs()
+const av: string[] = if args is string[] { args } else { [] }
+const from = parseI32(av[0]) ?? 0
+const count = parseI32(av[1]) ?? 0
+for k in from until from + count {
+  seed = k * 7919 + 77
+  const mods = 1 + pick(3)
+  above = []
+  let imports = ""
+  let gone: string[] = []
+  for m in 0 until mods {
+    const last = m == mods - 1
+    const c = ["a", "b", "c"][m]
+    let out = if m == 0 { "" } else { imports }
+    if last || pick(2) == 0 { out += "extern function tick(n: i32): void\nextern function ask(n: i32): i32\n" } else {
+      out += "function tick(n: i32) { }\nfunction ask(n: i32): i32 { return n * 5 }\n"
+    }
+    // What the module will declare is known to its functions, wherever they stand.
+    const all: Var[] = []
+    for i in 0 until 2 + pick(3) { all.push({ name: "\{c}v\{i}", kind: pick(4) }) }
+    vars = all
+    const names: string[] = []
+    const parts: string[] = []
+    const had = fns
+    fns = gone
+    for i in 0 until 1 + pick(3) {
+      const name = "\{c}f\{i}"
+      let body = ""
+      if pick(2) == 0 { body += "  \{write(all)}" }
+      if pick(3) == 0 { body += "  tick(n)\n" }
+      const e = value()
+      parts.push("\{if last && pick(3) > 0 || !last { "export " } else { "" }}function \{name}(n: i32): i32 {\n\{body}  return n + \{e}\n}\n")
+      names.push(name)
+      fns = fns.concat([name])
+    }
+    for v in all {
+      vars = if pick(5) == 0 { all } else { all.slice(0, all.indexOf(v)) }
+      const kw = if v.kind == 3 { "const" } else { "let" }
+      const ex = if last { "" } else { "export " }
+      const val = if v.kind == 1 { "[\{value()}]" } else if v.kind == 2 { "{ n: \{value()} }" } else { value() }
+      const line = "\{ex}\{kw} \{v.name}\{if v.kind == 1 { ": i32[]" } else if v.kind == 2 { ": { n: i32 }" } else { ": i32" }} = \{val}\n"
+      parts.push(line)
+      if pick(3) == 0 { parts.push("tick(\{num()})\n") }
+      if pick(5) == 0 { parts.push(write(all.slice(0, all.indexOf(v) + 1))) }
+      if pick(5) == 0 { parts.push("tick(\{names[pick(names.length)]}(1))\n") }
+    }
+    vars = all
+    if last { for v in all { parts.push("tick(\{if v.kind == 1 { "\{v.name}.length" } else if v.kind == 2 { "\{v.name}.n" } else { v.name }})\n") } }
+    // A function may stand anywhere.
+    for _i in 0 until pick(3) {
+      const x = pick(names.length)
+      const y = pick(parts.length)
+      const f = parts[x]
+      if y > x { for z in x until y { parts[z] = parts[z + 1] }
+        parts[y] = f
+        break }
+    }
+    out += parts.join("")
+    writeTextFile("\{av[2]}/\{k}/\{if last { "main" } else { c }}.vl", out)
+    imports += "import { \{all.filter((v) => true).map((v) => v.name).concat(names).join(", ")} } from \"./\{c}\"\n"
+    above = above.concat(all)
+    gone = gone.concat(names)
+  }
+  fns = []
+}

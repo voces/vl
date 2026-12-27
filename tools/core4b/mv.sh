@@ -1,0 +1,1 @@
+f=$1; r=$(VL_CORE=new timeout 20 vl run $f --compiler $VLC 2>&1); if echo "$r" | grep -q '^\[ERROR'; then echo "refused $f"; elif echo "$r" | grep -q '^MOVED'; then echo "MOVED $f"; else echo "ran $f"; fi

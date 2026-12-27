@@ -1,0 +1,483 @@
+// Types and syntax trees of the programs coretests writes, their text, and what fits where.
+import { some } from "std:array"
+import { join, split } from "std:str"
+
+// `k`: i, f, w (i64), g (f32), s, b, 0 (null), y (a small integer, `n`, only as a list element), e (set),
+// lit (`n` its text, `a[0]` its base), l, m (key, value), r (a declared
+// record, `n`), u, fn (parameters, then the result), v (a type variable). `ro`: a `readonly` list or map.
+export type Ty = { k: string, n: string, a: Ty[], ro: boolean }
+export type Rec = { n: string, fs: string[], ts: Ty[] }
+
+function prim(k: string): Ty { return { k, n: "", a: [], ro: false } }
+export const I = prim("i")
+export const F = prim("f")
+export const S = prim("s")
+export const W = prim("w")
+export const G = prim("g")
+export function smallT(n: string): Ty { return { k: "y", n, a: [], ro: false } }
+export function setT(e: Ty): Ty { return { k: "e", n: "", a: [e], ro: false } }
+// The type a list element reads at (T1.3).
+export function elT(t: Ty): Ty { return if t.k == "y" { I } else { t } }
+export const B = prim("b")
+export const NUL = prim("0")
+export function litT(text: string): Ty {
+  return {
+    k: "lit",
+    n: text,
+    a: [if text[0] == '"' { S } else { I }],
+    ro: false,
+  }
+}
+export function listT(e: Ty): Ty { return { k: "l", n: "", a: [e], ro: false } }
+export function mapT(k: Ty, v: Ty): Ty {
+  return { k: "m", n: "", a: [k, v], ro: false }
+}
+export function roT(t: Ty): Ty { return { k: t.k, n: t.n, a: t.a, ro: true } }
+export function rwT(t: Ty): Ty { return { k: t.k, n: t.n, a: t.a, ro: false } }
+export function refT(n: string): Ty { return { k: "r", n, a: [], ro: false } }
+export function varT(n: string): Ty { return { k: "v", n, a: [], ro: false } }
+export function fnT(ps: Ty[], r: Ty): Ty {
+  return { k: "fn", n: "", a: [...ps, r], ro: false }
+}
+export function resT(t: Ty): Ty { return t.a[t.a.length - 1] }
+export function members(t: Ty): Ty[] {
+  return if t.k == "u" { t.a } else { [t] }
+}
+
+// The program's records, and the fields nothing in it writes.
+let recs: Map<string, Rec> = Map()
+let frozen: Map<string, boolean> = Map()
+export function resetRecs() {
+  recs = Map()
+  frozen = Map()
+}
+export function addRec(r: Rec) { recs[r.n] = r }
+export function freeze(r: string, f: string) { frozen[r + "." + f] = true }
+export function isFrozen(r: string, f: string): boolean {
+  return frozen[r + "." + f] ?? false
+}
+const NOREC: Rec = { n: "", fs: [], ts: [] }
+export function recOf(t: Ty): Rec { return recs[t.n] ?? NOREC }
+export function fieldT(t: Ty, f: string): Ty | null {
+  const r = recOf(t)
+  for g, i in r.fs {
+    if g == f { return r.ts[i] }
+  }
+  return null
+}
+
+function rank(t: Ty): string { return if t.k == "0" { "zz" } else { tyStr(t) } }
+// The union of `ts`, flat, each member once, a literal beside its base dropped, `null` last.
+export function unionT(ts: Ty[]): Ty {
+  const all: Ty[] = []
+  for t in ts {
+    for m in members(t) { all.push(m) }
+  }
+  const out: Ty[] = []
+  for m in all {
+    if m.k == "lit" && all.some((x) => same(x, m.a[0])) { continue }
+    const r = rank(m)
+    let at = 0
+    while at < out.length && rank(out[at]) < r { at = at + 1 }
+    if at < out.length && rank(out[at]) == r { continue }
+    out.push(m)
+    let j = out.length - 1
+    while j > at {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[at] = m
+  }
+  return if out.length == 1 { out[0] } else { { k: "u", n: "", a: out, ro: false } }
+}
+
+export function tyStr(t: Ty): string {
+  if t.k == "i" { return "i32" }
+  if t.k == "f" { return "f64" }
+  if t.k == "w" { return "i64" }
+  if t.k == "g" { return "f32" }
+  if t.k == "y" { return t.n }
+  if t.k == "e" { return "Set<" + tyStr(t.a[0]) + ">" }
+  if t.k == "s" { return "string" }
+  if t.k == "b" { return "boolean" }
+  if t.k == "0" { return "null" }
+  if t.k == "v" || t.k == "r" || t.k == "lit" { return t.n }
+  const w = if t.ro { "readonly " } else { "" }
+  if t.k == "l" { return w + inner(t.a[0]) + "[]" }
+  if t.k == "m" {
+    return w + "Map<" + tyStr(t.a[0]) + ", " + tyStr(t.a[1]) + ">"
+  }
+  if t.k == "u" { return join(t.a.map((x) => inner(x)), " | ") }
+  const ps: string[] = []
+  for p, i in t.a {
+    if i < t.a.length - 1 { ps.push("p\{i}: " + tyStr(p)) }
+  }
+  return "("
+    + join(ps, ", ")
+    + ") => "
+    + (if t.a.length == 0 { "void" } else { inner(resT(t)) })
+}
+function inner(t: Ty): string {
+  return if t.k == "fn" || t.k == "u" || t.ro { "(" + tyStr(t) + ")" } else { tyStr(t) }
+}
+export function same(a: Ty, b: Ty): boolean {
+  return a.k == b.k && tyStr(a) == tyStr(b)
+}
+
+export function holds(t: Ty, k: string): boolean { return holdsIn(t, k, []) }
+function holdsIn(t: Ty, k: string, seen: string[]): boolean {
+  if t.k == k { return true }
+  if t.k == "r" {
+    for s in seen {
+      if s == t.n { return false }
+    }
+    seen.push(t.n)
+    for x in recOf(t).ts {
+      if holdsIn(x, k, seen) { return true }
+    }
+    return false
+  }
+  for x in t.a {
+    if holdsIn(x, k, seen) { return true }
+  }
+  return false
+}
+
+// Whether an existing value of type `a` may go to a place of type `b`. `near`: the place is a name or
+// a parameter, where a list of wider records and a literal field read at its base may stand too.
+export function goes(a: Ty, b: Ty, near: boolean): boolean {
+  if same(a, b) { return true }
+  if a.k == "u" {
+    for m in a.a {
+      if !goes(m, b, false) { return false }
+    }
+    return true
+  }
+  if b.k == "u" {
+    for m in b.a {
+      if goes(a, m, false) { return true }
+    }
+    return false
+  }
+  if a.k == "lit" { return same(a.a[0], b) }
+  if a.k == "r" && b.k == "r" { return recGoes(a, b, near) }
+  if a.k == "l" && b.k == "l" {
+    if b.ro { return same(a.a[0], b.a[0]) || inPlace(a.a[0], b.a[0]) }
+    return !a.ro
+      && near
+      && a.a[0].k == "r"
+      && b.a[0].k == "r"
+      && recGoes(a.a[0], b.a[0], false)
+  }
+  if a.k == "m" && b.k == "m" && same(a.a[0], b.a[0]) {
+    return b.ro && (same(a.a[1], b.a[1]) || inPlace(a.a[1], b.a[1]))
+  }
+  return false
+}
+function recGoes(a: Ty, b: Ty, near: boolean): boolean {
+  const y = recOf(b)
+  for f, i in y.fs {
+    const t = fieldT(a, f)
+    if t == null { return false }
+    if same(t, y.ts[i]) { continue }
+    if !(near && t.k == "lit" && same(t.a[0], y.ts[i]) && isFrozen(b.n, f)) {
+      return false
+    }
+  }
+  return true
+}
+// Whether each `a` of a list or map reads as a `b` where it is stored (T6.2).
+function inPlace(a: Ty, b: Ty): boolean {
+  if a.k == "r" && b.k == "r" { return recGoes(a, b, false) }
+  return b.k == "u"
+    && b.a.length == 2
+    && b.a[1].k == "0"
+    && same(a, b.a[0])
+    && (a.k == "s" || a.k == "r" || a.k == "l" || a.k == "m")
+}
+
+// How the values a place of type `a` holds fit `b`: 2 all, 1 some, 0 none.
+export function meets(a: Ty, b: Ty): i32 { return meetsIn(a, b, 0) }
+function meetsIn(a: Ty, b: Ty, d: i32): i32 {
+  if same(a, b) || d > 6 { return 2 }
+  if a.k == "u" {
+    let all = true
+    let any = false
+    for m in a.a {
+      const r = meetsIn(m, b, d)
+      if r < 2 { all = false }
+      if r > 0 { any = true }
+    }
+    return if all { 2 } else if any { 1 } else { 0 }
+  }
+  if b.k == "u" {
+    let best = 0
+    for m in b.a {
+      const r = meetsIn(a, m, d)
+      if r > best { best = r }
+    }
+    return best
+  }
+  if a.k == "lit" { return if same(a.a[0], b) { 2 } else { 0 } }
+  if b.k == "lit" { return if same(b.a[0], a) { 1 } else { 0 } }
+  if a.k != b.k { return 0 }
+  if a.k == "l" { return meetsIn(a.a[0], b.a[0], d + 1) }
+  if a.k == "m" {
+    return if !same(a.a[0], b.a[0]) { 0 } else { meetsIn(a.a[1], b.a[1], d + 1) }
+  }
+  if a.k == "fn" {
+    // T8.3: a function fits a type whose parameters it takes and whose result holds its own.
+    if a.a.length != b.a.length { return 0 }
+    let low = 2
+    for t, i in a.a {
+      const r = if i == a.a.length - 1 { meetsIn(t, b.a[i], d + 1) } else { meetsIn(b.a[i], t, d + 1) }
+      if r < low { low = r }
+    }
+    return low
+  }
+  if a.k != "r" { return 0 }
+  let low = 2
+  const y = recOf(b)
+  for f, i in y.fs {
+    const t = fieldT(a, f)
+    // The record itself may carry a field its type leaves out.
+    const r = if t == null { 1 } else { meetsIn(t, y.ts[i], d + 1) }
+    if r < low { low = r }
+  }
+  return low
+}
+
+// An expression or a statement. `a` holds expressions and `b` blocks. `s` is its name, operator or
+// text, `ps` and `pt` its names and types, `r` a function's result, `ann` whether types are written.
+export type Node = {
+  k: string,
+  ty: Ty,
+  s: string,
+  a: Node[],
+  b: Node[][],
+  ps: string[],
+  pt: Ty[],
+  r: Ty,
+  ann: boolean,
+}
+export function node(k: string, ty: Ty, s: string, a: Node[]): Node {
+  return { k, ty, s, a, b: [], ps: [], pt: [], r: NUL, ann: false }
+}
+export function id(name: string, ty: Ty): Node {
+  return node("id", ty, name, [])
+}
+export function str(s: string): Node {
+  return node("lit", S, "\"" + s + "\"", [])
+}
+export function int(n: i32): Node { return node("lit", I, "\{n}", []) }
+export function blk(k: string, a: Node[], b: Node[][]): Node {
+  const n = node(k, NUL, "", a)
+  n.b = b
+  return n
+}
+export function copy(n: Node): Node {
+  return {
+    k: n.k,
+    ty: n.ty,
+    s: n.s,
+    a: n.a.map((x) => copy(x)),
+    b: n.b.map((x) => copyAll(x)),
+    ps: n.ps,
+    pt: n.pt,
+    r: n.r,
+    ann: n.ann,
+  }
+}
+export function copyAll(b: Node[]): Node[] { return b.map((x) => copy(x)) }
+export function count(b: Node[]): i32 {
+  let n = 0
+  for s in b {
+    n = n + 1 + count(s.a)
+    for x in s.b { n = n + count(x) }
+  }
+  return n
+}
+
+// Which planted mistake is written out, by its number; -1 for none.
+let planted = -1
+export function plantSet(n: i32) { planted = n }
+
+function params(n: Node): string {
+  const out: string[] = []
+  for p, i in n.ps {
+    out.push(if n.ann { p + ": " + tyStr(n.pt[i]) } else { p })
+  }
+  return "(" + join(out, ", ") + ")"
+}
+function exs(a: Node[], ind: string): string {
+  return join(a.map((x) => ex(x, ind)), ", ")
+}
+function at(n: Node, ind: string): string {
+  const t = ex(n, ind)
+  return if n.k == "lam" || n.k == "ife" || n.k == "rec" || n.k == "match" { "(" + t + ")" } else { t }
+}
+export function ex(n: Node, ind: string): string {
+  const k = n.k
+  if k == "lit" || k == "id" || k == "null" { return n.s }
+  if k == "bin" {
+    return "(" + ex(n.a[0], ind) + " " + n.s + " " + ex(n.a[1], ind) + ")"
+  }
+  if k == "not" { return "!" + at(n.a[0], ind) }
+  if k == "list" { return "[" + exs(n.a, ind) + "]" }
+  if k == "spread" { return "..." + at(n.a[0], ind) }
+  if k == "map" {
+    return if n.ann { "Map<" + tyStr(n.ty.a[0]) + ", " + tyStr(n.ty.a[1]) + ">()" } else { "Map()" }
+  }
+  if k == "newset" { return if n.ann { tyStr(n.ty) + "()" } else { "Set()" } }
+  if k == "as" { return "(" + ex(n.a[0], ind) + " as " + tyStr(n.ty) + ")" }
+  if k == "rec" {
+    const out: string[] = []
+    for f, i in n.ps { out.push(f + ": " + ex(n.a[i], ind)) }
+    return "{ " + join(out, ", ") + " }"
+  }
+  if k == "fld" {
+    return at(n.a[0], ind) + (if n.ann { "?." } else { "." }) + n.s
+  }
+  if k == "len" { return at(n.a[0], ind) + ".length" }
+  if k == "ix" || k == "get" {
+    return at(n.a[0], ind) + "[" + ex(n.a[1], ind) + "]"
+  }
+  if k == "or" { return "(" + ex(n.a[0], ind) + " ?? " + ex(n.a[1], ind) + ")" }
+  if k == "is" {
+    return "("
+      + at(n.a[0], ind)
+      + (if n.ann { " !is " } else { " is " })
+      + tyStr(n.pt[0])
+      + ")"
+  }
+  if k == "fmt" { return "\"\\{" + ex(n.a[0], ind) + "}\"" }
+  if k == "meth" {
+    return at(n.a[0], ind)
+      + "."
+      + n.s
+      + "("
+      + exs(n.a.slice(1, n.a.length), ind)
+      + ")"
+  }
+  if k == "call" {
+    return at(n.a[0], ind) + "(" + exs(n.a.slice(1, n.a.length), ind) + ")"
+  }
+  if k == "ife" {
+    return "if "
+      + ex(n.a[0], ind)
+      + " "
+      + block(n.b[0], ind)
+      + " else "
+      + block(n.b[1], ind)
+  }
+  if k == "match" {
+    const out: string[] = []
+    for b, i in n.b {
+      out.push(
+        ind
+          + "  "
+          + (if n.pt[i].k == "v" { "_" } else { tyStr(n.pt[i]) })
+          + " => "
+          + arm(b, ind + "  ")
+          + "\n",
+      )
+    }
+    return "match " + ex(n.a[0], ind) + " {\n" + join(out, "") + ind + "}"
+  }
+  const b = n.b[0]
+  const res = if n.ann && n.r.k != "0" && n.r.k != "fn" { ": " + tyStr(n.r) } else { "" }
+  if b.length == 1 && b[0].k == "ret" && b[0].a.length == 1 {
+    const e = b[0].a[0]
+    const text = ex(e, ind)
+    return params(n)
+      + res
+      + " => "
+      + (if e.k == "rec" || e.k == "lam" { "(" + text + ")" } else { text })
+  }
+  return params(n) + res + " => " + block(b, ind)
+}
+function arm(b: Node[], ind: string): string {
+  if b.length == 1 && b[0].k == "val" && b[0].a[0].k != "rec" {
+    return ex(b[0].a[0], ind)
+  }
+  return block(b, ind)
+}
+function block(b: Node[], ind: string): string {
+  if b.length == 1 && b[0].k == "val" {
+    return "{ " + ex(b[0].a[0], ind) + " }"
+  }
+  const t = stmts(b, ind + "  ")
+  return if t == "" { "{}" } else { "{\n" + t + ind + "}" }
+}
+// The statements whose every line gets the mark of a line that may be blamed.
+let marked: Node[] = []
+export function markSet(ns: Node[]) { marked = ns }
+export function stmts(b: Node[], ind: string): string {
+  const out: string[] = []
+  for s in b {
+    if s.k == "plant" && s.s != "\{planted}" { continue }
+    const text = stmt(s, ind)
+    out.push(ind + (if marked.some((m) => m === s) { join(split(text, "\n"), " //!\n") + " //!" } else { text }) + "\n")
+  }
+  return join(out, "")
+}
+export function stmt(n: Node, ind: string): string {
+  const k = n.k
+  if k == "raw" { return join(split(n.s, "\n"), "\n" + ind) }
+  if k == "plant" {
+    return join(
+      split(
+        if split(n.ps[1], "//!").length > 1 { n.ps[1] } else { n.ps[1] + " //!" },
+        "\n",
+      ),
+      "\n" + ind,
+    )
+  }
+  if k == "type" { return "type " + n.s + " = " + n.ps[0] }
+  if k == "const" || k == "let" {
+    const head = k + " " + n.s + (if n.ann { ": " + tyStr(n.ty) } else { "" })
+    return if n.a.length == 0 { head } else { head + " = " + ex(n.a[0], ind) }
+  }
+  if k == "set" { return ex(n.a[0], ind) + " = " + ex(n.a[1], ind) }
+  if k == "push" { return at(n.a[0], ind) + ".push(" + ex(n.a[1], ind) + ")" }
+  if k == "do" || k == "val" { return ex(n.a[0], ind) }
+  if k == "print" { return "print(" + ex(n.a[0], ind) + ")" }
+  if k == "ret" {
+    return if n.a.length == 0 { "return" } else { "return " + ex(n.a[0], ind) }
+  }
+  if k == "break" || k == "continue" { return k }
+  if k == "if" {
+    const tail = if n.b.length < 2 { "" } else if n.b[1].length == 1 && n.b[1][0].k == "if" { " else " + stmt(n.b[1][0], ind) } else { " else " + block(n.b[1], ind) }
+    return "if " + ex(n.a[0], ind) + " " + block(n.b[0], ind) + tail
+  }
+  if k == "range" {
+    return "for "
+      + n.s
+      + " in "
+      + ex(n.a[0], ind)
+      + " until "
+      + ex(n.a[1], ind)
+      + " "
+      + block(n.b[0], ind)
+  }
+  if k == "for" {
+    return "for "
+      + join(n.ps, ", ")
+      + " in "
+      + ex(n.a[0], ind)
+      + " "
+      + block(n.b[0], ind)
+  }
+  if k == "while" {
+    return "while " + ex(n.a[0], ind) + " " + block(n.b[0], ind)
+  }
+  if k == "match" { return ex(n, ind) }
+  const res = if n.ann && n.r.k != "0" { ": " + tyStr(n.r) } else { "" }
+  return "function "
+    + n.s
+    + (if n.ann && n.ty.k == "v" { "<" + n.ty.n + ">" } else { "" })
+    + params(n)
+    + res
+    + " "
+    + block(n.b[0], ind)
+}

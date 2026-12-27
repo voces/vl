@@ -1,0 +1,128 @@
+// `vl run gen.vl -- <seed> <dir>`: a program of modules t, a, b, c and main that fill and write each
+// other's records, lists and maps, and the same as one module, <dir>/flat.vl.
+import { programArgs } from "std:args"
+import { join, padStart } from "std:str"
+import { writeTextFile } from "std:fs"
+const args = programArgs()
+const list: string[] = if args is string[] { args } else { [] }
+const st = { s: 7 }
+for c in list[0] { st.s = st.s * 31 + (c as i32) }
+function r(n: i32): i32 {
+  st.s = (st.s * 1103515245 + 12345) & 2147483647
+  return (st.s >>> 8) % n
+}
+function pick(xs: string[]): string { return xs[r(xs.length)] }
+const breaking = r(4) == 0
+const T = [
+  "export type Q = { n: i32 }",
+  "export type P = { q: Q, k: f64 }",
+  "export type L = { ps: P[], s: string }",
+  "export const ps: P[] = [{ q: { n: 1 }, k: 0.5 }]",
+  "export const qs: Q[] = [{ n: 2 }]",
+  "export const mp: Map<string, P> = Map()",
+  "export const box: { p: P, l: L } = { p: ps[0], l: { ps: [ps[0]], s: \"s\" } }",
+  "export const ls: P[][] = [ps, []]",
+  "export function same<T>(x: T): T { return x }",
+  "export function bump(v) { v.n = v.n + 1\n  return v }",
+  "export function first<T>(xs: T[], d: T): T { return if xs.length > 0 { xs[0] } else { d } }",
+  "export function addAll(to, from) { for x in from { to.push(x) } }",
+]
+const names = ["Q", "P", "L", "ps", "qs", "mp", "box", "ls", "same", "bump", "first", "addAll"]
+type Mod = { name: string, wq: string[], wp: string[], fs: string[], lines: string[] }
+const mods: Mod[] = []
+let fresh = 0
+function num(): string { return "\{r(50) - 10}" }
+function qExpr(m: Mod, wide: boolean): string {
+  const near = ["ps[0].q", "ps[ps.length - 1].q", "qs[qs.length - 1]", "box.p.q", "same(qs[0])", "first(qs, ps[0].q)", "box.l.ps[0].q"]
+  const k = r(10)
+  if k < 4 { return pick(near) }
+  if k < 7 && m.wq.length > 0 && wide { return pick(m.wq) }
+  if k < 8 && m.wp.length > 0 && wide { return pick(m.wp) + ".q" }
+  return "{ n: \{num()} }"
+}
+function pExpr(m: Mod): string {
+  const k = r(10)
+  if k < 4 { return pick(["ps[0]", "ps[ps.length - 1]", "box.p", "same(ps[0])", "first(ps, box.p)", "ls[0][0]", "box.l.ps[0]"]) }
+  if k < 8 && m.wp.length > 0 { return pick(m.wp) }
+  return "{ q: \{qExpr(m, false)}, k: \{r(9)}.5 }"
+}
+function wideDecl(m: Mod, i: i32): string {
+  const x = "x\{r(3)}: \{pick(["1", "\"w\"", "2.5", "true", "[1, 2]"])}"
+  if r(2) == 0 {
+    const n = "wq\{m.name}\{i}"
+    m.wq.push(n)
+    return "export const \{n} = { \{if r(2) == 0 { x + ", n: " + num() } else { "n: " + num() + ", " + x }} }"
+  }
+  const n = "wp\{m.name}\{i}"
+  const q = if m.wq.length > 0 && r(2) == 0 { pick(m.wq) } else if r(2) == 0 { "{ n: \{num()}, z: \"z\" }" } else { "{ n: \{num()} }" }
+  // Only a record whose \`q\` is wide breaks at a write to it.
+  if breaking || r(3) == 0 && !writesQ {
+    m.wp.push(n)
+    return "export const \{n} = { \{x}, q: \{q}, k: \{r(9)}.25 }"
+  }
+  m.wp.push(n)
+  return "export const \{n} = { q: qs[0], k: \{r(9)}.25, \{x} }"
+}
+const writesQ = r(2) == 0
+function op(m: Mod): string {
+  const k = r(17)
+  if k == 0 { return "ps.push(\{pExpr(m)})" }
+  if k == 1 { return "qs.push(\{qExpr(m, true)})" }
+  if k == 2 { return "mp[\"\{pick(["a", "b", "c"])}\"] = \{pExpr(m)}" }
+  if k == 3 { return "box.p = \{pExpr(m)}" }
+  if k == 4 && (writesQ || breaking) { return "\{pick(["ps[0]", "box.p", "ps[ps.length - 1]", "ls[0][0]"])}.q = \{qExpr(m, breaking)}" }
+  if k == 5 { return "\{pick(["ps[0].q", "qs[0]", "box.p.q", "ps[ps.length - 1].q", "bump(qs[0])"])}.n \{pick(["=", "+=", "-="])} \{num()}" }
+  if k == 6 { return "\{pick(["ps[0]", "box.p", "ls[0][0]"])}.k = \{r(9)}.75" }
+  if k == 7 { return "print(\{qExpr(m, true)}.n)" }
+  if k == 8 { return "for p in ps { print(p.k + p.q.n) }" }
+  if k == 9 { return "for _k, p in mp { print(p.q.n) }" }
+  if k == 10 { return "print(bump(\{pick(["qs[0]", "ps[0].q", "box.p.q"].concat(m.wq))}).n)" }
+  if k == 11 { return "addAll(ps, \{pick(["[\{pExpr(m)}]", "box.l.ps"])})" }
+  if k == 12 { return "ls.push([\{pExpr(m)}, \{pExpr(m)}])" }
+  if k == 13 { return "box.l = { ps: [\{pExpr(m)}], s: \"\{num()}\" }" }
+  if k == 14 { return "if ps[0].k > \{r(6)}.0 { qs[0] = \{qExpr(m, true)} } else { ps[0] = \{pExpr(m)} }" }
+  if k == 15 { return "for l in ls { if l.length > 0 { print(l[0].q.n) } }" }
+  fresh += 1
+  return "const v\{fresh} = \{pick(["same(\{pExpr(m)})", "first(ps, \{pExpr(m)})", "[\{pExpr(m)}, \{pExpr(m)}][1]"])}\n  print(v\{fresh}.q.n)"
+}
+const flat: string[] = T.map((l) => l.slice(7, l.length))
+for name in ["a", "b", "c", "main"] {
+  const m: Mod = { name, wq: [], wp: [], fs: [], lines: [] }
+  const from: string[] = []
+  for o in mods {
+    if name == "main" || r(2) == 0 {
+      const all = o.wq.concat(o.wp).concat(o.fs)
+      if all.length == 0 { continue }
+      from.push("import { \{all.join(", ")} } from \"./\{o.name}\"")
+      m.wq.push(...o.wq)
+      m.wp.push(...o.wp)
+      m.fs.push(...o.fs)
+    }
+  }
+  const got = { wq: m.wq.slice(0, m.wq.length), wp: m.wp.slice(0, m.wp.length), fs: m.fs.slice(0, m.fs.length) }
+  const body: string[] = []
+  for i in 0 until r(4) { body.push(wideDecl(m, i)) }
+  for i in 0 until 1 + r(3) {
+    const f = "f\{name}\{i}"
+    body.push("export function \{f}() {")
+    for _j in 0 until 1 + r(4) { body.push("  " + op(m)) }
+    if m.fs.length > 0 && r(3) == 0 { body.push("  \{pick(m.fs)}()") }
+    body.push("}")
+    m.fs.push(f)
+  }
+  if name == "main" {
+    for f in m.fs { if r(4) > 0 { body.push("\{f}()") } }
+    for _i in 0 until 3 { body.push(op(m)) }
+    body.push("for p in ps { print(p.k + p.q.n) }")
+    body.push("for q in qs { print(q.n) }")
+  }
+  writeTextFile("\{list[1]}/\{name}.vl", "import { \{names.join(", ")} } from \"./t\"\n\{from.join("\n")}\n\{body.join("\n")}\n")
+  for l in body { flat.push(if l.length > 7 && l.slice(0, 7) == "export " { l.slice(7, l.length) } else { l }) }
+  // What a module imported is not its own to pass on.
+  m.wq = m.wq.slice(got.wq.length, m.wq.length)
+  m.wp = m.wp.slice(got.wp.length, m.wp.length)
+  m.fs = m.fs.slice(got.fs.length, m.fs.length)
+  mods.push(m)
+}
+writeTextFile("\{list[1]}/t.vl", T.join("\n") + "\n")
+writeTextFile("\{list[1]}/flat.vl", flat.join("\n") + "\n")

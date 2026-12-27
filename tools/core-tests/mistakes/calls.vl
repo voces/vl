@@ -1,0 +1,186 @@
+// Programs whose functions have un-annotated parameters and are called at several types, some of them wrong,
+// with the errors chapter-6-errors.md, part 2, asks for: a mistake every walk of the body has is reported once
+// in the body, any other at the argument that caused it, once for each call and argument.
+//     vl run calls.vl -- --out DIR [--count 400] [--seed 1]
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, ensureDir, writeTextFile } from "std:fs"
+import { exit } from "std:process"
+import { join } from "std:str"
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args {
+    if a == "--" + name && i + 1 < args.length { return args[i + 1] }
+  }
+  return dflt
+}
+let state: i64 = 1
+function below(n: i32): i32 {
+  state = (state * 48271) % 2147483647
+  return ((state / 7) % (n as i64)) as! i32
+}
+
+// What a statement asks of the value `$`: `fits` are the types it is right for, `word` what a report names.
+type Need = { text: string, fits: string, word: string }
+const NEEDS: Need[] = [
+  { text: "print($.length)", fits: "sl", word: "length" },
+  { text: "print($.a)", fits: "r", word: "'a'|`a`|.a" },
+  { text: "print($ * 2)", fits: "if", word: "*" },
+  { text: "print($ - 1)", fits: "if", word: "'-'|`-`" },
+  { text: "print(!$)", fits: "b", word: "!|boolean" },
+  { text: "$.push(1)", fits: "l", word: "push" },
+  { text: "print($ < 3)", fits: "if", word: "<|compare" },
+  { text: "takesText($)", fits: "s", word: "string" },
+  { text: "takesList($)", fits: "l", word: "i32[]" },
+  { text: "print([1, 2].map((q) => q * $).length)", fits: "if", word: "*" },
+  { text: "for q in $ { print(q) }", fits: "sl", word: "list|for" },
+  { text: "if $ { print(1) }", fits: "b", word: "boolean" },
+]
+// Mistakes no argument has a part in.
+const OWN = [
+  { text: "print(\"a\".foo)", word: "foo" },
+  { text: "print(\"a\" - 1)", word: "'-'|`-`" },
+  { text: "takesText(5)", word: "string" },
+  { text: "print(nowhere)", word: "nowhere" },
+]
+type Val = { k: string, text: string }
+const VALS: Val[] = [
+  { k: "i", text: "1" }, { k: "f", text: "1.5" }, { k: "s", text: "\"s\"" }, { k: "b", text: "true" },
+  { k: "l", text: "aList" }, { k: "r", text: "aRec" }, { k: "s", text: "aText" }, { k: "i", text: "aNum" },
+]
+const HEAD = [
+  "type P = { a: i32, b: string }",
+  "function takesText(_s: string) {}",
+  "function takesList(_l: i32[]) {}",
+]
+const NAMES = [
+  "const aList: i32[] = [1]",
+  "const aRec: P = { a: 1, b: \"b\" }",
+  "const aText: string = \"t\"",
+  "const aNum: i32 = 7",
+]
+
+// Function `i`: what it asks of each parameter, itself or through what it calls, and its own mistakes' lines.
+type Fn = { name: string, ps: Need[][], text: string[], pair: boolean, own: { at: i32, col: i32, word: string }[] }
+const THEMES = ["right", "one-wrong", "all-wrong", "own", "own-and-call", "relay", "two-in-body", "two-arguments", "pair", "never-called", "ruled-out"]
+
+function has(n: Need, v: Val): boolean { return n.fits.includes(v.k) }
+function fit(ns: Need[], v: Val): boolean { return !ns.some((n) => !has(n, v)) }
+const dir = opt("out", "/tmp/calls")
+if ensureDir(dir) is IoError { exit(2) }
+const seed = parseI32(opt("seed", "1")) ?? 1
+state = (seed as i64) * 104729 + 5
+for _ in 0 until 5 { below(3) }
+const count = parseI32(opt("count", "400")) ?? 400
+const rows: string[] = []
+
+function needsFor(k: i32): Need[] {
+  // Needs that some one value meets, so that a right call exists.
+  while true {
+    const out: Need[] = []
+    for _ in 0 until k {
+      const n = NEEDS[below(NEEDS.length)]
+      if !out.some((o) => o.text == n.text) { out.push(n) }
+    }
+    if out.length == k && VALS.some((v) => fit(out, v)) { return out }
+  }
+}
+function pick(ns: Need[], right: boolean): Val {
+  while true {
+    const v = VALS[below(VALS.length)]
+    if fit(ns, v) == right { return v }
+  }
+}
+for i in 0 until count {
+  const theme = THEMES[i % THEMES.length]
+  const mods = below(3) == 0
+  const lib: string[] = []
+  const main: string[] = []
+  const marks: string[] = []
+  const name = "c\{seed}_\{i}"
+  const libFile = if mods { name + "lib.vl" } else { "" }
+  const np = if theme == "two-arguments" || theme == "pair" { 2 } else { 1 + below(2) }
+  const ps: string[] = []
+  const needs: Need[][] = []
+  for k in 0 until np {
+    ps.push("p\{k}")
+    needs.push(needsFor(if theme == "two-in-body" { 2 } else { 1 }))
+  }
+  const ex = if mods { "export " } else { "" }
+  if mods { lib.push("export " + HEAD[0]) } else { lib.push(HEAD[0]) }
+  lib.push(HEAD[1])
+  lib.push(HEAD[2])
+  const wantOwn = theme == "own" || theme == "own-and-call" || (theme == "never-called" && below(2) == 0)
+  lib.push("\{ex}function f(\{join(ps, ", ")}) {")
+  const o = OWN[below(OWN.length)]
+  if theme == "pair" { lib.push("  print(p0 * p1)") }
+  else if theme == "ruled-out" { lib.push("  if p0 is string { print(p0.length) } else { print(p0 * 2) }") }
+  for ns, k in needs {
+    if theme == "pair" || (theme == "ruled-out" && k == 0) { continue }
+    for n in ns { lib.push("  " + n.text.replaceAll("$", "p\{k}")) }
+  }
+  if wantOwn {
+    lib.push("  " + o.text)
+    marks.push("\{libFile}:\{lib.length}-\{lib.length}:3-40:\{o.word}")
+  }
+  lib.push("}")
+  let callee = "f"
+  if theme == "relay" {
+    // One or two functions that only hand on, the arguments the other way round.
+    for h in 0 to below(2) {
+      const back = [...ps]
+      if back.length == 2 && h == 0 {
+        back[0] = "p1"
+        back[1] = "p0"
+        const t = needs[0]
+        needs[0] = needs[1]
+        needs[1] = t
+      }
+      lib.push("\{ex}function g\{h}(\{join(ps, ", ")}) { \{callee}(\{join(back, ", ")}) }")
+      callee = "g\{h}"
+    }
+  }
+  if mods { main.push("import { P, \{callee} } from \"./\{name}lib\"") } else { for l in lib { main.push(l) } }
+  for l in NAMES { main.push(l) }
+  const calls = if theme == "never-called" { 0 } else { 2 + below(4) }
+  const wrongAt = below(calls + 1)
+  for c in 0 until calls {
+    const bad = theme == "all-wrong" || theme == "two-in-body" && c % 2 == 0 || theme == "two-arguments" || theme == "relay" && c != wrongAt || theme == "one-wrong" && c == (if wrongAt == calls { 0 } else { wrongAt }) || theme == "own-and-call" && c == 0
+    let col = callee.length + 2
+    const texts: string[] = []
+    const line = main.length + 1
+    if theme == "pair" {
+      const a = pick([NEEDS[2]], true)
+      const b = pick([NEEDS[2]], c % 2 == 0)
+      texts.push(a.text)
+      texts.push(b.text)
+      // Both share the blame of an operator: the argument that fits no `*`, or the call.
+      if c % 2 != 0 { marks.push(":\{line}-\{line}:1-\{col + a.text.length + 1 + b.text.length}:*") }
+    } else if theme == "ruled-out" {
+      const v = VALS[if c % 2 == 0 { 2 } else { 0 }]
+      texts.push(v.text)
+      for k in 1 until np { texts.push(pick(needs[k], true).text) }
+    } else {
+      const which = below(np)
+      for ns, k in needs {
+        const w = bad && (theme == "two-arguments" || k == which)
+        const v = pick(ns, !w)
+        texts.push(v.text)
+        if w {
+          const words = ns.filter((n) => !has(n, v)).map((n) => n.word)
+          marks.push(":\{line}-\{line}:\{col}-\{col + v.text.length - 1}:\{join(words, "|")}")
+        }
+        col = col + v.text.length + 2
+      }
+    }
+    main.push("\{callee}(\{join(texts, ", ")})")
+  }
+  if mods && writeTextFile("\{dir}/\{name}lib.vl", join(lib, "\n") + "\n") is IoError { exit(2) }
+  if writeTextFile("\{dir}/\{name}.vl", join(main, "\n") + "\n") is IoError { exit(2) }
+  rows.push("\{dir}/\{name}.vl\t\{theme}\t\{join(marks, ";;")}")
+}
+if writeTextFile(dir + "/manifest.tsv", join(rows, "\n") + "\n") is IoError { exit(2) }
+print("\{count} programs")

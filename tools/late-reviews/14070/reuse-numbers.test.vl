@@ -1,0 +1,74 @@
+import { expect, it } from "std:test"
+import { Answer, compileCore } from "../../../compiler/core/program"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+import { tokCol, tokLine } from "../../../compiler/ast"
+import { nodeStartTok } from "../../../compiler/fmt_util"
+const PS = [
+  "",
+  "export type A = i32\nexport type B = f64\nexport function show(self: A): string { return \"pA\" }\nexport function half(self: A): i32 { return self / 2 }\nexport function mk(): A { return 9 }\nexport function mb(): B { return 5.5 }\n",
+  "export type A = f64\nexport type B = i32\nexport function show(self: A): string { return \"pA2\" }\nexport function mk(): A { return 9 }\nexport function mb(): B { return 5 }\nexport function half(self: B): i32 { return self * 100 }\n",
+  "\n\nexport type B = i32\nexport type A = B\nexport function show(self: B): string { return \"pB\" }\nexport function mk(): B { return 9 }\nexport function mb(): B { return 6 }\nexport function half(self: B): i32 { return self + 1 }\n",
+  "export type B = i32\nexport type A = i32\nexport function show(self: A): string { return \"pB5\" }\nexport function mk(): B { return 9 }\nexport function mb(): B { return 6 }\nexport function half(self: B): i32 { return self + 7 }\n",
+  "export type A = i32\nexport type B = f64\nexport function show(self: A): string { return \"pA4\" }\nexport function mk(): A { return 9 }\nexport function mb(): B { return 5 }\nexport function show(self: string): string { return \"str\" }\n",
+]
+const LIBS = [
+  "export type T = i32\nexport function show(self: T): string { return \"T\" }\nexport function mt(): T { return 2 }\nexport function g(x) { return x.show() }\n",
+  "export type T = f64\nexport function show(self: T): string { return \"T2\" }\nexport function mt(): T { return 5 }\nexport function g(x) { return x.show() }\nprint(g(mt()))\n",
+  "export type T = A\nexport function show(self: T): string { return \"T3\" }\nexport function mt() { return mk() }\nexport function g(x) { const f = () => x.show()\n  return f() }\nprint(g(mk()))\n",
+  "export type T = { v: A }\nexport function show(self: T): string { return self.v.show() }\nexport function mt(): T { return { v: mk() } }\nexport function g<X>(x: X) { return x.show() }\nprint(mb() + 1)\n",
+  "export type T = B\nexport function mt(): T { return mb() }\nfunction hf(x) { return x.half() }\nexport function g(x) { return \"\\{hf(x)}\" }\nprint(g(mt()))\n",
+]
+const MAINS = [
+  "print(g(mt()))\n",
+  "function f(x) { return x.show() }\nprint(f(mt()))\nconst t: T = mt()\nprint(g(t))\n",
+  "function f<X>(xs: X[]) { return xs[0].show() }\nprint(f([mt(), mt()]))\n",
+  "type T4 = i32\nconst t: T4 = 1\nfunction show2(self: T4): string { return \"m\" }\nfunction f(x) { return x.show2() }\nprint(f(t))\nprint(mt().show())\n",
+  "function f(x) { const h = () => x.show()\n  return h }\nprint(f(mt())())\n",
+]
+function eqb(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a { if x != b[i] { return false } }
+  return true
+}
+function show(a: Answer): string {
+  return a.findings.map((f) => { const t = nodeStartTok(f.node)
+    return "\{tokLine(t)}:\{tokCol(t)} \{f.code} \{f.text}" }).join("\n") + "\nW " + a.wrong.map((w) => w.text).join("|")
+}
+function texts(p: i32, l: i32, m: i32): Text[] {
+  const out: Text[] = []
+  if p > 0 { out.push({ key: "p", src: PS[p], uses: [] }) }
+  out.push({ key: "l", src: LIBS[l], uses: if l > 1 { [{ local: "A", key: "p", name: "A" }, { local: "B", key: "p", name: "B" }, { local: "mk", key: "p", name: "mk" }, { local: "mb", key: "p", name: "mb" }] } else { [] } })
+  out.push({ key: "m", src: MAINS[m], uses: [{ local: "T", key: "l", name: "T" }, { local: "mt", key: "l", name: "mt" }, { local: "g", key: "l", name: "g" }] })
+  return out
+}
+it("reuses findings", () => {
+  const all: i32[][] = []
+  for p in 0 until PS.length { for l in 0 until LIBS.length { for m in 0 until MAINS.length {
+    if (p == 0) == (l > 1) { continue }
+    all.push([p, l, m])
+  } } }
+  let log = ""
+  let bad = 0
+  let n = 0
+  let refused = 0
+  let told = 0
+  for a in all { for b in all {
+    forgetTexts()
+    const one = compileCore(sourcesOf(texts(a[0], a[1], a[2])), null, true)
+    const s1 = show(one)
+    const two = compileCore(sourcesOf(texts(b[0], b[1], b[2])), one.saved, true)
+    const s2 = show(two)
+    const three = compileCore(sourcesOf(texts(a[0], a[1], a[2])), two.saved, true)
+    const same3 = show(three) == s1 && eqb(three.bytes, one.bytes)
+    forgetTexts()
+    const f = compileCore(sourcesOf(texts(b[0], b[1], b[2])), null, true)
+    const sf = show(f)
+    n += 1
+    told += f.findings.length
+    if f.wrong.length > 0 { refused += 1 }
+    if n <= all.length { log += "\n# \{b[0]}\{b[1]}\{b[2]} " + sf.replaceAll("\n", " / ") }
+    if s2 != sf || !eqb(two.bytes, f.bytes) || !same3 { bad += 1
+      if bad < 6 { log += "\nDIFF \{a[0]}\{a[1]}\{a[2]} > \{b[0]}\{b[1]}\{b[2]} back \{same3}: re " + s2 + "\nfresh " + sf } }
+  } }
+  expect("ran \{n}, refused \{refused}, told \{told}, differ \{bad}" + log).toEqual("")
+})

@@ -1,0 +1,209 @@
+diff --git a/compiler/core/calls.vl b/compiler/core/calls.vl
+index c083233d30..8709c225b8 100644
+--- a/compiler/core/calls.vl
++++ b/compiler/core/calls.vl
+@@ -596,6 +596,19 @@ function looksIn(node: i32, name: string): boolean {
+   return nodeChildren(node).every((k) => looksIn(k, name))
+ }
+ 
++// `s` with its rest parameter as one that takes a list.
++function listed(s: Signature): Signature {
++  return {
++    params: s.params,
++    result: s.result,
++    names: s.names,
++    defaults: s.defaults,
++    rest: false,
++    self: s.self,
++    holes: s.holes,
++  }
++}
++
+ function ran(
+   w: Walk,
+   a: Answer,
+@@ -622,6 +635,14 @@ function ran(
+   }
+   const lead = if first == null { 0 } else { 1 }
+   const got = lead + n.callArgs.length
++  // A variable that holds the function, a `const` for a lambda too, knows no name of a parameter (T8.1).
++  const isHeld = from != null || isLambda(a)
++  if isHeld && n.callArgNames.some((name) => name != "") {
++    fault(w, node, { q: "label value" })
++    return noValue()
++  }
++  // Through one, a rest parameter is a list, which a call may leave out (E11.3).
++  if isHeld && s.rest && got >= s.params.length { s = listed(s) }
+   // The parameters that take one argument each.
+   const single = if s.rest { s.params.length - 1 } else { s.params.length }
+   // A call of a value gives all its arguments (E11.3).
+diff --git a/compiler/core/generics.vl b/compiler/core/generics.vl
+index 084c42458f..41c538457c 100644
+--- a/compiler/core/generics.vl
++++ b/compiler/core/generics.vl
+@@ -21,6 +21,7 @@ import { constAt } from "./consts"
+ import { ovOf } from "../ir"
+ import { deliver } from "./deliver"
+ import {
++  funcAt,
+   functionsIn,
+   holdsFunc,
+   isKnown,
+@@ -326,7 +327,7 @@ export function boundBy(
+           addMet(
+             w,
+             g.at,
+-            { v: g.v, made: -1, inner: false, told: false },
++            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID },
+             hole,
+             now[k],
+           )
+@@ -404,6 +405,8 @@ function givenIn(
+       if r != null { all.push(r) }
+     }
+     if all.length == 0 { return [] }
++    const none = all.find((r) => r.ty == VOID)
++    if none != null { return [{ at: n.kids[last], v: none }] }
+     const v = if all.length == 1 { all[0] } else { plain(join(w.ts, all.map((r) => r.ty)), ovOf(-1)) }
+     return [{ at: n.kids[last], v }].concat(
+       givenIn(w, n.kids[last], to.kids[last], v.ty, left, node, open),
+@@ -444,7 +447,12 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
+ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
+   const v = m.v
+   // A result that is not written says nothing.
+-  if p < 0 || v.ty == NEVER || v.ty == VOID { return }
++  if p < 0 || v.ty == NEVER { return }
++  if v.ty == VOID {
++    // A function that gives nothing says so (T1.5).
++    if m.told && same(w.ts, p, hole) { met.push(m) }
++    return
++  }
+   // A name may stand for the type parameter alone.
+   if same(w.ts, p, hole) {
+     met.push(m)
+@@ -662,6 +670,11 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
+ // but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
+ // goes before what a function takes, which takes a narrower value too.
+ function typeOf(w: Walk, met: Met[]): i32 {
++  // A function that gives any type goes where one that gives nothing does.
++  if met.some((m) => m.v.ty == VOID) {
++    if met.every((m) => m.told) { return VOID }
++    return typeOf(w, met.filter((m) => m.v.ty != VOID))
++  }
+   let all: Value | null = null
+   const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
+   for constants in [false, true] {
+@@ -924,6 +937,8 @@ function methodIn(
+   at: i32,
+   node: i32,
+ ): Lack | null {
++  const held = heldMethod(w, t, tsTextAt(at))
++  if held != null { return methodBy(w, own, decl, t, at, held) }
+   const a = foundIn(w, w.m, t, tsTextAt(at))
+   const lacks = methodBy(
+     w,
+@@ -947,6 +962,29 @@ function methodIn(
+   return null
+ }
+ 
++// The signature of the function that field `name` of a `t` holds, as if `t` were its `self`, or null where it has none:
++// a call takes the field before any function (E11.6).
++function heldMethod(w: Walk, t: i32, name: string): Signature | null {
++  const f = if isOpen(w.opens, t) { -1 } else { fieldOf(w.ts, t, name) }
++  if f < 0 { return null }
++  const n = funcAt(w.ts, f)
++  const a = if n == null { functionOf(w, f) } else { null }
++  const s = if a == null { null } else { a.sig }
++  if n == null && s == null { return null }
++  const params = [t]
++  if n != null { params.push(...n.kids.slice(0, n.kids.length - 1)) }
++  else if s != null { params.push(...s.params) }
++  return {
++    params,
++    result: if n != null { n.kids[n.kids.length - 1] } else if s != null { s.result } else { -1 },
++    names: params.map((_p) => ""),
++    defaults: params.map((_p) => -1),
++    rest: false,
++    self: true,
++    holes: if s == null { null } else { s.holes },
++  }
++}
++
+ // The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one
+ // beside the type that `t` is named by (E11.6).
+ function foundIn(w: Walk, m: Module, t: i32, name: string): Answer | null {
+diff --git a/compiler/core/stands.vl b/compiler/core/stands.vl
+index 1cdfdd91fe..b9104c2467 100644
+--- a/compiler/core/stands.vl
++++ b/compiler/core/stands.vl
+@@ -255,7 +255,7 @@ export function givesAt(w: Walk, f: Value, func: i32, node: i32): Value | null {
+   while w.faults.length > wrong { w.faults.pop() }
+   while w.events.length > events { w.events.pop() }
+   w.live = live
+-  return if r.ty == NEVER || r.ty == VOID { null } else { r }
++  return if r.ty == NEVER { null } else { r }
+ }
+ 
+ function calleeOf(i: Instance): Callee {
+diff --git a/compiler/core/tops.vl b/compiler/core/tops.vl
+index 2add83a07f..65b994cef5 100644
+--- a/compiler/core/tops.vl
++++ b/compiler/core/tops.vl
+@@ -30,7 +30,7 @@ import {
+ } from "../ast"
+ import { includes, some } from "std:array"
+ import { lastIndexOf, replaceAll, startsWith } from "std:str"
+-import { OImm, OStr } from "../ir"
++import { OImm, OStr, ovOf } from "../ir"
+ import { isRun, namedTree } from "./consts"
+ import {
+   Answer,
+@@ -77,7 +77,8 @@ import { isInnerName } from "./bytes_io"
+ import { MACHINE, machineAnswer } from "./numbers"
+ import { overlap } from "./overlaps"
+ import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
+-import { funcOf, newtypeOf } from "./types"
++import { boolLit, funcOf, newtypeOf } from "./types"
++import { literalOf } from "./unions"
+ import {
+   Binding,
+   Run,
+@@ -506,6 +507,24 @@ function outermost(w: Walk, name: string): Binding | null {
+ 
+ // The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
+ // whether only the module's own names are seen there.
++// What variable `b` holds as far as the walk knows: its constant, or a value of its type.
++function heldIn(b: Binding): Value {
++  if b.tree != null { return constant(b.tree) }
++  return plain(b.ty, b.text ?? ovOf(-1))
++}
++
++// The literal type of `v`, the value of the declaration at `node`, or -1 where that is no `const` with no written
++// type that begins with a string, a whole number or a boolean (T11.2).
++function literalNamed(w: Walk, v: Value, node: i32): i32 {
++  const d = if node < 0 { null } else { nodeAt(node) }
++  if !(d is LetDecl) || d.letKw != "const" || d.letType >= 0 { return -1 }
++  const x = nodeAt(bare(d.letInit))
++  if x is BoolLit { return boolLit(w.ts, x.boolVal != 0) }
++  const t = literalOf(w.ts, v)
++  const form = if t < 0 { "" } else { typeNode(w.ts, t).form }
++  return if form == "strLit" || form == "intLit" || form == "boolLit" { t } else { -1 }
++}
++
+ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
+   const n = nodeAt(node)
+   if n is Paren { return typeOfValue(w, n.parInner, top) }
+@@ -517,8 +536,11 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
+       const a = answerOf(w, w.m, n.identName)
+       if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
+     }
+-    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
+-    return if v == NEVER { -1 } else { knownAs(w.ts, v) }
++    const v = if b == null { topConst(w, n.identName, node) } else { heldIn(b) }
++    if v.ty == NEVER { return -1 }
++    const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
++    const own = literalNamed(w, v, at)
++    return if own < 0 { knownAs(w.ts, v.ty) } else { own }
+   }
+   if n is Member {
+     const of = typeOfValue(w, n.memObj, top)

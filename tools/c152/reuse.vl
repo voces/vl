@@ -1,0 +1,187 @@
+// Random edits in one process: a build that takes from the build before against one from nothing.
+//     vl run reuse.vl -- <seed> <edits>
+import { Edit, KINDS, Prog, TORN, copyProg, edit, program, questions, text } from "./progs"
+import { P, tsReset } from "../../compiler/ast"
+import { Tok } from "../../compiler/lexer"
+import { vcLoadToks } from "../../compiler/tok_load"
+import { parseProgram } from "../../compiler/parser"
+import { compileCore } from "../../compiler/core/program"
+import { showType } from "../../compiler/core/shapes"
+import { Import, Instance, Source } from "../../compiler/core/record"
+import { Run } from "../../compiler/core/values"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { Rng, nextBelow } from "std:random"
+import { join, startsWith } from "std:str"
+
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+const seed = parseI32(argv[0] ?? "1") ?? 1
+const total = parseI32(argv[1] ?? "100") ?? 100
+const show = argv.length > 2
+let roots: {[string]: i32} = Map()
+
+function rootOf(src: string): i32 {
+  const had = roots[src]
+  if had != null { return had }
+  const none: Tok[] = []
+  P.toks = none
+  P.pos = 0
+  vcLoadToks(src)
+  const root = parseProgram()
+  roots[src] = root
+  return root
+}
+
+// The program's modules, or null where the front end refuses it.
+function sourcesOf(p: Prog): Source[] | null {
+  const out: Source[] = []
+  for m in p.mods {
+    if m.extra == TORN { return null }
+    const imports: Import[] = []
+    for x in m.imps {
+      let found = false
+      for o in p.mods {
+        if o.name != x.from { continue }
+        for f in o.fns { if f.name == x.name && f.exp { found = true } }
+      }
+      if !found { return null }
+      imports.push({ local: x.local, key: x.from, name: x.name })
+    }
+    const exports: Import[] = [{ local: "Num", key: m.name, name: "Num" }]
+    for f in m.fns { if f.exp { exports.push({ local: f.name, key: m.name, name: f.name }) } }
+    out.push({ key: m.name, root: rootOf(text(m)), imports, exports })
+  }
+  return out
+}
+
+type Built = { wrong: string, bytes: u8[], run: Run }
+function build(s: Source[], before: Run | null, keep: boolean): Built {
+  const a = compileCore(s, before, keep)
+  return { wrong: join(a.wrong.map((w) => "\{w.node}:\{w.tok} \{w.text}"), "\n"), bytes: a.bytes, run: a.run }
+}
+
+function same(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a { if x != b[i] { return false } }
+  return true
+}
+
+const r = Rng((seed * 7919) as i64)
+let done = 0
+let bad = 0
+let extra = 0
+let valid = 0
+let front = 0
+let mods = 0
+let walked = 0
+let due = 0
+let madeX = 0
+let madeY = 0
+let allX = 0
+let missed = 0
+const wrongs: {[string]: i32} = Map()
+while done < total {
+  P.nodes = []
+  P.diags = []
+  tsReset()
+  roots = Map()
+  let p = program(r, 3 + r.nextBelow(8))
+  let before: Run | null = null
+  let last = copyProg(p)
+  const first = sourcesOf(p)
+  if first != null { before = build(first, null, true).run }
+  let good = copyProg(p)
+  let wasOk = first != null
+  let near = ""
+  for _ in 0 until 25 {
+    if done >= total { break }
+    const was = copyProg(p)
+    let e: Edit | null = null
+    if !wasOk && r.nextBelow(5) < 2 {
+      p = copyProg(good)
+      e = { kind: "repair", what: "" }
+    } else { for _ in 0 until 20 { if e is null { e = edit(r, p, KINDS[r.nextBelow(KINDS.length)], near) } } }
+    if e is null { break }
+    for m in p.mods { if e.what == m.name || startsWith(e.what, m.name + ".") { near = m.name } }
+    done = done + 1
+    const s = sourcesOf(p)
+    if s == null {
+      front = front + 1
+      wasOk = false
+      continue
+    }
+    const x = build(s, before, true)
+    const y = build(s, null, false)
+    if x.wrong == "" && y.wrong == "" {
+      madeX = madeX + x.run.kept.made
+      madeY = madeY + y.run.kept.made
+      allX = allX + x.run.kept.bodies.length
+    }
+    let why = ""
+    if x.wrong != y.wrong { why = if x.wrong == "" { "MISSED ERROR" } else { "ERRORS differ" } } else if !same(x.bytes, y.bytes) { why = "BYTES differ" }
+    if why != "" {
+      bad = bad + 1
+      if bad < 4 {
+        print("FAIL edit \{done} (\{e.kind} \{e.what}): \{why}\n-- taken:\n\{x.wrong}\n-- from nothing:\n\{y.wrong}")
+        if why == "BYTES differ" {
+          const all = x.run.all.byKey
+          for i in y.run.all.list {
+            const at = all[i.key]
+            if at == null { continue }
+            const o = x.run.all.list[at]
+            const c = (z: Instance) => join(z.code.calls.map((c) => c.key), " ") + " / " + join(z.code.globals.map((g) => g.key), " ") + " / \{z.code.stmts.length} \{z.code.vars.length} \{showType(x.run.ts, z.result)}"
+            if c(i) != c(o) { print("  \{i.key}\n    new \{c(i)}\n    had \{c(o)}") }
+          }
+          for k, m in y.run.modules {
+            const o = x.run.modules[k]
+            const a1 = if o == null { null } else { o.start }
+            const b1 = m.start
+            if a1 != null && b1 != null {
+              const c = (z: Instance) => join(z.code.calls.map((c) => c.key), " ") + " / " + join(z.code.globals.map((g) => g.key), " ") + " / \{z.code.stmts.length} \{z.code.vars.length}"
+              if c(a1) != c(b1) { print("  start \{k}\n    new \{c(b1)}\n    had \{c(a1)}") }
+            }
+          }
+        }
+        if show {
+          for m in last.mods { print("==== before \{m.name}\n" + text(m)) }
+          for m in p.mods { print("==== after \{m.name}\n" + text(m)) }
+        }
+      }
+    }
+    const must: string[] = []
+    for m in p.mods {
+      let asked = "new"
+      let old = ""
+      for b in last.mods { if b.name == m.name {
+        asked = questions(last, b)
+        old = text(b)
+      } }
+      if old != text(m) || asked != questions(p, m) { must.push(m.name) }
+    }
+    mods = mods + p.mods.length
+    due = due + must.length
+    const over = x.run.walked.keys().filter((k) => !must.includes(k))
+    walked = walked + x.run.walked.length
+    if over.length > 0 {
+      extra = extra + 1
+      if extra < 4 {
+        print("WALKED TOO MUCH, edit \{done} (\{e.kind} \{e.what}): \{join(over, ", ")}")
+        if show && extra == 1 && bad == 0 {
+          for m in last.mods { print("==== before \{m.name}\n" + text(m)) }
+          for m in p.mods { print("==== after \{m.name}\n" + text(m)) }
+        }
+      }
+    }
+    if y.wrong == "" {
+      valid = valid + 1
+      good = copyProg(p)
+    } else { for l in y.wrong.split("\n") { const k = l.slice(l.indexOf(" "), l.length)
+      wrongs[k] = (wrongs[k] ?? 0) + 1 } }
+    wasOk = y.wrong == ""
+    before = x.run
+    last = copyProg(p)
+  }
+}
+for k, n in wrongs { if n > total / 20 { print("\{n} \{k}") } }
+print("\{done} edits: \{valid} valid, \{front} the front end refuses, \{bad} differ, \{extra} walked too much; made \{madeX} of \{allX} functions, fresh \{madeY}; of \{mods} modules \{walked} walked, \{due} due")

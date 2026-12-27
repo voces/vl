@@ -1,0 +1,1863 @@
+// Writes one random well-typed program as a tree. Every place's declared type and what flow knows of
+// it are tracked, so each delivery, write and test is legal by docs/spec and no compiler is asked.
+import { every, mapIndexed, some } from "std:array"
+import { join } from "std:str"
+import { Rng, nextBelow } from "std:random"
+import {
+  B,
+  F,
+  G,
+  I,
+  NUL,
+  Node,
+  Rec,
+  S,
+  Ty,
+  W,
+  addRec,
+  blk,
+  elT,
+  fieldT,
+  fnT,
+  freeze,
+  goes,
+  holds,
+  id,
+  int,
+  isFrozen,
+  listT,
+  litT,
+  mapT,
+  meets,
+  members,
+  node,
+  recOf,
+  refT,
+  resT,
+  resetRecs,
+  roT,
+  rwT,
+  same,
+  setT,
+  smallT,
+  str,
+  tyStr,
+  unionT,
+  varT,
+} from "./tree"
+import { sample, wrongLine } from "./plant"
+
+// A name in scope: its declared type, the type flow reads it at (`view`: by contents, for reading
+// only), whether the checker surely reads it at `now` (`exact`), whether a closure assigns it, and
+// whether nothing may be stored through it (`quiet`).
+export type Var = {
+  name: string,
+  ty: Ty,
+  now: Ty,
+  view: boolean,
+  exact: boolean,
+  mut: boolean,
+  shared: boolean,
+  quiet: boolean,
+  far: boolean,
+}
+type Fact = { v: string, f: string, ty: Ty, view: boolean }
+export type Fun = {
+  name: string,
+  ps: Ty[],
+  r: Ty | null,
+  ann: boolean,
+  pure: boolean,
+}
+export type Scope = {
+  vars: Var[], facts: Fact[], out: Node[], ret: Ty | null, inFn: boolean, loop: i32, pure: boolean, ann: boolean, top: boolean, dead: boolean,
+  // Names a test has told something of, which a loop below it leaves alone (N5.2).
+  hot: string[],
+}
+// A readable place: its expression, the type it reads at and how sure that is.
+type Read = { n: Node, ty: Ty, view: boolean, exact: boolean }
+
+let rng = Rng(1)
+let names = 0
+let funs: Fun[] = []
+let nodes: Map<string, Node> = Map()
+let types: Ty[] = []
+let shows: Map<string, string> = Map()
+let decls: Node[] = []
+let tags: string[] = []
+let off: string[] = []
+let plants = 0
+// Whether this program passes lists of a wider record as lists of a narrower one, and so never
+// stores through a list whose record type has a wider one.
+let covar = false
+
+export function below(n: i32): i32 { return nextBelow(rng, n) }
+export function chance(pct: i32): boolean { return below(100) < pct }
+export function fresh(p: string): string {
+  names = names + 1
+  return "\{p}\{names}"
+}
+export function tag(t: string) {
+  if !tags.some((x) => x == t) { tags.push(t) }
+}
+export function tagsOf(): string[] { return tags }
+function on(f: string): boolean { return !off.some((x) => x == f) }
+// The kinds of type `--with` adds. Without them a seed gives the programs it always gave.
+export const MORE = ["wide", "sets", "small"]
+let more: string[] = []
+export function also(xs: string[]) { more = xs }
+function extra(f: string): boolean { return more.some((x) => x == f) }
+function pickT(ts: Ty[]): Ty { return ts[below(ts.length)] }
+
+export const FAMILIES = [
+  "unions", "null", "fn", "maps", "readonly", "wider", "literals", "generic",
+  "bare", "loops", "open", "match", "parts", "floats", "covariant", "equality",
+  "narrow", "recursive", "modules", "twice",
+]
+
+// Types
+
+function scalar(): Ty {
+  if extra("wide") && chance(30) { return if chance(60) { W } else { G } }
+  const r = below(12)
+  return if r < 5 { I } else if r < 9 { S } else if r < 10 && on("floats") { F } else { B }
+}
+function keyT(): Ty { return if chance(75) { S } else { I } }
+// A type of depth `d`, with only records declared so far.
+function someType(d: i32): Ty {
+  if types.length > 0 && chance(30) { return types[below(types.length)] }
+  if d <= 0 || chance(30) { return scalar() }
+  if extra("sets") && chance(15) { return setT(keyT()) }
+  if extra("small") && chance(20) { return listT(smallT(["u8", "i8", "u16", "i16"][below(4)])) }
+  const r = below(12)
+  if r < 4 { return listT(someType(d - 1)) }
+  if r < 6 && on("maps") { return mapT(keyT(), someType(d - 1)) }
+  if r < 9 { return unionOf(d) }
+  if r < 11 && on("fn") {
+    return fnT(if chance(80) { [someParam()] } else { [] }, someType(d - 1))
+  }
+  return scalar()
+}
+function someParam(): Ty {
+  return if types.length > 0 && chance(30) { types[below(types.length)] } else { scalar() }
+}
+function unionOf(d: i32): Ty {
+  const t = someType(d - 1)
+  if !on("unions") || chance(45) {
+    return if on("null") { unionT([t, NUL]) } else { t }
+  }
+  const ts = [t, someType(d - 1)]
+  if chance(25) { ts.push(someType(0)) }
+  if on("null") && chance(25) { ts.push(NUL) }
+  const u = unionT(ts)
+  return if legal(u) { u } else { t }
+}
+// Whether the members of `u` can stand together: one list, map and function type each, and no
+// integer beside a float, since a delivery to those picks a member by rules of its own.
+function legal(u: Ty): boolean {
+  let seen = ""
+  for m in members(u) {
+    if m.k == "r" || m.k == "lit" { continue }
+    const k = if m.k == "f" || m.k == "w" || m.k == "g" { "i" } else { m.k.slice(0, 1) }
+    for c in seen {
+      if c == k[0] { return false }
+    }
+    seen = seen + k
+  }
+  // Two records that differ in a function field: which one a lambda is built for is not settled.
+  for m in members(u) {
+    for x in members(u) {
+      if m.k == "r" && x.k == "r" && !same(m, x) && fnApart(m, x) {
+        return false
+      }
+    }
+  }
+  for m in members(u) {
+    if m.k == "lit" && members(u).some((x) => x.k == "f" || x.k == "w" || x.k == "g" || same(x, m.a[0])) {
+      return false
+    }
+  }
+  return true
+}
+
+function fnApart(a: Ty, b: Ty): boolean {
+  for f in recOf(a).fs {
+    const x = fieldT(a, f) ?? NUL
+    const y = fieldT(b, f) ?? NUL
+    if y.k != "0" && !same(x, y) && (holds(x, "fn") || holds(y, "fn")) {
+      return true
+    }
+  }
+  return false
+}
+
+const POOL = ["a", "b", "c", "d", "e", "g", "h"]
+function makeTypes() {
+  repeat(1 + below(3), () => {
+    const n = fresh("K")
+    const fs: string[] = []
+    const ts: Ty[] = []
+    const w = 1 + below(3)
+    for i in 0 until w {
+      fs.push(POOL[i])
+      ts.push(
+        if i == 0 && chance(60) { scalar() } else { someType(1 + below(2)) },
+      )
+    }
+    if on("recursive") && chance(30) {
+      const me = refT(n)
+      const r = below(if on("null") { 4 } else { 2 })
+      fs.push(if r > 1 { "next" } else { "kids" })
+      ts.push(
+        if r == 0 || (r == 1 && !on("maps")) { listT(me) } else if r == 1 { mapT(S, me) } else { unionT([me, NUL]) },
+      )
+      tag("recursive")
+    }
+    addType({ n, fs, ts })
+  })
+  if on("wider") && chance(65) { derive(true) }
+  if on("literals") && chance(50) { derive(false) }
+  if on("literals") && chance(35) { derive(false) }
+  if on("unions") && chance(35) {
+    const a = fresh("K")
+    const b = fresh("K")
+    addType({ n: a, fs: ["kind", "p"], ts: [litT("\"m\""), someType(1)] })
+    addType({ n: b, fs: ["kind", "q"], ts: [litT("\"q\""), someType(1)] })
+    types.push(unionT([refT(a), refT(b)]))
+    tag("kinds")
+  }
+  // Unions of the declared records, a record beside a wider or a narrower one included.
+  if on("unions") && types.length > 1 && chance(60) {
+    // Three members and a wider record beside the one it widens make a test read several tags.
+    const wide = types.filter((x) => x.k == "r" && hasWider(x))
+    const u = if wide.length > 0 && chance(60) { unionT([pickT(wide), ...types.filter((x) => x.k == "r").slice(0, 3), scalar()]) } else { unionT([pickT(types), pickT(types)]) }
+    if legal(u) && u.k == "u" && (on("twice") || !crowded(u)) { types.push(u) }
+  }
+  covar = on("covariant") && chance(30)
+}
+function crowded(u: Ty): boolean {
+  const ms = members(u)
+  for a, i in ms {
+    for b, j in ms {
+      if i != j && meets(a, b) > 0 { return true }
+    }
+  }
+  return false
+}
+function addType(r: Rec) {
+  addRec(r)
+  const d = node("type", NUL, r.n, [])
+  const fs: string[] = []
+  for f, i in r.fs { fs.push(f + ": " + tyStr(r.ts[i])) }
+  d.ps = ["{ " + join(fs, ", ") + " }"]
+  decls.push(d)
+  types.push(refT(r.n))
+}
+// A record like a declared one with fields added, or with one field's type made smaller.
+function derive(wide: boolean) {
+  const from = recOf(types[below(types.length)])
+  if from.n == "" { return }
+  const n = fresh(if wide { "W" } else { "N" })
+  const fs = from.fs.map((f) => f)
+  const ts = from.ts.map((t) => t)
+  if wide {
+    fs.push("z")
+    ts.push(someType(1))
+    if chance(25) {
+      fs.push("y")
+      ts.push(scalar())
+    }
+    tag("wider")
+  } else {
+    const at = below(ts.length)
+    const t = ts[at]
+    const smaller = if t.k == "i" { unionT([litT("1"), litT("2")]) } else if t.k == "s" { unionT([litT("\"a\""), litT("\"b\"")]) } else if t.k == "u" { t.a[below(t.a.length)] } else if t.k == "fn" { fnBeside(t) } else { t }
+    if same(smaller, t) || smaller.k == "0" { return }
+    ts[at] = smaller
+    if t.k != "u" && chance(50) { freeze(from.n, from.fs[at]) }
+    tag("narrower")
+  }
+  addType({ n, fs, ts })
+}
+// A function type near `t`: a parameter that takes more or less, or another result.
+function fnBeside(t: Ty): Ty {
+  const ps = t.a.slice(0, t.a.length - 1)
+  if ps.length > 0 && chance(65) {
+    const p = ps[0]
+    ps[0] = if p.k == "i" && chance(50) { unionT([litT("1"), litT("2")]) } else if p.k == "u" { p.a[0] } else { unionT([p, NUL]) }
+  } else {
+    return fnT(
+      ps,
+      if resT(t).k == "u" { resT(t).a[0] } else { unionT([resT(t), NUL]) },
+    )
+  }
+  return fnT(ps, resT(t))
+}
+// Whether a record type other than `t` goes where `t` does.
+export function hasWider(t: Ty): boolean {
+  return t.k == "r"
+    && types.some((x) => x.k == "r" && x.n != t.n && goes(x, t, false))
+}
+
+// Scopes and what flow knows
+
+function plain(name: string, ty: Ty, mut: boolean): Var {
+  return {
+    name,
+    ty,
+    now: ty,
+    view: false,
+    exact: true,
+    mut,
+    shared: false,
+    quiet: false,
+    far: false,
+  }
+}
+function varOf(sc: Scope, name: string): Var | null {
+  let i = sc.vars.length - 1
+  while i >= 0 {
+    if sc.vars[i].name == name { return sc.vars[i] }
+    i = i - 1
+  }
+  return null
+}
+function inside(sc: Scope): Scope {
+  return {
+    vars: sc.vars.map(
+      (v) => ({
+        name: v.name,
+        ty: v.ty,
+        now: v.now,
+        view: v.view,
+        exact: v.exact,
+        mut: v.mut,
+        shared: v.shared,
+        quiet: v.quiet,
+        far: v.far,
+      }),
+    ),
+    facts: sc.facts.map((f) => f),
+    out: [],
+    ret: sc.ret,
+    inFn: sc.inFn,
+    loop: sc.loop,
+    pure: sc.pure,
+    ann: sc.ann,
+    top: false,
+    dead: false,
+    hot: sc.hot.map((x) => x),
+  }
+}
+function forget(v: Var) {
+  if !same(v.now, v.ty) || v.view { v.exact = false }
+  v.now = v.ty
+  v.view = false
+}
+// Drops every fact a write or a call may end.
+function dirty(sc: Scope) {
+  sc.facts = []
+  for v in sc.vars {
+    if v.view || v.shared { forget(v) }
+  }
+}
+// Drops what does not last into a loop's body or a closure.
+function weaken(sc: Scope) {
+  sc.facts = []
+  for v in sc.vars {
+    if v.view || v.mut { forget(v) }
+  }
+}
+// After a block that may or may not have run: a name it assigned reads at its declared type.
+function settle(sc: Scope, done: Scope) {
+  sc.facts = []
+  for v in sc.vars {
+    const w = varOf(done, v.name)
+    if w == null { continue }
+    if w.shared { v.shared = true }
+    if v.view || (v.mut && (!same(v.now, w.now) || v.shared)) { forget(v) }
+    if v.mut && !w.exact { v.exact = false }
+  }
+}
+
+// Reads
+
+function reads(sc: Scope, want: (Read) => boolean): Read[] {
+  const hits: Read[] = []
+  for v in sc.vars {
+    reach(
+      sc,
+      { n: id(v.name, v.now), ty: v.now, view: v.view, exact: v.exact },
+      v.name,
+      2,
+      hits,
+    )
+  }
+  return hits.filter(want)
+}
+function reach(sc: Scope, r: Read, root: string, d: i32, hits: Read[]) {
+  hits.push(r)
+  if d == 0 { return }
+  const t = r.ty
+  if t.k == "r" {
+    for f, i in recOf(t).fs {
+      const ft = recOf(t).ts[i]
+      let at: Read = {
+        n: node("fld", ft, f, [r.n]),
+        ty: ft,
+        view: r.view,
+        exact: r.exact && !r.view,
+      }
+      if root != "" {
+        for x in sc.facts {
+          if x.v == root && x.f == f {
+            at = {
+              n: node("fld", x.ty, f, [r.n]),
+              ty: x.ty,
+              view: x.view,
+              exact: false,
+            }
+          }
+        }
+      }
+      reach(sc, at, "", d - 1, hits)
+    }
+  } else if t.k == "l" && chance(60) {
+    reach(
+      sc,
+      {
+        n: node("ix", elT(t.a[0]), "", [r.n, int(if chance(85) { 0 } else { 1 })]),
+        ty: elT(t.a[0]),
+        view: r.view,
+        exact: r.exact && !r.view,
+      },
+      "",
+      d - 1,
+      hits,
+    )
+  } else if t.k == "m" && on("null") {
+    const v = unionT([t.a[1], NUL])
+    hits.push(
+      {
+        n: node("get", v, "", [r.n, lit(t.a[0])]),
+        ty: v,
+        view: r.view,
+        exact: r.exact && !r.view,
+      },
+    )
+  } else if t.k == "u"
+    && t.a.length == 2
+    && t.a[1].k == "0"
+    && t.a[0].k == "r"
+    && chance(50) {
+    for f, i in recOf(t.a[0]).fs {
+      const n = node("fld", unionT([recOf(t.a[0]).ts[i], NUL]), f, [r.n])
+      n.ann = true
+      hits.push({ n, ty: n.ty, view: r.view, exact: false })
+    }
+  }
+}
+function shared(t: Ty): boolean {
+  return t.k == "l"
+    || t.k == "m"
+    || t.k == "e"
+    || t.k == "r"
+    || (t.k == "u" && t.a.some((x) => shared(x)))
+}
+// A read that may be delivered to `t`; `bare`: where the place takes the read's own type.
+function read(sc: Scope, t: Ty, bare: boolean, near: boolean): Node | null {
+  const hits = reads(
+    sc,
+    (r) => (!r.view || !shared(r.ty))
+      && (if bare { r.exact && same(r.ty, t) } else { goes(r.ty, t, near && quietOk(r.ty, t)) }),
+  )
+  if hits.length == 0 { return null }
+  const h = hits[below(hits.length)]
+  if !same(h.ty, t) { note(h.ty, t) }
+  return h.n
+}
+function quietOk(a: Ty, b: Ty): boolean { return a.k != "l" || b.ro || covar }
+// Names the way `a` goes to `b`, for sorting the failures.
+function note(a: Ty, b: Ty) {
+  if a.k == "r" && b.k == "r" {
+    tag("width")
+  } else if a.k == "l" && b.k == "l" {
+    tag(if b.ro { "readonly-list" } else { "covariant-list" })
+  } else if a.k == "m" && b.k == "m" {
+    tag("readonly-map")
+  } else if b.k == "u" && a.k == "u" {
+    tag("union-in-union")
+  } else if b.k == "u" && a.k == "r" && !b.a.some((x) => same(x, a)) {
+    tag("width-into-union")
+  }
+}
+
+// Expressions
+
+export function lit(t: Ty): Node {
+  if t.k == "w" { return node("lit", t, ["0", "1", "3", "-4", "4294967296", "-3000000000", "2147483648"][below(7)], []) }
+  if t.k == "g" { return node("lit", t, ["0.5", "1.5", "-2.5", "4.5"][below(4)], []) }
+  const s = if t.k == "i" { ["0", "1", "2", "3", "7", "-4", "10"][below(7)] } else if t.k == "f" { ["0.5", "1.5", "-2.5", "4.5"][below(4)] } else if t.k == "s" { ["\"a\"", "\"b\"", "\"cd\"", "\"\"", "\"k\""][below(5)] } else if t.k == "lit" { t.n } else { ["true", "false"][below(2)] }
+  return node("lit", t, s, [])
+}
+function bin(op: string, t: Ty, a: Node, b: Node): Node {
+  return node("bin", t, op, [a, b])
+}
+
+// An expression of `t` that has that type with no help from where it goes; null where none is sure.
+function bare(sc: Scope, t: Ty, fuel: i32): Node | null {
+  const r = read(sc, t, true, false)
+  if r != null && chance(75) { return r }
+  if t.k == "i" || t.k == "s" || t.k == "b" || t.k == "f" || t.k == "w" || t.k == "g" {
+    return sure(expr(sc, t, fuel), t)
+  }
+  if t.k == "l" && !t.ro {
+    const e = bare(sc, t.a[0], fuel - 1)
+    if e != null && fuel > 0 && t.a[0].k != "y" && t.a[0].k != "lit" && t.a[0].k != "u" {
+      return node("list", t, "", [e])
+    }
+  }
+  if t.k == "e" {
+    const m = node("newset", t, "", [])
+    m.ann = true
+    return m
+  }
+  if t.k == "y" || t.k == "l" && t.a[0].k == "y" { return if r != null { r } else { launder(t) } }
+  if t.k == "m" && !t.ro {
+    const m = node("map", t, "", [])
+    m.ann = true
+    return m
+  }
+  return if r != null { r } else { launder(t) }
+}
+// `e` with no doubt that its type is `t`: a place of a literal type would keep that one.
+function sure(e: Node, t: Ty): Node {
+  if t.k == "w" || t.k == "g" { return node("as", t, "", [e]) }
+  if e.k == "bin"
+    || e.k == "fmt"
+    || e.k == "len"
+    || (e.k != "ife" && same(e.ty, t))
+    || t.k == "b" {
+    return e
+  }
+  return if t.k == "s" { plus(e, str("")) } else { bin("+", t, e, if t.k == "i" { int(0) } else { lit(F) }) }
+}
+// A value of `t` out of a function whose types are written, so nothing is known of it but `t`.
+function launder(t: Ty): Node | null {
+  for f in funs {
+    if f.r != null
+      && same(f.r, t)
+      && f.ann
+      && f.pure
+      && f.ps.length == 1
+      && f.ps[0].k == "i" {
+      return node("call", t, "", [id(f.name, NUL), int(below(3))])
+    }
+  }
+  return null
+}
+
+// An expression that may go to a place whose written type is `t`.
+export function expr(sc: Scope, t: Ty, fuel: i32): Node {
+  if chance(60) || fuel <= 0 {
+    const r = read(sc, t, false, false)
+    if r != null { return r }
+  }
+  if fuel > 0 && on("generic") && chance(5) {
+    const e = read(sc, t, true, false)
+    if e != null { return node("call", t, "", [id(through(), NUL), e]) }
+  }
+  if fuel > 0 && chance(20) {
+    const c = callOf(sc, t, fuel - 1)
+    if c != null { return c }
+  }
+  if fuel > 0 && chance(8) {
+    const n = blk(
+      "ife",
+      [cond(sc, fuel - 1)],
+      [
+        [node("val", NUL, "", [expr(sc, t, fuel - 1)])],
+        [node("val", NUL, "", [expr(sc, t, fuel - 1)])],
+      ],
+    )
+    n.ty = t
+    if t.k != "u" && !shared(t) && t.k != "fn" { return n }
+  }
+  if fuel > 0 && on("null") && t.k != "0" && !holds(t, "0") && chance(10) {
+    const u = unionT([t, NUL])
+    const hits = reads(sc, (r) => same(r.ty, u) && !r.view)
+    if hits.length > 0 && t.k != "u" && t.k != "lit" {
+      return bin2(t, hits[below(hits.length)].n, expr(sc, t, 0))
+    }
+  }
+  return make(sc, t, fuel)
+}
+// The generic function that answers its argument, declared on first use.
+function through(): string {
+  if !decls.some((d) => d.s == "same") {
+    const f = node("fn", varT("T"), "same", [])
+    f.ps = ["x"]
+    f.pt = [varT("T")]
+    f.r = varT("T")
+    f.ann = true
+    f.b = [[ret(id("x", varT("T")))]]
+    decls.push(f)
+    tag("generic")
+  }
+  return "same"
+}
+function bin2(t: Ty, a: Node, b: Node): Node {
+  return node("or", t, "", [a, b])
+}
+
+function make(sc: Scope, t: Ty, fuel: i32): Node {
+  const k = t.k
+  if k == "i" && fuel > 0 {
+    const r = below(8)
+    if r < 4 {
+      return bin(
+        ["+", "-", "*"][below(3)],
+        I,
+        expr(sc, I, fuel - 1),
+        expr(sc, I, fuel - 1),
+      )
+    }
+    if r < 6 {
+      const hits = reads(
+        sc,
+        (x) => x.ty.k == "l" || x.ty.k == "m" || x.ty.k == "s" || x.ty.k == "e",
+      )
+      if hits.length > 0 {
+        return node("len", I, "", [hits[below(hits.length)].n])
+      }
+    }
+    if r == 6 && on("fn") {
+      const hits = reads(
+        sc,
+        (x) => x.ty.k == "l" && !x.ty.ro && x.ty.a[0].k == "i",
+      )
+      if hits.length > 0 {
+        return method(
+          "reduce",
+          I,
+          hits[below(hits.length)].n,
+          [lambda(sc, fnT([I, I], I), 1, true), int(0)],
+        )
+      }
+    }
+  }
+  if k == "s" && fuel > 0 {
+    if chance(50) {
+      return bin("+", S, expr(sc, S, fuel - 1), expr(sc, S, fuel - 1))
+    }
+    return node(
+      "fmt",
+      S,
+      "",
+      [expr(sc, if chance(70) { I } else { B }, fuel - 1)],
+    )
+  }
+  if k == "b" && fuel > 0 { return cond(sc, fuel) }
+  if k == "f" && fuel > 0 && chance(50) {
+    return bin(["+", "-"][below(2)], F, expr(sc, F, fuel - 1), lit(F))
+  }
+  if (k == "w" || k == "g") && fuel > 0 && chance(50) {
+    return bin(["+", "-"][below(2)], t, sure(expr(sc, t, fuel - 1), t), lit(t))
+  }
+  if k == "e" { return makeSet(sc, t, fuel) }
+  if k == "y" {
+    // A literal has to fit (T1.3), and today's `vl` reads through a constant to one.
+    const r = if chance(50) { read(sc, I, false, false) } else { null }
+    return if r != null && r.k != "id" && r.ty.k == "i" { r } else { int(below(100)) }
+  }
+  if k == "i" || k == "f" || k == "s" || k == "b" || k == "lit" || k == "w" || k == "g" {
+    return lit(t)
+  }
+  if k == "0" { return node("null", NUL, "null", []) }
+  if k == "u" {
+    const e = expr(sc, member(t, fuel), fuel)
+    // A literal at the union itself: a nullable field it leaves out may count for another member.
+    if e.k == "rec" { e.ann = true }
+    return e
+  }
+  if k == "l" { return makeList(sc, t, fuel) }
+  if k == "m" { return makeMap(sc, t, fuel) }
+  if k == "r" { return makeRec(sc, t, fuel) }
+  return lambda(sc, t, fuel, true)
+}
+// A member to build at, away from the recursive ones when fuel runs out.
+function member(t: Ty, fuel: i32): Ty {
+  if fuel <= 0 {
+    for m in t.a {
+      if m.k == "0" { return m }
+    }
+    for m in t.a {
+      if m.k != "r" && m.k != "fn" { return m }
+    }
+  }
+  return t.a[below(t.a.length)]
+}
+
+function makeRec(sc: Scope, t: Ty, fuel: i32): Node {
+  const wide = types.filter(
+    (x) => x.k == "r" && x.n != t.n && goes(x, t, false),
+  )
+  const r = recOf(t)
+  if wide.length > 0 && fuel > 0 && chance(35) {
+    // The record is held at its own wider type first.
+    const w = wide[below(wide.length)]
+    const n = fresh("w")
+    const e = makeRec(sc, w, fuel - 1)
+    bind(sc, "const", n, w, e, true)
+    tag("width")
+    return id(n, w)
+  }
+  if on("parts") && fuel > 0 && !holds(t, "fn") && !sc.top && chance(12) {
+    // Built a field at a time (S2.3).
+    const n = fresh("p")
+    const d = node("let", t, n, [])
+    d.ann = true
+    const vals = r.ts.map((x) => expr(sc, x, fuel - 1))
+    sc.out.push(d)
+    const order = r.fs.mapIndexed((_f, i) => i)
+    if chance(50) { order.sort((a, b) => a > b) }
+    for i in order {
+      const put = node(
+        "set",
+        NUL,
+        "",
+        [node("fld", r.ts[i], r.fs[i], [id(n, t)]), vals[i]],
+      )
+      put.ann = true
+      sc.out.push(put)
+    }
+    const v = plain(n, t, true)
+    sc.vars.push(v)
+    dirty(sc)
+    tag("parts")
+    return id(n, t)
+  }
+  const n = node("rec", t, t.n, r.ts.map((x) => expr(sc, x, fuel - 1)))
+  n.ps = r.fs
+  return n
+}
+
+// A set filled by statements before the one that uses it.
+function makeSet(sc: Scope, t: Ty, fuel: i32): Node {
+  const n = fresh("t")
+  bind(sc, "const", n, t, node("newset", t, "", []), true)
+  repeat(if fuel > 0 { 1 + below(2) } else { below(2) }, () => {
+    const e = expr(sc, t.a[0], fuel - 1)
+    sc.out.push(node("do", NUL, "", [method("add", NUL, id(n, t), [e])]))
+  })
+  tag("sets")
+  return id(n, t)
+}
+
+function makeList(sc: Scope, t: Ty, fuel: i32): Node {
+  const e = t.a[0]
+  if e.k == "y" { return makeSmall(sc, t, fuel) }
+  if fuel > 0 {
+    const r = below(10)
+    if r < 6 {
+      const src = listLike(sc, t)
+      if src != null {
+        const own = rwT(t)
+        if r == 0 {
+          return method("slice", own, src, [int(0), int(1 + below(2))])
+        }
+        if r == 1 { return method("concat", own, src, [listOr(sc, t, fuel)]) }
+        if r == 2 && on("fn") {
+          return method("filter", own, src, [lambda(sc, fnT([e], B), 1, true)])
+        }
+        if r == 3
+          && on("fn")
+          && !src.ty.ro
+          && (e.k == "i" || e.k == "s" || e.k == "f") {
+          return method("sorted", own, src, [less(sc, e)])
+        }
+        tag("spread")
+        const s = node("spread", t, "", [src])
+        return node(
+          "list",
+          rwT(t),
+          "",
+          if chance(50) { [s, expr(sc, e, fuel - 1)] } else { [expr(sc, e, fuel - 1), s] },
+        )
+      }
+    }
+    if r < 9 && on("fn") && !holds(e, "u") && e.k != "fn" && !t.ro {
+      const hits = reads(sc, (x) => x.ty.k == "l" && !x.view && x.exact)
+      const f = fnT([I], e)
+      if hits.length > 0 {
+        const src = hits[below(hits.length)]
+        tag("map-list")
+        const l = lambda(sc, fnT([elT(src.ty.a[0])], resT(f)), fuel - 1, true)
+        l.ann = true
+        return method("map", t, src.n, [l])
+      }
+    }
+  }
+  const a: Node[] = []
+  repeat(
+    if fuel > 0 { 1 + below(3) } else { below(2) },
+    () => a.push(expr(sc, e, fuel - 1)),
+  )
+  if e.k == "0" { return node("list", rwT(t), "", []) }
+  return node("list", rwT(t), "", a)
+}
+// A list of small integers. It fits no type parameter, so no `concat`, `sorted` or `same` (T1.3).
+function makeSmall(sc: Scope, t: Ty, fuel: i32): Node {
+  tag("small")
+  const src = if fuel > 0 && chance(50) { listLike(sc, t) } else { null }
+  if src != null {
+    const r = below(3)
+    if r == 0 { return method("slice", rwT(t), src, [int(0), int(1 + below(2))]) }
+    if r == 1 && on("fn") { return method("filter", rwT(t), src, [lambda(sc, fnT([I], B), 1, true)]) }
+    return node("list", rwT(t), "", [node("spread", t, "", [src]), expr(sc, t.a[0], 0)])
+  }
+  const a: Node[] = []
+  repeat(1 + below(3), () => a.push(expr(sc, t.a[0], 0)))
+  return node("list", rwT(t), "", a)
+}
+// An order, which may read a name around it.
+function less(sc: Scope, e: Ty): Node {
+  const l = node("lam", fnT([e, e], B), "", [])
+  const x = fresh("x")
+  const y = fresh("x")
+  l.ps = [x, y]
+  l.pt = [e, e]
+  const by = bin(if chance(50) { "<" } else { ">" }, B, id(x, e), id(y, e))
+  const bs = sc.vars.filter((v) => v.ty.k == "b" && !v.mut)
+  l.b = [
+    [
+      ret(
+        if bs.length > 0 { bin("==", B, by, id(bs[0].name, B)) } else { by },
+      ),
+    ],
+  ]
+  return l
+}
+function listLike(sc: Scope, t: Ty): Node | null {
+  const hits = reads(
+    sc,
+    (x) => x.ty.k == "l" && !x.view && same(x.ty.a[0], t.a[0]) && x.exact,
+  )
+  return if hits.length == 0 { null } else { hits[below(hits.length)].n }
+}
+function listOr(sc: Scope, t: Ty, fuel: i32): Node {
+  const r = listLike(sc, t)
+  return if r != null { r } else { node("list", rwT(t), "", [expr(sc, t.a[0], fuel - 1)]) }
+}
+function method(s: string, ty: Ty, on1: Node, a: Node[]): Node {
+  return node("meth", ty, s, [on1, ...a])
+}
+
+// A map with a few entries, filled by statements before the one that uses it.
+function makeMap(sc: Scope, t: Ty, fuel: i32): Node {
+  const own = rwT(t)
+  const n = fresh("m")
+  bind(sc, "const", n, own, node("map", own, "", []), true)
+  let i = 0
+  const to = if fuel > 0 { 1 + below(2) } else { below(2) }
+  while i < to {
+    const v = expr(sc, own.a[1], fuel - 1)
+    sc.out.push(
+      node(
+        "set",
+        NUL,
+        "",
+        [node("get", own.a[1], "", [id(n, own), lit(own.a[0])]), v],
+      ),
+    )
+    i = i + 1
+  }
+  return id(n, own)
+}
+
+function lambda(sc: Scope, t: Ty, fuel: i32, pure: boolean): Node {
+  const l = node("lam", t, "", [])
+  const s = inside(sc)
+  weaken(s)
+  // A closure that is handed on loses what tests told of a record, list or map (N5.3).
+  for v in s.vars {
+    if shared(v.now) { forget(v) }
+  }
+  s.pure = pure
+  s.ret = resT(t)
+  s.inFn = true
+  s.loop = 0
+  l.ps = []
+  for p, i in t.a {
+    if i == t.a.length - 1 { break }
+    const n = fresh("q")
+    l.ps.push(n)
+    l.pt.push(p)
+    s.vars.push(plain(n, p, false))
+  }
+  l.r = resT(t)
+  l.ann = holds(t, "u")
+    || t.a.some((x) => x.k == "u" || x.k == "l" || x.k == "m" || x.k == "fn")
+    || chance(50)
+  const e = expr(s, resT(t), if fuel > 1 { 1 } else { fuel })
+  l.b = [[...s.out, node("ret", NUL, "", [e])]]
+  return l
+}
+
+// A string as a string, where its type is a literal one that a comparison would look at.
+function plain1(e: Node): Node {
+  return if e.ty.k == "s" { e } else { plus(e, str("")) }
+}
+
+// A condition that keeps no fact.
+function cond(sc: Scope, fuel: i32): Node {
+  const r = below(10)
+  if r < 4 {
+    return bin(
+      ["<", ">", "==", "!="][below(4)],
+      B,
+      sure(expr(sc, I, fuel - 1), I),
+      sure(expr(sc, I, 0), I),
+    )
+  }
+  if r < 6 {
+    return bin(["==", "!="][below(2)], B, plain1(expr(sc, S, fuel - 1)), lit(S))
+  }
+  if r < 8 && fuel > 0 {
+    return bin(["&&", "||"][below(2)], B, cond(sc, fuel - 1), cond(sc, 0))
+  }
+  if extra("sets") && chance(30) {
+    const s = reads(sc, (x) => x.ty.k == "e")
+    if s.length > 0 {
+      const h = s[below(s.length)]
+      return method("has", B, h.n, [expr(sc, h.ty.a[0], 0)])
+    }
+  }
+  if r == 8 && on("equality") {
+    const hits = reads(
+      sc,
+      (x) => x.ty.k == "l" && (x.ty.a[0].k == "i" || x.ty.a[0].k == "s"),
+    )
+    if hits.length > 0 {
+      const h = hits[below(hits.length)]
+      return bin(
+        "==",
+        B,
+        h.n,
+        hits.filter((x) => same(rwT(x.ty), rwT(h.ty)))[0].n,
+      )
+    }
+  }
+  const bs = read(sc, B, false, false)
+  return if bs != null { bs } else { bin("<", B, sure(expr(sc, I, 0), I), lit(I)) }
+}
+
+// Functions
+
+function callOf(sc: Scope, t: Ty | null, fuel: i32): Node | null {
+  if funs.length == 0 { return null }
+  const start = below(funs.length)
+  for i in 0 until funs.length {
+    const f = funs[(start + i) % funs.length]
+    if t != null && (f.r == null || !f.pure || !goes(f.r, t, false)) {
+      continue
+    }
+    if sc.pure && !f.pure { continue }
+    const a = [id(f.name, NUL)]
+    let ok = true
+    for p in f.ps {
+      const e = if f.ann { arg(sc, p, fuel) } else { bareRead(sc, p) }
+      if e == null { ok = false } else { a.push(e) }
+    }
+    if ok {
+      if a[0].s.slice(0, 2) != "mk" { dirty(sc) }
+      return node("call", f.r ?? NUL, "", a)
+    }
+  }
+  return null
+}
+function bareRead(sc: Scope, p: Ty): Node | null {
+  if p.k == "i" || p.k == "s" || p.k == "b" || p.k == "w" || p.k == "g" { return sure(expr(sc, p, 0), p) }
+  return read(sc, p, true, false)
+}
+function arg(sc: Scope, p: Ty, fuel: i32): Node {
+  const r = if chance(60) { read(sc, p, false, true) } else { null }
+  return if r != null { r } else { expr(sc, p, fuel) }
+}
+
+function repeat(n: i32, f: () => void) {
+  for i in 0 until n { f() }
+}
+
+function declare(sc: Scope) {
+  const ps: Ty[] = []
+  repeat(
+    1 + below(3),
+    () => ps.push(if chance(50) && types.length > 0 { pickT(types) } else { someType(2) }),
+  )
+  for p, i in ps {
+    if p.k == "0" { ps[i] = I }
+    if on("readonly") && (p.k == "l" || p.k == "m") && chance(25) {
+      ps[i] = roT(p)
+      tag("readonly")
+    }
+  }
+  const r = if chance(70) { if chance(50) { ps[below(ps.length)] } else { someType(1) } } else { null }
+  const ann = !on("bare") || chance(65)
+  const pure = chance(45) && r != null
+  if !ann { tag("bare") }
+  const n = node("fn", NUL, fresh("f"), [])
+  const s = inside(sc)
+  weaken(s)
+  s.inFn = true
+  s.loop = 0
+  s.ret = r
+  s.pure = pure
+  s.ann = ann
+  s.vars = s.vars.filter((v) => !v.mut && !v.quiet && chance(50))
+  for p in ps {
+    const x = fresh("a")
+    n.ps.push(x)
+    n.pt.push(p)
+    const v = plain(x, p, false)
+    v.quiet = p.k == "l" && covar
+    s.vars.push(v)
+  }
+  repeat(2 + below(4), () => {
+    if !s.dead { statement(s, 2) }
+  })
+  if !s.dead && r != null { s.out.push(node("ret", NUL, "", [expr(s, r, 1)])) }
+  n.b = [s.out]
+  n.ann = ann
+  n.r = r ?? NUL
+  // A result nothing writes is only surely `r` where the types are written.
+  if !ann
+    && r != null
+    && (r.k == "u" || shared(r) || r.k == "lit" || r.k == "fn") {
+    n.ann = true
+  }
+  sc.out.push(n)
+  funs.push({ name: n.s, ps, r, ann: n.ann, pure })
+  nodes[n.s] = n
+}
+
+// The function that spells any value of `t`, written on first use.
+function show(t0: Ty): string {
+  const t = if t0.k == "l" || t0.k == "m" { roT(t0) } else { t0 }
+  const key = tyStr(t)
+  const had = shows[key]
+  if had != null { return had }
+  const name = fresh("s")
+  shows[key] = name
+  const f = node("fn", NUL, name, [])
+  const x = id("v", t)
+  f.ps = ["v"]
+  f.pt = [t]
+  f.r = S
+  f.ann = true
+  f.b = [spell(x, t)]
+  decls.push(f)
+  return name
+}
+function shown(e: Node, t: Ty): Node {
+  if t.k == "s" { return e }
+  if t.k == "0" {
+    return node("fmt", S, "", [bin("==", B, e, node("null", NUL, "null", []))])
+  }
+  if t.k == "i" || t.k == "f" || t.k == "b" || t.k == "w" || t.k == "g" { return node("fmt", S, "", [e]) }
+  return node("call", S, "", [id(show(t), NUL), e])
+}
+function plus(a: Node, b: Node): Node { return bin("+", S, a, b) }
+function ret(e: Node): Node { return node("ret", NUL, "", [e]) }
+function spell(x: Node, t: Ty): Node[] {
+  const first: Node[] = []
+  // A test that only the value can answer, before the value is spelled.
+  const by = beside(t)
+  if by != null && chance(60) {
+    const has = by.k == "r"
+    const n = node("is", B, "", [x])
+    n.pt = [by]
+    first.push(
+      blk(
+        "if",
+        [n],
+        [
+          [
+            ret(
+              plus(
+                str("as " + (if has { by.n } else { "part" }) + " "),
+                told(id("v", by), by),
+              ),
+            ),
+          ],
+        ],
+      ),
+    )
+    tag("beside")
+  }
+  return [...first, ...spellAll(x, t)]
+}
+// A type narrower than `t` that some of its values fit; null when none is declared.
+function beside(t: Ty): Ty | null {
+  if t.k == "r" {
+    const c = types.filter(
+      (x) => x.k == "r"
+        && meets(t, x) == 1
+        && every(recOf(x).fs, (f) => fieldT(t, f) != null),
+    )
+    return if c.length == 0 { null } else { pickT(c) }
+  }
+  const el = if t.k == "l" || t.k == "m" { t.a[t.a.length - 1] } else { NUL }
+  if el.k != "u" { return null }
+  const m = el.a[below(el.a.length)]
+  if m.k == "0" || meets(el, m) != 1 { return null }
+  return if t.k == "l" { roT(listT(m)) } else { roT(mapT(t.a[0], m)) }
+}
+// What of a value known by contents alone is read: a scalar field, or a length.
+function told(v: Node, t: Ty): Node {
+  if t.k != "r" { return node("fmt", S, "", [node("len", I, "", [v])]) }
+  for f, i in recOf(t).fs {
+    const k = recOf(t).ts[i]
+    if k.k == "i" || k.k == "b" || k.k == "s" {
+      return shown(node("fld", k, f, [v]), k)
+    }
+  }
+  return str("yes")
+}
+function spellAll(x: Node, t: Ty): Node[] {
+  if t.k == "r" {
+    let e = str(t.n + "(")
+    for f, i in recOf(t).fs {
+      e = plus(
+        plus(e, shown(node("fld", recOf(t).ts[i], f, [x]), recOf(t).ts[i])),
+        str(if i == recOf(t).fs.length - 1 { ")" } else { "," }),
+      )
+    }
+    return [ret(e)]
+  }
+  if t.k == "l" || t.k == "m" || t.k == "e" {
+    const o = node("let", S, "o", [str("[")])
+    const loop = blk("for", [x], [])
+    const el = elT(t.a[t.a.length - 1])
+    let e = plus(id("o", S), shown(id("e", el), el))
+    loop.ps = ["e"]
+    if t.k == "m" {
+      loop.ps = ["k", "e"]
+      e = plus(
+        plus(plus(id("o", S), shown(id("k", t.a[0]), t.a[0])), str("=")),
+        shown(id("e", el), el),
+      )
+    }
+    loop.b = [[node("set", NUL, "", [id("o", S), plus(e, str(" "))])]]
+    return [o, loop, ret(plus(id("o", S), str("]")))]
+  }
+  if t.k == "fn" {
+    const a = [x]
+    for p, i in t.a {
+      if i < t.a.length - 1 { a.push(sample(p, 2)) }
+    }
+    return [ret(plus(str("fn:"), shown(node("call", resT(t), "", a), resT(t))))]
+  }
+  if t.k == "lit" {
+    return [ret(if t.a[0].k == "s" { x } else { node("fmt", S, "", [x]) })]
+  }
+  // A union: its members tested in a random order, each arm telling what it read.
+  const ms = members(t).map((m) => m)
+  for i in 0 until ms.length {
+    const j = below(ms.length)
+    const m = ms[i]
+    ms[i] = ms[j]
+    ms[j] = m
+  }
+  const out: Node[] = []
+  let left = t
+  for m, i in ms {
+    const sp = splitAt(left, m)
+    const then = sp.then
+    const rest = sp.rest
+    if rest == null || then == null || i == ms.length - 1 { break }
+    const e = id("v", then)
+    const test = blk(
+      "if",
+      [testOf(x, m)],
+      [
+        [
+          ret(
+            plus(
+              str(tag1(m)),
+              if sp.view { str("?") } else { shown(e, then) },
+            ),
+          ),
+        ],
+      ],
+    )
+    out.push(test)
+    left = rest
+  }
+  const last = id("v", left)
+  out.push(
+    ret(
+      if left.k == "u" { str("rest") } else { plus(str("last:"), shown(last, left)) },
+    ),
+  )
+  return out
+}
+function tag1(m: Ty): string { return if m.k == "r" { "is " } else { "" } }
+function testOf(x: Node, m: Ty): Node {
+  if m.k == "0" && chance(60) {
+    return bin("==", B, x, node("null", NUL, "null", []))
+  }
+  const n = node("is", B, "", [x])
+  n.pt = [m]
+  return n
+}
+// What a test of `t` against `m` leaves in its two arms, and whether the first is known by contents
+// alone; null for an arm nothing reaches.
+type Split = { then: Ty | null, view: boolean, rest: Ty | null }
+function splitAt(t: Ty, m: Ty): Split {
+  const yes: Ty[] = []
+  const no: Ty[] = []
+  let view = false
+  for x in members(t) {
+    const r = meets(x, m)
+    if r == 2 {
+      yes.push(x)
+      continue
+    }
+    no.push(x)
+    if r == 1 {
+      if m.k == "u" { return { then: null, view: true, rest: t } }
+      yes.push(m)
+      if m.k != "lit" { view = true }
+    }
+  }
+  return {
+    then: if yes.length == 0 { null } else { unionT(yes) },
+    view,
+    rest: if no.length == 0 { null } else { unionT(no) },
+  }
+}
+// Statements
+
+function bind(
+  sc: Scope,
+  k: string,
+  name: string,
+  t: Ty,
+  e: Node,
+  ann: boolean,
+): Var {
+  const n = node(k, t, name, [e])
+  n.ann = ann
+  sc.out.push(n)
+  const v = plain(name, t, k == "let")
+  // Flow may know more of a union than its declared type says.
+  if t.k == "u" { v.exact = false }
+  sc.vars.push(v)
+  return v
+}
+
+function statement(sc: Scope, fuel: i32) {
+  plantAt(sc)
+  const r = below(100)
+  if r < 22 { declareName(sc, fuel) }
+  else if r < 44 { write(sc, fuel) }
+  else if r < 62 { testPlace(sc, fuel) }
+  else if r < 70 { loop(sc, fuel) }
+  else if r < 78 { callStatement(sc, fuel) }
+  else if r < 83 && on("open") { openList(sc) }
+  else if r < 88 && on("fn") { closure(sc, fuel) }
+  else if r < 92 && on("match") { matchOn(sc, fuel) }
+  else { showSome(sc) }
+}
+function plantAt(sc: Scope) {
+  if !sc.ann || !chance(35) { return }
+  const w = wrongLine(
+    sc.vars
+      .filter((v) => v.exact && !v.view && same(v.now, v.ty))
+      .map((v) => ({ name: v.name, ty: v.ty })),
+    funs.filter((f) => f.ann),
+    types,
+    below,
+  )
+  if w == null { return }
+  const n = node("plant", NUL, "\{plants}", [])
+  n.ps = w
+  plants = plants + 1
+  sc.out.push(n)
+}
+export function plantCount(): i32 { return plants }
+
+function declareName(sc: Scope, fuel: i32) {
+  const k = if chance(65) { "const" } else { "let" }
+  // Another name for a record, list or map, at its own type or a wider one.
+  if chance(45) {
+    const hits = reads(sc, (r) => shared(r.ty) && !r.view)
+    if hits.length > 0 {
+      const h = hits[below(hits.length)]
+      const wide = types.filter((t) => goes(h.ty, t, true) && quietOk(h.ty, t))
+      const t = if chance(50) && wide.length > 0 { pickT(wide) } else if on("readonly") && (h.ty.k == "l" || h.ty.k == "m") && chance(30) { roT(h.ty) } else { h.ty }
+      if !same(h.ty, t) { note(h.ty, t) }
+      const v = bind(
+        sc,
+        k,
+        fresh("n"),
+        t,
+        h.n,
+        !h.exact || !same(h.ty, t) || chance(40),
+      )
+      v.quiet = t.k == "l" && covar
+      return
+    }
+  }
+  const t = if types.length > 0 && chance(50) { pickT(types) } else { someType(2) }
+  if t.k == "0" { return }
+  if on("bare") && chance(35) {
+    const e = bare(sc, t, fuel)
+    if e != null {
+      bind(sc, k, fresh("c"), t, e, false)
+      return
+    }
+  }
+  const e = expr(sc, t, fuel)
+  bind(sc, k, fresh("c"), t, e, true)
+}
+
+// Whether something may be stored through a list of `t`.
+function storable(t: Ty): boolean {
+  return !t.ro && !(covar && t.k == "l" && hasWider(t.a[0]))
+}
+function write(sc: Scope, fuel: i32) {
+  if sc.pure { return declareName(sc, fuel) }
+  const r = below(10)
+  if r < 3 {
+    const vs = sc.vars.filter((v) => v.mut && !v.far)
+    if vs.length > 0 {
+      const v = vs[below(vs.length)]
+      const e = expr(sc, v.ty, fuel)
+      sc.out.push(node("set", NUL, "", [id(v.name, v.ty), e]))
+      v.now = v.ty
+      v.view = false
+      if v.ty.k == "u" { v.exact = false }
+      sc.facts = sc.facts.filter((f) => f.v != v.name)
+      return
+    }
+  }
+  const hits = reads(
+    sc,
+    (x) => (x.ty.k == "r" || ((x.ty.k == "l" || x.ty.k == "m" || x.ty.k == "e") && storable(x.ty)))
+      && !x.view
+      && !x.n.ann,
+  )
+  if hits.length == 0 { return declareName(sc, fuel) }
+  const h = hits[below(hits.length)]
+  const t = h.ty
+  if t.k == "r" {
+    const fs = recOf(t).fs.filter((f) => !isFrozen(t.n, f))
+    if fs.length == 0 { return }
+    const f = fs[below(fs.length)]
+    const ft = fieldT(t, f) ?? NUL
+    if meetsSelf(ft) && chance(70) { return }
+    sc.out.push(
+      node("set", NUL, "", [node("fld", ft, f, [h.n]), expr(sc, ft, fuel - 1)]),
+    )
+  } else if t.k == "e" {
+    sc.out.push(node("do", NUL, "", [if chance(70) { method("add", NUL, h.n, [expr(sc, t.a[0], fuel - 1)]) } else { method("delete", B, h.n, [expr(sc, t.a[0], 0)]) }]))
+  } else if t.k == "l" {
+    const e = expr(sc, t.a[0], fuel - 1)
+    if chance(75) {
+      sc.out.push(node("push", NUL, "", [h.n, e]))
+    } else {
+      sc.out.push(
+        node("set", NUL, "", [node("ix", elT(t.a[0]), "", [h.n, int(0)]), e]),
+      )
+    }
+  } else if chance(80) {
+    sc.out.push(
+      node(
+        "set",
+        NUL,
+        "",
+        [node("get", t.a[1], "", [h.n, lit(t.a[0])]), expr(sc, t.a[1], fuel - 1)],
+      ),
+    )
+  } else {
+    sc.out.push(node("do", NUL, "", [method("delete", B, h.n, [lit(t.a[0])])]))
+  }
+  dirty(sc)
+}
+function meetsSelf(t: Ty): boolean { return holds(t, "r") }
+
+// Something to test a place of type `t` against.
+function target(t: Ty): Ty | null {
+  const c: Ty[] = []
+  for m in members(t) {
+    c.push(m)
+    if m.k == "r" {
+      for x in types {
+        if x.k == "r"
+          && !same(x, m)
+          && meets(m, x) > 0
+          && every(recOf(x).fs, (f) => fieldT(m, f) != null) {
+          c.push(x)
+        }
+      }
+    }
+    if m.k == "l" && m.a[0].k == "u" {
+      c.push(listT(m.a[0].a[below(m.a[0].a.length)]))
+    }
+    if m.k == "m" && m.a[1].k == "u" {
+      c.push(mapT(m.a[0], m.a[1].a[below(m.a[1].a.length)]))
+    }
+    if m.k == "lit" && members(t).length > 2 && chance(30) {
+      c.push(unionT(members(t).filter((x) => x.k == "lit").slice(0, 2)))
+    }
+  }
+  const got = c[below(c.length)]
+  return if (got.k == "l" || got.k == "m")
+    && holds(got.a[got.a.length - 1], "0")
+    && got.a[got.a.length - 1].k == "0" { null } else { got }
+}
+
+function testPlace(sc: Scope, fuel: i32) {
+  // A name or a field of one, whose type a test can split.
+  type Spot = { v: Var, f: string, ty: Ty, n: Node }
+  const spots: Spot[] = []
+  for v in sc.vars {
+    if splits(v.now) {
+      spots.push({ v, f: "", ty: v.now, n: id(v.name, v.now) })
+    }
+    if v.now.k == "r" && on("null") {
+      for f, i in recOf(v.now).fs {
+        const t = recOf(v.now).ts[i]
+        if splits(t) && !sc.facts.some((x) => x.v == v.name && x.f == f) {
+          spots.push({ v, f, ty: t, n: node("fld", t, f, [id(v.name, v.now)]) })
+        }
+      }
+    }
+  }
+  if spots.length == 0 || fuel <= 0 {
+    if fuel <= 0 { return showSome(sc) }
+    const a = inside(sc)
+    repeat(1 + below(2), () => {
+      if !a.dead { statement(a, fuel - 1) }
+    })
+    sc.out.push(blk("if", [cond(sc, 1)], [a.out]))
+    settle(sc, a)
+    return
+  }
+  const at = spots[below(spots.length)]
+  const m = target(at.ty)
+  if m == null { return }
+  const sp = splitAt(at.ty, m)
+  if sp.then == null { return }
+  if sp.view { tag("view") }
+  if at.f != "" { tag("field-fact") }
+  const yes = inside(sc)
+  const no = inside(sc)
+  learn(yes, at.v.name, at.f, sp.then, sp.view)
+  const rest = sp.rest
+  if rest != null { learn(no, at.v.name, at.f, rest, false) }
+  let test = testOf(at.n, m)
+  const flip = test.k == "is" && chance(20) && rest != null
+  if chance(15) {
+    // The rest of the condition reads what the test told.
+    const more = cond(yes, 0)
+    if yes.out.length == 0 { test = bin("&&", B, test, more) }
+  }
+  const guard = sc.inFn
+    && !flip
+    && chance(25)
+    && test.k != "bin"
+    && rest != null
+  body(if guard { yes } else { yes }, at.v, at.f, fuel)
+  if guard || sc.loop > 0 && chance(20) { leaveBlock(yes) }
+  if flip && test.k == "is" {
+    test.ann = true
+    body(no, at.v, at.f, fuel)
+    sc.out.push(blk("if", [test], [no.out, yes.out]))
+    return settleBoth(sc, yes, no)
+  }
+  const whole = test.k == "is" || test.s == "=="
+  if !yes.dead || !whole || rest == null {
+    if chance(50) && whole && rest != null {
+      body(no, at.v, at.f, fuel)
+      sc.out.push(blk("if", [test], [yes.out, no.out]))
+      return settleBoth(sc, yes, no)
+    }
+    sc.out.push(blk("if", [test], [yes.out]))
+    settle(sc, yes)
+    return
+  }
+  // The guard's other facts hold from here on.
+  sc.out.push(blk("if", [test], [yes.out]))
+  tag("guard")
+  if !at.v.mut || !at.v.shared { learn(sc, at.v.name, at.f, rest, false) }
+}
+function settleBoth(sc: Scope, a: Scope, b: Scope) {
+  if a.dead && b.dead {
+    sc.dead = true
+    return
+  }
+  if !a.dead { settle(sc, a) }
+  if !b.dead { settle(sc, b) }
+  if a.dead || b.dead {
+    // Only one of them goes on, with facts that are not relied on.
+    for v in sc.vars {
+      if v.ty.k == "u" { v.exact = false }
+    }
+  }
+}
+function splits(t: Ty): boolean {
+  return t.k == "u"
+    || (t.k == "r"
+    && on("narrow")
+    && types.some(
+    (x) => x.k == "r"
+      && !same(x, t)
+      && meets(t, x) == 1
+      && every(recOf(x).fs, (f) => fieldT(t, f) != null),
+  ))
+    || (on("narrow") && t.k == "l" && !t.ro && t.a[0].k == "u")
+    || (on("narrow") && t.k == "m" && !t.ro && t.a[1].k == "u")
+}
+function learn(sc: Scope, name: string, f: string, t: Ty, view: boolean) {
+  const v = varOf(sc, name)
+  if v == null { return }
+  sc.hot.push(name)
+  if f == "" {
+    v.now = t
+    v.view = v.view || view
+    // The checker's own name for what is left may differ where members overlap.
+    v.exact = v.exact && !view && !crowded(v.ty)
+    return
+  }
+  sc.facts = sc.facts.filter((x) => x.v != name || x.f != f)
+  sc.facts.push({ v: name, f, ty: t, view })
+}
+// Says what is known of the tested place, then goes on.
+function body(sc: Scope, v: Var, f: string, fuel: i32) {
+  const w = varOf(sc, v.name)
+  if w != null && chance(85) {
+    let e: Read = {
+      n: id(w.name, w.now),
+      ty: w.now,
+      view: w.view,
+      exact: w.exact,
+    }
+    if f != "" {
+      for x in sc.facts {
+        if x.v == w.name && x.f == f {
+          e = {
+            n: node("fld", x.ty, f, [e.n]),
+            ty: x.ty,
+            view: x.view,
+            exact: false,
+          }
+        }
+      }
+    }
+    tell(sc, e)
+  }
+  repeat(below(3), () => {
+    if !sc.dead { statement(sc, fuel - 1) }
+  })
+  if sc.out.length == 0 {
+    sc.out.push(node("print", NUL, "", [str("in \{below(90)}")]))
+  }
+}
+function tell(sc: Scope, e: Read) {
+  if !e.view || !shared(e.ty) {
+    sc.out.push(node("print", NUL, "", [shown(e.n, e.ty)]))
+    if holds(e.ty, "fn") { dirty(sc) }
+    return
+  }
+  const hits: Read[] = []
+  reach(sc, e, "", 2, hits)
+  const small = hits.filter(
+    (x) => x.ty.k == "i" || x.ty.k == "s" || x.ty.k == "b",
+  )
+  if small.length > 0 {
+    const h = small[below(small.length)]
+    sc.out.push(node("print", NUL, "", [h.n]))
+  } else if e.ty.k == "l" || e.ty.k == "m" {
+    sc.out.push(node("print", NUL, "", [node("len", I, "", [e.n])]))
+  }
+}
+function leaveBlock(sc: Scope) {
+  if sc.dead { return }
+  if sc.loop > 0 && chance(60) {
+    sc.out.push(
+      node(if chance(50) { "continue" } else { "break" }, NUL, "", []),
+    )
+  } else if sc.inFn {
+    const r = sc.ret
+    if r == null {
+      sc.out.push(node("ret", NUL, "", []))
+    } else {
+      const e = expr(sc, r, 1)
+      sc.out.push(node("ret", NUL, "", [e]))
+    }
+  } else {
+    return
+  }
+  sc.dead = true
+}
+
+function loop(sc: Scope, fuel: i32) {
+  if fuel <= 0 || !on("loops") || sc.loop > 1 { return showSome(sc) }
+  const s = inside(sc)
+  weaken(s)
+  s.vars = s.vars.filter(
+    (v) => !(sc.hot.some((x) => x == v.name) && (v.mut || shared(v.ty))),
+  )
+  s.loop = sc.loop + 1
+  const hits = reads(sc, (x) => (x.ty.k == "l" || x.ty.k == "m" || x.ty.k == "e") && !x.view)
+  if hits.length > 0 && chance(70) {
+    const h = hits[below(hits.length)]
+    const n = blk("for", [h.n], [])
+    const el = elT(h.ty.a[h.ty.a.length - 1])
+    const x = plain(fresh("e"), el, false)
+    x.exact = h.exact
+    if h.ty.k == "m" {
+      const k = plain(fresh("k"), h.ty.a[0], false)
+      n.ps = [k.name, x.name]
+      s.vars.push(k)
+    } else {
+      n.ps = [x.name]
+    }
+    s.vars.push(x)
+    if chance(50) {
+      tell(s, { n: id(x.name, el), ty: el, view: false, exact: x.exact })
+    }
+    repeat(1 + below(2), () => {
+      if !s.dead { statement(s, fuel - 1) }
+    })
+    n.b = [s.out]
+    sc.out.push(n)
+  } else {
+    const i = fresh("i")
+    s.vars.push(plain(i, I, false))
+    const n = blk("range", [int(0), int(1 + below(3))], [])
+    n.s = i
+    repeat(1 + below(2), () => {
+      if !s.dead { statement(s, fuel - 1) }
+    })
+    n.b = [s.out]
+    sc.out.push(n)
+  }
+  settle(sc, s)
+  weaken(sc)
+}
+
+function callStatement(sc: Scope, fuel: i32) {
+  const c = callOf(sc, null, fuel)
+  if c == null { return declareName(sc, fuel) }
+  took(sc, funs.filter((x) => x.name == c.a[0].s)[0], c)
+}
+function callFun(sc: Scope, f: Fun, fuel: i32) {
+  const a = [id(f.name, NUL)]
+  for p in f.ps {
+    const e = if f.ann { arg(sc, p, fuel) } else { bareRead(sc, p) ?? bare(sc, p, fuel) }
+    if e == null {
+      const n = nodes[f.name]
+      if n != null { n.ann = true }
+      return
+    }
+    a.push(e)
+  }
+  took(sc, f, node("call", f.r ?? NUL, "", a))
+}
+function took(sc: Scope, f: Fun, c: Node) {
+  const r = f.r
+  if r == null || r.k == "0" {
+    sc.out.push(node("do", NUL, "", [c]))
+  } else {
+    const k = if chance(80) { "const" } else { "let" }
+    const v = bind(sc, k, fresh("c"), r, c, !f.ann || chance(40))
+    if f.ann && r.k == "u" && !sc.out[sc.out.length - 1].ann { v.exact = true }
+  }
+  dirty(sc)
+}
+
+// A list or map with no type yet, which its first use gives one.
+function openList(sc: Scope) {
+  const el = someType(1)
+  if el.k == "0" || el.k == "lit" || el.k == "y" || holds(el, "u") { return }
+  const m = on("maps") && chance(35)
+  const t = if m { mapT(S, el) } else { listT(el) }
+  const first = bare(sc, el, 1)
+  if first == null { return }
+  tag("open")
+  const n = fresh("o")
+  sc.out.push(
+    node("const", t, n, [node(if m { "map" } else { "list" }, t, "", [])]),
+  )
+  const put = if m { node("set", NUL, "", [node("get", el, "", [id(n, t), lit(S)]), first]) } else { node("push", NUL, "", [id(n, t), first]) }
+  if chance(25) && !sc.pure {
+    const b = inside(sc)
+    b.out.push(put)
+    sc.out.push(blk("if", [cond(sc, 1)], [b.out]))
+  } else {
+    sc.out.push(put)
+  }
+  sc.vars.push(plain(n, t, false))
+}
+
+function closure(sc: Scope, fuel: i32) {
+  const r = below(3)
+  if r == 0 && !sc.pure {
+    // It assigns a name it captures.
+    const vs = sc.vars.filter(
+      (v) => v.mut && !v.far && !shared(v.ty) && v.ty.k != "fn",
+    )
+    if vs.length > 0 {
+      const v = vs[below(vs.length)]
+      const n = fresh("g")
+      const s = inside(sc)
+      weaken(s)
+      s.pure = true
+      const e = expr(s, v.ty, 1)
+      const l = node("lam", fnT([], NUL), "", [])
+      l.ann = true
+      l.b = [[...s.out, node("set", NUL, "", [id(v.name, v.ty), e])]]
+      sc.out.push(node("const", l.ty, n, [l]))
+      v.shared = true
+      if v.ty.k == "u" { forget(v); v.exact = false }
+      tag("closure-write")
+      sc.out.push(node("do", NUL, "", [node("call", NUL, "", [id(n, NUL)])]))
+      dirty(sc)
+      return
+    }
+  }
+  const t = fnT(if chance(75) { [someParam()] } else { [] }, someType(1))
+  if resT(t).k == "0" { return }
+  const v = bind(sc, "const", fresh("g"), t, lambda(sc, t, fuel, true), true)
+  sc.out.push(node("print", NUL, "", [shown(id(v.name, t), t)]))
+  dirty(sc)
+}
+
+function matchOn(sc: Scope, fuel: i32) {
+  const vs = sc.vars.filter(
+    (v) => v.now.k == "u"
+      && same(v.now, v.ty)
+      && !crowded(v.ty)
+      && !v.ty.a.some((m) => m.k == "fn" || m.k == "lit" || m.k == "l" || m.k == "m" || m.k == "e"),
+  )
+  if vs.length == 0 || fuel <= 0 { return showSome(sc) }
+  const v = vs[below(vs.length)]
+  const n = blk("match", [id(v.name, v.ty)], [])
+  let left = v.ty
+  tag("match")
+  let live = false
+  for m, i in v.ty.a {
+    const last = i == v.ty.a.length - 1
+    const s = inside(sc)
+    const wild = last && chance(40)
+    learn(s, v.name, "", if wild { left } else { m }, false)
+    body(s, v, "", fuel - 1)
+    if !s.dead {
+      live = true
+      settle(sc, s)
+    }
+    n.pt.push(if wild { varT("_") } else { m })
+    n.b.push(s.out)
+    const rest = splitAt(left, m).rest
+    if rest != null { left = rest }
+  }
+  sc.out.push(n)
+  if !live { sc.dead = true }
+  for x in sc.vars {
+    if x.ty.k == "u" { x.exact = false }
+  }
+}
+
+function showSome(sc: Scope) {
+  const hits = reads(sc, (r) => !r.view && r.n.k != "ix")
+  if hits.length == 0 {
+    sc.out.push(node("print", NUL, "", [str("at \{below(90)}")]))
+    return
+  }
+  const h = hits[below(hits.length)]
+  sc.out.push(node("print", NUL, "", [shown(h.n, h.ty)]))
+  if holds(h.ty, "fn") { dirty(sc) }
+}
+
+// The program of `seed`, without the families `skip` names; `mods` files.
+export function program(seed: i64, skip: string[], mods: i32): Node[] {
+  rng = Rng(seed)
+  names = 0
+  funs = []
+  types = []
+  nodes = Map()
+  shows = Map()
+  decls = []
+  tags = []
+  off = skip
+  plants = 0
+  resetRecs()
+  makeTypes()
+  const sc: Scope = {
+    vars: [],
+    facts: [],
+    out: [],
+    ret: null,
+    inFn: false,
+    loop: 0,
+    pure: false,
+    ann: true,
+    top: true,
+    dead: false,
+    hot: [],
+  }
+  // One function per declared type that makes a value nothing is known of.
+  for t in types {
+    if chance(60) {
+      const f = node("fn", NUL, fresh("mk"), [])
+      const s = inside(sc)
+      s.pure = true
+      s.inFn = true
+      f.ps = ["n"]
+      f.pt = [I]
+      f.r = t
+      f.ann = true
+      s.vars.push(plain("n", I, false))
+      const e = expr(s, t, 1)
+      f.b = [[...s.out, node("ret", NUL, "", [e])]]
+      sc.out.push(f)
+      funs.push({ name: f.s, ps: [I], r: t, ann: true, pure: true })
+    }
+  }
+  repeat(1 + below(2), () => declareName(sc, 2))
+  repeat(1 + below(3), () => declare(sc))
+  const parts = 3 + below(5)
+  for i in 0 until parts {
+    if mods > 1 && i > 0 && chance(100 * (mods - 1) / (parts - 1)) {
+      sc.out.push(node("cut", NUL, "", []))
+      weaken(sc)
+      for v in sc.vars {
+        v.far = v.mut
+        if v.mut { v.exact = false }
+      }
+    }
+    if chance(12) { declare(sc) }
+    statement(sc, 3)
+  }
+  // Every function is called, some twice.
+  for f in funs {
+    if f.pure && f.ps.length == 1 && f.ps[0].k == "i" { continue }
+    repeat(if chance(30) { 2 } else { 1 }, () => callFun(sc, f, 2))
+  }
+  for v, i in sc.vars {
+    if i < 12 {
+      tell(
+        sc,
+        { n: id(v.name, v.now), ty: v.now, view: v.view, exact: v.exact },
+      )
+    }
+  }
+  // The types and the functions that spell values stand first, in the order they were made.
+  const ts = decls.filter((d) => d.k == "type")
+  const fs = decls.filter((d) => d.k != "type")
+  return [...ts, ...fs, ...sc.out]
+}

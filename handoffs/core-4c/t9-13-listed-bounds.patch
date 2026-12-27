@@ -1,0 +1,347 @@
+diff --git a/compiler/core/asked.vl b/compiler/core/asked.vl
+index ad65ab6f5e..40fb0bf026 100644
+--- a/compiler/core/asked.vl
++++ b/compiler/core/asked.vl
+@@ -156,10 +156,10 @@ export type AskedCount = {
+ }
+ 
+ // What a type lacks that a bound asks for: a field `name` of type `ty`, a method spelled `name`, or being a `ty`
+-// itself. "unfit" is a method that is in scope with other parameters or another result, and "type" one that names
++// itself; "one" is being one of the types that the bound lists, not several. "unfit" is a method that is in scope with other parameters or another result, and "type" one that names
+ // a type not known at the call.
+ export type Lack = {
+-  part: "field" | "method" | "unfit" | "itself" | "type",
++  part: "field" | "method" | "unfit" | "itself" | "one" | "type",
+   name: string,
+   ty: i32,
+ }
+diff --git a/compiler/core/generics.vl b/compiler/core/generics.vl
+index 76ca6d5668..630d2d5b03 100644
+--- a/compiler/core/generics.vl
++++ b/compiler/core/generics.vl
+@@ -32,6 +32,7 @@ import {
+ } from "./fits"
+ import { commonNumber, fieldOf, join } from "./joins"
+ import { looksAt } from "./kind_forms"
++import { fitting, listedIn } from "./listed_bounds"
+ import { listNode, madeElement, readOf } from "./lists"
+ import { givenAt, isOpen, isOwnOpen, openAt } from "./opens"
+ import { broughtTo, meaningsIn, takersOf } from "./overloads"
+@@ -277,7 +278,16 @@ export function boundBy(
+   })
+   // Numbers written out take the type of the place of a result that is one of them, where their own has
+   // no way there (T9.6).
++  const own_ = asideFor(w, a)
+   const bound = (found: Met[], k: i32) => {
++    const listed = listedIn(own_, a.node, k)
++    // One written out in the call takes the type of the list that it is one of (T9.13).
++    if listed.length > 0
++      && found.length > 0
++      && found.every((m) => m.v.tree != null) {
++      const fit = fitting(w.ts, found.map((m) => m.v), typeOf(w, found), listed)
++      if fit.length > 0 { return unionOf(w.ts, fit) }
++    }
+     const place = placeOf(w, s, found, h.types[k], want)
+     if place != NEVER { return place }
+     const own = typeOf(w, found)
+@@ -736,7 +746,8 @@ function isBounded(
+     const at = fnTpBoundOf(a.node, k)
+     // One that is still open is asked once a use says what it is.
+     if at < 0 || isOpen(w.opens, t) { continue }
+-    const lacks = missingIn(w, own, a.node, t, annTsOf(at), node, false)
++    const listed = listedIn(own, a.node, k)
++    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.node, t, annTsOf(at), node, false) }
+     if own.faults.length > 0 {
+       for f in own.faults { w.faults.push(f) }
+       return false
+@@ -751,6 +762,15 @@ function isBounded(
+   return right
+ }
+ 
++// What keeps `t` from being one of the types `listed`, all that a bound accepts, or null.
++function unlisted(w: Walk, t: i32, listed: i32[]): Lack | null {
++  const isListed = (x: i32) => listed.some((m) => same(w.ts, m, ownOf(w.ts, x)))
++  if t == UNKNOWN || isListed(t) { return null }
++  const ms = membersOf(w.ts, t)
++  const several = ms.length > 1 && ms.every(isListed)
++  return if several { { part: "one", name: "", ty: t } } else { { part: "itself", name: "", ty: unionOf(w.ts, listed) } }
++}
++
+ // The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
+ // `node`, or null. `named` is whether a type declaration spells the bound: names.vl leaves a name in it that
+ // is no type to each function that uses it.
+@@ -817,7 +837,13 @@ export function grantOf(
+   const s = answerOf(w, w.i.home, d.fnName).sig
+   const h = if s == null { null } else { s.holes }
+   const at = fnTpBoundOf(w.i.decl, k)
+-  if h == null || h.types[k] != t || at < 0 { return null }
++  if h == null
++    || h.types[k] != t
++    || at < 0
++    || listedIn(asideFor(w, answerOf(w, w.i.home, d.fnName)), w.i.decl, k).length
++      > 0 {
++    return null
++  }
+   const parts: Granted[] = []
+   addGranted(w, annTsOf(at), parts)
+   for p in parts {
+diff --git a/compiler/core/kind_forms.vl b/compiler/core/kind_forms.vl
+index 8893f6a1d7..1586b288d4 100644
+--- a/compiler/core/kind_forms.vl
++++ b/compiler/core/kind_forms.vl
+@@ -298,7 +298,12 @@ function typeMatch(l: Look, n: MatchExpr, ix: i32) {
+   }
+   for body, k in n.matchBodies {
+     const from = n.matchArmStart[k]
+-    arm(l, body, if n.matchArmCount[k] == 1 { n.matchPats[from] } else { -1 })
++    arm(
++      l,
++      body,
++      if n.matchArmCount[k] == 1 { n.matchPats[from] } else { -1 },
++      name,
++    )
+   }
+   if !ends && !isBounded(l, name) {
+     tell(
+@@ -320,7 +325,7 @@ function chain(l: Look, head: i32) {
+   while at >= 0 {
+     const n = nodeAt(at)
+     if !(n is IfStmt) {
+-      if open == "" { look(l, at) } else { arm(l, at, -1) }
++      if open == "" { look(l, at) } else { arm(l, at, -1, open) }
+       last = true
+       at = -1
+       continue
+@@ -331,7 +336,7 @@ function chain(l: Look, head: i32) {
+       const name = shapeSubjAt(shapeRowOf(t, SHAPE_TEST))
+       subject(l, is_.isObj, name)
+       pattern(l, t)
+-      arm(l, n.ifThen, t)
++      arm(l, n.ifThen, t, name)
+       if !isBounded(l, name) { open = name }
+     } else {
+       look(l, n.ifCond)
+@@ -352,11 +357,22 @@ function chain(l: Look, head: i32) {
+ }
+ 
+ // The body of an arm or a branch, which may be a `refuse` alone, where pattern `p` or -1 binds names.
+-function arm(l: Look, body: i32, p: i32) {
++function arm(l: Look, body: i32, p: i32, of: string) {
+   const n = nodeAt(body)
+   const one = if n is Block && n.blkStmts.length == 1 { n.blkStmts[0] } else { body }
+   const s = nodeAt(one)
+-  if s is ShapeForm && s.shKind == SHAPE_REFUSE { return }
++  if s is ShapeForm && s.shKind == SHAPE_REFUSE {
++    if isBounded(l, of) {
++      tell(
++        l,
++        one,
++        "a choice by `"
++          + of
++          + "` can't refuse a type that its bound accepts: leave the type out of the bound",
++      )
++    }
++    return
++  }
+   const outer = l.bound
+   if p >= 0 { l.bound = outer.concat(shapeInferRows(p).map(shapeTyAt)) }
+   look(l, body)
+diff --git a/compiler/core/listed_bounds.vl b/compiler/core/listed_bounds.vl
+new file mode 100644
+index 0000000000..7539c99faa
+--- /dev/null
++++ b/compiler/core/listed_bounds.vl
+@@ -0,0 +1,82 @@
++// Bounds that list the types they accept, `<T: i32 | f64>` (T9.13). A type argument is one of them, and the body is
++// walked once for each.
++
++import {
++  TS_NAME,
++  TS_PAREN,
++  TS_UNION,
++  UnionDecl,
++  annTsOf,
++  fnTpBoundOf,
++  tsKidAt,
++  tsKidN,
++  tsKindAt,
++  tsTextAt,
++} from "../ast"
++import { every, includes } from "std:array"
++import { literalBase, membersOf, same } from "./shapes"
++import { F32, F64, I32, I64, NEVER, Types } from "./table"
++import { partAt } from "./tops"
++import { nodeAt } from "./tree"
++import { literalOf } from "./unions"
++import { Value, Walk } from "./values"
++
++// The types that the bound of type parameter `k` of function `decl` lists, as `own` reads them, or [] where it lists
++// none.
++export function listedIn(own: Walk, decl: i32, k: i32): i32[] {
++  const at = fnTpBoundOf(decl, k)
++  return if at < 0 { [] } else { listed(own, decl, annTsOf(at)) }
++}
++
++function listed(own: Walk, decl: i32, at: i32): i32[] {
++  if at < 0 { return [] }
++  const kind = tsKindAt(at)
++  if kind == TS_PAREN && tsKidN(at) == 1 {
++    return listed(own, decl, tsKidAt(at, 0))
++  }
++  if kind == TS_NAME {
++    const d = own.m.names.decls[tsTextAt(at)]
++    const u = if d == null || d.declAt < 0 { null } else { nodeAt(d.declAt) }
++    const isUnion = u is UnionDecl && u.udNew != 1 && u.udVariants.length > 1
++    return if isUnion { membersOf(own.ts, partAt(own, decl, at)) } else { [] }
++  }
++  const out: i32[] = []
++  if kind != TS_UNION { return out }
++  for i in 0 until tsKidN(at) {
++    const kid = tsKidAt(at, i)
++    const inner = listed(own, decl, kid)
++    if inner.length > 0 {
++      out.push(...inner)
++    } else {
++      out.push(partAt(own, decl, kid))
++    }
++  }
++  return if out.includes(NEVER) { [] } else { out }
++}
++
++// The types of `all` that every one of `vs`, values written out that have type `t` by themselves, is one of. A number
++// without a fraction is a whole number of any width that holds it.
++export function fitting(ts: Types, vs: Value[], t: i32, all: i32[]): i32[] {
++  return all.filter((m) => vs.every((v) => isOne(ts, v, t, m)))
++}
++
++function isOne(ts: Types, v: Value, t: i32, m: i32): boolean {
++  if same(ts, m, t) || t == I32 && m == I64 || t == F64 && m == F32 {
++    return true
++  }
++  const x = literalOf(ts, v)
++  return x >= 0 && (same(ts, m, x) || same(ts, m, literalBase(ts, x)))
++}
++
++// Every choice of one type from each of `lists`.
++export function choices(lists: i32[][]): i32[][] {
++  let out: i32[][] = [[]]
++  for all in lists {
++    const next: i32[][] = []
++    for head in out {
++      for t in all { next.push([...head, t]) }
++    }
++    out = next
++  }
++  return out
++}
+diff --git a/compiler/core/matches.vl b/compiler/core/matches.vl
+index be69443be7..5e636ad971 100644
+--- a/compiler/core/matches.vl
++++ b/compiler/core/matches.vl
+@@ -68,6 +68,7 @@ import {
+   declaredAt,
+   functionsTest,
+   isCallers,
++  isPerCall,
+   isVaried,
+   literalAt,
+   mayBe,
+@@ -215,7 +216,7 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
+   if v.ty == NEVER || x == NEVER { return noValue() }
+   const own = literalOf(w.ts, v)
+   const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
+-  const none = !mayBe(w, n.isObj, t, x)
++  const none = !isPerCall(w, node) && !mayBe(w, n.isObj, t, x)
+   const hidden = none && nearlyIs(w.ts, t, x)
+   if hidden && !isRecord(w.ts, x) && !isFunction(w.ts, x) {
+     return unbuilt(w, node, "a test between two function types")
+@@ -490,6 +491,7 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
+     return NEVER
+   }
+   if s.declared != UNSAID
++    && !(n is IsExpr && isPerCall(w, p))
+     && (!mayPass(w.ts, from, x)
+       || isTooWide(w.ts, from, x)
+       || (!s.began || misread) && isNoMember(w.ts, s.left, x)) {
+diff --git a/compiler/core/module.vl b/compiler/core/module.vl
+index e7f95fb616..75f3d6b863 100644
+--- a/compiler/core/module.vl
++++ b/compiler/core/module.vl
+@@ -83,6 +83,7 @@ import { typeDigests } from "./identity"
+ import { Export, exportsOf } from "./exports"
+ import { declareHosts } from "./hosts"
+ import { signatureAt } from "./generics"
++import { choices, listedIn } from "./listed_bounds"
+ import { letGo, refuseGrowing } from "./growth"
+ import { placeFaults, reachedFrom, walkedAt } from "./place"
+ import { openSlots, refusedBelow, takeWritten } from "./export_slots"
+@@ -810,6 +811,20 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
+   }
+   const out: Instance[] = []
+   eachFunction(run, m, (sig, at, node) => {
++    // A bound that lists types says all that the body is for (T9.13).
++    const each = listedArgs(run, m, node)
++    if each.length > 0 {
++      const params = sig.params.map((t) => if t < 0 { UNKNOWN } else { t })
++      for args in each {
++        out.push(
++          askStill(
++            run,
++            () => walkedAt(run, m, node, declaredName(nodeAt(node)), params, args),
++          ),
++        )
++      }
++      return
++    }
+     if hasBound(node) {
+       const i = askStill(run, () => at(UNKNOWN))
+       for f in i.faults {
+@@ -993,6 +1008,15 @@ function widens(from: i32, to: i32): boolean {
+     || to == I64 && from == I32
+ }
+ 
++// The type arguments that function `node` of `m` can have where the bound of each lists its types, or [].
++function listedArgs(run: Run, m: Module, node: i32): i32[][] {
++  const d = nodeAt(node)
++  if !(d is FuncDecl) || !hasBound(node) { return [] }
++  const w = newWalk(run, asideOf(m))
++  const lists = d.fnTyParams.mapIndexed((_n, k) => listedIn(w, node, k))
++  return if lists.every((all) => all.length > 0) { choices(lists) } else { [] }
++}
++
+ // Whether the types that `sig` writes are all that a walk of its function needs.
+ function isWhole(sig: Signature): boolean {
+   return sig.holes == null && sig.params.every((t) => t >= 0)
+diff --git a/compiler/core/tests.vl b/compiler/core/tests.vl
+index c30696133e..19ae49ce9f 100644
+--- a/compiler/core/tests.vl
++++ b/compiler/core/tests.vl
+@@ -385,7 +385,13 @@ export function writtenOf(w: Walk, b: Binding): i32 {
+   if b.cell != "" { return if b.written { b.ty } else { UNSAID } }
+   const d = if b.node < 0 { null } else { nodeAt(b.node) }
+   const at = if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
+-  return if at < 0 || w.i.types.length > 0 && namesOne(at, w.i.types.keys()) { UNSAID } else { typeAt(w, at) }
++  return if at < 0 || isPerCall(w, at) { UNSAID } else { typeAt(w, at) }
++}
++
++// Whether the type written at `node` names one that each call of the function has its own of: a test for it that no
++// value of this call passes is false (T9.11e).
++export function isPerCall(w: Walk, node: i32): boolean {
++  return w.i.types.length > 0 && namesOne(node, w.i.types.keys())
+ }
+ 
+ // Whether a type in the body that `w` walks may be another one in another call of its function.
+diff --git a/compiler/core/words.vl b/compiler/core/words.vl
+index 68daef6353..ecb7f7bb0b 100644
+--- a/compiler/core/words.vl
++++ b/compiler/core/words.vl
+@@ -838,6 +838,9 @@ function ofBound(ts: Types, a: AskedBound): string {
+       + short
+       + "` in scope here has other parameters or another result"
+     "itself" => "it is no `" + showType(ts, a.lacks.ty) + "`"
++    "one" => "the bound accepts one of its types at a time, and this may be any of `"
++      + showType(ts, a.lacks.ty)
++      + "`: test which one it is with `is`, or write the type in the call, `<…>(…)`"
+     "type" => "`" + name + "` there names a type that is not known here"
+   })
+ }

@@ -1,0 +1,242 @@
+diff --git a/compiler/core/closures.vl b/compiler/core/closures.vl
+index 283df419ed..b4b24c4cde 100644
+--- a/compiler/core/closures.vl
++++ b/compiler/core/closures.vl
+@@ -22,7 +22,7 @@ import { ownOf } from "./fits"
+ import { fieldOf } from "./joins"
+ import { intoSlot } from "./lists"
+ import { assignsIn } from "./free_names"
+-import { calledLocal, captured, passedTo } from "./functions"
++import { calledLocal, captured, passedTo, sinceFacts } from "./functions"
+ import { nameTokOf } from "./hear"
+ import { sinceDeclared } from "./nulls"
+ import { handedFacts } from "./handed_facts"
+@@ -183,7 +183,7 @@ function newFunction(
+       "a function value that captures one made in its place, without end",
+     )
+   }
+-  const shown = if alone && a.within != null { handedFacts(w, a, true) } else { [] }
++  const shown = if a.within == null { [] } else if alone { handedFacts(w, a, true) } else { sinceFacts(w, a) }
+   const name = nameOf(w, a, held) + shown.map((s) => shownKey(w.ts, s)).join("")
+   w.run.funcs[name] = knowing(a, shown)
+   if !w.run.makers.has(name) { w.run.makers[name] = w.run.open }
+diff --git a/compiler/core/functions.vl b/compiler/core/functions.vl
+index 2d08a12cf1..023c49075a 100644
+--- a/compiler/core/functions.vl
++++ b/compiler/core/functions.vl
+@@ -24,11 +24,20 @@ import { ovOf } from "../ir"
+ import { adopted, anyOpen, isOpen } from "./opens"
+ import { holdsHole } from "./fits"
+ import { assignsIn, freeNames, readNames } from "./free_names"
+-import { Answer, Instance, NEW, asideOf, instanceOf, noteAsk } from "./record"
+-import { hasPart, membersOf, structure, typeKey } from "./shapes"
++import {
++  Answer,
++  Instance,
++  NEW,
++  Shown,
++  asideOf,
++  instanceOf,
++  noteAsk,
++} from "./record"
++import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
+ import { settle } from "./solve"
+ import { captures, halfBuilt, isFinished } from "./building"
+-import { handedOn, keptConst } from "./nulls"
++import { looksIn } from "./looked"
++import { factsOf, handedOn, keptConst, sinceDeclared } from "./nulls"
+ import { signatureOf } from "./tops"
+ import {
+   Binding,
+@@ -59,6 +68,7 @@ import {
+   UNKNOWN,
+   VOID,
+   intText,
++  orderBy,
+   setBody,
+   typeAt,
+ } from "./table"
+@@ -347,6 +357,44 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
+   }
+ }
+ 
++// What begins the path of a fact that stood where a function was declared, whose `Local.key` follows.
++export const SINCE = "@"
++
++// What stood of the variables around `a` where each function that `a` reads as a value was declared, for good: the object
++// of that one holds each variable as it was known there, whatever is known of it in `a`.
++export function sinceFacts(w: Walk, a: Answer): Shown[] {
++  const out: Shown[] = []
++  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
++  for g in a.around {
++    const f = g.func
++    const own = if f == null { null } else { f.object }
++    if f == null || own == null || !a.around.some((x) => x === own) { continue }
++    for b in passedTo(a.around) {
++      if b.common >= 0 || !b.fixed && assignsIn(root, b.name) { continue }
++      for s in sinceDeclared(w, f.decl, () => factsOf(w, b)) {
++        if s.path != ""
++          || isGone(s.ty)
++          || same(w.ts, s.ty, b.ty)
++          || looksIn(w.ts, s.ty).length > 0 {
++          continue
++        }
++        out.push(
++          {
++            name: s.name,
++            path: SINCE + f.key,
++            steps: s.steps,
++            ty: s.ty,
++            rests: s.rests,
++          },
++        )
++      }
++    }
++  }
++  // The name of the object's type has them, and each walk that makes the object comes to them in another order.
++  out.orderBy((x, y) => x.path + " " + x.name < y.path + " " + y.name)
++  return out
++}
++
+ // Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration, where every type
+ // of its parameters is written: what is wrong in it is wrong, and no code calls it.
+ export function walkAlone(w: Walk, b: Binding, node: i32) {
+@@ -377,6 +425,7 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
+   const outer = openBody(w.b)
+   const more = passedTo(a.around).map((x) => captured(w, a, x, node).ty)
+   closeBody(w.b, outer)
++  const shown = sinceFacts(w, a)
+   const i = instanceOf(
+     w.ts,
+     w.run.all,
+@@ -388,6 +437,7 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
+     sig.result,
+     -1,
+     false,
++    shown,
+   )
+   if i.at == NEW {
+     if i.asker == null { i.asker = w.i }
+@@ -433,10 +483,10 @@ export function passedTo(around: Binding[]): Binding[] {
+ }
+ 
+ // Brings what a call gives instance `i` from around its function into its walk `w`. `first` is how many
+-// parameters are its own.
+-export function bringAround(w: Walk, i: Instance, first: i32) {
+-  if i.around.length == 0 { return }
++// parameters are its own. Gives them all, also those that only a function called here reads.
++export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
+   const own: Binding[] = []
++  if i.around.length == 0 { return own }
+   const selves: { b: Binding, slot: i32 }[] = []
+   let k = first
+   for b in i.around {
+@@ -506,4 +556,5 @@ export function bringAround(w: Walk, i: Instance, first: i32) {
+     brought.push(c.name)
+     bringIn(w, c)
+   }
++  return own
+ }
+diff --git a/compiler/core/handed_facts.vl b/compiler/core/handed_facts.vl
+index 717d1aaff3..2f02d2a011 100644
+--- a/compiler/core/handed_facts.vl
++++ b/compiler/core/handed_facts.vl
+@@ -3,8 +3,10 @@
+ // names (N5.3). One that is handed on may run at any time, so it knows only what holds for good: what a test showed
+ // of a name that nothing assigns again.
+ 
+-import { freeNames } from "./free_names"
+-import { keepsWhole, passedTo } from "./functions"
++import { find } from "std:array"
++import { startsWith } from "std:str"
++import { assignsIn, freeNames } from "./free_names"
++import { SINCE, keepsWhole, passedTo, sinceFacts } from "./functions"
+ import { looksIn } from "./looked"
+ import { factsOf, standingOf } from "./nulls"
+ import { Answer, Binding, Instance, Shown, shownKey } from "./record"
+@@ -13,9 +15,10 @@ import { Walk, bindingOf, isApart, isGone } from "./values"
+ 
+ // What stands here of the variables that `a` reads around it, by name. `later` says that it may run at any time.
+ export function handedFacts(w: Walk, a: Answer, later: boolean): Shown[] {
+-  const out: Shown[] = []
++  const out = sinceFacts(w, a)
+   if w.known.length == 0 { return out }
+   const around = passedTo(a.around)
++  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
+   for name in freeNames(a.node) {
+     const own = a.around.find((x) => x.name == name)
+     const b = if own == null { ofModule(w, name) } else if around.some((x) => x === own) { own } else { null }
+@@ -25,7 +28,9 @@ export function handedFacts(w: Walk, a: Answer, later: boolean): Shown[] {
+       const handed = s.path == "" && !isApart(b) && !keepsWhole(w, a, b)
+       if handed || isGone(s.ty) { continue }
+       if later
+-        && !(s.path == "" && b.fixed && looksIn(w.ts, s.ty).length == 0) {
++        && !(s.path == ""
++          && (b.fixed || own != null && !assignsIn(root, b.name))
++          && looksIn(w.ts, s.ty).length == 0) {
+         continue
+       }
+       out.push(s)
+@@ -52,10 +57,29 @@ function ofModule(w: Walk, name: string): Binding | null {
+   return if b == null || b.cell == "" { null } else { b }
+ }
+ 
+-// Has walk `w` of `i` begin with the facts that the call of `i` hands over.
+-export function knowHanded(w: Walk, i: Instance) {
++// Has walk `w` of `i` begin with the facts that the call of `i` hands over. `around` is what it brought in.
++export function knowHanded(w: Walk, i: Instance, around: Binding[]) {
+   for s in i.shown {
+-    const b = bindingOf(w, s.name) ?? sharedNamed(w, s.name)
+-    if b != null { standingOf(w, b, s) }
++    if !startsWith(s.path, SINCE) {
++      const b = bindingOf(w, s.name) ?? sharedNamed(w, s.name)
++      if b != null { standingOf(w, b, s) }
++      continue
++    }
++    const key = s.path.slice(SINCE.length, s.path.length)
++    const g = around.find((x) => x.func != null && x.func.key == key)
++    const f = if g == null { null } else { g.func }
++    const b = if f == null || f.held == null { null } else { f.held.find((x) => x.name == s.name) }
++    if f == null || b == null { continue }
++    const decl = f.decl
++    // It stands in the whole of `i` too, which runs after that declaration.
++    const before = w.known.length
++    standingOf(
++      w,
++      b,
++      { name: s.name, path: "", steps: s.steps, ty: s.ty, rests: s.rests },
++    )
++    const had = w.declared[decl] ?? []
++    had.push(...w.known.slice(before, w.known.length))
++    w.declared[decl] = had
+   }
+ }
+diff --git a/compiler/core/nulls.vl b/compiler/core/nulls.vl
+index 25341945f9..59d656a31c 100644
+--- a/compiler/core/nulls.vl
++++ b/compiler/core/nulls.vl
+@@ -237,7 +237,8 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
+       writes: writesNow(w, b),
+       path: s.path,
+       steps: s.steps,
+-      ends: true,
++      // Nothing that runs here writes a variable which is handed over by its value.
++      ends: s.path != "" || isApart(b) || looksIn(w.ts, s.ty).length > 0,
+       at: w.tick,
+       wrote: false,
+       rests: s.rests,
+diff --git a/compiler/core/stmts.vl b/compiler/core/stmts.vl
+index b20d11a13f..92d023602e 100644
+--- a/compiler/core/stmts.vl
++++ b/compiler/core/stmts.vl
+@@ -2121,8 +2121,8 @@ function functionBody(w: Walk, i: Instance) {
+     }
+   }
+   bindTypes(w, d, own.map((b) => b.ty))
+-  bringAround(w, i, d.fnParams.length)
+-  knowHanded(w, i)
++  const around = bringAround(w, i, d.fnParams.length)
++  knowHanded(w, i, around)
+   for b, k in own {
+     // A write in the body gives it another type than the call did.
+     const to = i.raised[b.node]

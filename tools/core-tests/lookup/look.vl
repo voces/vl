@@ -1,0 +1,405 @@
+// Random programs that show which function a name means, graded against the rules in model.vl. See README.md.
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Prog, noReexportBeside } from "./model"
+import { copy, edited, output, same, smaller, twin, weight } from "./change"
+import { below, draw, drops, reseed, settled, tag } from "./gen"
+import { File, files, text } from "./print"
+
+const USAGE = "usage: vl run look.vl -- <run|write|show|edits> [--seed S] [--count N] [--from I] [--size N] [--mods N] [--chapter 2|3|4|5] [--skip a,b]\n"
+  + "         [--no-refuse] [--no-twin] [--out DIR] [--compiler WASM] [--flags F] [--cmd CMD] [--shrink K] [--base TSV] [--only TEXT] [--drops]"
+
+type Case = { p: Prog, fs: File[], want: string[] }
+type Verdict = { kind: string, note: string }
+type Group = { v: Verdict, cs: Case[] }
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function flag(name: string): boolean {
+  return args.some((a) => a == "--" + name)
+}
+function opt(name: string, dflt: string): string {
+  for a, i in args {
+    if a == "--" + name && i + 1 < args.length { return args[i + 1] }
+  }
+  return dflt
+}
+function die(msg: string): never {
+  print(msg)
+  exit(2)
+}
+function num(name: string, dflt: i32): i32 {
+  const v = parseI32(opt(name, "\{dflt}"))
+  return if v is i32 { v } else { die("--\{name} takes a number") }
+}
+const seed = num("seed", 1)
+const dir = opt("out", "/tmp/lookup-\{seed}")
+const cmd = opt("cmd", "")
+const limit = num("limit", 10)
+const chap = num("chapter", 5)
+const skip = split(opt("skip", ""), ",")
+if skip.includes("two-exports") { noReexportBeside() }
+
+function sh(script: string): string {
+  const r = runProgram("sh", ["-c", script])
+  return if r is IoError { die("cannot start sh") } else { decodeUtf8Lossy(r.stdout) }
+}
+function put(path: string, t: string) {
+  if writeTextFile(path, t) is IoError { die("cannot write " + path) }
+}
+function file(path: string): string {
+  const t = readTextFile(path)
+  return if t is string { t } else { "" }
+}
+
+function made(p: Prog): Case {
+  return { p, fs: files(p), want: if p.bad < 0 { output(p) } else { [] } }
+}
+// Program i of the seed, the same with changes that must not matter, and the same with one call to refuse.
+function nth(i: i32): Case[] {
+  reseed((seed as i64) * 1000003 + i)
+  const many = num("mods", 0)
+  const d = draw(
+    "p\{seed}_\{i}",
+    if many > 0 { many } else if i % 4 == 0 { 1 } else { 2 + i % 4 },
+    num("size", 9),
+    skip,
+    chap,
+  )
+  const out: Case[] = []
+  if d.p.sites.length > 0 { out.push(made(d.p)) }
+  if !flag("no-twin") && d.p.sites.length > 0 {
+    const t = twin(d.p, "t\{seed}_\{i}")
+    if !same(d.p, t) {
+      die("the model gives a twin another answer: seed \{seed} program \{i}")
+    }
+    out.push(made(t))
+  }
+  const bad = d.bad
+  if !flag("no-refuse") && bad != null {
+    const x = copy(d.p)
+    x.name = "x\{seed}_\{i}"
+    x.sites = [
+      ...x.sites.slice(
+        0,
+        if x.sites.length > 2 { 2 } else { x.sites.length },
+      ),
+      bad,
+    ]
+    x.bad = bad.id
+    x.why = settled(x, bad)
+    out.push(made(x))
+  }
+  return out
+}
+function write(d: string, c: Case) {
+  for f in c.fs { put("\{d}/\{f.name}.vl", text(f)) }
+  put(
+    "\{d}/\{c.p.name}.want",
+    if c.p.bad >= 0 { "REFUSED \{c.p.why}\n" } else { join(c.want, "\n") + "\n" },
+  )
+}
+function line(d: string, list: string): string {
+  if cmd != "" {
+    return "cd \{d}; xargs -P 4 -I{} sh -c 'timeout \{limit} \{cmd} {} >out/{}.out 2>out/{}.err || [ -s out/{}.err ] || echo failed >out/{}.err' <\{list}"
+  }
+  const wasm = opt("compiler", "")
+  const with = (if wasm == "" { "" } else { "--compiler \{wasm} " })
+    + opt("flags", "")
+  return "cd \{d}; xargs -P 4 -n 25 env VL_NO_CACHE=1 vl run --batch --case-timeout \{limit} --out-dir \{d}/out \{with} <\{list} >/dev/null 2>&1"
+}
+let sent = 0
+let batch = 0
+function settle() {
+  if batch > 0 { sh("while [ ! -e \{dir}/done\{batch} ]; do sleep 0.05; done") }
+}
+function send(all: Case[]) {
+  settle()
+  const cs = all.slice(sent, all.length)
+  sent = all.length
+  batch = batch + 1
+  put(dir + "/list", join(cs.map((c) => c.p.name + ".vl\n"), ""))
+  sh(
+    "(\{line(dir, "list")}; touch \{dir}/done\{batch}) >/dev/null 2>&1 </dev/null &",
+  )
+}
+
+// ── grading ──
+
+// The calls a compiler's messages point at, as "id:message".
+function blamed(c: Case, err: string): { site: i32, msg: string }[] {
+  const out: { site: i32, msg: string }[] = []
+  let msg = ""
+  for l in split(err, "\n") {
+    if l.startsWith("[ERROR]") { msg = l }
+    if !l.startsWith("  at ") { continue }
+    const at = split(l.slice(5, l.length), ":")
+    if at.length < 2 { continue }
+    const n = parseI32(at[1])
+    let site = -1
+    for f in c.fs {
+      if f.name + ".vl" == at[0] || at[0].endsWith("/" + f.name + ".vl") {
+        if n is i32 {
+          if n >= 1 && n <= f.lines.length { site = f.lines[n - 1].site }
+        }
+      }
+    }
+    out.push({ site, msg })
+  }
+  return out
+}
+function siteTag(c: Case, id: i32): string {
+  for s in c.p.sites {
+    if s.id == id { return tag(c.p, s) }
+  }
+  for f in c.p.cands {
+    if f.id == -2 - id { return "declaration \{f.kind}" }
+  }
+  return "-"
+}
+// The parts of a tag that group failures: what was called, where the answer is, and the kind of type.
+function brief(t: string): string {
+  const x = split(t, "/")
+  return if x.length < 5 { t } else { "\{x[0]}/\{x[1]}/\{if x[2] == "gen" || x[2] == "bare" || x[2] == "bound" || x[2] == "inner" { x[2] } else { "-" }}/\{x[4]}" }
+}
+// The call whose lines the first wrong line belongs to.
+function firstWrong(c: Case, got: string[]): i32 {
+  let k = 0
+  for m in 0 until c.p.n {
+    for s in c.p.sites {
+      if s.cm != m || s.ctx == "dead" { continue }
+      const one = copy(c.p)
+      one.sites = one.sites.filter((x) => x.id == s.id)
+      for l in output(one) {
+        if k >= got.length || got[k] != l { return s.id }
+        k = k + 1
+      }
+    }
+  }
+  return -1
+}
+function verdict(d: string, c: Case): Verdict {
+  const name = c.p.name
+  const err = file("\{d}/out/\{name}.vl.err")
+  const out = file("\{d}/out/\{name}.vl.out")
+  if err != "" {
+    const late = err.includes("(emit error)")
+    const no = late || err.includes("[ERROR]")
+    if !no {
+      const kind = if err.includes("WebAssembly") || err.includes("invalid module") { "invalid-wasm" } else if err.includes("--case-timeout") { "too-slow" } else { "stopped" }
+      return { kind, note: shape(split(err, "\n")[0]) }
+    }
+    const by = blamed(c, err)
+    if c.p.bad >= 0 {
+      if !by.some((b) => b.site == c.p.bad) {
+        return { kind: "wrong-place", note: siteTag(c, c.p.bad) }
+      }
+      return if late { { kind: "late", note: siteTag(c, c.p.bad) } } else { { kind: "ok", note: "" } }
+    }
+    const b = if by.length > 0 { by[0] } else { { site: -1, msg: split(err, "\n")[0] } }
+    return {
+      kind: if late { "emit-refused" } else { "refused" },
+      note: brief(siteTag(c, b.site)) + " " + shape(b.msg),
+    }
+  }
+  if c.p.bad >= 0 {
+    return { kind: "let-through", note: siteTag(c, c.p.bad) + " " + c.p.why }
+  }
+  if out == join(c.want, "\n") + "\n" || (out == "" && c.want.length == 0) {
+    return { kind: "ok", note: "" }
+  }
+  return {
+    kind: "wrong",
+    note: brief(siteTag(c, firstWrong(c, split(out, "\n")))),
+  }
+}
+// A message without its names and numbers.
+function shape(l: string): string {
+  let out = ""
+  let quoted = false
+  for i in 0 until l.length {
+    const ch = l[i]
+    if ch > 126 || (ch >= '0' && ch <= '9') { continue }
+    if ch == '`' || ch == '\'' || ch == '"' { quoted = !quoted }
+    if !quoted { out = out + l.slice(i, i + 1) }
+  }
+  return if out.length > 110 { out.slice(0, 110) } else { out }
+}
+
+// ── reducing ──
+
+function reduce(c: Case, v: Verdict): Case {
+  const d = dir + "/shrink"
+  let best = c
+  // The kind alone: the note's tag changes as the call gets simpler.
+  for _r in 0 until 40 {
+    const tries: Case[] = []
+    for q in smaller(best.p) {
+      if weight(q) >= weight(best.p) { continue }
+      q.name = "r\{tries.length}"
+      tries.push(made(q))
+    }
+    if tries.length == 0 { break }
+    sh("rm -rf \{d}; mkdir -p \{d}/out")
+    for t in tries { write(d, t) }
+    put(d + "/list", join(tries.map((t) => t.p.name + ".vl\n"), ""))
+    sh(line(d, "list"))
+    let next: Case | null = null
+    for t in tries {
+      if verdict(d, t).kind != v.kind { continue }
+      if next == null || weight(t.p) < weight(next.p) { next = t }
+    }
+    if next == null { break }
+    best = next
+  }
+  return best
+}
+function show(c: Case) {
+  for f in c.fs { print("// \{f.name}.vl\n" + text(f)) }
+  if c.p.bad >= 0 {
+    print("//! \{c.p.why}: \{siteTag(c, c.p.bad)}")
+  } else {
+    for l in c.want { print("//> " + l) }
+  }
+}
+
+// ── edits ──
+
+// Builds a program, changes it, builds again over the same cache: the second answer must be the new one.
+function edits() {
+  const from = num("from", 0)
+  const befores: Case[] = []
+  const afters: Case[] = []
+  for i in from until from + num("count", 100) {
+    reseed((seed as i64) * 1000003 + i)
+    let e = edited(
+      draw("e\{seed}_\{i}", 2 + i % 4, num("size", 9), skip, chap).p,
+      i % 2 == 0,
+      skip,
+    )
+    for _k in 0 until 12 {
+      if e == null {
+        e = edited(
+          draw("e\{seed}_\{i}", 2 + i % 4, num("size", 9), skip, chap).p,
+          i % 2 == 0,
+          skip,
+        )
+      }
+    }
+    if e == null { continue }
+    for q, k in [e.a, e.b] {
+      const c = made(q)
+      const d = "\{dir}/\{q.name}/\{k}"
+      sh("mkdir -p \{d}/out")
+      write(d, c)
+      if k == 0 { befores.push(c) } else { afters.push(c) }
+    }
+  }
+  put(dir + "/list", join(befores.map((c) => c.p.name + "\n"), ""))
+  if flag("write") { return }
+  const run = if cmd == "" { "vl run" } else { cmd }
+  put(
+    dir + "/one.sh",
+    "cd \{dir}/$1; mkdir -p w; export VL_CACHE_DIR=\{dir}/cache\n"
+      + "for k in 0 1; do rm -f w/*; cp $k/*.vl w/; (cd w; timeout \{limit} \{run} $1.vl) >$k/out/$1.vl.out 2>$k/out/$1.vl.err || [ -s $k/out/$1.vl.err ] || echo failed >$k/out/$1.vl.err; [ -s $k/out/$1.vl.err ] || rm $k/out/$1.vl.err; done\n",
+  )
+  // The compiler itself goes into the cache first.
+  put(dir + "/hello.vl", "print(1)\n")
+  sh(
+    "cd \{dir}; VL_CACHE_DIR=$PWD/cache \{run} hello.vl >/dev/null 2>&1; xargs -P 4 -n 1 sh one.sh <list",
+  )
+  let ok = 0
+  for c, i in befores {
+    const n = c.p.name
+    const was = verdict("\{dir}/\{n}/0", c)
+    const now = verdict("\{dir}/\{n}/1", afters[i])
+    if was.kind == "ok" && now.kind == "ok" {
+      ok = ok + 1
+    } else {
+      print(
+        "\{n}\tbefore: \{was.kind} \{was.note}\tafter: \{now.kind} \{now.note}",
+      )
+    }
+  }
+  print("\{ok} of \{befores.length} edits ok, in \{dir}")
+  if ok < befores.length { exit(1) }
+}
+
+function main() {
+  const how = if args.length > 0 { args[0] } else { "" }
+  const from = num("from", 0)
+  if how == "show" {
+    for c in nth(from) { show(c) }
+    return
+  }
+  if how != "run" && how != "write" && how != "edits" { die(USAGE) }
+  sh("rm -rf \{dir}; mkdir -p \{dir}/out")
+  if how == "edits" {
+    edits()
+    return
+  }
+  const all: Case[] = []
+  const count = num("count", 200)
+  for i in from until from + count {
+    for c in nth(i) {
+      write(dir, c)
+      all.push(c)
+    }
+    if how == "run"
+      && (all.length - sent >= 200 || i == from + count - 1)
+      && all.length > sent {
+      send(all)
+    }
+  }
+  if flag("drops") {
+    const seen: string[] = []
+    for d in drops {
+      if !seen.some((x) => x == d) { seen.push(d) }
+    }
+    for s in seen {
+      print("\{drops.filter((x) => x == s).length}\tnot settled: \{s}")
+    }
+  }
+  if how == "write" { return }
+  settle()
+  const old = file(opt("base", ""))
+  const groups: Group[] = []
+  let ok = 0
+  const rows: string[] = []
+  for c in all {
+    const v = verdict(dir, c)
+    const row = "\{c.p.name}\t\{v.kind}\t\{v.note}\n"
+    rows.push(row)
+    if v.kind == "ok" {
+      ok = ok + 1
+      continue
+    }
+    if old != "" && old.includes(row) { continue }
+    let g: Group | null = null
+    for x in groups {
+      if x.v.kind == v.kind && x.v.note == v.note { g = x }
+    }
+    if g == null { groups.push({ v, cs: [c] }) } else { g.cs.push(c) }
+  }
+  put(dir + "/verdicts.tsv", join(rows, ""))
+  print("\{ok} of \{all.length} ok")
+  groups.sort((a, b) => a.cs.length > b.cs.length)
+  for g in groups {
+    print("\{g.cs.length}\t\{g.v.kind}\t\{g.v.note}\t\{g.cs[0].p.name}")
+  }
+  const only = opt("only", "")
+  let left = num("shrink", 0)
+  for g in groups {
+    if left == 0 { break }
+    if !"\{g.v.kind} \{g.v.note}".includes(only) { continue }
+    left = left - 1
+    print("\n== \{g.v.kind} \{g.v.note} (\{g.cs[0].p.name})")
+    show(reduce(g.cs[0], g.v))
+  }
+}
+main()

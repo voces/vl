@@ -1,0 +1,196 @@
+diff --git a/compiler/core/export_slots.vl b/compiler/core/export_slots.vl
+index a8b5b9db88..34631cc9ff 100644
+--- a/compiler/core/export_slots.vl
++++ b/compiler/core/export_slots.vl
+@@ -4,7 +4,7 @@
+ import { every, find, some } from "std:array"
+ import { AskedFit } from "./asked"
+ import { Instance, Module } from "./record"
+-import { given, withPart } from "./opens"
++import { given, withLeaves, withPart } from "./opens"
+ import { functionsIn, holdsFunc, isKnown } from "./fits"
+ import { isGeneric } from "./known_funcs"
+ import { setsTake } from "./lists"
+@@ -166,6 +166,23 @@ export function signedAs(w: Walk, t: i32): i32 {
+   return one
+ }
+ 
++// `t` with the function type that each function in it is written with in the place of that function. One that has
++// none stays.
++export function signedIn(w: Walk, t: i32): i32 {
++  const found: i32[] = []
++  const out = withLeaves(
++    w.opens,
++    t,
++    (p) => isKnown(w.ts, p) || !holdsFunc(w.ts, p),
++    (p) => {
++      const f = if isKnown(w.ts, p) { signedAs(w, p) } else { -1 }
++      if f >= 0 { found.push(f) }
++      return if f < 0 { p } else { f }
++    },
++  )
++  return if found.length == 0 { t } else { out }
++}
++
+ // Why a slot of type `to`, which only a module below has, takes no function of type `from`, or null where it is no
+ // such slot or that is not known.
+ export function refusedBelow(w: Walk, from: i32, to: i32): AskedFit | null {
+diff --git a/compiler/core/looks.vl b/compiler/core/looks.vl
+index 75167924da..9954b53ea8 100644
+--- a/compiler/core/looks.vl
++++ b/compiler/core/looks.vl
+@@ -202,7 +202,7 @@ function byNumber(
+   const of: i32[] = []
+   for m in ms {
+     const own = ownOf(ts, m)
+-    const here = if isKnown(ts, own) { [own] } else { (ls.values[shapeOf(ts, own)] ?? []).map((p) => ownOf(ts, p.own)) }
++    const here = if isKnown(ts, own) { [own] } else { functionsAt(ts, ls, own) }
+     for f in here {
+       if isKnown(ts, f)
+         && !of.includes(f)
+@@ -220,6 +220,22 @@ function byNumber(
+   return if of.length == 0 { { how: "no" } } else { { how: "numbers", of } }
+ }
+ 
++// The functions that come to a place of function type `t`, also through places of other types.
++function functionsAt(ts: Types, ls: Layouts, t: i32): i32[] {
++  const ways = [shapeOf(ts, t)]
++  const out: i32[] = []
++  let k = 0
++  while k < ways.length {
++    for p in ls.values[ways[k]] ?? [] {
++      const own = ownOf(ts, p.own)
++      if isKnown(ts, own) { out.push(own) }
++      else if !ways.includes(shapeOf(ts, own)) { ways.push(shapeOf(ts, own)) }
++    }
++    k += 1
++  }
++  return out
++}
++
+ // Whether a value that the program puts in a place of record type `m` is one of `xs` by the types of the functions
+ // in its own fields, which `m` says otherwise.
+ function holdsNearly(ts: Types, ls: Layouts, m: i32, xs: i32[]): boolean {
+diff --git a/compiler/core/matches.vl b/compiler/core/matches.vl
+index be69443be7..bc493fc644 100644
+--- a/compiler/core/matches.vl
++++ b/compiler/core/matches.vl
+@@ -73,12 +73,13 @@ import {
+   mayBe,
+   mayPass,
+   nearlyIs,
++  testAt,
+   testOf,
+   untold,
+   writtenOf,
+   writtenType,
+ } from "./tests"
+-import { answerOf, sharedNamed, typeAt, variableAt } from "./tops"
++import { answerOf, sharedNamed, variableAt } from "./tops"
+ import { literalOf } from "./unions"
+ import {
+   Binding,
+@@ -208,7 +209,7 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
+   const v = w.run.expr(w, n.isObj, -1)
+   sawTest(w, bare(n.isObj), v.ty)
+   hearTest(w, node, n.isObj, v.ty, 2)
+-  const x = typeAt(w, node)
++  const x = testAt(w, node)
+   if v.ty == UNKNOWN && x != NEVER {
+     return plain(BOOL, ovOf(joinVar(w.b, BOOL)))
+   }
+@@ -461,7 +462,7 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
+   if n is IsExpr {
+     label = n.isVariant
+     const c = if isTypeName(w, n.isVariant, if s.declared < 0 { s.left } else { s.declared }) { null } else { constantNamed(w, n.isVariant) }
+-    x = if c == null { typeAt(w, p) } else { literalOf(w.ts, c) }
++    x = if c == null { testAt(w, p) } else { literalOf(w.ts, c) }
+   } else {
+     x = writtenType(w, p)
+     if n is StrLit { label = n.strText }
+diff --git a/compiler/core/module.vl b/compiler/core/module.vl
+index e7f95fb616..a5f78ba85c 100644
+--- a/compiler/core/module.vl
++++ b/compiler/core/module.vl
+@@ -85,7 +85,7 @@ import { declareHosts } from "./hosts"
+ import { signatureAt } from "./generics"
+ import { letGo, refuseGrowing } from "./growth"
+ import { placeFaults, reachedFrom, walkedAt } from "./place"
+-import { openSlots, refusedBelow, takeWritten } from "./export_slots"
++import { openSlots, refusedBelow, signedIn, takeWritten } from "./export_slots"
+ import { faceOf, remadeOf, reuse, reuseModule } from "./reuse"
+ import { pack } from "./saved_code"
+ import { isGuest } from "./saved"
+@@ -159,6 +159,7 @@ export function newRun(
+     staysKnown,
+     fitsSeveral,
+     lacks: lackedAt,
++    signedIn,
+     refusedBelow,
+     lent: [],
+     assigned: Map(),
+diff --git a/compiler/core/opens.vl b/compiler/core/opens.vl
+index 8324c6fe4a..03b103d177 100644
+--- a/compiler/core/opens.vl
++++ b/compiler/core/opens.vl
+@@ -296,7 +296,8 @@ export function withPart(x: Opens, t: i32, from: i32, to: i32): i32 {
+   )
+ }
+ 
+-function withLeaves(
++// `t` with what `leaf` gives for each part that `isLeaf` says is one.
++export function withLeaves(
+   x: Opens,
+   t: i32,
+   isLeaf: (p: i32) => boolean,
+diff --git a/compiler/core/tests.vl b/compiler/core/tests.vl
+index c30696133e..11db2c679f 100644
+--- a/compiler/core/tests.vl
++++ b/compiler/core/tests.vl
+@@ -137,10 +137,17 @@ function inLocal(w: Walk, o: Opnd, t: i32): Opnd {
+   return ovOf(x)
+ }
+ 
++// The type whose values test `node` takes, or `NEVER`. A type parameter that is one function here stands for all
++// that have its type.
++export function testAt(w: Walk, node: i32): i32 {
++  const t = typeAt(w, node)
++  return if t == NEVER { t } else { w.run.signedIn(w, t) }
++}
++
+ // The type that test `node` names, or `NEVER` after a fault.
+ export function testedAt(w: Walk, node: i32): i32 {
+   const faults = w.faults.length
+-  const t = typeAt(w, node)
++  const t = testAt(w, node)
+   // What is wrong with it is said where the test is walked.
+   while w.faults.length > faults { w.faults.pop() }
+   return t
+@@ -180,6 +187,14 @@ function tellsViews(ts: Types, t: i32, x: i32): boolean {
+ // A function has one storage whatever its type. Its number says which one it is (`looks.vl:byNumber`), and a box has
+ // arms for some. A record, a list or a map with functions inside says neither.
+ function tellsFunctions(ts: Types, t: i32, x: i32): boolean {
++  // One function that no type is written for is told by its number alone, which arms by type hide.
++  if membersOf(ts, x).some((k) => isKnown(ts, ownOf(ts, k)))
++    && membersOf(ts, t)
++      .filter((m) => kindOf(ts, ownOf(ts, m)).form == "func")
++      .length
++      > 1 {
++    return true
++  }
+   const s = split(ts, t, x)
+   const no = membersOf(ts, s.no)
+   return no.length > 0
+diff --git a/compiler/core/values.vl b/compiler/core/values.vl
+index 8714ee08da..2a37353b34 100644
+--- a/compiler/core/values.vl
++++ b/compiler/core/values.vl
+@@ -553,6 +553,8 @@ export type Run = {
+   lent: i32[],
+   // The slots of known functions that this round gave one of a written type, and that type.
+   wants: { slot: i32, func: i32 }[],
++  // A type with the written types of the functions in it (export_slots.vl).
++  signedIn: (w: Walk, t: i32) => i32,
+   // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
+   refusedBelow: (w: Walk, from: i32, to: i32) => AskedFit | null,
+   // Who hears what the walk of one instance finds, or null.

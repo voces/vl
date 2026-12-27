@@ -1,0 +1,183 @@
+// Edits random programs and builds after every edit with a compiler that may reuse earlier work.
+// The answer is the model's, not a build from nothing: the output, or the line of the error.
+//     vl run edits.vl -- --new "<compiler>" [--edits 250] [--seed 1] [--work <dir>] [--until <words>] [--effects]
+// With `--effects` the programs and edits are those of effects.vl.
+// The compiler gets `main.vl -o out.wasm`, VL_CACHE_DIR and VL_WALK_LOG, as in tools/stop1. Exits 1
+// when an answer is wrong; `fail-<n>` then holds the program before and after, and what came out.
+import { some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, ensureDir, pathExists, removeFile, removeTree, writeTextFile } from "std:fs"
+import { ProcessOptions, exit, runProgram, runProgramWith } from "std:process"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Mod, text } from "./ast"
+import { Err } from "./check"
+import { State, edit, start } from "./edit"
+import { FxState, editFx, startFx } from "./effects"
+import { Run } from "./eval"
+import { pick, reseed } from "./gen"
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args { if a == "--" + name && i + 1 < args.length { return args[i + 1] } }
+  return dflt
+}
+function die(msg: string): never {
+  print(msg)
+  exit(2)
+}
+function must(r: IoError | null) { if r is IoError { die(r.msg) } }
+const seed = parseI32(opt("seed", "1")) ?? 1
+const total = parseI32(opt("edits", "250")) ?? 250
+const cmd = opt("new", "vl build")
+const work = opt("work", "/tmp/chapter2-edits-\{seed}")
+const until = opt("until", "")
+const skip = split(opt("skip", ""), ",")
+const src = work + "/src"
+const cache = work + "/cache"
+
+type Ran = { code: i32, out: string, err: string }
+function ran(r): Ran {
+  if r is IoError { die("cannot run: " + r.msg) }
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout), err: decodeUtf8Lossy(r.stderr) }
+}
+function build(): Ran {
+  if pathExists(src + "/out.wasm") == true { must(removeFile(src + "/out.wasm")) }
+  const w = split(cmd, " ")
+  const o: ProcessOptions = { cwd: src, stdin: null, env: [{ name: "VL_CACHE_DIR", value: cache }, { name: "VL_WALK_LOG", value: work + "/walked.txt" }, { name: "VL_JOBS", value: "1" }] }
+  return ran(runProgramWith(w[0], [...w.slice(1, w.length), "main.vl", "-o", "out.wasm"], o))
+}
+
+let files: Map<string, string> = Map()
+function put(dir: string, was: Map<string, string>, now: Map<string, string>) {
+  must(ensureDir(dir))
+  for k in was.keys() { if now[k] is null { must(removeFile("\{dir}/\{k}.vl")) } }
+  for k, t in now { if (was[k] ?? "") != t { must(writeTextFile("\{dir}/\{k}.vl", t)) } }
+}
+function filesOf(ms: Mod[]): Map<string, string> {
+  const out: Map<string, string> = Map()
+  for m in ms { out[m.name] = text(m) }
+  return out
+}
+
+// How the build and its program differ from what the model says, "" when they agree.
+let said = ""
+type Shown = { files: Map<string, string>, errs: Err[], run: Run | null }
+function wrong(s: Shown): string {
+  const b = build()
+  const all = b.out + b.err
+  said = all
+  const r = s.run
+  if r == null {
+    if b.code == 0 { return "MISSED ERROR: the build accepts it" }
+    if !some(s.errs, (e) => all.includes("\{e.mod}.vl:\{e.at}:")) { return "ERROR PLACE: not on the line expected" }
+    return ""
+  }
+  if b.code != 0 { return if s.run != null && all.includes("[ERROR]") { "REFUSED: a sound program" } else { "NO BUILD" } }
+  const p = ran(runProgram("vl", ["run", src + "/out.wasm"]))
+  said = p.out + p.err
+  const want = if r.out.length == 0 { "" } else { join(r.out, "\n") + "\n" }
+  if p.out != want { return "OUTPUT differs" }
+  return if (p.code != 0) == (r.trap != "") { "" } else { "STOP differs" }
+}
+function answer(s: Shown): string {
+  const r = s.run
+  if r == null { return join(s.errs.map((e) => "refused at \{e.mod}.vl:\{e.at}: \{e.why}\n"), "") }
+  return join(r.out, "\n") + (if r.trap == "" { "\n" } else { "\n(stops)\n" })
+}
+
+type Row = { kind: string, n: i32, broke: i32, mended: i32, bad: i32 }
+const rows: Row[] = []
+function rowOf(kind: string): Row {
+  for r in rows { if r.kind == kind { return r } }
+  const r: Row = { kind, n: 0, broke: 0, mended: 0, bad: 0 }
+  rows.push(r)
+  return r
+}
+let done = 0
+let programs = 0
+let fails = 0
+const effects = args.some((a) => a == "--effects")
+
+// The program under edit and the last one without an error, of either kind.
+type Now = { shown: Shown, next: () => { kind: string, what: string, now: Now } }
+function plain(s: State): Shown { return { files: filesOf(s.mods), errs: s.errs, run: s.run } }
+function ofState(s: State, good: State): Now {
+  return { shown: plain(s), next: () => {
+    const e = edit(s, good)
+    return { kind: e.kind, what: e.what, now: ofState(e.state, if e.state.errs.length == 0 { e.state } else { good }) }
+  } }
+}
+function ofFx(s: FxState, good: FxState): Now {
+  return { shown: { files: s.files, errs: s.errs, run: s.run }, next: () => {
+    const e = editFx(s, good)
+    return { kind: e.kind, what: e.what, now: ofFx(e.state, if e.state.errs.length == 0 { e.state } else { good }) }
+  } }
+}
+function first(): Now {
+  if effects {
+    const s = startFx()
+    return ofFx(s, s)
+  }
+  const s = start(3 + pick(8), 16, skip)
+  return ofState(s, s)
+}
+
+function main() {
+  if pathExists(work) == true { must(removeTree(work)) }
+  must(ensureDir(cache))
+  while done < total {
+    reseed((seed as i64) * 1000003 + programs)
+    programs = programs + 1
+    if pathExists(src) == true { must(removeTree(src)) }
+    files = Map()
+    let now = first()
+    put(src, files, now.shown.files)
+    files = now.shown.files
+    let why = wrong(now.shown)
+    // A program the compiler gets wrong before any edit says nothing about edits.
+    if why != "" {
+      rowOf("start").bad = rowOf("start").bad + 1
+      const d = "\{work}/start-\{rowOf("start").bad}"
+      put(d, Map(), files)
+      must(writeTextFile(d + "/said.txt", why + "\n" + said))
+      must(writeTextFile(d + "/want.txt", answer(now.shown)))
+      done = done + 1
+      continue
+    }
+    for _i in 0 until 5 + pick(16) {
+      const e = now.next()
+      const was = now.shown
+      const to = e.now.shown
+      put(src, files, to.files)
+      why = wrong(to)
+      done = done + 1
+      const w = rowOf(e.kind)
+      w.n = w.n + 1
+      if was.errs.length == 0 && to.errs.length > 0 { w.broke = w.broke + 1 }
+      if was.errs.length > 0 && to.errs.length == 0 { w.mended = w.mended + 1 }
+      if why != "" {
+        w.bad = w.bad + 1
+        fails = fails + 1
+        const d = "\{work}/fail-\{fails}"
+        put(d + "/before", Map(), files)
+        put(d + "/after", Map(), to.files)
+        must(writeTextFile(d + "/said.txt", said))
+        must(writeTextFile(d + "/want.txt", answer(to)))
+        print("FAIL edit \{done} (\{e.kind}, \{e.what}): \{why}  [\{d}]")
+        if until != "" && why.includes(until) { return }
+      }
+      files = to.files
+      now = e.now
+      const r = to.run
+      if why != "" || (r != null && r.trap != "") { break }
+    }
+  }
+}
+main()
+print("kind\tedits\tbroke\tmended\tfailed")
+for r in rows { print("\{r.kind}\t\{r.n}\t\{r.broke}\t\{r.mended}\t\{r.bad}") }
+print("edits: \{done} in \{programs} programs, \{fails} failed")
+if fails > 0 { exit(1) }

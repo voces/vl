@@ -1,0 +1,385 @@
+// Calls every std function that takes plain values, on random and edge arguments, one program per
+// module. Today's `vl` gives the answers. See README.md, "std".
+import { includes, some } from "std:array"
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { IoError, ensureDir, listDir, readTextFile, removeTree, writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { Rng, nextBelow, nextI64 } from "std:random"
+import { join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+
+const argv = programArgs()
+const args = if argv is string[] { argv } else { [] }
+function opt(name: string, dflt: string): string {
+  for a, i in args { if a == "--" + name && i + 1 < args.length { return args[i + 1] } }
+  return dflt
+}
+function die(msg: string): never {
+  print(msg)
+  exit(2)
+}
+function must(r: IoError | null) { if r is IoError { die(r.msg) } }
+function file(path: string): string {
+  const t = readTextFile(path)
+  return if t is string { t } else { "" }
+}
+const dir = opt("out", "/tmp/stdcalls")
+// Where `run` keeps what came out.
+const work = opt("work", "/tmp/stdcalls-out")
+const tmp = dir + "/tmp" + opt("only", "")
+const count = parseI32(opt("calls", "200")) ?? 200
+const seed = parseI32(opt("seed", "1")) ?? 1
+const rng = Rng(seed as i64)
+function pick(n: i32): i32 { return nextBelow(rng, n) }
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+
+// Arguments
+
+const PIECES = ["a", "b", "ab", "aa", " ", "\\t", "\\n", ",", "/", "é", "日本", "😀", "Z", "0", "12", "-", ".", "ß", "ÿ", "k"]
+function chars(n: i32): string {
+  let s = ""
+  for _i in 0 until n { s = s + one(PIECES) }
+  return s
+}
+function i32s(): string { return one(["0", "1", "-1", "7", "2147483647", "-2147483648", "255", "256", "-129", "65536", "\{pick(100)}", "\{0 - pick(100000)}", "\{pick(2147483647)}"]) }
+function i64s(): string { return one(["0", "1", "-1", "9223372036854775807", "-9223372036854775808", "4294967296", "-2147483649", "\{nextI64(rng)}", "\{pick(2000000000)}000", "-\{pick(2000000000)}123"]) }
+function floats(): string { return one(["0.0", "-0.0", "1.0", "-1.5", "0.1", "1e21", "1e-7", "123456789.125", "5e-324", "1.7976931348623157e308", "(0.0 / zero)", "(1.0 / zero)", "(-1.0 / zero)", "\{pick(1000)}.\{pick(1000)}", "-\{pick(10)}.\{pick(100000)}", "\{pick(1000000000)}e\{pick(40) - 25}", "0.\{pick(1000000000)}"]) }
+function f32s(): string { return one(["0.0", "-0.0", "1.0", "-1.5", "0.1", "16777216.0", "1e-10", "3.5e30", "\{pick(1000)}.\{pick(100)}", "-\{pick(10)}.\{pick(1000)}"]) }
+function list(n: i32, f: () => string): string {
+  const out: string[] = []
+  for _i in 0 until n { out.push(f()) }
+  return "[" + join(out, ", ") + "]"
+}
+function quoted(s: string): string { return "\"" + s + "\"" }
+function b64(): string {
+  const cs = ["A", "b", "Zg", "9", "+", "/", "Zm9v", "YmFy", "QUJD"]
+  let s = ""
+  for _i in 0 until pick(5) { s = s + one(cs) }
+  return s + one(["", "", "=", "==", "Zg==", "Zm8=", "*", "Zh=="])
+}
+function json(d: i32): string {
+  const r = pick(if d > 0 { 12 } else { 8 })
+  if r < 8 { return one(["null", "true", "false", "0", "-12.5e3", "1e999", "01", "\\\"a\\\"", "\\\"\\\\n\\\\u00e9\\\"", "\\\"\\\\ud83d\\\\ude00\\\"", "\\\"é\\\"", "[]", "\{pick(99999)}.25", "nul", "\\\"open", "", "[1,]"]) }
+  const xs: string[] = []
+  for i in 0 until pick(4) { xs.push(if r < 10 { json(d - 1) } else { "\\\"\{one(["a", "b", "k\{i}"])}\\\":\{one(["", " "])}" + json(d - 1) }) }
+  return if r < 10 { "[" + join(xs, one([",", " , "])) + "]" } else { "{" + join(xs, ",") + one(["}", "}", "}", "} "]) }
+}
+function two(n: i32): string { return if n < 10 { "0\{n}" } else { "\{n}" } }
+function date(): string {
+  const d = one(["2024-02-29", "2023-02-29", "1970-01-01", "1677-09-21", "2262-04-12", "0000-01-01", "9999-12-31", "2024-13-01", "24-1-1", "2000-02-29", "1900-02-29", "2100-02-29", "\{4 * (425 + pick(140))}-02-29", "\{one(["1900", "2000", "2023", "2024"])}-\{two(1 + pick(12))}-\{two(28 + pick(5))}", "\{1700 + pick(500)}-\{two(1 + pick(12))}-\{two(1 + pick(31))}"])
+  return d + one(["", "", "T00:00:00Z", "T\{two(pick(25))}:\{two(pick(61))}:\{two(pick(60))}Z", "T12:30:15.\{pick(1000)}Z", "T12:30:15+0\{pick(9)}:30", " ", "T12:30"])
+}
+const TYPES: Map<string, string> = Map()
+for p in ["i i32", "n i32", "m i32", "y i32", "l i64", "f f64", "c f64", "g f32", "b boolean", "I i32[]", "U i32[]", "S string[]", "a string[]", "F f64[]", "B u8[]", "W u8[]", "V u8[]", "Y u8[]"] {
+  const w = split(p, " ")
+  TYPES[w[0]] = w[1]
+}
+function draw(k: string): string {
+  if k == "i" { return i32s() }
+  if k == "n" { return "\{pick(10)}" }
+  if k == "m" { return "\{pick(15) - 2}" }
+  if k == "y" { return "\{one(["9", "10", "32", "47", "48", "57", "58", "65", "70", "71", "91", "97", "103", "122", "123", "160", "-1", "\{pick(300)}"])}" }
+  if k == "l" { return i64s() }
+  if k == "f" { return floats() }
+  if k == "g" { return f32s() }
+  if k == "c" { return one(["0.0", "1.0", "0.5", "0.\{pick(100000)}"]) }
+  if k == "b" { return one(["true", "false"]) }
+  if k == "s" { return quoted(if pick(12) == 0 { chars(60) } else { chars(pick(8)) }) }
+  if k == "t" { return quoted(chars(pick(3))) }
+  if k == "I" { return list(pick(7), () => "\{pick(12)}") }
+  if k == "S" { return list(pick(5), () => quoted(chars(pick(4)))) }
+  if k == "F" { return list(pick(7), () => one(["0.0", "-1.5", "2.25", "1e300", "\{pick(100)}.5"])) }
+  if k == "B" { return list(if pick(9) == 0 { 60 + pick(80) } else { pick(20) }, () => "\{pick(256)}") }
+  if k == "V" { return list(16, () => one(["0", "255", "127", "128", "1", "\{pick(256)}", "\{pick(256)}"])) }
+  if k == "W" { return list(20, () => "\{pick(256)}") }
+  if k == "Y" { return list(20, () => one(["97", "98", "195, 169", "230, 151, 165", "240, 159, 152, 128", "97", "\{pick(256)}", "99"])) }
+  if k == "U" { return list(pick(6), () => one(["97", "233", "26085", "55357, 56832", "55357", "56832", "65535"])) }
+  if k == "x" { return quoted(one(["", "0", "-0", "+5", "12", "-2147483648", "2147483648", "9223372036854775807", "9223372036854775808", "1e3", "1.5", ".5", "5.", "-1.25e-3", "0x1F", " 1", "1 ", "NaN", "Infinity", "1_000", "\{pick(100000)}", "-\{pick(100000)}.\{pick(1000)}", "\{pick(1000)}e\{pick(300)}", "--1", "٣"])) }
+  if k == "h" { return quoted(one(["", "00ff", "0g", "abc", "ABCDEF", "\{10 + pick(90)}\{10 + pick(90)}", "é0", "00 1"])) }
+  if k == "k" { return quoted(b64()) }
+  if k == "j" { return quoted(json(3)) }
+  if k == "p" { return quoted(one(["", "/", "a", "a/b", "/a/b.txt", "a/b/", "..", "../x.vl", "./a", ".hidden", "a.b.c", "a//b", "/a/../b", "é/日.x"])) }
+  if k == "d" { return quoted(date()) }
+  if k == "a" { return list(pick(5), () => quoted(one(["--v", "--all", "--out", "--out=x", "--n=", "--n", "3", "--", "-v", "file", "--nope", "--v=1", "é"]))) }
+  die("no argument kind " + k)
+}
+
+// Programs
+
+// One line of the table: `call` with its places cut out, and the drawn arguments, a column each.
+type Line = { mod: string, names: string[], parts: string[], kinds: string[], rows: string[][] }
+
+const SHOW: Map<string, string> = Map()
+SHOW["si"] = "function si(xs: readonly i32[]): string { let s = \"[\"; for x in xs { s = s + \"\\{x} \" }; return s + \"]\" }"
+SHOW["ss"] = "function ss(xs: readonly string[]): string { let s = \"\\{xs.length}[\"; for x in xs { s = s + x + \"|\" }; return s + \"]\" }"
+SHOW["sb"] = "function sb(xs: u8[]): string { let s = \"[\"; for x in xs { s = s + \"\\{x} \" }; return s + \"]\" }"
+SHOW["sm"] = "function sm(m: Map<string, i32>): string { let s = \"[\"; for k, v in m { s = s + k + \"=\\{v} \" }; return s + \"]\" }"
+// The byte lists of a column, two hex digits a byte and a full stop after each list: 200 lists of 16
+// bytes written as list literals take a compiler longer than all the calls.
+SHOW["hexes"] = "function hexes(s: string): (u8[])[] { const out: (u8[])[] = []; let b: u8[] = []; let i = 0; while i < s.length { if s[i] == 46 { out.push(b); b = []; i = i + 1 } else { b.push(nib(s[i]) * 16 + nib(s[i + 1])); i = i + 2 } }; return out }\nfunction nib(c: i32): i32 { return if c < 58 { c - 48 } else { c - 87 } }"
+SHOW["zeros"] = "function zeros(n: i32): u8[] { const b: u8[] = []; for _i in 0 until n { b.push(0) }; return b }"
+SHOW["there"] = "function there(r: Instant): string { const p = r.toPlainDateTimeUtc(); const q = p.toInstantUtc(); return \"\\{p.date.year}-\\{p.date.month}-\\{p.date.day} \\{p.time.hour}:\\{p.time.minute}:\\{p.time.second}.\\{p.time.nanosecond} \\{if q is DateError { \"no\" } else { \"\\{q == r}\" }}\" }"
+SHOW["again"] = "function again(v: Json): string { const t = v.toJson(); return if t is string { t } else { t.msg } }"
+SHOW["opts"] = "function opts(r: ParsedOptions): string { let s = \"\"; for f in r.flags { s = s + f + \",\" }; for k, v in r.options { s = s + k + \"=\" + v + \",\" }; for p in r.positional { s = s + p + \";\" }; return s }"
+const EXTRA: Map<string, string> = Map()
+EXTRA["date"] = "DateError, Instant"
+EXTRA["json"] = "Json, JsonError"
+EXTRA["options"] = "OptionError, ParsedOptions"
+
+function parse(text: string): Line[] {
+  const out: Line[] = []
+  for l in split(text, "\n") {
+    const c = split(l, "\t")
+    if c.length != 3 || startsWith(l, "#") { continue }
+    const parts: string[] = [""]
+    const kinds: string[] = []
+    let i = 0
+    while i < c[2].length {
+      const k = if i + 2 < c[2].length && c[2][i] == 60 && c[2][i + 2] == 62 { c[2].slice(i + 1, i + 2) } else { "" }
+      if k != "" && k != " " {
+        kinds.push(k)
+        parts.push("")
+        i = i + 3
+      } else {
+        parts[parts.length - 1] = parts[parts.length - 1] + c[2].slice(i, i + 1)
+        i = i + 1
+      }
+    }
+    const rows: string[][] = []
+    for _r in 0 until count { rows.push(kinds.map((k) => draw(k))) }
+    out.push({ mod: c[0], names: split(c[1], " "), parts, kinds, rows })
+  }
+  return out
+}
+// `[1, 255]` as `01ff.`
+function hexOf(list: string): string {
+  let s = ""
+  for x in split(list.slice(1, list.length - 1), ", ") {
+    const n = parseI32(x)
+    if n is i32 { s = s + "0123456789abcdef".slice(n / 16, n / 16 + 1) + "0123456789abcdef".slice(n % 16, n % 16 + 1) }
+  }
+  return s + "."
+}
+// The program that makes the calls of `ls`, all of one module, and the text before its first call.
+function program(ls: Line[]): string {
+  const names: string[] = []
+  let calls = ""
+  for l, i in ls {
+    for n in l.names { if n[0] != 34 && !names.includes(n) { names.push(n) } }
+    let code = l.parts[0]
+    let head = ""
+    for k, j in l.kinds {
+      const a = "a\{i}_\{j}"
+      const ty = TYPES[k] ?? "string"
+      const all = l.rows.map((r) => r[j])
+      head = head + (if ty == "u8[]" { "const \{a} = hexes(\"\{join(all.map((x) => hexOf(x)), "")}\")\n" } else { "const \{a}: (\{ty})[] = [\{join(all, ", ")}]\n" })
+      code = code + "\{a}[i]" + l.parts[j + 1]
+    }
+    const st = split(code, "; ")
+    calls = calls + head + "for i in 0 until \{l.rows.length} {\n"
+    let open = ""
+    for s, j in st {
+      // A `for` of the table may hold its own statements.
+      calls = calls + (if j == st.length - 1 { "  print(\"\{i} \\{i} \\{\{s}}\")\n" } else { "  \{s}\n" })
+    }
+    calls = calls + open + "}\n"
+  }
+  const mod = ls[0].mod
+  const more = EXTRA[mod]
+  if more != null { names.push(more) }
+  let top = "import { \{join(names, ", ")} } from \"std:\{mod}\"\n"
+  if mod == "atomic" { top = top + "import { Buffer } from \"std:buffer\"\n" }
+  if mod == "simd" { top = top + "import { Buffer, storeBytes, loadBytes } from \"std:buffer\"\n" }
+  if mod == "buffer" && !names.includes("Buffer") { top = "import { Buffer, \{top.slice(9, top.length)}" }
+  for n, t in SHOW { if split(calls, n + "(").length > 1 { top = top + t + "\n" } }
+  if split(calls, "zero)").length > 1 { top = top + "const zero = [0.0][0]\n" }
+  if mod == "buffer" || mod == "atomic" || mod == "simd" { top = top + "const B = Buffer(64)\n" }
+  return top + calls
+}
+
+// The vector operations: each on 16 random bytes a side, shown as bytes, or as lanes for floats.
+function simd(): string {
+  const out: string[] = []
+  const say = (names: string, call: string) => { out.push("simd\t\{names}\t\{call}") }
+  const put = "B.storeBytes(0, <V>); B.storeBytes(16, <V>); "
+  for t in ["U8x16", "U16x8", "I16x8", "I32x4"] {
+    const two1 = "\{put}const a = B.load\{t}(0); const b = B.load\{t}(16); "
+    const ends = (e: string): string => "\{two1}B.store\{t}(32, \{e}); sb(B.loadBytes(32, 16))"
+    for op in ["add", "sub", "min", "max", "and", "or", "xor", "andNot"] { say("\{op} load\{t} store\{t}", ends("a.\{op}(b)")) }
+    if t != "I32x4" { for op in ["addSat", "subSat"] { say("\{op} load\{t} store\{t}", ends("a.\{op}(b)")) } }
+    for op in ["+", "-"] { say("\"\{op}\" load\{t} store\{t}", ends("a \{op} b")) }
+    for op in ["eq", "ne", "lt", "le", "gt", "ge"] {
+      say("\{op} select bitmask anyTrue allTrue load\{t} store\{t}", "\{two1}const m = a.\{op}(b); B.store\{t}(32, a.select(m, b)); sb(B.loadBytes(32, 16)) + \"\\{m.bitmask()} \\{m.anyTrue()} \\{m.allTrue()}\"")
+    }
+    say("splat\{t.slice(0, if t == "U8x16" { 2 } else { 3 })} store\{t}", "B.store\{t}(32, splat\{t.slice(0, if t == "U8x16" { 2 } else { 3 })}(<i>)); sb(B.loadBytes(32, 16))")
+    say("lt gt and or xor andNot not bitmask load\{t}", "\{two1}const m = a.lt(b); const n = b.gt(a); \"\\{m.and(n).bitmask()} \\{m.or(n).bitmask()} \\{m.xor(n).bitmask()} \\{m.andNot(n).bitmask()} \\{m.not().bitmask()}\"")
+  }
+  const wide = (from: string, to: string, op: string) => { say("\{op} load\{from} store\{to}", "\{put}B.store\{to}(32, B.load\{from}(0).\{op}()); sb(B.loadBytes(32, 16))") }
+  for op in ["widenLow", "widenHigh"] {
+    wide("U8x16", "U16x8", op)
+    wide("U16x8", "I32x4", op)
+    wide("I16x8", "I32x4", op)
+  }
+  for n in ["I16x8 U8x16", "U16x8 U8x16", "I32x4 I16x8", "I32x4 U16x8"] {
+    const w = split(n, " ")
+    say("narrowSatTo\{w[1]} load\{w[0]} store\{w[1]}", "\{put}B.store\{w[1]}(32, B.load\{w[0]}(0).narrowSatTo\{w[1]}(B.load\{w[0]}(16))); sb(B.loadBytes(32, 16))")
+  }
+  const fs = "const a = f32x4(<g>, <g>, <g>, <g>); const b = f32x4(<g>, <g>, <g>, <g>); "
+  const lanes = "\"\\{r.lane(0)} \\{r.lane(1)} \\{r.lane(2)} \\{r.lane(3)}\""
+  for op in ["add", "sub", "mul", "div", "min", "max", "cross"] { say("f32x4 lane \{op}", "\{fs}const r = a.\{op}(b); \{lanes}") }
+  for op in ["+", "-", "*", "/"] { say("f32x4 lane \"\{op}\"", "\{fs}const r = a \{op} b; \{lanes}") }
+  for op in ["abs", "sqrt", "normalize"] { say("f32x4 lane \{op}", "\{fs}const r = a.\{op}(); \{lanes}") }
+  say("f32x4 dot reduceAdd", "\{fs}\"\\{a.dot(b)} \\{a.reduceAdd()}\"")
+  say("f32x4 lane withLane splatF32", "const r = splatF32(<g>).withLane(0, <g>).withLane(3, <g>); \{lanes}")
+  say("f32x4 lane loadF32x4 storeF32x4", "\{fs}B.storeF32x4(4 * <n>, a); const r = B.loadF32x4(4 * <n>); \{lanes}")
+  for op in ["lt", "le", "gt", "ge", "eq", "ne"] { say("f32x4 lane \{op} select bitmask", "\{fs}const m = a.\{op}(b); const r = a.select(m, b); \"\\{m.bitmask()} \" + \{lanes}") }
+  return join(out, "\n")
+}
+
+// Runs
+
+type Ran = { out: string, err: string }
+function runs(cmd: string, path: string): Ran {
+  const r = runProgram("sh", ["-c", "timeout 60 \{cmd} \{path}"])
+  return if r is IoError { die(r.msg) } else { { out: decodeUtf8Lossy(r.stdout), err: decodeUtf8Lossy(r.stderr) + (if r.code == 0 { "" } else { " (exit \{r.code})" }) } }
+}
+function put(path: string, text: string) { must(writeTextFile(path, text)) }
+
+// Leaves only calls that answer. Each that traps is kept apart, two for a line of the table.
+function settle(l: Line, at: i32, traps: string[]): string {
+  let kept = 0
+  let from = 0
+  while true {
+    const path = "\{tmp}/\{l.mod}_\{at}.vl"
+    const rest = l.rows.slice(from, l.rows.length)
+    if rest.length == 0 { return if from == 0 { "every call stops" } else { "" } }
+    put(path, program([{ mod: l.mod, names: l.names, parts: l.parts, kinds: l.kinds, rows: rest }]))
+    const r = runs("vl run", path)
+    if r.err == "" { return "" }
+    if split(r.err, "[ERROR]").length > 1 { return r.err }
+    // Text of a call may hold line ends, so the last call that answered is found by its number.
+    let bad = 0
+    for x in split(r.out, "\n") {
+      const w = split(x, " ")
+      if startsWith(x, "0 \{bad} ") || x == "0 \{bad}" { bad = bad + 1 }
+    }
+    bad = bad + from
+    if bad >= l.rows.length { return "stops after its calls: " + r.err }
+    if kept < 2 {
+      kept = kept + 1
+      traps.push(program([{ mod: l.mod, names: l.names, parts: l.parts, kinds: l.kinds, rows: [l.rows[bad]] }]))
+    }
+    const gone = l.rows[bad]
+    l.rows = l.rows.filter((x) => x !== gone)
+    from = bad
+  }
+}
+
+// What std exports and the table never calls.
+function missing(ls: Line[], mods: string[]) {
+  const root = opt("std", "/home/user/vl/std")
+  for m in mods {
+    const gone: string[] = []
+    for x in split(file("\{root}/\{m}.vl"), "\n") {
+      if !startsWith(x, "export function ") { continue }
+      const n = split(split(x.slice(16, x.length), "(")[0], "<")[0]
+      if !some(ls, (l) => l.mod == m && l.names.includes(n)) && !gone.includes(n) { gone.push(n) }
+    }
+    if gone.length > 0 { print("not called in \{m}: \{join(gone, " ")}") }
+  }
+}
+
+function write() {
+  must(ensureDir(tmp))
+  must(ensureDir(dir + "/each"))
+  must(ensureDir(dir + "/traps"))
+  const ls = parse(file(opt("table", "std.tsv")) + "\n" + simd())
+  if ls.length == 0 { die("no table: give --table std.tsv") }
+  const only = opt("only", "")
+  const mods: string[] = []
+  for l in ls { if !mods.includes(l.mod) && (only == "" || includes(split(only, ","), l.mod)) { mods.push(l.mod) } }
+  let calls = 0
+  let stops = 0
+  for m in mods {
+    const mine = ls.filter((l) => l.mod == m)
+    const good: Line[] = []
+    for l, i in mine {
+      const traps: string[] = []
+      const why = settle(l, i, traps)
+      if why != "" {
+        print("left out, \{m} \{join(l.names, " ")}: \{why.slice(0, if why.length > 600 { 600 } else { why.length })}")
+        continue
+      }
+      good.push(l)
+      calls = calls + l.rows.length
+      const base = "\{m}_\{i}"
+      put("\{dir}/each/\{base}.vl", program([l]))
+      put("\{dir}/each/\{base}.want", runs("vl run", "\{dir}/each/\{base}.vl").out)
+      for t, j in traps {
+        stops = stops + 1
+        put("\{dir}/traps/\{base}_\{j}.vl", t)
+      }
+    }
+    put("\{dir}/\{m}.vl", program(good))
+    const r = runs("vl run", "\{dir}/\{m}.vl")
+    if r.err != "" { print("\{m} as one program: \{r.err}") }
+    put("\{dir}/\{m}.want", r.out)
+  }
+  must(removeTree(tmp))
+  print("\{mods.length} modules, \{calls} calls that answer, \{stops} that must stop, in \{dir}")
+  missing(ls, mods)
+}
+
+// Runs every program of `d` in four processes, for `said`.
+function runAll(d: string, cmd: string) {
+  must(ensureDir("\{work}/\{d}"))
+  const r = runProgram("sh", ["-c", "cd \{dir}/\{d} && ls -S *.vl | xargs -P 4 -I{} sh -c 'timeout 60 \{cmd} \{dir}/\{d}/{} >\{work}/\{d}/{}.out 2>\{work}/\{d}/{}.err || echo \" (exit $?)\" >>\{work}/\{d}/{}.err'"])
+  if r is IoError { die(r.msg) }
+}
+function ranOf(d: string, name: string): Ran { return { out: file("\{work}/\{d}/\{name}.vl.out"), err: file("\{work}/\{d}/\{name}.vl.err") } }
+function said(d: string, name: string, r: Ran): string {
+  if split(r.err, "[ERROR]").length > 1 { return "refused: " + split(split(r.err, "[ERROR]")[1], "\n")[0] }
+  const want = split(file("\{d}/\{name}.want"), "\n")
+  const got = split(r.out, "\n")
+  for w, i in want {
+    if i >= got.length || got[i] != w { return "line \{i + 1}: \{w}, got \{if i < got.length { got[i] } else { "nothing" }}\{if r.err == "" { "" } else { "; " + r.err.slice(0, if r.err.length > 160 { 160 } else { r.err.length }) }}" }
+  }
+  return if r.err == "" { "" } else { "stops: " + r.err }
+}
+function names(d: string): string[] {
+  const xs = listDir(d)
+  return if xs is IoError { die("nothing written in \{dir}; run `write` first") } else { xs.filter((x) => x.length > 3 && x.slice(x.length - 3, x.length) == ".vl").map((x) => x.slice(0, x.length - 3)) }
+}
+function run() {
+  const cmd = opt("cmd", "vl run")
+  let bad = 0
+  runAll(".", cmd)
+  runAll("traps", cmd)
+  for m in names(dir) {
+    const why = said(dir, m, ranOf(".", m))
+    if why == "" {
+      print("ok     \{m}")
+      continue
+    }
+    bad = bad + 1
+    print("FAILS  \{m}: \{why}")
+    for n in names(dir + "/each") {
+      if !startsWith(n, m + "_") { continue }
+      const w = said(dir + "/each", n, runs(cmd, "\{dir}/each/\{n}.vl"))
+      if w != "" { print("       \{n}: \{w}") }
+    }
+  }
+  let quiet = 0
+  for n in names(dir + "/traps") {
+    const r = ranOf("traps", n)
+    if split(r.err, "trap").length == 1 || split(r.err, "[ERROR]").length > 1 {
+      quiet = quiet + 1
+      print("must stop, and \{if r.err == "" { "runs" } else { "is not built" }}: traps/\{n}.vl")
+    }
+  }
+  print("\{bad} modules fail, \{quiet} calls do not stop as they must")
+  if bad + quiet > 0 { exit(1) }
+}
+const what = if args.length > 0 { args[0] } else { "" }
+if what == "write" { write() } else if what == "run" { run() } else { die("usage: vl run stdcalls.vl -- <write|run> [--out DIR] [--calls 200] [--seed S] [--only fmt,str] [--table std.tsv] [--cmd \"env VL_CORE=new vl run\"]\n--std is only read for the exports the table misses; another std is run with --cmd \"env VL_STD=DIR vl run\"") }

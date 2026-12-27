@@ -1,0 +1,110 @@
+// Random programs whose records and lists hold functions that use the variable they are in:
+// `vl run sr.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+import { join } from "std:str"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+let fresh = 0
+function name(p: string): string { fresh += 1; return "\{p}\{fresh}" }
+
+// A whole number out of what record `r` has; `up` is a record around it, or "".
+function num(r: string, up: string): string {
+  const own = pick([
+    "\{r}.n", "\{r}.n", "\{r}.xs.length", "\{r}.in.k", "\{rnd(9)}", "p", "(\{r}.w ?? 3)", "(if \{r}.xs.length > 1 { \{r}.xs[1] } else { 4 })",
+  ])
+  return if up != "" && rnd(3) == 0 { "(\{own} + \{up}.n)" } else { own }
+}
+function act(r: string): string {
+  return pick([
+    "\{r}.n += \{1 + rnd(4)}", "\{r}.xs.push(\{r}.n)", "\{r}.in.k = \{r}.n * 2", "\{r}.w = \{pick(["null", "\{r}.n"])}",
+    "\{r}.n = \{r}.xs.length", "\{r}.in = { k: \{rnd(7)} }", "g0 += \{r}.n",
+  ])
+}
+function body(r: string, up: string, arg: string): string {
+  const k = rnd(6)
+  const v = if arg == "" { num(r, up) } else { pick(["\{arg} + \{num(r, up)}", "\{num(r, up)} * \{arg}"]) }
+  if k == 0 { return "{ \{act(r)}; return \{v} }" }
+  if k == 1 { return "{ const h = () => { \{act(r)}; return \{num(r, up)} }; return h() + \{v} }" }
+  if k == 2 { return "{ let t = 0; for x in \{r}.xs { t += x }; return t + \{v} }" }
+  if k == 3 { return "run(() => \{v})" }
+  return v
+}
+// The text of a record that variable `r` begins with, and what its functions are.
+function rec(r: string, up: string, deep: i32, l: string[], pad: string): string {
+  const fs = [
+    "n: \{pick(["p", "\{rnd(9)}", "g0"])}", "xs: \{pick(["[]", "[]", "[\{rnd(9)}]", "[1, 2, 3]"])}", "in: { k: \{rnd(9)} }",
+    "w: \{pick(["if p > 2 { p } else { null }", "if g0 > 9 { null } else { 5 }"])}",
+    "a: () => \{body(r, up, "")}", "b: (q: i32) => \{body(r, up, "q")}",
+    "c: \{pick(["(): i32 => \{r}.a() + 1", "() => \{r}.b(2)", "() => \{body(r, up, "")}", if deep == 0 { "hoist\{r}" } else { "() => p" }])}",
+    "add: (q: i32) => { \{r}.xs.push(q) }",
+    "sub: { back: () => \{num(r, up)} }",
+  ]
+  if deep < 2 && rnd(3) == 0 {
+    const q = name("q")
+    fs.push("mk: () => { const \{q} = \{rec(q, r, deep + 1, l, pad + "  ")}; \{act(q)}; return \{q} }")
+  } else { fs.push(if rnd(4) == 0 { "mk: () => \{r}" } else { "mk: () => { const z = { a: () => \{r}.n, n: 4, b: (q: i32) => q }; return z }" }) }
+  if rnd(3) == 0 { const t = fs[4]; fs[4] = fs[7]; fs[7] = t }
+  return "{ \{fs.join(", ")} }"
+}
+function hoist(r: string): string { return "function hoist\{r}(): i32 { return \{r}.n * 2 + \{r}.xs.length }" }
+function uses(l: string[], r: string, deep: boolean) {
+  for _i in 0 until 3 + rnd(4) {
+    l.push("  " + pick([
+      "print(\{r}.a())", "print(\{r}.b(\{rnd(5)}))", "print(\{r}.c())", "\{r}.add(\{rnd(9)})", "print(\{r}.sub.back())", "\{act(r)}",
+      "print(\{r}.n)", "print(\{r}.xs.length)", "print(\{r}.mk().a())", "print(\{r}.mk().n)", "print(run(\{r}.a))",
+      "print(run(() => \{r}.n + \{r}.b(1)))", "print(\{r}.mk().b(3))",
+    ]))
+  }
+}
+function program(): string {
+  fresh = 0
+  const l = ["let g0 = 1", "function run(f: () => i32): i32 { return f() }"]
+  const how = rnd(4)
+  const r = name("r")
+  const inner: string[] = []
+  const lit = rec(r, "", 0, inner, "  ")
+  if how == 0 {
+    l.push("for p in 1 until 4 {")
+    l.push("  const \{r} = \{lit}")
+    if lit.includes("hoist\{r}") { l.push("  " + hoist(r)) }
+    uses(l, r, true)
+    l.push("}")
+  } else {
+    l.push("function f(p\{pick([": i32", ": i32", ""])}) {")
+    l.push("  \{pick(["const", "const", "let"])} \{r} = \{lit}")
+    if lit.includes("hoist\{r}") { l.push("  " + hoist(r)) }
+    uses(l, r, true)
+    l.push("  return \{r}")
+    l.push("}")
+    l.push("const o1 = f(\{rnd(5)})")
+    l.push("const o2 = f(\{rnd(5)})")
+    l.push("o1.n += 5")
+    l.push("print(o1.a() + o2.a())")
+    l.push("print(o1.c())")
+    l.push("o2.add(3)")
+    l.push("print(o2.b(o1.xs.length))")
+  }
+  if rnd(3) == 0 {
+    l.push("function g() {")
+    l.push("  const fs = [(n: i32): i32 => if n < 1 { \{rnd(5)} } else { fs[\{rnd(2)}](n - 1) + 1 }, (n: i32): i32 => if n < 1 { 0 } else { fs[0](n - 2) * 2 }]")
+    l.push("  print(fs[\{rnd(2)}](\{3 + rnd(5)}))")
+    l.push("}")
+    l.push("g()")
+  }
+  return l.join("\n") + "\n"
+}
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+const from = parseI32(argv[1]) ?? 1
+for k in from until from + (parseI32(argv[2]) ?? 10) {
+  s = (k * 7919 + 31) % 1000003
+  for _i in 0 until 5 { rnd(3) }
+  writeTextFile("\{argv[0]}/p\{k}.vl", program())
+}

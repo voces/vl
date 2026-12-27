@@ -1,0 +1,2 @@
+# fuel.sh TREE : what compiling TREE's compiler/entry.vl costs with one fixed compiler
+cd /tmp/w/$1; s=$SECONDS; VL_CORE= VL_FUEL=1 VL_CHECK_COST=1 VL_NO_CACHE=1 NO_COLOR=1 VL_STD=$PWD/std /tmp/w/zd/scripts/vl-host/target/release/vl build compiler/entry.vl -o /dev/shm/f223/$1.fuel.wasm --compiler /tmp/b/m39.wasm 2>&1 | grep -v "^$" | cut -c1-200 > /tmp/f223/fuel.$1; echo "done $((SECONDS-s))" >> /tmp/f223/fuel.$1

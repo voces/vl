@@ -1,0 +1,14 @@
+# #14055: variables that a lambda or a function inside another changes (CORE-4b part 3), head 02c7d01c
+
+**Verdict (12:45Z, 12-25): OK from here.** Nothing accepted wrongly, nothing lost, and the three kinds of valid program that got a type error in the patch run now. Second reviewer, Fable 5.2, second read (the first was the patch on 3c060bf8, shared-variables-patch.md).
+
+Built 02c7d01c (the PR's commit e678e701 with batch 9 merged). Programs: tools/late-reviews/14055/ (c1 to c51), the older ones in tools/late-reviews/shared-variables/.
+
+- **The new rule, a call ends only what its function writes** (`commonAt`, `stepsTo`, `wroteShared`): 27 programs where the write of the tested variable hides behind a call. Two and three functions deep, mutual recursion, a lambda in a list, a record field, a variable that is reassigned, a result of another lambda, a module variable called by a module function, a lambda handed to a typed or untyped function, a callback of `map`, a lambda that reassigns a function variable, a generic maker, a maker inside a recursive function with a `let` of the same name, a parameter in place of the `let`. All refused. Where the callee writes another variable the read is kept and right (c11's valid form c41, c47).
+- **Elements and fields of a shared variable** (where this meets #14049): a lambda that replaces the list or the record, or writes the element or field, between test and read is refused (c16 to c20).
+- **Handed what tests showed** (`handedKnown`): a function inside called under a test and again after `v = null`, after a sibling wiped it, taken as a value before the write, recursive with a write, with a handed writer: refused (c21, c22, c25 to c27). The valid ones run (c23, c24; today's refuses both).
+- **Captured by value or shared** (`isDoneBefore`): 13 programs where the write comes before the lambda in the text and after it in time: loops (`for`, `while`, nested, recursion in place of a loop), a maker called twice, a function declared at the end of its block, a parameter, a string that grows. All print today's answers (c28 to c40).
+- **From the first review:** 177 programs, nothing differs from today's but where today's refuses or traps and the new core is right; s117, s133, s134, mm/m1 and mm/n3 run. Three kept-build pairs through the cache folder, changed and changed back twice: equal to a fresh build.
+- **Repo programs**, 14,406 against batch 8: none lost. 208 newly right (76 equal today's output, 132 their `@log` lines); 9 others differ or run without an expectation, each either a row of known.txt with its reason (E10.1 order, E11.6, D21107) or a known case that today's can't build and that prints what its comment says (D18773, D19528, D19529, D20574, closures/captured-written-param-iterated-two-signatures).
+
+Not blocking: a module's own `let` still loses a test at any call, also one that writes another variable (c51; today's runs it). The page says so.

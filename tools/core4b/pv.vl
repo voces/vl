@@ -1,0 +1,143 @@
+// Random programs that hand functions from one function type to another before they are called (T8.3), with
+// the right answer in `// @log` lines: what each conversion on the way makes of the argument and the result.
+// `vl run pv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+import { join } from "std:str"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+type Kind = "i32" | "f64" | "string" | "null"
+const SETS: string[][] = [
+  ["i32"], ["f64"], ["string"], ["i32", "f64"], ["i32", "string"], ["f64", "string"], ["i32", "null"],
+  ["f64", "null"], ["i32", "f64", "string"], ["f64", "string", "null"], ["i32", "f64", "null"], ["i32", "string", "null"],
+]
+// What a value of kind `k` is at a place of `to`, or "".
+function put(k: string, to: string[]): string {
+  if to.includes(k) { return k }
+  return if k == "i32" && to.includes("f64") { "f64" } else { "" }
+}
+function goes(from: string[], to: string[]): boolean { return from.every((k) => put(k, to) != "") }
+type Fn = { p: string[], r: string[] }
+function text(f: Fn): string { return "(x: \{f.p.join(" | ")}) => \{f.r.join(" | ")}" }
+function fits(a: Fn, b: Fn): boolean { return goes(b.p, a.p) && goes(a.r, b.r) }
+function value(k: string, n: i32): string {
+  if k == "i32" { return "\{n}" }
+  if k == "f64" { return "\{n}.5" }
+  return if k == "string" { "\"s\{n}\"" } else { "null" }
+}
+function shown(was: string, k: string, n: i32): string {
+  if k == "null" { return "null" }
+  if k == "string" { return "string s\{n}" }
+  return "\{k} \{if was == "f64" { "\{n}.5" } else { "\{n}" }}"
+}
+const HEAD = "function show(v: i32 | f64 | string | null): string {
+  if v == null { return \"null\" }
+  if v is string { return \"string \" + v }
+  if v is i32 { return \"i32 \" + \"\\{v}\" }
+  return \"f64 \" + \"\\{v}\"
+}
+"
+type Leaf = { name: string, f: Fn, gives: string, n: i32, lambda: boolean, text: string }
+function program(): string {
+  const out: string[] = [HEAD]
+  const logs: string[] = []
+  let at = 0
+  for part in 0 until 1 + rnd(3) {
+    const leaves: Leaf[] = []
+    let f: Fn = { p: SETS[rnd(SETS.length)], r: SETS[rnd(SETS.length)] }
+    for k in 0 until 1 + rnd(3) {
+      const g = f.r[rnd(f.r.length)]
+      const n = rnd(80) + 1
+      const own = if k > 0 && rnd(2) == 0 { SETS.filter((r) => goes(r, f.r) && r.includes(g)) } else { [f.r] }
+      const r = own[rnd(own.length)]
+      const lambda = rnd(2) == 0
+      const body = "{\n  log.push(show(x))\n  return \{value(g, n)}\n}"
+      const sig = "(x: \{f.p.join(" | ")}): \{r.join(" | ")}"
+      const name = "f\{at}"
+      at += 1
+      out.push(if lambda { "const \{name} = \{sig} => \{body}" } else { "function \{name}\{sig} \{body}" })
+      leaves.push({ name, f: { p: f.p, r }, gives: g, n, lambda, text: name })
+    }
+    // The types that the functions go through.
+    const path: Fn[] = [f]
+    for _k in 0 until 1 + rnd(3) {
+      const last = path[path.length - 1]
+      const all: Fn[] = []
+      for p in SETS {
+        for r in SETS {
+          const x: Fn = { p, r }
+          if fits(last, x) { all.push(x) }
+        }
+      }
+      path.push(all[rnd(all.length)])
+    }
+    const top = path[path.length - 1]
+    const arg = top.p[rnd(top.p.length)]
+    const m = rnd(80) + 1
+    const names: string[] = []
+    for x, k in path {
+      names.push("T\{part}_\{k}")
+      out.push("type T\{part}_\{k} = \{text(x)}")
+    }
+    // The last hop calls; each before hands on.
+    out.push("function h\{part}_\{path.length - 1}(f: \{names[path.length - 1]}) { log.push(show(f(\{value(arg, m)}))) }")
+    let k = path.length - 2
+    while k >= 0 {
+      const next = "h\{part}_\{k + 1}"
+      const how = rnd(5)
+      const t = names[k + 1]
+      const body = if how == 0 { "\{next}(f)" } else if how == 1 { "const r: { f: \{t} } = { f }\n  \{next}(r.f)" } else if how == 2 { "const l: \{t}[] = [f]\n  for g in l { \{next}(g) }" } else if how == 3 { "const g: \{t} = f\n  \{next}(g)" } else { "const m: (\{t} | null)[] = [f, null]\n  const g = m[0]\n  if g != null { \{next}(g) }" }
+      out.push("function h\{part}_\{k}(f: \{names[k]}) {\n  \{body}\n}")
+      k -= 1
+    }
+    const start = if rnd(6) == 0 { rnd(path.length) } else { 0 }
+    out.push("const all\{part}: \{names[start]}[] = [\{leaves.map((l) => l.name).join(", ")}]")
+    out.push("for g in all\{part} { h\{part}_\{start}(g) }")
+    for l in leaves {
+      let a = arg
+      let j = path.length - 1
+      while j >= start {
+        a = put(a, path[j].p)
+        j -= 1
+      }
+      a = put(a, l.f.p)
+      logs.push(shown(arg, a, m))
+      let r = put(l.gives, l.f.r)
+      for q in start until path.length { r = put(r, path[q].r) }
+      logs.push(shown(l.gives, r, l.n))
+    }
+    // Now and then one goes in at another step too.
+    if rnd(3) == 0 {
+      const l = leaves[0]
+      const q = rnd(path.length)
+      out.push("h\{part}_\{q}(\{l.name})")
+      let a = arg
+      let j = path.length - 1
+      while j >= q {
+        a = put(a, path[j].p)
+        j -= 1
+      }
+      logs.push(shown(arg, put(a, l.f.p), m))
+      let r = l.gives
+      for z in q until path.length { r = put(r, path[z].r) }
+      logs.push(shown(l.gives, r, l.n))
+    }
+  }
+  out.push("for l in log { print(l) }")
+  return "// @run\n" + logs.map((l) => "// @log \{l}\n").join("") + "const log: string[] = []\n" + out.join("\n") + "\n"
+}
+const args = programArgs()
+if args is Utf8Error { print("bad arguments") } else {
+  s = parseI32(args[1]) ?? 1
+  const count = parseI32(args[2]) ?? 10
+  const seed = s
+  for i in 0 until count {
+    s = (seed * 7919 + i * 104729) % 1000003
+    writeTextFile("\{args[0]}/p\{i}.vl", program())
+  }
+}

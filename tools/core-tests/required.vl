@@ -1,0 +1,103 @@
+// Runs a list of required tests through any compiler and says which it gets right.
+//
+// Runs from inside a checkout, whose directive reader it uses:
+//
+//     cp required.vl <checkout>/scripts/ct-required.vl
+//     cd <checkout> && vl run scripts/ct-required.vl -- <list.tsv> <out dir> [every] [command]
+//
+// `every` takes each n-th row (1); `command` gets one file, prints the program's output, and writes
+// to stderr when it refuses ("vl run"). `<out dir>/verdicts.tsv` holds one row per test: `ok`,
+// `refused`, `accepted`, `wrong output`, `no trap`, `other line`, `other words` (refused as it
+// should be, with a message that lacks the test's text) or `read` (nothing to compare with).
+
+import { some } from "std:array"
+import { Utf8Error, programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { runProgram } from "std:process"
+import { indexOfFrom, join, split, startsWith } from "std:str"
+import { writeText } from "./lib/corpus"
+import {
+  CaseDirectives,
+  foldMsg,
+  parseCaseDirectives,
+  rawText,
+} from "./lib/directives"
+
+type Ran = { out: string, err: string, code: string }
+
+function has(s: string, part: string): boolean {
+  return indexOfFrom(s, part, 0) >= 0
+}
+
+function sameLines(out: string, want: string[]): boolean {
+  return out == join(want.map((w) => w + "\n"), "")
+}
+
+function refusal(d: CaseDirectives, r: Ran): string {
+  if r.code == "0" { return "accepted" }
+  const said = foldMsg(r.err)
+  if d.errorsAt.some((e) => !has(r.err, ":\{e.line + 1}:\{e.col + 1}")) {
+    return "other line"
+  }
+  const words = [...d.errors, ...d.emitErrors, ...d.errorsAt.map((e) => e.text)]
+  return if words.some((w) => !has(said, foldMsg(w))) { "other words" } else { "ok" }
+}
+
+function verdict(expects: string, d: CaseDirectives, r: Ran): string {
+  if expects == "reject" || expects == "emit-reject" { return refusal(d, r) }
+  if expects == "read" { return if r.code == "0" { "read" } else { "refused" } }
+  if expects == "trap" {
+    if has(r.err, "[ERROR]") { return "refused" }
+    return if r.code == "0" { "no trap" } else if d.logs.length == 0 || sameLines(r.out, d.logs) { "ok" } else { "wrong output" }
+  }
+  if r.code != "0" { return "refused" }
+  if expects == "accept" { return "ok" }
+  return if sameLines(r.out, if expects == "want" { d.wants } else { d.logs }) { "ok" } else { "wrong output" }
+}
+
+const given = programArgs()
+const argv: string[] = if given is Utf8Error { [] } else { given }
+const dir = argv[1]
+const n = if argv.length > 2 { parseI32(argv[2]) ?? 1 } else { 1 }
+const cmd = if argv.length > 3 { argv[3] } else { "vl run" }
+
+const rows: string[][] = []
+let i = 0
+for l in split(rawText(argv[0]), "\n") {
+  if l != "" && i % n == 0 { rows.push(split(l, "\t")) }
+  i = i + 1
+}
+runProgram("mkdir", ["-p", dir + "/out"])
+let jobs = ""
+i = 0
+while i < rows.length {
+  jobs = jobs + "\{i} \{rows[i][1]}\n"
+  i = i + 1
+}
+writeText(dir + "/jobs", jobs)
+runProgram(
+  "sh",
+  [
+    "-c",
+    "xargs -P 4 -L 1 sh -c 'timeout 10 \{cmd} $1 >\{dir}/out/$0.out 2>\{dir}/out/$0.err; echo $? >\{dir}/out/$0.code' <\{dir}/jobs",
+  ],
+)
+
+const counts: Map<string, i32> = Map()
+let table = ""
+i = 0
+while i < rows.length {
+  const at = "\{dir}/out/\{i}"
+  const r: Ran = {
+    out: rawText(at + ".out"),
+    err: rawText(at + ".err"),
+    code: split(rawText(at + ".code"), "\n")[0],
+  }
+  const v = verdict(rows[i][2], parseCaseDirectives(rawText(rows[i][1])), r)
+  const key = "\{rows[i][0]}: \{v}"
+  counts[key] = (counts[key] ?? 0) + 1
+  table = table + "\{rows[i][1]}\t\{v}\t\{rows[i][2]}\n"
+  i = i + 1
+}
+writeText(dir + "/verdicts.tsv", table)
+for k in counts { print("\{k} \{counts[k] ?? 0}") }

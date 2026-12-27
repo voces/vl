@@ -1,0 +1,73 @@
+// Work done again within one run: vl run within.vl -- COMPILER OUT.tsv [M] [N] [name part]
+// F(m, n) is the compiler's fuel. again = F(M,N) - F(M,2) - F(2,N) + F(2,2) is what no part explains by itself.
+import { programArgs } from "std:args"
+import { ensureDir, writeTextFile, readTextFile } from "std:fs"
+import { parseI32, parseI64, toFixed } from "std:fmt"
+import { runProgram } from "std:process"
+import { join, split } from "std:str"
+import { things, program, Place } from "./things"
+
+const given = programArgs()
+const args: string[] = if given is string[] { given } else { [] }
+const num = (s: string | null, d: i32): i32 => {
+  if s == null { return d }
+  const v = parseI32(s)
+  return if v is i32 { v } else { d }
+}
+const at = (i: i32): string | null => if i < args.length { args[i] } else { null }
+const M = num(at(2), 40)
+const N = num(at(3), 40)
+const part = at(4) ?? ""
+const dir = args[1] + ".d"
+const places: Place[] = ["line", "function", "module"]
+const jobs: string[] = []
+const picked = things.filter((t) => t.name.includes(part))
+for t, k in picked {
+  for p in places {
+    for m in [2, M] {
+      for n in [2, N] {
+        const d = "\{dir}/\{k}-\{p}-\{m}-\{n}"
+        ensureDir(d)
+        for f in program(t, p, m, n) { writeTextFile("\{d}/\{f.name}", f.text) }
+        jobs.push("check \{d}", "build \{d}")
+      }
+    }
+  }
+}
+writeTextFile(dir + "/jobs", join(jobs, "\n") + "\n")
+const cmd = "env -u VL_CACHE_DIR sh -c 'VL_CORE=new VL_NO_CACHE=1 VL_FUEL=1 timeout 60 vl $0 $1/main.vl --compiler \{args[0]} $([ $0 = build ] && echo -o $1/o.wasm) > $1/$0.out 2>&1; echo \"exit $?\" >> $1/$0.out'"
+runProgram("sh", ["-c", "xargs -P4 -L1 \{cmd} < \{dir}/jobs"])
+let failed = 0
+function fuel(d: string, mode: string): f64 {
+  const s = readTextFile("\{d}/\{mode}.out")
+  if s is string && s.includes("exit 0") {
+    for l in split(s, "\n") {
+      if l.startsWith("[fuel] guest: ") {
+        const v = parseI64(l.slice(14, l.length))
+        if v is i64 { return v as! f64 }
+      }
+    }
+  }
+  if failed < 4 { print("FAILED \{d} \{mode}: \{if s is string { s.slice(0, 300) } else { "" }}") }
+  failed += 1
+  return 0.0 / 0.0
+}
+type Row = { text: string, share: f64 }
+const rows: Row[] = []
+for t, k in picked {
+  for p in places {
+    for mode in ["check", "build"] {
+      const f = (m: i32, n: i32): f64 => fuel("\{dir}/\{k}-\{p}-\{m}-\{n}", mode)
+      const all = f(M, N)
+      const none = f(2, 2)
+      const m1 = f(M, 2) - none
+      const n1 = f(2, N) - none
+      const again = all - none - m1 - n1
+      const per = again / ((M * N) as f64)
+      rows.push({ share: again / all, text: "\{t.name}\t\{p}\t\{mode}\t\{toFixed(all / 1e6, 1)}\t\{toFixed(m1 / 1e6, 1)}\t\{toFixed(n1 / 1e6, 1)}\t\{toFixed(again / 1e6, 1)}\t\{toFixed(100.0 * again / all, 0)}%\t\{toFixed(per, 0)}" })
+    }
+  }
+}
+rows.sort((a, b) => b.share < a.share)
+writeTextFile(args[1], "thing\tplace\tmode\tM fuel\tsize alone\tplaces alone\tagain\tshare\tper m*n\n" + join(rows.map((r) => r.text), "\n") + "\n")
+print("\{rows.length} rows, \{failed} failed")

@@ -1,0 +1,131 @@
+// Random programs in which two functions, or one that went two ways, meet in a choice (T8.3), with
+// the right answer in `// @log` lines: what each conversion on the way makes of the argument and the result.
+// `vl run pv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+import { join } from "std:str"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+type Kind = "i32" | "f64" | "string" | "null"
+const SETS: string[][] = [
+  ["i32"], ["f64"], ["string"], ["i32", "f64"], ["i32", "string"], ["f64", "string"], ["i32", "null"],
+  ["f64", "null"], ["i32", "f64", "string"], ["f64", "string", "null"], ["i32", "f64", "null"], ["i32", "string", "null"],
+]
+// What a value of kind `k` is at a place of `to`, or "".
+function put(k: string, to: string[]): string {
+  if to.includes(k) { return k }
+  return if k == "i32" && to.includes("f64") { "f64" } else { "" }
+}
+function goes(from: string[], to: string[]): boolean { return from.every((k) => put(k, to) != "") }
+type Fn = { p: string[], r: string[] }
+function text(f: Fn): string { return "(x: \{f.p.join(" | ")}) => \{f.r.join(" | ")}" }
+function fits(a: Fn, b: Fn): boolean { return goes(b.p, a.p) && goes(a.r, b.r) }
+function value(k: string, n: i32): string {
+  if k == "i32" { return "\{n}" }
+  if k == "f64" { return "\{n}.5" }
+  return if k == "string" { "\"s\{n}\"" } else { "null" }
+}
+function shown(was: string, k: string, n: i32): string {
+  if k == "null" { return "null" }
+  if k == "string" { return "string s\{n}" }
+  return "\{k} \{if was == "f64" { "\{n}.5" } else { "\{n}" }}"
+}
+const HEAD = "function show(v: i32 | f64 | string | null): string {
+  if v == null { return \"null\" }
+  if v is string { return \"string \" + v }
+  if v is i32 { return \"i32 \" + \"\\{v}\" }
+  return \"f64 \" + \"\\{v}\"
+}
+"
+type View = { name: string, own: Fn, gives: string, n: i32, steps: Fn[] }
+const ALL: Fn[] = []
+for p in SETS { for r in SETS { ALL.push({ p, r }) } }
+// Something of type `last` or a type it fits, in up to `most` steps, and the lines that make it.
+function stepped(v: View, most: i32, out: string[], name: string): View {
+  const steps: Fn[] = []
+  let last = v.own
+  let at = v.name
+  for k in 0 until rnd(most + 1) {
+    const all = ALL.filter((x) => fits(last, x))
+    last = all[rnd(all.length)]
+    out.push("  const \{name}\{k}: \{text(last)} = \{at}")
+    at = "\{name}\{k}"
+    steps.push(last)
+  }
+  return { name: at, own: v.own, gives: v.gives, n: v.n, steps }
+}
+function lastOf(v: View): Fn { return if v.steps.length == 0 { v.own } else { v.steps[v.steps.length - 1] } }
+function program(): string {
+  const out: string[] = [HEAD]
+  const logs: string[] = []
+  for part in 0 until 1 + rnd(2) {
+    const leaves: View[] = []
+    const f: Fn = { p: SETS[rnd(SETS.length)], r: SETS[rnd(SETS.length)] }
+    for k in 0 until 2 {
+      const gives = f.r[rnd(f.r.length)]
+      const all = SETS.filter((r) => goes(r, f.r) && r.includes(gives))
+      const own: Fn = { p: f.p, r: all[rnd(all.length)] }
+      const n = rnd(80) + 1
+      const name = "f\{part}_\{k}"
+      const body = "(x: \{own.p.join(" | ")}): \{own.r.join(" | ")}"
+      const does = "{\n  log.push(show(x))\n  return \{value(gives, n)}\n}"
+      out.push(if rnd(2) == 0 { "const \{name} = \{body} => \{does}" } else { "function \{name}\{body} \{does}" })
+      leaves.push({ name, own, gives, n, steps: [] })
+    }
+    const lines: string[] = []
+    const a = stepped(leaves[0], 2, lines, "a")
+    const b = stepped(leaves[if rnd(3) == 0 { 1 } else { 0 }], 2, lines, "b")
+    const tos = ALL.filter((x) => fits(lastOf(a), x) && fits(lastOf(b), x))
+    if tos.length == 0 { continue }
+    const to = tos[rnd(tos.length)]
+    const arg = to.p[rnd(to.p.length)]
+    const m = rnd(80) + 1
+    const how = rnd(9)
+    const x = a.name
+    const y = b.name
+    if how == 0 { lines.push("  const m = if c { \{x} } else { \{y} }") }
+    else if how == 1 { lines.push("  const r = if c { { f: \{x}, k: 1 } } else { { f: \{y}, k: 2 } }\n  const m = r.f") }
+    else if how == 2 { lines.push("  const o = if c { \{x} } else { null }\n  const m = o ?? \{y}") }
+    else if how == 3 { lines.push("  const mk = () => if c { \{x} } else { \{y} }\n  const m = mk()") }
+    else if how == 4 { lines.push("  const mk = () => {\n    if c { return \{x} }\n    return \{y}\n  }\n  const m = mk()") }
+    else if how == 5 { lines.push("  const r = { f: \{x}, k: 1 }\n  const q = { f: \{y}, k: 2 }\n  const t = if c { r } else { q }\n  const m = t.f") }
+    else if how == 6 { lines.push("  const k = if c { 1 } else { 2 }\n  const m = match k {\n    1 => \{x}\n    _ => \{y}\n  }") }
+    else if how == 7 { lines.push("  const id = (g) => g\n  const m = if c { id(\{x}) } else { id(\{y}) }") }
+    else {
+      // A `let` has the type that it began with.
+      if a.steps.length > 0 { b.steps.push(lastOf(a)) }
+      lines.push("  let m = \{x}\n  if !c { m = \{y} }")
+    }
+    lines.push("  const to: \{text(to)} = m\n  log.push(show(to(\{value(arg, m)})))")
+    out.push("function main\{part}(c: boolean) {\n\{lines.join("\n")}\n}\nmain\{part}(true)\nmain\{part}(false)")
+    for v in [a, b] {
+      let q = put(arg, to.p)
+      let j = v.steps.length - 1
+      while j >= 0 {
+        q = put(q, v.steps[j].p)
+        j -= 1
+      }
+      logs.push(shown(arg, put(q, v.own.p), m))
+      let r = put(v.gives, v.own.r)
+      for z in v.steps { r = put(r, z.r) }
+      logs.push(shown(v.gives, put(r, to.r), v.n))
+    }
+  }
+  out.push("for l in log { print(l) }")
+  return "// @run\n" + logs.map((l) => "// @log \{l}\n").join("") + "const log: string[] = []\n" + out.join("\n") + "\n"
+}
+const args = programArgs()
+if args is Utf8Error { print("bad arguments") } else {
+  s = parseI32(args[1]) ?? 1
+  const count = parseI32(args[2]) ?? 10
+  const seed = s
+  for i in 0 until count {
+    s = (seed * 7919 + i * 104729) % 1000003
+    writeTextFile("\{args[0]}/p\{i}.vl", program())
+  }
+}

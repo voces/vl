@@ -1,0 +1,390 @@
+// Start order: puts top-level declarations below statements that reach them through a function, and says
+// by S3.2 and S3.6 what then happens: the order the statements run in, the statement that is refused, or
+// that these rules don't settle it here. It reads the tree alone. What a function does is known twice: what
+// it surely does, and what it may do; a program is used only where both give the same answer.
+import { some } from "std:array"
+import { NUL, Node, Ty, holds, node } from "./tree"
+
+type Names = Map<string, boolean>
+// `rd` and `wr`: top-level names read and assigned. `alt`: names whose object is changed. `look`: the
+// content of an object made elsewhere is read. `held`: such an object is passed on unread. `may…`: it
+// can't be told. `unk`: a function value that isn't known is called. `run`: names read or written by
+// what this text starts, `doubt`: the same through a closure used both ways.
+type Eff = {
+  rd: Names, wr: Names, alt: Names, run: Names, put: Names, doubt: Names,
+  look: boolean, held: boolean, out: boolean, mayAlt: boolean, mayLook: boolean, unk: boolean,
+}
+function none(): Eff {
+  return {
+    rd: Map(), wr: Map(), alt: Map(), run: Map(), put: Map(), doubt: Map(),
+    look: false, held: false, out: false, mayAlt: false, mayLook: false, unk: false,
+  }
+}
+function all(to: Names, from: Names) { for k, _v in from { to[k] = true } }
+
+let tops: Map<string, Node> = Map()
+// Closures bound to a `const`, top-level or local, and those also used as a value.
+let lams: Map<string, Node> = Map()
+let valued: Names = Map()
+let memo: Map<string, Eff> = Map()
+let busy: string[] = []
+let again = false
+
+function join1(E: Eff, G: Eff) {
+  all(E.rd, G.rd)
+  all(E.wr, G.wr)
+  all(E.alt, G.alt)
+  all(E.doubt, G.doubt)
+  if G.look { E.look = true }
+  if G.held { E.held = true }
+  if G.out { E.out = true }
+  if G.mayAlt { E.mayAlt = true }
+  if G.mayLook { E.mayLook = true }
+  if G.unk { E.unk = true }
+}
+// What running `G` here means: all it does, and that it is started here.
+function start1(E: Eff, G: Eff) {
+  join1(E, G)
+  all(E.run, G.rd)
+  all(E.put, G.wr)
+  all(E.put, G.alt)
+}
+function bodyOf(name: string, n: Node): Eff {
+  const had = memo[name]
+  if had != null && !some(busy, (b) => b == name) && !again { return had }
+  if some(busy, (b) => b == name) { return memo[name] ?? none() }
+  busy.push(name)
+  const E = none()
+  block(n.b[0], E, Map())
+  busy.pop()
+  memo[name] = E
+  return E
+}
+function object(t: Ty): boolean {
+  return t.k == "l" || t.k == "m" || t.k == "r" || (t.k == "u" && t.a.some((x) => object(x)))
+}
+// Whether an expression makes a new object.
+function makes(n: Node): boolean {
+  return n.k == "list" || n.k == "rec" || n.k == "map"
+    || (n.k == "meth" && n.s != "pop" && n.s != "reduce")
+}
+// The name at the root of a path, "" when there is none.
+function root(n: Node): string {
+  if n.k == "id" { return n.s }
+  return if n.k == "fld" || n.k == "ix" || n.k == "get" { root(n.a[0]) } else { "" }
+}
+// Reads the content of `n`.
+function looks(n: Node, E: Eff, own: Names) {
+  if !object(n.ty) || makes(n) { return }
+  if n.k == "id" && own.has(n.s) { return }
+  if tops.has(root(n)) { E.look = true } else { E.mayLook = true }
+}
+function changes(n: Node, E: Eff, own: Names) {
+  if n.k == "id" && own.has(n.s) || makes(n) { return }
+  const r = root(n)
+  if tops.has(r) { E.alt[r] = true } else { E.mayAlt = true }
+}
+function called(f: Node, E: Eff, own: Names) {
+  if f.k != "id" {
+    expr(f, E, own)
+    E.unk = true
+    return
+  }
+  const t = tops[f.s]
+  if t != null && t.k == "fn" { return start1(E, bodyOf(f.s, t)) }
+  if t != null { E.rd[f.s] = true }
+  const l = lams[f.s]
+  if l != null { start1(E, bodyOf(f.s, l)) } else { E.unk = true }
+}
+// A function used as a value counts as run where it is made.
+function handed(l: Node, E: Eff) {
+  const G = none()
+  block(l.b[0], G, Map())
+  all(E.rd, G.rd)
+  all(E.run, G.rd)
+  all(E.put, G.wr)
+  all(E.put, G.alt)
+  // What it does when it is run is known to nobody here.
+  if G.look || G.mayLook || G.held { E.held = true }
+  all(E.doubt, G.doubt)
+}
+function expr(n: Node, E: Eff, own: Names) {
+  const k = n.k
+  if k == "id" {
+    const t = tops[n.s]
+    if t != null {
+      if t.k == "fn" { return start1(E, bodyOf(n.s, t)) }
+      E.rd[n.s] = true
+      if object(n.ty) { E.held = true }
+      const l = lams[n.s]
+      if l != null { handed(l, E) }
+    } else if object(n.ty) && !own.has(n.s) { E.held = true }
+    return
+  }
+  if k == "lam" { return handed(n, E) }
+  if k == "call" {
+    called(n.a[0], E, own)
+    for x in n.a.slice(1, n.a.length) { expr(x, E, own) }
+    return
+  }
+  if k == "meth" {
+    looks(n.a[0], E, own)
+    if n.s == "delete" || n.s == "pop" { changes(n.a[0], E, own) }
+    expr(n.a[0], E, own)
+    for x in n.a.slice(1, n.a.length) {
+      if x.k == "lam" {
+        const G = none()
+        block(x.b[0], G, Map())
+        start1(E, G)
+      } else {
+        if holds(x.ty, "fn") { E.unk = true }
+        expr(x, E, own)
+      }
+    }
+    return
+  }
+  if k == "fld" || k == "ix" || k == "get" || k == "len" || k == "spread" { looks(n.a[0], E, own) }
+  if k == "is" || k == "match" { looks(n.a[0], E, own) }
+  if k == "bin" && (n.s == "==" || n.s == "!=" || n.s == "===") {
+    for x in n.a { looks(x, E, own) }
+  }
+  for x in n.a { expr(x, E, own) }
+  for b in n.b { block(b, E, own) }
+}
+function block(b: Node[], E: Eff, own0: Names) {
+  const own: Names = Map()
+  all(own, own0)
+  for s in b { stmt(s, E, own) }
+}
+function stmt(s: Node, E: Eff, own: Names) {
+  const k = s.k
+  if k == "plant" || k == "type" || k == "cut" || k == "fn" { return }
+  if (k == "const" || k == "let") && s.a.length == 1 {
+    if k == "const" && s.a[0].k == "lam" {
+      // Used as a value too: S3.2 can be read as running it here or where it is handed on.
+      if valued.has(s.s) { all(E.doubt, bodyOf(s.s, s.a[0]).rd) }
+      return
+    }
+    if k == "const" && makes(s.a[0]) { own[s.s] = true }
+    return expr(s.a[0], E, own)
+  }
+  if k == "set" {
+    const p = s.a[0]
+    if p.k == "id" {
+      if tops.has(p.s) { E.wr[p.s] = true }
+    } else {
+      changes(p.a[0], E, own)
+      for x in p.a { expr(x, E, own) }
+    }
+    return expr(s.a[1], E, own)
+  }
+  if k == "push" { changes(s.a[0], E, own) }
+  if k == "print" { E.out = true }
+  if k == "for" || k == "match" { looks(s.a[0], E, own) }
+  for x in s.a { expr(x, E, own) }
+  for x in s.b { block(x, E, own) }
+}
+
+function values(b: Node[]) {
+  for s in b {
+    if s.k == "const" && s.a.length == 1 && s.a[0].k == "lam" { lams[s.s] = s.a[0] }
+    exprs(s.a, s.k == "call")
+    for x in s.b { values(x) }
+  }
+}
+function exprs(a: Node[], callee: boolean) {
+  for e, i in a {
+    if e.k == "id" && !(callee && i == 0) { valued[e.s] = true }
+    exprs(e.a, e.k == "call")
+    for x in e.b { values(x) }
+  }
+}
+function learn(tree: Node[]) {
+  tops = Map()
+  lams = Map()
+  valued = Map()
+  memo = Map()
+  for s in tree {
+    if s.k == "fn" || s.k == "const" || s.k == "let" { tops[s.s] = s }
+  }
+  values(tree)
+  // Functions that call each other: once more over all of them until nothing is added.
+  again = true
+  for _i in 0 until 4 {
+    for n, t in tops { if t.k == "fn" { bodyOf(n, t) } }
+  }
+  again = false
+}
+
+// What S3.2 and S3.6 say of `tree`. `how`: "as written", "moved", "refused", or why it isn't known.
+export type Start = { how: string, order: Node[], at: Node[] }
+
+let effs: Eff[] = []
+let list: Node[] = []
+let ready: Names = Map()
+let done: boolean[] = []
+let plan: i32[] = []
+let doubt = ""
+function meets1(a: Names, b: Names): boolean {
+  for k, _v in a { if b.has(k) { return true } }
+  return false
+}
+function plainLit(s: Node): boolean { return s.k == "const" && !s.ann && s.a.length == 1 && s.a[0].k == "lit" }
+function moves(d: string, from: i32, open: string[]): boolean {
+  if ready.has(d) || plan.some((p) => list[p].s == d) { return true }
+  if some(open, (o) => o == d) { return false }
+  let at = -1
+  for s, i in list { if s.s == d && (s.k == "const" || s.k == "let") { at = i } }
+  if at <= from || list[at].a.length == 0 { return false }
+  const E = effs[at]
+  if E.out || E.wr.length > 0 || E.alt.length > 0 { return false }
+  // Its own initialiser reaches it.
+  if E.run.has(d) { return false }
+  if E.unk || E.mayAlt { doubt = "an initialiser that may change something" }
+  const lets: Names = Map()
+  for k, _v in E.rd { if (tops[k] ?? NONE).k == "let" { lets[k] = true } }
+  lets[d] = true
+  let settled = true
+  for i in from until at {
+    if done[i] { continue }
+    const B = effs[i]
+    if meets1(B.wr, lets) || B.alt.has(d) { return false }
+    if E.look && B.alt.length > 0 { return false }
+    const loose = E.look || E.mayLook || E.held
+    if loose && (B.alt.length > 0 || B.mayAlt || B.unk) { settled = false }
+    if B.unk && (lets.length > 1 || list[at].k == "let") { settled = false }
+    if B.mayAlt && object(list[at].ty) && B.rd.has(d) { settled = false }
+  }
+  if !settled { doubt = "a statement that may change something" }
+  for s in list {
+    if s.s != d && (s.k == "const" || s.k == "let") && E.rd.has(s.s) && !moves(s.s, from, [...open, d]) { return false }
+  }
+  plan.push(at)
+  return true
+}
+const NONE = node("none", NUL, "", [])
+
+// Adds the names every path through `s` assigns.
+function gives(s: Node, to: Names) {
+  if s.k == "set" && s.a[0].k == "id" { to[s.a[0].s] = true }
+  if s.k == "if" && s.b.length > 1 {
+    const x: Names = Map()
+    const y: Names = Map()
+    for t in s.b[0] { gives(t, x) }
+    for t in s.b[1] { gives(t, y) }
+    for k, _v in x { if y.has(k) { to[k] = true } }
+  }
+}
+// The statement refused, and those below it that reach `d` too early as well: a compiler may name any.
+function early(i: i32, d: string): Node[] {
+  const out = [list[i]]
+  for s, j in list {
+    if j > i && s.s == d && (s.k == "const" || s.k == "let") { return out }
+    if j > i && (effs[j].run.has(d) || effs[j].put.has(d)) { out.push(s) }
+  }
+  return out
+}
+export function startOf(tree: Node[]): Start {
+  list = tree.filter((s) => s.k != "plant")
+  learn(list)
+  effs = list.map((s) => {
+    const E = none()
+    stmt(s, E, Map())
+    return E
+  })
+  ready = Map()
+  done = list.map((_s) => false)
+  doubt = ""
+  for n, t in tops { if t.k == "fn" || plainLit(t) { ready[n] = true } }
+  const order: Node[] = []
+  let moved = false
+  for s, i in list {
+    if done[i] { continue }
+    plan = []
+    const E = effs[i]
+    for t in list {
+      const d = t.s
+      if t.k != "const" && t.k != "let" || ready.has(d) { continue }
+      if d == s.s && !E.run.has(d) && !E.put.has(d) { continue }
+      if d == s.s && s.a.some((x) => x.k == "rec" || x.k == "list" || x.k == "lam") { doubt = "a function in its own binding" }
+      if E.doubt.has(d) && !E.run.has(d) { doubt = "a closure used both ways" }
+      // A `let` with no value yet may be assigned (S3.2).
+      if E.put.has(d) && t.a.length > 0 || E.run.has(d) && !moves(d, i, []) {
+        return { how: if doubt == "" { "refused" } else { doubt }, order: [], at: early(i, d) }
+      }
+    }
+    for p in plan {
+      order.push(list[p])
+      done[p] = true
+      ready[list[p].s] = true
+      moved = true
+    }
+    if doubt != "" { return { how: doubt, order: [], at: [] } }
+    order.push(s)
+    done[i] = true
+    if (s.k == "const" || s.k == "let") && s.a.length > 0 { ready[s.s] = true }
+    gives(s, ready)
+  }
+  return { how: if moved { "moved" } else { "as written" }, order, at: [] }
+}
+
+// Whether a statement names `d` itself, a closure's text included unless the closure is only called.
+function names(s: Node, d: string): boolean {
+  if s.k == "fn" { return false }
+  if s.k == "const" && s.a.length == 1 && s.a[0].k == "lam" && !valued.has(s.s) { return false }
+  return named([s], d)
+}
+function named(b: Node[], d: string): boolean {
+  for s in b {
+    if s.k == "id" && s.s == d { return true }
+    // A closure handed on is a run point, not a read of the text around it.
+    if s.k == "lam" { continue }
+    if named(s.a, d) || s.b.some((x) => named(x, d)) { return true }
+  }
+  return false
+}
+// `tree` with up to three declarations lower down; null when nothing it holds can be put lower to effect.
+export function sink(tree: Node[], below: (i32) => i32): Node[] | null {
+  let out = tree.filter((s) => s.k != "plant")
+  learn(out)
+  let any = false
+  for _i in 0 to below(3) {
+    const can: i32[] = []
+    for s, i in out {
+      if (s.k == "const" || s.k == "let") && s.a.length == 1 && s.a[0].k != "lit" {
+        for t, j in out {
+          if j <= i { continue }
+          if t.k == "cut" || names(t, s.s) { break }
+          const E = none()
+          stmt(t, E, Map())
+          if E.run.has(s.s) || E.put.has(s.s) {
+            can.push(i)
+            break
+          }
+        }
+      }
+    }
+    if can.length == 0 { break }
+    const i = can[below(can.length)]
+    const d = out[i]
+    let last = i
+    let hit = i
+    for t, j in out {
+      if j <= i { continue }
+      if t.k == "cut" || names(t, d.s) { break }
+      const E = none()
+      stmt(t, E, Map())
+      if hit == i && (E.run.has(d.s) || E.put.has(d.s)) { hit = j }
+      last = j
+    }
+    const to = hit + below(last - hit + 1)
+    const next: Node[] = []
+    for t, j in out {
+      if j != i { next.push(t) }
+      if j == to { next.push(d) }
+    }
+    out = next
+    any = true
+  }
+  return if any { out } else { null }
+}

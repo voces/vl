@@ -1,0 +1,94 @@
+// Random starts that call functions stored at a written type between declarations that move (S3.6), each beside
+// the same start that calls the functions by name: `vl run wv.vl -- <dir> <seed> <count>`. `wv.sh` runs a pair.
+import { programArgs, Utf8Error } from "std:args"
+import { ensureDir, writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+let state = 1
+function pick(n: i32): i32 {
+  state = (state * 1103515245 + 12345) & 2147483647
+  return (state / 65536) % n
+}
+function one(xs: string[]): string { return xs[pick(xs.length)] }
+
+function effect(k: i32): string {
+  return match pick(6) {
+    0 => "n += \{k}"
+    1 => "xs.push(\{k})"
+    2 => "print(\{k * 100})"
+    3 => "o.v = \{k}"
+    4 => "m[\"a\"] = \{k}"
+    _ => "one(\{k})"
+  }
+}
+
+function value(): string {
+  return one(["n * 1", "xs.length", "o.v + 1", "m[\"a\"] ?? 0", "[n].length + xs[0]", "peek2()", "7", "one(3)", "CALL"])
+}
+
+function program(byName: boolean): string {
+  const out: string[] = [
+    "let n = 0",
+    "const xs = [1]",
+    "const o = { v: 1 }",
+    "const m = Map<string, i32>()",
+    "function one(k: i32): i32 { return k + n }",
+    "function peek2(): i32 { return xs.length * 10 }",
+  ]
+  const shape = pick(4)
+  const count = 1 + pick(2)
+  for i in 0 until count { out.push("function f\{i}(): i32 { \{effect(i + 2)}\n  return \{one(["n", "xs.length", "1", "o.v"])} }") }
+  if shape == 0 {
+    out.push("const fs: (() => i32)[] = [" + (if count == 2 { "f0, f1" } else { "f0" }) + "]")
+  } else if shape == 1 {
+    out.push("const fs = Map<i32, () => i32>()")
+    for i in 0 until count { out.push("fs[\{i}] = f\{i}") }
+  } else if shape == 2 {
+    out.push("const fs: { g: () => i32 }[] = []")
+    for i in 0 until count { out.push("fs.push({ g: f\{i} })") }
+  } else {
+    out.push("const fs: (() => i32)[] = []")
+    out.push("function add(f: () => i32) { fs.push(f) }")
+    for i in 0 until count { out.push("add(() => f\{i}())") }
+  }
+  out.push("function go(f: () => i32): i32 { return f() }")
+  const call = (): string => {
+    const i = pick(count)
+    const way = pick(3)
+    const at = if shape == 1 { "(fs[\{i}] ?? f0)()" } else if shape == 2 { "fs[\{i}].g()" } else { "fs[\{i}]()" }
+    if byName { return "f\{i}()" }
+    return if way == 0 && shape != 1 && shape != 2 { "go(fs[\{i}])" } else { at }
+  }
+  const lates = 1 + pick(3)
+  for k in 0 until lates { out.push("function peek_\{k}(): i32 { return late\{k} }") }
+  const rest: string[] = []
+  for k in 0 until lates {
+    rest.push("print(peek_\{k}())")
+    for _j in 0 until pick(3) {
+      const s = pick(4)
+      rest.push(if s == 0 { effect(9) } else if s == 1 { "print(n + xs.length + o.v)" } else { call() })
+    }
+  }
+  for k in 0 until lates {
+    const v = value()
+    rest.push("const late\{k} = " + (if v == "CALL" { call() } else { v }))
+    if pick(2) == 0 { rest.push(call()) }
+  }
+  rest.push("print(\"\\{n} \\{xs.length} \\{o.v} \\{m[\"a\"] ?? 0}\")")
+  for k in 0 until lates { rest.push("print(late\{k})") }
+  return out.concat(rest).join("\n") + "\n"
+}
+
+const a = programArgs()
+if !(a is Utf8Error) {
+  const dir = a[0]
+  const seed = parseI32(a[1]) ?? 1
+  for i in 0 until (parseI32(a[2]) ?? 10) {
+    const d = dir + "/\{seed}_\{i}"
+    ensureDir(d)
+    state = seed * 7919 + i * 31 + 1
+    writeTextFile(d + "/f.vl", program(false))
+    state = seed * 7919 + i * 31 + 1
+    writeTextFile(d + "/n.vl", program(true))
+  }
+}

@@ -1,0 +1,260 @@
+// Writes the tests chapters 3 and 4 of the new core must pass: required-chapter-3.tsv and -4.tsv.
+//
+// Runs from inside a checkout, whose parser it uses:
+//
+//     cp scope.vl <checkout>/scripts/ct-scope.vl
+//     cd <checkout> && vl run scripts/ct-scope.vl -- <plans>/known-cases-by-owner.md <step19>/misses-new.tsv <out dir>
+//
+// One row per test: `lost` (step 19 of the redesign study failed it), `repo` or `known`; its file;
+// what it expects; and the kinds of syntax, or the known case's title. A repo test belongs to the
+// last chapter any of its files needs. For a known case `want` says that the file holds the output
+// and `read` that only its comment says what is right.
+
+import { includes, sort } from "std:array"
+import { Utf8Error, programArgs } from "std:args"
+import { pathKind } from "std:fs"
+import { indexOfFrom, join, split, startsWith } from "std:str"
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Call,
+  FuncDecl,
+  Ident,
+  ImportDecl,
+  IsExpr,
+  LetDecl,
+  MatchExpr,
+  Member,
+  NullLit,
+  ObjLit,
+  OptMember,
+  P,
+  Param,
+  ShapeForm,
+  Spread,
+  TypeDecl,
+  TypeRef,
+  UnionDecl,
+  nodeAt,
+  tsReset,
+} from "../compiler/ast"
+import { parseProgram } from "../compiler/parser"
+import { vcLoadToks } from "../compiler/tok_load"
+import { oracleCases } from "./lib/corpus-oracle"
+import { writeText } from "./lib/corpus"
+import {
+  knownCaseOf,
+  parseCaseDirectives,
+  rawText,
+  tierOf,
+} from "./lib/directives"
+
+type Uses = { ch: i32, tags: string[] }
+
+function need(u: Uses, ch: i32, tag: string) {
+  if ch > u.ch { u.ch = ch }
+  const t = "\{ch}:\{tag}"
+  if !includes(u.tags, t) { u.tags.push(t) }
+}
+
+// What a type's spelling needs; a parameter's `(self: T[])` counts like any other.
+function typeNeeds(u: Uses, t: string) {
+  if indexOfFrom(t, "=>", 0) >= 0 { need(u, 4, "function type") }
+  if indexOfFrom(t, "|", 0) >= 0 || indexOfFrom(t, "?", 0) >= 0 {
+    need(u, 4, "union")
+  }
+  if t == "null" { need(u, 4, "null") }
+  if indexOfFrom(t, "[", 0) >= 0 {
+    need(
+      u,
+      3,
+      if indexOfFrom(t, "{[", 0) >= 0 || indexOfFrom(t, "{ [", 0) >= 0 { "map type" } else { "list type" },
+    )
+  }
+  if indexOfFrom(t, "{", 0) >= 0 { need(u, 3, "record or map type") }
+  if startsWith(t, "Map<") || startsWith(t, "Set<") { need(u, 3, "map type") }
+}
+
+// Methods that answer a list or a map from a string or a number.
+const LISTS = [
+  "split", "keys", "values", "entries", "toArray", "bytes", "chars",
+]
+
+const MAKERS = ["Map", "Set", "Array"]
+
+function dirOf(path: string): string {
+  let i = path.length - 1
+  while i >= 0 && path[i] != '/' { i = i - 1 }
+  return path.slice(0, i)
+}
+
+function importPath(from: string, spec: string): string {
+  let dir = dirOf(from)
+  let s = spec
+  while startsWith(s, "./") || startsWith(s, "../") {
+    if startsWith(s, "../") {
+      dir = dirOf(dir)
+      s = s.slice(3, s.length)
+    } else {
+      s = s.slice(2, s.length)
+    }
+  }
+  const at = dir + "/" + s
+  return if pathKind(at) == "file" { at } else { at + ".vl" }
+}
+
+// The kinds of syntax one file uses; the files it imports are added to `more`.
+function readUses(path: string, u: Uses, more: string[]) {
+  P.toks = []
+  P.nodes = []
+  P.diags = []
+  P.pos = 0
+  tsReset()
+  const src = rawText(path)
+  vcLoadToks(src)
+  parseProgram()
+  for t in P.toks {
+    if t.text == "extern" { need(u, 5, "extern") }
+    else if t.text == "enum" { need(u, 4, "enum") }
+  }
+  const fns: Map<string, boolean> = Map()
+  const vals: Map<string, boolean> = Map()
+  const called: Map<i32, boolean> = Map()
+  let i = 0
+  while i < P.nodes.length {
+    const n = nodeAt(i)
+    if n is FuncDecl {
+      if n.fnName == "" { need(u, 4, "lambda") } else { fns[n.fnName] = true }
+    } else if n is LetDecl {
+      vals[n.letName] = true
+    } else if n is Param {
+      vals[n.parName] = true
+    } else if n is Call {
+      called[n.callFn] = true
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < P.nodes.length {
+    const n = nodeAt(i)
+    if n is TypeRef {
+      typeNeeds(u, n.tyName)
+    } else if n is ArrayLit {
+      need(u, 3, "list literal")
+    } else if n is Spread {
+      need(u, 3, "spread")
+    } else if n is ObjLit {
+      need(u, 3, "record or map literal")
+    } else if n is TypeDecl {
+      need(u, 3, "record type")
+    } else if n is ShapeForm {
+      need(u, 3, "record shape")
+    } else if n is NullLit {
+      need(u, 4, "null")
+    } else if n is OptMember {
+      need(u, 4, "?.")
+    } else if n is IsExpr {
+      need(u, 4, "is")
+      typeNeeds(u, n.isVariant)
+    } else if n is MatchExpr {
+      need(u, 4, "match")
+    } else if n is AsExpr {
+      typeNeeds(u, n.asTy)
+      if n.asMode == "null" { need(u, 4, "as?") }
+    } else if n is UnionDecl {
+      if n.udVariants.length > 1 { need(u, 4, "union") }
+      for v in n.udVariants { typeNeeds(u, v) }
+    } else if n is Member {
+      if includes(LISTS, n.memProp) && (called[i] ?? false) {
+        need(u, 3, "list result")
+      }
+    } else if n is BinExpr {
+      if n.binOp == "??" { need(u, 4, "??") }
+    } else if n is Param {
+      if n.parRest == 1 { need(u, 3, "rest parameter") }
+    } else if n is Ident {
+      if (fns[n.identName] ?? false)
+        && !(vals[n.identName] ?? false)
+        && !(called[i] ?? false) {
+        need(u, 4, "function as a value")
+      }
+      if includes(MAKERS, n.identName) && (called[i] ?? false) {
+        need(u, 3, n.identName)
+      }
+      if startsWith(n.identName, "__") { need(u, 5, "intrinsic") }
+    } else if n is ImportDecl {
+      if startsWith(n.impPath, "std:") {
+        need(u, 5, "std")
+      } else if startsWith(n.impPath, ".") {
+        const at = importPath(path, n.impPath)
+        if !includes(more, at) { more.push(at) }
+      } else {
+        need(u, 5, n.impPath)
+      }
+    }
+    i = i + 1
+  }
+}
+
+const given = programArgs()
+const argv: string[] = if given is Utf8Error { [] } else { given }
+const owners = rawText(argv[0])
+const lost = split(rawText(argv[1]), "\n").map((l) => split(l, "\t")[0])
+
+type Row = { rank: i32, file: string, expects: string, why: string }
+const lists: Row[][] = [[], []]
+
+for c in oracleCases("tests/cases") {
+  if startsWith(c.name, "known/") { continue }
+  const tier = tierOf(parseCaseDirectives(rawText(c.entry)))
+  if tier == "" || tier == "known" { continue }
+  const u: Uses = { ch: 2, tags: [] }
+  const files = [c.entry]
+  let k = 0
+  while k < files.length {
+    if pathKind(files[k]) == "file" { readUses(files[k], u, files) }
+    k = k + 1
+  }
+  if u.ch != 3 && u.ch != 4 { continue }
+  const why = u.tags
+    .filter((t) => startsWith(t, "\{u.ch}:"))
+    .map((t) => t.slice(2, t.length))
+  sort(why, (a, b) => a < b)
+  const rank = if includes(lost, c.name) { 0 } else { 1 }
+  lists[u.ch - 3].push(
+    { rank: rank, file: c.entry, expects: tier, why: join(why, ", ") },
+  )
+}
+
+let at = -1
+for l in split(owners, "\n") {
+  if startsWith(l, "## ") {
+    at = if startsWith(l, "## Replaced. Chapter 3") { 0 } else if startsWith(l, "## Replaced. Chapter 4") { 1 } else { -1 }
+  }
+  if at < 0 || !startsWith(l, "| D") { continue }
+  const cells = split(l, " | ")
+  const id = cells[0].slice(2, cells[0].length)
+  const found = knownCaseOf("", id)
+  if found == "" {
+    print("\{id} is no longer a known case")
+    continue
+  }
+  const d = parseCaseDirectives(rawText(found))
+  const title = cells[3].slice(0, cells[3].length - 2)
+  const expects = if d.wants.length > 0 { "want" } else { "read" }
+  lists[at].push(
+    { rank: 2, file: found, expects: expects, why: "\{d.knownOutcome}: \{title}" },
+  )
+}
+
+let ch = 0
+while ch < 2 {
+  const rows = lists[ch]
+  sort(rows, (a, b) => a.rank < b.rank || (a.rank == b.rank && a.file < b.file))
+  const text = rows.map(
+    (r) => "\{["lost", "repo", "known"][r.rank]}\t\{r.file}\t\{r.expects}\t\{r.why}\n",
+  )
+  writeText("\{argv[2]}/required-chapter-\{ch + 3}.tsv", join(text, ""))
+  ch = ch + 1
+}

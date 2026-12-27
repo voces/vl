@@ -1,0 +1,3332 @@
+diff --git a/compiler/core/calls.vl b/compiler/core/calls.vl
+index 1b839b00f8..6f7cb5325c 100644
+--- a/compiler/core/calls.vl
++++ b/compiler/core/calls.vl
+@@ -6,6 +6,7 @@ import {
+   Ident,
+   Member,
+   NumLit,
++  ObjLit,
+   P,
+   Paren,
+   TPL_RENDER_LOCAL,
+@@ -15,7 +16,7 @@ import {
+   nodeChildren,
+ } from "../ast"
+ import { ovOf } from "../ir"
+-import { Callee, assign, call, joinVar, let_, stmt } from "./code"
++import { Callee, call, let_, stmt } from "./code"
+ import { constAt } from "./consts"
+ import { deliver } from "./deliver"
+ import {
+@@ -26,10 +27,12 @@ import {
+   instanceOf,
+   tokOf,
+ } from "./record"
++import { listMethod, listNode } from "./lists"
++import { recordNode } from "./records"
+ import { shapeOf } from "./shapes"
+ import { settle } from "./solve"
+ import { hasMethod, isStr, method, ofCodePoint, rendered } from "./strings"
+-import { BOOL, F32, F64, I32, I64, NEVER, STR, VOID } from "./table"
++import { BOOL, F32, F64, I32, I64, NEVER, STR, VOID, typeAt } from "./table"
+ import { answerOf, defaultOf, valueOf } from "./tops"
+ import {
+   Value,
+@@ -37,10 +40,13 @@ import {
+   argumentsAt,
+   bindingOf,
+   fault,
++  inVariable,
+   isNum,
++  knownAs,
+   noValue,
+   nothing,
+   operand,
++  placed,
+   plain,
+   unbuilt,
+ } from "./values"
+@@ -68,7 +74,10 @@ export function callOf(w: Walk, n: Call, node: i32): Value {
+ 
+ // `x.f(a)`: a function in scope whose `self` takes `x`, else a method that `x`'s type has (E11.6).
+ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
+-  const x = w.run.expr(w, m.memObj, -1)
++  const own = if bindingOf(w, m.memProp) == null { answerOf(w, w.m, m.memProp).sig } else { null }
++  // A record written out is built at the type of the `self` that takes it.
++  const want = if nodeAt(m.memObj) is ObjLit && own != null && own.self { own.params[0] } else { -1 }
++  const x = w.run.expr(w, m.memObj, want)
+   if x.ty == NEVER { return noValue() }
+   if x.ty == VOID {
+     fault(w, "novalue", m.memObj, [], "")
+@@ -84,6 +93,7 @@ function methodOf(w: Walk, n: Call, m: Member, node: i32): Value {
+   if isStr(w, x.ty) && hasMethod(name) {
+     return method(w, x, name, n.callArgs, m.memObj, node)
+   }
++  if listNode(w, x.ty) != null { return listMethod(w, x, name, n, node) }
+   return unbuilt(w, node, "a method of std")
+ }
+ 
+@@ -92,7 +102,16 @@ function admits(w: Walk, self: i32, t: i32): boolean {
+   if self < 0 { return true }
+   const a = shapeOf(w.ts, self)
+   const b = shapeOf(w.ts, t)
+-  return a == b || isNum(a) && isNum(b)
++  if a == b || isNum(a) && isNum(b) { return true }
++  if listNode(w, a) != null { return listNode(w, b) != null }
++  const x = recordNode(w, a)
++  const y = recordNode(w, t)
++  // A record type with a name is a kind of its own, and one without is of every kind that it fits.
++  return x != null
++    && y != null
++    && (shapeOf(w.ts, knownAs(w.ts, t)) == a
++    || typeAt(w.ts, knownAs(w.ts, t)).form == "record"
++    && deliver(w.ts, t, self, false).how != "refused")
+ }
+ 
+ // Which parameter each argument written with one of `names` fills, `lead` places after the
+@@ -234,7 +253,7 @@ function chosen(
+   const types: i32[] = []
+   const told: boolean[] = []
+   for p, k in params {
+-    types.push(if p < 0 { vs[k].ty } else { p })
++    types.push(if p < 0 { vs[k].ty } else { placed(w, vs[k], p) })
+     told.push(p < 0 && vs[k].tree != null && isWritten(nodes[k]))
+   }
+   const own = ask(types)
+@@ -343,13 +362,3 @@ function print(w: Walk, n: Call, node: i32): Value {
+   stmt(w.b, { efRhs: call(w.b, f, [o]) })
+   return plain(VOID, ovOf(-1))
+ }
+-
+-// `v` where a later argument's code doesn't come between it and the call.
+-function inVariable(w: Walk, v: Value): Value {
+-  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
+-  const out = joinVar(w.b, v.ty)
+-  assign(w.b, out, v.op)
+-  const r = plain(v.ty, ovOf(out))
+-  r.wide = v.wide
+-  return r
+-}
+diff --git a/compiler/core/code.vl b/compiler/core/code.vl
+index 792b89ed00..b6e5788b20 100644
+--- a/compiler/core/code.vl
++++ b/compiler/core/code.vl
+@@ -7,8 +7,10 @@ import {
+   OVar,
+   Opnd,
+   RCall,
++  RListPush,
+   Rhs,
+   SAssign,
++  SEffect,
+   SIf,
+   SLet,
+   VarKind,
+@@ -138,6 +140,29 @@ export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
+   return ovOf(t)
+ }
+ 
++// Takes back the value of the last statement, where `o` is that value and only a push gives it.
++export function pushOnly(b: Builder, o: Opnd): boolean {
++  const id = if b.at.length == 0 { -1 } else { b.at[b.at.length - 1] }
++  const n = if id < 0 { null } else { b.code.stmts[id] }
++  if !(n is SLet) || !(o is OVar) || n.lDst != o.ov || !(n.lRhs is RListPush) {
++    return false
++  }
++  b.code.stmts[id] = { efRhs: n.lRhs }
++  return true
++}
++
++// Whether a statement written since there were `from` of them may change the length of a list.
++export function mayResize(b: Builder, from: i32): boolean {
++  for k in from until b.code.stmts.length {
++    const n = b.code.stmts[k]
++    const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
++    if r is RListPush || r is RCall && !b.code.calls[r.caCallee].host {
++      return true
++    }
++  }
++  return false
++}
++
+ export function assign(b: Builder, v: i32, o: Opnd) {
+   stmt(b, { asDst: v, asSrc: o })
+ }
+diff --git a/compiler/core/exprs.vl b/compiler/core/exprs.vl
+index 5160327276..cf3f0ed6dc 100644
+--- a/compiler/core/exprs.vl
++++ b/compiler/core/exprs.vl
+@@ -56,16 +56,7 @@ import {
+   pickTree,
+   withParts,
+ } from "./consts"
+-import {
+-  assign,
+-  closeBody,
+-  imm,
+-  joinVar,
+-  let_,
+-  openBody,
+-  stageAt,
+-  stmt,
+-} from "./code"
++import { assign, closeBody, imm, joinVar, let_, openBody, stmt } from "./code"
+ import { tokOf } from "./record"
+ import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
+ import { commonNumber } from "./joins"
+@@ -84,20 +75,33 @@ import {
+   held,
+   isBool,
+   isNum,
++  knownAs,
++  lasting,
+   narrowed,
+   noValue,
+   numberAt,
++  oneOf,
+   operand,
++  placed,
+   plain,
++  rise,
+   scoped,
+   shifted,
+   unbuilt,
+   widen,
+ } from "./values"
+ import { answerOf, topConst } from "./tops"
++import {
++  listField,
++  listLiteral,
++  listNode,
++  readElement,
++  writeElement,
++} from "./lists"
++import { varies } from "./types"
++import { readField, recordLiteral, writeField } from "./records"
+ import { callOf } from "./calls"
+ import {
+-  byteAt,
+   character,
+   compared,
+   growsIn,
+@@ -125,10 +129,11 @@ export function expr(w: Walk, node: i32, want: i32): Value {
+     CharLit => character(n)
+     NullLit => unbuilt(w, node, "null")
+     Member => part(w, n, node)
+-    Index => element(w, n, node)
++    Index => readElement(w, n, node)
+     OptMember => unbuilt(w, node, "null")
+-    ObjLit => unbuilt(w, node, "a record")
+-    ArrayLit | Spread => unbuilt(w, node, "a list")
++    ObjLit => recordLiteral(w, n, node, want)
++    ArrayLit => listLiteral(w, n, node, want, armType)
++    Spread => unbuilt(w, node, "a spread")
+     IsExpr | MatchExpr => unbuilt(w, node, "a type test")
+     AsExpr => unbuilt(w, node, "a cast")
+     FuncDecl => unbuilt(w, node, "a function value")
+@@ -189,6 +194,8 @@ function store(w: Walk, b: Binding, v: Value, node: i32): Value {
+       widen(w, b, if v.beside === b { F32 } else { v.ty })
+     }
+   }
++  const known = knownAs(w.ts, b.ty)
++  if varies(w.ts, known) { rise(w, b, placed(w, v, known)) }
+   if w.i.raised[b.width] == null || w.i.raised[b.width] == b.ty {
+     if b.written { asked(w, v, b.ty) }
+     o = deliverTo(w, v, b.ty, node)
+@@ -200,13 +207,24 @@ function store(w: Walk, b: Binding, v: Value, node: i32): Value {
+   return readOf(b)
+ }
+ 
+-function assignment(w: Walk, n: BinExpr, node: i32): Value {
+-  const at = n.binLeft
+-  const t = nodeAt(at)
+-  if t is Index && isStr(w, expr(w, t.idxArr, -1).ty) {
+-    fault(w, "immutable", node, [], "")
+-    return noValue()
+-  }
++// Whether `node` is an assignment written for what it does, which it then does.
++export function assigned(w: Walk, node: i32): boolean {
++  const n = nodeAt(node)
++  // What `x++` leaves is `x = x + 1` when nothing reads its value.
++  const at = if n is Unary && (n.unOp == "p+" || n.unOp == "p-") { n.unArg } else { node }
++  const a = nodeAt(at)
++  if !(a is BinExpr) || a.binOp != "=" { return false }
++  assignment(w, a, at, false)
++  return true
++}
++
++// `used` says that something reads the value of the assignment.
++function assignment(w: Walk, n: BinExpr, node: i32, used: boolean): Value {
++  let at = n.binLeft
++  let t = nodeAt(at)
++  const joinWith = (l: Value, r: Value, b: BinExpr) => arithmetic(w, b.binOp, l, r, node, b.binLeft, b.binRight)
++  if t is Index { return writeElement(w, n, t, node, used, joinWith) }
++  if t is Member { return writeField(w, n, t, node, used, joinWith) }
+   if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
+   const b = bindingOf(w, t.identName)
+   if b == null {
+@@ -232,19 +250,11 @@ function part(w: Walk, n: Member, node: i32): Value {
+   if v.ty == NEVER { return v }
+   if v.ty == VOID { fault(w, "novalue", n.memObj, [], "") }
+   else if isStr(w, v.ty) && n.memProp == "length" { return lengthOf(w, v) }
+-  else { fault(w, "member", node, [v.ty], n.memProp) }
++  else if listNode(w, v.ty) != null { return listField(w, v, n.memProp, node) }
++  else { return readField(w, v, n.memProp, node) }
+   return noValue()
+ }
+ 
+-function element(w: Walk, n: Index, node: i32): Value {
+-  const v = expr(w, n.idxArr, -1)
+-  const mark = w.b.at.length
+-  const ix = expr(w, n.idxIndex, I32)
+-  if v.ty == NEVER || ix.ty == NEVER { return noValue() }
+-  if !isStr(w, v.ty) { return unbuilt(w, node, "a list") }
+-  return byteAt(w, v, ix, mark, n.idxIndex)
+-}
+-
+ // ── operators ───────────────────────────────────────────────────────────────
+ 
+ function unary(w: Walk, n: Unary, node: i32): Value {
+@@ -305,7 +315,7 @@ function wrongOperands(
+ 
+ function binary(w: Walk, n: BinExpr, node: i32): Value {
+   const op = n.binOp
+-  if op == "=" { return assignment(w, n, node) }
++  if op == "=" { return assignment(w, n, node, true) }
+   if op == "&&" || op == "||" { return shortcut(w, n) }
+   if op == "??" { return unbuilt(w, node, "null") }
+   const left = expr(w, n.binLeft, -1)
+@@ -519,6 +529,9 @@ function equality(
+   if isStr(w, l.ty) && isStr(w, r.ty) { return compared(w, op, l.op, r.op) }
+   const a = shapeOf(w.ts, l.ty)
+   const b = shapeOf(w.ts, r.ty)
++  if listNode(w, a) != null && listNode(w, b) != null {
++    return unbuilt(w, node, "an equality of lists")
++  }
+   if !isNum(a) || !isNum(b) {
+     fault(w, "disjoint", node, [l.ty, r.ty], op)
+     return noValue()
+@@ -602,8 +615,14 @@ function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
+     w.b.at = outer
+     return constant(pickTree(lasting(w, c), x, y))
+   }
++  // A record keeps its own type, and is known at its place's.
++  const goes = (v: Value) => if want >= 0
++    && v.tree == null
++    && varies(w.ts, want)
++    && v.ty != NEVER
++    && v.ty != VOID { plain(placed(w, v, want), v.op) } else { v }
+   // The arms meet before their place has a say, unless every one of them is a constant.
+-  const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, a.value, b.value) }
++  const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, goes(a.value), goes(b.value)) }
+   const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && isNum(want) { want } else { met }
+   const out = joinVar(w.b, ty)
+   if ty == NEVER
+@@ -643,23 +662,14 @@ function repeatable(w: Walk, t: Tree): Tree {
+   return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
+ }
+ 
+-// `o` as a later statement reads it, whatever is written or computed before that.
+-function lasting(w: Walk, o: Opnd): Opnd {
+-  if !(o is OVar)
+-    || w.b.code.vars[o.ov].role != "temp"
+-      && w.names.every((b) => b.slot != o.ov || b.fixed) {
+-    return o
+-  }
+-  return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)
+-}
+-
+ // The type of a value that is one of two arms', where its place asks for none.
+ export function armType(w: Walk, a: Value, b: Value): i32 {
+   if a.ty == NEVER || b.ty == NEVER { return NEVER }
+-  if a.ty == b.ty { return a.ty }
++  const t = oneOf(w.ts, a.ty, b.ty)
++  if t != NEVER { return t }
+   if a.tree != null && b.tree != null {
+     return if a.tree.float || b.tree.float { F64 } else { I64 }
+   }
+-  const t = meeting(w, a, b)
+-  return if t != NEVER && (a.tree != null || b.tree != null) { t } else { NEVER }
++  const m = meeting(w, a, b)
++  return if m != NEVER && (a.tree != null || b.tree != null) { m } else { NEVER }
+ }
+diff --git a/compiler/core/fits.vl b/compiler/core/fits.vl
+index 46cc5623ef..42dd5bc330 100644
+--- a/compiler/core/fits.vl
++++ b/compiler/core/fits.vl
+@@ -1,7 +1,7 @@
+ // What fits where, by the types alone: whether a value of one type can stand in for another where
+ // a place asks for it (`stands`), and whether a test for a type can hold of it (`tests`).
+ 
+-import { includes, some } from "std:array"
++import { every, includes, some } from "std:array"
+ import {
+   Asking,
+   BOOL,
+@@ -75,6 +75,12 @@ export function plainOf(ts: Types, m: i32): i32 {
+   return slotType(ts, ownOf(ts, m))
+ }
+ 
++// Whether every value of type `t` is of the very type of a member of `u`, whatever its place says.
++export function isOneOf(ts: Types, t: i32, u: i32): boolean {
++  const ks = membersOf(ts, u).map((k) => shapeOf(ts, k))
++  return membersOf(ts, t).every((m) => ks.includes(shapeOf(ts, plainOf(ts, m))))
++}
++
+ // The types a member is read at: what its place knows, or what a test showed of it.
+ export function readAt(ts: Types, m: i32): i32[] {
+   const n = typeAt(ts, m)
+diff --git a/compiler/core/lists.vl b/compiler/core/lists.vl
+new file mode 100644
+index 0000000000..736b54f5b8
+--- /dev/null
++++ b/compiler/core/lists.vl
+@@ -0,0 +1,421 @@
++// Lists: literals, reads, writes and `push`, and the one way a value gets into a slot. What a list
++// stores (`slotOf`) and what a read of it gives (`readOf`) are two questions, since an element of a
++// small integer type is an `i32` once it is read.
++
++import { ArrayLit, BinExpr, Call, Index, Spread, nodeAt } from "../ast"
++import { OVar, Opnd, ovOf } from "../ir"
++import { every, some } from "std:array"
++import { imm, let_, mayResize, stageAt, stmt } from "./code"
++import { Tree, constAt } from "./consts"
++import { elementOf } from "./joins"
++import { tokOf } from "./record"
++import { putInto } from "./storage"
++import { byteAt, isStr } from "./strings"
++import { membersOf, shapeOf, structure, unionOf } from "./shapes"
++import { isOneOf, ownOf } from "./fits"
++import {
++  F32,
++  I16,
++  I32,
++  I8,
++  NEVER,
++  TypeNode,
++  U16,
++  U8,
++  VOID,
++  intText,
++  typeAt,
++} from "./table"
++import { listOf } from "./types"
++import {
++  Value,
++  Walk,
++  asked,
++  deliverTo,
++  delivered,
++  fault,
++  held,
++  knownAs,
++  noValue,
++  plain,
++  unbuilt,
++  wrote,
++} from "./values"
++
++// ── what a list holds ───────────────────────────────────────────────────────
++
++// The node of list type `t`, or null for any other type.
++export function listNode(w: Walk, t: i32): TypeNode | null {
++  if t < 0 { return null }
++  const n = typeAt(w.ts, structure(w.ts, knownAs(w.ts, t)))
++  return if n.form == "list" { n } else { null }
++}
++
++// The type that the elements of list type `t` are stored at.
++export function slotOf(w: Walk, t: i32): i32 {
++  const n = listNode(w, t)
++  return if n == null { NEVER } else { n.kids[0] }
++}
++
++// The type that reading an element of list type `t` gives.
++export function readOf(w: Walk, t: i32): i32 { return elementOf(w.ts, t) }
++
++// The least and the most that small integer type `t` holds, or null for any other type.
++function smallRange(t: i32): { least: i64, most: i64 } | null {
++  return match t {
++    U8 => ({ least: 0, most: 255 })
++    I8 => ({ least: -128, most: 127 })
++    U16 => ({ least: 0, most: 65535 })
++    I16 => ({ least: -32768, most: 32767 })
++    _ => null
++  }
++}
++
++// Puts `v` into a slot stored at type `slot`: the operand to store. `node` is the value's, for
++// whatever is wrong with it. A small integer slot keeps the low bits of an `i32`, but a constant
++// must be in its range.
++export function intoSlot(w: Walk, v: Value, slot: i32, node: i32): Opnd {
++  const s = shapeOf(w.ts, slot)
++  const small = smallRange(s)
++  if small == null {
++    asked(w, v, slot)
++    const wrong = w.faults.length
++    const o = delivered(w, v, slot, node, true)
++    if w.faults.length == wrong && v.tree == null {
++      putInto(w.ts, w.puts, v.ty, slot, node)
++    }
++    return o
++  }
++  if v.tree != null {
++    const past = outside(v.tree, small.least, small.most)
++    if past != null {
++      fault(w, "range", node, [s], intText(past))
++      return imm(I32, 0)
++    }
++  }
++  return deliverTo(w, v, I32, node)
++}
++
++// Puts `v` in part `name` ("" for an element) of a value of type `to`, whose place knows that part at
++// type `slot`: the operand to store, or null for a fault. Where the value is known to store the part
++// at another type, `own`, it takes only what is of that very type.
++export function intoPart(
++  w: Walk,
++  v: Value,
++  to: i32,
++  slot: i32,
++  own: i32,
++  name: string,
++  node: i32,
++): Opnd | null {
++  const wrong = w.faults.length
++  let o = v.op
++  if shapeOf(w.ts, own) == shapeOf(w.ts, slot) {
++    o = intoSlot(w, v, slot, node)
++    wrote(w, to, name, v, node)
++  } else if v.tree == null && isOneOf(w.ts, v.ty, own) {
++    const t = unionOf(w.ts, membersOf(w.ts, v.ty).map((m) => ownOf(w.ts, m)))
++    o = intoSlot(w, plain(t, v.op), own, node)
++  } else {
++    fault(w, "narrow", node, [v.ty, own], name)
++  }
++  return if w.faults.length > wrong { null } else { o }
++}
++
++// The type at which a list of type `t` stores its elements itself, whatever its place says.
++function ownSlot(w: Walk, t: i32): i32 { return slotOf(w, ownOf(w.ts, t)) }
++
++// A value of constant `t` that isn't from `least` to `most`, in any arm that may be taken, or null.
++function outside(t: Tree, least: i64, most: i64): i64 | null {
++  if t.op == "pick" {
++    for k in t.kids {
++      const past = outside(k, least, most)
++      if past != null { return past }
++    }
++    return null
++  }
++  const c = constAt(t, I32)
++  return if c.amiss != "none" || c.run || c.bits >= least && c.bits <= most { null } else { c.bits }
++}
++
++// ── literals ────────────────────────────────────────────────────────────────
++
++// The list type among the members of `want` that a literal is built at, or -1 where there isn't
++// one alone.
++function listIn(w: Walk, want: i32): i32 {
++  if want < 0 { return -1 }
++  const ls = membersOf(w.ts, want).filter((m) => listNode(w, m) != null)
++  return if ls.length == 1 { ls[0] } else { -1 }
++}
++
++// The list that literal `n` makes, for a place of type `want` or -1. `meet` gives the type of a value
++// that is one of two.
++export function listLiteral(
++  w: Walk,
++  n: ArrayLit,
++  node: i32,
++  want: i32,
++  meet: (w: Walk, a: Value, b: Value) => i32,
++): Value {
++  const to = listIn(w, want)
++  if to < 0 && n.arrElems.length == 0 {
++    return unbuilt(w, node, "an empty list whose type comes from its use")
++  }
++  const read = if to < 0 { -1 } else { readOf(w, to) }
++  const vs: Value[] = []
++  const marks: i32[] = []
++  let known = true
++  for e in n.arrElems {
++    if nodeAt(e) is Spread { return unbuilt(w, e, "a spread") }
++    const v = w.run.expr(w, e, read)
++    if v.ty == VOID { fault(w, "novalue", e, [], "") }
++    if v.ty == VOID || v.ty == NEVER { known = false }
++    vs.push(v)
++    marks.push(w.b.at.length)
++  }
++  if !known { return noValue() }
++  const ty = if to >= 0 { to } else { typeOfAll(w, vs, n.arrElems, meet) }
++  if ty < 0 { return noValue() }
++  const slot = slotOf(w, ty)
++  // The elements meet before their place has a say, unless every one of them is a constant: beside
++  // an `f32`, a literal is rounded to one.
++  const single = to >= 0
++    && vs.some((v) => v.tree == null)
++    && vs.every((v) => v.tree != null || shapeOf(w.ts, v.ty) == F32)
++  const elems = inOrder(w, vs, marks, (v, k) => {
++    const at = n.arrElems[k]
++    if !single || v.tree == null { return intoSlot(w, v, slot, at) }
++    const x = plain(F32, deliverTo(w, v, F32, at))
++    x.end = v.end
++    return intoSlot(w, x, slot, at)
++  })
++  w.b.tok = tokOf(node)
++  return plain(
++    ty,
++    let_(w.b, ty, { mlElems: elems, mlRow: -1, mlAt: -1, mlIter: false }),
++  )
++}
++
++// The type of a list of `vs`, whose place asks for none, or -1 after a fault. The constants come
++// last, as each takes a type beside the others.
++function typeOfAll(
++  w: Walk,
++  vs: Value[],
++  nodes: i32[],
++  meet: (w: Walk, a: Value, b: Value) => i32,
++): i32 {
++  let all: Value | null = null
++  for constants in [false, true] {
++    for v, k in vs {
++      if (v.tree != null) != constants { continue }
++      if all == null {
++        all = v
++        continue
++      }
++      const t = meet(w, all, v)
++      if t == NEVER {
++        fault(w, "unbuilt", nodes[k], [], "a list of several types")
++        return -1
++      }
++      all = if all.tree == null || v.tree == null { plain(t, ovOf(-1)) } else if v.ty == t { v } else { all }
++    }
++  }
++  return if all == null { -1 } else { listOf(w.ts, all.ty, false) }
++}
++
++// The operands that `give` makes of `vs`, each value as it was when it was computed: `marks` are
++// where in the open body each one's code ends.
++export function inOrder(
++  w: Walk,
++  vs: Value[],
++  marks: i32[],
++  give: (v: Value, k: i32) => Opnd,
++): Opnd[] {
++  const out: Opnd[] = vs.map((_v): Opnd => ovOf(-1))
++  // From the last back, so that no earlier mark moves.
++  let i = vs.length - 1
++  while i >= 0 {
++    out[i] = give(held(w, vs[i], marks[i]), i)
++    i -= 1
++  }
++  return out
++}
++
++// ── reads and writes ────────────────────────────────────────────────────────
++
++// `v` in a variable that any number of statements may read. An operand that is no variable of the
++// program's is read once.
++export function named(w: Walk, v: Value): Value {
++  if v.tree != null || v.read != null || !(v.op is OVar) { return v }
++  return plain(v.ty, stageAt(w.b, v.ty, v.op, w.b.at.length))
++}
++
++// Element `at` of list `list`, both evaluated, and where the code of each ends.
++type Place = { list: Value, at: Value, marks: i32[], node: i32 }
++
++// The place that `n` names, or null after a fault. `again` says that it is both read and written.
++function placeOf(w: Walk, n: Index, again: boolean): Place | null {
++  const o = w.run.expr(w, n.idxArr, -1)
++  const list = if o.ty == NEVER { o } else { named(w, o) }
++  const from = w.b.at.length
++  const i = w.run.expr(w, n.idxIndex, I32)
++  if o.ty == NEVER || i.ty == NEVER { return null }
++  if listNode(w, o.ty) == null && !isStr(w, o.ty) {
++    fault(w, "index", n.idxArr, [o.ty], "")
++    return null
++  }
++  const at = if again { named(w, i) } else { i }
++  return { list, at, marks: [from, w.b.at.length], node: n.idxIndex }
++}
++
++// The operands of `p` as they were when it was evaluated.
++function operandsOf(w: Walk, p: Place): Opnd[] {
++  return inOrder(
++    w,
++    [p.list, p.at],
++    p.marks,
++    (v, k) => if k == 0 { v.op } else { deliverTo(w, v, I32, p.node) },
++  )
++}
++
++export function readElement(w: Walk, n: Index, node: i32): Value {
++  const p = placeOf(w, n, false)
++  if p == null { return noValue() }
++  if isStr(w, p.list.ty) { return byteAt(w, p.list, p.at, p.marks[0], p.node) }
++  return readAt(w, p, node)
++}
++
++function readAt(w: Walk, p: Place, node: i32): Value {
++  const os = operandsOf(w, p)
++  w.b.tok = tokOf(node)
++  stmt(w.b, { bcV: os[0], bcIx: os[1] })
++  return elementAt(w, p.list.ty, os[0], os[1])
++}
++
++// Element `at` of `list`, of type `ty`, where `at` is known to be in its bounds or was just checked.
++export function elementAt(w: Walk, ty: i32, list: Opnd, at: Opnd): Value {
++  const t = readOf(w, ty)
++  return plain(
++    t,
++    let_(
++      w.b,
++      t,
++      {
++        lgV: list,
++        lgIx: at,
++        lgAt: -1,
++        lgStored: false,
++        lgAgain: false,
++        lgProven: false,
++        lgSlots: -1,
++      },
++    ),
++  )
++}
++
++export function lengthOf(w: Walk, list: Opnd): Opnd {
++  return let_(w.b, I32, { llV: list, llAt: -1 })
++}
++
++// Whether list type `t` may be written, after a fault at `node` where it may not.
++function writable(w: Walk, t: i32, node: i32, what: string): boolean {
++  const n = listNode(w, t)
++  if n == null || !n.marks[0] { return true }
++  fault(w, "view", node, [t], what)
++  return false
++}
++
++// `xs[i] = e`, and `xs[i] op= e` with `join` for its operator: the value of the assignment, where it is
++// `used`.
++export function writeElement(
++  w: Walk,
++  n: BinExpr,
++  to: Index,
++  node: i32,
++  used: boolean,
++  join: (l: Value, r: Value, at: BinExpr) => Value,
++): Value {
++  const inner = nodeAt(n.binRight)
++  const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
++  const p = placeOf(w, to, both != null)
++  if p == null {
++    w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
++    return noValue()
++  }
++  if isStr(w, p.list.ty) {
++    fault(w, "immutable", node, [], "")
++    return noValue()
++  }
++  const slot = slotOf(w, p.list.ty)
++  const t = readOf(w, p.list.ty)
++  const from = w.b.code.stmts.length
++  let v = noValue()
++  if both == null {
++    v = w.run.expr(w, n.binRight, t)
++  } else {
++    const now = readAt(w, p, n.binLeft)
++    const r = w.run.expr(w, both.binRight, -1)
++    if r.ty == NEVER { return noValue() }
++    v = join(now, r, both)
++  }
++  if v.ty == VOID { fault(w, "novalue", n.binRight, [], "") }
++  if v.ty == NEVER || v.ty == VOID { return noValue() }
++  if !writable(w, p.list.ty, n.binLeft, "index assignment") { return noValue() }
++  const o = intoPart(
++    w,
++    v,
++    p.list.ty,
++    slot,
++    ownSlot(w, p.list.ty),
++    "",
++    n.binRight,
++  )
++  if o == null { return noValue() }
++  // A call or a push in `e` may move the elements, so it has to be over before the store finds them.
++  const x = if used || mayResize(w.b, from) { named(w, plain(t, o)).op } else { o }
++  const os = operandsOf(w, p)
++  w.b.tok = tokOf(node)
++  stmt(w.b, { bcV: os[0], bcIx: os[1] })
++  stmt(w.b, { lsV: os[0], lsIx: os[1], lsSrc: x, lsProven: false })
++  return plain(t, x)
++}
++
++// ── methods and fields ──────────────────────────────────────────────────────
++
++// Field `name` of list `v`.
++export function listField(w: Walk, v: Value, name: string, node: i32): Value {
++  if name == "length" { return plain(I32, lengthOf(w, v.op)) }
++  fault(w, "field", node, [v.ty], name)
++  return noValue()
++}
++
++// The call `n` of method `name` on list `v`, whose code ends where the open body does.
++export function listMethod(
++  w: Walk,
++  v: Value,
++  name: string,
++  n: Call,
++  node: i32,
++): Value {
++  if name != "push" { return unbuilt(w, node, "this method of a list") }
++  if n.callArgs.length == 0 {
++    fault(w, "arity", node, [1, 0], "push")
++    return noValue()
++  }
++  if n.callArgs.length > 1 || nodeAt(n.callArgs[0]) is Spread {
++    return unbuilt(w, node, "a push of several values")
++  }
++  const list = named(w, v)
++  const mark = w.b.at.length
++  const x = w.run.expr(w, n.callArgs[0], readOf(w, v.ty))
++  if x.ty == VOID { fault(w, "novalue", n.callArgs[0], [], "") }
++  if !writable(w, v.ty, node, "`.push()`") || x.ty == NEVER || x.ty == VOID {
++    return noValue()
++  }
++  const slot = slotOf(w, v.ty)
++  const o = intoPart(w, x, v.ty, slot, ownSlot(w, v.ty), "", n.callArgs[0])
++  if o == null { return noValue() }
++  const to = held(w, list, mark).op
++  w.b.tok = tokOf(node)
++  return plain(I32, let_(w.b, I32, { lpV: to, lpX: o, lpRow: -1, lpAt: -1 }))
++}
+diff --git a/compiler/core/module.vl b/compiler/core/module.vl
+index 877621f3c1..7273c8c8d1 100644
+--- a/compiler/core/module.vl
++++ b/compiler/core/module.vl
+@@ -38,6 +38,7 @@ import {
+ import { expr } from "./exprs"
+ import { statement, walkInstance } from "./stmts"
+ import { answerOf } from "./tops"
++import { listOf } from "./types"
+ import { typeOfDecl } from "./annotations"
+ import { Run, newWalk } from "./values"
+ 
+@@ -106,13 +107,17 @@ export function walkModule(run: Run, key: string): Walked {
+       sig.result,
+       false,
+     )
+-    if holes { guessed.push(GUESSES.map(at)) } else { asked.push(at(NEVER)) }
++    if holes {
++      guessed.push(GUESSES.concat([listOf(run.ts, I32, false)]).map(at))
++    } else {
++      asked.push(at(NEVER))
++    }
+     walkAsked(run)
+   }
+   return { m, start, faults: faultsOf(run.all, m, start, asked, guessed) }
+ }
+ 
+-// Every operator refuses one of these.
++// Every operator and every number type refuses one of these, beside a list.
+ const GUESSES = [I32, I64, F32, F64, BOOL, STR]
+ 
+ // Walks every instance that is not walked yet, and those that they ask for.
+diff --git a/compiler/core/parts.vl b/compiler/core/parts.vl
+new file mode 100644
+index 0000000000..5b2e9a6f2e
+--- /dev/null
++++ b/compiler/core/parts.vl
+@@ -0,0 +1,170 @@
++// The functions that read and write one part of a record or a list that has one of several layouts: a
++// slot of type `K` that also gets records with more fields, or lists of them. Each tests which layout
++// it was given, so that a new layout changes these functions and not the code that calls them.
++
++import {
++  IrFn,
++  IrNode,
++  Opnd,
++  RawOp,
++  Rhs,
++  irNodeNew,
++  irVarNew,
++  ovOf,
++  sIf,
++} from "../ir"
++import { unitNew } from "../ir_unit"
++
++// What a function does with field `name` of a record, or with an element of a list.
++export type PartOp = "read" | "write" | "at" | "set" | "length" | "push"
++
++// One layout: its rep and heap type, where the field is in it, the rep of the field or an element
++// there, that rep's heap type or -1, and the numbers it is converted between, or [] where it is not.
++export type Way = {
++  rep: i32,
++  heap: i32,
++  at: i32,
++  part: i32,
++  partHeap: i32,
++  widen: i32[],
++}
++
++// The reps of no result, a number and a test.
++export type Plain = { none: i32, int: i32, bool: i32 }
++
++type Making = { f: IrFn, at: i32[], plain: Plain }
++
++function stmt(m: Making, n: IrNode) {
++  m.at.push(irNodeNew(m.f, n, -1, m.plain.bool, -1))
++}
++
++function let_(m: Making, rep: i32, r: Rhs): Opnd {
++  const t = irVarNew(m.f, rep, -1, "temp", -1)
++  m.at.push(irNodeNew(m.f, { lDst: t, lRhs: r }, -1, rep, -1))
++  return ovOf(t)
++}
++
++function raw(m: Making, op: RawOp, rep: i32, heap: i32, o: Opnd): Opnd {
++  return let_(m, rep, { rwOp: op, rwHeap: heap, rwArgs: [o], rwImm: 0 })
++}
++
++function param(m: Making, rep: i32): Opnd {
++  const at = m.f.irParams.length
++  m.f.irParams.push(at)
++  return ovOf(irVarNew(m.f, rep, -1, "param", at))
++}
++
++// A part of rep `w.part`, as the function gives it, at rep `to`.
++function given(m: Making, w: Way, to: i32, x: Opnd): Opnd {
++  if w.widen.length == 2 {
++    return let_(
++      m,
++      to,
++      {
++        dvV: x,
++        dvOp: { dwSrc: w.widen[0], dwDst: w.widen[1], dwBack: false },
++      },
++    )
++  }
++  return if w.part == to { x } else { let_(m, to, { dvV: x, dvOp: "retag" }) }
++}
++
++// Parameter `x`, of rep `from`, as this layout stores it. The write of a value that it can't take is
++// refused before any code is written.
++function taken(m: Making, w: Way, from: i32, x: Opnd): Opnd | null {
++  if w.part == from { return x }
++  return if w.partHeap == -1 { null } else { raw(m, "ref.cast", w.part, w.partHeap, x) }
++}
++
++// The function `name` that does `op` with a value of rep `rec` that has one of `ways`, whose part is
++// taken and given at rep `part`.
++export function partFunction(
++  name: string,
++  op: PartOp,
++  rec: i32,
++  part: i32,
++  ways: Way[],
++  plain: Plain,
++): IrFn {
++  const result = match op {
++    "read" | "at" => part
++    "write" | "set" => plain.none
++    "length" | "push" => plain.int
++  }
++  const f = unitNew(name, result)
++  const m: Making = { f, at: [], plain }
++  const v = param(m, rec)
++  const ix = if op == "at" || op == "set" { param(m, plain.int) } else { v }
++  const to = if op == "write" || op == "set" || op == "push" { param(m, part) } else { v }
++  const back = (o: Opnd) => { stmt(m, { rtHas: true, rtV: o }) }
++  for w, i in ways {
++    const last = i == ways.length - 1
++    const outer = m.at
++    const test = if last { v } else { raw(m, "ref.test", plain.bool, w.heap, v) }
++    if !last { m.at = [] }
++    let own = raw(m, "ref.cast", w.rep, w.heap, v)
++    if op != "read" && op != "write" && op != "length" {
++      // These take the list in a variable.
++      const o = irVarNew(f, w.rep, -1, "local", -1)
++      stmt(m, { asDst: o, asSrc: own })
++      own = ovOf(o)
++    }
++    if op == "read" {
++      const x = let_(
++        m,
++        w.part,
++        {
++          gfV: own,
++          gfIx: w.at,
++          gfAt: -1,
++          gfStored: false,
++          gfStr: false,
++          gfShared: false,
++        },
++      )
++      back(given(m, w, part, x))
++    } else if op == "at" {
++      stmt(m, { bcV: own, bcIx: ix })
++      const x = let_(
++        m,
++        w.part,
++        {
++          lgV: own,
++          lgIx: ix,
++          lgAt: -1,
++          lgStored: false,
++          lgAgain: false,
++          lgProven: false,
++          lgSlots: -1,
++        },
++      )
++      back(given(m, w, part, x))
++    } else if op == "length" {
++      back(let_(m, plain.int, { llV: own, llAt: -1 }))
++    } else {
++      const x = taken(m, w, part, to)
++      if x == null {
++        stmt(m, { tpWhy: 0 })
++      } else if op == "push" {
++        back(let_(m, plain.int, { lpV: own, lpX: x, lpRow: -1, lpAt: -1 }))
++      } else if op == "write" {
++        stmt(m, { sfV: own, sfIx: w.at, sfSrc: x, sfPark: false })
++        stmt(m, { rtHas: false, rtV: v })
++      } else {
++        const y = irVarNew(f, w.part, -1, "local", -1)
++        stmt(m, { asDst: y, asSrc: x })
++        stmt(m, { bcV: own, bcIx: ix })
++        stmt(m, { lsV: own, lsIx: ix, lsSrc: ovOf(y), lsProven: false })
++        stmt(m, { rtHas: false, rtV: v })
++      }
++    }
++    if !last {
++      const then = m.at
++      m.at = outer
++      stmt(m, sIf(test, then, [], -1, false))
++    }
++  }
++  stmt(m, { tpWhy: 0 })
++  f.irBody = m.at
++  return f
++}
+diff --git a/compiler/core/program.vl b/compiler/core/program.vl
+index eb11168512..4709769f8e 100644
+--- a/compiler/core/program.vl
++++ b/compiler/core/program.vl
+@@ -2,15 +2,22 @@
+ 
+ import { P } from "../ast"
+ import { newRun, walkModule } from "./module"
+-import { newTypes } from "./table"
++import { Types, newTypes } from "./table"
+ import { words } from "./words"
+-import { buildProgram } from "./unit"
++import { buildProgram, reached } from "./unit"
++import { layoutsOf } from "./storage"
++import { brokenWrites } from "./writes"
++import { Fault } from "./record"
+ 
+ // What is wrong, at node `node`, or at its token `tok` where that is not -1.
+ export type Wrong = { node: i32, tok: i32, text: string }
+ 
+ export type Answer = { wrong: Wrong[], bytes: u8[] }
+ 
++function said(ts: Types, faults: Fault[]): Wrong[] {
++  return faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) }))
++}
++
+ // Compiles the one-module program whose tokens the parser holds.
+ export function compileCore(key: string): Answer {
+   const ts = newTypes()
+@@ -18,13 +25,12 @@ export function compileCore(key: string): Answer {
+   const done = walkModule(run, key)
+   if P.diags.length > 0 { return { wrong: [], bytes: [] } }
+   const faults = done.faults
+-  if faults.length > 0 {
+-    return {
+-      wrong: faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) })),
+-      bytes: [],
+-    }
+-  }
+-  const b = buildProgram(run, [done.start])
++  if faults.length > 0 { return { wrong: said(ts, faults), bytes: [] } }
++  const all = reached(run, [done.start])
++  const layouts = layoutsOf(ts, all.map((i) => i.puts))
++  const broken = brokenWrites(ts, layouts, all)
++  if broken.length > 0 { return { wrong: said(ts, broken), bytes: [] } }
++  const b = buildProgram(ts, [done.start], all, layouts)
+   if b.why != "" {
+     return { wrong: [{ node: -1, tok: -1, text: b.why }], bytes: [] }
+   }
+diff --git a/compiler/core/record.vl b/compiler/core/record.vl
+index 7451021b93..75daa01c07 100644
+--- a/compiler/core/record.vl
++++ b/compiler/core/record.vl
+@@ -8,6 +8,8 @@ import { Tree } from "./consts"
+ import { Names, Reading, newReading } from "./annotations"
+ import { NEVER, Types, VOID } from "./table"
+ import { typeKey } from "./shapes"
++import { Puts, newPuts } from "./storage"
++import { varies } from "./types"
+ 
+ // What is wrong at a node, as facts: `types` and `text` are what its words name (words.vl).
+ export type FaultKind = "unbuilt" // a construct the core does not compile
+@@ -23,6 +25,9 @@ export type FaultKind = "unbuilt" // a construct the core does not compile
+   | "operator" // an operator over types it does not take
+   | "equality" // an equality of two number types
+   | "identity" // `===` of values that have none
++  | "index" // an index of a value that has no elements
++  | "view" // a write to a `readonly` value
++  | "field" // a field that a type does not have
+   | "disjoint" // an equality of types with no value in common
+   | "const" // a write to a `const`
+   | "unassigned" // a read before any write
+@@ -34,6 +39,12 @@ export type FaultKind = "unbuilt" // a construct the core does not compile
+   | "default last" // a parameter that a call can't leave out after one it can
+   | "default value" // a default that is no literal and no constant
+   | "immutable" // a write to a byte of a string
++  | "twice" // a field that a literal gives again
++  | "extra" // a field that a literal's place does not have
++  | "missing" // a field that a literal leaves out
++  | "breaks" // a write that a value put in the same slot can't take: `types` are the written one, the
++  // slot's, the value's and the line that puts it there
++  | "narrow" // a write to a field that the record itself has at another type
+   | "member" // a part that no value of the type has
+   | "condition"
+   | "return" // a `return` outside a function
+@@ -56,6 +67,10 @@ export type Fault = {
+   text: string,
+ }
+ 
++// A value of type `value`, node `node`, goes to field `name`, or to an element for "", of what a slot
++// written at `to` holds.
++export type Write = { to: i32, name: string, value: i32, node: i32 }
++
+ // What a body does with a parameter that has no written type: the first number type it delivers it
+ // to (-1 for none), and whether an `i64` is one of them.
+ export type Use = { first: i32, wide: boolean }
+@@ -79,6 +94,8 @@ export type Instance = {
+   params: i32[],
+   result: i32,
+   open: boolean,
++  // The type written for its result where a value of more than one own type goes there, or -1.
++  bound: i32,
+   // Whether a caller needs an `i32` that a literal inside could make an `i64`.
+   small: boolean,
+   // Whether a literal that a call inside took as an `i64` gave the result its type.
+@@ -93,6 +110,8 @@ export type Instance = {
+   narrow: {[i32]: boolean},
+   asks: {[string]: boolean},
+   code: Code,
++  puts: Puts,
++  writes: Write[],
+   faults: Fault[],
+   proof: Proof,
+   at: i32,
+@@ -181,6 +200,7 @@ export function newInstance(
+     params,
+     result: if result < 0 { NEVER } else { result },
+     open: result < 0,
++    bound: -1,
+     small: false,
+     wide: false,
+     stuck: false,
+@@ -189,6 +209,8 @@ export function newInstance(
+     narrow: Map(),
+     asks: Map(),
+     code: newCode(NEVER),
++    puts: newPuts(home.key),
++    writes: [],
+     faults: [],
+     proof: "unknown",
+     at: NEW,
+@@ -214,7 +236,15 @@ export function instanceOf(
+   if small { key = key + "i32" }
+   const had = all.byKey[key]
+   if had != null { return all.list[had] }
+-  const f = newInstance(key, home, decl, params, result)
++  const varying = result >= 0 && varies(ts, result)
++  const f = newInstance(
++    key,
++    home,
++    decl,
++    params,
++    if varying { -1 } else { result },
++  )
++  if varying { f.bound = result }
+   f.small = small
+   all.byKey[key] = all.list.length
+   all.list.push(f)
+diff --git a/compiler/core/records.vl b/compiler/core/records.vl
+new file mode 100644
+index 0000000000..4c16138872
+--- /dev/null
++++ b/compiler/core/records.vl
+@@ -0,0 +1,259 @@
++// Records: literals, field reads and field writes. A value's type says which record it is and at which
++// type its place knows it; only the second decides which fields the text may name.
++
++import { BinExpr, FieldInit, Member, ObjLit, nodeAt } from "../ast"
++import { Opnd, ovOf } from "../ir"
++import { mapIndexed } from "std:array"
++import { let_, mayResize, stmt } from "./code"
++import { fieldOf } from "./joins"
++import { inOrder, intoPart, intoSlot, named } from "./lists"
++import { tokOf } from "./record"
++import { membersOf, shapeOf, structure } from "./shapes"
++import { ownOf } from "./fits"
++import { NEVER, TypeNode, VOID, typeAt } from "./table"
++import { recordOf } from "./types"
++import {
++  Value,
++  Walk,
++  fault,
++  held,
++  inVariable,
++  isNum,
++  knownAs,
++  lasting,
++  noValue,
++  numberAt,
++  plain,
++  unbuilt,
++} from "./values"
++
++// The node of record type `t`, as its place knows a value of it, or null for any other type.
++export function recordNode(w: Walk, t: i32): TypeNode | null {
++  if t < 0 { return null }
++  const n = typeAt(w.ts, structure(w.ts, knownAs(w.ts, t)))
++  return if n.form == "record" { n } else { null }
++}
++
++// The record type among the members of `want` that a literal is built at, or -1 where there isn't
++// one alone.
++function recordIn(w: Walk, want: i32): i32 {
++  if want < 0 { return -1 }
++  const rs = membersOf(w.ts, want).filter((m) => recordNode(w, m) != null)
++  return if rs.length == 1 { knownAs(w.ts, rs[0]) } else { -1 }
++}
++
++// The record that literal `n` makes, for a place of type `want` or -1.
++export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
++  const to = recordIn(w, want)
++  const goal = recordNode(w, to)
++  const names: string[] = []
++  const nodes: i32[] = []
++  const vs: Value[] = []
++  const marks: i32[] = []
++  let known = true
++  const moved = isMoved(n, goal)
++  for f in n.objFields {
++    const init = nodeAt(f)
++    if !(init is FieldInit) { return unbuilt(w, f, "a spread") }
++    const name = init.fiName
++    if names.includes(name) {
++      fault(w, "twice", f, [], name)
++      known = false
++      continue
++    }
++    const at = if goal == null { -1 } else { goal.names.indexOf(name) }
++    if goal != null && at < 0 {
++      fault(w, "extra", node, [to], name)
++      known = false
++    }
++    const v = w.run.expr(
++      w,
++      init.fiValue,
++      if goal == null || at < 0 { -1 } else { goal.kids[at] },
++    )
++    if v.ty == VOID { fault(w, "novalue", init.fiValue, [], "") }
++    if v.ty == VOID || v.ty == NEVER { known = false }
++    names.push(name)
++    nodes.push(init.fiValue)
++    vs.push(if moved && v.read == null { inVariable(w, v) } else { v })
++    marks.push(w.b.at.length)
++  }
++  if goal != null {
++    for name in goal.names {
++      if !names.includes(name) {
++        fault(w, "missing", node, [to], name)
++        known = false
++      }
++    }
++  }
++  if !known { return noValue() }
++  const ty = if goal != null { to } else { recordOf(
++    w.ts,
++    names.mapIndexed((name, i) => ({ name, ty: vs[i].ty, readonly_: false })),
++  ) }
++  const own = recordNode(w, ty)
++  if own == null { return noValue() }
++  const give = (v: Value, k: i32) => intoSlot(w, v, own.kids[own.names.indexOf(names[k])], nodes[k])
++  const taken = if moved { anyOrder(w, vs, marks, give) } else { inOrder(w, vs, marks, give) }
++  const fields = own.names.map((name) => taken[names.indexOf(name)])
++  w.b.tok = tokOf(node)
++  return plain(
++    ty,
++    let_(
++      w.b,
++      ty,
++      {
++        mrFields: fields,
++        mrLayout: own.names.mapIndexed((_n, i) => i),
++        mrSrc: [],
++        mrAt: -1,
++        mrRow: -1,
++        mrVariant: false,
++        mrBuiltRow: -1,
++        mrSet: false,
++      },
++    ),
++  )
++}
++
++// Whether the text of `n` gives its fields in another order than its type does: that of `goal`, or
++// that of their names.
++function isMoved(n: ObjLit, goal: TypeNode | null): boolean {
++  let last = ""
++  for f, i in n.objFields {
++    const init = nodeAt(f)
++    const name = if init is FieldInit { init.fiName } else { "" }
++    if i > 0
++      && (if goal == null { name < last } else { goal.names.indexOf(name) < goal.names.indexOf(last) }) {
++      return true
++    }
++    last = name
++  }
++  return false
++}
++
++// `inOrder` for operands that are taken in another order than they were made in: each is a constant
++// or in a variable.
++function anyOrder(
++  w: Walk,
++  vs: Value[],
++  marks: i32[],
++  give: (v: Value, k: i32) => Opnd,
++): Opnd[] {
++  const out: Opnd[] = vs.map((_v): Opnd => ovOf(-1))
++  // From the last back, so that no earlier mark moves.
++  let i = vs.length - 1
++  while i >= 0 {
++    const v = held(w, vs[i], marks[i])
++    v.end = -1
++    out[i] = lasting(w, give(v, i))
++    i -= 1
++  }
++  return out
++}
++
++// Where a field is: its place in the record's own type, the type it has there, and the type that
++// the text sees.
++type Part = { at: i32, own: i32, seen: i32 }
++
++// Field `name` of a value of type `t`, or null after a fault at `node`.
++function partOf(w: Walk, t: i32, name: string, node: i32): Part | null {
++  const known = recordNode(w, t)
++  if known == null || !known.names.includes(name) {
++    if membersOf(w.ts, t).length > 1 {
++      unbuilt(w, node, "a field of a value of several types")
++    } else {
++      fault(w, "member", node, [t], name)
++    }
++    return null
++  }
++  const o = ownOf(w.ts, t)
++  const own = recordNode(w, o)
++  const at = if own == null { -1 } else { own.names.indexOf(name) }
++  if at < 0 {
++    unbuilt(w, node, "a field that a test found")
++    return null
++  }
++  return { at, own: fieldOf(w.ts, o, name), seen: fieldOf(w.ts, t, name) }
++}
++
++export function readField(w: Walk, v: Value, name: string, node: i32): Value {
++  const p = partOf(w, v.ty, name, node)
++  return if p == null { noValue() } else { partAt(w, p, v.op, node) }
++}
++
++// What field `p` of record `o` holds.
++function partAt(w: Walk, p: Part, o: Opnd, node: i32): Value {
++  w.b.tok = tokOf(node)
++  const x = plain(
++    p.own,
++    let_(
++      w.b,
++      p.own,
++      {
++        gfV: o,
++        gfIx: p.at,
++        gfAt: -1,
++        gfStored: false,
++        gfStr: false,
++        gfShared: false,
++      },
++    ),
++  )
++  const to = shapeOf(w.ts, p.seen)
++  // The place may know a number at a wider type.
++  if shapeOf(w.ts, p.own) != to && isNum(to) {
++    return plain(p.seen, numberAt(w, x, to, node))
++  }
++  return plain(p.seen, x.op)
++}
++
++// `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
++// something reads the value of the assignment.
++export function writeField(
++  w: Walk,
++  n: BinExpr,
++  to: Member,
++  node: i32,
++  used: boolean,
++  join: (l: Value, r: Value, at: BinExpr) => Value,
++): Value {
++  const inner = nodeAt(n.binRight)
++  const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
++  const o = w.run.expr(w, to.memObj, -1)
++  if o.ty == VOID { fault(w, "novalue", to.memObj, [], "") }
++  const p = if o.ty == VOID || o.ty == NEVER { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
++  if p == null {
++    w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
++    return noValue()
++  }
++  const x = if both == null { o } else { named(w, o) }
++  const mark = w.b.at.length
++  const from = w.b.code.stmts.length
++  let v = noValue()
++  if both == null {
++    v = w.run.expr(w, n.binRight, p.seen)
++  } else {
++    const now = partAt(w, p, x.op, n.binLeft)
++    const r = w.run.expr(w, both.binRight, -1)
++    if r.ty == NEVER { return noValue() }
++    v = join(now, r, both)
++  }
++  if v.ty == VOID { fault(w, "novalue", n.binRight, [], "") }
++  if v.ty == NEVER || v.ty == VOID { return noValue() }
++  const known = recordNode(w, o.ty)
++  if known != null && known.marks[known.names.indexOf(to.memProp)] {
++    fault(w, "view", n.binLeft, [o.ty], "field assignment")
++    return noValue()
++  }
++  const own = recordNode(w, ownOf(w.ts, o.ty))
++  if own == null || known == null { return noValue() }
++  const slot = known.kids[known.names.indexOf(to.memProp)]
++  const s = intoPart(w, v, o.ty, slot, own.kids[p.at], to.memProp, n.binRight)
++  if s == null { return noValue() }
++  const y = if used || mayResize(w.b, from) { named(w, plain(p.seen, s)).op } else { s }
++  const rec = held(w, x, mark).op
++  w.b.tok = tokOf(node)
++  stmt(w.b, { sfV: rec, sfIx: p.at, sfSrc: y, sfPark: false })
++  return plain(p.seen, y)
++}
+diff --git a/compiler/core/retag.vl b/compiler/core/retag.vl
+new file mode 100644
+index 0000000000..f27a5efd8a
+--- /dev/null
++++ b/compiler/core/retag.vl
+@@ -0,0 +1,115 @@
++// A record that goes where one of several layouts is held is the same reference at another rep, and
++// the IR has every such step written out. The walk knows no layouts, so `unit.vl` finds the steps
++// when it maps a function's nodes, and they are added here.
++
++import {
++  IrFn,
++  IrNode,
++  OVar,
++  Opnd,
++  SBlock,
++  SBoundsCheck,
++  SIf,
++  SLet,
++  SLoop,
++  irNodeNew,
++  irVarNew,
++  ovOf,
++  sIf,
++} from "../ir"
++
++// The nodes that are added to `f` before and after each of its own. `defs` has the node that gives
++// each temp its value.
++export type Steps = {
++  f: IrFn,
++  defs: {[i32]: i32},
++  before: {[i32]: i32[]},
++  after: {[i32]: i32[]},
++}
++
++export function newSteps(f: IrFn): Steps {
++  return { f, defs: Map(), before: Map(), after: Map() }
++}
++
++function add(s: Steps, n: IrNode, rep: i32, at: {[i32]: i32[]}, node: i32) {
++  const id = irNodeNew(s.f, n, -1, rep, -1)
++  const had = at[node]
++  if had == null { at[node] = [id] } else { had.push(id) }
++}
++
++// `o`, which node `node` reads where a value of rep `rep` goes.
++export function atRep(s: Steps, o: Opnd, rep: i32, node: i32): Opnd {
++  if !(o is OVar) || s.f.irVars[o.ov].vRep == rep { return o }
++  const own = s.f.irVars[o.ov].vRep
++  const d = s.defs[o.ov]
++  if d != null {
++    // A temp is read once, so it can have the rep that its reader wants.
++    const n = s.f.irNodes[d]
++    if !(n is SLet) { return o }
++    const t = irVarNew(s.f, own, -1, "temp", -1)
++    s.f.irVars[o.ov].vRep = rep
++    s.f.irNodes[d] = { lDst: t, lRhs: n.lRhs }
++    add(
++      s,
++      { lDst: o.ov, lRhs: { dvV: ovOf(t), dvOp: "retag" } },
++      rep,
++      s.after,
++      d,
++    )
++    return o
++  }
++  const t = irVarNew(s.f, rep, -1, "temp", -1)
++  const v = irVarNew(s.f, rep, -1, "local", -1)
++  add(s, { lDst: t, lRhs: { dvV: o, dvOp: "retag" } }, rep, s.before, node)
++  add(s, { asDst: v, asSrc: ovOf(t) }, rep, s.before, node)
++  return ovOf(v)
++}
++
++// Puts the added nodes in the bodies they belong to.
++export function placeSteps(s: Steps) {
++  if s.before.length + s.after.length == 0 { return }
++  const f = s.f
++  f.irBody = withSteps(s, f.irBody)
++  for n, id in f.irNodes {
++    match n {
++      SIf => {
++        f.irNodes[id] = sIf(
++          n.siCond,
++          withSteps(s, n.siThen),
++          withSteps(s, n.siElse),
++          n.siOut,
++          n.siElseKw,
++        )
++      }
++      SBlock => {
++        f.irNodes[id] = {
++          bkLabel: n.bkLabel,
++          bkBody: withSteps(s, n.bkBody),
++          bkOut: n.bkOut,
++        }
++      }
++      SLoop => {
++        f.irNodes[id] = { lpLabel: n.lpLabel, lpBody: withSteps(s, n.lpBody) }
++      }
++      _ => {}
++    }
++  }
++}
++
++function withSteps(s: Steps, body: i32[]): i32[] {
++  const out: i32[] = []
++  for id in body {
++    const before = s.before[id] ?? []
++    // A bounds check stays right before the access that it guards.
++    const last = if out.length > 0 { out[out.length - 1] } else { -1 }
++    const guarded = before.length > 0
++      && last >= 0
++      && s.f.irNodes[last] is SBoundsCheck
++    if guarded { out.pop() }
++    for b in before { out.push(b) }
++    if guarded { out.push(last) }
++    out.push(id)
++    for a in s.after[id] ?? [] { out.push(a) }
++  }
++  return out
++}
+diff --git a/compiler/core/solve.vl b/compiler/core/solve.vl
+index bec944ac40..971781cf42 100644
+--- a/compiler/core/solve.vl
++++ b/compiler/core/solve.vl
+@@ -96,7 +96,13 @@ function saysOf(i: Instance): i32 {
+ 
+ // Refuses a function of a ring in which every way out waits for another's result.
+ function checkEnds(i: Instance) {
+-  if !i.open || i.result != NEVER || !i.stuck || i.faults.length > 0 { return }
++  if !i.open
++    || i.bound >= 0
++    || i.result != NEVER
++    || !i.stuck
++    || i.faults.length > 0 {
++    return
++  }
+   i.faults.push(
+     { what: "endless", node: i.decl, tok: -1, types: [], text: nameOf(i.decl) },
+   )
+diff --git a/compiler/core/stmts.vl b/compiler/core/stmts.vl
+index 1469cc76f3..a6828776c5 100644
+--- a/compiler/core/stmts.vl
++++ b/compiler/core/stmts.vl
+@@ -37,9 +37,11 @@ import {
+   imm,
+   let_,
+   local,
++  mayResize,
+   newLabel,
+   openBody,
+   param,
++  pushOnly,
+   stmt,
+ } from "./code"
+ import { constAt, isRun, namedTree } from "./consts"
+@@ -47,7 +49,8 @@ import { Instance, tokOf } from "./record"
+ import { BOOL, F64, I32, I64, NEVER, STR, VOID } from "./table"
+ import { same, shapeOf } from "./shapes"
+ import { deliver } from "./deliver"
+-import { armType, beside, condition, expr } from "./exprs"
++import { armType, assigned, beside, condition, expr } from "./exprs"
++import { elementAt, lengthOf, listNode, readOf } from "./lists"
+ import { unsettled } from "./solve"
+ import { typeAt } from "./tops"
+ import {
+@@ -63,7 +66,9 @@ import {
+   isNum,
+   narrowed,
+   newWalk,
++  oneOf,
+   operand,
++  placed,
+   plain,
+   scoped,
+   unbuilt,
+@@ -138,16 +143,18 @@ export function statement(w: Walk, node: i32) {
+       if !w.top { unbuilt(w, node, "a type inside a function") }
+     }
+     ForIn => {
+-      unbuilt(w, node, "a loop over a value")
++      listLoop(w, n, node)
+     }
+     _ => {
++      if assigned(w, node) { return }
+       const v = expr(w, node, -1)
+       if v.ty != VOID
+         && v.ty != NEVER
+         && v.read == null
+         && v.tree == null
+         && v.op is OVar
+-        && w.live {
++        && w.live
++        && !pushOnly(w.b, v.op) {
+         stmt(w.b, { dpV: v.op })
+       }
+     }
+@@ -202,7 +209,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
+     return
+   }
+   const born = written < 0 && tree != null && !isRun(tree)
+-  const ty = if written >= 0 { written } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
++  const ty = if w.i.raised.has(node) && !born { w.i.raised[node] ?? v.ty } else if written >= 0 { placed(w, v, written) } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
+   if written >= 0 { asked(w, v, ty) }
+   const o = deliverTo(w, v, ty, n.letInit)
+   const slot = local(w.b, ty)
+@@ -276,7 +283,11 @@ function giveBack(w: Walk, n: RetStmt, node: i32) {
+   }
+   const none = imm(BOOL, 0)
+   if w.i.open {
+-    giveOpen(w, n.retArg, node)
++    if w.i.bound >= 0 {
++      giveBound(w, n.retArg, node)
++    } else {
++      giveOpen(w, n.retArg, node)
++    }
+     w.live = false
+     return
+   }
+@@ -325,6 +336,26 @@ function giveOpen(w: Walk, arg: i32, node: i32) {
+   }
+ }
+ 
++// `giveOpen` where a type is written, and which values of that type come back is the body's to say.
++function giveBound(w: Walk, arg: i32, node: i32) {
++  const bound = w.i.bound
++  if arg < 0 {
++    fault(w, "falls", node, [bound], "")
++    return
++  }
++  const live = w.live
++  const v = expr(w, arg, bound)
++  if v.ty == NEVER && live { w.i.stuck = true }
++  if v.ty == NEVER || !w.live { return }
++  const at = placed(w, v, bound)
++  const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
++  const ty = if all == w.i.result { all } else { at }
++  const o = deliverTo(w, v, ty, arg)
++  w.given.push({ value: plain(at, ovOf(-1)), ty, node: arg, bare: false })
++  w.b.tok = tokOf(node)
++  giveValue(w.b, o)
++}
++
+ // The type that all of `given` have, or -1 after a fault.
+ function resultOf(w: Walk): i32 {
+   if w.given.length == 0 { return NEVER }
+@@ -520,6 +551,75 @@ function rangeLoop(w: Walk, n: ForRange, node: i32) {
+   afterLoop(w, l, true, unset)
+ }
+ 
++// `for x, i in xs`. The length is read at every turn, or once where nothing in the body can change
++// it. The test comes first and the step last, as in a range's loop.
++function listLoop(w: Walk, n: ForIn, node: i32) {
++  const v = expr(w, n.fiIter, -1)
++  if v.ty == NEVER { return }
++  if listNode(w, v.ty) == null {
++    unbuilt(w, node, "a loop over a value of this type")
++    return
++  }
++  const b = v.read
++  let list = v.op
++  if b == null || !b.fixed {
++    const s = local(w.b, v.ty)
++    assign(w.b, s, v.op)
++    list = ovOf(s)
++  }
++  const k = local(w.b, I32)
++  const most = local(w.b, I32)
++  const l = loopOf(n.fiLabel, newLabel(w.b), newLabel(w.b))
++  const again = newLabel(w.b)
++  const from = w.b.code.stmts.length
++  const unset = w.unset
++  w.loops.push(l)
++  const outer = openBody(w.b)
++  scoped(w, () => {
++    stmt(w.b, { bcV: list, bcIx: ovOf(k) })
++    const t = readOf(w, v.ty)
++    const x = local(w.b, t)
++    assign(w.b, x, elementAt(w, v.ty, list, ovOf(k)).op)
++    bind(w, binding(n.fiVar, node, t, x, false, -1))
++    if n.fiVar2 != "" {
++      const i = local(w.b, I32)
++      assign(w.b, i, ovOf(k))
++      bind(w, binding(n.fiVar2, node, I32, i, false, -1))
++    }
++    scoped(w, () => { inBlock(w, n.fiBody) })
++  })
++  const body = closeBody(w.b, outer)
++  w.loops.pop()
++  const moves = mayResize(w.b, from)
++  assign(w.b, k, imm(I32, 0))
++  if !moves { assign(w.b, most, lengthOf(w, list)) }
++  const o = openBody(w.b)
++  const end = if moves { lengthOf(w, list) } else { ovOf(most) }
++  const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), end] })
++  const o2 = openBody(w.b)
++  branch(w.b, l.out)
++  stmt(w.b, sIf(go, [], closeBody(w.b, o2), -1, true))
++  if l.nexts > 0 {
++    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
++  } else {
++    for s in body { w.b.at.push(s) }
++  }
++  if w.live || l.nexts > 0 {
++    assign(
++      w.b,
++      k,
++      let_(w.b, I32, { poOp: "add", poArgs: [ovOf(k), imm(I32, 1)] }),
++    )
++    branch(w.b, again)
++  }
++  const turn = closeBody(w.b, o)
++  const o3 = openBody(w.b)
++  stmt(w.b, { lpLabel: again, lpBody: turn })
++  const run = closeBody(w.b, o3)
++  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
++  afterLoop(w, l, true, unset)
++}
++
+ // Leaves the loop where the step after `v` would pass the ends of `i32`, unless no value that the
+ // test lets through can. The body may have `written` `v`.
+ function leaveBeforeWrap(
+@@ -603,6 +703,8 @@ export function walkInstance(run: Run, i: Instance) {
+     }
+     i.code = w.b.code
+     i.code.result = i.result
++    i.puts = w.puts
++    i.writes = w.writes
+     i.faults = w.faults
+     return
+   }
+@@ -656,19 +758,28 @@ function functionBody(w: Walk, i: Instance) {
+       )
+       b.from = if q.parType < 0 { k } else { -1 }
+       b.written = true
++      const to = i.raised[p]
++      if to != null {
++        // A write in the body gives it another type than the call did.
++        const o = deliverTo(w, plain(b.ty, ovOf(b.slot)), to, p)
++        b.slot = local(w.b, to)
++        b.ty = to
++        assign(w.b, b.slot, o)
++      }
+       bind(w, b)
+     }
+   }
+   inBlock(w, d.fnBody)
+-  if w.live && w.i.open {
++  const result = if w.i.bound >= 0 { w.i.bound } else { w.result }
++  if w.live && w.i.open && w.i.bound < 0 {
+     fault(w, "unbuilt", d.fnBody, [], "a function that may end with no value")
+-  } else if w.live && w.result != VOID && w.result != NEVER {
++  } else if w.live && result != VOID && result != NEVER {
+     const tail = tailOf(d.fnBody)
+     fault(
+       w,
+       if tail < 0 { "falls" } else { "tail" },
+       if tail < 0 { d.fnBody } else { tail },
+-      [w.result],
++      [result],
+       d.fnName,
+     )
+   }
+diff --git a/compiler/core/storage.vl b/compiler/core/storage.vl
+index a37c3a028b..88f7dbe5c1 100644
+--- a/compiler/core/storage.vl
++++ b/compiler/core/storage.vl
+@@ -49,7 +49,16 @@ import {
+ } from "./shapes"
+ import { Field, heldAt, slotType, varies } from "./types"
+ import { deliver } from "./deliver"
+-import { YES, hides, mayFit, plainOf, readAt, stands, tellsApart } from "./fits"
++import {
++  YES,
++  hides,
++  isOneOf,
++  mayFit,
++  plainOf,
++  readAt,
++  stands,
++  tellsApart,
++} from "./fits"
+ 
+ // ── what modules put where ──────────────────────────────────────────────────
+ 
+@@ -405,7 +414,9 @@ export function brokenBy(
+       if h.part >= to.length { continue }
+       const d = deliver(ts, to[h.part].ty, h.ty, false)
+       const breaks = if h.tested { d.how == "refused" } else { h.readonly_ || d.how != "asIs" }
+-      if breaks || d.guarded { least = h }
++      // What the slot says no more of a value is still right where the value is what the part holds.
++      const own = !h.tested && !h.readonly_ && isOneOf(ts, to[h.part].ty, h.ty)
++      if (breaks || d.guarded) && !own { least = h }
+     }
+   }
+   return least?.by ?? null
+diff --git a/compiler/core/strings.vl b/compiler/core/strings.vl
+index 52ade7dc66..45ad87a8a2 100644
+--- a/compiler/core/strings.vl
++++ b/compiler/core/strings.vl
+@@ -6,7 +6,8 @@ import { decodeStr, strToCps } from "../strutil"
+ import { assign, closeBody, joinVar, let_, openBody, stmt } from "./code"
+ import { literalTree } from "./consts"
+ import { shapeOf } from "./shapes"
+-import { BOOL, I32, NEVER, STR, intText } from "./table"
++import { BOOL, I32, NEVER, STR, U8, intText } from "./table"
++import { listOf } from "./types"
+ import {
+   Binding,
+   Value,
+@@ -219,7 +220,6 @@ export function method(
+     )
+     return noValue()
+   }
+-  if m.gives == NEVER { return unbuilt(w, node, "a list") }
+   const vs = [s]
+   const marks = [w.b.at.length]
+   for a, i in nodes {
+@@ -229,7 +229,8 @@ export function method(
+   if vs.some((v) => v.ty == NEVER) { return noValue() }
+   const types = [STR].concat(m.takes)
+   const args = argumentsAt(w, [self].concat(nodes), types, types, vs, marks)
+-  return plain(m.gives, let_(w.b, m.gives, operation(m.does, args)))
++  const t = if m.does == "bytes" { listOf(w.ts, U8, false) } else { m.gives }
++  return plain(t, let_(w.b, t, operation(m.does, args)))
+ }
+ 
+ // `fromCodePoint(c)`: the string of that one character.
+diff --git a/compiler/core/tops.vl b/compiler/core/tops.vl
+index b760f221e2..b166c0358f 100644
+--- a/compiler/core/tops.vl
++++ b/compiler/core/tops.vl
+@@ -21,9 +21,19 @@ import {
+ import { OImm, OStr } from "../ir"
+ import { isRun, namedTree } from "./consts"
+ import { Answer, AnswerKind, Known, Module, Signature, startOf } from "./record"
+-import { BOOL, NEVER, STR, UNASKED, VOID } from "./table"
++import {
++  BOOL,
++  I16,
++  NEVER,
++  STR,
++  Types,
++  U8,
++  UNASKED,
++  VOID,
++  typeAt as typeNode,
++} from "./table"
+ import { typeOfAnnotation, typeOfResult } from "./annotations"
+-import { shapeOf } from "./shapes"
++import { shapeOf, structure } from "./shapes"
+ import {
+   Value,
+   Walk,
+@@ -146,7 +156,7 @@ function written(w: Walk, node: i32, result: boolean): i32 {
+   const t = if result { typeOfResult(w.ts, node, scope) } else { typeOfAnnotation(w.ts, node, scope) }
+   for p in problems { fault(w, "annotation", node, [], p.text) }
+   if problems.length > 0 || t == UNASKED { return NEVER }
+-  if !isBuilt(shapeOf(w.ts, t)) {
++  if !isBuilt(w.ts, shapeOf(w.ts, t), []) {
+     fault(w, "unbuilt", node, [], "a value of this type")
+     return NEVER
+   }
+@@ -196,9 +206,24 @@ function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
+   }
+ }
+ 
+-// Whether the walk can hold a value of shape `t`.
+-function isBuilt(t: i32): boolean {
+-  return isNum(t) || t == BOOL || t == STR || t == VOID || t == NEVER
++// Whether the walk can hold a value of shape `t`, a part of each of `open`.
++function isBuilt(ts: Types, t: i32, open: i32[]): boolean {
++  if isNum(t)
++    || t == BOOL
++    || t == STR
++    || t == VOID
++    || t == NEVER
++    || open.includes(t) {
++    return true
++  }
++  const n = typeNode(ts, structure(ts, t))
++  if n.form != "list" && n.form != "record" { return false }
++  const inner = open.concat([t])
++  return n.kids.every((k) => {
++    const s = shapeOf(ts, k)
++    return s >= U8 && s <= I16 && n.form == "list"
++      || s != VOID && s != NEVER && isBuilt(ts, s, inner)
++  })
+ }
+ 
+ function returnsIn(node: i32): boolean {
+diff --git a/compiler/core/unit.vl b/compiler/core/unit.vl
+index ade1a809b7..099d048b91 100644
+--- a/compiler/core/unit.vl
++++ b/compiler/core/unit.vl
+@@ -10,8 +10,12 @@ import {
+   Opnd,
+   RCall,
+   RDeliver,
++  RGetField,
+   RListGet,
+   RListLen,
++  RListPush,
++  RMakeList,
++  RMakeRec,
+   RNumIntr,
+   RPrimOp,
+   RPrint,
+@@ -25,12 +29,23 @@ import {
+   SEffect,
+   SIf,
+   SLet,
++  SListSet,
+   SLoop,
+   SReturn,
++  SSetField,
+   STrap,
+ } from "../ir"
+ import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
+-import { repMint, unitNew, unitsOpen } from "../ir_unit"
++import {
++  repMint,
++  repReserve,
++  repSet,
++  runtimeType,
++  unitNew,
++  unitType,
++  unitTypeSet,
++  unitsOpen,
++} from "../ir_unit"
+ import {
+   KeptUnit,
+   UnitLink,
+@@ -39,18 +54,36 @@ import {
+   unitLinkOpen,
+   unitLinkRest,
+   unitLinkRuntime,
++  unitLinkType,
+   unitMake,
+   unitStoreNew,
+ } from "../ir_unit_store"
+-import { RPrim } from "../rep_node"
++import { RLayouts, RList, RPrim, RRecord, RepNode } from "../rep_node"
++import { repStoreHeap, repStoreNote } from "../ir_rep_store"
+ import { putSleb, putUleb } from "../wasm_names"
+ import { join as joinText } from "std:str"
++import { indexOf, mapIndexed } from "std:array"
++import { atRep, newSteps, placeSteps } from "./retag"
++import { PartOp, Way, partFunction } from "./parts"
++import { ownOf } from "./fits"
++import { heldAt } from "./types"
+ import { Code } from "./code"
+ import { Instance } from "./record"
+-import { Run } from "./values"
+-import { typeKey } from "./shapes"
+-import { BOOL, F32, F64, I32, I64, NEVER, Types, VOID } from "./table"
+-import { Layouts, layoutsOf, newPuts, repAt, storageOf } from "./storage"
++import { Run, isNum, numKind } from "./values"
++import { shapeOf, structure, typeKey } from "./shapes"
++import {
++  BOOL,
++  F32,
++  F64,
++  I32,
++  I64,
++  NEVER,
++  TypeNode,
++  Types,
++  VOID,
++  typeAt,
++} from "./table"
++import { Layouts, repAt, repType, storageOf } from "./storage"
+ 
+ // The host functions a program can call. The first four are imported in every file, in this order.
+ const HOSTS = [
+@@ -69,20 +102,35 @@ const TRAP_GLOBALS = ["__vl_trap_index__", "__vl_trap_length__"]
+ // `why` says which function the lowering could not write, or is "".
+ export type Built = { why: string, bytes: u8[] }
+ 
+-// One build: the rep of each core type, the types the function being written uses, and the number of
+-// each function by its content name.
++// One build: the rep of each core type and of each storage that `layouts` numbers, what the function
++// being written uses, and the number and the name of each function.
+ type Build = {
+   ts: Types,
+   layouts: Layouts,
+   reps: {[i32]: i32},
++  minted: {[i32]: i32},
++  // By rep: the bytes that spell its type in a heap type's entry, and its own heap type's name.
++  wasm: {[i32]: u8[]},
++  heaps: {[i32]: string},
++  // The types that the function being written uses, and the reps of parts of them.
+   uses: {[i32]: i32},
++  kin: {[i32]: boolean},
+   numbers: {[string]: i32},
++  names: string[],
+   // What the walk writes and this file does not map, or "".
+   missing: string,
++  // The reps of slots that hold records of several layouts.
++  several: {[i32]: boolean},
++  // By rep: the reps of a list's elements or a record's fields.
++  kids: {[i32]: i32[]},
++  // The functions that read or write a part of one of those, in the order they are met.
++  parts: {[string]: Part},
+ }
+ 
++type Part = { rec: i32, name: string, field: i32, op: PartOp }
++
+ // The code that the start of each module reaches, which is all that a file holds.
+-function reached(run: Run, starts: Instance[]): Instance[] {
++export function reached(run: Run, starts: Instance[]): Instance[] {
+   const out = starts.slice(0, starts.length)
+   const seen: {[string]: boolean} = Map()
+   let at = 0
+@@ -98,9 +146,13 @@ function reached(run: Run, starts: Instance[]): Instance[] {
+   return out
+ }
+ 
+-export function buildProgram(run: Run, starts: Instance[]): Built {
+-  const ts = run.ts
+-  const all = reached(run, starts)
++// The file of the program that starts at `starts` and reaches `all`.
++export function buildProgram(
++  ts: Types,
++  starts: Instance[],
++  all: Instance[],
++  layouts: Layouts,
++): Built {
+   const numbers: {[string]: i32} = Map()
+   const imports: i32[] = []
+   const used: {[string]: boolean} = Map()
+@@ -116,9 +168,12 @@ export function buildProgram(run: Run, starts: Instance[]): Built {
+     }
+   }
+   for f in all { numbers[f.key] = numbers.length }
++  const parts = partsOf(ts, layouts, all)
++  for key, _p in parts { numbers[key] = numbers.length }
+   // The host functions' names are the door's own; every other one is an instance's.
+   const names = imports.map((h) => HOSTS[h])
+   for f in all { names.push(f.key) }
++  for key, _p in parts { names.push(key) }
+   unitsOpen(
+     {
+       umImports: imports.length,
+@@ -131,21 +186,38 @@ export function buildProgram(run: Run, starts: Instance[]): Built {
+   )
+   const p: Build = {
+     ts,
+-    layouts: layoutsOf(ts, [newPuts("")]),
++    layouts,
+     reps: Map(),
++    minted: Map(),
++    wasm: Map(),
++    heaps: Map(),
+     uses: Map(),
++    kin: Map(),
+     numbers,
++    names,
+     missing: "",
++    several: Map(),
++    kids: Map(),
++    parts,
+   }
+   const store = unitStoreNew()
+   const units: KeptUnit[] = []
+-  for f in all {
++  const add = (key: string, make: () => IrFn): string => {
+     p.uses = Map()
+-    const ir = irOf(p, f)
+-    const u = unitMake(store, ir, needsOf(p, f, ir))
+-    const why = if p.missing != "" { p.missing } else { u.kuWhy }
+-    if why != "" { return { why: f.key + ": " + why, bytes: [] } }
++    p.kin = Map()
++    const ir = make()
++    const u = unitMake(store, ir, needsOf(p, key, ir))
+     units.push(u)
++    const why = if p.missing != "" { p.missing } else { u.kuWhy }
++    return if why == "" { "" } else { key + ": " + why }
++  }
++  for f in all {
++    const why = add(f.key, () => irOf(p, f))
++    if why != "" { return { why, bytes: [] } }
++  }
++  for key, x in parts {
++    const why = add(key, () => partOf(p, key, x))
++    if why != "" { return { why, bytes: [] } }
+   }
+   return fileOf(p, starts, all, imports, unitLinkOpen(store), units)
+ }
+@@ -154,34 +226,236 @@ export function buildProgram(run: Run, starts: Instance[]): Built {
+ 
+ function repOf(p: Build, t: i32): i32 {
+   const none = t == VOID || t == NEVER
+-  const had = p.reps[t]
+-  const r = had
+-    ?? repMint(
+-    if none { { nvNever: true } } else { repAt(p.layouts, storageOf(p.ts, p.layouts, t)) },
+-  )
++  const r = p.reps[t]
++    ?? (if none { repMint({ nvNever: true }) } else { minted(p, storageOf(p.ts, p.layouts, t)) })
+   p.reps[t] = r
+   if !none { p.uses[t] = r }
+   return r
+ }
+ 
+-// What the code of `i`, written down as `ir`, depends on. No code is kept from one build to the next,
++// The IR's rep of storage `r`, with its heap type.
++function minted(p: Build, r: i32): i32 {
++  const had = p.minted[r]
++  if had != null { return had }
++  const n = repAt(p.layouts, r)
++  if n is RList { return mintedList(p, r, n) }
++  if n is RRecord { return mintedRecord(p, r, n) }
++  if n is RLayouts { return mintedLayouts(p, r, n) }
++  const own = repMint(n)
++  p.minted[r] = own
++  p.wasm[own] = wasmType(n)
++  return own
++}
++
++// A rep for storage `r` whose values are on heap type `heap`. It is known before its parts are, since
++// a type can be part of itself.
++function opened(p: Build, r: i32, heap: i32, back: i32): i32 {
++  const own = repReserve()
++  p.minted[r] = own
++  repStoreNote(own, heap, back)
++  p.wasm[own] = refTo(heap)
++  return own
++}
++
++// A list: its elements, then how many there are and have room.
++function mintedList(p: Build, r: i32, n: RList): i32 {
++  const e = repAt(p.layouts, n.rlsElem)
++  if e is RPrim && e.rpK == "u8" && e.rpPacked == 0 {
++    const own = opened(p, r, runtimeType("u8[]"), runtimeType("u8[] bytes"))
++    repSet(own, { rlsElem: minted(p, n.rlsElem) })
++    return own
++  }
++  const key = typeKey(p.ts, repType(p.layouts, r))
++  const back = unitType(key + " elements")
++  const list = unitType(key)
++  const own = opened(p, r, list, back)
++  p.heaps[own] = key
++  const elem = minted(p, n.rlsElem)
++  repSet(own, { rlsElem: elem })
++  p.kids[own] = [elem]
++  const entry: u8[] = [0x50, 0, 0x5e]
++  pushAll(entry, p.wasm[elem] ?? [])
++  entry.push(1)
++  unitTypeSet(back, entry)
++  const parts: u8[] = [0x50, 0, 0x5f, 3, 0x64]
++  putSleb(parts, back)
++  for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
++  unitTypeSet(list, parts)
++  return own
++}
++
++function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
++  const key = typeKey(p.ts, repType(p.layouts, r))
++  const heap = unitType(key)
++  const own = opened(p, r, heap, -1)
++  p.heaps[own] = key
++  const fields = n.rrFields.map((f) => minted(p, f))
++  p.kids[own] = fields
++  repSet(own, { rrFields: fields, rrVariant: false, rrHeapKey: n.rrHeapKey })
++  const entry: u8[] = [0x50, 0, 0x5f]
++  putUleb(entry, fields.length)
++  for f in fields {
++    pushAll(entry, given(p, f))
++    entry.push(1)
++  }
++  unitTypeSet(heap, entry)
++  return own
++}
++
++// How a value of rep `r` is kept in a field. Only a variable and a place in a list
++// that nothing is in yet are null.
++function given(p: Build, r: i32): u8[] {
++  const out: u8[] = []
++  pushAll(out, p.wasm[r] ?? [])
++  if out.length > 1 { out[0] = 0x64 }
++  return out
++}
++
++// WebAssembly's type of every struct.
++const STRUCT = -21
++
++function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
++  const own = opened(p, r, STRUCT, -1)
++  p.several[own] = true
++  repSet(own, { rlOf: n.rlOf.map((l) => minted(p, l)) })
++  return own
++}
++
++// The names of the fields of record type `t`, as `gfIx` and `sfIx` count them.
++function fieldNames(ts: Types, t: i32): TypeNode {
++  const o = ownOf(ts, t)
++  const n = typeAt(ts, o)
++  return typeAt(ts, structure(ts, if n.form == "held" { n.kids[0] } else { o }))
++}
++
++// The name of part `at` of a value of type `n`, "" for an element.
++function nameIn(n: TypeNode, at: i32): string {
++  return if n.names.length == 0 { "" } else { n.names[at] }
++}
++
++function partKey(ts: Types, t: i32, name: string, op: PartOp): string {
++  return typeKey(ts, ownOf(ts, t)) + " " + op + " " + name
++}
++
++// The functions by which the code of `all` reads and writes parts of several layouts.
++function partsOf(ts: Types, ls: Layouts, all: Instance[]): {[string]: Part} {
++  const out: {[string]: Part} = Map()
++  for f in all {
++    const add = (o: Opnd, at: i32, op: PartOp) => {
++      if !(o is OVar) { return }
++      const t = f.code.vars[o.ov].ty
++      if !(repAt(ls, storageOf(ts, ls, t)) is RLayouts) { return }
++      const n = fieldNames(ts, t)
++      const name = nameIn(n, at)
++      const key = partKey(ts, t, name, op)
++      if out.has(key) { return }
++      out[key] = { rec: ownOf(ts, t), name, field: heldAt(ts, n.kids[at]), op }
++    }
++    for n in f.code.stmts {
++      if n is SSetField { add(n.sfV, n.sfIx, "write") }
++      if n is SListSet { add(n.lsV, 0, "set") }
++      const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
++      if r is RGetField { add(r.gfV, r.gfIx, "read") }
++      if r is RListGet { add(r.lgV, 0, "at") }
++      if r is RListLen { add(r.llV, 0, "length") }
++      if r is RListPush { add(r.lpV, 0, "push") }
++    }
++  }
++  return out
++}
++
++// The types that the function of `x` takes and gives.
++function partSig(x: Part): { params: i32[], result: i32 } {
++  return match x.op {
++    "read" => ({ params: [x.rec], result: x.field })
++    "write" => ({ params: [x.rec, x.field], result: VOID })
++    "at" => ({ params: [x.rec, I32], result: x.field })
++    "set" => ({ params: [x.rec, I32, x.field], result: VOID })
++    "length" => ({ params: [x.rec], result: I32 })
++    "push" => ({ params: [x.rec, x.field], result: I32 })
++  }
++}
++
++function partOf(p: Build, key: string, x: Part): IrFn {
++  const r = repAt(p.layouts, storageOf(p.ts, p.layouts, x.rec))
++  const part = repOf(p, x.field)
++  const ways: Way[] = []
++  if r is RLayouts {
++    for l in r.rlOf {
++      const n = typeAt(p.ts, structure(p.ts, repType(p.layouts, l)))
++      const own = repAt(p.layouts, l)
++      const at = if own is RList { 0 } else { n.names.indexOf(x.name) }
++      const has = if own is RList { own.rlsElem } else if own is RRecord && at >= 0 { own.rrFields[at] } else { -1 }
++      if has < 0 {
++        p.missing = "a part of a map of several types"
++        continue
++      }
++      const rep = minted(p, l)
++      const a = shapeOf(p.ts, n.kids[at])
++      const b = shapeOf(p.ts, x.field)
++      const stored = minted(p, has)
++      p.kin[rep] = true
++      p.kin[stored] = true
++      ways.push(
++        {
++          rep,
++          heap: repStoreHeap(rep),
++          at,
++          part: stored,
++          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(stored) },
++          widen: if isNum(a) && a != b { [numKind(a), numKind(b)] } else { [] },
++        },
++      )
++    }
++  }
++  return partFunction(
++    key,
++    x.op,
++    repOf(p, x.rec),
++    part,
++    ways,
++    { none: repOf(p, VOID), int: repOf(p, I32), bool: repOf(p, BOOL) },
++  )
++}
++
++// How WebAssembly spells the type of a value of rep `n`, a number or a string.
++function wasmType(n: RepNode): u8[] {
++  if !(n is RPrim) { return [] }
++  return match n.rpK {
++    "i64" => [0x7e]
++    "f32" => [0x7d]
++    "f64" => [0x7c]
++    "str" => refTo(runtimeType("string"))
++    _ => [0x7f]
++  }
++}
++
++// A reference to a value on heap type `heap`, or null.
++function refTo(heap: i32): u8[] {
++  const out: u8[] = [0x63]
++  putSleb(out, heap)
++  return out
++}
++
++// What the code of the function `key`, written down as `ir`, depends on. No code is kept from one build to the next,
+ // so its digest is its name.
+-function needsOf(p: Build, i: Instance, ir: IrFn): UnitNeeds {
++function needsOf(p: Build, key: string, ir: IrFn): UnitNeeds {
+   const storage = []
+   for t, r in p.uses { storage.push({ usType: typeKey(p.ts, t), usRep: r }) }
++  for r, _k in p.kin { storage.push({ usType: "", usRep: r }) }
+   return {
+-    unDigest: i.key,
++    unDigest: key,
+     unMapDeletes: false,
+     unParams: ir.irParams.map((v) => ir.irVars[v].vRep),
+     unRet: ir.irRetRep,
+     unStorage: storage,
+     unGlobals: [],
+     unTypes: [],
+-    unCallees: i.code.calls.map(
+-      (c) => ({
+-        ulName: c.key,
+-        ulParams: c.params.map((t) => repOf(p, t)),
+-        ulRet: repOf(p, c.result),
++    unCallees: ir.irSigFn.mapIndexed(
++      (at, k) => ({
++        ulName: p.names[at],
++        ulParams: ir.irSigParams[k],
++        ulRet: ir.irSigRet[k],
+         ulNever: false,
+       }),
+     ),
+@@ -209,13 +483,14 @@ function irOf(p: Build, i: Instance): IrFn {
+   for n in c.stmts {
+     irNodeNew(
+       f,
+-      nodeOf(p, c, n),
++      nodeOf(p, f, c, n),
+       -1,
+       if n is SLet { f.irVars[n.lDst].vRep } else { plain },
+       -1,
+     )
+   }
+   f.irBody = c.body.slice(0, c.body.length)
++  if p.several.length > 0 { addSteps(p, f) }
+   return f
+ }
+ 
+@@ -227,13 +502,128 @@ function opndOf(p: Build, o: Opnd): Opnd {
+   }
+ }
+ 
+-function nodeOf(p: Build, c: Code, n: IrNode): IrNode {
++// Writes out each step of `f` from a record's own rep to one of several layouts.
++function addSteps(p: Build, f: IrFn) {
++  const s = newSteps(f)
++  const count = f.irNodes.length
++  for id in 0 until count {
++    const n = f.irNodes[id]
++    if n is SLet { s.defs[n.lDst] = id }
++  }
++  for id in 0 until count {
++    const n = f.irNodes[id]
++    const at = (o: Opnd, rep: i32) => {
++      if !p.several.has(rep) { return o }
++      p.kin[rep] = true
++      return atRep(s, o, rep, id)
++    }
++    match n {
++      SAssign => {
++        f.irNodes[id] = {
++          asDst: n.asDst,
++          asSrc: at(n.asSrc, f.irVars[n.asDst].vRep),
++        }
++      }
++      SReturn => {
++        if n.rtHas {
++          f.irNodes[id] = { rtHas: true, rtV: at(n.rtV, f.irRetRep) }
++        }
++      }
++      SListSet => {
++        f.irNodes[id] = {
++          lsV: n.lsV,
++          lsIx: n.lsIx,
++          lsSrc: at(n.lsSrc, partRep(p, f, n.lsV, 0)),
++          lsProven: n.lsProven,
++        }
++      }
++      SSetField => {
++        f.irNodes[id] = {
++          sfV: n.sfV,
++          sfIx: n.sfIx,
++          sfSrc: at(n.sfSrc, partRep(p, f, n.sfV, n.sfIx)),
++          sfPark: false,
++        }
++      }
++      SLet => {
++        const r = stepsIn(p, f, n.lRhs, f.irVars[n.lDst].vRep, at)
++        // Its own temp may have been given another variable for the value.
++        const now = f.irNodes[id]
++        if now is SLet { f.irNodes[id] = { lDst: now.lDst, lRhs: r } }
++      }
++      SEffect => {
++        f.irNodes[id] = { efRhs: stepsIn(p, f, n.efRhs, -1, at) }
++      }
++      _ => {}
++    }
++  }
++  placeSteps(s)
++}
++
++// The rep of part `at` of what `o` holds.
++function partRep(p: Build, f: IrFn, o: Opnd, at: i32): i32 {
++  return if o is OVar { kidRep(p, f.irVars[o.ov].vRep, at) } else { -1 }
++}
++
++function kidRep(p: Build, r: i32, at: i32): i32 {
++  const kids = p.kids[r]
++  return if kids == null { -1 } else { kids[at] }
++}
++
++function stepsIn(
++  p: Build,
++  f: IrFn,
++  r: Rhs,
++  own: i32,
++  at: (o: Opnd, rep: i32) => Opnd,
++): Rhs {
++  return match r {
++    RMakeRec => ({
++      mrFields: r.mrFields.mapIndexed((o, i) => at(o, kidRep(p, own, i))),
++      mrLayout: r.mrLayout,
++      mrSrc: [],
++      mrAt: -1,
++      mrRow: -1,
++      mrVariant: false,
++      mrBuiltRow: -1,
++      mrSet: false,
++    })
++    RMakeList => ({
++      mlElems: r.mlElems.map((o) => at(o, kidRep(p, own, 0))),
++      mlRow: r.mlRow,
++      mlAt: r.mlAt,
++      mlIter: r.mlIter,
++    })
++    RListPush => ({
++      lpV: r.lpV,
++      lpX: at(r.lpX, partRep(p, f, r.lpV, 0)),
++      lpRow: r.lpRow,
++      lpAt: r.lpAt,
++    })
++    RCall => {
++      const k = f.irSigFn.indexOf(r.caCallee)
++      const ps = if k < 0 { [] } else { f.irSigParams[k] }
++      return {
++        caCallee: r.caCallee,
++        caArgs: r.caArgs.mapIndexed((o, i) => at(o, ps[i])),
++        caNever: r.caNever,
++        caEnv: false,
++        caCaps: [],
++        caWb: [],
++        caVia: null,
++      }
++    }
++    _ => r
++  }
++}
++
++function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
+   match n {
+     SLet => {
+-      return { lDst: n.lDst, lRhs: rhsOf(p, c, n.lRhs) }
++      return { lDst: n.lDst, lRhs: rhsOf(p, f, c, n.lRhs) }
+     }
+     SEffect => {
+-      return { efRhs: rhsOf(p, c, n.efRhs) }
++      return { efRhs: rhsOf(p, f, c, n.efRhs) }
+     }
+     SAssign => {
+       return { asDst: n.asDst, asSrc: opndOf(p, n.asSrc) }
+@@ -266,18 +656,79 @@ function nodeOf(p: Build, c: Code, n: IrNode): IrNode {
+       return { dpV: opndOf(p, n.dpV) }
+     }
+     SBoundsCheck => {
++      // The function that reads or writes the element checks its index.
++      if isSeveral(p, c, n.bcV) {
++        return { bkLabel: -1, bkBody: [], bkOut: -1 }
++      }
+       return { bcV: opndOf(p, n.bcV), bcIx: opndOf(p, n.bcIx) }
+     }
++    SSetField => {
++      const call = partCall(p, f, c, "write", n.sfV, n.sfIx, [n.sfSrc])
++      if call != null { return { efRhs: call } }
++      return {
++        sfV: opndOf(p, n.sfV),
++        sfIx: n.sfIx,
++        sfSrc: opndOf(p, n.sfSrc),
++        sfPark: false,
++      }
++    }
++    SListSet => {
++      const call = partCall(p, f, c, "set", n.lsV, 0, [n.lsIx, n.lsSrc])
++      if call != null { return { efRhs: call } }
++      return {
++        lsV: opndOf(p, n.lsV),
++        lsIx: opndOf(p, n.lsIx),
++        lsSrc: opndOf(p, n.lsSrc),
++        lsProven: n.lsProven,
++      }
++    }
+     _ => {
+-      p.missing = "a statement that this file does not map to the IR"
++      p.missing = "a statement"
+       return n
+     }
+   }
+ }
+ 
++// Whether `o` has one of several layouts.
++function isSeveral(p: Build, c: Code, o: Opnd): boolean {
++  return o is OVar && p.several.has(repOf(p, c.vars[o.ov].ty))
++}
++
++// The call that does `op` with part `at` of `o` and whatever else it takes, or null where `o` has one
++// layout.
++function partCall(
++  p: Build,
++  f: IrFn,
++  c: Code,
++  op: PartOp,
++  o: Opnd,
++  at: i32,
++  rest: Opnd[],
++): RCall | null {
++  if !(o is OVar) || !isSeveral(p, c, o) { return null }
++  const t = c.vars[o.ov].ty
++  const key = partKey(p.ts, t, nameIn(fieldNames(p.ts, t), at), op)
++  const x = p.parts[key]
++  const k = p.numbers[key] ?? -1
++  if x == null { return null }
++  const g = partSig(x)
++  irSigNote(f, k, g.params.map((q) => repOf(p, q)), repOf(p, g.result))
++  const args = [opndOf(p, o)]
++  for a in rest { args.push(opndOf(p, a)) }
++  return {
++    caCallee: k,
++    caArgs: args,
++    caNever: false,
++    caEnv: false,
++    caCaps: [],
++    caWb: [],
++    caVia: null,
++  }
++}
++
+ function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
+ 
+-function rhsOf(p: Build, c: Code, r: Rhs): Rhs {
++function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
+   const all = (xs: Opnd[]) => xs.map((o) => opndOf(p, o))
+   match r {
+     RPrimOp => {
+@@ -294,27 +745,41 @@ function rhsOf(p: Build, c: Code, r: Rhs): Rhs {
+         nxPrim: r.nxPrim,
+       }
+     }
+-    RCall => {
++    RMakeRec => {
+       return {
+-        caCallee: p.numbers[c.calls[r.caCallee].key] ?? -1,
+-        caArgs: all(r.caArgs),
+-        caNever: r.caNever,
+-        caEnv: false,
+-        caCaps: [],
+-        caWb: [],
+-        caVia: null,
++        mrFields: all(r.mrFields),
++        mrLayout: copied(r.mrLayout),
++        mrSrc: [],
++        mrAt: -1,
++        mrRow: -1,
++        mrVariant: false,
++        mrBuiltRow: -1,
++        mrSet: false,
+       }
+     }
+-    RStrOp => {
++    RGetField => {
++      const call = partCall(p, f, c, "read", r.gfV, r.gfIx, [])
++      if call != null { return call }
+       return {
+-        soOp: r.soOp,
+-        soArgs: all(r.soArgs),
+-        soAt: r.soAt,
+-        soHoles: [],
+-        soGrow: r.soGrow,
++        gfV: opndOf(p, r.gfV),
++        gfIx: r.gfIx,
++        gfAt: -1,
++        gfStored: false,
++        gfStr: false,
++        gfShared: false,
++      }
++    }
++    RMakeList => {
++      return {
++        mlElems: all(r.mlElems),
++        mlRow: r.mlRow,
++        mlAt: r.mlAt,
++        mlIter: r.mlIter,
+       }
+     }
+     RListGet => {
++      const call = partCall(p, f, c, "at", r.lgV, 0, [r.lgIx])
++      if call != null { return call }
+       return {
+         lgV: opndOf(p, r.lgV),
+         lgIx: opndOf(p, r.lgIx),
+@@ -326,13 +791,45 @@ function rhsOf(p: Build, c: Code, r: Rhs): Rhs {
+       }
+     }
+     RListLen => {
++      const call = partCall(p, f, c, "length", r.llV, 0, [])
++      if call != null { return call }
+       return { llV: opndOf(p, r.llV), llAt: r.llAt }
+     }
++    RListPush => {
++      const call = partCall(p, f, c, "push", r.lpV, 0, [r.lpX])
++      if call != null { return call }
++      return {
++        lpV: opndOf(p, r.lpV),
++        lpX: opndOf(p, r.lpX),
++        lpRow: r.lpRow,
++        lpAt: r.lpAt,
++      }
++    }
++    RCall => {
++      return {
++        caCallee: p.numbers[c.calls[r.caCallee].key] ?? -1,
++        caArgs: all(r.caArgs),
++        caNever: r.caNever,
++        caEnv: false,
++        caCaps: [],
++        caWb: [],
++        caVia: null,
++      }
++    }
++    RStrOp => {
++      return {
++        soOp: r.soOp,
++        soArgs: all(r.soArgs),
++        soAt: r.soAt,
++        soHoles: [],
++        soGrow: r.soGrow,
++      }
++    }
+     RPrint => {
+       return { pnV: opndOf(p, r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
+     }
+     _ => {
+-      p.missing = "an operation that this file does not map to the IR"
++      p.missing = "an operation"
+       return r
+     }
+   }
+@@ -353,30 +850,22 @@ function sigIndex(s: Sigs, entry: u8[]): i32 {
+   return at
+ }
+ 
+-// Adds the machine type that a value of type `t` is passed as.
++// Adds the machine type that a value of type `t` is passed as: a reference is never null.
+ function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
+-  const r = repAt(p.layouts, storageOf(p.ts, p.layouts, t))
+-  const kind = if r is RPrim { r.rpK } else { "null" }
+-  match kind {
+-    "i32" | "bool" => {
+-      out.push(0x7f)
+-    }
+-    "i64" => {
+-      out.push(0x7e)
+-    }
+-    "f32" => {
+-      out.push(0x7d)
+-    }
+-    "f64" => {
+-      out.push(0x7c)
+-    }
+-    "str" => {
+-      out.push(0x64)
+-      putSleb(out, unitLinkRuntime(l, "string"))
+-    }
+-    _ => {
+-      p.missing = "a parameter of this type"
+-    }
++  const r = repOf(p, t)
++  const n = repAt(p.layouts, storageOf(p.ts, p.layouts, t))
++  if n is RPrim && n.rpK != "str" {
++    pushAll(out, p.wasm[r] ?? [])
++    return
++  }
++  out.push(0x64)
++  const own = p.heaps[r]
++  if own != null {
++    putSleb(out, unitLinkType(l, own))
++  } else if n is RList {
++    putSleb(out, unitLinkRuntime(l, "u8[]"))
++  } else {
++    putSleb(out, if n is RPrim { unitLinkRuntime(l, "string") } else { STRUCT })
+   }
+ }
+ 
+@@ -434,6 +923,10 @@ function fileOf(
+   const code: u8[][] = units.map((u) => unitLink(l, u))
+   // Before the types are counted: a parameter may be all that names one.
+   const own = all.map((f) => sigOf(p, l, f.params, f.code.result))
++  for _key, x in p.parts {
++    const g = partSig(x)
++    own.push(sigOf(p, l, g.params, g.result))
++  }
+   const rest = unitLinkRest(l)
+   if l.ukWhy != "" { return { why: l.ukWhy, bytes: [] } }
+   const heap = rest.urTypes.length
+diff --git a/compiler/core/values.vl b/compiler/core/values.vl
+index ce44de5090..ab307bd69c 100644
+--- a/compiler/core/values.vl
++++ b/compiler/core/values.vl
+@@ -1,6 +1,6 @@
+ // The state of one function's walk, and the values its expressions leave.
+ 
+-import { Opnd, binPrimOp, ovOf, sIf } from "../ir"
++import { OVar, Opnd, binPrimOp, ovOf, sIf } from "../ir"
+ import { ConstWhy, Tree, aloneType, constAt } from "./consts"
+ import {
+   Builder,
+@@ -14,11 +14,25 @@ import {
+   stageAt,
+   stmt,
+ } from "./code"
+-import { Fault, FaultKind, Instance, Instances, Module } from "./record"
++import { Fault, FaultKind, Instance, Instances, Module, Write } from "./record"
+ import { Solve } from "./solve"
+-import { BOOL, F32, F64, I32, I64, NEVER, STR, Types, VOID } from "./table"
++import {
++  BOOL,
++  F32,
++  F64,
++  I32,
++  I64,
++  NEVER,
++  STR,
++  Types,
++  VOID,
++  typeAt,
++} from "./table"
+ import { deliver } from "./deliver"
+-import { same, shapeOf } from "./shapes"
++import { ownOf } from "./fits"
++import { membersOf, same, shapeOf } from "./shapes"
++import { Puts, newPuts, putInto } from "./storage"
++import { heldAt, isView, slotType, varies } from "./types"
+ 
+ // A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
+ // the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
+@@ -98,6 +112,10 @@ export type Walk = {
+   i: Instance,
+   // What each `return` of an un-annotated result gave, and the type it is written at.
+   given: Given[],
++  // What goes into slots.
++  puts: Puts,
++  // What is written through slots.
++  writes: Write[],
+ }
+ 
+ // What every walk of a program shares: its types, its instances, and the walks of a statement, an
+@@ -128,6 +146,8 @@ export function newWalk(run: Run, i: Instance): Walk {
+     faults: [],
+     i,
+     given: [],
++    puts: newPuts(i.home.key),
++    writes: [],
+   }
+ }
+ 
+@@ -149,7 +169,7 @@ export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
+ // What stands for a value of type `ty` in code that nothing reaches.
+ export function nothing(w: Walk, ty: i32): Value {
+   const t = shapeOf(w.ts, ty)
+-  const none: Opnd = if t == STR { { osAt: -1, osRep: STR, osText: "" } } else if t == VOID { NO_OPERAND } else { imm(t, 0) }
++  const none: Opnd = if t == STR { { osAt: -1, osRep: STR, osText: "" } } else if t == VOID || t == NEVER { NO_OPERAND } else if isNum(t) || isBool(w, ty) { imm(t, 0) } else { ovOf(joinVar(w.b, ty)) }
+   return plain(ty, none)
+ }
+ 
+@@ -336,7 +356,7 @@ export function convert(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+   )
+ }
+ 
+-function numKind(t: i32): i32 {
++export function numKind(t: i32): i32 {
+   return match t {
+     I32 => 1
+     I64 => 3
+@@ -370,6 +390,17 @@ export function narrowed(w: Walk, v: Value): boolean {
+ 
+ // Delivers `v` to a place of type `to`: the operand it has there.
+ export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
++  return delivered(w, v, to, node, false)
++}
++
++// `deliverTo`, where `slot` says that the place holds a value of any type that goes there.
++export function delivered(
++  w: Walk,
++  v: Value,
++  to: i32,
++  node: i32,
++  slot: boolean,
++): Opnd {
+   if v.ty == NEVER || to == NEVER { return v.op }
+   if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
+   const from = widened(w, v, to)
+@@ -380,9 +411,75 @@ export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
+     return v.op
+   }
+   if d.how == "convert" { return numberAt(w, v, to, node) }
++  if !slot && !isAt(w.ts, d.at, to) {
++    const n = typeAt(w.ts, to)
++    if n.form == "held" {
++      putInto(w.ts, w.puts, v.ty, n.kids[0], node)
++      return v.op
++    }
++    fault(
++      w,
++      "unbuilt",
++      node,
++      [],
++      "a value with more fields than its place says",
++    )
++    return v.op
++  }
+   return operand(w, v, node)
+ }
+ 
++// Logs that `v` is written to part `name` of a value of type `to`, "" for an element. Where the value
++// is known to be of its own type, no slot has another to break.
++export function wrote(w: Walk, to: i32, name: string, v: Value, node: i32) {
++  for m in membersOf(w.ts, ownOf(w.ts, to)) {
++    if typeAt(w.ts, m).form == "held" {
++      w.writes.push({ to: slotType(w.ts, m), name, value: v.ty, node })
++    }
++  }
++}
++
++// The type that the place of a value of type `t` knows it at.
++export function knownAs(ts: Types, t: i32): i32 {
++  const n = typeAt(ts, t)
++  return if n.form == "seen" || n.form == "proved" { knownAs(ts, n.kids[1]) } else if n.form == "held" { n.kids[0] } else { t }
++}
++
++// Whether a value that is an `at` in its place is stored as a value of type `to` is.
++function isAt(ts: Types, at: i32, to: i32): boolean {
++  if at == to || !varies(ts, to) && !isView(ts, to) || same(ts, at, to) {
++    return true
++  }
++  const n = typeAt(ts, to)
++  return n.form == "held" && same(ts, at, n.kids[0])
++}
++
++// The type of a place that holds values of types `a` and `b`, which their places know at one type, or
++// `NEVER`: what a slot of that type gives, where they are stored apart.
++export function oneOf(ts: Types, a: i32, b: i32): i32 {
++  if a == b { return a }
++  const k = knownAs(ts, a)
++  if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
++  if isAt(ts, a, b) { return b }
++  if isAt(ts, b, a) { return a }
++  return if same(ts, k, knownAs(ts, b)) { heldAt(ts, k) } else { NEVER }
++}
++
++// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does.
++export function rise(w: Walk, b: Binding, t: i32) {
++  const to = oneOf(w.ts, b.ty, t)
++  if to == NEVER || to == b.ty { return }
++  w.i.raised[b.node] = to
++  w.again = true
++}
++
++// The type that a name written at type `to` has when `v` is all that it ever holds.
++export function placed(w: Walk, v: Value, to: i32): i32 {
++  if !varies(w.ts, to) { return to }
++  const d = deliver(w.ts, v.ty, to, false)
++  return if d.how == "refused" || d.at == NEVER { to } else { d.at }
++}
++
+ // The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
+ // the type of its kind that its uses ask for.
+ function widened(w: Walk, v: Value, to: i32): i32 {
+@@ -391,6 +488,26 @@ function widened(w: Walk, v: Value, to: i32): i32 {
+   return v.ty
+ }
+ 
++// `o` as a later statement reads it, whatever is written or computed before that.
++export function lasting(w: Walk, o: Opnd): Opnd {
++  if !(o is OVar)
++    || w.b.code.vars[o.ov].role != "temp"
++      && w.names.every((b) => b.slot != o.ov || b.fixed) {
++    return o
++  }
++  return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)
++}
++
++// `v` where a later operand's code doesn't come between it and the call.
++export function inVariable(w: Walk, v: Value): Value {
++  if v.tree != null || v.ty == VOID || v.ty == NEVER { return v }
++  const out = joinVar(w.b, v.ty)
++  assign(w.b, out, v.op)
++  const r = plain(v.ty, ovOf(out))
++  r.wide = v.wide
++  return r
++}
++
+ // Gives binding `r` number type `to` of its own kind on the next round, where a literal began it
+ // and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
+ // has been tried and a store wants the `f64`.
+diff --git a/compiler/core/words.vl b/compiler/core/words.vl
+index 6e7eb82416..660087c5a2 100644
+--- a/compiler/core/words.vl
++++ b/compiler/core/words.vl
+@@ -38,6 +38,9 @@ export function words(ts: Types, f: Fault): string {
+       + "` has none — use `"
+       + f.text
+       + "`"
++    "index" => "cannot index " + a
++    "view" => f.text + " writes a value that is `readonly` here: " + a
++    "field" => "no field '" + f.text + "' on " + a
+     "disjoint" => "cannot compare " + a + " with " + b
+     "const" => "cannot reassign `const` " + f.text
+     "unassigned" => "`" + f.text + "` is used before it is assigned"
+@@ -53,6 +56,24 @@ export function words(ts: Types, f: Fault): string {
+     "default last" => "defaults must be the last parameters"
+     "default value" => "a default value must be a literal, a module-level `const`, or `__callsite__`"
+     "immutable" => "index assignment on a string: strings are immutable"
++    "twice" => "key `" + f.text + "` is given twice in this object literal"
++    "extra" => "this object literal sets `" + f.text + "`, which " + a + " does not declare"
++    "missing" => "this object literal leaves out `" + f.text + "`, which " + a + " has"
++    "breaks" => "a "
++      + b
++      + " held here may be the "
++      + showType(ts, f.types[2])
++      + " that line "
++      + intText(f.types[3])
++      + " puts in one, and a value of type "
++      + a
++      + " would break "
++      + (if f.text == "" { "its elements" } else { "its `" + f.text + "`" })
++    "narrow" => "this writes a value of type "
++      + a
++      + (if f.text == "" { " to an element, and the list itself holds " } else { " to `" + f.text + "`, and the record itself holds " })
++      + b
++      + " there"
+     "member" => "no field '" + f.text + "' on " + a
+     "condition" => f.text + "-condition: expected boolean, got " + a
+     "return" => "`return` is only valid inside a function"
+diff --git a/compiler/core/writes.vl b/compiler/core/writes.vl
+new file mode 100644
+index 0000000000..02b43c1be8
+--- /dev/null
++++ b/compiler/core/writes.vl
+@@ -0,0 +1,31 @@
++// The writes that would break a value that another place put in the same slot.
++//
++// A write through a slot of type `K` reaches every value that the program puts in one, and a value
++// with more fields may store the written part at a narrower type than `K` says. The walk logs its
++// writes, and this asks each of them of the closed logs, which no type and no layout depends on.
++
++import { some } from "std:array"
++import { Fault, Instance, tokOf } from "./record"
++import { Types } from "./table"
++import { Layouts, brokenBy } from "./storage"
++import { tokLine } from "../ast"
++
++export function brokenWrites(ts: Types, ls: Layouts, all: Instance[]): Fault[] {
++  const out: Fault[] = []
++  for i in all {
++    for w in i.writes {
++      const b = brokenBy(ts, ls, w.to, w.name, w.value)
++      if b == null || out.some((f) => f.node == w.node) { continue }
++      out.push(
++        {
++          what: "breaks",
++          node: w.node,
++          tok: -1,
++          types: [w.value, b.slot, b.own, tokLine(tokOf(b.place.at))],
++          text: w.name,
++        },
++      )
++    }
++  }
++  return out
++}
+diff --git a/compiler/emit_bytes.vl b/compiler/emit_bytes.vl
+index fc37ab7a85..e90222ea39 100644
+--- a/compiler/emit_bytes.vl
++++ b/compiler/emit_bytes.vl
+@@ -5,6 +5,7 @@
+ // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
+ 
+ import { VKind } from "./ir"
++import { repStoreBackOf } from "./ir_rep_store"
+ import { LazyKeyed, lazyKeyedCopy, lazyKeyedFresh } from "./ir_lazy_keyed"
+ import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
+ import { i32ListHas, u8ListEq } from "./listutil"
+@@ -3241,7 +3242,7 @@ export function listBackOfWrap(w: i32): i32 {
+   if isFl32Ty(w) { return fa32TypeIdx }
+   if isMkListTy(w) { return mkArrTy() }
+   if isLTy(w) { return aTy() }
+-  return -1
++  return repStoreBackOf(w)
+ }
+ 
+ // The indexed-store value stash slot for list kind `kind` (`slot` the ref-list table slot
+diff --git a/compiler/ir_rep_store.vl b/compiler/ir_rep_store.vl
+index cfc65095ae..480942f093 100644
+--- a/compiler/ir_rep_store.vl
++++ b/compiler/ir_rep_store.vl
+@@ -28,6 +28,12 @@ export function repStoreBack(rep: i32): i32 {
+   return if rep >= 0 && rep < rsBack.length { rsBack[rep] } else { -1 }
+ }
+ 
++// The backing array type of the list noted at heap type `heap`, or -1.
++export function repStoreBackOf(heap: i32): i32 {
++  const r = rsHeap.indexOf(heap)
++  return if r < 0 { -1 } else { rsBack[r] }
++}
++
+ // Forgets every note.
+ export function repStoreReset() {
+   rsHeap = []
+diff --git a/docs/architecture/core/README.md b/docs/architecture/core/README.md
+index 57c2df6c0f..20c0bba4d5 100644
+--- a/docs/architecture/core/README.md
++++ b/docs/architecture/core/README.md
+@@ -3,7 +3,7 @@
+ [Architecture](../README.md) › `core`
+ 
+ **Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
+-for programs of one module. A compile uses it only when `VL_CORE=new` asks for it.
++for programs of one module, with [lists and records](containers.md). A compile uses it only when `VL_CORE=new` asks for it.
+ 
+ **Invariant.** What a type is, what fits where and what a join gives are functions of the types
+ alone; only the table closed after the last module says how a slot is stored. A module's answers
+@@ -106,7 +106,8 @@ that may reach it, so only a slot that is given the whole tested value says it f
+ type carries no sign of the test, so every part counts as given to such a slot, and a function
+ inside counts as called with what its new type takes. `putInto` also keeps the place of a `guarded`
+ delivery, unless one member of the slot takes whatever the value's own type may hold. Slots are
+-known by type, so a write to another object of that type is refused too. A record is filed under a
++known by type, so a write to another object of that type is refused too. A value of the very type
++that the part holds breaks nothing, whatever the slot says of it. A record is filed under a
+ member that takes its own type unguarded where there is one, or a test looks at the value whatever
+ member it is filed under.
+ 
+@@ -164,8 +165,8 @@ slot its values are read into is given too, and a record brings the slots inside
+ - **An importer can be refused without need.** Slots are known by the shape of their type, so two
+   lists of one shape count as one, also where they never meet.
+ - **The order of modules shows nowhere.** Arms and layouts are in the order of their content.
+-- **Checking can't reach the layouts.** Only `storage.vl` reads the closed table, and no other
+-  file of the core imports it.
++- **Checking can't reach the layouts.** Only `storage.vl` reads the closed table. The walk uses it for
++  its log alone, and the table is closed when the walk is over.
+ - **The key of a kept answer** is `typeKey`, which is equal for equal types in any program and
+   whatever order the files are read in.
+ 
+diff --git a/docs/architecture/core/containers.md b/docs/architecture/core/containers.md
+new file mode 100644
+index 0000000000..8fb8df0614
+--- /dev/null
++++ b/docs/architecture/core/containers.md
+@@ -0,0 +1,64 @@
++# Lists and records in the core (`core-containers`)
++
++[Architecture](../README.md) › [`core`](README.md) › `core-containers`
++
++**Status:** partial. Lists, small-integer lists and records of one module, with their literals, reads,
++writes, `push` and `length`. Every other operation is refused by name.
++
++**Invariant.** Every value that goes into an element or a field goes through one function, which
++delivers it and then logs it. The walk never sees how anything is stored, and no refusal depends on
++it.
++
++## How it works
++
++**Into a slot.** `compiler/core/lists.vl:intoSlot` takes each value that a literal, an assignment or
++a `push` puts in a list or a record. It delivers the value, which is where a mistake is reported, at
++the value's own node, and logs the put (`compiler/core/storage.vl:putInto`). What a list stores
++(`slotOf`) and what reading it gives (`readOf`) are two questions: a `u8[]` stores a byte and gives
++an `i32`, and a `K[]` stores a `K` and gives "a `K`, or any narrower value put there".
++
++**What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w`
++itself, whose type may have more fields than `K`. The view keeps both types: the one its place knows
++says which fields the text may name, and its own says where they are. A `let`, a written result or a
++parameter that is assigned has the one record's type while it only ever holds that record, and "what
++a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
++
++**Writes.** `compiler/core/lists.vl:intoPart` judges a write to a part.
++
++- Where the receiver is known to be one record or list, its own type decides: a part that it stores
++  at a narrower type takes only a value of that very type.
++- Where the receiver came out of a slot, other values may be in slots of that type. The walk logs the
++  write (`Instance.writes`), and `compiler/core/writes.vl:brokenWrites` asks `brokenBy` about each once
++  all logs are closed.
++
++**Several layouts.** A slot that is given records of several types is one plain reference. After the
++walk, `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and
++turns it into a call of a function made for that type and that part (`compiler/core/parts.vl`). The
++function tests which layout it was given. A new layout changes these functions, and the code that
++calls them stays as it is. Where a record goes from its own storage to such a slot, the same
++reference changes its rep, and `compiler/core/retag.vl` writes that step out.
++
++**Order.** A literal's fields are computed as written and stored in the type's order, so values that a
++later field could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the
++index and stores. `xs[i] op= e` computes the place once.
++
++## Prevents by construction
++
++- A value that is put in a slot and that the program's layouts don't know of.
++- A record type that one module's code tests for and another module's edit makes incomplete.
++- An error that comes or goes with how a type is stored.
++
++## How it is checked
++
++`tests/vl/core/containers.test.vl` compiles small programs and compares their refusal, and
++`tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
++compared with today's compiler: programs with more fields than their slots name are compared with
++the same program without those fields.
++
++## Gaps
++
++- One module. `brokenBy` is asked of the whole program's logs, which is right only while it is one
++  module: with more, each is judged by its own log and those it imports.
++- A field of a slot with several layouts costs a call and one test per layout.
++- An empty list takes its type from its place only. Lists of several types, spread, `slice`, `pop` and
++  equality are refused.
+diff --git a/docs/architecture/core/walk.md b/docs/architecture/core/walk.md
+index 225b0fc178..adc58cf349 100644
+--- a/docs/architecture/core/walk.md
++++ b/docs/architecture/core/walk.md
+@@ -2,8 +2,8 @@
+ 
+ [Architecture](../README.md) › [`core`](README.md) › `core-walk`
+ 
+-**Status:** partial. It compiles a program of one module that has numbers, booleans, strings and
+-declared functions, when `VL_CORE=new` asks for it. Anything else is refused by name.
++**Status:** partial. It compiles a program of one module that has numbers, booleans, strings,
++[lists and records](containers.md) and declared functions, when `VL_CORE=new` asks for it. Anything else is refused by name.
+ 
+ **Invariant.** Each function is checked and its code written in one walk, at the types of one call.
+ What it learns of another declaration comes through `answerOf` and the instance it calls, and
+@@ -68,8 +68,7 @@ the shape of a function's code where that is the point.
+ 
+ ## Gaps
+ 
+-- One module, with no variables that functions share, no records, lists, maps, unions or function
+-  values. A number in a string is refused.
++- One module, with no variables that functions share, no maps, unions or function values. A number in a string is refused.
+ - `Instance.asks` has the names a body asked for and not the answers, so no build reuses another's.
+ - A constant with a written type can be read above its declaration.
+ - There are no warnings, and the output has no function names and no source lines.
+diff --git a/tests/vl/core/containers.test.vl b/tests/vl/core/containers.test.vl
+new file mode 100644
+index 0000000000..5df83cc3fa
+--- /dev/null
++++ b/tests/vl/core/containers.test.vl
+@@ -0,0 +1,109 @@
++// Lists and records in the core (`compiler/core/lists.vl`, `compiler/core/records.vl`): what a program
++// may put in a slot, and which writes would break what another place put there.
++
++import { expect, it } from "std:test"
++import { P, tsReset } from "../../../compiler/ast"
++import { Tok } from "../../../compiler/lexer"
++import { vcLoadToks } from "../../../compiler/tok_load"
++import { Answer, compileCore } from "../../../compiler/core/program"
++
++function compiled(src: string): Answer {
++  const none: Tok[] = []
++  P.toks = none
++  P.nodes = []
++  P.diags = []
++  P.pos = 0
++  tsReset()
++  vcLoadToks(src)
++  const a = compileCore("m")
++  expect(P.diags.map((d) => d.msg).join("; ")).toEqual("")
++  return a
++}
++
++// What is wrong in `src`, or "" where it gives a file.
++function wrong(src: string): string {
++  const a = compiled(src)
++  if a.wrong.length == 0 { expect(a.bytes.length > 8).toEqual(true) }
++  return a.wrong.map((w) => w.text).join("; ")
++}
++
++const KEEP = "type K = { x: i32 }\ntype A = { k: K, ks: K[] }\nconst q = { x: 1, y: 2 }\n"
++
++it("compiles lists of each kind of element", () => {
++  expect(
++    wrong(
++      "const ns = [1, 2]\nns.push(3)\nns[0] = 4\nconst fs: f32[] = [1, 0.5]\nconst bs: u8[] = [255]\nconst ss = [\"a\"]\nconst ls = [[1], ns]\nlet t = 0\nfor n in ls[1] { t += n }\nprint(t + bs[0])\nprint(fs[1])\nprint(ss[0])",
++    ),
++  ).toEqual(
++    "",
++  )
++})
++
++it("refuses a value that a list does not hold", () => {
++  expect(wrong("const xs = [1, 2]\nxs.push(\"a\")")).toEqual(
++    "expected i32, got string",
++  )
++  expect(wrong("const bs: u8[] = [256]")).toEqual("constant 256 overflows u8")
++  expect(wrong("const xs: readonly i32[] = [1]\nxs[0] = 2")).toEqual(
++    "index assignment writes a value that is `readonly` here: readonly i32[]",
++  )
++})
++
++it("refuses a literal that leaves out a field, or gives one too many", () => {
++  expect(wrong("type K = { x: i32, y: i32 }\nconst k: K = { x: 1 }")).toEqual(
++    "this object literal leaves out `y`, which K has",
++  )
++  expect(wrong("type K = { x: i32 }\nconst k: K = { x: 1, y: 2 }")).toEqual(
++    "this object literal sets `y`, which K does not declare",
++  )
++})
++
++it("takes records with more fields than their slot says", () => {
++  expect(
++    wrong(
++      KEEP
++        + "const ks: K[] = [{ x: 5 }]\nks.push(q)\nks[0] = q\nfor k in ks { k.x += 1 }\nprint(ks[1].x + q.y)",
++    ),
++  ).toEqual(
++    "",
++  )
++  expect(
++    wrong(
++      KEEP
++        + "const as: A[] = [{ k: { x: 1 }, ks: [] }]\nas.push({ k: q, ks: [q] })\nprint(as[1].ks[0].x + as[1].ks.length)",
++    ),
++  ).toEqual(
++    "",
++  )
++})
++
++it("refuses a write that a record in the slot can't take", () => {
++  const held = KEEP + "const w = { k: q, ks: [q] }\nconst as: A[] = [w]\n"
++  expect(wrong(held + "as[0].k = { x: 3 }")).toEqual(
++    "a {k: {x: i32}, ks: {x: i32}[]} held here may be the {k: {x: i32, y: i32}, ks: {x: i32, y: i32}[]} that line 5 puts in one, and a value of type {x: i32} would break its `k`",
++  )
++  expect(wrong(held + "as[0].ks[0] = { x: 3 }")).toEqual(
++    "a {x: i32}[] held here may be the {x: i32, y: i32}[] that line 5 puts in one, and a value of type {x: i32} would break its elements",
++  )
++  // One of the very type that the record holds is fine, and so is a field that all of them share.
++  expect(wrong(held + "as[0].k = q\nas[0].ks.push(q)\nas[0].k.x = 3")).toEqual(
++    "",
++  )
++  // Without the record in the list there is nothing to break.
++  expect(
++    wrong(KEEP + "const as: A[] = [{ k: { x: 1 }, ks: [] }]\nas[0].k = { x: 3 }"),
++  ).toEqual(
++    "",
++  )
++})
++
++it("refuses a write that the record itself can't take", () => {
++  const known = KEEP + "const w = { k: q, ks: [q] }\nconst a: A = w\n"
++  expect(wrong(known + "a.k = { x: 3 }")).toEqual(
++    "this writes a value of type {x: i32} to `k`, and the record itself holds {x: i32, y: i32} there",
++  )
++  expect(wrong(known + "a.ks.push({ x: 3 })")).toEqual(
++    "this writes a value of type {x: i32} to an element, and the list itself holds {x: i32, y: i32} there",
++  )
++  expect(wrong(known + "a.k = q\na.ks.push(q)\na.ks[0] = q")).toEqual("")
++})
+diff --git a/tests/vl/core/storage.test.vl b/tests/vl/core/storage.test.vl
+index b8a146c8aa..6122abfe28 100644
+--- a/tests/vl/core/storage.test.vl
++++ b/tests/vl/core/storage.test.vl
+@@ -571,8 +571,11 @@ it("a write is judged by the value it writes", () => {
+   const ls = layoutsOf(ts, [log])
+   expect(brokenBy(ts, ls, pet(legs), "pet", NULL) == null).toEqual(true)
+   expect(brokenBy(ts, ls, pet(legs), "pet", legs)?.place?.at).toEqual(1)
+-  // The slot forgets what it is given, so the field it names no more may be of another type.
+-  expect(brokenBy(ts, ls, pet(legs), "pet", purr)?.place?.at).toEqual(1)
++  // The slot forgets what it is given, and a value of the very type that the record holds fits.
++  expect(brokenBy(ts, ls, pet(legs), "pet", purr) == null).toEqual(true)
++  // One with more fields still doesn't: the record's own slot was never given it.
++  const more = rec(ts, ["legs", "purr", "tail"], [I32, I32, I32])
++  expect(brokenBy(ts, ls, pet(legs), "pet", more)?.place?.at).toEqual(1)
+ })
+ 
+ it("a write names the first of the values put at the first place", () => {

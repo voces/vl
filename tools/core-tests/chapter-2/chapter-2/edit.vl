@@ -1,0 +1,240 @@
+// Random edits to a program, and what it must answer after each: its output, or the lines a
+// compiler may refuse.
+import { some } from "std:array"
+import { Mod, N, copyMods, mk, none, num, text, txt } from "./ast"
+import { Err, Typed, strict, typed } from "./check"
+import { Run, runs } from "./eval"
+import { draw, extend, odds, on, one, pick } from "./gen"
+import { spoil } from "./mistake"
+
+export const KINDS = ["body", "add", "drop", "signature", "unexport", "rename", "mistake", "module", "notes", "imports", "undo"]
+export type State = { mods: Mod[], types: Typed, run: Run | null, errs: Err[] }
+
+// What the program answers, `null` when the model does not know.
+export function judge(ms: Mod[]): State | null {
+  for m in ms { text(m) }
+  strict = true
+  const t = typed(ms)
+  strict = false
+  if t.vague != "" { return null }
+  if t.errs.length > 0 { return { mods: ms, types: t, run: null, errs: t.errs } }
+  const r = runs(t)
+  return if r.vague != "" { null } else { { mods: ms, types: t, run: r, errs: [] } }
+}
+
+function blocks(b: N[], out: N[][]) {
+  out.push(b)
+  for s in b { for x in s.b { blocks(x, out) } }
+}
+function nums(a: N[], out: N[]) {
+  for e in a {
+    if e.k == "num" || e.k == "str" { out.push(e) }
+    nums(e.a, out)
+    for x in e.b { nums(x, out) }
+  }
+}
+function insert(b: N[], i: i32, s: N) {
+  const tail = b.slice(i, b.length)
+  while b.length > i { b.pop() }
+  b.push(s)
+  for x in tail { b.push(x) }
+}
+function remove(b: N[], i: i32) {
+  const tail = b.slice(i + 1, b.length)
+  while b.length > i { b.pop() }
+  for x in tail { b.push(x) }
+}
+function fns(m: Mod): N[] { return m.body.filter((s) => s.k == "fn") }
+// Renames uses of `was` in expressions, or adds an argument to its calls.
+function uses(a: N[], was: string, f: (n: N) => void) {
+  for e in a {
+    if (e.k == "id" || e.k == "call" || e.k == "meth") && e.s == was { f(e) }
+    uses(e.a, was, f)
+    for x in e.b { uses(x, was, f) }
+  }
+}
+
+let made = 0
+// Makes one edit of `kind` to `ms` in place; the module it touched, "" when it does not fit.
+// `err` is the module with an error, if one has.
+function change(ms: Mod[], kind: string, t: Typed, err: string): string {
+  const i = pick(ms.length)
+  const m = ms[i]
+  if kind == "body" {
+    const ns: N[] = []
+    const fs = fns(m)
+    if fs.length > 0 && odds(75) { nums(fs[pick(fs.length)].b[0], ns) } else { nums(m.body, ns) }
+    if ns.length == 0 { return "" }
+    const e = ns[pick(ns.length)]
+    if e.k == "num" { e.s = if e.s == "1" { "2" } else if odds(50) { "1" } else { "\{pick(90)}" } } else { e.s = one(["edited", "é", "", "a longer text"]) }
+    return m.name
+  }
+  if kind == "add" { return if extend(ms, i, t) { m.name } else { "" } }
+  if kind == "drop" {
+    const bs: N[][] = []
+    blocks(m.body, bs)
+    const b = bs[pick(bs.length)]
+    if b.length < 2 { return "" }
+    remove(b, pick(b.length))
+    return m.name
+  }
+  if kind == "signature" {
+    const fs = fns(m)
+    if fs.length == 0 { return "" }
+    const f = fs[pick(fs.length)]
+    const k = pick(4)
+    if k == 0 {
+      // One more parameter, and every call passes it.
+      if some(f.a, (d) => d.k != "none") { return "" }
+      f.ps = [...f.ps, "extra"]
+      f.pt = [...f.pt, one(["", "i32", if on("strings") { "string" } else { "i32" }])]
+      f.a = [...f.a, none()]
+      const ty = f.pt[f.pt.length - 1]
+      for o in ms {
+        for n in names(m, o, f.s) {
+          uses(o.body, n, (c) => {
+            c.a = [...c.a, if ty == "string" { txt("more") } else { num("4") }]
+            c.ps = [...c.ps, ""]
+          })
+        }
+      }
+      return m.name
+    }
+    if k == 1 {
+      f.ps = [...f.ps, "extra"]
+      f.pt = [...f.pt, "i32"]
+      f.a = [...f.a, num("3")]
+      return m.name
+    }
+    if k == 2 && f.t != "" {
+      f.t = if odds(50) { "" } else if f.t == "i32" { "i64" } else if f.t == "f32" { "f64" } else { "" }
+      return m.name
+    }
+    for p, j in f.pt {
+      if p == "i32" || p == "f32" {
+        f.pt[j] = if p == "i32" { "i64" } else { "f64" }
+        return m.name
+      }
+      if p != "" && odds(40) {
+        f.pt[j] = ""
+        return m.name
+      }
+    }
+    return ""
+  }
+  if kind == "unexport" {
+    const xs = m.body.filter((s) => s.ex)
+    if xs.length == 0 { return "" }
+    xs[pick(xs.length)].ex = false
+    return m.name
+  }
+  if kind == "rename" {
+    const xs = m.body.filter((s) => s.k == "fn" || s.k == "const" || s.k == "let")
+    if xs.length == 0 { return "" }
+    const s = xs[pick(xs.length)]
+    made = made + 1
+    const was = s.s
+    const now = "new\{made}"
+    // Every use is renamed too, or only those of this module.
+    const all = odds(65)
+    s.s = now
+    uses(m.body, was, (e) => { e.s = now })
+    if all {
+      for o in ms {
+        for p in o.imps {
+          if p.from == m.name && p.name == was {
+            if p.local == was { uses(o.body, was, (e) => { e.s = now }) }
+            if p.local == was { p.local = now }
+            p.name = now
+          }
+        }
+      }
+    }
+    return m.name
+  }
+  if kind == "module" {
+    // A module nothing else needs, often with names other modules have.
+    made = made + 1
+    const from = ms[pick(ms.length - 1)]
+    const body: N[] = if odds(60) { copyMods([{ name: "", imps: from.imps, body: from.body }])[0].body.filter((s) => s.k == "fn" || s.k == "const") } else { [mk("print", "", "", [if on("strings") { txt("new module \{made}") } else { num("\{made}") }])] }
+    const n: Mod = { name: "n\{made}", imps: from.imps.map((p) => ({ from: p.from, name: p.name, local: p.local, at: 0 })), body }
+    ms[ms.length - 1].imps.push({ from: n.name, name: "", local: "", at: 0 })
+    const main = ms[ms.length - 1]
+    ms.pop()
+    ms.push(n)
+    ms.push(main)
+    return n.name
+  }
+  if kind == "notes" && err != "" && odds(70) {
+    for x in ms {
+      if x.name == err {
+        insert(x.body, 0, if odds(50) { mk("note", "above the error", "", []) } else { mk("blank", "", "", []) })
+        return err
+      }
+    }
+  }
+  if kind == "notes" {
+    for _i in 0 to pick(3) {
+      const bs: N[][] = []
+      blocks(m.body, bs)
+      const b = bs[pick(bs.length)]
+      if odds(30) {
+        for s, j in b {
+          if s.k == "note" || s.k == "blank" {
+            remove(b, j)
+            break
+          }
+        }
+      } else { insert(b, pick(b.length + 1), if odds(60) { mk("note", one(["a note", "print(1)", "TODO", "é"]), "", []) } else { mk("blank", "", "", []) }) }
+    }
+    return m.name
+  }
+  if kind == "imports" {
+    if m.imps.length < 2 { return "" }
+    const j = pick(m.imps.length)
+    const p = m.imps[j]
+    m.imps = m.imps.filter((q) => q !== p)
+    if odds(75) { m.imps = [p, ...m.imps] }
+    return m.name
+  }
+  return ""
+}
+// What `o` calls the function `f` of `m`.
+function names(m: Mod, o: Mod, f: string): string[] {
+  if o === m { return [f] }
+  const out: string[] = []
+  for p in o.imps { if p.from == m.name && p.name == f { out.push(p.local) } }
+  return out
+}
+
+export type Edited = { state: State, kind: string, what: string }
+// The program after one more edit. `good` is the last one without an error.
+export function edit(now: State, good: State): Edited {
+  while true {
+    const broken = now.errs.length > 0
+    if broken && odds(45) { return { state: good, kind: "undo", what: "back to the last program without an error" } }
+    // Comments above an error move it, which an old record would not notice.
+    const kind = if broken && odds(25) { "notes" } else { one(KINDS) }
+    if kind == "undo" || (broken && (kind == "add" || kind == "mistake")) { continue }
+    if kind == "mistake" {
+      const x = spoil(now.mods)
+      if x == null { continue }
+      const s = judge(x.mods)
+      if s != null { return { state: s, kind, what: x.kind } }
+      continue
+    }
+    for _i in 0 until 8 {
+      const ms = copyMods(now.mods)
+      const what = change(ms, kind, now.types, if broken { now.errs[0].mod } else { "" })
+      if what == "" { continue }
+      const s = judge(ms)
+      if s != null && !(s.run != null && s.run.out.length == 0) { return { state: s, kind, what } }
+    }
+  }
+}
+export function start(mods: i32, size: i32, skip: string[]): State {
+  while true {
+    const s = judge(draw(mods, size, skip).mods)
+    if s != null && s.errs.length == 0 { return s }
+  }
+}

@@ -1,0 +1,63 @@
+import { expect, it } from "std:test"
+import { Answer, compileCore } from "../../../compiler/core/program"
+import { Text, forgetTexts, sourcesOf, use } from "../support/core_program"
+import { tokCol, tokLine } from "../../../compiler/ast"
+import { nodeStartTok } from "../../../compiler/fmt_util"
+const PS = [
+  "export type P = { x: i32 }\nexport function mk(): P { return { x: 1 } }\nexport function nu(n) { return n }\nexport function op(k: i32) { return if k > 0 { k } else { null } }\n",
+  "\n\nexport type P = { x: i32 }\nexport function mk() { return { x: 1 } }\nexport function nu(n): i64 { return n }\nexport function op(k: i32) { return k }\n",
+  "export type P = { x: i32, y: i32 }\nexport function mk(): P { return { x: 1, y: 2 } }\nexport function nu(n) { return n + 1 }\nexport function op(k: i32) { return if k > 0 { k } else { null } }\n",
+]
+const LIBS = [
+  "export function take(xs: i32[]) { return xs.length }\nexport function got(v) { return v }\n",
+  "export function take(xs) { xs.push(1)\n  return xs.length }\nexport function got(v) { const a: i32 = 5\n  return a }\n",
+  "export function got(v) { return [v][0] }\nexport function take(xs: i32[]) { let n: i32 = xs.length\n  return n }\n",
+]
+const MAINS = [
+  "const p: P = mk()\nconst xs: i32[] = [1, 2]\nconst n: i32 | null = op(3)\nprint(take(xs))\nprint(p.x)\nprint(n ?? 0)\n",
+  "function f(y) { const a: i32 = nu(4)\n  const b: i32 = got(y)\n  const e: i32[] = []\n  take(e)\n  return a + b }\nprint(f(1))\nconst q: P = mk()\nprint(q.x)\n",
+  "type R = { p: P }\nfunction g<T>(x: T) { const l: T[] = [x]\n  const c: i32 | null = op(1)\n  return l.length + (c ?? 0) }\nconst r: R = { p: mk() }\nconst go = () => { let k: i32 = nu(2)\n  k += 1\n  return k }\nprint(g(1) + go() + g(2.5))\nprint(r.p.x)\n",
+]
+function eqb(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for x, i in a { if x != b[i] { return false } }
+  return true
+}
+function show(a: Answer): string {
+  return a.findings.map((f) => { const t = nodeStartTok(f.node)
+    return "\{tokLine(t)}:\{tokCol(t)} \{f.code} \{f.text}" }).join("\n") + "\nW " + a.wrong.map((w) => w.text).join("|")
+}
+function texts(p: i32, l: i32, m: i32): Text[] {
+  return [
+    { key: "p", src: PS[p], uses: [] },
+    { key: "l", src: LIBS[l], uses: [] },
+    { key: "m", src: MAINS[m], uses: [{ local: "P", key: "p", name: "P" }, { local: "mk", key: "p", name: "mk" }, { local: "nu", key: "p", name: "nu" }, { local: "op", key: "p", name: "op" }, { local: "take", key: "l", name: "take" }, { local: "got", key: "l", name: "got" }] },
+  ]
+}
+it("reuses", () => {
+  const all: i32[][] = []
+  for p in 0 until PS.length { for l in 0 until LIBS.length { for m in 0 until MAINS.length { all.push([p, l, m]) } } }
+  let log = ""
+  let n = 0
+  let bad = 0
+  let refused = 0
+  for a in all { for b in all {
+    forgetTexts()
+    const one = compileCore(sourcesOf(texts(a[0], a[1], a[2])), null, true)
+    const s1 = show(one)
+    const two = compileCore(sourcesOf(texts(b[0], b[1], b[2])), one.saved, true)
+    const s2 = show(two)
+    const three = compileCore(sourcesOf(texts(a[0], a[1], a[2])), two.saved, true)
+    const s3 = show(three)
+    forgetTexts()
+    const f = compileCore(sourcesOf(texts(b[0], b[1], b[2])), null, true)
+    n += 1
+    if f.wrong.length > 0 { refused += 1 }
+    if n <= all.length { log += "\n# \{b[0]}\{b[1]}\{b[2]} \{show(f).replaceAll("\n", " / ")}" }
+    if s2 != show(f) || !eqb(two.bytes, f.bytes) || s3 != s1 || !eqb(three.bytes, one.bytes) {
+      bad += 1
+      if bad < 8 { log += "\nDIFF \{a[0]}\{a[1]}\{a[2]} > \{b[0]}\{b[1]}\{b[2]}" }
+    }
+  } }
+  expect("ran \{n}, refused \{refused}, differ \{bad}" + log).toEqual("")
+})

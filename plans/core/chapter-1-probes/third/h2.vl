@@ -1,0 +1,88 @@
+import { newTypes, Types, NULL, I32, STR, F64, BOOL, NEVER, typeAt } from "../compiler/core/table"
+import { listOf, mapOf, funcOf, knownFunc, heldAt, intLit, recordOf } from "../compiler/core/types"
+import { showType, structure, unionOf, membersOf, typeKey } from "../compiler/core/shapes"
+import { deliver } from "../compiler/core/deliver"
+import { tests } from "../compiler/core/fits"
+import { split, fieldOf, elementOf, twinsIn, join } from "../compiler/core/joins"
+import { rec } from "./lib"
+function g(ts: Types, y: i32, m: i32): string {
+  const d = deliver(ts, y, m, false)
+  return "\{showType(ts, y)} -> \{showType(ts, m)}: \{d.how} \{d.why}\{if d.guarded { " guarded" } else { "" }}\{if d.checked { " checked" } else { "" }} at \{showType(ts, d.at)}"
+}
+function main() {
+  const ts = newTypes()
+  const N = unionOf(ts, [I32, NULL])
+  const lit = unionOf(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const list = (t: i32) => listOf(ts, t, false)
+  const ro = (t: i32) => listOf(ts, t, true)
+  const map = (t: i32) => mapOf(ts, STR, t, false)
+  const K = rec(ts, ["b"], [I32])
+  const X = rec(ts, ["a", "b"], [N, I32])
+  const AB = rec(ts, ["a", "b"], [I32, I32])
+  const U = unionOf(ts, [K, X])
+  print("-- one level down")
+  print(g(ts, list(AB), list(U)))
+  print(g(ts, list(AB), ro(U)))
+  print(g(ts, map(AB), mapOf(ts, STR, U, true)))
+  print(g(ts, rec(ts, ["f"], [AB]), rec(ts, ["f"], [U])))
+  print(g(ts, rec(ts, ["f"], [list(AB)]), rec(ts, ["f"], [ro(U)])))
+  print(g(ts, funcOf(ts, [], [], AB), funcOf(ts, [], [], U)))
+  print(g(ts, funcOf(ts, [U], [false], I32), funcOf(ts, [AB], [false], I32)))
+  print(g(ts, list(AB), list(K)))
+  print("-- hidden in a list of K, then into a union")
+  const LK = heldAt(ts, list(K))
+  print(g(ts, list(K), ro(U)))
+  const e = elementOf(ts, deliver(ts, list(K), ro(U), false).at)
+  const s = split(ts, e, X)
+  print("elem \{showType(ts, e)} is X: \{showType(ts, s.yes)} legal \{s.legal}; \{g(ts, s.yes, X)}")
+  const e2 = heldAt(ts, U)
+  const s2 = split(ts, e2, X)
+  print("slot elem is X: \{g(ts, s2.yes, X)}")
+  print("-- the element test, whole list")
+  const l = split(ts, deliver(ts, list(K), ro(U), false).at, ro(X))
+  print("ro(U) of K[] is ro(X): \{showType(ts, l.yes)}; \{g(ts, l.yes, ro(X))}")
+  const l3 = split(ts, unionOf(ts, [ro(K), ro(X)]), ro(X))
+  print("ro K | ro X is ro X: \{showType(ts, l3.yes)}; \{g(ts, l3.yes, ro(X))}")
+  const l4 = split(ts, heldAt(ts, unionOf(ts, [ro(K), ro(X)])), ro(X))
+  print("held ro K | ro X is ro X: \{showType(ts, l4.yes)}; \{g(ts, l4.yes, ro(X))}; elem \{showType(ts, elementOf(ts, l4.yes))}")
+  const l5 = split(ts, heldAt(ts, unionOf(ts, [list(K), list(X)])), list(X))
+  print("held K[] | X[] is X[]: \{showType(ts, l5.yes)}; \{g(ts, l5.yes, list(X))} no \{showType(ts, l5.no)}")
+  print("-- field holding record union")
+  const F1 = rec(ts, ["f"], [K])
+  const F2 = rec(ts, ["f"], [X])
+  const s6 = split(ts, heldAt(ts, unionOf(ts, [F1, F2])), F2)
+  print("held {f:K}|{f:X} is {f:X}: \{showType(ts, s6.yes)}; \{g(ts, s6.yes, F2)}; f: \{g(ts, fieldOf(ts, s6.yes, "f"), X)}")
+  const s7 = split(ts, unionOf(ts, [F1, F2]), F2)
+  print("own {f:K}|{f:X} is {f:X}: \{showType(ts, s7.yes)}; \{g(ts, s7.yes, F2)}; f: \{g(ts, fieldOf(ts, s7.yes, "f"), X)}")
+  const s8 = split(ts, rec(ts, ["f"], [K]), F2)
+  print("own {f:K} is {f:X} undeclared: \{showType(ts, s8.yes)}; \{g(ts, s8.yes, F2)}; f: \{g(ts, fieldOf(ts, s8.yes, "f"), X)}")
+  const s9 = split(ts, rec(ts, ["f"], [U]), F2)
+  print("own {f:U} is {f:X}: \{g(ts, s9.yes, F2)}; f: \{g(ts, fieldOf(ts, s9.yes, "f"), X)}; .f.a \{showType(ts, fieldOf(ts, fieldOf(ts, s9.yes, "f"), "a"))}")
+  const s10 = split(ts, list(U), list(X))
+  print("own U[] is X[]: elem \{g(ts, elementOf(ts, s10.yes), X)}")
+  const s11 = split(ts, map(U), map(X))
+  print("own map U is map X: elem \{g(ts, elementOf(ts, s11.yes), X)}")
+  const s12 = split(ts, map(K), map(X))
+  print("own map K is map X: elem \{g(ts, elementOf(ts, s12.yes), X)}")
+  print("own map K is map \{showType(ts, rec(ts, ["a"], [N]))}: elem \{g(ts, elementOf(ts, split(ts, map(K), map(rec(ts, ["a"], [N]))).yes), rec(ts, ["a"], [N]))}")
+  print("-- union member of undeclared tested shape")
+  const Pa = rec(ts, ["a"], [N])
+  for t in [K, X, U, AB] {
+    const y = split(ts, heldAt(ts, t), Pa)
+    print("held \{showType(ts, t)} is Pa legal \{y.legal}: \{if y.yes == NEVER { "never" } else { g(ts, y.yes, Pa) }}")
+  }
+  print("-- twins in joins, map key order")
+  print("-- join of views")
+  const j = join(ts, [s2.yes, K])
+  print("join (U is X) with K: \{showType(ts, j)}  \{typeKey(ts, j)}; \{g(ts, s2.yes, j)}")
+  const vv = deliver(ts, AB, U, false).at
+  const j2 = join(ts, [vv, X])
+  print("join AB-in-U with X: \{showType(ts, j2)}; \{g(ts, vv, j2)}; \{g(ts, j2, X)}")
+  print("-- knownFits")
+  const f = knownFunc(ts, "m#f", [])
+  const ft = funcOf(ts, [I32], [false], I32)
+  print("before \{tests(ts, f, ft)} \{deliver(ts, f, ft, false).how}")
+  ts.knownFits = (_a, _b) => true
+  print("after \{tests(ts, f, ft)} \{deliver(ts, f, ft, false).how}")
+}
+main()

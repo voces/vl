@@ -1,0 +1,5649 @@
+diff --git a/compiler/core/annotations.vl b/compiler/core/annotations.vl
+index 73b56fb4..a4a512ee 100644
+--- a/compiler/core/annotations.vl
++++ b/compiler/core/annotations.vl
+@@ -4,7 +4,7 @@
+ // may ask for a shape that reaches it, and a step that has to see what an unread name stands for
+ // waits in `later` until the outermost declaration is read.
+ 
+-import { every, includes, indexOf, mapIndexed, some, sort } from "std:array"
++import { every, includes, indexOf, mapIndexed, some } from "std:array"
+ import { lastIndexOf, startsWith } from "std:str"
+ import {
+   FieldDef,
+@@ -62,6 +62,7 @@ import {
+   intText,
+   isContainer,
+   node,
++  orderBy,
+   setBody,
+   typeAt,
+ } from "./table"
+@@ -130,6 +131,13 @@ export function typeOfAnnotation(ts: Types, node: i32, scope: Scope): i32 {
+   return t
+ }
+ 
++// The same for a function's result, which may be `void` or `never`.
++export function typeOfResult(ts: Types, node: i32, scope: Scope): i32 {
++  const t = read(ts, annTsOf(node), scope)
++  settleLater(ts, scope)
++  return t
++}
++
+ // The type `decl` declares, at `args`, and what is wrong with it, at its own places. The module
+ // that has a declaration asks this of it. A place that names it reports only what its type
+ // arguments make wrong, so no module's problems depend on what another has read.
+@@ -632,8 +640,8 @@ function hasWidth(ts: Types, t: i32): boolean {
+   const h = headOf(ts, t)
+   if h == UNASKED { return true }
+   const n = typeAt(ts, h)
+-  if n.sort == "new" { return hasWidth(ts, bodyOf(ts, h)) }
+-  return n.sort == "record" && n.name != ""
++  if n.form == "new" { return hasWidth(ts, bodyOf(ts, h)) }
++  return n.form == "record" && n.name != ""
+     || h >= I32 && h <= F64
+     || h >= U8 && h <= I16
+ }
+@@ -642,8 +650,8 @@ function hasWidth(ts: Types, t: i32): boolean {
+ function standsFor(ts: Types, t: i32, self: i32): boolean {
+   if t == self { return true }
+   const n = typeAt(ts, t)
+-  if n.sort == "union" { return n.kids.some((m) => standsFor(ts, m, self)) }
+-  if n.sort != "alias" && n.sort != "new" { return false }
++  if n.form == "union" { return n.kids.some((m) => standsFor(ts, m, self)) }
++  if n.form != "alias" && n.form != "new" { return false }
+   const b = bodyOf(ts, t)
+   return b >= 0 && standsFor(ts, b, self)
+ }
+@@ -661,8 +669,9 @@ function endless(decl: Decl, scope: Scope): boolean {
+   for _p, i in decl.params {
+     const seen: {[string]: boolean} = Map()
+     const work: Step[] = [{ decl, param: i, grew: false }]
+-    while work.length > 0 && !found {
+-      const s = work.pop()!
++    while !found {
++      const s = work.pop()
++      if s == null { break }
+       const key = s.decl.key
+         + " "
+         + intText(s.param)
+@@ -720,7 +729,7 @@ function mentions(at: i32, name: string): boolean {
+ // What `t` stands for with its names opened, or -1 where one is not read yet.
+ function headOf(ts: Types, t: i32): i32 {
+   let h = t
+-  while h >= 0 && typeAt(ts, h).sort == "alias" { h = bodyOf(ts, h) }
++  while h >= 0 && typeAt(ts, h).form == "alias" { h = bodyOf(ts, h) }
+   return h
+ }
+ 
+@@ -730,7 +739,7 @@ function headsOf(ts: Types, t: i32): i32[] | null {
+   const h = headOf(ts, t)
+   if h < 0 { return null }
+   const n = typeAt(ts, h)
+-  if n.sort != "union" { return [t] }
++  if n.form != "union" { return [t] }
+   const out: i32[] = []
+   for m in n.kids {
+     const ms = headsOf(ts, m)
+@@ -770,8 +779,8 @@ function readonlyOf(ts: Types, t: i32, at: i32, scope: Scope): i32 {
+     const h = headOf(ts, t)
+     if h == UNASKED { return h }
+     const n = typeAt(ts, h)
+-    if isContainer(n) { return node(ts, n.sort, "", [], [true], n.kids) }
+-    if n.sort == "record" {
++    if isContainer(n) { return node(ts, n.form, "", [], [true], n.kids) }
++    if n.form == "record" {
+       return node(
+         ts,
+         "record",
+@@ -825,7 +834,7 @@ function intersection(ts: Types, at: i32, scope: Scope): i32 {
+     )
+   }
+   if all == NEVER { return problem(scope, at, NO_VALUE) }
+-  if bodyOf(ts, all) < 0 && typeAt(ts, all).sort == "alias" {
++  if bodyOf(ts, all) < 0 && typeAt(ts, all).form == "alias" {
+     scope.reading.checks.push(() => {
+       if shapeOf(ts, all) == NEVER { problem(scope, at, NO_VALUE) }
+     })
+@@ -846,7 +855,7 @@ function meet(
+   const ops: i32[] = []
+   for t in types { operandsOf(ts, t, ops) }
+   if ops.length == 1 { return ops[0] }
+-  ops.sort((a, b) => a < b)
++  ops.orderBy((a, b) => a < b)
+   return whenRead(ts, "&", ops, at, scope, (in_) => {
+     const self = aliasOf(ts, "&", ops)
+     if open.includes(self) { return self }
+@@ -875,7 +884,7 @@ function meet(
+ 
+ function operandsOf(ts: Types, t: i32, out: i32[]) {
+   const n = typeAt(ts, t)
+-  if n.sort == "alias" && n.name == "&" {
++  if n.form == "alias" && n.name == "&" {
+     for k in n.kids { operandsOf(ts, k, out) }
+   } else if !out.includes(t) {
+     out.push(t)
+@@ -899,7 +908,7 @@ function meetOne(
+   open: i32[],
+ ): i32 {
+   const records = ms.map((m) => typeAt(ts, headOf(ts, m)))
+-  if !records.every((n) => n.sort == "record" && n.name == "") {
++  if !records.every((n) => n.form == "record" && n.name == "") {
+     let met = ms[0]
+     for m in ms { met = meetTwo(ts, met, m, at, scope) }
+     return met
+@@ -938,13 +947,13 @@ function meetTwo(ts: Types, a: i32, b: i32, at: i32, scope: Scope): i32 {
+   if ha == UNASKED || ha == NEVER { return ha }
+   const x = typeAt(ts, ha)
+   const y = typeAt(ts, hb)
+-  if isLiteral(x.sort) {
++  if isLiteral(x.form) {
+     return if literalBase(ts, ha) == hb { a } else { NEVER }
+   }
+-  if isLiteral(y.sort) {
++  if isLiteral(y.form) {
+     return if literalBase(ts, hb) == ha { b } else { NEVER }
+   }
+-  if x.sort != y.sort { return NEVER }
++  if x.form != y.form { return NEVER }
+   if isContainer(x) {
+     for c, i in x.kids {
+       const d = y.kids[i]
+@@ -972,7 +981,7 @@ function isRead(ts: Types, t: i32, seen: i32[]): boolean {
+   if seen.includes(t) { return true }
+   seen.push(t)
+   const n = typeAt(ts, t)
+-  if n.sort == "alias" || n.sort == "new" {
++  if n.form == "alias" || n.form == "new" {
+     const b = bodyOf(ts, t)
+     if b < 0 || !isRead(ts, b, seen) { return false }
+   }
+diff --git a/compiler/core/calls.vl b/compiler/core/calls.vl
+new file mode 100644
+index 00000000..ef00f83e
+--- /dev/null
++++ b/compiler/core/calls.vl
+@@ -0,0 +1,249 @@
++// Calls: which function, at which types, and what the call gives.
++
++import {
++  BinExpr,
++  Call,
++  Ident,
++  NumLit,
++  Paren,
++  Unary,
++  callHasTyArgs,
++  nodeAt,
++} from "../ast"
++import { Opnd, ovOf } from "../ir"
++import { Callee, call, let_, stmt } from "./code"
++import { constAt } from "./consts"
++import { deliver } from "./deliver"
++import { Instance, SETTLED, instanceOf, tokOf } from "./record"
++import { shapeOf } from "./shapes"
++import { settle } from "./solve"
++import { BOOL, F32, F64, I32, I64, NEVER, VOID } from "./table"
++import { answerOf } from "./tops"
++import {
++  Value,
++  Walk,
++  asked,
++  bindingOf,
++  deliverTo,
++  fault,
++  held,
++  isNum,
++  noValue,
++  nothing,
++  numberAt,
++  operand,
++  plain,
++  unbuilt,
++} from "./values"
++
++export function callOf(w: Walk, n: Call, node: i32): Value {
++  const f = nodeAt(n.callFn)
++  if !(f is Ident) { return unbuilt(w, node, "a method or a call of a value") }
++  const name = f.identName
++  if bindingOf(w, name) != null { return unbuilt(w, node, "a call of a value") }
++  const a = answerOf(w, w.m, name)
++  if a.kind == "absent" {
++    if name == "print" { return print(w, n, node) }
++    fault(w, "undeclared", n.callFn, [], name)
++    return noValue()
++  }
++  if a.kind != "function" { return unbuilt(w, node, "a call of a value") }
++  if n.callArgNames.some((a) => a != "") {
++    return unbuilt(w, node, "a named argument")
++  }
++  if callHasTyArgs(node) { return unbuilt(w, node, "a type argument") }
++  const s = a.sig
++  if s == null { return noValue() }
++  if n.callArgs.length != s.params.length {
++    fault(w, "arity", node, [s.params.length, n.callArgs.length], name)
++    return noValue()
++  }
++  const vs: Value[] = []
++  const marks: i32[] = []
++  for arg, i in n.callArgs {
++    vs.push(w.run.expr(w, arg, s.params[i]))
++    marks.push(w.b.at.length)
++  }
++  let unknown = false
++  for v, i in vs {
++    if v.ty == VOID { fault(w, "novalue", n.callArgs[i], [], "") }
++    if s.params[i] < 0 && (v.ty == VOID || v.ty == NEVER) { unknown = true }
++  }
++  if unknown { return noValue() }
++  // Code that nothing reaches asks for no instance.
++  if !w.live {
++    return if s.result < 0 { noValue() } else { nothing(w, s.result) }
++  }
++  const small = s.result < 0 && w.i.narrow.has(node)
++  const ask = (types: i32[]) => instanceOf(w.ts, w.run.all, w.m, name, a.node, types, s.result, small)
++  const i = chosen(w, ask, s.params, n.callArgs, vs, node)
++  const args = argumentsAt(w, n.callArgs, s.params, i.params, vs, marks)
++  w.b.tok = tokOf(node)
++  if i.open { settle(w.run.solve, i, w.i, w.run.walk) }
++  const r = call(
++    w.b,
++    { key: i.key, host: false, params: i.params, result: i.result },
++    args,
++  )
++  if i.result == VOID || i.result == NEVER {
++    stmt(w.b, { efRhs: r })
++    if i.result == NEVER {
++      // One that gives nothing yet, in a ring of calls, may still come back.
++      if i.at == SETTLED { w.live = false }
++      stmt(w.b, { tpWhy: 0 })
++    }
++    return plain(i.result, ovOf(-1))
++  }
++  const v = plain(i.result, let_(w.b, i.result, r))
++  if i.wide { v.wide = node }
++  for p, k in i.params {
++    if p == I64 && s.params[k] < 0 && vs[k].ty == I32 { v.wide = node }
++  }
++  return v
++}
++
++// The instance that a call at `vs` runs. A parameter with no written type takes its argument's,
++// except that the body has a say in a number written in the call (T9.5, T9.5a).
++function chosen(
++  w: Walk,
++  ask: (types: i32[]) => Instance,
++  params: i32[],
++  nodes: i32[],
++  vs: Value[],
++  node: i32,
++): Instance {
++  const types: i32[] = []
++  const told: boolean[] = []
++  for p, k in params {
++    types.push(if p < 0 { vs[k].ty } else { p })
++    told.push(p < 0 && vs[k].tree != null && isWritten(nodes[k]))
++  }
++  const own = ask(types)
++  if !told.some((t) => t) { return own }
++  settle(w.run.solve, own, w.i, w.run.walk)
++  const wide: i32[] = []
++  for t, k in told {
++    const u = own.uses[k]
++    const tree = vs[k].tree
++    if !t || tree == null { continue }
++    if u.first >= 0
++      && deliver(w.ts, types[k], u.first, false).how == "refused"
++      && constAt(tree, u.first).why == "none" {
++      types[k] = u.first
++    } else if u.wide && types[k] == I32 && !w.i.narrow.has(nodes[k]) {
++      wide.push(k)
++    }
++  }
++  if wide.length == 0 || w.i.narrow.has(node) { return ask(types) }
++  // As many of them as the body takes at an `i64`. One that it does not take stays an `i32`.
++  const all = types.slice(0, types.length)
++  for k in wide { all[k] = I64 }
++  const most = ask(all)
++  if isRight(w, most) { return most }
++  for k in wide {
++    types[k] = I64
++    if wide.length == 1 || !isRight(w, ask(types)) {
++      types[k] = I32
++      w.i.narrow[nodes[k]] = true
++    }
++  }
++  return ask(types)
++}
++
++// Whether nothing is wrong in `i` and in what it calls.
++function isRight(w: Walk, i: Instance): boolean {
++  const reached = [i]
++  const seen: {[string]: boolean} = Map()
++  seen[i.key] = true
++  let right = true
++  let k = 0
++  while right && k < reached.length {
++    const x = reached[k]
++    settle(w.run.solve, x, w.i, w.run.walk)
++    k += 1
++    if x.proof == "right" { continue }
++    if x.proof == "wrong" || x.faults.length > 0 {
++      right = false
++      break
++    }
++    for c in x.code.calls {
++      const at = w.run.all.byKey[c.key]
++      if at == null || seen.has(c.key) { continue }
++      seen[c.key] = true
++      reached.push(w.run.all.list[at])
++    }
++  }
++  if right {
++    if reached.every((x) => x.at == SETTLED) {
++      for x in reached { x.proof = "right" }
++    }
++  } else if i.at == SETTLED && reached[k - 1].at == SETTLED {
++    i.proof = "wrong"
++  }
++  return right
++}
++
++// Whether `node` is a number written out, with operators over such numbers.
++function isWritten(node: i32): boolean {
++  const n = nodeAt(node)
++  return match n {
++    NumLit => true
++    Paren => isWritten(n.parInner)
++    Unary => isWritten(n.unArg)
++    BinExpr => isWritten(n.binLeft) && isWritten(n.binRight)
++    _ => false
++  }
++}
++
++// The arguments in order at `types`, each as it was when it was computed.
++function argumentsAt(
++  w: Walk,
++  nodes: i32[],
++  params: i32[],
++  types: i32[],
++  vs: Value[],
++  marks: i32[],
++): Opnd[] {
++  const out: Opnd[] = nodes.map((_n): Opnd => ovOf(-1))
++  // From the last back, so that no earlier mark moves.
++  let i = nodes.length - 1
++  while i >= 0 {
++    const v = held(w, vs[i], marks[i])
++    if params[i] >= 0 {
++      asked(w, vs[i], types[i])
++      out[i] = deliverTo(w, v, types[i], nodes[i])
++    } else {
++      out[i] = if isNum(types[i]) { numberAt(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
++    }
++    i -= 1
++  }
++  return out
++}
++
++function print(w: Walk, n: Call, node: i32): Value {
++  if n.callArgs.length != 1 {
++    fault(w, "arity", node, [1, n.callArgs.length], "print")
++    return noValue()
++  }
++  const v = w.run.expr(w, n.callArgs[0], -1)
++  const t = shapeOf(w.ts, v.ty)
++  if t == NEVER { return noValue() }
++  if t == VOID {
++    fault(w, "novalue", n.callArgs[0], [], "")
++    return noValue()
++  }
++  const o = operand(w, v, n.callArgs[0])
++  const host = match t {
++    BOOL => "__print_bool__"
++    I32 => "__print_i32__"
++    I64 => "__print_i64__"
++    F32 => "__print_f32__"
++    F64 => "__print_f64__"
++    _ => ""
++  }
++  if host == "" { return unbuilt(w, node, "a print of this type") }
++  w.b.tok = tokOf(node)
++  const f: Callee = { key: host, host: true, params: [t], result: VOID }
++  stmt(w.b, { efRhs: call(w.b, f, [o]) })
++  return plain(VOID, ovOf(-1))
++}
+diff --git a/compiler/core/code.vl b/compiler/core/code.vl
+new file mode 100644
+index 00000000..cebb2a94
+--- /dev/null
++++ b/compiler/core/code.vl
+@@ -0,0 +1,214 @@
++// The code of one function as the walk leaves it: the IR's own statements, with a core type where
++// the IR has a rep and a content name where it has a function's number. Nothing in it depends on
++// another module's storage or on how many functions the program has; unit.vl fills both in.
++
++import {
++  IrNode,
++  OVar,
++  Opnd,
++  RCall,
++  Rhs,
++  SAssign,
++  SIf,
++  SLet,
++  VarKind,
++} from "../ir"
++import { oiOf, ovOf, sIf } from "../ir"
++import { BOOL } from "./table"
++
++export type CodeVar = { ty: i32, kind: VarKind, slot: i32 }
++
++// `calls` are the functions called: an `RCall`'s callee is an index into it. `ats` gives each
++// statement the token it comes from.
++export type Code = {
++  nodes: IrNode[],
++  ats: i32[],
++  vars: CodeVar[],
++  slots: i32,
++  params: i32,
++  result: i32,
++  body: i32[],
++  calls: Callee[],
++}
++
++// A function as a call names it: `key` is an instance's name, or a host function's with `host`.
++export type Callee = {
++  key: string,
++  host: boolean,
++  params: i32[],
++  result: i32,
++}
++
++export function newCode(result: i32): Code {
++  return {
++    nodes: [],
++    ats: [],
++    vars: [],
++    slots: 0,
++    params: 0,
++    result,
++    body: [],
++    calls: [],
++  }
++}
++
++// A builder: statements go to the end of `at`, and come from token `tok`.
++export type Builder = {
++  code: Code,
++  at: i32[],
++  tok: i32,
++  labels: i32,
++  calls: {[string]: i32},
++}
++
++export function newBuilder(result: i32): Builder {
++  const code = newCode(result)
++  return { code, at: code.body, tok: -1, labels: 0, calls: Map() }
++}
++
++export function stmt(b: Builder, n: IrNode): i32 {
++  b.code.nodes.push(n)
++  b.code.ats.push(b.tok)
++  const id = b.code.nodes.length - 1
++  b.at.push(id)
++  return id
++}
++
++// Starts a body of its own; the result is the one it is in, for `closeBody`.
++export function openBody(b: Builder): i32[] {
++  const outer = b.at
++  b.at = []
++  return outer
++}
++
++export function closeBody(b: Builder, outer: i32[]): i32[] {
++  const body = b.at
++  b.at = outer
++  return body
++}
++
++export function newLabel(b: Builder): i32 {
++  b.labels += 1
++  return b.labels - 1
++}
++
++function newVar(b: Builder, ty: i32, kind: VarKind, slot: i32): i32 {
++  b.code.vars.push({ ty, kind, slot })
++  return b.code.vars.length - 1
++}
++
++export function param(b: Builder, ty: i32): i32 {
++  b.code.params += 1
++  return slotted(b, ty, "param")
++}
++
++export function local(b: Builder, ty: i32): i32 {
++  return slotted(b, ty, "local")
++}
++
++function slotted(b: Builder, ty: i32, kind: VarKind): i32 {
++  b.code.slots += 1
++  return newVar(b, ty, kind, b.code.slots - 1)
++}
++
++// The variable that the arms of an `if` leave its value in.
++export function joinVar(b: Builder, ty: i32): i32 {
++  return newVar(b, ty, "local", -1)
++}
++
++export function let_(b: Builder, ty: i32, r: Rhs): Opnd {
++  const t = newVar(b, ty, "temp", -1)
++  stmt(b, { lDst: t, lRhs: r })
++  return ovOf(t)
++}
++
++// Copies `o` into a variable at place `k` of the body, before the statements there.
++export function stageAt(b: Builder, ty: i32, o: Opnd, k: i32): Opnd {
++  const t = joinVar(b, ty)
++  b.code.nodes.push({ asDst: t, asSrc: o })
++  b.code.ats.push(b.tok)
++  const id = b.code.nodes.length - 1
++  b.at.push(id)
++  let i = b.at.length - 1
++  while i > k {
++    b.at[i] = b.at[i - 1]
++    i -= 1
++  }
++  b.at[k] = id
++  return ovOf(t)
++}
++
++export function assign(b: Builder, v: i32, o: Opnd) {
++  stmt(b, { asDst: v, asSrc: o })
++}
++
++// Returns `o`. Where the `if` just written chose it and an arm ends in a call, each arm returns its
++// own value, so that the call is the last thing the function does.
++export function giveValue(b: Builder, o: Opnd) {
++  const id = if b.at.length == 0 { -1 } else { b.at[b.at.length - 1] }
++  if o is OVar && id >= 0 {
++    const n = b.code.nodes[id]
++    if n is SIf
++      && n.siOut == o.ov
++      && (endsInCall(b, n.siThen, o.ov) || endsInCall(b, n.siElse, o.ov)) {
++      b.code.nodes[id] = sIf(
++        n.siCond,
++        returning(b, n.siThen, o.ov),
++        returning(b, n.siElse, o.ov),
++        -1,
++        n.siElseKw,
++      )
++      return
++    }
++  }
++  stmt(b, { rtHas: true, rtV: o })
++}
++
++// What `body` leaves in variable `out` as its last act, or null.
++function leftIn(b: Builder, body: i32[], out: i32): Opnd | null {
++  if body.length == 0 { return null }
++  const n = b.code.nodes[body[body.length - 1]]
++  return if n is SAssign && n.asDst == out { n.asSrc } else { null }
++}
++
++function endsInCall(b: Builder, body: i32[], out: i32): boolean {
++  const o = leftIn(b, body, out)
++  if o == null || !(o is OVar) || body.length < 2 { return false }
++  const n = b.code.nodes[body[body.length - 2]]
++  if n is SLet { return n.lDst == o.ov && n.lRhs is RCall }
++  return n is SIf
++    && n.siOut == o.ov
++    && (endsInCall(b, n.siThen, o.ov) || endsInCall(b, n.siElse, o.ov))
++}
++
++function returning(b: Builder, body: i32[], out: i32): i32[] {
++  const o = leftIn(b, body, out)
++  if o == null { return body }
++  const outer = openBody(b)
++  b.at = body.slice(0, body.length - 1)
++  giveValue(b, o)
++  return closeBody(b, outer)
++}
++
++export function branch(b: Builder, label: i32) {
++  stmt(b, { brLabel: label, brHas: false, brVal: imm(BOOL, 0) })
++}
++
++export function imm(ty: i32, bits: i64): Opnd { return oiOf(ty, bits) }
++
++export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
++  const k = b.calls[f.key] ?? b.code.calls.length
++  if k == b.code.calls.length {
++    b.code.calls.push(f)
++    b.calls[f.key] = k
++  }
++  return {
++    caCallee: k,
++    caArgs: args,
++    caNever: false,
++    caEnv: false,
++    caCaps: [],
++    caWb: [],
++    caVia: null,
++  }
++}
+diff --git a/compiler/core/consts.vl b/compiler/core/consts.vl
+new file mode 100644
+index 00000000..cf3bef00
+--- /dev/null
++++ b/compiler/core/consts.vl
+@@ -0,0 +1,472 @@
++// Trees of number literals. A constant has no type of its own: it is computed where it is used, at
++// the type its use asks for. So is a choice between constants, and a constant shifted by a count
++// that is not known.
++
++import {
++  Cex,
++  cexAdd,
++  cexAtF32,
++  cexBitwise,
++  cexDiv,
++  cexFitsSigned,
++  cexIntExactAt,
++  cexLexeme,
++  cexMul,
++  cexNeg,
++  cexNot,
++  cexOfLexeme,
++  cexOk,
++  cexPatFits,
++  cexRem,
++  cexShift,
++  cexShrUCarrier,
++  cexWrapSigned,
++} from "../const_exact"
++import {
++  f32Bytes,
++  f32LitOverflows,
++  f64Bytes,
++  f64LitOverflows,
++} from "../emit_bignum"
++import { Opnd, ovOf } from "../ir"
++import { mapIndexed, some } from "std:array"
++import { F32, F64, I32, I64 } from "./table"
++
++// A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
++// is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
++// needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more.
++//
++// `op` "pick" is `kids[0]` where boolean `at` is true, else `kids[1]`, and is in no other tree.
++// "float" is a whole tree as the float it equals, and "count" a shift's count, `at` of type `atTy`.
++// `ways` counts the constants a tree chooses from, and `open` says that it holds a count.
++export type Tree = {
++  op: string,
++  text: string,
++  kids: Tree[],
++  float: boolean,
++  bits: boolean,
++  wide: boolean,
++  long: boolean,
++  at: Opnd,
++  atTy: i32,
++  ways: i32,
++  open: boolean,
++  kept: Kept | null,
++}
++
++// What a named tree was worked out to, since many trees may read it: its values by how they are
++// read, and what is wrong with its parts.
++type Kept = {
++  values: {[i32]: Cex},
++  bad: {[i32]: ConstAt},
++  inexact: {[i32]: string},
++}
++
++const NOTHING_AT: Opnd = ovOf(-1)
++
++export function literalTree(text: string): Tree {
++  const v = cexOfLexeme(text)
++  const wide = !v.cxFloat
++    && !(if v.cxPat { cexPatFits(v, 32) } else { cexFitsSigned(v, 32) })
++  // A float too large or small to hold exactly is no exact value, and is spelled with `.` or `e`.
++  const float = v.cxFloat || !cexOk(v)
++  return {
++    op: "",
++    text,
++    kids: [],
++    float,
++    bits: v.cxPat,
++    wide,
++    long: false,
++    at: NOTHING_AT,
++    atTy: -1,
++    ways: 1,
++    open: false,
++    kept: null,
++  }
++}
++
++export function pickTree(cond: Opnd, a: Tree, b: Tree): Tree {
++  // One way that is a float makes the other one, whole as it is, the float it equals. The width and
++  // the reading of radix literals are the whole choice's.
++  const bits = a.bits || b.bits
++  const wide = a.wide || b.wide
++  const x = readAs(if b.float { floated(a) } else { a }, bits, wide)
++  const y = readAs(if a.float { floated(b) } else { b }, bits, wide)
++  return {
++    op: "pick",
++    text: "",
++    kids: [x, y],
++    float: x.float,
++    bits,
++    wide,
++    long: x.long || y.long,
++    at: cond,
++    atTy: -1,
++    ways: x.ways + y.ways,
++    open: x.open || y.open,
++    kept: null,
++  }
++}
++
++// `t` as one way of a choice that holds a radix literal (`bits`) or needs 64 bits (`wide`).
++function readAs(t: Tree, bits: boolean, wide: boolean): Tree {
++  if !bits || t.bits && t.wide == wide { return t }
++  const r = withParts(
++    t,
++    t.at,
++    if t.op == "pick" { t.kids.map((k) => readAs(k, bits, wide)) } else { t.kids },
++  )
++  r.bits = bits
++  r.wide = wide
++  return r
++}
++
++function floated(t: Tree): Tree {
++  return if t.float { t } else { opTree("float", [t]) }
++}
++
++export function countTree(count: Opnd, ty: i32): Tree {
++  return {
++    op: "count",
++    text: "",
++    kids: [],
++    float: false,
++    bits: false,
++    wide: false,
++    long: false,
++    at: count,
++    atTy: ty,
++    ways: 1,
++    open: true,
++    kept: null,
++  }
++}
++
++// `t` with other parts and another operand of the same types.
++export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
++  return {
++    op: t.op,
++    text: t.text,
++    kids,
++    float: t.float,
++    bits: t.bits,
++    wide: t.wide,
++    long: t.long,
++    at,
++    atTy: t.atTy,
++    ways: t.ways,
++    open: t.open,
++    kept: null,
++  }
++}
++
++// An operator over a choice is the choice between the operator's values.
++export function opTree(op: string, kids: Tree[]): Tree {
++  for k, i in kids {
++    if k.op != "pick" { continue }
++    const a = opTree(
++      op,
++      kids.mapIndexed((x, j) => if j == i { k.kids[0] } else { x }),
++    )
++    const b = opTree(
++      op,
++      kids.mapIndexed((x, j) => if j == i { k.kids[1] } else { x }),
++    )
++    return pickTree(k.at, a, b)
++  }
++  const shift = isShiftOp(op)
++  const deciding = if shift { [kids[0]] } else { kids }
++  const long = deciding.some((k) => k.long) || shift && isLong(kids[1])
++  // The least number of each width is spelled as the negation of one that does not fit.
++  const least = op == "neg"
++    && kids[0].wide
++    && !kids[0].bits
++    && !kids[0].open
++    && cexFitsSigned(cexNeg(exact(kids[0])), 32)
++  return {
++    op,
++    text: "",
++    kids,
++    float: op == "float" || kids.some((k) => k.float),
++    bits: op != "float" && deciding.some((k) => k.bits),
++    wide: long || !least && deciding.some((k) => k.wide),
++    long,
++    at: NOTHING_AT,
++    atTy: -1,
++    ways: 1,
++    open: kids.some((k) => k.open),
++    kept: null,
++  }
++}
++
++function isShiftOp(op: string): boolean {
++  return op == "<<" || op == ">>" || op == ">>>"
++}
++
++function isLong(count: Tree): boolean {
++  if count.open { return false }
++  const n = exact(count)
++  return cexOk(n) && !n.cxNeg && !cexFitsSigned(n, 6)
++}
++
++// What a `const` of value `t` stands for: beside a radix literal, its value alone says whether it
++// needs 64 bits.
++export function namedTree(t: Tree): Tree {
++  if t.op == "" { return t }
++  if t.bits || t.float || t.long || isRun(t) {
++    const n = withParts(t, t.at, t.kids)
++    n.kept = { values: Map(), bad: Map(), inexact: Map() }
++    return n
++  }
++  const v = exact(t)
++  if !cexOk(v) { return t }
++  const n = literalTree(cexLexeme(v))
++  return if v.cxNeg { opTree("neg", [n]) } else { n }
++}
++
++export type ConstWhy = "none"
++  | "float" // a float where an integer is wanted
++  | "range" // past the integer type
++  | "inexact" // a whole number that the float type does not hold
++  | "zero" // an integer division by zero
++  | "count" // a shift count past the width
++
++// Whether a tree's value is known only when the program runs.
++export function isRun(t: Tree): boolean { return t.open || t.op == "pick" }
++
++// What a tree is at a type: `bits` as the IR holds them, or `run` where the value is not known or
++// no exact number, such as an infinity, and code computes it. `text` spells the value for a message.
++export type ConstAt = { why: ConstWhy, bits: i64, run: boolean, text: string }
++
++function known(bits: i64): ConstAt {
++  return { why: "none", bits, run: false, text: "" }
++}
++
++function wrong(why: ConstWhy, text: string): ConstAt {
++  return { why, bits: 0, run: false, text }
++}
++
++// The tree's value with whole numbers exact and a radix literal read as the number it spells.
++function exact(t: Tree): Cex { return valueOf(t, 0, 0) }
++
++// The tree's value. Whole numbers wrap at `width`, or are exact where that is 0, and there a `>>>`
++// reads its operand at `at` bits, or at 64 where the operand needs them or is a radix literal's
++// with no type asked for (`at` 0, or `AS_F32` where floats round to 32 bits).
++function valueOf(t: Tree, width: i32, at: i32): Cex {
++  const k = t.kept
++  if k == null { return valueFresh(t, width, at) }
++  const how = width * 256 + at
++  const v = k.values[how] ?? valueFresh(t, width, at)
++  k.values[how] = v
++  return v
++}
++
++const AS_F32 = 1
++
++function valueFresh(t: Tree, width: i32, at: i32): Cex {
++  if t.op == "" {
++    const v = cexOfLexeme(t.text)
++    if v.cxFloat || !cexOk(v) { return v }
++    const plain: Cex = {
++      cxErr: "",
++      cxNo: false,
++      cxFloat: false,
++      cxPat: false,
++      cxNeg: v.cxNeg,
++      cxNum: v.cxNum,
++      cxDen: v.cxDen,
++    }
++    return if width == 0 { plain } else { cexWrapSigned(plain, width) }
++  }
++  const a = valueOf(t.kids[0], width, at)
++  if t.op == "float" { return if cexOk(a) { floatOf(a) } else { a } }
++  const v = if t.op == "neg" { cexNeg(a) } else if t.op == "~" { cexNot(a) } else { binary(t, a, width, at) }
++  return if width == 0 || v.cxFloat || !cexOk(v) { v } else { cexWrapSigned(v, width) }
++}
++
++function floatOf(v: Cex): Cex {
++  return {
++    cxErr: "",
++    cxNo: false,
++    cxFloat: true,
++    cxPat: false,
++    cxNeg: v.cxNeg,
++    cxNum: v.cxNum,
++    cxDen: v.cxDen,
++  }
++}
++
++function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
++  const count = isShiftOp(t.op)
++  const b = valueOf(
++    t.kids[1],
++    if count { 0 } else { width },
++    if count { 0 } else { at },
++  )
++  return match t.op {
++    "+" => cexAdd(a, b, false)
++    "-" => cexAdd(a, b, true)
++    "*" => cexMul(a, b)
++    "/" => cexDiv(a, b)
++    "%" => cexRem(a, b)
++    "<<" | ">>" => cexShift(a, b, t.op)
++    ">>>" => {
++      const l = t.kids[0]
++      const w = if width != 0 { width } else if at == 64 || at < 32 && l.bits || aloneType(l) == I64 { 64 } else { 32 }
++      cexWrapSigned(cexShrUCarrier(a, b, w), w)
++    }
++    _ => cexBitwise(a, b, t.op)
++  }
++}
++
++// The type a tree has where nothing asks for one.
++export function aloneType(t: Tree): i32 {
++  if t.float { return F64 }
++  if t.long { return I64 }
++  if isRun(t) {
++    return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
++  }
++  if t.bits { return if t.wide { I64 } else { I32 } }
++  return if cexFitsSigned(exact(t), 32) { I32 } else { I64 }
++}
++
++// The first whole-number division by zero, or shift count that `width` bits do not take, or "none".
++function badPart(t: Tree, width: i32): ConstAt {
++  const k = t.kept
++  if k == null { return badFresh(t, width) }
++  const b = k.bad[width] ?? badFresh(t, width)
++  k.bad[width] = b
++  return b
++}
++
++function badFresh(t: Tree, width: i32): ConstAt {
++  if t.op == "" && t.bits && !cexPatFits(cexOfLexeme(t.text), 64) {
++    return wrong("range", t.text)
++  }
++  for k in t.kids {
++    const p = badPart(k, width)
++    if p.why != "none" { return p }
++  }
++  if (t.op == "/" || t.op == "%")
++    && !t.float
++    && cexLexeme(exact(t.kids[1])) == "0" {
++    return wrong("zero", t.op)
++  }
++  if isShiftOp(t.op) {
++    const n = exact(t.kids[1])
++    if n.cxNeg || !cexFitsSigned(n, 7) || width == 32 && !cexFitsSigned(n, 6) {
++      return wrong("count", signed(n))
++    }
++  }
++  return known(0)
++}
++
++function signed(v: Cex): string {
++  return (if v.cxNeg { "-" } else { "" }) + cexLexeme(v)
++}
++
++// The value of `t` at number type `ty`.
++export function constAt(t: Tree, ty: i32): ConstAt {
++  if isRun(t) { return runAt(t, ty) }
++  const whole = ty == I32 || ty == I64
++  const width = if ty == I32 { 32 } else { 64 }
++  const bad = badPart(t, if t.bits && whole { width } else { 64 })
++  if bad.why != "none" { return bad }
++  if whole {
++    if t.float { return wrong("float", spelled(t)) }
++    if t.bits && t.wide && ty == I32 { return wrong("range", signed(exact(t))) }
++    const v = valueOf(
++      t,
++      if t.bits { width } else { 0 },
++      if t.long { 64 } else { width },
++    )
++    if !cexFitsSigned(v, width) { return wrong("range", signed(v)) }
++    if t.long && ty == I32 { return wrong("count", longCount(t)) }
++    return known(wholeBits(v))
++  }
++  if ty == F32 { cexAtF32(true) }
++  const v = valueOf(t, 0, if ty == F32 { AS_F32 } else { 0 })
++  cexAtF32(false)
++  if !cexOk(v) {
++    if t.op != "" { return { why: "none", bits: 0, run: true, text: "" } }
++    // A literal too small to hold exactly is near zero, and one too large is refused.
++    const over = if ty == F32 { f32LitOverflows(t.text) } else { f64LitOverflows(t.text) }
++    return if over { wrong("range", t.text) } else { known(floatBits(t.text, false, ty)) }
++  }
++  const part = inexactPart(t, ty)
++  if part != "" { return wrong("inexact", part) }
++  return known(floatBits(cexLexeme(v), v.cxNeg, ty))
++}
++
++// The first whole-number part of `t` that float type `ty` does not hold, spelled, or "".
++function inexactPart(t: Tree, ty: i32): string {
++  const k = t.kept
++  if k == null { return inexactFresh(t, ty) }
++  const p = k.inexact[ty] ?? inexactFresh(t, ty)
++  k.inexact[ty] = p
++  return p
++}
++
++function inexactFresh(t: Tree, ty: i32): string {
++  if t.float {
++    for k in t.kids {
++      const p = inexactPart(k, ty)
++      if p != "" { return p }
++    }
++    return ""
++  }
++  const v = exact(t)
++  const holds = if ty == F32 { cexIntExactAt(v, 24, 128) } else { cexIntExactAt(v, 53, 1024) }
++  return if holds { "" } else { signed(v) }
++}
++
++// The first count of 32 or more in `t`, spelled.
++function longCount(t: Tree): string {
++  if isShiftOp(t.op) && isLong(t.kids[1]) { return signed(exact(t.kids[1])) }
++  for k in t.kids {
++    if k.long { return longCount(k) }
++  }
++  return ""
++}
++
++// The first part of a tree known only when the program runs that is wrong at `ty`.
++function runAt(t: Tree, ty: i32): ConstAt {
++  for k in t.kids {
++    const c = constAt(k, ty)
++    if c.why != "none" { return c }
++  }
++  const divides = (t.op == "/" || t.op == "%") && (ty == I32 || ty == I64)
++  if divides && !t.kids[1].open && constAt(t.kids[1], ty).bits == 0 {
++    return wrong("zero", t.op)
++  }
++  return { why: "none", bits: 0, run: true, text: "" }
++}
++
++function spelled(t: Tree): string {
++  const v = exact(t)
++  return if cexOk(v) { signed(v) } else { t.text }
++}
++
++// A whole number that 64 bits hold, limb by limb.
++function wholeBits(v: Cex): i64 {
++  let n: i64 = 0
++  let shift: i64 = 0
++  for l in v.cxNum {
++    n = n | ((l as i64) << shift)
++    shift += 16
++    if shift == 64 { break }
++  }
++  return if v.cxNeg { 0 - n } else { n }
++}
++
++function floatBits(text: string, neg: boolean, ty: i32): i64 {
++  const bytes = if ty == F32 { f32Bytes(text) } else { f64Bytes(text) }
++  let bits: i64 = 0
++  let at: i64 = 0
++  for b in bytes {
++    bits = bits | ((b as i64) << at)
++    at += 8
++  }
++  return if neg { bits | ((1 as i64) << (at - 1)) } else { bits }
++}
+diff --git a/compiler/core/deliver.vl b/compiler/core/deliver.vl
+index 71186773..229d25c9 100644
+--- a/compiler/core/deliver.vl
++++ b/compiler/core/deliver.vl
+@@ -149,7 +149,7 @@ function land(
+     return landRecord(ts, m, known, declared, to, fresh)
+   }
+   const n = typeAt(ts, m)
+-  if n.sort == "proved" {
++  if n.form == "proved" {
+     const d = land(ts, n.kids[0], declared, to, fresh, under)
+     return if d.how == "refused" && stands(ts, n.kids[1], to, "value") != NO { refused("proved") } else { d }
+   }
+@@ -335,7 +335,7 @@ function landNumber(
+     return done(how, t)
+   }
+   const n = typeAt(ts, own)
+-  if n.sort == "numeral" {
++  if n.form == "numeral" {
+     // An open literal lands at its own type, else at the first that holds it.
+     for t in [numeralAlone(n), I64, F64, F32] {
+       if shapes.includes(t) && numeralFits(n, t) == YES { return at(t) }
+@@ -346,7 +346,7 @@ function landNumber(
+   for t in [I64, F64] {
+     if shapes.includes(t) && widens(base, t) { return at(t) }
+   }
+-  if fresh && n.sort == "intLit" {
++  if fresh && n.form == "intLit" {
+     for t in [F64, F32] {
+       if shapes.includes(t) && holdsExactly(n.name, t) { return at(t) }
+     }
+@@ -356,7 +356,7 @@ function landNumber(
+   }
+   if [U8, I8, U16, I16].some((t) => shapes.includes(t))
+     && base == I32
+-    && (n.sort == "prim" || inStorage(n.name, shapes[0])) {
++    && (n.form == "prim" || inStorage(n.name, shapes[0])) {
+     return at(shapes[0])
+   }
+   return refused(
+@@ -374,7 +374,7 @@ function inStorage(text: string, t: i32): boolean {
+ // The member of `fits` that the type of the value picks where it is none of them itself, or -1.
+ function pick(ts: Types, own: i32, fits: i32[], under: i64[]): i32 {
+   const n = typeAt(ts, structure(ts, own))
+-  return match n.sort {
++  return match n.form {
+     "list" | "map" | "set" => pickContainer(ts, own, fits, under)
+     "func" => pickFunc(ts, n, fits)
+     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "record" | "union" | "known" | "new" | "alias" | "knot" | "seen" | "proved" | "held" => -1
+@@ -451,11 +451,11 @@ function whyNot(ts: Types, own: i32, qs: i32[]): Refusal {
+   let why: Refusal = "kind"
+   for t in qs {
+     const y = typeAt(ts, structure(ts, t))
+-    if x.sort != y.sort { continue }
++    if x.form != y.form { continue }
+     if isContainer(x) {
+       why = if x.marks[0] && !y.marks[0] { "readonly" } else if y.marks[0] { "stored" } else { "container" }
+     }
+-    if x.sort == "record" {
++    if x.form == "record" {
+       why = "stored"
+       for f, i in y.names {
+         const at = x.names.indexOf(f)
+diff --git a/compiler/core/exprs.vl b/compiler/core/exprs.vl
+new file mode 100644
+index 00000000..e450e722
+--- /dev/null
++++ b/compiler/core/exprs.vl
+@@ -0,0 +1,624 @@
++// Expressions: each is typed and its code written in one step.
++
++import {
++  ArrayLit,
++  AsExpr,
++  BinExpr,
++  Block,
++  BoolLit,
++  BreakStmt,
++  Call,
++  CharLit,
++  ContinueStmt,
++  ErrExpr,
++  FieldDef,
++  FieldInit,
++  ForIn,
++  ForRange,
++  FuncDecl,
++  Ident,
++  IfStmt,
++  ImportDecl,
++  Index,
++  IsExpr,
++  LetDecl,
++  LoopVar,
++  MatchExpr,
++  Member,
++  NullLit,
++  NumLit,
++  ObjLit,
++  OptMember,
++  Param,
++  Paren,
++  Program,
++  RetStmt,
++  ShapeForm,
++  Spread,
++  StrLit,
++  TypeDecl,
++  TypeRef,
++  Unary,
++  UnionDecl,
++  WhileStmt,
++  nodeAt,
++  nodeTokOf,
++} from "../ast"
++import { OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
++import {
++  Tree,
++  aloneType,
++  constAt,
++  countTree,
++  isRun,
++  literalTree,
++  opTree,
++  pickTree,
++  withParts,
++} from "./consts"
++import {
++  assign,
++  closeBody,
++  imm,
++  joinVar,
++  let_,
++  openBody,
++  stageAt,
++  stmt,
++} from "./code"
++import { tokOf } from "./record"
++import { BOOL, F32, F64, I32, I64, NEVER, VOID, intText } from "./table"
++import { commonNumber } from "./joins"
++import { shapeOf } from "./shapes"
++import {
++  Binding,
++  Unset,
++  Value,
++  Walk,
++  asked,
++  badConstant,
++  bindingOf,
++  constant,
++  deliverTo,
++  fault,
++  held,
++  isBool,
++  isNum,
++  narrowed,
++  noValue,
++  numberAt,
++  operand,
++  plain,
++  scoped,
++  shifted,
++  unbuilt,
++  widen,
++} from "./values"
++import { answerOf, topConst } from "./tops"
++import { callOf } from "./calls"
++
++// The value of expression `node`. `want` is the type of the place it goes to, or -1: only a join
++// reads it, for its arms.
++export function expr(w: Walk, node: i32, want: i32): Value {
++  const n = nodeAt(node)
++  w.b.tok = tokOf(node)
++  return match n {
++    NumLit => constant(literalTree(n.numText))
++    BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
++    Paren => expr(w, n.parInner, want)
++    Ident => readName(w, n, node)
++    Unary => unary(w, n, node)
++    BinExpr => binary(w, n, node)
++    Call => callOf(w, n, node)
++    IfStmt => ifValue(w, n, node, want)
++    StrLit | CharLit => unbuilt(w, node, "a string")
++    NullLit => unbuilt(w, node, "null")
++    Member | OptMember => unbuilt(w, node, "a field or a method")
++    ObjLit => unbuilt(w, node, "a record")
++    ArrayLit | Index | Spread => unbuilt(w, node, "a list")
++    IsExpr | MatchExpr => unbuilt(w, node, "a type test")
++    AsExpr => unbuilt(w, node, "a cast")
++    FuncDecl => unbuilt(w, node, "a function value")
++    WhileStmt | Block => unbuilt(w, node, "a block's value")
++    ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | ForRange | ForIn | LoopVar | RetStmt | Program | ImportDecl | FieldDef | TypeDecl | FieldInit | ShapeForm | UnionDecl => unbuilt(w, node, "this construct")
++  }
++}
++
++// The operand of an expression that must be a `boolean`; `what` names its place in a message.
++export function condition(w: Walk, node: i32, what: string): Opnd {
++  const v = expr(w, node, BOOL)
++  const o = operand(w, v, node)
++  if v.ty == NEVER { return imm(BOOL, 0) }
++  if !isBool(w, v.ty) { fault(w, "condition", node, [v.ty], what) }
++  return o
++}
++
++// ── names ───────────────────────────────────────────────────────────────────
++
++function readName(w: Walk, n: Ident, node: i32): Value {
++  const b = bindingOf(w, n.identName)
++  if b == null { return topConst(w, n.identName, node) }
++  if b.tree != null { return constant(b.tree) }
++  if w.unset.includes(b.slot) { fault(w, "unassigned", node, [], n.identName) }
++  return readOf(b)
++}
++
++function readOf(b: Binding): Value {
++  return {
++    ty: b.ty,
++    op: ovOf(b.slot),
++    tree: null,
++    read: b,
++    writes: b.writes,
++    end: -1,
++    wide: b.wide,
++    beside: null,
++  }
++}
++
++// Stores `v` in binding `b`; the value of the assignment.
++function store(w: Walk, b: Binding, v: Value, node: i32): Value {
++  if v.ty == VOID { fault(w, "novalue", node, [], "") }
++  let o: Opnd = ovOf(-1)
++  if b.width >= 0 && v.ty == F64 && b.ty == F32 && v.tree == null {
++    // It was tried as an `f32`, and stays an `f64`.
++    w.i.raised[b.width] = F64
++    w.again = true
++  } else if b.width >= 0 && (v.tree == null || !v.tree.float) {
++    if v.ty == I64 && b.ty != F64 && v.wide != b.width {
++      w.i.narrow[b.width] = false
++      if w.i.raised[b.width] != I64 {
++        w.i.raised[b.width] = I64
++        w.again = true
++      }
++    } else {
++      widen(w, b, if v.beside === b { F32 } else { v.ty })
++    }
++  }
++  if w.i.raised[b.width] == null || w.i.raised[b.width] == b.ty {
++    if b.written { asked(w, v, b.ty) }
++    o = deliverTo(w, v, b.ty, node)
++  }
++  assign(w.b, b.slot, o)
++  b.writes += 1
++  w.unset = w.unset.filter((u) => u != b.slot)
++  return readOf(b)
++}
++
++function assignment(w: Walk, n: BinExpr, node: i32): Value {
++  let at = n.binLeft
++  let t = nodeAt(at)
++  if !(t is Ident) { return unbuilt(w, at, "a write to a part of a value") }
++  const b = bindingOf(w, t.identName)
++  if b == null {
++    if answerOf(w, w.m, t.identName).kind != "absent" {
++      return unbuilt(w, at, "a variable that functions share")
++    }
++    fault(w, "undeclared", at, [], t.identName)
++    return noValue()
++  }
++  const v = expr(w, n.binRight, b.ty)
++  if b.fixed {
++    fault(w, "const", node, [], t.identName)
++    return noValue()
++  }
++  if b.ty == NEVER || v.ty == NEVER { return noValue() }
++  return store(w, b, v, n.binRight)
++}
++
++// ── operators ───────────────────────────────────────────────────────────────
++
++function unary(w: Walk, n: Unary, node: i32): Value {
++  if n.unOp == "!" {
++    const c = condition(w, n.unArg, "!")
++    return plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [c] }))
++  }
++  const v = expr(w, n.unArg, -1)
++  if v.ty == NEVER { return v }
++  if n.unOp == "p+" || n.unOp == "p-" {
++    // The operand is `x = x ± 1`, and the value is what `x` held.
++    const one = constant(literalTree("1"))
++    return arithmetic(
++      w,
++      if n.unOp == "p+" { "-" } else { "+" },
++      v,
++      one,
++      node,
++      n.unArg,
++      n.unArg,
++    )
++  }
++  if v.tree != null {
++    const t = opTree(if n.unOp == "-" { "neg" } else { "~" }, [v.tree])
++    return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { constant(t) }
++  }
++  const whole = v.ty == I32 || v.ty == I64
++  if n.unOp == "~" && whole {
++    return madeOf(
++      v,
++      v.ty,
++      let_(w.b, v.ty, { poOp: "xor", poArgs: [v.op, imm(v.ty, -1)] }),
++    )
++  }
++  if n.unOp == "-" && whole {
++    return madeOf(
++      v,
++      v.ty,
++      let_(w.b, v.ty, { poOp: "sub", poArgs: [imm(v.ty, 0), v.op] }),
++    )
++  }
++  if n.unOp == "-" && isNum(v.ty) {
++    return madeOf(v, v.ty, let_(w.b, v.ty, { poOp: "neg", poArgs: [v.op] }))
++  }
++  return wrongOperands(w, n.unOp, v, v, node)
++}
++
++function wrongOperands(
++  w: Walk,
++  op: string,
++  l: Value,
++  r: Value,
++  node: i32,
++): Value {
++  fault(w, "operator", node, [l.ty, r.ty], op)
++  return noValue()
++}
++
++function binary(w: Walk, n: BinExpr, node: i32): Value {
++  const op = n.binOp
++  if op == "=" { return assignment(w, n, node) }
++  if op == "&&" || op == "||" { return shortcut(w, n) }
++  if op == "??" { return unbuilt(w, node, "null") }
++  const left = expr(w, n.binLeft, -1)
++  const mark = w.b.at.length
++  const r = expr(w, n.binRight, -1)
++  if left.ty == NEVER || r.ty == NEVER { return noValue() }
++  const l = held(w, left, mark)
++  w.b.tok = tokOf(node)
++  if n.binIdent != 0 {
++    w.faults.push(
++      {
++        kind: "identity",
++        node,
++        tok: nodeTokOf(n.binLeft) + 1,
++        types: [l.ty],
++        text: op,
++      },
++    )
++    return noValue()
++  }
++  return match op {
++    "==" | "!=" => equality(w, op, l, r, node, n)
++    "<" | "<=" | ">" | ">=" => ordering(w, op, l, r, node, n)
++    _ => arithmetic(w, op, l, r, node, n.binLeft, n.binRight)
++  }
++}
++
++// `a && b` and `a || b`: `b` runs only where `a` leaves the answer open.
++function shortcut(w: Walk, n: BinExpr): Value {
++  const and = n.binOp == "&&"
++  const a = condition(w, n.binLeft, n.binOp)
++  const out = joinVar(w.b, BOOL)
++  const outer = openBody(w.b)
++  const before = w.unset
++  assign(w.b, out, condition(w, n.binRight, n.binOp))
++  const rest = closeBody(w.b, outer)
++  w.unset = before
++  w.b.at = []
++  assign(w.b, out, imm(BOOL, if and { 0 } else { 1 }))
++  const known = closeBody(w.b, outer)
++  stmt(
++    w.b,
++    sIf(
++      a,
++      if and { rest } else { known },
++      if and { known } else { rest },
++      out,
++      true,
++    ),
++  )
++  return plain(BOOL, ovOf(out))
++}
++
++function isBitwise(op: string): boolean {
++  return op == "&" || op == "|" || op == "^" || isShift(op)
++}
++
++function isShift(op: string): boolean {
++  return op == "<<" || op == ">>" || op == ">>>"
++}
++
++// The number type that operands `l` and `r` compute at, or `NEVER` where there is none.
++function meeting(w: Walk, l: Value, r: Value): i32 {
++  const a = shapeOf(w.ts, l.ty)
++  const b = shapeOf(w.ts, r.ty)
++  if !isNum(a) || !isNum(b) { return NEVER }
++  if l.tree != null && r.tree == null { return beside(l.tree, b) }
++  if r.tree != null && l.tree == null { return beside(r.tree, a) }
++  const t = commonNumber(w.ts, a, b)
++  return if isNum(t) { t } else { NEVER }
++}
++
++// The type a constant takes beside an operand of number type `t`: that one, or a wider one that
++// the operand also reaches.
++export function beside(c: Tree, t: i32): i32 {
++  if c.open && !c.float && (t == F32 || t == F64) {
++    // It is a whole number that no constant says.
++    return if t == F64 && aloneType(c) == I32 { t } else { NEVER }
++  }
++  if t == I32 && c.float { return F64 }
++  if t == I64 && c.float { return NEVER }
++  return if t == I32 && aloneType(c) == I64 && constAt(c, I32).why == "range" { I64 } else { t }
++}
++
++function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
++  if !isNum(shapeOf(w.ts, l.ty)) || !isNum(shapeOf(w.ts, r.ty)) {
++    return wrongOperands(w, op, l, r, node)
++  }
++  if narrowed(w, l) || narrowed(w, r) { return noValue() }
++  fault(w, "mixed", node, [l.ty, r.ty], op)
++  return noValue()
++}
++
++// The most constants that one tree chooses from.
++const WAYS = 16
++
++function arithmetic(
++  w: Walk,
++  op: string,
++  l: Value,
++  r: Value,
++  node: i32,
++  lAt: i32,
++  rAt: i32,
++): Value {
++  if l.tree != null && r.tree != null && l.tree.ways * r.tree.ways <= WAYS {
++    const t = opTree(
++      op,
++      [
++        l.tree,
++        if l.tree.ways > 1 { repeatable(w, r.tree) } else { r.tree },
++      ],
++    )
++    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t) }
++  }
++  if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
++  const p = binPrimOp(op, false)
++  const t = meeting(w, l, r)
++  if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
++  if (t == F32 || t == F64) && (narrowed(w, l) || narrowed(w, r)) {
++    return noValue()
++  }
++  const whole = t == I32 || t == I64
++  if isBitwise(op) && !whole { return wrongOperands(w, op, l, r, node) }
++  if r.tree != null && whole {
++    const c = constAt(r.tree, t)
++    if (op == "/" || op == "%") && c.why == "none" && !c.run && c.bits == 0 {
++      fault(w, "zero", rAt, [t], op)
++      return noValue()
++    }
++  }
++  const b = numberAt(w, r, t, rAt)
++  const a = numberAt(w, l, t, lAt)
++  const v = plain(t, let_(w.b, t, { poOp: p, poArgs: [a, b] }))
++  v.wide = if l.wide >= 0 { l.wide } else { r.wide }
++  if t == F64 && l.ty != r.ty {
++    v.beside = if r.ty == F32 { l.read } else if l.ty == F32 { r.read } else { null }
++  }
++  return v
++}
++
++// The value `o` of type `ty`, computed from `v`.
++function madeOf(v: Value, ty: i32, o: Opnd): Value {
++  const r = plain(ty, o)
++  r.wide = v.wide
++  return r
++}
++
++// A shift works at the width of what it shifts, and takes a count past that modulo the width.
++function shift(
++  w: Walk,
++  op: string,
++  l: Value,
++  r: Value,
++  node: i32,
++  lAt: i32,
++  rAt: i32,
++): Value {
++  const p = binPrimOp(op, false)
++  const t = shapeOf(w.ts, l.ty)
++  const from = shapeOf(w.ts, r.ty)
++  if p == null || t != I32 && t != I64 || from != I32 && from != I64 {
++    return wrongOperands(w, op, l, r, node)
++  }
++  if r.tree != null && !isRun(r.tree) {
++    const c = constAt(r.tree, I64)
++    if badConstant(w, c.why, rAt, I64, c.text) { return noValue() }
++    if c.bits < 0 || c.bits >= (if t == I32 { 32 } else { 64 }) {
++      fault(w, "count", rAt, [t], intText(c.bits))
++      return noValue()
++    }
++    const a = numberAt(w, l, t, lAt)
++    return madeOf(l, t, let_(w.b, t, { poOp: p, poArgs: [a, imm(t, c.bits)] }))
++  }
++  const count = operand(w, r, rAt)
++  if l.tree != null && !l.tree.float {
++    return constant(opTree(op, [l.tree, countTree(lasting(w, count), from)]))
++  }
++  return madeOf(l, t, shifted(w, op, numberAt(w, l, t, lAt), t, count, from))
++}
++
++function ordering(
++  w: Walk,
++  op: string,
++  l: Value,
++  r: Value,
++  node: i32,
++  n: BinExpr,
++): Value {
++  const p = binPrimOp(op, false)
++  const t = meeting(w, l, r)
++  if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
++  const b = numberAt(w, r, t, n.binRight)
++  const a = numberAt(w, l, t, n.binLeft)
++  return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [a, b] }))
++}
++
++function equality(
++  w: Walk,
++  op: string,
++  l: Value,
++  r: Value,
++  node: i32,
++  n: BinExpr,
++): Value {
++  const p: PrimOp = if op == "==" { "eq" } else { "ne" }
++  if isBool(w, l.ty) && isBool(w, r.ty) {
++    return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [l.op, r.op] }))
++  }
++  const a = shapeOf(w.ts, l.ty)
++  const b = shapeOf(w.ts, r.ty)
++  if !isNum(a) || !isNum(b) {
++    fault(w, "disjoint", node, [l.ty, r.ty], op)
++    return noValue()
++  }
++  const t = meeting(w, l, r)
++  if t == NEVER || l.tree == null && r.tree == null && a != b {
++    fault(w, "equality", node, [l.ty, r.ty], op)
++    return noValue()
++  }
++  const y = numberAt(w, r, t, n.binRight)
++  const x = numberAt(w, l, t, n.binLeft)
++  return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [x, y] }))
++}
++
++// ── joins ───────────────────────────────────────────────────────────────────
++
++// One arm of a value `if`: its statements, still open for its value to be stored, and that value.
++type Arm = {
++  body: i32[],
++  value: Value,
++  node: i32,
++  live: boolean,
++  unset: Unset,
++}
++
++function armOf(w: Walk, node: i32, want: i32): Arm {
++  const arm: Arm = { body: [], value: noValue(), node, live: true, unset: [] }
++  const live = w.live
++  w.live = true
++  const outer = openBody(w.b)
++  scoped(w, () => {
++    const n = nodeAt(node)
++    const list = if n is Block { n.blkStmts } else { [node] }
++    for s, i in list {
++      if i < list.length - 1 || leaves(s) {
++        w.run.statement(w, s)
++      } else {
++        arm.node = s
++        arm.value = expr(w, s, want)
++      }
++    }
++  })
++  if w.live && arm.node == node && arm.value.ty == NEVER {
++    const n = nodeAt(node)
++    if n is Block && n.blkStmts.length == 0 {
++      arm.value = plain(VOID, ovOf(-1))
++    }
++  }
++  arm.body = closeBody(w.b, outer)
++  arm.live = w.live
++  arm.unset = w.unset
++  w.live = live
++  return arm
++}
++
++function leaves(node: i32): boolean {
++  const n = nodeAt(node)
++  return n is RetStmt || n is BreakStmt || n is ContinueStmt
++}
++
++function ifValue(w: Walk, n: IfStmt, node: i32, want: i32): Value {
++  const c = condition(w, n.ifCond, "if")
++  if n.ifElse < 0 {
++    return unbuilt(w, node, "an `if` with no `else` as a value")
++  }
++  const outer = w.b.at
++  const unset = w.unset
++  const a = armOf(w, n.ifThen, want)
++  w.unset = unset
++  const b = armOf(w, n.ifElse, want)
++  w.unset = a.unset.concat(b.unset.filter((u) => !a.unset.includes(u)))
++  w.live = w.live && (a.live || b.live)
++  const x = a.value.tree
++  const y = b.value.tree
++  if a.live
++    && b.live
++    && x != null
++    && y != null
++    && a.body.length + b.body.length == 0
++    && x.ways + y.ways <= WAYS {
++    w.b.at = outer
++    return constant(pickTree(lasting(w, c), x, y))
++  }
++  // The arms meet before their place has a say, unless every one of them is a constant.
++  const met = if x != null && y != null && isNum(want) { want } else if a.value.ty == NEVER { oneArm(b.value, want) } else if b.value.ty == NEVER { oneArm(a.value, want) } else { armType(w, a.value, b.value) }
++  const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && isNum(want) { want } else { met }
++  const out = joinVar(w.b, ty)
++  if ty == NEVER
++    && (a.live && b.live)
++    && a.value.ty != NEVER
++    && b.value.ty != NEVER {
++    fault(w, "unbuilt", node, [], "a value of several types")
++  }
++  for arm in [a, b] {
++    if !arm.live || ty == NEVER || arm.value.ty == NEVER { continue }
++    if arm.value.ty == VOID {
++      fault(w, "expected", node, [ty, VOID], "")
++      continue
++    }
++    w.b.at = arm.body
++    if want >= 0 { asked(w, arm.value, want) }
++    assign(w.b, out, deliverTo(w, arm.value, ty, arm.node))
++  }
++  w.b.at = outer
++  stmt(w.b, sIf(c, a.body, b.body, out, true))
++  const v = plain(ty, ovOf(out))
++  v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
++  return v
++}
++
++// The type of a choice whose other arm gives nothing: it is wrong, or its call has no result yet.
++function oneArm(v: Value, want: i32): i32 {
++  return if v.tree != null && isNum(want) { want } else { v.ty }
++}
++
++// `t` with each operand it reads in a variable, since a choice that `t` goes into repeats it.
++function repeatable(w: Walk, t: Tree): Tree {
++  if !isRun(t) { return t }
++  const read = t.op == "pick" || t.op == "count"
++  const at = if read { ovOf(joinVar(w.b, if t.op == "pick" { BOOL } else { t.atTy })) } else { t.at }
++  if at is OVar && read { assign(w.b, at.ov, t.at) }
++  return withParts(t, at, t.kids.map((k) => repeatable(w, k)))
++}
++
++// `o` as a later statement reads it, whatever is written before that.
++function lasting(w: Walk, o: Opnd): Opnd {
++  if !(o is OVar)
++    || w.b.code.vars[o.ov].kind == "temp"
++    || w.names.every((b) => b.slot != o.ov || b.fixed) {
++    return o
++  }
++  return stageAt(w.b, w.b.code.vars[o.ov].ty, o, w.b.at.length)
++}
++
++// The type of a value that is one of two arms', where its place asks for none.
++export function armType(w: Walk, a: Value, b: Value): i32 {
++  if a.ty == NEVER || b.ty == NEVER { return NEVER }
++  if a.ty == b.ty { return a.ty }
++  if a.tree != null && b.tree != null {
++    return if a.tree.float || b.tree.float { F64 } else { I64 }
++  }
++  const t = meeting(w, a, b)
++  return if t != NEVER && (a.tree != null || b.tree != null) { t } else { NEVER }
++}
+diff --git a/compiler/core/fits.vl b/compiler/core/fits.vl
+index 8c2d7b98..e1a78aae 100644
+--- a/compiler/core/fits.vl
++++ b/compiler/core/fits.vl
+@@ -61,13 +61,13 @@ export const YES = 2
+ // of it is left out.
+ export function knownMembers(ts: Types, m: i32): i32[] {
+   const n = typeAt(ts, m)
+-  return if n.sort == "seen" { membersOf(ts, n.kids[1]) } else if n.sort == "held" { [n.kids[0]] } else if n.sort == "proved" { knownMembers(ts, n.kids[0]) } else { [m] }
++  return if n.form == "seen" { membersOf(ts, n.kids[1]) } else if n.form == "held" { [n.kids[0]] } else if n.form == "proved" { knownMembers(ts, n.kids[0]) } else { [m] }
+ }
+ 
+ // `m` without what places and tests say of it: its own type, or its slot's where a slot gave it.
+ export function ownOf(ts: Types, m: i32): i32 {
+   const n = typeAt(ts, m)
+-  return if n.sort == "seen" || n.sort == "proved" { ownOf(ts, n.kids[0]) } else { m }
++  return if n.form == "seen" || n.form == "proved" { ownOf(ts, n.kids[0]) } else { m }
+ }
+ 
+ // The written type the value itself has, or its slot's where a slot gave it.
+@@ -78,7 +78,7 @@ export function plainOf(ts: Types, m: i32): i32 {
+ // The types a member is read at: what its place knows, or what a test showed of it.
+ export function readAt(ts: Types, m: i32): i32[] {
+   const n = typeAt(ts, m)
+-  return if n.sort == "proved" { membersOf(ts, n.kids[1]) } else { knownMembers(ts, m) }
++  return if n.form == "proved" { membersOf(ts, n.kids[1]) } else { knownMembers(ts, m) }
+ }
+ 
+ // ── how a slot is read ──────────────────────────────────────────────────────
+@@ -106,7 +106,7 @@ export function slotKind(ts: Types, t: i32): SlotKind {
+     const own = typeAt(ts, e)
+     const m = ownLayout(
+       ts,
+-      if own.sort == "held" { shapeOf(ts, own.kids[0]) } else { e },
++      if own.form == "held" { shapeOf(ts, own.kids[0]) } else { e },
+     )
+     if met.includes(m) { continue }
+     met.push(m)
+@@ -130,7 +130,7 @@ export function slotKind(ts: Types, t: i32): SlotKind {
+ function memberSlot(ts: Types, m: i32): SlotKind {
+   const b = literalBase(ts, m)
+   const n = typeAt(ts, structure(ts, b))
+-  return match n.sort {
++  return match n.form {
+     "prim" => primSlot(b)
+     "new" => slotKind(ts, baseOf(ts, b))
+     "numeral" => primSlot(numeralAlone(n))
+@@ -197,14 +197,8 @@ export function stands(ts: Types, a: i32, b: i32, place: Place): i32 {
+   const y = shapeOf(ts, b)
+   if standsAlone(x, y) { return YES }
+   return solve(ts.fits, YES, standsKey(x, y, place), (q, key) => {
+-    const hi = (key / 4294967296) as! i32
+-    return standsFresh(
+-      ts,
+-      q,
+-      hi / 8,
+-      (key % 4294967296) as! i32,
+-      PLACES[hi % 8],
+-    )
++    const hi = (key >> 32) as% i32
++    return standsFresh(ts, q, hi / 8, key as% i32, PLACES[hi % 8])
+   })
+ }
+ 
+@@ -279,7 +273,7 @@ function eachMember(
+ function rivals(ts: Types, m: i32, x: i32): boolean {
+   const n = typeAt(ts, structure(ts, m))
+   const y = typeAt(ts, structure(ts, x))
+-  if m == x || n.sort != "record" || y.sort != "record" || y.name != "" {
++  if m == x || n.form != "record" || y.form != "record" || y.name != "" {
+     return false
+   }
+   return y.names.every((f) => {
+@@ -296,7 +290,7 @@ function sharesValues(ts: Types, a: i32, b: i32): boolean {
+     return true
+   }
+   const x = typeAt(ts, structure(ts, a))
+-  return x.kids.length > 0 && x.sort == sortOf(ts, structure(ts, b))
++  return x.kids.length > 0 && x.form == sortOf(ts, structure(ts, b))
+ }
+ 
+ // Whether each element of type `a` can be read as a `b` where it is stored: stored alike, a number
+@@ -328,27 +322,27 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
+   const y = typeAt(ts, structure(ts, b))
+   // What only a test shows of a value ends with a write that no other place can follow, so it does
+   // not count here.
+-  if x.sort == "seen" || x.sort == "held" || x.sort == "proved" {
++  if x.form == "seen" || x.form == "held" || x.form == "proved" {
+     let r = YES
+     for k in knownMembers(ts, a) { r = least(r, member(ts, q, k, b, place)) }
+     return r
+   }
+-  if y.sort == "new"
++  if y.form == "new"
+     && place == "fresh"
+-    && (x.sort == "numeral" || literalBase(ts, a) != a) {
++    && (x.form == "numeral" || literalBase(ts, a) != a) {
+     return ask(ts, q, a, baseOf(ts, b), "fresh")
+   }
+-  if x.sort == "numeral" { return numeralFits(x, b) }
++  if x.form == "numeral" { return numeralFits(x, b) }
+   const base = literalBase(ts, a)
+   if base != a && base == b { return YES }
+   if isNumber(base) && isNumber(b) {
+     return if place != "field" && widens(base, b) { YES } else { NO }
+   }
+-  if x.sort == "known" && y.sort == "func" {
++  if x.form == "known" && y.form == "func" {
+     return if place != "field" && ts.knownFits(a, b) { YES } else { NO }
+   }
+-  if x.sort != y.sort { return NO }
+-  return match x.sort {
++  if x.form != y.form { return NO }
++  return match x.form {
+     "func" => if place == "value" || place == "fresh" { funcs(ts, q, x, y) } else { NO }
+     "record" => records(ts, q, x, y, place)
+     "list" | "map" | "set" => containers(ts, q, x, y, place)
+@@ -412,7 +406,7 @@ function fieldForm(ts: Types, t: i32): string[] {
+   const open = ms.includes(STR)
+   for m in ms {
+     const n = typeAt(ts, structure(ts, literalBase(ts, m)))
+-    const form = if n.name == "string" && !open { "atom " + typeAt(ts, m).name } else if n.sort == "prim" { n.name } else { n.sort }
++    const form = if n.name == "string" && !open { "atom " + typeAt(ts, m).name } else if n.form == "prim" { n.name } else { n.form }
+     if form == "record" || !out.includes(form) { out.push(form) }
+   }
+   return out
+@@ -433,7 +427,7 @@ function containers(
+   }
+   if place == "fresh" { return ask(ts, q, x.kids[last], y.kids[last], "fresh") }
+   if y.marks[0] { return ask(ts, q, x.kids[last], y.kids[last], "read") }
+-  if x.marks[0] || x.sort == "set" {
++  if x.marks[0] || x.form == "set" {
+     return if !x.marks[0] && same(ts, x.kids[last], y.kids[last]) { YES } else { NO }
+   }
+   return ask(ts, q, x.kids[last], y.kids[last], "slot")
+@@ -476,13 +470,13 @@ function hidesIn(ts: Types, a: i32, x: i32, met: {[i64]: boolean}): boolean {
+     const y = typeAt(ts, structure(ts, k))
+     return from.some((m) => {
+       const n = typeAt(ts, structure(ts, m))
+-      if n.sort != y.sort || !mayFit(ts, heldAt(ts, m), k) { return false }
++      if n.form != y.form || !mayFit(ts, heldAt(ts, m), k) { return false }
+       if isContainer(n) {
+         return n.kids
+           .mapIndexed((c, i) => hidesIn(ts, c, y.kids[i], met))
+           .includes(true)
+       }
+-      return n.sort == "record"
++      return n.form == "record"
+         && y.names.some((f) => {
+         const at = n.names.indexOf(f)
+         return at < 0
+@@ -513,7 +507,7 @@ export function tests(ts: Types, m: i32, x: i32): i32 {
+     ts.tests,
+     FITS,
+     pairKey(a, b),
+-    (q, key) => testFresh(ts, q, (key / 4294967296) as! i32, (key % 4294967296) as! i32),
++    (q, key) => testFresh(ts, q, (key >> 32) as% i32, key as% i32),
+   )
+ }
+ 
+@@ -529,11 +523,11 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
+   const y = typeAt(ts, structure(ts, b))
+   if literalBase(ts, a) == b { return FITS }
+   if literalBase(ts, b) == a { return MAY_FIT }
+-  const alike = n.sort == y.sort
+-  return match n.sort {
++  const alike = n.form == y.form
++  return match n.form {
+     "seen" | "proved" => knownTest(ts, q, n, b)
+     "held" => heldTest(ts, q, n.kids[0], b, y)
+-    "known" => if y.sort == "func" && ts.knownFits(a, b) { FITS } else { NEVER_FITS }
++    "known" => if y.form == "func" && ts.knownFits(a, b) { FITS } else { NEVER_FITS }
+     "func" => if alike && stands(ts, a, b, "value") != NO { FITS } else { NEVER_FITS }
+     "record" => if alike && y.name == "" && y.names.every((f) => n.names.includes(f)) { fieldsTest(ts, q, n, y) } else { NEVER_FITS }
+     "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
+@@ -557,7 +551,7 @@ function knownTest(ts: Types, q: Asking, n: TypeNode, b: i32): i32 {
+ // A slot written at `k` may hold a record with more fields than `k` has.
+ function heldTest(ts: Types, q: Asking, k: i32, b: i32, y: TypeNode): i32 {
+   const r = testPart(ts, q, k, b)
+-  return if y.sort == "record" { most(r, wider(ts, q, k, y)) } else { r }
++  return if y.form == "record" { most(r, wider(ts, q, k, y)) } else { r }
+ }
+ 
+ function most(a: i32, b: i32): i32 { return if a > b { a } else { b } }
+@@ -576,7 +570,7 @@ function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
+ // A record held at `k` may have the fields of `y` that `k` lacks, if those they share can fit.
+ function wider(ts: Types, q: Asking, k: i32, y: TypeNode): i32 {
+   const n = typeAt(ts, structure(ts, k))
+-  if n.sort != "record" || y.name != "" { return NEVER_FITS }
++  if n.form != "record" || y.name != "" { return NEVER_FITS }
+   return least(MAY_FIT, fieldsTest(ts, q, n, y))
+ }
+ 
+@@ -610,7 +604,7 @@ function unionTest(ts: Types, q: Asking, a: i32, b: i32): i32 {
+ // Whether a value of type `t` can hold a function anywhere inside it. Two places that can cannot be
+ // compared with `==`.
+ export function holdsFunc(ts: Types, t: i32): boolean {
+-  return holdsPart(ts, t, [], (n) => n.sort == "func" || n.sort == "known")
++  return holdsPart(ts, t, [], (n) => n.form == "func" || n.form == "known")
+ }
+ 
+ // Whether `t` can be a map's key or a set's element: a type `==` compares, and not a storage width,
+@@ -622,7 +616,7 @@ export function isKeyType(ts: Types, t: i32): boolean {
+     ts,
+     s,
+     [],
+-    (n) => n.sort == "func" || n.sort == "known" || n.sort == "prim" && n.name == "v128",
++    (n) => n.form == "func" || n.form == "known" || n.form == "prim" && n.name == "v128",
+   )
+ }
+ 
+@@ -640,6 +634,6 @@ function holdsPart(
+   done.push(s)
+   const n = typeAt(ts, structure(ts, s))
+   if test(n) { return true }
+-  if n.sort == "new" { return holdsPart(ts, baseOf(ts, s), done, test) }
++  if n.form == "new" { return holdsPart(ts, baseOf(ts, s), done, test) }
+   return n.kids.some((c) => holdsPart(ts, c, done, test))
+ }
+diff --git a/compiler/core/joins.vl b/compiler/core/joins.vl
+index 61fcadf8..d2d87fa3 100644
+--- a/compiler/core/joins.vl
++++ b/compiler/core/joins.vl
+@@ -7,7 +7,6 @@ import {
+   indexOf,
+   mapIndexed,
+   some,
+-  sort,
+ } from "std:array"
+ import { join as joinText } from "std:str"
+ import {
+@@ -27,6 +26,8 @@ import {
+   intText,
+   isContainer,
+   node,
++  orderBy,
++  orderedBy,
+   setBody,
+   sortOf,
+   typeAt,
+@@ -103,7 +104,7 @@ export function join(ts: Types, arms: i32[]): i32 {
+   let found = t
+   for key, self in q.names {
+     const b = bodyOf(ts, self)
+-    const ty = if typeAt(ts, b).sort == "union" { unionOf(ts, typeAt(ts, b).kids) } else { b }
++    const ty = if typeAt(ts, b).form == "union" { unionOf(ts, typeAt(ts, b).kids) } else { b }
+     ts.joins[key] = ty
+     if self == t { found = ty }
+   }
+@@ -126,7 +127,7 @@ function joinSet(ts: Types, q: Joining, arms: i32[]): i32 {
+     }
+   }
+   if live.length > 1 { removeAt(live, live.findIndex((m) => m == NOTHING)) }
+-  live.sort((a, b) => compareShapes(ts, shapeOf(ts, a), shapeOf(ts, b)) < 0)
++  live.orderBy((a, b) => compareShapes(ts, shapeOf(ts, a), shapeOf(ts, b)) < 0)
+   if live.length < 2 { return if live.length == 0 { NEVER } else { live[0] } }
+   const key = live.map((m) => intText(shapeOf(ts, m))).joinText(" ")
+   const had = ts.joins[key] ?? q.names[key]
+@@ -147,20 +148,28 @@ function removeAt(xs: i32[], at: i32) {
+ function largest(ts: Types, live: i32[]): i32[] {
+   let left = live
+   for a in live {
+-    if left.some((b) => b != a && adopts(ts, a, b)) {
++    if left.some(
++        (b) => b != a && adopts(ts, a, b) && (shares(ts, a, b) || !adopts(ts, b, a)),
++      ) {
+       left = left.filter((b) => b != a)
+     }
+   }
+   return left
+ }
+ 
++// Whether an `a` that existed before can be read as a `b`. Two arms that could each be built as the
++// other keep the type that both can be shared at, or meet part by part.
++function shares(ts: Types, a: i32, b: i32): boolean {
++  return deliver(ts, a, b, false).how != "refused"
++}
++
+ // Whether arm `a` takes the type of arm `b`: a record with nothing filled in, or a container that
+ // is still open.
+ function adopts(ts: Types, a: i32, b: i32): boolean {
+-  const x = typeAt(ts, structure(ts, a))
+-  const y = typeAt(ts, structure(ts, b))
+-  if x.sort != y.sort { return false }
+-  const may = match x.sort {
++  const x = armNode(ts, a)
++  const y = armNode(ts, b)
++  if x.form != y.form { return false }
++  const may = match x.form {
+     "record" => y.name == "" && y.names.every((f) => x.names.includes(f))
+     "list" | "map" | "set" => isOpen(ts, a, [])
+     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "func" | "known" | "new" | "alias" | "knot" | "seen" | "proved" | "held" => false
+@@ -184,7 +193,7 @@ function joinGroups(ts: Types, q: Joining, arms: i32[]): i32 {
+ // The node of what a join reads of arm `m`: a value from a slot joins as the slot's written type.
+ function armNode(ts: Types, m: i32): TypeNode {
+   const n = typeAt(ts, structure(ts, m))
+-  return if n.sort == "held" { typeAt(ts, structure(ts, n.kids[0])) } else { n }
++  return if n.form == "held" { typeAt(ts, structure(ts, n.kids[0])) } else { n }
+ }
+ 
+ // Whether two arms make one type of their parts' joins: records of the same fields with no literal
+@@ -192,8 +201,8 @@ function armNode(ts: Types, m: i32): TypeNode {
+ function meets(ts: Types, a: i32, b: i32): boolean {
+   const x = armNode(ts, a)
+   const y = armNode(ts, b)
+-  if x.sort != y.sort || x.kids.length != y.kids.length { return false }
+-  return match x.sort {
++  if x.form != y.form || x.kids.length != y.kids.length { return false }
++  return match x.form {
+     "record" => x.name == ""
+       && y.name == ""
+       && x.names.every((f) => y.names.includes(f))
+@@ -220,11 +229,11 @@ function joinGroup(ts: Types, q: Joining, group: i32[]): i32 {
+     const parts = ns.map((x) => x.kids[i])
+     // The result of a function is either's; one that returns nothing leaves nothing to read.
+     kids.push(
+-      if n.sort != "func" { joinSet(ts, q, parts) } else if parts.includes(VOID) { VOID } else { unionOf(ts, parts) },
++      if n.form != "func" { joinSet(ts, q, parts) } else if parts.includes(VOID) { VOID } else { unionOf(ts, parts) },
+     )
+   }
+-  const marks = if n.sort == "func" { n.marks } else { n.marks.mapIndexed((_m, i) => ns.some((x) => x.marks[i])) }
+-  return node(ts, n.sort, "", n.names, marks, kids)
++  const marks = if n.form == "func" { n.marks } else { n.marks.mapIndexed((_m, i) => ns.some((x) => x.marks[i])) }
++  return node(ts, n.form, "", n.names, marks, kids)
+ }
+ 
+ // Whether `t` has an element type or a number that nothing has settled yet.
+@@ -234,7 +243,7 @@ function isOpen(ts: Types, t: i32, done: i32[]): boolean {
+   done.push(s)
+   const n = typeAt(ts, s)
+   return s == NOTHING
+-    || n.sort == "numeral"
++    || n.form == "numeral"
+     || n.kids.some((c) => isOpen(ts, c, done))
+ }
+ 
+@@ -321,7 +330,7 @@ export function split(ts: Types, t: i32, target: i32): Split {
+   }
+   const legal = qs.every((x) => {
+     const n = typeAt(ts, structure(ts, x))
+-    return n.sort != "record"
++    return n.form != "record"
+       || !ms.some((m) => isRecordArm(ts, m))
+       || ms.some((m) => hasFields(ts, m, n))
+   })
+@@ -372,7 +381,7 @@ export function splitByField(
+ function literalAt(ts: Types, ms: i32[], m: i32, x: i32): i32 {
+   const lit = shapeOf(ts, x)
+   const own = shapeOf(ts, m)
+-  if typeAt(ts, lit).sort != "intLit" || !isNumber(own) { return -1 }
++  if typeAt(ts, lit).form != "intLit" || !isNumber(own) { return -1 }
+   const has = ms.map((o) => shapeOf(ts, o))
+   const base = literalBase(ts, lit)
+   if has.some((o) => literalBase(ts, o) == base) {
+@@ -441,7 +450,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
+     }
+   }
+   if ops.length == 1 { return ops[0] }
+-  ops.sort((a, b) => compareShapes(ts, a, b) < 0)
++  ops.orderBy((a, b) => compareShapes(ts, a, b) < 0)
+   const self = aliasOf(ts, "met", ops)
+   if ts.bodies[self] >= 0 { return ts.bodies[self] }
+   if w.made.includes(self) { return self }
+@@ -453,7 +462,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
+     const met: {[string]: boolean} = Map()
+     for c in choices {
+       for m in shapeMembers(ts, t) {
+-        const next = if c.includes(m) { c } else { c.concat([m]).sorted((a, b) => a < b) }
++        const next = if c.includes(m) { c } else { c.concat([m]).orderedBy((a, b) => a < b) }
+         const key = next.map((x) => intText(x)).joinText(" ")
+         if !met.has(key) { longer.push(next) }
+         met[key] = true
+@@ -463,7 +472,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
+   }
+   const out: i32[] = []
+   for c in choices {
+-    c.sort((a, b) => compareShapes(ts, a, b) < 0)
++    c.orderBy((a, b) => compareShapes(ts, a, b) < 0)
+     const m = meetOne(ts, c, w)
+     if m == NEVER || out.includes(m) { continue }
+     out.push(m)
+@@ -485,7 +494,7 @@ function meet(ts: Types, types: i32[], w: Overlap): i32 {
+ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
+   if ms.length == 1 { return ms[0] }
+   const ns = ms.map((m) => typeAt(ts, structure(ts, m)))
+-  if !ns.every((n) => n.sort == "record" && n.name == "") {
++  if !ns.every((n) => n.form == "record" && n.name == "") {
+     // The narrowest, or a container of what two containers both hold.
+     let met = ms[0]
+     for m in ms {
+@@ -533,7 +542,7 @@ function meetParts(ts: Types, a: i32, b: i32, w: Overlap): i32 {
+   const parts = x.kids.mapIndexed((k, i) => meet(ts, [k, y.kids[i]], w))
+   // An empty one is both.
+   if parts.includes(NEVER) { return b }
+-  return node(ts, x.sort, "", [], [x.marks[0] && y.marks[0]], parts)
++  return node(ts, x.form, "", [], [x.marks[0] && y.marks[0]], parts)
+ }
+ 
+ // Whether member `m` is no wider than `x` with nothing to prove: it keeps its own type.
+@@ -555,7 +564,7 @@ function isRecordArm(ts: Types, m: i32): boolean {
+ function hasFields(ts: Types, m: i32, y: TypeNode): boolean {
+   return readAt(ts, m).some((k) => {
+     const n = typeAt(ts, structure(ts, k))
+-    return n.sort == "record" && y.names.every((f) => n.names.includes(f))
++    return n.form == "record" && y.names.every((f) => n.names.includes(f))
+   })
+ }
+ 
+@@ -564,7 +573,7 @@ function hasFields(ts: Types, m: i32, y: TypeNode): boolean {
+ // The type of reading field `name` of a value of type `t`, or -1 where a member has no such field.
+ export function fieldOf(ts: Types, t: i32, name: string): i32 {
+   return partOf(ts, t, (n) => {
+-    const at = if n.sort == "record" { n.names.indexOf(name) } else { -1 }
++    const at = if n.form == "record" { n.names.indexOf(name) } else { -1 }
+     return if at < 0 { -1 } else { n.kids[at] }
+   })
+ }
+@@ -580,27 +589,27 @@ export function elementOf(ts: Types, t: i32): i32 {
+ 
+ // The type of a map's key, or -1.
+ export function keyOf(ts: Types, t: i32): i32 {
+-  return partOf(ts, t, (n) => if n.sort == "map" { n.kids[0] } else { -1 })
++  return partOf(ts, t, (n) => if n.form == "map" { n.kids[0] } else { -1 })
+ }
+ 
+ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
+   const out: i32[] = []
+   for m in membersOf(ts, t) {
+     const n = typeAt(ts, m)
+-    if n.sort == "seen" || n.sort == "proved" {
++    if n.form == "seen" || n.form == "proved" {
+       const own = partOf(ts, n.kids[0], part)
+       const known = partOf(ts, n.kids[1], part)
+       if known < 0 { return -1 }
+       // A record held in a slot may have a field its written type does not say.
+       if own < 0 { out.push(known) }
+-      else if n.sort == "seen" { out.push(seenPart(ts, own, known)) }
++      else if n.form == "seen" { out.push(seenPart(ts, own, known)) }
+       else { out.push(split(ts, own, slotOf(ts, known)).yes) }
+       continue
+     }
+     const p = part(
+       typeAt(
+         ts,
+-        structure(ts, if n.sort == "held" { n.kids[0] } else { m }),
++        structure(ts, if n.form == "held" { n.kids[0] } else { m }),
+       ),
+     )
+     if p < 0 { return -1 }
+diff --git a/compiler/core/module.vl b/compiler/core/module.vl
+new file mode 100644
+index 00000000..34f683b0
+--- /dev/null
++++ b/compiler/core/module.vl
+@@ -0,0 +1,151 @@
++// The walk of one module: its declarations, its top level, and each function that a call asked for.
++
++import {
++  FuncDecl,
++  LetDecl,
++  P,
++  Program,
++  TypeDecl,
++  UnionDecl,
++  declGpParamsOf,
++  nodeAt,
++} from "../ast"
++import { parseProgram } from "../parser"
++import {
++  Fault,
++  Instance,
++  Instances,
++  Module,
++  faultsOf,
++  instanceOf,
++  newModule,
++  startOf,
++} from "./record"
++import { newSolve, settle } from "./solve"
++import {
++  BOOL,
++  F32,
++  F64,
++  I32,
++  I64,
++  NEVER,
++  Problem,
++  Types,
++  UNASKED,
++} from "./table"
++import { expr } from "./exprs"
++import { statement, walkInstance } from "./stmts"
++import { answerOf } from "./tops"
++import { typeOfDecl } from "./annotations"
++import { Run, newWalk } from "./values"
++
++// A module, the instance that is its top level, and every fault in it.
++export type Walked = { m: Module, start: Instance, faults: Fault[] }
++
++export function newRun(ts: Types): Run {
++  const all: Instances = { list: [], byKey: Map(), walked: 0 }
++  const run: Run = {
++    ts,
++    all,
++    solve: newSolve(ts),
++    statement,
++    expr,
++    walk: (_i) => {},
++  }
++  run.walk = (i) => { walkInstance(run, i) }
++  return run
++}
++
++// Walks the module whose tokens the parser holds: its top level, then each function that a call
++// asked for.
++export function walkModule(run: Run, key: string): Walked {
++  const root = parseProgram()
++  const m = newModule(key, root)
++  const start = startOf(m)
++  const p = nodeAt(root)
++  if P.diags.length > 0 || !(p is Program) { return { m, start, faults: [] } }
++  for s in p.progStmts { declareTop(m, s) }
++  for _name, d in m.names.decls {
++    const problems: Problem[] = []
++    typeOfDecl(
++      run.ts,
++      d,
++      d.params.map((_p) => UNASKED),
++      { names: m.names, vars: Map(), problems, reading: m.reading },
++    )
++    for w in problems {
++      m.faults.push(
++        { kind: "annotation", node: d.node, tok: -1, types: [], text: w.text },
++      )
++    }
++  }
++  walkInstance(run, start)
++  walkAsked(run)
++  // A function that nothing calls is checked at the types it is written with, and at each of
++  // `GUESSES` for those it leaves out.
++  const asked: Instance[] = []
++  const guessed: Instance[][] = []
++  const w = newWalk(run, startOf(m))
++  for s in p.progStmts {
++    const d = nodeAt(s)
++    if !(d is FuncDecl) || m.tops[d.fnName] != s { continue }
++    const sig = answerOf(w, m, d.fnName).sig
++    if sig == null { continue }
++    const holes = sig.params.some((t) => t < 0)
++    if holes && run.all.list.some((i) => i.decl == s) { continue }
++    const at = (g: i32) => instanceOf(
++      run.ts,
++      run.all,
++      m,
++      d.fnName,
++      s,
++      sig.params.map((t) => if t < 0 { g } else { t }),
++      sig.result,
++      false,
++    )
++    if holes { guessed.push(GUESSES.map(at)) } else { asked.push(at(NEVER)) }
++    walkAsked(run)
++  }
++  return { m, start, faults: faultsOf(run.all, m, start, asked, guessed) }
++}
++
++// Every operator and every number type refuses one of these.
++const GUESSES = [I32, I64, F32, F64, BOOL]
++
++// Walks every instance that is not walked yet, and those that they ask for.
++function walkAsked(run: Run) {
++  let i = run.all.walked
++  while i < run.all.list.length {
++    settle(run.solve, run.all.list[i], null, run.walk)
++    i += 1
++  }
++  run.all.walked = i
++}
++
++function declareTop(m: Module, node: i32) {
++  const n = nodeAt(node)
++  let name = match n {
++    FuncDecl => n.fnName
++    LetDecl => n.letName
++    TypeDecl => n.tdName
++    UnionDecl => n.udName
++    _ => ""
++  }
++  if name == "" { return }
++  if n is TypeDecl || n is UnionDecl {
++    const params = declGpParamsOf(node)
++    if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
++    m.names.decls[name] = {
++      key: m.key + "#" + name,
++      node,
++      params,
++      names: m.names,
++    }
++    return
++  }
++  if n is FuncDecl && m.tops.has(name) {
++    m.faults.push({ kind: "redeclared", node, tok: -1, types: [], text: name })
++    return
++  }
++  m.tops[name] = node
++}
+diff --git a/compiler/core/program.vl b/compiler/core/program.vl
+new file mode 100644
+index 00000000..eb111685
+--- /dev/null
++++ b/compiler/core/program.vl
+@@ -0,0 +1,32 @@
++// The new core's door: the source of a program in, its file or what is wrong with it out.
++
++import { P } from "../ast"
++import { newRun, walkModule } from "./module"
++import { newTypes } from "./table"
++import { words } from "./words"
++import { buildProgram } from "./unit"
++
++// What is wrong, at node `node`, or at its token `tok` where that is not -1.
++export type Wrong = { node: i32, tok: i32, text: string }
++
++export type Answer = { wrong: Wrong[], bytes: u8[] }
++
++// Compiles the one-module program whose tokens the parser holds.
++export function compileCore(key: string): Answer {
++  const ts = newTypes()
++  const run = newRun(ts)
++  const done = walkModule(run, key)
++  if P.diags.length > 0 { return { wrong: [], bytes: [] } }
++  const faults = done.faults
++  if faults.length > 0 {
++    return {
++      wrong: faults.map((f) => ({ node: f.node, tok: f.tok, text: words(ts, f) })),
++      bytes: [],
++    }
++  }
++  const b = buildProgram(run, [done.start])
++  if b.why != "" {
++    return { wrong: [{ node: -1, tok: -1, text: b.why }], bytes: [] }
++  }
++  return { wrong: [], bytes: b.bytes }
++}
+diff --git a/compiler/core/record.vl b/compiler/core/record.vl
+new file mode 100644
+index 00000000..44a7fa26
+--- /dev/null
++++ b/compiler/core/record.vl
+@@ -0,0 +1,269 @@
++// What walking one module leaves: its functions at the types they are called with, and what is wrong
++// in it. A build reads a module only through its record.
++
++import { nodeAt, nodeTokOf } from "../ast"
++import { Code, newCode } from "./code"
++import { Tree } from "./consts"
++import { Names, Reading, newReading } from "./annotations"
++import { NEVER, Types, VOID } from "./table"
++import { typeKey } from "./shapes"
++
++// What is wrong at a node, as facts: `types` and `text` are what its words name (words.vl).
++export type FaultKind = "unbuilt" // a construct the core does not compile
++  | "undeclared"
++  | "redeclared"
++  | "expected" // a value of one type where another is wanted: `types` are the wanted one and its own
++  | "float" // a constant spelled as a float where an integer is wanted
++  | "range" // a constant past its type
++  | "inexact" // a whole constant that its float type does not hold
++  | "zero" // a division by a constant zero
++  | "count" // a constant shift count past the width
++  | "mixed" // an operator over two number types that do not meet
++  | "operator" // an operator over types it does not take
++  | "equality" // an equality of two number types
++  | "identity" // `===` of values that have none
++  | "disjoint" // an equality of types with no value in common
++  | "const" // a write to a `const`
++  | "unassigned" // a read before any write
++  | "arity"
++  | "condition"
++  | "return" // a `return` outside a function
++  | "falls" // a function whose end is reached without a value
++  | "range step" // a constant range that never runs, or a step of 0
++  | "outside loop"
++  | "tail" // a block body that ends in a value and does not return it
++  | "operator name" // a function named for an operator that nothing would call
++  | "annotation"
++  | "novalue" // a call that gives nothing, where a value is wanted
++  | "unsettled" // a fault of this compiler: rounds that never end
++  | "endless" // a function that only ever calls itself, so nothing says what it gives
++
++export type Fault = {
++  kind: FaultKind,
++  node: i32,
++  // The token that is wrong, or -1 for the whole node.
++  tok: i32,
++  types: i32[],
++  text: string,
++}
++
++// What a body does with a parameter that has no written type: the first number type it delivers it
++// to (-1 for none), and whether an `i64` is one of them.
++export type Use = { first: i32, wide: boolean }
++
++// How far an instance is: not walked, walked while a call around it is still open, or settled. One
++// being walked has its place in the stack of calls, from 0.
++export const NEW = -1
++export const WAITS = -2
++export const SETTLED = -3
++
++// One function at the parameter types of its calls, with what its body asked of other declarations
++// (`asks`, by module and name). `key` names it in every module, and `home` is where its names are
++// looked up.
++//
++// `open` says that its body gives its result. `at`, `round` and `low` are solve.vl's: how far it is,
++// the round it was last walked in, and the outermost open instance its walk read a result of.
++export type Instance = {
++  key: string,
++  home: Module,
++  decl: i32,
++  params: i32[],
++  result: i32,
++  open: boolean,
++  // Whether a caller needs an `i32` that a literal inside could make an `i64`.
++  small: boolean,
++  // Whether a literal that a call inside took as an `i64` gave the result its type.
++  wide: boolean,
++  // Whether a `return` waits for a call that gives nothing yet.
++  stuck: boolean,
++  uses: Use[],
++  // The types that uses gave the `let`s a literal began, by declaration.
++  raised: {[i32]: i32},
++  // The calls, arguments and `let`s whose literals stay `i32`s, since a use of what they give needs
++  // one; false for a `let` that a store makes an `i64`. Neither this nor `raised` is taken back.
++  narrow: {[i32]: boolean},
++  asks: {[string]: boolean},
++  code: Code,
++  faults: Fault[],
++  proof: Proof,
++  at: i32,
++  round: i32,
++  low: i32,
++}
++
++// Whether something is wrong in an instance or in what it calls, once it has settled.
++export type Proof = "unknown" | "right" | "wrong"
++
++// The types that a declared function takes and gives, -1 for one that is not written.
++export type Signature = { params: i32[], result: i32 }
++
++// What a top-level name is, as `answerOf` (tops.vl) gives it.
++export type AnswerKind = "absent"
++  | "function" // `sig` is null for one that is not built
++  | "constant" // a number known wherever it is read: `tree`, or `ty` and `bits` where its type is written
++  | "variable"
++export type Answer = {
++  kind: AnswerKind,
++  node: i32,
++  sig: Signature | null,
++  tree: Tree | null,
++  ty: i32,
++  bits: i64,
++}
++
++// A module: its key, its top-level names, and what is wrong with their declarations.
++export type Module = {
++  key: string,
++  root: i32,
++  tops: {[string]: i32},
++  names: Names,
++  reading: Reading,
++  answers: {[string]: Answer},
++  faults: Fault[],
++}
++
++// Every instance of the program, in the order they were first asked for. The first `walked` are
++// walked for certain.
++export type Instances = {
++  list: Instance[],
++  byKey: {[string]: i32},
++  walked: i32,
++}
++
++export function newModule(key: string, root: i32): Module {
++  return {
++    key,
++    root,
++    tops: Map(),
++    names: { decls: Map(), valueType: (_operand, _args) => -1 },
++    reading: newReading(),
++    answers: Map(),
++    faults: [],
++  }
++}
++
++// The instance whose body is the top level of `m`.
++export function startOf(m: Module): Instance {
++  return newInstance(m.key + "#", m, -1, [], VOID)
++}
++
++export function newInstance(
++  key: string,
++  home: Module,
++  decl: i32,
++  params: i32[],
++  result: i32,
++): Instance {
++  return {
++    key,
++    home,
++    decl,
++    params,
++    result: if result < 0 { NEVER } else { result },
++    open: result < 0,
++    small: false,
++    wide: false,
++    stuck: false,
++    uses: params.map((_p): Use => ({ first: -1, wide: false })),
++    raised: Map(),
++    narrow: Map(),
++    asks: Map(),
++    code: newCode(NEVER),
++    faults: [],
++    proof: "unknown",
++    at: NEW,
++    round: -1,
++    low: -1,
++  }
++}
++
++// The instance of `home`'s declaration `name` at `params`, its body still to be walked where it is
++// new. `result` is the type written for what it gives, or -1.
++export function instanceOf(
++  ts: Types,
++  all: Instances,
++  home: Module,
++  name: string,
++  decl: i32,
++  params: i32[],
++  result: i32,
++  small: boolean,
++): Instance {
++  let key = home.key + "#" + name + "("
++  for p in params { key = key + typeKey(ts, p) + ";" }
++  if small { key = key + "i32" }
++  const had = all.byKey[key]
++  if had != null { return all.list[had] }
++  const f = newInstance(key, home, decl, params, result)
++  f.small = small
++  all.byKey[key] = all.list.length
++  all.list.push(f)
++  return f
++}
++
++// Every fault of the module in the order of its text, one for each place and kind: those of what
++// its start and `asked` call. `guessed` has, for each function that nothing calls and whose types
++// are not all written, an instance per type tried: what is wrong at each of them is wrong at any.
++export function faultsOf(
++  all: Instances,
++  m: Module,
++  start: Instance,
++  asked: Instance[],
++  guessed: Instance[][],
++): Fault[] {
++  const out: Fault[] = []
++  addFaults(out, m.faults)
++  for i in calledFrom(all, [start].concat(asked)) { addFaults(out, i.faults) }
++  for tries in guessed {
++    let left: Fault[] | null = null
++    for t in tries {
++      const own: Fault[] = []
++      for i in calledFrom(all, [t]) { addFaults(own, i.faults) }
++      left = if left == null { own } else { left.filter((f) => own.some((g) => g.node == f.node && g.kind == f.kind)) }
++    }
++    if left != null { addFaults(out, left) }
++  }
++  return out
++}
++
++// The instances in `from`, and those that they call.
++function calledFrom(all: Instances, from: Instance[]): Instance[] {
++  const seen: {[string]: boolean} = Map()
++  const out: Instance[] = []
++  const add = (i: Instance) => {
++    if seen.has(i.key) { return }
++    seen[i.key] = true
++    out.push(i)
++  }
++  for i in from { add(i) }
++  let k = 0
++  while k < out.length {
++    for c in out[k].code.calls {
++      const at = all.byKey[c.key]
++      if at != null { add(all.list[at]) }
++    }
++    k += 1
++  }
++  return out
++}
++
++function addFaults(out: Fault[], more: Fault[]) {
++  for f in more {
++    if out.some((o) => o.node == f.node && o.kind == f.kind) { continue }
++    let i = out.length
++    out.push(f)
++    while i > 0 && placeOf(out[i - 1]) > placeOf(f) {
++      out[i] = out[i - 1]
++      i -= 1
++    }
++    out[i] = f
++  }
++}
++
++function placeOf(f: Fault): i32 {
++  return if f.node < 0 { -1 } else { nodeAt(f.node).pos }
++}
++
++export function tokOf(node: i32): i32 {
++  return if node < 0 { -1 } else { nodeTokOf(node) }
++}
+diff --git a/compiler/core/shapes.vl b/compiler/core/shapes.vl
+index e51d243c..2b454075 100644
+--- a/compiler/core/shapes.vl
++++ b/compiler/core/shapes.vl
+@@ -18,20 +18,13 @@ import {
+   Types,
+   intText,
+   node,
++  orderBy,
+   pairKey,
+   sortOf,
+   sortRank,
+   typeAt,
+ } from "./table"
+-import {
+-  concat,
+-  find,
+-  includes,
+-  indexOf,
+-  mapIndexed,
+-  some,
+-  sort,
+-} from "std:array"
++import { concat, find, includes, indexOf, mapIndexed, some } from "std:array"
+ import { join, lastIndexOf, startsWith } from "std:str"
+ 
+ // Whether `a` and `b` are the same type.
+@@ -88,7 +81,7 @@ function shapeGroups(ts: Types, t: i32) {
+ 
+ function partsOf(ts: Types, t: i32): i32[] {
+   const n = typeAt(ts, t)
+-  return if n.sort == "alias" { [ts.bodies[t]] } else { n.kids }
++  return if n.form == "alias" { [ts.bodies[t]] } else { n.kids }
+ }
+ 
+ function groupFrom(ts: Types, w: Walk, t: i32) {
+@@ -113,7 +106,7 @@ function groupFrom(ts: Types, w: Walk, t: i32) {
+   const group: i32[] = []
+   let more = true
+   while more {
+-    const m = w.stack.pop()!
++    const m = w.stack.pop() ?? t
+     w.onStack[m] = false
+     group.push(m)
+     more = m != t
+@@ -131,14 +124,14 @@ function least(a: i32, b: i32): i32 { return if a < b { a } else { b } }
+ // The shape of a node whose parts have theirs.
+ function plainShape(ts: Types, t: i32): i32 {
+   const n = typeAt(ts, t)
+-  if n.sort == "alias" { return ts.shapes[ts.bodies[t]] }
+-  if n.sort == "knot" { return t }
++  if n.form == "alias" { return ts.shapes[ts.bodies[t]] }
++  if n.form == "knot" { return t }
+   const kids = n.kids.map((c) => ts.shapes[c])
+-  if n.sort == "union" { return unionShape(ts, kids) }
+-  if n.sort == "held" || n.sort == "seen" || n.sort == "proved" {
+-    return tied(ts, node(ts, n.sort, "", [], [], kids))
++  if n.form == "union" { return unionShape(ts, kids) }
++  if n.form == "held" || n.form == "seen" || n.form == "proved" {
++    return tied(ts, node(ts, n.form, "", [], [], kids))
+   }
+-  return tied(ts, node(ts, n.sort, n.name, n.names, n.marks, kids))
++  return tied(ts, node(ts, n.form, n.name, n.names, n.marks, kids))
+ }
+ 
+ // The type a node of shapes is: the knot it is the body of, or itself.
+@@ -157,7 +150,7 @@ export function unionShape(ts: Types, shapes: i32[]): i32 {
+     return if flat.includes(NOTHING) { NOTHING } else { NEVER }
+   }
+   if ms.length == 1 { return ms[0] }
+-  ms.sort((a, b) => compareShapes(ts, a, b) < 0)
++  ms.orderBy((a, b) => compareShapes(ts, a, b) < 0)
+   return tied(ts, node(ts, "union", "", [], [], ms))
+ }
+ 
+@@ -182,20 +175,20 @@ function absorbed(ts: Types, flat: i32[]): i32[] {
+ function containsShape(ts: Types, o: i32, m: i32): boolean {
+   const n = typeAt(ts, m)
+   const x = typeAt(ts, o)
+-  return match n.sort {
++  return match n.form {
+     "strLit" | "intLit" | "boolLit" => o == literalBase(ts, m)
+     "seen" => false
+     "proved" => o == n.kids[0]
+-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => x.sort == "held" && x.kids[0] == m
++    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => x.form == "held" && x.kids[0] == m
+   }
+ }
+ 
+ // The type a literal type is a value of; another type itself.
+ export function literalBase(ts: Types, t: i32): i32 {
+   const n = typeAt(ts, t)
+-  if n.sort == "strLit" { return STR }
+-  if n.sort == "boolLit" { return BOOL }
+-  if n.sort == "intLit" { return if fitsI32(n.name) { I32 } else { I64 } }
++  if n.form == "strLit" { return STR }
++  if n.form == "boolLit" { return BOOL }
++  if n.form == "intLit" { return if fitsI32(n.name) { I32 } else { I64 } }
+   return t
+ }
+ 
+@@ -277,8 +270,8 @@ function knotGroup(ts: Types, group: i32[]) {
+     const kids = kidsOf(c).map(
+       (k) => classShape(ts, g, first, kidsOf, shape, k),
+     )
+-    if n.sort == "union" { kids.sort((a, b) => compareShapes(ts, a, b) < 0) }
+-    const body = node(ts, n.sort, n.name, n.names, n.marks, kids)
++    if n.form == "union" { kids.orderBy((a, b) => compareShapes(ts, a, b) < 0) }
++    const body = node(ts, n.form, n.name, n.names, n.marks, kids)
+     ts.bodies[shape[c]] = body
+     ts.knots[body] = shape[c]
+     ts.shapes[body] = shape[c]
+@@ -307,7 +300,7 @@ function classShape(
+   if shape[c] >= 0 { return shape[c] }
+   const n = g.states[first[c]].n
+   const kids = kidsOf(c).map((k) => classShape(ts, g, first, kidsOf, shape, k))
+-  shape[c] = if n.sort == "union" { unionShape(ts, kids) } else { tied(ts, node(ts, n.sort, n.name, n.names, n.marks, kids)) }
++  shape[c] = if n.form == "union" { unionShape(ts, kids) } else { tied(ts, node(ts, n.form, n.name, n.names, n.marks, kids)) }
+   return shape[c]
+ }
+ 
+@@ -334,7 +327,7 @@ function stateOf(ts: Types, g: Graph, t: i32): i32 {
+   g.states.push(
+     {
+       label: "",
+-      union: n.sort == "union" && !leaf,
++      union: n.form == "union" && !leaf,
+       kids: [],
+       shape: known,
+       leaf,
+@@ -347,7 +340,7 @@ function stateOf(ts: Types, g: Graph, t: i32): i32 {
+     return at
+   }
+   s.label = labelOf(n)
+-  const kids = if n.sort == "union" { openMembers(ts, t) } else { n.kids }
++  const kids = if n.form == "union" { openMembers(ts, t) } else { n.kids }
+   s.kids = kids.map((c) => stateOf(ts, g, c))
+   return at
+ }
+@@ -385,12 +378,12 @@ function openMembers(ts: Types, t: i32): i32[] {
+ }
+ 
+ function labelOf(n: TypeNode): string {
+-  let s = intText(sortRank(n.sort))
++  let s = intText(sortRank(n.form))
+     + " "
+     + n.name
+     + " "
+     + intText(n.kids.length)
+-  if n.sort == "union" { s = "union" }
++  if n.form == "union" { s = "union" }
+   for x in n.names { s = s + " " + x }
+   for m in n.marks { s = s + (if m { " r" } else { " w" }) }
+   return s
+@@ -453,7 +446,7 @@ function classesOf(g: Graph): i32[] {
+ function setText(g: Graph, classes: i32[], i: i32): string {
+   if !g.states[i].union { return intText(classes[i]) }
+   const ms = kidClasses(g, classes, i)
+-  ms.sort((a, b) => a < b)
++  ms.orderBy((a, b) => a < b)
+   return ms.map((c) => intText(c)).join("|")
+ }
+ 
+@@ -492,7 +485,7 @@ function ranksOf(
+     const parts: i32[][] = []
+     for f, c in first {
+       const ks = if f < 0 { [] } else { kidsOf(c).map((k) => old[k]) }
+-      if f >= 0 && g.states[f].union { ks.sort((a, b) => a < b) }
++      if f >= 0 && g.states[f].union { ks.orderBy((a, b) => a < b) }
+       parts.push(ks)
+     }
+     const cmp = (a: i32, b: i32) => {
+@@ -504,7 +497,7 @@ function ranksOf(
+       if x.label != y.label { return if x.label < y.label { -1 } else { 1 } }
+       return compareInts(parts[a], parts[b])
+     }
+-    live.sort((a, b) => cmp(a, b) < 0)
++    live.orderBy((a, b) => cmp(a, b) < 0)
+     const next = ranks.map((r) => r)
+     let r = 0
+     for c, i in live {
+@@ -538,7 +531,7 @@ function contentOf(
+ ): string {
+   const seen: i32[] = []
+   const out: string[] = []
+-  const write = (at: i32) => {
++  function write(at: i32) {
+     const had = seen.indexOf(at)
+     if had >= 0 {
+       out.push("^" + intText(had))
+@@ -551,7 +544,7 @@ function contentOf(
+       return
+     }
+     const kids = kidsOf(at)
+-    if s.union { kids.sort((a, b) => ranks[a] < ranks[b]) }
++    if s.union { kids.orderBy((a, b) => ranks[a] < ranks[b]) }
+     out.push(headText(s.n) + "(")
+     for k in kids { write(k) }
+     out.push(")")
+@@ -597,7 +590,7 @@ function rewritten(
+     } else {
+       node(
+         ts,
+-        n.sort,
++        n.form,
+         n.name,
+         n.names,
+         n.marks,
+@@ -618,7 +611,7 @@ function rewritten(
+ function sized(s: string): string { return intText(s.length) + ":" + s }
+ 
+ function headText(n: TypeNode): string {
+-  let s = intText(sortRank(n.sort)) + sized(n.name)
++  let s = intText(sortRank(n.form)) + sized(n.name)
+   for x in n.names { s = s + sized(x) }
+   for m in n.marks { s = s + (if m { "r" } else { "w" }) }
+   return s
+@@ -634,7 +627,7 @@ export function typeKey(ts: Types, t: i32): string {
+ 
+ function keyInto(ts: Types, s: i32, seen: i32[], out: string[]) {
+   const n = typeAt(ts, s)
+-  if n.kids.length > 0 || n.sort == "knot" {
++  if n.kids.length > 0 || n.form == "knot" {
+     const had = seen.indexOf(s)
+     if had >= 0 {
+       out.push("^" + intText(had))
+@@ -653,9 +646,9 @@ export function compareShapes(ts: Types, a: i32, b: i32): i32 {
+   if a == b { return 0 }
+   const x = typeAt(ts, a)
+   const y = typeAt(ts, b)
+-  if x.sort != y.sort { return sortRank(x.sort) - sortRank(y.sort) }
++  if x.form != y.form { return sortRank(x.form) - sortRank(y.form) }
+   // Primitives sit at fixed handles.
+-  if x.sort == "prim" { return a - b }
++  if x.form == "prim" { return a - b }
+   if x.name != y.name { return if x.name < y.name { -1 } else { 1 } }
+   if x.kids.length != y.kids.length { return x.kids.length - y.kids.length }
+   for i in 0 until x.names.length {
+@@ -740,7 +733,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
+   const show = (c: i32) => showIn(
+     ts,
+     c,
+-    if n.sort == "knot" || n.sort == "alias" { open.concat([t]) } else { open },
++    if n.form == "knot" || n.form == "alias" { open.concat([t]) } else { open },
+   )
+   // A union or a function before `[]`, and a function in a union, needs its own parentheses.
+   const atom = (c: i32) => {
+@@ -749,7 +742,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
+   }
+   const ro = (s: string) => if n.marks[0] { "readonly " + s } else { s }
+   const args = () => n.kids.map((c) => show(c)).join(", ")
+-  return match n.sort {
++  return match n.form {
+     "prim" => n.name
+     "numeral" | "intLit" | "boolLit" => n.name
+     "strLit" => "\"" + n.name + "\""
+@@ -790,7 +783,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
+ 
+ function isReadonlyList(ts: Types, t: i32): boolean {
+   const n = typeAt(ts, t)
+-  return n.sort == "list" && n.marks[0]
++  return n.form == "list" && n.marks[0]
+ }
+ 
+ // The name a declaration's key ends in.
+@@ -811,18 +804,18 @@ export function erased(ts: Types, t: i32): i32 {
+ // how it is laid out.
+ export function ownLayout(ts: Types, s: i32): i32 {
+   const n = typeAt(ts, structure(ts, s))
+-  if n.sort == "func" || !n.marks.includes(true) || n.sort == "numeral" {
++  if n.form == "func" || !n.marks.includes(true) || n.form == "numeral" {
+     return s
+   }
+   return shapeOf(
+     ts,
+-    node(ts, n.sort, n.name, n.names, n.marks.map((_m) => false), n.kids),
++    node(ts, n.form, n.name, n.names, n.marks.map((_m) => false), n.kids),
+   )
+ }
+ 
+ function eraseOne(ts: Types, s: i32): i32 {
+   const n = typeAt(ts, s)
+-  return match n.sort {
++  return match n.form {
+     "strLit" | "intLit" | "boolLit" => literalBase(ts, s)
+     "new" => eraseOne(ts, structure(ts, baseOf(ts, s)))
+     "seen" | "proved" => eraseOne(ts, structure(ts, n.kids[0]))
+@@ -837,7 +830,7 @@ export function bare(ts: Types, t: i32): i32 {
+ 
+ function bareOne(ts: Types, s: i32): i32 {
+   const n = typeAt(ts, s)
+-  if n.sort == "new" { return bareOne(ts, structure(ts, baseOf(ts, s))) }
+-  if n.sort != "record" || n.name == "" { return s }
++  if n.form == "new" { return bareOne(ts, structure(ts, baseOf(ts, s))) }
++  if n.form != "record" || n.name == "" { return s }
+   return node(ts, "record", "flat", n.names, n.marks, n.kids)
+ }
+diff --git a/compiler/core/solve.vl b/compiler/core/solve.vl
+new file mode 100644
+index 00000000..667ffea5
+--- /dev/null
++++ b/compiler/core/solve.vl
+@@ -0,0 +1,120 @@
++// What an un-annotated function gives, found by walking its body at the call that asks. Functions
++// that call each other are walked in rounds: a result begins as `never` and only rises, and the
++// outermost of them goes round again until no result changes.
++
++import { FuncDecl, nodeAt } from "../ast"
++import { Fault, Instance, NEW, SETTLED, WAITS } from "./record"
++import { same } from "./shapes"
++import { NEVER, Types } from "./table"
++
++// The instances being walked, outermost first, and those that wait for one of them.
++export type Solve = {
++  ts: Types,
++  stack: Instance[],
++  waiting: Instance[],
++  round: i32,
++  rounds: i32,
++  changed: boolean,
++}
++
++// No open instance: past every place in the stack.
++const NONE = 2147483647
++
++export function newSolve(ts: Types): Solve {
++  return { ts, stack: [], waiting: [], round: 0, rounds: 0, changed: false }
++}
++
++// Walks `i` with `walk` unless its result stands already, and tells the instance around it, `by`,
++// what that result rests on.
++export function settle(
++  s: Solve,
++  i: Instance,
++  by: Instance | null,
++  walk: (i: Instance) => void,
++) {
++  if i.at == NEW || i.at == WAITS && i.round != s.round { rounds(s, i, walk) }
++  if by == null || i.at == SETTLED { return }
++  by.low = min(by.low, if i.at >= 0 { i.at } else { i.low })
++}
++
++function rounds(s: Solve, i: Instance, walk: (i: Instance) => void) {
++  const outer = s.round
++  const changed = s.changed
++  const from = s.waiting.length
++  const at = s.stack.length
++  i.at = at
++  s.stack.push(i)
++  let any = false
++  let round = 0
++  while true {
++    s.changed = false
++    i.low = NONE
++    const before = i.result
++    const says = saysOf(i)
++    walk(i)
++    if !same(s.ts, i.result, before) || saysOf(i) != says { s.changed = true }
++    any = any || s.changed
++    if i.low < at || i.low == NONE || !s.changed { break }
++    round += 1
++    if round > 100 + 20 * (s.waiting.length - from) {
++      i.faults.push(unsettled(i))
++      break
++    }
++    s.rounds += 1
++    s.round = s.rounds
++  }
++  s.stack.pop()
++  if i.low < at {
++    i.at = WAITS
++    i.round = outer
++    s.waiting.push(i)
++    s.changed = changed || any
++  } else {
++    i.at = SETTLED
++    if i.low == at { checkEnds(i) }
++    // One that the last round did not walk is asked for by nothing.
++    while s.waiting.length > from {
++      const w = s.waiting[s.waiting.length - 1]
++      s.waiting.pop()
++      if w.at != WAITS { continue }
++      w.at = if w.round == s.round { SETTLED } else { NEW }
++      if w.at == SETTLED { checkEnds(w) }
++    }
++    s.changed = changed
++  }
++  s.round = outer
++}
++
++// What a caller reads of `i` beside its result: how its body uses its parameters, and whether
++// something is wrong in it.
++function saysOf(i: Instance): i32 {
++  let n = if i.faults.length > 0 { 1 } else { 0 }
++  if i.wide { n += 2 }
++  for u in i.uses { n = n * 31 + u.first * 2 + (if u.wide { 1 } else { 0 }) }
++  return n
++}
++
++// Refuses a function of a ring in which every way out waits for another's result.
++function checkEnds(i: Instance) {
++  if !i.open || i.result != NEVER || !i.stuck || i.faults.length > 0 { return }
++  i.faults.push(
++    { kind: "endless", node: i.decl, tok: -1, types: [], text: nameOf(i.decl) },
++  )
++}
++
++export function unsettled(i: Instance): Fault {
++  return {
++    kind: "unsettled",
++    node: i.decl,
++    tok: -1,
++    types: [],
++    text: nameOf(i.decl),
++  }
++}
++
++function min(a: i32, b: i32): i32 { return if a < b { a } else { b } }
++
++function nameOf(decl: i32): string {
++  const d = nodeAt(decl)
++  return if d is FuncDecl { d.fnName } else { "" }
++}
+diff --git a/compiler/core/stmts.vl b/compiler/core/stmts.vl
+new file mode 100644
+index 00000000..4461d9bf
+--- /dev/null
++++ b/compiler/core/stmts.vl
+@@ -0,0 +1,671 @@
++// Statements, and the walk of a whole body.
++
++import {
++  BinExpr,
++  Block,
++  BoolLit,
++  BreakStmt,
++  Call,
++  ContinueStmt,
++  ForIn,
++  ForRange,
++  FuncDecl,
++  Ident,
++  IfStmt,
++  ImportDecl,
++  LetDecl,
++  NumLit,
++  Param,
++  Paren,
++  Program,
++  RetStmt,
++  StrLit,
++  TypeDecl,
++  Unary,
++  UnionDecl,
++  WhileStmt,
++  nodeAt,
++  nodeTokOf,
++} from "../ast"
++import { OImm, OVar, Opnd, PrimOp, ovOf, sIf } from "../ir"
++import {
++  assign,
++  branch,
++  closeBody,
++  giveValue,
++  imm,
++  let_,
++  local,
++  newLabel,
++  openBody,
++  param,
++  stmt,
++} from "./code"
++import { constAt, isRun, namedTree } from "./consts"
++import { Instance, tokOf } from "./record"
++import { BOOL, F64, I32, I64, NEVER, STR, VOID } from "./table"
++import { same, shapeOf } from "./shapes"
++import { deliver } from "./deliver"
++import { armType, beside, condition, expr } from "./exprs"
++import { unsettled } from "./solve"
++import { typeAt } from "./tops"
++import {
++  Binding,
++  Loop,
++  Run,
++  Unset,
++  Walk,
++  asked,
++  badConstant,
++  deliverTo,
++  fault,
++  isNum,
++  narrowed,
++  newWalk,
++  operand,
++  plain,
++  scoped,
++  unbuilt,
++} from "./values"
++
++// ── blocks ──────────────────────────────────────────────────────────────────
++
++function stmts(w: Walk, nodes: i32[]) {
++  for s in nodes { statement(w, s) }
++}
++
++// The body of `node`, a block or a single statement, as statements of its own.
++function bodyOf(w: Walk, node: i32): i32[] {
++  const outer = openBody(w.b)
++  scoped(w, () => { inBlock(w, node) })
++  return closeBody(w.b, outer)
++}
++
++function inBlock(w: Walk, node: i32) {
++  const n = nodeAt(node)
++  if n is Block { stmts(w, n.blkStmts) } else { statement(w, node) }
++}
++
++// ── statements ──────────────────────────────────────────────────────────────
++
++export function statement(w: Walk, node: i32) {
++  const n = nodeAt(node)
++  w.b.tok = tokOf(node)
++  match n {
++    LetDecl => {
++      declare(w, n, node)
++    }
++    IfStmt => {
++      ifStatement(w, n)
++    }
++    WhileStmt => {
++      whileLoop(w, n)
++    }
++    ForRange => {
++      rangeLoop(w, n, node)
++    }
++    BreakStmt => {
++      if n.brkHasVal != 0 { unbuilt(w, node, "a block's value") }
++      jump(w, n.brkLabel, node, true)
++    }
++    ContinueStmt => {
++      jump(w, n.contLabel, node, false)
++    }
++    RetStmt => {
++      giveBack(w, n, node)
++    }
++    Block => {
++      scoped(w, () => { stmts(w, n.blkStmts) })
++    }
++    FuncDecl => {
++      if isOperator(n.fnName) {
++        const self = if n.fnParams.length > 0 { nodeAt(n.fnParams[0]) } else { null }
++        const ty = if self is Param && self.parType >= 0 { shapeOf(w.ts, typeAt(w, self.parType)) } else { -1 }
++        if !w.top || w.block > 0 || isNum(ty) || ty == BOOL || ty == STR {
++          fault(w, "operator name", node, [], n.fnName)
++        } else {
++          unbuilt(w, node, "an operator for a type")
++        }
++        return
++      }
++      if !w.top || w.block > 0 { unbuilt(w, node, "a function inside another") }
++    }
++    ImportDecl => {
++      unbuilt(w, node, "an import")
++    }
++    TypeDecl | UnionDecl => {
++      if !w.top { unbuilt(w, node, "a type inside a function") }
++    }
++    ForIn => {
++      unbuilt(w, node, "a loop over a value")
++    }
++    _ => {
++      const v = expr(w, node, -1)
++      if v.ty != VOID
++        && v.ty != NEVER
++        && v.read == null
++        && v.tree == null
++        && v.op is OVar
++        && w.live {
++        stmt(w.b, { dpV: v.op })
++      }
++    }
++  }
++}
++
++function bind(w: Walk, b: Binding) {
++  let i = w.block
++  while i < w.names.length {
++    if w.names[i].name == b.name {
++      fault(w, "redeclared", b.node, [], b.name)
++      return
++    }
++    i += 1
++  }
++  w.names.push(b)
++}
++
++function declare(w: Walk, n: LetDecl, node: i32) {
++  const fixed = n.letKw == "const"
++  const written = if n.letType < 0 { -1 } else { typeAt(w, n.letType) }
++  if n.letInit < 0 {
++    if written < 0 {
++      unbuilt(w, node, "a variable with no type and no value")
++      return
++    }
++    const b = binding(n.letName, node, written, local(w.b, written), false, -1)
++    b.written = true
++    bind(w, b)
++    w.unset = w.unset.concat([b.slot])
++    return
++  }
++  const v = expr(w, n.letInit, written)
++  if v.ty == VOID { fault(w, "novalue", node, [], "") }
++  const tree = v.tree
++  if written < 0 && fixed && tree != null && !isRun(tree) {
++    // Each read takes it at its own type, so whether a whole number fits is judged there.
++    const c = constAt(tree, v.ty)
++    if tree.float || c.why == "zero" || c.why == "count" {
++      badConstant(w, c.why, n.letInit, v.ty, c.text)
++    }
++    const b = binding(
++      n.letName,
++      node,
++      if tree.float && c.why != "none" { NEVER } else { v.ty },
++      -1,
++      true,
++      -1,
++    )
++    b.tree = if b.ty == NEVER { null } else { namedTree(tree) }
++    bind(w, b)
++    return
++  }
++  const born = written < 0 && tree != null && !isRun(tree)
++  const ty = if written >= 0 { written } else if v.ty == VOID { NEVER } else if born { w.i.raised[node] ?? v.ty } else { v.ty }
++  if written >= 0 { asked(w, v, ty) }
++  const o = deliverTo(w, v, ty, n.letInit)
++  const slot = local(w.b, ty)
++  w.b.tok = tokOf(node)
++  assign(w.b, slot, o)
++  const b = binding(
++    n.letName,
++    node,
++    ty,
++    slot,
++    fixed,
++    if born { node } else { -1 },
++  )
++  b.written = written >= 0
++  if written < 0 {
++    const r = v.read
++    b.from = if r == null { -1 } else { r.from }
++    b.wide = if born && ty == I64 && v.ty == I32 { node } else { v.wide }
++  }
++  bind(w, b)
++}
++
++function binding(
++  name: string,
++  node: i32,
++  ty: i32,
++  slot: i32,
++  fixed: boolean,
++  width: i32,
++): Binding {
++  return {
++    name,
++    node,
++    ty,
++    slot,
++    tree: null,
++    fixed,
++    width,
++    writes: 0,
++    from: -1,
++    wide: -1,
++    written: false,
++  }
++}
++
++function either(a: Unset, b: Unset): Unset {
++  return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
++}
++
++function ifStatement(w: Walk, n: IfStmt) {
++  const c = condition(w, n.ifCond, "if")
++  const live = w.live
++  const unset = w.unset
++  const then = bodyOf(w, n.ifThen)
++  const thenLive = w.live
++  const thenUnset = w.unset
++  w.live = live
++  w.unset = unset
++  const else_ = if n.ifElse < 0 { [] } else { bodyOf(w, n.ifElse) }
++  stmt(w.b, sIf(c, then, else_, -1, false))
++  if thenLive {
++    w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
++  }
++  w.live = w.live || thenLive
++}
++
++function giveBack(w: Walk, n: RetStmt, node: i32) {
++  if w.top {
++    fault(w, "return", node, [], "")
++    return
++  }
++  const none = imm(BOOL, 0)
++  if w.i.open {
++    giveOpen(w, n.retArg, node)
++    w.live = false
++    return
++  }
++  if n.retArg < 0 {
++    if w.result != VOID { fault(w, "falls", node, [w.result], "") }
++    stmt(w.b, { rtHas: false, rtV: none })
++  } else {
++    const v = expr(w, n.retArg, w.result)
++    asked(w, v, w.result)
++    const o = deliverTo(w, v, w.result, n.retArg)
++    w.b.tok = tokOf(node)
++    if w.result == VOID {
++      stmt(w.b, { rtHas: false, rtV: none })
++    } else {
++      giveValue(w.b, o)
++    }
++  }
++  w.live = false
++}
++
++// A `return` in a function whose body gives its result: at the type that the last round found, or
++// at the value's own.
++function giveOpen(w: Walk, arg: i32, node: i32) {
++  const known = w.i.result
++  const live = w.live
++  const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
++  // A value that never comes says nothing.
++  if v.ty == NEVER && live { w.i.stuck = true }
++  if v.ty == NEVER || !w.live { return }
++  if w.i.small && narrowed(w, v) { return }
++  const tree = v.tree
++  const own = known == NEVER
++    || known == VOID
++    || v.ty == VOID
++    || (if tree != null && isNum(known) { beside(tree, known) != known } else { deliver(w.ts, v.ty, known, false).how == "refused" })
++  const ty = if own { v.ty } else { known }
++  w.given.push(
++    { value: v, ty, node: if v.ty == VOID { node } else { arg }, bare: arg < 0 },
++  )
++  w.b.tok = tokOf(node)
++  if ty == VOID {
++    stmt(w.b, { rtHas: false, rtV: imm(BOOL, 0) })
++  } else {
++    const o = if v.ty != ty { deliverTo(w, v, ty, arg) } else { operand(w, v, arg) }
++    giveValue(w.b, o)
++  }
++}
++
++// The type that all of `given` have, or -1 after a fault.
++function resultOf(w: Walk): i32 {
++  if w.given.length == 0 { return NEVER }
++  let all = w.given[0].value
++  for g in w.given.slice(1, w.given.length) {
++    const v = g.value
++    if (v.ty == VOID) != (all.ty == VOID) {
++      // A bare `return` says that the function gives nothing, and `return` of a call does not.
++      const none = if v.ty == VOID { g } else { w.given[0] }
++      const some = if v.ty == VOID { w.given[0] } else { g }
++      const ty = some.value.ty
++      fault(
++        w,
++        "expected",
++        if none.bare { some.node } else { none.node },
++        if none.bare { [VOID, ty] } else { [ty, VOID] },
++        "return",
++      )
++      return -1
++    }
++    const t = armType(w, all, v)
++    if t == NEVER {
++      fault(w, "unbuilt", g.node, [], "a value of several types")
++      return -1
++    }
++    all = if all.tree != null && v.tree != null { if v.ty == t { v } else { all } } else { plain(t, ovOf(-1)) }
++  }
++  return all.ty
++}
++
++// ── loops ───────────────────────────────────────────────────────────────────
++
++// A `break` or `continue` to the loop that `label` names, or to the innermost.
++function jump(w: Walk, label: string, node: i32, out: boolean) {
++  let i = w.loops.length - 1
++  while i >= 0
++    && (if label == "" { w.loops[i].next < 0 } else { w.loops[i].label != label }) {
++    i -= 1
++  }
++  if i < 0 {
++    fault(w, "outside loop", node, [], label)
++    return
++  }
++  const l = w.loops[i]
++  if out {
++    if w.live { l.left.push(w.unset) }
++    branch(w.b, l.out)
++  } else {
++    l.nexts += 1
++    branch(w.b, l.next)
++  }
++  w.live = false
++}
++
++function loopOf(label: string, out: i32, next: i32): Loop {
++  return { label, out, next, left: [], nexts: 0 }
++}
++
++// Control after loop `l`: from its test, with `unset`, where `tested`, and from each `break`.
++function afterLoop(w: Walk, l: Loop, tested: boolean, unset: Unset) {
++  w.live = tested || l.left.length > 0
++  let u = if tested { unset } else { [] }
++  for x in l.left { u = either(u, x) }
++  w.unset = u
++}
++
++function isTrue(node: i32): boolean {
++  const n = nodeAt(node)
++  return n is BoolLit && n.boolVal == 1
++}
++
++function whileLoop(w: Walk, n: WhileStmt) {
++  const once = n.whileBlk != 0
++  const l = loopOf(
++    n.whileLabel,
++    newLabel(w.b),
++    if once { -1 } else { newLabel(w.b) },
++  )
++  const outer = openBody(w.b)
++  const forever = isTrue(n.whileCond)
++  if !forever {
++    const c = condition(w, n.whileCond, "while")
++    const o = openBody(w.b)
++    branch(w.b, l.out)
++    stmt(w.b, sIf(c, [], closeBody(w.b, o), -1, true))
++  }
++  const unset = w.unset
++  w.loops.push(l)
++  const body = bodyOf(w, n.whileBody)
++  w.loops.pop()
++  for s in body { w.b.at.push(s) }
++  if once {
++    const ends = w.live
++    const run = closeBody(w.b, outer)
++    const left = w.unset
++    stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
++    afterLoop(w, l, ends, left)
++    return
++  }
++  if w.live { branch(w.b, l.next) }
++  const turn = closeBody(w.b, outer)
++  const o2 = openBody(w.b)
++  stmt(w.b, { lpLabel: l.next, lpBody: turn })
++  const run = closeBody(w.b, o2)
++  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
++  afterLoop(w, l, !forever, unset)
++}
++
++// A bound of a range: a constant, or a variable that holds it for every turn.
++function bound(w: Walk, loop: i32, node: i32, what: string): Opnd {
++  const v = expr(w, node, I32)
++  if v.tree != null && v.tree.float {
++    fault(w, "expected", loop, [I32, F64], what)
++    return imm(I32, 0)
++  }
++  if v.ty != NEVER && shapeOf(w.ts, v.ty) != I32 && v.tree == null {
++    fault(w, "expected", node, [I32, v.ty], what)
++    return imm(I32, 0)
++  }
++  const o = deliverTo(w, v, I32, node)
++  if v.tree != null || v.ty == NEVER { return o }
++  const b = v.read
++  if b != null && b.fixed { return o }
++  const s = local(w.b, I32)
++  assign(w.b, s, o)
++  return ovOf(s)
++}
++
++function knownBits(o: Opnd): i64 | null {
++  return if o is OImm { o.oiBits } else { null }
++}
++
++// `for v in a to b step s`. The passes know the loop by its shape: the test at the top, `v` against
++// a constant or a variable, and last `t = v + s; v = t` and the way back.
++function rangeLoop(w: Walk, n: ForRange, node: i32) {
++  const wrong = w.faults.length
++  const from = bound(w, node, n.frFrom, "for-range start")
++  const to = bound(w, node, n.frTo, "for-range end")
++  const by = if n.frStep < 0 { imm(I32, 1) } else { bound(w, node, n.frStep, "for-range step") }
++  const a = knownBits(from)
++  const z = knownBits(to)
++  const s = knownBits(by)
++  const none = s != null
++    && (s == 0
++    || a != null && z != null && (if s > 0 { a > z } else { a < z }))
++  if none && w.faults.length == wrong {
++    const tok = nodeTokOf(if s == 0 { n.frStep } else { n.frFrom })
++    w.faults.push(
++      {
++        kind: "range step",
++        node,
++        tok: if s == 0 { tok } else { tok + 1 },
++        types: [],
++        text: "",
++      },
++    )
++  }
++  const v = local(w.b, I32)
++  assign(w.b, v, from)
++  const l = loopOf(n.frLabel, newLabel(w.b), newLabel(w.b))
++  const again = newLabel(w.b)
++  const outer = openBody(w.b)
++  const go = goesOn(w, ovOf(v), to, by, n.frExcl)
++  const o = openBody(w.b)
++  branch(w.b, l.out)
++  stmt(w.b, sIf(go, [], closeBody(w.b, o), -1, true))
++  const unset = w.unset
++  w.loops.push(l)
++  const inner = openBody(w.b)
++  scoped(w, () => {
++    w.names.push(binding(n.frVar, node, I32, v, false, -1))
++    scoped(w, () => { inBlock(w, n.frBody) })
++  })
++  const body = closeBody(w.b, inner)
++  w.loops.pop()
++  if l.nexts > 0 {
++    stmt(w.b, { bkLabel: l.next, bkBody: body, bkOut: -1 })
++  } else {
++    for x in body { w.b.at.push(x) }
++  }
++  if w.live || l.nexts > 0 {
++    leaveBeforeWrap(w, ovOf(v), to, by, n.frExcl, l.out)
++    const t = let_(w.b, I32, { poOp: "add", poArgs: [ovOf(v), by] })
++    assign(w.b, v, t)
++    branch(w.b, again)
++  }
++  const turn = closeBody(w.b, outer)
++  const o2 = openBody(w.b)
++  stmt(w.b, { lpLabel: again, lpBody: turn })
++  const run = closeBody(w.b, o2)
++  stmt(w.b, { bkLabel: l.out, bkBody: run, bkOut: -1 })
++  afterLoop(w, l, true, unset)
++}
++
++// Leaves the loop where the step after `v` would pass the ends of `i32`, unless no value that the
++// test lets through can.
++function leaveBeforeWrap(
++  w: Walk,
++  v: Opnd,
++  to: Opnd,
++  by: Opnd,
++  open: boolean,
++  out: i32,
++) {
++  const s = knownBits(by)
++  const z = knownBits(to)
++  if s != null
++    && (if z == null { open && (s == 1 || s == -1) } else { fits32(z + s) }) {
++    return
++  }
++  const test = (op: PrimOp, x: Opnd, y: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [x, y] })
++  // The last value that a step of `by` keeps within `end`.
++  const last = (end: i64): Opnd => if s == null { let_(w.b, I32, { poOp: "sub", poArgs: [imm(I32, end), by] }) } else { imm(I32, end - s) }
++  const past = if s == null {
++    const up = test(
++      "and",
++      test("gt", by, imm(I32, 0)),
++      test("gt", v, last(MOST)),
++    )
++    test(
++      "or",
++      up,
++      test("and", test("lt", by, imm(I32, 0)), test("lt", v, last(LEAST))),
++    )
++  } else if s > 0 {
++    test("gt", v, last(MOST))
++  } else {
++    test("lt", v, last(LEAST))
++  }
++  const o = openBody(w.b)
++  branch(w.b, out)
++  stmt(w.b, sIf(past, closeBody(w.b, o), [], -1, false))
++}
++
++const MOST: i64 = 2147483647
++const LEAST: i64 = -2147483648
++
++function fits32(n: i64): boolean { return n >= LEAST && n <= MOST }
++
++// Whether the loop takes another turn. A step known only at run time says which way it counts.
++function goesOn(w: Walk, v: Opnd, to: Opnd, by: Opnd, open: boolean): Opnd {
++  const test = (op: PrimOp, x: Opnd, y: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [x, y] })
++  const s = knownBits(by)
++  const up = () => test(if open { "lt" } else { "le" }, v, to)
++  const down = () => test(if open { "gt" } else { "ge" }, v, to)
++  if s != null { return if s < 0 { down() } else { up() } }
++  const rises = test("and", test("gt", by, imm(I32, 0)), up())
++  const falls = test("and", test("lt", by, imm(I32, 0)), down())
++  return test("or", rises, falls)
++}
++
++// ── bodies ──────────────────────────────────────────────────────────────────
++
++// Walks the body of `i`, again where a use gave one of its `let`s another type or its `return`s
++// meet at another one. Faults and code are the last round's.
++export function walkInstance(run: Run, i: Instance) {
++  let rounds = 0
++  // Each round changes the type of a `let` or a literal, or raises the result.
++  while rounds < 20 + 4 * (i.raised.length + i.narrow.length) {
++    rounds += 1
++    const w = newWalk(run, i)
++    i.stuck = false
++    if i.decl < 0 { topLevel(w) } else { functionBody(w, i) }
++    if w.again { continue }
++    if i.open {
++      const t = resultOf(w)
++      if t >= 0 {
++        // The first name that a type came with stays.
++        if !same(run.ts, t, i.result) { i.result = t }
++        if w.given.some((g) => g.ty != i.result) { continue }
++      }
++      i.wide = w.given.some((g) => g.value.wide >= 0)
++    }
++    i.code = w.b.code
++    i.code.result = i.result
++    i.faults = w.faults
++    return
++  }
++  i.faults.push(unsettled(i))
++}
++
++function topLevel(w: Walk) {
++  const p = nodeAt(w.m.root)
++  if p is Program { stmts(w, p.progStmts) }
++}
++
++function isOperator(name: string): boolean {
++  const c = if name == "" { 'a' } else { name[0] }
++  return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 128)
++}
++
++// The expression that body `at` ends in, or -1.
++function tailOf(at: i32): i32 {
++  const n = nodeAt(at)
++  if n is Block {
++    return if n.blkStmts.length == 0 { -1 } else { tailOf(n.blkStmts[n.blkStmts.length - 1]) }
++  }
++  if n is IfStmt {
++    return if n.ifElse >= 0 && tailOf(n.ifThen) >= 0 && tailOf(n.ifElse) >= 0 { at } else { -1 }
++  }
++  const says = n is NumLit
++    || n is BoolLit
++    || n is StrLit
++    || n is Ident
++    || n is BinExpr
++    || n is Unary
++    || n is Paren
++  return if says || n is Call { at } else { -1 }
++}
++
++function functionBody(w: Walk, i: Instance) {
++  const d = nodeAt(i.decl)
++  if !(d is FuncDecl) { return }
++  for p, k in d.fnParams {
++    const q = nodeAt(p)
++    if q is Param {
++      const b = binding(
++        q.parName,
++        p,
++        i.params[k],
++        param(w.b, i.params[k]),
++        false,
++        -1,
++      )
++      b.from = if q.parType < 0 { k } else { -1 }
++      b.written = true
++      bind(w, b)
++    }
++  }
++  inBlock(w, d.fnBody)
++  if w.live && w.i.open {
++    fault(w, "unbuilt", d.fnBody, [], "a function that may end with no value")
++  } else if w.live && w.result != VOID && w.result != NEVER {
++    const tail = tailOf(d.fnBody)
++    fault(
++      w,
++      if tail < 0 { "falls" } else { "tail" },
++      if tail < 0 { d.fnBody } else { tail },
++      [w.result],
++      d.fnName,
++    )
++  }
++  // Every path has returned, which the code's own validation cannot see through a branch.
++  if !w.live && w.result != VOID { stmt(w.b, { tpWhy: 0 }) }
++}
+diff --git a/compiler/core/storage.vl b/compiler/core/storage.vl
+index afb21fd5..b477ad6d 100644
+--- a/compiler/core/storage.vl
++++ b/compiler/core/storage.vl
+@@ -7,7 +7,7 @@
+ // only this file reads it.
+ 
+ import { RepNode, RpPrim } from "../rep_node"
+-import { concat, find, includes, some, sorted } from "std:array"
++import { concat, find, includes, some } from "std:array"
+ import { join as joinText } from "std:str"
+ import {
+   BOOL,
+@@ -30,6 +30,7 @@ import {
+   VOID,
+   intText,
+   isContainer,
++  orderedBy,
+   pairKey,
+   sortOf,
+   typeAt,
+@@ -48,7 +49,7 @@ import {
+ } from "./shapes"
+ import { Field, heldAt, slotType, varies } from "./types"
+ import { deliver } from "./deliver"
+-import { hides, mayFit, plainOf, readAt } from "./fits"
++import { YES, hides, mayFit, plainOf, readAt, stands } from "./fits"
+ 
+ // ── what modules put where ──────────────────────────────────────────────────
+ 
+@@ -75,8 +76,25 @@ export function newPuts(module: string): Puts {
+ export function putInto(ts: Types, log: Puts, value: i32, slot: i32, at: i32) {
+   const place: Place = { module: log.module, at }
+   const d = deliver(ts, value, slot, false)
+-  const kept = if d.checked { place } else { null }
+-  logPuts(ts, log, value, slot, { place, kept, parts: null })
++  if d.checked {
++    logPuts(ts, log, value, slot, { place, kept: place, parts: null })
++    return
++  }
++  // A value stays right in the slot where one member takes whatever its own type may hold.
++  for m in membersOf(ts, value) {
++    const own = plainOf(ts, m)
++    const safe = !d.guarded
++      || membersOf(ts, slotType(ts, slot)).some(
++      (k) => stands(ts, own, k, "value") == YES,
++    )
++    logPuts(
++      ts,
++      log,
++      m,
++      slot,
++      { place, kept: if safe { null } else { place }, parts: null },
++    )
++  }
+ }
+ 
+ // Logs what a test leaves: a value of type `view`, which is then read as slots of those types are.
+@@ -134,8 +152,8 @@ function opened(ts: Types, t: i32): i32[] {
+   const out: i32[] = []
+   for m in shapeMembers(ts, t) {
+     const n = typeAt(ts, m)
+-    const own = if n.sort == "held" { n.kids[0] } else { m }
+-    if sortOf(ts, own) == "new" && inside(ts, own).sort == "union" {
++    const own = if n.form == "held" { n.kids[0] } else { m }
++    if sortOf(ts, own) == "new" && inside(ts, own).form == "union" {
+       const base = baseOf(ts, own)
+       for x in opened(ts, if own == m { base } else { heldAt(ts, base) }) {
+         out.push(x)
+@@ -150,8 +168,8 @@ function opened(ts: Types, t: i32): i32[] {
+ // Whether a slot of type `x` may hold what another name reaches too, at another type.
+ function shared(ts: Types, x: i32): boolean {
+   const n = inside(ts, x)
+-  return n.sort == "record"
+-    || n.sort == "func"
++  return n.form == "record"
++    || n.form == "func"
+     || isContainer(n)
+     || varies(ts, x)
+ }
+@@ -235,7 +253,7 @@ function closed(
+     const now: Put = { slot: p.slot, own: p.own, trace }
+     puts[pair] = now
+     const n = typeAt(ts, p.own)
+-    const held = n.sort == "held"
++    const held = n.form == "held"
+     // A slot of a type that does not vary gives a value back as that type.
+     if held || !varies(ts, p.own) {
+       const from = key(if held { n.kids[0] } else { p.own })
+@@ -310,18 +328,18 @@ function partPuts(ts: Types, p: Put, todo: Put[]) {
+   const y = inside(ts, p.slot)
+   const kept = first(p.trace.kept, p.trace.parts)
+   const trace: Trace = { place: p.trace.place, kept, parts: null }
+-  const go = (value: i32, slot: i32) => {
++  function go(value: i32, slot: i32) {
+     for q in putsOf(ts, heldAt(ts, value), slot, trace) { todo.push(q) }
+   }
+-  if y.sort == "func" {
+-    if x.sort != "func" { return }
++  if y.form == "func" {
++    if x.form != "func" { return }
+     for c, i in y.kids {
+       if i < x.marks.length && i < y.marks.length { go(c, x.kids[i]) }
+     }
+     go(x.kids[x.marks.length], y.kids[y.marks.length])
+     return
+   }
+-  const named = y.sort == "record"
++  const named = y.form == "record"
+   for c, i in y.kids {
+     const at = if named { x.names.indexOf(y.names[i]) } else { i }
+     if at >= 0 { go(x.kids[at], c) }
+@@ -388,7 +406,7 @@ export function brokenBy(
+ // What a write of field `name` of a `t` writes, or of an element: a map's key and its value.
+ function partsAt(ts: Types, t: i32, name: string): Field[] {
+   const n = inside(ts, t)
+-  if n.sort == "record" {
++  if n.form == "record" {
+     const at = n.names.indexOf(name)
+     return if at < 0 { [] } else { [{ name, ty: n.kids[at], readonly_: n.marks[at] }] }
+   }
+@@ -459,9 +477,12 @@ const NULL_BOX = 4
+ function repOf(ts: Types, ls: Layouts, arms: Arm[]): i32 {
+   // By content, since handles follow the order in which modules are read.
+   const all = arms
+-    .sorted((a, b) => compareShapes(ts, a.at, b.at) < 0)
++    .orderedBy((a, b) => compareShapes(ts, a.at, b.at) < 0)
+     .map(
+-      (a) => ({ at: a.at, layouts: a.layouts.sorted((x, y) => compareShapes(ts, x, y) < 0) }),
++      (a) => ({
++        at: a.at,
++        layouts: a.layouts.orderedBy((x, y) => compareShapes(ts, x, y) < 0),
++      }),
+     )
+   const key = all
+     .map((a) => a.layouts.map((l) => intText(l)).joinText(" "))
+@@ -481,7 +502,7 @@ function repOf(ts: Types, ls: Layouts, arms: Arm[]): i32 {
+     ls.repNodes[r] = armNode(ts, ls, all[0])
+   } else if full.length == 1 && all.length == 2 {
+     const m = full[0].at
+-    const disc = if m == BOOL { NULL_BOOL } else if m != STR && typeAt(ts, m).sort == "prim" { NULL_BOX } else { NULL_REF }
++    const disc = if m == BOOL { NULL_BOOL } else if m != STR && typeAt(ts, m).form == "prim" { NULL_BOX } else { NULL_REF }
+     ls.repNodes[r] = { rnInner: repOf(ts, ls, full), rnDisc: disc }
+   } else {
+     ls.repNodes[r] = { rbArms: all.map((a) => repOf(ts, ls, [a])) }
+@@ -501,24 +522,24 @@ function armNode(ts: Types, ls: Layouts, a: Arm): RepNode {
+ function nodeOf(ts: Types, ls: Layouts, m: i32): RepNode {
+   const n = typeAt(ts, structure(ts, m))
+   const slot = (c: i32) => slotStorageOf(ts, ls, c)
+-  if n.sort == "list" { return { rlsElem: slot(n.kids[0]) } }
+-  if n.sort == "map" { return { rmVal: slot(n.kids[1]), rmKey: -1 } }
+-  if n.sort == "set" {
++  if n.form == "list" { return { rlsElem: slot(n.kids[0]) } }
++  if n.form == "map" { return { rmVal: slot(n.kids[1]), rmKey: -1 } }
++  if n.form == "set" {
+     return { rmVal: layoutRep(ts, ls, BOOL), rmKey: slot(n.kids[0]) }
+   }
+   // A record's heap is its own: its names and its declaration decide it beside its fields.
+-  if n.sort == "record" {
++  if n.form == "record" {
+     return { rrFields: n.kids.map(slot), rrVariant: false, rrHeapKey: m }
+   }
+   // The function a declaration makes is a record of what it captures.
+-  if n.sort == "known" {
++  if n.form == "known" {
+     return {
+       rrFields: n.kids.map((c) => storageOf(ts, ls, c)),
+       rrVariant: false,
+       rrHeapKey: m,
+     }
+   }
+-  if n.sort == "func" {
++  if n.form == "func" {
+     const last = n.kids.length - 1
+     const ps: i32[] = []
+     for i in 0 until last { ps.push(slot(n.kids[i])) }
+@@ -561,9 +582,9 @@ export function dependsOnProgram(ts: Types, t: i32): boolean {
+ function depends(ts: Types, s: i32, slot: boolean, done: i32[]): boolean {
+   return shapeMembers(ts, s).some((m) => {
+     const n = typeAt(ts, structure(ts, m))
+-    if n.sort == "held" || slot && varies(ts, m) { return true }
++    if n.form == "held" || slot && varies(ts, m) { return true }
+     if done.includes(m) { return false }
+     done.push(m)
+-    return n.kids.some((c) => depends(ts, c, n.sort != "known", done))
++    return n.kids.some((c) => depends(ts, c, n.form != "known", done))
+   })
+ }
+diff --git a/compiler/core/table.vl b/compiler/core/table.vl
+index 39cd95cb..3359e315 100644
+--- a/compiler/core/table.vl
++++ b/compiler/core/table.vl
+@@ -28,13 +28,46 @@ export type Sort = "prim" // a primitive, `null`, `void`, `never`, or an open ty
+ // function type's `?` per parameter. A function's result is its last kid; a map's kids are its key
+ // and its value.
+ export type TypeNode = {
+-  sort: Sort,
++  form: Sort,
+   name: string,
+   names: string[],
+   marks: boolean[],
+   kids: i32[],
+ }
+ 
++// Sorts in place, equal elements in the order they had. `less` is a strict order.
++export function orderBy<T>(self: T[], less: (T, T) => boolean) {
++  let from = self
++  let run = 1
++  while run < self.length {
++    const to: T[] = []
++    let lo = 0
++    while lo < from.length {
++      const mid = if lo + run < from.length { lo + run } else { from.length }
++      const end = if mid + run < from.length { mid + run } else { from.length }
++      let a = lo
++      let b = mid
++      while a < mid || b < end {
++        const second = a == mid || b < end && less(from[b], from[a])
++        to.push(from[if second { b } else { a }])
++        if second { b += 1 } else { a += 1 }
++      }
++      lo = end
++    }
++    from = to
++    run *= 2
++  }
++  if run == 1 { return }
++  for i in 0 until from.length { self[i] = from[i] }
++}
++
++// A sorted copy.
++export function orderedBy<T>(self: T[], less: (T, T) => boolean): T[] {
++  const out = self.slice(0, self.length)
++  out.orderBy(less)
++  return out
++}
++
+ // Something wrong with a written type. `at` is the spelling node it is in.
+ export type Problem = { at: i32, text: string }
+ 
+@@ -165,7 +198,7 @@ function textId(ts: Types, s: string): i32 {
+ // and shapes.vl decide what they are.
+ export function node(
+   ts: Types,
+-  sort: Sort,
++  form: Sort,
+   name: string,
+   names: string[],
+   marks: boolean[],
+@@ -175,9 +208,9 @@ export function node(
+   for n in names { key.push(textId(ts, n)) }
+   for m in marks { key.push(if m { 1 } else { 0 }) }
+   for c in kids { key.push(c) }
+-  const at = internIdIn(ts.index, sortRank(sort), key, 0)
++  const at = internIdIn(ts.index, sortRank(form), key, 0)
+   if at == ts.nodes.length {
+-    ts.nodes.push({ sort, name, names, marks, kids })
++    ts.nodes.push({ form, name, names, marks, kids })
+     ts.bodies.push(-1)
+     ts.shapes.push(-1)
+   }
+@@ -187,11 +220,11 @@ export function node(
+ // The node of `t` as written: an alias answers as an alias.
+ export function typeAt(ts: Types, t: i32): TypeNode { return ts.nodes[t] }
+ 
+-export function sortOf(ts: Types, t: i32): Sort { return ts.nodes[t].sort }
++export function sortOf(ts: Types, t: i32): Sort { return ts.nodes[t].form }
+ 
+ // Whether `n` is a container's node, whose one mark is its `readonly` and last kid its element.
+ export function isContainer(n: TypeNode): boolean {
+-  return n.sort == "list" || n.sort == "map" || n.sort == "set"
++  return n.form == "list" || n.form == "map" || n.form == "set"
+ }
+ 
+ export function pairKey(a: i32, b: i32): i64 {
+@@ -273,7 +306,7 @@ export function bodyOf(ts: Types, t: i32): i32 { return ts.bodies[t] }
+ export function intText(n: i64): string {
+   if n > -10 && n < 0 { return "-" + intText(-n) }
+   const rest = n % 10
+-  const at = (if rest < 0 { -rest } else { rest }) as! i32
++  const at = (if rest < 0 { -rest } else { rest }) as% i32
+   return (if n / 10 == 0 { "" } else { intText(n / 10) })
+     + "0123456789".slice(at, at + 1)
+ }
+diff --git a/compiler/core/tops.vl b/compiler/core/tops.vl
+new file mode 100644
+index 00000000..ba4b3f65
+--- /dev/null
++++ b/compiler/core/tops.vl
+@@ -0,0 +1,189 @@
++// The door to a module's top-level names. `answerOf` says what a name is to code that reads it, and
++// everything that one declaration learns of another goes through it.
++
++import {
++  BinExpr,
++  FuncDecl,
++  Ident,
++  LetDecl,
++  NumLit,
++  Param,
++  Paren,
++  RetStmt,
++  Unary,
++  exprBodyOf,
++  nodeAt,
++  nodeChildren,
++} from "../ast"
++import { constAt, isRun, namedTree } from "./consts"
++import { imm } from "./code"
++import {
++  Answer,
++  AnswerKind,
++  Module,
++  Signature,
++  newInstance,
++  startOf,
++} from "./record"
++import { BOOL, NEVER, UNASKED, VOID } from "./table"
++import { typeOfAnnotation, typeOfResult } from "./annotations"
++import { shapeOf } from "./shapes"
++import {
++  Value,
++  Walk,
++  constant,
++  fault,
++  isNum,
++  newWalk,
++  noValue,
++  plain,
++} from "./values"
++
++// What `name` is at the top level of `m`. The question is logged with the asking instance, the
++// answer "absent" too, and answered once: what is wrong with the declaration is the module's.
++export function answerOf(w: Walk, m: Module, name: string): Answer {
++  w.i.asks[m.key + "#" + name] = true
++  const had = m.answers[name]
++  if had != null { return had }
++  const node = m.tops[name] ?? -1
++  const d = if node < 0 { null } else { nodeAt(node) }
++  if d == null { return kept(m, name, "absent", node) }
++  if d is FuncDecl {
++    const own = newWalk(w.run, startOf(m))
++    const a = kept(m, name, "function", node)
++    a.sig = signatureOf(own, node, d)
++    for f in own.faults { m.faults.push(f) }
++    return a
++  }
++  // A `const` that leads to itself reads a variable, here.
++  const a = kept(m, name, "variable", node)
++  if d is LetDecl
++    && d.letKw == "const"
++    && d.letInit >= 0
++    && isNumbers(d.letInit) {
++    numberIn(w, m, d, a)
++  }
++  return a
++}
++
++function kept(m: Module, name: string, kind: AnswerKind, node: i32): Answer {
++  const a: Answer = { kind, node, sig: null, tree: null, ty: -1, bits: 0 }
++  m.answers[name] = a
++  return a
++}
++
++// Whether expression `node` has nothing but numbers, names and operators over them.
++function isNumbers(node: i32): boolean {
++  const n = nodeAt(node)
++  return match n {
++    NumLit | Ident => true
++    Paren => isNumbers(n.parInner)
++    Unary => n.unOp != "p+" && n.unOp != "p-" && isNumbers(n.unArg)
++    BinExpr => n.binOp != "=" && isNumbers(n.binLeft) && isNumbers(n.binRight)
++    _ => false
++  }
++}
++
++// Makes `a` the number that `const` `d` of `m` is, where it is one. What is wrong with it is
++// reported where the start of `m` reaches it.
++function numberIn(w: Walk, m: Module, d: LetDecl, a: Answer) {
++  const own = newWalk(
++    w.run,
++    newInstance(m.key + "#" + d.letName, m, -1, [], VOID),
++  )
++  const v = own.run.expr(own, d.letInit, -1)
++  const t = v.tree
++  if t == null || isRun(t) { return }
++  if d.letType < 0 {
++    a.kind = "constant"
++    a.tree = namedTree(t)
++    return
++  }
++  const ty = typeAt(own, d.letType)
++  const s = shapeOf(w.ts, ty)
++  const c = if isNum(s) { constAt(t, s) } else { null }
++  if c != null && c.why == "none" && !c.run {
++    a.kind = "constant"
++    a.ty = ty
++    a.bits = c.bits
++  }
++}
++
++// The value of name `name`, which no block around it declares.
++export function topConst(w: Walk, name: string, node: i32): Value {
++  const a = answerOf(w, w.m, name)
++  if a.kind == "constant" {
++    return if a.tree != null { constant(a.tree) } else { plain(a.ty, imm(shapeOf(w.ts, a.ty), a.bits)) }
++  }
++  if a.kind == "absent" {
++    fault(w, "undeclared", node, [], name)
++  } else {
++    fault(
++      w,
++      "unbuilt",
++      node,
++      [],
++      if a.kind == "function" { "a function value" } else { "a variable that functions share" },
++    )
++  }
++  return noValue()
++}
++
++// The type written at annotation `node`.
++export function typeAt(w: Walk, node: i32): i32 {
++  return written(w, node, false)
++}
++
++function written(w: Walk, node: i32, result: boolean): i32 {
++  const problems = []
++  const scope = {
++    names: w.m.names,
++    vars: Map(),
++    problems,
++    reading: w.m.reading,
++  }
++  const t = if result { typeOfResult(w.ts, node, scope) } else { typeOfAnnotation(w.ts, node, scope) }
++  for p in problems { fault(w, "annotation", node, [], p.text) }
++  if problems.length > 0 || t == UNASKED { return NEVER }
++  if !isBuilt(shapeOf(w.ts, t)) {
++    fault(w, "unbuilt", node, [], "a value of this type")
++    return NEVER
++  }
++  return t
++}
++
++// The types that the function declared at `at` is written with, or null for one that is not built.
++function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
++  if d.fnTyParams.length > 0 {
++    fault(w, "unbuilt", at, [], "a type parameter")
++    return null
++  }
++  const params: i32[] = []
++  for p in d.fnParams {
++    const q = nodeAt(p)
++    if !(q is Param) || q.parDefault >= 0 || q.parRest != 0 {
++      fault(w, "unbuilt", at, [], "a parameter that a call may leave out")
++      return null
++    }
++    params.push(if q.parType < 0 { -1 } else { typeAt(w, q.parType) })
++  }
++  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
++  const s: Signature = {
++    params,
++    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if nothing { VOID } else { -1 },
++  }
++  return s
++}
++
++// Whether the walk can hold a value of shape `t`.
++function isBuilt(t: i32): boolean {
++  return isNum(t) || t == BOOL || t == VOID || t == NEVER
++}
++
++function returnsIn(node: i32): boolean {
++  if node < 0 { return false }
++  const n = nodeAt(node)
++  if n is RetStmt { return n.retArg >= 0 }
++  if n is FuncDecl { return false }
++  return nodeChildren(node).some((k) => returnsIn(k))
++}
+diff --git a/compiler/core/types.vl b/compiler/core/types.vl
+index df8a2786..c0476e28 100644
+--- a/compiler/core/types.vl
++++ b/compiler/core/types.vl
+@@ -9,7 +9,7 @@ import { baseOf, shapeOf, structure, unionOf } from "./shapes"
+ // with the value, and storage.vl keeps what each written type is given.
+ export function slotType(ts: Types, t: i32): i32 {
+   const n = ts.nodes[t]
+-  return match n.sort {
++  return match n.form {
+     "seen" => slotType(ts, n.kids[1])
+     "proved" | "held" => slotType(ts, n.kids[0])
+     "union" => if n.kids.some((m) => isView(ts, m)) { unionOf(ts, n.kids.map((m) => slotType(ts, m))) } else { t }
+@@ -19,7 +19,7 @@ export function slotType(ts: Types, t: i32): i32 {
+ 
+ // Whether `t` says more about a value than the type its place is written at.
+ export function isView(ts: Types, t: i32): boolean {
+-  const sort = ts.nodes[t].sort
++  const sort = ts.nodes[t].form
+   return sort == "seen" || sort == "proved" || sort == "held"
+ }
+ 
+@@ -144,12 +144,12 @@ export function writtenUnion(ts: Types, members: i32[]): i32 {
+ // A value of type `own` that its place knows as `known`.
+ export function seenAs(ts: Types, own: i32, known: i32): i32 {
+   const n = ts.nodes[own]
+-  if n.sort == "seen" || n.sort == "proved" {
++  if n.form == "seen" || n.form == "proved" {
+     return seenAs(ts, n.kids[0], known)
+   }
+   const as_ = slotType(ts, known)
+   if shapeOf(ts, slotType(ts, own)) == shapeOf(ts, as_) {
+-    return if n.sort == "held" { heldAt(ts, as_) } else { as_ }
++    return if n.form == "held" { heldAt(ts, as_) } else { as_ }
+   }
+   return node(ts, "seen", "", [], [], [own, as_])
+ }
+@@ -157,7 +157,7 @@ export function seenAs(ts: Types, own: i32, known: i32): i32 {
+ // A container of type `own` whose parts fit `known`, by a test.
+ export function provedAs(ts: Types, own: i32, known: i32): i32 {
+   const n = ts.nodes[own]
+-  if n.sort == "proved" { return provedAs(ts, n.kids[0], known) }
++  if n.form == "proved" { return provedAs(ts, n.kids[0], known) }
+   if shapeOf(ts, own) == shapeOf(ts, known) { return own }
+   return node(ts, "proved", "", [], [], [own, known])
+ }
+@@ -165,10 +165,10 @@ export function provedAs(ts: Types, own: i32, known: i32): i32 {
+ // What reading a slot written at `t` gives: `t`, or any narrower value put there.
+ export function heldAt(ts: Types, t: i32): i32 {
+   const n = ts.nodes[t]
+-  if n.sort == "held" { return t }
+-  if n.sort == "union" { return unionOf(ts, n.kids.map((m) => heldAt(ts, m))) }
++  if n.form == "held" { return t }
++  if n.form == "union" { return unionOf(ts, n.kids.map((m) => heldAt(ts, m))) }
+   const s = structure(ts, t)
+-  if ts.nodes[s].sort == "union" {
++  if ts.nodes[s].form == "union" {
+     const ms = ts.nodes[s].kids
+     return if ms.some((m) => varies(ts, m)) { unionOf(ts, ms.map((m) => heldAt(ts, m))) } else { t }
+   }
+@@ -188,7 +188,7 @@ function variesIn(ts: Types, t: i32, open: i32[]): boolean {
+   const n = ts.nodes[s]
+   if open.includes(s) { return false }
+   const inner = open.concat([s])
+-  return match n.sort {
++  return match n.form {
+     "record" => n.name == ""
+     "new" => variesIn(ts, baseOf(ts, s), inner)
+     "union" => n.kids.some((c) => variesIn(ts, c, open))
+diff --git a/compiler/core/unit.vl b/compiler/core/unit.vl
+new file mode 100644
+index 00000000..8b6e7357
+--- /dev/null
++++ b/compiler/core/unit.vl
+@@ -0,0 +1,348 @@
++// The program's file, from the records of its modules: every function gets its number, every type
++// its rep, and today's passes and lowering write each function's code.
++
++import {
++  IrFn,
++  IrNode,
++  OImm,
++  Opnd,
++  RCall,
++  RDeliver,
++  RNumIntr,
++  RPrimOp,
++  Rhs,
++  SAssign,
++  SBlock,
++  SBr,
++  SDrop,
++  SEffect,
++  SIf,
++  SLet,
++  SLoop,
++  SReturn,
++  STrap,
++} from "../ir"
++import { irNodeNew, irSigNote, irVarNew, oiOf, sIf } from "../ir"
++import {
++  repMint,
++  unitCode,
++  unitGlobals,
++  unitHelpers,
++  unitNew,
++  unitTypes,
++  unitsOpen,
++} from "../ir_unit"
++import { putUleb } from "../wasm_names"
++import { join as joinText } from "std:str"
++import { Code } from "./code"
++import { Instance } from "./record"
++import { Run } from "./values"
++import { BOOL, F32, F64, I32, I64, NEVER, Types, VOID } from "./table"
++import { Layouts, layoutsOf, newPuts, repAt, storageOf } from "./storage"
++
++// The host functions a program can call. The first four are imported in every file, in this order.
++const HOSTS = [
++  "__print_i32__",
++  "__print_bool__",
++  "__print_char__",
++  "__print_str_flush__",
++  "__print_i64__",
++  "__print_f64__",
++  "__print_f32__",
++]
++const HOST_TYPES = [[I32], [BOOL], [I32], [], [I64], [F64], [F32]]
++const ALWAYS = 4
++
++// `why` says which function the lowering could not write, or is "".
++export type Built = { why: string, bytes: u8[] }
++
++// One build: the rep of each core type, the function types written so far, and the number of each
++// function by its content name.
++type Program = {
++  ts: Types,
++  layouts: Layouts,
++  reps: {[i32]: i32},
++  numbers: {[string]: i32},
++}
++
++// The code that the start of each module reaches, which is all that a file holds.
++function reached(run: Run, starts: Instance[]): Instance[] {
++  const out = starts.slice(0, starts.length)
++  const seen: {[string]: boolean} = Map()
++  let at = 0
++  while at < out.length {
++    for c in out[at].code.calls {
++      const f = run.all.byKey[c.key]
++      if f == null || seen.has(c.key) { continue }
++      seen[c.key] = true
++      out.push(run.all.list[f])
++    }
++    at += 1
++  }
++  return out
++}
++
++export function buildProgram(run: Run, starts: Instance[]): Built {
++  const ts = run.ts
++  const all = reached(run, starts)
++  const numbers: {[string]: i32} = Map()
++  const imports: i32[] = []
++  const used: {[string]: boolean} = Map()
++  for f in all {
++    for c in f.code.calls {
++      if c.host { used[c.key] = true }
++    }
++  }
++  for h, i in HOSTS {
++    if i < ALWAYS || used.has(h) {
++      numbers[h] = imports.length
++      imports.push(i)
++    }
++  }
++  for f in all { numbers[f.key] = numbers.length }
++  // The host functions' names are the door's own; every other one is an instance's.
++  const names = imports.map((h) => HOSTS[h])
++  for f in all { names.push(f.key) }
++  unitsOpen(
++    { umFuncs: names, umGlobals: [], umIntText: -1, umOptimized: false },
++  )
++  const p: Program = {
++    ts,
++    layouts: layoutsOf(ts, [newPuts("")]),
++    reps: Map(),
++    numbers,
++  }
++  const bodies: u8[][] = []
++  for f in all {
++    const c = unitCode(irOf(p, f))
++    if c.ucWhy != "" { return { why: f.key + ": " + c.ucWhy, bytes: [] } }
++    bodies.push(c.ucCode)
++  }
++  return { why: "", bytes: fileOf(p, starts, all, imports, bodies) }
++}
++
++// ── one function ────────────────────────────────────────────────────────────
++
++function repOf(p: Program, t: i32): i32 {
++  const had = p.reps[t]
++  if had != null { return had }
++  const r = if t == VOID || t == NEVER { repMint({ nvNever: true }) } else { repMint(repAt(p.layouts, storageOf(p.ts, p.layouts, t))) }
++  p.reps[t] = r
++  return r
++}
++
++// The IR of `f`, made afresh: the passes write in it, and the record stays as the walk left it.
++function irOf(p: Program, i: Instance): IrFn {
++  const c = i.code
++  const f = unitNew(i.key, repOf(p, c.result))
++  for v in c.vars { irVarNew(f, repOf(p, v.ty), -1, v.kind, v.slot) }
++  for k in 0 until c.params { f.irParams.push(k) }
++  for k in c.calls {
++    irSigNote(
++      f,
++      p.numbers[k.key] ?? -1,
++      k.params.map((t) => repOf(p, t)),
++      repOf(p, k.result),
++    )
++  }
++  const plain = repOf(p, I32)
++  for n in c.nodes {
++    irNodeNew(
++      f,
++      nodeOf(p, c, n),
++      -1,
++      if n is SLet { f.irVars[n.lDst].vRep } else { plain },
++      -1,
++    )
++  }
++  f.irBody = c.body.slice(0, c.body.length)
++  return f
++}
++
++function opndOf(p: Program, o: Opnd): Opnd {
++  return if o is OImm { oiOf(repOf(p, o.oiRep), o.oiBits) } else { o }
++}
++
++function nodeOf(p: Program, c: Code, n: IrNode): IrNode {
++  match n {
++    SLet => {
++      return { lDst: n.lDst, lRhs: rhsOf(p, c, n.lRhs) }
++    }
++    SEffect => {
++      return { efRhs: rhsOf(p, c, n.efRhs) }
++    }
++    SAssign => {
++      return { asDst: n.asDst, asSrc: opndOf(p, n.asSrc) }
++    }
++    SIf => {
++      return sIf(
++        opndOf(p, n.siCond),
++        copied(n.siThen),
++        copied(n.siElse),
++        n.siOut,
++        n.siElseKw,
++      )
++    }
++    SBlock => {
++      return { bkLabel: n.bkLabel, bkBody: copied(n.bkBody), bkOut: n.bkOut }
++    }
++    SLoop => {
++      return { lpLabel: n.lpLabel, lpBody: copied(n.lpBody) }
++    }
++    SBr => {
++      return { brLabel: n.brLabel, brHas: n.brHas, brVal: opndOf(p, n.brVal) }
++    }
++    STrap => {
++      return { tpWhy: n.tpWhy }
++    }
++    SReturn => {
++      return { rtHas: n.rtHas, rtV: opndOf(p, n.rtV) }
++    }
++    SDrop => {
++      return { dpV: opndOf(p, n.dpV) }
++    }
++    _ => {
++      return n
++    }
++  }
++}
++
++function copied(ids: i32[]): i32[] { return ids.slice(0, ids.length) }
++
++function rhsOf(p: Program, c: Code, r: Rhs): Rhs {
++  const all = (xs: Opnd[]) => xs.map((o) => opndOf(p, o))
++  match r {
++    RPrimOp => {
++      return { poOp: r.poOp, poArgs: all(r.poArgs) }
++    }
++    RDeliver => {
++      return { dvV: opndOf(p, r.dvV), dvOp: r.dvOp }
++    }
++    RNumIntr => {
++      return {
++        nxArgs: all(r.nxArgs),
++        nxOp: r.nxOp,
++        nxSel: r.nxSel,
++        nxPrim: r.nxPrim,
++      }
++    }
++    RCall => {
++      return {
++        caCallee: p.numbers[c.calls[r.caCallee].key] ?? -1,
++        caArgs: all(r.caArgs),
++        caNever: r.caNever,
++        caEnv: false,
++        caCaps: [],
++        caWb: [],
++        caVia: null,
++      }
++    }
++    _ => {
++      return r
++    }
++  }
++}
++
++// ── the file ────────────────────────────────────────────────────────────────
++
++// The function types of the file: each entry once, with its index past the heap types.
++type Sigs = { first: i32, entries: u8[][], byText: {[string]: i32} }
++
++function sigIndex(s: Sigs, entry: u8[]): i32 {
++  const key = entry.map((b) => fromCodePoint(b + 1)).joinText("")
++  const had = s.byText[key]
++  if had != null { return had }
++  const at = s.first + s.entries.length
++  s.byText[key] = at
++  s.entries.push(entry)
++  return at
++}
++
++function valueType(t: i32): i32 {
++  return match t {
++    I64 => 0x7e
++    F32 => 0x7d
++    F64 => 0x7c
++    _ => 0x7f
++  }
++}
++
++function sigOf(params: i32[], result: i32): u8[] {
++  const out: u8[] = [0x60]
++  putUleb(out, params.length)
++  for t in params { out.push(valueType(t)) }
++  if result == VOID { out.push(0) } else { out.push(1, valueType(result)) }
++  return out
++}
++
++// One byte at a time: `push(...xs)` copies all of `out` on each call.
++function pushAll(out: u8[], xs: u8[]) {
++  for x in xs { out.push(x) }
++}
++
++function section(out: u8[], id: i32, body: u8[]) {
++  out.push(id)
++  putUleb(out, body.length)
++  pushAll(out, body)
++}
++
++function name(out: u8[], text: string) {
++  putUleb(out, text.bytes().length)
++  pushAll(out, text.bytes())
++}
++
++function fileOf(
++  p: Program,
++  starts: Instance[],
++  all: Instance[],
++  imports: i32[],
++  bodies: u8[][],
++): u8[] {
++  // In this order: a helper may read a global, and either may need a heap type.
++  const helpers = unitHelpers()
++  const globals: u8[] = []
++  const reads = unitGlobals()
++  putUleb(globals, reads.length)
++  for g in reads { pushAll(globals, g.ugEntry) }
++  const heap = unitTypes()
++  const sigs: Sigs = { first: heap.utCount, entries: [], byText: Map() }
++  const imported: u8[] = []
++  putUleb(imported, imports.length)
++  for h in imports {
++    name(imported, "imports")
++    name(imported, HOSTS[h])
++    imported.push(0)
++    putUleb(imported, sigIndex(sigs, sigOf(HOST_TYPES[h], VOID)))
++  }
++  const count = bodies.length + helpers.length
++  const funcs: u8[] = []
++  putUleb(funcs, count)
++  for f in all {
++    putUleb(funcs, sigIndex(sigs, sigOf(f.params, f.code.result)))
++  }
++  for h in helpers { putUleb(funcs, sigIndex(sigs, h.thSig)) }
++  const code: u8[] = []
++  putUleb(code, count)
++  for b in bodies { pushAll(code, b) }
++  for h in helpers { pushAll(code, h.thCode) }
++
++  const types: u8[] = []
++  putUleb(types, sigs.entries.length + (if heap.utCount > 0 { 1 } else { 0 }))
++  if heap.utCount > 0 {
++    types.push(0x4e)
++    putUleb(types, heap.utCount)
++    pushAll(types, heap.utEntries)
++  }
++  for e in sigs.entries { pushAll(types, e) }
++
++  const out: u8[] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
++  section(out, 1, types)
++  section(out, 2, imported)
++  section(out, 3, funcs)
++  if reads.length > 0 { section(out, 6, globals) }
++  const start: u8[] = []
++  putUleb(start, p.numbers[starts[starts.length - 1].key] ?? -1)
++  section(out, 8, start)
++  section(out, 10, code)
++  return out
++}
+diff --git a/compiler/core/values.vl b/compiler/core/values.vl
+new file mode 100644
+index 00000000..4433ea3e
+--- /dev/null
++++ b/compiler/core/values.vl
+@@ -0,0 +1,422 @@
++// The state of one function's walk, and the values its expressions leave.
++
++import { Opnd, binPrimOp, ovOf, sIf } from "../ir"
++import { ConstWhy, Tree, aloneType, constAt } from "./consts"
++import {
++  Builder,
++  assign,
++  closeBody,
++  imm,
++  joinVar,
++  let_,
++  newBuilder,
++  openBody,
++  stageAt,
++  stmt,
++} from "./code"
++import { Fault, FaultKind, Instance, Instances, Module } from "./record"
++import { Solve } from "./solve"
++import { BOOL, F32, F64, I32, I64, NEVER, Types } from "./table"
++import { deliver } from "./deliver"
++import { same, shapeOf } from "./shapes"
++
++// A name in scope. `tree` is what a `const` of constants stands for wherever it is read. `width` is
++// the declaration of a `let` that a literal gave its type, which a use may widen, or -1.
++export type Binding = {
++  name: string,
++  node: i32,
++  ty: i32,
++  slot: i32,
++  tree: Tree | null,
++  fixed: boolean,
++  width: i32,
++  writes: i32,
++  // The parameter with no written type that it holds the value of, or -1.
++  from: i32,
++  wide: i32,
++  // Whether its type is written.
++  written: boolean,
++}
++
++// What an expression leaves: an operand of type `ty`, or a constant that waits for its use's type.
++// `read` is the variable an operand reads in place, as it was after `writes` writes, or null.
++// `wide` is the call or `let` it came from that took a literal as an `i64`, or -1.
++// `end` is where in the open body its code ends, where statements for later operands follow, or -1.
++export type Value = {
++  ty: i32,
++  op: Opnd,
++  tree: Tree | null,
++  read: Binding | null,
++  writes: i32,
++  end: i32,
++  wide: i32,
++  // The `let` that made it an `f64` beside an `f32`, or null.
++  beside: Binding | null,
++}
++
++// A loop around a statement: the labels that leave it and start its next turn (-1 for a labelled
++// block), what is unset at each `break`, and how many `continue`s go to it.
++export type Loop = {
++  label: string,
++  out: i32,
++  next: i32,
++  left: Unset[],
++  nexts: i32,
++}
++
++// The slots of the variables with no value yet on one path.
++export type Unset = i32[]
++
++// What a `return` gives, and the type it is written at. A `bare` one is written with no value.
++export type Given = { value: Value, ty: i32, node: i32, bare: boolean }
++
++// The walk of one function's body, or of a module's top level. `again` says that
++// what the instance keeps between rounds changed on this one.
++export type Walk = {
++  ts: Types,
++  run: Run,
++  // The module whose names the body sees.
++  m: Module,
++  b: Builder,
++  names: Binding[],
++  // Where the innermost block's names begin.
++  block: i32,
++  result: i32,
++  top: boolean,
++  loops: Loop[],
++  // Whether control reaches the next statement.
++  live: boolean,
++  unset: Unset,
++  again: boolean,
++  faults: Fault[],
++  // The instance whose body this is.
++  i: Instance,
++  // What each `return` of an un-annotated result gave, and the type it was written at.
++  given: Given[],
++}
++
++// What every walk of a program shares: its types, its instances, and the walks of a statement, an
++// expression and an instance, which other files give.
++export type Run = {
++  ts: Types,
++  all: Instances,
++  solve: Solve,
++  statement: (w: Walk, node: i32) => void,
++  expr: (w: Walk, node: i32, want: i32) => Value,
++  walk: (i: Instance) => void,
++}
++
++export function newWalk(run: Run, i: Instance): Walk {
++  return {
++    ts: run.ts,
++    run,
++    m: i.home,
++    b: newBuilder(i.result),
++    names: [],
++    block: 0,
++    result: i.result,
++    top: i.decl < 0,
++    loops: [],
++    live: true,
++    unset: [],
++    again: false,
++    faults: [],
++    i,
++    given: [],
++  }
++}
++
++const NO_OPERAND: Opnd = ovOf(-1)
++
++export function fault(
++  w: Walk,
++  kind: FaultKind,
++  node: i32,
++  types: i32[],
++  text: string,
++) {
++  w.faults.push({ kind, node, tok: -1, types, text })
++}
++
++// The value of an expression that is wrong, which every use takes.
++export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
++
++// What stands for a value of type `ty` in code that nothing reaches.
++export function nothing(w: Walk, ty: i32): Value {
++  return plain(
++    ty,
++    if isNum(shapeOf(w.ts, ty)) || isBool(w, ty) { imm(shapeOf(w.ts, ty), 0) } else { NO_OPERAND },
++  )
++}
++
++export function unbuilt(w: Walk, node: i32, what: string): Value {
++  fault(w, "unbuilt", node, [], what)
++  return noValue()
++}
++
++export function plain(ty: i32, op: Opnd): Value {
++  return {
++    ty,
++    op,
++    tree: null,
++    read: null,
++    writes: 0,
++    end: -1,
++    wide: -1,
++    beside: null,
++  }
++}
++
++export function constant(t: Tree): Value {
++  return {
++    ty: aloneType(t),
++    op: NO_OPERAND,
++    tree: t,
++    read: null,
++    writes: 0,
++    end: -1,
++    wide: -1,
++    beside: null,
++  }
++}
++
++// Reports what is wrong with constant `text` at type `ty`; false where nothing is.
++export function badConstant(
++  w: Walk,
++  why: ConstWhy,
++  node: i32,
++  ty: i32,
++  text: string,
++): boolean {
++  if why == "none" { return false }
++  fault(w, why, node, [ty], text)
++  return true
++}
++
++// The operand of tree `t` at number type `ty`.
++export function constOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
++  if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
++    // A shift of whole numbers by a variable count is itself a whole number.
++    const own = aloneType(t)
++    if own != I32 || ty != F64 {
++      fault(w, "expected", node, [ty, own], "")
++      return imm(ty, 0)
++    }
++    return convert(w, constOperand(w, t, own, node), own, ty)
++  }
++  const c = constAt(t, ty)
++  if badConstant(w, c.why, node, ty, c.text) { return imm(ty, 0) }
++  return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
++}
++
++// The code for tree `t`, which nothing is wrong with at `ty`.
++function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
++  if t.op == "pick" {
++    const out = joinVar(w.b, ty)
++    const outer = openBody(w.b)
++    assign(w.b, out, constOperand(w, t.kids[0], ty, node))
++    const a = closeBody(w.b, outer)
++    w.b.at = []
++    assign(w.b, out, constOperand(w, t.kids[1], ty, node))
++    stmt(w.b, sIf(t.at, a, closeBody(w.b, outer), out, true))
++    return ovOf(out)
++  }
++  if t.kids.length == 2 && t.kids[1].op == "count" {
++    return shifted(
++      w,
++      t.op,
++      constOperand(w, t.kids[0], ty, node),
++      ty,
++      t.kids[1].at,
++      t.kids[1].atTy,
++    )
++  }
++  const a = constOperand(w, t.kids[0], ty, node)
++  if t.op == "float" { return a }
++  const whole = ty == I32 || ty == I64
++  if t.op == "neg" {
++    return let_(
++      w.b,
++      ty,
++      if whole { { poOp: "sub", poArgs: [imm(ty, 0), a] } } else { { poOp: "neg", poArgs: [a] } },
++    )
++  }
++  if t.op == "~" {
++    return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
++  }
++  const b = constOperand(w, t.kids[1], ty, node)
++  return let_(
++    w.b,
++    ty,
++    { poOp: binPrimOp(t.op, false) ?? "add", poArgs: [a, b] },
++  )
++}
++
++// The wasm instruction that takes the low half of an `i64`.
++const WRAP = 0xa7
++
++// `a` of whole type `ty` shifted by `count` of whole type `from`, taken modulo the width of `ty`.
++export function shifted(
++  w: Walk,
++  op: string,
++  a: Opnd,
++  ty: i32,
++  count: Opnd,
++  from: i32,
++): Opnd {
++  const n = if from == I64 && ty == I32 { let_(w.b, I32, { nxArgs: [count], nxOp: WRAP, nxSel: "op", nxPrim: "i64" }) } else { convert(w, count, from, ty) }
++  return let_(w.b, ty, { poOp: binPrimOp(op, false) ?? "shl", poArgs: [a, n] })
++}
++
++// The operand of `v` at its own type.
++export function operand(w: Walk, v: Value, node: i32): Opnd {
++  return if v.tree != null { numberAt(w, v, v.ty, node) } else { v.op }
++}
++
++// `v` once later operands have added statements to the open body from `mark` on: a variable that
++// they wrote is read before them, and what else `v` needs is computed there.
++export function held(w: Walk, v: Value, mark: i32): Value {
++  const r = v.read
++  const kept = r == null || r.writes == v.writes
++  const op = if kept { v.op } else { stageAt(w.b, v.ty, v.op, mark) }
++  return {
++    ty: v.ty,
++    op,
++    tree: v.tree,
++    read: if kept { r } else { null },
++    writes: v.writes,
++    end: if kept { mark } else { mark + 1 },
++    wide: v.wide,
++    beside: v.beside,
++  }
++}
++
++// What `build` gives, its statements where the code of `v` ends: a stack holds the operands in
++// the order they are taken in.
++function atEnd(w: Walk, v: Value, build: () => Opnd): Opnd {
++  const from = w.b.at.length
++  const o = build()
++  const added = w.b.at.slice(from, w.b.at.length)
++  if v.end < 0 || v.end == from || added.length == 0 { return o }
++  let i = w.b.at.length - 1
++  while i >= v.end + added.length {
++    w.b.at[i] = w.b.at[i - added.length]
++    i -= 1
++  }
++  for n, k in added { w.b.at[v.end + k] = n }
++  return o
++}
++
++// The operand of `v` at number type `ty`, which its own is or meets.
++export function numberAt(w: Walk, v: Value, ty: i32, node: i32): Opnd {
++  return atEnd(
++    w,
++    v,
++    () => if v.tree != null { constOperand(w, v.tree, ty, node) } else { convert(w, v.op, shapeOf(w.ts, v.ty), ty) },
++  )
++}
++
++// A number operand converted from type `from` to a wider one.
++export function convert(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
++  if from == to { return o }
++  return let_(
++    w.b,
++    to,
++    {
++      dvV: o,
++      dvOp: { dwSrc: numKind(from), dwDst: numKind(to), dwBack: false },
++    },
++  )
++}
++
++function numKind(t: i32): i32 {
++  return match t {
++    I32 => 1
++    I64 => 3
++    F64 => 4
++    _ => 5
++  }
++}
++
++export function isNum(t: i32): boolean {
++  return t == I32 || t == I64 || t == F32 || t == F64
++}
++
++// Notes that `v` goes to a place written at type `to`.
++export function asked(w: Walk, v: Value, to: i32) {
++  const r = v.read
++  if r == null || r.from < 0 || r.writes != v.writes || !isNum(to) { return }
++  const u = w.i.uses[r.from]
++  if u.first < 0 { u.first = to }
++  if to == I64 { u.wide = true }
++}
++
++// Whether `v` is refused only for a literal that a call or a `let` took as an `i64`, which the next
++// round leaves an `i32`.
++export function narrowed(w: Walk, v: Value): boolean {
++  if v.wide < 0 || w.i.narrow.has(v.wide) { return false }
++  w.i.narrow[v.wide] = true
++  if w.i.raised.has(v.wide) { w.i.raised[v.wide] = I32 }
++  w.again = true
++  return true
++}
++
++// Delivers `v` to a place of type `to`: the operand it has there.
++export function deliverTo(w: Walk, v: Value, to: i32, node: i32): Opnd {
++  if v.ty == NEVER || to == NEVER { return v.op }
++  if v.tree != null && isNum(to) { return numberAt(w, v, to, node) }
++  const from = widened(w, v, to)
++  const d = deliver(w.ts, from, to, false)
++  if d.how == "refused" {
++    if narrowed(w, v) { return v.op }
++    fault(w, "expected", node, [to, from], "")
++    return v.op
++  }
++  if d.how == "convert" { return numberAt(w, v, to, node) }
++  return operand(w, v, node)
++}
++
++// The type `v` has once it goes to a place of type `to`: a `let` that a literal began takes
++// the type of its kind that its uses ask for.
++function widened(w: Walk, v: Value, to: i32): i32 {
++  const r = v.read
++  if r != null && r.width >= 0 { widen(w, r, to) }
++  return v.ty
++}
++
++// Gives binding `r` number type `to` of its own kind on the next round, where a literal began it
++// and a use at `to` asks for that: an `i32` rises to `i64`. An `f64` becomes an `f32`, unless that
++// has been tried and a store wants the `f64`.
++export function widen(w: Walk, r: Binding, to: i32) {
++  const had = w.i.raised[r.width]
++  if to == I64 && w.i.narrow[r.width] == true { return }
++  if !(r.ty == I32 && to == I64 || r.ty == F64 && to == F32 && had == null)
++    || had == to {
++    return
++  }
++  w.i.raised[r.width] = to
++  w.again = true
++}
++
++export function isBool(w: Walk, t: i32): boolean {
++  return t == BOOL || same(w.ts, t, BOOL)
++}
++
++export function bindingOf(w: Walk, name: string): Binding | null {
++  let i = w.names.length - 1
++  while i >= 0 {
++    if w.names[i].name == name { return w.names[i] }
++    i -= 1
++  }
++  return null
++}
++
++// Runs `build` in a scope of its own.
++export function scoped(w: Walk, build: () => void) {
++  const names = w.names.length
++  const block = w.block
++  w.block = names
++  build()
++  while w.names.length > names { w.names.pop() }
++  w.block = block
++}
+diff --git a/compiler/core/words.vl b/compiler/core/words.vl
+new file mode 100644
+index 00000000..9502c98f
+--- /dev/null
++++ b/compiler/core/words.vl
+@@ -0,0 +1,66 @@
++// What a fault says.
++
++import { Fault } from "./record"
++import { Types, intText } from "./table"
++import { showType } from "./shapes"
++
++export function words(ts: Types, f: Fault): string {
++  const a = if f.types.length > 0 { showType(ts, f.types[0]) } else { "" }
++  const b = if f.types.length > 1 { showType(ts, f.types[1]) } else { "" }
++  return match f.kind {
++    "unbuilt" => "not built yet: " + f.text
++    "undeclared" => "undeclared identifier '" + f.text + "'"
++    "redeclared" => "redeclared " + f.text
++    "expected" => (if f.text == "" { "" } else { f.text + ": " }) + "expected " + a + ", got " + b
++    "float" => "constant " + f.text + " is a float, so " + a + " cannot hold it"
++    "range" => "constant " + f.text + " overflows " + a
++    "inexact" => "constant "
++      + f.text
++      + " is not exact at "
++      + a
++      + " — write it as a float literal to round it"
++    "zero" => "integer division by zero: the divisor of `"
++      + f.text
++      + "` is a constant equal to 0"
++    "count" => "shift count " + f.text + " is out of range for an " + a + " operand"
++    "mixed" => "operator '" + f.text + "' mixes " + a + " and " + b
++    "operator" => "operator '" + f.text + "' is not defined for " + a + " and " + b
++    "equality" => "`"
++      + f.text
++      + "` compares numbers of one type, and this compares "
++      + a
++      + " with "
++      + b
++    "identity" => "`"
++      + f.text
++      + "=` compares identity, and `"
++      + a
++      + "` has none — use `"
++      + f.text
++      + "`"
++    "disjoint" => "cannot compare " + a + " with " + b
++    "const" => "cannot reassign `const` " + f.text
++    "unassigned" => "`" + f.text + "` is used before it is assigned"
++    "arity" => "wrong number of arguments: expected " + count(f, 0) + ", got " + count(f, 1)
++    "condition" => f.text + "-condition: expected boolean, got " + a
++    "return" => "`return` is only valid inside a function"
++    "falls" => "not all code paths return a value in '" + f.text + "'"
++    "range step" => "this range never runs"
++    "outside loop" => "`break` and `continue` need a loop around them"
++      + (if f.text == "" { "" } else { " labelled " + f.text })
++    "tail" => "`"
++      + f.text
++      + "` returns "
++      + a
++      + ", but a block body returns a value only through `return`: write `return` before its last expression"
++    "operator name" => "operator `"
++      + f.text
++      + "` can never dispatch: it needs an object on its left and a declaration at the top level"
++    "annotation" => f.text
++    "unsettled" => "compiler bug: the types of '" + f.text + "' do not settle"
++    "endless" => "cannot infer a return type for '" + f.text + "' — annotate a return type"
++    "novalue" => "this call gives no value"
++  }
++}
++
++function count(f: Fault, i: i32): string { return intText(f.types[i]) }
+diff --git a/compiler/driver.vl b/compiler/driver.vl
+index 7a236b82..eae2cc5c 100644
+--- a/compiler/driver.vl
++++ b/compiler/driver.vl
+@@ -1,3 +1,4 @@
++import { compileCore } from "./core/program"
+ import { widthsOwed, widthsReset } from "./check_literal_width"
+ import { symScopeRows } from "./check_sym_occ"
+ import { initMovesApply } from "./check_init_order"
+@@ -239,6 +240,7 @@ import {
+   emitFail,
+   emitFailAt,
+   ropeAt,
++  ropePush,
+   ropeReset,
+   ropeSeek,
+   wBytes,
+@@ -379,7 +381,7 @@ import {
+ } from "./check_program"
+ import { checkNotIntrinsicName } from "./check_node_rules"
+ import { declNameRefusal } from "./check_core_state"
+-import { isAmbientTyName, tErr } from "./check_relate_core"
++import { isAmbientTyName, tErr, tErrPushTok } from "./check_relate_core"
+ import { canonRestoreSpellings } from "./check_canon_raw"
+ import {
+   discLeafCollect,
+@@ -1110,6 +1112,29 @@ export function setOptimized(on: i32): i32 {
+   return 0
+ }
+ 
++// Whether the new core compiles the program: the host's opt-in, `VL_CORE=new`.
++let coreNew = false
++export function setCoreNew(on: i32): i32 {
++  coreNew = on != 0
++  return 0
++}
++
++// `compileSrcOnce` by the new core (docs/architecture/core/README.md).
++function compileByCore(): i32 {
++  const r = compileCore("entry")
++  if P.diags.length > 0 { return 1 }
++  for w in r.wrong {
++    if w.tok < 0 {
++      tErr(w.text, w.node)
++    } else {
++      tErrPushTok(w.text, w.node, w.tok, "", "")
++    }
++  }
++  if r.wrong.length > 0 { return 2 }
++  ropePush(W, r.bytes)
++  return 0
++}
++
+ // 0 = ok; 1 = lex/parse error; 2 = type error; 3 = emit error. A module the emitter refuses to
+ // shape for `-O` is compiled again as a plain build's, for the optimizer to take.
+ export function compileSrc(): i32 {
+@@ -1133,8 +1158,13 @@ function compileSrcOnce(): i32 {
+   // Module mode (H3): a non-empty module table runs the multi-file pipeline
+   // (order/validate → parse-merge → rename/rewrite → check/emit). With an EMPTY
+   // table (every existing consumer) the single-source path below is untouched.
+-  if modKeys.length > 0 { return modCompileNear(1) }
++  if modKeys.length > 0 {
++    if !coreNew { return modCompileNear(1) }
++    tErr("not built yet: a program of several modules", -1)
++    return 2
++  }
+   vcLoadToksEntry(vcSource())
++  if coreNew { return compileByCore() }
+   const root = parseProgram()
+   if vcParseBlocked() { return 1 }
+   constLetsAfterParse()
+diff --git a/compiler/entry.vl b/compiler/entry.vl
+index da3c502b..0cbadf49 100644
+--- a/compiler/entry.vl
++++ b/compiler/entry.vl
+@@ -342,6 +342,7 @@ export {
+   scopeTypeCharAt, // life: lsp
+   scopeTypeLen, // life: lsp
+   setLazyCheck, // life: setup
++  setCoreNew, // life: setup
+   setOneShot, // life: setup
+   sigAt, // life: lsp
+   sigParamDefaultCharAt, // life: lsp
+diff --git a/scripts/vl-host/src/main.rs b/scripts/vl-host/src/main.rs
+index e0ae7604..417c2846 100644
+--- a/scripts/vl-host/src/main.rs
++++ b/scripts/vl-host/src/main.rs
+@@ -2918,6 +2918,7 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
+     let num = |key| record_field(record, key).and_then(|v| v.parse::<i32>().ok());
+     arm_check(g)?;
+     let require = std::env::var("VL_IR_REQUIRE_CLAIM").is_ok_and(|v| !v.is_empty() && v != "0");
++    let core = std::env::var("VL_CORE").is_ok_and(|v| v == "new");
+     // The third column is `Guest::switch`'s `flag`.
+     for (name, on, flag) in [
+         ("setEmitNames", has("names") || has("source-map"), ""),
+@@ -2925,6 +2926,7 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
+         ("setImportMemory", has("import-memory"), "--import-memory"),
+         ("setTestEmitRefusal", has("test-emit-refusal"), "--test-emit-refusal"),
+         ("setRequireClaim", require, "$VL_IR_REQUIRE_CLAIM"),
++        ("setCoreNew", core, "$VL_CORE"),
+     ] {
+         if on {
+             g.switch(name, 1, flag)?;
+diff --git a/tests/vl/core/laws.test.vl b/tests/vl/core/laws.test.vl
+index b41a410e..50f5ca3a 100644
+--- a/tests/vl/core/laws.test.vl
++++ b/tests/vl/core/laws.test.vl
+@@ -48,6 +48,7 @@ import {
+   heldAlike,
+   isNumber,
+   isRecord,
++  plainOf,
+   slotKind,
+   tests,
+ } from "../../../compiler/core/fits"
+@@ -579,7 +580,7 @@ it(
+           if tests(ts, own, c) == NEVER_FITS { continue }
+           const m = typeAt(ts, structure(ts, c))
+           const fn = typeAt(ts, structure(ts, own))
+-          if m.sort == "func" && fn.sort == "func" {
++          if m.form == "func" && fn.form == "func" {
+             // A call of the field gives the function what the test said it takes.
+             const last = fn.marks.length
+             if last > 0 && m.marks.length > 0 {
+@@ -598,8 +599,8 @@ it(
+               )
+             }
+           }
+-          const inner = if m.sort == "record" { m.names } else if isContainer(m) { [""] } else { [] }
+-          if m.sort != typeAt(ts, structure(ts, own)).sort { continue }
++          const inner = if m.form == "record" { m.names } else if isContainer(m) { [""] } else { [] }
++          if m.form != typeAt(ts, structure(ts, own)).form { continue }
+           for g in inner {
+             holds(
+               written(ts, ls, c, g) != null || !breaks(ts, own, c, g),
+@@ -694,3 +695,18 @@ it(
+     }
+   },
+ )
++
++it("a record from a slot joins as the record the slot is written at", () => {
++  for seed in 0 until ROUNDS * 20 {
++    const r = Rng(seed + 11000)
++    const ts = newTypes()
++    const a = overlapping(r, ts)
++    const b = overlapping(r, ts)
++    const all = join(ts, [a, b])
++    const what = "seed \{seed}: \{showType(ts, a)} with \{showType(ts, b)}"
++    for arms in [[heldAt(ts, a), b], [b, heldAt(ts, a)]] {
++      const j = join(ts, arms)
++      holds(same(ts, plainOf(ts, j), all), "\{what} is \{showType(ts, all)}, from a slot \{showType(ts, j)}")
++    }
++  }
++})
+diff --git a/tests/vl/core/storage.test.vl b/tests/vl/core/storage.test.vl
+index 63abf5b5..381e35e9 100644
+--- a/tests/vl/core/storage.test.vl
++++ b/tests/vl/core/storage.test.vl
+@@ -38,6 +38,7 @@ import {
+   newtypeOf,
+   recordOf,
+   setOf,
++  slotType,
+   strLit,
+   writtenUnion,
+ } from "../../../compiler/core/types"
+@@ -612,3 +613,23 @@ it("no order of the modules shows in a rep or in what a write breaks", () => {
+   expect(shapes(true, (ls) => ls)).toEqual(one)
+   expect(shapes(true, (ls) => ls.reverse())).toEqual(one)
+ })
++
++it("a tested value put in a slot is kept there member by member", () => {
++  const ts = newTypes()
++  const two = intLit(ts, 2)
++  const few = writtenUnion(ts, [intLit(ts, 1), two])
++  const m = (t: i32) => rec(ts, ["m"], [t])
++  // `from` is what the value's place says, `found` the test, `to` the slot it goes in after it.
++  const at = (from: i32[], found: i32, to: i32, by: i32, value: i32): i32 => {
++    const log = newPuts("m")
++    const v = split(ts, slotType(ts, writtenUnion(ts, from)), found).yes
++    testedAs(ts, log, v, 1)
++    putInto(ts, log, v, to, 2)
++    return brokenBy(ts, layoutsOf(ts, [log]), by, "m", value)?.place?.at ?? -1
++  }
++  const open = m(writtenUnion(ts, [few, NULL]))
++  expect(at([m(two), open], m(two), m(two), open, intLit(ts, 1))).toEqual(2)
++  expect(at([m(two), m(I32)], m(two), m(two), m(I32), intLit(ts, 1))).toEqual(2)
++  // A slot that takes all the value's own type may hold says nothing more about it.
++  expect(at([m(I32), m(NULL)], m(two), m(I32), m(I32), intLit(ts, 1))).toEqual(-1)
++})
+diff --git a/tests/vl/core/walk.test.vl b/tests/vl/core/walk.test.vl
+new file mode 100644
+index 00000000..ec02faf6
+--- /dev/null
++++ b/tests/vl/core/walk.test.vl
+@@ -0,0 +1,226 @@
++// The walk of one module (`compiler/core/module.vl`): which instances its calls make, what each
++// gives, and what is refused where.
++
++import { expect, it } from "std:test"
++import { startsWith } from "std:str"
++import { toString } from "std:fmt"
++import { min } from "std:math"
++import { P, tsReset } from "../../../compiler/ast"
++import { Tok } from "../../../compiler/lexer"
++import { vcLoadToks } from "../../../compiler/tok_load"
++import { Walked, newRun, walkModule } from "../../../compiler/core/module"
++import { Instance } from "../../../compiler/core/record"
++import { showType } from "../../../compiler/core/shapes"
++import { Types, newTypes } from "../../../compiler/core/table"
++import { words } from "../../../compiler/core/words"
++
++type Read = { ts: Types, w: Walked, all: Instance[] }
++
++function walked(src: string): Read {
++  const none: Tok[] = []
++  P.toks = none
++  P.nodes = []
++  P.diags = []
++  P.pos = 0
++  tsReset()
++  vcLoadToks(src)
++  const ts = newTypes()
++  const run = newRun(ts)
++  const w = walkModule(run, "m")
++  expect(P.diags.map((d) => d.msg).slice(0, min(3, P.diags.length)).join("; ")).toEqual(
++    "",
++  )
++  return { ts, w, all: run.all.list }
++}
++
++// The instances of `src`, each with its result, in the order they were first asked for.
++function instances(src: string): string {
++  const r = walked(src)
++  expect(r.w.faults.map((f) => words(r.ts, f)).join("; ")).toEqual("")
++  return r.all
++    .map((i) => i.key.slice(2, i.key.length) + " " + showType(r.ts, i.result))
++    .join(", ")
++}
++
++// The instances that the top level of `src` calls.
++function called(src: string): string {
++  return walked(src).w.start.code.calls
++    .filter((c) => startsWith(c.key, "m#"))
++    .map((c) => c.key.slice(2, c.key.length))
++    .join(", ")
++}
++
++function wrong(src: string): string {
++  const r = walked(src)
++  return r.w.faults.map((f) => words(r.ts, f)).join("; ")
++}
++
++it("makes one instance for each set of argument types", () => {
++  expect(
++    instances(
++      "function twice(x) { return x + x }\nprint(twice(1))\nprint(twice(2))\nprint(twice(1.5))",
++    ),
++  ).toEqual(
++    "twice(03:i32(); i32, twice(03:f64(); f64",
++  )
++})
++
++it("makes one instance of a function whose types are all written", () => {
++  expect(
++    instances("function f(x: f64): f64 { return x }\nprint(f(1))\nprint(f(2.5))"),
++  ).toEqual(
++    "f(03:f64(); f64",
++  )
++})
++
++it("settles a function that calls itself", () => {
++  expect(
++    instances(
++      "function fact(n) { if n < 2 { return 1 }\n return n * fact(n - 1) }\nprint(fact(5))",
++    ),
++  ).toEqual(
++    "fact(03:i32(); i32",
++  )
++})
++
++it("settles functions that call each other", () => {
++  expect(
++    instances(
++      "function even(n: i32) { if n == 0 { return true }\n return odd(n - 1) }\nfunction odd(n: i32) { if n == 0 { return false }\n return even(n - 1) }\nprint(even(10))",
++    ),
++  ).toEqual(
++    "even(03:i32(); boolean, odd(03:i32(); boolean",
++  )
++})
++
++it("settles a ring that only its last function gives a type to", () => {
++  expect(
++    instances(
++      "function a(n: i32) { return b(n) }\nfunction b(n: i32) { return c(n) }\nfunction c(n: i32) { if n > 3 { return 1.5 }\n return a(n + 1) }\nprint(a(0))",
++    ),
++  ).toEqual(
++    "a(03:i32(); f64, b(03:i32(); f64, c(03:i32(); f64",
++  )
++})
++
++it("refuses a function that only ever calls itself", () => {
++  expect(wrong("function f(n: i32) { return f(n + 1) }\nprint(f(0))")).toEqual(
++    "cannot infer a return type for 'f' — annotate a return type",
++  )
++})
++
++it("walks a chain of 100 functions", () => {
++  const lines: string[] = ["function f0(x) { return x }"]
++  for i in 1 until 100 {
++    lines.push(
++      "function f"
++        + toString(i)
++        + "(x) { return f"
++        + toString(i - 1)
++        + "(x) + 1 }",
++    )
++  }
++  lines.push("print(f99(1))")
++  const r = walked(lines.join("\n"))
++  expect(r.w.faults.length).toEqual(0)
++  expect(r.all.length).toEqual(100)
++})
++
++it("keeps an argument's type where the body converts it", () => {
++  expect(
++    instances(
++      "function half(x) { const m: f64 = x\n return x / 2 }\nconst n: i32 = 3\nprint(half(n))",
++    ),
++  ).toEqual(
++    "half(03:i32(); i32",
++  )
++})
++
++it(
++  "gives a literal argument the i64 its body needs, unless a use needs the i32",
++  () => {
++    const wide = "function w(x) { const m: i64 = x\n return x + 1 }\nprint(w(3))"
++    expect(called(wide)).toEqual("w(03:i64();")
++    const both = "function t(v: i32): i32 { return v }\nfunction w(x) { const m: i64 = x\n return t(x) }\nprint(w(3))"
++    expect(called(both)).toEqual("w(03:i32();")
++  },
++)
++
++it("reports what is wrong in a function that nothing calls", () => {
++  expect(wrong("function f(x) { return x + missing }")).toEqual(
++    "undeclared identifier 'missing'",
++  )
++  expect(wrong("function f(x) { return x % 2 }")).toEqual("")
++})
++
++it("reports a mistake once, however many types it is called at", () => {
++  expect(
++    wrong(
++      "function f(x) { const a: boolean = 1\n return x }\nprint(f(1))\nprint(f(2.5))",
++    ),
++  ).toEqual(
++    "expected boolean, got i32",
++  )
++})
++
++it("finds a result that only a call deeper in the ring gives", () => {
++  expect(
++    instances(
++      "function g(n: i32) { return if n > 0 { h(n - 1) } else { k(n) } }\nfunction h(n: i32) { return if n > 1 { g(n) } else { k(n) } }\nfunction k(n: i32) { if n > 5 { return h(n) }\n return 1 }\nprint(g(3))",
++    ),
++  ).toEqual(
++    "g(03:i32(); i32, h(03:i32(); i32, k(03:i32(); i32",
++  )
++  expect(
++    instances(
++      "function a(n: i32) { if n > 0 { c(n - 1) }\n return b(n) }\nfunction b(n: i32) { a(n - 1)\n return d(n) }\nfunction c(n: i32) { d(n)\n return a(n) }\nfunction d(n: i32) { if n > 0 { b(n - 1) }\n return 1 }\nb(0)",
++    ),
++  ).toEqual(
++    "b(03:i32(); i32, a(03:i32(); i32, c(03:i32(); i32, d(03:i32(); i32",
++  )
++})
++
++it("ends where a literal's i64 would go round a ring for ever", () => {
++  expect(
++    called(
++      "function f(n: i32) { return g(1, n) }\nfunction g(x, n: i32) { const m: i64 = x\n if n > 0 { const q: i32 = f(n - 1) }\n return x }\nprint(g(1, 2))",
++    ),
++  ).toEqual(
++    "g(03:i64();03:i32();",
++  )
++})
++
++it("keeps a literal an i32 where a caller of its caller needs one", () => {
++  const src = "function p(x) { const m: i64 = x\n return x }\nfunction z() { return p(1) }\n"
++  expect(called(src + "const k: i32 = z()")).toEqual("z(i32")
++  expect(called(src + "const k = z()")).toEqual("z(")
++})
++
++it(
++  "refuses an unknown type in a signature once, in whichever round it is met",
++  () => {
++    expect(
++      wrong(
++        "function g(): Foo { return 1 }\nfunction f(n) { let v = 1\n const y: i64 = 5\n if false { g() }\n v = y\n return v }\nprint(f(1))",
++      ),
++    ).toEqual(
++      "unknown type `Foo`",
++    )
++  },
++)
++
++it("works out a long chain of constants once", () => {
++  const lines: string[] = ["const c0 = 0.5"]
++  for i in 1 until 60 {
++    lines.push(
++      "const c"
++        + toString(i)
++        + " = c"
++        + toString(i - 1)
++        + " - c"
++        + toString(i - 1),
++    )
++  }
++  lines.push("function f(): f64 { return c59 }\nprint(f())")
++  expect(wrong(lines.join("\n"))).toEqual("")
++})

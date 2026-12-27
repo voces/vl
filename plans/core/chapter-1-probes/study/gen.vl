@@ -1,0 +1,312 @@
+
+import { Rng } from "std:random"
+import {
+  BOOL,
+  F32,
+  F64,
+  I32,
+  I64,
+  NEVER,
+  NULL,
+  STR,
+  Types,
+  VOID,
+  isContainer,
+  newTypes,
+  setBody,
+  typeAt,
+} from "../compiler/core/table"
+import {
+  membersOf,
+  same,
+  shapeOf,
+  showType,
+  structure,
+  typeKey,
+} from "../compiler/core/shapes"
+import {
+  Field,
+  aliasOf,
+  flatOf,
+  funcOf,
+  heldAt,
+  intLit,
+  listOf,
+  mapOf,
+  newtypeOf,
+  recordOf,
+  setOf,
+  strLit,
+  writtenUnion,
+} from "../compiler/core/types"
+import { concat, mapIndexed, reverse, some } from "std:array"
+import { join as joinText } from "std:str"
+import {
+  NEVER_FITS,
+  heldAlike,
+  isNumber,
+  isRecord,
+  slotKind,
+  tests,
+} from "../compiler/core/fits"
+import { Delivery, deliver } from "../compiler/core/deliver"
+import { fieldOf, join, split } from "../compiler/core/joins"
+import {
+  RAtom,
+  RBox,
+  RClosure,
+  RLayouts,
+  RList,
+  RMap,
+  RNoValue,
+  RNullable,
+  RPrim,
+  RRaw,
+  RRecord,
+  RUnsup,
+} from "../compiler/rep_node"
+import {
+  Layouts,
+  Puts,
+  brokenBy,
+  dependsOnProgram,
+  layoutsOf,
+  newPuts,
+  putInto,
+  repAt,
+  slotStorageOf,
+  storageOf,
+  testedAs,
+} from "../compiler/core/storage"
+
+const ROUNDS = 40
+
+// A type as a tree of plain numbers, so that one type can be written into a table in several ways.
+export type Plan = { op: i32, n: i32, kids: Plan[] }
+
+const REF = 9
+
+export function leaf(n: i32): Plan { return { op: 0, n, kids: [] } }
+
+// A random plan. `open` recursive names may be used inside a part.
+export function plan(r: Rng, depth: i32, open: i32): Plan {
+  const op = if depth == 0 { r.nextBelow(3) } else { r.nextBelow(13) }
+  const n = r.nextBelow(6)
+  const kids: Plan[] = []
+  const some = (count: i32, inner: i32) => {
+    for _i in 0 until count { kids.push(plan(r, depth - 1, inner)) }
+  }
+  if op == 3 || op == 5 || op == 12 { some(1, open) }
+  if op == 4 { some(2, open) }
+  if op == 6 || op == 7 || op == 10 || op == 11 {
+    some(1 + r.nextBelow(3), open)
+  }
+  if op == 8 { some(1 + r.nextBelow(2), open + 1) }
+  if op == REF && open == 0 { return { op: 0, n, kids } }
+  return { op, n: if op == REF { r.nextBelow(open) } else { n }, kids }
+}
+
+const FIELDS = ["a", "b", "c", "d", "e", "f"]
+
+// Writes `p` into `ts`. `flip` spells it another way: union members turned round, names put on parts
+// and recursive names opened once.
+export function write(
+  ts: Types,
+  p: Plan,
+  names: i32[],
+  flip: boolean,
+  tag: string,
+): i32 {
+  const kid = (i: i32) => write(ts, p.kids[i], names, flip, "\{tag}.\{i}")
+  const t = writeNode(ts, p, names, flip, tag, kid)
+  if !flip || p.n % 2 == 0 { return t }
+  const name = aliasOf(ts, "flip#\{tag}", [])
+  setBody(ts, name, t)
+  return name
+}
+
+// `type N0<T> = new i32`, `type N1<T> = new T[]` or `type N2<T> = new {v: T, n: N2<T> | null}`.
+export function nominal(ts: Types, which: i32, arg: i32): i32 {
+  const t = newtypeOf(ts, "m#N\{which}", [arg])
+  if ts.bodies[t] >= 0 { return t }
+  const fs = [
+    { name: "v", ty: arg, readonly_: false },
+    { name: "n", ty: writtenUnion(ts, [t, NULL]), readonly_: false },
+  ]
+  setBody(
+    ts,
+    t,
+    if which == 0 { I32 } else if which == 1 { listOf(ts, arg, false) } else { recordOf(ts, fs) },
+  )
+  return t
+}
+
+export function writeNode(
+  ts: Types,
+  p: Plan,
+  names: i32[],
+  flip: boolean,
+  tag: string,
+  kid: (i: i32) => i32,
+): i32 {
+  if p.op == 0 { return [I32, I64, F32, F64, BOOL, STR][p.n] }
+  if p.op == 1 {
+    return if p.n < 3 { intLit(ts, 1 + p.n) } else { strLit(ts, FIELDS[p.n]) }
+  }
+  if p.op == 2 { return if p.n < 3 { NULL } else { STR } }
+  if p.op == 3 { return listOf(ts, kid(0), p.n < 3) }
+  if p.op == 4 { return funcOf(ts, [kid(0)], [false], kid(1)) }
+  if p.op == 5 {
+    return if p.n < 3 { mapOf(ts, STR, kid(0), p.n == 0) } else { setOf(ts, STR, p.n == 3) }
+  }
+  if p.op == REF { return names[p.n] }
+  if p.op == 12 { return nominal(ts, p.n % 3, kid(0)) }
+  if p.op == 6 || p.op == 7 {
+    const ms: i32[] = []
+    for i in 0 until p.kids.length {
+      ms.push(kid(if flip { p.kids.length - 1 - i } else { i }))
+    }
+    if flip { ms.push(ms[0]) }
+    return writtenUnion(ts, ms)
+  }
+  if p.op == 8 {
+    // `type name = {next: name | null, …}`, or a list of itself.
+    const name = aliasOf(ts, "\{if flip { "f" } else { "m" }}#\{tag}", [])
+    const inner = [name].concat(names)
+    const parts: i32[] = []
+    for k, i in p.kids { parts.push(write(ts, k, inner, flip, "\{tag}.r\{i}")) }
+    const body = (self: i32) => {
+      const next = if p.n < 4 { writtenUnion(ts, [self, NULL]) } else { listOf(ts, self, false) }
+      const fs = [{ name: "next", ty: next, readonly_: false }]
+      for k, i in parts {
+        fs.push({ name: FIELDS[i], ty: k, readonly_: false })
+      }
+      return recordOf(ts, fs)
+    }
+    setBody(ts, name, body(name))
+    return if flip { body(name) } else { name }
+  }
+  const fs = []
+  for i in 0 until p.kids.length {
+    fs.push(
+      {
+        name: FIELDS[(p.n / 3 + i) % 6],
+        ty: kid(i),
+        readonly_: p.op == 11 && i == 0,
+      },
+    )
+  }
+  return recordOf(ts, if flip { fs.reverse() } else { fs })
+}
+
+// A type near `p`: a part changed, a field more or a member more, so that pairs often fit.
+export function near(r: Rng, p: Plan): Plan {
+  if p.kids.length == 0 || r.nextBelow(4) == 0 {
+    const k = r.nextBelow(4)
+    if k == 0 { return { op: 6, n: 0, kids: [p, { op: 2, n: 0, kids: [] }] } }
+    if k == 1 && p.op >= 10 {
+      return { op: p.op, n: p.n, kids: p.kids.concat([leaf(r.nextBelow(6))]) }
+    }
+    if k == 2 && p.op == 3 { return { op: 3, n: 5 - p.n, kids: p.kids } }
+    return if p.op == 1 { { op: 0, n: if p.n < 3 { 0 } else { 5 }, kids: [] } } else { p }
+  }
+  const at = r.nextBelow(p.kids.length)
+  const kids: Plan[] = []
+  for k, i in p.kids { kids.push(if i == at { near(r, k) } else { k }) }
+  return { op: p.op, n: p.n, kids }
+}
+
+// A table with `count` random types, half of them near another.
+export function types(r: Rng, ts: Types, count: i32): i32[] {
+  const plans: Plan[] = []
+  for i in 0 until count {
+    plans.push(
+      if i % 2 == 0 { plan(r, 3, 0) } else { near(r, near(r, plans[i - 1])) },
+    )
+  }
+  return plans.mapIndexed((p, i) => write(ts, p, [], false, "t\{i}"))
+}
+
+// Logs that put random values into random slots that take them.
+export function randomLog(r: Rng, ts: Types, all: i32[]): Puts {
+  const log = newPuts("m")
+  for _i in 0 until 40 {
+    const a = all[r.nextBelow(all.length)]
+    const b = all[r.nextBelow(all.length)]
+    if deliver(ts, a, b, false).how == "refused" { continue }
+    putInto(ts, log, if r.nextBelow(2) == 0 { a } else { heldAt(ts, a) }, b, 0)
+  }
+  return log
+}
+
+// The whole of rep `r`, with the numbers of this table left out.
+export function layoutText(ls: Layouts, r: i32, open: i32[]): string {
+  if open.some((o) => o == r) { return "^" }
+  const inner = open.concat([r])
+  const kids = (rs: i32[]) => rs.map((k) => layoutText(ls, k, inner)).joinText(",")
+  const n = repAt(ls, r)
+  return match n {
+    RPrim => "\{n.rpK}\{n.rpPacked}"
+    RNullable => "null\{n.rnDisc}(\{kids([n.rnInner])})"
+    RList => "list(\{kids([n.rlsElem])})"
+    RMap => "map(\{kids([n.rmVal])})"
+    RBox => "box(\{kids(n.rbArms)})"
+    RRecord => "record(\{kids(n.rrFields)})"
+    RClosure => "func(\{kids(n.rcParams.concat([n.rcRet]))})"
+    RLayouts => "layouts(\{kids(n.rlOf)})"
+    RAtom | RUnsup | RNoValue | RRaw => "other"
+  }
+}
+
+// What a slot of rep `r` is to the machine, in the words of `slotKind`.
+export function repKind(ls: Layouts, r: i32): string {
+  const n = repAt(ls, r)
+  return match n {
+    RPrim => match n.rpK {
+      "u8" => "i32"
+      "bool" => "boolean"
+      "str" => "string"
+      "null" => "ref"
+      "i32" | "i64" | "f32" | "f64" | "v128" => n.rpK
+    }
+    RNullable => if n.rnDisc == 4 { "box" } else { repKind(ls, n.rnInner) }
+    RBox => "box"
+    RList | RMap | RRecord | RClosure | RLayouts => "ref"
+    RNoValue => "none"
+    RAtom | RUnsup | RRaw => "other"
+  }
+}
+
+// A record of some of three fields, each at one of a few types that overlap.
+export function overlapping(r: Rng, ts: Types): i32 {
+  const one = intLit(ts, 1)
+  const few = writtenUnion(ts, [one, intLit(ts, 2)])
+  const z = (ty: i32, more: Field[]) => recordOf(ts, [{ name: "z", ty, readonly_: false }].concat(more))
+  const tys = [
+    I32,
+    few,
+    writtenUnion(ts, [I32, NULL]),
+    writtenUnion(ts, [I32, STR]),
+    STR,
+    z(I32, []),
+    z(few, []),
+    z(I32, [{ name: "w", ty: I32, readonly_: false }]),
+    z(I32, [{ name: "w", ty: one, readonly_: false }]),
+    listOf(ts, I32, false),
+    listOf(ts, few, false),
+    mapOf(ts, STR, z(I32, []), false),
+    funcOf(ts, [z(I32, [])], [false], VOID),
+    funcOf(ts, [z(few, [])], [false], VOID),
+    funcOf(ts, [], [], z(I32, [])),
+    funcOf(ts, [], [], z(few, [])),
+    flatOf(ts, "m#Flat", [{ name: "z", ty: I32, readonly_: false }]),
+  ]
+  const fs = []
+  for f, i in ["a", "b", "c"] {
+    if r.nextBelow(4) > 0 {
+      const k = if r.nextBelow(2) == 0 { i * 3 } else { r.nextBelow(tys.length) }
+      fs.push({ name: f, ty: tys[k], readonly_: r.nextBelow(8) == 0 })
+    }
+  }
+  return recordOf(ts, fs)
+}

@@ -1,0 +1,108 @@
+import { P } from "../../compiler/ast"
+import { compileCore } from "../../compiler/core/program"
+import { Run } from "../../compiler/core/values"
+import { Import } from "../../compiler/core/record"
+import { join, split, startsWith, replaceAll } from "std:str"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+// `a` is a module, `m` the main one that uses `uses` of `a`.
+type Step = { a: string, m: string, from: i32 }
+function s1(m: string): Step { return { a: "", m, from: -1 } }
+function s2(a: string, m: string): Step { return { a, m, from: -1 } }
+function fromStep(m: string, k: i32): Step { return { a: "", m, from: k } }
+
+function seq(name: string, uses: string[], steps: Step[]) {
+  forgetTexts()
+  const runs: Run[] = []
+  let line = 0
+  for s, n in steps {
+    const texts: Text[] = []
+    const us: Import[] = uses.map((u) => use(u, "a"))
+    if s.a != "" { texts.push({ key: "a", src: s.a, uses: [] }) }
+    texts.push({ key: "m", src: s.m, uses: if s.a != "" { us } else { [] } })
+    const src = sourcesOf(texts)
+    if P.diags.length > 0 { print("\{name} \{n}: PARSE " + P.diags.map((d) => d.msg).join("; "))
+      return
+    }
+    let before: Run | null = null
+    if s.from >= 0 { before = runs[s.from] } else if n > 0 { before = runs[n - 1] }
+    const had = if before == null { [] } else { before.kept.store.usKept.values() }
+    const x = compileCore(src, before, true)
+    const y = compileCore(src, null, false)
+    const xw = x.wrong.map((w) => w.text).join("; ")
+    const yw = y.wrong.map((w) => w.text).join("; ")
+    const made: string[] = []
+    for k, u in x.run.kept.store.usKept { if !had.some((h) => h === u) { made.push(k) } }
+    let verdict = "ok"
+    if xw != yw { verdict = "***WRONG-DIFF taken=[" + xw + "] fresh=[" + yw + "]" }
+    else if !(x.bytes == y.bytes) { verdict = "***BYTES-DIFF \{x.bytes.length} \{y.bytes.length}" }
+    else if xw != "" { verdict = "refused: " + xw }
+    print("\{name} \{n}: \{verdict} | made \{made.length}: " + made.join(" , ").slice(0, 300))
+    runs.push(x.run)
+  }
+}
+
+
+const J = "type J = { q: readonly i32[] }\nconst js: J[] = [{ q: [1] }, { q: [1], r: 1 }]\nfunction jq(i: i32): i32 { return js[i].q[0] }\nprint(jq(0))\n"
+const K0 = "type K = { p: readonly i64[] }\nconst ks: K[] = [{ p: [5000000000] }]\nfunction kp(i: i32): i64 {\n  const xs = ks[i].p\n  if xs.length == 0 { return 7 }\n  return xs[0]\n}\n"
+const K1 = "const w = { p: e }\nks.push(w)\nprint(kp(0))\nprint(kp(1))\n"
+const E5 = "export const e = [5]"
+const E0 = "export const e = []"
+const EF = "export const e: f32[] = [5]"
+seq("widen", ["e"], [s2(E5, J + K0 + K1), s2(E0, J + K0 + K1), s2(E5, J + K0 + K1)])
+seq("widenR", ["e"], [s2(E0, J + K0 + K1), s2(E5, J + K0 + K1), s2(E0, J + K0 + K1)])
+seq("widenNoJ", ["e"], [s2(E0, K0 + K1), s2(E5, K0 + K1), s2(E0, K0 + K1)])
+// lists of lists
+const Q0 = "const qs: (readonly i64[])[] = [[5000000000]]\nfunction qp(i: i32): i64 { return qs[i][0] }\n"
+seq("widenLL", ["e"], [s2(E5, J + Q0 + "qs.push(e)\nprint(qp(0))"), s2(E0, J + Q0 + "qs.push(e)\nprint(qp(0))"), s2(E5, J + Q0 + "qs.push(e)\nprint(qp(0))")])
+
+// layouts of a slot come and go; each function is small, and copied into a caller
+const SL = "const sm: i32[] = [1, 2]\nh.push({ xs: sm })\n"
+function op(name: string, body: string) {
+  const base = "type H = { xs: readonly i64[] }\nconst h: H[] = [{ xs: [1, 2] }]\n" + body
+    + "\nfunction caller(n: i32): i32 { let t = n\n  while t > 3 { t = t - 2 }\n  if t > 1 { print(f(0)) }\n  return t }\nprint(caller(6))\nprint(f(0))\n"
+  seq(name, [], [s1(base), s1(base + SL), s1(base), s1(base + SL + "print(1)"), s1(base + "const q = { xs: [1.5] }\nprint(q.xs[0])"), s1(base)])
+}
+op("at", "function f(i: i32): i64 { return h[i].xs[0] }")
+op("len", "function f(i: i32): i32 { return h[i].xs.length }")
+op("slice", "function f(i: i32): i32 { return h[i].xs.slice(0, 1).length }")
+op("slice2", "function f(i: i32): i64 { return h[i].xs.slice(0, 1)[0] }")
+op("get", "function f(i: i32): i64 { return h[i].xs.get(0) ?? 3 }")
+op("spread", "function f(i: i32): i32 { return [...h[i].xs, 4].length }")
+op("plus", "function f(i: i32): i32 { return (h[i].xs + [4]).length }")
+op("many", "function f(i: i32): i32 {\n  const o: i64[] = []\n  o.push(...h[i].xs)\n  return o.length\n}")
+op("walk", "function f(i: i32): i64 {\n  let t: i64 = 0\n  for x in h[i].xs { t += x }\n  return t\n}")
+op("same", "function f(i: i32): boolean { return h[i].xs === h[0].xs }")
+op("tail", "function g(i: i32): readonly i64[] { return h[i].xs }\nfunction f(i: i32): i64 { return g(i)[0] }")
+op("hold", "let v: readonly i64[] = [3]\nfunction f(i: i32): i64 { v = h[i].xs\n  return v[0] }")
+op("own", "const own: i64[] = [3]\nfunction put(): i32 { return h.push({ xs: own }) }\nfunction f(i: i32): i32 { return if i > 7 { put() } else { 1 } }")
+op("fresh", "function f(i: i32): i32 { return h.push({ xs: [4, 5] }) }")
+op("swap", "function f(i: i32): i32 { h[i] = { xs: [4] }\n  return h.length }")
+op("if", "const own: i64[] = [3]\nfunction g(i: i32): readonly i64[] { return if i > 1 { own } else { h[i].xs } }\nfunction f(i: i32): i64 { return g(i)[0] }")
+op("rest", "function g(...xs: H[]): i32 { return xs.length }\nfunction f(i: i32): i32 { return g(h[i], ...h) }")
+op("gl", "let one: H = { xs: [1] }\nconst two: { xs: i64[] } = { xs: [1] }\nfunction f(i: i32): i32 { one = two\n  return i }")
+
+// records: writes, globals and copies where a slot gets a second layout
+const W2 = "const w2 = { a: 1, b: \"\" }\nr.push(w2)\n"
+function rec(name: string, body: string) {
+  const base = "type K = { a: i32 }\nconst r: K[] = [{ a: 1 }]\nlet g: K = { a: 1 }\nconst own: K = { a: 5 }\n" + body
+    + "\nfunction caller(n: i32): i32 { let t = n\n  while t > 3 { t = t - 2 }\n  if t > 1 { print(f(0)) }\n  return t }\nprint(caller(6))\nprint(f(0))\n"
+  seq(name, [], [s1(base), s1(base + W2), s1(base), s1(base + W2 + "g = w2\n"), s1(base), s1(base + "g = { a: 1, b: \"\" }\nconst w3 = { a: 1, b: 1.5 }\ng = w3\n"), s1(base)])
+}
+rec("r-read", "function f(i: i32): i32 { return r[i].a }")
+rec("r-write", "function f(i: i32): i32 { r[i].a = 4\n  return 1 }")
+rec("r-op", "function f(i: i32): i32 { r[i].a += 4\n  return 1 }")
+rec("r-gset", "function f(i: i32): i32 { g = own\n  return 1 }")
+rec("r-gset2", "function f(i: i32): i32 { g = r[i]\n  return g.a }")
+rec("r-gset3", "function f(i: i32): i32 { g = { a: i }\n  return g.a }")
+rec("r-put", "function f(i: i32): i32 { return r.push(own) }")
+rec("r-list", "function g2(i: i32): K[] { return [own, r[i], { a: 3 }] }\nfunction f(i: i32): i32 { return g2(i).length }")
+rec("r-if", "function g2(i: i32): K { return if i > 1 { own } else { r[i] } }\nfunction f(i: i32): i32 { return g2(i).a }")
+rec("r-let", "function f(i: i32): i32 { let k: K = own\n  if i > 1 { k = r[i] }\n  return k.a }")
+rec("r-spread", "function g2(i: i32): K { return { ...r[i] } }\nfunction f(i: i32): i32 { return g2(i).a }")
+rec("r-pop", "function f(i: i32): i32 { const o = [...r]\n  const k = o.pop()\n  return if k == null { 1 } else { k.a } }")
+rec("r-geti", "function f(i: i32): i32 { return (r.get(i) ?? own).a }")
+rec("r-lists", "const rr: K[][] = [r]\nfunction f(i: i32): i32 { rr[0] = [own]\n  return rr[0][0].a }")
+rec("r-clear", "function f(i: i32): i32 { const o = r + [own]\n  o.clear()\n  return r.length }")
+rec("r-slice", "function f(i: i32): i32 { return r.slice(0, 1)[0].a }")
+print("DONE")

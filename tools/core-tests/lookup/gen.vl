@@ -1,0 +1,496 @@
+// Draws programs. Every choice is random; `model.vl` says what the program must print.
+import { some } from "std:array"
+import { split } from "std:str"
+import {
+  Cand,
+  Decl,
+  Imp,
+  NAMES,
+  PLAIN,
+  Pick,
+  Prog,
+  STD_ARRAY,
+  STD_MATH,
+  STD_STR,
+  Site,
+  Ty,
+  exportsOf,
+  isBrand,
+  resolve,
+  scope,
+  sig,
+  takes,
+  wrong,
+} from "./model"
+
+let state: i64 = 1
+export function reseed(s: i64) {
+  state = s * 6364136223846793005 + 1442695040888963407
+}
+export function below(n: i32): i32 {
+  state = state * 6364136223846793005 + 1442695040888963407
+  return ((state >> 33) & 0x3fffffff) as! i32 % n
+}
+function chance(pc: i32): boolean { return below(100) < pc }
+function of(xs: string[]): string { return xs[below(xs.length)] }
+
+const SHAPES = [
+  "rx", "ry", "rf", "i32", "f64", "str", "lit", "bool", "list", "slist", "map",
+  "smap", "set", "nb", "rr", "rxy", "rxy",
+]
+// The chapter of the new core that first has a shape, a way to write a parameter, a place for a call, or a
+// way to reach a value. Receiver overloading, std's home modules, re-exports and types a module keeps to
+// itself are chapter 5's.
+const CH2 = [
+  "i32", "f64", "str", "bool", "top", "param", "dead", "fun", "bare", "ann",
+  "make", "direct", "lose", "copy",
+]
+const CH4 = [
+  "rf", "lit", "nb", "rr", "null", "clo", "local", "passed", "inner", "nul",
+]
+function has(x: string): boolean {
+  return if CH2.some((y) => y == x) { p.chap >= 2 } else if CH4.some((y) => y == x) { p.chap >= 4 } else { p.chap >= 3 }
+}
+function among(xs: string[]): string {
+  const ys = xs.filter((x) => has(x))
+  return of(ys)
+}
+let shapes: string[] = []
+let names: string[] = []
+let ops: string[] = []
+let p: Prog = {
+  name: "",
+  n: 0,
+  decls: [],
+  cands: [],
+  imps: [],
+  sites: [],
+  bad: -1,
+  why: "",
+  turn: 0,
+  extra: false,
+  chap: 5,
+}
+let ids = 0
+let skips: string[] = []
+// What was drawn and not used, by reason.
+export const drops: string[] = []
+
+function id(): i32 {
+  ids = ids + 1
+  return ids
+}
+function plainRec(sh: string): boolean {
+  return sh == "rx" || sh == "ry" || sh == "rxy" || sh == "rf" || sh == "rr"
+}
+// A type a module can write: a declared one it can reach, or a shape spelled out.
+function reach(m: i32, forSelf: boolean): Ty {
+  const ds: i32[] = []
+  for d, i in p.decls {
+    if d.mod == m || (d.mod < m && d.exp) { ds.push(i) }
+  }
+  if ds.length > 0 && chance(65) {
+    const i = ds[below(ds.length)]
+    return { sh: p.decls[i].sh, nm: i }
+  }
+  for _k in 0 until 9 {
+    const sh = of(shapes)
+    if !(forSelf && plainRec(sh)) { return { sh, nm: -1 } }
+  }
+  return { sh: "str", nm: -1 }
+}
+function hasSig(fn: string, sh: string): boolean {
+  const g = sig(fn, sh, "")
+  return PLAIN.some((x) => x == fn) || g.bi != "" || g.std != ""
+}
+function cand(m: i32, inner: boolean): Cand | null {
+  const c: Cand = {
+    id: id(),
+    mod: m,
+    fn: of(names),
+    kind: "fn",
+    self: chance(90),
+    ext: "",
+    ty: reach(m, true),
+    exp: m < p.n - 1 && !inner && chance(85),
+    more: chance(4),
+  }
+  const word = PLAIN.some((x) => x == c.fn)
+  if chance(14) {
+    c.ext = if word { among(["T", "bare", "null", "anon", "T[]", "ro"]) } else if p.chap >= 3 { among(["T[]", "ro"]) } else { "" }
+    if c.ext == "anon" {
+      c.ty = { sh: if chance(50) { "rx" } else { "ry" }, nm: -1 }
+    }
+    if c.ext == "T[]" || c.ext == "ro" { c.ty = { sh: "list", nm: -1 } }
+    if c.ext == "null" && isBrand(p, c.ty) && chance(50) { c.ext = "" }
+  }
+  if !word && !hasSig(c.fn, c.ty.sh) { return null }
+  if inner { return c }
+  if ops.length > 0 && chance(30) {
+    const recs: i32[] = []
+    for d, i in p.decls {
+      if (d.mod == m || (d.mod < m && d.exp))
+        && (d.sh == "rx" || d.sh == "ry" || d.sh == "rxy") {
+        recs.push(i)
+      }
+    }
+    if recs.length > 0 {
+      const i = recs[below(recs.length)]
+      c.ty = { sh: p.decls[i].sh, nm: i }
+      c.ext = ""
+      c.self = true
+      c.more = false
+      c.kind = "op"
+      c.fn = of(ops)
+    }
+  }
+  return c
+}
+// `--skip private-beside`: one name for an exported function and a private one in a module.
+export function privateBeside(q: Prog, skip: string[]): boolean {
+  return skip.some((x) => x == "private-beside")
+    && q.cands.some(
+    (c) => q.cands.some(
+      (x) => x.mod == c.mod && x.fn == c.fn && x.kind == c.kind && x.exp != c.exp,
+    ),
+  )
+}
+function tryAdd(c: Cand) {
+  p.cands.push(c)
+  if wrong(p) != "" || privateBeside(p, skips) { p.cands.pop() }
+}
+function tryImport(m: i32) {
+  const far = below(m + 2) - 2
+  const std = far < 0
+  if std && p.chap < 5 { return }
+  const src = if std { [STD_STR, STD_ARRAY, STD_MATH][below(3)] } else { far }
+  const pool: string[] = []
+  if std {
+    for n in names {
+      if exportsOf(p, src, n, "fn").length > 0 { pool.push(n) }
+    }
+  } else {
+    for c in p.cands {
+      if c.mod == src && c.exp && c.kind == "fn" { pool.push(c.fn) }
+    }
+    for i in p.imps {
+      if i.mod == src && i.re { pool.push(i.as) }
+    }
+  }
+  if pool.length == 0 { return }
+  const name = of(pool)
+  const words = names.filter((x) => PLAIN.some((y) => y == x))
+  const as = if chance(20) && PLAIN.some((x) => x == name) && words.length > 0 { of(words) } else { name }
+  const i: Imp = {
+    mod: m,
+    from: src,
+    name,
+    as,
+    re: !std && p.chap >= 5 && m < p.n - 1 && chance(35),
+  }
+  if p.imps.some(
+      (x) => x.mod == m && x.from == src && x.name == name && x.as == as,
+    ) {
+    return
+  }
+  p.imps.push(i)
+  if wrong(p) != "" { p.imps.pop() }
+}
+
+const ORG_NAMED = [
+  "ann", "ann", "make", "make", "direct", "elem", "fld", "nul", "copy", "same",
+]
+const ORG_PLAIN = [
+  "ann", "ann", "lit", "elem", "fld", "nul", "copy", "same", "lose",
+]
+function origin(t: Ty, cm: i32): string {
+  if t.nm < 0 {
+    const o = among(ORG_PLAIN)
+    // An un-annotated number, or a union written as a literal, has a type of its own.
+    return if o == "lit"
+      && (t.sh == "i32"
+      || t.sh == "f64"
+      || t.sh == "rr"
+      || t.sh == "nb"
+      || t.sh == "lit"
+      || t.sh == "rf") { "ann" } else { o }
+  }
+  const d = p.decls[t.nm]
+  return if d.mod != cm && !d.exp { of(["make", "direct"]) } else { among(ORG_NAMED) }
+}
+// A type a value can have in `m`, one it can't name included.
+function valued(m: i32): Ty {
+  if chance(12) {
+    const ds: i32[] = []
+    for d, i in p.decls {
+      if d.mod < m && !d.exp { ds.push(i) }
+    }
+    if ds.length > 0 {
+      const i = ds[below(ds.length)]
+      return { sh: p.decls[i].sh, nm: i }
+    }
+  }
+  return reach(m, false)
+}
+function draw1(): Site {
+  const cm = if chance(65) { p.n - 1 } else { below(p.n) }
+  const t = valued(cm)
+  const s: Site = {
+    id: id(),
+    kind: "method",
+    fn: of(names),
+    mod: cm,
+    cm,
+    tys: [t],
+    org: "ann",
+    ctx: "top",
+    loc: null,
+  }
+  const r = below(100)
+  if r < 12 {
+    s.kind = "free"
+  } else if r < 24 && ops.length > 0 && (t.sh == "rx" || t.sh == "ry" || t.sh == "rxy") {
+    s.kind = "op"
+    s.fn = of(ops)
+  } else if r < 34 && isBrand(p, t) {
+    s.kind = "get"
+    s.fn = "hue"
+  } else if r < 42 {
+    s.kind = "hole"
+    s.fn = "toString"
+  }
+  s.ctx = among(["top", "top", "param", "clo", "clo", "dead", "fun"])
+  if s.kind == "method" || s.kind == "op" {
+    const q = below(100)
+    if q < 20 {
+      s.ctx = if p.chap >= 3 { "gen" } else { "bare" }
+    } else if q < 30 {
+      s.ctx = "bare"
+    } else if q < 40
+      && p.chap >= 3
+      && s.kind == "method"
+      && PLAIN.some((x) => x == s.fn) {
+      s.ctx = "bound"
+    } else if q < 47 && p.chap >= 4 && s.kind == "method" {
+      s.ctx = "inner"
+    }
+    if s.ctx == "gen" || s.ctx == "bare" || s.ctx == "bound" {
+      if chance(60) { s.mod = below(cm + 1) }
+      if chance(50) && PLAIN.some((x) => x == s.fn) || s.kind == "op" {
+        const u = valued(cm)
+        if s.kind != "op" || u.sh == "rx" || u.sh == "ry" || u.sh == "rxy" { s.tys.push(u) }
+      }
+    }
+  }
+  if s.kind == "free"
+    && p.chap >= 4
+    && chance(30)
+    && PLAIN.some((x) => x == s.fn) {
+    s.ctx = of(["local", "passed", "inner"])
+  }
+  if s.ctx == "inner" || s.ctx == "local" || s.ctx == "passed" {
+    let c = cand(cm, true)
+    for _k in 0 until 4 {
+      if c == null || !(s.ctx == "inner" || c.ext == "") { c = cand(cm, true) }
+    }
+    if c == null || (s.ctx != "inner" && c.ext != "") {
+      s.ctx = "fun"
+    } else {
+      c.fn = s.fn
+      if s.kind != "free" { c.self = true }
+      c.exp = false
+      if s.ctx != "inner" { c.more = false }
+      if (!PLAIN.some((x) => x == s.fn)
+          && (c.ext != "" || !hasSig(s.fn, c.ty.sh)))
+        || (c.ty.sh == "rf" && c.fn == "tag") {
+        s.ctx = "fun"
+      } else {
+        s.loc = c
+      }
+    }
+  }
+  // A type its module keeps to itself can't be written elsewhere.
+  if s.ctx == "param"
+    && t.nm >= 0
+    && p.decls[t.nm].mod != cm
+    && !p.decls[t.nm].exp {
+    s.ctx = "fun"
+  }
+  s.org = origin(t, cm)
+  if s.tys.length > 1 {
+    // One way that fits both.
+    s.org = if s.tys.some((x) => x.nm >= 0 && !p.decls[x.nm].exp && p.decls[x.nm].mod != cm) { "direct" } else { among(["ann", "elem", "fld"]) }
+    if s.org == "direct" && s.tys.some((x) => x.nm < 0) {
+      s.tys = [t]; s.org = origin(t, cm)
+    }
+  }
+  return s
+}
+// What a site is about, for grouping and for `--skip`.
+export function tag(q: Prog, s: Site): string { return tagAt(q, s, s.tys[0]) }
+function tagAt(q: Prog, s: Site, t: Ty): string {
+  const k = resolve(q, s, t)
+  const c = k.c
+  // A function of the name was in scope and doesn't take the receiver, so the search goes on.
+  const at = if s.ctx == "bound" { s.cm } else { s.mod }
+  const past = s.kind != "free"
+    && s.kind != "hole"
+    && s.kind != "get"
+    && scope(q, at, s.fn, if s.kind == "op" { "op" } else { "fn" }).some(
+    (x) => x.self && !takes(q, x, t),
+  )
+  const by = (if c == null { k.how } else if s.loc != null && c.id == (s.loc?.id ?? 0) { "inner" } else if c.mod < 0 { "std-import" } else if c.mod == at { "own" } else if s.kind == "get"
+    || s.kind == "hole"
+    || !scope(q, at, s.fn, c.kind).some((x) => x.id == c.id) { "home" } else { "imported" })
+    + (if past { "-past" } else { "" })
+    + (if s.kind != "free"
+    && s.kind != "hole"
+    && s.kind != "get"
+    && scope(q, at, s.fn, if s.kind == "op" { "op" } else { "fn" }).some(
+    (y) => !y.self,
+  ) { "-plain" } else { "" })
+    + (if s.loc != null && (c == null || c.id != (s.loc?.id ?? 0)) { "-hidden" } else { "" })
+    + (if s.mod == s.cm { "" } else { "-far" })
+    + (if c != null && (c.ext == "null" || c.ty.sh == "rr" || c.ty.sh == "nb") { "-box" } else { "" })
+    + (if (c == null || (c.mod < 0 && s.kind != "free"))
+    && q.cands.some(
+    (x) => x.kind == "fn"
+      && x.fn == s.fn
+      && x.self
+      && x.exp
+      && x.mod != at
+      && takes(q, x, t),
+  ) { "-elsewhere" } else { "" })
+  return "\{s.kind}/\{by}/\{s.ctx}/\{s.org}/\{if isBrand(q, t) { "new-" } else if t.nm >= 0 { "named-" } else { "" }}\{t.sh}\{if s.tys.length > 1 { "+" } else { "" }}"
+}
+export function settled(q: Prog, s: Site): string {
+  let out = "ok"
+  for t in s.tys {
+    const k = resolve(q, s, t)
+    if k.how == "open" {
+      drops.push(k.why)
+      return "open"
+    }
+    if k.how == "none" { out = "none:" + k.why }
+  }
+  return out
+}
+
+function skipped(g: string, skip: string[]): boolean {
+  return skip.some((x) => x != "" && !split(x, ":").some((y) => !g.includes(y)))
+}
+// Left out by `--skip`, or a std method, which chapter 5 brings.
+export function leftOut(q: Prog, s: Site, skip: string[]): boolean {
+  return s.tys.some(
+    (t) => (q.chap < 5 && resolve(q, s, t).how == "std") || skipped(tagAt(q, s, t), skip),
+  )
+}
+// Draws one program, and one call it must refuse.
+export function draw(
+  name: string,
+  mods: i32,
+  size: i32,
+  skip: string[],
+  chap: i32,
+): { p: Prog, bad: Site | null } {
+  p = {
+    name,
+    n: mods,
+    decls: [],
+    cands: [],
+    imps: [],
+    sites: [],
+    bad: -1,
+    why: "",
+    turn: 0,
+    extra: false,
+    chap,
+  }
+  ids = 0
+  skips = skip
+  shapes = []
+  for _k in 0 until 4 { shapes.push(among(SHAPES)) }
+  if chance(50) && chap >= 3 { shapes.push("rx") }
+  names = [of(PLAIN), "tag"]
+  if chance(80) {
+    names.push(of(NAMES))
+    names.push(of(NAMES))
+    // A shape such a name works on.
+    shapes.push(among(["list", "str", "map", "set", "i32", "lit"]))
+  }
+  ops = if chance(35) && chap >= 3 { [of(["+", "-", "[]"]), "+"] } else { [] }
+  for i in 0 until 2 + below(4) {
+    const sh = of(shapes)
+    const mod = below(mods)
+    const brand = (sh == "rx"
+      || sh == "ry"
+      || sh == "rxy"
+      || sh == "i32"
+      || sh == "f64"
+      || sh == "str")
+      && chance(35)
+    p.decls.push(
+      {
+        name: "\{["Ab", "Bo", "Cu", "Di", "Em", "Fy"][i]}",
+        mod,
+        sh,
+        brand,
+        exp: mod < mods - 1 && (chap < 5 || chance(85)),
+      },
+    )
+  }
+  for _k in 0 until 5 + below(5 + mods * 2) {
+    const c = cand(below(mods), false)
+    if c != null { tryAdd(c) }
+  }
+  for d, i in p.decls {
+    if !d.brand || chance(35) { continue }
+    tryAdd(
+      {
+        id: id(),
+        mod: d.mod,
+        fn: "hue",
+        kind: "get",
+        self: true,
+        ext: "",
+        ty: { sh: d.sh, nm: i },
+        exp: d.mod < mods - 1,
+        more: false,
+      },
+    )
+  }
+  for m in 0 until mods {
+    for _k in 0 until below(4) + (if m == mods - 1 { 2 } else { 0 }) {
+      tryImport(m)
+    }
+  }
+  let bad: Site | null = null
+  let k = 0
+  while p.sites.length < size && k < size * 8 {
+    k = k + 1
+    const s = draw1()
+    const how = settled(p, s)
+    if how == "open" { continue }
+    if leftOut(p, s, skip) { continue }
+    if how == "ok" {
+      p.sites.push(s)
+      continue
+    }
+    // A call one step from being right says more: a function its module keeps to itself, another type's getter.
+    const near = s.kind == "get"
+      || s.tys.some(
+      (t) => t.nm >= 0
+        && p.cands.some(
+        (c) => c.kind != "get"
+          && c.fn == s.fn
+          && c.mod == p.decls[t.nm].mod
+          && c.mod != s.mod
+          && !c.exp
+          && c.self
+          && takes(p, c, t),
+      ),
+    )
+    if bad == null || chance(if near { 70 } else { 15 }) { bad = s }
+  }
+  return { p, bad }
+}

@@ -1,0 +1,181 @@
+import { typeAt as znode } from "../compiler/core/table"
+import { structure as zstruct, baseOf as zbase } from "../compiler/core/shapes"
+import { VOID, newTypes, setBody, Types, NEVER, NULL, I32, STR, typeAt, TypeNode } from "../compiler/core/table"
+import { heldAt, varies, aliasOf, funcOf, intLit, recordOf, flatOf, listOf, mapOf, newtypeOf, writtenUnion, Field } from "../compiler/core/types"
+import { showType, structure, membersOf, shapeMembers, shapeOf, baseOf, bare, erased, ownLayout } from "../compiler/core/shapes"
+import { deliver } from "../compiler/core/deliver"
+import { split, fieldOf, elementOf } from "../compiler/core/joins"
+import { mayFit } from "../compiler/core/fits"
+import { layoutsOf, newPuts, putInto, testedAs, brokenBy, slotStorageOf, repType, Layouts } from "../compiler/core/storage"
+import { concat, includes } from "std:array"
+import { join as joinText } from "std:str"
+type R = { s: i64 }
+function nx(r: R, n: i32): i32 { r.s = (r.s * 48271) % 2147483647
+  return ((r.s / 7) % n) as! i32 }
+const count: {[string]: i32} = Map()
+const best: {[string]: string} = Map()
+function note(kind: string, text: string) {
+  count[kind] = (count[kind] ?? 0) + 1
+  const b = best[kind]
+  if b == null || text.length < b.length { best[kind] = text }
+}
+type W = { ts: Types, bases: i32[], n: i32 }
+function brand(w: W, b: i32): i32 {
+  w.n = w.n + 1
+  const t = newtypeOf(w.ts, "m#N\{w.n}", []); setBody(w.ts, t, b); w.bases.push(t)
+  return t
+}
+
+function mk(w: W, r: R, plan: i32[], i: i32, brands: boolean): i32 {
+  const ts = w.ts
+  const lit = writtenUnion(ts, [intLit(ts, 1), intLit(ts, 2)])
+  const op = if i >= plan.length { 0 } else { plan[i] }
+  const leaf = [I32, lit, I32, writtenUnion(ts, [I32, NULL])][nx(r, 4)]
+  const F = (name: string, ty: i32): Field => ({ name, ty, readonly_: false })
+  const sub = () => mk(w, r, plan, i + 1, brands)
+  let t = NEVER
+  if op == 0 {
+    const c = nx(r, 8)
+    if c == 0 { t = recordOf(ts, []) }
+    else if c == 1 { t = recordOf(ts, [F("a", leaf), F("q", I32)]) }
+    else if c == 2 { t = recordOf(ts, [{ name: "a", ty: leaf, readonly_: true }]) }
+    else if c == 3 { w.n = w.n + 1; t = flatOf(ts, "m#F\{w.n}", [F("a", leaf)]) }
+    else { t = recordOf(ts, [F("a", leaf)]) }
+  } else if op == 1 { t = recordOf(ts, if nx(r, 5) == 0 { [F("g", sub()), F("h", I32)] } else { [F("g", sub())] }) }
+  else if op == 2 { t = listOf(ts, sub(), nx(r, 5) == 0) }
+  else if op == 3 { t = mapOf(ts, STR, sub(), false) }
+  else if op == 4 { t = writtenUnion(ts, [sub(), NULL]) }
+  else if op <= 6 { t = funcOf(ts, [sub()], [false], VOID) }
+  else if op <= 8 { t = funcOf(ts, [], [], sub()) }
+  else if op == 9 { t = if nx(r, 2) == 0 { funcOf(ts, [sub(), sub()], [false, true], sub()) } else { funcOf(ts, [sub()], [false], sub()) } }
+  else {
+    w.n = w.n + 1
+    const me = aliasOf(ts, "m#R\{w.n}", [])
+    const s2 = sub()
+    setBody(ts, me, recordOf(ts, if op == 10 { [F("g", s2), F("f", funcOf(ts, [me], [false], VOID)), F("n", writtenUnion(ts, [me, NULL]))] } else { [F("g", s2), F("f", funcOf(ts, [], [], me))] }))
+    t = me
+  }
+  if brands && nx(r, 5) == 0 && !shapeMembers(ts, t).includes(NULL) { t = brand(w, t) }
+  return t
+}
+function opened(ts: Types, t: i32): i32[] {
+  const out: i32[] = []
+  for m in shapeMembers(ts, t) {
+    if typeAt(ts, structure(ts, m)).sort == "new" && opened(ts, baseOf(ts, m)).length > 1 { for o in opened(ts, baseOf(ts, m)) { out.push(o) } } else { out.push(m) }
+  }
+  return out
+}
+function ins(ts: Types, t: i32): TypeNode {
+  let s = structure(ts, t)
+  while typeAt(ts, s).sort == "new" { s = structure(ts, baseOf(ts, s)) }
+  return typeAt(ts, s)
+}
+
+type C = { n: i32 }
+function bad(ts: Types, a: i32, b: i32): boolean {
+  const d = deliver(ts, a, b, false)
+  return d.how == "refused" || d.guarded
+}
+function walk(ts: Types, ls: Layouts, own: i32, x: i32, tag: string, says: string, d: i32, kept: boolean, inFn: boolean, c0: C) {
+  c0.n = c0.n + 1
+  if d > 5 || c0.n > 60 { return }
+  for m in opened(ts, own) { for k in opened(ts, x) {
+    if shapeOf(ts, m) == shapeOf(ts, k) { continue }
+    const n = ins(ts, m); const y = ins(ts, k)
+    if n.sort != y.sort || !mayFit(ts, bare(ts, m), bare(ts, k)) { continue }
+    if varies(ts, erased(ts, k)) {
+      const L = ownLayout(ts, erased(ts, m))
+      const has = shapeMembers(ts, repType(ls, slotStorageOf(ts, ls, k))).includes(L)
+      note(if has { "okLAY" + tag } else { "LAY" + tag }, says + "\n      \{showType(ts, m)} in slot \{showType(ts, k)}")
+    }
+    if n.sort == "func" {
+      for i in 0 until y.marks.length { if i < n.marks.length { walk(ts, ls, y.kids[i], n.kids[i], tag, says, d + 1, kept, true, c0) } }
+      walk(ts, ls, n.kids[n.marks.length], y.kids[y.marks.length], tag, says, d + 1, kept, true, c0)
+      continue
+    }
+    for c, j in y.kids {
+      const f = if y.sort == "record" { y.names[j] } else { "" }
+      const i = if f == "" { j } else { n.names.indexOf(f) }
+      if i < 0 { continue }
+      const nm = if f == "" { n.marks[0] } else { n.marks[i] }
+      const ym = if f == "" { y.marks[0] } else { y.marks[j] }
+      const fz = if inFn { "F" } else { "" }
+      if kept && !nm && bad(ts, n.kids[i], c) {
+        note((if brokenBy(ts, ls, m, f, zty(ts, m, f)) == null { "OWN" } else { "okOWN" }) + tag + fz, says + "\n      own write \{showType(ts, m)}.\{f} breaks \{showType(ts, k)}") }
+      if !ym && (bad(ts, c, n.kids[i]) || nm) {
+        note((if brokenBy(ts, ls, k, f, zty(ts, k, f)) == null { "THRU" } else { "okTHRU" }) + tag + fz, says + "\n      write \{showType(ts, k)}.\{f} breaks \{showType(ts, m)}") }
+      walk(ts, ls, n.kids[i], c, tag, says, d + 1, kept, inFn, c0)
+    }
+  } }
+}
+function main() {
+  for seed in 1 until 3000 {
+    const r: R = { s: (seed as i64) * 7919 + 13 }
+    nx(r, 5)
+    const ts = newTypes()
+    const w: W = { ts, bases: [], n: 0 }
+    const plan: i32[] = []
+    for _i in 0 until 1 + nx(r, 4) { plan.push(nx(r, 12)) }
+    const K = recordOf(ts, [{ name: "b", ty: I32, readonly_: false }])
+    const both = (t: i32) => recordOf(ts, [{ name: "b", ty: I32, readonly_: false }, { name: "f", ty: t, readonly_: false }])
+    const own = mk(w, r, plan, 0, true)
+    let to = own
+    for _t in 0 until 6 {
+      to = mk(w, r, plan, 0, nx(r, 3) == 0)
+      if shapeOf(ts, to) != shapeOf(ts, own) && mayFit(ts, bare(ts, own), bare(ts, to)) { break }
+    }
+    if shapeOf(ts, to) == shapeOf(ts, own) || !mayFit(ts, bare(ts, own), bare(ts, to)) { note("okskip", ""); continue }
+    const V = both(own); const X = both(to)
+    const u = writtenUnion(ts, [K, X])
+    const a = newPuts("m"); const b = newPuts("m")
+    putInto(ts, a, V, K, 0)
+    putInto(ts, b, heldAt(ts, K), u, 0)
+    const y = split(ts, heldAt(ts, u), X).yes
+    if y == NEVER { note("okskip", ""); continue }
+    testedAs(ts, b, y, 0)
+    const p = fieldOf(ts, y, "f")
+    const how = nx(r, 4)
+    let third = NEVER
+    let step = ""
+    if how == 1 { putInto(ts, b, y, X, 0) }
+    if how >= 2 {
+      if how == 3 { putInto(ts, b, p, to, 0) }
+      // to a third type, delivered or cast, from the slot or the view
+      for _t in 0 until 6 {
+        const c = nx(r, 4)
+        const t3 = if c == 0 { brand(w, to) } else if c == 1 && typeAt(ts, structure(ts, to)).sort == "new" { baseOf(ts, to) } else { mk(w, r, plan, 0, false) }
+        const from = if how == 3 { heldAt(ts, to) } else { p }
+        if shapeOf(ts, t3) == shapeOf(ts, to) { continue }
+        if c == 0 || c == 1 && typeAt(ts, structure(ts, to)).sort == "new" || deliver(ts, from, t3, false).how != "refused" {
+          putInto(ts, a, from, t3, 0); third = t3; break
+        }
+      }
+    }
+    // an own-typed name got its value by a cast from a brand of it
+    let nb = NEVER
+    if nx(r, 3) == 0 { nb = brand(w, own); putInto(ts, a, nb, own, 0) }
+    // the second module's arguments
+    let wide = NEVER
+    const fn = ins(ts, to)
+    if fn.sort == "func" && fn.marks.length > 0 {
+      const g = mk(w, r, plan, 1, true)
+      if shapeOf(ts, g) != shapeOf(ts, fn.kids[0]) && deliver(ts, g, fn.kids[0], false).how != "refused" { putInto(ts, a, g, fn.kids[0], 0); wide = g }
+    }
+    const ls = layoutsOf(ts, if nx(r, 2) == 0 { [a, b] } else { [b, a] })
+    const says = "\{seed} how \{how}: V.f \{showType(ts, own)} X.f \{showType(ts, to)}" + (if third == NEVER { "" } else { " third " + showType(ts, third) }) + (if nb == NEVER { "" } else { " nb" }) + " base " + w.bases.map((q) => showType(ts, q) + "=" + showType(ts, baseOf(ts, q))).joinText(" ")
+    walk(ts, ls, own, to, "", says, 0, true, false, { n: 0 })
+    if third != NEVER { walk(ts, ls, own, third, "3", says, 0, false, false, { n: 0 }); walk(ts, ls, to, third, "23", says, 0, false, false, { n: 0 }) }
+    if nb != NEVER { walk(ts, ls, nb, to, "N", says, 0, true, false, { n: 0 }); if third != NEVER { walk(ts, ls, nb, third, "N3", says, 0, false, false, { n: 0 }) } }
+    if wide != NEVER { const o = ins(ts, own); if o.sort == "func" && o.marks.length > 0 { walk(ts, ls, wide, o.kids[0], "W", says, 0, false, true, { n: 0 }) } }
+  }
+  for k, n in count { print("\{k}: \{n}\n   \{if k.startsWith("ok") { "" } else { best[k] ?? "" }}") }
+}
+main()
+
+function zty(ts: Types, t: i32, f: string): i32 {
+  let u = zstruct(ts, t)
+  while znode(ts, u).sort == "new" { u = zstruct(ts, zbase(ts, u)) }
+  const n = znode(ts, u)
+  const i = if n.sort == "record" { n.names.indexOf(f) } else { n.kids.length - 1 }
+  return if i < 0 { 0 } else { n.kids[i] }
+}

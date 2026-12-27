@@ -1,0 +1,100 @@
+// inner.vl FIRST COUNT DIR: writes COUNT random programs of generic functions that take empty lists, each at top level
+// (top/N.vl) and inside a function (in/N.vl). Both must print the same. inner.sh runs them.
+import { programArgs } from "std:args"
+import { writeTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+
+const given = programArgs()
+const args = if given is string[] { given } else { [] }
+const first = parseI32(args[0]) ?? 0
+const count = parseI32(args[1]) ?? 1
+const dir = args[2]
+
+let seed = 1
+function next(n: i32): i32 {
+  seed = (seed * 1103 + 12345) % 1000003
+  return seed / 7 % n
+}
+function pick(of: string[]): string { return of[next(of.length)] }
+
+const makers = [
+  "function same<T>(x: T): T { ran += 1\n return x }",
+  "function put<T>(ys: T[], v: T) { ran += 1\n ys.push(v) }",
+  "function first<T>(ys: T[], d: T): T { ran += 1\n return if ys.length > 0 { ys[0] } else { d } }",
+  "function pair<T>(x: T): T[] { ran += 1\n return [x, x] }",
+  "function box<T>(x: T): { v: T } { ran += 1\n return { v: x } }",
+  "function open<T>(b: { v: T }): T { ran += 1\n return b.v }",
+  "function deep<T>(n: i32, ys: T[]): T[] { ran += 1\n return if n == 0 { ys } else { deep(n - 1, ys) } }",
+  "function or<T>(x: T | null, d: T): T { ran += 1\n return x ?? d }",
+  "function app<T, U>(x: T, f: (x: T) => U): U { ran += 1\n return f(x) }",
+  "function size<T>(self: T[], more: i32 = 0): i32 { ran += 1\n return self.length + more }",
+  "function fresh<T>(like: T[]): T[] { ran += 1\n const out: T[] = []\n return out }",
+  "function join<T>(a: T[], b: T[]): T[] { ran += 1\n for x in b { a.push(x) }\n return a }",
+  "function tall<B: { v: i32 }>(b: B, n: i32): i32 { ran += 1\n return if n == 0 { b.v } else { tall(b, n - 1) } }",
+  "function sizes<T>(xs: T[]): i32 { ran += 1\n return xs.size() + [xs].size(1) }",
+  "function loose(ys, v) { ran += 1\n ys.push(v)\n return ys }",
+]
+
+function value(kind: i32): string {
+  return if kind == 0 { "\{next(90)}" } else if kind == 1 { "\"s\{next(90)}\"" } else { "[\{next(9)}]" }
+}
+
+function empty(depth: i32): string {
+  if depth == 0 { return "[]" }
+  const e = empty(depth - 1)
+  return match next(7) {
+    0 => "same(\{e})",
+    1 => "pair(\{e})[1]",
+    2 => "box(\{e}).v",
+    3 => "open(box(\{e}))",
+    4 => "deep(\{next(4)}, \{e})",
+    5 => "fresh(\{e})",
+    _ => "or(null, \{e})",
+  }
+}
+
+function program(): string {
+  const lines = ["let ran = 0"]
+  for m in makers { lines.push(m) }
+  const kinds: i32[] = []
+  const steps = 6 + next(12)
+  for s in 0 until steps {
+    if kinds.length == 0 || next(4) == 0 {
+      lines.push("const l\{kinds.length} = \{empty(next(3))}")
+      kinds.push(next(3))
+      continue
+    }
+    const k = next(kinds.length)
+    const v = value(kinds[k])
+    const at = if kinds[k] == 2 { "[0]" } else { "" }
+    lines.push(
+      match next(10) {
+        0 | 1 => "put(l\{k}, \{v})",
+        2 => "print(first(l\{k}, \{v})\{at})",
+        3 => "print(l\{k}.size() + size(\{empty(next(3))}))",
+        4 => "print(app(l\{k}, (q) => q.size() + sizes(q)))",
+        8 => "print(tall({ v: \{next(9)}, w: \{empty(1)} }, \{next(3)}))",
+        5 => "loose(l\{k}, \{v})",
+        6 => "print(size(join(l\{k}, \{empty(next(2))})))",
+        7 => "print(first(\{empty(next(2))}, \{v})\{at})",
+        _ => "put(deep(\{next(3)}, same(l\{k})), \{v})",
+      },
+    )
+  }
+  for kind, k in kinds {
+    lines.push("put(l\{k}, \{value(kind)})")
+    lines.push("print(l\{k}[l\{k}.length - 1]\{if kind == 2 { "[0]" } else { "" }})")
+    lines.push("print(size(l\{k}))")
+  }
+  lines.push("print(ran)")
+  return lines.join("\n") + "\n"
+}
+
+for n in first until first + count {
+  seed = (n * 7919 + 17) % 1000003
+  for _k in 0 until 5 { next(2) }
+  const text = program()
+  writeTextFile("\{dir}/top/\{n}.vl", text)
+  const at = if n % 2 == 0 { "function outer_() {\n\{text}}\nouter_()\n" } else { "function outer_() {\n const inner_ = () => {\n\{text}}\ninner_()\n}\nouter_()\n" }
+  writeTextFile("\{dir}/in/\{n}.vl", at)
+}

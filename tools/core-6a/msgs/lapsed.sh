@@ -1,0 +1,1 @@
+cd /home/user/vl; . /tmp/env.sh; for f in $(awk -F'\t' '/past this code/{print $1}' /tmp/c6/m2.tsv | grep vl$); do VL_CORE=new vl check --concise --compiler $1 tests/cases/$f 2>&1 | grep "past this code" | sed 's/.*error \(.*\)not built yet: what a test showed of a part, past this code/\1/' | sed "s|^|$f |"; done

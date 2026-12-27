@@ -1,0 +1,101 @@
+diff --git a/compiler/core/export_slots.vl b/compiler/core/export_slots.vl
+index d7b7f8501e..79fd695a81 100644
+--- a/compiler/core/export_slots.vl
++++ b/compiler/core/export_slots.vl
+@@ -41,6 +41,10 @@ export function openSlots(run: Run, m: Module, start: Instance) {
+   }
+   // Another slot of the module takes what is read from one of those.
+   for x in run.wants {
++    if x.alone {
++      if lackedAt(w, x.slot, x.func) == "" { widen(w, all, x.slot, x.func) }
++      continue
++    }
+     widen(
+       w,
+       all,
+diff --git a/compiler/core/fits.vl b/compiler/core/fits.vl
+index a23e74155f..2010145baa 100644
+--- a/compiler/core/fits.vl
++++ b/compiler/core/fits.vl
+@@ -106,6 +106,14 @@ export function kindOf(ts: Types, t: i32): TypeNode {
+   return typeAt(ts, at)
+ }
+ 
++// The one written function type among the members of `t`, or -1.
++export function writtenIn(ts: Types, t: i32): i32 {
++  const all = membersOf(ts, ownOf(ts, t)).filter(
++    (m) => sortOf(ts, structure(ts, m)) == "func",
++  )
++  return if all.length == 1 { all[0] } else { -1 }
++}
++
+ // The function type that values of type `t` are called through, or null.
+ export function funcAt(ts: Types, t: i32): TypeNode | null {
+   const n = typeAt(ts, structure(ts, t))
+diff --git a/compiler/core/lists.vl b/compiler/core/lists.vl
+index ad06c0e96f..4ecf28bbba 100644
+--- a/compiler/core/lists.vl
++++ b/compiler/core/lists.vl
+@@ -58,6 +58,7 @@ import {
+   isContainer,
+   typeAt,
+ } from "./table"
++import { wantWritten } from "./written_slots"
+ import {
+   BY_NAME,
+   Value,
+@@ -231,6 +232,7 @@ export function intoPart(
+       } else {
+         // The functions that the value's own names know there can take one more, which isn't built.
+         if holdsFunc(w.ts, own) && blind(w.ts, own) == blind(w.ts, slot) {
++          wantWritten(w, own, slot)
+           unbuilt(w, node, BY_NAME)
+         } else {
+           fault(w, node, { q: "narrow", to: own, from: v.ty, name })
+diff --git a/compiler/core/stands.vl b/compiler/core/stands.vl
+index 25e9359e6d..6b0fb0a15f 100644
+--- a/compiler/core/stands.vl
++++ b/compiler/core/stands.vl
+@@ -50,6 +50,7 @@ import {
+ } from "./table"
+ import { heldAt } from "./types"
+ import { givenBack } from "./tops"
++import { wantWritten } from "./written_slots"
+ import {
+   BY_NAME,
+   Value,
+@@ -232,7 +233,11 @@ export function lackedAt(w: Walk, from: i32, func: i32): string {
+     return "a function with a block for a body where one that gives `never` goes"
+   }
+   // A place that knows the functions in it by name takes no other one yet.
+-  return if namesFunc(w.ts, func) && blind(w.ts, from) == blind(w.ts, func) { BY_NAME } else { "" }
++  if !namesFunc(w.ts, func) || blind(w.ts, from) != blind(w.ts, func) {
++    return ""
++  }
++  wantWritten(w, func, from)
++  return BY_NAME
+ }
+ 
+ // What function value `f` gives when it is called as one of type `func`, or null where it can't be, or where
+diff --git a/compiler/core/values.vl b/compiler/core/values.vl
+index 0db3f835ab..548346bb7f 100644
+--- a/compiler/core/values.vl
++++ b/compiler/core/values.vl
+@@ -525,7 +525,7 @@ export type Run = {
+   // The types of the slots that a module above may put functions into.
+   lent: i32[],
+   // The slots of known functions that this round gave one of a written type, and that type.
+-  wants: { slot: i32, func: i32 }[],
++  wants: { slot: i32, func: i32, alone: boolean }[],
+   // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
+   refusedBelow: (w: Walk, from: i32, to: i32) => AskedFit | null,
+   // Who hears what the walk of one instance finds, or null.
+@@ -1590,7 +1590,7 @@ function deliveredNow(
+         return v.op
+       }
+       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
+-      if f != null { w.run.wants.push({ slot: to, func: f }) }
++      if f != null { w.run.wants.push({ slot: to, func: f, alone: false }) }
+       unbuilt(w, node, "a variable that holds one of several functions")
+       return v.op
+     }

@@ -1,0 +1,423 @@
+// Writes a program as VL files, and remembers which lines belong to which call.
+import { some } from "std:array"
+import { join } from "std:str"
+import {
+  Cand,
+  Decl,
+  Imp,
+  PLAIN,
+  Prog,
+  Site,
+  Ty,
+  declared,
+  imported,
+  isBrand,
+  says,
+  sig,
+  stdName,
+} from "./model"
+
+export type Line = { t: string, site: i32 }
+export type File = { name: string, lines: Line[] }
+type W = { m: i32, imps: string[], decls: Line[], run: Line[], help: string[] }
+
+let p: Prog = {
+  name: "",
+  n: 0,
+  decls: [],
+  cands: [],
+  imps: [],
+  sites: [],
+  bad: -1,
+  why: "",
+  turn: 0,
+  extra: false,
+  chap: 5,
+}
+let ws: W[] = []
+
+export function modName(q: Prog, m: i32): string {
+  return if m == q.n - 1 { q.name } else { "\{q.name}_m\{m}" }
+}
+function need(w: W, name: string, as: string, from: string) {
+  const l = "import { \{name}\{if as == name { "" } else { " as " + as }} } from \"\{from}\""
+  if !w.imps.some((x) => x == l) { w.imps.push(l) }
+}
+function from(m: i32): string {
+  return if m < 0 { stdName(m) } else { "./" + modName(p, m) }
+}
+
+function bare(sh: string): string {
+  return match sh {
+    "rx" => "{ x: i32 }"
+    "ry" => "{ y: string }"
+    "rxy" => "{ x: i32, y: string }"
+    "rf" => "{ z: i32, tag: () => string }"
+    "rr" => "{ x: i32 } | { y: string }"
+    "nb" => "i32 | boolean"
+    "str" => "string"
+    "lit" => "\"red \" | \"blue\""
+    "bool" => "boolean"
+    "list" => "i32[]"
+    "slist" => "string[]"
+    "map" => "Map<string, i32>"
+    "smap" => "Map<string, string>"
+    "set" => "Set<i32>"
+    _ => sh
+  }
+}
+function many(sh: string): boolean {
+  return sh == "rr" || sh == "nb" || sh == "lit"
+}
+function spell(w: W, t: Ty): string {
+  if t.nm < 0 { return bare(t.sh) }
+  const d = p.decls[t.nm]
+  if d.mod == w.m { return d.name }
+  // Every other importer gives the type a name of its own.
+  const as = if (t.nm + w.m) % 3 == 0 { d.name + "r" } else { d.name }
+  need(w, d.name, as, from(d.mod))
+  return as
+}
+function item(w: W, t: Ty): string {
+  return if t.nm < 0 && many(t.sh) { "(" + spell(w, t) + ")" } else { spell(w, t) }
+}
+function lit(w: W, sh: string): string {
+  if sh == "map" || sh == "smap" || sh == "set" {
+    if !w.help.some((x) => x == sh) {
+      w.help.push(sh)
+      const fill = if sh == "set" { "m.add(5)" } else if sh == "map" { "m[\"a\"] = 8" } else { "m[\"a\"] = \"r\"" }
+      w.decls.push(
+        {
+          t: "function new_\{sh}(): \{bare(sh)} {\n  const m: \{bare(sh)} = \{if sh == "set" { "Set" } else { "Map" }}()\n  \{fill}\n  return m\n}",
+          site: -1,
+        },
+      )
+    }
+    return "new_\{sh}()"
+  }
+  return match sh {
+    "rx" | "rr" => "{ x: 5 }"
+    "ry" => "{ y: \"w\" }"
+    "rxy" => "{ x: 5, y: \"w\" }"
+    "rf" => "{ z: 1, tag: () => \"field\" }"
+    "f64" => "2.5"
+    "str" | "lit" => "\"red \""
+    "bool" => "true"
+    "list" => "[5, 6]"
+    "slist" => "[\"s\", \"t\"]"
+    _ => "-5"
+  }
+}
+// The value of a named type made by the module that declares it.
+function make(w: W, nm: i32): string {
+  const d = p.decls[nm]
+  const home = ws[d.mod]
+  if !home.help.some((x) => x == "mk\{nm}") {
+    home.help.push("mk\{nm}")
+    home.decls.push(
+      {
+        t: "\{if d.mod == p.n - 1 { "" } else { "export " }}function mk\{nm}(): \{d.name} {\n  const v: \{d.name} = \{lit(home, d.sh)}\n  return v\n}",
+        site: -1,
+      },
+    )
+  }
+  if d.mod != w.m { need(w, "mk\{nm}", "mk\{nm}", from(d.mod)) }
+  return "mk\{nm}()"
+}
+
+type Val = { pre: string[], e: string, guard: string }
+// A value of type `t`, reached the way `org` says; `v` is its name.
+function value(w: W, t: Ty, org: string, v: string): Val {
+  const val = (pre: string[], e: string, guard: string): Val => ({ pre, e, guard })
+  if org == "make" { return val(["const \{v} = \{make(w, t.nm)}"], v, "") }
+  const l = lit(w, t.sh)
+  if org == "direct" { return val([], make(w, t.nm), "") }
+  if org == "elem" {
+    return val(["const \{v}: \{item(w, t)}[] = [\{l}]"], v + "[0]", "")
+  }
+  if org == "fld" {
+    return val(
+      ["const \{v}: { q: \{spell(w, t)} } = { q: \{l} }"],
+      v + ".q",
+      "",
+    )
+  }
+  if org == "nul" {
+    return val(
+      ["const \{v}: \{spell(w, t)} | null = \{l}"],
+      v,
+      "if \{v} != null { ",
+    )
+  }
+  if org == "copy" {
+    return val(
+      ["const \{v}a: \{spell(w, t)} = \{l}", "const \{v} = \{v}a"],
+      v,
+      "",
+    )
+  }
+  if org == "same" {
+    if !w.help.some((x) => x == "same") {
+      w.help.push("same")
+      w.decls.push({ t: "function same<T>(x: T): T { return x }", site: -1 })
+    }
+    return val(["const \{v}: \{spell(w, t)} = \{l}"], "same(\{v})", "")
+  }
+  if org == "lit" { return val(["const \{v} = \{l}"], v, "") }
+  // A named value delivered to its type spelled out, which leaves the name behind.
+  if org == "lose" {
+    for d, i in p.decls {
+      if d.sh == t.sh && !d.brand && d.mod < w.m {
+        return val(["const \{v}: \{spell(w, t)} = \{make(w, i)}"], v, "")
+      }
+    }
+  }
+  return val(["const \{v}: \{spell(w, t)} = \{l}"], v, "")
+}
+
+function self(w: W, c: Cand): string {
+  const n = if c.self { "self" } else { "it" }
+  return match c.ext {
+    "T" => "\{n}: T"
+    "bare" => n
+    "T[]" => "\{n}: T[]"
+    "ro" => "\{n}: readonly i32[]"
+    "null" => "\{n}: \{spell(w, c.ty)} | null"
+    _ => "\{n}: \{spell(w, c.ty)}"
+  }
+}
+function fn(w: W, c: Cand, open: string): string {
+  const g = sig(c.fn, c.ty.sh, c.ext)
+  const gen = if c.ext == "T" || c.ext == "T[]" { "<T>" } else { "" }
+  const ex = if c.exp { "export " } else { "" }
+  if c.kind == "get" {
+    return "\{ex}get \{c.fn}(\{self(w, c)}): i32 { return \{1000 + c.id} }"
+  }
+  if c.kind == "op" {
+    const other = if c.fn == "[]" { "i: i32" } else { "o: " + spell(w, c.ty) }
+    return "\{ex}function \"\{c.fn}\"(\{self(w, c)}, \{other}): string { return \"c\{c.id}\" }"
+  }
+  const pars = self(w, c)
+    + g.pars
+    + (if c.more { ", more: boolean" } else { "" })
+  const body = if says(c.fn, c) { "return \"c\{c.id}\"" } else { "print(\"c\{c.id}\"); return \{g.zero}" }
+  return "\{open}\{ex}function \{c.fn}\{gen}(\{pars}): \{g.ret} { \{body} }"
+}
+function call(s: Site, e: string, t: Ty): string {
+  if s.kind == "op" {
+    return if s.fn == "[]" { e + "[1]" } else { "\{e} \{s.fn} \{e}" }
+  }
+  if s.kind == "get" { return "\{e}.\{s.fn}" }
+  if s.kind == "hole" { return "\"\\{" + e + "}\"" }
+  const g = sig(s.fn, t.sh, "")
+  if s.kind == "free" {
+    return "\{s.fn}(\{e}\{if g.args == "" { "" } else { ", " + g.args }})\{g.post}"
+  }
+  return "\{e}.\{s.fn}(\{g.args})\{g.post}"
+}
+function site(s: Site) {
+  const w = ws[s.cm]
+  const b = ws[s.mod]
+  const v = "v\{s.id}"
+  const out = (l: string) => { w.run.push({ t: l, site: s.id }) }
+  const top = (l: string) => { w.decls.push({ t: l, site: s.id }) }
+  const t = s.tys[0]
+  const loc = s.loc
+  if s.ctx == "gen" || s.ctx == "bare" || s.ctx == "bound" {
+    const g = "g\{s.id}"
+    const ex = if s.mod == s.cm { "" } else { "export " }
+    if s.mod != s.cm { need(w, g, g, from(s.mod)) }
+    const body = "{ print(\{call(s, "x", t)}) }"
+    const line = match s.ctx {
+      "gen" => "\{ex}function \{g}<T>(x: T) \{body}"
+      "bare" => "\{ex}function \{g}(x) \{body}"
+      _ => "\{ex}function \{g}<T: { \{s.fn}(): string }>(x: T) \{body}"
+    }
+    b.decls.push({ t: line, site: s.id })
+    for u, i in s.tys {
+      const x = value(w, u, s.org, if i == 0 { v } else { "\{v}\{i}b" })
+      for l in x.pre { out(l) }
+      out("\{x.guard}\{g}(\{x.e})\{if x.guard == "" { "" } else { " }" }}")
+    }
+    return
+  }
+  const x = value(w, t, s.org, v)
+  const say = "\{x.guard}print(\{call(s, x.e, t)})\{if x.guard == "" { "" } else { " }" }}"
+  if s.ctx == "top" {
+    for l in x.pre { out(l) }
+    out(say)
+  } else if s.ctx == "clo" {
+    for l in x.pre { out(l) }
+    out("const k\{s.id} = () => { \{say} }")
+    out("k\{s.id}()")
+  } else if s.ctx == "param" {
+    top("function s\{s.id}(\{v}: \{spell(w, t)}) { print(\{call(s, v, t)}) }")
+    for l in x.pre { out(l) }
+    out("\{x.guard}s\{s.id}(\{x.e})\{if x.guard == "" { "" } else { " }" }}")
+  } else if s.ctx == "passed" && loc != null {
+    // The name is a parameter of the function around the call.
+    const lam = "(q: \{spell(w, loc.ty)}): string => \"c\{loc.id}\""
+    top("function s\{s.id}(\{s.fn}: (q: \{spell(w, loc.ty)}) => string) {")
+    for l in x.pre { top("  " + l) }
+    top("  \{say}\n}")
+    out("s\{s.id}(\{lam})")
+  } else {
+    top("function s\{s.id}() {")
+    if loc != null {
+      if s.ctx == "local" {
+        top(
+          "  const \{s.fn} = (q: \{spell(w, loc.ty)}): string => \"c\{loc.id}\"",
+        )
+      } else {
+        top("  " + fn(w, loc, ""))
+      }
+    }
+    for l in x.pre { top("  " + l) }
+    top("  \{say}\n}")
+    if s.ctx != "dead" { out("s\{s.id}()") }
+  }
+}
+
+function turned(xs: string[], by: i32): string[] {
+  const out = xs.slice(0, xs.length)
+  let r = by
+  for i in 0 until out.length {
+    r = (r * 7 + 3) % 1009
+    const j = i + r % (out.length - i)
+    const x = out[i]
+    out[i] = out[j]
+    out[j] = x
+  }
+  return out
+}
+// A module nobody uses: types of the shapes in play, and a function for each name.
+function other(q: Prog): File {
+  const ls: Line[] = [
+    { t: "export type Z0 = { x: i32 }", site: -1 },
+    { t: "export type Z1 = \"red \" | \"blue\"", site: -1 },
+    { t: "export type Z2 = Map<string, i32>", site: -1 },
+  ]
+  if q.chap < 4 {
+    ls.clear()
+    ls.push({ t: "export type Z0 = string", site: -1 })
+  }
+  const seen: string[] = []
+  for c in q.cands {
+    if c.kind != "fn" || seen.some((x) => x == c.fn) { continue }
+    seen.push(c.fn)
+    if PLAIN.some((x) => x == c.fn) {
+      for z in 0 until (if q.chap < 5 { 1 } else { 3 }) {
+        ls.push(
+          {
+            t: "export function \{c.fn}(self: Z\{z}): string { return \"zz\" }",
+            site: -1,
+          },
+        )
+      }
+    }
+  }
+  return { name: q.name + "_zz", lines: ls }
+}
+
+function walk(m: i32, seen: i32[]) {
+  seen.push(m)
+  for k in 0 until m {
+    const reads = p.imps.some((i) => i.mod == m && i.from == k)
+      || ws[m].imps.some((l) => l.endsWith("\"\{from(k)}\""))
+    if reads && !seen.some((x) => x == k) { walk(k, seen) }
+  }
+}
+export function files(q: Prog): File[] {
+  p = q
+  ws = []
+  for m in 0 until p.n {
+    ws.push({ m, imps: [], decls: [], run: [], help: [] })
+  }
+  const heads: Line[][] = []
+  for m in 0 until p.n {
+    const w = ws[m]
+    const h: Line[] = []
+    for d in p.decls {
+      if d.mod == m {
+        h.push(
+          {
+            t: "\{if d.exp { "export " } else { "" }}type \{d.name} = \{if d.brand { "new " } else { "" }}\{bare(d.sh)}",
+            site: -1,
+          },
+        )
+      }
+    }
+    for c in p.cands {
+      if c.mod == m { h.push({ t: fn(w, c, ""), site: -2 - c.id }) }
+    }
+    heads.push(h)
+  }
+  for m in 0 until p.n {
+    for s in p.sites {
+      if s.cm == m { site(s) }
+    }
+  }
+  const main = ws[p.n - 1]
+  const calls: Line[] = []
+  for m in 0 until p.n - 1 {
+    if ws[m].run.length > 0 {
+      need(main, "run\{m}", "run\{m}", from(m))
+      calls.push({ t: "run\{m}()", site: -1 })
+    }
+  }
+  const out: File[] = []
+  // A module with a call belongs to the program even when nothing else reads it.
+  const seen: i32[] = []
+  walk(p.n - 1, seen)
+  for m in 0 until p.n - 1 {
+    if !seen.some((x) => x == m)
+      && p.sites.some((s) => s.cm == m || s.mod == m) {
+      main.imps.push("import {} from \"\{from(m)}\"")
+      walk(m, seen)
+    }
+  }
+  for m in 0 until p.n {
+    const w = ws[m]
+    const ls: Line[] = []
+    const ims = w.imps.slice(0, w.imps.length)
+    for i in p.imps {
+      if i.mod == m {
+        ims.push(
+          "\{if i.re { "export" } else { "import" }} { \{i.name}\{if i.as == i.name { "" } else { " as " + i.as }} } from \"\{from(i.from)}\"",
+        )
+      }
+    }
+    if p.extra { ims.push("import {} from \"./\{p.name}_zz\"") }
+    for l in (if p.turn == 0 { ims } else { turned(ims, p.turn + m) }) {
+      ls.push({ t: l, site: -1 })
+    }
+    for l in heads[m] { ls.push(l) }
+    for l in w.decls { ls.push(l) }
+    if m == p.n - 1 {
+      for l in calls { ls.push(l) }
+      for l in w.run { ls.push(l) }
+    } else if w.run.length > 0 {
+      ls.push({ t: "export function run\{m}() {", site: -1 })
+      for l in w.run { ls.push({ t: "  " + l.t, site: l.site }) }
+      ls.push({ t: "}", site: -1 })
+    }
+    // One entry a line, so a place in a message finds its call.
+    const flat: Line[] = []
+    for l in ls {
+      let at = 0
+      for i in 0 until l.t.length {
+        if l.t[i] == '\n' {
+          flat.push({ t: l.t.slice(at, i), site: l.site })
+          at = i + 1
+        }
+      }
+      flat.push({ t: l.t.slice(at, l.t.length), site: l.site })
+    }
+    out.push({ name: modName(p, m), lines: flat })
+  }
+  if p.extra { out.push(other(p)) }
+  return out
+}
+export function text(f: File): string {
+  return join(f.lines.map((l) => l.t), "\n") + "\n"
+}

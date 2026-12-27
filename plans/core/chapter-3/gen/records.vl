@@ -1,0 +1,221 @@
+// `vl run gen.vl -- <seed> <steps>`: a program over records: literals in any order, nested ones,
+// records in lists, wider ones passed on, fields read and written, functions that change them.
+import { endsWith, join, repeat, startsWith } from "std:str"
+import { programArgs } from "std:args"
+const st = { s: 1 }
+function r(n: i32): i32 {
+  st.s = (st.s * 1103515245 + 12345) & 2147483647
+  return (st.s >>> 8) % n
+}
+type F = { n: string, t: string }
+type R = { name: string, fs: F[], decl: boolean }
+const recs: R[] = []
+const names: string[] = []
+const types: string[] = []
+const fixed: boolean[] = []
+const out: string[] = []
+let depth = 1
+let fresh = 0
+let loops = 0
+const wides: { n: string, t: string }[] = []
+const a00 = programArgs()
+const twin = a00 is string[] && a00.length > 2
+function line(s: string) { out.push("  ".repeat(depth) + s) }
+function recOf(t: string): R | null {
+  for q in recs { if q.name == t { return q } }
+  return null
+}
+function lit(t: string): string {
+  if t == "i32" { return "\{r(40) - 20}" }
+  if t == "i64" { return ["5000000000", "3", "-9"][r(3)] }
+  if t == "f64" { return ["0.5", "2", "-3.25", "7"][r(4)] }
+  if t == "f32" { return ["0.5", "2", "-3.25", "7"][r(4)] }
+  if t == "boolean" { return ["true", "false"][r(2)] }
+  return ["\"a\"", "\"bc\"", "\"\""][r(3)]
+}
+// A place of type `t`, or "".
+function place(t: string, d: i32): string {
+  const got: string[] = []
+  for ty, i in types {
+    if ty == t { got.push(names[i]) }
+    const q = recOf(ty)
+    if q != null {
+      for f in q.fs {
+        if f.t == t { got.push("\{names[i]}.\{f.n}") }
+        const q2 = recOf(f.t)
+        if q2 != null { for g in q2.fs { if g.t == t { got.push("\{names[i]}.\{f.n}.\{g.n}") } } }
+      }
+    }
+    if ty == t + "[]" { got.push("\{names[i]}[\{index(names[i], d)}]") }
+    if ty.endsWith("[]") {
+      const q3 = recOf(ty.slice(0, ty.length - 2))
+      if q3 != null { for g in q3.fs { if g.t == t { got.push("\{names[i]}[\{index(names[i], d)}].\{g.n}") } } }
+    }
+  }
+  return if got.length == 0 { "" } else { got[r(got.length)] }
+}
+function index(v: string, d: i32): string {
+  const k = r(if d > 0 { 4 } else { 3 })
+  return if k == 0 { "0" } else if k == 1 { "\{v}.length - 1" } else if k == 2 { "at(n, \{v}.length)" } else { "at(\{val("i32", d - 1)}, \{v}.length)" }
+}
+function make(t: string, d: i32): string {
+  const q = recOf(t)
+  if q == null { return lit(t) }
+  const order: i32[] = []
+  for i in 0 until q.fs.length { order.push(i) }
+  for i in 1 until q.fs.length {
+    if r(2) == 0 { const j = r(i + 1); const o = order[i]; order[i] = order[j]; order[j] = o }
+  }
+  const ps: string[] = []
+  for i in order { ps.push("\{q.fs[i].n}: \{val(q.fs[i].t, d - 1)}") }
+  return "{ \{ps.join(", ")} }"
+}
+function val(t: string, d: i32): string {
+  if t.endsWith("[]") {
+    const e = t.slice(0, t.length - 2)
+    const p = place(t, 0)
+    if p != "" && r(3) == 0 { return p }
+    let s = val(e, d - 1)
+    for _i in 0 until r(3) { s = s + ", " + val(e, d - 1) }
+    return "[\{s}]"
+  }
+  const k = r(8)
+  const p = place(t, if d > 0 { d } else { 0 })
+  if d <= 0 || k == 0 { return if p != "" && r(3) > 0 { p } else { make(t, 0) } }
+  if k == 1 { return "(if n % 2 == 0 { \{val(t, d - 1)} } else { \{val(t, d - 1)} })" }
+  if recOf(t) != null {
+    if k == 2 { return "id\{t}(\{val(t, d - 1)})" }
+    if k == 3 && p != "" { return "bump\{t}(\{p}, \{val("i32", d - 1)})" }
+    return if p != "" && k < 6 { p } else { make(t, d) }
+  }
+  if t == "i32" {
+    if k == 2 { const q = recs[r(recs.length)]; return "sum\{q.name}(\{val(q.name, d - 1)})" }
+    if k == 3 { const q = recs[r(recs.length)]; return "\{val(q.name, d - 1)}.tag\{q.name}(\{val("i32", d - 1)})" }
+    if k == 4 { return "(\{val(t, d - 1)} \{["+", "-", "*"][r(3)]} \{val(t, d - 1)})" }
+    if k == 5 { return "(n++)" }
+  }
+  if (k == 6 || k == 7) && p != "" && t != "boolean" && !p.startsWith("(") { return "(\{p} = \{val(t, d - 1)})" }
+  if t == "string" && k == 4 { return "(\{val(t, d - 1)} + \{val(t, d - 1)})" }
+  if (t == "f64" || t == "f32") && k == 4 && p != "" { return "(\{p} + \{lit(t)})" }
+  return if p != "" { p } else { lit(t) }
+}
+const ALL = ["i32", "i64", "f64", "f32", "boolean", "string"]
+function some_(): string {
+  return if r(2) == 0 { ALL[r(ALL.length)] } else { recs[r(recs.length)].name }
+}
+function step(i: i32) {
+  const k = r(13)
+  const q = recs[r(recs.length)]
+  if k < 2 {
+    fresh = fresh + 1
+    const t = if r(4) == 0 { "\{some_()}[]" } else { some_() }
+    const v = val(t, 2)
+    line("\{["let", "const"][r(2)]} v\{fresh}: \{t} = \{v}")
+    names.push("v\{fresh}")
+    types.push(t)
+  }
+  if k == 2 {
+    fresh = fresh + 1
+    // A wider record, known as a narrower one.
+    const zz = lit("i32")
+    const aa = lit("string")
+    // A value in a field of an undeclared record has its own type, so each one gets its type first.
+    const parts: string[] = []
+    for f in q.fs {
+      const near = wides.filter((x) => x.t == f.t || x.t + "[]" == f.t)
+      if near.length > 0 && r(3) > 0 {
+        const x = near[r(near.length)]
+        parts.push(if x.t == f.t { "\{f.n}: \{x.n}" } else { "\{f.n}: [\{x.n}]" })
+        continue
+      }
+      const v = val(f.t, 1)
+      line("const f\{fresh}\{f.n}: \{f.t} = \{v}")
+      parts.push("\{f.n}: f\{fresh}\{f.n}")
+    }
+    const body = parts.join(", ")
+    line(if twin { "const w\{fresh}: \{q.name} = { \{body} }" } else { "const w\{fresh} = { zz: \{zz}, \{body}, aa: \{aa} }" })
+    line("print(sum\{q.name}(w\{fresh}))")
+    line("bump\{q.name}(w\{fresh}, 3)")
+    line("const k\{fresh}: \{q.name} = w\{fresh}")
+    names.push("k\{fresh}")
+    types.push(q.name)
+    wides.push({ n: "w\{fresh}", t: q.name })
+    line(if twin { "print(\{zz})" } else { "print(w\{fresh}.zz)" })
+  }
+  if k > 2 && k < 7 {
+    const t = some_()
+    const p = place(t, 1)
+    if p != "" && p.includes(".") { line("\{p} = \{val(t, 2)}") }
+  }
+  if k == 7 {
+    const t = ["i32", "i64", "f64", "f32"][r(4)]
+    const p = place(t, 1)
+    if p != "" && p.includes(".") { line(if r(3) == 0 { "\{p}++" } else { "\{p} \{["+=", "-=", "*="][r(3)]} \{if t == "i32" { val(t, 1) } else { lit(t) }}" }) }
+  }
+  if k == 8 || k == 9 { line("print(\{val(ALL[r(ALL.length)], 2)})") }
+  if k == 10 && loops < 2 {
+    fresh = fresh + 1
+    const p = place("\{q.name}[]", 0)
+    if p == "" { return }
+    line("for x\{fresh} in \{p} {")
+    depth = depth + 1
+    loops = loops + 1
+    const had = names.length
+    names.push("x\{fresh}")
+    types.push(q.name)
+    line("n = (n * 3 + sum\{q.name}(x\{fresh})) & 1023")
+    for j in 0 until 1 + r(3) { step(j) }
+    while names.length > had { names.pop(); types.pop() }
+    depth = depth - 1
+    loops = loops - 1
+    line("}")
+  }
+  if k == 11 {
+    const p = place("\{q.name}[]", 0)
+    if p != "" { line("if \{p}.length < 9 { \{p}.push(\{val(q.name, 2)}) }") }
+  }
+  if k == 12 { line("print(sum\{q.name}(\{val(q.name, 2)}))") }
+  if i < 0 { return }
+}
+function parse(s: string): i32 { let v = 0; for c in s { v = v * 10 + (c - '0') }; return v }
+const a0 = programArgs()
+const a = if a0 is string[] { a0 } else { ["1", "1"] }
+st.s = parse(a[0]) * 7919 + 13
+const NAMES = ["b", "a", "d", "c", "x"]
+for i in 0 until 3 {
+  const fs: F[] = [{ n: "e", t: "i32" }]
+  for j in 0 until 1 + r(4) {
+    const k = r(9)
+    const t = if k < 6 { ALL[k] } else if k == 6 && i > 0 { "R\{r(i)}" } else if k == 7 && i > 0 { "R\{r(i)}[]" } else { "i32[]" }
+    fs.push({ n: NAMES[j], t })
+  }
+  recs.push({ name: "R\{i}", fs, decl: true })
+}
+let p = "function at(i: i32, n: i32): i32 { return ((i % n) + n) % n }\n"
+for q in recs {
+  p = p + "type \{q.name} = { \{q.fs.map((f) => "\{f.n}: \{f.t}").join(", ")} }\n"
+  p = p + "function id\{q.name}(v: \{q.name}): \{q.name} { return \{if r(2) == 0 { "v" } else { "{ \{q.fs.map((f) => "\{f.n}: v.\{f.n}").join(", ")} }" }} }\n"
+  p = p + "function tag\{q.name}(self: \{q.name}, k: i32): i32 {\n  self.e = self.e ^ k\n  return self.e & 255\n}\n"
+  let s = "function sum\{q.name}(v: \{q.name}): i32 {\n  let t: i32 = v.e & 65535\n"
+  for f in q.fs {
+    if f.t == "boolean" { s = s + "  if v.\{f.n} { t = t * 3 }\n" }
+    if f.t == "string" || f.t == "i32[]" { s = s + "  t = t * 5 + v.\{f.n}.length\n" }
+    if f.t == "f64" || f.t == "f32" || f.t == "i64" { s = s + "  if v.\{f.n} > 1 { t = t + 7 }\n" }
+    if f.t == "i32[]" { s = s + "  for x in v.\{f.n} { t = (t * 7 + x) & 65535 }\n" }
+    if f.t.startsWith("R") && !f.t.endsWith("]") { s = s + "  t = t * 3 + sum\{f.t}(v.\{f.n})\n" }
+    if f.t.startsWith("R") && f.t.endsWith("]") { s = s + "  for x in v.\{f.n} { t = (t * 3 + sum\{f.t.slice(0, 2)}(x)) & 65535 }\n" }
+  }
+  p = p + s + "  return t & 65535\n}\n"
+  p = p + "function bump\{q.name}(v: \{q.name}, k: i32): \{q.name} {\n  v.e = v.e + k\n  return v\n}\n"
+}
+for q in recs {
+  line("let l\{q.name}: \{q.name} = \{make(q.name, 1)}")
+  names.push("l\{q.name}")
+  types.push(q.name)
+  line("const m\{q.name}: \{q.name}[] = [\{make(q.name, 1)}, l\{q.name}]")
+  names.push("m\{q.name}")
+  types.push("\{q.name}[]")
+}
+for i in 0 until parse(a[1]) { step(i) }
+for q in recs { line("print(sum\{q.name}(l\{q.name}))\n  for x in m\{q.name} { print(sum\{q.name}(x)) }") }
+print(p + "function main(m: i32): i32 {\n  let n = m\n" + out.join("\n") + "\n  return n\n}\nprint(main(3))\nprint(main(4))")

@@ -1,0 +1,437 @@
+// Programs whose start order is worked out here, from a small model and not from the text.
+//     vl run gen.vl -- <out-dir> <count> <seed>
+// Each `N.vl` starts with test marks: `@run` and its output, or `@error-at` where S3.2 and S3.6 refuse it.
+// The model knows what every function reads, writes and changes because it builds them from single acts; the
+// text hides each act behind a callback, a record, a method, an operator, an alias or a helper of another module.
+import { programArgs, Utf8Error } from "std:args"
+import { IoError, writeTextFile } from "std:fs"
+import { B, I, NUL, Node, S, blk, fnT, id, int, listT, node, refT, stmts, addRec, resetRecs } from "./tree"
+import { startOf } from "./order"
+
+let state = 1
+function rnd(n: i32): i32 { state = state ^ (state << 13); state = state ^ (state >>> 17); state = state ^ (state << 5); return (state >>> 1) % n }
+function num(s: string): i32 { let v = 0; for i in 0 until s.length { v = v * 10 + (s.charCodeAt(i) - 48) }; return v }
+
+// k: lit, rd (scalar x), look (container x), wr (scalar x), alt (container x), out, call (function f), give (function f
+// is handed container x), own (a list of its own), nest (its own list holding container x), nestalt (changes x
+// through such a list), via (the function stored in record x). x is -1 for the function's own parameter.
+type Act = { k: string, x: i32, f: i32, n: i32, w: i32 }
+type Fn = { par: boolean, acts: Act[], ann: boolean, lam: boolean }
+// k: lit, const, let, un, list, rec, alias (of container x), own (a record that holds function f)
+type Decl = { k: string, x: i32, f: i32, n: i32, init: Act[] }
+// k: decl, print, act, if, loop, set
+type Stmt = { k: string, d: i32, acts: Act[], w: i32 }
+let ds: Decl[] = []
+let fs: Fn[] = []
+let ts: Stmt[] = []
+let top = true
+
+// ── the rule, from the model ─────────────────────────────────────────────────
+type Eff = { rd: boolean[], wr: boolean[], alt: boolean[], look: boolean, out: boolean, altP: boolean, lookP: boolean }
+function noEff(): Eff { return { rd: ds.map((_d) => false), wr: ds.map((_d) => false), alt: ds.map((_d) => false), look: false, out: false, altP: false, lookP: false } }
+let effs: Eff[] = []
+function add(E: Eff, G: Eff, arg: i32) {
+  for i in 0 until ds.length { if G.rd[i] { E.rd[i] = true }; if G.wr[i] { E.wr[i] = true }; if G.alt[i] { E.alt[i] = true } }
+  if G.look { E.look = true }
+  if G.out { E.out = true }
+  if arg == -2 { return }
+  if G.altP { if arg == -1 { E.altP = true } else { E.alt[arg] = true } }
+  if G.lookP { if arg == -1 { E.lookP = true } else { E.look = true } }
+}
+function effect(E: Eff, a: Act) {
+  if a.x >= 0 && a.k != "lit" && a.k != "own" && a.k != "out" && a.k != "call" && ds[a.x].k != "lit" { if a.k != "wr" { E.rd[a.x] = true } }
+  if a.k == "wr" { E.rd[a.x] = ds[a.x].k != "un" || E.rd[a.x]; E.wr[a.x] = true }
+  if a.k == "look" || a.k == "via" { if a.x < 0 { E.lookP = true } else { E.look = true } }
+  if a.k == "alt" || a.k == "nestalt" { if a.x < 0 { E.altP = true } else { E.alt[a.x] = true }; if a.x < 0 { E.lookP = true } else { E.look = true } }
+  if a.k == "out" { E.out = true }
+  if a.k == "call" { add(E, effs[a.f], -2) }
+  if a.k == "give" { add(E, effs[a.f], a.x) }
+  if a.k == "via" { add(E, effs[ds[a.x].f], -2) }
+}
+function effOf(acts: Act[]): Eff { const E = noEff(); for a in acts { effect(E, a) }; return E }
+// What the calls among `acts` run, apart from what the statement itself reads.
+function runs(acts: Act[]): Eff {
+  const E = noEff()
+  for a in acts { if a.k == "call" || a.k == "give" || a.k == "via" { const G = noEff(); effect(G, a); if a.x >= 0 && a.k != "call" { const F = if a.k == "via" { effs[ds[a.x].f] } else { effs[a.f] }; G.rd[a.x] = F.rd[a.x] }; add(E, G, -2) } }
+  return E
+}
+function initActs(d: Decl): Act[] { return d.init }
+let ready: boolean[] = []
+let done: boolean[] = []
+let order: i32[] = []
+function stmtOf(d: i32): i32 { return ts.findIndex((t) => t.k == "decl" && t.d == d) }
+function any(xs: boolean[]): boolean { return xs.some((b) => b) }
+function stmtEff(t: Stmt): Eff {
+  if t.k == "decl" { return effOf(ds[t.d].init) }
+  const E = effOf(t.acts)
+  if t.k == "set" { E.wr[t.d] = true }
+  if t.k == "print" { E.out = true }
+  return E
+}
+function needsOf(d: i32): boolean[] {
+  const E = effOf(ds[d].init)
+  if ds[d].x >= 0 { E.rd[ds[d].x] = true }
+  if ds[d].k == "own" { const F = effs[ds[d].f]; for i in 0 until ds.length { if F.rd[i] && i != d { E.rd[i] = true } } }
+  return E.rd
+}
+let plan: i32[] = []
+function moves(d: i32, s: i32, open: i32[]): boolean {
+  if ready[d] || plan.includes(d) { return true }
+  const at = stmtOf(d)
+  if ds[d].k == "un" || at <= s || open.includes(d) { return false }
+  const E = effOf(ds[d].init)
+  if E.out || any(E.wr) || any(E.alt) { return false }
+  const need = needsOf(d)
+  for i in s until at {
+    if done[i] { continue }
+    const B = stmtEff(ts[i])
+    if B.wr[d] || B.alt[d] || E.look && any(B.alt) { return false }
+    for j in 0 until ds.length { if need[j] && B.wr[j] { return false } }
+  }
+  for j in 0 until ds.length { if need[j] && ds[j].k != "lit" && !moves(j, s, open.concat([d])) { return false } }
+  plan.push(d)
+  return true
+}
+// Gives the reason the program is refused, or "" with the order in `order`.
+function start(): string {
+  ready = ds.map((_d) => false)
+  done = ts.map((_t) => false)
+  order = []
+  for s in 0 until ts.length {
+    if done[s] { continue }
+    const t = ts[s]
+    const own = t.k == "decl" && ds[t.d].k == "own"
+    const R = if t.k == "decl" { runs(ds[t.d].init) } else { runs(t.acts) }
+    if own { add(R, effs[ds[t.d].f], -2) }
+    plan = []
+    for d in 0 until ds.length {
+      if ready[d] || ds[d].k == "lit" || own && d == t.d { continue }
+      if (R.wr[d] || R.alt[d]) && ds[d].k != "un" { return "write" }
+      if R.rd[d] && !moves(d, s, []) { return "read" }
+    }
+    for d in plan { const at = stmtOf(d); order.push(at); done[at] = true; ready[d] = true }
+    order.push(s)
+    done[s] = true
+    if t.k == "decl" && ds[t.d].k != "un" { ready[t.d] = true }
+    if t.k == "set" { ready[t.d] = true }
+  }
+  return ""
+}
+
+// ── running the model ────────────────────────────────────────────────────────
+let val: i32[] = []   // a scalar's value, or a container's cell
+let cell: i32[] = []
+let out: string[] = []
+let fuel = 0
+function run(a: Act, arg: i32): i32 {
+  fuel = fuel + 1
+  const c = if a.x >= 0 { val[a.x] } else { arg }
+  match a.k {
+    "lit" => { return a.n }
+    "rd" => { return c }
+    "look" => { return cell[c] }
+    "wr" => { val[a.x] = (if ds[a.x].k == "un" { 0 } else { val[a.x] }) + a.n; return 0 }
+    "alt" => { cell[c] = cell[c] + 1; return 0 }
+    "out" => { out.push("o\{a.n}"); return 0 }
+    "call" => { return runFn(a.f, -1) }
+    "give" => { return runFn(a.f, c) }
+    "via" => { return runFn(ds[a.x].f, -1) }
+    "own" => { return a.n + 1 }
+    "nest" => { return 2 }
+    "nestalt" => { cell[c] = cell[c] + 1; return 1 }
+    _ => { return 0 }
+  }
+}
+function sum(acts: Act[], arg: i32): i32 { let r = 0; for a in acts { r = r + run(a, arg) }; return r }
+function runFn(f: i32, arg: i32): i32 { return sum(fs[f].acts, arg) }
+function fresh(n: i32): i32 { cell.push(n); return cell.length - 1 }
+function exec(t: Stmt) {
+  if t.k == "decl" {
+    const d = ds[t.d]
+    val[t.d] = if d.k == "alias" { val[d.x] } else if d.k == "list" || d.k == "rec" || d.k == "own" { fresh(if d.k == "list" { d.n } else { d.n + sum(d.init, -1) }) } else if d.k == "un" { 0 } else { d.n + sum(d.init, -1) }
+    if d.k == "list" { sum(d.init, -1) }
+  }
+  if t.k == "print" { const v = sum(t.acts, -1); out.push("\{v}") }
+  if t.k == "act" { sum(t.acts, -1) }
+  if t.k == "if" && t.w % 2 == 0 { sum(t.acts, -1) }
+  if t.k == "loop" { sum(t.acts, -1); sum(t.acts, -1) }
+  if t.k == "set" { val[t.d] = sum(t.acts, -1) }
+}
+
+// ── building a program ───────────────────────────────────────────────────────
+function scalar(k: string): boolean { return k == "lit" || k == "const" || k == "let" || k == "un" }
+function pick(ok: (i32) => boolean): i32 {
+  const c: i32[] = []
+  for i in 0 until ds.length { if ok(i) { c.push(i) } }
+  return if c.length == 0 { -1 } else { c[rnd(c.length)] }
+}
+function act(k: string, x: i32, f: i32): Act { return { k, x, f, n: 1 + rnd(5), w: rnd(12) } }
+function LIT(): Act { return act("lit", -1, -1) }
+// One act that has a value. `see` says which bindings its text may name; functions it calls come before `upTo`.
+function valued(see: (i32) => boolean, upTo: i32, par: boolean): Act {
+  const r = rnd(12)
+  if par && r < 4 { return act("look", -1, -1) }
+  if r < 3 { const x = pick((i) => see(i) && scalar(ds[i].k)); return if x < 0 { LIT() } else { act("rd", x, -1) } }
+  if r < 5 { const x = pick((i) => see(i) && !scalar(ds[i].k)); return if x < 0 { LIT() } else { act("look", x, -1) } }
+  if r < 9 && upTo > 0 {
+    const f = rnd(upTo)
+    if !fs[f].par { return act("call", -1, f) }
+    if par && rnd(2) == 0 { return act("give", -1, f) }
+    const x = pick((i) => see(i) && isList(i))
+    return if x < 0 { LIT() } else { act("give", x, f) }
+  }
+  if r == 9 { return act("own", -1, -1) }
+  if r == 10 { const x = pick((i) => see(i) && isList(i)); return if x < 0 { LIT() } else { act("nest", x, -1) } }
+  if r == 11 { const x = pick((i) => see(i) && ds[i].k == "own" && ds[i].f < upTo); return if x < 0 { LIT() } else { act("via", x, -1) } }
+  return LIT()
+}
+function isList(i: i32): boolean { return ds[i].k == "list" || ds[i].k == "alias" }
+function effectful(see: (i32) => boolean, par: boolean): Act {
+  const r = rnd(8)
+  if par && r < 4 { return act("alt", -1, -1) }
+  if r < 3 { const x = pick((i) => see(i) && (ds[i].k == "let" || ds[i].k == "un")); return if x < 0 { act("out", -1, -1) } else { act("wr", x, -1) } }
+  if r < 5 { const x = pick((i) => see(i) && !scalar(ds[i].k)); return if x < 0 { act("out", -1, -1) } else { act("alt", x, -1) } }
+  if r < 6 { const x = pick((i) => see(i) && isList(i)); return if x < 0 { act("out", -1, -1) } else { act("nestalt", x, -1) } }
+  return act("out", -1, -1)
+}
+function build() {
+  ds = []; fs = []; ts = []
+  top = rnd(3) != 0
+  const all = (_i: i32): boolean => true
+  const nd = 3 + rnd(4)
+  const nf = 2 + rnd(4)
+  const early = rnd(3)
+  for i in 0 until nd {
+    const r = rnd(16)
+    const lists = pick((j) => isList(j))
+    const k = if r < 2 { if top { "lit" } else { "const" } } else if r < 6 { "const" } else if r < 9 { "let" } else if r < 10 { "un" } else if r < 12 { "list" } else if r < 13 { "rec" } else if r < 14 && lists >= 0 { "alias" } else if r < 15 { "own" } else { "const" }
+    ds.push({ k, x: if k == "alias" { lists } else { -1 }, f: if k == "own" { rnd(nf) } else { -1 }, n: 1 + rnd(4), init: [] })
+  }
+  for f in 0 until nf {
+    const par = rnd(4) == 0
+    const acts: Act[] = []
+    for _j in 0 to rnd(3) { acts.push(if rnd(5) == 0 { effectful(all, par) } else { valued(all, f, par) }) }
+    fs.push({ par, acts, ann: rnd(2) == 0, lam: false })
+  }
+  for d in ds { if d.k == "own" && fs[d.f].par { d.k = "rec"; d.f = -1 } }
+  // An act may name a record as one that holds a function when it was turned into a plain one.
+  for f in fs { for i in 0 until f.acts.length { const a = f.acts[i]; if a.k == "via" && ds[a.x].k != "own" { f.acts[i] = LIT() } } }
+  // Where each binding's text stands, and the statements around them.
+  const was = (n: i32): (i32) => boolean => (i) => ds[i].k == "lit" || i < n && ds[i].k != "un"
+  const wasSet: boolean[] = ds.map((_d) => false)
+  const seen = (i: i32): boolean => ds[i].k == "lit" || wasSet[i]
+  let left = 2 + rnd(5)
+  for i in 0 until nd {
+    while left > 0 && rnd(3) != 0 && i >= early { ts.push(plainStmt(seen, nf)); left = left - 1 }
+    const d = ds[i]
+    if d.k == "const" || d.k == "let" { for _j in 0 to rnd(2) { d.init.push(valued(seen, nf, false)) } }
+    ts.push({ k: "decl", d: i, acts: [], w: 0 })
+    if d.k == "un" { if rnd(2) == 0 { ts.push(plainStmt(seen, nf)) }; ts.push({ k: "set", d: i, acts: [valued(seen, nf, false)], w: rnd(2) }) }
+    wasSet[i] = true
+  }
+  ts.push(plainStmt(seen, nf))
+  ts.push({ k: "print", d: -1, acts: ds.filter((d) => d.k != "un" || true).map((_d) => LIT()).map((a) => a), w: 0 })
+  const last = ts[ts.length - 1]
+  for i in 0 until nd { last.acts[i] = act(if scalar(ds[i].k) { "rd" } else { "look" }, i, -1) }
+}
+function plainStmt(seen: (i32) => boolean, nf: i32): Stmt {
+  const r = rnd(8)
+  if r < 4 { return { k: "print", d: -1, acts: [valued(seen, nf, false)], w: 0 } }
+  const a = if rnd(2) == 0 { effectful(seen, false) } else { valued(seen, nf, false) }
+  return { k: if r == 4 { "if" } else if r == 5 { "loop" } else { "act" }, d: -1, acts: [a], w: rnd(4) }
+}
+
+// ── its text ─────────────────────────────────────────────────────────────────
+let used: Map<string, string> = Map()
+function nm(i: i32): string { return "\{ds[i].k}\{i}" }
+function show(a: Act): string {
+  const x = if a.x < 0 { "p" } else { nm(a.x) }
+  const size = if a.x < 0 || isList(a.x) || scalar(ds[a.x].k) { "\{x}.length" } else { "\{x}.n" }
+  match a.k {
+    "lit" => { return "\{a.n}" }
+    "rd" => { return x }
+    "look" => { return if a.w < 3 && size != "\{x}.n" { "total(\{x})" } else if a.w < 5 && size != "\{x}.n" { "\{x}.map((v) => v).length" } else { size } }
+    "call" => { return shown("f\{a.f}", a) }
+    "give" => { return match a.w % 4 { 0 => "[1].map((_v) => f\{a.f}(\{x}))[0]" 1 => "hand(f\{a.f}, \{x})" _ => "f\{a.f}(\{x})" } }
+    "via" => { return if a.w < 4 { "ap(() => \{x}.g())" } else { "\{x}.g()" } }
+    "own" => { return if a.w < 4 { "grown(\{a.n})" } else if a.w < 8 { "filled([\{range(a.n)}])" } else { "[\{range(a.n + 1)}].length" } }
+    "nest" => { return if a.w < 6 { "beside(\{x})" } else { "[\{x}, [1]].length" } }
+    "nestalt" => { return if a.w < 4 { "within(\{x})" } else if a.w < 8 { "put([[1]], \{x})" } else { "through({ l: \{x} })" } }
+    _ => { return "0" }
+  }
+}
+function range(n: i32): string { const o: string[] = []; for i in 0 until n { o.push("\{i}") }; return o.join(", ") }
+function shown(f: string, a: Act): string {
+  match a.w {
+    0 => { return "ap(\{f})" }
+    1 => { return "apT(\{f})" }
+    2 => { return "[1].map((_v) => \{f}())[0]" }
+    3 => { return "viaRec({ g: \{f} })" }
+    4 => { if top { used["m\{f}"] = "function m\{f}(self: Tag): i32 { return \{f}() }"; return "tag.m\{f}()" } }
+    5 => { if top { used["Op\{f}"] = "type Op\{f} = { a\{f}: i32 }\nconst op\{f}: Op\{f} = { a\{f}: 1 }\nfunction \"+\"(self: Op\{f}, _o: Op\{f}): i32 { return \{f}() }"; return "(op\{f} + op\{f})" } }
+    6 => { return "ap(() => \{f}())" }
+    7 => { return "gen(\{f}, 1)" }
+    8 => { return "give(\{f})()" }
+    _ => { return "\{f}()" }
+  }
+  return "\{f}()"
+}
+function doing(a: Act): string {
+  const x = if a.x < 0 { "p" } else { nm(a.x) }
+  if a.k == "wr" { return "\{x} = \{if ds[a.x].k == "un" { "" } else { "\{x} + " }}\{a.n}" }
+  if a.k == "alt" { return if a.x >= 0 && !isList(a.x) { "\{x}.n = \{x}.n + 1" } else if a.w < 4 { "shove(\{x})" } else if a.w < 6 { "take([1].map((v) => \{x}.push(v)).length)" } else { "\{x}.push(\{a.n})" } }
+  if a.k == "out" { return "print(\"o\{a.n}\")" }
+  return "take(\{show(a)})"
+}
+function isDoing(a: Act): boolean { return a.k == "wr" || a.k == "alt" || a.k == "out" }
+function adds(n: i32, acts: Act[]): string { const o = acts.map((a) => show(a)); if n >= 0 { o.push("\{n}") }; return if o.length == 0 { "0" } else { o.join(" + ") } }
+const LIB = [
+  "function total(xs: i32[]): i32 { return xs.length }",
+  "function hand(f, x) { return f(x) }",
+  "function ap(f) { return f() }",
+  "function apT(f: () => i32): i32 { return f() }",
+  "function viaRec(r) { return r.g() }",
+  "function gen<T>(f: () => i32, _x: T): i32 { return f() }",
+  "function give(f) { return f }",
+  "function grown(n: i32): i32 { const t: i32[] = []; for i in 0 to n { t.push(i) }; return t.length }",
+  "function filled(t: i32[]): i32 { t.push(9); return t.length }",
+  "function beside(x: i32[]): i32 { const t = [x]; t.push([1]); return t.length }",
+  "function within(x: i32[]): i32 { const t = [x]; t[0].push(1); return t.length }",
+  "function put(t: i32[][], x: i32[]): i32 { t[0] = x; t[0].push(1); return t.length }",
+  "function through(r: { l: i32[] }): i32 { r.l.push(1); return 1 }",
+  "function shove(x: i32[]) { x.push(1) }",
+  "function take(_x: i32) {}",
+]
+function text(): string {
+  used = Map()
+  const o: string[] = []
+  const fnText = (f: i32): string => {
+    const F = fs[f]
+    const b: string[] = ["let r = 0"]
+    for a in F.acts { b.push(if isDoing(a) { doing(a) } else { "r = r + \{show(a)}" }) }
+    b.push("return r")
+    return "function f\{f}(\{if F.par { "p: i32[]" } else { "" }})\{if F.ann { ": i32" } else { "" }} {\n  \{b.join("\n  ")}\n}"
+  }
+  // A function's text may stand anywhere.
+  const at = fs.map((_f) => rnd(ts.length))
+  for s in 0 until ts.length {
+    for f in 0 until fs.length { if at[f] == s { o.push(fnText(f)) } }
+    const t = ts[s]
+    if t.k == "decl" {
+      const d = ds[t.d]
+      const init = match d.k {
+        "list" => "[\{range(d.n)}]"
+        "rec" => "{ n: \{d.n} }"
+        "own" => "{ n: \{d.n}, g: f\{d.f} }"
+        "alias" => nm(d.x)
+        _ => adds(d.n, d.init)
+      }
+      o.push(if d.k == "un" { "let \{nm(t.d)}: i32" } else { "\{if d.k == "let" { "let" } else { "const" }} \{nm(t.d)}\{if d.k == "list" { ": i32[]" } else { "" }} = \{init}" })
+    } else if t.k == "print" { o.push("print(\{adds(-1, t.acts)})") } else if t.k == "set" {
+      o.push(if t.w == 0 { "\{nm(t.d)} = \{adds(-1, t.acts)}" } else { "if one > 0 { \{nm(t.d)} = \{adds(-1, t.acts)} } else { \{nm(t.d)} = 3 }" })
+    } else {
+      const s1 = doing(t.acts[0])
+      o.push(if t.k == "if" { "if one \{if t.w % 2 == 0 { ">" } else { "<" }} 0 { \{s1} }" } else if t.k == "loop" { "for _q in [1, 2] { \{s1} }" } else { s1 })
+    }
+  }
+  const head = ["const one = [1].length"]
+  if top { head.push("type Tag = { z: i32 }"); head.push("const tag: Tag = { z: 1 }") }
+  for _k, v in used { head.push(v) }
+  return if top { "\{head.join("\n")}\n\{o.join("\n")}\n" } else { "\{head.join("\n")}\nfunction main() {\n\{o.join("\n")}\n}\nmain()\n" }
+}
+
+
+// The same program as a tree of core-tests; null where it uses something only this file can write.
+const L = listT(I)
+const R = refT("Kr")
+let bad = false
+function ref(x: i32): Node { return if x < 0 { id("p", L) } else { id(nm(x), if scalar(ds[x].k) { I } else if isList(x) { L } else { R }) } }
+function list(n: i32): Node { const a: Node[] = []; for i in 0 until n { a.push(int(i)) }; return node("list", L, "", a) }
+function lenOf(n: Node): Node { return node("len", I, "", [n]) }
+function toNode(a: Act): Node {
+  match a.k {
+    "lit" => { return int(a.n) }
+    "rd" => { return ref(a.x) }
+    "look" => { return if a.x >= 0 && !isList(a.x) { node("fld", I, "n", [ref(a.x)]) } else { lenOf(ref(a.x)) } }
+    "call" => { return node("call", I, "", [id("f\{a.f}", NUL)]) }
+    "give" => { return node("call", I, "", [id("f\{a.f}", NUL), ref(a.x)]) }
+    "own" => { return lenOf(list(a.n + 1)) }
+    "nest" => { return lenOf(node("list", listT(L), "", [ref(a.x), list(1)])) }
+    _ => { bad = true; return int(0) }
+  }
+}
+function toStmt(a: Act): Node {
+  if a.k == "wr" { return node("set", NUL, "", [ref(a.x), if ds[a.x].k == "un" { int(a.n) } else { node("bin", I, "+", [ref(a.x), int(a.n)]) }]) }
+  if a.k == "alt" { return if a.x >= 0 && !isList(a.x) { node("set", NUL, "", [node("fld", I, "n", [ref(a.x)]), node("bin", I, "+", [node("fld", I, "n", [ref(a.x)]), int(1)])]) } else { node("push", NUL, "", [ref(a.x), int(a.n)]) } }
+  if a.k == "out" { return node("print", NUL, "", [node("lit", S, "\"o\{a.n}\"", [])]) }
+  return node("do", NUL, "", [toNode(a)])
+}
+function total(n: i32, acts: Act[]): Node {
+  let e: Node = int(n)
+  for a in acts { e = node("bin", I, "+", [e, toNode(a)]) }
+  return e
+}
+function tree(): Node[] | null {
+  bad = false
+  const o: Node[] = []
+  for f, i in fs {
+    const n = node("fn", NUL, "f\{i}", [])
+    if f.par { n.ps = ["p"]; n.pt = [L] }
+    n.r = I
+    n.ann = true
+    const b: Node[] = [node("let", I, "r", [int(0)])]
+    for a in f.acts { b.push(if isDoing(a) { toStmt(a) } else { node("set", NUL, "", [id("r", I), node("bin", I, "+", [id("r", I), toNode(a)])]) }) }
+    b.push(node("ret", NUL, "", [id("r", I)]))
+    n.b = [b]
+    o.push(n)
+  }
+  for t in ts {
+    if t.k == "decl" {
+      const d = ds[t.d]
+      const ty = if scalar(d.k) { I } else if isList(t.d) { L } else { R }
+      const rec = node("rec", R, "Kr", [int(d.n)])
+      rec.ps = ["n"]
+      if d.k == "own" { bad = true }
+      const init = if d.k == "list" { list(d.n) } else if d.k == "rec" { rec } else if d.k == "alias" { ref(d.x) } else if d.k == "lit" { int(d.n) } else { total(d.n, d.init) }
+      o.push(node(if d.k == "un" || d.k == "let" { "let" } else { "const" }, ty, nm(t.d), if d.k == "un" { [] } else { [init] }))
+    } else if t.k == "print" { o.push(node("print", NUL, "", [total(0, t.acts)])) }
+    else if t.k == "set" {
+      const v = node("set", NUL, "", [ref(t.d), total(0, t.acts)])
+      o.push(if t.w == 0 { v } else { blk("if", [node("bin", B, "<", [int(0), int(1)])], [[v], [node("set", NUL, "", [ref(t.d), int(3)])]]) })
+    } else {
+      const s = toStmt(t.acts[0])
+      o.push(if t.k == "if" { blk("if", [node("bin", B, "<", [int(0), int(1)])], [[s]]) } else if t.k == "loop" { blk("range", [int(0), int(2)], [[s]]) } else { s })
+    }
+  }
+  for s in o { if s.k == "range" { s.s = "q" } }
+  return if bad { null } else { o }
+}
+resetRecs()
+addRec({ n: "Kr", fs: ["n"], ts: [I] })
+state = 77
+const seen: Map<string, i32> = Map()
+let shownBad = 0
+const pa = programArgs()
+const opt = if pa is string[] { pa.join("") } else { "" }
+for i in 0 until 60000 {
+  build()
+  if !top { continue }
+  const t = tree()
+  if t == null { continue }
+  effs = []
+  for f in fs { effs.push(noEff()); effs[effs.length - 1] = effOf(f.acts) }
+  const why = start()
+  let mine = if why != "" { "refused" } else { "as written" }
+  for j in 0 until order.length { if why == "" && order[j] != j { mine = "moved" } }
+  const got = startOf(t)
+  const key = "older: \{mine}, core-tests: \{got.how}"
+  seen[key] = (seen[key] ?? 0) + 1
+  let differ = got.how != mine
+  if !differ && mine != "refused" {
+    const fns = fs.length
+    for j in 0 until order.length { if got.order[fns + j] !== t[fns + order[j]] { differ = true } }
+    if differ { print(stmts(t, "")); print(order.map((q) => "\{q}").join(",")) }; if differ { seen["another order"] = (seen["another order"] ?? 0) + 1 }
+  }
+  if differ && (got.how == "moved" || got.how == "refused" || got.how == "as written") && shownBad < 60 && mine + got.how == opt { shownBad = shownBad + 1; print(key + "\n" + stmts(t, "")) }
+}
+for k, v in seen { print("\{v}\t\{k}") }

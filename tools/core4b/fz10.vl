@@ -1,0 +1,89 @@
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { toString } from "std:fmt"
+import { compileCore } from "../../compiler/core/program"
+import { Saved } from "../../compiler/core/record"
+import { Text, forgetTexts, sourcesOf, use } from "../../tests/vl/support/core_program"
+
+let seed = 12345
+let base = 1
+let WHY = false
+const FORK = 5
+function pick(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  return (seed >> 8) % n
+}
+function draw(xs: string[]): string { return xs[pick(xs.length)] }
+const TY = ["{ x: i32 }", "{ x: i32 }", "{ x: i64 }", "{ x: i32, y: i32 }", "{ x: f64 }"]
+const XS = ["const xs = []", "let xs = []", "const xs: P[] = []", "const xs = [1, 2]", "let xs = [{ x: 1 }]", "const xs: P[] = [{ x: 4 }]", "const xs = [[1]]", "let xs = [1.5]", "const xs = [\"s\"]"]
+const PV = ["let p: P = { x: 1 }", "const p = { x: 1, y: 2 }", "let p = { x: 1, y: 2 }", "const p: P = { x: 3 }", "const p = { x: 1, y: [] }", "let p = { x: 1, z: \"s\" }", "const p = { x: [], y: 1 }"]
+const F = ["v) {\n  let n = v\n  const up = () => { n = { x: n.x + 1 } }\n  up()\n  return n\n}", "v) {\n  let n = v.x\n  const up = () => { n = n + 1 }\n  up()\n  up()\n  p.x = n\n  return v\n}", "v) {\n  let last = p\n  const put = (e) => { last = e }\n  put(v)\n  return last\n}", "v) {\n  function deep() {\n    const inner = () => { v = p }\n    inner()\n  }\n  deep()\n  return v\n}", "v) {\n  let es = []\n  const add = (e) => { es = [...es, e] }\n  add(v)\n  add(h(v))\n  return es[1]\n}", "v) {\n  let q: P | null = v\n  const drop = () => { q = null }\n  if v.x > 3 { drop() }\n  return q ?? p\n}", "v) {\n  let c = 0\n  const seen = [1, 2].map((e) => { c = c + e; return c })\n  p.x = seen[1]\n  return v\n}", "v) {\n  let g2 = (e: i32) => e + 1\n  const swap = () => { g2 = (e: i32) => e * 2 }\n  if v.x > 1 { swap() }\n  p.x = g2(v.x)\n  return v\n}", "v) { xs.push(v) }", "v) {\n  xs.push(v)\n  return v\n}", "v) { return v }", "v) { return [v] }", "v) { return [] }", "v) {\n  v.push(1)\n  return v\n}", "v) {\n  v.push(xs[0])\n  return xs.length\n}", "v: P) {\n  xs.push(v)\n  return v\n}", "v: P): P { return v }", "v: P): P { return p }", "v) {\n  v.x += 1\n  return v.x\n}", "v) { return { x: 1, y: v } }", "v) {\n  p.x = 5\n  return p\n}", "v) { return p }", "v) { return xs }", "v) { return h(v) }", "v) {\n  const e = []\n  e.push(h(v))\n  return e\n}", "v: P) {\n  v.x = 5\n  return v\n}", "v) {\n  const e = []\n  h(e)\n  return e\n}", "v) {\n  if xs.length > 3 { return v }\n  return f(v)\n}", "v) {\n  for e in v { xs.push(e) }\n  return v.length\n}"]
+const H = ["v) { return v }", "v) { return [v, v] }", "v) {\n  v.push(2)\n  return v\n}", "v) {\n  v.push(1.5)\n  return 1\n}", "v) { return { x: 2 } }", "v) { return xs.length }", "v: P) { return v }", "v: P): P { return { x: v.x } }", "v) {\n  xs.push(v)\n  return []\n}", "v) { return p }", "v: readonly P[]) { return v.length }"]
+const AT = ["", "\nf(p)", "\nprint(xs.length)", "\nh([1])", "\nf([])", "\nxs.push({ x: 7 })", "\nxs.push(1)", "\nf({ x: 1, y: 2 })", "\nxs.push(p)"]
+const GB = ["v) { return f(v) }", "v) {\n  const e = f(v)\n  return e\n}", "v) {\n  const e = []\n  f(e)\n  return e\n}", "v) {\n  xs.push(v)\n  return xs\n}", "v: P) { return f(v) }", "v: P) {\n  p.x = v.x\n  return v\n}", "v) {\n  const e = f([])\n  return e\n}", "v) { return f([v]) }", "v) { return f({ x: 3 }) }", "v) { return f(p).x }", "v) {\n  const e: P[] = [p, v]\n  return e\n}", "v) {\n  const e = [f(v)]\n  e.push(f(v))\n  return e\n}", "v) {\n  m.push(v)\n  return m\n}", "v) { return xs[0] }", "v) {\n  const e: P = f(v)\n  return e\n}"]
+const BM = ["const m = []", "let m = [1]", "const m = f(p)", "const m = xs", "const m: P[] = [p]", "const m = p", "let m = f([])", "const m = { x: 1, q: f(p) }"]
+const BT = ["", "\ng(p)", "\ng(1)", "\ng([])", "\ng({ x: 1 })", "\nxs.push(p)", "\nprint(xs.length)"]
+const C = ["g(p)", "g(1)", "print(g([]).length)", "const e: P[] = m\nprint(e.length)", "print(m.length)", "print(m.x)", "const e = g({ x: 1 })\nprint(e.x)", "const e: P = g({ x: 1, w: 3 })\ne.x = 9\nprint(e.x)", "const e = []\ng(e)\nprint(e.length)", "const e = []\nf(e)\ne.push(1)\nprint(e[0])", "for e in xs { print(e) }", "for e in xs { print(e.x) }", "function q(v) { return g(v) }\nq(p)\nq([1])", "p.x = 3\ng(p)", "const e = f({ x: 1, y: 2, z: 3 })\ng(e)", "const e = [f(p), g(p)]\nprint(e.length)", "xs.push({ x: 1, k: \"s\" })\nprint(xs[0].x)", "m.push(p)", "const e: readonly P[] = xs\nprint(e.length)", "xs[0].x = 5"]
+// Texts that fit each other, for programs with nothing wrong in them.
+const TYR = ["{ x: i32 }", "{ x: i32 }", "{ x: i32 }", "{ x: i32 }", "{ x: i32 }", "{ x: i64 }"]
+const XSR = ["const xs = []", "let xs: P[] = []", "const xs: P[] = []", "const xs: P[] = [{ x: 4 }]", "let xs: P[] = [{ x: 4 }, { x: 5 }]"]
+const PVR = ["let p: P = { x: 1 }", "const p = { x: 1, y: 2 }", "let p = { x: 1, y: 2 }", "const p: P = { x: 3 }", "const p = { x: 1, y: [1] }", "let p: P = { x: 1 }"]
+const FR = ["v) {\n  function same<T>(e: T, n: i32): T { return if n > 0 { same(e, n - 1) } else { e } }\n  print(same(p.x, 1))\n  return same(v, 2)\n}", "v) {\n  function lone(e: P): i32 { return e.x + p.x }\n  return v\n}", "v) {\n  function pair<T>(e: T) { return { a: v, b: e } }\n  p.x = pair(4).b\n  return pair(\"s\").a\n}", "v) {\n  const fs: ((e: i32) => i32)[] = [(e) => e + v.x]\n  fs.push((e) => e * 2)\n  p.x = fs[0](1) + fs[1](2)\n  return v\n}", "v) {\n  function same<T>(e: T, n: i32): T { return if n > 0 { same(e, n - 1) } else { e } }\n  print(same(p.x, 1))\n  return same(v, 2)\n}", "v) {\n  function lone(e: P): i32 { return e.x + p.x }\n  return v\n}", "v) {\n  function pair<T>(e: T) { return { a: v, b: e } }\n  p.x = pair(4).b\n  return pair(\"s\").a\n}", "v) {\n  const fs: ((e: i32) => i32)[] = [(e) => e + v.x]\n  fs.push((e) => e * 2)\n  p.x = fs[0](1) + fs[1](2)\n  return v\n}", "v) {\n  let n = v\n  const up = () => { n = { x: n.x + 1 } }\n  up()\n  return n\n}", "v) {\n  let n = v.x\n  const up = () => { n = n + 1 }\n  up()\n  up()\n  p.x = n\n  return v\n}", "v) {\n  let last = p\n  const put = (e) => { last = e }\n  put(v)\n  return last\n}", "v) {\n  function deep() {\n    const inner = () => { v = p }\n    inner()\n  }\n  deep()\n  return v\n}", "v) {\n  let es = []\n  const add = (e) => { es = [...es, e] }\n  add(v)\n  add(h(v))\n  return es[1]\n}", "v) {\n  let q: P | null = v\n  const drop = () => { q = null }\n  if v.x > 3 { drop() }\n  return q ?? p\n}", "v) {\n  let c = 0\n  const seen = [1, 2].map((e) => { c = c + e; return c })\n  p.x = seen[1]\n  return v\n}", "v) {\n  let g2 = (e: i32) => e + 1\n  const swap = () => { g2 = (e: i32) => e * 2 }\n  if v.x > 1 { swap() }\n  p.x = g2(v.x)\n  return v\n}", "v) {\n  let n = v\n  const up = () => { n = { x: n.x + 1 } }\n  up()\n  return n\n}", "v) {\n  let n = v.x\n  const up = () => { n = n + 1 }\n  up()\n  up()\n  p.x = n\n  return v\n}", "v) {\n  let last = p\n  const put = (e) => { last = e }\n  put(v)\n  return last\n}", "v) {\n  function deep() {\n    const inner = () => { v = p }\n    inner()\n  }\n  deep()\n  return v\n}", "v) {\n  let es = []\n  const add = (e) => { es = [...es, e] }\n  add(v)\n  add(h(v))\n  return es[1]\n}", "v) {\n  let q: P | null = v\n  const drop = () => { q = null }\n  if v.x > 3 { drop() }\n  return q ?? p\n}", "v) {\n  let c = 0\n  const seen = [1, 2].map((e) => { c = c + e; return c })\n  p.x = seen[1]\n  return v\n}", "v) {\n  let g2 = (e: i32) => e + 1\n  const swap = () => { g2 = (e: i32) => e * 2 }\n  if v.x > 1 { swap() }\n  p.x = g2(v.x)\n  return v\n}", "v) {\n  xs.push(v)\n  return v\n}", "v) { return v }", "v: P) {\n  xs.push(v)\n  return v\n}", "v: P): P { return v }", "v: P): P { return p }", "v) {\n  v.x += 1\n  return v\n}", "v) { return { x: v.x, y: v } }", "v) {\n  p.x = 5\n  return p\n}", "v) { return p }", "v) { return h(v) }", "v: P) {\n  v.x = 5\n  return v\n}", "v) {\n  const e = []\n  e.push(h(v))\n  return e[0]\n}", "v) {\n  if xs.length > 3 { return v }\n  xs.push(v)\n  return f(v)\n}", "v) {\n  const e: P[] = []\n  e.push(v)\n  e.push(p)\n  return e[0]\n}"]
+const HR = ["v) {\n  function same<T>(e: T, n: i32): T { return if n > 0 { same(e, n - 1) } else { e } }\n  print(same(p.x, 1))\n  return same(v, 2)\n}", "v) {\n  function lone(e: P): i32 { return e.x + p.x }\n  return v\n}", "v) {\n  function pair<T>(e: T) { return { a: v, b: e } }\n  p.x = pair(4).b\n  return pair(\"s\").a\n}", "v) {\n  const fs: ((e: i32) => i32)[] = [(e) => e + v.x]\n  fs.push((e) => e * 2)\n  p.x = fs[0](1) + fs[1](2)\n  return v\n}", "v) {\n  function same<T>(e: T, n: i32): T { return if n > 0 { same(e, n - 1) } else { e } }\n  print(same(p.x, 1))\n  return same(v, 2)\n}", "v) {\n  function lone(e: P): i32 { return e.x + p.x }\n  return v\n}", "v) {\n  function pair<T>(e: T) { return { a: v, b: e } }\n  p.x = pair(4).b\n  return pair(\"s\").a\n}", "v) {\n  const fs: ((e: i32) => i32)[] = [(e) => e + v.x]\n  fs.push((e) => e * 2)\n  p.x = fs[0](1) + fs[1](2)\n  return v\n}", "v) {\n  let n = v\n  const up = () => { n = { x: n.x + 1 } }\n  up()\n  return n\n}", "v) {\n  let n = v.x\n  const up = () => { n = n + 1 }\n  up()\n  up()\n  p.x = n\n  return v\n}", "v) {\n  let last = p\n  const put = (e) => { last = e }\n  put(v)\n  return last\n}", "v) {\n  function deep() {\n    const inner = () => { v = p }\n    inner()\n  }\n  deep()\n  return v\n}", "v) {\n  let q: P | null = v\n  const drop = () => { q = null }\n  if v.x > 3 { drop() }\n  return q ?? p\n}", "v) {\n  let c = 0\n  const seen = [1, 2].map((e) => { c = c + e; return c })\n  p.x = seen[1]\n  return v\n}", "v) {\n  let g2 = (e: i32) => e + 1\n  const swap = () => { g2 = (e: i32) => e * 2 }\n  if v.x > 1 { swap() }\n  p.x = g2(v.x)\n  return v\n}", "v) { return v }", "v: P) { return v }", "v: P): P { return { x: v.x } }", "v) {\n  xs.push(v)\n  return v\n}", "v) { return p }", "v) { return { x: 2, z: xs.length } }"]
+const ATR = ["", "\nf(p)", "\nprint(xs.length)", "\nh({ x: 1 })", "\nxs.push({ x: 7 })", "\nf({ x: 1, y: 2 })", "\nxs.push(p)"]
+const GBR = ["v) {\n  function same<T>(e: T, n: i32): T { return if n > 0 { same(e, n - 1) } else { e } }\n  print(same(p.x, 1))\n  return same(v, 2)\n}", "v) {\n  function lone(e: P): i32 { return e.x + p.x }\n  return v\n}", "v) {\n  function pair<T>(e: T) { return { a: v, b: e } }\n  p.x = pair(4).b\n  return pair(\"s\").a\n}", "v) {\n  const fs: ((e: i32) => i32)[] = [(e) => e + v.x]\n  fs.push((e) => e * 2)\n  p.x = fs[0](1) + fs[1](2)\n  return v\n}", "v) {\n  function same<T>(e: T, n: i32): T { return if n > 0 { same(e, n - 1) } else { e } }\n  print(same(p.x, 1))\n  return same(v, 2)\n}", "v) {\n  function lone(e: P): i32 { return e.x + p.x }\n  return v\n}", "v) {\n  function pair<T>(e: T) { return { a: v, b: e } }\n  p.x = pair(4).b\n  return pair(\"s\").a\n}", "v) {\n  const fs: ((e: i32) => i32)[] = [(e) => e + v.x]\n  fs.push((e) => e * 2)\n  p.x = fs[0](1) + fs[1](2)\n  return v\n}", "v) {\n  let n = v\n  const up = () => { n = { x: n.x + 1 } }\n  up()\n  return n\n}", "v) {\n  let n = v.x\n  const up = () => { n = n + 1 }\n  up()\n  up()\n  p.x = n\n  return v\n}", "v) {\n  let last = f(p)\n  const put = (e) => { last = e }\n  put(v)\n  return last\n}", "v) {\n  function deep() {\n    const inner = () => { v = p }\n    inner()\n  }\n  deep()\n  return v\n}", "v) {\n  let es = []\n  const add = (e) => { es = [...es, e] }\n  add(v)\n  add(f(v))\n  return es[1]\n}", "v) {\n  let q: P | null = v\n  const drop = () => { q = null }\n  if v.x > 3 { drop() }\n  return q ?? p\n}", "v) {\n  let c = 0\n  const seen = [1, 2].map((e) => { c = c + e; return c })\n  p.x = seen[1]\n  return v\n}", "v) {\n  let g2 = (e: i32) => e + 1\n  const swap = () => { g2 = (e: i32) => e * 2 }\n  if v.x > 1 { swap() }\n  p.x = g2(v.x)\n  return v\n}", "v) { return f(v) }", "v) {\n  const e = f(v)\n  return e\n}", "v) {\n  xs.push(v)\n  return v\n}", "v: P) { return f(v) }", "v: P) {\n  p.x = v.x\n  return v\n}", "v) { return f({ x: 3 }) }", "v) {\n  const e: P[] = [p, v]\n  return e[1]\n}", "v) {\n  const e = [f(v)]\n  e.push(f(v))\n  return e[0]\n}", "v) {\n  m.push(v)\n  return v\n}", "v) {\n  const e: P = f(v)\n  return e\n}", "v) {\n  const e = []\n  e.push(v)\n  m.push(e[0])\n  return e[0]\n}"]
+const BMR = ["const m = []", "const m: P[] = [p]", "let m: P[] = [f(p)]", "let m: P[] = []"]
+const BTR = ["", "\ng(p)", "\ng({ x: 1 })", "\nxs.push(p)", "\nprint(xs.length)", "\nm.push(p)", "\ng(p).x = 4"]
+const CR = ["const k = [(e: i32) => e + p.x]\nfunction all(l: readonly ((e: i32) => i32)[]) { return l[0](2) }\nprint(all(k))", "const k = { a: (e: i32) => e + 1 }\nfunction ask(r: { a: (e: i32) => f64 }) { return r.a(2) / 2 }\nprint(ask(k))", "let t = 0\nconst up = (e) => { t = t + e.x }\nup(g(p))\nup(p)\nprint(t)", "function mk(v) {\n  let n = v\n  return { up: () => { n = f(n) }, at: () => n }\n}\nconst k = mk(p)\nk.up()\nprint(k.at().x)", "function mk(n) {\n  return () => { n = n + 1; return n }\n}\nconst k = mk(1)\nk()\nprint(k())\nprint(mk(0.5)())", "g(p)", "const e: P[] = m\nprint(e.length)", "print(m.length)", "const e = g({ x: 1 })\nprint(e.x)", "const e: P = g({ x: 1, w: 3 })\ne.x = 9\nprint(e.x)", "for e in xs { print(e.x) }", "function q(v) { return g(v) }\nq(p)", "p.x = 3\ng(p)", "const e = f({ x: 1, y: 2, z: 3 })\ng(e)", "xs.push({ x: 1 })\nprint(xs[0].x)", "m.push(p)", "const e: readonly P[] = xs\nprint(e.length)", "f(g(p))", "m.push(p)\nm[0].x = 5\nprint(p.x)", "const e: P[] = [p]\ne.push(g(p))\nfor x in e { print(x.x) }"]
+let fits = true
+function of(any: string[], fit: string[]): string { return if fits && pick(60) > 0 { draw(fit) } else { draw(any) } }
+function aText(): string { return "export type P = " + of(TY, TYR) + "\nexport " + of(XS, XSR) + "\nexport " + of(PV, PVR) + "\nexport function f(" + of(F, FR) + "\nfunction h(" + of(H, HR) + of(AT, ATR) }
+function bText(): string { return "export " + of(BM, BMR) + "\nexport function g(" + of(GB, GBR) + of(BT, BTR) }
+function fuzz(from: i32, runs: i32) {
+  const ua = [use("f", "a"), use("xs", "a"), use("p", "a"), use("P", "a")]
+  const uc = [use("f", "a"), use("g", "b"), use("m", "b"), use("xs", "a"), use("p", "a"), use("P", "a")]
+  let bad = 0
+  let ok = 0
+  let refusedN = 0
+  for run_ in from until from + runs {
+    seed = (base * 7919 + run_ * 104729) & 0x7fffffff
+    forgetTexts()
+    fits = pick(8) > 0
+    let before: Saved | null = null
+    let a: string = aText()
+    let b: string = bText()
+    let c: string = draw(C)
+    let old = ""
+    for step in 0 until 12 {
+      if step > 0 {
+        const w = pick(3)
+        if w == 0 { a = aText() } else if w == 1 { b = bText() } else { c = draw(C) }
+      }
+      const s = sourcesOf([{ key: "a", src: a, uses: [] }, { key: "b", src: b, uses: ua }, { key: "c", src: c, uses: uc }])
+      const taken = compileCore(s, before, true)
+      const fresh = compileCore(s, null, false)
+      const x = taken.wrong.map((w) => "@" + w.node.toString() + " " + w.text).join("; ")
+      const y = fresh.wrong.map((w) => "@" + w.node.toString() + " " + w.text).join("; ")
+      if fresh.wrong.length > 0 { refusedN += 1 }
+      if WHY && step == 0 { for w in fresh.wrong { print("why " + w.text) } }
+      if fresh.wrong.some((w) => w.text.includes("settle")) { print("UNSETTLED\na:\n" + a + "\nb:\n" + b + "\nc:\n" + c + "\n" + y) }
+      if x == y && taken.bytes == fresh.bytes { ok += 1 } else {
+        bad += 1
+        if bad <= 8 {
+          print("==== DIFFERENT run " + run_.toString() + " step " + step.toString() + " walked " + taken.run.walked.keys().join(""))
+          print("-- before\n" + old + "\n-- now a\n" + a + "\n-- now b\n" + b + "\n-- now c\n" + c + "\n-- taken: " + x + "\n-- fresh: " + y)
+        }
+        break
+      }
+      old = "a:\n" + a + "\nb:\n" + b + "\nc:\n" + c
+      // Some builds are dropped, and the next is taken from the one before them.
+      if pick(FORK) > 0 { before = taken.saved }
+    }
+  }
+  print("ok " + ok.toString() + " refused " + refusedN.toString() + " different " + bad.toString())
+}
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+base = parseI32(argv[0] ?? "1") ?? 1
+WHY = argv.length > 3
+fuzz(parseI32(argv[2] ?? "0") ?? 0, parseI32(argv[1] ?? "300") ?? 300)

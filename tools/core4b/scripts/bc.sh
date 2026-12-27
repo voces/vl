@@ -1,0 +1,1 @@
+cd /home/user/vl; . /tmp/env.sh; timeout 500 vl run scripts/both-cores.vl -- "$@" --check --new /tmp/c2/vlc.wasm > /tmp/c2/bc.log 2>&1; grep "new core:\|break\|^was\|wrong\|accepted" /tmp/c2/bc.log | cut -c1-150

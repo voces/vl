@@ -1,0 +1,135 @@
+// Random programs of lambdas and nested functions that change variables around them: `vl run bv.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+let fresh = 0
+function name(p: string): string { fresh += 1; return "\{p}\{fresh}" }
+type V = { n: string, t: string }
+const TS = ["i32", "f64", "string", "i32 | null", "i32[]", "R"]
+function lit(t: string): string {
+  if t == "i32" { return "\{rnd(9)}" }
+  if t == "f64" { return "\{rnd(9)}.5" }
+  if t == "string" { return "\"\{pick(["a", "b", "cd"])}\"" }
+  if t == "i32 | null" { return if rnd(2) == 0 { "null" } else { "\{rnd(9)}" } }
+  if t == "i32[]" { return "[\{rnd(9)}, \{rnd(9)}]" }
+  return "{ v: \{rnd(9)} }"
+}
+// A new value for a variable of type `t`, out of its old one `x` and those in `vs`.
+function next(x: string, t: string, vs: V[]): string {
+  const own = vs.filter((v) => v.t == t && v.n != x)
+  if own.length > 0 && rnd(3) == 0 { return own[rnd(own.length)].n }
+  if t == "i32" { return pick(["\{x} + \{1 + rnd(9)}", "\{x} * 2 - \{rnd(9)}", "0 - \{x}"]) }
+  if t == "f64" { return pick(["\{x} * 1.5", "\{x} - 0.25", "\{x} + \{rnd(9)}"]) }
+  if t == "string" { return pick(["\{x} + \"\{pick(["x", "yz"])}\"", "\"<\" + \{x}", "\"n\""]) }
+  if t == "i32 | null" { return pick(["(\{x} ?? \{rnd(9)}) + 1", "null", "if \{x} == null { \{rnd(9)} } else { \{x} - 1 }"]) }
+  if t == "i32[]" { return pick(["[...\{x}, \{rnd(9)}]", "[\{rnd(9)}]", "\{x}.map((q) => q + 1)"]) }
+  return pick(["{ v: \{x}.v + 1 }", "{ v: \{rnd(9)} }"])
+}
+function show(x: string, t: string): string {
+  if t == "i32 | null" { return "print(\{x} ?? -1)" }
+  if t == "i32[]" { return "print(\{x}.length * 100 + \{x}[0])" }
+  if t == "R" { return "print(\{x}.v)" }
+  return "print(\{x})"
+}
+function writeOf(v: V, vs: V[]): string {
+  if v.t == "R" && rnd(3) == 0 { return "\{v.n}.v = \{v.n}.v + \{rnd(9)}" }
+  if v.t == "i32[]" && rnd(3) == 0 { return "\{v.n}.push(\{rnd(9)})" }
+  if v.t == "i32" && rnd(4) == 0 { return "\{v.n} += \{rnd(5)}" }
+  return "\{v.n} = \{next(v.n, v.t, vs)}"
+}
+function indent(d: i32): string { return "  ".repeat(d) }
+// Statements over `vs` and the functions `fs`, at depth `d`.
+function block(vs0: V[], fs0: string[], d: i32, n: i32, inFn: boolean): string[] {
+  const vs = vs0.slice(0, vs0.length)
+  const fs = fs0.slice(0, fs0.length)
+  const l: string[] = []
+  const p = indent(d)
+  for _k in 0 until n {
+    const k = rnd(12)
+    if k <= 1 || vs.length == 0 {
+      const v = { n: if rnd(5) == 0 && vs0.length > 0 && !vs.some((w) => w.n == "x") { "x" } else { name("x") }, t: pick(TS) }
+      const ty = if v.t == "i32 | null" || v.t == "R" || rnd(2) == 0 { ": " + v.t } else { "" }
+      l.push("\{p}let \{v.n}\{ty} = \{lit(v.t)}")
+      vs.push(v)
+    } else if k <= 3 {
+      l.push(p + writeOf(vs[rnd(vs.length)], vs))
+    } else if k == 4 {
+      const v = vs[rnd(vs.length)]
+      l.push(p + show(v.n, v.t))
+    } else if k <= 7 && d < 4 {
+      const f = name("f")
+      const inner = block(vs, fs, d + 1, 1 + rnd(3), true)
+      const head = if rnd(2) == 0 { "function \{f}() {" } else { "\{pick(["const", "let"])} \{f} = () => {" }
+      l.push(p + head)
+      for x in inner { l.push(x) }
+      const v = vs[rnd(vs.length)]
+      l.push("\{p}  \{writeOf(v, vs)}")
+      l.push(p + "}")
+      l.push("\{p}\{f}()")
+      if !inFn { fs.push(f) }
+    } else if k == 8 && fs.length > 0 {
+      const f = fs[rnd(fs.length)]
+      l.push(p + pick(["\{f}()", "run(\{f})", "runT(\{f})"]))
+    } else if k == 9 {
+      const v = vs[rnd(vs.length)]
+      if v.t == "i32" || v.t == "f64" {
+        l.push("\{p}print([1, 2, 3].map((q) => { \{v.n} = \{v.n} + q; return \{v.n} })[1])")
+      } else {
+        l.push("\{p}run(() => { \{writeOf(v, vs)} })")
+      }
+      l.push(p + show(v.n, v.t))
+    } else if k == 10 && d < 3 {
+      l.push("\{p}for i\{d} in 0 until 2 {")
+      for x in block(vs, fs, d + 1, 2 + rnd(2), inFn) { l.push(x) }
+      l.push(p + "}")
+    } else {
+      const v = vs[rnd(vs.length)]
+      if v.t == "i32 | null" {
+        l.push("\{p}if \{v.n} != null {")
+        l.push("\{p}  print(\{v.n} + 1)")
+        if fs.length > 0 { l.push("\{p}  \{fs[rnd(fs.length)]}()") }
+        l.push("\{p}  print(\{v.n} ?? -2)")
+        l.push(p + "}")
+      } else if v.t == "i32" && fs.length > 0 {
+        l.push("\{p}print(\{v.n} * 10 + after(\{fs[rnd(fs.length)]}, \{v.n}))")
+      } else { l.push(p + show(v.n, v.t)) }
+    }
+  }
+  return l
+}
+function program(): string {
+  fresh = 0
+  const l = ["type R = { v: i32 }", "function run(f) { f() }", "function runT(f: () => void) { f() }", "function after(f, x) { f(); return x }"]
+  const e: V[] = []
+  if rnd(4) == 0 {
+    for x in block(e, [], 0, 7 + rnd(6), false) { l.push(x) }
+  } else {
+    const a = pick(["i32", "f64", "string"])
+    l.push("function go(p\{if rnd(2) == 0 { ": " + a } else { "" }}) {")
+    for x in block([{ n: "p", t: a }], [], 1, 7 + rnd(6), false) { l.push(x) }
+    l.push("  print(p)")
+    l.push("}")
+    l.push("go(\{lit(a)})")
+    l.push("go(\{lit(a)})")
+  }
+  const m = pick(["i32", "string", "f64"])
+  l.push("function mk(c: \{m}) {\n  let k = c\n  return { up: () => { k = \{next("k", m, [])} }, at: () => k }\n}")
+  l.push("const m1 = mk(\{lit(m)})\nconst m2 = mk(\{lit(m)})\nm1.up()\nm1.up()\nm2.up()\nprint(m1.at())\nprint(m2.at())")
+  return l.join("\n") + "\n"
+}
+const args = programArgs()
+if args is Utf8Error { print("bad") } else {
+  const from = parseI32(args[1]) ?? 1
+  for k in 0 until (parseI32(args[2]) ?? 1) {
+    s = (from + k) * 7919 % 1000003
+    for _i in 0 until 5 { rnd(2) }
+    writeTextFile("\{args[0]}/b\{from + k}.vl", program())
+  }
+}

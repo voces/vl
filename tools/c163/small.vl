@@ -1,0 +1,114 @@
+// small.vl FIRST COUNT DIR : random programs over flat records with small integer fields. DIR/N.vl uses the widths,
+// DIR/N.want.vl the same with `i32` fields and the cut written out by hand. Both must print the same.
+import { programArgs } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+
+let seed: i64 = 1
+function roll(n: i32): i32 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  return ((seed / 65536) % (n as i64)) as% i32
+}
+const WIDTHS = ["u8", "i8", "u16", "i16", "i32"]
+const NAMES = ["a", "b", "c", "d"]
+
+type Out = { small: string[], wide: string[] }
+function both(o: Out, s: string) { o.small.push(s); o.wide.push(s) }
+
+function number(): string {
+  const n = ["70000", "300", "-1", "255", "40000", "128", "-129", "65535", "7", "-40000"][roll(10)]
+  return "k(\{n})"
+}
+function read(): string { return "\{["p", "q", "xs[i]", "h.r"][roll(4)]}.\{NAMES[roll(4)]}" }
+function value(): string {
+  return match roll(5) {
+    0 => read()
+    1 => "\{read()} + \{number()}"
+    2 => "if \{read()} > \{number()} { \{number()} } else { \{read()} }"
+    3 => "\{read()} * 3 - \{read()}"
+    _ => number()
+  }
+}
+function program(o: Out) {
+  const ws = NAMES.map((_n) => WIDTHS[roll(5)])
+  o.small.push("flat type P = { \{NAMES.mapIndexed((n, i) => "\{n}: \{ws[i]}").join(", ")} }")
+  o.wide.push("flat type P = { \{NAMES.map((n) => "\{n}: i32").join(", ")} }")
+  o.wide.push("function u8_(n: i32): i32 { return n & 255 }")
+  o.wide.push("function i8_(n: i32): i32 { return n << 24 >> 24 }")
+  o.wide.push("function u16_(n: i32): i32 { return n & 65535 }")
+  o.wide.push("function i16_(n: i32): i32 { return n << 16 >> 16 }")
+  o.wide.push("function i32_(n: i32): i32 { return n }")
+  both(o, "type H = { r: P, n: i32 }")
+  both(o, "function k(n: i32): i32 { return n }")
+  both(o, "function show(p: P) { print(\"\\{p.a} \\{p.b} \\{p.c} \\{p.d}\") }")
+  const lit = (vs: string[], cut: boolean): string => {
+    return "{ \{NAMES.mapIndexed((n, i) => if cut { "\{n}: \{ws[i]}_(\{vs[i]})" } else { "\{n}: \{vs[i]}" }).join(", ")} }"
+  }
+  const make = (head: string, vs: string[], tail: string) => {
+    o.small.push(head + lit(vs, false) + tail)
+    o.wide.push(head + lit(vs, true) + tail)
+  }
+  const four = (f: () => string): string[] => NAMES.map((_n) => f())
+  both(o, "function run() {")
+  // A record gets its type where it is written, later, beside another one, or field by field.
+  for name in ["p", "q"] {
+    const vs = four(number)
+    const way = roll(4)
+    if way == 0 { make("  const \{name}: P = ", vs, "") }
+    if way == 1 {
+      make("  const \{name}0 = ", vs, "")
+      both(o, "  const \{name}: P = \{name}0")
+    }
+    if way == 2 {
+      make("  const \{name}1: P = ", four(number), "")
+      make("  const \{name}0 = [\{name}1, ", vs, "]")
+      both(o, "  const \{name} = \{name}0[1]")
+    }
+    if way == 3 {
+      both(o, "  let \{name}: P")
+      const from = roll(4)
+      for k in 0 until 4 {
+        const f = (from + k * 3) % 4
+        o.small.push("  \{name}.\{NAMES[f]} = \{vs[f]}")
+        o.wide.push("  \{name}.\{NAMES[f]} = \{ws[f]}_(\{vs[f]})")
+        both(o, "  print(\{name}.\{NAMES[f]})")
+      }
+    }
+  }
+  both(o, "  const xs: P[] = []")
+  for _i in 0 until 3 { make("  xs.push(", four(number), ")") }
+  make("  const h: H = { n: 1, r: ", four(number), " }")
+  both(o, "  let i = 0")
+  for _i in 0 until 14 {
+    const f = roll(4)
+    const at = ["p", "q", "xs[i]", "h.r"][roll(4)]
+    const v = value()
+    match roll(7) {
+      0 => { make("  h.r = ", four(value), "") }
+      1 => { both(o, "  i = (i + 1) % 3") }
+      2 => { both(o, "  print(p == q)") }
+      3 => { both(o, "  show(\{at})") }
+      4 => {
+        o.small.push("  \{at}.\{NAMES[f]} += \{v}")
+        o.wide.push("  \{at}.\{NAMES[f]} = \{ws[f]}_(\{at}.\{NAMES[f]} + (\{v}))")
+      }
+      _ => {
+        o.small.push("  \{at}.\{NAMES[f]} = \{v}")
+        o.wide.push("  \{at}.\{NAMES[f]} = \{ws[f]}_(\{v})")
+      }
+    }
+  }
+  both(o, "  show(p)\n  show(q)\n  show(h.r)\n  for x in xs { show(x) }")
+  both(o, "}\nrun()")
+}
+const given = programArgs()
+const a: string[] = if given is string[] { given } else { [] }
+const first = parseI32(a[0]) ?? 0
+const count = parseI32(a[1]) ?? 0
+for n in first until first + count {
+  seed = n as i64 * 7919 + 13
+  const o: Out = { small: [], wide: [] }
+  program(o)
+  writeTextFile("\{a[2]}/\{n}.vl", o.small.join("\n") + "\n")
+  writeTextFile("\{a[2]}/\{n}.want.vl", o.wide.join("\n") + "\n")
+}

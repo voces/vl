@@ -1,0 +1,184 @@
+// Whether a function's key holds all that its code depends on. Each program of a list is built, then
+// built again with something else in it changed. Wherever a function has the key it had, code made
+// afresh for it must be the code that was kept.
+//     vl run pairs.vl -- <list file> <seed> <edits of each>
+import { P } from "../../compiler/ast"
+import { compileCore } from "../../compiler/core/program"
+import { buildProgram, reached } from "../../compiler/core/unit"
+import { Instance } from "../../compiler/core/record"
+import { layoutsOf } from "../../compiler/core/storage"
+import { KeptCode } from "../../compiler/core/kept"
+import { KeptUnit } from "../../compiler/ir_unit_store"
+import { Run } from "../../compiler/core/values"
+import { forgetTexts, sourcesOf } from "../../tests/vl/support/core_program"
+import { programArgs } from "std:args"
+import { readTextFile } from "std:fs"
+import { parseI32 } from "std:fmt"
+import { Rng, nextBelow } from "std:random"
+import { join, startsWith } from "std:str"
+
+const given = programArgs()
+const argv = if given is string[] { given } else { [] }
+const listed = readTextFile(argv[0])
+const files = if listed is string { listed.split("\n") } else { [] }
+const r = Rng((parseI32(argv[1]) ?? 1) as i64)
+const each = parseI32(argv[2]) ?? 5
+
+function again(r: Run) {
+  const st = starts(r)
+  const all = reached(r, st)
+  buildProgram(r, st, all, layoutsOf(r.ts, all.map((i) => i.puts)))
+}
+function starts(r: Run): Instance[] {
+  const out: Instance[] = []
+  for _k, m in r.modules {
+    const s = m.start
+    if s != null { out.push(s) }
+  }
+  return out
+}
+
+// What `k` holds, without its code: the same keys, and every function generated anew.
+function emptied(k: KeptCode): KeptCode {
+  const none: {[string]: KeptUnit} = Map()
+  return {
+    store: {
+      usKept: none,
+      usTexts: k.store.usTexts,
+      usGraphs: Map(),
+      usReps: Map(),
+      usIn: -1,
+      usFuncs: Map(),
+      usPlanned: Map(),
+      usId: k.store.usId,
+    },
+    bodies: k.bodies,
+    large: Map(),
+    numbers: k.numbers,
+    made: 0,
+  }
+}
+
+// The top-level pieces of a program: a line that starts in the first column begins one, unless it closes one.
+function pieces(src: string): string[] {
+  const out: string[] = []
+  let open = 0
+  for l in src.split("\n") {
+    const first = if l.length == 0 { " " } else { l.slice(0, 1) }
+    const inside = open > 0
+    for c in l.codePoints() {
+      if c == '{' || c == '(' || c == '[' { open += 1 }
+      if c == '}' || c == ')' || c == ']' { open -= 1 }
+    }
+    if out.length == 0 || !inside && first != " " && first != "}" && first != "|" && first != "&" { out.push(l) } else { out[out.length - 1] = out[out.length - 1] + "\n" + l }
+  }
+  return out
+}
+
+const EXTRA = [
+  "const zk = Map<string, i32>()\nzk[\"a\"] = 1\nfor k, v in zk { print(k)\n  print(v) }",
+  "const zd = Map<i32, string>()\nzd[4] = \"a\"\nzd.delete(4)\nprint(zd.length)",
+  "const zs = Set<i64>()\nzs.add(3)\nprint(zs.has(3))",
+  "function zt<T>(xs: T[]): T { return xs[0] }\nprint(zt([\"a\"]))\nprint(zt([2.5]))",
+  "type Zq = { zb: string, za: f64, zc: i64 }\nfunction zq(z: Zq): f64 { return z.za }\nprint(zq({ zb: \"q\", za: 2.5, zc: 3 }))",
+  "function zn(x: i64): i64 { if x > 3 { return x * 3 }\n  return zn(x + 1) }\nprint(zn(1))",
+  "print(\"zz a text\" + \"b\")",
+  "function zl(xs: i64[]): i64 { return xs[0] }\nprint(zl([4, 5]))",
+  "let zv = 3.5\nfunction zg(): f64 { zv = zv + 1\n  return zv }\nprint(zg())",
+  "function zm(s: string, n: i32): string { return if n == 0 { s } else { zm(s + \"!\", n - 1) } }\nprint(zm(\"a\", 3))",
+]
+
+// `src` with one thing changed, and what.
+function edited(src: string): { what: string, src: string } {
+  const ps = pieces(src)
+  const k = r.nextBelow(7)
+  const at = r.nextBelow(ps.length)
+  if k == 0 {
+    // Functions may stand in any order.
+    const fs = ps.filter((p) => startsWith(p, "function "))
+    fs.reverse()
+    const rest = ps.filter((p) => !startsWith(p, "function "))
+    return { what: "functions last, turned around", src: join(rest.concat(fs), "\n") }
+  }
+  if k <= 2 {
+    const x = EXTRA[r.nextBelow(EXTRA.length)]
+    return { what: "more at the start", src: x + "\n" + src }
+  }
+  if k == 3 { return { what: "more at the end", src: src + "\n" + EXTRA[r.nextBelow(EXTRA.length)] } }
+  if k == 4 {
+    const n = ps.slice(0, ps.length)
+    n[at] = ""
+    return { what: "piece \{at} gone", src: join(n, "\n") }
+  }
+  const swaps = [["1", "2"], [" + ", " - "], ["i32", "i64"], ["f64", "f32"], [" < ", " <= "], ["\"", "\"x"], ["i64", "i32"], ["i32", "i32 | null"], [" | null", ""], ["let ", "const "], ["0", "7"], ["return ", "return 1 + "]]
+  const s = swaps[r.nextBelow(swaps.length)]
+  const n = ps.slice(0, ps.length)
+  for _ in 0 until 8 {
+    const i = r.nextBelow(ps.length)
+    const parts = ps[i].split(s[0])
+    if parts.length < 2 { continue }
+    const cut = 1 + r.nextBelow(parts.length - 1)
+    n[i] = join(parts.slice(0, cut), s[0]) + s[1] + join(parts.slice(cut, parts.length), s[0])
+    return { what: "`\{s[0]}` to `\{s[1]}` in piece \{i}", src: join(n, "\n") }
+  }
+  return { what: "a comment", src: "// c\n\n" + src }
+}
+
+let programs = 0
+let pairs = 0
+let sameKey = 0
+let bad = 0
+let made = 0
+let needless = 0
+let differ = 0
+let functions = 0
+for f in files {
+  const src = readTextFile(f)
+  if argv.length > 3 { print("at \{f}") }
+  if !(src is string) || src.length > 30000 { continue }
+  forgetTexts()
+  const first = compileCore(sourcesOf([{ key: "m", src, uses: [] }]), null, true)
+  if P.diags.length > 0 || first.wrong.length > 0 { continue }
+  programs += 1
+  let before = first.run
+  let now = src
+  for _ in 0 until each {
+    const e = edited(now)
+    P.diags = []
+    const kept: {[string]: KeptUnit} = Map()
+    for k, u in before.kept.store.usKept { kept[k] = u }
+    const s = sourcesOf([{ key: "m", src: e.src, uses: [] }])
+    if P.diags.length > 0 { continue }
+    const x = compileCore(s, before, true)
+    before = x.run
+    if P.diags.length > 0 || x.wrong.length > 0 { continue }
+    const y = compileCore(s, null, false)
+    now = e.src
+    pairs += 1
+    made += x.run.kept.made
+    functions += x.run.kept.bodies.length
+    if x.bytes != y.bytes || x.wrong.length != y.wrong.length {
+      differ += 1
+      if differ < 6 { print("DIFFERS from a fresh build: \{f}, \{e.what}\n\{e.src}") }
+    }
+    for k, u in x.run.kept.store.usKept {
+      const had = kept[k]
+      if had != null && had !== u && had.kuBytes == u.kuBytes && had.kuHoles == u.kuHoles {
+        needless += 1
+        if argv.length > 3 { print("NEEDLESS \{k} after \{e.what}\n   \{had.kuKey}\n   \{u.kuKey}") }
+      }
+    }
+    x.run.kept = emptied(x.run.kept)
+    again(x.run)
+    for k, u in x.run.kept.store.usKept {
+      const had = kept[k]
+      if had == null || had.kuKey != u.kuKey { continue }
+      sameKey += 1
+      if had.kuBytes != u.kuBytes || had.kuHoles != u.kuHoles {
+        bad += 1
+        if bad < 6 { print("SAME KEY, OTHER CODE: \{k} in \{f}, \{e.what}\n\{e.src}") }
+      }
+    }
+  }
+}
+print("\{programs} programs, \{pairs} edits, \{functions} functions, \{made} made, of them \{needless} as they were; \{sameKey} pairs with one key, \{bad} with other code; \{differ} files differ")

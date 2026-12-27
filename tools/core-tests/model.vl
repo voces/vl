@@ -1,0 +1,599 @@
+// What a coretests program prints, by the rules of docs/spec. It runs the tree, never a compiler, and
+// answers null for a program these rules do not settle: a trap, an overflow, a ring of records, a
+// list or map grown while a loop walks it, or a test the spec leaves open.
+import { floor } from "std:math"
+import { NUL, Node, Ty, meets, node, recOf, same } from "./tree"
+
+type Cell = { v: V }
+type Env = { names: string[], cells: Cell[], up: Env | null }
+// `k` as in `Ty`. `n` holds numbers and booleans, `xs` elements, fields or map values, `ks` keys,
+// `fs` field names, `ty` the type a list, map, record or function was built at, `busy` the loops on
+// it, or 1 for a record literal built at a union.
+export type V = {
+  k: string,
+  n: f64,
+  s: string,
+  xs: V[],
+  ks: V[],
+  fs: string[],
+  ty: Ty,
+  fun: Node,
+  env: Env | null,
+  busy: i32,
+}
+
+const NOFUN = node("null", NUL, "", [])
+function val(k: string, n: f64, s: string): V {
+  return {
+    k,
+    n,
+    s,
+    xs: [],
+    ks: [],
+    fs: [],
+    ty: NUL,
+    fun: NOFUN,
+    env: null,
+    busy: 0,
+  }
+}
+const NULLV = val("0", 0.0, "")
+function coll(k: string, xs: V[], ks: V[], fs: string[], ty: Ty): V {
+  return { k, n: 0.0, s: "", xs, ks, fs, ty, fun: NOFUN, env: null, busy: 0 }
+}
+function funV(fun: Node, env: Env | null): V {
+  return {
+    k: "fn",
+    n: 0.0,
+    s: "",
+    xs: [],
+    ks: [],
+    fs: [],
+    ty: fun.ty,
+    fun,
+    env,
+    busy: 0,
+  }
+}
+
+let out: string[] = []
+let steps = 0
+let deep = 0
+let why = ""
+// How the last statement left: "" (it fell through), return, break, continue or stop.
+let leave = ""
+let ret: V = NULLV
+
+function stop(reason: string): V {
+  if leave != "stop" { why = reason }
+  leave = "stop"
+  return NULLV
+}
+export function reason(): string { return why }
+
+export function answer(prog: Node[]): string[] | null {
+  out = []
+  steps = 0
+  deep = 0
+  nest = 0
+  why = ""
+  leave = ""
+  run(prog, frame(null))
+  return if leave == "" { out } else { null }
+}
+
+function frame(up: Env | null): Env { return { names: [], cells: [], up } }
+function bind(e: Env, name: string, v: V) {
+  e.names.push(name)
+  e.cells.push({ v })
+}
+function cell(env: Env, name: string): Cell {
+  let e: Env | null = env
+  while e != null {
+    let i = e.names.length - 1
+    while i >= 0 {
+      if e.names[i] == name { return e.cells[i] }
+      i = i - 1
+    }
+    e = e.up
+  }
+  stop("no name " + name)
+  return { v: NULLV }
+}
+
+function text(v: V): string {
+  if v.k == "s" { return v.s }
+  if v.k == "b" { return if v.n == 1.0 { "true" } else { "false" } }
+  if v.k == "0" { return "null" }
+  if v.k == "i" || v.k == "f" || v.k == "w" || v.k == "g" {
+    const m = if v.n < 0.0 { 0.0 - v.n } else { v.n }
+    const whole = floor(m) as! i64
+    return (if v.n < 0.0 { "-" } else { "" })
+      + "\{whole}"
+      + (if (whole as f64) < m { ".5" } else { "" })
+  }
+  stop("print of " + v.k)
+  return ""
+}
+
+function eq(a: V, b: V): boolean {
+  if nest > 30 {
+    stop("ring")
+    return false
+  }
+  nest = nest + 1
+  const r = eqIn(a, b)
+  nest = nest - 1
+  return r
+}
+function eqIn(a: V, b: V): boolean {
+  if a.k != b.k { return false }
+  if a.k == "s" { return a.s == b.s }
+  if a.k == "l" || a.k == "r" {
+    if a.k == "r" && !same(a.ty, b.ty) { stop("== of two shapes") }
+    if a.xs.length != b.xs.length { return false }
+    for x, i in a.xs {
+      if !eq(x, b.xs[i]) { return false }
+    }
+    return true
+  }
+  if a.k == "m" || a.k == "e" || a.k == "fn" { stop("== on " + a.k) }
+  return a.n == b.n
+}
+
+// Whether value `v` fits `t` (N2.2, T3.4, T8.3).
+let nest = 0
+function fits(v: V, t: Ty): boolean {
+  if nest > 30 {
+    stop("ring")
+    return false
+  }
+  nest = nest + 1
+  const r = fitsIn(v, t)
+  nest = nest - 1
+  return r
+}
+function fitsIn(v: V, t: Ty): boolean {
+  if t.k == "u" {
+    for m in t.a {
+      if fits(v, m) { return true }
+    }
+    return false
+  }
+  if t.k == "lit" {
+    return if t.a[0].k == "s" { v.k == "s" && "\"" + v.s + "\"" == t.n } else { v.k == "i" && text(v) == t.n }
+  }
+  if v.k != t.k { return false }
+  if t.k == "r" {
+    const r = recOf(t)
+    for f, i in r.fs {
+      const at = field(v, f)
+      if at < 0 && v.busy > 0 && fits(NULLV, r.ts[i]) { stop("left-out field") }
+      if at < 0 || !fits(v.xs[at], r.ts[i]) { return false }
+    }
+    return true
+  }
+  if t.k == "e" { return same(v.ty.a[0], t.a[0]) }
+  if t.k == "l" {
+    if t.a[0].k == "y" || v.ty.a[0].k == "y" { return same(v.ty.a[0], t.a[0]) }
+    if v.xs.length == 0 { return meets(v.ty.a[0], t.a[0]) > 0 }
+    for x in v.xs {
+      if !fits(x, t.a[0]) { return false }
+    }
+    return true
+  }
+  if t.k == "m" {
+    if !same(v.ty.a[0], t.a[0]) || meets(v.ty.a[1], t.a[1]) == 0 {
+      return false
+    }
+    for x in v.xs {
+      if !fits(x, t.a[1]) { return false }
+    }
+    return true
+  }
+  if t.k == "fn" {
+    if same(v.ty, t) { return true }
+    if v.ty.a.length != t.a.length { return false }
+    for p, i in t.a {
+      const own = v.ty.a[i]
+      const r = if i == t.a.length - 1 { meets(own, p) } else { meets(p, own) }
+      if r < 2 { return false }
+    }
+    return true
+  }
+  return true
+}
+function field(v: V, f: string): i32 {
+  for g, i in v.fs {
+    if g == f { return i }
+  }
+  return -1
+}
+function find(m: V, k: V): i32 {
+  for x, i in m.ks {
+    if eq(x, k) { return i }
+  }
+  return -1
+}
+function int(n: f64): V {
+  return if n > 2147483647.0 || n < -2147483648.0 { stop("overflow") } else { val("i", n, "") }
+}
+function bool(b: boolean): V { return val("b", if b { 1.0 } else { 0.0 }, "") }
+
+function call(f: V, args: V[]): V {
+  if f.k != "fn" { return stop("call of " + f.k) }
+  if deep > 40 { return stop("deep recursion") }
+  deep = deep + 1
+  const e = frame(f.env)
+  for p, i in f.fun.ps { bind(e, p, args[i]) }
+  ret = NULLV
+  run(f.fun.b[0], e)
+  if leave == "return" { leave = "" }
+  deep = deep - 1
+  return ret
+}
+
+function binary(op: string, a: V, b: V): V {
+  if op == "==" { return bool(eq(a, b)) }
+  if op == "!=" { return bool(!eq(a, b)) }
+  if op == "===" { return bool(a === b) }
+  if a.k == "s" && op == "+" {
+    return if a.s.length > 1500 { stop("long string") } else { val("s", 0.0, a.s + b.s) }
+  }
+  if a.k == "s" { return bool(if op == "<" { a.s < b.s } else { a.s > b.s }) }
+  if op == "<" { return bool(a.n < b.n) }
+  if op == ">" { return bool(a.n > b.n) }
+  const n = if op == "+" { a.n + b.n } else if op == "-" { a.n - b.n } else { a.n * b.n }
+  if a.k == "w" { return if n > 4503599627370496.0 || n < -4503599627370496.0 { stop("large i64") } else { val("w", n, "") } }
+  if a.k == "g" { return if n > 1000000.0 || n < -1000000.0 { stop("large float") } else { val("g", n, "") } }
+  return if a.k == "i" { int(n) } else if n > 1000000000.0 || n < -1000000000.0 { stop("large float") } else { val("f", n, "") }
+}
+
+function get(xs: V, i: V): V {
+  const at = i.n as! i32
+  return if at < 0 || at >= xs.xs.length { stop("index") } else { xs.xs[at] }
+}
+
+function ev(n: Node, env: Env): V {
+  const v = evIn(n, env)
+  return if (n.ty.k == "f" || n.ty.k == "w" || n.ty.k == "g") && v.k == "i" { val(n.ty.k, v.n, "") } else { v }
+}
+function evIn(n: Node, env: Env): V {
+  steps = steps + 1
+  if steps > 30000 { return stop("too long") }
+  if leave == "stop" { return NULLV }
+  const k = n.k
+  if k == "id" { return cell(env, n.s).v }
+  if k == "lit" {
+    if n.ty.k == "b" { return bool(n.s == "true") }
+    if n.s[0] == '"' { return val("s", 0.0, n.s.slice(1, n.s.length - 1)) }
+    return val(if n.ty.k == "f" || n.ty.k == "w" || n.ty.k == "g" { n.ty.k } else { "i" }, number(n.s), "")
+  }
+  if k == "null" { return NULLV }
+  if k == "lam" { return funV(n, env) }
+  if k == "ife" {
+    const c = ev(n.a[0], env)
+    if leave != "" { return NULLV }
+    run(n.b[if c.n == 1.0 { 0 } else { 1 }], frame(env))
+    return ret
+  }
+  if k == "match" { return pick(n, env) }
+  if k == "or" {
+    const a = ev(n.a[0], env)
+    return if a.k == "0" { ev(n.a[1], env) } else { a }
+  }
+  if k == "bin" && (n.s == "&&" || n.s == "||") {
+    const a = ev(n.a[0], env)
+    return if (a.n == 1.0) == (n.s == "&&") { ev(n.a[1], env) } else { a }
+  }
+  if k == "fld" && n.ann {
+    const a = ev(n.a[0], env)
+    return if a.k == "0" { a } else { part(a, n.s) }
+  }
+  if k == "list" {
+    const xs: V[] = []
+    for x in n.a {
+      if x.k != "spread" {
+        xs.push(kept(ev(x, env), n.ty))
+        continue
+      }
+      for y in ev(x.a[0], env).xs { xs.push(kept(y, n.ty)) }
+    }
+    return coll("l", xs, [], [], n.ty)
+  }
+  const vs: V[] = []
+  for x in n.a { vs.push(ev(x, env)) }
+  if leave == "stop" { return NULLV }
+  if k == "bin" { return binary(n.s, vs[0], vs[1]) }
+  if k == "not" { return bool(vs[0].n == 0.0) }
+  if k == "newset" { return coll("e", [], [], [], n.ty) }
+  if k == "as" { return vs[0] }
+  if k == "map" { return coll("m", [], [], [], n.ty) }
+  if k == "rec" {
+    const r = coll("r", vs, [], n.ps, n.ty)
+    if n.ann { r.busy = 1 }
+    return r
+  }
+  if k == "fld" { return part(vs[0], n.s) }
+  if k == "len" {
+    return val(
+      "i",
+      (if vs[0].k == "s" { vs[0].s.length } else { vs[0].xs.length }) as f64,
+      "",
+    )
+  }
+  if k == "ix" { return get(vs[0], vs[1]) }
+  if k == "get" {
+    const i = find(vs[0], vs[1])
+    return if i < 0 { NULLV } else { vs[0].xs[i] }
+  }
+  if k == "is" { return bool(fits(vs[0], n.pt[0]) != n.ann) }
+  if k == "fmt" { return val("s", 0.0, text(vs[0])) }
+  if k == "meth" { return method(n, vs) }
+  return call(vs[0], vs.slice(1, vs.length))
+}
+function part(v: V, f: string): V {
+  const i = field(v, f)
+  return if i < 0 { stop("no field " + f) } else { v.xs[i] }
+}
+
+// The first arm whose type the scrutinee fits; a `v` pattern is `_`.
+function pick(n: Node, env: Env): V {
+  const v = ev(n.a[0], env)
+  if leave != "" { return NULLV }
+  ret = NULLV
+  for t, i in n.pt {
+    if t.k == "v" || fits(v, t) {
+      run(n.b[i], frame(env))
+      return ret
+    }
+  }
+  return stop("no arm")
+}
+
+// `v` as a list of type `t` stores it: the low bits, for a small integer (T1.3).
+function kept(v: V, t: Ty): V {
+  if t.k != "l" || t.a[0].k != "y" || v.k != "i" { return v }
+  const w = t.a[0].n
+  const n = v.n as! i32
+  const r = if w == "u8" { n & 255 } else if w == "u16" { n & 65535 } else if w == "i8" { n << 24 >> 24 } else { n << 16 >> 16 }
+  return val("i", r as f64, "")
+}
+function inSet(xs: V, v: V): i32 {
+  for x, i in xs.xs { if eq(x, v) { return i } }
+  return -1
+}
+
+function method(n: Node, vs: V[]): V {
+  const xs = vs[0]
+  const s = n.s
+  if xs.k == "e" {
+    const i = inSet(xs, vs[1])
+    if s == "has" { return bool(i >= 0) }
+    if xs.busy > 0 { return stop("changed in its loop") }
+    if s == "add" {
+      if i < 0 { xs.xs.push(vs[1]) }
+      return NULLV
+    }
+    if i >= 0 { xs.xs = [...xs.xs.slice(0, i), ...xs.xs.slice(i + 1, xs.xs.length)] }
+    return bool(i >= 0)
+  }
+  if s == "slice" {
+    const lo = clamp(vs[1].n as! i32, xs)
+    const hi = clamp(vs[2].n as! i32, xs)
+    return coll(
+      "l",
+      if hi > lo { xs.xs.slice(lo, hi) } else { [] },
+      [],
+      [],
+      n.ty,
+    )
+  }
+  if s == "concat" { return coll("l", [...xs.xs, ...vs[1].xs], [], [], n.ty) }
+  if s == "keys" || s == "values" {
+    return coll(
+      "l",
+      if s == "keys" { xs.ks.map((x) => x) } else { xs.xs.map((x) => x) },
+      [],
+      [],
+      n.ty,
+    )
+  }
+  if s == "has" { return bool(find(xs, vs[1]) >= 0) }
+  if s == "delete" {
+    const i = find(xs, vs[1])
+    if i < 0 { return bool(false) }
+    if xs.busy > 0 { return stop("changed in its loop") }
+    const ks: V[] = []
+    const ws: V[] = []
+    for x, j in xs.xs {
+      if j != i {
+        ks.push(xs.ks[j])
+        ws.push(x)
+      }
+    }
+    xs.ks = ks
+    xs.xs = ws
+    return bool(true)
+  }
+  if s == "pop" {
+    if xs.busy > 0 { return stop("changed in its loop") }
+    return xs.xs.pop() ?? NULLV
+  }
+  const got: V[] = []
+  if s == "sorted" {
+    for x in xs.xs {
+      got.push(x)
+      let j = got.length - 1
+      while j > 0 && call(vs[1], [x, got[j - 1]]).n == 1.0 {
+        got[j] = got[j - 1]
+        j = j - 1
+      }
+      got[j] = x
+    }
+    return coll("l", got, [], [], n.ty)
+  }
+  if s == "reduce" {
+    let acc = vs[2]
+    for x in xs.xs { acc = call(vs[1], [acc, x]) }
+    return acc
+  }
+  xs.busy = xs.busy + 1
+  for x in xs.xs {
+    const r = call(vs[1], [x])
+    if leave == "stop" { return NULLV }
+    if s == "map" { got.push(r) } else if r.n == 1.0 { got.push(x) }
+  }
+  xs.busy = xs.busy - 1
+  return coll("l", got, [], [], n.ty)
+}
+function clamp(i: i32, xs: V): i32 {
+  return if i > xs.xs.length { xs.xs.length } else { i }
+}
+
+// The literals coretests writes: digits, a sign and at most `.5`.
+function number(s: string): f64 {
+  let n = 0.0
+  let half = 0.0
+  for c in s {
+    if c == 46 { half = 0.5 }
+    else if c != 45 && half == 0.0 { n = n * 10.0 + ((c - 48) as f64) }
+  }
+  n = n + half
+  return if s[0] == 45 { 0.0 - n } else { n }
+}
+
+function run(b: Node[], env: Env) {
+  for s in b {
+    step(s, env)
+    if leave != "" { return }
+  }
+}
+// Runs a loop's body once, and answers whether the loop goes on.
+function turn(b: Node[], env: Env): boolean {
+  run(b, env)
+  if leave == "continue" { leave = "" }
+  if leave == "break" {
+    leave = ""
+    return false
+  }
+  return leave == ""
+}
+
+function store(place: Node, value: Node, env: Env) {
+  if place.k == "id" {
+    const v = ev(value, env)
+    cell(env, place.s).v = v
+    return
+  }
+  const h = ev(place.a[0], env)
+  if h.k == "0" && place.k == "fld" && place.a[0].k == "id" {
+    // A record under construction (S2.3).
+    const c = cell(env, place.a[0].s)
+    c.v = coll(
+      "r",
+      recOf(place.a[0].ty).fs.map((_f) => NULLV),
+      [],
+      recOf(place.a[0].ty).fs,
+      place.a[0].ty,
+    )
+    if field(c.v, place.s) < 0 {
+      stop("null record")
+      return
+    }
+    c.v.xs[field(c.v, place.s)] = ev(value, env)
+    return
+  }
+  const at = if place.k == "fld" { NULLV } else { ev(place.a[1], env) }
+  const v = ev(value, env)
+  if leave == "stop" { return }
+  if place.k == "fld" {
+    if field(h, place.s) < 0 {
+      stop("no field " + place.s)
+      return
+    }
+    h.xs[field(h, place.s)] = v
+  } else if place.k == "ix" {
+    get(h, at)
+    if leave != "stop" { h.xs[at.n as! i32] = kept(v, h.ty) }
+  } else {
+    const i = find(h, at)
+    if i >= 0 {
+      h.xs[i] = v
+    } else if h.busy > 0 {
+      stop("changed in its loop")
+    } else {
+      h.ks.push(at)
+      h.xs.push(v)
+    }
+  }
+}
+
+function step(n: Node, env: Env) {
+  const k = n.k
+  if k == "type" || k == "plant" || k == "cut" { return }
+  if k == "const" || k == "let" {
+    const v = if n.a.length == 0 { NULLV } else { ev(n.a[0], env) }
+    bind(env, n.s, v)
+  } else if k == "fn" {
+    bind(env, n.s, funV(n, env))
+  } else if k == "set" {
+    store(n.a[0], n.a[1], env)
+  } else if k == "push" {
+    const h = ev(n.a[0], env)
+    const v = ev(n.a[1], env)
+    if h.busy > 0 { stop("changed in its loop") }
+    h.xs.push(kept(v, h.ty))
+  } else if k == "do" {
+    ev(n.a[0], env)
+  } else if k == "match" {
+    pick(n, env)
+  } else if k == "val" {
+    ret = ev(n.a[0], env)
+  } else if k == "print" {
+    out.push(text(ev(n.a[0], env)))
+    if out.length > 150 { stop("too much output") }
+  } else if k == "ret" {
+    ret = if n.a.length == 0 { NULLV } else { ev(n.a[0], env) }
+    if leave == "" { leave = "return" }
+  } else if k == "break" || k == "continue" {
+    leave = k
+  } else if k == "if" {
+    const c = ev(n.a[0], env)
+    if leave != "" { return }
+    if c.n == 1.0 { run(n.b[0], frame(env)) }
+    else if n.b.length > 1 { run(n.b[1], frame(env)) }
+  } else if k == "range" {
+    const to = ev(n.a[1], env)
+    let i = ev(n.a[0], env).n
+    while i < to.n && leave == "" {
+      const e = frame(env)
+      bind(e, n.s, val("i", i, ""))
+      if !turn(n.b[0], e) { return }
+      i = i + 1.0
+    }
+  } else if k == "for" {
+    const h = ev(n.a[0], env)
+    if leave != "" { return }
+    h.busy = h.busy + 1
+    let i = 0
+    while i < h.xs.length {
+      const e = frame(env)
+      bind(e, n.ps[0], if h.k == "m" { h.ks[i] } else { h.xs[i] })
+      if n.ps.length > 1 {
+        bind(
+          e,
+          n.ps[1],
+          if h.k == "m" { h.xs[i] } else { val("i", i as f64, "") },
+        )
+      }
+      if !turn(n.b[0], e) { break }
+      i = i + 1
+    }
+    h.busy = h.busy - 1
+  } else if k == "while" {
+    while leave == "" && ev(n.a[0], env).n == 1.0 && turn(n.b[0], frame(env)) {}
+  } else {
+    stop("statement " + k)
+  }
+}

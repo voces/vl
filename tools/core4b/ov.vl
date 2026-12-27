@@ -1,0 +1,126 @@
+// Random programs of optional calls, of functions put into what a call made, of variables typed by a type parameter
+// that a function stands for, and of shared variables with no first value: `vl run ov.vl -- <dir> <seed> <count>`.
+import { programArgs, Utf8Error } from "std:args"
+import { parseI32 } from "std:fmt"
+import { writeTextFile } from "std:fs"
+let s = 1
+function rnd(n: i32): i32 {
+  s = (s * 1103 + 12345) % 1000003
+  if s < 0 { s = 0 - s }
+  return (s / 7) % n
+}
+function pick(xs: string[]): string { return xs[rnd(xs.length)] }
+let fresh = 0
+function name(p: string): string { fresh += 1; return "\{p}\{fresh}" }
+function func(): string {
+  return pick(["inc", "dbl", "(x: i32) => x - \{1 + rnd(5)}", "mk(\{rnd(6)})"])
+}
+function node(deep: i32): string {
+  if deep > 2 || rnd(4) == 0 { return "null" }
+  return "{ n: \{rnd(9)}, f: \{func()}, g: \{pick(["null", func()])}, fs: [\{func()}, \{func()}], m: \{pick(["m0", "m1"])}, next: \{node(deep + 1)}, t: \{pick(["null", "\"ab c\""])} }"
+}
+function chain(v: string): string {
+  let c = v
+  for _i in 0 until rnd(3) { c = "\{c}?.next" }
+  const end = pick([
+    "?.f(arg())", "?.n", "?.fs[\{rnd(2)}](arg())", "?.sum(arg())", "?.m.get(\"\{pick(["a", "b"])}\")", "?.fs.length",
+    "?.next?.sum(arg())", "?.fs.map((h) => h(2))[1]", "?.t?.length", "?.t?.slice(0, 1).padStart(3, \"-\")",
+    "?.t?.split(\" \").length", "?.m.length",
+  ])
+  return "\{c}\{end}"
+}
+function optional(l: string[], v: string) {
+  const c = chain(v)
+  const k = rnd(5)
+  if k == 0 { l.push("  print(\{c})") }
+  else if k == 1 { l.push("  print(\{c} == null)") }
+  else if k == 2 { l.push("  \{v}?.show()") }
+  else if k == 3 { l.push("  if \{v} != null && \{v}.g != null { print(\{v}.g(\{rnd(9)})) }") }
+  else { const x = name("x"); l.push("  const \{x} = \{c}"); l.push("  print(\{x})") }
+}
+const FUNCS = ["un1", "un2", "un3", "(q) => q * 5"]
+function made(l: string[], recs: string[], lists: string[]) {
+  const k = rnd(8)
+  if k == 0 || recs.length == 0 {
+    const r = name("r")
+    l.push("  const \{r} = \{pick(["rec1()", "rec2(k)", "deep().q"])}")
+    recs.push(r)
+  } else if k == 1 || lists.length == 0 {
+    const r = name("l")
+    l.push("  const \{r} = \{pick(["list1()", "list2(k)"])}")
+    lists.push(r)
+  } else if k == 2 { l.push("  \{pick(recs)}.f = \{pick(FUNCS)}") }
+  else if k == 3 { l.push("  \{pick(lists)}.push(\{pick(FUNCS)})") }
+  else if k == 4 { l.push("  \{pick(lists)}[0] = \{pick(recs)}.f") }
+  else if k == 5 { l.push("  print(\{pick(recs)}.f(\{1 + rnd(9)}))") }
+  else if k == 6 { l.push("  for h in \{pick(lists)} { print(h(\{1 + rnd(9)})) }") }
+  else { l.push("  \{pick(recs)}.f = \{pick(lists)}[0]") }
+}
+const GEN = ["same", "twice", "third"]
+function typed(l: string[]) { l.push("  \{pick(["mid", "midc", "go", "swap"])}(\{pick(GEN)}, \{pick(GEN)}\{if rnd(2) == 0 { "" } else { "" }})") }
+function late(l: string[]) {
+  const v = name("v")
+  const g = name("g")
+  const t = rnd(6)
+  const type_ = ["{ x: i32 }", "string", "i32[]", "{ a: i32 } | { b: string }", "string | null", "(i32) => i32"][t]
+  const vals = [["{ x: k }", "{ x: 4 }"], ["\"s\"", "\"t\\{k}\""], ["[k]", "[1, 2]"], ["{ a: k }", "{ b: \"w\" }"], ["null", "\"z\""], ["inc", "mk(k)"]][t]
+  const read = ["\{v}.x", v, "\{v}.length", "if \{v} is { a: i32 } { \{v}.a } else { -1 }", "\{v} ?? \"none\"", "\{v}(3)"][t]
+  l.push("  let \{v}: \{type_}")
+  l.push("  const \{g} = () => \{read}")
+  l.push("  \{v} = \{pick(vals)}")
+  l.push("  print(\{g}())")
+  if rnd(2) == 0 { const w = name("w"); l.push("  const \{w} = () => { \{v} = \{pick(vals)} }"); l.push("  \{w}()") } else { l.push("  if k > \{rnd(3)} { \{v} = \{pick(vals)} }") }
+  l.push("  print(\{g}())")
+}
+const HEAD = [
+  "type N = { n: i32, f: (i32) => i32, g: ((i32) => i32) | null, fs: ((i32) => i32)[], m: Map<string, i32>, next: N | null, t: string | null }",
+  "let calls = 0",
+  "function arg(): i32 { calls += 1; print(\"arg \\{calls}\"); return calls }",
+  "function inc(x: i32): i32 { return x + 1 }",
+  "function dbl(x: i32): i32 { return x * 2 }",
+  "function mk(k: i32) { return (x: i32): i32 => x * 10 + k }",
+  "function sum(self: N, k: i32): i32 { return self.n + k }",
+  "function show(self: N) { print(\"n \\{self.n}\") }",
+  "const m0: Map<string, i32> = Map()",
+  "const m1: Map<string, i32> = Map()",
+  "m1[\"a\"] = 5",
+  "function un1(a) { return a + 1 }",
+  "function un2(a) { return a / 2.0 }",
+  "function un3(a) { return a * 3 }",
+  "function rec1() { return { f: un1 } }",
+  "function rec2(k: i32) { const o = { f: un3, k }; return o }",
+  "function deep() { return { q: { f: un1 } } }",
+  "function list1() { return [un1] }",
+  "function list2(k: i32) { const xs = [un3]; if k > 0 { xs.push(un1) }; return xs }",
+  "function same<T>(k: T): T { return k }",
+  "function twice<U>(k: U): U { print(\"t\"); return k }",
+  "function third<W>(k: W): W { print(\"w\"); return k }",
+  "function mid<F, G>(a: F, a1: G) { let b: F = a1; print(b(3)); b = a; print(b(\"y\")); print(a(1.5)) }",
+  "function midc<F, G>(a: F, a1: G) { const b: F = a1; print(a(\"x\")); print(b(3)); print(b(\"y\")) }",
+  "function go<F>(a: F, b: F) { print(a(1)); print(b(\"z\")); const c = if calls > 3 { a } else { b }; print(c(7)) }",
+  "function swap<F>(a: F, b: F) { let c = a; c = b; print(c(2)); print(a(\"q\")) }",
+]
+function program(): string {
+  fresh = 0
+  const l = HEAD.slice(0, HEAD.length)
+  l.push("function run(k: i32, a: N | null, b: N | null) {")
+  const recs: string[] = []
+  const lists: string[] = []
+  for _i in 0 until 7 + rnd(8) {
+    const k = rnd(9)
+    if k < 3 { optional(l, pick(["a", "b"])) } else if k < 7 { made(l, recs, lists) } else if k == 7 { typed(l) } else { late(l) }
+  }
+  l.push("}")
+  l.push("run(0, \{node(0)}, \{node(0)})")
+  l.push("run(2, \{node(0)}, null)")
+  return l.join("\n") + "\n"
+}
+const args = programArgs()
+if args is Utf8Error { print("bad") } else {
+  const from = parseI32(args[1]) ?? 1
+  for k in 0 until (parseI32(args[2]) ?? 1) {
+    s = (from + k) * 7919 % 1000003
+    for _i in 0 until 5 { rnd(2) }
+    writeTextFile("\{args[0]}/o\{from + k}.vl", program())
+  }
+}

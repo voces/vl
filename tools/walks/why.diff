@@ -1,0 +1,377 @@
+diff --git a/compiler/core/growth.vl b/compiler/core/growth.vl
+index 45a843c7b5..b919242449 100644
+--- a/compiler/core/growth.vl
++++ b/compiler/core/growth.vl
+@@ -35,10 +35,12 @@ export function grows(
+       last = had
+       if isWider(run.ts, now, had) {
+         steps += 1
+-        run.grew = true
+         now = had
+       }
+-      if steps == STEPS || met == DEEP { return true }
++      if steps == STEPS || met == DEEP {
++        run.grew = true
++        return true
++      }
+     }
+     const by = at.asker
+     if by == null { return false }
+@@ -81,32 +83,39 @@ function fitsIn(ts: Types, part: i32, t: i32): boolean {
+   return fits
+ }
+ 
+-// Notes in `run` whether one of its instances from the `count`th on reaches another of its function at
+-// types of which one holds its own, by whatever calls.
++// Notes in `run` whether one of its instances from the `count`th on comes to others of its function at wider
++// and wider types, as many times as `grows` counts, by whatever calls. A build that took part of its
++// instances can't tell in which order a walk of everything comes to them.
+ export function noteGrowing(run: Run, count: i32) {
+   const all = run.all
+   if run.grew || all.list.length == count { return }
+   for k in count until all.list.length {
+     const i = all.list[k]
+     const twins = all.twins[i.decl]
+-    if twins == null || twins.all.length < 2 { continue }
+-    const more = twins.all.filter(
+-      (o) => holdsOne(run.ts, typesOf(o), typesOf(i)),
+-    )
+-    if more.length > 0 && reaches(all, i, more) {
++    if twins == null || twins.all.length <= STEPS { continue }
++    if isBelow(run, twins.all, i, STEPS) && climbs(run, twins.all, i, STEPS) {
++      run.walked["WHY GREW " + i.key] = true
+       run.grew = true
+       return
+     }
+   }
+ }
+ 
+-function holdsOne(ts: Types, now: i32[], had: i32[]): boolean {
+-  for t, k in now {
+-    if k < had.length && !same(ts, t, had[k]) && fitsIn(ts, had[k], t) {
+-      return true
+-    }
+-  }
+-  return false
++// Whether there are `steps` of `all` at types wider than those of `from`, each wider than the one before.
++function isBelow(
++  run: Run,
++  all: Instance[],
++  from: Instance,
++  steps: i32,
++): boolean {
++  return steps == 0
++    || widerOf(run, all, from).some((o) => isBelow(run, all, o, steps - 1))
++}
++
++function widerOf(run: Run, all: Instance[], than: Instance): Instance[] {
++  return all.filter(
++    (o) => o.decl == than.decl && isWider(run.ts, typesOf(o), typesOf(than)),
++  )
+ }
+ 
+ // Whether what `from` asks, and what that asks, comes to one of `to`.
+@@ -169,10 +178,7 @@ function climbs(
+   steps: i32,
+ ): boolean {
+   if steps == 0 { return true }
+-  const wider = all.filter(
+-    (o) => o.decl == from.decl && isWider(run.ts, typesOf(o), typesOf(from)),
+-  )
+-  return wider.some(
++  return widerOf(run, all, from).some(
+     (o) => reaches(run.all, from, [o]) && climbs(run, all, o, steps - 1),
+   )
+ }
+diff --git a/compiler/core/module.vl b/compiler/core/module.vl
+index 8212047336..0d4ef341d4 100644
+--- a/compiler/core/module.vl
++++ b/compiler/core/module.vl
+@@ -162,13 +162,19 @@ export function newRun(
+     standing: Map(),
+     walked: Map(),
+     askers: Map(),
++    why: "",
+     means: Map(),
+   }
+   run.walk = (i) => {
+     // Once, before its first round: a later round goes on from what the first one learned.
+     if !i.tried {
+       i.tried = true
++      run.why = ""
+       if reuse(run, i) { return }
++      if run.open != "" && !run.walked.has(i.home.key) {
++        const bb = run.before
++        run.walked[run.open + " WHY new " + i.key + (if bb == null { "" } else if (bb.modules[i.home.key] ?? null) == null { " no module" } else { " module had" }) + ": " + run.why] = true
++      }
+     }
+     // One that is new is the work of the module that asked for it.
+     if run.open != "" && !run.walked.has(i.home.key) {
+diff --git a/compiler/core/program.vl b/compiler/core/program.vl
+index 0ce9a07069..fddb3be347 100644
+--- a/compiler/core/program.vl
++++ b/compiler/core/program.vl
+@@ -204,7 +204,9 @@ export function compileCore(
+   if run.before != null { run.before.whole = asks }
+   const done = walkProgram(run, sources)
+   if tookWrongly(run) {
+-    return compileCore(sources, null, keep, emit, optimized, asks)
++    const b = compileCore(sources, null, keep, emit, optimized, asks)
++    b.run.walked[if run.grew { "WHY restart grew" } else { "WHY restart lost" }] = true
++    return b
+   }
+   const saved = nothingSaved()
+   if keep {
+diff --git a/compiler/core/record.vl b/compiler/core/record.vl
+index 3ac0b2dadb..50594a061d 100644
+--- a/compiler/core/record.vl
++++ b/compiler/core/record.vl
+@@ -471,8 +471,10 @@ export type Facts = {
+   numbers: boolean,
+   // Its variables that something reads while they may still change (`Module.held`), or null.
+   held: string[] | null,
+-  // Whether two members of a union that it writes may be one type (`sameMembers`).
++  // Whether two members of a union that it writes may be one type (`sameMembers`), and whether of one written
++  // in the body of a function.
+   twins: boolean,
++  twinsWithin: boolean,
+   // What the linter found where the types answered `sites`, or null.
+   lint: { sites: string, rows: LintRow[] } | null,
+   // Whether each of its functions with no written result has a body that gives nothing, by the function's
+@@ -491,6 +493,7 @@ export function newFacts(text: string): Facts {
+     numbers: false,
+     held: null,
+     twins: true,
++    twinsWithin: true,
+     lint: null,
+     nothing: Map(),
+     outline: null,
+diff --git a/compiler/core/reuse.vl b/compiler/core/reuse.vl
+index bc6a95ff11..ba4257ad2c 100644
+--- a/compiler/core/reuse.vl
++++ b/compiler/core/reuse.vl
+@@ -72,7 +72,11 @@ export function reuseModule(
+   count: i32,
+ ): Instance[] | null {
+   const had = before(run, m)
+-  if had == null || had.start == null { return null }
++  if had == null || had.start == null {
++    const bb = run.before
++    if bb != null { run.walked[m.key + " WHY no record " + (if bb.saved.modules[m.key] == null { "none" } else { "unreadable" }) + run.why] = true }
++    return null
++  }
+   const all = [had.start].concat(had.cells).concat(had.made).concat(had.guests)
+   const taken = take(run, had, m, all, start, true)
+   // An answer walks `m` itself at types that may not stand.
+@@ -85,6 +89,7 @@ export function reuseModule(
+   const news = run.all.list.slice(count, run.all.list.length)
+   noteGrowing(run, count)
+   forget(run.all, count)
++  if !taken { run.walked[m.key + " WHY not taken: " + run.why] = true }
+   if !taken { return null }
+   for i in news {
+     if i.home.key != m.key || kept.has(i.key) { addInstance(run.all, i) }
+@@ -261,22 +266,23 @@ export function savedWalks(run: Run): Map<string, u8[]> {
+     const made: Map<string, boolean> = Map()
+     for i in m.made.slice(0, m.own) { made[i.key] = true }
+     // Another module asks how a function that this walk made comes to be.
+-    if run.sought.has(m.key) { continue }
++    if run.sought.has(m.key) {
++      run.walked[m.key + " WHY sought"] = true
++      continue
++    }
+     const group = groupOf(run, m, back)
+     const has = of[m.key]
+     const own = if has == null { [] } else { has.all }
++    const others = own.filter(
++      (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
++    )
+     for i in own { keep(i.asks, m, group) }
++    // These are taken one by one, when the group may stand already.
++    for i in others { keep(i.asks, m, Map()) }
+     for _k, i in group { keep(i.asks, m, group) }
+     keep(m.thrown, m, group)
+-    const bytes = savedModule(
+-      run,
+-      m,
+-      group,
+-      own.filter(
+-        (i) => i.at == SETTLED && i.decl >= 0 && !made.has(i.key) && !isCellOf(m, i),
+-      ),
+-    )
+-    if bytes != null { out[m.key] = bytes }
++    const bytes = savedModule(run, m, group, others)
++    if bytes != null { out[m.key] = bytes } else { run.walked[m.key + " WHY unsaved: " + run.why] = true }
+   }
+   return out
+ }
+@@ -311,7 +317,10 @@ function stillSays(t: Taking, o: Instance): boolean {
+       }
+     }
+     // The instance around a function inside another is walked again, and that one with it.
+-    if at != null && at.name.includes("/") { return false }
++    if at != null && at.name.includes("/") {
++      run.why = "inner " + at.name
++      return false
++    }
+     if q.about == "right" || q.about == "code" { continue }
+     if at == null && q.module == t.m.key && isSettledByText(run, t.m, q.name) {
+       continue
+@@ -334,7 +343,10 @@ function stillSays(t: Taking, o: Instance): boolean {
+       }
+       if now != null && now.at != SETTLED { return false }
+     }
+-    if answerNow(run, q) != q.says || !isOver(run, q) { return false }
++    if answerNow(run, q) != q.says || !isOver(run, q) {
++      run.why = o.key + " asked " + q.module + "#" + q.name + " had " + q.says + " NOW " + answerNow(run, q)
++      return false
++    }
+   }
+   return true
+ }
+@@ -369,6 +381,7 @@ function stillCame(run: Run, had: Module, m: Module): boolean {
+     const at = q.whom
+     if same && q.about != "code" && (at == null || at.home != m.key) {
+       same = answerNow(run, q) == q.says
++      if !same { run.why = "thrown " + q.about + " " + q.name + " had " + q.says + " NOW " + answerNow(run, q) }
+     }
+   }
+   noteGrowing(run, count)
+@@ -416,6 +429,7 @@ function take(
+     // A module below, or another above it, has made this one already.
+     if whole && o.home.key != m.key && i.at != NEW {
+       if i.at != SETTLED || !isStanding(o.name) || !givesAlike(run.ts, i, o) {
++        run.why = "placed " + o.key
+         return false
+       }
+       continue
+@@ -435,6 +449,7 @@ function take(
+         && q.whom != null
+         && (q.whom.home == m.key || t.inside.has(q.whom.key))
+       if q.about == "right" && !own && answerNow(run, q) != q.says {
++        run.why = "right " + q.name
+         same = false
+       }
+     }
+diff --git a/compiler/core/same_members.vl b/compiler/core/same_members.vl
+index 3ca2d50ad7..8c755378cf 100644
+--- a/compiler/core/same_members.vl
++++ b/compiler/core/same_members.vl
+@@ -25,15 +25,24 @@ import { annTsOf, callTyArgsOf, nodeAt, nodeChildren, udTsRootAt } from "./tree"
+ 
+ const PLAIN = ["i32", "i64", "f32", "f64", "boolean", "string", "null", "void"]
+ 
+-type Look = { ts: Types, facts: Facts, out: Finding[] }
++// `bodies` is whether to look into those of functions, and `within` whether this is one.
++type Look = {
++  ts: Types,
++  facts: Facts,
++  out: Finding[],
++  bodies: boolean,
++  within: boolean,
++}
+ type Kept = { name: string, shape: i32 }
+ 
+ // What to find in the types written in module `m`, whose names `scope` has. Notes whether there is a union
+-// for it to be in.
++// for it to be in, so that the next build reads no body for nothing.
+ export function sameMembers(ts: Types, m: Module, scope: Scope): Said[] {
+   const out: Finding[] = []
+-  m.facts.twins = false
+-  m.facts.bytes = null
++  const f = m.facts
++  const had = [f.twins, f.twinsWithin]
++  f.twins = false
++  f.twinsWithin = false
+   // What is wrong is reported where a type is read for its place.
+   const s: Scope = {
+     names: scope.names,
+@@ -41,8 +50,9 @@ export function sameMembers(ts: Types, m: Module, scope: Scope): Said[] {
+     problems: [],
+     reading: scope.reading,
+   }
+-  const l: Look = { ts, facts: m.facts, out }
++  const l: Look = { ts, facts: f, out, bodies: had[1], within: false }
+   under(l, m.root, s)
++  if f.twins != had[0] || f.twinsWithin != had[1] { f.bytes = null }
+   return out.map((what): Said => ({ node: what.of, what, holds: true }))
+ }
+ 
+@@ -67,7 +77,12 @@ function under(l: Look, at: i32, scope: Scope) {
+     among(l, trees, scope, at)
+     for t in trees { look(l, t, scope, at) }
+   }
+-  for k in nodeChildren(at) { under(l, k, scope) }
++  for k in nodeChildren(at) {
++    const outside = !l.within
++    if n is FuncDecl && k == n.fnBody { l.within = true }
++    if !l.within || l.bodies { under(l, k, scope) }
++    if outside { l.within = false }
++  }
+   for p in own { scope.vars.delete(p) }
+ }
+ 
+@@ -82,6 +97,7 @@ function look(l: Look, tree: i32, scope: Scope, at: i32) {
+ function among(l: Look, trees: i32[], scope: Scope, at: i32) {
+   if trees.filter(isNamed).length < 2 { return }
+   l.facts.twins = true
++  if l.within { l.facts.twinsWithin = true }
+   const kept: Kept[] = []
+   const twins: { shape: i32, says: string }[] = []
+   for k in trees {
+diff --git a/compiler/core/saved.vl b/compiler/core/saved.vl
+index 36e4f4eb8f..9c34f5d58e 100644
+--- a/compiler/core/saved.vl
++++ b/compiler/core/saved.vl
+@@ -845,6 +845,7 @@ export function savedModule(
+   putCount(o.b, m.asked.length)
+   for a in m.asked { putText(o, a.key) }
+   const rest = closed(o)
++  run.why = o.why
+   if o.why != "" { return null }
+   const out: u8[] = []
+   putBytes(out, encodeUtf8(m.face))
+@@ -882,7 +883,10 @@ export function readModule(
+   if getBool(r) && whole { return null }
+   for _k in 0 until getCount(r) {
+     const key = getText(r)
+-    if getText(r) != markOf(run.modules[key]) { return null }
++    if getText(r) != markOf(run.modules[key]) {
++      run.why = " mark of " + key
++      return null
++    }
+     home.below[key] = true
+   }
+   const one = () => getInstance(r, run, m, home)
+diff --git a/compiler/core/texts.vl b/compiler/core/texts.vl
+index 8f8b2c2fc4..25322dd66c 100644
+--- a/compiler/core/texts.vl
++++ b/compiler/core/texts.vl
+@@ -47,6 +47,7 @@ export function factsBytes(f: Facts): u8[] {
+   putCount(b, held.length)
+   for name in held { put(name) }
+   putBool(b, f.twins)
++  putBool(b, f.twinsWithin)
+   putBool(b, f.lint != null)
+   if f.lint != null {
+     put(f.lint.sites)
+@@ -104,6 +105,7 @@ export function factsOf(b: u8[]): Facts {
+   for _k in 0 until getCount(r) { held.push(get()) }
+   if holds { f.held = held }
+   f.twins = getBool(r)
++  f.twinsWithin = getBool(r)
+   if getBool(r) {
+     const sites = get()
+     const rows: LintRow[] = []
+diff --git a/compiler/core/values.vl b/compiler/core/values.vl
+index 18a39ece06..abd229b071 100644
+--- a/compiler/core/values.vl
++++ b/compiler/core/values.vl
+@@ -486,6 +486,7 @@ export type Run = {
+   // By module, the walk that asks it what a build before asked; and by question, what a name of a module is, as
+   // text (reuse.vl).
+   askers: Map<string, Walk>,
++  why: string,
+   means: Map<string, string>,
+ }
+ 
