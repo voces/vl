@@ -2,6 +2,7 @@
 // names are unknown, bound twice or read too early. It runs on the syntax tree, before any type is
 // known, so it answers for code that nothing calls too.
 
+import { mapIndexed } from "std:array"
 import {
   AsExpr,
   Block,
@@ -20,6 +21,7 @@ import {
   P,
   Param,
   Program,
+  SHAPE_FIELD,
   SHAPE_INFER,
   SHAPE_REC,
   SHAPE_WALK,
@@ -40,6 +42,7 @@ import {
   declGpBaseOf,
   declGpParamsOf,
   dgLostName,
+  externGlobalLinkOfNode,
   recDupList,
   shapeKindAt,
   shapeNodeAt,
@@ -55,11 +58,13 @@ import { Names } from "./annotations"
 import { formFaults } from "./kind_forms"
 import { IDENT_BUILTIN } from "../symbols"
 import {
+  DISCARD,
   annTsWrittenOf,
   bindInto,
   callTyArgsOf,
   declNameTokOf,
   fnTpBoundOf,
+  isDiscard,
   nodeAt,
   nodeChildren,
   nodeStartTok,
@@ -109,8 +114,6 @@ export const AMBIENT_TYPES = [
   "i32", "i64", "f32", "f64", "boolean", "string", "void", "null", "never",
   "u8", "i8", "u16", "i16", "v128", "Map", "Set", "record", "function",
 ]
-// What stands for a name where a variable or a parameter needs none (S2.7).
-export const DISCARD = "_"
 const NUMBERS = ["i32", "i64", "f32", "f64"]
 
 type Look = {
@@ -149,6 +152,15 @@ export function namesOf(
   for r in 0 until shapeRowN() {
     if shapeKindAt(r) == SHAPE_INFER && within(shapeNodeAt(r), from, root) {
       infers = true
+      if shapeTyAt(r) == DISCARD {
+        all.faults.push(
+          {
+            at: shapeNodeAt(r),
+            tok: -1,
+            asked: { q: "discard", name: "a type", does: "names" },
+          },
+        )
+      }
     }
   }
   const l: Look = { uses, early, all, vars: [], fields: [], infers }
@@ -230,12 +242,6 @@ function typeName(n: Node, ix: i32): string {
   return if base == "" { name } else { base }
 }
 
-// Whether `n` is a variable or a parameter that has `_` for a name, and so none.
-export function isDiscard(n: Node): boolean {
-  return n is LetDecl && n.letName == DISCARD
-    || n is Param && n.parName == DISCARD
-}
-
 // The name of a `let` or a function as its uses spell it: `f` for one spelled `f@T`.
 function valueName(n: Node): string {
   if n is LetDecl { return n.letName }
@@ -253,16 +259,6 @@ function reserved(l: Look, s: i32) {
   const n = nodeAt(s)
   const name = valueName(n) + typeName(n, s)
   if isReserved(name) { tell(l, s, { q: "reserved", name }) }
-  if n is ImportDecl {
-    for local, i in n.impLocals {
-      if local != DISCARD { continue }
-      const tok = n.impNameToks[i]
-        + (if n.impNames[i] == local { 0 } else { 2 })
-      l.all.faults.push(
-        { at: s, tok, asked: { q: "discard", name: "an import", does: "names" } },
-      )
-    }
-  }
   if n is ImportDecl && n.impPath != "vl:intrinsics" {
     for local, i in n.impLocals {
       if !isReserved(local) { continue }
@@ -379,11 +375,63 @@ function meet(a: string[], b: string[]): boolean {
   return a.some((k) => k == "" || b.includes(k)) || b.includes("")
 }
 
+// A name that node `ix` gives to something other than a variable or a parameter: what it names, and its
+// token or -1.
+type Named = { name: string, what: string, tok: i32 }
+
+// All of those. `_` can be none of them (S2.7).
+function namedBy(n: Node, ix: i32): Named[] {
+  const own = (name: string, what: string): Named => ({ name, what, tok: declNameTokOf(ix) })
+  return match n {
+    FuncDecl => [
+      own(valueName(n), "a function"),
+      ...n.fnTyParams.map((p) => own(p, "a type parameter")),
+    ]
+    TypeDecl | UnionDecl => [
+      own(typeName(n, ix), "a type"),
+      ...declGpParamsOf(ix).map((p) => own(p, "a type parameter")),
+    ]
+    LetDecl => if externGlobalLinkOfNode(ix) >= 0 { [own(n.letName, "an `extern`")] } else if isExported(ix) { [own(n.letName, "an export")] } else { [] }
+    ImportDecl => n.impLocals.mapIndexed(
+      (name, i): Named => ({
+        name,
+        what: "an import",
+        // An alias stands two tokens after the name, past `as`.
+        tok: n.impNameToks[i] + (if n.impNames[i] == name { 0 } else { 2 }),
+      }),
+    )
+    Call => n.callArgNames.mapIndexed(
+      (name, i): Named => ({ name, what: "an argument", tok: nodeStartTok(n.callArgs[i]) - 2 }),
+    )
+    ShapeForm => [{ name: n.shTy, what: "a type", tok: -1 }]
+    _ => []
+  }
+}
+
+// Whether variable `ix` has an `export` of its own. One that a pattern gives a name is exported by that name.
+function isExported(ix: i32): boolean {
+  const at = declNameTokOf(ix) - 2
+  return at >= 0
+    && (tokText(at) == "export"
+    || at > 0 && tokText(at) == "readonly" && tokText(at - 1) == "export")
+}
+
 // ── uses ────────────────────────────────────────────────────────────────────
 
 function look(l: Look, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return }
   const n = nodeAt(ix)
+  for x in namedBy(n, ix) {
+    if x.name == DISCARD {
+      l.all.faults.push(
+        {
+          at: ix,
+          tok: x.tok,
+          asked: { q: "discard", name: x.what, does: "names" },
+        },
+      )
+    }
+  }
   if n is Ident {
     use(l, n.identName, ix)
     // A function named at types, `f<T>` with no call.
@@ -403,6 +451,7 @@ function look(l: Look, ix: i32) {
     return
   }
   if n is ShapeForm {
+    if n.shKind == SHAPE_FIELD { use(l, n.shName, ix) }
     inWalk(l, n)
     return
   }
@@ -412,15 +461,6 @@ function look(l: Look, ix: i32) {
   }
   if n is Call {
     for t in callTyArgsOf(ix) { look(l, t) }
-    for label, i in n.callArgNames {
-      if label == DISCARD {
-        tell(
-          l,
-          n.callArgs[i],
-          { q: "discard", name: "an argument", does: "names" },
-        )
-      }
-    }
     // A type has parts to read, and no methods.
     const f = if n.callFn < 0 { null } else { nodeAt(n.callFn) }
     const on = if f is Member { nodeAt(f.memObj) } else { null }
@@ -449,10 +489,12 @@ function namesType(l: Look, n: Node, k: i32): boolean {
 function inWalk(l: Look, n: ShapeForm) {
   const outer = l.vars
   if n.shKind == SHAPE_WALK || n.shKind == SHAPE_REC {
-    l.vars = outer.concat([n.shName, n.shTy])
-    l.fields.push(n.shName)
+    const field = if n.shName == DISCARD { [] } else { [n.shName] }
+    const fields = l.fields
+    l.vars = outer.concat(field).concat([n.shTy])
+    l.fields = fields.concat(field)
     look(l, n.shB)
-    l.fields.pop()
+    l.fields = fields
   } else {
     look(l, n.shA)
     look(l, n.shB)
@@ -502,12 +544,8 @@ function use(l: Look, name: string, ix: i32) {
 }
 
 function inFunction(l: Look, n: FuncDecl, ix: i32) {
-  if n.fnName == DISCARD {
-    tell(l, ix, { q: "discard", name: "a function", does: "names" })
-  }
   const outer = l.vars
   l.vars = outer.concat(n.fnTyParams)
-  typeParams(l, n.fnTyParams, ix)
   if l.infers { inferred(l, ix) }
   for _t, k in n.fnTyParams { look(l, fnTpBoundOf(ix, k)) }
   for p in n.fnParams { look(l, p) }
@@ -520,13 +558,6 @@ function inFunction(l: Look, n: FuncDecl, ix: i32) {
     look(l, n.fnBody)
   }
   l.vars = outer
-}
-
-// Refuses `_` among the type parameters of declaration `ix`.
-function typeParams(l: Look, names: string[], ix: i32) {
-  if names.includes(DISCARD) {
-    tell(l, ix, { q: "discard", name: "a type parameter", does: "names" })
-  }
 }
 
 // The names that an `infer` below `ix` binds hold in the whole function.
@@ -545,12 +576,8 @@ function inferred(l: Look, ix: i32) {
 }
 
 function inType(l: Look, n: Node, ix: i32) {
-  if typeName(n, ix) == DISCARD {
-    tell(l, ix, { q: "discard", name: "a type", does: "names" })
-  }
   const outer = l.vars
   l.vars = outer.concat(declGpParamsOf(ix))
-  typeParams(l, declGpParamsOf(ix), ix)
   if n is UnionDecl {
     for _v, k in n.udVariants { written(l, udTsRootAt(ix, k), ix) }
   }

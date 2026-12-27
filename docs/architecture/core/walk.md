@@ -34,8 +34,9 @@ refusals in the same order.
 **Names.** What is wrong with a name needs no type, so it is found on each module's syntax tree
 (`compiler/core/names.vl:namesOf`): a value or a type that nothing declares, a name that its scope
 binds twice, a read above the declaration in its own block, and a name that belongs to the compiler.
-`_` is no name (S2.7): it is in no table of names, neither here nor in the walk (`module.vl:declareTop`,
-`stmts.vl:bind`), so nothing finds it, two of them never meet, and any read or write of it is told.
+`_` is no name (S2.7): neither the names of a module (`module.vl:declareTop`) nor those of a walk (`values.vl:bringIn`)
+hold it, so two never meet and none is found. Any read or write of it is told, and so is any `_` in `names.vl:namedBy`,
+which lists what a node names other than a variable or a parameter.
 Code that nothing calls is covered, and each mistake is told once however often its function is
 walked. `namesOf` is the only one that reports these. The walk gives a wrong name no type and goes
 on, and `compiler/core/program.vl` drops what the walk says at the same place, along with what is

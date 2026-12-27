@@ -367,9 +367,12 @@ const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is
 block.
 
 ```vl
-const xs = [1, 2, 3]
-const _ = xs.pop()
-print(xs.length) // prints 2
+function fib(n: i32): i32 {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+const _ = fib(20)
+print("done") // prints done
 ```
 
 Dropping a value like this is never reported ([diagnostics.md §D3.1a](diagnostics.md#d3-1a)). `e`
