@@ -123,6 +123,14 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   if had != null { return had }
   const from = m.imports[name]
   if from != null { return passedOn(w, m, name, from) }
+  m.asking.push(name)
+  const a = answered(w, m, name)
+  m.asking.pop()
+  return a
+}
+
+// The answer for a name of `m` that none is kept for yet.
+function answered(w: Walk, m: Module, name: string): Answer {
   const host = m.hosts[name]
   if host != null {
     const a = kept(m, name, "extern", -1)
@@ -322,10 +330,11 @@ export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
   return if s == null { null } else { defaultIn(newWalk(w.run, asideOf(a.home)), s.defaults[p], s.params[p]) }
 }
 
-// The value of default `node` of a parameter of type `ty`. One that may be null is null, or a value of
-// what it is otherwise.
+// The value of default `node` of a parameter of type `ty`, or null for one that code would have to compute.
+// One that may be null is null, or a value of what it is otherwise.
 function defaultIn(own: Walk, node: i32, ty: i32): Known | null {
   const none = nodeAt(node) is NullLit
+  if !none && !isPlain(node) { return null }
   const to = if ty < 0 || !mayBeNull(own.ts, ty) { ty } else if none { NULL } else { split(own.ts, ty, NULL).no }
   const k = knownIn(own, node, to)
   if k != null || own.faults.length > 0 { return k }
@@ -355,27 +364,32 @@ function spells(ts: i32, names: string[]): boolean {
 
 // The value of name `name`, which no block around it declares.
 export function topConst(w: Walk, name: string, node: i32): Value {
+  return topValue(w, name, node, true)
+}
+
+// The same, or where that is no read (`reads`) what the name holds as far as its type and constant say.
+function topValue(w: Walk, name: string, node: i32, reads: boolean): Value {
   const a = answerOf(w, w.m, name)
   const k = a.known
   const h = heard(w)
   if h != null && a.node >= 0 { h.means[node] = nameTokOf(a.node, a.name) }
   if k != null && (k.tree != null || !isAbove(w, a)) {
     // A constant with a written type is a variable to the order of the start (S3.1).
-    if k.tree == null { event(w, "read", keyOf(a), node) }
+    if reads && k.tree == null { event(w, "read", keyOf(a), node) }
     return valueOf(k)
   }
   if name == CALLSITE_NAME {
     fault(w, node, { q: "callsite" })
-    return noValue()
-  }
-  if a.means == "absent" { return unbuilt(w, node, "the name '" + name + "'") }
-  if k == null && a.means != "variable" {
+  } else if a.means == "absent" {
+    unbuilt(w, node, "the name '" + name + "'")
+  } else if k == null && a.means != "variable" {
     unbuilt(w, node, "a function value")
   } else if a.cell == null || isAbove(w, a) {
     // Only the start's own code can name a variable that has no cell.
     fault(w, node, { q: "unassigned", name })
   } else {
-    return readOf(w, cellBinding(w, a, a.cell), node)
+    const b = cellBinding(w, a, a.cell)
+    return if reads { readOf(w, b, node) } else { heldIn(b) }
   }
   return noValue()
 }
@@ -525,6 +539,29 @@ function heldIn(b: Binding): Value {
   return plain(b.ty, b.text ?? ovOf(-1))
 }
 
+// How the type of what `a` names depends on itself through `typeof` (T11.4), as "a → b → a", or "" where it doesn't.
+// A name whose answer is asked for while it is worked out does, with all that were asked since.
+function circleOf(a: Answer): string {
+  const m = a.home
+  const from = m.asking.indexOf(a.name)
+  if from >= 0 && !m.circles.has(a.name) {
+    const ring = m.asking.slice(from)
+    for name, k in ring {
+      m.circles[name] = ring
+        .slice(k)
+        .concat(ring.slice(0, k + 1))
+        .join(" → ")
+    }
+  }
+  return m.circles[a.name] ?? ""
+}
+
+// The name that the path at `node` starts with, or "".
+function firstName(node: i32): string {
+  const n = nodeAt(node)
+  return if n is Paren { firstName(n.parInner) } else if n is Member { firstName(n.memObj) } else if n is Ident { n.identName } else { "" }
+}
+
 // The literal type of `v`, the value of the declaration at `node`, or -1 where that is no `const` with no written
 // type that begins with a string, a whole number or a boolean (T11.2).
 function literalNamed(w: Walk, v: Value, node: i32): i32 {
@@ -550,7 +587,7 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
       const a = answerOf(w, w.m, n.identName)
       if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
     }
-    const v = if b == null { topConst(w, n.identName, node) } else { heldIn(b) }
+    const v = if b == null { topValue(w, n.identName, node, false) } else { heldIn(b) }
     if v.ty == NEVER { return -1 }
     const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
     const own = literalNamed(w, v, at)
@@ -568,6 +605,29 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
 // The type that `typeof` gives of the name or the field path at `node`, or -1 after a fault (T11.3).
 function typeofAt(w: Walk, node: i32, top: boolean): i32 {
   const n = nodeAt(node)
+  const first = firstName(node)
+  const own_ = if top { null } else { bindingOf(w, first) }
+  // The start has declared those above it.
+  if first != "" && (own_ == null || w.top && own_.depth == 0) {
+    const path = circleOf(answerOf(w, w.m, first))
+    if path != "" {
+      fault(
+        w,
+        node,
+        {
+          q: "annotation",
+          name: "`typeof "
+            + placeText(node)
+            + "`: the type of `"
+            + first
+            + "` depends on itself ("
+            + path
+            + ")",
+        },
+      )
+      return -1
+    }
+  }
   const args = if callHasTyArgs(node) { callTyArgsOf(node).map((t) => typeAt(w, t)) } else { [] }
   if args.includes(NEVER) { return -1 }
   const own = if n is Ident && (top || bindingOf(w, n.identName) == null) { answerOf(w, w.m, n.identName) } else { null }
@@ -604,6 +664,8 @@ function typeofAt(w: Walk, node: i32, top: boolean): i32 {
     )
     return -1
   }
+  // What is wrong with its declaration is said there.
+  if s != null && (s.params.includes(NEVER) || s.result == NEVER) { return -1 }
   const at = typeOfFunction(w, f, args)
   return if at >= 0 { at } else if isNamed || args.length > 0 { noTypeOf(w, node) } else { t }
 }
@@ -703,8 +765,7 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       if ty != NEVER
         && constantCell(w, w.m, q.parDefault) == null
         && constantLambda(w, w.m, q.parDefault) == null
-        && (!isPlain(q.parDefault) && !(nodeAt(q.parDefault) is NullLit)
-          || defaultIn(own, q.parDefault, ty) == null && own.faults.length == 0
+        && (defaultIn(own, q.parDefault, ty) == null && own.faults.length == 0
           || own.faults.some((f) => f.asked.q == "unbuilt")) {
         fault(w, q.parDefault, { q: "default value" })
       } else {

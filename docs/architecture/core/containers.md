@@ -272,6 +272,9 @@ answer is known from how they were made.
   walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
   is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
   is not written asks for its instance (`tops.vl:typeOfFunction`).
+- `typeof` reads no value: `tops.vl:topValue` gives it what the name holds and logs no read, so the order of the start
+  doesn't rest on it. A name asked for while its own answer is worked out (`Module.asking`) has a type that depends on
+  itself, and `circleOf` gives the path that the error prints.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a

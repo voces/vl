@@ -19,11 +19,13 @@ import {
   NullLit,
   NumLit,
   ObjLit,
+  Param,
   Paren,
   RetStmt,
   StrLit,
   TypeRef,
   Unary,
+  declExported,
   exprBodyOf,
 } from "../ast"
 import { nodeAt, nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
@@ -52,6 +54,7 @@ import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
 import {
   Around,
+  codeText,
   freshName,
   holderOf,
   literalText,
@@ -883,8 +886,12 @@ export function startNote(
   if (to == I32 || to == I64)
     && all.some(isFloat)
     && all.every((t) => isFloat(t) || t == I32 || t == I64) {
-    return beganWhole(kept)
+    const field = fieldStartNote(ts, if n is BinExpr && n.binOp == "=" { n.binLeft } else { -1 }, from, a)
+    // Another use made one that is an `i64` by now.
+    return if field == "" && to == I32 { beganWhole(kept) } else { field }
   }
+  const gives = resultNote(ts, to, from, ix, a)
+  if gives != "" { return gives }
   if to != F32 || from != F64 { return "" }
   const e = nodeOr(ix)
   if e is Index { return listStartNote(e.idxArr, a) }
@@ -918,7 +925,7 @@ function listStartNote(ix: i32, a: Around): string {
     || d.letType >= 0
     || !(init is ArrayLit)
     || !init.arrElems.every((x) => isLiteralF32(literalText(x)))
-    || isWrittenAgain(ix, a) {
+    || !isOnlyRead(ix, a) {
     return ""
   }
   return " — `"
@@ -928,6 +935,23 @@ function listStartNote(ix: i32, a: Around): string {
     + " "
     + d.letName
     + ": f32[] = …`"
+}
+
+// Whether each use of the list named at `ix` reads an element or its length: a write, or another name for it, could
+// put in or need an `f64`.
+function isOnlyRead(ix: i32, a: Around): boolean {
+  const d = a.uses[ix]
+  for u, i in a.uses {
+    if u != d { continue }
+    const h = holderOf(a, i)
+    const n = nodeOr(h)
+    const over = nodeOr(holderOf(a, h))
+    const isWritten = over is BinExpr && over.binOp == "=" && over.binLeft == h
+    const isRead = n is Index && n.idxArr == i && !isWritten
+      || n is Member && n.memProp == "length"
+    if !isRead { return false }
+  }
+  return true
 }
 
 // Whether the variable named at `ix` is given a value after its first.
@@ -940,6 +964,100 @@ function isWrittenAgain(ix: i32, a: Around): boolean {
     }
   }
   return false
+}
+
+// That the field read or written at `ix` is a whole number because of the literal in its record's declaration, and
+// how that literal is written for a field of number type `to`.
+export function fieldStartNote(ts: Types, ix: i32, to: i32, a: Around): string {
+  const e = nodeOr(ix)
+  const d = if e is Member { declOf(e.memObj, a.uses) } else { null }
+  const init = if d is LetDecl && d.letType < 0 { nodeOr(d.letInit) } else { null }
+  if !(e is Member)
+    || !(d is LetDecl)
+    || !(init is ObjLit)
+    || ![I64, F32, F64].includes(to) {
+    return ""
+  }
+  for f in init.objFields {
+    const x = nodeOr(f)
+    const start = if x is FieldInit && x.fiName == e.memProp { literalText(x.fiValue) } else { "" }
+    if start != "" && isExactIn(start, to) {
+      return " — field `"
+        + e.memProp
+        + "` of `"
+        + d.letName
+        + "` has no type, so its literal is an `i32`: write `"
+        + e.memProp
+        + ": "
+        + start
+        + " as "
+        + showType(ts, to)
+        + "`"
+    }
+  }
+  return ""
+}
+
+// Whether whole number `text` is a value of number type `to`, however large that type's own are.
+function isExactIn(text: string, to: i32): boolean {
+  return isWhole(text) && text.length <= (if to == F32 { 7 } else { 9 })
+}
+
+// That the function at `ix` gives a number type only because of the literal it returns, and how it is declared to give
+// the one that is wanted. Another use of it could need its own type.
+function resultNote(
+  ts: Types,
+  to: i32,
+  from: i32,
+  ix: i32,
+  a: Around,
+): string {
+  const want = kindOf(ts, to)
+  const has = kindOf(ts, from)
+  const d = declOf(ix, a.uses)
+  const held = d is LetDecl && d.letKw == "const" && d.letType < 0
+  const f = if d is LetDecl { if held { nodeOr(d.letInit) } else { null } } else { d }
+  if want.form != "func"
+    || !(f is FuncDecl)
+    || f.fnRet >= 0
+    || f.fnTyParams.length > 0
+    || want.kids.length != f.fnParams.length + 1
+    || isUsedBeside(ix, f.fnParams.get(0) ?? -1, a) {
+    return ""
+  }
+  const gives = want.kids[want.kids.length - 1]
+  const start = literalText(givenBy(f))
+  const fits = gives == F32 && !isWhole(start) && isLiteralF32(start)
+    || [I64, F32, F64].includes(gives) && isExactIn(start, gives)
+  if start == "" || !fits { return "" }
+  const name = if d is LetDecl { d.letName } else { f.fnName }
+  const head = "(" + f.fnParams.map(codeText).join(", ") + "): " + showType(ts, gives)
+  return " — `"
+    + name
+    + "` has no result type, so its literal `"
+    + start
+    + "` gives it one: write `"
+    + (if d is LetDecl { "const " + name + " = " + head + " => …" } else { "function " + name + head + " { … }" })
+    + "`"
+}
+
+// The value that `f` gives where its body is that or a `return` of it, or -1.
+function givenBy(f: FuncDecl): i32 {
+  const body = nodeOr(f.fnBody)
+  if !(body is Block) { return f.fnBody }
+  const at = if body.blkStmts.length == 1 { body.blkStmts[0] } else { -1 }
+  const only = nodeOr(at)
+  // The parser puts what follows `=>` in a block without a place.
+  return if only is RetStmt { only.retArg } else if body.pos < 0 { at } else { -1 }
+}
+
+// Whether something else than the name at `ix` can use what it names, a function whose first parameter is `first`.
+function isUsedBeside(ix: i32, first: i32, a: Around): boolean {
+  const d = a.uses[ix]
+  const p = nodeOr(first)
+  return declExported(d)
+    || p is Param && p.parName == "self"
+    || a.uses.filter((u) => u == d).length > 1
 }
 
 // How variable `d` is declared as a float, where its first value is a whole number and it has no written type.

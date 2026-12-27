@@ -33,6 +33,9 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
   call shows the instance it runs. In a function that nothing calls, a type is shown only where it
   doesn't rest on what no call says.
+- **An arm that a test rules out** is not walked. `values.vl:hearDead` tells the listener what the variables that it names
+  are: `never` for the one that the test leaves nothing of, and the others their declared type. Past a `return` that takes
+  every value, the walk itself says `never` (`exprs.vl:readNamed`).
 - **A function held in a variable** shows the function's own parameters and result, and its definition is
   the variable. Tokens inside a lambda or a local function are answered by walking that one, as each call
   made it (`Editor.inner`).
@@ -116,7 +119,7 @@ lists, is marked `newCoreLacks`.
 
 | Question | What it needs |
 |---|---|
-| the type of a name in an arm that no value reaches (`never`), or behind a test that every call passes | a walk of arms that the check leaves out |
+| the type of what an arm that no value reaches declares, and of names in such an arm of a `match` | a walk of arms that the check leaves out |
 | the fields of a record that a generic function takes at `T` | the type that the other arguments give `T`, as `Listener.dues` of an open type |
 | the signature of a method that a bound asks for | the bound's own member, told at the call |
 | names inside a lambda or a local function of the statement being typed | the instances that the walk of that statement makes, kept for `around` |
