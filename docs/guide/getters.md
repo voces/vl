@@ -115,9 +115,6 @@ bump()), and a getter must not have side effects — make it a method: `function
 called as `.g2()`
 ```
 
-Hovering a function name in the editor shows the same facts in one line:
-`writes: none · reads: none · allocates: no · cost: 0 steps · I/O: none`.
-
 **The step budget.** A getter may read other getters, so a small-looking body can do a lot of
 work: four reads of a getter that reads four more is sixteen reads behind one `.x`. The checker
 counts steps and refuses a getter over **16**:

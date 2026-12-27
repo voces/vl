@@ -54,9 +54,8 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: every test passes but 15, which are marked as gaps of the new core (`newCoreLacks` in
+- `tests/node`: every test passes but 11, which are marked as gaps of the new core (`newCoreLacks` in
   `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
-  - the line on what a function writes, reads and costs, in 4 tests: it is a question for the owner;
   - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
   - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
   - the hover of a name in an arm that no value reaches, in 2 tests;
