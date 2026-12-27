@@ -135,7 +135,7 @@ import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
-import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   aloneType,
   constAt,
@@ -1716,8 +1716,11 @@ function equal(
   }
   const inner = if right.ty == NULL { innerNull(w, op, left) } else if left.ty == NULL { innerNull(w, op, right) } else { null }
   if inner != null { return inner }
-  const l = besideNumber(w, besideSeveral(w, left, right.ty, n.binLeft), right)
-  const r = besideNumber(w, besideSeveral(w, right, left.ty, n.binRight), left)
+  // A nominal type over several types takes a constant as the one of those that it is.
+  const lhs = if isWrittenOut(w, right, n.binRight) { unfolded(w, left) } else { left }
+  const rhs = if isWrittenOut(w, left, n.binLeft) { unfolded(w, right) } else { right }
+  const l = besideNumber(w, besideSeveral(w, lhs, rhs.ty, n.binLeft), rhs)
+  const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const newR = besideNew(w, r, l, n.binRight)
   if newR != null { return equal(w, op, l, newR, node, n) }
   const newL = besideNew(w, l, r, n.binLeft)
@@ -1827,18 +1830,22 @@ function pastWidth(ts: Types, o: Overlap, l: Value, r: Value): Asked | null {
   return null
 }
 
-// The nominal type that constant `v` goes to at `t`, or -1: a member of `t`, or for a text `t` itself. A number
-// goes to a single type as its place's own.
+// Whether `v`, the value of `node`, is a constant written out there. A name for one is no literal (T10.2).
+function isWrittenOut(w: Walk, v: Value, node: i32): boolean {
+  return literalOf(w.ts, v) >= 0 && !v.called && !(nodeAt(bare(node)) is Ident)
+}
+
+// The nominal type that constant `v` goes to at `t`, or -1: a member of `t`, or for a text or a `boolean` `t` itself.
+// A number goes to a single type as its place's own.
 export function nominalFor(w: Walk, v: Value, t: i32, node: i32): i32 {
-  if v.tree == null && !(v.op is OStr) { return -1 }
+  const isTruth = v.ty == BOOL && v.op is OImm
+  if v.tree == null && !(v.op is OStr) && !isTruth { return -1 }
   const all = shapeMembers(w.ts, shapeOf(w.ts, t))
   if all.length < 2 && v.tree != null || !all.some((m) => isNew(w.ts, m)) {
     return -1
   }
-  const own = literalOf(w.ts, v)
-  // A name for a constant is no literal (T10.2).
-  if own < 0 || v.called || nodeAt(bare(node)) is Ident { return -1 }
-  const d = deliver(w.ts, own, t, true)
+  if !isWrittenOut(w, v, node) { return -1 }
+  const d = deliver(w.ts, literalOf(w.ts, v), t, true)
   return if d.how != "refused" && isNew(w.ts, d.at) { d.at } else { -1 }
 }
 
