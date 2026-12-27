@@ -57,7 +57,7 @@ refused, and the error names the spelling that holds both:
 ```vl
 const m = Map()
 m["a"] = 1
-m["b"] = "x" // refused: …inferred as i32 from its first use
+m["b"] = "x" // refused: expected i32, got "x"; … first use
 ```
 
 Write the types yourself when a value can be one of several types, `null` included:
