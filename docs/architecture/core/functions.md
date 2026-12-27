@@ -201,6 +201,8 @@ no such box: a test for another type compares its number with those of the progr
 places, also through a place of a third function type, and fit the tested type (`looks.vl:byNumber`). A tested type
 parameter that is one function in the call is refused, since it stands for the type that function is written with.
 Where the two types say that no function is of both and the program has one that is, the test is refused.
+A read of such a field out of one of several records that are stored alike tests the record first
+(`records.vl:storedApart`), since the field doesn't say which arm it goes to.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
 value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
@@ -340,11 +342,9 @@ Each of these is refused by name.
 - A function that one function makes with an open type parameter and gives to another that decides it.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.
-- A function at a type whose result is a record that holds a function, or a list of small integers written
-  out in it.
+- A function at a type whose result is a record that holds a function, or a list of small integers written out in it.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is
   another or has a type left out.
 - A function of an importer written into a list or record that this module made.
 - An optional parameter in a function type.
-- Type arguments of a value that captures a variable, or of one of several functions. By the name of its function a
-  value takes them.
+- Type arguments of a value that captures a variable, or of one of several functions. By its function's name a value takes them.

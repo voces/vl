@@ -29,7 +29,7 @@ it(
       ],
       [
         "function rec<T, U>(a: T, b: U) { return [{ v: a }, { v: b }] }\nprint(rec(e, w).length)",
-        "`{msg: string}` and `E` are the same at run time, so no test can tell them apart in one union (in `rec`, at 5:52)",
+        "`{v: B}` and `{v: E}` are the same at run time, so no test can tell them apart in one union (in `rec`, at 5:52)",
       ],
     ] {
       expect(wrong(HEAD + c[0])).toEqual(c[1])
@@ -59,11 +59,11 @@ it(
       ],
       [
         "const i = k(true)\nconst q = if i > 5 { { v: i } } else { { v: m } }",
-        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+        "`{v: i32}` and `{v: M}` are the same at run time, so no test can tell them apart in one union",
       ],
       [
         "const i = k(true)\nfunction f(c: boolean) {\n  if c { return { v: i } }\n  return { v: m }\n}\nf(true)",
-        "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+        "`{v: i32}` and `{v: M}` are the same at run time, so no test can tell them apart in one union",
       ],
     ] {
       expect(wrong(METERS + c[0])).toEqual(c[1])
@@ -334,6 +334,264 @@ it(
   },
 )
 
+it(
+  "makes a constant in a new record or list one of the new type beside it",
+  () => {
+    expect(
+      prints(
+        "twins-parts",
+        [
+          "type M = new i32",
+          "type Id = new string",
+          "type On = new boolean",
+          "const m: M = 7",
+          "const id: Id = \"x\"",
+          "const on: On = true",
+          "",
+          "function find(c: boolean) {",
+          "  if c { return { ok: true, id } }",
+          "  return { ok: false, id: \"\" }",
+          "}",
+          "print(find(false).id.length)",
+          "function way(n: i32) {",
+          "  return match n {",
+          "    0 => ({ v: 4, w: [m, 2], b: false })",
+          "    1 => ({ v: m, w: [3], b: on })",
+          "    _ => ({ v: 5, w: [4, 6], b: true })",
+          "  }",
+          "}",
+          "print(way(0).v as i32 + (way(2).w[1] as i32))",
+          "const l = [{ v: m }, { v: 4 }, { v: 2 + 3 }]",
+          "print(l[2].v as i32)",
+          "const b = [{ v: false }, { v: true }, { v: on }]",
+          "print(b.length)",
+          "const t = [[\"a\", \"bc\"], [id]]",
+          "print(t[0][1].length)",
+          "const n = [{ v: 4 }, { v: null }, { v: m }]",
+          "print(n.length)",
+          "const q = if l.length == 3 { { a: { v: [4] } } } else { { a: { v: [m] } } }",
+          "print(q.a.v[0] as i32)",
+          "print({ v: 7 } == { v: m })",
+          "print([\"a\", \"b\", id].length)",
+        ],
+      ),
+    ).toEqual(
+      "0 10 5 3 2 3 4 true 3",
+    )
+  },
+)
+
+it(
+  "refuses one there that has a name, or that a variable or a call gives, beside a new type",
+  () => {
+    const said = "`{v: i32}` and `{v: M}` are the same at run time, so no test can tell them apart in one union"
+    for c in [
+      "const four = 4\nconst l = [{ v: m }, { v: four }]",
+      "const r = { v: 4 }\nconst l = [{ v: m }, r]",
+      "function mk() { return { v: 4 } }\nconst l = [{ v: m }, mk()]",
+      "const four = 4\nconst l = [{ v: if m == four { four } else { 8 } }, { v: m }]",
+      "const four = 4\nconst l = [{ v: @a { four } }, { v: m }]",
+      "const l = [{ v: 1 << k(true) }, { v: m }]",
+    ] {
+      expect(wrong(METERS + c)).toEqual(said)
+    }
+    expect(wrong(METERS + "const r = { v: 4 }\nconst q: { v: M | null } = r")).toEqual(
+      "`q`: expected {v: M | null}, got {v: i32} — field `v`: expected M | null, got i32",
+    )
+    expect(
+      wrong(
+        METERS + "const four = 4\nconst q: M | null = if m == 7 { four } else { 8 }",
+      ),
+    ).toEqual(
+      "`q`: expected M | null, got 4",
+    )
+  },
+)
+
+it(
+  "tests a part that `?.` reads for null, whatever the parts of the others are",
+  () => {
+    expect(
+      prints(
+        "twins-guarded",
+        [
+          "type Id = new string",
+          "type User = { t: \"user\", id: Id | null, ids: Id[] }",
+          "type Tag = { t: \"tag\", id: string | null, ids: string[] }",
+          "function none(v: User | Tag | null) { return v?.id == null }",
+          "function count(v: User | Tag | null) { return v?.ids?.length ?? 9 }",
+          "print(none(null))",
+          "print(none({ t: \"tag\", id: \"a\", ids: [] }))",
+          "print(count({ t: \"user\", id: null, ids: [\"a\", \"b\"] }))",
+          "print(count(null))",
+        ],
+      ),
+    ).toEqual(
+      "true false 2 9",
+    )
+  },
+)
+
+it("refuses a part that `?.` reads whole", () => {
+  expect(
+    wrong(
+      METERS
+        + "type R = { k: \"r\", a: M }\ntype S = { k: \"s\", a: i32 }\nfunction f(v: R | S | null) { return v?.a is M }",
+    ),
+  ).toEqual(
+    "`i32` and `M` are the same at run time, so no test can tell them apart in one union",
+  )
+})
+
+it("compares a value of a new `boolean` with one written out", () => {
+  expect(
+    prints(
+      "twins-truth",
+      [
+        "type On = new boolean",
+        "const on: On = true",
+        "function said(v: On) { return if v == true { \"yes\" } else { \"no\" } }",
+        "function may(v: On | null) { return v == true }",
+        "print(said(on))",
+        "print(on != false)",
+        "print(may(on))",
+        "print(may(null))",
+      ],
+    ),
+  ).toEqual(
+    "yes true true false",
+  )
+})
+
+it("compares a new type's value as what that type is made of", () => {
+  expect(
+    prints(
+      "twins-equal-base",
+      [
+        "type M = new i32",
+        "type Id = new string",
+        "type W = new (i32 | string)",
+        "function nums(a: M | null, b: i32 | null) { return a == b }",
+        "function texts(a: Id | null, b: string | null) { return a != b }",
+        "print(\"\\{nums(3, 3)} \\{nums(3, 4)} \\{nums(null, 3)} \\{nums(null, null)}\")",
+        "print(\"\\{texts(\"a\", \"a\")} \\{texts(\"a\", null)}\")",
+        "const a = \"a\"",
+        "const id: Id | null = \"a\"",
+        "print(id == a)",
+        "const w: W = 7",
+        "const seven = 7",
+        "print(\"\\{w == seven} \\{w == a}\")",
+        "function recs(a: { v: M } | null, b: { v: i32 } | null) { return a == b }",
+        "print(\"\\{recs({ v: 3 }, { v: 3 })} \\{recs({ v: 3 }, { v: 4 })}\")",
+        "const m: M = 7",
+        "const four = 4",
+        "const xs = [m, four]",
+        "print(\"\\{xs[0] == m} \\{xs[1] == m}\")",
+      ],
+    ),
+  ).toEqual(
+    "true false false true false true true true false true false true false",
+  )
+})
+
+it(
+  "compares a new list or record beside several types as the one that it goes to",
+  () => {
+    expect(
+      prints(
+        "twins-equal-several",
+        [
+          "type L = new i64",
+          "const three = 3",
+          "function list(v: L[] | string) { return \"\\{v == [3, 4]} \\{v == [three, 4]} \\{v == [3]}\" }",
+          "print(list([3, 4]))",
+          "function plain(v: i64[] | string | null) { return \"\\{[3, 4] == v} \\{v != [three, 4]}\" }",
+          "print(plain([3, 4]))",
+          "function rec(v: { x: L | null } | string) { return \"\\{v == { x: 3 }} \\{v == { x: three }} \\{v == { x: null }}\" }",
+          "print(rec({ x: 3 }))",
+          "function view(v: readonly L[] | string) { return v == [3] }",
+          "print(view([3]))",
+          "function some(v: (L | null)[] | string) { return v == [three, null] }",
+          "print(some([3, null]))",
+          "function two(v: readonly L[] | L[] | null) { return v == [3] }",
+          "print(two([3 as L]))",
+          "function wide(v: { x: i64 | null } | { x: i64, y: i64 }) { return v == { x: 3, y: 3 } }",
+          "const at: { x: i64, y: i64 } = { x: 3, y: 3 }",
+          "print(wide(at))",
+          "type Ok = { id: i32, note: string | null }",
+          "function short(v: Ok | { id: i32 }) { return v == { id: 3 } }",
+          "print(short({ id: 3 }))",
+          "const full: Ok = { id: 3, note: null }",
+          "print(short(full))",
+          "for v in [[1], [3]] { for u in [v[0] as L] {",
+          "  const w: L[] | string = [u]",
+          "  print(w == [3])",
+          "} }",
+        ],
+      ),
+    ).toEqual(
+      "true true false true false true true false true true true true true false false true",
+    )
+  },
+)
+
+it("makes a constant in a new record one of a new type over several", () => {
+  expect(
+    prints(
+      "twins-over-several",
+      [
+        "type W = new (i32 | string)",
+        "const w: W = 7",
+        "function show(v: W) { return \"w\" }",
+        "const l = [{ v: w }, { v: 3 }, { v: \"a\" }]",
+        "print(show(l[1].v))",
+        "print(show(l[2].v))",
+        "print(l[1].v == 3 && l[2].v != 3)",
+        "const three = 3",
+        "print(l[1].v == three && l[0].v != (if l.length == 3 { 6 } else { 7 }))",
+      ],
+    ),
+  ).toEqual(
+    "w w true true",
+  )
+})
+
+it(
+  "runs what a test for a constant leads to where the value is of a new type",
+  () => {
+    expect(
+      prints(
+        "twins-equal",
+        [
+          "type Id = new string",
+          "type N = new i32",
+          "type U = { t: \"u\", id: Id } | { t: \"n\", id: N | null }",
+          "const id: Id = \"a\"",
+          "const n: N = 3",
+          "function text(v: Id) { return if v == \"a\" { 1 } else if v != \"b\" { 2 } else { 3 } }",
+          "function number(v: N | null) {",
+          "  if v == 3 { return v as i32 }",
+          "  return if v == null { 0 } else { -1 }",
+          "}",
+          "print(text(id))",
+          "print(text(\"b\"))",
+          "print(text(\"c\"))",
+          "print(number(n))",
+          "print(number(null))",
+          "print(number(4))",
+          "const l = [{ id: \"a\" }, { id }]",
+          "print(l.filter((r) => r.id == \"a\").length)",
+          "function part(u: U) { return if u.t == \"u\" && u.id == \"a\" { 1 } else { 2 } }",
+          "print(part({ t: \"u\", id }))",
+          "print(part({ t: \"n\", id: 3 }))",
+        ],
+      ),
+    ).toEqual(
+      "1 3 2 3 0 -1 2 1 2",
+    )
+  },
+)
+
 const SEVERAL = "type N = new (i32 | string)\ntype M = new string\ntype P = new (i32 | boolean)\ntype L = new (\"x\" | \"y\")\ntype T = new (true | \"no\")\ntype Z = new (i32 | null)\ntype O = new (\"o\")\nconst b: i32 | string = \"q\"\nconst n = b as N\nconst s = \"q\" + \"r\"\n"
 
 it("refuses a new type over several types beside one of those types", () => {
@@ -490,3 +748,46 @@ it("refuses the same two whatever they are called", () => {
     }
   }
 })
+
+it(
+  "keeps the type that a first place gave a literal at a union that takes it",
+  () => {
+    expect(
+      prints(
+        "twins-first-place",
+        [
+          "type P3 = { x: f64, y: f64, z: f64 | null }",
+          "type P2 = { x: f64, y: f64 }",
+          "function area(p: P3) { return p.x * p.y }",
+          "function show(p: P2 | P3) { return p.x + p.y }",
+          "const p = { x: 3, y: 4 }",
+          "print(area(p))",
+          "print(show(p))",
+        ],
+      ),
+    ).toEqual(
+      "12 7",
+    )
+  },
+)
+
+it(
+  "puts a literal at a new record type with just its fields, and compares it there",
+  () => {
+    expect(
+      prints(
+        "twins-new-record",
+        [
+          "type NB = new { id: i64 }",
+          "type O = { id: i64, n: string | null }",
+          "const w: O | NB = { id: 3 }",
+          "const o: O | NB = { id: 3, n: null }",
+          "const v: NB | O = { id: 3 }",
+          "print(\"\\{w == { id: 3 }} \\{o == { id: 3 }} \\{v == { id: 3 }} \\{o == { id: 3, n: null }}\")",
+        ],
+      ),
+    ).toEqual(
+      "true false true true",
+    )
+  },
+)

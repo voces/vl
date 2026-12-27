@@ -348,7 +348,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [STD1.4](../spec/std.md#std1-4) | [`refusals`](refusals.md) | unowned |
 | [STD2.1](../spec/std.md#std2-1) | [std review](../internals/std-api-review.md) | review |
 | [STD2.2](../spec/std.md#std2-2) | [std review](../internals/std-api-review.md) | review |
-| [STD2.3](../spec/std.md#std2-3) | [std review](../internals/std-api-review.md) | review |
+| [STD2.3](../spec/std.md#std2-3) | [`refusals`](refusals.md) | partial |
 | [STD2.4](../spec/std.md#std2-4), [STD2.4a](../spec/std.md#std2-4a) | [std review](../internals/std-api-review.md) | review |
 | [STD2.5](../spec/std.md#std2-5) | [std review](../internals/std-api-review.md) | review |
 | [STD2.6](../spec/std.md#std2-6) | [`refusals`](refusals.md) | unowned |
