@@ -40,7 +40,7 @@ Where a test needs both sides to have run (`if a && b`), its arm also knows what
 knew at its end (`Walk.ranAt`). A
 loop counts its writes before its first turn (`forgetWritten`), since a later turn comes after
 them: a variable that it assigns counts as written. What it writes to fields and what its calls
-write is known once the loop is walked: a write that puts into a field a value of a type that the fact says already ends nothing (`gaveWithin`). Where a turn ends a fact that the turns were walked under
+write is known once the loop is walked: a write that puts into a field, an element or an entry a value of a type that the fact says already ends nothing (`gaveWithin`). Where a turn ends a fact that the turns were walked under
 (`turned`), the instance keeps the names, by loop (`Instance.turns`), and its body is walked again
 with them counted ahead. Nothing that a turn shows holds after the loop. Where a fact leaves no type at all, the arm it guards has no code (`rulesOut`). Where the
 types alone say so, the arm is not walked: an instance is walked at the types of its call, and
@@ -131,7 +131,7 @@ last steps have two names. The first is the place: "[#" and the key by its value
 `consts.vl:constAt` gives for a number at f32, the narrowest type a key may have, the decoded text for a string), so every spelling of one
 key has one name.
 A store at a written key counts under that name alone (`storedAt` for a list's element; `storedKey` for a map's entry, from `maps.vl:writeEntry`, which `m["k"] = v` and `m.set("k", v)` share), whatever list or map it
-writes but one that its name alone reaches, so it ends what is known at that key and leaves every other key. The second name,
+writes but one that its name alone reaches, so it ends or widens what is known at that key and leaves every other key. The second name,
 "[at]", is counted once for all other statements since the last look that may write into a list
 or a map (`code.vl:changing`, `taken`): a store at any other index, a statement that takes an
 element out or moves elements, or a right-hand side that writes anything, by what the code's own
@@ -182,7 +182,8 @@ value. So a fact stands past writes of what it says already (`gaveWithin`): `q.f
 and `n["k"] = 5` leaves `m["k"]` there. Past any other such write the part reads as the join of what the fact says and of
 what each write put (`widened`): with `f: i32 | string | null` and `p.f is i32`, `q.f = "s"` leaves `p.f` an
 `i32 | string`. The join is taken only where it is narrower than what the part could hold when the fact began (`Fact.said`,
-from `saidOf`; an entry of a map may be missing, so its type has null), and where the part can hold every type in it. A call, a store of more than one
+from `saidOf`; an entry of a map may be missing, so its type has null), and where the part can hold every type in it. What takes its type
+from such a read takes the join: `let y = p.f` is an `i32 | string` too, and refuses a later `y = null`. A call, a store of more than one
 statement, and a write to a place above the part put nothing that a row names, so they end the fact. A loop begins each
 fact anew as what is left of it (`takenInto`), so a turn that ends that ends it for every turn. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write, whose value is known by its
@@ -280,15 +281,15 @@ print, or their refusal.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
-  written key ends what is known at that key in every list and map, of any type and at any depth
-  (`xs[0][1]` ends at `ys[0] = 1`): the name holds no type. A store that takes more than one
+  written key ends or widens what is known at that key in every list and map, of any type and at any depth
+  (`xs[0][1]` ends at `ys[0] = zs`): the name holds no type. A store that takes more than one
   statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored.
 - A write to a field of a record that is one of several types starts no fact.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
   writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
-- A fact that begins at a declaration, at a call's answer or in a `match` says no count of its place's steps and
+- A fact that begins at a call's answer or in a `match` says no count of its place's steps and
   ends at every write to a field of a name on its way.
 - No test after a loop's end or a `break` shows anything.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
@@ -300,7 +301,7 @@ print, or their refusal.
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
-  key and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
+  key, one that says what it put, and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
   `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
   names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
   a write into a list or a map that exists would take the place of that list.
