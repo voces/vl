@@ -8,7 +8,8 @@ Its numbers are measured on 2026-12-27.
 ## What holds
 
 - The new core builds the compiler with both cores, and that compiler builds itself to the same bytes
-  (`vl run scripts/new-core-fixpoint.vl`). Such a build needs `VL_COMPILE_GC_BUDGET=3584M`.
+  (`vl run scripts/new-core-fixpoint.vl`). Every compiler built from `compiler/entry.vl` holds both.
+- With `isNew = true` the compiler builds itself to the same bytes in CI, also after `wasm-opt`.
 - `VL_CORE=old vl run scripts/both-cores.vl -- --check` compares both on every case, benchmark and documented example.
   It fails when a program that is in `scripts/both-cores/right.txt` stops being right, on a wrong answer, and on a
   mistake that only the new core accepts. `scripts/both-cores/known.txt` lists the differences known so far.
@@ -48,21 +49,56 @@ the two cores share no words there. These differ in the answer:
   check that both cores share
 - another output: the guide's `unions.md` prints `float` by T3.6, so the guide changes.
 
-## What is left in our own tests
+## What a trial run breaks
 
-- `tests/vl` with the new core as the default: one test fails, "adding a nested map shares its function slot through
-  either
-  handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
-  functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: every test passes but 3, which are marked as gaps of the new core (`newCoreLacks` in
-  `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
-  - chains of 10,000 `else if`s or arms of a `match`, which overflow V8's stack, in 3 tests. Chains of 1,500 links work,
-    500 for an `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
-    `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
-    the links is nested too.
-- Two tests hook into today's checker and emitter and are skipped on the new core. They go with today's core.
-- `tests/vl-scripts`: the examples above, the `// life:` marks of the new exports, two tests of today's emitter, and
-  `fromCodePoints` missing from what every file may call (M5.3).
+A full CI run with `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
+and the lint of `compiler/` pass. This is what fails, by cause. The corpus counts are of two of its three parts, where
+2,470 of 9,448 cases fail; the third gives as many again by half.
+
+**Expected results that change with the switch**
+
+| What | How many | How |
+|---|---|---|
+| errors in other words, or at another place | about 900 of the 2,470 | the "other words" and "another error" rows above |
+| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 571 and 259 | `both-cores` doesn't grade hints: read which of the two is right by cause before writing them |
+| `@warning`: one that only the new core gives, or in other words | 104 and 63 | read the first kind for false alarms |
+| the oracle's facts of the checker | 379 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
+| a different output | 36 | the "wrong" row above |
+| `@emit-error` cases that now compile | 14 | drop the directive |
+| examples of `docs/spec/` and the guide | below | with the spec's change |
+
+**Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 25 of them down
+(`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
+Seed size: 12.0 MB. The shape tests in `tests/vl-opt` hold counts of today's code (68 tests): new counts for
+`closure_lift_shape`, `release_*`, `getter_body_shape`, `closure_copies`, `list_walk_hoist`, `rec_sroa` and
+`const_walk_shape`, once someone has read that no optimization is lost.
+
+**Tests of how today's core works**, which name it (`tests/vl/support/harness.vl:TODAY`) or go with it:
+`tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, and `unsupported-lowering` in
+`diag_code`, whose hook the new core lacks.
+
+**Faults left in the new core**
+
+- Findings without their code or data, which quick fixes and `--json` readers use (`diag_code`, 14 tests): the
+  codes `ufcs-not-method`, `range-never-runs`, `narrowing-ended-by-call`, `self-fn-shadowed` and
+  `empty-container-contradicted`, the category of a receiver of another type, and `recv` in `ufcs-not-imported`.
+- `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
+- An integer `match` makes no jump table (`match_br_table`: 1 expected, 0 made).
+- `std/json.vl` gets three warnings that look wrong: "this branch can never run (`p.err` is always `null`)" at 1288,
+  and "nothing uses the result of `needsLiterals`" at 1452 and 1660, whose call is there for the error it gives.
+  `lint-self` stops on them.
+- `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
+- Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
+  `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
+  `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
+  `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
+  the links is nested too.
+- The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
+- `vl type` writes types in other words, or lists other names (`vl_type`, 5 tests): not looked into.
+- `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
+- The scaling test doesn't end in the 12 minutes that its CI job has: not looked into. It is the first thing to do
+  here, since a construct whose cost grows too fast would show there.
+- `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees
 
@@ -71,32 +107,46 @@ the two cores share no words there. These differ in the answer:
 `f64 | null` given to a union of the number and another type, and a value of `"a" | 1` given to `i32 | string`. So is a
 function inside a returned record whose type nobody wrote.
 
-## Memory of the build with both cores
+## What a user notices
 
-The heap has two halves of 2 GB, so what is live can't pass that. `scripts/new-core-fixpoint.vl` prints the peak: the
-build of `entry_tooling.vl` takes 159 s and peaks at 1.71 GB, with 1.69 GB still live at its end. So growth of a sixth
-stops it, and holding less comes before the switch. Two things are not explained:
-- The third part of #14207 was measured at 1.14 GB on its own branch. The merged state doesn't show that.
-- The peak rose from 1.5 to 1.83 GB between 4db9a12d and 37a0926a (#14208 and #14211 are between them).
+Measured on one machine, both cores in one unoptimized compiler (`scripts/perf/wall-ab.vl`):
 
-On that branch the end of the build held, in MB: types 263, syntax trees 239, finished code 236, modules 57.
+| | today's core | the new core |
+|---|---|---|
+| `vl check`, one line | 38 ms | 38 ms |
+| `vl build`, one line | 39 ms | 38 ms |
+| `vl build`, 343 lines (`games/roguelike`) | 96 ms | 90 ms |
+| `vl check`, `compiler/parser.vl` with its imports | 0.84 s | 1.11 s |
+| `vl build`, the same | 1.07 s | 1.34 s |
+| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.18) |
+| their modules | 320 KB | 305 KB |
+
+The slowest against today's are `strings/char-scan` (1.18), `arith/intdivmod` (1.16) and `recursion/fib` (1.12).
+`strings/keyword-match` allocates 3.9 times as often, `strings/slice-extract` far more often than today's few.
+Holding both cores costs every command 12 ms (27 to 40 ms for one line), and the compiler is 10.1 MB, not 8.1 MB.
+
+## The build of the compiler
+
+The heap has two halves of 2 GB, so what is live can't pass that.
+
+| `vl build compiler/entry.vl` | time | live at its peak | fuel |
+|---|---|---|---|
+| today's core alone in it | 52 s | 0.91 GB | 192 G |
+| both, built by today's core | 215 s | 1.45 GB | 1,018 G |
+| both, built by the new core | 190 s | 1.02 GB | 742 G |
+
+CI fails a build that holds more than 1.57 GB, so today's core has room for 9% more source in `compiler/core/`. The
+new core and the delete of today's both widen that.
 
 ## The change itself
 
-1. `compiler/entry.vl` exports what `entry_tooling.vl` takes from `core_build`, `core_ask`, `ir_unit_map`, and leaves
-   the
-   choice of the core to `core_build.vl` instead of calling `setTodaysCore()`. `tests/vl/entry_tooling_exports.test.vl`
-   and the `// life:` marks follow.
-2. `compiler/core_build.vl`: `let isNew = true`.
-3. `scripts/self-compile-gc.sh`: `export VL_COMPILE_GC_BUDGET=3584M`.
-4. `playground/src/wasmCheckerBrowser.ts` passes `beside`, a second instance, as `wasmCheckerNode.ts` does.
-5. `tests/vl/support/harness.vl:newCore` answers true unless `VL_CORE` is `old`.
-6. New expected results for the cases in known.txt that the spec settles, the examples' 48 comments, and the 13
-   `// diverges:` marks that go. `docs/spec/` is owner-locked.
-7. New baselines: seed size, self-compile time, bench fuel. A default compiler grows from about 8 to 11.4 MB,
-   unoptimized.
+1. `compiler/core_build.vl`: `let isNew = true`. Hosts, scripts and tests ask the compiler which core it takes
+   (`coreIsNew`), or name one.
+2. New expected results for the cases in known.txt that the spec settles and those above, the examples' 48 comments,
+   and the 13 `// diverges:` marks that go. `docs/spec/` is owner-locked.
+3. The baselines above.
 
-Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
+Undoing it is step 1 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
 tests/vl`,
 `"VL_CORE", value: "old"`), `scripts/both-cores.vl` and `VL_CORE`. Before the delete, what stays has to stop importing
 from it: `compiler/driver.vl:Core` is the seam between the two.

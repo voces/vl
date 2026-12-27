@@ -254,7 +254,8 @@ test("playground: a stopped compiler is said in the file, and another takes its 
       assertEq([stopped.length, stopped[0]?.startsWith("The VL compiler stopped")], [1, true], "the note");
       has("the next check", (await messages(`nope(${round})\n`))[0], "nope");
       await new Promise((next) => setTimeout(next, 100));
-      assertEq(made.length, round + 3, "one instance serves and one waits");
+      // The new core has one more, for the passes over one text.
+      assertEq(made.length, round + (NEW_CORE ? 4 : 3), "one instance serves and one waits");
     }
   } finally {
     WebAssembly.instantiate = instantiate;

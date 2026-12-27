@@ -6,17 +6,16 @@
 # Kind: ci
 #
 #   bash scripts/tooling-surface.sh fnrep && echo touched
-#   bash scripts/tooling-surface.sh parse-image && echo touched
 #   bash scripts/tooling-surface.sh --families      # every family, one a line
 #   bash scripts/tooling-surface.sh --suite <family> # the suite that grades it, if any
 #   bash scripts/tooling-surface.sh --run <family>   # run that suite on its runner
 cd "$(dirname "$0")/.."
-FAMILIES="fnrep parse-image"
+FAMILIES="fnrep"
 case "${1:-}" in
   --families) printf '%s\n' $FAMILIES; exit 0 ;;
   --suite)
     case "${2:-}" in
-      parse-image) echo tests/node/parse_image_stable.ts ;;
+      *) ;;
     esac
     exit 0 ;;
   --run)
@@ -38,9 +37,6 @@ case "$family" in
   # CLAUDE.md's function-storage freeze.
   fnrep)
     files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl/support/harness\.vl' ;;
-  # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.
-  parse-image)
-    files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/node/parse_image_stable\.ts' ;;
   *)
     echo "tooling-surface: unknown family '$family' (want one of: $FAMILIES)" >&2
     exit 2 ;;
