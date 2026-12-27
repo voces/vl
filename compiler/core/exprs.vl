@@ -277,7 +277,6 @@ import {
   knowPast,
   knownOf,
   lapsedAt,
-  notesAlone,
   nowHolds,
   nullTest,
   nullValue,
@@ -301,7 +300,7 @@ import {
   wroteShared,
 } from "./nulls"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
-import { funcOf, heldAt, slotType, varies } from "./types"
+import { funcOf, heldAt, listOf, slotType, varies } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
 import { isConcrete } from "./known_funcs"
 import { holdsOther } from "./closed_params"
@@ -1800,16 +1799,14 @@ function armOf(w: Walk, node: i32, want: i32): Arm {
   scoped(w, () => {
     const n = nodeAt(node)
     const list = if n is Block { n.blkStmts } else { [node] }
-    for s in list { notesAlone(w, list, s) }
-    for s, i in list {
-      if w.run.left(w, s, i, list) { break }
-      if i < list.length - 1 || leaves(s) {
+    w.run.block(w, list, (s) => {
+      if leaves(s) {
         w.run.statement(w, s)
       } else {
         arm.node = s
         arm.value = armValue(w, s, want)
       }
-    }
+    })
   })
   if w.live && arm.node == node && arm.value.ty == NEVER {
     const n = nodeAt(node)
@@ -1900,7 +1897,9 @@ function addWays(node: i32, ways: i32[]) {
 function otherwise(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const ways = [n.binRight]
   addWays(n.binLeft, ways)
-  return firstOf(w, ways, node, want, true)
+  const v = firstOf(w, ways, node, want, true)
+  // The ways before the last meet first, whatever their order here.
+  return if want < 0 && ways.length > 2 && fitsSeveral(w, n.binRight, v.ty) { unfit(w, n.binRight, v.ty) } else { v }
 }
 
 // The `??` in chain `node` that asks for the first of the last `left` ways.
@@ -2262,6 +2261,42 @@ function placeOfArms(w: Walk, want: i32, vs: Value[]): i32 {
   return split(w.ts, at, NULL).no
 }
 
+// Whether `node` is an empty list written out beside a value of type `other`, which may be lists of several types: the
+// list has the type of none of them (T3.1a). What a test shows of the value counts.
+function fitsSeveral(w: Walk, node: i32, other: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is ArrayLit
+    && n.arrElems.length == 0
+    && !isGone(other)
+    && membersOf(w.ts, knownAs(w.ts, other))
+    .filter((m) => listNode(w, m) != null)
+    .length
+    > 1
+}
+
+function unfit(w: Walk, node: i32, to: i32): Value {
+  const lists = membersOf(w.ts, knownAs(w.ts, to)).filter(
+    (m) => listNode(w, m) != null,
+  )
+  // A list of one type that is seen at the other may be there because a test left both.
+  const isSeen = lists.some(
+    (m) => lists.some((k) => k != m && deliver(w.ts, m, k, false).how != "refused"),
+  )
+  if isSeen {
+    return unbuilt(
+      w,
+      bare(node),
+      "an empty list beside a list that may be seen at two types",
+    )
+  }
+  fault(
+    w,
+    bare(node),
+    { q: "expected", to, from: listOf(w.ts, NOTHING, false), name: "" },
+  )
+  return noValue()
+}
+
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -2289,26 +2324,41 @@ function chosen(
       arm.value = noValue()
     }
   }
+  if want < 0 && a.live && b.live {
+    for arm, i in [a, b] {
+      const beside = if i == 0 { b } else { a }
+      if fitsSeveral(w, arm.node, beside.value.ty) {
+        return unfit(w, arm.node, beside.value.ty)
+      }
+    }
+  }
   const x = a.value.tree
   const y = b.value.tree
+  let both = -1
   if a.live
     && b.live
     && x != null
     && y != null
     && a.body.length + b.body.length == 0
     && x.ways + y.ways <= WAYS {
-    w.b.at = outer
     const alone = want < 0 || w.nested.includes(node)
-    if want < 0 && isApart(aloneType(x), aloneType(y))
-      || alone && readsApart(x, y) {
+    const reads = alone && readsApart(x, y)
+    const two = isApart(aloneType(x), aloneType(y))
+    if reads && !two || two && reads && isNumber(w, want) {
+      w.b.at = outer
       fault(w, node, { q: "unbuilt", name: "a value of several types" })
       return noValue()
     }
-    return constant(pickTree(lasting(w, c), x, y))
+    // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
+    if !reads && (want >= 0 || !two) {
+      w.b.at = outer
+      return constant(pickTree(lasting(w, c), x, y))
+    }
+    both = unionOf(w.ts, [I64, F64])
   }
   const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
-  const met = if x != null
+  const met = if both >= 0 { both } else if x != null
     && y != null
     && (isNumber(w, want) || [a, b].every((v) => needsLiteral(w, v.value, want))) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { armType(
     w,

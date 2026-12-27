@@ -268,7 +268,8 @@ that with a build from nothing; `--again` takes all of them.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
 - A method that a bound asks for is the caller's, and the body looks it up from its own module. A
-  call is refused as not built where the two differ (`generics.vl:foundIn`).
+  call is refused as not built where the two differ (`generics.vl:foundIn`). A field of
+  the argument that holds a function meets the bound before any function in scope (`generics.vl:heldMethod`).
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
