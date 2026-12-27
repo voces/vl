@@ -25,6 +25,7 @@ declaration and of the types that it reaches (`identity.vl`).
 | `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
 | `call` | what an instance gives. Where that is written, `name` has it already |
 | `uses` | how an instance uses its parameters, asked for a number written in the call |
+| `body` | what the text of a function's body says to a call (`Body`): whether it is a block, gives a value, makes a function or only looks into its first parameter, and which type parameters it looks at |
 | `right` | whether anything is wrong in an instance and in what it calls. It is asked again of each instance of another module that the answer rests on |
 | `cell` | the type of a module's variable |
 | `code` | nothing that a walk rests on: it is asked while code is written |
@@ -51,6 +52,16 @@ open part (`Instance.told`). A question that was found to hold is not asked agai
 
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
+
+**A walk reads no body of another module's function.** What it may ask of one is in `bodies.vl:askBody`, which notes
+the question, or in what a walk of that function says. `bodies.vl:bodyIn` is the one producer: the text of the body
+alone settles its answer, which stays with the module (`Facts.bodies`), so that no build parses a body for it. The name
+of a function finds it in the next build. One inside another has none there, so its place among the module's
+nodes stands for it, and what knows such a function rests on its module's whole file (`Module.rests`).
+
+`tree.vl` holds this where `watchBodies` is on, as in every linked test: a walk may read the bodies of its own module
+(`tree.vl:readFrom`), and what answers a question those of the module that it is about. Any other read of a body
+traps. The declaration of a function, one inside another too, is no part of a body.
 
 ## What the cache folder keeps
 
@@ -142,7 +153,7 @@ through the same bytes (`record.vl:Saved`).
 ## Reading only what changed
 
 What a module's text alone settles (`record.vl:Facts`) is kept beside its walk: whether its numbers and names
-are right, which of its variables are held, which functions give nothing, and what the linter found. The
+are right, which of its variables are held, what the bodies of its functions say, and what the linter found. The
 linter's findings also rest on what the types answered at its sites, so those are kept with them (`driver.vl:plSitesKnown`).
 
 A parse of a text that a build knows **leaves out the function bodies** (`Outline`). The lexer steps over
@@ -192,6 +203,7 @@ A `new` type whose declaration changed is another type, so what uses one is gene
 
 - Code kept from a build whose storage or callees were different.
 - A tree read with a body missing from it.
+- A walk that rests on another module's body with nothing in its record.
 - A module's record that differs with the program it was built in.
 - A message that differs with what the build took.
 

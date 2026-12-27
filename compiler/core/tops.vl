@@ -16,11 +16,9 @@ import {
   NumLit,
   Param,
   Paren,
-  RetStmt,
   StrLit,
   TS_NAME,
   Unary,
-  exprBodyOf,
   getDeclExported,
   paramDefaultIsCallsite,
   tsKidAt,
@@ -103,6 +101,7 @@ import {
   readOf,
   unbuilt,
 } from "./values"
+import { bodyIn } from "./bodies"
 import { hostKey } from "./hosts"
 import { settle } from "./solve"
 import { heldAt, varies } from "./types"
@@ -113,6 +112,7 @@ import {
   fnTpBoundOf,
   nodeAt,
   nodeChildren,
+  readFrom,
 } from "./tree"
 
 // What `name` is at the top level of `m`. The question is logged with the asking instance, the
@@ -121,6 +121,14 @@ export function answerOf(w: Walk, m: Module, name: string): Answer {
   noteAsk(w.run.all, w.i, "name", m.key, name, null)
   const had = m.answers[name]
   if had != null { return had }
+  // Whoever asks, what it reads of `m` is in the answer.
+  const outer = readFrom(m.span)
+  const a = declaredAs(w, m, name)
+  readFrom(outer)
+  return a
+}
+
+function declaredAs(w: Walk, m: Module, name: string): Answer {
   const from = m.imports[name]
   if from != null { return passedOn(w, m, name, from) }
   const host = m.hosts[name]
@@ -721,7 +729,7 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   }
   return {
     params,
-    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if givesNothing(w.m, at, d) { VOID } else { -1 },
+    result: if d.fnRet >= 0 { written(w, d.fnRet, true) } else if !bodyIn(w.m, at).gives { VOID } else { -1 },
     names,
     defaults,
     rest,
@@ -831,34 +839,6 @@ function isBuiltPast(ts: Types, t: i32, done: Set<i32>): boolean {
       || s >= U8 && s <= I16 && (n.form == "list" || n.form == "record")
       || s != VOID && s != NEVER && isBuiltPast(ts, s, done)
   })
-}
-
-function returnsIn(node: i32): boolean { return givenBack(node) >= 0 }
-
-// Whether function `at` of `m` has a body with no value to give. The answer is kept, so that it needs no body.
-function givesNothing(m: Module, at: i32, d: FuncDecl): boolean {
-  const own = at >= m.span.node && at < m.span.nodeEnd
-  const known = if own { m.facts.nothing[at - m.span.node] } else { null }
-  if known != null { return known }
-  const nothing = exprBodyOf(at) < 0 && !returnsIn(d.fnBody)
-  if own {
-    m.facts.nothing[at - m.span.node] = nothing
-    m.facts.bytes = null
-  }
-  return nothing
-}
-
-// The first value that a `return` in `node` gives, outside the functions in it, or -1.
-export function givenBack(node: i32): i32 {
-  if node < 0 { return -1 }
-  const n = nodeAt(node)
-  if n is RetStmt { return n.retArg }
-  if n is FuncDecl { return -1 }
-  for k in nodeChildren(node) {
-    const at = givenBack(k)
-    if at >= 0 { return at }
-  }
-  return -1
 }
 
 // Walks taken `i` once more on a copy, for the functions that it makes. False where that is going on already, or
