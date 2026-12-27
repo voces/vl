@@ -269,6 +269,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
   `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. So it is in a field.
   A record written out in a field of a `new` type, as `{ f: { id: 3 } }` in an `{ f: NB }`, is refused.
+- Numbers of two types are refused as the elements of two lists, also where one type is nominal, and not beside another
+  member: a `(M | null)[]` with `M` over an `i64` is compared with an `(i32 | null)[]`, and what `==` says of equal numbers
+  there differs between a list and a record with it.
 - A record in a variable that holds a list, compared with a union of which a member has a list of a `new` type over an
   `i64` there, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a

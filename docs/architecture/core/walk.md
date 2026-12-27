@@ -293,6 +293,8 @@ that with a build from nothing; `--again` takes all of them.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
+- A record written out is refused at a bound that asks for a wider number where another argument is a function that gives
+  a value with that record in it: `p({ f: 1 }, (t) => ({ q: t }))`.
 - A type that bounds another (`T: { … }`) has no names checked in the body of a bound's alias.
 - An exported function that nothing calls is refused where its body takes more than one of seven types
   for a parameter: every number type, `boolean`, `string` and `i32[]`. One that takes one of them is

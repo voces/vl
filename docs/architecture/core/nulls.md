@@ -160,7 +160,7 @@ statement, and a write to a place above the part put nothing that a row names, s
 fact anew as what is left of it (`takenInto`), so a turn that ends that ends it for every turn. A member of the fact's type that a test looked
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write to `f`, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
-steps are its place's (`Fact.hops`) and what each may hold whatever is written there (`Fact.way`, from `saidAlong`). A name may be on
+steps are its place's (`Fact.hops`) and what each may hold whatever is written there (`Fact.way`, from `saidAlong`, and from `fieldsBegin` for a new record). A name may be on
 that way more than once, and among what the test looked at inside: a write leaves the fact where it does so at each of
 them (`sparesRest`). At a step above the place it has to be a value that can't be there: `w[1][0] = null` leaves a fact of
 `z[0][1]`, since null is no list, and `q.next = null` ends one of `p.next.next`. Where two arms meet that name the
