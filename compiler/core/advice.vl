@@ -586,6 +586,64 @@ export function declOf(ix: i32, uses: i32[]): LetDecl | FuncDecl | null {
   return if d is LetDecl { d } else if d is FuncDecl { d } else { null }
 }
 
+// A list, map or set that starts empty with no type written: the declaration of its variable, its kind, the node of
+// its first use, and the type to write so that it holds both, or "" where that has no text here.
+export type Emptied = {
+  decl: LetDecl,
+  // The node of the declaration.
+  at: i32,
+  // "list", "Map" or "Set".
+  kind: string,
+  first: i32,
+  text: string,
+  // Whether `text` is whole and holds at the declaration as it is: the key of a map isn't known here, and a type
+  // of a module or a function may have no name there.
+  edits: boolean,
+}
+
+// What is given the wrong value at `ix`, of type `from` where its first use says `to`, where that is such a one.
+export function emptiedAt(
+  ts: Types,
+  to: i32,
+  from: i32,
+  ix: i32,
+  a: Around,
+): Emptied | null {
+  const uses = a.uses
+  const name = filled(ix, a)
+  const decl = declOf(name, uses)
+  if !(decl is LetDecl) || decl.letType >= 0 { return null }
+  const init = nodeOr(decl.letInit)
+  const callee = if init is Call && init.callArgs.length == 0 { nodeOr(init.callFn) } else { null }
+  const kind = if init is ArrayLit && init.arrElems.length == 0 { "list" } else if callee is Ident && ["Map", "Set"].includes(callee.identName) { callee.identName } else { "" }
+  if kind == "" { return null }
+  const by = uses.get(name) ?? -1
+  let first = name
+  for k in by + 1 until uses.length {
+    if uses[k] == by && k < first && filledBy(k, a) { first = k }
+  }
+  if first == name { return null }
+  const both = showType(ts, unionOf(ts, [to, from]))
+  const text = if !isType(both) || kind == "Map" && isKey(ix, a) { "" } else if kind == "list" { "(" + both + ")[]" } else if kind == "Set" { "Set<" + both + ">()" } else { "Map<…, " + both + ">()" }
+  return {
+    decl,
+    at: by,
+    kind,
+    first,
+    text,
+    edits: text != "" && kind != "Map" && isBuiltIn(both),
+  }
+}
+
+// Whether type text `shown` names only what every place of every module knows.
+function isBuiltIn(shown: string): boolean {
+  return shown
+    .split(" | ")
+    .every(
+      (t) => ["i32", "i64", "f32", "f64", "boolean", "string", "null"].includes(t),
+    )
+}
+
 // Where the empty list, map or set that is given the wrong value at `ix` got its type, and how it holds both.
 export function openNote(
   ts: Types,
@@ -594,46 +652,19 @@ export function openNote(
   ix: i32,
   a: Around,
 ): string {
-  const uses = a.uses
-  const name = filled(ix, a)
-  const d = declOf(name, uses)
-  if !(d is LetDecl) || d.letType >= 0 { return "" }
-  const init = nodeOr(d.letInit)
-  const callee = if init is Call && init.callArgs.length == 0 { nodeOr(init.callFn) } else { null }
-  const kind = if init is ArrayLit && init.arrElems.length == 0 { "list" } else if callee is Ident && ["Map", "Set"].includes(callee.identName) { callee.identName } else { "" }
-  if kind == "" { return "" }
-  const by = uses.get(name) ?? -1
-  let first = name
-  for k in by + 1 until uses.length {
-    if uses[k] == by && k < first && filledBy(k, a) { first = k }
-  }
-  if first == name { return "" }
-  const t = nodeStartTok(first)
-  const both = showType(ts, unionOf(ts, [to, from]))
-  const text = if isType(both) { kind } else { "" }
+  const e = emptiedAt(ts, to, from, ix, a)
+  if e == null { return "" }
+  const t = nodeStartTok(e.first)
+  const named = e.decl.letKw + " " + e.decl.letName
   return "; `"
-    + d.letName
+    + e.decl.letName
     + "` starts empty and was given its type by its first use, at "
     + intText(tokLine(t))
     + ":"
     + intText(tokCol(t) + 1)
-    + (if text == "list" { "; to hold both, write `"
-    + d.letKw
-    + " "
-    + d.letName
-    + ": ("
-    + both
-    + ")[] = []`" } else { "; to hold both, write "
-    + (if text == "" || isKey(ix, a) { "its type out" } else { "`"
-    + d.letKw
-    + " "
-    + d.letName
-    + " = "
-    + kind
-    + (if kind == "Map" { "<…, " } else { "<" })
-    + both
-    + ">()`"
-    + (if kind == "Map" { ", with the type of its keys" } else { "" }) }) })
+    + "; to hold both, write "
+    + (if e.text == "" { "its type out" } else if e.kind == "list" { "`" + named + ": " + e.text + " = []`" } else { "`" + named + " = " + e.text + "`" })
+    + (if e.kind == "Map" && e.text != "" { ", with the type of its keys" } else { "" })
 }
 
 // Whether the text `shown` for a type is one that a program can write.

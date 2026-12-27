@@ -3,11 +3,16 @@
 
 import { FindingQ, Said } from "./asked"
 import { letGo } from "./growth"
-import { Instance, Module, isStd } from "./record"
+import { Instance, Module, isStd, newInstance } from "./record"
 import { Run } from "./values"
 import { judgeWritten } from "./redundant"
-import { Slot, openIn, reachedFrom, unknownAt } from "./place"
+import { openIn, reachedFrom, unknownAt } from "./place"
+import { nodeLastTok, nodeStartTok } from "./tree"
 import { Unused, newUnused, unusedIn } from "./unused"
+
+// `open`: a walk of each function whose types a caller chooses. `blank`: what `unknownOf` gave, by declaration.
+type Chosen = { open: Instance[], blank: Map<i32, Blank> }
+type Blank = { walks: Instance[] }
 
 // What every walk agrees on that `from` reaches. Where a caller chooses types of the body, the walk with
 // nothing known of those has to agree too, so nothing is found that rests on the callers there are.
@@ -18,8 +23,17 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   const count = run.all.list.length
   const known: Map<i32, Map<i32, boolean>> = Map()
   const entry = if modules.length == 0 { null } else { modules[modules.length - 1] }
+  const chosen: Chosen = { open: [], blank: Map() }
+  const decls: Map<i32, boolean> = Map()
   for i in live {
-    if i.home === entry { judgeWritten(run, i, known) }
+    if openIn(i).length == 0 || decls.has(i.decl) { continue }
+    decls[i.decl] = true
+    chosen.open.push(i)
+  }
+  for i in live {
+    if i.home === entry && i.said.some((s) => s.what.q == "written") {
+      judgeWritten(run, i, unknownOf(run, chosen, i), known)
+    }
   }
   // What a call does is asked again in every build: the functions that it runs may be other ones now.
   const u = newUnused(run)
@@ -45,12 +59,10 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
         continue
       }
       note(told, s)
-      const open = openIn(i)
-      if open.length == 0
-        || s.what.q == "redundant-type"
+      if s.what.q == "redundant-type"
         || s.what.q == "joins text"
         || s.what.q == "reads byte"
-        || isUnknown(run, u, i, s, open) {
+        || unknownOf(run, chosen, i).every((x) => findsIn(u, x, s)) {
         out.push(s)
       }
     }
@@ -59,15 +71,40 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   return out
 }
 
-// Whether the walk of `i` with nothing known of `open` finds `s` too.
-function isUnknown(
-  run: Run,
-  u: Unused,
-  i: Instance,
-  s: Said,
-  open: Slot[],
-): boolean {
-  const x = unknownAt(run, i, open)
+// The walks of the function of `i` with nothing known of the types that a caller chooses, or none where no
+// caller does. One inside another is walked at what the unknown walk of the outermost gives it; where that
+// doesn't get to it, its walk here has found nothing.
+function unknownOf(run: Run, c: Chosen, i: Instance): Instance[] {
+  const had = c.blank[i.decl]
+  if had != null { return had.walks }
+  let o: Instance | null = null
+  for x in c.open {
+    if isWithin(i, x) && (o == null || isWithin(o, x)) { o = x }
+  }
+  const at = if o == null { [i] } else { reachedFrom(run, [unknownAt(run, o, openIn(o))]).filter((j) => j.decl == i.decl) }
+  const out: Instance[] = []
+  for j in at {
+    const slots = openIn(j)
+    if slots.length > 0 { out.push(unknownAt(run, j, slots)) }
+    else if o != null { out.push(j) }
+  }
+  if at.length == 0 {
+    out.push(newInstance(i.key + "~", i.home, i.decl, [], -1))
+  }
+  c.blank[i.decl] = { walks: out }
+  return out
+}
+
+// Whether the function of `i` is written inside that of `o`.
+function isWithin(i: Instance, o: Instance): boolean {
+  return i.home === o.home
+    && i.decl >= 0
+    && nodeStartTok(o.decl) < nodeStartTok(i.decl)
+    && nodeLastTok(i.decl) <= nodeLastTok(o.decl)
+}
+
+// Whether walk `x` finds `s` too.
+function findsIn(u: Unused, x: Instance, s: Said): boolean {
   const said = if s.what.q == "unused result" { unusedIn(u, x) } else { x.said }
   return said.some((t) => t.holds && isSame(t, s))
 }
