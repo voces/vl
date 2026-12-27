@@ -168,13 +168,15 @@ of two new values, or makes one at the type of a place, asks both.
 member with no type parameter takes the values that it can, and what is left binds the parameter
 (`generics.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
-**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two
-types are never equal, and lists of them only where both are empty. A number written out is of the one member that it
-would be put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or
-a record written out is made at the member that a place of the other side's type makes it at, or where several take it
-at the first that has its fields (`made.vl:madeBeside`), so an `i32` variable in it widens. A `new` type's value is compared as what the type is made of: `M | null` with `i32 | null`, or with a
-constant that has a name (`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M`
-with `i32` or with another `new` type. Two records in unions count as sharing a value whatever their fields are.
+**Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
+never equal, and lists of them only where both are empty. A number written out is of the one member that it would be
+put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a
+record written out is made at the member that a place of the other side's type makes it at (`made.vl:madeAt`): of
+several records, the one with just its fields. Where a place can't tell, it is the first member that takes it
+(`made.vl:madeBeside`). An `i32` variable in it widens. A `new` type's value is
+compared as what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name
+(`tests.vl:asBase`). Two declared types that share no value but for that are refused, as `M` with `i32` or with
+another `new` type. Two records in unions count as sharing a value whatever their fields are.
 
 ## Prevents by construction
 
@@ -250,7 +252,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   the results `null`, `{ v: 4 }` and `{ v: m }`.
 - A list or a record written out with both a value of a `new` type over an `i64` or a float and an `i32` variable or a
   constant that has a name, as `[l, three]`, is made at no type that it is compared with: `==` is false, or refused in a
-  record or beside null.
+  record.
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So
   `{ x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a
   literal beside it or to an `{ x: i64, y: i64 }`.

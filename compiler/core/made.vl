@@ -528,8 +528,28 @@ export function becomesNamed(ts: Types, had: i32, t: i32): boolean {
     && !meetsNew(ts, t, had, null)
 }
 
-// The type that `m`, a `have` so far, is made at for a place of type `want`, or -1 where it can't be.
+// The type that `m`, a `have` so far, is made at for a place of type `want`, or -1 where it can't be. Of several records
+// that take it, the one with just its fields does.
 export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
+  const all = membersOf(ts, want)
+  const own = typeAt(ts, structure(ts, m.ty))
+  if all.length > 1 && own.form == "record" {
+    const just = all
+      .map((k) => slotType(ts, k))
+      .filter((k) => {
+        const n = typeAt(ts, structure(ts, k))
+        return n.form == "record"
+          && n.names.length == own.names.length
+          && n.names.every((name) => own.names.includes(name))
+          && (same(ts, k, have) || takenAt(ts, m, have, k) >= 0)
+      })
+    if just.length == 1 { return takenAt(ts, m, have, just[0]) }
+  }
+  return takenAt(ts, m, have, want)
+}
+
+// `madeAt`, where `want` picks its member by the types alone.
+function takenAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   // An element of a list that began empty is what goes in.
   const ty = if shapeOf(ts, m.ty) == NOTHING { have } else { m.ty }
   if shapeOf(ts, ty) == NOTHING { return -1 }
@@ -551,9 +571,30 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   return to
 }
 
-// The member of `want` that `m`, a `have` so far, is made at where it is compared with a `want`, or -1: it has every field
-// of that one and no other. What it is made at already may be the answer. One that has none is not equal to it.
+// The member of `want` that `m`, a `have` so far, is made at where it is compared with a `want`, or -1: what a place of
+// type `want` makes of it, which is the member that a `have` goes to as it is where there is one. Where a place can't
+// tell, it is the first with no field that `m` leaves out, or else the first where that may be null.
 export function madeBeside(ts: Types, m: Made, have: i32, want: i32): i32 {
+  const all = membersOf(ts, want)
+  if all.some((k) => same(ts, slotType(ts, k), have)) { return have }
+  const d = deliver(ts, have, want, false)
+  let first = besideOne(
+    ts,
+    m,
+    have,
+    if d.how == "refused" { want } else { slotType(ts, d.at) },
+  )
+  if first >= 0 { return first }
+  for k in all {
+    const t = besideOne(ts, m, have, k)
+    if t >= 0 && !leavesOut(ts, m.ty, t) { return t }
+    if first < 0 { first = t }
+  }
+  return first
+}
+
+// `madeBeside`, where a place of type `want` picks the member by itself.
+function besideOne(ts: Types, m: Made, have: i32, want: i32): i32 {
   const t = madeAt(
     ts,
     m,
