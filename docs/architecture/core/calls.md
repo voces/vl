@@ -47,7 +47,7 @@ A walk after the first takes nothing from the build before and leaves nothing fo
 walk again. So the bytes and the refusals are those of a build from nothing.
 
 **A test that looked at fields** (`u is A`, told by `k: "a"`) stands on trust over a call whose type the walk is given as
-writing such a field, or is given nothing of (`Fact.rests`, `mayRest`). The instance notes the type at the read (`Instance.trusts`), and every assignment to a field
+writing such a field (`Fact.rests`, `mayRest`). The instance notes the type at the read (`Instance.trusts`), and every assignment to a field
 notes its name and the type of its value (`Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` finds
 the places that such a test looked at where a store of that name fails it, in whatever record. The program is then walked
 again with those places doubted (`Foreknown.doubted`): what a test showed by looking at one ends at a call by its names, as any
@@ -102,7 +102,7 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 ## How it is checked
 
 `tests/vl/core/linked/nulls.vl` compiles programs that store functions in variables, fields and lists and call them
-between a test and a read.
+between a test and a read, and `uncalled.vl` there ones that store a function and never call it.
 
 ## Gaps
 
@@ -118,4 +118,5 @@ between a test and a read.
   (`restsOnWrites`) rests on the whole program's stores in every walk, and is refused by name where one breaks it.
 - A program whose walks each break something, `program.vl:MOST_WALKS` times, is refused where a read needs a fact past any
   call through a function type.
-- A mistake in a function inside another that is stored and never called is not reported where a parameter has no written type.
+- A mistake in a function inside another that is stored and never called is not reported where a parameter has no written type,
+  or where it uses a variable with no written type that it assigns or that holds a list, a map, a record or a function.
