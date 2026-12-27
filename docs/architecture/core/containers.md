@@ -279,8 +279,13 @@ answer is known from how they were made.
 - `typeof` reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it.
   `rings.vl:ringOf` reads off the declarations whether a `typeof` closes a ring, whatever is asked first, and
   `tops.vl:typeOfValue` refuses one that the solver shows, where a variable gets no type. A ring that passes through
-  the signature of a function which a call, a body or an arm of `if` gives is accepted, against T11.4: `let a = (n: i32) => { return
-  (m: typeof a) => 1 }`. `typeof f` in the body of `f`, where `f` has no written result, is refused as not built.
+  the signature of a function which a call, a body or an arm of `if` gives is accepted, against T11.4:
+  `let a = (n: i32) => { return (m: typeof a) => 1 }`. Refused as not built are `typeof f` in the body of `f`, where
+  `f` has no written result, and `typeof` of a later variable that only the start names.
+- `typeof x` in a function inside another names the module's `x` where one is there, unless the body around it holds an
+  `x` that it reads itself: `free_names.vl` doesn't collect the names in annotations, and the head of a nested function
+  is typed by a walk that knows no variables (`functions.vl:calledLocal`, `generics.vl:signatureAt`). With `let x: f64`
+  in the module and `x: i32` around it, that gives a wrong value.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
