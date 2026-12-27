@@ -488,6 +488,15 @@ const BUILTIN_METHODS = {
   set: new Set(["add", "has", "delete"]),
   string: new Set(["slice", "includes", "indexOf"]),
 };
+// The first byte offset of `needle` in `s` at or after `from`, or -1.
+function byteIndexOf(s: string, needle: string, from: number): number {
+  const b = bytes(s), n = bytes(needle);
+  outer: for (let i = Math.max(from, 0); i + n.length <= b.length; i++) {
+    for (let j = 0; j < n.length; j++) if (b[i + j] !== n[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
 function builtinMethod(o: Val, name: string): boolean {
   const k = Array.isArray(o) ? "list" : o instanceof VMap ? "map" : o instanceof VSet ? "set" : typeof o === "string" ? "string" : null;
   return k !== null && BUILTIN_METHODS[k].has(name);
@@ -4928,14 +4937,7 @@ export class Interp {
         case "includes": return o.includes(a[0] as string);
         // The string built-ins (std.md STD1 status note; builtin-methods-to-std.md's table): byte
         // offsets throughout, as `s[i]` reads a byte.
-        case "indexOf": {
-          const b = bytes(o), n = bytes(a[0] as string);
-          outer: for (let i = 0; i + n.length <= b.length; i++) {
-            for (let j = 0; j < n.length; j++) if (b[i + j] !== n[j]) continue outer;
-            return i;
-          }
-          return -1;
-        }
+        case "indexOf": return byteIndexOf(o, a[0] as string, 0);
         case "bytes": { const r: Val[] = [...bytes(o)]; builtAt.set(r, { t: { k: "list", el: { k: "name", name: "u8", args: [] } }, env: new Env(null) }); return r; }
         case "charCodeAt": {
           const b = bytes(o), i = this.asI32(a[0], "index");
@@ -5703,6 +5705,7 @@ function installMemIntrinsics(env: Env) {
     if (!Array.isArray(xs) || at < 0 || n < 0 || at + n > xs.length) throw new Trap("__str_from_bytes__ out of range");
     return new TextDecoder().decode(new Uint8Array(xs.slice(at, at + n).map((x) => c.asI32(x, "byte") & 0xff)));
   });
+  def("__str_index_of__", (a, c) => byteIndexOf(a[0] as string, a[1] as string, c.asI32(a[2], "from")));
   def("__array_new_default__", (a, c) => {
     const n = c.asI32(a[0], "__array_new_default__ count");
     if (n < 0) throw new Trap("__array_new_default__: negative count");
@@ -5850,7 +5853,10 @@ const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
       xs.splice(i, 0, a[2] instanceof Lit ? (k ? litTo(a[2], k) : litDefault(a[2])) : a[2]);
       return VOID;
     },
-    indexOf: (a) => (a[0] as Val[]).findIndex((x) => equal(x, a[1])),
+    indexOf: (a, t) => {
+      const from = a.length > 2 ? t.asI32(a[2], "indexOf from") : 0;
+      return (a[0] as Val[]).findIndex((x, i) => i >= from && equal(x, a[1]));
+    },
     lastIndexOf: (a) => { const xs = a[0] as Val[]; for (let i = xs.length - 1; i >= 0; i--) if (equal(xs[i], a[1])) return i; return -1; },
     includes: (a) => (a[0] as Val[]).some((x) => equal(x, a[1])),
     filled: (a, c) => {
