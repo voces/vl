@@ -117,10 +117,11 @@ call that hands on a type written out asks for the same instance from everywhere
 **Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md).
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
-(`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it before.
-Where it is a shared variable of the module, the store walked first says its type for the next round, and that round
-judges every other store by it. A `null` beside another type joins what the round knows (`addsNull`). A function made
-before the variable is assigned on every path can't use it (`functions.vl:usesTyped`).
+(`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it
+before. Where it is a shared variable of the module, the store walked first says its type for the next round, and that
+round judges every other store by it. A store in a function never says it. A `null` beside another type joins what the
+round knows (`addsNull`). A function made before the variable is assigned on every path can't use it
+(`functions.vl:usesTyped`).
 
 **The host.** `compiler/core/hosts.vl:declareHosts` turns each `extern` declaration into a signature, or
 into a variable whose value is there from the start. Two modules that declare one name have to agree on it. `compiler/core/exports.vl:exportsOf` gives the
@@ -327,8 +328,8 @@ that with a build from nothing; `--again` takes all of them.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A `let` with neither a type nor a value is not built where a function inside another shares it and it may be
-  assigned after that, as in a loop. An empty list as the first store of a module's shared one takes no elements, and
+- A `let` with neither a type nor a value is not built where a function declared inside another uses it, or a lambda
+  that may run before one of its stores. A module's function above it may store in it before the module does. An empty list as the first store of a module's shared one takes no elements, and
   a number that is null first doesn't become an `i64`. The store walked first alone types a module's: a later one of
   a wider number, or a use at an `f32`, is refused.
 - `std:test` and other modules whose functions have type parameters are refused with them.

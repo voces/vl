@@ -26,6 +26,7 @@ import {
   TS_METHOD,
   TS_NAME,
   TS_OBJ,
+  TS_TYPEOF,
   TypeRef,
   Unary,
   declBoundOf,
@@ -1121,19 +1122,23 @@ function isShared(w: Walk, t: i32, u: i32): boolean {
 }
 
 // Whether a value of type `t` may be of a type parameter, of the function that `w` walks or is inside of, whose bound asks
-// for method `name`.
-export function asksFor(w: Walk, t: i32, name: string): boolean {
+// for a method `name` that the function's own module doesn't have for the type argument. Only type parameter `of` counts,
+// unless it is "".
+function asksFor(w: Walk, t: i32, name: string, of: string): boolean {
   const args = w.i.args.filter((a) => !isLent(w.ts, a))
   if args.length == 0 { return false }
   const f = outerOf(w)
   const d = if f.node < 0 { null } else { nodeAt(f.node) }
   if !(d is FuncDecl) || d.fnTyParams.length > args.length { return false }
   const key = slotType(w.ts, t)
-  for _name, k in d.fnTyParams {
+  for p, k in d.fnTyParams {
     const at = fnTpBoundOf(f.node, k)
     if at >= 0
+      && (of == "" || of == p)
       && isShared(w, key, slotType(w.ts, args[k]))
-      && methodsAsked(f.home, annTsOf(at)).includes(name) {
+      && methodsAsked(f.home, annTsOf(at)).includes(name)
+      && heldMethod(w, args[k], name) == null
+      && foundIn(w, f.home, args[k], name) == null {
       return true
     }
   }
@@ -1186,11 +1191,11 @@ function methodIn(
   const held = heldMethod(w, t, tsTextAt(at))
   if held != null { return methodBy(w, own, decl, t, at, held) }
   const lent = lentIn(w, t, tsTextAt(at), of)
-  const a = foundIn(w, w.m, t, tsTextAt(at)) ?? lent.f
-  if a == null && lent.unsure {
+  if lent.unsure {
     unbuilt(w, node, "a method that a bound asks for")
     return null
   }
+  const a = lent.f ?? foundIn(w, w.m, t, tsTextAt(at))
   const lacks = methodBy(
     w,
     own,
@@ -1204,7 +1209,7 @@ function methodIn(
   }
   if a == null { return lacks }
   // The body looks the method up from its own module first: another one there would be taken for the caller's.
-  if own.m.key != w.m.key {
+  if own.m.key != w.m.key || lent.f != null {
     const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
     if b != null && (b.home.key != a.home.key || b.name != a.name) {
       unbuilt(w, node, "a method that a bound asks for")
@@ -1233,7 +1238,7 @@ export function lentTo(
       if heldMethod(w, t, name) != null || foundIn(w, a.home, t, name) != null {
         continue
       }
-      const f = foundIn(w, w.m, t, name) ?? lentIn(w, t, name, names[k]).f
+      const f = lentIn(w, t, name, names[k]).f ?? foundIn(w, w.m, t, name)
       if f != null {
         out.push(
           knownFunc(
@@ -1279,7 +1284,8 @@ function isLent(ts: Types, t: i32): boolean {
 }
 
 // What the caller of this walk's instance lent it as method `name` of a `t` that is of type parameter `of`, or of
-// "" where nothing says of which.
+// "" where nothing says of which. Unsure where it may be of one whose method the caller has: neither the body's module nor
+// the caller can be asked for it then.
 export function lentIn(w: Walk, t: i32, name: string, of: string): Lent {
   let unsure = false
   for x in w.i.args {
@@ -1294,11 +1300,17 @@ export function lentIn(w: Walk, t: i32, name: string, of: string): Lent {
       unsure = true
     }
   }
-  return { f: null, unsure }
+  return { f: null, unsure: unsure || asksFor(w, t, name, of) }
 }
 
-// The type parameter that expression `node` is declared with, in an instance with lent functions, or "". What a
-// value's type is never says it: the body may have values of its own of the same type.
+// What `declaredAt` gives for a value whose text says that it is of no type parameter, and the name that `parameterOf`
+// gives then, which no type parameter has.
+const NOT_ONE = -2
+const NONE = "-"
+
+// The type parameter that expression `node` is declared with, in an instance with lent functions, `NONE` where the text
+// says that it is of none, or "" where it says neither. What a value's type is never says it: the body may have values
+// of its own of the same type.
 export function parameterOf(w: Walk, node: i32): string {
   if !w.i.args.some((x) => isLent(w.ts, x)) { return "" }
   return parameterAt(w, declaredAt(w, node))
@@ -1314,8 +1326,9 @@ function outerOf(w: Walk): Answer {
   )
 }
 
-// The type parameter of that function that the type text `at` names, or "".
+// The type parameter of that function that the type text `at` names, or as `parameterOf`.
 function parameterAt(w: Walk, at: i32): string {
+  if ownAt(w, at) == NOT_ONE { return NONE }
   if at < 0 || tsKindAt(at) != TS_NAME { return "" }
   const name = tsTextAt(at)
   const own = outerOf(w)
@@ -1334,39 +1347,65 @@ function names(node: i32, name: string): boolean {
     || nodeChildren(node).some((k) => names(k, name))
 }
 
+// The type text `at`, or `NOT_ONE` where it names no type parameter.
+function ownAt(w: Walk, at: i32): i32 {
+  if at < 0 { return at }
+  const own = outerOf(w).node
+  return if namesNone(own, at) { NOT_ONE } else { at }
+}
+
+// Whether the type text `at` names no type parameter of a function at or inside `own`.
+function namesNone(own: i32, at: i32): boolean {
+  if tsKindAt(at) == TS_TYPEOF
+    || tsKindAt(at) == TS_NAME && names(own, tsTextAt(at)) {
+    return false
+  }
+  for k in 0 until tsKidN(at) {
+    if !namesNone(own, tsKidAt(at, k)) { return false }
+  }
+  return true
+}
+
 // The type text that expression `node` is declared with: that of a variable, of a field of one, or of an element of
-// one, or -1.
+// one. `NOT_ONE` where it is of no type parameter, -1 where the text doesn't say.
 export function declaredAt(w: Walk, node: i32): i32 {
   const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  if n is NumLit || n is StrLit || n is BoolLit { return NOT_ONE }
   if n is Ident {
     const b = bindingOf(w, n.identName)
-    // A module's variable is outside every type parameter.
-    if b == null || b.cell != "" { return -1 }
-    if b.declared >= 0 { return b.declared }
+    // A module's variable is outside every type parameter, and so is a constant.
+    if b == null || b.cell != "" || b.tree != null || b.text != null {
+      return NOT_ONE
+    }
+    if b.declared != -1 { return b.declared }
     const d = if b.node < 0 { null } else { nodeAt(b.node) }
-    return if d is Param && d.parType >= 0 { annTsOf(d.parType) } else if d is LetDecl && d.letType >= 0 { annTsOf(d.letType) } else { -1 }
+    return ownAt(
+      w,
+      if d is Param && d.parType >= 0 { annTsOf(d.parType) } else if d is LetDecl && d.letType >= 0 { annTsOf(d.letType) } else { -1 },
+    )
   }
   if n is Member {
     const of = declaredAt(w, n.memObj)
+    if of == NOT_ONE { return NOT_ONE }
     if of < 0 || tsKindAt(of) != TS_OBJ { return -1 }
     for k in 0 until tsKidN(of) {
       const f = tsKidAt(of, k)
       if tsKindAt(f) == TS_FIELD && tsTextAt(f) == n.memProp {
-        return tsKidAt(f, 0)
+        return ownAt(w, tsKidAt(f, 0))
       }
     }
     return -1
   }
-  return if n is Index { elementAt(declaredAt(w, n.idxArr)) } else { -1 }
+  return if n is Index { elementAt(w, declaredAt(w, n.idxArr)) } else { -1 }
 }
 
-// The text of the elements of the list type spelled at `at`, or -1.
-export function elementAt(at: i32): i32 {
-  return if at >= 0 && tsKindAt(at) == TS_ARR { tsKidAt(at, 0) } else { -1 }
+// The text of the elements of the list type spelled at `at`, as `declaredAt`.
+export function elementAt(w: Walk, at: i32): i32 {
+  return if at == NOT_ONE { at } else if at >= 0 && tsKindAt(at) == TS_ARR { ownAt(w, tsKidAt(at, 0)) } else { -1 }
 }
 
 // For each type parameter of a function with signature `s`, the one of the instance being walked that every argument at
-// it is declared with, or "". `nodes` are the arguments of call `node`, whose written type
+// it is declared with, as `parameterOf`. `nodes` are the arguments of call `node`, whose written type
 // arguments say it themselves.
 export function parametersOf(
   w: Walk,
