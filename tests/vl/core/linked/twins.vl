@@ -1,5 +1,6 @@
 // Values of a `new` type and of its base that meet (`compiler/core/values.vl:twinsMeet`), T10.2.
 
+import { includes } from "std:str"
 import { expect, it } from "std:test"
 import { prints, wrong } from "../../support/core_programs"
 
@@ -332,3 +333,74 @@ it(
     )
   },
 )
+
+const SEVERAL = "type N = new (i32 | string)\ntype M = new string\ntype P = new (i32 | boolean)\ntype L = new (\"x\" | \"y\")\ntype T = new (true | \"no\")\ntype Z = new (i32 | null)\ntype O = new \"o\"\nconst b: i32 | string = \"q\"\nconst n = b as N\nconst s = \"q\" + \"r\"\n"
+
+it("refuses a new type over several types beside one of those types", () => {
+  for c in [
+    ["N | string", "string", "N"],
+    ["string | N", "string", "N"],
+    ["L | string", "string", "L"],
+    ["T | boolean", "boolean", "T"],
+    ["O | string", "string", "O"],
+    ["N | M", "N", "M"],
+    ["N | P", "N", "P"],
+    ["Z | null", "null", "Z"],
+    ["N | \"q\"", "\"q\"", "N"],
+    ["N[] | string[]", "string[]", "N[]"],
+    ["{ k: N } | { k: string }", "{k: string}", "{k: N}"],
+    ["Map<string, N> | Map<string, i32>", "Map<string, i32>", "Map<string, N>"],
+    ["(() => N) | (() => string)", "() => string", "() => N"],
+  ] {
+    expect(wrong(SEVERAL + "function f(u: " + c[0] + "): i32 { return 1 }")).toEqual(
+      "`"
+        + c[1]
+        + "` and `"
+        + c[2]
+        + "` are the same at run time, so no test can tell them apart in one union",
+    )
+  }
+})
+
+it("refuses them where values or a type parameter make the union", () => {
+  for c in [
+    "function f<T>(x: T | string) { return x is string }\nprint(f<N>(n))",
+    "function two<T>(x: T, y: T) { return x }\nprint(two(n, s) is N)",
+    "const u = if s.length > 1 { n } else { s }\nprint(u is N)",
+    "const l = [n, s]\nprint(l[0] is N)",
+    "function f(c: boolean) {\n  if c { return n }\n  return s\n}\nprint(f(true) is N)",
+  ] {
+    expect(includes(wrong(SEVERAL + c), "are the same at run time")).toEqual(
+      true,
+    )
+  }
+})
+
+it("lets one stand beside types that it shares no value with", () => {
+  expect(
+    prints(
+      "several_beside",
+      [
+        SEVERAL + "let u: N | boolean = n",
+        "print(u is N)",
+        "u = true",
+        "print(u is N)",
+        "const v: N | null = n",
+        "print(v == null)",
+        "const w: N | string[] = [s]",
+        "print(w is N)",
+        "const x: { t: \"a\", k: N } | { t: \"b\", k: string } = { t: \"b\", k: s }",
+        "print(x.t)",
+        "const y: (i32 | string)[] | string[] = [s]",
+        "print(y is string[])",
+        "const z: L | \"z\" = \"z\"",
+        "print(z is L)",
+        "const m: Map<string, N> = Map()",
+        "m[\"a\"] = n",
+        "print(m[\"a\"] is N, m[\"b\"] == null)",
+      ],
+    ),
+  ).toEqual(
+    "true false false false b true false true true",
+  )
+})
