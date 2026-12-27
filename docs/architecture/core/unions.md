@@ -118,6 +118,7 @@ literals as the one number that it is alone (`joints.vl:goesAsOne`).
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
 Where two of the members don't mix, the operator is refused and names them.
+A whole number that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
 **Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
 and only then makes the variable that they all write, of the type of its place or of what they are together. A
@@ -145,7 +146,8 @@ refusal.
 ## Casts
 
 `casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
-cast there unless its operand is one number type, or a union of numbers that all fit the target. A pick asks
+cast there unless its operand is one number type, or a union of numbers that all fit the target. A literal type
+counts as the number type of its literal. A pick asks
 what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
 (E8.2): `as!` stops, `as?` gives null, and `as` hands `stmts.vl:missed` the value as what is left of its type,
 which returns it from the function around the cast.
