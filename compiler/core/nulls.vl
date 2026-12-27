@@ -2,7 +2,18 @@
 // holds. Counts end a fact: the variable's writes, and for a part that a function can reach, the calls and
 // field writes of the walk (`stands`).
 
-import { ANY, Instance, Module, Rests, Shown, asideOf } from "./record"
+import {
+  ANY,
+  Answer,
+  Guard,
+  Instance,
+  Module,
+  Rests,
+  Shown,
+  asideBy,
+  asideOf,
+  bodiesOf,
+} from "./record"
 import { startsWith } from "std:str"
 import { decodeStr, strToCps } from "../strutil"
 import {
@@ -41,12 +52,20 @@ import {
   storedLast,
 } from "./code"
 import { deliver } from "./deliver"
-import { Guard, guardIn } from "./guards"
-import { holdsAny, isAny, kindOf, ownOf, plainOf, readAt } from "./fits"
+import { bodyIn, noteBody } from "./bodies"
+import {
+  cantHold,
+  holdsAny,
+  isAny,
+  kindOf,
+  ownOf,
+  plainOf,
+  readAt,
+} from "./fits"
 import { isOpen } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
 import { ANY_TEST, testedAt, writtenType } from "./tests"
-import { looksIn } from "./looked"
+import { looksIn, stillPasses } from "./looked"
 import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
 import { isPrint, sharedNamed } from "./tops"
@@ -108,7 +127,7 @@ import {
   structure,
   unionOf,
 } from "./shapes"
-import { nodeAt, nodeChildren } from "./tree"
+import { nodeAt, nodeChildren, readBack, readFrom } from "./tree"
 
 // The value of `null`.
 export function nullValue(): Value { return plain(NULL, imm(NULL, 0)) }
@@ -365,10 +384,36 @@ function stands(w: Walk, f: Fact): boolean {
     && f.steps.every((s) => last(s) <= f.at || gaveWithin(w, f, s))
 }
 
-// Whether every end of the name `s` since fact `f` is a write that put a value of a type that `f` says already:
-// whichever record, list or map the write went to, the part that `f` is about still holds what `f` says.
+// Whether every end of the name `s` since fact `f` is a write that leaves what `f` says true, whichever record, list
+// or map it went to: one to the place put a value that `f` says already or that the place can't hold, and one to
+// a field that the test looked at put a value that passes the test.
 function gaveWithin(w: Walk, f: Fact, s: string): boolean {
-  return isPlaceOf(f, s) && givenSince(w, f, s, (t) => allAmong(w.ts, t, f.ty))
+  if isPlaceOf(f, s) {
+    return givenSince(
+      w,
+      f.at,
+      s,
+      (t) => reaching(w.ts, t, f.said).every((k) => allAmong(w.ts, k, f.ty)),
+    )
+  }
+  return isLookedAt(f, s) && passedSince(w, f.at, s, f.ty)
+}
+
+// Whether each end of the name `s` past count `since` is a write to a field that leaves a value known as a `ty`
+// one, where the test that showed it looked at fields of that name.
+function passedSince(w: Walk, since: i32, s: string, ty: i32): boolean {
+  return givenSince(w, since, s, (t) => stillPasses(w.ts, ty, s, t))
+}
+
+// The members of `gave` that a place of type `said`, -1 where that isn't known, may hold: a write of any other
+// went elsewhere.
+function reaching(ts: Types, gave: i32, said: i32): i32[] {
+  return membersOf(ts, gave).filter((k) => said < 0 || !cantHold(ts, said, k))
+}
+
+// Whether `s` is a name that the test of fact `f` looked at in the place, and none on the way to it.
+function isLookedAt(f: Fact, s: string): boolean {
+  return (f.path == "" || f.hops > 0) && !f.steps.slice(0, f.hops).includes(s)
 }
 
 // Whether a write counted under `s` is to the place of fact `f` or to a like one, and not to what is above it or
@@ -382,15 +427,15 @@ function isPlaceOf(f: Fact, s: string): boolean {
   return own && f.steps.filter((x) => x == s).length == 1
 }
 
-// Whether each end of the name `s` since fact `f` is a write that says what it put, and `ok` holds of its type.
+// Whether each end of the name `s` past count `since` is a write that says what it put, and `ok` holds of its type.
 function givenSince(
   w: Walk,
-  f: Fact,
+  since: i32,
   s: string,
   ok: (gave: i32) => boolean,
 ): boolean {
   let t = endedAt(w, s)
-  while t > f.at {
+  while t > since {
     const e = endAt(w, s, t)
     if e == null || e.gave < 0 || !ok(e.gave) { return false }
     t = e.prev
@@ -407,12 +452,12 @@ function putSince(w: Walk, f: Fact): i32 {
   if !allAmong(w.ts, f.ty, f.ty) { return -1 }
   const all = [f.ty]
   const adds = (t: i32) => {
-    all.push(t)
+    all.push(...reaching(w.ts, t, f.said))
     return true
   }
   for s in f.steps {
     if endedAt(w, s) <= f.at { continue }
-    if !isPlaceOf(f, s) || !givenSince(w, f, s, adds) { return -1 }
+    if !isPlaceOf(f, s) || !givenSince(w, f.at, s, adds) { return -1 }
   }
   const ty = unionOf(w.ts, all)
   return if allAmong(w.ts, ty, f.said) { ty } else { -1 }
@@ -1191,12 +1236,19 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
   const strict = f.ends && f.rests == "free" || g.ends && g.rests == "free"
   const past = f.rests == "rests" || g.rests == "rests"
   if strict && past { return null }
+  // Where both name the place alike the count of its steps stays, and what either test looked at in it follows them.
+  const isOne = f.hops == g.hops
+    && alike(f.steps.slice(0, f.hops), g.steps.slice(0, g.hops))
+  const hops = if isOne { f.hops } else { 0 }
+  const had = f.steps.slice(hops, f.steps.length)
   return {
     slot: f.slot,
     ty: if f.ty == g.ty { f.ty } else { unionOf(w.ts, [f.ty, g.ty]) },
     writes: f.writes,
     path: f.path,
-    steps: f.steps.concat(g.steps.filter((s) => !f.steps.includes(s))),
+    steps: f.steps.concat(
+      g.steps.slice(hops, g.steps.length).filter((s) => !had.includes(s)),
+    ),
     ends: f.ends || g.ends,
     at: if f.at < g.at { f.at } else { g.at },
     wrote: f.wrote || g.wrote,
@@ -1204,8 +1256,7 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     byKnown: false,
     by: f.by,
     own: f.own && g.own,
-    // The steps left out below may be names that one test looked at: only alike steps keep the count.
-    hops: if f.hops == g.hops && alike(f.steps, g.steps) { f.hops } else { 0 },
+    hops,
     said: if f.said == g.said { f.said } else { -1 },
   }
 }
@@ -1532,7 +1583,8 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   const looked = looksIn(w.ts, v.ty)
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
-  if looked.some(ended) || ended("()") && looked.includes("[]") {
+  if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
+    || ended("()") && looked.includes("[]") {
     asDeclared(w, v)
   } else if ended("()") && !w.trusts.has(v.ty) {
     w.trusts[v.ty] = w.b.node
@@ -1544,7 +1596,8 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
-  if looked.some(ended) || looked.length > 0 && ended("()") {
+  if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
+    || looked.length > 0 && ended("()") {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
   }
 }
@@ -1654,7 +1707,7 @@ export function partHolds(
       by: -1,
       own: p.own,
       hops: p.steps.length,
-      said: field,
+      said: saidOf(w, p),
     },
   )
 }
@@ -1893,25 +1946,26 @@ function onlyField(ts: Types, t: i32, x: i32): string {
 // The type that part `p` is read at here, or -1, as for an element, an entry and what is in one.
 function typeOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, false) }
 
-// A type that part `p` holds here, or -1: as `typeOf`, and for an element or an entry what its list or its map
-// says of each.
+// A type that part `p` holds whatever is written to it, or -1: what the type of the record, list or map around it
+// says of its places. What a test showed counts for none but which members of their types those are.
 function saidOf(w: Walk, p: Spot): i32 { return typeAlong(w, p, true) }
 
-// The type that the steps of part `p` lead to from what its variable is known to be, or -1. `keyed` says to
-// follow elements and entries too.
-function typeAlong(w: Walk, p: Spot, keyed: boolean): i32 {
+// The type that the steps of part `p` lead to from what its variable is known to be, or -1. `said` is for
+// `saidOf`, which follows elements and entries too.
+function typeAlong(w: Walk, p: Spot, said: boolean): i32 {
   const all = knownAt(w, p.b, "")
   let t = if all < 0 { p.b.ty } else { all }
   let path = ""
   for q in p.plain.slice(stepsTo(p.b).length, p.plain.length) {
     if q == "[at]" { continue }
+    if said { t = ownOf(w.ts, t) }
     if startsWith(q, AT) {
-      const e = if keyed { elementOf(w.ts, t) } else { -1 }
+      const e = if said { elementOf(w.ts, t) } else { -1 }
       t = if e >= 0 && keyOf(w.ts, t) >= 0 { unionOf(w.ts, [e, NULL]) } else { e }
       path = path + "[" + q.slice(AT.length, q.length) + "]"
     } else {
       path = path + "." + q
-      const known = knownAt(w, p.b, path)
+      const known = if said && path == p.path { -1 } else { knownAt(w, p.b, path) }
       t = if known >= 0 { known } else { fieldOf(w.ts, t, q) }
     }
     if t < 0 { return -1 }
@@ -1981,18 +2035,12 @@ export function sawCall(w: Walk, node: i32) {
   }
 }
 
-// Notes that the call at `node`, where it is a test, runs function `decl` of module `home` with the arguments at
-// `nodes`.
-export function sawCallee(
-  w: Walk,
-  node: i32,
-  home: Module,
-  decl: i32,
-  nodes: i32[],
-) {
+// Notes that the call at `node`, where it is a test, runs function `a` with the arguments at `nodes`.
+export function sawCallee(w: Walk, node: i32, a: Answer, nodes: i32[]) {
   const had = w.guards[node]
   if had == null { return }
-  const g = guardOf(w.run, home, decl)
+  noteBody(w, a, "guard")
+  const g = guardOf(w.run, a.home, a.node, asideBy(w.i, a.home))
   if g == null || g.param >= nodes.length { return sawAny(w, node) }
   const at = nodes[g.param]
   const exact = g.of < 0
@@ -2011,24 +2059,28 @@ export function sawAny(w: Walk, node: i32) {
 }
 
 // What function `decl` of `home` tests of a parameter, or null. A test for a type that null may pass says nothing.
-export function guardOf(run: Run, home: Module, decl: i32): Guard | null {
-  const g = guardIn(decl)
+// The type is read on `by`.
+export function guardOf(
+  run: Run,
+  home: Module,
+  decl: i32,
+  by: Instance,
+): Guard | null {
+  const g = bodyIn(home, decl).guard
   if g == null || g.of < 0 { return g }
-  const t = testedAt(newWalk(run, asideOf(home)), g.of)
+  readFrom(bodiesOf(home))
+  const t = testedAt(newWalk(run, by), home.span.node + g.of)
+  readBack()
   return if isGone(t) || shapeOf(run.ts, t) == NULL || mayBeNull(run.ts, t) { null } else { g }
 }
 
-// What a test that calls `i` says of an argument, as a text to compare. It is saved with `i`, since only the body tells.
-export function guardText(run: Run, i: Instance): string {
-  const had = i.guard
-  if had != null { return had }
-  const g = guardOf(run, i.home, i.decl)
-  const says = if g == null { "" } else { " guard "
+// What a test that calls function `decl` of `home` says of an argument, as a text to compare.
+export function guardSays(run: Run, home: Module, decl: i32): string {
+  const g = guardOf(run, home, decl, asideOf(home))
+  return if g == null { "" } else { " guard "
     + i32ToStr(g.param)
     + (if g.some { " some" } else { " none" })
     + (if g.of < 0 { "" } else { " part" }) }
-  i.guard = says
-  return says
 }
 
 // Whether `facts` say that no value gets here: a test that they come from is never true.

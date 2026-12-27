@@ -253,14 +253,7 @@ import {
   formatProgram,
 } from "./format"
 import { fmtDrift } from "./format_drift"
-import {
-  i32ListEq,
-  i32ListHas,
-  strListHas,
-  strListIndexOf,
-  strMapListPush,
-} from "./listutil"
-import { listMethodNames, strMethodNames } from "./check_suggest"
+import { i32ListEq, i32ListHas, strListHas, strMapListPush } from "./listutil"
 import { phaseProbeIsArmed } from "./phase_life"
 
 const vcAcc = cpAccNew()
@@ -701,10 +694,8 @@ type AfterCore = {
   bodyName: (i: i32) => string,
   // The source's type behind the file's heap type `idx`, or "".
   typeLabel: (idx: i32) => string,
-  // What the function whose name is there does, or "".
-  effects: (line: i32, col: i32) => string,
-  // The same for every function of the entry, or with `touched` what each touches.
-  effectsText: (touched: boolean) => string,
+  // Which module bindings each top-level function reads and writes, a line each (`VL_TOUCH_SET`).
+  touches: () => string,
   // What the last compile notes of values it had no way to build, for `claimText`.
   claims: () => string[],
 }
@@ -1695,36 +1686,17 @@ export function dueAt(line: i32, col: i32, arg: i32): i32 {
 }
 export function dueCharAt(j: i32): i32 { return textBuf[j] }
 
-// Effects hover: the summary of the function the name at (line, col) resolves to — what it
-// writes, whether it allocates, its cost in steps and its host calls — exposed per-codepoint
-// like `hoverTypeStrAt`. "" when the name is not a declared function (function-effects-design §D).
-let effectsBuf: string = ""
-export function effectsAt(line: i32, col: i32): i32 {
-  effectsBuf = core().after.effects(line, col)
-  return effectsBuf.length
-}
-export function effectsCharAt(j: i32): i32 { return effectsBuf[j] }
-
 // The touch-set dump (`VL_TOUCH_SET=1`): `touchDumpBuild` computes it after a check and returns
 // its length; `touchDumpAt` reads code point `i`, 0 past its end.
 let touchDumpBuf: string = ""
 export function touchDumpBuild(): i32 {
-  touchDumpBuf = core().after.effectsText(true)
+  touchDumpBuf = core().after.touches()
   return touchDumpBuf.length
 }
 export function touchDumpAt(i: i32): i32 {
   if i < 0 || i >= touchDumpBuf.length { return 0 }
   return touchDumpBuf[i]
 }
-
-// Every summary of the entry module's functions and their pinned instances, one per line,
-// for the dump fixture; `effectsDump` computes it after a check and returns its length.
-let effectsDumpBuf: string = ""
-export function effectsDump(): i32 {
-  effectsDumpBuf = core().after.effectsText(false)
-  return effectsDumpBuf.length
-}
-export function effectsDumpCharAt(j: i32): i32 { return effectsDumpBuf[j] }
 
 // Type-name completion: the `type` NAMES this file can complete to — its own top-level
 // declarations plus the ones it imports. `typeScan` records the set and takes no position,
@@ -3263,7 +3235,7 @@ function modScan(key: string, src: string): ModFile {
   let i = 0
   while i < toks.length {
     const k = toks[i].kind
-    if homeScan && k == "DOT" && i + 2 < toks.length {
+    if homeScan && (k == "DOT" || k == "QUESTION_DOT") && i + 2 < toks.length {
       if toks[i + 1].kind == "IDENT" && toks[i + 2].kind == "LPAREN" {
         wantHome = wantHome | homeMaskOf(toks[i + 1].text)
       }
@@ -3339,51 +3311,25 @@ export let depWhole = false
 export let homeOn = false
 
 // The home modules the calls `.f(` in `toks` very likely use, bit `k` for `HOME_SPECS[k]`: `f` names
-// no function or field declared here, and no built-in method unless its receiver is a list literal or a name
-// only bound to lists. A guess at which compile to run first: a wrong one costs a second.
+// no function or field declared here. A guess at which compile to run first: a wrong one costs a second.
 function homeSureMask(toks: Tok[]): i32 {
   const own: Map<string, boolean> = Map()
-  const lists: Map<string, boolean> = Map()
-  // Per open `[`, whether it starts a list literal; `lit` answers for the last one closed.
-  const lits: boolean[] = []
-  let lit = false
   const calls: string[] = []
-  const recvs: string[] = []
   for i in 0 until toks.length - 2 {
     const k = toks[i].kind
-    const prev = if i > 0 { toks[i - 1] } else { toks[i] }
     const next = toks[i + 1]
-    const binds = prev.kind == "IDENT"
     if k == "FUNCTION" { own[next.text] = true }
     if (k == "LBRACE" || k == "COMMA" || k == "NEWLINE")
       && toks[i + 2].kind == "COLON" {
       own[next.text] = true
     }
-    if k == "LBRACK" {
-      lits.push(!binds && prev.kind != "RPAREN" && prev.kind != "RBRACK")
-    }
-    if k == "RBRACK" { lit = lits.pop() ?? false }
-    if k == "DOT"
-      && toks[i + 2].kind == "LPAREN"
-      && homeMaskOf(next.text) != 0 {
+    if (k == "DOT" || k == "QUESTION_DOT") && toks[i + 2].kind == "LPAREN" {
       calls.push(next.text)
-      recvs.push(if prev.kind == "RBRACK" && lit { "[]" } else { prev.text })
     }
-    const typed = binds && k == "COLON" && next.kind == "IDENT"
-    const list = typed && toks[i + 2].kind == "LBRACK"
-      || binds && k == "EQUAL" && next.kind == "LBRACK"
-    if list || typed { lists[prev.text] = list && (lists[prev.text] ?? true) }
   }
-  lists["[]"] = true
   let out = 0
-  for f, c in calls {
-    const built = strListHas(strMethodNames, f)
-      || strListHas(listMethodNames, f)
-    if !own.has(f) && (!built || (lists[recvs[c]] ?? false)) {
-      const homes = homeMaskOf(f)
-      out = out
-        | (if built { homes & (1 << strListIndexOf(HOME_SPECS, "std:array")) } else { homes })
-    }
+  for f in calls {
+    if !own.has(f) { out = out | homeMaskOf(f) }
   }
   return out
 }

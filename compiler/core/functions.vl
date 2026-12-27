@@ -4,13 +4,21 @@
 import { findIndex, includes, mapIndexed, some } from "std:array"
 import { join as joinText } from "std:str"
 import {
+  ArrayLit,
+  BinExpr,
+  Block,
   Call,
+  FieldInit,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
+  IfStmt,
   LetDecl,
+  MatchExpr,
+  ObjLit,
   Param,
+  Spread,
   WhileStmt,
 } from "../ast"
 import { closeBody, openBody, param } from "./code"
@@ -36,15 +44,16 @@ import {
   Instance,
   NEW,
   Shown,
-  asideOf,
+  asideBy,
   instanceOf,
   noteAsk,
 } from "./record"
 import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
 import { settle } from "./solve"
+import { unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
 import { looksIn } from "./looked"
-import { factsOf, handedOn, keptConst, sinceDeclared } from "./nulls"
+import { cameKnown, factsOf, handedOn, keptConst, sinceDeclared } from "./nulls"
 import { holedSignature } from "./tops"
 import {
   Binding,
@@ -72,6 +81,7 @@ import {
 import {
   NEVER,
   NOTHING,
+  TypeNode,
   Types,
   UNKNOWN,
   VOID,
@@ -111,6 +121,73 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
       + ")"
   }
   return calledLocal(w, b, decl)
+}
+
+// What `walk` gives for the arguments `nodes`, whose place has type `to` with a type parameter in it. Only the lambdas
+// in them read the parts of `to` that are known.
+export function besideHoles<T>(
+  w: Walk,
+  nodes: i32[],
+  to: i32,
+  walk: () => T,
+): T {
+  const outer = w.sits
+  w.sits = Map()
+  for n in nodes { lambdasIn(w, n, to, false) }
+  const v = walk()
+  w.sits = outer
+  return v
+}
+
+// Notes in `Walk.sits` where each lambda stands that `node`, at a place of type `to`, gives or puts in what it makes.
+// `inside` is whether it is a part or a choice of the argument. A place that may be the type parameter itself says
+// something of a lambda alone, and only where that is the whole argument.
+function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
+  if node < 0 || to < 0 { return }
+  const n = nodeAt(bare(node))
+  const isHole = (m: i32) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m)
+  if (inside || !(n is FuncDecl)) && membersOf(w.ts, to).some(isHole) { return }
+  // The one member of `to` of the form that the literal has.
+  const only = (form: string): TypeNode | null => {
+    const found = membersOf(w.ts, to)
+      .map((m) => typeAt(w.ts, structure(w.ts, m)))
+      .filter((m) => m.form == form)
+    return if found.length == 1 { found[0] } else { null }
+  }
+  if n is FuncDecl {
+    w.sits[bare(node)] = to
+  } else if n is ObjLit {
+    const at = only("record")
+    if at == null { return }
+    for f in n.objFields {
+      const x = nodeAt(f)
+      const k = if x is FieldInit { at.names.indexOf(x.fiName) } else { -1 }
+      if x is FieldInit && k >= 0 { lambdasIn(w, x.fiValue, at.kids[k], true) }
+    }
+  } else if n is ArrayLit {
+    const at = only("list")
+    if at == null { return }
+    for e in n.arrElems {
+      const x = nodeAt(e)
+      if x is Spread {
+        lambdasIn(w, x.spdArg, to, true)
+      } else {
+        lambdasIn(w, e, at.kids[0], true)
+      }
+    }
+  } else if n is Block {
+    if n.blkStmts.length > 0 {
+      lambdasIn(w, n.blkStmts[n.blkStmts.length - 1], to, true)
+    }
+  } else if n is IfStmt {
+    lambdasIn(w, n.ifThen, to, true)
+    lambdasIn(w, n.ifElse, to, true)
+  } else if n is MatchExpr {
+    for b in n.matchBodies { lambdasIn(w, b, to, true) }
+  } else if n is BinExpr && n.binOp == "??" {
+    lambdasIn(w, n.binLeft, to, true)
+    lambdasIn(w, n.binRight, to, true)
+  }
 }
 
 // The parameter types and the result of the one function type in `want` with as many parameters as lambda `d`, or
@@ -304,14 +381,13 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
   if f == null || d == null { return null }
   if f.sig == null {
     const isPlain = d.fnTyParams.length == 0 && f.within.types === w.i.types
-    const own = newWalk(w.run, if isPlain { w.i } else { asideOf(w.m) })
+    const own = newWalk(w.run, if isPlain { w.i } else { asideBy(w.i, w.m) })
     if !isPlain {
       for name, t in f.within.types { own.i.types[name] = t }
     }
     f.sig = holedSignature(own, f.key, f.decl, d)
-    if f.sig != null && f.gives >= 0 && (f.sig.result < 0 || f.gives == NEVER) {
-      f.sig.result = f.gives
-    }
+    // The place of a lambda says what it gives, also where no path through its body has a value to give.
+    if f.sig != null && f.gives >= 0 { f.sig.result = f.gives }
     for t, k in f.takes {
       if t >= 0 && f.sig != null { f.sig.params[k] = t }
     }
@@ -542,7 +618,10 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
         c.generic = b.generic
         c.begins = b.begins
       } else {
-        c = binding(b.name, b.node, ty, param(w.b, ty), true, -1)
+        const at = unproved(w.ts, ty)
+        c = binding(b.name, b.node, at, param(w.b, at), true, -1)
+        // What a test around the call showed of it ends as it does for a parameter.
+        if at != ty { cameKnown(w, c, ty) }
         c.written = true
         // A use here says what a new list or record around the function is made as.
         c.brought = k

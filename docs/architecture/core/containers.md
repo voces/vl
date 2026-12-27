@@ -146,8 +146,12 @@ container gets another one, as empty, of the tested type or else of what the cod
 (`compiler/core/build_lists.vl:lookedAt`). One that holds functions stays the container it is, since what is read of it may
 be given another function. A std function does
 so where its body says no more of its first parameter than `.length`, an index or a `for`
-(`compiler/core/calls.vl:looksInto`), and one whose parameter is a `readonly T[]` does where arms gave the type
+(`compiler/core/bodies.vl:looksIn`), and one whose parameter is a `readonly T[]` does where arms gave the type
 (`onlyRead`).
+
+**An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
+`f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing of how
+the container is made (`compiler/core/values.vl:remade`). Not built where `V` is inside the value, as in `Map<string, V[]>`.
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
