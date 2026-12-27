@@ -33,13 +33,12 @@ whether the program is right (then known.txt names the rule) or the new core mis
 (`arith/error-zero-divisor-computed.vl`) and a comparison that a constant decides
 (`literal-unions/const-literal-impossible-compare.vl`) are missed mistakes.
 
-**Documented examples.** 835 are right. 48 have an error in other words: their comments change with the switch, because
+**Documented examples.** 836 are right. 51 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2, t9-13.2, t9-13.3, t9-13.4, t11-5.4 (right by T4.9, so its
-  comment changes); `records.md` t4-9.5; the guide's `objects.md` (an empty block, `{}` for no record
-  type) and `soundness.md` (a constant string compared with another)
-- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t9-9.1, t9-11e.2, t11-2.5, t11-4.2;
+- accepts a mistake: `functions.md` t9-11g.2, t11-5.4 (right by T4.9, so its comment changes); `records.md` t4-9.5; the
+  guide's `objects.md` (an empty block, `{}` for no record type) and `soundness.md` (a constant string compared with another)
+- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t9-9.1, t11-2.5, t11-4.2;
   `narrowing.md` n2-2b.1, n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`
   ("What ends a fact")
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
@@ -54,9 +53,8 @@ the two cores share no words there. These differ in the answer:
   either
   handle" in `fnrep_flip_verify.test.vl` ("not built yet: a function written through its type where others know the
   functions by name"). Checks of how today's core works name it (`tests/vl/support/harness.vl:TODAY`).
-- `tests/node`: every test passes but 15, which are marked as gaps of the new core (`newCoreLacks` in
+- `tests/node`: every test passes but 11, which are marked as gaps of the new core (`newCoreLacks` in
   `tests/node/support/lsp.ts`), and `both-cores.vl --check` runs them all. A gap is reported and fails nothing:
-  - the line on what a function writes, reads and costs, in 4 tests: it is a question for the owner;
   - what a diagnostic adds: where a type is declared, and what a literal with no annotation became, in 5 tests;
   - chains of 10,000 `else if`s, which overflow V8's stack, in 3 tests;
   - the hover of a name in an arm that no value reaches, in 2 tests;

@@ -67,7 +67,6 @@ import {
   type UfcsProbeModule,
   ufcsProbeSource,
   UFCS_PROBE_PROP,
-  withEffects,
 } from "./typeFeatures.ts";
 import { type ImportStatement, importStatements, type Token, touches } from "./tokens.ts";
 import type { WasmChecker } from "./wasmChecker.ts";
@@ -280,9 +279,9 @@ export const signatureHelpAt = async (
 
 // ---- hover ------------------------------------------------------------------
 
-// The `///` block as prose, then the code as a fenced `vl` block, then effects.
-const hoverMarkdown = (code: string, doc?: string, effects?: string): string =>
-  withEffects(docMarkdown(code, VL_LANGUAGE_ID, doc), effects);
+// The `///` block as prose, then the code as a fenced `vl` block, then a note of an exact constant.
+const hoverMarkdown = (code: string, doc?: string, note?: string): string =>
+  [docMarkdown(code, VL_LANGUAGE_ID, doc), note?.trim()].filter(Boolean).join("\n\n");
 
 /**
  * Hover markdown for the word at `pos`: an exact constant, else the seed's type
@@ -306,7 +305,7 @@ export const hoverAt = async (
   // The seed's whole type ladder, printed as given: `vl type` prints the same answer.
   const t = await ask(ctx, checker.hoverTypeAt(...at), undefined);
   if (!t) return await hoverImportAt(word, text, pos, ctx);
-  return hoverMarkdown(`${word}: ${t}`, doc, await ask(ctx, checker.effectsAt(...at), undefined));
+  return hoverMarkdown(`${word}: ${t}`, doc);
 };
 
 /** What the declaring module's own hover says of the name at `pos` in an import or re-export. */
