@@ -19,9 +19,9 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,356 | |
-| another error than expected, or other words | 609 and 498 | new expected results with the switch; read them for a worse message |
-| refused or not built | 254 and 34 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
+| right | 13,358 | |
+| another error than expected, or other words | 608 and 500 | new expected results with the switch; read them for a worse message |
+| refused or not built | 254 and 31 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
 | accepted, where today's refuses | 191 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 83 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
@@ -44,9 +44,7 @@ Its numbers are measured on 2026-12-27.
   (`generics/shape-fn-value-callback.vl`, `generics/shape-passers-bound.vl`), a test between two function types
   (`unions/lists-of-records-that-hold-lists-of-function-records.vl`), and a function written through its type (`known/D17013`)
 - one of several functions in a variable (`closures/hole-fn-generic-pushed-list-spread.vl`,
-  `generics/generic-fn-value-fits-other-typaram-binding.vl`, `generics/type-parameter-slot-reached-*`), and what a test showed
-  of a part, after a write (`maps/narrowed-map-arm-reread-through-index-path.vl`,
-  `unions/narrowed-element-array-copy-refused.vl`, `soundness/list-element-narrowing-field-reads-run.vl`)
+  `generics/generic-fn-value-fits-other-typaram-binding.vl`, `generics/type-parameter-slot-reached-*`)
 - single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
@@ -111,7 +109,7 @@ Any other case that expects a mistake and that the new core runs is right by the
   (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
   (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a)
 
-**Documented examples.** 856 are right. 54 have an error in other words: their comments change with the switch, because
+**Documented examples.** 851 are right. 54 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
