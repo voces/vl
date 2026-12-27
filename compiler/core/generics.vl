@@ -1,6 +1,7 @@
 // Functions with type parameters. A call binds each one from its arguments (T9.6), and the function is then
 // one whose types are all written.
 
+import { join as joined } from "std:str"
 import { Lack } from "./asked"
 import {
   FuncDecl,
@@ -32,6 +33,7 @@ import {
 } from "./fits"
 import { commonNumber, fieldOf, join } from "./joins"
 import { looksAt } from "./kind_forms"
+import { fitting, listedIn, listsOf } from "./listed_bounds"
 import { listNode, madeElement, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, openAt } from "./opens"
 import { broughtTo, meaningsIn, takersOf } from "./overloads"
@@ -74,6 +76,7 @@ import {
   signatureOf,
   typeAt as writtenAt,
 } from "./tops"
+import { literalOf } from "./unions"
 import {
   Value,
   Walk,
@@ -277,7 +280,13 @@ export function boundBy(
   })
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
+  const hasBound = h.names
+    .mapIndexed((_n, k) => fnTpBoundOf(a.node, k))
+    .some((b) => b >= 0)
+  const lists = if hasBound { listsOf(asideFor(w, a), a.node) } else { [] }
   const bound = (found: Met[], k: i32) => {
+    const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
+    if fit.length > 0 { return fit[0] }
     const place = placeOf(w, s, found, h.types[k], want)
     if place != NEVER { return place }
     const own = typeOf(w, found)
@@ -293,6 +302,18 @@ export function boundBy(
     return if free { want } else { own }
   }
   const placeOfHole = (k: i32) => "of " + placeName(w, node) + " " + h.names[k]
+  for found, k in met {
+    const fit = if hasBound { fitsOf(w, found, lists[k]) } else { [] }
+    if fit.length < 2 { continue }
+    const names = fit.map((t) => "`" + showType(w.ts, t) + "`").joined(" and ")
+    const lacks: Lack = { part: "fits", name: names, ty: fit[0] }
+    fault(
+      w,
+      node,
+      { q: "bound", on: typeOf(w, found), bound: boundName(a.node, k), lacks },
+    )
+    return null
+  }
   // What the uses of the result said in an earlier round.
   let out = met.mapIndexed((found, k) => {
     const t = bound(found, k)
@@ -721,6 +742,29 @@ function areKnown(w: Walk, t: i32): boolean {
     && membersOf(w.ts, ownOf(w.ts, t)).every((m) => isKnown(w.ts, m))
 }
 
+// Whether `v` is a number, a text or a boolean written out where it is, or a number that a `const` stands for.
+function isWritten(w: Walk, v: Value): boolean {
+  return v.tree != null || !v.called && literalOf(w.ts, v) >= 0
+}
+
+// The types of `listed` that `found` is each one of where all of it is written out in the call, which takes the one
+// that it fits (T9.13), else [].
+function fitsOf(w: Walk, found: Met[], listed: i32[]): i32[] {
+  if listed.length == 0
+    || found.length == 0
+    || found.some((m) => !isWritten(w, m.v)) {
+    return []
+  }
+  return fitting(w.ts, found.map((m) => m.v), typeOf(w, found), listed)
+}
+
+// The bound of type parameter `k` of function `decl` as it is written.
+function boundName(decl: i32, k: i32): string {
+  const at = fnTpBoundOf(decl, k)
+  const b = if at < 0 { null } else { nodeAt(at) }
+  return if b is TypeRef { b.tyName } else { "" }
+}
+
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
 function isBounded(
   w: Walk,
@@ -736,19 +780,27 @@ function isBounded(
     const at = fnTpBoundOf(a.node, k)
     // One that is still open is asked once a use says what it is.
     if at < 0 || isOpen(w.opens, t) { continue }
-    const lacks = missingIn(w, own, a.node, t, annTsOf(at), node, false)
+    const listed = listedIn(own, a.node, k)
+    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.node, t, annTsOf(at), node, false) }
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
       return false
     }
     if lacks != null {
-      const b = nodeAt(at)
-      const bound = if b is TypeRef { b.tyName } else { "" }
-      fault(w, node, { q: "bound", on: t, bound, lacks })
+      fault(w, node, { q: "bound", on: t, bound: boundName(a.node, k), lacks })
       right = false
     }
   }
   return right
+}
+
+// What keeps `t` from being one of the types `listed`, all that a bound accepts, or null.
+function unlisted(w: Walk, t: i32, listed: i32[]): Lack | null {
+  const isListed = (x: i32) => listed.some((m) => same(w.ts, m, ownOf(w.ts, x)))
+  if t == UNKNOWN || isListed(t) { return null }
+  const ms = membersOf(w.ts, t)
+  const several = ms.length > 1 && ms.every(isListed)
+  return { part: if several { "one" } else { "none" }, name: "", ty: t }
 }
 
 // The first member that `t` does not have of the bound of function `decl` spelled at `at`, in the call at
@@ -817,7 +869,13 @@ export function grantOf(
   const s = answerOf(w, w.i.home, d.fnName).sig
   const h = if s == null { null } else { s.holes }
   const at = fnTpBoundOf(w.i.decl, k)
-  if h == null || h.types[k] != t || at < 0 { return null }
+  if h == null
+    || h.types[k] != t
+    || at < 0
+    || listedIn(asideFor(w, answerOf(w, w.i.home, d.fnName)), w.i.decl, k).length
+      > 0 {
+    return null
+  }
   const parts: Granted[] = []
   addGranted(w, annTsOf(at), parts)
   for p in parts {

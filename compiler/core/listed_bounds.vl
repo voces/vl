@@ -1,0 +1,91 @@
+// Bounds that list the types they accept, `<T: i32 | f64>` (T9.13). A type argument is one of them, and the body is
+// walked once for each.
+
+import {
+  FuncDecl,
+  TS_NAME,
+  TS_PAREN,
+  TS_UNION,
+  UnionDecl,
+  annTsOf,
+  fnTpBoundOf,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { every, includes } from "std:array"
+import { literalBase, membersOf, same } from "./shapes"
+import { F32, F64, I32, I64, NEVER, Types, UNKNOWN } from "./table"
+import { partAt } from "./tops"
+import { nodeAt } from "./tree"
+import { literalOf } from "./unions"
+import { Value, Walk } from "./values"
+
+// The types that the bound of type parameter `k` of function `decl` lists, as `own` reads them, or [] where it lists
+// none.
+export function listedIn(own: Walk, decl: i32, k: i32): i32[] {
+  const at = fnTpBoundOf(decl, k)
+  return if at < 0 { [] } else { listed(own, decl, annTsOf(at)) }
+}
+
+// The same for each type parameter of `decl`.
+export function listsOf(own: Walk, decl: i32): i32[][] {
+  const d = if decl < 0 { null } else { nodeAt(decl) }
+  return if d is FuncDecl { d.fnTyParams.mapIndexed((_n, k) => listedIn(own, decl, k)) } else { [] }
+}
+
+function listed(own: Walk, decl: i32, at: i32): i32[] {
+  if at < 0 { return [] }
+  const kind = tsKindAt(at)
+  if kind == TS_PAREN && tsKidN(at) == 1 {
+    return listed(own, decl, tsKidAt(at, 0))
+  }
+  if kind == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const u = if d == null || d.declAt < 0 { null } else { nodeAt(d.declAt) }
+    const isUnion = u is UnionDecl && u.udNew != 1 && u.udVariants.length > 1
+    return if isUnion { membersOf(own.ts, partAt(own, decl, at)) } else { [] }
+  }
+  const out: i32[] = []
+  if kind != TS_UNION { return out }
+  for i in 0 until tsKidN(at) {
+    const kid = tsKidAt(at, i)
+    const inner = listed(own, decl, kid)
+    if inner.length > 0 {
+      out.push(...inner)
+    } else {
+      out.push(partAt(own, decl, kid))
+    }
+  }
+  return if out.includes(NEVER) { [] } else { out }
+}
+
+// The types of `all` that every one of `vs`, values written out that have type `t` by themselves, is one of. A number
+// without a fraction is a whole number of any width that holds it.
+export function fitting(ts: Types, vs: Value[], t: i32, all: i32[]): i32[] {
+  return all.filter((m) => vs.every((v) => isOne(ts, v, t, m)))
+}
+
+function isOne(ts: Types, v: Value, t: i32, m: i32): boolean {
+  if same(ts, m, t) || t == I32 && m == I64 || t == F64 && m == F32 {
+    return true
+  }
+  const x = literalOf(ts, v)
+  return x >= 0 && (same(ts, m, x) || same(ts, m, literalBase(ts, x)))
+}
+
+// Every choice of one type from each of `lists`, and of `UNKNOWN` from an empty one.
+export function choices(lists: i32[][]): i32[][] {
+  let out: i32[][] = [[]]
+  for all in lists {
+    const next: i32[][] = []
+    for head in out {
+      for t in if all.length == 0 { [UNKNOWN] } else { all } {
+        next.push([...head, t])
+      }
+    }
+    out = next
+  }
+  return out
+}

@@ -36,8 +36,7 @@ whether the program is right (then known.txt names the rule) or the new core mis
 **Documented examples.** 835 are right. 48 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 
-- accepts a mistake: `functions.md` t9-11g.2, t9-13.2, t9-13.3, t9-13.4, t11-5.4 (right by T4.9, so its
-  comment changes); `records.md` t4-9.5; the guide's `objects.md` (an empty block, `{}` for no record
+- accepts a mistake: `functions.md` t11-5.4 (right by T4.9, so its comment changes); `records.md` t4-9.5; the guide's `objects.md` (an empty block, `{}` for no record
   type) and `soundness.md` (a constant string compared with another)
 - refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t9-9.1, t9-11e.2, t11-2.5, t11-4.2;
   `narrowing.md` n2-2b.1, n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`

@@ -1,0 +1,142 @@
+// Functions that choose code by a type, kept as values where nothing says that type (T9.11g). One that looks at a
+// type parameter, or hands it to one that does, is walked at types nothing is known of: whether a choice there
+// rests on one is what tells it.
+
+import {
+  ArrayLit,
+  Block,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  LetDecl,
+  MatchExpr,
+  ObjLit,
+  Paren,
+  RetStmt,
+  shapeRowN,
+} from "../ast"
+import { bindInto } from "../bind"
+import { some } from "std:array"
+import { hasPart } from "./shapes"
+import { letGo } from "./growth"
+import { looksAt } from "./kind_forms"
+import { reachedFrom, walkedAt } from "./place"
+import { Fault } from "./asked"
+import { Answer, Module, asideOf } from "./record"
+import { UNKNOWN } from "./table"
+import { answerOf } from "./tops"
+import { callHasTyArgs, nodeAt, nodeChildren } from "./tree"
+import { Run, newWalk } from "./values"
+
+// What is wrong with the values that `m` keeps with no type written.
+export function openValues(run: Run, m: Module): Fault[] {
+  const out: Fault[] = []
+  // No program without a choice by type has such a function.
+  if shapeRowN() == 0 || m.root < 0 { return out }
+  const kept: i32[] = []
+  keptIn(m.root, kept)
+  const w = newWalk(run, asideOf(m))
+  // What each name in the module means, once one could be such a function.
+  let uses: i32[] | null = null
+  for ix in kept {
+    const n = nodeAt(ix)
+    if !(n is Ident) { continue }
+    const a = answerOf(w, m, n.identName)
+    if uses == null {
+      uses = []
+      bindInto(m.root, uses)
+    }
+    const d = uses.get(ix) ?? -1
+    const by = if d < 0 { null } else { nodeAt(d) }
+    // One declared inside another function has no answer in the module: its own text tells.
+    const isInner = by is FuncDecl && m.tops[n.identName] != d
+    const isTop = by == null
+      || by is ImportDecl
+      || by is FuncDecl
+      || by is LetDecl
+      && by.letInit >= 0
+      && nodeAt(by.letInit) is FuncDecl
+      && m.tops[n.identName] == d
+    const isOpen = if isInner && by is FuncDecl { by.fnTyParams.some((t) => looksAt(d, t)) } else { isTop && a.means == "function" && chooses(run, a) }
+    if !isOpen { continue }
+    out.push(
+      {
+        asked: { q: "open choice", name: n.identName },
+        at: { node: ix, tok: -1 },
+        by: null,
+      },
+    )
+  }
+  return out
+}
+
+// Whether what function `a` does rests on a type that a call gives it.
+function chooses(run: Run, a: Answer): boolean {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  const s = a.sig
+  if !(d is FuncDecl) || s == null { return false }
+  const count = run.all.list.length
+  const at = walkedAt(
+    run,
+    a.home,
+    a.node,
+    a.name,
+    s.params.map((t) => if t < 0 { UNKNOWN } else { t }),
+    d.fnTyParams.map((_n) => UNKNOWN),
+  )
+  const does = reachedFrom(run, [at]).some((i) => {
+    const f = if i.decl < 0 { null } else { nodeAt(i.decl) }
+    return f is FuncDecl
+      && f.fnTyParams
+      .mapIndexed(
+        (name, k) => k < i.args.length
+          && hasPart(run.ts, i.args[k], [UNKNOWN])
+          && looksAt(i.decl, name),
+      )
+      .some((x) => x)
+  })
+  letGo(run, count)
+  return does
+}
+
+// Adds the names below `ix` whose values a variable, or a result, keeps with no type written for it.
+function keptIn(ix: i32, out: i32[]) {
+  if ix < 0 { return }
+  const n = nodeAt(ix)
+  if n is LetDecl && n.letType < 0 { names(n.letInit, out) }
+  if n is FuncDecl && n.fnName != "" && n.fnRet < 0 { results(n.fnBody, out) }
+  for k in nodeChildren(ix) { keptIn(k, out) }
+}
+
+// Adds the names that function body `ix` returns.
+function results(ix: i32, out: i32[]) {
+  if ix < 0 { return }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return }
+  if n is RetStmt { names(n.retArg, out) }
+  for k in nodeChildren(ix) { results(k, out) }
+}
+
+// Adds the names that the value of `ix` is, or that it holds.
+function names(ix: i32, out: i32[]) {
+  if ix < 0 { return }
+  const n = nodeAt(ix)
+  if n is Ident {
+    if !callHasTyArgs(ix) { out.push(ix) }
+  } else if n is Paren {
+    if !callHasTyArgs(ix) { names(n.parInner, out) }
+  } else if n is Block {
+    if n.blkStmts.length > 0 { names(n.blkStmts[n.blkStmts.length - 1], out) }
+  } else if n is IfStmt {
+    names(n.ifThen, out)
+    names(n.ifElse, out)
+  } else if n is MatchExpr {
+    for b in n.matchBodies { names(b, out) }
+  } else if n is FieldInit {
+    names(n.fiValue, out)
+  } else if n is ObjLit || n is ArrayLit {
+    for k in nodeChildren(ix) { names(k, out) }
+  }
+}
