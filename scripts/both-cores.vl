@@ -32,8 +32,9 @@
 //   --only P          the programs whose name starts with P
 //   --list V[:CAUSE]  the names with verdict V, and only those whose causes hold CAUSE
 //   --why NAME        what the new core and today's did with one program
-//   --warnings        what `vl check` says of each right program on either core, and what one core
-//                     alone says, by code
+//   --findings        a row for each hint or warning of a right program whose code, place or words differ
+//                     between the cores, held to findings.txt, and the programs that `--fix` breaks
+//                     (`scripts/lib/core-findings.vl`), as --check does as well
 //   --out F           every program with its verdict and causes, tab-separated
 //   --against F       what moved since the run that wrote F with `--out`
 //   --page F          the counts by chapter, as markdown
@@ -43,7 +44,8 @@
 // `scripts/both-cores/right.txt` holds the programs the new core gets right, one a line. known.txt
 // holds the exceptions: name, verdict and reason, tab-separated. A program that is refused for one mistake
 // and hides another that the new core accepts is "accepted" (`scripts/lib/core-hidden.vl`). repeats.txt has
-// what the core still works out again: name, limit and where, tab-separated.
+// what the core still works out again: name, limit and where, tab-separated. findings.txt has how many hints and
+// warnings may differ: side, code, limit ("any" for none) and why, tab-separated.
 
 import { programArgs } from "std:args"
 import { find, includes, sorted } from "std:array"
@@ -72,6 +74,13 @@ import {
   touched,
 } from "./lib/core-programs"
 import { examplePrograms } from "./lib/core-examples"
+import {
+  differing,
+  findingTable,
+  fixedCopies,
+  knownFixes,
+  overLimit,
+} from "./lib/core-findings"
 import { checkAll, errorLines, hiddenAccepted, place } from "./lib/core-hidden"
 import { brokenRecords } from "./lib/core-records"
 import {
@@ -97,6 +106,7 @@ let own = KEPT
 const RIGHT = "scripts/both-cores/right.txt"
 const KNOWN = "scripts/both-cores/known.txt"
 const REPEATS = "scripts/both-cores/repeats.txt"
+const FINDINGS = "scripts/both-cores/findings.txt"
 
 // Seconds a program may take, compile and run: a case, and a benchmark or a compiler module.
 const SHORT = "10"
@@ -656,74 +666,58 @@ function show(r: Row) {
   print("verdict: \{r.now.verdict}, today's \{r.before.verdict}")
 }
 
-// What `vl check` says of each of `ps` on one core: a line for each diagnostic, by path.
-function checked(
-  core: string,
+// The right programs that `vl check` refuses on the new core, which `vl run` takes, the hints and warnings that
+// differ from today's more than `FINDINGS` says, and the programs that `--fix` breaks on the new core.
+function findings(
+  rows: Row[],
   wasm: string,
-  ps: Program[],
-): Map<string, string[]> {
-  const said = checkAll(
-    "\{own}/warnings-\{core}",
-    core,
-    wasm,
-    ps.map((p) => p.path),
+  today: string,
+  hash: Map<string, string>,
+): string[] {
+  const right = rows.filter(
+    (r) => r.now.verdict == "right" && groupOf(r.p) == 0,
   )
-  const out: Map<string, string[]> = Map()
-  for path in said {
-    out[path] = (said[path] ?? []).map((d) => {
-      const code = strField(d, "code")
-      const at = "\{place(d, "line")}:\{place(d, "col")}"
-      return "\{if code == "" { strField(d, "severity") } else { code }}\t\{strField(d, "file")}:\{at}: \{strField(d, "message")}"
-    })
-  }
-  return out
-}
-
-// The right programs that `vl check` refuses on the new core, which `vl run` takes.
-function refusedByCheck(rows: Row[], wasm: string): string[] {
-  const ps = rows
-    .filter((r) => r.now.verdict == "right" && groupOf(r.p) == 0)
-    .map((r) => r.p)
-  const said = checked("new", wasm, ps)
+  const ps = right.map((r) => r.p)
+  const paths = ps.map((p) => p.path)
+  const now = checkAll("\{own}/findings-new", "new", wasm, paths)
+  const before = checkAll("\{own}/findings-today", "today", today, paths)
   const out: string[] = []
   for p in ps {
-    const lines = said[p.path] ?? ["error\tno answer"]
-    const e = lines.find((l) => startsWith(l, "error\t"))
-    if e != null { out.push("`vl check` refuses \{p.name}: \{e}") }
-  }
-  return out
-}
-
-// Prints by code how many warnings only one core gives, each with the first of them.
-function warnings(rows: Row[], wasm: string, today: string) {
-  const ps = rows
-    .filter((r) => r.now.verdict == "right" && groupOf(r.p) == 0)
-    .map((r) => r.p)
-  const ours = checked("new", wasm, ps)
-  const theirs = checked("today", today, ps)
-  let same = 0
-  const only = Map()
-  const first = Map()
-  const miss = (side: string, a: string[], b: string[]) => {
-    for w in a {
-      if includes(b, w) { continue }
-      const cells = split(w, "\t")
-      const k = "\{side}: \{cells[0]}"
-      if only[k] == null { first[k] = cells[1] }
-      only[k] = (only[k] ?? 0) + 1
+    const said = now[p.path]
+    const e = if said == null { null } else { said.find((d) => strField(d, "severity") == "error") }
+    if said == null || e != null {
+      const text = if e == null { "no answer" } else { "\{place(e, "line")}: \{strField(e, "message")}" }
+      out.push("`vl check` refuses \{p.name}: \{text}")
     }
   }
-  for p in ps {
-    const a = ours[p.path] ?? ["no answer\t\{p.path}"]
-    const b = theirs[p.path] ?? ["no answer\t\{p.path}"]
-    if join(a, "\n") == join(b, "\n") { same = same + 1 }
-    miss("only the new core", a, b)
-    miss("only today's", b, a)
+  const rowsOf = differing(ps, now, before)
+  writeText(own + "/findings.tsv", findingTable(rowsOf))
+  print("findings that differ, in \{own}/findings.tsv:")
+  for l in overLimit(rowsOf, FINDINGS) { out.push(l) }
+  const made = fixedCopies(own + "/fixed", wasm, ps, now)
+  const known = knownFixes(FINDINGS)
+  for name in made.declined.keys() {
+    if !known.has(name) {
+      out.push("`--fix` breaks \{name}, at \{made.declined[name] ?? ""}")
+    }
   }
-  print("`vl check` warns alike on \{same} of \{ps.length} right programs")
-  for k in byCount(only) {
-    print("  \{k} \{only[k] ?? 0}, as \{first[k] ?? ""}")
+  for p in made.fixed {
+    hash[p.path] = shell("sha256sum < \{p.path} | cut -c1-16")
   }
+  const did = answers("new", wasm, made.fixed, hash)
+  const was: Map<string, Answer> = Map()
+  for r in right { was["fixed/" + r.p.name] = r.was }
+  for p, i in made.fixed {
+    const g = gradeOf(p, did[i], was[p.name])
+    if g.verdict != "right"
+      && !known.has(p.name.slice("fixed/".length, p.name.length)) {
+      out.push(
+        "after `--fix` \{p.name} is \{g.verdict}: " + join(g.causes, "; "),
+      )
+    }
+  }
+  print("`--fix` changed \{made.fixed.length} programs")
+  return out
 }
 
 function records(wasm: string): string[] {
@@ -789,7 +783,7 @@ function main(argv: string[]) {
     } else if !includes(
         [
           "--check", "--opt", "--accept", "--both", "--if-touched", "--whole",
-          "--warnings", "--records", "--repeats", "--again",
+          "--findings", "--records", "--repeats", "--again",
         ],
         argv[i],
       ) {
@@ -924,7 +918,11 @@ function main(argv: string[]) {
   const other = if includes(argv, "--opt") { apart(rows, wasm, hash) } else { [] }
   took("opt")
   for l in other { print(l) }
-  if includes(argv, "--warnings") { warnings(rows, wasm, today) }
+  if includes(argv, "--findings") && !includes(argv, "--check") {
+    const bad = findings(rows, wasm, today, hash)
+    for b in bad { print(b) }
+    if bad.length > 0 { exit(1) }
+  }
   if includes(argv, "--check") {
     const right = Map()
     for n in linesOf(RIGHT) { right[n] = true }
@@ -935,8 +933,8 @@ function main(argv: string[]) {
     }
     const bad = [...broken(rows), ...other]
     took("broken")
-    for b in refusedByCheck(rows, wasm) { bad.push(b) }
-    took("check")
+    for b in findings(rows, wasm, today, hash) { bad.push(b) }
+    took("findings")
     for b in again(rows, wasm, includes(argv, "--again")) { bad.push(b) }
     took("again")
     if shard.at == 1 {
