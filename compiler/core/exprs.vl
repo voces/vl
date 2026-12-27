@@ -1093,13 +1093,9 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   if op == "=" { return assignment(w, n, node, true, null) }
   if op == "&&" || op == "||" { return shortcut(w, n, node) }
   if op == "??" { return otherwise(w, n, node, want) }
-  if (op == "==" || op == "!=") && n.binIdent == 0 {
-    if nodeAt(n.binRight) is NullLit {
-      return isNothing(w, op, n.binLeft, node)
-    }
-    if nodeAt(n.binLeft) is NullLit {
-      return isNothing(w, op, n.binRight, node)
-    }
+  if op == "==" || op == "!=" {
+    if nodeAt(n.binRight) is NullLit { return isNothing(w, n, n.binLeft, node) }
+    if nodeAt(n.binLeft) is NullLit { return isNothing(w, n, n.binRight, node) }
   }
   const left = expr(w, n.binLeft, leftFor(w, op, n.binLeft))
   const own = operatorOf(w, op, left)
@@ -1141,24 +1137,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   const none = if l.ty == VOID { n.binLeft } else if r.ty == VOID { n.binRight } else { -1 }
   if n.binIdent != 0 {
     if none >= 0 { return valueless(w, none) }
-    const isObject = (ty: i32) => {
-      const t = objectIn(w, ty)
-      return listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t)
+    if hasIdentity(w, l.ty) && hasIdentity(w, r.ty) {
+      return identity(w, op, l, r, node, n)
     }
-    const isEach = (v: Value) => {
-      const all = membersOf(w.ts, knownAs(w.ts, v.ty)).filter((m) => m != NULL)
-      return all.length > 0
-        && all.every((m) => isFunction(w.ts, m) || isObject(m))
-    }
-    if isEach(l) && isEach(r) { return identity(w, op, l, r, node, n) }
-    w.faults.push(
-      {
-        asked: { q: "identity", on: l.ty, name: op },
-        at: { node, tok: nodeTokOf(n.binLeft) + 1 },
-        by: null,
-      },
-    )
-    return noValue()
+    return noIdentity(w, l.ty, n, node)
   }
   if op == "in" { return wrongOperands(w, op, l, r, node) }
   if compares {
@@ -1531,6 +1513,28 @@ function ordering(
   const b = numberAt(w, r, t, n.binRight)
   const a = numberAt(w, l, t, n.binLeft)
   return plain(BOOL, let_(w.b, BOOL, { poOp: p, poArgs: [a, b] }))
+}
+
+// Whether each value of type `ty` but null is an object of its own (E3.4).
+function hasIdentity(w: Walk, ty: i32): boolean {
+  const isObject = (m: i32) => {
+    const t = objectIn(w, m)
+    return listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t)
+  }
+  const all = membersOf(w.ts, knownAs(w.ts, ty)).filter((m) => m != NULL)
+  return all.length > 0 && all.every((m) => isFunction(w.ts, m) || isObject(m))
+}
+
+// Reports `n`, a `===` or `!==`, whose left side of type `on` may be no object.
+function noIdentity(w: Walk, on: i32, n: BinExpr, node: i32): Value {
+  w.faults.push(
+    {
+      asked: { q: "identity", on, name: n.binOp },
+      at: { node, tok: nodeTokOf(n.binLeft) + 1 },
+      by: null,
+    },
+  )
+  return noValue()
 }
 
 // Whether `l` and `r`, lists, records or functions, are one object (E3.4). A `readonly` view is its list.
@@ -2235,9 +2239,18 @@ export function choose(
 }
 
 // `at == null` or `at != null`, for a read that may find nothing.
-function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
+function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
+  const op = n.binOp
   w.asks = bare(at)
   const v = expr(w, at, -1)
+  // `===` asks nothing else of null than `==`, but only of what has an identity.
+  if n.binIdent != 0
+    && v.ty != VOID
+    && !isGone(v.ty)
+    && v.ty != NULL
+    && !hasIdentity(w, v.ty) {
+    return noIdentity(w, v.ty, n, node)
+  }
   const m = v.maybe
   if mayBeAny(w, v) { return unbuilt(w, node, ANY_TEST) }
   if !isGone(v.ty) || m != null {

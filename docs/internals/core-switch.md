@@ -68,6 +68,24 @@ Any other case that expects a mistake and that the new core runs is right by the
   returns (`known/D18711`), and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
 
+**Valid programs refused with another message**, by what has to change (`tests/cases/`):
+
+- a list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`
+- a write counts for elements it can't be: `z[1][0]` for `z[0][1]` and `a[0]` for `a[0][0]`
+  (`generics/hole-guarded-member-read-through-nullable-field.vl`, `closures/value-call-list-literal-element-storage.vl`), and a
+  `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
+- what an assignment showed of a module's variable, in a function below it or in a `const` that copies it:
+  `soundness/capture-assignment-narrowing-kept.vl`, `globals/narrowed-read-initialiser.vl`; and a write in a loop that
+  no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
+- a number: an `f32` that meets `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`,
+  T2.3b), a default at `1 | 3000000000` (`literal-unions/mixed-width-litunion-into-i64.vl`), and a choice with a number past
+  `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`)
+- single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
+  that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a
+  parameter named twice in a function of a dependency that nothing reaches
+  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
+  (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a)
+
 **Documented examples.** 843 are right. 50 have an error in other words: their comments change with the switch, because
 the two cores share no words there. These differ in the answer:
 

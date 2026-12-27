@@ -452,6 +452,14 @@ function endsAt(w: Walk, name: string, tick: i32) {
   if isThrough(name) { w.ended[ANYTHING] = tick }
 }
 
+// Whether a later write of a `t` to the place of fact `f`, which rests on a write too, may leave a record there that
+// only a test finds: a box holds a wider record as it is.
+function isHidden(ts: Types, f: Fact, t: i32): boolean {
+  return f.wrote
+    && isBox(ts, f.said)
+    && membersOf(ts, t).some((m) => kindOf(ts, m).form == "record")
+}
+
 // Whether every end of the name `s` since fact `f` is a write that leaves what `f` says true, whichever record, list
 // or map it went to: one to the place put a value that `f` says already or that the place can't hold, and one to
 // a field that the test looked at put a value that passes the test.
@@ -461,7 +469,8 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
       w,
       f.at,
       s,
-      (t) => reaching(w.ts, t, f.said).every((k) => allAmong(w.ts, k, f.ty)),
+      (t) => !isHidden(w.ts, f, t)
+        && reaching(w.ts, t, f.said).every((k) => allAmong(w.ts, k, f.ty)),
     )
   }
   return isLookedAt(f, s) && passedSince(w, f.at, s, f.ty)
@@ -520,6 +529,7 @@ function putSince(w: Walk, f: Fact): i32 {
   if !allAmong(w.ts, f.ty, f.ty) { return -1 }
   const all = [f.ty]
   const adds = (t: i32) => {
+    if isHidden(w.ts, f, t) { return false }
     all.push(...reaching(w.ts, t, f.said))
     return true
   }
@@ -1564,7 +1574,7 @@ function fieldsBegin(
     const part = path + "." + name
     let held = field
     if mayBeNull(w.ts, field) || isBox(w.ts, field) {
-      const h = if kindOf(w.ts, ty).form == "record" { onlyRecord(w.ts, field) } else { heldBy(w.ts, field, ty) }
+      const h = if kindOf(w.ts, ty).form == "record" { recordFor(w.ts, field, ty) } else { heldBy(w.ts, field, ty) }
       if h == NEVER || h == NULL || same(w.ts, h, field) { continue }
       held = h
       w.known.push(
@@ -1602,10 +1612,15 @@ function fieldValue(n: ObjLit, name: string): i32 {
   return -1
 }
 
-// The member of `t` that a new record goes to where it has only one record, or NEVER.
-function onlyRecord(ts: Types, t: i32): i32 {
+// The record member of `t` that a new record, made as a `has`, goes to, or NEVER where it is several of them.
+function recordFor(ts: Types, t: i32, has: i32): i32 {
   const all = membersOf(ts, t).filter((m) => m != NULL)
-  return if all.length == 1 && kindOf(ts, all[0]).form == "record" { all[0] } else { NEVER }
+  const isRecord = (m: i32) => kindOf(ts, m).form == "record"
+  if all.length == 1 { return if isRecord(all[0]) { all[0] } else { NEVER } }
+  const d = deliver(ts, has, t, true)
+  if d.how == "refused" { return NEVER }
+  const found = all.filter((m) => isRecord(m) && same(ts, m, d.at))
+  return if found.length == 1 { found[0] } else { NEVER }
 }
 
 // Gives `v`, read where the count stood at `since`, its declared type where a later operand of the same expression
@@ -1772,9 +1787,7 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     know(w, out.slice(from, out.length))
     show(w, n.binRight, yes, out)
     forget(w, mark)
-  } else if n is BinExpr
-    && (n.binOp == "==" || n.binOp == "!=")
-    && n.binIdent == 0 {
+  } else if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
     const l = nodeAt(n.binLeft) is NullLit
     if l || nodeAt(n.binRight) is NullLit {
       showSplit(
@@ -1784,7 +1797,7 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
         (n.binOp == "==") == yes,
         out,
       )
-    } else {
+    } else if n.binIdent == 0 {
       showEqual(w, n, (n.binOp == "==") == yes, out)
     }
   } else if n is IsExpr {
@@ -2016,9 +2029,7 @@ export function unwalkedTests(w: Walk, node: i32) {
   } else if n is BinExpr && (n.binOp == "&&" || n.binOp == "||") {
     unwalkedTests(w, n.binLeft)
     unwalkedTests(w, n.binRight)
-  } else if n is BinExpr
-    && (n.binOp == "==" || n.binOp == "!=")
-    && n.binIdent == 0 {
+  } else if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
     const l = nodeAt(n.binLeft) is NullLit
     if !l && !(nodeAt(n.binRight) is NullLit) { return }
     const at = if l { n.binRight } else { n.binLeft }
