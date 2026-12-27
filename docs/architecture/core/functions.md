@@ -186,6 +186,8 @@ list or choice that may be the type parameter itself, at `T | { f: F }`, notes n
 lambda may be part of the `T`. A lambda that is the whole argument reads the `F` of `T | F`.
 Where a place says all of a lambda's result, the lambda gives that, also where each path through its body ends without a
 value, so one that reaches its end is refused there.
+Where a place's result is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes what the
+lambda gives there (`stands.vl:tellsBack`), once or as a wider number later: one that holds the parameter would grow each round.
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -300,7 +302,7 @@ Each of these is refused by name.
 - A function put into such a list that tests what it is given or keeps it.
 - A function that captured what a call was given, put where the type is `F` or into something around the function, though
   it never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
-- A lambda from such a slot for a parameter `(a: A) => A` of a generic function: `A` is the `T` of its signature there.
+- A lambda from such a slot for `(a: A) => A`, where only a later use says what `A` is: `ap(pages[0])(3)`.
 - Accepted, not refused: a record with what a call was given in it, kept at a type without that field and then tested for
   the field, as `all[0] is { n: i32, v: i32 }`. The answer is no, whatever the call was given. For `v: v128 | v128[]`,
   the storage of a `G`, it is yes, and a read of the field can trap.
@@ -311,9 +313,12 @@ Each of these is refused by name.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, as `() => T`.
-- A lambda in a record or list of a rest argument, `f(1, { g: (x) => "a" })` for `...o: { g: (x: T) => "a" }[]`, where its
-  place says more of the result than its body does. A bare lambda there is accepted.
-- A lambda that another lambda in such an argument gives, `() => (x) => "a"` or `(x) => { f: (y) => "a" }`, and one in a
+- `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
+- The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
+  all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
+- A lambda for `(x: A) => A | null`, or one that gives nothing or a lambda, where only its body says the type, and
+  `const r: f64[] = mk((x) => 1)`, where the place says a wider one.
+- A lambda that another lambda in a record or list of an argument gives, `() => (x) => "a"` or `(x) => { f: (y) => "a" }`, and one in a
   record or list where the place has several of those, `{ f: F } | { g: G }`: it takes none of the known parts.
 - A lambda in an argument of a call that is itself an argument, `f({ g: id((x) => "a") })`: the outer place says nothing of it.
 - A lambda in a record, list or choice that may be the type parameter itself, `{ f: (x) => "a" }` at `T | { f: F }`: it takes none of
