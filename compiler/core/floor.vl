@@ -2,7 +2,7 @@
 // copy between lists (list_methods.vl), a string from bytes, a trap with its reason, the truncations
 // that never fail, and those of the machine and its host (machine.vl).
 
-import { truncSatFromF64, truncSatIsI64, truncSatOp } from "../check_intrinsics"
+import { truncSatFromF64, truncSatOp } from "../check_intrinsics"
 import { TRAP_FLUSH } from "../trap_flush"
 import { ovOf } from "../ir"
 import { TRAP_END, end, let_, stmt, uses } from "./code"
@@ -12,18 +12,7 @@ import { builtAt, inOrder, intoSlot, readOf, slotOf, smallRange } from "./lists"
 import { openAt, rise } from "./opens"
 import { shapeOf } from "./shapes"
 import { operation } from "./strings"
-import {
-  BOOL,
-  F32,
-  F64,
-  I32,
-  I64,
-  NEVER,
-  NOTHING,
-  STR,
-  U8,
-  VOID,
-} from "./table"
+import { BOOL, I32, NEVER, NOTHING, STR, VOID } from "./table"
 import { Given, argumentsOf, logged, machineCall, valuesOf } from "./machine"
 import { listOf } from "./types"
 import {
@@ -43,10 +32,11 @@ import {
 export function floorCall(
   w: Walk,
   name: string,
-  n: Given,
+  n: Given | null,
   node: i32,
   want: i32,
 ): Value | null {
+  if n == null { return null }
   const sat = truncSatOp(name)
   if sat >= 0 { return truncated(w, sat, name, n, node) }
   return match name {
@@ -68,7 +58,7 @@ function newList(w: Walk, n: Given, node: i32, want: i32): Value {
     "__array_new__",
     n,
     n.given,
-    [I32, if to < 0 { -1 } else { readOf(w, to) }],
+    if to < 0 { n.sig.params } else { [n.sig.params[0], readOf(w, to)] },
     node,
   )
   if a == null { return noValue() }
@@ -95,7 +85,7 @@ function newList(w: Walk, n: Given, node: i32, want: i32): Value {
 
 // `__array_new_default__(length)`, whose elements are of the type that the uses of the list ask for.
 function newZeros(w: Walk, n: Given, node: i32, want: i32): Value {
-  const os = argumentsOf(w, "__array_new_default__", n, n.given, [I32], node)
+  const os = argumentsOf(w, "__array_new_default__", n, n.given, node)
   if os == null { return noValue() }
   const to = builtAt(w, raisedTo(w, node) ?? want, "list")
   const open = if to >= 0 { -1 } else { openAt(w.opens, placeName(w, node), "walk") }
@@ -124,30 +114,29 @@ function newZeros(w: Walk, n: Given, node: i32, want: i32): Value {
 
 // `__str_from_bytes__(bytes, from, count)`.
 function fromBytes(w: Walk, n: Given, node: i32): Value {
-  const os = argumentsOf(
-    w,
-    "__str_from_bytes__",
-    n,
-    n.given,
-    [listOf(w.ts, U8, false), I32, I32],
-    node,
-  )
+  const os = argumentsOf(w, "__str_from_bytes__", n, n.given, node)
   return if os == null { noValue() } else { plain(STR, let_(w.b, STR, operation("frombytes", os))) }
 }
 
 // `__trap__()` or `__trap__(reason)`.
 function trap(w: Walk, n: Given, node: i32): Value {
   const got = n.given.length
-  if got > 1 {
+  if got < n.sig.least || got > n.sig.params.length {
     fault(
       w,
       node,
-      { q: "arity", least: 0, most: 1, got: got, name: "__trap__" },
+      {
+        q: "arity",
+        least: n.sig.least,
+        most: n.sig.params.length,
+        got: got,
+        name: "__trap__",
+      },
     )
     return noValue()
   }
   if got == 1 {
-    const os = argumentsOf(w, "__trap__", n, n.given, [STR], node)
+    const os = argumentsOf(w, "__trap__", n, n.given, node)
     if os == null { return noValue() }
     // Named among the calls, so that the file imports it.
     uses(
@@ -165,16 +154,9 @@ function trap(w: Walk, n: Given, node: i32): Value {
 // Truncation `op` of `check_intrinsics`' table.
 function truncated(w: Walk, op: i32, name: string, n: Given, node: i32): Value {
   const double = truncSatFromF64(op)
-  const os = argumentsOf(
-    w,
-    name,
-    n,
-    n.given,
-    [if double { F64 } else { F32 }],
-    node,
-  )
+  const os = argumentsOf(w, name, n, n.given, node)
   if os == null { return noValue() }
-  const ty = if truncSatIsI64(op) { I64 } else { I32 }
+  const ty = n.sig.result
   return plain(
     ty,
     let_(

@@ -139,8 +139,8 @@ number (`dispatch.vl`). That function is laid out before its callers and after t
 (`stood`): an instance of its own (`Instance.stands`) takes the arguments at `F`'s types, calls the
 function, and gives the result at `F`'s type. The same walk is the check that the function fits, so a
 fault in it is reported where the function was handed over (`place.vl`). A lambda written at such a place gives
-the result of `F`, as if that were written on it (`functions.vl:lambdaHere`; `never` only where its body is a block), and one
-known at `F` may go on to a type
+the result of `F`, as if that were written on it
+(`functions.vl:lambdaHere`), and one known at `F` may go on to a type
 whose parameters are part of `F`'s where its own are written (`stands.vl:passesOn`).
 
 A place written at `F` knows its function by itself only where `F` changes nothing that the function takes or gives
@@ -170,6 +170,11 @@ give the part its type, and the next round asks for the maker at that type. A va
 round before takes the new one in its place (`opens.vl:withoutPast`). Only the instance that made the call may give the part
 a type, and a call in the maker's own body of a function that names the part is refused, as nothing outside says what it is.
 A call in a function that is on the way to itself has a nameless part, or each turn would ask for another instance.
+
+**A place whose type gives `never`** ([S8.2](../../spec/statements.md#s8-2)) takes a lambda each path of which ends.
+Where the result of a body is `never`, `stmts.vl:giveBack` refuses a `return` that comes back and `stmts.vl:functionBody` an
+end that is reached. A function that has no such result itself is refused where it would stand at the type
+(`stands.vl:callThrough`), also when its body always stops, since that is never worked out.
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -237,9 +242,12 @@ of the later one is refused (`sets.vl:refuseVoid`).
 
 **A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
 the machine's on numbers, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types
-of its arguments. A `__name__` that std is written on has those of `machine_sigs.vl:floorAsValue`, and a call of the value
-builds what a call by name builds, from values that are walked already (`machine.vl:Given`). One whose instruction holds a
-lane, and `__array_new_default__`, can only be called.
+of its arguments. A `__name__` that std is written on has a row in one table (`machine_sigs.vl:floorSigOf`): the types that
+it takes and gives, and the fewest arguments that it needs. A call by name and one of the value both read their types there and
+build the same code (`floor.vl:floorCall`), the second from values that are walked already (`machine.vl:Given`). A value
+takes neither an offset nor a lane, which are parts of the instruction, so one with a lane can only be called, as can
+`__array_new_default__`, whose element type its value could not say (`machine_sigs.vl:onlyCalled`). `__trap__`, whose reason
+may be left out, also goes to `() => never`. A call of one of several functions doesn't see the type that its result goes to.
 
 **A function that wraps the one before it**, as in `const prev = act; act = () => prev() + m()` in a loop, would capture
 one more of its own at each round of the walk. From the fourth on it knows what it captures by the written type of those
@@ -254,6 +262,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function stored one way and called another: every function value has the one storage.
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
+- A function of the machine that takes or gives one thing by its name and another as a value.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
