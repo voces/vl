@@ -168,6 +168,7 @@ import {
   tsTextAt,
   tsToName,
   ufcsExportedScopeIn,
+  ufcsHomeAt,
   ufcsImpList,
   ufcsSiteRoot,
   unwrapParen,
@@ -192,7 +193,12 @@ import {
   bareBraceRecordOf,
   bareBraceRequiredMsg,
 } from "./check_bare_brace"
-import { builtinSigOf, memberRungOnTy } from "./check_builtin_methods"
+import {
+  builtinArityFits,
+  builtinKindOf,
+  builtinSigOf,
+  memberRungOnTy,
+} from "./check_builtin_methods"
 import {
   opSiteBank,
   ufcsMissSpecsAt,
@@ -333,6 +339,7 @@ import {
 import {
   homeFreeFnNote,
   homeModuleFor,
+  homeModuleOf,
   homeSpecOfHead,
 } from "./check_getter_effects"
 import { getterNarrowNote } from "./check_getter_walk"
@@ -658,6 +665,7 @@ import { cexFitsSigned, cexOk, cexPatFits, cexWrapSigned } from "./const_exact"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
+  HOME_SPECS,
   stdRecvLoad,
   stdRecvMax,
   stdRecvMin,
@@ -4366,6 +4374,21 @@ function memberCallRetOf(c: i32, argc: i32, recv: i32, prop: string): i32 {
   return ret
 }
 
+// The home module member call `site` of `prop` looks in, as `homeModuleFor`, or -1 where the
+// receiver's built-in method takes the call as written: that one goes before std's (E11.6).
+function homeModuleAt(site: i32, recvTy: i32, prop: string): i32 {
+  const c = if site < 0 { null } else { nodeAt(site) }
+  if recvTy >= 0 && c is Call && !hasNamedArgs(c.callArgNames) {
+    const kind = builtinKindOf(tyAt(strLitRecvTy(recvTy)))
+    if kind >= 0 && builtinArityFits(kind, prop, c.callArgs.length) {
+      const own = homeModuleOf(recvTy)
+      const std = ufcsHomeAt(strListIndexOf(HOME_SPECS, homeSpecOfHead(recvTy)))
+      if own == std || ufcsExportedScopeIn(own, prop) == "" { return -1 }
+    }
+  }
+  return homeModuleFor(recvTy, prop)
+}
+
 // Whether member call `site` reaches any `self`-function named `prop`, admitting `recvTy` or
 // not: the candidates `selfFnDeclsAt` asks, before its admission test.
 function selfFnReachedAt(site: i32, prop: string, recvTy: i32): boolean {
@@ -4375,7 +4398,7 @@ function selfFnReachedAt(site: i32, prop: string, recvTy: i32): boolean {
     || memberDeclOf(root) >= 0 {
     return true
   }
-  const hm = homeModuleFor(recvTy, prop)
+  const hm = homeModuleAt(site, recvTy, prop)
   return hm >= 0 && typeBoundNameIn(hm, prop, recvTy) != ""
 }
 
@@ -4432,7 +4455,7 @@ function selfFnDeclsOf(
     if !i32ListHas(out, d) { out.push(d) }
     if first { return out }
   }
-  const hm = homeModuleFor(recvTy, prop)
+  const hm = homeModuleAt(site, recvTy, prop)
   if hm < 0 { return out }
   const tb = typeBoundNameIn(hm, prop, recvTy)
   const td = if tb == "" { -1 } else { fnDeclIx[tb] ?? -1 }

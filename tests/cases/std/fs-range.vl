@@ -13,7 +13,12 @@
 // @log 16
 // @log 31
 // @log 44
-// `readFileRange` AND `fileSize` — reading part of a file, and knowing where it ends.
+// @log 13 14 15
+// @log 0
+// @log 0 1
+// @log 28
+// @log 44
+// `readFile` of a range, AND `fileSize` — reading part of a file, and knowing where it ends.
 //
 // Every read before this one was whole-file, which makes a file larger than memory
 // unreadable at all. A window is `offset` + `length` in BYTES, and this case pins the
@@ -23,7 +28,7 @@
 // HERMETIC AS FAR AS IT CAN BE, on the same terms as the roundtrip case: one file at a
 // FIXED path under `/tmp` with FIXED contents, so a concurrent second run of this case
 // writes the same sixteen bytes. Nothing outside `/tmp` is touched.
-import { IoError, fileSize, readFileRange, writeFile } from "std:fs"
+import { IoError, fileSize, readFile, writeFile } from "std:fs"
 import { toString } from "std:fmt"
 
 const p = "/tmp/vl-std-fs-range.bin"
@@ -35,7 +40,7 @@ const w = writeFile(p, data)
 if w != null { print("write failed: " + w.msg) } else { print("wrote") }
 
 // A window in the middle: five bytes from offset 4, so 4 through 8.
-const mid = readFileRange(p, 4, 5)
+const mid = readFile(p, offset: 4, length: 5)
 if mid is IoError {
   print("mid failed: " + mid.msg)
 } else {
@@ -47,7 +52,7 @@ if mid is IoError {
 // STRADDLING THE END is short, not an error: four bytes exist from offset 12, not the
 // hundred asked for. A caller that treated a short answer as failure would stop early
 // on every file whose length is not a multiple of its window.
-const tail = readFileRange(p, 12, 100)
+const tail = readFile(p, offset: 12, length: 100)
 if tail is IoError {
   print("tail failed: " + tail.msg)
 } else {
@@ -58,7 +63,7 @@ if tail is IoError {
 // AT OR PAST THE END is empty and still not an error — that is how a scan knows it has
 // finished, and it is the one place the empty-plus-errno protocol has to answer "no
 // bytes, no reason" rather than reporting a failure that did not happen.
-const past = readFileRange(p, 16, 8)
+const past = readFile(p, offset: 16, length: 8)
 if past is IoError {
   print("past failed: " + past.msg)
 } else {
@@ -66,7 +71,7 @@ if past is IoError {
 }
 
 // A zero-length window is empty and legal, at an offset that exists.
-const none = readFileRange(p, 0, 0)
+const none = readFile(p, offset: 0, length: 0)
 if none is IoError {
   print("none failed: " + none.msg)
 } else {
@@ -75,13 +80,13 @@ if none is IoError {
 
 // A negative offset and a negative length are both EINVAL (28), refused by the module
 // before the syscall so the answer does not depend on the host.
-const negOff = readFileRange(p, 0 - 1, 4)
+const negOff = readFile(p, offset: 0 - 1, length: 4)
 if negOff is IoError { print(negOff.code) } else { print("should have failed") }
-const negLen = readFileRange(p, 0, 0 - 4)
+const negLen = readFile(p, offset: 0, length: 0 - 4)
 if negLen is IoError { print(negLen.code) } else { print("should have failed") }
 
 // A missing file is ENOENT (44), the same code `readFile` answers for it.
-const miss = readFileRange("/tmp/vl-std-fs-range-absent.bin", 0, 4)
+const miss = readFile("/tmp/vl-std-fs-range-absent.bin", offset: 0, length: 4)
 if miss is IoError { print(miss.code) } else { print("should have failed") }
 
 // The size is what tells a scan when to stop, and it is a separate call rather than a
@@ -97,3 +102,18 @@ if dir is IoError { print(dir.code) } else { print("should have failed") }
 // And a missing path is ENOENT here too, so one `code` comparison serves both readers.
 const gone = fileSize("/tmp/vl-std-fs-range-absent.bin")
 if gone is IoError { print(gone.code) } else { print("should have failed") }
+
+// With no `length` the window runs to the end, and with no `offset` it starts at the start.
+function show(b: u8[] | IoError) {
+  if b is IoError {
+    print(b.code)
+  } else {
+    print(b.map((x) => "\{x}").join(" "))
+  }
+}
+show(readFile(p, offset: 13))
+const none2 = readFile(p, offset: 17)
+if none2 is IoError { print(none2.code) } else { print(none2.length) }
+show(readFile(p, length: 2))
+show(readFile(p, offset: -1))
+show(readFile("/tmp/vl-std-fs-range-absent.bin", offset: 1))

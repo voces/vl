@@ -33,7 +33,7 @@ recorded for the spelling (`memberDeclOf`), and the receiver type's home module
 The class is the receiver-overloading machinery's, never assignability or the body's demands, so
 an edit to a body never moves a call. The declared type is read from `declTyOf`, or, once the
 checker's scopes have closed, from `selfDeclTy`, banked when the declaration is checked. Step 3
-(a std home module, planned) is never asked: it ranks after the built-in.
+(a std home module) is asked only for a call the built-in does not take as written.
 
 **The checker's answer is the bank.** `memberRungAt` records each (site root, receiver type) answer
 in `rungAtBank` the first time it is asked, and answers every later ask from it. The checker asks

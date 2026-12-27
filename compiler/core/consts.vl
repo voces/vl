@@ -282,6 +282,34 @@ function wrong(amiss: ConstWhy, text: string): ConstAt {
   return { amiss, bits: 0, run: false, text }
 }
 
+// The first literal in `t` that needs 64 bits, spelled, where the number that `t` is does not, or else that number.
+function widePart(t: Tree): string {
+  if !cexFitsSigned(exact(t), 32) { return signed(exact(t)) }
+  let at = t
+  while at.op != "" {
+    const k = at.kids.find((x) => x.wide)
+    if k == null { return signed(exact(t)) }
+    at = k
+  }
+  return at.text
+}
+
+// Whether `t` is 0 at whole type `ty`, on each way of a choice.
+export function isZeroAt(t: Tree, ty: i32): boolean {
+  if t.op == "pick" { return t.kids.every((k) => isZeroAt(k, ty)) }
+  const c = constAt(t, ty)
+  return c.amiss == "none" && !c.run && c.bits == 0
+}
+
+// Whether `t` is a number that is past the largest `f32`, on some way of a choice.
+export function isPastF32(t: Tree): boolean {
+  if t.op == "pick" { return t.kids.some((k) => isPastF32(k)) }
+  if isRun(t) || !cexOk(exact(t)) && t.op != "" { return false }
+  const c = constAt(t, F32)
+  return c.amiss == "range"
+    || c.amiss == "none" && !c.run && (c.bits & 0x7fffffff) == 0x7f800000
+}
+
 // The tree's value with whole numbers exact and a radix literal read as the number it spells.
 function exact(t: Tree): Cex { return valueOf(t, 0, 0) }
 
@@ -419,7 +447,7 @@ export function constAt(t: Tree, ty: i32): ConstAt {
   if whole {
     if t.float { return wrong("float", spelled(t)) }
     if t.bits && t.wide && ty == I32 {
-      return if t.op == "" { wrong("pattern", t.text) } else { wrong("range", signed(exact(t))) }
+      return if t.op == "" { wrong("pattern", t.text) } else { wrong("range", widePart(t)) }
     }
     const wraps = if t.bits { width } else { 0 }
     const v = valueOf(t, wraps, if t.long { 64 } else { width })
