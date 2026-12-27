@@ -114,21 +114,13 @@ time at types that hold those of the time before. `grows` finds it by the chain 
 walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
 call that hands on a type written out asks for the same instance from everywhere and doesn't grow.
 
-**Methods that a bound asks for.** What the caller has in scope meets the bound ([T9.2](../../spec/functions.md#t9-2)):
-a field of the argument that holds a function (`generics.vl:heldMethod`), or else a function. Where the body's own
-module doesn't find that function, the call lends it (`generics.vl:lentTo`). Lent functions stand in front of the type
-arguments in `Instance.args`, so calls that lend different ones run different instances, and a build that takes from
-another tells them apart too. Each is lent for one type parameter and one method name. The body looks first at what its own module means by
-the name, then at what was lent for the type parameter that the program's text declares the value with (`lentIn`,
-`parameterOf`): a variable, a field or an element of one, a `const` or a loop's variable that takes one of these. The type of a
-value never says it, since a body may have values of its own of the same type. Where the text doesn't say it and the
-type has a member in common with a type argument that has such a method, the call is refused as not built. The body lends on what it was lent.
+**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md).
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it before.
 Where it is a shared variable of the module, the store walked first says its type for the next round, and that round
-judges every other store by it. A `null` beside another type joins what the round knows (`addsNull`). A function made before the variable is
-assigned on every path can't use it (`functions.vl:usesTyped`).
+judges every other store by it. A `null` beside another type joins what the round knows (`addsNull`). A function made
+before the variable is assigned on every path can't use it (`functions.vl:usesTyped`).
 
 **The host.** `compiler/core/hosts.vl:declareHosts` turns each `extern` declaration into a signature, or
 into a variable whose value is there from the start. Two modules that declare one name have to agree on it. `compiler/core/exports.vl:exportsOf` gives the
@@ -284,7 +276,6 @@ function around it once more.
 - A body checked at one type and compiled at another.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
-- A bound met by one function and a body that calls another, or that calls a lent one for a value of its own.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
@@ -333,20 +324,10 @@ that with a build from nothing; `--again` takes all of them.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.
 - A branch that no call reaches, in a function that is called, is not walked at `UNKNOWN`.
-- A bound's method is not built where the module of the generic function has another function of the name that takes
-  the argument (`generics.vl:methodIn`). A generic function at a place of a written function type gets no method lent.
 - A `let` with neither a type nor a value is not built where a function inside another shares it and it may be
-  assigned after that, as in a loop. An empty list as the first store of a module's shared one takes no elements, and a number that is null
-  first doesn't become an `i64`. The store walked first alone types a module's: a later one of a wider number, or a use
-  at an `f32`, is refused.
-- A value that a test narrowed calls the function of the generic's own module where that one takes it, though the
-  caller lent another for the whole type argument.
-- Only a variable whose written type is the type parameter itself, or a field or an element of a written record or list
-  type, says that a value is of it. In a function whose bound asks for a method that its module doesn't have, a call of
-  that name on another value is refused where its type has a member in common with the type argument: the result of a
-  call, `a ?? b`, an entry of a list or a record written out, a map's or a rest parameter's, a variable without a type or
-  with a type of another name, a parameter of a function inside it, or a list of the body's own beside a type
-  argument that is such a list. So is one that gives such a value to another function that needs the method.
+  assigned after that, as in a loop. An empty list as the first store of a module's shared one takes no elements, and
+  a number that is null first doesn't become an `i64`. The store walked first alone types a module's: a later one of
+  a wider number, or a use at an `f32`, is refused.
 - `std:test` and other modules whose functions have type parameters are refused with them.
 - There are no warnings.
 - A program's last call leaves no frame for its caller in a trap's trace.
