@@ -3,12 +3,18 @@
 // that stands at `F` an instance does that (`at`), and `unit.vl` writes the one function per type that
 // branches to them on the number of the function called.
 
+import { readField } from "./records"
+import { madeOf } from "./common_records"
+import { step } from "./unions"
+import { aloneType } from "./consts"
 import { deliver } from "./deliver"
-import { every, mapIndexed, some } from "std:array"
+import { every, findIndex, mapIndexed, some } from "std:array"
 import { FuncDecl, exprBodyOf } from "../ast"
-import { ovOf } from "../ir"
+import { Opnd, ovOf } from "../ir"
 import {
+  BOX_VIEW,
   Callee,
+  assign,
   call,
   closeBody,
   end,
@@ -26,6 +32,7 @@ import {
   funcAt,
   functionsIn,
   holdsFunc,
+  isAny,
   kindOf,
   namesFunc,
   ownOf,
@@ -55,13 +62,14 @@ import {
   pairKey,
   typeAt,
 } from "./table"
-import { heldAt } from "./types"
+import { heldAt, recordOf, slotType } from "./types"
 import { functionOf, givenBack } from "./tops"
 import {
   BY_NAME,
   Value,
   Walk,
   argumentsAt,
+  asDeclared,
   asked,
   deliverTo,
   event,
@@ -515,7 +523,26 @@ export function callThrough(
     return plain(to, deliverTo(w, r, to, node))
   }
   const slots = slotsOf(w.ts, n)
-  const os = argumentsAt(w, nodes, params, slots.slice(0, last), vs, marks)
+  // A parameter that takes a value of any type takes one at the type that it has here.
+  const any = params.mapIndexed(
+    (p, i) => isAny(w.ts, p) && !same(w.ts, p, vs[i].ty),
+  )
+  for v, i in vs {
+    if any[i] { asDeclared(w, v) }
+  }
+  const types = any.mapIndexed(
+    (is_, i) => if is_ { slotType(w.ts, aloneAt(vs[i])) } else { slots[i] },
+  )
+  const os = argumentsAt(
+    w,
+    nodes,
+    params.mapIndexed((p, i) => if any[i] { -1 } else { p }),
+    types,
+    vs,
+    marks,
+  ).mapIndexed(
+    (o, i) => if any[i] { wrapped(w, o, types[i], params[i]) } else { o },
+  )
   if w.faults.length > wrong { return noValue() }
   if !w.live {
     return if result == VOID || result == NEVER { nothing(w, result) } else { nothing(w, slots[last]) }
@@ -542,7 +569,35 @@ export function callThrough(
     end(w.b)
     return plain(NEVER, ovOf(-1))
   }
-  return plain(slots[last], let_(w.b, slots[last], r))
+  const back = if isAny(w.ts, result) { params.findIndex((p) => same(w.ts, p, result)) } else { -1 }
+  const v = plain(slots[last], let_(w.b, slots[last], r))
+  return if back < 0 || !any[back] { v } else { unwrapped(w, v.op, types[back], node) }
+}
+
+// The type that `v` has where no place says one.
+function aloneAt(v: Value): i32 {
+  return if v.tree == null { v.ty } else { aloneType(v.tree) }
+}
+
+// The record in which a value of type `t` goes where any may.
+function wrapOf(w: Walk, t: i32): i32 {
+  return recordOf(w.ts, [{ name: GIVEN, ty: t, readonly_: true }])
+}
+
+const GIVEN = "given value"
+
+// `o`, of type `t`, for a parameter of type `any`.
+function wrapped(w: Walk, o: Opnd, t: i32, any: i32): Opnd {
+  const rec = madeOf(w, wrapOf(w, t), [o])
+  const out = local(w.b, any)
+  assign(w.b, out, let_(w.b, any, { dvV: rec, dvOp: "retag" }))
+  return ovOf(out)
+}
+
+// What `o`, the result of a function, is: the argument that it took, of type `t`.
+function unwrapped(w: Walk, o: Opnd, t: i32, node: i32): Value {
+  const rec = wrapOf(w, t)
+  return readField(w, plain(rec, step(w, rec, BOX_VIEW, o, rec)), GIVEN, node)
 }
 
 // The body of `i`, which calls its last parameter as a function of the type it stands at.

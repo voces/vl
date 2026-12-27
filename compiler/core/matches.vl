@@ -10,6 +10,7 @@ import {
   StrLit,
 } from "../ast"
 import { concat } from "std:array"
+import { startsWith } from "std:str"
 import { OImm, Opnd, ovOf } from "../ir"
 import {
   UNREACHED,
@@ -22,7 +23,7 @@ import {
   stmt,
 } from "./code"
 import { findsPattern, findsTest, findsTwin } from "./dead_tests"
-import { isRecord, knownAs } from "./fits"
+import { holdsAnyValue, isRecord, knownAs } from "./fits"
 import { split } from "./joins"
 import { armFor, matchesType, within } from "./kinds"
 import {
@@ -62,6 +63,7 @@ import {
 import { constAt } from "./consts"
 import { intLit } from "./types"
 import {
+  ANY_TEST,
   UNSAID,
   constantNamed,
   constantSaid,
@@ -74,7 +76,9 @@ import {
   mayPass,
   nearlyIs,
   testOf,
+  textsOf,
   untold,
+  valueless,
   writtenOf,
   writtenType,
 } from "./tests"
@@ -213,6 +217,12 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
     return plain(BOOL, ovOf(joinVar(w.b, BOOL)))
   }
   if v.ty == NEVER || x == NEVER { return noValue() }
+  if v.ty == VOID { return valueless(w, n.isObj) }
+  const texts = if startsWith(n.isVariant, "\"") { textsOf(w, n.isObj) } else { -1 }
+  if texts >= 0 && split(w.ts, texts, x).yes == NEVER {
+    fault(w, node, { q: "never is", on: texts, name: n.isVariant })
+    return noValue()
+  }
   const own = literalOf(w.ts, v)
   const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
   const none = !mayBe(w, n.isObj, t, x)
@@ -311,6 +321,10 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
     // What a test before showed counts as well.
     const said = if known < 0 || d < 0 { d } else { unionOf(w.ts, [d, known]) }
     hearTest(w, node, n.matchScrut, if known < 0 { own.ty } else { known }, 1)
+    if holdsAnyValue(w.ts, own.ty) {
+      unbuilt(w, n.matchScrut, ANY_TEST)
+      return
+    }
     if !hasPatterns(w, n.matchScrut, if said < 0 { own.ty } else { said }, own) {
       return
     }
@@ -333,6 +347,10 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
     return
   }
   hearTest(w, node, n.matchScrut, v.ty, 1)
+  if holdsAnyValue(w.ts, v.ty) {
+    unbuilt(w, n.matchScrut, ANY_TEST)
+    return
+  }
   const raw = w.raw[bare(n.matchScrut)] ?? v.ty
   if !hasPatterns(w, n.matchScrut, unionOf(w.ts, [v.ty, raw]), null) { return }
   scoped(w, () => {

@@ -21,7 +21,17 @@ import {
   walkedRecord,
 } from "./walks"
 import { Arm, isTest, matchValue, theArm } from "./matches"
-import { asPlain, equalSeveral, pair, writtenOf } from "./tests"
+import {
+  ANY_TEST,
+  UNSAID,
+  areOtherTexts,
+  asPlain,
+  equalSeveral,
+  pair,
+  placeAt,
+  valueless,
+  writtenOf,
+} from "./tests"
 import {
   addDecimal,
   addNumbers,
@@ -54,11 +64,16 @@ import {
   present,
   typedAmong,
 } from "./unions"
+import { signedAs } from "./export_slots"
 import {
   NO,
   functionsIn,
   holdsAny,
+  holdsAnyValue,
+  holdsFunc,
+  isAny,
   isApart,
+  isKnown,
   kindOf,
   knownAs,
   mayFit,
@@ -115,7 +130,7 @@ import {
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
-import { answersNull, findsArms } from "./dead_tests"
+import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
 import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -123,6 +138,7 @@ import {
   constAt,
   countTree,
   isRun,
+  isZeroAt,
   literalTree,
   opTree,
   pickTree,
@@ -158,12 +174,14 @@ import {
   typeAt,
 } from "./table"
 import {
+  blind,
   hasPart,
   isBox,
   isNew,
   isSeveral,
   literalBase,
   membersOf,
+  rewrite,
   rootOf,
   same,
   shapeMembers,
@@ -242,7 +260,7 @@ import {
   widerOf,
 } from "./values"
 import { Answer } from "./record"
-import { answerOf, functionOf, sharedNamed, topConst } from "./tops"
+import { answerOf, functionOf, sharedNamed, topConst, variableAt } from "./tops"
 import {
   asOne,
   assignedValue,
@@ -1073,6 +1091,9 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     const v = goneBy([left.ty, r.ty])
     if op == "/" || op == "%" { findsZero(w, left, r, n.binRight) }
     if op == "==" || op == "!=" { findsDeep(w, left.ty, r.ty, node) }
+    if op == "in" && v.ty != NEVER {
+      return wrongOperands(w, op, left, r, node)
+    }
     // No arithmetic takes a boolean, whatever its other operand is.
     if v.ty != NEVER
       && ["-", "*", "/", "%"].includes(op)
@@ -1084,7 +1105,9 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
   }
   const l = held(w, left, mark)
   w.b.node = node
+  const none = if l.ty == VOID { n.binLeft } else if r.ty == VOID { n.binRight } else { -1 }
   if n.binIdent != 0 {
+    if none >= 0 { return valueless(w, none) }
     const isObject = (ty: i32) => {
       const t = objectIn(w, ty)
       return listNode(w, t) != null || recordNode(w, t) != null || isKeyed(w, t)
@@ -1094,7 +1117,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
       return all.length > 0
         && all.every((m) => isFunction(w.ts, m) || isObject(m))
     }
-    if isEach(l) && isEach(r) { return identity(w, op, l, r, node) }
+    if isEach(l) && isEach(r) { return identity(w, op, l, r, node, n) }
     w.faults.push(
       {
         asked: { q: "identity", on: l.ty, name: op },
@@ -1104,7 +1127,10 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     )
     return noValue()
   }
+  if op == "in" { return wrongOperands(w, op, l, r, node) }
   if compares {
+    if none >= 0 { return valueless(w, none) }
+    if areOtherTexts(w, n, node) { return noValue() }
     // Comparing runs no code of the program, so what a test showed of an element stands past it.
     const v = equal(w, op, l, r, node, n)
     storedNone(w)
@@ -1224,6 +1250,7 @@ function shortcut(w: Walk, n: BinExpr, node: i32): Value {
 function asserted(w: Walk, at: i32, node: i32): Value {
   w.asks = bare(at)
   const v = expr(w, at, -1)
+  if mayBeAny(w, v) { return unbuilt(w, node, ANY_TEST) }
   const m = v.maybe
   if m != null {
     findsNull(w, node, false, "dead-non-null-assertion", v.ty, at, "!")
@@ -1287,6 +1314,7 @@ function optional(w: Walk, guard: OptMember, node: i32, want: i32): Value {
   const of = guard.omObj
   w.asks = bare(of)
   const v = expr(w, of, -1)
+  if mayBeAny(w, v) { return unbuilt(w, of, ANY_TEST) }
   const m = v.maybe
   if m != null || !isGone(v.ty) {
     findsNull(
@@ -1384,8 +1412,7 @@ function arithmetic(
   const whole = t == I32 || t == I64
   if isBitwise(op) && !whole { return wrongOperands(w, op, l, r, node) }
   if r.tree != null && whole {
-    const c = constAt(r.tree, t)
-    if (op == "/" || op == "%") && c.amiss == "none" && !c.run && c.bits == 0 {
+    if (op == "/" || op == "%") && isZeroAt(r.tree, t) {
       fault(w, rAt, { q: "zero", on: t, name: op })
       return noValue()
     }
@@ -1473,14 +1500,30 @@ function ordering(
 }
 
 // Whether `l` and `r`, lists, records or functions, are one object (E3.4). A `readonly` view is its list.
-function identity(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
-  // Two places may know one object as one type and each say another thing of what it is.
-  const a = objectIn(w, l.ty)
-  const b = objectIn(w, r.ty)
-  if !mayMeet(w, a, b) && !mayMeet(w, knownAs(w.ts, a), knownAs(w.ts, b)) {
-    fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
-    return noValue()
+function identity(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): Value {
+  const apart = isNeverOne(w, l.ty, r.ty)
+  if apart {
+    // Only what a test showed tells them apart where their places may hold one object.
+    const placed = (at: i32, own: i32) => {
+      const t = placeAt(w, at, own)
+      if t != UNSAID { return t }
+      const x = nodeAt(bare(at))
+      const b = if x is Ident { variableAt(w, x.identName) } else { null }
+      return if b == null { w.raw[bare(at)] ?? own } else { b.ty }
+    }
+    if isNeverOne(w, placed(n.binLeft, l.ty), placed(n.binRight, r.ty)) {
+      fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+      return noValue()
+    }
   }
+  findsApart(w, node, op, apart, l.ty, r.ty, false)
   const one = (x: Value, y: Value) => plain(
     BOOL,
     let_(w.b, BOOL, { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x.op, y.op], rwImm: 0 }),
@@ -1499,14 +1542,40 @@ function objectIn(w: Walk, t: i32): i32 {
   return if isBox(w.ts, t) || !mayBeNull(w.ts, t) || shapeOf(w.ts, t) == NULL { t } else { split(w.ts, t, NULL).no }
 }
 
-// Whether one object can be both an `a` and a `b`.
+// Whether no object is in both an `a` and a `b`. Which functions two objects hold doesn't tell them apart, but the
+// types that those are written with do.
+function isNeverOne(w: Walk, a: i32, b: i32): boolean {
+  const apart = (l: i32, r: i32) => {
+    const x = signed(w, l)
+    const y = signed(w, r)
+    return !mayMeet(w, x.ty, y.ty)
+      && (!x.open && !y.open
+      || !mayMeet(w, blind(w.ts, x.ty), blind(w.ts, y.ty)))
+  }
+  const l = objectIn(w, a)
+  const r = objectIn(w, b)
+  // Two places may know one object as one type and each say another thing of what it is.
+  return apart(l, r) && apart(knownAs(w.ts, l), knownAs(w.ts, r))
+}
+
+// `t` with each function in it at the type it is written with, and whether one leaves its type `open`.
+function signed(w: Walk, t: i32): { ty: i32, open: boolean } {
+  let open = false
+  const one = (k: i32) => {
+    const f = if isKnown(w.ts, k) { signedAs(w, k) } else { k }
+    if f < 0 { open = true }
+    return if f < 0 { k } else { f }
+  }
+  const ty = if holdsFunc(w.ts, t) { rewrite(w.ts, Map<i32, i32>(), "signed", t, one) } else { t }
+  return { ty, open }
+}
+
 function mayMeet(w: Walk, a: i32, b: i32): boolean {
   const all = membersOf(w.ts, a).filter((m) => m != NULL)
   const others = membersOf(w.ts, b).filter((m) => m != NULL)
   if all.length > 1 || others.length > 1 {
     return all.some((m) => others.some((k) => mayMeet(w, m, k)))
   }
-  if isFunction(w.ts, a) && isFunction(w.ts, b) { return true }
   const x = listNode(w, a)
   const y = listNode(w, b)
   if x != null && y != null {
@@ -1526,6 +1595,9 @@ function equal(
   node: i32,
   n: BinExpr,
 ): Value {
+  if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
+    return unbuilt(w, node, ANY_TEST)
+  }
   const l = besideSeveral(w, left, right.ty, n.binLeft)
   const r = besideSeveral(w, right, left.ty, n.binRight)
   const newR = besideNew(w, r, l, n.binRight)
@@ -1914,6 +1986,13 @@ function isSome(w: Walk, v: Value): boolean {
   return split(w.ts, v.ty, NULL).yes == NEVER
 }
 
+// Whether `v` may be a value that a function takes at any type: it may be null then, though its type doesn't say so.
+function mayBeAny(w: Walk, v: Value): boolean {
+  // The type of an entry is -1 where none is known yet.
+  const t = if v.maybe == null { v.ty } else { v.maybe.ty }
+  return t >= 0 && membersOf(w.ts, t).some((m) => isAny(w.ts, m))
+}
+
 // The first of `ways` that finds something, the last in the list tried first. `whole` says that no
 // way of the chain comes before them.
 function firstOf(
@@ -1932,6 +2011,7 @@ function firstOf(
     if l.ty == UNKNOWN { eachWay(w, ways, want) }
     return l
   }
+  if mayBeAny(w, l) { return unbuilt(w, at, ANY_TEST) }
   if m == null || m.ty >= 0 {
     sawTest(
       w,
@@ -2087,6 +2167,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   w.asks = bare(at)
   const v = expr(w, at, -1)
   const m = v.maybe
+  if mayBeAny(w, v) { return unbuilt(w, node, ANY_TEST) }
   if !isGone(v.ty) || m != null {
     findsNull(
       w,
@@ -2100,6 +2181,7 @@ function isNothing(w: Walk, op: string, at: i32, node: i32): Value {
   }
   if m == null {
     sawTest(w, bare(at), v.ty)
+    if v.ty == VOID { return valueless(w, at) }
     if !isPut(w, at) { answersNull(w, node, op, at, v.ty) }
     return if isGone(v.ty) { v } else { nullTest(w, op, v, node) }
   }

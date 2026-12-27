@@ -86,11 +86,11 @@ function mayBeNull(ts: Types, t: i32): boolean {
 
 // That the operand at `ix`, of type `on`, may be `null`, and where it is not.
 export function nullNote(ts: Types, on: i32, ix: i32, a: Around): string {
-  if !mayBeNull(ts, on) { return "" }
+  if !mayBeNull(ts, on) { return lapsedNote(ts, on, ix, a) }
   const o = written(ix)
   const known = if o == "" { "" } else { testedAs(a, ix, o) }
   if known == "null" { return "" }
-  const v = freshName(ix)
+  const v = freshName(ix, a)
   if o == "" || isElementAt(ix) {
     return " — "
       + (if o == "" { "this value" } else { "`" + o + "`" })
@@ -118,6 +118,50 @@ export function nullNote(ts: Types, on: i32, ix: i32, a: Around): string {
     + "` may be `null` here: use it inside `if "
     + o
     + " != null { … }`"
+}
+
+// That a test showed `ix`, of union `on`, to be of one member, and a call or a write since may have changed it.
+export function lapsedNote(ts: Types, on: i32, ix: i32, a: Around): string {
+  const all = membersOf(ts, on).map((m) => showType(ts, m))
+  const o = if all.length < 2 { "" } else { written(ix) }
+  if o == "" { return "" }
+  let at = ix
+  let h = holderOf(a, at)
+  while h >= 0 && !(nodeAt(h) is FuncDecl) {
+    const n = nodeAt(h)
+    if n is IfStmt && at == n.ifThen {
+      const was = all.find((m) => tellsOf(n.ifCond, o, m))
+      if was != null {
+        const v = freshName(ix, a)
+        return " — `"
+          + o
+          + "` is no longer known to be `"
+          + was
+          + "` here: a call or a write since the test may have changed it. Name the value first, `const "
+          + v
+          + " = "
+          + o
+          + "`, then test and use `"
+          + v
+          + "`"
+      }
+    }
+    at = h
+    h = holderOf(a, at)
+  }
+  return ""
+}
+
+// Whether condition `ix` holds only where `o` is a `type`.
+function tellsOf(ix: i32, o: string, type_: string): boolean {
+  const n = nodeOr(ix)
+  if n is Paren { return tellsOf(n.parInner, o, type_) }
+  if n is IsExpr {
+    return n.isNeg == 0 && n.isVariant == type_ && written(n.isObj) == o
+  }
+  return n is BinExpr
+    && n.binOp == "&&"
+    && (tellsOf(n.binLeft, o, type_) || tellsOf(n.binRight, o, type_))
 }
 
 // Whether `ix` is an element at a place that only the run knows, which no test tells anything of.
