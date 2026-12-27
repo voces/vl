@@ -76,10 +76,12 @@ nothing uses and that does nothing else (`unused.vl`). The walk notes which stat
 functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for one that
 prints. A call is passed over where it changes something that it didn't make, writes a variable of a module, calls
 the host, calls a function through a value of a written function type, or may stop at a `!`, an `as!` or a call
-that never returns, which it may be written for. Where the types that a caller chooses decide what runs, the walk
-with nothing known leaves a stop (`values.vl:runsUnknown`), which counts as doing something. A call that a `refuse`
-may refuse is told like any other: a function that is called only for its error should give nothing. An index or a
-division that may fail, a stop in std's own code and a loop that may not end don't count as doing something.
+that never returns, which it may be written for. Where a caller chooses a type, the code that runs for another one
+isn't known, so in the walk with nothing known a statement that names a variable of such a type notes no call
+(`stmts.vl:namesUnknown`), and a function that is walked at one counts as doing something
+(`unused.vl:takesUnknown`). A call that a `refuse` may refuse is told like any other: a function that is called
+only for its error should give nothing. An index or a division that may fail, a stop in std's own code and a loop
+that may not end don't count as doing something.
 
 The linter asks the types four things: whether a `+` joins strings, whether an index reads a string's
 byte, whether it reads a map that never holds `null` (`maps.vl:neverHoldsNull`), and whether a read in a
@@ -108,10 +110,9 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
   fills and a wider place takes later.
-- A dropped call in a generic function is not told unused where it leads to code that the caller's types choose: a
-  `match` or a test on a type, a method, a function value, a `toString`, or an operator that the program declares
-  for some type. What they may run isn't looked at, so `texts<T>()` is silent where only a `refuse` and a constant
-  are to choose from.
+- A dropped call inside a function whose types its callers choose is told unused only if it has nothing to do with
+  those types. So `wrap(x)` and `xs.reversed()` are silent there for an `x` or `xs` of a type parameter, though no
+  type makes them do anything, and so is `texts<T>()` where only a `refuse` and a constant are to choose from.
 - `if a.b != null` can be told always true behind a call `x.f()` or `f()` of something unknown that sets `a.b` for
   another caller.
 - Nothing is found in a function inside another that the walk with nothing known doesn't get to, such as a lambda
