@@ -86,7 +86,7 @@ import {
 } from "./table"
 import { heldAt, unproved } from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
-import { isNull, narrowedTo, seenAsKnown } from "./unions"
+import { isNull, landsAs, literalOf, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
 import { ANYTHING, isThrough, mayReach, throughName } from "./through_writes"
 import {
@@ -470,7 +470,9 @@ function gaveWithin(w: Walk, f: Fact, s: string): boolean {
 // Whether each end of the name `s` past count `since` is a write to a field that leaves a value known as a `ty`
 // one, where the test that showed it looked at fields of that name.
 function passedSince(w: Walk, since: i32, s: string, ty: i32): boolean {
-  return givenSince(w, since, s, (t) => stillPasses(w.ts, ty, s, t))
+  // A store into a list or a map is counted under the kinds of its elements too.
+  const name = if startsWith(s, ELEMENT) { "[]" } else { s }
+  return givenSince(w, since, s, (t) => stillPasses(w.ts, ty, name, t))
 }
 
 // The members of `gave` that a place of type `said`, -1 where that isn't known, may hold: a write of any other
@@ -596,8 +598,9 @@ export function storedNone(w: Walk) { w.changed = w.b.changes }
 // Notes a write to field `name`, or with "()" a call that may write anything: what is known of such a
 // part ends, and the walk has written it. `ty` is the type of the parts that the write may reach: -1 for
 // any, `NO_PART` where the count ends more than the language asks.
-export function bump(w: Walk, name: string, ty: i32 = -1) {
-  ahead(w, name, ty)
+export function bump(w: Walk, name: string, ty: i32 = -1, gave: i32 = -1) {
+  const row = ahead(w, name, ty)
+  row.gave = gave
   w.wrote[name] = true
 }
 
@@ -634,14 +637,31 @@ function endAt(w: Walk, name: string, t: i32): End | null {
 
 // Notes a write into a list or a map that is read as an `of`, -1 where nothing says. Its elements or entries are
 // those of its own type, whatever a test showed of it, and one with no parts of its own reaches parts of its
-// own type alone.
-export function bumpElement(w: Walk, of: i32) {
+// own type alone. `gave` is what the write put there (`putAs`), -1 where nothing says.
+export function bumpElement(w: Walk, of: i32, gave: i32 = -1) {
   const ty = if of < 0 { -1 } else { elementOf(w.ts, ownOf(w.ts, of)) }
   const names = elementNames(w, ty)
-  bump(w, "[]", if names.length > 0 { ty } else { -1 })
+  bump(w, "[]", if names.length > 0 { ty } else { -1 }, gave)
   for name in if names.length > 0 { names } else { [ELEMENT] } {
-    bump(w, name, NO_PART)
+    bump(w, name, NO_PART, gave)
   }
+}
+
+// What an element or an entry of type `to` is known as once `v` is stored there: a value without parts as itself, a
+// literal too, where it is stored as the kind that it has, and any other as the members of `to` that hold it.
+// -1 where nothing says.
+export function putAs(w: Walk, v: Value, to: i32): i32 {
+  if isGone(to) || isGone(v.ty) { return -1 }
+  const ts = w.ts
+  const own = literalOf(ts, v)
+  const ty = if own < 0 { v.ty } else { own }
+  const baseOf = (m: i32) => literalBase(ts, shapeOf(ts, plainOf(ts, m)))
+  const kinds = membersOf(ts, to).map(baseOf)
+  if membersOf(ts, ty).every((m) => partless(w, baseOf(m)) && kinds.includes(baseOf(m))) {
+    return ty
+  }
+  const held = heldBy(ts, to, landsAs(ts, v, to))
+  return if held == NEVER { -1 } else { held }
 }
 
 // The name that a store into a list or a map is counted under where its elements have parts or no type says
@@ -1030,6 +1050,14 @@ export function storedAt(w: Walk, at: i32, to: i32, value: i32) {
   } else {
     storedUnder(w, key, to, value)
   }
+}
+
+// Notes that the statement written last stored values of type `value` over elements of type `to` at indexes that are not
+// written out.
+export function storedOver(w: Walk, to: i32, value: i32) {
+  if w.b.changes != w.changed + 1 { return }
+  w.changed = w.b.changes
+  storedUnder(w, "", to, value)
 }
 
 // Counts a store of a `value` into an element or an entry of type `to` at the key named `key`, "" for an
