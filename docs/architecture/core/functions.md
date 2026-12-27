@@ -174,7 +174,7 @@ A call in a function that is on the way to itself has a nameless part, or each t
 **A place whose type gives `never`** ([S8.2](../../spec/statements.md#s8-2)) takes a lambda each path of which ends.
 Where the result of a body is `never`, `stmts.vl:giveBack` refuses a `return` that comes back and `stmts.vl:functionBody` an
 end that is reached. A function that has no such result itself is refused where it would stand at the type
-(`stands.vl:callThrough`), also when its body always stops, since that is never worked out.
+(`stands.vl:callThrough`).
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -262,7 +262,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A function stored one way and called another: every function value has the one storage.
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
-- A function of the machine that takes or gives one thing by its name and another as a value.
+- A function of the machine that takes or gives one type by its name and another as a value.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
@@ -286,6 +286,9 @@ Each of these is refused by name.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
+- Accepted, not refused: a function with no written result at a type that gives `never`, where its body is one call that
+  never comes back, `const h = () => panic("x")`.
+- A lambda in a new record, where its field's type has a type parameter of the call and gives `never`.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
