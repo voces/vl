@@ -17,6 +17,7 @@ import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { docMarkdown } from "../../lsp/src/typeFeatures.ts";
 import { hoverAt } from "../../lsp/src/features.ts";
+import { byCore } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -266,6 +267,7 @@ test("hover: a name in an import or a re-export shows what its module says of it
   const type = await at(23);
   if (!type?.includes("x: i32")) throw new Error(`a type: got ${type}`);
   const std = await at(10, 1);
-  if (!std?.includes("The long side.")) throw new Error(`a std name: got ${std}`);
+  // The new core has its own std beside the program, whatever the reader gives.
+  if (!std?.includes(byCore("The long side.", "hypot: <T>(x: T, y: T) => T"))) throw new Error(`a std name: got ${std}`);
   if (await at(1) !== null || await at(33) !== null) throw new Error("only the names answer");
 });

@@ -52,6 +52,7 @@
 // (also included in `npm run test:node`).
 
 import { test } from "node:test";
+import { probing, byCore } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   inlayHintsFromWasm,
@@ -71,6 +72,8 @@ const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
+// What both say of `any`, which is no type.
+const ANY = byCore("unknown type 'any' within '{foo:string}|{bar:any}'", "unknown type 'any'");
 const noSiblings = () => undefined;
 
 // ---- the pure predicate ----------------------------------------------------
@@ -159,7 +162,7 @@ print(foobar({ bar: "okie" }))
   const diags = await checker.check(src, "/tmp/x.vl", noSiblings);
   assertEquals(
     diags.map((d) => d.message),
-    ["unknown type 'any' within '{foo:string}|{bar:any}'"],
+    [ANY],
     "the annotation is reported",
   );
 });
@@ -194,9 +197,9 @@ print(1)
         `${name} label ${label}`,
       );
     }
-    // Both diagnostics survive at every nesting depth.
+    // Both diagnostics survive at every nesting depth; the new core reports the cause alone.
     const diags = await checker.check(src, "/tmp/x.vl", noSiblings);
-    assertEquals(diags.length, 2, `${name} keeps both diagnostics`);
+    assertEquals(diags.length, byCore(2, 1), `${name} keeps its diagnostics`);
   }
 });
 
@@ -214,8 +217,8 @@ test("undisplayable: the `is` guard, not nesting, drops the second diagnostic", 
       `${ann} {\n  if true { return v.foo }\n  return v.bar\n}\nprint(1)\n`,
     ),
     [
-      "unknown type 'any' within '{foo:string}|{bar:any}'",
-      "cannot infer a return type for 'f' — annotate a return type",
+      ANY,
+      ...byCore(["cannot infer a return type for 'f' — annotate a return type"], []),
     ],
     "plain `if`: both diagnostics",
   );
@@ -223,7 +226,7 @@ test("undisplayable: the `is` guard, not nesting, drops the second diagnostic", 
     await msgs(
       `${ann} {\n  if v is { foo: string } { return v.foo }\n  return v.bar\n}\nprint(1)\n`,
     ),
-    ["unknown type 'any' within '{foo:string}|{bar:any}'"],
+    [ANY],
     "`is` guard: the second diagnostic is lost",
   );
 });
@@ -254,7 +257,7 @@ test("control: healthy code keeps its hints (resolvable union, T|T, all-annotate
     `function f(b: boolean) {\n  if b { return "a" }\n  return "b"\n}\nprint(f(true))\n`;
   assertEquals(
     await inlayLabels(checker, dupSrc),
-    [": string"],
+    byCore([": string"], [": string", "b:"]),
     "T|T collapses",
   );
   assertEquals(
@@ -269,7 +272,7 @@ test("control: healthy code keeps its hints (resolvable union, T|T, all-annotate
     `function add(a: i32, b: i32) {\n  return a + b\n}\nprint(add(1,2))\n`;
   assertEquals(
     await inlayLabels(checker, addSrc),
-    [": i32"],
+    byCore([": i32"], [": i32", "a:", "b:"]),
     "all-resolving params",
   );
   assertEquals(
@@ -313,7 +316,7 @@ test("control: an all-hole union offers no hint, but a hole-BEARING type still d
   // ...while the parameter's hole-BEARING but structured type still is. This is
   // the half that must never regress: suppressing it would delete an informative
   // hint from correct code.
-  if (!labels.includes(": {foo: string} | {bar: _}")) {
+  if (!labels.includes(byCore(": {foo: string} | {bar: _}", ": {bar: i32}"))) {
     throw new Error(
       `expected the structured hole-bearing hint to survive; got ${
         JSON.stringify(labels)
@@ -332,7 +335,7 @@ test("control: an all-hole union offers no hint, but a hole-BEARING type still d
     "the mixed-union idiom is clean code",
   );
   const mixedLabels = await inlayLabels(checker, mixed);
-  if (!mixedLabels.includes(": _ | string")) {
+  if (!mixedLabels.includes(byCore(": _ | string", ": string"))) {
     throw new Error(
       `expected the mixed hole union to survive; got ${
         JSON.stringify(mixedLabels)
@@ -350,7 +353,7 @@ test("control: an all-hole union offers no hint, but a hole-BEARING type still d
 // label, so it takes the same filter — a binding whose type didn't resolve offers
 // a completion with NO detail rather than one detailed `<error>`.
 test("undisplayable: completion detail drops an unresolved type", { skip: ignore }, async () => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const src = `function f(v: any) {\n  return v.foo\n}\nprint(1)\n`;
   const binds = await checker.scopeAt(src, "/tmp/x.vl", noSiblings, 3, 0);
   // The binding IS offered (completion still works) but carries no bogus detail.
@@ -367,7 +370,7 @@ test("undisplayable: completion detail drops an unresolved type", { skip: ignore
   const gEntry = scopeCompletionsFromBindings(okBinds).find((c) =>
     c.name === "g"
   );
-  assertEquals(gEntry?.detail, "(i32) => i32", "healthy detail survives");
+  assertEquals(gEntry?.detail, byCore("(i32) => i32", "(a: i32) => i32"), "healthy detail survives");
 });
 
 // An empty `[]` nothing pins closes to the `i32` element for its rep only: hover still shows the
@@ -386,8 +389,8 @@ print(mk().length)
 `;
   const hover = (line: number, col: number) =>
     checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, line, col);
-  assertEquals(await hover(3, 8), "_[] | null", "binding hover");
-  assertEquals(await hover(1, 10), "() => A[]", "function hover");
+  assertEquals(await hover(3, 8), byCore("_[] | null", "nothing[] | null"), "binding hover");
+  assertEquals(await hover(1, 10), byCore("() => A[]", "() => nothing[]"), "function hover");
   const diags = await checker.check(src, "/tmp/x.vl", noSiblings);
   assertEquals(diags.map((d) => d.message), [], "no diagnostic");
 });

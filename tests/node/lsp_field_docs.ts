@@ -20,6 +20,7 @@
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import {
   type Completion,
@@ -56,7 +57,7 @@ const SRC = [
 const RECV = { line: 12, character: 6 };
 
 const members = async (src: string, line: number, ch: number): Promise<Completion[]> => {
-  const checker = loadWasmChecker(SEED, () => {})!;
+  const checker = probing(loadWasmChecker(SEED, () => {})!);
   const ms = await checker.memberCompletionsAt(src, "/tmp/x.vl", noSiblings, line, ch);
   return memberCompletionsFromWasm(ms);
 };
@@ -209,7 +210,7 @@ const MM_RECV = { line: 6, character: 6 };
 
 test("field docs: an `import` does not silence the panel", { skip: ignore }, async () => {
   const docOfArm = async (src: string, r: (k: string) => string | undefined) => {
-    const ms = await loadWasmChecker(SEED, () => {})!.memberCompletionsAt(
+    const ms = await probing(loadWasmChecker(SEED, () => {})!).memberCompletionsAt(
       src,
       "/tmp/main.vl",
       r,

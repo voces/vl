@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const VL = process.env.VL_HARNESS_BIN ||
   join(ROOT, "scripts/vl-host/target/release", process.platform === "win32" ? "vl.exe" : "vl");
-export const COMPILER = join(ROOT, "build/vl-compiler.wasm");
+/** The compiler under test. With `VL_CORE=new` it has to be the tooling compiler (`compiler/entry_tooling.vl`). */
+export const COMPILER = process.env.VL_HARNESS_COMPILER || join(ROOT, "build/vl-compiler.wasm");
 export const STD = join(ROOT, "std");
 
 const noSeed = existsSync(COMPILER) ? "" : "missing seed wasm";
@@ -56,7 +57,7 @@ export const exec = (
   o: { env?: Record<string, string>; input?: string | Uint8Array } = {},
 ): Ran => {
   const r = spawnSync(cmd, args, {
-    env: { ...process.env, RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD, ...o.env },
+    env: { ...process.env, RUST_BACKTRACE: "0", NO_COLOR: "1", VL_STD: STD, VL_COMPILER_WASM: COMPILER, ...o.env },
     input: o.input,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
