@@ -16,7 +16,8 @@ reading.
 ## Prevents by construction
 
 A header held across a change. `compiler/ir_bce.vl:irWritesOnly` answers for the loop, from its IR:
-false for a call, a pop, and any right side the effect class ([`effects`](effects.md)) says may
+false for a call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`: it writes nothing
+but its own variables, and calls only calm functions), a pop, and any right side the effect class ([`effects`](effects.md)) says may
 write a list or run a function; else every variable, global and field the loop writes. The proof
 of an index in bounds reads the same answer, so the two cannot differ. A push passes only onto a list
 that nothing but its own variable reaches (`unshared`): that list is not held, and the others are.
@@ -53,8 +54,9 @@ loop sets it, and a path from its global is not held.
 
 ## Status and gaps
 
-- A call keeps every header of its loop read each turn, though the function may touch no list; so does
-  a push onto a list something else reaches.
+- A call of a function not known to be calm keeps every header of its loop read each turn. One that makes or
+  pushes onto a list of its own, or is in a cycle of calls, is not known to be. So does a push onto a list
+  something else reaches.
 - So does a statement `irWritesOnly` does not model: a list literal, a union arm's site or store, an
   integer switch.
 - A unit's list in a global is read each turn, though the unit set it before the loop.

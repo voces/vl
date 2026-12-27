@@ -35,7 +35,8 @@ refusal. A compare of a view with a short quoted literal tests the bytes in plac
 `__str_eq__` answers identical strings by identity and a view in locals has none; any other reads its fields through `__str_eq_view__`, which
 shares `__str_eq__`'s byte loop. The index read keeps its own `len` as the bound and drops its
 guard where `irBce` proved it. A loop holds the header of a whole string its body indexes in
-a split view of its own ([`held-headers`](held-headers.md)).
+a split view of its own ([`held-headers`](held-headers.md)). Where the turns of a loop are written out, each has its
+own copy of a local that is set once, to a slice, before it is read (`compiler/ir_loops.vl:slicesIn`).
 
 **Runtime helpers.** Hashing, equality (of two headers, and of a view's fields with a header),
 ordering (`compiler/ir_helper.vl:irStrOrderFnCode`, one signed answer `<`, `>`, `<=` and `>=` each test),

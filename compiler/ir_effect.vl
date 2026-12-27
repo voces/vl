@@ -100,8 +100,28 @@ import {
   RVariantChain,
   RVariantDiscrim,
   Rhs,
+  SArmSite,
+  SArmWrite,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SBr,
+  SDrop,
+  SEffect,
+  SForIn,
+  SGlobalSet,
+  SIf,
+  SIntSwitch,
+  SLet,
+  SListSet,
+  SLoop,
+  SRawOp,
+  SReturn,
+  SSetField,
+  STrap,
   irGlobalRepOf,
   irOpndRep,
+  irPushBodies,
 } from "./ir"
 import { repNodeAt } from "./rep_table"
 import { RRecord } from "./rep_node"
@@ -240,6 +260,32 @@ export function irRhsEffect(r: Rhs): RhsEffect {
     // A host import: what it does is outside the program, but it may call an exported function.
     RCallHost => runs(true, true, false)
   }
+}
+
+// Whether a call of `f` changes nothing that another function can see: it writes nothing but its own variables,
+// and calls only functions of which the same is known. It may trap or not end.
+export function irIsCalm(f: IrFn): boolean {
+  const bodies: i32[][] = [f.irBody]
+  while bodies.length > 0 {
+    for id in bodies.pop() ?? [] {
+      const n = f.irNodes[id]
+      const calm = match n {
+        SLet => isCalmRhs(f, n.lRhs)
+        SEffect => isCalmRhs(f, n.efRhs)
+        SAssign | SBlock | SBoundsCheck | SBr | SDrop | SIf | SIntSwitch | SLoop | SReturn | STrap => true
+        SArmSite | SArmWrite | SForIn | SGlobalSet | SListSet | SRawOp | SSetField => false
+      }
+      if !calm { return false }
+      irPushBodies(f, id, bodies, [])
+    }
+  }
+  return true
+}
+
+function isCalmRhs(f: IrFn, r: Rhs): boolean {
+  if r is RCall { return f.irCalm.has(r.caCallee) }
+  const e = irRhsEffect(r)
+  return !e.rxCall && !e.rxRuns && !e.rxWrite
 }
 
 // Whether `r`, read at rep `rep`, may run where the source did not run it: a global's or a record field's

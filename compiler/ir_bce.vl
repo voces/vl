@@ -15,6 +15,7 @@ import {
   OVar,
   Opnd,
   RAtomic,
+  RCall,
   RGetField,
   RGlobalGet,
   RListGet,
@@ -413,12 +414,12 @@ function writeStep(
   const node = f.irNodes[id]
   match node {
     SLet => {
-      if mayResize(node.lRhs) && !pushes(node.lRhs, pushed) { return false }
+      if mayResize(f, node.lRhs) && !pushes(node.lRhs, pushed) { return false }
       wrote[node.lDst] = true
       return true
     }
     SEffect => {
-      return !mayResize(node.efRhs) || pushes(node.efRhs, pushed)
+      return !mayResize(f, node.efRhs) || pushes(node.efRhs, pushed)
     }
     SAssign => {
       wrote[node.asDst] = true
@@ -469,9 +470,10 @@ function pushes(r: Rhs, pushed: i32[] | null): boolean {
   return true
 }
 
-// Whether right side `r` may change a list's length: a call, or a write other than to linear
-// memory, which holds no list.
-function mayResize(r: Rhs): boolean {
+// Whether right side `r` of `f` may change a list's length: a call of a function not known to be calm, or a
+// write other than to linear memory, which holds no list.
+function mayResize(f: IrFn, r: Rhs): boolean {
+  if r is RCall && f.irCalm.has(r.caCallee) { return false }
   const e = irRhsEffect(r)
   return e.rxCall
     || e.rxRuns
@@ -677,10 +679,10 @@ function onlyGrows(f: IrFn, id: i32, lp: SLoop, at: i32): boolean {
     const node = f.irNodes[nid]
     match node {
       SLet => {
-        if !grows(node.lRhs) { return false }
+        if !grows(f, node.lRhs) { return false }
       }
       SEffect => {
-        if !grows(node.efRhs) { return false }
+        if !grows(f, node.efRhs) { return false }
       }
       SBr => {
         brs.push(nid)
@@ -728,9 +730,9 @@ function exitLabel(f: IrFn, id: i32): i32 {
   return if br is SBr { br.brLabel } else { -1 }
 }
 
-// Whether right side `r` changes no list's length but to grow it, and calls nothing.
-function grows(r: Rhs): boolean {
-  return r is RListPush || r is RListPushMany || !mayResize(r)
+// Whether right side `r` changes no list's length but to grow it, and calls only what is calm.
+function grows(f: IrFn, r: Rhs): boolean {
+  return r is RListPush || r is RListPushMany || !mayResize(f, r)
 }
 
 // Whether local `v` holds 0 at the start of statement `b[at]`: the nearest statement before it
