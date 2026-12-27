@@ -29,6 +29,7 @@ token once more, as each instance that a call made of it, with a listener (`comp
 - **A refused call still says what is written in it.** While a call is typed it is short of arguments, and no walk of the
   callee follows. `exprs.vl:hearRefused` then walks the value before the dot and the arguments, for the listener alone.
   A lambda among them stays unanswered: its parameters rest on the callee.
+- **A declaration whose whole type is a `typeof`** shows it as written before the type (`typeofWritten`).
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
   call shows the instance it runs. In a function that nothing calls, a type is shown only where it
   doesn't rest on what no call says.
@@ -110,11 +111,12 @@ the features are the same for both.
 
 ## Not answered yet
 
-A test of `tests/node` that asks for one of these is marked `newCoreLacks`.
+A test of `tests/node` that asks for one of these, or for a gap that [core-switch.md](../../internals/core-switch.md)
+lists, is marked `newCoreLacks`.
 
 | Question | What it needs |
 |---|---|
-| the type of a name in an arm that no value reaches (`never`) | a walk of arms that the check leaves out |
+| the type of a name in an arm that no value reaches (`never`), or behind a test that every call passes | a walk of arms that the check leaves out |
 | the fields of a record that a generic function takes at `T` | the type that the other arguments give `T`, as `Listener.dues` of an open type |
 | the signature of a method that a bound asks for | the bound's own member, told at the call |
 | names inside a lambda or a local function of the statement being typed | the instances that the walk of that statement makes, kept for `around` |

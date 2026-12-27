@@ -346,16 +346,22 @@ const BESIDE: [what: string, text: string, errors: string[]][] = [
   ["line ends of Windows", "function g(a: i32): i32 {\r\n  return a.\r\n}\r\nconst z = 1\r\nprint(z)\r\n", ["1 expected"]],
   ["nothing but the mistake", 'import { a } from "./gone"\nconst k = (\n', ["0 Cannot resolve", "2 expected"]],
 ];
-test("lsp broken: the mistake stays in its place, and errors beside it show", { skip: ignore, todo: newCoreLacks("silence about names that a broken declaration would declare") }, async () => {
+// The new core reports the names that these declarations would have declared.
+const UNDECLARED = ["another language's keyword", "a keyword mistyped"];
+const beside = async (rows: typeof BESIDE) => {
   const checker = loadWasmChecker(SEED, log)!;
-  for (const [what, text, want] of BESIDE) {
+  for (const [what, text, want] of rows) {
     const got = (await checker.check(text, KEY, noSiblings)).filter((d) => d.severity === "error")
       .map((d) => `${d.range.start.line} ${d.message}`).sort();
     if (got.length !== want.length || !want.every((w, i) => got[i].startsWith(w))) {
       throw new Error(`${what}: want ${want.join("; ")}, got: ${got.join("; ")}`);
     }
   }
-});
+};
+test("lsp broken: the mistake stays in its place, and errors beside it show", { skip: ignore }, () =>
+  beside(BESIDE.filter(([what]) => !UNDECLARED.includes(what))));
+test("lsp broken: a name that a broken declaration would declare is no mistake", { skip: ignore, todo: newCoreLacks("silence about names that a broken declaration would declare") }, () =>
+  beside(BESIDE.filter(([what]) => UNDECLARED.includes(what))));
 
 test("lsp broken: files of one text do not share a mistake", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;

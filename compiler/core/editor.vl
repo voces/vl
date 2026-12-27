@@ -15,6 +15,7 @@ import {
   P,
   Param,
   Program,
+  TS_TYPEOF,
   TypeDecl,
   UnionDecl,
   addNode,
@@ -23,6 +24,8 @@ import {
   nodeChildrenPush,
   nodeValueChildren,
   tokStreamLen,
+  tsKindAt,
+  tsTypeofText,
 } from "../ast"
 import { some } from "std:array"
 import { join } from "std:str"
@@ -89,8 +92,10 @@ import {
 import { aliasOf } from "./types"
 import { Run, lambdaAt, newWalk } from "./values"
 import {
+  annTsWrittenOf,
   declNameTokOf,
   nodeAt,
+  nodeChildren,
   nodeLastTok,
   nodeStartTok,
   tokKind,
@@ -534,22 +539,34 @@ function valueAt(q: Editor, p: Around, tok: i32): Said | null {
   const t = joined(q, types, own.sure)
   const ty = if t < 0 { "" } else { withNames(q, t, names) }
   return {
-    ty: if ty == "" || at != tok { ty } else { typeofWritten(tok) + ty },
+    ty: if ty == "" || at != tok { ty } else { typeofWritten(q, p, tok) + ty },
     at,
   }
 }
 
-// `typeof x = ` where that is the type written for the name that token `tok` declares, or "".
-function typeofWritten(tok: i32): string {
-  if tokKind(tok + 1) != "COLON" || tokText(tok + 2) != "typeof" { return "" }
-  let s = "typeof "
-  let t = tok + 3
-  while tokKind(t) == "IDENT" || tokKind(t) == "DOT" {
-    s += tokText(t)
-    t += 1
+// `typeof x = ` where that is all of the type written for the name that token `tok` declares in `p`, or "".
+function typeofWritten(q: Editor, p: Around, tok: i32): string {
+  const e = q.edit
+  const root = if p.decl >= 0 { p.decl } else if e != null && isEdited(e, tok) { e.now } else { p.home.root }
+  const at = annotationOf(root, tok)
+  const t = if at < 0 { -1 } else { annTsWrittenOf(at) }
+  return if t >= 0 && tsKindAt(t) == TS_TYPEOF { tsTypeofText(t) + " = " } else { "" }
+}
+
+// The type written for the variable or parameter that token `tok` declares at `node` or under it, or -1.
+function annotationOf(node: i32, tok: i32): i32 {
+  if node < 0 { return -1 }
+  const n = nodeAt(node)
+  if (n is LetDecl || n is Param) && declNameTokOf(node) == tok {
+    return if n is LetDecl { n.letType } else if n is Param { n.parType } else { -1 }
   }
-  // One that is a part of another type is no name for all of it.
-  return if tokText(t) == "=" { s + " = " } else { "" }
+  for k in nodeChildren(node) {
+    if nodeStartTok(k) <= tok && tok <= nodeLastTok(k) {
+      const t = annotationOf(k, tok)
+      if t >= 0 { return t }
+    }
+  }
+  return -1
 }
 
 // The names that the type written for the declaration at token `at` gives a function's parameters, "" for one

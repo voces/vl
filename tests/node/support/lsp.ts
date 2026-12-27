@@ -19,6 +19,7 @@ export const file = (text: string): SourceText => sourceTextOf(text, seedChecker
 
 /** Whether the new core answers the editor in this run (`$VL_CORE`, else the seed's own choice). */
 export const NEW_CORE = loaded?.asksCore() ?? false;
+if (process.env.VL_CORE === "new" && loaded && !NEW_CORE) throw new Error(`VL_CORE=new, and ${COMPILER} holds no new core`);
 
 /** What the core of this run has to answer, where the two rightly differ. */
 export const byCore = <T>(today: T, now: T): T => NEW_CORE ? now : today;
