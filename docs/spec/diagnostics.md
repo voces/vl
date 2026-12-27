@@ -174,7 +174,7 @@ and for an `if`, `match` or block that gives only such literals.
 
 ```vl
 type F = { x: f64 }
-const a = { x: 1 } as F // refused: `as` supports numeric conversions only; a literal takes its type from where it is delivered
+const a = { x: 1 } as F // refused: `as` supports numeric conversions only
 ```
 
 ```vl

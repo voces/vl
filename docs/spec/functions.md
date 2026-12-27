@@ -209,7 +209,7 @@ such as `u == 5` or `cb == null` is fine, because the right side holds no functi
 
 ```vl
 const xs = [(x: i32): i32 => x + 1]
-print(xs == xs) // refused: `==` compares values, and a list of functions has none
+print(xs == xs) // refused: `==` compares values, and … use `===` for identity
 ```
 
 **When two functions are the same one.**
@@ -810,7 +810,7 @@ a type parameter ([T9.5](#t9-5)). A generic type alias that uses itself at a lar
 the same way.
 
 ```vl
-function f<T>(u: T | null, n: i32) { // refused: binds `T` to a type built from itself
+function f<T>(u: T | null, n: i32) { // refused: this call to `f` binds … to a type built from itself, so every level of the recursion needs a new instance
   if n > 0 { f<T[]>(null, n - 1) }
 }
 f<i32>(null, 2)
@@ -1793,7 +1793,7 @@ or that does not exist, is refused:
 
 ```vl
 type Point = { x: i32 }
-let p: typeof Point = { x: 1 } // refused: `typeof Point`: `Point` names a type, not a value
+let p: typeof Point = { x: 1 } // refused: `Point` names a type, not a value
 ```
 
 ```vl
