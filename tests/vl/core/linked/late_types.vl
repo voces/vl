@@ -1,0 +1,185 @@
+// A `let` with neither a type nor a first value (S2.3), and casts of a choice between whole constants (E13).
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it("gives a variable the type of what is stored first", () => {
+  expect(
+    prints(
+      "late-branches",
+      [
+        "function f(c: boolean): i32 {\n  let x\n  if c { x = 1 } else { x = 2 }\n  return x\n}\nfunction g(c: boolean): i32 {\n  let x\n  match (if c { 1 } else { 2 }) {\n    1 => { x = [1, 2] }\n    _ => { x = [] }\n  }\n  x.push(7)\n  return x.length\n}\nprint(f(true) + f(false))\nprint(g(true) * 10 + g(false))",
+      ],
+    ),
+  ).toEqual(
+    "3 31",
+  )
+})
+
+it("widens a number as a `let` that begins with it does", () => {
+  expect(
+    prints(
+      "late-numbers",
+      [
+        "function wide(n: i64): i64 { return n }\nfunction thin(n: f32): f32 { return n }\nlet a\na = 3\nprint(wide(a))\nlet b\nb = 1.5\nprint(thin(b))\nlet c\nc = 1\nc = 5000000000\nprint(c)",
+      ],
+    ),
+  ).toEqual(
+    "3 1.5 5000000000",
+  )
+})
+
+it("adds null in whichever order the values come", () => {
+  expect(
+    prints(
+      "late-null",
+      [
+        "function f(c: boolean) {\n  let x\n  if c { x = 1 } else { x = null }\n  let y\n  if c { y = null } else { y = \"s\" }\n  print(\"\\{x ?? 9} \\{y ?? \"none\"}\")\n}\nf(true)\nf(false)",
+      ],
+    ),
+  ).toEqual(
+    "1 none 9 s",
+  )
+})
+
+it("holds what functions of the module share", () => {
+  expect(
+    prints(
+      "late-shared",
+      [
+        "let total\ntotal = 4\nfunction add(n: i32) { total = total + n }\nadd(3)\nprint(total)\nlet v\nv = \"a\"\nconst g = () => v ?? \"z\"\nv = null\nprint(g())",
+      ],
+    ),
+  ).toEqual(
+    "7 z",
+  )
+  for src in [
+    "function f() {\n  let v\n  v = \"a\"\n  const g = () => v ?? \"z\"\n  v = null\n  print(g())\n}\nf()",
+    "for i in 0 until 2 {\n  let s\n  s = \"v\\{i}\"\n  const h = () => s\n  print(h())\n}",
+    "function f() {\n  let x\n  const g = () => x\n  x = 1\n  print(g())\n}\nf()",
+  ] {
+    expect(
+      wrong(src).includes("not built yet: a variable with no type and no value"),
+    ).toEqual(
+      true,
+    )
+  }
+})
+
+it("narrows by its first store", () => {
+  expect(
+    prints(
+      "late-first",
+      [
+        "let v\nv = 1\nprint(v + 1)\nv = null\nprint(v ?? 5)\nfunction f() {\n  let s\n  s = \"ab\"\n  print(s.length)\n  s = null\n  print(s ?? \"n\")\n}\nf()",
+      ],
+    ),
+  ).toEqual(
+    "2 5 2 n",
+  )
+})
+
+it("refuses a variable that nothing gives one type", () => {
+  const LONG = "function long(): i64 { return 2 }\nfunction one(): i32 { return 1 }\n"
+  for c in [
+    ["const x\nprint(1)", "'x' needs a type annotation or initializer"],
+    ["let x\nx = 1\nx = \"a\"", "`x`: expected i32, got \"a\""],
+    [
+      "function f(c: boolean) {\n  let x\n  if c { x = 1 }\n  print(x)\n}\nf(true)",
+      "`x` is used before it is assigned",
+    ],
+  ] {
+    expect(wrong(c[0])).toEqual(c[1])
+  }
+  const said = wrong(LONG + "let x\nx = one()\nx = long()")
+  expect(said.includes("`x`: expected i32, got i64")).toEqual(true)
+})
+
+it("casts a choice between constants as the numbers that they spell", () => {
+  expect(
+    prints(
+      "late-radix",
+      [
+        "let c = true\nc = !c\nprint((if c { 1 } else { 0xFFFFFFFF }) as f64)\nprint((if c { 1 } else { -0xFFFFFFFF }) as i64)\nprint((if c { 1 } else { 0xFFFFFFFF << 4 }) as% i64)\nprint((if c { 1 } else { 0xFFFFFFFF }) as% i32)\nprint((match (if c { 1 } else { 2 }) {\n  1 => 3\n  _ => 0x80000000\n}) as f32)",
+      ],
+    ),
+  ).toEqual(
+    "4294967295 -4294967295 68719476720 -1 2147483600",
+  )
+})
+
+it("takes no type from a store in a function, wherever that stands", () => {
+  const LET = "let x\n"
+  const STORES = "function g(): i32 {\n  x = 2.5\n  return 1\n}\n"
+  expect(
+    wrong(STORES + LET + "x = g()\nprint(x / 2)").includes("i32 cannot hold it"),
+  ).toEqual(
+    true,
+  )
+  for src in [LET + STORES + "x = g()\nprint(x / 2)", STORES + LET + "g()\nprint(1)"] {
+    expect(wrong(src).includes("`x` has no type where this function uses it")).toEqual(
+      true,
+    )
+  }
+})
+
+it("goes by the first store alone where functions share the variable", () => {
+  const ONE = "function one(): i32 { return 7 }\nlet y\ny = one()\nprint(y / 2)\n"
+  expect(prints("late-uncalled", [ONE + "function t() { y = 4 }"])).toEqual("3")
+  const float = wrong(ONE + "function t(k: f64) { y = k }")
+  expect(float.includes("`y`: expected i32, got f64")).toEqual(true)
+  expect(
+    prints(
+      "late-wider",
+      [
+        "type N = { a: i32 }\ntype W = { a: i32, b: i32 }\nconst n: N = { a: 1 }\nconst v: W = { a: 2, b: 3 }\nlet x\nx = n\nfunction s() { x = v }\nprint(x.a)\ns()\nprint(x.a)\nlet big\nbig = 1\nfunction grow() { big = 5000000000 }\ngrow()\nprint(big)",
+      ],
+    ),
+  ).toEqual(
+    "1 2 5000000000",
+  )
+})
+
+it("keeps the declared type of what a test narrowed", () => {
+  expect(
+    prints(
+      "late-narrowed",
+      [
+        "for i in 0 until 3 {\n  if i == 2 {\n    let x\n    x = i\n    x = 9\n    print(x)\n  }\n}\nfunction f(s: string): string {\n  let x\n  if s == \"a\" { x = s } else { x = s + \"!\" }\n  return x\n}\nprint(f(\"a\") + f(\"b\"))",
+      ],
+    ),
+  ).toEqual(
+    "9 ab!",
+  )
+})
+
+it("settles a number that is null too, whichever store widens it", () => {
+  for order in [
+    ["1", "3000000000", "null"],
+    ["1", "null", "3000000000"],
+    ["3000000000", "null", "1"],
+    ["null", "3000000000", "1"],
+  ] {
+    expect(
+      prints(
+        "late-settles",
+        [
+          "function f(n: i32) {\n  let x\n  if n == 0 { x = \{order[0]} }\n  else if n == 1 { x = \{order[1]} }\n  else { x = \{order[2]} }\n  print(x ?? 7)\n}\nfor i in 0 until 3 { f(i) }",
+        ],
+      ),
+    ).toEqual(
+      order.map((s) => if s == "null" { "7" } else { s }).join(" "),
+    )
+  }
+})
+
+it("lets a function that nothing calls store a value of no known type", () => {
+  expect(
+    prints(
+      "late-uncalled",
+      ["function late<A>(x: A): A {\n  let y\n  y = x\n  return y\n}\nprint(1)"],
+    ),
+  ).toEqual(
+    "1",
+  )
+})
