@@ -151,7 +151,9 @@ so where its body says no more of its first parameter than `.length`, an index o
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
-and the next round of the module walks `store` with it (`compiler/core/values.vl:noteRises`). A module above can't say
+and the next round of the module walks `store` with it (`compiler/core/values.vl:noteRises`). Where `add` is an
+argument of a call, the function around it is still being walked, and is walked again. The type of a function names the open
+parts that it captured (`compiler/core/closures.vl:nameOf`), so each instance of `store` has an `add` of its own. A module above can't say
 what an export's `log` holds ([M7.1](../../spec/modules.md#m7-1)). So where nothing in the module calls such a function, it
 is walked at the types it is written with (`compiler/core/export_slots.vl:fillShown`). What a module makes by calling a
 function of one below is its own to settle (`OpenType.home`).
