@@ -4687,7 +4687,9 @@ export class Interp {
       if (recv instanceof StreamV && IO_FNS[name]) return IO_FNS[name]([recv, ...this.evalArgs(e.args, env)], this);
       // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
       // the receiver's built-in method of that name (the storage operations).
-      if (builtinMethod(recv, name, e.args) && !(env.lookupFns(name, true) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
+      // A nearer variable of that name that holds no function hides the function.
+      const hidden = nearerVar(env, name) && !(env.lookup(name)?.v instanceof Fn);
+      if (builtinMethod(recv, name, e.args) && (hidden || !(env.lookupFns(name, true) ?? []).some((f) => selfClassTakes(f.decl, recv)))) {
         // A pushed generic call delivers at the list's element type.
         const el = name === "push" && Array.isArray(recv) && e.args.some((a) => a.e.k === "call") ? this.slotTy(null, recv, env) : null;
         if (el && !e.args.some((a) => a.name || a.e.k === "spread")) return this.method(recv, name, e.args.map((a) => this.eval(a.e, env, el)));
