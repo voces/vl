@@ -1803,18 +1803,24 @@ it(
   "names as its own the refusal past a method of a map whose entries are of another type",
   () => {
     expect(
-      wrong(
-        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\ninner[\"b\"] = 2\nm[\"k\"] = inner\nif m[\"k\"] is Map<string, i32> {\n  m[\"k\"].delete(\"a\")\n  print(m[\"k\"].length)\n}\n",
-      ).slice(
-        0,
-        14,
+      prints(
+        "nulls-other-map-delete",
+        [
+          "const m: Map<string, Map<string, i32> | i32> = Map()",
+          "const inner: Map<string, i32> = Map()", "inner[\"a\"] = 1",
+          "inner[\"b\"] = 2", "m[\"k\"] = inner",
+          "const o: Map<string, i32> = Map()", "o[\"z\"] = 1",
+          "if m[\"k\"] is Map<string, i32> {", "  m[\"k\"].delete(\"a\")",
+          "  o.delete(\"z\")", "  print(m[\"k\"].length)", "}",
+        ],
       ),
     ).toEqual(
-      "not built yet:",
+      "1",
     )
+    // At one key of two maps that are never the same, the end is the core's.
     expect(
       wrong(
-        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\ninner[\"a\"] = 1\ninner[\"b\"] = 2\nm[\"k\"] = inner\nconst o: Map<string, i32> = Map()\no[\"z\"] = 1\nif m[\"k\"] is Map<string, i32> {\n  o.delete(\"z\")\n  print(m[\"k\"].length)\n}\n",
+        "const m: Map<string, Map<string, i32> | i32> = Map()\nconst inner: Map<string, i32> = Map()\nm[\"k\"] = inner\nif m[\"k\"] is Map<string, i32> {\n  m[\"k\"].delete(\"k\")\n  print(m[\"k\"].length)\n}\n",
       ).slice(
         0,
         14,
@@ -4746,6 +4752,86 @@ it(
       ),
     ).toEqual(
       "operator '+' is not defined for i32 | null and i32",
+    )
+  },
+)
+
+it(
+  "a tested list or map after a store, a push or a copy: what fits leaves the test, and anything else ends it",
+  () => {
+    expect(
+      prints(
+        "fits-stores",
+        [
+          "type K = 0 | 1", "const o: { xs: i32[] } = { xs: [0, 1] }",
+          "if o.xs is K[] {", "  o.xs[0] = 1", "  o.xs.push(0)",
+          "  o.xs.push(1, 0)", "  const a: K = o.xs[4]", "  print(a)",
+          "  for x in o.xs { const b: K = x; print(b) }", "}",
+          "const ys: i32[] = [1, 0]", "const zs: i32[] = [0, 0]",
+          "if ys is K[] && zs is K[] {", "  ys[1] = zs[0]",
+          "  const c: K = ys[1]", "  print(c)", "}",
+          "const m: Map<string, i32 | string> = Map()", "m[\"a\"] = 1",
+          "if m is Map<string, i32> {", "  m[\"b\"] = 2", "  m.delete(\"a\")",
+          "  print(m[\"b\"]! + 1)", "}",
+          "const n: Map<string, Map<string, i32> | i32> = Map()",
+          "const i: Map<string, i32> = Map()", "n[\"k\"] = i",
+          "if n[\"k\"] is Map<string, i32> {", "  n[\"k\"][\"z\"] = 3",
+          "  n[\"k\"].delete(\"y\")", "  print(n[\"k\"].length)", "}",
+        ],
+      ),
+    ).toEqual(
+      "0 1 1 0 1 0 0 3 1",
+    )
+    const ends = (stores: string) => {
+      const said = wrong(
+        "type K = 0 | 1\nfunction f(xs: i32[], ys: i32[], o: { v: i32[] }) { if xs is K[] && o.v is K[] { "
+          + stores
+          + " } }\nf([0], [7], { v: [1] })",
+      )
+      return has(said, "expected K") && !has(said, "not built yet")
+    }
+    expect(ends("xs[0] = 5; const k: K = xs[0]")).toEqual(true)
+    expect(ends("ys[0] = 5; const k: K = xs[0]")).toEqual(true)
+    expect(ends("xs.push(5); const k: K = xs[0]")).toEqual(true)
+    expect(ends("xs.push(0, 5); const k: K = xs[0]")).toEqual(true)
+    expect(ends("__array_copy__(xs, 0, ys, 0, 1); const k: K = xs[0]")).toEqual(
+      true,
+    )
+    expect(ends("o.v[0] = 5; const k: K = o.v[0]")).toEqual(true)
+    // A call before a store that fits, and a list that is written after it was given to a copy.
+    const by = "type K = 0 | 1\nconst xs: i32[] = [0, 1]\nconst ys: i32[] = [0, 1]\nfunction bad() { xs[1] = 5; ys[0] = 5; return 0 }\n"
+      + "if xs is K[] && ys is K[] { "
+    for stores in ["bad(); xs[0] = 1", "bad(); xs.push(1)", "__array_copy__(xs, bad(), ys, 0, 1)"] {
+      expect(
+        has(wrong(by + stores + "; const k: K = xs[0]; print(k) }"), "expected K"),
+      ).toEqual(
+        true,
+      )
+    }
+    expect(
+      prints(
+        "fits-copies",
+        [
+          "type K = 0 | 1", "const xs: i32[] = [0, 1]",
+          "const ys: i32[] = [1, 0]", "if xs is K[] && ys is K[] {",
+          "  __array_copy__(xs, 0, ys, 0, 2)", "  const k: K = xs[0]",
+          "  print(k)", "}", "const r: { v: i32 } = { v: 0 }",
+          "if r is { v: K } {", "  r.v = 1", "  const w: K = r.v", "  print(w)",
+          "}",
+        ],
+      ),
+    ).toEqual(
+      "1 1",
+    )
+    expect(
+      has(
+        wrong(
+          "const m: Map<string, i32> = Map()\nm[\"a\"] = 1\nif m[\"a\"] != null { m.delete(\"a\"); print(m[\"a\"] + 1) }",
+        ),
+        "null",
+      ),
+    ).toEqual(
+      true,
     )
   },
 )
