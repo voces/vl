@@ -21,7 +21,9 @@ token once more, as each instance that a call made of it, with a listener (`comp
   instance, the instances of the program and the open lists stay as they are. The second walk makes
   the same code.
 - **A constant has no type of its own**, so its name is told the type it takes where nothing asks for
-  another.
+  another, and each use the number type that the walk makes it at (`madeAt`).
+- **The names in a function's type** (`(fn: i32) => i32`) are part of no type. They are read off the annotation of the
+  variable, or of the declaration that it names (`namesWritten`).
 - **A type parameter keeps its name** in the function that has it: the copy is walked with a name for each
   type that the call gives. The call shows what they stand for.
 - **More than one instance.** A parameter with no type shows the union of what the calls give it, and a
@@ -112,6 +114,5 @@ the features are the same for both.
 | names inside a lambda or a local function of the statement being typed | the instances that the walk of that statement makes, kept for `around` |
 | the line on what a function writes, reads and costs | the core's own effects, which it has for the start order alone |
 | the type of a constant of a std module that the program doesn't use | a walk of that module's top level |
-| the type that a constant takes where it is used | the walk's word on the place that asked |
 | a name inside `typeof`, or in a function that nothing calls where its type rests on the call | a walk of those places |
 | a hover on the very statement that doesn't parse, without a check | what `mend.vl` leaves of that statement, read by `coreEdit` |

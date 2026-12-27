@@ -219,7 +219,9 @@ stored another way. The walk writes each read of such a slot as it writes any ot
 `map_views.vl:viewOf` finds the reads whose map may have several layouts, and `viewFunction` writes one function for
 each kind of read and type of slot: it tests which layout the map has (`by_layout.vl:asEach`), reads it at its own
 type, and gives the result at the slot's. `unit.vl:viewCall` calls it in place of the read. A key that such a map
-can't hold is in no entry. Nothing writes through a `readonly` slot, so only reads need this.
+can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach` asks by each
+type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one of the set's where converting it to the
+set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and
 an `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
@@ -256,7 +258,8 @@ answer is known from how they were made.
 - Any call ends what is known of a list's length, also one that can't shorten it.
 - A type declared as one `typeof` is read anew at each name of it (`annotations.vl:typeofIn`), since only a
   walk types values. `typeof` inside another declared type, in a type of a block or in one of another module
-  is refused, and so is `typeof` of anything but a variable or a field.
+  is refused, and so is `typeof` of a function inside another or of one with a bound. That of a function whose result
+  is not written asks for its instance (`tops.vl:typeOfFunction`).
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a

@@ -16,8 +16,7 @@ layout, and a call never asks how the function that it runs is stored.
   several, and to `stands.vl:callThrough` for one of a written type.
 - `stands.vl:stood`: every function that goes to a written type.
 - What a call through a written type may write is "anything" where a module is walked, since one above may put a function
-  there: `nulls.vl:bumpCall` ends what tests showed, but for a slot of an export (`Run.lent`, below), and
-  `unused.vl:isLoud` keeps the call. While the start of a module runs, it is what the functions do that stand at the type
+  there: `nulls.vl:bumpCall` ends what tests showed, and `unused.vl:isLoud` keeps the call. While the start of a module runs, it is what the functions do that stand at the type
   by then (`effects.vl:runBy`, for [start order](start-order.md)).
 
 ## How it works
@@ -41,6 +40,11 @@ a call by name: `dispatch.vl` and the number take no part. The function is walke
 call, as a call of a declared function is. That is how `map` and `filter` (`list_calls.vl`) and an
 un-annotated parameter call what they are given.
 
+**A generic function at written type arguments** (`id<i32>`, [T9.1](../../spec/functions.md#t9-1)) is a known function
+whose type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the
+instances that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later
+build knows it only where a module makes it.
+
 **One of several functions.** A place with no type written has the set of functions that it may hold for
 its type, a union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set
 (`exprs.vl:store`), and the next round walks each call at the whole set, so a call counts the writes after
@@ -56,7 +60,10 @@ which is judged once its calls are known (`Walk.closings`, `closed_params.vl:jud
 
 **A list, a map or a field that begins with functions** is an open part of its type (`opens.vl:openFunctions`),
 so it takes each function that is written there later, by any name, also where the functions are inside
-records or lists that go into it. Two such containers that meet have one set. A place of a written type sees the functions there and adds none.
+records or lists that go into it. Two such containers that meet have one set. A write through a place of a written type `F`, as in
+`const b: F[] = a; b[0] = g`, adds `F` to the set: at once where the write's place still names the functions, or a list that
+the walk knows is what the write reaches (`lists.vl:intoPart`), and else once the module's logs say which slots are given
+that list (`export_slots.vl:takeWritten`), after which the module is walked again.
 A new record or list that a call gives has such parts too (`opens.vl:openSets`). Where its uses add a function, the
 call asks for the instance that makes it at that type, so what another call of the function gives keeps its own set.
 
@@ -81,6 +88,8 @@ repeated when it grows (`settleModule`, and `askStill` for a function that nothi
 variable, so a call that may write it ends what a test showed of it (`nulls.vl`).
 One that is declared with no value holds null in that record until its first write, and every read is checked to
 come after one (`common_vars.vl:commonLate`, `values.vl:commonType`).
+A loop's variable is another one at each turn. It lives in such a record only where the body writes it once a
+function that uses it is made, and a range goes on from what the record holds when the turn ends (`stmts.vl:ofTurn`).
 A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is captured by its value,
 and a function called by name is handed what tests showed of it.
 A function value keeps what a test of the variable alone showed, as `x != null` does, where nothing writes the variable
@@ -146,6 +155,7 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
+One that gives nothing binds a type parameter to `void` where every function met there gives nothing (`generics.vl:typeOf`).
 One that several functions meet at stands for each of them. A variable typed by one that stands for a function
 ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
 (`generics.vl:isAnother`).
@@ -170,9 +180,9 @@ type it is refused ([T8.3](../../spec/functions.md#t8-3)). A test asks whether t
 tested type, so a function put at `F` is a `G` too where `F` fits `G`.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
-value of type `F` holds the set and `F`. A call tests for each known function first and goes to `F`'s
-dispatcher last (`sets.vl:callOneOf`). A container that goes to a place written at `F` adds nothing to
-its set, for the place only reads its functions as `F`.
+value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
+a place of type `F[]` as it is. A call compares the number in the object with that of each known function first and goes to
+`F`'s dispatcher last (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and
 that can be written, holds beside its own functions any of the type `F` they are written with
@@ -182,12 +192,18 @@ from the module alone, whoever imports it. Another slot of the module that is gi
 the same way (`Run.wants`). Where the functions have no written type, or several, the slot keeps to
 them, and a write of another is refused.
 
-What a test showed holds on past a call through such a slot (`Run.lent`), unless one of the module's own functions there
-ends it. The read notes what its test looked at in `Instance.lends`. Each function that goes into a slot of known functions
-beside `F` and isn't one of them is noted in `Instance.stores` under the slot's type (`values.vl:logGuests`), in every
-module: one below may have a slot of the type before an export lends it. Once the program is walked,
-`writes.vl:brokenLends` refuses the read where one of those may write what was looked at. A caller of a function with such a call learns of it by the name `LENT` in
-`Instance.ends`.
+A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
+anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
+So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
+the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
+
+**`typeof` of a `const`** with no written type that begins with a string, a whole number or a boolean is that literal's
+type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)). One that begins with a `const` whose type is written is no
+constant (`Value.annotated`).
+
+**A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
+one list ([E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
+function too (`closures.vl:hasNoName`).
 
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
@@ -220,8 +236,18 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 Each of these is refused by name.
 
-- A function that a place of a written type adds to a list which other names know by its own functions.
+- A function that a place of a written type adds to a list which other names know by its own functions, where the list went
+  through another list, map or record that says so, or belongs to another module.
 - A function put into an export's list whose own functions are written with several types.
+- `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
+- A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
+- Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
+  reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
+- N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
+  test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
+- A test of a field past a call into a module that runs such functions, where no other module reaches the record. It
+  stands for a field of a module's `const` that is only ever read and written by its fields, and that no function
+  writes (`own_records.vl`).
 - A call of a value of type `F | G` that no test has narrowed.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
@@ -238,4 +264,6 @@ Each of these is refused by name.
 - A variable typed by a type parameter that a function stands for, given a function whose signature is
   another or has a type left out.
 - A function of an importer written into a list or record that this module made.
-- An optional parameter in a function type, and type arguments of a function that is not called.
+- An optional parameter in a function type.
+- Type arguments of a value that captures a variable, or of one of several functions. By the name of its function a
+  value takes them.

@@ -3,13 +3,12 @@
 
 import { some } from "std:array"
 import { ovOf } from "../ir"
-import { BOX_IS, assign, let_, local, numberOf } from "./code"
-import { placesIn, same, typeKey, unionOf } from "./shapes"
+import { assign, functionNumber, let_, local, numberOf } from "./code"
+import { same, typeKey } from "./shapes"
 import { functionsIn, isKnown } from "./fits"
-import { narrowedTo, step } from "./unions"
 import { BOOL, I32, NEVER, VOID } from "./table"
 import { BinExpr, Ident } from "../ast"
-import { functionOf } from "./known_funcs"
+import { functionOf } from "./tops"
 import { Answer, Binding } from "./record"
 import { nodeAt, nodeChildren } from "./tree"
 import {
@@ -40,54 +39,8 @@ export function callOneOf(
     return noValue()
   }
   const args = vs.map((v) => inVariable(w, v))
-  const last = all[all.length - 1]
-  if !isKnown(w.ts, last) {
-    // Its box says whether it is one of the written type.
-    const known = unionOf(w.ts, all.slice(0, all.length - 1))
-    const test = step(w, BOOL, BOX_IS, f.op, placesIn(w.ts, f.ty, last)[0])
-    return w.run.choose(
-      w,
-      test,
-      () => {
-        w.guest = isLent(w, f.ty)
-        return w.run.call(
-          w,
-          plain(last, narrowedTo(w, f.op, f.ty, last)),
-          nodes,
-          args,
-          node,
-        )
-      },
-      () => w.run.call(
-        w,
-        inVariable(w, plain(known, narrowedTo(w, f.op, f.ty, known))),
-        nodes,
-        args,
-        node,
-      ),
-      (first) => f.read != null
-        && !f.read.fixed
-        && refuseVoid(w, f.read, if first { last } else { known }, node),
-      node,
-    )
-  }
   const number = local(w.b, I32)
-  assign(
-    w.b,
-    number,
-    let_(
-      w.b,
-      I32,
-      {
-        gfV: f.op,
-        gfIx: 0,
-        gfAt: -1,
-        gfStored: false,
-        gfStr: false,
-        gfShared: false,
-      },
-    ),
-  )
+  assign(w.b, number, functionNumber(w.b, f.op))
   const b = f.read
   const c: SetCall = {
     f,
@@ -102,7 +55,8 @@ export function callOneOf(
   return callFrom(w, c, 0)
 }
 
-// A call of a value `f` that is one of `all`, whose number is in the variable `number`.
+// A call of a value `f` that is one of `all`, whose number is in the variable `number`. A written type comes last: a
+// function whose number is none of the others' is one of it.
 type SetCall = {
   f: Value,
   all: i32[],
@@ -119,6 +73,8 @@ type SetCall = {
 function callFrom(w: Walk, c: SetCall, k: i32): Value {
   const known = plain(c.all[k], c.f.op)
   const runs = () => {
+    // What a module above put there is of the written type, which is last.
+    if !isKnown(w.ts, known.ty) { w.guest = isLent(w, c.f.ty) }
     const v = w.run.call(w, known, c.nodes, c.args, c.node)
     if v.ty == VOID && w.live && c.first.some((m) => same(w.ts, m, c.all[k])) {
       c.drops = true

@@ -128,16 +128,21 @@ import {
   answerOf,
   constantLambda,
   defaultOf,
+  functionOf,
   isPrint,
   keyOf,
   sharedNamed,
 } from "./tops"
 import { calledLocal, holdsMethod, keepsWhole, passedTo } from "./functions"
 import { isListCall, listCall } from "./list_calls"
-import { calledTok, capturedBy, functionValue, isLambda } from "./closures"
-import { functionOf } from "./known_funcs"
 import {
-  LENT,
+  calledTok,
+  capturedBy,
+  functionValue,
+  hasNoName,
+  isLambda,
+} from "./closures"
+import {
   OWN,
   Value,
   Walk,
@@ -174,11 +179,12 @@ import {
   unbuilt,
 } from "./values"
 import { asPlain } from "./tests"
-import { eachWay, literalOf } from "./unions"
+import { asTyped, eachWay, literalOf, typedAs } from "./unions"
 import {
   asKnown,
   bumpCall,
   bumpUnknown,
+  endHere,
   handedKnown,
   mayWrite,
   sawAny,
@@ -396,7 +402,14 @@ function methodOf(
       fault(w, n.callFn, takers("several take", name, x.ty, fit))
       return noValue()
     }
-    if fit.length == 1 { return callTo(w, fit[0], n, x, of, node, null, want) }
+    if fit.length == 1 {
+      const v = callTo(w, fit[0], n, x, of, node, null, want)
+      const told = heard(w)
+      if told != null && own != null && inner != null && fit[0] === inner {
+        told.means[n.callFn] = nameTokOf(own.node, own.name)
+      }
+      return v
+    }
   }
   // `boundBy` lets through only a method that this module has too.
   if asksFor(w, name) {
@@ -597,6 +610,19 @@ function looksIn(node: i32, name: string): boolean {
   return nodeChildren(node).every((k) => looksIn(k, name))
 }
 
+// `s` with its rest parameter as one that takes a list.
+function listed(s: Signature): Signature {
+  return {
+    params: s.params,
+    result: s.result,
+    names: s.names,
+    defaults: s.defaults,
+    rest: false,
+    self: s.self,
+    holes: s.holes,
+  }
+}
+
 function ran(
   w: Walk,
   a: Answer,
@@ -623,6 +649,14 @@ function ran(
   }
   const lead = if first == null { 0 } else { 1 }
   const got = lead + n.callArgs.length
+  // A variable that holds the function, a `const` for a lambda too, knows no name of a parameter (T8.1).
+  const isHeld = from != null || hasNoName(a)
+  if isHeld && n.callArgNames.some((name) => name != "") {
+    fault(w, node, { q: "label value" })
+    return noValue()
+  }
+  // Through one, a rest parameter is a list, which a call may leave out (E11.3a).
+  if isHeld && s.rest && got >= s.params.length { s = listed(s) }
   // The parameters that take one argument each.
   const single = if s.rest { s.params.length - 1 } else { s.params.length }
   // A call of a value gives all its arguments (E11.3).
@@ -679,6 +713,8 @@ function ran(
       arg,
       if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] },
     )
+    // A parameter with no type takes its type from the argument.
+    if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { asTyped(v) }
     nodes[p] = arg
     vs[p] = if moved { inVariable(w, v) } else { v }
     marks[p] = w.b.at.length
@@ -740,6 +776,7 @@ export function callValue(
   node: i32,
 ): Value {
   const via = funcAt(w.ts, f.ty)
+  // A function that this module never sees writes anything that others can reach (N5.1a).
   const guest = w.guest
   w.guest = false
   if via != null {
@@ -753,7 +790,7 @@ export function callValue(
       vs.map((_v) => w.b.at.length),
       node,
     )
-    if guest { bumpCall(w, [LENT], LENT) } else { throughEnded(w, f) }
+    if guest { bumpCall(w, null, "") } else { throughEnded(w, f) }
     return v
   }
   const all = functionsIn(w.ts, f.ty)
@@ -794,6 +831,16 @@ export function callValue(
   )
   callEnded(w, ended)
   return v
+}
+
+// Whether `f` is read from a parameter with a written type of a function that the module exports, which any function may
+// come in through. Where no type is written, each call knows the functions that it gets and what they write.
+function isHanded(w: Walk, f: Value): boolean {
+  const p = if f.read == null { null } else { nodeOr(f.read.node) }
+  if !(p is Param) || p.parType < 0 || w.i.decl < 0 { return false }
+  const at = w.i.name.indexOf("/")
+  const own = if at < 0 { w.i.name } else { w.i.name.slice(0, at) }
+  return w.m.exports.values().some((x) => x.key == w.m.key && x.name == own)
 }
 
 // Calls `a`, a function inside this one, with `vs`, each out of the node in `nodes`, in code that runs again and again:
@@ -852,6 +899,8 @@ function holeName(i: Instance, k: i32): string {
 
 // The same for a call of `f` through a function type: a known function there has counted what it writes.
 function throughEnded(w: Walk, f: Value) {
+  // What calls this function knows what it hands in.
+  if isHanded(w, f) { endHere(w) }
   if !isKnown(w.ts, ownOf(w.ts, f.ty)) { bumpUnknown(w) }
 }
 
@@ -882,7 +931,7 @@ function run(
   if within != null {
     types_ = within.args.concat(args)
     const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map(
-      (b) => if keepsWhole(w, a, b) { handed(w, b, node) } else { handedKnown(w, handed(w, b, node), b, node) },
+      (b) => if keepsWhole(w, a, b) { handed(w, b, node) } else { typedAs(handedKnown(w, handed(w, b, node), b, node)) },
     ) }
     s = withMore(s, more.length)
     for v in more {

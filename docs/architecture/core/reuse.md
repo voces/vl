@@ -45,7 +45,9 @@ instance did with them (`opens.vl:openText`).
 
 What a function of the module itself is follows from the text and the face, so it isn't asked
 (`isSettledByText`), but for one with type parameters or a default, which may be a constant of another
-module. Any other name is asked of once in a build (`Run.means`).
+module. Any other name is asked of once in a build (`Run.means`), and so is an instance that has settled with no
+open part (`Instance.told`). A question that was found to hold is not asked again until instances are forgotten
+(`Ask.holds`): the answer stands then too, but the instance has to be made again.
 
 **A new kind of question needs a kind of its own in `About`, a `noteAsk` before the answer, and a line
 in `answerNow`.** A walk that reads another declaration without one gives a stale build.
@@ -65,6 +67,8 @@ through the same bytes (`record.vl:Saved`).
 - **Nothing in a file counts what one process has met.** A type is written by its shape and its
   declaration, a node or a token by its place in its module, a text once and then by its place
   (`bytes_io.vl`). Two builds of one program write the same bytes.
+- **A file's bytes stay in memory once**: a reader points into them (`bytes_io.vl:skipBytes`), and each question of a
+  module's functions is written once, where the first asks it (`saved.vl:putAsks`).
 - **What can't be said is not saved.** A kind of statement, fact or place that the writer doesn't list sets
   `Out.why`, and the module has no file. **A new number in a statement that stands for a type, as in
   `ref.test`, needs an arm of its own in `saved_code.vl`**: it would be written as a number.
@@ -174,6 +178,9 @@ where each opened moves by what a parse added (`ast.vl:pbOpenMoved`).
 | for a function that `partOf` writes, the layouts it tests and how it converts each part | the layouts' storage, and the part's place in each. `partOf` asks a type for nothing else |
 | whether the program deletes from a map, for a function that uses a map or a set | a mark of its own, `unMapDeletes` |
 | the numbers of functions, variables and heap types | nothing: the code names them, and the link fills them in |
+
+`compileCore` lets go of what only walks and checks read before it makes code (`record.vl:dropWalks`), but for an
+editor. **A field of `Instance` that it empties can't be read by the code generator.**
 
 A type's key leaves out names, so a type that is only declared again keeps the code that
 uses it. **It writes every field of every statement, and a function with a kind that it doesn't know is

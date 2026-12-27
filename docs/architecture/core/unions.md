@@ -70,6 +70,8 @@ whether it takes the key and the value, also where several are stored alike (`ma
 
 **`match`.** The arms are tested in order, each on what the arms before it left (`matches.vl:askArm`), so
 the last arm of a full `match` has no test, also where it lists several patterns. A pattern that is a name is a type or a constant.
+A value of one type that is no whole number, string or `boolean`, with no union inside, has no patterns
+(`matches.vl:hasPatterns`), but for one whose type a call gave.
 
 **What a test shows.** A variable is known as `split`'s answer in the arm the test guards, by the facts
 that a test against `null` uses ([nulls](nulls.md)). A record known by a test as a type whose fields its
@@ -79,7 +81,8 @@ place lacks is read at that type, or, where it may be several, by the fields tha
 itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A tested record goes to a place of the type the test
 found where its own type takes no more in the fields both name; else it is only read there, since who holds it
 by its own type may write to it (`deliver.vl:agrees`). What a test found in its fields or elements ends at a call
-and at a write to a field of that name or to an element (`looked.vl:looksIn`), whatever object the write went to. A field that the value's own type doesn't
+and at a write to a field of that name or to an element (`looked.vl:looksIn`), whatever object the write went to; which member of its own type the value
+is stays known (`nulls.vl:standing`). A field that the value's own type doesn't
 name is one no write there is seen to reach, so a write that would put another type in such a field of any
 record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 Where a record of one type fails a test by one field alone, that field is known to have none of what the test
@@ -144,10 +147,13 @@ which returns it from the function around the cast.
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
-What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A place with no
-type of its own takes the type that the value was declared with, or that of the member which the test's type is within
-(`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to
-write (`words.vl:ofShown`).
+What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy:
+it gives the object it was given, and a place of the cast's type refuses it with the code of a copy
+(`words.vl:ofUnnamed`), as deep as the types differ. A loop or a `map` over a cast rests on what the program writes
+(`nulls.vl:restsOnWrites`): where a turn may write another kind of element, the program is refused by name. A place
+with no type of its own takes the type that the value was declared with, or that of the member which the test's type
+is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the
+copy to write (`words.vl:ofShown`).
 
 The value after `??` joins the one before it as the arms of an `if` do, so `xs ?? [1]` for a `boolean[]` is a
 `boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and

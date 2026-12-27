@@ -130,6 +130,17 @@ public names and `memory` are dropped exactly as the section drops them.
   and `Buf` are kind 8. A later kind can widen either.
 - `null` is exempt from the kind-8 brand in both directions. The engine's own parameter type
   check refuses `null` at a non-nullable reference, and only a reference valtype is kind 8.
+- The new core stores many types as one reference type, such as `{ k: "a" }` and `{ k: string }`. So after the
+  four vectors it writes which kind-8 type may stand in for which, and a loader that finds
+  that part refuses the rest by name:
+  - for each position of the export and global rows, in order, the number of its type, or 0 where
+    it is no kind 8;
+  - for each type, from number 1, `vec(number)`: the types whose positions take its values.
+
+  A type goes where its values fit as they are, with `null` left out, since the host can test for it
+  (`compiler/core/abi.vl:mayGo`). A record or a string goes among other types as it is, and what is in a box
+  goes from one union to another. A number that may be `null` is stored as neither, so an `i32 | null`
+  doesn't go to an `i32 | string`. A loader of an earlier release doesn't read this part.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
@@ -144,6 +155,12 @@ reads two things:
 The function is exhaustive over the valtype kinds, so a new rep is classified before it can
 cross. A scalar type at a reference valtype is a compiler defect: an internal error naming the
 [`rep`](rep/README.md) invariant, not a program refusal.
+
+The new core's function is `kindOf` in `compiler/core/abi.vl`. It stores more types as references,
+where the engine can't tell a value of `"a" | "b"` from one of `"a" | "b" | "c"`. So a choice of
+literals and a function value are kind 9 there, each with its type's own domain key, and a function
+value crosses back into a position of its type. `boolean | null` and `1 | null` are kind 8, and one
+literal string (`"a"`) is kind 6.
 
 `vl-abi` and `emit_dts.vl` both read this function, so an inferred `boolean` result is a
 `boolean` in both; neither reads an annotation's spelling.
@@ -216,7 +233,7 @@ vl.instance;               // the raw instance
 
 ## Interface
 
-- **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/driver.vl:emitAbiSection`
+- **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/today_build.vl:emitAbiSection`
   reads. The same module plans the helpers
   (`hostHelpersPlan`). `compiler/emit_dts.vl` writes `VlApi`, the loader's view
   of the module, written from the same rows as `VlExports`: its `Boundary`, which the new core fills too.

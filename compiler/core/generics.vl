@@ -21,6 +21,7 @@ import { constAt } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
+  funcAt,
   functionsIn,
   holdsFunc,
   isKnown,
@@ -29,7 +30,6 @@ import {
   ownOf,
   widens,
 } from "./fits"
-import { functionOf } from "./known_funcs"
 import { commonNumber, fieldOf, join } from "./joins"
 import { looksAt } from "./kind_forms"
 import { listNode, madeElement, readOf } from "./lists"
@@ -67,6 +67,7 @@ import {
 } from "./table"
 import {
   answerOf,
+  functionOf,
   holedSignature,
   partAt,
   resultAtNode,
@@ -85,7 +86,7 @@ import {
   plain,
   unbuilt,
 } from "./values"
-import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
+import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
 
 // Whether `t` has a type parameter of any function in it.
 function hasParam(ts: Types, t: i32): boolean {
@@ -210,6 +211,38 @@ export function writtenArgs(
   return if out.includes(NEVER) || !isBounded(w, a, h, out, node) { null } else { out }
 }
 
+// `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
+// parameters mean them as those of a function around it would.
+export function atWritten(w: Walk, a: Answer, node: i32): Answer | null {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  const args = writtenArgs(w, a, a.name, callTyArgsOf(node), node)
+  if args == null || !(d is FuncDecl) { return null }
+  const sig = signatureAt(w, a, args, node)
+  if sig == null { return null }
+  const types: Map<string, i32> = Map()
+  const outer = a.within
+  if outer != null {
+    for name, t in outer.types { types[name] = t }
+  }
+  for name, k in d.fnTyParams { types[name] = args[k] }
+  return {
+    means: a.means,
+    home: a.home,
+    name: a.name,
+    node: a.node,
+    sig,
+    known: a.known,
+    cell: a.cell,
+    around: a.around,
+    reach: a.reach,
+    within: {
+      args: if outer == null { args } else { outer.args.concat(args) },
+      types,
+    },
+    shown: a.shown,
+  }
+}
+
 // How many times the types of a call are worked out anew from what the functions among its arguments give.
 const MOST_TURNS = 4
 
@@ -294,7 +327,7 @@ export function boundBy(
           addMet(
             w,
             g.at,
-            { v: g.v, made: -1, inner: false, told: false },
+            { v: g.v, made: -1, inner: false, told: g.v.ty == VOID },
             hole,
             now[k],
           )
@@ -372,6 +405,8 @@ function givenIn(
       if r != null { all.push(r) }
     }
     if all.length == 0 { return [] }
+    const none = all.find((r) => r.ty == VOID)
+    if none != null { return [{ at: n.kids[last], v: none }] }
     const v = if all.length == 1 { all[0] } else { plain(join(w.ts, all.map((r) => r.ty)), ovOf(-1)) }
     return [{ at: n.kids[last], v }].concat(
       givenIn(w, n.kids[last], to.kids[last], v.ty, left, node, open),
@@ -412,7 +447,12 @@ function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
 function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
   const v = m.v
   // A result that is not written says nothing.
-  if p < 0 || v.ty == NEVER || v.ty == VOID { return }
+  if p < 0 || v.ty == NEVER { return }
+  if v.ty == VOID {
+    // A function that gives nothing says so (T1.5).
+    if m.told && same(w.ts, p, hole) { met.push(m) }
+    return
+  }
   // A name may stand for the type parameter alone.
   if same(w.ts, p, hole) {
     met.push(m)
@@ -511,7 +551,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
           v: plain(own.kids[i], ovOf(-1)),
           made: -1,
           inner: m.inner,
-          told: m.told,
+          told: m.told || own.kids[i] == VOID,
         },
         hole,
         met,
@@ -630,6 +670,11 @@ function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
 // but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
 // goes before what a function takes, which takes a narrower value too.
 function typeOf(w: Walk, met: Met[]): i32 {
+  // A function that gives any type goes where one that gives nothing does.
+  if met.some((m) => m.v.ty == VOID) {
+    if met.every((m) => m.told) { return VOID }
+    return typeOf(w, met.filter((m) => m.v.ty != VOID))
+  }
   let all: Value | null = null
   const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
   for constants in [false, true] {
@@ -892,6 +937,8 @@ function methodIn(
   at: i32,
   node: i32,
 ): Lack | null {
+  const held = heldMethod(w, t, tsTextAt(at))
+  if held != null { return methodBy(w, own, decl, t, at, held) }
   const a = foundIn(w, w.m, t, tsTextAt(at))
   const lacks = methodBy(
     w,
@@ -913,6 +960,29 @@ function methodIn(
     }
   }
   return null
+}
+
+// The signature of the function that field `name` of a `t` holds, with a `t` for its `self`, or null where it has none:
+// a call takes the field before any function (E11.6).
+function heldMethod(w: Walk, t: i32, name: string): Signature | null {
+  const f = if isOpen(w.opens, t) { -1 } else { fieldOf(w.ts, t, name) }
+  if f < 0 { return null }
+  const n = funcAt(w.ts, f)
+  const a = if n == null { functionOf(w, f) } else { null }
+  const s = if a == null { null } else { a.sig }
+  if n == null && s == null { return null }
+  const params = [t]
+  if n != null { params.push(...n.kids.slice(0, n.kids.length - 1)) }
+  else if s != null { params.push(...s.params) }
+  return {
+    params,
+    result: if n != null { n.kids[n.kids.length - 1] } else if s != null { s.result } else { -1 },
+    names: params.map((_p) => ""),
+    defaults: params.map((_p) => -1),
+    rest: false,
+    self: true,
+    holes: if s == null { null } else { s.holes },
+  }
 }
 
 // The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one

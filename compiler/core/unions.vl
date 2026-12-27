@@ -14,6 +14,7 @@ import {
   assign,
   closeBody,
   imm,
+  isNumbered,
   joinVar,
   let_,
   openBody,
@@ -48,6 +49,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  typeKey,
   unionOf,
 } from "./shapes"
 import { numeralIn } from "./made"
@@ -57,6 +59,7 @@ import {
   constAt,
   isRun,
   narrowTree,
+  spelled,
   valueTree,
 } from "./consts"
 import {
@@ -79,7 +82,7 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { mixes, split, works } from "./joins"
+import { join, mixes, split, works } from "./joins"
 import { nodeAt } from "./tree"
 import { testedAs } from "./storage"
 import {
@@ -354,7 +357,7 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     const x = lasting(w, o)
     const both = split(ts, from, apart)
     const out = joinVar(w.b, to)
-    const cond = step(w, BOOL, BOX_LOOK, x, apart)
+    const cond = if isKnown(ts, apart) && !boxed { isThat(w, x, from, apart) } else { step(w, BOOL, BOX_LOOK, x, apart) }
     const outer = openBody(w.b)
     assign(
       w.b,
@@ -385,6 +388,25 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     to,
     (x) => put(w, take(w, box, from, x), x, to),
   )
+}
+
+// Whether `o`, a function of type `from` or null, is `known`, by its number.
+function isThat(w: Walk, o: Opnd, from: i32, known: i32): Opnd {
+  const eq = () => isNumbered(
+    w.b,
+    narrowedTo(w, o, from, split(w.ts, from, NULL).no),
+    typeKey(w.ts, known),
+  )
+  if !mayBeNull(w.ts, from) { return eq() }
+  const none = isNull(w, o, from)
+  const out = joinVar(w.b, BOOL)
+  const outer = openBody(w.b)
+  assign(w.b, out, imm(BOOL, 0))
+  const absent = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, eq())
+  stmt(w.b, sIf(none, absent, closeBody(w.b, outer), out, true))
+  return ovOf(out)
 }
 
 // Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
@@ -529,6 +551,29 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   if !apart || arms.length != 1 { return v }
   const to = heldAt(ts, arms[0])
   return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
+}
+
+// Gives `v`, which a new variable, list or record takes its type from, the type that it is typed as there
+// (`Value.typed`), and says whether it had one.
+export function asTyped(v: Value): boolean {
+  if v.typed < 0 { return false }
+  v.ty = v.typed
+  v.typed = -1
+  return true
+}
+
+// `Value.typed` of a choice between `arms` that has type `ty`: the join of what each arm is typed as, where one
+// of them says so.
+export function typedAmong(ts: Types, arms: Value[], ty: i32): i32 {
+  if !arms.some((x) => x.typed >= 0) || isGone(ty) { return -1 }
+  const t = join(ts, arms.map((x) => if x.typed >= 0 { x.typed } else { x.ty }))
+  return if isGone(t) || t == NEVER || same(ts, t, ty) { -1 } else { t }
+}
+
+// `v` once `asTyped` gave it that type: what a function is handed of a variable around it.
+export function typedAs(v: Value): Value {
+  asTyped(v)
+  return v
 }
 
 // `asDeclared` for `v`, the value of `node` as it is made: a record out of a union is the one member of it that
@@ -1071,7 +1116,13 @@ export function literalInto(
     return choice(w, to, t.at, () => way(0), () => way(1))
   }
   const read = readFor(w.ts, v, to)
-  if read != null { return literalInto(w, read, to, node) }
+  if read != null {
+    const o = literalInto(w, read, to, node)
+    if o != null || t == null || !(read.tree?.float ?? false) { return o }
+    // More than an `i64` holds, where no float takes it.
+    fault(w, node, { q: "no member", on: to, name: spelled(t) })
+    return ovOf(-1)
+  }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
   const d = deliver(w.ts, own, to, true)
