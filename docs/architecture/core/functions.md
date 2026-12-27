@@ -202,7 +202,8 @@ another is refused.
 of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
 `export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
 `q.name`, has a fault there, and the slot keeps to its own functions.
-So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`).
+So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`): that function knows the
+slot by its own functions, and a write of `F` there would be one that its other uses refuse.
 
 A call of a function that another module put there finds one version of it, whatever is given
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
@@ -214,13 +215,15 @@ Where the written type `(i32) => i32` is, such a function fits as `T` takes the 
 Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
 (`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
 
-No `T` outlives its call either, since the next call may give another type. Two rules hold that:
+Nor does a call read a `T` that another call was given, which may be of another type:
 
 - What a function writes to a variable, list or map around it may hold no `T` (`opens.vl:rise`, `values.vl:raise`). Both
-  ask `fits.vl:mayHoldAny`, which counts what a known function captured, and not a `T` that a function type only takes
-  or gives. So `pages[0]` itself can be stored anywhere.
-- A function that captured a `T` stands at no function type that names one (`stands.vl:standingBody`), so a value of type
-  `(T) => T` never hides one.
+  ask `fits.vl:mayHoldAny`. A function counts where it captured a `T`, or where its type names one, but for the types
+  `F` of the slots themselves. So `pages[0]` can be stored anywhere.
+- No function that captured a `T` goes to such an `F` where nothing else is known of it (`stands.vl:stood`), so a value of
+  type `(T) => T` never hides one. A lambda that a helper such as `findIndex` takes may capture one.
+- A record in a place of a narrower type may have a field that holds a `T`. No test finds it: one for a type that names
+  a `T` is refused too (`tests.vl:untold`).
 
 A lambda written where a `T` is taken has a parameter with no written type (`functions.vl:lambdaHere`). Where its place
 knows the functions in it by name, a call of it is at the types of the call.
@@ -262,6 +265,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
+- A value given to one call of a function in an export's list, read by another call as its own type.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
 ## How it is checked
@@ -279,7 +283,10 @@ Each of these is refused by name.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
-- A function put into such a list that tests what it is given or keeps it.
+- A function put into such a list that tests what it is given or keeps it. For one that keeps it the message can name how a
+  `T` is stored, `v128 | v128[]`.
+- In such a function, a lambda that captured what it is given, at a written type that is the slot's own, as
+  `const f: (typeof q) => typeof q = (z) => q`.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function

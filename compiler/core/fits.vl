@@ -1009,10 +1009,16 @@ export function holdsAnyValue(ts: Types, t: i32): boolean {
   return t >= 0 && holdsPart(ts, t, Set(), isAnyNode)
 }
 
-// Whether a value of type `t` may hold a value of such a type. What a function captured counts, and not what its
-// type only takes or gives: no function that holds one goes where that type is all that is known (`stands.vl`).
-export function mayHoldAny(ts: Types, t: i32): boolean {
-  return t >= 0 && partIn(ts, t, Set(), "func", isAnyNode) >= 0
+// Whether a value of type `t` may hold a value of such a type. A function may have captured one where its type names
+// such a type, but for the types of the slots `lent`: no function that captured one goes there (`stands.vl:stood`).
+export function mayHoldAny(ts: Types, t: i32, lent: i32[]): boolean {
+  const into = (s: i32, n: TypeNode) => n.form != "func" || !isLentFunction(ts, s, lent)
+  return t >= 0 && partIn(ts, t, Set(), into, isAnyNode) >= 0
+}
+
+// Whether slots of types `lent`, which modules above may put functions into, take those of function type `t`.
+export function isLentFunction(ts: Types, t: i32, lent: i32[]): boolean {
+  return lent.some((l) => membersOf(ts, l).some((m) => same(ts, m, t)))
 }
 
 // Whether a part of a value of type `t` is one of `types`.
@@ -1076,7 +1082,7 @@ export function nominalIn(ts: Types, t: i32, keys: string[]): i32 {
     ts,
     t,
     Set(),
-    "known",
+    (_s, n) => n.form != "known",
     (n) => n.form == "new" && keys.includes(n.name.split("@")[0]),
   )
 }
@@ -1088,16 +1094,16 @@ function holdsPart(
   done: Set<i32>,
   test: (n: TypeNode) => boolean,
 ): boolean {
-  return partIn(ts, t, done, "", test) >= 0
+  return partIn(ts, t, done, (_s, _n) => true, test) >= 0
 }
 
-// The first of `t` and its parts, at any depth, that passes `test`, or -1. Those of a type of form `shut` are
-// left out: of "known" what a function uses from around it, and of "func" what a function type takes and gives.
+// The first of `t` and its parts, at any depth, that passes `test`, or -1. It looks only at the parts of
+// types that `into` takes. Those of a known function are what it uses from around it.
 function partIn(
   ts: Types,
   t: i32,
   done: Set<i32>,
-  shut: string,
+  into: (s: i32, n: TypeNode) => boolean,
   test: (n: TypeNode) => boolean,
 ): i32 {
   const s = shapeOf(ts, t)
@@ -1105,10 +1111,10 @@ function partIn(
   if test(n) { return s }
   if n.kids.length == 0 && n.form != "new" || done.has(s) { return -1 }
   done.add(s)
-  if n.form == shut { return -1 }
-  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, shut, test) }
+  if !into(s, n) { return -1 }
+  if n.form == "new" { return partIn(ts, baseOf(ts, s), done, into, test) }
   for c in n.kids {
-    const at = partIn(ts, c, done, shut, test)
+    const at = partIn(ts, c, done, into, test)
     if at >= 0 { return at }
   }
   return -1
