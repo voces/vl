@@ -212,8 +212,18 @@ Where the written type `(i32) => i32` is, such a function fits as `T` takes the 
 (`fits.vl:funcs`), and the same call stands between the two (`stands.vl:relayed`).
 
 Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
-(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`). So is a variable around the function that keeps a `T`, since the
-next call may give another type (`Opens.keeps`, `values.vl:raise`).
+(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
+
+No `T` outlives its call either, since the next call may give another type. Two rules hold that:
+
+- What a function writes to a variable, list or map around it may hold no `T` (`opens.vl:rise`, `values.vl:raise`). Both
+  ask `fits.vl:mayHoldAny`, which counts what a known function captured, and not a `T` that a function type only takes
+  or gives. So `pages[0]` itself can be stored anywhere.
+- A function that captured a `T` stands at no function type that names one (`stands.vl:standingBody`), so a value of type
+  `(T) => T` never hides one.
+
+A lambda written where a `T` is taken has a parameter with no written type (`functions.vl:lambdaHere`). Where its place
+knows the functions in it by name, a call of it is at the types of the call.
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
