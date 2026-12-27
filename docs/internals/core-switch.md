@@ -17,16 +17,16 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,269 | |
-| another error than expected, or other words | 596 and 489 | new expected results with the switch; read them for a worse message |
-| refused or not built | 300 and 85 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
+| right | 13,288 | |
+| another error than expected, or other words | 603 and 495 | new expected results with the switch; read them for a worse message |
+| refused or not built | 296 and 64 | read the message: most are valid programs that the new core still refuses; known.txt explains 8 |
 | accepted, where today's refuses | 192 | known.txt has the reason of each; the 3 "to repair" are open |
 | wrong | 85 | all in known.txt; the spec sides with the new core in each |
 | a crash, no end | 1 and 1 | no faults to repair first: an example that calls `exit` in the process that runs them all, and types that never end |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 24 of the 85 are "what a test showed of a part, past this code", 9 "a result that holds
-itself", 4 "a variable that holds one of several functions".
+shows what to build next: 9 of the 64 are "a result that holds itself", 4 "a variable that holds one of several
+functions", 3 "what a test showed of a part, past this code".
 
 **The 3 "to repair"** are the example of a function that chooses by type as a value (T9.11g), a type parameter that
 nothing decides, which is `never` (T9.6): the new core leaves it open, so a later use may give it a type, and a generic
@@ -41,8 +41,7 @@ the two cores share no words there. These differ in the answer:
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
 - refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5, t11-4.2;
-  `narrowing.md` n5-3.2; `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1; the guide's `narrowing.md`
-  ("What ends a fact")
+  `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
 - not looked into: `records.md` t4-9.1, `types.md` t3-2.3 and `modules.md` m6-2.1, refused by the parser and the import
   check that both cores share

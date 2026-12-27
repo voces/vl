@@ -87,7 +87,7 @@ import {
 import { unproved } from "./types"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
-import { freeNames } from "./free_names"
+import { ANYTHING, isThrough, mayReach, throughName } from "./through_writes"
 import {
   Binding,
   End,
@@ -380,8 +380,38 @@ function stands(w: Walk, f: Fact): boolean {
   if !f.ends { return true }
   taken(w)
   const last = (name: string) => endedAt(w, name)
-  return (f.rests != "free" || last("()") <= f.at || f.own)
+  return (f.rests != "free" || f.own || !callEnds(w, f.at, f.steps))
     && f.steps.every((s) => last(s) <= f.at || gaveWithin(w, f, s))
+}
+
+// Whether a call past count `since` of what no walk knows may write a part whose steps are `steps`: one that may write
+// anything, or one through a function type. What the functions that stand at a type write is known where the walk before
+// found it (`through_writes.vl`).
+function callEnds(w: Walk, since: i32, steps: string[]): boolean {
+  if endedAt(w, ANYTHING) <= since { return false }
+  if (w.ended[KNOWN_NOWHERE] ?? -1) > since { return true }
+  const known = w.run.through
+  if known == null {
+    w.i.rested = true
+    return true
+  }
+  for name, at in w.ended {
+    if at > since && isThrough(name) && mayReach(known, name, steps) {
+      return true
+    }
+  }
+  return false
+}
+
+// What `Walk.ended` has the last call under that may write anything, where `ANYTHING` has that of each call through a
+// type too.
+const KNOWN_NOWHERE = "(!)"
+
+// Notes in `Walk.ended` that `name` ended at count `tick`.
+function endsAt(w: Walk, name: string, tick: i32) {
+  w.ended[name] = tick
+  if name == ANYTHING { w.ended[KNOWN_NOWHERE] = tick }
+  if isThrough(name) { w.ended[ANYTHING] = tick }
 }
 
 // Whether every end of the name `s` since fact `f` is a write that leaves what `f` says true, whichever record, list
@@ -447,7 +477,7 @@ function givenSince(
 // of them put. -1 where anything else ended `f`, or where a write put what the part can't hold.
 function putSince(w: Walk, f: Fact): i32 {
   if f.said < 0 || f.ty == NEVER || f.hops != f.steps.length { return -1 }
-  if f.rests == "free" && !f.own && endedAt(w, "()") > f.at { return -1 }
+  if f.rests == "free" && !f.own && callEnds(w, f.at, f.steps) { return -1 }
   // What a test saw inside a member may be written there without a write to the part.
   if !allAmong(w.ts, f.ty, f.ty) { return -1 }
   const all = [f.ty]
@@ -496,13 +526,13 @@ function allAmong(ts: Types, t: i32, of: i32): boolean {
 
 // Whether fact `f`, which stands, does so only if no function writes what its test looked at.
 function restsOnAll(w: Walk, f: Fact): boolean {
-  return f.rests == "rests" || f.rests == "may" && endedAt(w, "()") > f.at
+  return f.rests == "rests" || f.rests == "may" && callEnds(w, f.at, f.steps)
 }
 
 // Whether what a test shows of variable `b` by looking at the fields `looked` can rest on what the whole
 // program writes to them. Writes of elements are not told apart by type.
-export function mayRest(b: Binding, looked: string[]): Rests {
-  return if looked.length > 0 && !looked.includes("[]") && !shared(b) { "may" } else { "free" }
+export function mayRest(w: Walk, b: Binding, looked: string[]): Rests {
+  return if w.run.trusting && looked.length > 0 && !looked.includes("[]") && !shared(b) { "may" } else { "free" }
 }
 
 // Counts the statements written since the last look that may write into a list or a map, as one write
@@ -550,7 +580,7 @@ function ahead(w: Walk, name: string, ty: i32 = -1): End {
     prev: w.ended[name] ?? -1,
   }
   w.log.push(row)
-  w.ended[name] = w.tick
+  endsAt(w, name, w.tick)
   return row
 }
 
@@ -628,7 +658,7 @@ function partless(w: Walk, t: i32): boolean {
 // `by` is the function's key where there are names.
 export function bumpCall(w: Walk, names: string[] | null, by: string) {
   if names == null {
-    bump(w, "()", CALLED)
+    bump(w, ANYTHING, CALLED)
     return
   }
   if names.length == 0 { return }
@@ -640,11 +670,8 @@ export function bumpCall(w: Walk, names: string[] | null, by: string) {
     let part = false
     let other = false
     for name in names {
-      if startsWith(name, "[") || name == "()" {
-        part = true
-      } else {
-        other = true
-      }
+      if startsWith(name, "[") || name == ANYTHING { part = true }
+      else if !isThrough(name) { other = true }
     }
     w.wroteBy[by] = {
       names,
@@ -665,13 +692,15 @@ export function bumpCall(w: Walk, names: string[] | null, by: string) {
   }
 }
 
-// Notes a call of a value that may be any function: it counts as one that writes anything, though the language asks
-// that of no write.
-export function bumpUnknown(w: Walk) { bump(w, "()", NO_PART) }
+// Notes a call through function type `func`: it counts as one that writes what the functions that stand there do, and
+// where no walk before found that as one that writes anything, though the language asks that of no write.
+export function bumpThrough(w: Walk, func: i32) {
+  bump(w, throughName(w.ts, func), NO_PART)
+}
 
 // Notes a call of a function that came in from anywhere: it ends what is known here as one that writes anything, and
 // the walk's callers are not told of it.
-export function endHere(w: Walk) { ahead(w, "()", CALLED) }
+export function endHere(w: Walk) { ahead(w, ANYTHING, CALLED) }
 
 // Has `Walk.ended` say what the calls so far wrote. A function of a large program may write hundreds of
 // names, and most walks know nothing that a call could end.
@@ -683,7 +712,7 @@ export function catchUp(w: Walk) {
     l.seen = l.tick
     for k in 0 until l.many {
       const name = l.names[k]
-      if (w.ended[name] ?? -1) < l.tick { w.ended[name] = l.tick }
+      if (w.ended[name] ?? -1) < l.tick { endsAt(w, name, l.tick) }
     }
   }
 }
@@ -1088,6 +1117,8 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
       if f.writes != writesNow(w, b) || stands(w, f) || putSince(w, f) >= 0 {
         return false
       }
+      // The walk before found that a call since writes the part.
+      if w.run.through != null && callEnds(w, f.at, f.steps) { return false }
       if w.i.leans.length > 0 { w.i.relied.add(ANY) }
       // A fact that shows no more than the type, or that the part is null, helps no read.
       return !same(w.ts, f.ty, ty)
@@ -1116,32 +1147,6 @@ export function mayWrite(w: Walk, ty: i32) {
   )
 }
 
-// Marks each read in the function at `node` of a part that a test shows here: the function's own walk
-// follows no test from outside it. A name that the function declares is another variable, and a part
-// that it writes is not what the test showed.
-export function shownInside(w: Walk, node: i32) {
-  if node < 0 || w.known.length == 0 { return }
-  const written: Spot[] = []
-  writtenIn(w, node, written)
-  showIn(w, node, freeNames(node), written)
-}
-
-function showIn(w: Walk, node: i32, free: string[], written: Spot[]) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  if n is Member || n is Index {
-    const s = spotOf(w, node)
-    if s != null
-      && s.path != ""
-      && free.includes(s.b.name)
-      && !written.some((x) => x.b.slot == s.b.slot && x.path == s.path)
-      && shownAt(w, s) {
-      w.run.shown[bare(node)] = true
-    }
-  }
-  for k in nodeChildren(node) { showIn(w, k, free, written) }
-}
-
 // Whether a test shows the element or entry that `node` reads as other than null: it is there.
 export function isShown(w: Walk, node: i32): boolean {
   const s = if w.known.length == 0 { null } else { spotOf(w, node) }
@@ -1152,16 +1157,6 @@ export function isShown(w: Walk, node: i32): boolean {
 function shownAt(w: Walk, s: Spot): boolean {
   const f = factOf(w, s.b, s.path)
   return f != null && shapeOf(w.ts, f.ty) != NULL
-}
-
-function writtenIn(w: Walk, node: i32, out: Spot[]) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  if n is BinExpr && n.binOp == "=" && n.binCompound == "" {
-    const s = spotOf(w, n.binLeft)
-    if s != null { out.push(s) }
-  }
-  for k in nodeChildren(node) { writtenIn(w, k, out) }
 }
 
 // The members of `known` that are members of `t` as well: the record that has the part may be known as less than
@@ -1487,7 +1482,7 @@ function begunAs(w: Walk, b: Binding, node: i32, ty: i32): boolean {
   const p = spotOf(w, node)
   if p == null || p.steps.length == 0 { return false }
   const name = p.steps[p.steps.length - 1]
-  if endedAt(w, name) >= 0 || endedAt(w, "()") >= 0 { return false }
+  if endedAt(w, name) >= 0 || callEnds(w, -1, [name]) { return false }
   const t = partIn(w.ts, first, node)
   return t >= 0 && !isGone(t) && !mayBeNull(w.ts, t)
 }
@@ -1584,9 +1579,9 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   if looked.length == 0 { return }
   const ended = (name: string) => endedAt(w, name) > since
   if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
-    || ended("()") && looked.includes("[]") {
+    || (looked.includes("[]") || !w.run.trusting) && callEnds(w, since, looked) {
     asDeclared(w, v)
-  } else if ended("()") && !w.trusts.has(v.ty) {
+  } else if !w.trusts.has(v.ty) && callEnds(w, since, looked) {
     w.trusts[v.ty] = w.b.node
   }
 }
@@ -1597,7 +1592,7 @@ export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
   if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
-    || looked.length > 0 && ended("()") {
+    || looked.length > 0 && callEnds(w, since, looked) {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
   }
 }
@@ -1615,7 +1610,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       ends: true,
       at: w.tick,
       wrote: false,
-      rests: mayRest(b, looked),
+      rests: mayRest(w, b, looked),
       byKnown: false,
       by: -1,
       own: false,
@@ -1689,7 +1684,8 @@ export function partHolds(
   const p = spotOf(w, node)
   if p == null || p.path == "" || writesNow(w, p.b) != before.writes { return }
   const since = (name: string) => endedAt(w, name) > before.tick
-  if since("()") || p.steps.slice(0, p.steps.length - own).some(since) {
+  if callEnds(w, before.tick, p.steps)
+    || p.steps.slice(0, p.steps.length - own).some(since) {
     return
   }
   w.known.push(
@@ -1849,7 +1845,7 @@ function addFact(
     ends: of.path != "" || shared(of.b) || looked.length > 0,
     at,
     wrote: false,
-    rests: if of.path == "" { mayRest(of.b, looked) } else { "free" },
+    rests: if of.path == "" { mayRest(w, of.b, looked) } else { "free" },
     byKnown: ty == NEVER && whole != NEVER,
     by: node,
     own: of.own && looked.length == 0,
@@ -2124,7 +2120,12 @@ export function takenInto(w: Walk, node: i32): Fact[] {
   // The count of storing statements is more than the language asks where no call of the loop can store.
   const counted = if callsIn(w, node) { -1 } else { NO_PART }
   for f in w.i.turns[node] ?? [] {
-    ahead(w, f, if f == "[at]" { counted } else { -1 })
+    const by = if f == KNOWN_NOWHERE { ANYTHING } else { f }
+    ahead(
+      w,
+      by,
+      if f == "[at]" { counted } else if isThrough(f) { NO_PART } else { -1 },
+    )
   }
   // Each is begun anew as what is left of it, so that `turned` finds the end of that too.
   knowAll(w, heldNow(w).filter((f) => f.ends))
@@ -2138,9 +2139,17 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   const names = w.i.turns[node] ?? []
   const before = names.length
   for f in taken_ {
-    for name in if f.own { f.steps } else { f.steps.concat(["()"]) } {
+    for name in f.steps {
       if endedAt(w, name) > f.at
         && !gaveWithin(w, f, name)
+        && !names.includes(name) {
+        names.push(name)
+      }
+    }
+    if f.own || !callEnds(w, f.at, f.steps) { continue }
+    for name, at in w.ended {
+      if at > f.at
+        && (name == KNOWN_NOWHERE || isThrough(name))
         && !names.includes(name) {
         names.push(name)
       }
