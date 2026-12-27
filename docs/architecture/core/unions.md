@@ -105,7 +105,7 @@ slot doesn't name. Where all those stored alike pass, or none does, the types an
 the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
-`types.vl:opened` lists them for every step that reads or fills a box.
+`types.vl:opened` lists them for every step that reads, fills or compares one.
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
@@ -191,6 +191,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   program makes, also where one member of what is asked takes it and another looks alike, and for a field with a nominal
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
   pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
+- `includes` on a list of a `new` type over one record is refused.
+- A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or
+  the test is refused. As a part of a value it passes as each type that it has the fields of.
 - A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, or the read is refused
   or traps.
 - `let s = "a"` is a `string`, and so is a `let` with no first value whose stores are literals, so neither goes to a
