@@ -181,8 +181,8 @@ a test showed of either, since a write through another name goes by the first (`
 A write into a field, an element or an entry, `push` and a map's `set` take what the container's own type says (`asDeclared`), and only the read of
 a compound write takes what a test showed of it ([N1.2](../../spec/narrowing.md#n1-2)).
 
-A `let` with neither a type nor a value has no type until a store, whose value gives it one from the next round on, and
-a null stored elsewhere adds null (`exprs.vl:holdsStored`, [S2.3](../../spec/statements.md#s2-3)).
+The first store declares a `let` with neither a type nor a value ([walk](walk.md)). A store of null elsewhere, or of a
+value after a first null, makes it one that may be null too from the next round on (`exprs.vl:addsNull`).
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
@@ -318,12 +318,10 @@ print, or their refusal.
   `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
   names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
   a write into a list or a map that exists would take the place of that list.
-- A variable with neither a type nor a value is refused as not built where functions share it, and where an empty list,
-  map or set is stored in it first.
 - The type of a `let` with none written grows in four places: a wider number (`exprs.vl:store`), the first value beside
-  null (`fills`), the first value of all (`holdsStored`) and another literal (`addsWord`). No one rule covers a store
+  a null that it begins with (`fills`), null beside a first store (`addsNull`) and another literal (`addsWord`). No one rule covers a store
   that is two of these, until one place joins a `let`'s type with each store's and the four give way to it.
-- A number stored beside a null in a `let` with no type doesn't widen for a later one: 3, then 30000000000.
+- A number stored after a null in a `let` with no type doesn't widen for a later one: null, 3, then 30000000000.
 - A `let` that begins as `null` takes the type of the first store only: a second store of another
   type is refused, and so is a store through a list or a map that holds the `let`.
 - A read that may find nothing, in a list or a map that nothing is put in, is refused: the value is
