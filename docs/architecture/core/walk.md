@@ -108,7 +108,9 @@ others only where the place takes the whole signature's result at those. The nam
 name of a text is. The place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }`
 does of `{ a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks
 of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). A field that a
-bound asks for is found where `deliver` gives every value of the field to the asked type as it is (`generics.vl:fieldIn`). `growth.vl` refuses types
+bound asks for is found where `deliver` gives every value of the field to the asked type as it is (`generics.vl:fieldIn`),
+so no later write of the body is one that the record can't hold. A record written out in the call is built with the types that the bound names (`asBounds`, T4.5), where
+each argument can be made so (`madeAt`). `growth.vl` refuses types
 that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
 time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
 walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A

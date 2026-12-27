@@ -104,7 +104,7 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
 - A pattern is judged by the variable's declared type where only its first value is narrower.
-- `redundant-type` is not found for a variable that a function inside another shares, or a function whose
+- `redundant-type` is not found for a variable of a function that one inside it shares, or a function whose
   result is not written and that lies inside another function.
 - A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
   fills and a wider place takes later.
