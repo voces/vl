@@ -107,7 +107,8 @@ long as the whole result goes there then. The invariant: a call's own types stan
 others only where the place takes the whole signature's result at those. The name of a number is no new value, and the
 name of a text is. The place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }`
 does of `{ a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks
-of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). `growth.vl` refuses types
+of each type found what the bound names ([T9.2](../../spec/functions.md#t9-2)). A field that a
+bound asks for is found where `deliver` gives every value of the field to the asked type as it is (`generics.vl:fieldIn`). `growth.vl` refuses types
 that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each
 time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends the
 walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A
