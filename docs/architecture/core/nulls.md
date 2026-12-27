@@ -123,7 +123,7 @@ a mistake of the program. Every end that a write makes is one row of `Walk.log` 
 ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row
 says the type of the parts it may reach (`End.reach`),
 any type by default; the ends above say none (`NO_PART`), and a write of an element
-or an entry with no parts of its own says its own type (`bumpElement`). What a test showed by looking at every element of a list or a map (`v is K[]`) ends at a store into a list or a map that may be that one: one whose elements are of the same kind. A store is counted under "[]", and under a name for the kind of each member of its container's elements where none has parts (`elementNames`: a number type, a string, a boolean, null, a literal as its type), or under one name for all the rest (`ELEMENT`). The fact of a variable whose own type says its elements, all without parts, ends at the names of those kinds and at that one (`stepsOf`); any other, and that of a part, ends at "[]". Both the store and the fact go by the container's own type (`ownOf`) and never by what a test showed of it: two tests of one empty list under two names may show elements of two kinds, and a store through one name is then counted under the kinds that the other name's fact ends at. A store into a `string[]`, here or in a function called, so leaves what is known of an `i32[]`, since a list never holds elements of another type than its own. A method of a list or a map
+or an entry with no parts of its own says its own type (`bumpElement`). What a test showed by looking at every element of a list or a map (`v is K[]`) ends at a store into a list or a map that may be that one: one whose elements are of the same kind. A store is counted under "[]", and under a name for the kind of each member of its container's elements where none has parts (`elementNames`: a number type, a string, a boolean, null, a literal as its type), or under one name for all the rest (`ELEMENT`). The fact of a variable whose own type says its elements, all without parts, ends at the names of those kinds and at that one (`stepsOf`); any other, and that of a part, ends at "[]". Both the store and the fact go by the container's own type (`ownOf`) and never by what a test showed of it: two tests of one empty list under two names may show elements of two kinds, and a store through one name is then counted under the kinds that the other name's fact ends at. The row says what the store put (`putAs`, a literal as itself), so a store, a push or a `__array_copy__` of what passes the test leaves the fact (`passedSince`). A store into a `string[]`, here or in a function called, so leaves what is known of an `i32[]`, since a list never holds elements of another type than its own. A method of a list or a map
 says its elements' type before its statements are counted (`mayWrite`): a map's method says an entry of its own
 type, which reads as that or null; a set's says any type. A loop in which only the count of storing statements ended it, and that calls nothing, says none (`takenInto`). `asKnown` notes the read (`lapsedAt`,
 `Walk.lapsed`) where a test showed the part as more than its type and as other than null, nothing
@@ -277,7 +277,7 @@ print, or their refusal.
   type can't hold it.
 - A write of a literal into a field that a test showed as that literal ends what is known of the record: a row says
   the literal's type.
-- Any store into a list or a map that a test showed as less ends what the test showed, also one of a value that fits.
+- A store at an index in the text of a loop, a push of a spread and a store in a function that is called end what a test showed of the elements, also where the value fits.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
@@ -286,7 +286,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. No fact starts at a write to an element of a list that is itself an element or an entry. A store at a
   written key ends or widens what is known at that key in every list and map, of any type and at any depth
   (`xs[0][1]` ends at `ys[0] = zs`): the name holds no type. A store that takes more than one
-  statement ends what is known of every element, and so do a map's `delete` and a set's `add`. A map's `set` starts no fact of what it stored.
+  statement ends what is known of every element, and so does a set's `add`. A map's `delete` puts null at its key. A map's `set` starts no fact of what it stored.
 - A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
   and method may change it.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
