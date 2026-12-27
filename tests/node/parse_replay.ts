@@ -130,7 +130,7 @@ test("parse-replay: programs reaching different std functions compile to the sam
   const of = (name: string, entry: string): Graph => ({ name, key: "/proj/main.vl", entry, dep: readStd });
   const root = of("sqrt", "print((2.0).sqrt())\n");
   const hole = of("hole", 'print("\\{1.5} \\{[3, 1].count(1)}")\n');
-  const pad = of("pad", 'import { padLeft } from "std:fmt"\nprint(padLeft("a", 3, "."))\n');
+  const pad = of("pad", 'import { padStart } from "std:str"\nprint(padStart("a", 3, "."))\n');
   const near = of("near name", pad.entry + 'print("a".trimStrt())\n');
   // These two leave out the same number of tokens.
   const pair = "export function one() { return 1 }\nexport function two() { return 2 }\nprint(0)\n";
