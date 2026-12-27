@@ -14,6 +14,7 @@ import {
   OpenBy,
   OpenOf,
   OpenType,
+  Put,
   givenKey,
 } from "./record"
 import { LetDecl } from "../ast"
@@ -66,6 +67,8 @@ export type Opens = {
   bases: Map<i32, i32>,
   // Whether a use gave a part that outlives this walk what one call gets (`fits.vl:givenOf`).
   keeps: boolean,
+  // The node that puts a value in a place whose parts are only told so (`putsIn`), or -1.
+  putsAt: i32,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -88,6 +91,8 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     armTy: -1,
     apart: null,
     outside: false,
+    isLeft: false,
+    put: null,
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -269,6 +274,8 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         armTy: -1,
         apart: null,
         outside: false,
+        isLeft: false,
+        put: null,
       }
     }
   } else if n.form != "new" && n.form != "knot" {
@@ -457,6 +464,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     filled: Map(),
     bases: Map(),
     keeps: false,
+    putsAt: -1,
   }
   return withOpens(
     x,
@@ -464,7 +472,11 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     names,
     names.map((name) => {
       const o = x.all[name]
-      return if o != null && o.owner == ownerOf(h) { name } else { openAt(own, "of " + typeAt(x.ts, name).name, "module") }
+      if o != null && o.owner == ownerOf(h) { return name }
+      const key = "of " + typeAt(x.ts, name).name
+      const kept = openAt(own, key, "module")
+      leaves(own, key, o?.isLeft ?? false)
+      return kept
     }),
   )
 }
@@ -479,6 +491,7 @@ export function toldBy(
   args: i32[],
   opens: Map<string, OpenType>,
   key: string,
+  node: i32,
 ): Carried {
   const c: Carried = { from: [], to: [] }
   for t, i in args {
@@ -512,20 +525,38 @@ export function toldBy(
       c.from.push(p)
       c.to.push(openAt(x, key + ":" + intText(k) + ":" + intText(j), "walk"))
     }
-    rise(x, c.to[k], withOpens(x, t, c.from, c.to), o.by)
+    const to = withOpens(x, t, c.from, c.to)
+    if o.by == "write" || o.by == "number" { putsIn(x, c.to[k], to, node) }
+    rise(x, c.to[k], to, o.by)
   }
   return c
 }
 
 // The type here of `t`, the result of the instance that `c` comes from: a list that it made and
-// left open goes by `key`.
-export function resultAt(x: Opens, t: i32, c: Carried, key: string): i32 {
+// left open goes by `key`. `left` are the instance's parts for the type parameters that the call leaves out.
+export function resultAt(
+  x: Opens,
+  t: i32,
+  c: Carried,
+  key: string,
+  left: (OpenType | null)[],
+): i32 {
   const names = openIn(x, t)
   if names.length == 0 { return t }
   const to = names.mapIndexed((name, k) => {
     const o = x.all[name]
-    const met = c.from.indexOf(if o == null { name } else { rootOf(x, o).name })
-    return if met >= 0 { c.to[met] } else { openAt(x, key + ":" + intText(k), "walk") }
+    const root = if o == null { null } else { rootOf(x, o) }
+    const met = c.from.indexOf(root?.name ?? name)
+    if met >= 0 { return c.to[met] }
+    const own = key + ":" + intText(k)
+    const part = openAt(x, own, "walk")
+    leaves(
+      x,
+      own,
+      o != null
+        && (o.isLeft || left.some((l) => l != null && rootOf(x, l) === root)),
+    )
+    return part
   })
   return withOpens(x, t, names, to)
 }
@@ -653,6 +684,31 @@ export function apartHere(x: Opens): Apart[] {
   return out
 }
 
+// Says whether the arguments of a call left out the type parameter that the part `key` stands for. Each walk asks anew.
+export function leaves(x: Opens, key: string, isLeft: boolean) {
+  const o = x.i.opens[key]
+  if o != null { o.isLeft = isLeft }
+}
+
+// Notes that `node` puts a value of type `t` in a place of type `place`: of each part there that is `never`, since a
+// call left it out, the first value that would go in it.
+export function putsIn(x: Opens, place: i32, t: i32, node: i32) {
+  if node < 0 || !isOpen(x, place) { return }
+  x.putsAt = node
+  tell(x, place, t, "write", false)
+  x.putsAt = -1
+}
+
+// The values that something puts in a part that is `never`, of the open parts that the walk of `i` decides.
+export function putsHere(i: Instance): Put[] {
+  const out: Put[] = []
+  for _key, o in i.opens {
+    const p = o.put
+    if o.isLeft && p != null && o.reader != "caller" { out.push(p) }
+  }
+  return out
+}
+
 // Whether `t` has an open part other than those that hold functions, which have a type from the start.
 export function awaitsType(x: Opens, t: i32): boolean {
   return openIn(x, t).some((p) => {
@@ -737,6 +793,9 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   }
 }
 
+// The types that say nothing of an open part.
+const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
+
 // Open part `name` holds a `t`. What gave it a type before decides whether `t` changes that (the table on
 // docs/architecture/core/containers.md). Two parts that meet are one from then on. A numeral in `t` is a
 // number written out.
@@ -744,6 +803,13 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
+  if x.putsAt >= 0 {
+    const to = given(x, slotType(x.ts, t))
+    if at.isLeft && at.put == null && !isOpen(x, to) && !NONE.includes(to) {
+      at.put = { at: x.putsAt, ty: to }
+    }
+    return
+  }
   const o = rootOf(x, at)
   // Once its module is closed, only the walk that it belongs to gives a part its type.
   const own = o.reader != "module" && o.owner == ownerOf(x.i)
@@ -785,14 +851,7 @@ export function rise(x: Opens, name: i32, t: i32, how: OpenBy) {
   const to = settled(x.ts, parts)
   // The open parts in it stay named, so that a place which says more of `o` says it of them.
   const kept = if isOpen(x, t) { settled(x.ts, slotType(x.ts, t)) } else { to }
-  if to == o.name
-    || x.all.has(to)
-    || to == NEVER
-    || to == NOTHING
-    || to == VOID
-    || to == UNKNOWN {
-    return
-  }
+  if to == o.name || x.all.has(to) || NONE.includes(to) { return }
   if holds(x, to, o.name) || holds(x, kept, o.name) {
     x.itself = true
     return
@@ -941,6 +1000,7 @@ export function openText(
     filled: Map(),
     bases: Map(),
     keeps: false,
+    putsAt: -1,
   }
   const met: i32[] = []
   let s = ""
