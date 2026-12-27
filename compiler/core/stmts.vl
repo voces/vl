@@ -25,7 +25,7 @@ import { hearAgain } from "./hear"
 import { operatorDeclared } from "./operators"
 import { getterDeclared } from "./getters"
 import { Made, eitherMade, madeAt, namedMade } from "./made"
-import { adopted, apartHere, given, keptBy, ownerOf } from "./opens"
+import { adopted, apartHere, given, keptBy, ownerOf, putsHere } from "./opens"
 import {
   ArrayLit,
   AsExpr,
@@ -138,9 +138,9 @@ import {
   localFunction,
   uses,
   usesTyped,
-  walkAlone,
   writtenHere,
 } from "./functions"
+import { walkAlone } from "./uncalled"
 import { bindTypes, meetsResult, unbounded } from "./generics"
 import { AskedName, AskedPart, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
@@ -266,6 +266,7 @@ import {
   scoped,
   storeShared,
   toSlot,
+  twinsMeet,
   unbuilt,
 } from "./values"
 import { nodeAt, nodeChildren, nodeTokOf, readBack, readFrom } from "./tree"
@@ -726,7 +727,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   // What a test showed of the value that it begins with stays known of it (N2.3).
   const was = v.ty
-  const shown = if written < 0 && asTyped(v) { was } else { -1 }
+  const shown = if written < 0 && asTyped(w, v, n.letInit) { was } else { -1 }
   if written < 0 { asOwn(w, v, n.letInit) }
   const tree = v.tree
   if self == null && written < 0 && fixed && tree != null && !isRun(tree) {
@@ -890,6 +891,13 @@ function namesGeneric(w: Walk, node: i32): boolean {
   return b == null || b.func != null || b.generic
 }
 
+// Refuses what something puts in a list, map or record of `i` where a call left the type out, which is `never` (T9.6).
+function refusePuts(w: Walk, i: Instance) {
+  for p in putsHere(i) {
+    fault(w, p.at, { q: "expected", to: NEVER, from: p.ty, name: "" })
+  }
+}
+
 // Declares `b`, a variable of the module that functions share, and stores what it begins with.
 function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   if n.letInit < 0 {
@@ -904,7 +912,9 @@ function declareShared(w: Walk, n: LetDecl, node: i32, b: Binding) {
   }
   // A literal that a use gave a wider type is made at it.
   const dropped = isDropped(w, node)
-  const wider = w.run.cells[node]?.raised.has(node) ?? false
+  const cell = w.run.cells[node]
+  if cell != null { refusePuts(w, cell) }
+  const wider = cell?.raised.has(node) ?? false
   const since = beforeAll(w)
   const v = expr(
     w,
@@ -946,7 +956,7 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   }
   const v = expr(w, n.letInit, i.raised[i.decl] ?? -1)
   if n.letType < 0 {
-    asTyped(v)
+    asTyped(w, v, n.letInit)
     asOwn(w, v, n.letInit)
   }
   i.born = v.tree != null && !isRun(v.tree)
@@ -1165,7 +1175,7 @@ function comesBack(w: Walk, arg: i32, node: i32) {
 function giveOpen(w: Walk, arg: i32, node: i32) {
   const live = w.live
   const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
-  asTyped(v)
+  asTyped(w, v, node)
   asOwn(w, v, arg)
   findsVoid(w, v.ty, node)
   // A value that never comes says nothing.
@@ -1354,7 +1364,7 @@ function resultOf(w: Walk): i32 {
       )
       return -1
     }
-    const t = armType(w, all, v)
+    const t = armType(w, all, v, g.node)
     if t == NEVER {
       notOne(w, given.map((x) => x.value), given.map((x) => x.node), g.node)
       return -1
@@ -1782,6 +1792,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
 // What is at place `k` of `list`, a string or a list of type `ty`, where variable `after` gets the next place.
 function eitherAt(w: Walk, ty: i32, list: Opnd, k: i32, after: i32): Value {
   const seen = elementOfList(w, ty)
+  twinsMeet(w, seen, w.b.node)
   return plain(
     seen,
     eachWay(w, plain(ty, list), seen, (x) => {
@@ -1898,6 +1909,7 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const outer = openBody(w.b)
   scoped(w, () => {
     const bound = (name: string, e: Value) => {
+      twinsMeet(w, e.ty, node)
       const x = local(w.b, e.ty)
       if e.ty != NEVER { assign(w.b, x, e.op) }
       const b = binding(name, node, e.ty, x, false, -1)
@@ -2106,6 +2118,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
         )
       }
     }
+    refusePuts(w, i)
     ownBuffers(w.b.code)
     i.ends = endsOf(w, i.ends)
     i.code = w.b.code

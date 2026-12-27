@@ -21,7 +21,7 @@ import {
   Spread,
   WhileStmt,
 } from "../ast"
-import { closeBody, openBody, param } from "./code"
+import { param } from "./code"
 import {
   EARLY,
   byName,
@@ -30,7 +30,7 @@ import {
   readSelf,
 } from "./common_records"
 import { ovOf } from "../ir"
-import { adopted, anyOpen, isOpen } from "./opens"
+import { adopted, isOpen } from "./opens"
 import { holdsHole } from "./fits"
 import {
   assignsIn,
@@ -40,9 +40,8 @@ import {
   readNames,
   typeofNames,
 } from "./free_names"
-import { Answer, Instance, NEW, Shown, instanceOf, noteAsk } from "./record"
+import { Answer, Instance, Shown } from "./record"
 import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
-import { settle } from "./solve"
 import { unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
 import { looksIn } from "./looked"
@@ -545,62 +544,6 @@ export function sinceFacts(w: Walk, a: Answer): Shown[] {
   return out
 }
 
-// Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration, where every type
-// of its parameters is written: what is wrong in it is wrong, and no code calls it.
-export function walkAlone(w: Walk, b: Binding, node: i32) {
-  const f = b.func
-  const d = if f == null { null } else { funcAt(f.decl) }
-  if f == null || d == null || d.fnTyParams.length > 0 { return }
-  if d.fnParams.some((p) => {
-      const q = nodeAt(p)
-      return q is Param && q.parType < 0
-    }) {
-    return
-  }
-  const wrong = w.faults.length
-  const a = calledLocal(w, b, node)
-  if a == null {
-    // Only a call of it would come before a variable has its value.
-    const early = [
-      "reaches", "unassigned", "half built", "half captured", "finished",
-    ]
-    if w.faults.length > wrong && early.includes(w.faults[wrong].asked.q) {
-      while w.faults.length > wrong { w.faults.pop() }
-      unbuilt(w, node, "a function inside another that nothing calls")
-    }
-    return
-  }
-  const sig = a.sig
-  if sig == null { return }
-  const outer = openBody(w.b)
-  const more = passedTo(a.around).map((x) => captured(w, a, x, node).ty)
-  closeBody(w.b, outer)
-  const shown = sinceFacts(w, a)
-  const i = instanceOf(
-    w.ts,
-    w.run.all,
-    a.home,
-    a.name,
-    a.node,
-    sig.params.concat(more.map((t) => anyOpen(w.opens, t))),
-    (a.within?.args ?? []).map((t) => anyOpen(w.opens, t)),
-    sig.result,
-    -1,
-    false,
-    shown,
-  )
-  if i.at == NEW && i.asker == null { i.asker = w.i }
-  if i.at == NEW || i.taken {
-    i.around = a.around
-    i.reach = a.reach
-    for name, t in a.within?.types ?? w.i.types { i.types[name] = t }
-    w.run.placed[i.key] = true
-  }
-  noteAsk(w.run.all, w.i, "call", i.home.key, i.key, i)
-  settle(w.run.solve, i, w.i, w.run.walk)
-  w.calls.push({ node, key: i.key, args: [] })
-}
-
 // Whether function `a` gets variable `b` at its own type, with what is known of it beside: a function that `a` reads
 // as a value uses `b`, and every read of that one's name has one object, whatever is known where it is read (T8.4).
 export function keepsWhole(w: Walk, a: Answer, b: Binding): boolean {
@@ -622,7 +565,7 @@ export function captured(w: Walk, a: Answer, b: Binding, node: i32): Value {
   const seen = handedOn(w, v, b, node)
   // Nothing runs where a test left no value.
   if isGone(seen.ty) { return v }
-  asTyped(seen)
+  asTyped(w, seen, node)
   // The object is laid out around it.
   return if isTemp(w, seen.op) { inVariable(w, seen) } else { seen }
 }

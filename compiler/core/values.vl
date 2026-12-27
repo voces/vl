@@ -2,7 +2,15 @@
 
 import { ThroughWrites } from "./through_writes"
 import { startsWith } from "std:str"
-import { Asked, Fault, Finding, PAST_TEST, Said, faultAt } from "./asked"
+import {
+  Asked,
+  AskedName,
+  Fault,
+  Finding,
+  PAST_TEST,
+  Said,
+  faultAt,
+} from "./asked"
 import { KeptCode } from "./kept"
 import {
   ArrayLit,
@@ -24,12 +32,14 @@ import {
   Unary,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
-import { commonNumber, join } from "./joins"
+import { commonNumber, join, twinText, twinsIn } from "./joins"
 import { ConstWhy, Tree, aloneType, constAt } from "./consts"
 import {
   Builder,
   assign,
+  beginAside,
   closeBody,
+  endAside,
   imm,
   joinVar,
   let_,
@@ -99,6 +109,7 @@ import {
   inner,
   leavesOut,
   madeAt,
+  settled,
   withElement,
 } from "./made"
 import {
@@ -229,7 +240,7 @@ export type Value = {
   bits: boolean,
   // Whether every number that it may be is written out, each at the type it has at the place by itself (T3.6).
   loose: boolean,
-  // Whether it is a text that a name stands for, which goes to no nominal type (T10.2).
+  // Whether it is a constant that a name stands for, which goes to no nominal type (T10.2).
   called: boolean,
   // Whether a `const` with a written type gave it: another `const` that takes it is no constant (T2.4).
   annotated: boolean,
@@ -240,7 +251,21 @@ export type Value = {
   // For a read that a test showed to be a literal which the type of its place does not name: the type that a
   // variable, a list or a record takes from it, the literal as a value of the type it is of (N2.3). Else -1.
   typed: i32,
+  // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
+  ways: Way[] | null,
 }
+
+// One arm of a value of several arms: its statements, still open for its value to be stored, and that value.
+export type Arm = {
+  body: i32[],
+  value: Value,
+  node: i32,
+  live: boolean,
+  unset: Unset,
+}
+
+// The value that the arm at `node` of a choice gives.
+export type Way = { v: Value, node: i32 }
 
 // Whether a read found something, what writes the code that gives it where it did, and its type there.
 export type Maybe = { has: Opnd, take: () => Value, ty: i32 }
@@ -453,6 +478,8 @@ export type Walk = {
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
+  // The expression that the one around it only reads or writes a part of.
+  passed: i32,
   // The copies of field walks that the walk is in, the innermost last.
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
@@ -583,7 +610,7 @@ export type Run = {
   // Who hears what the walk of one instance finds, or null.
   hears: Listener | null,
   // The type of a value that is one of two, where its place asks for none.
-  meet: (w: Walk, a: Value, b: Value) => i32,
+  meet: (w: Walk, a: Value, b: Value, node: i32) => i32,
   // An operand of one type as a place of another holds it, and a literal in a place of a type, or null.
   restored: (w: Walk, o: Opnd, from: i32, to: i32) => Opnd,
   // `unions.vl:narrowedTo`.
@@ -720,6 +747,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     stored: Map(),
     within: Map(),
     nested: [],
+    passed: -1,
     ready: Map(),
     passing: -1,
     kept: [],
@@ -736,6 +764,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       filled: run.filled,
       bases: run.bases,
       keeps: false,
+      putsAt: -1,
     },
   }
 }
@@ -796,6 +825,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     room: -1,
     words: b.words,
     typed: -1,
+    ways: null,
   }
 }
 
@@ -908,6 +938,60 @@ export function finds(w: Walk, node: i32, holds: boolean, what: Finding) {
   w.said.push({ node, what, holds })
 }
 
+// Refuses `t`, the type at `node` of values that met or of what is read out of one of several, where it holds a nominal
+// type beside its base (T10.2). A declaration is asked the same (`joins.vl:twinsIn`), so a value of a declared type
+// never is. One fault of a walk names the same two types.
+export function twinsMeet(w: Walk, t: i32, node: i32) {
+  const twins = if node < 0 { null } else { metTwins(w.ts, t) }
+  if twins == null { return }
+  const name = twinText(w.ts, twins)
+  const isTold = w.faults.some(
+    (f) => f.asked.q == "twins" && f.asked is AskedName && f.asked.name == name,
+  )
+  if !isTold { fault(w, node, { q: "twins", name }) }
+}
+
+// Whether `twinsMeet` refuses values of type `t`.
+export function holdsTwins(ts: Types, t: i32): boolean {
+  return metTwins(ts, t) != null
+}
+
+type Twins = { a: i32, b: i32 }
+
+// The two members of `t`, or of a part of it, that no test tells apart, or null.
+function metTwins(ts: Types, t: i32): Twins | null {
+  if t < 0 || typeAt(ts, t).form == "prim" || ts.apart.has(t) { return null }
+  const twins = twinsAt(ts, t, [])
+  if twins == null { ts.apart.add(t) }
+  return twins
+}
+
+// `metTwins` inside the types `around`. The declaration of a type with a name asks of its own.
+function twinsAt(ts: Types, t: i32, around: i32[]): Twins | null {
+  const within = around.concat([t])
+  const all = membersOf(ts, t).map((m) => settled(ts, slotType(ts, m)))
+  if all.length > 1 {
+    const twins = twinsIn(ts, unionOf(ts, all))
+    if twins != null { return twins }
+  }
+  for m in all {
+    const n = typeAt(ts, m)
+    if !["list", "set", "map", "record", "func"].includes(n.form)
+      || n.name != "" {
+      continue
+    }
+    for k in n.kids {
+      if within.includes(k)
+        || ["alias", "knot", "new"].includes(typeAt(ts, k).form) {
+        continue
+      }
+      const in_ = twinsAt(ts, k, within)
+      if in_ != null { return in_ }
+    }
+  }
+  return null
+}
+
 // The value of an expression that is wrong, which every use takes.
 export function noValue(): Value { return plain(NEVER, NO_OPERAND) }
 
@@ -954,6 +1038,7 @@ export function plain(ty: i32, op: Opnd): Value {
     room: -1,
     words: -1,
     typed: -1,
+    ways: null,
   }
 }
 
@@ -980,6 +1065,7 @@ export function constant(t: Tree): Value {
     room: -1,
     words: -1,
     typed: -1,
+    ways: null,
   }
 }
 
@@ -1146,6 +1232,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     called: v.called,
     annotated: v.annotated,
     room: v.room,
+    ways: v.ways,
   }
 }
 
@@ -1665,6 +1752,12 @@ function deliveredNow(
   slot: boolean,
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
+  // Whichever arm runs, its value goes there.
+  for x in v.ways ?? [] {
+    const at = beginAside(w.b)
+    deliveredNow(w, x.v, to, x.node, slot)
+    endAside(w.b, at)
+  }
   if isGone(v.ty) || isGone(to) { return v.op }
   if v.words >= 0
     && deliver(w.ts, v.ty, to, slot).how == "refused"
