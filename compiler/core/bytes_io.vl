@@ -2,7 +2,7 @@
 // A type is written by its content, so a reader's table gives it a handle of its own.
 
 import { COMMON, Sort, Types, intText, node, sortRank } from "./table"
-import { shapeOf } from "./shapes"
+import { shapeOf, typeKey } from "./shapes"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { startsWith } from "std:str"
 import { encodeUtf8 } from "std:utf8"
@@ -22,6 +22,8 @@ export type Out = {
   inner: string[],
   why: string,
   own: boolean,
+  // Whether a type is written as its key, which says what it is and can't be read back.
+  keyed: boolean,
 }
 
 export function newOut(ts: Types, shapes: boolean, home: string = ""): Out {
@@ -36,7 +38,15 @@ export function newOut(ts: Types, shapes: boolean, home: string = ""): Out {
     inner: [],
     why: "",
     own: false,
+    keyed: false,
   }
+}
+
+// One whose bytes are equal for equal content in every build, and small.
+export function keyedOut(ts: Types): Out {
+  const o = newOut(ts, true)
+  o.keyed = true
+  return o
 }
 
 // One whose bytes only this table reads: its types and texts are the table's own numbers, so nothing says
@@ -50,7 +60,16 @@ export function ownOut(ts: Types): Out {
 
 // The reader of what `ownOut` wrote.
 export function ownIn(ts: Types, b: u8[]): In {
-  return { ts, b, at: 0, texts: ts.bodyTexts, types: [], own: true, bad: false }
+  return {
+    ts,
+    b,
+    at: 0,
+    texts: ts.bodyTexts,
+    types: [],
+    own: true,
+    bad: false,
+    bodies: null,
+  }
 }
 
 // `n`, 0 or more, in as few bytes as it takes.
@@ -99,6 +118,11 @@ const PRIMS = 16
 export function putType(o: Out, t: i32) {
   if t < 0 {
     putCount(o.b, 0)
+    return
+  }
+  if o.keyed {
+    putCount(o.b, if t < PRIMS { t + 1 } else { PRIMS + 1 })
+    if t >= PRIMS { putText(o, typeKey(o.ts, t)) }
     return
   }
   putCount(o.b, typeNo(o, if o.shapes { shapeOf(o.ts, t) } else { t }))
@@ -196,6 +220,47 @@ export type In = {
   types: i32[],
   own: boolean,
   bad: boolean,
+  bodies: Shared | null,
+}
+
+// The bodies of a module's functions as `closed` gave them, with one list of texts and types for all, and that
+// read once something asks for a body. They start at place `at`.
+export type Shared = {
+  b: u8[],
+  at: i32,
+  texts: string[],
+  types: i32[],
+  read: boolean,
+}
+
+export function newShared(b: u8[]): Shared {
+  return { b, at: 0, texts: [], types: [], read: false }
+}
+
+// A body as bytes: from place `at` of `b`, or of `of`.
+export type Packed = { b: u8[], at: i32, of: Shared | null }
+
+// The reader of body `p`.
+export function unpacked(ts: Types, p: Packed): In {
+  const of = p.of
+  if of == null { return ownIn(ts, p.b) }
+  if !of.read {
+    const r = opened(ts, of.b)
+    of.at = r.at
+    of.texts = r.texts
+    of.types = r.types
+    of.read = true
+  }
+  return {
+    ts,
+    b: of.b,
+    at: of.at + p.at,
+    texts: of.texts,
+    types: of.types,
+    own: false,
+    bad: false,
+    bodies: null,
+  }
 }
 
 export function getCount(r: In): i32 {
@@ -272,7 +337,16 @@ const SORTS: Sort[] = [
 
 // Opens `b`, which `closed` gave, past its texts and types.
 export function opened(ts: Types, b: u8[]): In {
-  const r: In = { ts, b, at: 0, texts: [], types: [], own: false, bad: false }
+  const r: In = {
+    ts,
+    b,
+    at: 0,
+    texts: [],
+    types: [],
+    own: false,
+    bad: false,
+    bodies: null,
+  }
   for _k in 0 until getCount(r) {
     const n = getCount(r)
     r.texts.push(decodeUtf8Unchecked(b, r.at, n))

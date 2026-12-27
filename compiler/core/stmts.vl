@@ -163,6 +163,7 @@ import {
   notesAlone,
   nowHolds,
   nullValue,
+  restsOnWrites,
   ruledOut,
   rulesOut,
   shownBy,
@@ -205,6 +206,7 @@ import {
   checkTypeofs,
   functionOf,
   keyOf,
+  namesTruth,
   resultAtNode,
   typeAt,
 } from "./tops"
@@ -263,6 +265,7 @@ import {
   unbuilt,
 } from "./values"
 import { nodeAt, nodeChildren, nodeTokOf } from "./tree"
+import { workAt } from "../trap_site"
 
 // ── blocks ──────────────────────────────────────────────────────────────────
 
@@ -722,8 +725,10 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     gotAlone(w, node, v, b.ty)
     return
   }
-  const text = v.op
-  if written < 0 && fixed && v.read == null && text is OStr {
+  const o = v.op
+  const isConstant = written < 0 && fixed && v.read == null && !v.annotated
+  const text = if o is OStr { o } else if o is OImm && v.ty == BOOL && namesTruth(n.letInit) { o } else { null }
+  if isConstant && text != null {
     const b = binding(n.letName, node, v.ty, -1, true, -1)
     b.text = text
     bind(w, b)
@@ -745,7 +750,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     self.open = v.open
     return
   }
-  const o = deliverTo(
+  const held = deliverTo(
     w,
     if v.ty == VOID { noValue() } else { v },
     ty,
@@ -753,7 +758,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   )
   w.b.node = node
   const slot = local(w.b, ty)
-  assign(w.b, slot, o)
+  assign(w.b, slot, held)
   const b = binding(
     n.letName,
     node,
@@ -1393,8 +1398,11 @@ function listWalk(w: Walk, n: ForIn, node: i32) {
   }
 }
 
+// What one turn writes is what the next one reads of a list `v` that only a cast showed.
 function listTurns(w: Walk, n: ForIn, v: Value, node: i32) {
+  const since = w.tick
   turning(w, node, () => { listLoop(w, n, v, node) })
+  restsOnWrites(w, v, since, node)
 }
 
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
@@ -1947,9 +1955,13 @@ function goesOn(w: Walk, v: Opnd, to: Opnd, by: Opnd, open: boolean): Opnd {
 // meet at another one. Faults and code are the last round's.
 export function walkInstance(run: Run, i: Instance) {
   const around = run.now
+  workAt(i.decl)
+  const leaned = run.ts.leaned
   dropAnswers(run.ts)
   walkRounds(run, i)
   dropAnswers(run.ts)
+  workAt(if around == null { -1 } else { around.i.decl })
+  run.ts.leaned = leaned
   run.now = around
 }
 

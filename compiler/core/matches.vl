@@ -53,6 +53,7 @@ import {
   I64,
   NEVER,
   NULL,
+  STR,
   Types,
   UNKNOWN,
   typeAt as typeNode,
@@ -66,6 +67,7 @@ import {
   declaredAt,
   functionsTest,
   isCallers,
+  isVaried,
   literalAt,
   mayBe,
   mayPass,
@@ -264,6 +266,33 @@ function beganAs(w: Walk, n: Ident | null): boolean {
     || !shapeMembers(w.ts, shapeOf(w.ts, b.ty)).includes(shapeOf(w.ts, x))
 }
 
+// Refuses a `match` on `node`, whose type is `t`, where that is one type and has no patterns (S7.2): a float, a
+// function, or a record or list with no union inside, which a type could tell apart. `b` is the variable that it is,
+// or null. What a call gave the type may be matched by types.
+function hasPatterns(w: Walk, node: i32, t: i32, b: Binding | null): boolean {
+  if (b == null || writtenOf(w, b) == UNSAID) && isVaried(w) { return true }
+  // A type of its own has the patterns of the type under it.
+  const shapes = membersOf(w.ts, t).map((m) => rootOf(w.ts, m))
+  const isWhole = (m: i32) => [I32, I64, STR, BOOL, NULL].includes(literalBase(w.ts, m))
+  const open = shapes.length > 1
+    && !shapes.every((m) => typeNode(w.ts, m).form == "func")
+  if open || shapes.some((m) => isWhole(m) || holdsSeveral(w.ts, m, [])) {
+    return true
+  }
+  fault(w, node, { q: "unmatched", on: t })
+  return false
+}
+
+// Whether `t` is a union or has one among its parts, past the types `done`: a type may then fit some of its values.
+function holdsSeveral(ts: Types, t: i32, done: i32[]): boolean {
+  const s = rootOf(ts, t)
+  if done.includes(s) { return false }
+  done.push(s)
+  const n = typeNode(ts, s)
+  return n.form == "union"
+    || n.form != "func" && n.kids.some((k) => holdsSeveral(ts, k, done))
+}
+
 // Runs `build` with what `n` tests in a variable. An arm that names it, and what the arm takes of its fields,
 // read that variable.
 function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
@@ -280,6 +309,9 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
     // What a test before showed counts as well.
     const said = if known < 0 || d < 0 { d } else { unionOf(w.ts, [d, known]) }
     hearTest(w, node, n.matchScrut, if known < 0 { own.ty } else { known }, 1)
+    if !hasPatterns(w, n.matchScrut, if said < 0 { own.ty } else { said }, own) {
+      return
+    }
     build(
       {
         b: own,
@@ -295,6 +327,8 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
   const v = w.run.expr(w, n.matchScrut, -1)
   if isGone(v.ty) { return }
   hearTest(w, node, n.matchScrut, v.ty, 1)
+  const raw = w.raw[bare(n.matchScrut)] ?? v.ty
+  if !hasPatterns(w, n.matchScrut, unionOf(w.ts, [v.ty, raw]), null) { return }
   scoped(w, () => {
     const slot = joinVar(w.b, v.ty)
     assign(w.b, slot, operand(w, v, n.matchScrut))
@@ -307,7 +341,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         from: v.ty,
         left: v.ty,
         // A part has the type that its place says, whatever a test before showed.
-        declared: if declaredAt(w, n.matchScrut) == -1 { unionOf(w.ts, [v.ty, w.raw[bare(n.matchScrut)] ?? v.ty]) } else { UNSAID },
+        declared: if declaredAt(w, n.matchScrut) == -1 { unionOf(w.ts, [v.ty, raw]) } else { UNSAID },
         seen: [],
         began: beganAs(w, name),
       },
@@ -451,11 +485,20 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
   }
   if s.declared != UNSAID
     && (!mayPass(w.ts, from, x)
+      || isTooWide(w.ts, from, x)
       || (!s.began || misread) && isNoMember(w.ts, s.left, x)) {
     fault(w, p, { q: "never matches", on: from, name: label })
     return NEVER
   }
   return x
+}
+
+// Whether `x` is a whole number that takes 64 bits, where no member of `from` has numbers of more than 32 (S7.5).
+function isTooWide(ts: Types, from: i32, x: i32): boolean {
+  const base = (t: i32) => literalBase(ts, shapeOf(ts, t))
+  return base(x) == I64
+    && shapeOf(ts, x) != I64
+    && !membersOf(ts, from).some((m) => [I64, F32, F64].includes(base(m)))
 }
 
 // Whether `x` is a string or number literal that `left`, a union of several types, has only as a value of one of them:

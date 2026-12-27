@@ -17,7 +17,7 @@ import {
   StrLit,
   Unary,
 } from "../ast"
-import { OVar, Opnd, ovOf } from "../ir"
+import { OStr, OVar, Opnd, ovOf } from "../ir"
 import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
@@ -40,6 +40,7 @@ import {
   isBox,
   isReadonlyList,
   isSeveral,
+  isStoredIn,
   literalBase,
   membersOf,
   same,
@@ -59,6 +60,9 @@ import {
   Sort,
   Split,
   Types,
+  begin,
+  keep,
+  keptAt,
   pairKey,
   typeAt as typeNode,
 } from "./table"
@@ -145,11 +149,16 @@ export function testedAt(w: Walk, node: i32): i32 {
 // types it has, or whether a list came in as a `readonly` one, which has the storage of the list that it views.
 export function untold(ts: Types, t: i32, x: i32): string {
   const key = pairKey(t, x)
-  const had = ts.untold[key]
+  const had = keptAt(ts, ts.untold, key)
   if had != null { return had }
-  const why = if tellsFunctions(ts, t, x) { "a test between two function types" } else if tellsViews(ts, t, x) { "a test for a list that may be seen by a `readonly` one" } else { "" }
-  ts.untold[key] = why
-  return why
+  const around = begin(ts)
+  return keep(
+    ts,
+    ts.untold,
+    key,
+    if tellsFunctions(ts, t, x) { "a test between two function types" } else if tellsViews(ts, t, x) { "a test for a list that may be seen by a `readonly` one" } else { "" },
+    around,
+  )
 }
 
 function tellsViews(ts: Types, t: i32, x: i32): boolean {
@@ -197,10 +206,13 @@ export function nearlyIs(ts: Types, t: i32, x: i32): boolean {
   })
 }
 
-// Whether a box of type `t` holds members `a` and `b` in numbered arms of their own.
+// Whether a box of type `t` tells members `a` and `b` by its arms: two numbered ones, or one of those and none.
 function areArmsApart(ts: Types, t: i32, a: i32, b: i32): boolean {
-  if armNumber(ts, t, a) < 0 || armNumber(ts, t, b) < 0 { return false }
-  return armNumber(ts, t, a) != armNumber(ts, t, b)
+  const p = ownOf(ts, a)
+  const q = ownOf(ts, b)
+  return armNumber(ts, t, p) != armNumber(ts, t, q)
+    && isStoredIn(ts, t, p)
+    && isStoredIn(ts, t, q)
 }
 
 // Whether `a` and `b` are two types that are one but for the function types in them.
@@ -408,13 +420,15 @@ export function literalAt(w: Walk, node: i32): Value | null {
   return if n is Ident { constantNamed(w, n.identName) } else { null }
 }
 
+// The value that `const` `name` begins with, whether or not its type is written (S7.6), or null.
 export function constantNamed(w: Walk, name: string): Value | null {
   const b = bindingOf(w, name)
   if b != null {
-    return if b.tree != null { constant(b.tree) } else if b.text != null { plain(STR, b.text) } else { null }
+    return if b.tree != null { constant(b.tree) } else if b.text != null { plain(if b.text is OStr { STR } else { BOOL }, b.text) } else { null }
   }
   const k = answerOf(w, w.m, name).known
-  return if k == null { null } else { valueOf(k) }
+  if k == null { return null }
+  return valueOf(k)
 }
 
 // `v` as a value of the one type that all the literals of its type are of, where it is one of several. A

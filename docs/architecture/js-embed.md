@@ -130,6 +130,17 @@ public names and `memory` are dropped exactly as the section drops them.
   and `Buf` are kind 8. A later kind can widen either.
 - `null` is exempt from the kind-8 brand in both directions. The engine's own parameter type
   check refuses `null` at a non-nullable reference, and only a reference valtype is kind 8.
+- The new core stores many types as one reference type, such as `{ k: "a" }` and `{ k: string }`. So after the
+  four vectors it writes which kind-8 type may stand in for which, and a loader that finds
+  that part refuses the rest by name:
+  - for each position of the export and global rows, in order, the number of its type, or 0 where
+    it is no kind 8;
+  - for each type, from number 1, `vec(number)`: the types whose positions take its values.
+
+  A type goes where its values fit as they are, with `null` left out, since the host can test for it
+  (`compiler/core/abi.vl:mayGo`). A record or a string goes among other types as it is, and what is in a box
+  goes from one union to another. A number that may be `null` is stored as neither, so an `i32 | null`
+  doesn't go to an `i32 | string`. A loader of an earlier release doesn't read this part.
 - An exported global is exposed read-only through the loader's view, read by its kind. The raw
   `WebAssembly.Global` stays on `vl.instance`, unchecked.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern

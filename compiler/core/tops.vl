@@ -30,7 +30,7 @@ import {
 } from "../ast"
 import { includes, some } from "std:array"
 import { lastIndexOf, replaceAll, startsWith } from "std:str"
-import { OImm, OStr } from "../ir"
+import { OImm, OStr, ovOf } from "../ir"
 import { isRun, namedTree } from "./consts"
 import {
   Answer,
@@ -78,6 +78,7 @@ import { MACHINE, machineAnswer } from "./numbers"
 import { overlap } from "./overlaps"
 import { baseOf, isOfBlock, shapeOf, structure } from "./shapes"
 import { funcOf, newtypeOf } from "./types"
+import { literalOf } from "./unions"
 import {
   Binding,
   Run,
@@ -248,19 +249,30 @@ function knownAt(w: Walk, m: Module, node: i32, ann: i32): Known | null {
   return knownIn(own, node, if ann < 0 { -1 } else { typeAt(own, ann) })
 }
 
+// Whether expression `node` is `true`, `false` or a name, which alone make a constant of a boolean (E9.1).
+export function namesTruth(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is BoolLit || n is Ident
+}
+
 // The same in a walk of its own, `own`, and at type `ty`.
 function knownIn(own: Walk, node: i32, ty: i32): Known | null {
   const v = own.run.expr(own, node, ty)
   const t = v.tree
   if t != null && ty < 0 {
-    return if isRun(t) { null } else { { ty: v.ty, tree: namedTree(t), op: v.op } }
+    return if isRun(t) { null } else { { ty: v.ty, tree: namedTree(t), op: v.op, annotated: false } }
   }
   const op = if ty < 0 { v.op } else { deliverTo(own, v, ty, node) }
   const plainly = op is OImm || op is OStr
   if !plainly || own.b.code.stmts.length > 0 || own.faults.length > 0 {
     return null
   }
-  return { ty: if ty < 0 { v.ty } else { ty }, tree: null, op }
+  return {
+    ty: if ty < 0 { v.ty } else { ty },
+    tree: null,
+    op,
+    annotated: ty >= 0 || v.annotated || op is OImm && !namesTruth(node),
+  }
 }
 
 // The value of the default of parameter `p` of function `a` in the call at `node`, or null after a
@@ -325,7 +337,10 @@ function defaultIn(own: Walk, node: i32, ty: i32): Known | null {
 }
 
 export function valueOf(k: Known): Value {
-  return if k.tree != null { constant(k.tree) } else { plain(k.ty, k.op) }
+  if k.tree != null { return constant(k.tree) }
+  const v = plain(k.ty, k.op)
+  v.annotated = k.annotated
+  return v
 }
 
 // Whether the written type at `ts` names one of `names`.
@@ -504,6 +519,24 @@ function outermost(w: Walk, name: string): Binding | null {
   return b
 }
 
+// What variable `b` holds as far as the walk knows: its constant, or a value of its type.
+function heldIn(b: Binding): Value {
+  if b.tree != null { return constant(b.tree) }
+  return plain(b.ty, b.text ?? ovOf(-1))
+}
+
+// The literal type of `v`, the value of the declaration at `node`, or -1 where that is no `const` with no written
+// type that begins with a string, a whole number or a boolean (T11.2).
+function literalNamed(w: Walk, v: Value, node: i32): i32 {
+  const d = if node < 0 { null } else { nodeAt(node) }
+  if !(d is LetDecl) || d.letKw != "const" || d.letType >= 0 || v.annotated {
+    return -1
+  }
+  const t = literalOf(w.ts, v)
+  const form = if t < 0 { "" } else { typeNode(w.ts, t).form }
+  return if form == "strLit" || form == "intLit" || form == "boolLit" { t } else { -1 }
+}
+
 // The type of the variable or the field that `typeof` names at `node`, or -1 after a fault. `top` is
 // whether only the module's own names are seen there.
 function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
@@ -517,8 +550,11 @@ function typeOfValue(w: Walk, node: i32, top: boolean): i32 {
       const a = answerOf(w, w.m, n.identName)
       if a.means == "variable" && a.cell == null { return noTypeOf(w, node) }
     }
-    const v = if b == null { topConst(w, n.identName, node).ty } else { b.ty }
-    return if v == NEVER { -1 } else { knownAs(w.ts, v) }
+    const v = if b == null { topConst(w, n.identName, node) } else { heldIn(b) }
+    if v.ty == NEVER { return -1 }
+    const at = if b == null { answerOf(w, w.m, n.identName).node } else { b.node }
+    const own = literalNamed(w, v, at)
+    return if own < 0 { knownAs(w.ts, v.ty) } else { own }
   }
   if n is Member {
     const of = typeOfValue(w, n.memObj, top)
