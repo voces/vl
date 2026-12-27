@@ -155,6 +155,7 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
+One that gives nothing binds a type parameter to `void` where every function met there gives nothing (`generics.vl:typeOf`).
 One that several functions meet at stands for each of them. A variable typed by one that stands for a function
 ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
 (`generics.vl:isAnother`).
@@ -199,6 +200,14 @@ anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichev
 So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
 the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
 
+**`typeof` of a `const`** with no written type that begins with a string, a whole number or a boolean is that literal's
+type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)). One that begins with a `const` whose type is written is no
+constant (`Value.annotated`).
+
+**A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
+one list ([E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
+function too (`closures.vl:hasNoName`).
+
 **What a call of a set gives** is the join of the results
 ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
 A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
@@ -233,6 +242,10 @@ Each of these is refused by name.
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
 - A function put into an export's list whose own functions are written with several types.
+- `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
+- A function with a rest parameter at a written type, `const g: (i32[]) => i32 = sum`.
+- Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function
+  reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
   test stands past the call wherever none of them writes what it looked at, and the module takes more than the rule does.
 - A test of a field past a call into a module that runs such functions, where no other module reaches the record. It

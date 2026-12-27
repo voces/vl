@@ -85,7 +85,7 @@ test("lsp-core: hover gives the type, the comment and a constant's number", { sk
   assertEq(await hover(marked("x.size", "x.si|ze")), "```vl\nsize: i32\n```", "a field");
   assertEq(await hover(marked("sum(xs", "su|m(xs")), "```vl\nsum: (xs: Leaf[], by: i32) => i32\n```", "a function");
   assertEq(await hover(marked("add(LIMIT", "a|dd(LIMIT")), "Adds.\n\n```vl\nadd: (a: i32, b: i32) => i32\n```", "an import");
-  assertEq(await hover(marked("(LIMIT", "(LI|MIT")), "How many.\n\n```vl\nLIMIT = 192\n```\n\ninteger constant; typed at each use", "a constant");
+  assertEq(await hover(marked("(LIMIT", "(LI|MIT")), "How many.\n\n```vl\nLIMIT: i32 = 192\n```\n\ninteger constant; typed at each use", "a constant");
   assertEq(await hover(marked("print(sum", "pri|nt(sum")), "```vl\nprint: (i32 | i64 | f32 | f64 | boolean | string) => void\n```", "a builtin");
 });
 
@@ -380,6 +380,14 @@ test("lsp-core: references, highlights and colors of a file", { skip }, async ()
   assertEq(await same(6, "n"), "n@6:9 n@7:19", "a variable of a function that nothing calls");
   assertEq(await same(3, "area"), "area@3:5 area@11:13", "a getter");
   assertEq(await same(9, "shapeAt"), "shapeAt@9:15", "an imported name, whose place in the import the server adds");
+  const local = `function f(p: { x: i32 }) {
+  const foo = (self: { x: i32 }) => self.x + 24
+  return p.foo()
+}
+print(f({ x: 1 }))
+`;
+  const uses = await checker!.occurrencesAt(local, DRAWN_KEY, drawnReader, 1, 8);
+  assertEq(uses.map((r) => `${r.range.start.line + 1}:${r.range.start.character + 1}`).sort().join(" "), "2:9 3:12", "a method in a local variable");
   const { colors, fields } = await wholeOf(checker!, DRAWN);
   for (const line of ["shapeAt@9:15 function", "grown@4:10 function", "by@4:55 parameter", "h@12:1 variable", "k@7:26 parameter"]) {
     assertEq(colors.split("\n").includes(line), true, `${line} in\n${colors}`);
@@ -416,6 +424,7 @@ test("lsp-core: after a key a whole file reads as a check of it would", { skip }
   await wholeOf(checker!, DRAWN);
   for (const [from, to] of [
     ["  const n = k\n", "  const more = k\n  const n = more\n"],
+    ["{ return { w: s.w + by, h: s.h } }", "{\n  const add = (n: i32) => n + by\n  const both = () => {\n    const w = add(s.w)\n    return w\n  }\n  return { w: both(), h: s.h }\n}"],
     ["{ return { w: s.w + by, h: s.h } }", "{\n  const w = s.w + by\n  return { w, h: s.h }\n}"],
     ["get area(self: Size)", "// The size.\nget area(self: Size)"],
     ["function grown(s: Size, by)", "\nfunction grown(s: Size, by)"],
@@ -429,5 +438,49 @@ test("lsp-core: after a key a whole file reads as a check of it would", { skip }
     await other.check(now, DRAWN_KEY, drawnReader);
     const want = await wholeOf(other, now);
     for (const k of Object.keys(want)) assertEq(got[k].split("\n").sort().join("\n"), want[k].split("\n").sort().join("\n"), `${k} after ${JSON.stringify(to)}`);
+  }
+});
+
+test("lsp-core: a constant is of the type that each place makes it", { skip }, async () => {
+  const text = `const SIZE = 192
+const F = 0.1
+const a: i64 = SIZE
+const b: f32 = F
+const c: i64 | string = SIZE
+function wide(n: i64) { return n + SIZE }
+print(wide(SIZE) + a)
+print(b)
+print(c)
+`;
+  for (const [line, code] of [
+    ["const a: i64 = SI‸ZE", "SIZE: i64 = 192"],
+    ["const b: f32 = ‸F", "F: f32 = 0.10000000149011612"],
+    ["const c: i64 | string = SI‸ZE", "SIZE: i64 = 192"],
+    ["return n + SI‸ZE", "SIZE: i64 = 192"],
+    ["const SI‸ZE", "const SIZE = 192"],
+  ]) {
+    const { text: now, pos, ctx, check } = at(text.replace(line.replace("‸", ""), line), "‸");
+    await check();
+    assertEq((await hoverAt(now, pos, ctx))?.includes(`\n${code}\n`), true, `${line}: ${code}`);
+  }
+});
+
+test("lsp-core: a function's type says the names that its text gives", { skip }, async () => {
+  const text = `type Call = (fn: i32, rcx: (x: i32) => i64) => i32
+function h(a: i32, b) { return a }
+function run(hook: Call, cb: ((x: i32) => i32), bare: (i32) => i32) { return cb(1) + bare(2) }
+const g: Call = h
+print(run(g, (n) => n, (n) => n))
+`;
+  for (const [line, type] of [
+    ["type Ca|ll", "(fn: i32, rcx: (i32) => i64) => i32"],
+    ["ho|ok: Call", "(fn: i32, rcx: (i32) => i64) => i32"],
+    ["c|b: ((x", "(x: i32) => i32"],
+    ["ba|re: (i32)", "(i32) => i32"],
+    ["const |g: Call", "(fn: i32, rcx: (i32) => i64) => i32"],
+  ]) {
+    const { text: now, pos, ctx, check } = at(text.replace(line.replace("|", ""), line));
+    await check();
+    assertEq((await hoverAt(now, pos, ctx))?.includes(type), true, `${line}: ${type}, got ${await hoverAt(now, pos, ctx)}`);
   }
 });
