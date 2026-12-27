@@ -19,6 +19,7 @@ its own.
 | what meets a bound's method | `compiler/core/generics.vl:methodIn` | `generics.vl:isBounded` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
+| whether a function's bounds ask for a method | `compiler/core/lent.vl:asksMethod` | `stands.vl:standingAt`, `stands.vl:staysAt` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
 ## How it works
@@ -39,13 +40,17 @@ its own.
   one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose bound
   asks for the method, the call is refused as not built.
 
+- A generic function that goes to a place of a written function type (`const h: (x: string) => string = f`) is called by
+  an instance of the module of that place, with what was lent to the function around it (`stands.vl:standingAt`,
+  `lent.vl:asksMethod`), so the bound is met there as in a call written there. The place knows the written type alone
+  (`stands.vl:staysAt`): a caller in another module would look for the method in its own.
+
 ## Gaps
 
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
-- A generic function at a place of a written function type (`const h: (x: string) => string = f`) is asked for its bound
-  from its own module (`stands.vl:standingAt`): it calls that module's method where there is one, also where the module
-  of the place has another or none, and is refused where there is none. The first is a wrong answer.
+- A generic function that two modules hand over to one written function type, each with a method of its own for the
+  bound, is refused (`routes.vl:throughsOf`): a function value has one number, whichever module names it.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
@@ -58,4 +63,4 @@ its own.
 ## How it is checked
 
 `tests/vl/core/linked/receivers.vl` runs lent methods through two modules, at types that hold each other's values, under
-other names, and beside values of the body's own.
+other names, and beside values of the body's own, and generic functions at written function types.
