@@ -142,6 +142,7 @@ import {
 import { bindTypes, meetsResult, unbounded } from "./generics"
 import { AskedName, AskedPart, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
+import { eachArm, isIdleTest, testArms } from "./idle"
 import { branchFor, typeTestAt, within } from "./kinds"
 import { matchStatement } from "./matches"
 import {
@@ -968,8 +969,17 @@ function either(a: Unset, b: Unset): Unset {
   return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
 }
 
+// `n` where nothing says the type that it tests (T9.11g).
+function eitherBranch(w: Walk, n: IfStmt) {
+  eachArm(w, testArms(n), (b) => { scoped(w, () => { inBlock(w, b) }) })
+}
+
 function ifStatement(w: Walk, n: IfStmt, node: i32) {
   if typeTestAt(n.ifCond) >= 0 {
+    if isIdleTest(w, n) {
+      eitherBranch(w, n)
+      return
+    }
     const t = branchFor(w, n)
     if t != null && t.body >= 0 {
       within(w, t, () => { scoped(w, () => { inBlock(w, t.body) }) })
@@ -1095,12 +1105,11 @@ function giveBack(w: Walk, arg: i32, node: i32) {
     w.live = false
     return
   }
-  const d = if w.result == NEVER { nodeAt(w.i.decl) } else { null }
-  if d is FuncDecl && saysNever(d) {
-    // Whatever it gives, it comes back (S8.2), unless what it gives never comes.
-    const v = if arg < 0 { plain(VOID, none) } else { expr(w, arg, -1) }
-    if !isGone(v.ty) { fault(w, node, { q: "ends", name: d.fnName }) }
-  } else if arg < 0 {
+  if w.result == NEVER {
+    comesBack(w, arg, node)
+    return
+  }
+  if arg < 0 {
     if w.result != VOID { fault(w, node, { q: "bare return", on: w.result }) }
     stmt(w.b, { rtHas: false, rtV: none })
   } else {
@@ -1115,6 +1124,21 @@ function giveBack(w: Walk, arg: i32, node: i32) {
       giveValue(w.b, o)
     }
   }
+  w.live = false
+}
+
+// A `return` in a function whose result has no values (T1.5, S8.2): right where its value never comes.
+function comesBack(w: Walk, arg: i32, node: i32) {
+  const v = if arg < 0 { plain(VOID, ovOf(-1)) } else { expr(w, arg, -1) }
+  if w.live && !isGone(v.ty) && shapeOf(w.ts, v.ty) != NOTHING {
+    const d = nodeAt(w.i.decl)
+    fault(
+      w,
+      node,
+      if d is FuncDecl && (arg < 0 || saysNever(d)) { { q: "ends", name: d.fnName } } else { { q: "expected", to: NEVER, from: v.ty, name: "" } },
+    )
+  }
+  if w.live { stmt(w.b, { tpWhy: UNREACHED }) }
   w.live = false
 }
 
