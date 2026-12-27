@@ -6,7 +6,8 @@
 types are built. A variable, a list, a map or a field holds known functions, or any function of a written type.
 
 **Invariant.** A function has one storage whatever its type says, so a function type changes no
-layout, and a call never asks how the function that it runs is stored.
+layout, and a call never asks how the function that it runs is stored. A lambda in an argument is one function in every
+round: its place, noted once per walk of the call, gives its types.
 
 ## Interface
 
@@ -304,6 +305,7 @@ Each of these is refused by name.
   place says more of the result than its body does. A bare lambda there is accepted.
 - A lambda that another lambda in such an argument gives, `() => (x) => "a"` or `(x) => { f: (y) => "a" }`, and one in a
   record or list where the place has several of those, `{ f: F } | { g: G }`: it takes none of the known parts.
+- A lambda in an argument of a call that is itself an argument, `f({ g: id((x) => "a") })`: the outer place says nothing of it.
 - A lambda in a record, list or choice that may be the type parameter itself, `{ f: (x) => "a" }` at `T | { f: F }`: it takes none of
   the known parts. A lambda that is the whole argument at `T | F` takes those of `F`, also where it is meant as the `T`.
 - Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
