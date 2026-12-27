@@ -172,7 +172,8 @@ parameter has no written type, or a type parameter, then finds what the call's o
 **Functions as values.** Lambdas, functions inside others and function types are on
 [their own page](functions.md).
 
-**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md).
+**Null.** A value that may be null, and what a test of a variable shows, are on [their own page](nulls.md). What a
+call ends of that is on [another](calls.md).
 A value of several types, `is` and `match` are on [another](unions.md), `match T` and walks over the fields
 of a type on [a third](kinds.md), and records that get their fields one by one on [a fourth](building.md).
 
@@ -285,9 +286,10 @@ that with a build from nothing; `--again` takes all of them.
 - A list or a map that starts empty and is a part of a result that holds itself has its type from the function's own
   body: what a caller puts in it later adds no type.
 - Some results that have a type are refused, as if they never ended or at a field: a field that takes a number of
-  another type in each function of a ring, functions that each hold the results of two others, a literal in one record
-  that is any string in another, leaves that move to another depth in each round, and an empty list or map in a first
-  `return` beside a null link. A written result type settles each.
+  another type in each function of a ring, functions that each hold the results of two others, a list or map that the
+  body fills with results of several kinds, a literal in one record that is any string in another, leaves that move to
+  another depth in each round, and an empty list or map in a first `return` beside a null link. A written result type
+  settles each.
 - A function in a list or map that holds the result, and that reads that list or map, is refused.
 - A `let` of a module that starts empty and is filled with the function's own results has the type of the first round.
 - No cast that gives `null`.
