@@ -244,10 +244,6 @@ anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichev
 So does a call of a parameter of an exported function, where its type is written (`calls.vl:isHanded`). That ends facts in
 the exported function alone (`nulls.vl:endHere`): who calls it knows what the function handed in writes.
 
-**`typeof` of a `const`** with no written type that begins with a string, a whole number or a boolean is that literal's
-type (`tops.vl:literalNamed`, [T11.2](../../spec/functions.md#t11-2)). One that begins with a `const` whose type is written is no
-constant (`Value.annotated`).
-
 **A call through a variable** names no arguments ([T8.1](../../spec/functions.md#t8-1)), and gives a rest parameter as
 one list. A default that the call leaves out is filled in as in a call by name, but for `__callsite__`, and a rest
 parameter left out is an empty list (`calls.vl:fillsIn`, [E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
