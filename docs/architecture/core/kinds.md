@@ -5,9 +5,10 @@
 **Status:** partial. `match T`, `if T is X`, `refuse`, `infer` and walks over the fields of a type parameter are
 built (T9.11, T9.12), and so are bounds that list types (T9.13). What is not is under Gaps.
 
-**Invariant.** In an instance each type parameter is one type, exactly one of those that its bound lists where it lists
-any, and only the arm for that type is walked. In the walk of a function that nothing calls a type parameter whose bound
-lists nothing has no type, so every arm is read and none is chosen.
+**Invariant.** In an instance each type parameter is one type, exactly one of those that its bound lists where it
+lists any, and only the arm for that type is walked; a variable or a result keeps a function that chooses by a type
+only where its place decides every type parameter, or a caller handed it over. In the walk of a function that nothing
+calls a type parameter whose bound lists nothing has no type, so every arm is read and none is chosen.
 
 ## Interface
 
@@ -53,11 +54,13 @@ So a missing arm, or an operator that one of the types lacks, is a mistake of th
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
 it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e).
 
-**A function that chooses by a type, as a value,** needs that type from its place (T9.11g). The type of a value names the
-functions that it may be, so the type of a variable or a result says what it keeps, however the function got there. A
-walk notes those with a type open (`keepsOpen`). A written function type says the types, and so does a function in the
-same place that is written with its types, unless two say others (`saidBy`): the place takes only what fits it. A function declared inside another, or a lambda that a `const` names, is a
-declaration and no kept value. Once all is walked, `refuseOpen` asks two things of each note:
+**A function that chooses by a type, as a value,** needs that type from its place (T9.11g). The type of a value names
+the functions that it may be, so the type of a variable or a result says what it keeps, however the function got
+there. A walk notes those with a type open (`keepsOpen`). A written function type says the types, and so does a
+function in the same place that is written with its types, unless two say others (`saidBy`). They decide a type
+parameter that stands in what they say (`isDecided`). Where a variable's own type is written, the delivery to it
+decides. A function declared inside another, or a lambda that a `const` names, is a declaration and no kept value.
+Once all is walked, `refuseOpen` asks two things of each note:
 
 - *Does it choose?* `chooses` calls the function with nothing known of its open types and asks whether a choice that
   this reaches rests on one. So a function that only hands its type on counts, and one that calls such a function at a
@@ -65,11 +68,12 @@ declaration and no kept value. Once all is walked, `refuseOpen` asks two things 
 - *Is it the instance's own?* A parameter may be handed one, since each call through it says the types (T9.6). So
   `unhanded` walks the instance again with nothing known of the functions handed to it. What is still kept is its own.
 
-Both walk functions with nothing known of some types, only to ask: these walks are *probes* (`Instances.probes`), whose
-mistakes are dropped and whose instances no other walk shares. A probe counts what a walk that tells mistakes can't
-rest on. Something unknown may call the functions that it is given, or any generic function of a method's name, with
-anything (`open_values.vl:callAtNothing`). And something unknown that passes a test for a type without parts is of that type
-(`nulls.vl:showPart`), so `if v is string { return kind(v) }` leaves nothing open.
+Both walk functions with nothing known of some types, only to ask: these walks are *probes* (`Instances.probes`),
+whose mistakes are dropped. An instance of an unknown type is made for probes alone, and all that they make are let go
+of. A probe counts what a walk that tells mistakes can't rest on. Something unknown may call the functions that it is
+given, or any generic function of a method's name, with anything (`open_values.vl:callAtNothing`). And something
+unknown that passes a test for a type without parts is of that type (`nulls.vl:showPart`), so `if v is string { return
+kind(v) }` leaves nothing open.
 
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
@@ -112,6 +116,9 @@ refusal.
   `f([1])` with `T: i64[] | string`, has the type that it has alone, and does not take a listed one.
 - A function that chooses, kept in an arm that no call takes or in a callback of a function that nothing calls, is
   accepted.
+- A function that chooses only by what a test already fixed is refused where the tested value is read in a lambda, is a
+  part (`v.a is string`), or passed one of several tests (`||`) or a test for a type with parts.
+- A function that calls `x.show()` of an open `x` counts as choosing where any generic `show` in scope does.
 - One place that holds both a function handed over and one of the instance's own, `[p, name]`, is accepted.
 - A function whose lambda hands an open parameter of its own on counts as choosing only where a call may give that
   parameter an open type: `[1].map((v) => kind(v))` does not, though T9.11d counts it.

@@ -4,6 +4,7 @@
 
 import { FuncDecl, Ident, LetDecl, Param, RetStmt } from "../ast"
 import { every, includes, mapIndexed, some } from "std:array"
+import { max, min } from "std:math"
 import { join } from "std:str"
 import { bodyIn } from "./bodies"
 import {
@@ -23,6 +24,7 @@ import {
   Instance,
   Kept,
   NEW,
+  Signature,
   asideBy,
   forget,
   instanceOf,
@@ -32,7 +34,7 @@ import {
 import { settle } from "./solve"
 import { hasPart, membersOf, rewrite, same, structure } from "./shapes"
 import { standingAt } from "./stands"
-import { UNKNOWN, VOID, sortOf, typeAt } from "./table"
+import { Types, UNKNOWN, VOID, sortOf, typeAt } from "./table"
 import { functionOf } from "./tops"
 import { nodeAt, nodeChildren } from "./tree"
 import { funcOf } from "./types"
@@ -64,11 +66,12 @@ function functionsWithin(w: Walk, t: i32, out: i32[], seen: i32[]) {
   seen.push(own)
   const ms = membersOf(ts, own)
   const said = saidBy(w, ms)
+  const saysResult = said >= 0 && ms.some((m) => funcAt(ts, m) != null)
   for m in ms {
     if isKnown(ts, m) {
       const a = if out.includes(m) || !isGeneric(w, m) { null } else { functionOf(w, m) }
       const s = if a == null { null } else { a.sig }
-      if s != null && s.params.length > said { out.push(m) }
+      if s != null && !isDecided(ts, s, said, saysResult) { out.push(m) }
     } else if sortOf(ts, structure(ts, m)) == "func" {
       continue
     } else {
@@ -77,6 +80,24 @@ function functionsWithin(w: Walk, t: i32, out: i32[], seen: i32[]) {
       }
     }
   }
+}
+
+// Whether the types of the first `said` parameters of `s`, and of its result where `saysResult`, say every type that `s`
+// leaves open. A type parameter that stands in none of them is named by no function type.
+function isDecided(
+  ts: Types,
+  s: Signature,
+  said: i32,
+  saysResult: boolean,
+): boolean {
+  if s.params.mapIndexed((p, k) => p < 0 && k >= said).some((x) => x) {
+    return false
+  }
+  const by = s.params.slice(0, max(0, min(said, s.params.length)))
+  if saysResult && s.result >= 0 { by.push(s.result) }
+  return (s.holes?.types ?? []).every(
+    (h) => by.some((p) => p >= 0 && hasPart(ts, p, [h])),
+  )
 }
 
 // How many parameters have their types said where the functions `ms` are: those that a function type written for the
@@ -105,6 +126,7 @@ function saidBy(w: Walk, ms: i32[]): i32 {
 // is walked again with nothing known of the functions handed to it, and what it keeps then is its own.
 export function refuseOpen(run: Run, all: Instance[]) {
   run.all.probes = true
+  const { grew, stale } = run
   const known: Map<i32, boolean> = Map()
   const told: Set<i32> = Set()
   for i in all {
@@ -134,8 +156,8 @@ export function refuseOpen(run: Run, all: Instance[]) {
         {
           asked: {
             q: "open choice",
-            name: if !(d is FuncDecl) { "" } else { (if n is Ident { n.identName } else { d.fnName })
-              + (if d.fnParams.length == 0 { "" } else { "(" + namesOf(d.fnParams) }) },
+            name: if !(d is FuncDecl) || d.fnName == "" && !(n is Ident) { "" } else { (if n is Ident { n.identName } else { d.fnName })
+              + (if a != null && a.sig != null && isDecided(run.ts, a.sig, d.fnParams.length, false) { "(" + namesOf(d.fnParams) } else { "" }) },
           },
           at: { node: k.node, tok: -1 },
           by: null,
@@ -144,6 +166,8 @@ export function refuseOpen(run: Run, all: Instance[]) {
     }
   }
   run.all.probes = false
+  run.grew = grew
+  run.stale = stale
 }
 
 function namesOf(params: i32[]): string {
