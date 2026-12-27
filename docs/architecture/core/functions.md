@@ -185,7 +185,9 @@ Where the two types say that no function is of both and the program has one that
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a
 value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
-a place of type `F[]` as it is. A call compares the number in the object with that of each known function first and goes to
+a place of type `F[]` as it is. A list of type `F[]` goes the other way too: a new list, map or record whose own functions
+it meets takes `F` beside them (`lists.vl:setsTake`), as in `let xs = [inc]; xs = typed`, and each of those functions
+then stands at `F` (`values.vl:functionsInside`). A call compares the number in the object with that of each known function first and goes to
 `F`'s dispatcher last (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and
@@ -200,6 +202,7 @@ another is refused.
 of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for each such parameter (`fits.vl:anyOf`).
 `export_slots.vl:anyAt` walks each function of the slot once at `F`. One that asks something of `q`, such as
 `q.name`, has a fault there, and the slot keeps to its own functions.
+So does a slot that an exported function uses from around it (`export_slots.vl:isCaptured`).
 
 A call of a function that another module put there finds one version of it, whatever is given
 (`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
@@ -235,6 +238,10 @@ of the later one is refused (`sets.vl:refuseVoid`).
 the machine's, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types of its
 arguments.
 
+**A function that wraps the one before it**, as in `const prev = act; act = () => prev() + m()` in a loop, would capture
+one more of its own at each round of the walk. From the fourth on it knows what it captures by the written type of those
+functions alone (`closures.vl:newFunction`), so the types stop there.
+
 A number is a slot of the unit until the module's functions are laid out (`Code.numbers`), and the
 branches of a type are the functions that `Code.uses` says stand there. So the code of a function
 that hands one over names both, and changes with neither the numbers nor the other functions.
@@ -258,6 +265,7 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
+- A function that wraps the one before it in a loop, where a parameter has no written type.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.

@@ -1,6 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
+import { fillInside } from "./opens"
 import { fieldOf } from "./joins"
 import { membersOf } from "./shapes"
 import { holdsAny } from "./fits"
@@ -71,6 +72,7 @@ import {
   STR,
   Types,
   UNKNOWN,
+  intText,
 } from "./table"
 import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
@@ -86,7 +88,7 @@ import { declareHosts } from "./hosts"
 import { signatureAt } from "./generics"
 import { letGo, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
-import { openSlots, refusedBelow, takeWritten } from "./export_slots"
+import { fillShown, openSlots, refusedBelow, takeWritten } from "./export_slots"
 import { faceOf, remadeOf, reuse, reuseModule } from "./reuse"
 import { pack } from "./saved_code"
 import { isGuest } from "./saved"
@@ -141,6 +143,8 @@ export function newRun(
     deep: Map(),
     solve: newSolve(ts),
     opens: Map(),
+    filled: Map(),
+    bases: Map(),
     statement,
     expr,
     loopValue,
@@ -368,6 +372,13 @@ function keptOf(
   return null
 }
 
+// What functions gave the lists and maps that they captured, as text.
+function filledText(run: Run): string {
+  let s = ""
+  for name, t in run.filled { s += intText(name) + ":" + intText(t) + " " }
+  return s
+}
+
 // Walks `start`, the top level of `m`, and what `m` calls, again until its variables keep their types.
 // Gives the functions of `m` that are walked though nothing calls them. `before` counts the
 // instances made until now.
@@ -379,6 +390,8 @@ function settleModule(
 ): Instance[] {
   if isStd(m) && !runs(m) { return [] }
   run.open = m.key
+  run.filled = Map()
+  run.bases = Map()
   m.start = start
   const kept = keptOf(run, m, start, before)
   if kept != null {
@@ -398,20 +411,40 @@ function settleModule(
   run.walked[m.key] = true
   const commons = run.commons.length
   let rounds = 0
+  let fills = 0
   let own: Instance[] = []
   while true {
+    const filled = filledText(run)
     run.stale = false
     run.wants = []
     for c in m.cells { again(c) }
     walkInstance(run, start)
     walkAsked(run)
     own = if isStd(m) { [] } else { walkRest(run, m) }
+    if fillInside(newWalk(run, start).opens) { run.stale = true }
     if !run.stale && !isStd(m) { takeWritten(run, m, start) }
     if !run.stale && !isStd(m) { openSlots(run, m, start) }
+    if !run.stale && !isStd(m) {
+      fillShown(run, m, start)
+      // What those call is of this module's walk too, and a module above lets go of its own alone.
+      walkAsked(run)
+    }
     if !run.stale { break }
     rounds += 1
-    // Each round gives a variable another type, and none takes more than four.
-    if rounds > 4 * (m.cells.length + run.commons.length - commons) + 4 {
+    if filledText(run) != filled {
+      // The start and the variables may know functions that filled a list of another type.
+      for i in [start]
+        .concat(m.cells)
+        .concat(run.commons.values().slice(commons, run.commons.length)) {
+        i.raised = Map()
+        i.opens = Map()
+      }
+      fills += 1
+      rounds = 0
+    }
+    // Each round gives a variable or an open part another type, and none takes more than four.
+    if rounds > 4 * (m.cells.length + run.commons.length - commons) + 4
+      || fills > 4 * run.filled.length + 4 {
       start.faults.push(unsettled(start))
       break
     }

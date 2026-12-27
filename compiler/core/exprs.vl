@@ -64,7 +64,7 @@ import {
   present,
   typedAmong,
 } from "./unions"
-import { signedAs } from "./export_slots"
+import { writtenAs } from "./export_slots"
 import {
   NO,
   functionsIn,
@@ -608,7 +608,11 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       asked(w, v, b.ty)
       findsGiver(w, b, v)
     }
-    o = deliverTo(w, v, b.ty, node)
+    // Where the variable's type names its functions, one that is known there goes as itself, also where it is read at another type.
+    const own = ownOf(w.ts, v.ty)
+    const isSelf = !b.written
+      && membersOf(w.ts, own).every((m) => isKnown(w.ts, m))
+    o = deliverTo(w, if isSelf { plain(own, v.op) } else { v }, b.ty, node)
   }
   growsIn(w, b, v)
   replaced(w, v)
@@ -1562,7 +1566,7 @@ function isNeverOne(w: Walk, a: i32, b: i32): boolean {
 function signed(w: Walk, t: i32): { ty: i32, open: boolean } {
   let open = false
   const one = (k: i32) => {
-    const f = if isKnown(w.ts, k) { signedAs(w, k) } else { k }
+    const f = if isKnown(w.ts, k) { writtenAs(w, k) } else { k }
     if f < 0 { open = true }
     return if f < 0 { k } else { f }
   }
@@ -1598,8 +1602,8 @@ function equal(
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
     return unbuilt(w, node, ANY_TEST)
   }
-  const l = besideSeveral(w, left, right.ty, n.binLeft)
-  const r = besideSeveral(w, right, left.ty, n.binRight)
+  const l = besideNumber(w, besideSeveral(w, left, right.ty, n.binLeft), right)
+  const r = besideNumber(w, besideSeveral(w, right, left.ty, n.binRight), left)
   const newR = besideNew(w, r, l, n.binRight)
   if newR != null { return equal(w, op, l, newR, node, n) }
   const newL = besideNew(w, l, r, n.binLeft)
@@ -1738,6 +1742,17 @@ function besideSeveral(w: Walk, v: Value, t: i32, node: i32): Value {
   const all = shapeMembers(w.ts, shapeOf(w.ts, t))
   const base = if all.some((m) => isNew(w.ts, m)) { alikeBase(w.ts, t) } else { -1 }
   return if base >= 0 && shapeOf(w.ts, v.ty) == base { plain(v.ty, numberAt(w, v, base, node)) } else { v }
+}
+
+// `v`, which may be several numbers written out in its type, as the number type that they are stored as where
+// `other` is a number of another type.
+function besideNumber(w: Walk, v: Value, other: Value): Value {
+  const to = shapeOf(w.ts, other.ty)
+  const base = if v.tree == null && isNum(to) { alikeBase(w.ts, v.ty) } else { -1 }
+  return if base < 0
+    || !isNum(base)
+    || base == to
+    || shapeMembers(w.ts, shapeOf(w.ts, v.ty)).some((m) => isNew(w.ts, m)) { v } else { plain(base, v.op) }
 }
 
 // `l == r` where not both are numbers, nor strings, nor booleans.
@@ -2051,7 +2066,9 @@ function firstOf(
   if m == null { a.value.made = handedBack(l) }
   const v = a.value
   // A lambda and a list of nothing but nulls have no type of their own to join.
-  const to = if want < 0 && !isGone(v.ty) && takesType(ways[0]) { v.ty } else { want }
+  const to = if want < 0
+    && !isGone(v.ty)
+    && (takesType(ways[0]) || isLikeRecord(w, ways[0], v.ty)) { v.ty } else { want }
   let ran = knew
   const b = armWith(w, ways[0], () => {
     const rest = firstOf(w, ways.slice(0, ways.length - 1), node, to, false)
@@ -2074,6 +2091,23 @@ function takesType(node: i32): boolean {
     || n is ArrayLit
     && n.arrElems.length > 0
     && n.arrElems.every((e) => nodeAt(bare(e)) is NullLit)
+}
+
+// Whether `node` is a record written out with the fields of record type `t`, one of which takes its type from there.
+function isLikeRecord(w: Walk, node: i32, t: i32): boolean {
+  const n = nodeAt(bare(node))
+  const to = kindOf(w.ts, t)
+  return n is ObjLit
+    && to.form == "record"
+    && to.names.length == n.objFields.length
+    && n.objFields.every((f) => {
+    const one = nodeAt(f)
+    return one is FieldInit && to.names.includes(one.fiName)
+  })
+    && n.objFields.some((f) => {
+    const one = nodeAt(f)
+    return one is FieldInit && takesType(one.fiValue)
+  })
 }
 
 // Walks each of `ways` but the last, which nothing says the need of.

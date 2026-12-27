@@ -649,3 +649,162 @@ it("asks nothing of such a value by `!` or `?.`", () => {
     )
   }
 })
+
+it(
+  "fills what an export's functions share by the types those are written with",
+  () => {
+    expect(
+      printsAll(
+        "export-slots-private",
+        both(
+          [
+            "export function emitter() {",
+            "  const subs = Map()",
+            "  return {",
+            "    on: (k: string, f: (n: i32) => void) => { const had = subs[k] ?? []; had.push(f); subs[k] = had },",
+            "    emit: (k: string, n: i32) => { for f in subs[k] ?? [] { f(n) } },",
+            "    kinds: () => subs.length,",
+            "  }",
+            "}",
+            "export function memo(f: (n: i32) => i32) {",
+            "  const kept = Map()",
+            "  let misses = 0",
+            "  return {",
+            "    at: (n: i32) => { const had = kept[n]; if had != null { return had }; misses += 1; const v = f(n); kept[n] = v; return v },",
+            "    misses: () => misses,",
+            "  }",
+            "}",
+          ],
+          [
+            "const e = emitter()",
+            "e.on(\"a\", (n) => { print(n) })",
+            "e.on(\"a\", (n) => { print(n * 2) })",
+            "e.emit(\"a\", 4)",
+            "e.emit(\"b\", 5)",
+            "print(e.kinds())",
+            "const sq = memo((n) => n * n)",
+            "print(sq.at(5))",
+            "print(sq.at(5))",
+            "print(sq.misses())",
+          ],
+          ["emitter", "memo"],
+        ),
+      ),
+    ).toEqual(
+      "4 8 1 25 25 1",
+    )
+  },
+)
+
+it(
+  "walks what a store's functions call again where a module above walks its own again",
+  () => {
+    expect(
+      printsAll(
+        "export-slots-stores",
+        [
+          {
+            key: "std:digits",
+            src: [
+              "export function digits(n: i32): string { return if n < 1 { \"none\" } else { \"some\" + ends(n) } }",
+              "function ends(n: i32): string { return if n == 1 { \"\" } else { \"s\" } }",
+            ].join(
+              "\n",
+            ),
+            uses: [],
+          },
+          {
+            key: "lib",
+            src: [
+              "export function store() {",
+              "  const xs = Set()",
+              "  return { add: (x: i32) => { xs.add(x) }, size: () => xs.length }",
+              "}",
+              "export function bag(seed) {",
+              "  const ys = []",
+              "  return { put: () => { ys.push(seed) }, len: () => ys.length }",
+              "}",
+              "export function first(seed: i32) {",
+              "  const a = Set()",
+              "  const b = Map()",
+              "  return {",
+              "    mark: (x: boolean) => { a.add(x); return a.length },",
+              "    on: (k: string, x: i32) => { const had = b[k] ?? []; had.push(x); b[k] = had },",
+              "  }",
+              "}",
+              "export function stores() {",
+              "  const none = []",
+              "  const all = []",
+              "  return { more: () => { all.push(first(4)); return all.length } }",
+              "}",
+              "export function counts() {",
+              "  const all = []",
+              "  return { more: () => { all.push(typed()); return all.length } }",
+              "}",
+              "function typed() { const c: i32[] = []; return { add: (x: i32) => { c.push(x); return c.length } } }",
+            ].join(
+              "\n",
+            ),
+            uses: [],
+          },
+          {
+            key: "mid",
+            src: [
+              "export function log() {",
+              "  const lines = []",
+              "  const b = bag(\"m\")",
+              "  return { say: (s: string) => { lines.push(s) }, text: () => { let t = digits(b.len()); for l in lines { t += l }; return t } }",
+              "}",
+            ].join(
+              "\n",
+            ),
+            uses: [use("bag", "lib"), use("digits", "std:digits")],
+          },
+          {
+            key: "main",
+            src: [
+              "const l = log()",
+              "print(l.text())",
+              "const all = []",
+              "const t = store()",
+              "const f = (x: i32) => { all.push(x); t.add(x) }",
+              "f(1)",
+              "f(2)",
+              "print(all.length + t.size())",
+              "const c = counts()",
+              "print(c.more())",
+              "print(c.more())",
+            ].join(
+              "\n",
+            ),
+            uses: [use("store", "lib"), use("counts", "lib"), use("log", "mid")],
+          },
+        ],
+      ),
+    ).toEqual(
+      "none 4 1 2",
+    )
+  },
+)
+
+it("keeps a list that an exported function uses to its own functions", () => {
+  const low = [
+    "function same(n) { return n }",
+    "function holder() {",
+    "  const list = [same]",
+    "  return { get: () => list, run: () => list[0](3) }",
+    "}",
+    "export const hidden = holder()",
+  ]
+  expect(
+    printsAll(
+      "export-any-captured",
+      both(low, ["print(hidden.run())"], ["hidden"]),
+    ),
+  ).toEqual(
+    "3",
+  )
+  expect(wrongIn(both(low, ["hidden.get().push((n) => n)"], ["hidden"]))).toEqual(
+    "cannot write a lambda into a container an export holds: an export's type comes from its own module, where that slot holds 'same' — write the type of the functions there in the module that exports it",
+  )
+})
