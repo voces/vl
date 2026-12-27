@@ -37,6 +37,8 @@ import {
   equalSeveral,
   pair,
   placeAt,
+  testOf,
+  unfolded,
   valueless,
   writtenOf,
 } from "./tests"
@@ -347,7 +349,7 @@ import {
   knownSince,
 } from "./paths"
 import { bothLists, listLiteral, lookedAt } from "./build_lists"
-import { funcOf, heldAt, listOf, slotType, varies } from "./types"
+import { funcOf, heldAt, listOf, openedType, slotType, varies } from "./types"
 import { atTypeArgs, calledTok, functionValue, isUsable } from "./closures"
 import { isConcrete, isGeneric } from "./known_funcs"
 import { holdsOther } from "./closed_params"
@@ -780,6 +782,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     rise(w, b, to)
   }
   fills(w, b, v)
+  addsWord(w, b, v)
   if b.width >= 0
     && !canChange(w, h)
     && b.ty == I32
@@ -1795,6 +1798,8 @@ function equal(
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
     return unbuilt(w, node, ANY_TEST)
   }
+  const inner = if right.ty == NULL { innerNull(w, op, left) } else if left.ty == NULL { innerNull(w, op, right) } else { null }
+  if inner != null { return inner }
   const l = besideNumber(w, besideSeveral(w, left, right.ty, n.binLeft), right)
   const r = besideNumber(w, besideSeveral(w, right, left.ty, n.binRight), left)
   const newR = besideNew(w, r, l, n.binRight)
@@ -2396,6 +2401,23 @@ export function choose(
   return choice(w, test, x, y, node, to, outer)
 }
 
+// Whether nominal type `t` is made of a type with null.
+function hasInnerNull(w: Walk, t: i32): boolean {
+  return t >= 0 && !mayBeNull(w.ts, t) && mayBeNull(w.ts, openedType(w.ts, t))
+}
+
+// `v == null` or `v != null` where the null is one that the nominal type of `v` is made of, else null. It shows
+// nothing of a variable, since that type has no part without it.
+function innerNull(w: Walk, op: string, v: Value): Value | null {
+  if !hasInnerNull(w, v.ty) { return null }
+  const x = unfolded(w, v)
+  const isNone = testOf(w, lasting(w, x.op), x.ty, NULL)
+  return plain(
+    BOOL,
+    if op == "==" { isNone } else { let_(w.b, BOOL, { poOp: "not", poArgs: [isNone] }) },
+  )
+}
+
 // `at == null` or `at != null`, for a read that may find nothing.
 function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
   const op = n.binOp
@@ -2412,6 +2434,15 @@ function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
   }
   const m = v.maybe
   if mayBeAny(w, v) { return unbuilt(w, node, ANY_TEST) }
+  if m != null && hasInnerNull(w, m.ty) {
+    return unbuilt(
+      w,
+      node,
+      "a test for null of an entry whose own type has null",
+    )
+  }
+  const inner = if m == null { innerNull(w, op, v) } else { null }
+  if inner != null { return inner }
   if !isGone(v.ty) || m != null {
     findsNull(
       w,
@@ -2770,7 +2801,7 @@ function chosen(
     v.ways = ways
   }
   v.wide = if a.value.wide >= 0 { a.value.wide } else { b.value.wide }
-  if a.live && b.live { v.words = wordsBoth(w.ts, a.value, b.value, ty) }
+  if a.live && b.live { v.words = wordsAmong(w.ts, [a.value, b.value], ty) }
   v.typed = typedAmong(
     w.ts,
     [a, b]
@@ -2816,20 +2847,50 @@ function wordsOf(ts: Types, v: Value): i32 {
     return if v.ty == NULL { NULL } else { v.words }
   }
   if v.op is OStr && v.ty == STR { return literalOf(ts, v) }
-  const isWords = membersOf(ts, v.ty).every(
-    (m) => m == NULL || m != STR && literalBase(ts, m) == STR,
-  )
-  return if isWords { v.ty } else { -1 }
+  return if isWords(ts, v.ty) { v.ty } else { -1 }
 }
 
-// `wordsOf` for a choice of `a` and `b` that is a string, or a string or null: -1 past `WAYS` literals.
-function wordsBoth(ts: Types, a: Value, b: Value, ty: i32): i32 {
-  if split(ts, ty, NULL).no != STR { return -1 }
-  const x = wordsOf(ts, a)
-  const y = wordsOf(ts, b)
-  if x < 0 || y < 0 { return -1 }
-  const n = membersOf(ts, x).length + membersOf(ts, y).length
-  return if n > WAYS { -1 } else { unionOf(ts, [x, y]) }
+// `wordsOf` for one of `all` that is a string, or a string or null: -1 past `WAYS` literals.
+export function wordsAmong(ts: Types, all: Value[], ty: i32): i32 {
+  if ty < 0 || split(ts, ty, NULL).no != STR { return -1 }
+  const each = all.map((v) => wordsOf(ts, v))
+  let n = 0
+  for x in each {
+    if x < 0 { return -1 }
+    n += membersOf(ts, x).length
+  }
+  return if n > WAYS { -1 } else { unionOf(ts, each) }
+}
+
+// Whether `t` is a type of string literals, `null` beside them or not.
+export function isWords(ts: Types, t: i32): boolean {
+  return t >= 0
+    && shapeOf(ts, t) != NULL
+    && membersOf(ts, t).every(
+    (m) => m == NULL || m != STR && literalBase(ts, shapeOf(ts, m)) == STR,
+  )
+}
+
+// Where `v` is a string literal that `b`, a variable of such literals with no type written, does not take, the variable
+// takes it too from the next round on (E13.2a).
+function addsWord(w: Walk, b: Binding, v: Value) {
+  if b.written
+    || b.fixed
+    || b.node < 0
+    || isGone(b.ty)
+    || isGone(v.ty)
+    || !isWords(w.ts, b.ty) {
+    return
+  }
+  const own = wordsOf(w.ts, v)
+  const h = keeperOf(w, b, b.node)
+  if own < 0
+    || !canChange(w, h)
+    || deliver(w.ts, own, b.ty, true).how != "refused" {
+    return
+  }
+  const all = unionOf(w.ts, [b.ty, own])
+  if membersOf(w.ts, all).length <= WAYS { raise(w, h, b.node, all) }
 }
 
 // The type of a choice between `v`, of a type of literals, and a string `other` that is one of those (T3.6);
