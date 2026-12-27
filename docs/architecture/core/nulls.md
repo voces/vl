@@ -191,7 +191,9 @@ fact anew as what is left of it (`takenInto`), so a turn that ends that ends it 
 inside (`p.f is B` shows an `A` with the fields of a `B` too) is said by no write to `f`, whose value is known by its
 written type alone: a write of a `B` leaves the fact and a write of an `A` ends it. The fact says which of its
 steps are its place's (`Fact.hops`), and the written name must be the place's own and on its way once (`isPlaceOf`): with `p.next.next`, or a
-test that looked at a field of that name inside, a write of `next` may be one above or below the field.
+test that looked at a field of that name inside, a write of `next` may be one above or below the field. Where two arms meet that name the
+place by the same steps, the joined fact keeps their count and lists after them what either test looked at (`inEither`); else it says no
+count, and any write to a name on it ends it.
 
 What a test of a whole record showed (`a is B`) stands past a write to a field that the test looked at where the
 value put passes the test there: past `b.x = 4`, an `a` that is a `{ x: i32 }` still is one, and past `b.x = "s"` it
@@ -203,8 +205,8 @@ nothing of an entry of a `Map<i32, f64>`. `fits.vl:cantHold` says so of values w
 with all numbers as one kind. It is asked of the type that the record, list or map around the place says, never of what
 a test showed of either, since a write through another name goes by the first (`saidOf`).
 
-A write into a field takes what the record's own type says of it (`records.vl:writeField`), and only the read of
-a compound write takes what a test showed of the record ([N1.2](../../spec/narrowing.md#n1-2)).
+A write into a field, an element or an entry, `push` and a map's `set` take what the container's own type says (`asDeclared`), and only the read of
+a compound write takes what a test showed of it ([N1.2](../../spec/narrowing.md#n1-2)).
 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
@@ -291,8 +293,7 @@ print, or their refusal.
   type can't hold it.
 - A write of a literal into a field that a test showed as that literal ends what is known of the record: a row says
   the literal's type.
-- A store into an element of a list, or an entry of a map, that a test showed as less takes no number but one of the test's
-  type (`xs[0] = 5` where `xs is string[]`, of an `(i32 | string)[]`), and any store there ends what the test showed.
+- Any store into a list or a map that a test showed as less ends what the test showed, also one of a value that fits.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`), and for a call of
   an unknown function that does write the part. Inside a function made under a test, the
