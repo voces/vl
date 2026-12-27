@@ -2,11 +2,11 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-calls`
 
-**Status:** implemented for calls of known functions, of host functions and through function types.
+**Status:** partial. Calls of known functions, of host functions and through function types are counted; what a program
+that is right in its first walk loses, and functions that an importer stores, are under Gaps.
 
-**Invariant.** A call ends what a test showed of a part only where a function that it may run writes a part of that name
-([N5.1](../../spec/narrowing.md#n5-1)), and always there. Which functions a call through a function type may run is said
-by the instances that the code of such a call branches to, and by nothing else.
+**Invariant.** A call ends what a test showed of a part wherever a function that it may run, by the branches its code
+has, writes a part of that name ([N5.1](../../spec/narrowing.md#n5-1)).
 
 How a fact begins, and how a write in the text ends one, is on [the page of nulls](nulls.md).
 
@@ -25,15 +25,18 @@ stand (`solve.vl:rounds`), and a caller built again from an earlier command asks
 walk needs the names while it types the caller. A name means
 the variable that a read of it means (`tops.vl:sharedNamed`).
 
-**A call through a function type** (`calls.vl:throughEnded`) may run each function of the program that stands at the
+**A call through a function type** is counted where its code is written (`stands.vl:callThrough`), so there is none that
+isn't. It may run each function of the program that stands at the
 type, and a walk can't know those: a later module may make one. The call is counted under a name of its own, "()" and the
 type's key (`through_writes.vl:throughName`), and that name is among what its function writes, for its callers. In a first
 walk such a name ends every fact but those about a variable that no call can write. A program that is right so is done.
 
-One that is refused, where a walk lost a fact at such a call alone (`Instance.rested`), is walked again
+One that is refused, where some walk lost a fact at such a call alone (`Instance.rested`), is walked again
 (`program.vl:compileCore`) with what the walk before found: for each type, the names in `Instance.ends` of every instance
-that stands there (`Instance.stands`), and of the types that those call through (`through_writes.vl:throughWrites`). These
-are the instances that `routes.vl:arrivals` makes the branches of the call from. In that walk a call through a type ends a
+that stands there (`Instance.stands`), and of the types that those call through (`through_writes.vl:throughWrites`). A
+function that goes from one function type to another stands at the second as a call through the first, so that this
+follows what `routes.vl:arrivals` makes the branches of the call from. A type that the walk before called nothing through
+counts as a write of anything. In that walk a call through a type ends a
 fact where one of its names is a step of the fact (`nulls.vl:callEnds`), and the mistake that is left there is the
 program's. A walk that keeps more facts may make other instances, so its own answer is compared with what it was told
 (`covers`): the program is built from a walk that found nothing more, and else is walked once more with both.
@@ -49,7 +52,7 @@ again with no trust (`Run.trusting`): the call ends such a fact by its names as 
 
 **A call of a function that the module can't see** (`Walk.guest`, `endHere`,
 [N5.1a](../../spec/narrowing.md#n5-1a)) and one of a host function that may call back count as a write of anything, in
-every walk.
+every walk. The first is a call of a parameter of an exported function (`calls.vl:isHanded`).
 
 ## Functions made under a test
 
@@ -77,6 +80,8 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 
 - Counts a call: `bumpCall` with the names of its function, `bumpThrough` with a function type, `endHere` for one that
   came in from anywhere.
+- Says what the calls through each type write: `Run.through` for what a walk is given and `Run.found` for what it finds,
+  made by `throughWrites`, compared by `covers`, asked by `mayReach`. `Instance.rested` asks for another walk.
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
@@ -84,9 +89,8 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 
 ## Prevents by construction
 
-- A read at a type that a function stored elsewhere has made wrong: the last walk's answer holds what every instance that
-  a call through the type branches to writes, or the program is walked again.
-- A refusal of a read whose part no function behind the call writes.
+- A read at a type that a function stored elsewhere has made wrong: every call through a type is counted where its code
+  is written, and a program is built only from a walk that was given all that the functions behind its calls write.
 
 ## How it is checked
 
@@ -95,6 +99,12 @@ between a test and a read.
 
 ## Gaps
 
+- A program that is right in its first walk keeps the types of that walk, where a read after a call through a function type
+  has the declared type of its part. What takes its type from such a read (`const t = p.v`, the arm of a `match T`) is of
+  that type, and of the tested one where something else in the program asks for a second walk.
+- A function that an importer hands to an exported function, which stores it, counts as one of the program's own. So
+  whether a module's read after a call through that type is right can depend on who imports the module
+  ([N5.1a](../../spec/narrowing.md#n5-1a)).
 - A name stands for the fields of that name in every record, and an element's for that key in every list and map.
 - A function counts at a type once an instance stands there, also where the value never reaches the call.
 - A program that needs a second walk is walked again in each build, from nothing.
