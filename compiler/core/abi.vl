@@ -14,10 +14,23 @@ import {
   ABI_U8S,
   ABI_VOID,
 } from "../abi_kinds"
+import { mapIndexed } from "std:array"
 import { putUleb } from "../wasm_names"
+import { deliver } from "./deliver"
 import { Export } from "./exports"
+import { madeKind } from "./fits"
 import { Walked } from "./module"
-import { rootOf, shapeOf, structure, typeKey, unnamed } from "./shapes"
+import {
+  membersOf,
+  rootOf,
+  same,
+  shapeOf,
+  structure,
+  typeKey,
+  unionOf,
+  unnamed,
+} from "./shapes"
+import { Layouts, armAt } from "./storage"
 import {
   BOOL,
   F32,
@@ -25,6 +38,7 @@ import {
   I32,
   I64,
   NEVER,
+  NULL,
   STR,
   Types,
   U8,
@@ -56,6 +70,19 @@ export function numberIn(ts: Types, t: i32): i32 {
   return if [I32, I64, F32, F64, BOOL].includes(n) { n } else { -1 }
 }
 
+// Whether `t` is a choice of literals. Their storage doesn't say which of them a value may be, so
+// the engine can't refuse one of another choice. `1 | null` is stored as `i32 | null` is, and a
+// host may ask it for null.
+function isChoice(ts: Types, t: i32): boolean {
+  const ms = membersOf(ts, rootOf(ts, t))
+  const forms = ms
+    .filter((m) => m != NULL)
+    .map((m) => sortOf(ts, structure(ts, m)))
+  const whole = forms.length == ms.length
+  return forms.length > 0
+    && forms.every((f) => f == "strLit" || f == "intLit" && whole)
+}
+
 // How a value of type `t` crosses.
 export function kindOf(ts: Types, t: i32): i32 {
   if t == VOID || t == NEVER { return ABI_VOID }
@@ -64,20 +91,60 @@ export function kindOf(ts: Types, t: i32): i32 {
   if rootOf(ts, t) == STR { return ABI_STR }
   const n = typeAt(ts, structure(ts, rootOf(ts, t)))
   if n.form == "list" && shapeOf(ts, n.kids[0]) == U8 { return ABI_U8S }
+  if n.form == "strLit" { return ABI_STR }
+  if n.form == "func" || isChoice(ts, t) { return ABI_SCALAR }
   // What is left of the primitives is a number type with a name of its own, or a vector.
   return if sortOf(ts, structure(ts, rootOf(ts, t))) == "prim" { ABI_SCALAR } else { ABI_REF }
 }
 
+// Whether a host may hand a value that it got at type `from` to a place of type `to`. `null` is left out,
+// since the host can test for it. The engine refuses what the two store as different objects.
+export function mayGo(ts: Types, ls: Layouts, from: i32, to: i32): boolean {
+  const own = withoutNull(ts, from)
+  return same(ts, own, withoutNull(ts, to))
+    || membersOf(ts, own).every((m) => {
+    const d = deliver(ts, m, to, false)
+    return d.how == "asIs"
+      && !d.guarded
+      && !d.checked
+      && (isBare(ts, m)
+      || (armAt(ts, ls, own, m) < 0) == (armAt(ts, ls, to, m) < 0))
+  })
+}
+
+// Whether a value of type `m` is stored as itself among values of other types, where any other is in a box that
+// says its type (boxes.vl).
+function isBare(ts: Types, m: i32): boolean {
+  const form = madeKind(ts, m).form
+  return form == "record" || form == "strLit" || rootOf(ts, m) == STR
+}
+
+function withoutNull(ts: Types, t: i32): i32 {
+  const ms = membersOf(ts, t)
+  const rest = ms.filter((m) => m != NULL)
+  return if rest.length == 0 || rest.length == ms.length { t } else { unionOf(ts, rest) }
+}
+
 // The body of the section, or none for a program that has nothing to do with its host.
-export function abiOf(ts: Types, w: Walked, own: boolean): u8[] {
+export function abiOf(ts: Types, ls: Layouts, w: Walked, own: boolean): u8[] {
   const shown = shownOf(w, own)
   if shown.length == 0 && w.hosts.length == 0 { return [] }
   const out: u8[] = []
-  // Two values of opaque scalar types stand for each other where the numbers of their types agree.
+  // A value crosses back only where the numbers of the two types agree.
   const domains: string[] = []
+  // The types of the references that cross, and the number of each place that has one, 0 for any other.
+  const refs: i32[] = []
+  const places: i32[] = []
   const put = (t: i32) => {
     const k = kindOf(ts, t)
     out.push(k as% u8)
+    if k == ABI_REF {
+      const s = shapeOf(ts, t)
+      if !refs.includes(s) { refs.push(s) }
+      places.push(refs.indexOf(s) + 1)
+    } else {
+      places.push(0)
+    }
     if k != ABI_SCALAR { return }
     const key = typeKey(ts, t)
     if !domains.includes(key) { domains.push(key) }
@@ -106,9 +173,20 @@ export function abiOf(ts: Types, w: Walked, own: boolean): u8[] {
   }
   putUleb(out, variables.length)
   for x in variables { row(x.name, [], x.ty) }
+  const crossing = places.length
   putUleb(out, calls.length)
   for h in calls { row(h.name, h.params, h.result) }
   putUleb(out, taken.length)
   for h in taken { row(h.name, [], h.result) }
+  if refs.length == 0 { return out }
+  for i in 0 until crossing { putUleb(out, places[i]) }
+  putUleb(out, refs.length)
+  for from in refs {
+    const to = refs
+      .mapIndexed((t, i) => if mayGo(ts, ls, from, t) { i + 1 } else { 0 })
+      .filter((x) => x > 0)
+    putUleb(out, to.length)
+    for x in to { putUleb(out, x) }
+  }
   return out
 }

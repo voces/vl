@@ -14,6 +14,7 @@ import {
   assign,
   closeBody,
   imm,
+  isNumbered,
   joinVar,
   let_,
   openBody,
@@ -48,6 +49,7 @@ import {
   shapeMembers,
   shapeOf,
   structure,
+  typeKey,
   unionOf,
 } from "./shapes"
 import { numeralIn } from "./made"
@@ -57,6 +59,7 @@ import {
   constAt,
   isRun,
   narrowTree,
+  spelled,
   valueTree,
 } from "./consts"
 import {
@@ -70,12 +73,16 @@ import {
   STR,
   Types,
   VOID,
+  Way,
+  begin,
+  keep,
+  keptAt,
   node,
   pairKey,
   sortOf,
   typeAt,
 } from "./table"
-import { mixes, split, works } from "./joins"
+import { join, mixes, split, works } from "./joins"
 import { nodeAt } from "./tree"
 import { testedAs } from "./storage"
 import {
@@ -136,10 +143,6 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 // ── how a type is held ──────────────────────────────────────────────────────
 
 // ── from one type to another ────────────────────────────────────────────────
-
-// Where the members of a type that are stored alike go: their type and their layout, that of the member of the
-// other type which takes them, or -1, and the number types they are converted between, or -1.
-type Way = { ty: i32, from: i32, to: i32, num: i32, as_: i32 }
 
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
@@ -213,7 +216,10 @@ function layoutOf(ts: Types, at: i32, to: i32): i32 {
 // them by itself (T3.1); all of them where no one type has every pick. `met` are the types around `own`.
 function closest(ts: Types, own: i32, ks: i32[], met: i32[]): i32[] {
   if ks.length < 2 || met.includes(own) || !holdsFunc(ts, own) { return ks }
-  const isFunction = (t: i32) => ["func", "known"].includes(kindOf(ts, t).form)
+  const isFunction = (t: i32) => {
+    const form = kindOf(ts, t).form
+    return form == "func" || form == "known"
+  }
   const fs = membersOf(ts, own).filter(isFunction)
   if fs.length > 0 {
     let near = ks
@@ -354,7 +360,7 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     const x = lasting(w, o)
     const both = split(ts, from, apart)
     const out = joinVar(w.b, to)
-    const cond = step(w, BOOL, BOX_LOOK, x, apart)
+    const cond = if isKnown(ts, apart) && !boxed { isThat(w, x, from, apart) } else { step(w, BOOL, BOX_LOOK, x, apart) }
     const outer = openBody(w.b)
     assign(
       w.b,
@@ -387,6 +393,25 @@ export function restored(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   )
 }
 
+// Whether `o`, a function of type `from` or null, is `known`, by its number.
+function isThat(w: Walk, o: Opnd, from: i32, known: i32): Opnd {
+  const eq = () => isNumbered(
+    w.b,
+    narrowedTo(w, o, from, split(w.ts, from, NULL).no),
+    typeKey(w.ts, known),
+  )
+  if !mayBeNull(w.ts, from) { return eq() }
+  const none = isNull(w, o, from)
+  const out = joinVar(w.b, BOOL)
+  const outer = openBody(w.b)
+  assign(w.b, out, imm(BOOL, 0))
+  const absent = closeBody(w.b, outer)
+  w.b.at = []
+  assign(w.b, out, eq())
+  stmt(w.b, sIf(none, absent, closeBody(w.b, outer), out, true))
+  return ovOf(out)
+}
+
 // Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
 // type tells apart is in no box.
 function isKeptAsIs(ts: Types, x: Way): boolean {
@@ -400,12 +425,13 @@ function isOwnRecord(ts: Types, l: i32): boolean {
     && typeAt(ts, structure(ts, l)).form == "record"
 }
 
-// Value `o` of type `from`, which is known to be a `to`, some of the members of `from`.
-export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
-  const ts = w.ts
-  if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
-  if to == NULL { return imm(NULL, 0) }
-  if !isBox(ts, from) { return heldAs(w, o, from, to) }
+// Where the members of box type `from` that `to` has are in each of the two. The list is kept, so no caller may
+// change it.
+function waysWithin(ts: Types, from: i32, to: i32): Way[] {
+  const key = pairKey(from, to)
+  const had = keptAt(ts, ts.ways, key)
+  if had != null { return had }
+  const around = begin(ts)
   const ways: Way[] = []
   // A member has one number in every union, but an arm has one of its own in each. Members that `to` stores alike
   // may be in arms of their own in `from`.
@@ -417,14 +443,24 @@ export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
     )
     for m, k in ms {
       const at = if places[k] != NEVER { places[k] } else { places.find((l) => l != NEVER) ?? NEVER }
-      const had = ways.findIndex((y) => y.from == at && y.to == x.to)
-      if had >= own {
-        ways[had].ty = unionOf(ts, [ways[had].ty, m])
+      const at_ = ways.findIndex((y) => y.from == at && y.to == x.to)
+      if at_ >= own {
+        ways[at_].ty = unionOf(ts, [ways[at_].ty, m])
       } else {
         ways.push({ ty: m, from: at, to: x.to, num: x.num, as_: x.as_ })
       }
     }
   }
+  return keep(ts, ts.ways, key, ways, around)
+}
+
+// Value `o` of type `from`, which is known to be a `to`, some of the members of `from`.
+export function narrowedTo(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const ts = w.ts
+  if to == NEVER || shapeOf(ts, from) == shapeOf(ts, to) { return o }
+  if to == NULL { return imm(NULL, 0) }
+  if !isBox(ts, from) { return heldAs(w, o, from, to) }
+  const ways = waysWithin(ts, from, to)
   if isBox(ts, to) && ways.every((x) => isKeptAsIs(ts, x)) {
     return let_(w.b, to, { dvV: o, dvOp: "retag" })
   }
@@ -459,19 +495,25 @@ export function viewed(w: Walk, v: Value, node: i32): Value {
 function viewedAs(w: Walk, v: Value, to: i32, node: i32): Value {
   const ts = w.ts
   testedAs(ts, w.puts, v.ty, node)
-  const key = pairKey(v.ty, to)
-  const had = ts.going[key]
-  const into = if had == null { membersOf(ts, v.ty).filter(
-    (m) => !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)),
-  ) } else { had }
-  if had == null { ts.going[key] = into }
-  for m in into { puts(w, m, to, node) }
+  for m in goingTo(ts, v.ty, to) { puts(w, m, to, node) }
   const view = (x: Value) => if same(ts, ownOf(ts, x.ty), to) { x.op } else { step(w, to, BOX_VIEW, x.op, to) }
   if !isBox(ts, v.ty) { return plain(to, view(v)) }
   if isSameIn(ts, v.ty, to) {
     return plain(to, step(w, to, BOX_VIEW, v.op, to))
   }
   return plain(to, eachWay(w, v, to, view))
+}
+
+// The members of `from` that slots of record type `to` hold as something else than they are read as.
+function goingTo(ts: Types, from: i32, to: i32): i32[] {
+  const key = pairKey(from, to)
+  const had = keptAt(ts, ts.going, key)
+  if had != null { return had }
+  const around = begin(ts)
+  const into = membersOf(ts, from).filter(
+    (m) => !readAt(ts, m).every((k) => same(ts, heldAt(ts, k), to)),
+  )
+  return keep(ts, ts.going, key, into, around)
 }
 
 // Whether a value of type `from`, of several types, is the same reference as a `to`: each member is a record,
@@ -521,6 +563,14 @@ export function asTyped(v: Value): boolean {
   v.ty = v.typed
   v.typed = -1
   return true
+}
+
+// `Value.typed` of a choice between `arms` that has type `ty`: the join of what each arm is typed as, where one
+// of them says so.
+export function typedAmong(ts: Types, arms: Value[], ty: i32): i32 {
+  if !arms.some((x) => x.typed >= 0) || isGone(ty) { return -1 }
+  const t = join(ts, arms.map((x) => if x.typed >= 0 { x.typed } else { x.ty }))
+  return if isGone(t) || t == NEVER || same(ts, t, ty) { -1 } else { t }
 }
 
 // `v` once `asTyped` gave it that type: what a function is handed of a variable around it.
@@ -626,11 +676,10 @@ function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
 // The fields that a value of type `t` is known to have whichever member it is, as a record type, where its own
 // lacks one of them; else `NEVER`.
 function viewOf(ts: Types, t: i32): i32 {
-  const had = ts.views[t]
+  const had = keptAt(ts, ts.views, t)
   if had != null { return had }
-  const to = freshView(ts, t)
-  ts.views[t] = to
-  return to
+  const around = begin(ts)
+  return keep(ts, ts.views, t, freshView(ts, t), around)
 }
 
 function freshView(ts: Types, t: i32): i32 {
@@ -915,15 +964,18 @@ function put(w: Walk, o: Opnd, x: Way, to: i32): Opnd {
 // holds a member by its own type may write what that one can't have, or a member that has every field of it
 // does not go where it is asked for (N1.2).
 export function seenAsKnown(w: Walk, v: Value, node: i32): Value {
-  const ts = w.ts
-  const had = ts.asShown[v.ty]
-  const right = if had == null { isShown(ts, v.ty) } else { had }
-  ts.asShown[v.ty] = right
-  return if right { viewed(w, v, node) } else { v }
+  return if isShown(w.ts, v.ty) { viewed(w, v, node) } else { v }
 }
 
 // Whether a value of type `t` is read as what its tests showed.
 function isShown(ts: Types, t: i32): boolean {
+  const had = keptAt(ts, ts.asShown, t)
+  if had != null { return had }
+  const around = begin(ts)
+  return keep(ts, ts.asShown, t, shownFresh(ts, t), around)
+}
+
+function shownFresh(ts: Types, t: i32): boolean {
   const to = viewOf(ts, t)
   const ms = membersOf(ts, t)
   if to == NEVER {
@@ -1067,7 +1119,13 @@ export function literalInto(
     return choice(w, to, t.at, () => way(0), () => way(1))
   }
   const read = readFor(w.ts, v, to)
-  if read != null { return literalInto(w, read, to, node) }
+  if read != null {
+    const o = literalInto(w, read, to, node)
+    if o != null || t == null || !(read.tree?.float ?? false) { return o }
+    // More than an `i64` holds, where no float takes it.
+    fault(w, node, { q: "no member", on: to, name: spelled(t) })
+    return ovOf(-1)
+  }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
   const d = deliver(w.ts, own, to, true)

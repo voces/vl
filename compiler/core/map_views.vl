@@ -18,6 +18,7 @@ import {
 import { copied } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
 import { RLayouts } from "../rep_node"
+import { exactly } from "./casts"
 import { UNREACHED, closeBody, imm, let_, openBody, param, stmt } from "./code"
 import { kindOf, ownOf } from "./fits"
 import { split } from "./joins"
@@ -31,7 +32,7 @@ import { Layouts, repAt, storageOf } from "./storage"
 import { NEVER, Types, intText } from "./table"
 import { listOf } from "./types"
 import { narrowedTo } from "./unions"
-import { Run, Value, Walk, lasting, newWalk, plain } from "./values"
+import { Run, Value, Walk, isNum, lasting, newWalk, plain } from "./values"
 
 // One read: the function that does it, the types of what it takes, the map first, and of what it gives.
 export type View = { key: string, takes: i32[], gives: i32 }
@@ -135,7 +136,10 @@ function readFrom(w: Walk, m: Value, r: Rhs, os: Opnd[], v: View): Opnd | null {
   if r.hoOp != MAP_OP_FIND { return partsIn(w, m, r.hoOp, v.gives) }
   const at = ownSlot(w, m.ty, 0)
   const key = plain(v.takes[1], os[1])
-  if split(w.ts, key.ty, at).yes == NEVER { return imm(v.gives, 0) }
+  if overlap(w.ts, key.ty, at).how != "numbers"
+    && split(w.ts, key.ty, at).yes == NEVER {
+    return imm(v.gives, 0)
+  }
   const k = keyFor(w, key, at, v.gives)
   if k == null { return null }
   return let_(
@@ -167,7 +171,16 @@ function partsIn(w: Walk, m: Value, op: i32, ty: i32): Opnd {
 function keyFor(w: Walk, k: Value, at: i32, none: i32): Opnd | null {
   const ts = w.ts
   if shapeOf(ts, k.ty) == shapeOf(ts, at) { return k.op }
-  if overlap(ts, k.ty, at).how == "numbers" { return null }
+  if overlap(ts, k.ty, at).how == "numbers" {
+    const from = shapeOf(ts, k.ty)
+    const to = shapeOf(ts, at)
+    if !isNum(from) || !isNum(to) { return null }
+    const e = exactly(w, k.op, from, to)
+    const past = openBody(w.b)
+    give(w, imm(none, 0))
+    stmt(w.b, sIf(e.fits, [], closeBody(w.b, past), -1, true))
+    return e.held()
+  }
   const yes = split(ts, k.ty, at).yes
   const has = w.run.isOne(w, k.op, k.ty, at)
   const outer = openBody(w.b)

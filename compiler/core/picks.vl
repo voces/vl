@@ -2,11 +2,14 @@
 // what `is` asks (`tests.vl:testOf`), and its suffix says what a value that is something else does (E8.2).
 
 import { every } from "std:array"
-import { AsExpr, Ident } from "../ast"
+import { ArrayLit, AsExpr, Ident, ObjLit, StrLit } from "../ast"
 import { Opnd, sIf } from "../ir"
 import { srcmapPlaceOfTok } from "../srcmap"
 import { TRAP_FLUSH } from "../trap_flush"
 import { TRAP_END, closeBody, imm, openBody, stmt, uses } from "./code"
+import { codeText } from "./around"
+import { arrive } from "./deliver"
+import { kindOf } from "./fits"
 import { split } from "./joins"
 import { nullValue, orNull } from "./nulls"
 import { tokOf } from "./record"
@@ -55,12 +58,15 @@ export function picked(w: Walk, v: Value, n: AsExpr, x: i32, node: i32): Value {
   const t = v.ty
   const s = split(ts, t, x)
   const said = declaredAt(w, n.asObj) == UNSAID
-  const varied = isVaried(w) && said
+  const at = nodeAt(bare(n.asObj))
+  // Types that vary from call to call have no part in these.
+  const isFixed = at is StrLit || at is ArrayLit && at.arrElems.length == 0
+  const varied = isVaried(w) && said && !isFixed
   if !varied && s.yes == NEVER || !isLiteralOf(ts, s.yes, x) {
     return wrong(
       w,
       node,
-      if isSeveral(w, t) { "`as " + n.asTy + "` names a type that is not a member of " + showType(ts, t) } else { "`as` supports numeric conversions only" },
+      if isSeveral(w, t) { "`as " + n.asTy + "` names a type that is not a member of " + showType(ts, t) } else { numbersOnly(w, n, v.ty) + eachNote(w, t, n, x) },
     )
   }
   if s.no == NEVER && !varied && !isSeveral(w, t) {
@@ -123,10 +129,50 @@ function wrong(w: Walk, node: i32, text: string): Value {
   return noValue()
 }
 
-// The words for cast `n` of a value of type `t` that is an `x` already (E8.7).
+// How a list of one number type becomes one of another, which no cast does (E8.6a), or "". A list written out
+// takes its type from its place instead (`literalNote`).
+function eachNote(w: Walk, t: i32, n: AsExpr, x: i32): string {
+  const from = kindOf(w.ts, t)
+  const to = kindOf(w.ts, x)
+  const name = codeText(n.asObj)
+  if from.form != "list" || to.form != "list" || name == "" { return "" }
+  if nodeAt(bare(n.asObj)) is ArrayLit { return "" }
+  if !isNum(from.kids[0]) || !isNum(to.kids[0]) { return "" }
+  return "; convert each element: `"
+    + name
+    + ".map((n) => n "
+    + spelling(n)
+    + " "
+    + showType(w.ts, to.kids[0])
+    + ")`"
+}
+
+// The words for cast `n` of a value of type `t` that is an `x` already (E8.7), or of a list that a write of
+// another element could reach under that type (E8.6a).
 function doesNothing(w: Walk, t: i32, n: AsExpr, x: i32): string {
+  const name = codeText(n.asObj)
+  if name != ""
+    && kindOf(w.ts, x).form == "list"
+    && arrive(w.ts, t, x).how == "refused" {
+    return "`"
+      + name
+      + "` is a "
+      + showType(w.ts, t)
+      + ", and as a "
+      + showType(w.ts, x)
+      + " it could be given other elements: copy it with `[..."
+      + name
+      + "]`"
+  }
   const at = nodeAt(bare(n.asObj))
   const what = if at is Ident { "`" + at.identName + "`" } else { "this value" }
+  if at is ArrayLit && at.arrElems.length == 0 {
+    return "an empty list takes its type from where it is delivered, so the `"
+      + spelling(n)
+      + "` cast does nothing — write `[]`, and give the place the type `"
+      + showType(w.ts, x)
+      + "` if it has none"
+  }
   const same = shapeOf(w.ts, t) == shapeOf(w.ts, x)
   const to = showType(w.ts, x)
   return what
@@ -169,4 +215,33 @@ function stops(w: Walk, n: AsExpr, why: string, node: i32) {
   const text: Opnd = { osAt: -1, osRep: STR, osText: stopsAt(w, n, node) + why }
   stmt(w.b, { efRhs: { pnV: text, pnKind: 2, pnFlush: TRAP_END } })
   stmt(w.b, { tpWhy: 0 })
+}
+
+// That cast `n` of a value of type `from` is between no numbers, and what to write instead.
+export function numbersOnly(w: Walk, n: AsExpr, from: i32): string {
+  return "`as` supports numeric conversions only"
+    + literalNote(n)
+    + readNote(w, from, n.asTy)
+}
+
+// That a list or a record written out needs no cast.
+function literalNote(n: AsExpr): string {
+  const of = nodeAt(bare(n.asObj))
+  return if of is ArrayLit || of is ObjLit { "; a literal takes its type from where it is delivered: deliver it where `"
+    + n.asTy
+    + "` is wanted and drop the cast" } else { "" }
+}
+
+// How a number is read from a string, which no cast does.
+function readNote(w: Walk, from: i32, to: string): string {
+  const k = ["i32", "i64", "f64"].indexOf(to)
+  if k < 0 || literalBase(w.ts, shapeOf(w.ts, from)) != STR { return "" }
+  const f = ["parseI32", "parseI64", "parseF64"][k]
+  return "; to read a number from a string, call `"
+    + f
+    + "` (`import { "
+    + f
+    + " } from \"std:fmt\"`), which answers `"
+    + to
+    + " | null`"
 }

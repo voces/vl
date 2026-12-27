@@ -79,10 +79,17 @@ function brand(ts: Types, t: i32) {
   if !ts.brands.has(s) { ts.brands[s] = t }
 }
 
-// The members of `t`: a union's own, else `t` alone. They are shapes.
+// The members of `t`: a union's own, else `t` alone. They are shapes. The list is kept, so no caller may
+// change it.
 export function shapeMembers(ts: Types, t: i32): i32[] {
   const s = structure(ts, t)
-  return if sortOf(ts, s) == "union" { typeAt(ts, s).kids } else { [shapeOf(ts, t)] }
+  if sortOf(ts, s) == "union" { return typeAt(ts, s).kids }
+  const own = shapeOf(ts, t)
+  const had = ts.alone[own]
+  if had != null { return had }
+  const out = [own]
+  ts.alone[own] = out
+  return out
 }
 
 // ── building shapes ─────────────────────────────────────────────────────────
@@ -189,42 +196,61 @@ function inOrder(ts: Types, ms: i32[]): boolean {
 
 // `flat` without repeats and without members another member contains.
 function absorbed(ts: Types, flat: i32[]): i32[] {
-  const has: Map<i32, boolean> = Map()
-  // What a slot written at one of these types gives back is a member too.
-  const slots: Map<i32, boolean> = Map()
   const all: i32[] = []
+  ts.stamp += 1
   let bools = 0
   for m in flat {
-    if m == NOTHING || m == NEVER || has.has(m) { continue }
-    has[m] = true
+    if m == NOTHING || m == NEVER || isMember(ts, m) { continue }
     all.push(m)
+    ts.marks[m] = ts.stamp
     const n = typeAt(ts, m)
-    if n.form == "held" { slots[n.kids[0]] = true }
+    // What a slot written at a type gives back is a member too.
+    if n.form == "held" { ts.slotMarks[n.kids[0]] = ts.stamp }
     if n.form == "boolLit" { bools = bools + 1 }
   }
-  const ms = all.filter((m) => !contained(ts, has, slots, m))
-  if bools < 2 || has.has(BOOL) { return ms }
+  const ms = all.filter((m) => !contained(ts, m))
+  if bools < 2 || isMember(ts, BOOL) { return ms }
   const rest = ms.filter((m) => sortOf(ts, m) != "boolLit")
   rest.push(BOOL)
   return rest
 }
 
-// Whether every value of member `m` is one of another member, told by the members alone: `has` holds
-// them, and `slots` what the slots among them are written at. What a place or a test says of a value
-// is no part of the value, so a `seen` member stands beside its own type.
-function contained(
-  ts: Types,
-  has: Map<i32, boolean>,
-  slots: Map<i32, boolean>,
-  m: i32,
-): boolean {
+// Whether `m` is one of the members that `absorbed` looks at.
+function isMember(ts: Types, m: i32): boolean { return ts.marks[m] == ts.stamp }
+
+// Whether every value of member `m` is one of another member that `absorbed` looks at, told by the members
+// alone. What a place or a test says of a value is no part of the value, so a `seen` member stands beside
+// its own type.
+function contained(ts: Types, m: i32): boolean {
   const n = typeAt(ts, m)
   return match n.form {
-    "strLit" | "intLit" | "boolLit" => has.has(literalBase(ts, m))
+    "strLit" | "intLit" | "boolLit" => isMember(ts, literalBase(ts, m))
     "seen" => false
-    "proved" => has.has(n.kids[0])
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => slots.has(m)
+    "proved" => isMember(ts, n.kids[0])
+    "prim" | "numeral" | "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" | "held" => ts.slotMarks[m] == ts.stamp
   }
+}
+
+// The literal of string `text`, on one line.
+function quoted(text: string): string {
+  let out = "\""
+  let from = 0
+  for k in 0 until text.length {
+    const c = text[k]
+    if c >= 32 && c != '"' && c != '\\' { continue }
+    const hex = "0123456789abcdef"
+    const code = match c {
+      9 => "\\t"
+      10 => "\\n"
+      13 => "\\r"
+      34 => "\\\""
+      92 => "\\\\"
+      _ => "\\x" + hex.slice(c / 16, c / 16 + 1) + hex.slice(c % 16, c % 16 + 1)
+    }
+    out += text.slice(from, k) + code
+    from = k + 1
+  }
+  return out + text.slice(from, text.length) + "\""
 }
 
 // The type a literal type is a value of; another type itself.
@@ -853,10 +879,13 @@ export function membersOf(ts: Types, t: i32): i32[] {
 }
 
 // The members of `t` as its declaration writes them, each once, also those that `membersOf` leaves
-// out because another member takes all their values.
+// out because another member takes all their values. The list is kept, so no caller may change it.
 export function writtenMembers(ts: Types, t: i32): i32[] {
+  const had = ts.spelled[t]
+  if had != null { return had }
   const out: i32[] = []
   addWritten(ts, t, [], out)
+  ts.spelled[t] = out
   return out
 }
 
@@ -877,12 +906,16 @@ function addWritten(ts: Types, t: i32, open: i32[], out: i32[]) {
 
 // Each of `shapes` by the first of `named` that is that type, where there is one.
 function asNamed(ts: Types, shapes: i32[], named: i32[]): i32[] {
-  const first: Map<i32, i32> = Map()
+  ts.stamp += 1
+  const now = ts.stamp
   for m in named {
     const s = ts.shapes[m]
-    if !first.has(s) { first[s] = m }
+    if s >= 0 && ts.marks[s] != now {
+      ts.marks[s] = now
+      ts.firsts[s] = m
+    }
   }
-  return shapes.map((s) => first[s] ?? s)
+  return shapes.map((s) => if ts.marks[s] == now { ts.firsts[s] } else { s })
 }
 
 function namedMembers(ts: Types, t: i32, out: i32[]) {
@@ -957,7 +990,7 @@ function showIn(ts: Types, t: i32, open: i32[]): string {
   return match n.form {
     "prim" => n.name
     "numeral" | "intLit" | "boolLit" => n.name
-    "strLit" => "\"" + n.name + "\""
+    "strLit" => quoted(n.name)
     "list" => ro(atom(n.kids[0]) + "[]")
     "map" => ro("Map<" + args() + ">")
     "set" => ro("Set<" + show(n.kids[0]) + ">")
@@ -1125,7 +1158,19 @@ function tellOne(ts: Types, s: i32): i32 {
     "seen" | "proved" => tellOne(ts, structure(ts, n.kids[0]))
     "func" => node(ts, "known", "is " + typeKey(ts, s), [], [], [])
     "known" => if isErasure(n.name) { s } else { functionObject(ts) }
-    "prim" | "numeral" | "list" | "map" | "set" | "record" | "held" | "union" | "alias" | "knot" => s
+    "prim" | "numeral" | "list" | "map" | "set" | "record" | "held" | "alias" | "knot" => s
+    "union" => {
+      // Beside functions of the program, those of one written type need no arm: the number in the object says which it is.
+      const written = n.kids.filter((k) => sortOf(ts, k) == "func")
+      const isKnownThere = n.kids.some(
+        (k) => sortOf(ts, k) == "known" && !isErasure(typeAt(ts, k).name),
+      )
+      if written.length == 1 && isKnownThere {
+        node(ts, "union", "", [], [], n.kids.filter((k) => k != written[0]))
+      } else {
+        s
+      }
+    }
   }
 }
 
@@ -1321,7 +1366,8 @@ export function armNumber(ts: Types, t: i32, m: i32): i32 {
 // Whether `m` is stored as a member of `t` is, function types included.
 export function isStoredIn(ts: Types, t: i32, m: i32): boolean {
   const own = toldLayout(ts, m)
-  return groupOf(ts, t, own).includes(plain(ts, own))
+  const all = groupOf(ts, t, own)
+  return all.includes(plain(ts, own)) || all.includes(storedAs(ts, own))
 }
 
 function toldLayout(ts: Types, m: i32): i32 {

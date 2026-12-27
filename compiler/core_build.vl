@@ -1,8 +1,9 @@
 // Compiles a program by the new core in place of the pipeline that `driver.vl` runs
 // (docs/architecture/core/README.md). Only the tooling compiler holds it.
 
+import { trapState } from "./trap_site"
 import { setTodaysCore } from "./today_build"
-import { P, i32ToStr, tokStreamLen } from "./ast"
+import { P, dgDropped, i32ToStr, tokStreamLen } from "./ast"
 import { textDigest } from "./core/identity"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
@@ -29,12 +30,13 @@ import {
   reportSite,
   reportWrong,
   setCore,
+  stmtAnchorTokIx,
   vcSource,
 } from "./driver"
 import { Walked } from "./core/module"
 import { Run } from "./core/values"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
-import { W, fc, gEmitNames, gEmitSrcMap } from "./gen_state"
+import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
 import { hostDemandWords, importsNothing } from "./host_demand"
 import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import {
@@ -204,6 +206,53 @@ function srcSection(entries: CodeEntry[]) {
   emitSrcNodes(from, to, nodes)
 }
 
+// The code entries of the last file, for a report that the engine refuses it.
+let built: CodeEntry[] = []
+
+// The entry of the last file that holds byte `off`, or -1.
+function entryAt(off: i32): i32 {
+  refused = off
+  for e, i in built {
+    if off >= e.from && off < e.to { return i }
+  }
+  return -1
+}
+
+// The byte that a report last asked about.
+let refused = -1
+
+// The kind of entry `i`, as `emitFnSpanKindOf` numbers them: a function of the source, a statement of a module, what
+// starts one, or a function of the compiler's own.
+function kindOf(i: i32): i32 {
+  if i < 0 || i >= built.length { return -1 }
+  const e = built[i]
+  if e.node >= 0 { return 0 }
+  if e.name == "__start__" { return if e.rows.length > 0 { 1 } else { 4 } }
+  return if e.name != "" { 3 } else { -1 }
+}
+
+// The token that places entry `i`: its declaration's, or for what starts a module that of the statement at the
+// byte asked about, or of the last one before it.
+function tokOf(i: i32): i32 {
+  if i < 0 || i >= built.length { return -1 }
+  const e = built[i]
+  let node = e.node
+  let from = -1
+  for r in e.rows {
+    if e.node < 0 && r.from > from && (r.from <= refused || node < 0) {
+      node = r.node
+      from = r.from
+    }
+  }
+  if node < 0 { return -1 }
+  readBodies(node)
+  return stmtAnchorTokIx(node)
+}
+
+function nameOf(i: i32): string {
+  return if i < 0 || i >= built.length { "" } else { built[i].name }
+}
+
 // The host's side of the last file.
 let boundary: Boundary | null = null
 
@@ -267,13 +316,18 @@ function lintKeep(key: string, sites: string, rows: LintRow[]) {
 function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   facts = Map()
   boundary = null
+  built = []
   asked = null
   last = null
   const modules = parsedModules(asks)
-  if if asks { vcParseBlocked() } else { P.diags.length > 0 } {
+  // What a dropped part declares or returns would be missed, which is no mistake.
+  if vcParseBlocked() || dgDropped() {
     digests.clear()
     return 1
   }
+  // A program with a mistake that the parser stepped over is checked, and leaves no file and no records.
+  const isWhole = P.diags.length == 0
+  const kept = if isWhole { had } else { null }
   const sources = modules.map(
     (m) => ({
       key: m.key,
@@ -303,9 +357,9 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   packParsed()
   const r = compileCore(
     sources,
-    had,
-    had != null,
-    emit,
+    kept,
+    kept != null,
+    emit && isWhole,
     optimized,
     asks,
     { node: readBodies, tok: readBodiesOfTok, all: readBodiesOfAll },
@@ -313,9 +367,9 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   )
   last = r.run
   if asks { asked = { run: r.run, walked: r.walked, src: vcSource() } }
-  if had != null {
-    offer(had.modules, r.saved.modules, WALK, only)
-    offer(had.units, r.saved.units, CODE, only)
+  if kept != null {
+    offer(kept.modules, r.saved.modules, WALK, only)
+    offer(kept.units, r.saved.units, CODE, only)
     if !asks {
       for key, m in r.run.modules {
         if key != ONLY { facts[key] = m.facts }
@@ -340,7 +394,7 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
   }
   for f in r.findings {
     if f.code != "redundant-type" { reportFound(f.text, f.node, f.code) }
-    else if r.wrong.length == 0 { reportRedundant(f.node, f.text) }
+    else if r.wrong.length == 0 && isWhole { reportRedundant(f.node, f.text) }
   }
   for f in r.sites { reportSite(f.node, f.code) }
   if P.diags.length > 0 { return 1 }
@@ -355,6 +409,7 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
     return 2
   }
   ropePush(W, r.bytes)
+  built = r.entries
   const side = r.side
   if side != null { boundary = boundaryOf(r.run.ts, side) }
   if gEmitNames != 0 {
@@ -381,11 +436,11 @@ function setNewCore() {
       outline,
       stdExports,
       after: {
-        place: () => fc.fnIx,
-        body: (_off) => -1,
-        bodyKind: (_i) => -1,
-        bodyTok: (_i) => -1,
-        bodyName: (_i) => "",
+        place: () => trapState.at,
+        body: entryAt,
+        bodyKind: kindOf,
+        bodyTok: tokOf,
+        bodyName: nameOf,
         typeLabel: (_idx) => "",
         effects: (_line, _col) => "",
         effectsText: (_touched) => "",
@@ -398,11 +453,13 @@ function setNewCore() {
 // Whether the new core answers where the host names no core.
 let isNew = false
 
-// Takes the core that the host names, 1 for the new one and 0 for today's, and answers whether the new one
-// compiles. Any other number asks alone.
-export function setCoreNew(core: i32): i32 {
-  if core == 0 || core == 1 { isNew = core == 1 }
+// Whether the new core compiles.
+export function coreIsNew(): i32 { return if isNew { 1 } else { 0 } }
+
+// Takes the core that the host names: today's for 0, the new one for any other number.
+export function setCoreNew(on: i32): i32 {
+  isNew = on != 0
   if isNew { setNewCore() } else { setTodaysCore() }
-  return if isNew { 1 } else { 0 }
+  return 0
 }
-setCoreNew(-1)
+setCoreNew(coreIsNew())

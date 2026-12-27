@@ -24,6 +24,7 @@ import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { createWasmChecker, loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { stageGraph } from "./support/stdGraph.ts";
+import { instanceOf } from "./support/seed.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -85,10 +86,7 @@ test("module-cache: a sibling edit pushes that sibling too", { skip: ignore }, a
 });
 
 test("module-cache: the seed holds one slot per key however many edits arrive", { skip: ignore }, () => {
-  const exp = new WebAssembly.Instance(
-    new WebAssembly.Module(new Uint8Array(readFileSync(SEED))),
-    {},
-  ).exports as unknown as Exports;
+  const exp = instanceOf(new WebAssembly.Module(new Uint8Array(readFileSync(SEED))));
   if (typeof exp.modCacheStat !== "function") {
     throw new Error("this seed predates `modCacheStat` — rebuild it (refresh-compiler.sh)");
   }
@@ -119,7 +117,7 @@ test("module-cache: an instance that throws is given up for a new one", { skip: 
   const module = new WebAssembly.Module(readFileSync(SEED));
   const made: Exports[] = [];
   const fresh = (): Exports => {
-    const exports = { ...new WebAssembly.Instance(module, {}).exports } as unknown as Exports;
+    const exports = { ...instanceOf(module) };
     made.push(exports);
     return exports;
   };
