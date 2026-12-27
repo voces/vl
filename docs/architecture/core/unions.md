@@ -98,9 +98,10 @@ asked for there (`nulls.vl:onlyField`).
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
-value says a nominal type, so the program looks at the types without them (`shapes.vl:nameless`). Where that would
-pass a part that the types rule out, as in a test of `{ a: I | null }` for `{ a: J | null }`, the test is refused
-(`tests.vl:tellsNames`).
+value says a nominal type, so the program looks at the types without them (`shapes.vl:nameless`). The same walk also
+says where such a look takes a value that the types rule out (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type
+of value that the program gives a layout, also of a record with fields that its place doesn't name, and a test that
+could meet one is refused (`looks.vl:mistakes`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
@@ -180,13 +181,15 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- A test is refused where only a nominal type inside a record, a list or a map decides it.
+- A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the
+  program makes, also where one member of what is asked takes it and another looks alike, and for a field with a nominal
+  type that a part's place does not name.
 - `let s = "a"` is a `string`, and so is a `let` with no first value whose stores are literals, so neither goes to a
   place of those literals. Nor does a record or a list with a call's literal in it.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
 - Null goes to no nominal type whose own type has it, as `new (string | null)`.
-- A nominal type over several types, as `new (i32 | string)`, is told apart by no test.
+- A nominal type over several types, as `new (i32 | string)`, is told apart by no test for one of those types.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and
   refused where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in

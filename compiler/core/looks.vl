@@ -3,16 +3,21 @@
 // an element is. All of that depends on the whole program's storage, so the walk names the two types of
 // a test and `unit.vl` asks here.
 
-import { every, find, includes, indexOf, some } from "std:array"
+import { every, find, includes, indexOf, reduce, some } from "std:array"
 import {
+  BY_NAME,
   FITS,
+  MAY_FIT,
   NEVER_FITS,
   NO,
   holdsFunc,
+  holdsName,
   isKnown,
   isRecord,
   kindOf,
   literalAt,
+  most,
+  namesTest,
   ownOf,
   stands,
   storageBase,
@@ -134,7 +139,7 @@ function answer(ts: Types, all: i32[], m: i32, xs: i32[]): i32 {
   let best = NEVER_FITS
   for x in xs {
     const lit = literalAt(ts, all, m, x)
-    const r = if lit == -1 { tests(ts, m, x) } else if lit < 0 { NEVER_FITS } else { 1 }
+    const r = if lit == -1 { tests(ts, m, x) } else if lit < 0 { NEVER_FITS } else { MAY_FIT }
     if r > best { best = r }
   }
   return best
@@ -247,8 +252,39 @@ function holdsNearly(ts: Types, ls: Layouts, m: i32, xs: i32[]): boolean {
   })
 }
 
-// `lookOf` for a value of layout `l`, which is told by what is in it. No layout says a nominal type, and a test that
-// one decides is answered before or refused (`tests.vl:tellsNames`).
+// Whether a look at a value of layout `own` for one of `xs` takes one for another that the program has: no layout says
+// a nominal type (T10.2). The value is of one of the types `all`, or of one with more fields.
+function mistakes(
+  ts: Types,
+  ls: Layouts,
+  own: i32,
+  all: i32[],
+  xs: i32[],
+): boolean {
+  if !xs.some((x) => holdsName(ts, rootOf(ts, x))) { return false }
+  const places = all.map((m) => rootOf(ts, slotType(ts, ownOf(ts, m))))
+  const met: Set<i32> = Set()
+  const isWrong = (t: i32) => {
+    const o = rootOf(ts, slotType(ts, ownOf(ts, t)))
+    if met.has(o) { return false }
+    met.add(o)
+    return layoutsIn(ts, o).includes(own)
+      && xs
+      .map((x) => namesTest(ts, o, rootOf(ts, x)))
+      .reduce(most, NEVER_FITS)
+      == BY_NAME
+      && places.some((p) => stands(ts, o, p, "value") != NO)
+  }
+  if all.some(isWrong) { return true }
+  for slot in ls.values {
+    if isWrong(slot) || (ls.values[slot] ?? []).some((p) => isWrong(p.own)) {
+      return true
+    }
+  }
+  return false
+}
+
+// `lookOf` for a value of layout `l`, which is told by what is in it.
 function layoutLook(
   ts: Types,
   ls: Layouts,
@@ -260,6 +296,13 @@ function layoutLook(
   let own = repType(ls, l)
   const stored = typeAt(ts, structure(ts, own)).names
   let tested = xs
+  if typeAt(ts, structure(ts, own)).form != "prim"
+    && mistakes(ts, ls, own, all, xs) {
+    return {
+      how: "unbuilt",
+      what: "a test that only a `new` type inside the value decides",
+    }
+  }
   // A type without its functions asks for the fields alone: the whole value's functions have answered.
   if holdsFunc(ts, own) && xs.some((x) => !same(ts, blind(ts, x), x)) {
     const say = functionsSay(ts, ls, own, all, xs, numbered)
@@ -553,6 +596,37 @@ export function asksIn(l: Look): Ask[] {
     addAll(l.asks, out)
   }
   return out
+}
+
+// What `l`, or a test that it asks of a part, has no code for yet, or "". `looks` has the answers of those tests, and
+// `met` has those asked about already.
+export function unbuiltIn(
+  ts: Types,
+  looks: Map<string, Look>,
+  l: Look,
+  met: Set<string>,
+): string {
+  if l.how == "unbuilt" { return l.what }
+  const thens: Look[] = []
+  if l.how == "arms" {
+    for w in l.arms { thens.push(w.then) }
+  }
+  if l.how == "layouts" {
+    for w in l.ways { thens.push(w.then) }
+  }
+  if l.how == "maybe" { thens.push(l.then) }
+  for a in asksIn(l) {
+    const key = askKey(ts, a)
+    const then = looks[key]
+    if then == null || met.has(key) { continue }
+    met.add(key)
+    thens.push(then)
+  }
+  for then in thens {
+    const what = unbuiltIn(ts, looks, then, met)
+    if what != "" { return what }
+  }
+  return ""
 }
 
 // The functions that `l` tells a value to be by their numbers.
