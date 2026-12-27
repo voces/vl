@@ -179,9 +179,11 @@ end that is reached. A function that has no such result itself is refused where 
 **A lambda in an argument whose parameter's type has a type parameter of the call** reads the parts of its place that are
 known. `functions.vl:besideHoles` follows the type down the argument, through new records, lists, blocks and choices, and
 notes the place of each lambda that it meets (`Walk.sits`). Everything else in the argument is walked with no type asked
-of it, since the call binds the type parameter from what that is.
-A lambda gives what its place says, also where each path through its body ends without a value, so one that reaches its
-end is refused there.
+of it, since the call binds the type parameter from what that is. The noted place goes before the type that a round gave
+the literal around the lambda, so the lambda is the same function in each round. A lambda at `T | F` has no noted place,
+since it may be the `T`.
+Where a place says all of a lambda's result, the lambda gives that, also where each path through its body ends without a
+value, so one that reaches its end is refused there.
 
 **A union of function types.** Members that only their function types tell apart have the one
 storage, so each has a numbered arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a
@@ -295,6 +297,10 @@ Each of these is refused by name.
   reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
   body gives what a call that never comes back gives, `const h = () => panic("x")`.
+- A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, as `() => T`.
+- A lambda in a record or list of a rest argument, `f(1, { g: (x) => "a" })` for `...o: { g: (x: T) => "a" }[]`, where its
+  place says more of the result than its body does. A bare lambda there is accepted.
+- A lambda that another lambda in such an argument gives, `() => (x) => "a"`: it takes none of the known parts.
 - Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
   `const h: () => T = () => { if c { return x } }`. Its place gives the result that `T` stands for in that call.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
