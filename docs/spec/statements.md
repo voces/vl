@@ -1110,8 +1110,8 @@ function f(x: f64): i32 {
 // diverges: see Status
 function f(b: boolean): i32 {
   return match b {
-    true => 1,
-    false => 0,
+    true => 1
+    false => 0
   }
 }
 print(f(true)) // prints 1

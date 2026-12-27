@@ -19,16 +19,16 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,322 | |
-| another error than expected, or other words | 609 and 497 | new expected results with the switch; read them for a worse message |
-| refused or not built | 268 and 60 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
-| accepted, where today's refuses | 184 | known.txt has the reason of each; the one "to repair" is open |
+| right | 13,337 | |
+| another error than expected, or other words | 609 and 498 | new expected results with the switch; read them for a worse message |
+| refused or not built | 264 and 47 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
+| accepted, where today's refuses | 185 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 84 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message. Counting the "not built" rows by message
-shows what to build next: 9 of the 60 are "a result that holds itself", 4 "a variable that holds one of several
-functions", 3 "a name that several functions of a module share".
+shows what to build next: of the 47, 4 are "a variable that holds one of several
+functions" and 3 "a name that several functions of a module share".
 
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
@@ -50,10 +50,8 @@ Any other case that expects a mistake and that the new core runs is right by the
   `closures/generic-list-slice-copy-own-instances.vl`, `closures/generic-list-sliced-called-at-two-types.vl`
 - a type parameter: one that is `never` in a function's result (`generics/optional-call-never-result-per-instance.vl`),
   one that only the result names, inside a record (`generics/return-only-type-param-bound-by-destination-runs.vl`), a test
-  that no value passes (`generics/type-parameter-list-copy-into-concrete-param.vl`), a union of maps as the argument (T9.9,
-  `maps/map-twin-union-is-its-one-map.vl`), a list that is still empty
-  (`soundness/open-list-binding-to-generic-nested-list-param.vl`), and a lambda judged before the call decides
-  (`generics/lambda-to-generic-*-judged-at-another-call.vl`)
+  that no value passes (`generics/type-parameter-list-copy-into-concrete-param.vl`), and a union of maps as the argument (T9.9,
+  `maps/map-twin-union-is-its-one-map.vl`)
 - a new record that a place would make wider: one in a list whose length another function reads
   (`globals/start-instance-list-init-positions.vl`), one that a `let` gets later and the function returns
   (`unions/rowless-literal-at-variant-arm-in-each-position.vl`), one that a call gave and a lambda returns
@@ -93,10 +91,8 @@ the two cores share no words there. These differ in the answer:
 - accepts what a rule allows, so the comment changes: `functions.md` t11-5.4 (`readonly R` of a record, T4.9) and
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
-- refuses a valid program: `expressions.md` e11-3a.1, e13-2a.2; `functions.md` t11-2.5, t11-4.2;
-  `statements.md` s2-2.1, s2-3.5, s7-2.3; `types.md` t2-7.1
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
-- not looked into: `records.md` t4-9.1, `types.md` t3-2.3 and `modules.md` m6-2.1, refused by the parser and the import
+- not looked into: `records.md` t4-9.1 and `modules.md` m6-2.1, refused by the parser and the import
   check that both cores share
 - another output: the guide's `unions.md` prints `float` by T3.6, so the guide changes.
 
