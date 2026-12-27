@@ -31,8 +31,9 @@ import {
 import {
   funcAt,
   functionsIn,
+  givenOf,
   holdsFunc,
-  isAny,
+  isSlotAny,
   kindOf,
   knownAs,
   namesFunc,
@@ -60,6 +61,7 @@ import { givenBack } from "./bodies"
 import { functionOf } from "./tops"
 import {
   BY_NAME,
+  KEPT_ANY,
   Value,
   Walk,
   argumentsAt,
@@ -68,6 +70,7 @@ import {
   deliverTo,
   event,
   fault,
+  hidesGiven,
   inVariable,
   isGone,
   lambdaAt,
@@ -281,6 +284,10 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const via = funcAt(w.ts, from)
   const f = funcAt(w.ts, to)
   if f == null || via != null && same(w.ts, ownOf(w.ts, from), to) { return }
+  if !kept && hidesGiven(w, from, f) {
+    unbuilt(w, node, KEPT_ANY)
+    return
+  }
   if !goesOn(w, from, to) {
     if kept {
       unbuilt(
@@ -490,13 +497,30 @@ export function callThrough(
   }
   const own = structure(w.ts, ownOf(w.ts, f.ty))
   const params = n.kids.slice(0, last)
+  // A parameter that takes a value of any type takes one at the type that it has here.
+  const any = params.map((p) => isSlotAny(w.ts, p))
+  for v, i in vs {
+    if any[i] { asDeclared(w, v) }
+  }
+  const asked_ = params.mapIndexed((p, i) => if any[i] { -1 } else { p })
   if typeAt(w.ts, own).form == "known" {
-    const types = params.mapIndexed((p, i) => placed(w, vs[i], p))
-    const os = argumentsAt(w, nodes, params, types, vs, marks)
+    const types = params.mapIndexed(
+      (p, i) => if any[i] { slotType(w.ts, aloneAt(vs[i])) } else { placed(w, vs[i], p) },
+    )
+    const os = argumentsAt(w, nodes, asked_, types, vs, marks)
     if w.faults.length > wrong { return noValue() }
-    const given = os.mapIndexed((o, i) => inVariable(w, plain(types[i], o)))
-    const r = w.run.call(w, plain(own, f.op), nodes, given, node)
+    const taken = os.mapIndexed((o, i) => inVariable(w, plain(types[i], o)))
+    const r = w.run.call(w, plain(own, f.op), nodes, taken, node)
     if r.ty == NEVER { return r }
+    if isSlotAny(w.ts, result) {
+      // It gives back what it took, at the type that it has here.
+      const back = params.findIndex((p) => same(w.ts, p, result))
+      if back < 0 || r.ty == VOID || !same(w.ts, r.ty, types[back]) {
+        fault(w, node, { q: "expected", to: result, from: r.ty, name: "" })
+        return noValue()
+      }
+      return r
+    }
     if result == VOID { return nothing(w, VOID) }
     if r.ty == VOID || result == NEVER && !isGone(r.ty) {
       fault(w, node, { q: "expected", to: result, from: r.ty, name: "" })
@@ -507,24 +531,10 @@ export function callThrough(
     return plain(to, deliverTo(w, r, to, node))
   }
   const slots = slotsOf(w.ts, n)
-  // A parameter that takes a value of any type takes one at the type that it has here.
-  const any = params.mapIndexed(
-    (p, i) => isAny(w.ts, p) && !same(w.ts, p, vs[i].ty),
-  )
-  for v, i in vs {
-    if any[i] { asDeclared(w, v) }
-  }
   const types = any.mapIndexed(
     (is_, i) => if is_ { slotType(w.ts, aloneAt(vs[i])) } else { slots[i] },
   )
-  const os = argumentsAt(
-    w,
-    nodes,
-    params.mapIndexed((p, i) => if any[i] { -1 } else { p }),
-    types,
-    vs,
-    marks,
-  ).mapIndexed(
+  const os = argumentsAt(w, nodes, asked_, types, vs, marks).mapIndexed(
     (o, i) => if any[i] { wrapped(w, o, types[i], params[i]) } else { o },
   )
   if w.faults.length > wrong { return noValue() }
@@ -553,9 +563,9 @@ export function callThrough(
     end(w.b)
     return plain(NEVER, ovOf(-1))
   }
-  const back = if isAny(w.ts, result) { params.findIndex((p) => same(w.ts, p, result)) } else { -1 }
+  const back = if isSlotAny(w.ts, result) { params.findIndex((p) => same(w.ts, p, result)) } else { -1 }
   const v = plain(slots[last], let_(w.b, slots[last], r))
-  return if back < 0 || !any[back] { v } else { unwrapped(w, v.op, types[back], node) }
+  return if back < 0 { v } else { unwrapped(w, v.op, types[back], node) }
 }
 
 // The type that `v` has where no place says one.
@@ -572,9 +582,13 @@ const GIVEN = "given value"
 
 // `o`, of type `t`, for a parameter of type `any`.
 function wrapped(w: Walk, o: Opnd, t: i32, any: i32): Opnd {
-  const rec = madeOf(w, wrapOf(w, t), [o])
-  const out = local(w.b, any)
-  assign(w.b, out, let_(w.b, any, { dvV: rec, dvOp: "retag" }))
+  return retagged(w, madeOf(w, wrapOf(w, t), [o]), any)
+}
+
+// `o` as a value of type `to`, which is stored as it is.
+function retagged(w: Walk, o: Opnd, to: i32): Opnd {
+  const out = local(w.b, to)
+  assign(w.b, out, let_(w.b, to, { dvV: o, dvOp: "retag" }))
   return ovOf(out)
 }
 
@@ -589,7 +603,13 @@ export function standingBody(w: Walk, i: Instance) {
   const s = i.stands
   if s == null { return }
   const node = i.decl
-  const vs = i.params.map((p) => plain(p, ovOf(param(w.b, p))))
+  const os = i.params.map((p) => ovOf(param(w.b, p)))
+  // What a slot takes at any type, this call knows as what it gets.
+  const vs = i.params.mapIndexed((p, k) => {
+    if !isSlotAny(w.ts, p) { return plain(p, os[k]) }
+    const own = givenOf(w.ts, k)
+    return plain(own, retagged(w, os[k], own))
+  })
   const count = vs.length - 1
   const f = vs[count]
   const v = callThrough(
@@ -605,6 +625,8 @@ export function standingBody(w: Walk, i: Instance) {
     if w.live { stmt(w.b, { tpWhy: 0 }) }
   } else if i.result == VOID {
     stmt(w.b, { rtHas: false, rtV: imm(BOOL, 0) })
+  } else if isSlotAny(w.ts, i.result) && w.faults.length == 0 {
+    giveValue(w.b, retagged(w, v.op, i.result))
   } else {
     giveValue(w.b, intoSlot(w, v, i.result, node))
   }
