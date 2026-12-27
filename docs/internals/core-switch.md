@@ -57,9 +57,9 @@ and the lint of `compiler/` pass. This is what fails, by cause. Of the
 | What | How many | How |
 |---|---|---|
 | errors in other words, or at another place | the rest, about 2,000 | the "other words" and "another error" rows above |
-| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 1,049 and 355 | `both-cores` doesn't grade hints: read which of the two is right by cause before writing them |
+| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | HN and HO | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
 | `@error`: a valid program refused, or an error more | 247 | the "refused or not built" rows above |
-| `@warning`: one that only the new core gives, or in other words | 156 and 82 | read the first kind for false alarms |
+| `@warning`: one that only the new core gives, or in other words | WN and WW | take the new core's, by "Hints and warnings" |
 | the oracle's facts of the checker | 437 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
 | a different output | 65 | the "wrong" row above |
 | `@emit-error` cases that now compile | 18 | drop the directive |
@@ -75,16 +75,27 @@ Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts
 `tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, and `unsupported-lowering` in
 `diag_code`, whose hook the new core lacks.
 
+**Hints and warnings.** `scripts/both-cores.vl -- --findings` writes a row for each that differs in a program both cores
+accept, and `scripts/both-cores/findings.txt` has how many may, by code, with the reason. In short:
+
+- The new core tells more annotations redundant, since it asks what the body would be without them and not whether the
+  value alone has the type (D3.1b).
+- It leaves out the hint where the type gets another name or other members without the annotation, which is right. It also
+  leaves it out for a variable that functions share and for a lambda without a written result, which is a gap
+  ([core-findings](../architecture/core/findings.md)).
+- It tells a test or a `??` dead only where that holds for every type that a caller may choose (D3.1a), and follows more
+  writes, so either core has some that the other lacks.
+- An error has no code: `--json` gives none for an error (D4.4), and no quick fix reads `ufcs-not-method`,
+  `range-never-runs`, `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`, which today's
+  core has. The message says what they hold. Those that `--fix` repairs have theirs, `ufcs-not-imported` and
+  `empty-container-contradicted` among them.
+- `vl type` shows a function without written types by what its calls agree on, `(n: i32) => i32` and not `(n: A) => B`,
+  and no type for a parameter of what nothing calls.
+
 **Faults left in the new core**
 
-- Findings without their code or data, which quick fixes and `--json` readers use (`diag_code`, 14 tests): the
-  codes `ufcs-not-method`, `range-never-runs`, `narrowing-ended-by-call`, `self-fn-shadowed` and
-  `empty-container-contradicted`, the category of a receiver of another type, and `recv` in `ufcs-not-imported`.
 - `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
 - An integer `match` makes no jump table (`match_br_table`: 1 expected, 0 made).
-- `std/json.vl` gets three warnings that look wrong: "this branch can never run (`p.err` is always `null`)" at 1288,
-  and "nothing uses the result of `needsLiterals`" at 1452 and 1660, whose call is there for the error it gives.
-  `lint-self` stops on them.
 - `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
 - Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
   `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
@@ -92,7 +103,6 @@ Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
-- `vl type` writes types in other words, or lists other names (`vl_type`, 5 tests): not looked into.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - The scaling test doesn't end in the 12 minutes that its CI job has: not looked into. It is the first thing to do
   here, since a construct whose cost grows too fast would show there.

@@ -22,7 +22,9 @@ another needs. So each walk notes a yes or a no at the place (`values.vl:finds`,
 Where a caller chooses a type of the body, by a parameter with no type or a type parameter, the walk with
 nothing known of those (`UNKNOWN`) has to say yes too. It is made only for a function where all the
 calls agree on something, and is forgotten again. So `k ?? 1` is found for a `k: i32` in a generic
-function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`.
+function, and `x ?? 1` is not for an `x` that every call so far hands an `i32`. A function inside such a one is asked
+of its walk inside that walk, since the outer function's types may be in its body (`findings.vl:agreed`). A `match` on
+an unknown type runs an arm that nobody knows, so what stands before it may be written there (`kinds.vl:lookedAt`).
 
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints today's from. std's own code is left out.
@@ -55,7 +57,8 @@ use that says the type read off the body (`export_uses.vl`).
 `redundant-type` asks what a body would be without its annotations, so `findings.vl:agreed` has each body of
 the entry module that has some walked once more without them (`redundant.vl:keptIn`, `Run.plain`). An
 annotation is redundant where the binding has the same type by the same names then. Where that walk makes a
-mistake that the body does not, the annotations that kept their type are left out by themselves. A binding is
+mistake that the body does not, none is told. Annotations can lean on each other, so those that kept their type are
+left out by themselves in the next walk, until all that a walk leaves out keep theirs. A binding is
 passed over where a use, not its value, may have given it the type: one that a parameter with no type or a
 widened list went to. An empty list, map or set takes its type of its uses, but not where functions share it,
 since their uses are not in the walk. A number literal keeps its annotation where some use would make it another
@@ -73,7 +76,8 @@ call made (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what th
 settled, the functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for
 one that prints. A call is passed over where it changes something that it didn't make, writes a variable of a
 module, calls the host, calls a function through a value of a written function type, or may stop at a `!`, an
-`as!` or a call that never returns, which it may be written for. An index or a division that may fail, a stop
+`as!` or a call that never returns, which it may be written for. A call of a function with a `refuse` arm is passed over
+too: it is there for the types that it refuses. An index or a division that may fail, a stop
 in std's own code and a loop that may not end don't count as doing something.
 
 The linter asks the types four things: whether a `+` joins strings, whether an index reads a string's
@@ -91,7 +95,9 @@ A test against null of what a write just put in a variable is not found: a reade
 ## How it is checked
 
 `tests/vl/core/linked/findings.vl` has programs with and without each finding.
-`vl run scripts/both-cores.vl -- --warnings` compares them with today's over every program that is right.
+`vl run scripts/both-cores.vl -- --findings` compares the code, place and words of each with today's over every program
+that is right, writes a row for each that differs, and fails on more of a code than `scripts/both-cores/findings.txt`
+explains. It then has `--fix` apply the new core's, and fails on a program that does something else after it.
 
 ## Gaps
 
@@ -99,6 +105,8 @@ A test against null of what a write just put in a variable is not found: a reade
 - A pattern is judged by the variable's declared type where only its first value is narrower.
 - `redundant-type` is not found for a variable that a function inside another shares, or a function whose
   result is not written and that lies inside another function.
-- A list that a shared list of unions takes can be told redundant and need its annotation.
-- Of two annotations that lean on each other, as in `const p: i32 = k` and `let c: i32 = p`, each is told
-  redundant by itself.
+- A list that a shared list of unions takes can be told redundant and need its annotation. So can one that a generic call
+  fills and a wider place takes later.
+- A lambda that a function with an untyped parameter gets is judged by the calls there are.
+- `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nonempty.vl`).
+- `test-cannot-tell` is not found where the tested place is a field.

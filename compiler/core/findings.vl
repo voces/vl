@@ -10,6 +10,10 @@ import { openIn, reachedFrom, unknownAt } from "./place"
 import { nodeLastTok, nodeStartTok } from "./tree"
 import { Unused, newUnused, unusedIn } from "./unused"
 
+// `open`: a walk of each function whose types a caller chooses. `blank`: what `unknownOf` gave, by declaration.
+type Chosen = { open: Instance[], blank: Map<i32, Blank> }
+type Blank = { walks: Instance[] }
+
 // What every walk agrees on that `from` reaches. Where a caller chooses types of the body, the walk with
 // nothing known of those has to agree too, so nothing is found that rests on the callers there are.
 // What the linter asks of strings is answered by the callers there are.
@@ -27,26 +31,12 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
   const says = live.map(
     (i) => if i.home === entry && i.drops.length > 0 { i.said.concat(unusedIn(u, i)) } else { i.said },
   )
-  // The functions whose types a caller chooses, each once, and by declaration the walks with nothing known of those.
-  const open: Instance[] = []
+  const chosen: Chosen = { open: [], blank: Map() }
   const decls: Map<i32, boolean> = Map()
   for i in live {
     if openIn(i).length == 0 || decls.has(i.decl) { continue }
     decls[i.decl] = true
-    open.push(i)
-  }
-  const blank: Map<i32, Instance[]> = Map()
-  const unknown = (i: Instance): Instance[] => {
-    const had = blank[i.decl]
-    if had != null { return had }
-    const o = open.find((o) => o.decl == i.decl || isWithin(i, o))
-    const x = if o == null { null } else { unknownAt(run, o, openIn(o)) }
-    // One inside another is walked at what the unknown walk of that gives it. Where that doesn't get to it,
-    // nothing is found.
-    const all = if x == null || o == null { [] } else if o.decl == i.decl { [x] } else { reachedFrom(run, [x]).filter((j) => j.decl == i.decl) }
-    const out = if o != null && all.length == 0 { [newInstance(i.key + "~", i.home, i.decl, [], -1)] } else { all }
-    blank[i.decl] = out
-    return out
+    chosen.open.push(i)
   }
   // By node, since most nodes have few.
   const no: Map<i32, Said[]> = Map()
@@ -70,12 +60,41 @@ export function agreed(run: Run, from: Instance[], modules: Module[]): Said[] {
       if s.what.q == "redundant-type"
         || s.what.q == "joins text"
         || s.what.q == "reads byte"
-        || unknown(i).every((x) => findsIn(u, x, s)) {
+        || unknownOf(run, chosen, i).every((x) => findsIn(u, x, s)) {
         out.push(s)
       }
     }
   }
   letGo(run, count)
+  return out
+}
+
+// The walks of the function of `i` with nothing known of the types that a caller chooses, or none where no
+// caller does. One inside another is walked at what the unknown walk of the outermost gives it; where that
+// doesn't get to it, its walk here has found nothing.
+function unknownOf(run: Run, c: Chosen, i: Instance): Instance[] {
+  const had = c.blank[i.decl]
+  if had != null { return had.walks }
+  let o: Instance | null = null
+  for x in c.open {
+    if isWithin(i, x) && (o == null || isWithin(o, x)) { o = x }
+  }
+  let at: Instance[] = [i]
+  if o != null {
+    at = reachedFrom(run, [unknownAt(run, o, openIn(o))]).filter(
+      (j) => j.decl == i.decl,
+    )
+    if at.length == 0 {
+      at.push(newInstance(i.key + "~", i.home, i.decl, [], -1))
+    }
+  }
+  const out: Instance[] = []
+  for j in at {
+    const slots = openIn(j)
+    if slots.length > 0 { out.push(unknownAt(run, j, slots)) }
+    else if o != null { out.push(j) }
+  }
+  c.blank[i.decl] = { walks: out }
   return out
 }
 
