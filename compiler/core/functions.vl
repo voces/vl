@@ -132,16 +132,22 @@ export function besideHoles<T>(
 ): T {
   const outer = w.sits
   w.sits = Map()
-  for n in nodes { lambdasIn(w, n, to) }
+  for n in nodes { lambdasIn(w, n, to, false) }
   const v = walk()
   w.sits = outer
   return v
 }
 
 // Notes in `Walk.sits` where each lambda stands that `node`, at a place of type `to`, gives or puts in what it makes.
-function lambdasIn(w: Walk, node: i32, to: i32) {
+// `inside` is whether that is in a new record or list. One of those that may be the type parameter itself says nothing.
+function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
   if node < 0 || to < 0 { return }
   const n = nodeAt(bare(node))
+  const isHole = (m: i32) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m)
+  if (inside || n is ObjLit || n is ArrayLit)
+    && membersOf(w.ts, to).some(isHole) {
+    return
+  }
   // The one member of `to` of the form that the literal has.
   const only = (form: string): TypeNode | null => {
     const found = membersOf(w.ts, to)
@@ -150,16 +156,14 @@ function lambdasIn(w: Walk, node: i32, to: i32) {
     return if found.length == 1 { found[0] } else { null }
   }
   if n is FuncDecl {
-    // One that may stand for the type parameter itself has no other place.
-    const isAlone = (m: i32) => typeAt(w.ts, m).form == "new" && holdsHole(w.ts, m)
-    if !membersOf(w.ts, to).some(isAlone) { w.sits[bare(node)] = to }
+    w.sits[bare(node)] = to
   } else if n is ObjLit {
     const at = only("record")
     if at == null { return }
     for f in n.objFields {
       const x = nodeAt(f)
       const k = if x is FieldInit { at.names.indexOf(x.fiName) } else { -1 }
-      if x is FieldInit && k >= 0 { lambdasIn(w, x.fiValue, at.kids[k]) }
+      if x is FieldInit && k >= 0 { lambdasIn(w, x.fiValue, at.kids[k], true) }
     }
   } else if n is ArrayLit {
     const at = only("list")
@@ -167,23 +171,23 @@ function lambdasIn(w: Walk, node: i32, to: i32) {
     for e in n.arrElems {
       const x = nodeAt(e)
       if x is Spread {
-        lambdasIn(w, x.spdArg, to)
+        lambdasIn(w, x.spdArg, to, true)
       } else {
-        lambdasIn(w, e, at.kids[0])
+        lambdasIn(w, e, at.kids[0], true)
       }
     }
   } else if n is Block {
     if n.blkStmts.length > 0 {
-      lambdasIn(w, n.blkStmts[n.blkStmts.length - 1], to)
+      lambdasIn(w, n.blkStmts[n.blkStmts.length - 1], to, inside)
     }
   } else if n is IfStmt {
-    lambdasIn(w, n.ifThen, to)
-    lambdasIn(w, n.ifElse, to)
+    lambdasIn(w, n.ifThen, to, inside)
+    lambdasIn(w, n.ifElse, to, inside)
   } else if n is MatchExpr {
-    for b in n.matchBodies { lambdasIn(w, b, to) }
+    for b in n.matchBodies { lambdasIn(w, b, to, inside) }
   } else if n is BinExpr && n.binOp == "??" {
-    lambdasIn(w, n.binLeft, to)
-    lambdasIn(w, n.binRight, to)
+    lambdasIn(w, n.binLeft, to, inside)
+    lambdasIn(w, n.binRight, to, inside)
   }
 }
 

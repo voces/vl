@@ -180,8 +180,9 @@ end that is reached. A function that has no such result itself is refused where 
 known. `functions.vl:besideHoles` follows the type down the argument, through new records, lists, blocks and choices, and
 notes the place of each lambda that it meets (`Walk.sits`). Everything else in the argument is walked with no type asked
 of it, since the call binds the type parameter from what that is. The noted place goes before the type that a round gave
-the literal around the lambda, so the lambda is the same function in each round. A lambda at `T | F` has no noted place,
-since it may be the `T`.
+the literal around the lambda, so the lambda is the same function in each round. A record or
+list that may be the type parameter itself, at `T | { f: F }`, notes none, nor does a `T | F` inside one: the lambda may be
+part of the `T`. A lambda that is the argument reads the `F` of `T | F`.
 Where a place says all of a lambda's result, the lambda gives that, also where each path through its body ends without a
 value, so one that reaches its end is refused there.
 
@@ -272,6 +273,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 - A call through `F` that reaches a function nobody checked at `F`: the branches are the instances
   that the check walked.
 - A function of the machine that takes or gives one type by its name and another as a value.
+- A lambda in an argument that is one function in one round and another in the next.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
 
@@ -300,7 +302,10 @@ Each of these is refused by name.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, as `() => T`.
 - A lambda in a record or list of a rest argument, `f(1, { g: (x) => "a" })` for `...o: { g: (x: T) => "a" }[]`, where its
   place says more of the result than its body does. A bare lambda there is accepted.
-- A lambda that another lambda in such an argument gives, `() => (x) => "a"`: it takes none of the known parts.
+- A lambda that another lambda in such an argument gives, `() => (x) => "a"` or `(x) => { f: (y) => "a" }`, and one in a
+  record or list where the place has several of those, `{ f: F } | { g: G }`: it takes none of the known parts.
+- A lambda in a record or list that may be the type parameter itself, `{ f: (x) => "a" }` at `T | { f: F }`: it takes none of
+  the known parts. A lambda that is the argument at `T | F` takes those of `F`, also where it is meant as the `T`.
 - Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
   `const h: () => T = () => { if c { return x } }`. Its place gives the result that `T` stands for in that call.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
