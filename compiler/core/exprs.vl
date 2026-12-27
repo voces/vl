@@ -135,7 +135,7 @@ import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
-import { OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   aloneType,
   constAt,
@@ -185,6 +185,7 @@ import {
   isSeveral,
   literalBase,
   membersOf,
+  nameless,
   rewrite,
   rootOf,
   same,
@@ -235,6 +236,7 @@ import {
   isGone,
   isNum,
   isTemp,
+  isWritten,
   keeperOf,
   keepsFunctions,
   lambdaAt,
@@ -430,7 +432,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     }
   }
   return match n {
-    NumLit => constant(literalTree(n.numText))
+    NumLit => constant(literalTree(n.numText), false)
     BoolLit => plain(BOOL, imm(BOOL, n.boolVal))
     Paren => atTypeArgs(w, expr(w, n.parInner, want), node)
     Ident => readName(w, n, node)
@@ -538,7 +540,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
   }
   // A name declared twice, whose second value has no variable.
   if b.ty == UNKNOWN && b.slot < 0 { return goneBy([UNKNOWN]) }
-  if b.tree != null { return nameOf(constant(b.tree)) }
+  if b.tree != null { return nameOf(constant(b.tree, true)) }
   if b.text != null { return nameOf(plain(b.ty, b.text)) }
   if b.func != null {
     const own = b.func.object
@@ -562,7 +564,7 @@ function readName(w: Walk, n: Ident, node: i32): Value {
 
 // `v`, which a name stands for.
 function nameOf(v: Value): Value {
-  v.called = v.op is OStr || v.tree != null
+  v.called = v.op is OStr || v.op is OImm || v.tree != null
   return v
 }
 
@@ -1133,7 +1135,7 @@ function kept(w: Walk, v: Value): Value {
 function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   if v.tree != null {
     const t = opTree(if n.unOp == "-" { "neg" } else { "~" }, [v.tree])
-    return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { constant(t) }
+    return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { constant(t, false) }
   }
   const whole = v.ty == I32 || v.ty == I64
   if n.unOp == "~" && whole {
@@ -1395,9 +1397,11 @@ function guardOf(node: i32): OptMember | null {
   return null
 }
 
-// The value of chain `node` where its guarded receiver, `of`, is `x`.
+// The value of chain `node` where its guarded receiver, `of`, is `x`. The walk of `node` around this one asks
+// `twinsMeet` of the whole chain.
 function stepsOf(w: Walk, of: i32, x: Value, node: i32, want: i32): Value {
   w.ready[of] = x
+  w.passed = node
   const v = expr(w, node, want)
   w.ready.delete(of)
   return v
@@ -1408,6 +1412,7 @@ function stepsOf(w: Walk, of: i32, x: Value, node: i32, want: i32): Value {
 function optional(w: Walk, guard: OptMember, node: i32, want: i32): Value {
   const of = guard.omObj
   w.asks = bare(of)
+  w.passed = bare(of)
   const v = expr(w, of, -1)
   if mayBeAny(w, v) { return unbuilt(w, of, ANY_TEST) }
   const m = v.maybe
@@ -1495,7 +1500,7 @@ function arithmetic(
         if l.tree.ways > 1 { repeatable(w, r.tree) } else { r.tree },
       ],
     )
-    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t) }
+    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t, false) }
   }
   if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
   const p = binPrimOp(op, false)
@@ -1572,7 +1577,10 @@ function shift(
   }
   const count = operand(w, r, rAt)
   if l.tree != null && !l.tree.float {
-    return constant(opTree(op, [l.tree, countTree(lasting(w, count), from)]))
+    return constant(
+      opTree(op, [l.tree, countTree(lasting(w, count), from)]),
+      false,
+    )
   }
   return madeOf(l, t, shifted(w, p, numberAt(w, l, t, lAt), t, count, from))
 }
@@ -1717,8 +1725,10 @@ function equal(
   }
   const inner = if right.ty == NULL { innerNull(w, op, left) } else if left.ty == NULL { innerNull(w, op, right) } else { null }
   if inner != null { return inner }
-  const l = besideNumber(w, besideSeveral(w, left, right.ty, n.binLeft), right)
-  const r = besideNumber(w, besideSeveral(w, right, left.ty, n.binRight), left)
+  const lhs = besideConstant(w, left, right)
+  const rhs = besideConstant(w, right, left)
+  const l = besideNumber(w, besideSeveral(w, lhs, rhs.ty, n.binLeft), rhs)
+  const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const newR = besideNew(w, r, l, n.binRight)
   if newR != null { return equal(w, op, l, newR, node, n) }
   const newL = besideNew(w, l, r, n.binLeft)
@@ -1789,15 +1799,23 @@ function refusedPair(
   return noValue()
 }
 
-// `v` made at the type of `other` where `v` is written out beside a value that has one, or null.
+// `v` made at the type of `other` where `v` is written out beside a value that has one, or null. Of several types it is
+// the one that `v` would be put in as, by what a nominal type is made of where a constant in `v` has a name.
 function besideNew(w: Walk, v: Value, other: Value, node: i32): Value | null {
   const m = v.made
   if m == null || v.read != null { return null }
   const t = knownAs(w.ts, split(w.ts, other.ty, NULL).no)
-  if t == NEVER || shapeMembers(w.ts, shapeOf(w.ts, t)).length != 1 {
-    return null
+  if t == NEVER { return null }
+  const isOne = shapeMembers(w.ts, shapeOf(w.ts, t)).length == 1
+    && !mayBeNull(w.ts, other.ty)
+  const base = if isOne { t } else { nameless(w.ts, t) }
+  for to in if base == t { [t] } else { [t, base] } {
+    const at = madeBeside(w.ts, m, v.ty, to)
+    if at >= 0 {
+      return if same(w.ts, at, v.ty) { null } else { plain(at, deliverTo(w, v, at, node)) }
+    }
   }
-  return if madeBeside(w.ts, m, v.ty, t) { plain(t, deliverTo(w, v, t, node)) } else { null }
+  return null
 }
 
 // The first number written out in `l` or `r` that the small integers of the other, which `o` tells, don't have.
@@ -1828,17 +1846,24 @@ function pastWidth(ts: Types, o: Overlap, l: Value, r: Value): Asked | null {
   return null
 }
 
-// The nominal type that constant `v` goes to at `t`, or -1: a member of `t`, or for a text `t` itself. A number
-// goes to a single type as its place's own.
-export function nominalFor(w: Walk, v: Value, t: i32, node: i32): i32 {
-  if v.tree == null && !(v.op is OStr) { return -1 }
+// `v` compared with `other`: a nominal type over several types takes a constant as the one of those that it is.
+function besideConstant(w: Walk, v: Value, other: Value): Value {
+  const isConstant = other.tree != null || literalOf(w.ts, other) >= 0
+  const x = if isConstant { unfolded(w, v) } else { v }
+  if x.ty == v.ty || x.tree != null { return x }
+  // A test asks its variable what the value may be.
+  return plain(x.ty, let_(w.b, x.ty, { dvV: x.op, dvOp: "retag" }))
+}
+
+// The nominal type that constant `v` goes to at `t`, or -1: a member of `t`, or for a text or a `boolean` `t` itself.
+// A number goes to a single type as its place's own.
+export function nominalFor(w: Walk, v: Value, t: i32): i32 {
   const all = shapeMembers(w.ts, shapeOf(w.ts, t))
   if all.length < 2 && v.tree != null || !all.some((m) => isNew(w.ts, m)) {
     return -1
   }
   const own = literalOf(w.ts, v)
-  // A name for a constant is no literal (T10.2).
-  if own < 0 || v.called || nodeAt(bare(node)) is Ident { return -1 }
+  if own < 0 { return -1 }
   const d = deliver(w.ts, own, t, true)
   return if d.how != "refused" && isNew(w.ts, d.at) { d.at } else { -1 }
 }
@@ -1846,7 +1871,7 @@ export function nominalFor(w: Walk, v: Value, t: i32, node: i32): i32 {
 // Constant `v` beside a value of type `t`: the nominal member that it goes to there (E3.1), or the number that all
 // members are stored as where one is nominal.
 function besideSeveral(w: Walk, v: Value, t: i32, node: i32): Value {
-  const at = nominalFor(w, v, t, node)
+  const at = nominalFor(w, v, t)
   if at >= 0 {
     return plain(
       at,
@@ -2504,23 +2529,13 @@ function alongside(
 
 // `v`, one of several values that go to a place of type `want`, at the type it has there. A record keeps its own
 // type, and is known at its place's. A number is converted later. `other` is the type of the value that it meets.
-export function armAt(
-  w: Walk,
-  v: Value,
-  want: i32,
-  node: i32,
-  other: i32 = -1,
-): Value {
+export function armAt(w: Walk, v: Value, want: i32, other: i32 = -1): Value {
   // An element's place stands for the type that it holds.
   const at = if want < 0 { want } else { slotType(w.ts, want) }
-  const named = if at < 0 { -1 } else { nominalFor(w, v, at, node) }
+  const named = if at < 0 || !isWritten(v) { -1 } else { nominalFor(w, v, at) }
   if named >= 0 { return plain(named, v.op) }
   // A number written out for one nominal type is of that type.
-  if v.tree != null
-    && at >= 0
-    && isNew(w.ts, at)
-    && !(nodeAt(bare(node)) is Ident)
-    && takesConstant(w, at, v) {
+  if v.tree != null && at >= 0 && isNew(w.ts, at) && takesConstant(w, at, v) {
     return plain(at, v.op)
   }
   const word = wordFor(w.ts, v, want)
@@ -2653,7 +2668,10 @@ function chosen(
     // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
     if !reads && (want >= 0 || !two) {
       w.b.at = outer
-      return constant(pickTree(lasting(w, c), x, y))
+      return constant(
+        pickTree(lasting(w, c), x, y),
+        a.value.called || b.value.called,
+      )
     }
     both = unionOf(w.ts, [I64, F64])
   }
@@ -2663,12 +2681,13 @@ function chosen(
     && y != null
     && (isNumber(w, want) || [a, b].every((v) => needsLiteral(w, v.value, want))) { want } else if a.value.ty == NEVER { oneArm(w, b.value, want) } else if b.value.ty == NEVER { oneArm(w, a.value, want) } else { metType(
     w,
-    armAt(w, a.value, place, a.node, b.value.ty),
-    armAt(w, b.value, place, b.node, a.value.ty),
+    armAt(w, a.value, place, b.value.ty),
+    armAt(w, b.value, place, a.value.ty),
   ) }
   const ty = if !a.live { b.value.ty } else if !b.live { a.value.ty } else if met == NEVER && numbersAt(w, a.value, b.value, want)
     || eachAt(w, a.value, b.value, met, want) { want } else { met }
-  if a.live && b.live { twinsMeet(w, ty, node) }
+  // `expr` asks of what is read out of a value.
+  if a.live && b.live && !takesParts(node) { twinsMeet(w, ty, node) }
   const out = joinVar(w.b, ty)
   if ty == NEVER
     && (a.live && b.live)
@@ -2960,8 +2979,7 @@ export function takesConstant(w: Walk, ty: i32, c: Value): boolean {
   const t = if c.tree != null { numeralIn(w.ts, c.tree) } else { literalOf(w.ts, c) }
   if t >= 0 && isNew(w.ts, ty) {
     // One with a name, or that a place of its literal type took, is of that type.
-    return !c.called
-      && (c.tree != null || c.ty == STR || c.ty == BOOL)
+    return isWritten(c)
       && deliver(w.ts, t, rootOf(w.ts, ty), true).how != "refused"
   }
   return t >= 0
