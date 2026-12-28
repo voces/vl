@@ -4,7 +4,7 @@ import { isInnerName } from "./bytes_io"
 import { savedWalks, tookWrongly } from "./reuse"
 import { lostAt } from "./lost"
 import { nameOf } from "./solve"
-import { Run } from "./values"
+import { Anew, Run, isSpent } from "./values"
 import { Walked, newRun, walkProgram } from "./module"
 import {
   Instance,
@@ -511,7 +511,47 @@ export function compileCore(
   entryIsStd: boolean = false,
 ): Answer {
   if readers != null { readWith(readers) }
-  const walk = (from: Saved | null, given: Foreknown | null): Answer => compiled(sources, from, keep, emit, optimized, asks, outside, entryIsStd, given)
+  const by = (anew: Anew | null, had: Saved | null) => trusted(
+    had,
+    (from, given) => compiled(
+      sources,
+      from,
+      keep,
+      emit,
+      optimized,
+      asks,
+      outside,
+      entryIsStd,
+      given,
+      anew,
+    ),
+  )
+  const first = by(null, before)
+  let x = first
+  for _k in 0 until MOST_ANEW {
+    if !x.run.mayGain { break }
+    // Each finds more variables that hold functions which use them, as it gets past what stopped the last.
+    const named = x.run.anew?.named ?? Set()
+    const count = named.length
+    const all: Set<i32> = Set()
+    for d in named { all.add(d) }
+    for d in x.run.selves { all.add(d) }
+    if x !== first && all.length == count { break }
+    x = by({ named: all, most: 2000 + 20 * first.run.bodies }, null)
+    if isSpent(x.run) { break }
+    if x.wrong.length == 0 { return withWalks(x, first.saved) }
+  }
+  return first
+}
+
+// How many times a refused program may be walked anew.
+const MOST_ANEW = 4
+
+// What `walk` finds once it is given what the program does not break.
+function trusted(
+  before: Saved | null,
+  walk: (from: Saved | null, given: Foreknown | null) => Answer,
+): Answer {
   let x = walkedOnce(before, (from) => walk(from, nothingGiven()))
   // The next build begins with a walk like the first, so what that saved is what it may take.
   const first = x.saved
@@ -585,6 +625,27 @@ function walkedOnce(
   return anew
 }
 
+// Whether `faults` may go where the program of `sources` is walked anew: they are of a kind that the ways of `Anew` change,
+// or beside a variable that holds functions which use it.
+function mayGain(run: Run, sources: Source[], faults: Fault[]): boolean {
+  if faults.some(
+      (f) => ["unbuilt", "unsettled", "endless", "layers"].includes(f.asked.q),
+    ) {
+    return true
+  }
+  return sources.some((s) => {
+    const isIn = (node: i32) => node >= s.span.node && node <= s.root
+    return faults.some((f) => isIn(f.at.node)) && isAny(run.selves, isIn)
+  })
+}
+
+function isAny(all: Set<i32>, test: (x: i32) => boolean): boolean {
+  for x in all {
+    if test(x) { return true }
+  }
+  return false
+}
+
 function compiled(
   sources: Source[],
   before: Saved | null,
@@ -595,9 +656,10 @@ function compiled(
   outside: boolean,
   entryIsStd: boolean,
   given: Foreknown | null,
+  anew: Anew | null,
 ): Answer {
   const ts = newTypes()
-  const run = newRun(ts, before, emit, entryIsStd, given)
+  const run = newRun(ts, before, emit, entryIsStd, given, anew)
   if run.before != null { run.before.whole = asks }
   const isFirst = given != null && isNothing(given)
   const done = walkProgram(run, sources, keep && isFirst)
@@ -614,10 +676,12 @@ function compiled(
         outside,
         entryIsStd,
         given,
+        anew,
       )
     }
     return noFile([], [], [], nothingSaved(), run, done)
   }
+  if isSpent(run) { return noFile([], [], [], nothingSaved(), run, done) }
   const saved = nothingSaved()
   if keep {
     if isFirst { saved.modules = done.kept ?? savedWalks(run) }
@@ -657,6 +721,9 @@ function compiled(
   const trusts = restedOn(run, seen, done.alone)
   if run.broke { return noFile([], findings, sites, saved, run, done) }
   if text.length + own.length > 0 {
+    run.mayGain = text.length == 0
+      && dgLostNames().length == 0
+      && mayGain(run, sources, own)
     return noFile(
       text.concat(said(run, sources, faults)),
       findings,
