@@ -30,7 +30,6 @@ in the issue "Integrator log".
 | an empty list at a generic type's name, and one that a test joins with a list that has a type | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
 | a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
 | a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
-| `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
 | a false warning that a comment cuts off code, where it states a number | `const B = C1 + 0x28 // 8`, with `const C0: i64 = 16` under `C1` |
 | a value given by hundreds of `else if`s takes too long to check | 2,000 links take 12 s |
 
