@@ -1,0 +1,134 @@
+// scripts/land-batch.vl on a scratch origin with two PRs and a batch that merges them, the CI runs
+// answered by a stub `gh`: a proven batch lands, and each thing that its run does not prove is refused.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join } from "std:str"
+import { build, env, runIn, scratchDir } from "../vl/support/harness"
+
+const SETUP = join(
+  [
+    "set -e",
+    "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t",
+    "g() { git -C w -c commit.gpgsign=false \"$@\"; }",
+    "git -c init.defaultBranch=master init -q w; mkdir w/std; echo 0 > w/std/a.vl; g add -A; g commit -qm m0",
+    "for n in 1 2; do g checkout -q -b pr$n master; echo $n > w/f$n; g add -A; g commit -qm pr$n; done",
+    "g checkout -q -b batch master; g merge -q --no-ff -m b1 pr1; g merge -q --no-ff -m b2 pr2",
+    "eval \"$1\"",
+    "git clone -q --bare w o.git; git -C o.git update-ref refs/heads/master \"$(g rev-parse master)\"",
+    "for n in 1 2; do git -C o.git update-ref refs/pull/$n/head \"$(g rev-parse pr$n)\"; done",
+    "git clone -q o.git c; g rev-parse batch > sha; mkdir bin",
+    "for n in 1 2; do g rev-parse pr$n > head$n; done",
+    "cat > bin/gh <<EOF",
+    "#!/bin/sh",
+    "case \"\\$2\" in",
+    "  */pulls/*) cat \"$PWD/head\\${2##*/}\" ;;",
+    "  *workflow_dispatch) echo \"\\${BATCH_RUN:-completed success}\" ;;",
+    "  *) echo \"\\${PR_RUN:-completed success}\" ;;",
+    "esac",
+    "EOF",
+    "chmod 755 bin/gh",
+  ],
+  "\n",
+)
+
+let built = ""
+
+// What land-batch says with `args` after shell text `change` altered the origin; `set` is one `K=V`.
+function said(
+  name: string,
+  change: string,
+  args: string,
+  set: string = "A=1",
+): string {
+  if built == "" {
+    const s = env("VL_STD")
+    built = build(
+      s.slice(0, s.length - 4) + "/scripts/land-batch.vl",
+      scratchDir("land-batch-built") + "/land-batch.wasm",
+      [],
+    )
+  }
+  const dir = scratchDir("land-batch-" + name)
+  const made = runIn(dir, ["sh", "-c", SETUP, "setup", change])
+  if made.code != 0 { fail("fixture: " + decodeUtf8Lossy(made.stderr)) }
+  const r = runIn(
+    dir + "/c",
+    [
+      "env",
+      "PATH=\{dir}/bin:" + env("PATH"),
+      set,
+      "sh",
+      "-c",
+      "sha=$(cat ../sha); exec \"$1\" run \"$2\" -- " + args,
+      "sh",
+      env("VL_BIN"),
+      built,
+    ],
+  )
+  return "\{r.code} " + decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+}
+
+function expect(got: string, want: string) {
+  if !got.startsWith(want) { fail("want " + want + "\ngot  " + got) }
+}
+
+it("land-batch: a batch of green PRs with a green full run lands", () => {
+  expect(said("ok", "", "$sha 1 2"), "0 LAND-OK ")
+})
+
+it("land-batch: a red run, of the batch or of a PR, does not", () => {
+  expect(
+    said("red", "", "$sha 1 2", "BATCH_RUN=completed failure"),
+    "1 LAND-NO: the dispatched CI run on ",
+  )
+  expect(
+    said("red-pr", "", "$sha 1 2", "PR_RUN=in_progress none"),
+    "1 LAND-NO: CI on #1's head ",
+  )
+})
+
+it("land-batch: a PR that moved after the batch was made is refused", () => {
+  expect(
+    said(
+      "moved",
+      "g checkout -q pr2; echo 3 > w/f2; g commit -qam more",
+      "$sha 1 2",
+    ),
+    "1 LAND-NO: the batch lacks #2's head ",
+  )
+})
+
+it("land-batch: a commit that no PR holds is refused", () => {
+  expect(said("unnamed", "", "$sha 1"), "1 LAND-NO: ")
+  expect(
+    said("extra", "echo x > w/x; g add -A; g commit -qm x", "$sha 1 2"),
+    "1 LAND-NO: ",
+  )
+  expect(
+    said(
+      "edited",
+      "echo x > w/x; g add -A; g commit -q --amend --no-edit",
+      "$sha 1 2",
+    ),
+    "1 LAND-NO: the merge ",
+  )
+})
+
+it("land-batch: master may move only where CI grades nothing", () => {
+  const commit = (f: string) => "g checkout -q master; echo 1 > w/\{f}; g add -A; g commit -qm m1"
+  expect(
+    said("std", commit("std/a.vl"), "$sha 1 2"),
+    "1 LAND-NO: master changed since ",
+  )
+  expect(said("notes", commit("NOTES"), "$sha 1 2"), "0 LAND-OK ")
+})
+
+it("land-batch: --landed compares master's tree with the batch's", () => {
+  const squash = "g checkout -q master; for n in 1 2; do g merge -q --squash pr$n; g commit -qm s$n; done"
+  expect(said("landed", squash, "--landed $sha"), "0 LANDED ")
+  expect(
+    said("landed-part", "", "--landed $sha"),
+    "1 LAND-NO: master's tree is not the batch's",
+  )
+})

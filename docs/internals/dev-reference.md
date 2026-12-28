@@ -67,3 +67,13 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 - **Ablate before grouping**: delta-debug failing cells to minimal witnesses and ablate one ingredient at a time; never group silent cells by validator message alone. Write un-annotated spellings of witnesses before trusting a fix.
 - **Capability matrix**: build lowering, wire every delivery position, then narrow the gate. Grade templates with `vl run scripts/capability-matrix.vl -- <template>` (`--before`/`--after` for two seeds, `--keep` to inspect red cells).
 - **Refusal counts**: count refusal sites with `scripts/emit-refusal-sites.vl`, never raw grep; `tests/cases/known/` holds the programs that reach one.
+
+## Migrations between versions
+
+Code that rewrites programs of one VL version for the next is not part of the compiler, so it doesn't pile up there from
+version to version. Each version that needs a migration ships its own beside it, as small as possible. It can be a plain
+VL script that runs on `vl codemod`, the planned command for syntax-aware edits
+([`ROADMAP.md`](../../ROADMAP.md)); then it needs no binary of its own.
+
+Nothing of this is built before VL has numbered versions. Open: a migration has to read the old syntax, so it may have
+to run on the old version's compiler.

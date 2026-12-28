@@ -9,6 +9,7 @@ import {
   bytes,
   call,
   callOf,
+  calm,
   count,
   done,
   each,
@@ -117,6 +118,8 @@ type Program = {
   role: i32,
   // Whether `halt` never returns.
   halts: boolean,
+  // Whether what it calls can change no list that the caller has.
+  calm: boolean,
   // How many of the host's prints it imports.
   prints: i32,
   // Whether the host asks for function names, and for source positions.
@@ -411,6 +414,7 @@ let W: Program = {
   deep: false,
   role: -1,
   halts: false,
+  calm: false,
   prints: 0,
   names: false,
   low: false,
@@ -689,6 +693,24 @@ function stopped(e: Ex, x: Opnd): Opnd {
   return x
 }
 
+// A variable at `r` that starts as `x` and that function `f` gives anew for each element of a list of one. The call
+// stands between the test of the index and its use.
+function called(r: i32, f: i32, x: Opnd, n: i32): i32 {
+  if W.calm { calm(f) }
+  const xs = local(R.flat)
+  set(xs, empty(R.flat))
+  push(xs, k(n))
+  const got = local(r)
+  set(got, x)
+  const i = local(R.i)
+  const step = () => {
+    set(got, call(r, f, [r], [ovOf(got)]))
+    stmt({ dpV: elem(R.i, xs, ovOf(i)) })
+  }
+  count(i, k(0), k(0), step, "lt", xs)
+  return got
+}
+
 // A call of `COPIED`'s function `i`.
 function copyOf(i: i32, x: Opnd): Opnd {
   return kept(call(R.i, given(W) + W.others + 3 + i, [R.i], [x]))
@@ -747,7 +769,13 @@ function offers(store: UnitStore) {
   }
 }
 function calls(name: string): UnitCallee {
-  return { ulName: name, ulParams: [R.i], ulRet: R.i, ulNever: false }
+  return {
+    ulName: name,
+    ulParams: [R.i],
+    ulRet: R.i,
+    ulNever: false,
+    ulCalm: false,
+  }
 }
 // Whether `e`'s code depends on `COPIED`'s function `i`.
 function copies(e: Ex, i: i32): boolean {
@@ -779,8 +807,12 @@ function value(e: Ex): Opnd {
   }
   if e.op == "call" {
     const r = if W.wideCalls[e.n] { R.l } else { R.i }
-    const got = call(r, given(W) + W.others + place(W, e.n), [r], [wider(r, x)])
-    return pick(prim(R.b, "gt", got, wider(r, k(e.n))), () => k(1), () => x)
+    const got = called(r, given(W) + W.others + place(W, e.n), wider(r, x), e.n)
+    return pick(
+      prim(R.b, "gt", ovOf(got), wider(r, k(e.n))),
+      () => k(1),
+      () => x,
+    )
   }
   if e.op == "copy" { return copyOf(e.n, x) }
   if e.op == "null" { return behindNull(x) }
@@ -847,7 +879,9 @@ function needs(e: Ex): UnitNeeds {
   for name, i in CALLEES {
     const r = if W.wideCalls[i] { R.l } else { R.i }
     if uses(e, "call", i) {
-      callees.push({ ulName: name, ulParams: [r], ulRet: r, ulNever: false })
+      callees.push(
+        { ulName: name, ulParams: [r], ulRet: r, ulNever: false, ulCalm: W.calm },
+      )
     }
     if uses(e, "copy", i) { callees.push(calls(COPIED[i])) }
   }
@@ -859,6 +893,7 @@ function needs(e: Ex): UnitNeeds {
         ulParams: [R.i],
         ulRet: repMint({ nvNever: true }),
         ulNever: W.halts,
+        ulCalm: false,
       },
     )
   }
@@ -876,12 +911,13 @@ function needs(e: Ex): UnitNeeds {
 
 // ── one thing changed ──
 
-const CHANGES = 13
+const CHANGES = 14
 const EDIT = 7
 const ROLE = 11
 const HALTS = 3
 const OFFERS = 6
 const NOTHING = 12
+const CALM = 13
 // Which function gives digits, and how many prints there are, in a program that has what `e` asks for.
 function roleFor(e: Ex): i32 {
   return if uses(e, "join", -1) { rnd(2) } else { rnd(3) - 1 }
@@ -914,6 +950,7 @@ function changed(w: Program, e: Ex, what: i32): Program {
     deep: w.deep != flips(10, "rec"),
     role: if what == ROLE { if w.role == 0 { 1 } else { 0 } } else if uses(e, "own", -1) { w.role } else { roleFor(e) },
     halts: w.halts != flips(HALTS, "stop"),
+    calm: w.calm != flips(CALM, "call"),
     prints: printsFor(e),
     names: rnd(2) == 0,
     low: rnd(2) == 0,
@@ -936,6 +973,7 @@ function blindKey(store: UnitStore, n: UnitNeeds, what: i32): string {
   }
   const key = unitKeyText(store, m)
   if what == ROLE { return key.split("1:I").join("0:") }
+  if what == CALM { return key.split("1:C").join("0:") }
   if what == HALTS { return key.split("1:N").join("0:") }
   return key
 }
@@ -982,6 +1020,7 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       deep: rnd(2) == 0,
       role: roleFor(e),
       halts: rnd(2) == 0,
+      calm: rnd(2) == 0,
       prints: printsFor(e),
       names: rnd(2) == 0,
       low: rnd(2) == 0,
@@ -1034,7 +1073,7 @@ it("uses kept code exactly where a fresh build gives the same", () => {
   expect(kept > 500).toBeTrue()
   for h in held { expect(h > 20).toBeTrue() }
   // A key blind to any one thing a program can change would use old code.
-  for c in 0 until NOTHING { expect(missed[c] > 0).toBeTrue() }
+  for c in 0 until CHANGES { expect(missed[c] > 0).toEqual(c != NOTHING) }
 })
 
 // ── what is refused ──
@@ -1052,6 +1091,7 @@ function basic(prints: i32, role: i32): Program {
     deep: false,
     role,
     halts: false,
+    calm: false,
     prints,
     names: false,
     low: false,
@@ -1080,7 +1120,7 @@ it("keeps nothing whose needs are not all listed", () => {
     "the storage of variable",
   )
   expect(refused((n) => { n.unCallees.pop() })).toEqual(
-    "node 5 calls a function not as it is listed",
+    "node 14 calls a function not as it is listed",
   )
   expect(refused((n) => { n.unCallees[0].ulParams = [R.l] })).toEqual(
     "callee 4 is not listed as it is called",
