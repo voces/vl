@@ -432,9 +432,10 @@ function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
   if t.long { return I64 }
   if isRun(t) {
-    if t.kids.some((k) => aloneType(k) == I64) { return I64 }
-    const r = if t.op == "pick" || t.bits { null } else { rangeAt(t, I64) }
-    return if r == null || isIn(r, I32) { I32 } else { I64 }
+    if t.op != "pick" && t.ways > 1 && !t.bits {
+      return if t.wide || leaves(t, I32) { I64 } else { I32 }
+    }
+    return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
   }
   if t.bits { return if t.wide { I64 } else { I32 } }
   return if cexFitsSigned(exact(t), 32) { I32 } else { I64 }
@@ -684,8 +685,6 @@ type Range = { least: f64, most: f64 }
 
 const LARGE = 9.2e18
 
-const ENDLESS = 1e300
-
 function rangeOf(least: f64, most: f64): Range { return { least, most } }
 
 // Whether whole type `ty` holds everything in `r`. Near the end of an `i64` the answer is no.
@@ -693,16 +692,45 @@ function isIn(r: Range, ty: i32): boolean {
   return if ty == I32 { r.least >= -2147483648 && r.most <= 2147483647 } else { r.least >= -LARGE && r.most <= LARGE }
 }
 
-// Whether an operator in `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't
-// hold. A tree with a radix literal wraps instead, as one known here does.
+// Whether `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't hold. A tree with
+// a radix literal wraps instead, as one known here does.
 export function isPast(t: Tree, ty: i32): boolean {
   if !t.open || t.ways == 1 || t.bits || ty != I32 && ty != I64 { return false }
-  if t.kids.some((k) => isPast(k, ty)) { return true }
-  const r = if ["+", "-", "*", "neg"].includes(t.op) || isShiftOp(t.op) { rangeAt(t, ty) } else { null }
-  return r != null && !isIn(r, ty)
+  return leaves(t, ty)
 }
 
-// What `t` can be at whole type `ty`, or null where a count that isn't known has a say, or a part of it is wrong.
+function leaves(t: Tree, ty: i32): boolean {
+  if !isRun(t) { return false }
+  if t.op == "pick" { return t.kids.some((k) => leaves(k, ty)) }
+  const r = rangeAt(t, ty)
+  // A `>>>` always gives a number of its type.
+  if r != null && !isIn(r, ty) && t.op != ">>>" { return true }
+  return partLeaves(t, ty)
+}
+
+// Whether a part of `t` is computed wrong at `ty`. The low bits of a sum are right whatever its parts are, so only an
+// operator that reads the high ones needs parts that `ty` holds, and so does what an unknown count has a say in.
+function partLeaves(t: Tree, ty: i32): boolean {
+  if isShiftOp(t.op) && countLeaves(t.kids[1], ty) { return true }
+  const reads = isShiftOp(t.op) && t.op != "<<" || t.op == "/" || t.op == "%"
+  return t.kids.some(
+    (k) => if reads || holdsCount(t) { leaves(k, ty) } else { partLeaves(k, ty) },
+  )
+}
+
+// Whether shift count `t` may be one that `ty` has no bit for.
+function countLeaves(t: Tree, ty: i32): boolean {
+  const r = rangeAt(t, ty)
+  const last = if ty == I32 { 31 } else { 63 }
+  return r != null && (r.least < 0 || r.most > last) || leaves(t, ty)
+}
+
+function holdsCount(t: Tree): boolean {
+  return t.open && (t.op == "count" || t.kids.some((k) => holdsCount(k)))
+}
+
+// What `t` can be at whole type `ty`, or null where a count that isn't known has a say, or a part of it is wrong. Of a
+// choice it is what is known of its ways.
 function rangeAt(t: Tree, ty: i32): Range | null {
   if !isRun(t) {
     const c = constAt(t, ty)
@@ -715,6 +743,10 @@ function rangeAt(t: Tree, ty: i32): Range | null {
   }
   if t.kids.length == 0 { return null }
   const a = rangeAt(t.kids[0], ty)
+  if t.op == "pick" {
+    const b = rangeAt(t.kids[1], ty)
+    return if a == null || b == null { a ?? b } else { rangeOf(min(a.least, b.least), max(a.most, b.most)) }
+  }
   if a == null { return null }
   if t.kids.length == 1 {
     return match t.op {
@@ -725,21 +757,24 @@ function rangeAt(t: Tree, ty: i32): Range | null {
   }
   const b = rangeAt(t.kids[1], ty)
   if b == null { return null }
-  if isShiftOp(t.op)
-    && (b.least < 0 || b.most > (if ty == I32 { 31 } else { 63 })) {
-    return rangeOf(-ENDLESS, ENDLESS)
-  }
   return match t.op {
-    "pick" => rangeOf(min(a.least, b.least), max(a.most, b.most))
     "+" => rangeOf(a.least + b.least, a.most + b.most)
     "-" => rangeOf(a.least - b.most, a.most - b.least)
     "*" => amongProducts(a, b)
     "<<" => amongProducts(a, rangeOf(powerOf(b.least), powerOf(b.most)))
     ">>" => rangeOf(min(a.least, 0), max(a.most, 0))
-    ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else if ty == I32 { rangeOf(-2147483648, 2147483647) } else { rangeOf(-LARGE, LARGE) }
+    ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else { unsignedRange(a, b, if ty == I32 { 32 } else { 64 }) }
+    "&" => if a.least >= 0 && b.least >= 0 { rangeOf(0, min(a.most, b.most)) } else if a.least >= 0 { rangeOf(0, a.most) } else if b.least >= 0 { rangeOf(0, b.most) } else { within(a, bitsOver(max(-a.least, -b.least)), b) }
     "/" | "%" => within(a, max(-a.least, a.most), b)
     _ => within(a, bitsOver(max(max(-a.least, a.most), max(-b.least, b.most))), b)
   }
+}
+
+// What `>>>` makes of `a`, which may be negative, at `width` bits.
+function unsignedRange(a: Range, count: Range, width: i32): Range {
+  const all = powerOf(width - 1.0)
+  if count.most == 0 { return a }
+  return if count.least > 0 { rangeOf(0, powerOf(width - count.least) - 1) } else { rangeOf(-all, all - 1) }
 }
 
 function amongProducts(a: Range, b: Range): Range {

@@ -6,11 +6,10 @@
 records](containers.md), nominal types, vectors, declared functions, module variables and what the
 host gives and takes, of any number of modules, when `VL_CORE=new` asks for it. Anything else is refused by name.
 
-**Invariant.** Each function is checked and its code written in one walk, at the types of one call.
-What it learns of another declaration comes through `answerOf` and the instance it calls, and
-nothing in what the walk leaves depends on storage, on the order of functions (but see Gaps), on their number or on
-who asked first. A build that takes from another gives the bytes of a build from nothing, and its
-refusals in the same order.
+**Invariant.** Each function is checked and its code written in one walk, at the types of one call. What it learns of
+another declaration comes through `answerOf` and the instance it calls, and nothing in what the walk leaves depends on
+storage, on the order of functions (but see Gaps), on their number or on who asked first. A build that takes from
+another gives the bytes of a build from nothing, and its refusals in the same order.
 
 ## How it works
 
@@ -70,16 +69,14 @@ two limits, past which the function is refused by name: how often its result may
 number of names and tags in it), and how often the results of its ring may change (six times that). A function in
 which every way out waits for what its own call gives begins once more, with a value of no type in place of that call.
 
-**Variables that functions share.** A module's variable that a function holds or an import can name
-is a **cell** (`Answer.cell`): an instance whose body is the value it begins with. Each module is
-walked until the types of its cells stand (`settleModule`), and then they are closed: a later module
-reads them and cannot change them ([M7.1](../../spec/modules.md#m7-1)). A function whose types are not
-all written is walked there with those left out, so that what it stores whatever it is called with
-counts as well. A module of `std` is walked only as far as a program uses it, so no other function
-of it counts. A top-level variable that no
-function holds and no import names is a local of the module's start. A shared list that starts empty
-takes its type from the uses in its own module, and one whose slots can hold records with more fields
-is a slot of its written type.
+**Variables that functions share.** A module's variable that a function holds or an import can name is a **cell**
+(`Answer.cell`): an instance whose body is the value it begins with. Each module is walked until the types of its cells
+stand (`settleModule`), and then they are closed: a later module reads them and cannot change them
+([M7.1](../../spec/modules.md#m7-1)). A function whose types are not all written is walked there with those left out,
+so that what it stores whatever it is called with counts as well. A module of `std` is walked only as far as a program
+uses it, so no other function of it counts. A top-level variable that no function holds and no import names is a local
+of the module's start. A shared list that starts empty takes its type from the uses in its own module, and one whose
+slots can hold records with more fields is a slot of its written type.
 
 **A value read again.** A temp and the variable that an `if` leaves its value in are read once, and one that the
 program may assign keeps its place but not its value. Code that reads an operand again, or in a loop, takes it
@@ -89,17 +86,17 @@ from `values.vl:lasting`, which holds it in a variable where it doesn't stay.
 order. Whether a call comes too early, and which declaration moves up for it, is [a question of its
 own](start-order.md).
 
-**Numbers.** A number written in the source has no type until it is used. `consts.vl` keeps an expression over such numbers
-as a tree and computes it at the type its use asks for, for each way to combine its choices (`exprs.vl:eitherTree`). Past 256
-ways the program computes it there (`consts.vl:computedTree`), and it is refused if that type may not hold it. A shift by an
-unknown count beside a decimal is no constant. A `let` that begins as one takes an `i64` where a later use needs it.
+**Numbers.** A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps
+it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
+refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant. A `let` that begins
+as one takes an `i64` where a later use needs it.
 
-**Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
-new in the call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says
-what it does with each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing
-is wrong in the instance and in what that calls (`calls.vl:chosen`). A parameter whose type has a type
-parameter in it is the same: `calls.vl:boundAt` binds the call's types anew from what the body makes of the
-argument, and keeps them if every other argument still goes in.
+**Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
+call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with
+each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is wrong in the instance
+and in what that calls (`calls.vl:chosen`). A parameter whose type has a type parameter in it is the same:
+`calls.vl:boundAt` binds the call's types anew from what the body makes of the argument, and keeps them if every other
+argument still goes in.
 
 **Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its own that
 stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a call, or `writtenArgs`
@@ -286,6 +283,7 @@ function around it once more.
 - A body checked at one type and compiled at another.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
+- A calculation with choices of literals that wraps because it had a type before its place asked for one.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
@@ -307,6 +305,7 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
+- A long calculation of whole numbers (`computedTree`) goes to no `f32`, and to an `f64` only from an `i32`.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
