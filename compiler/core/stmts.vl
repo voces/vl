@@ -15,7 +15,6 @@ import {
 } from "./fits"
 import { commonLate, commonOf, isCommon, isDoneBefore } from "./common_vars"
 import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
-import { becomesSelf, findSelves } from "./selves"
 import { holdsOther, holeAt, judgeClosings } from "./closed_params"
 import { writtenAs } from "./export_slots"
 import { isGeneric } from "./known_funcs"
@@ -158,7 +157,7 @@ import {
 import { readsCall } from "./unused"
 import { keepsOpen } from "./open_values"
 import { namesOne } from "./annotations"
-import { isAssigned } from "./free_names"
+import { isAssigned, lookedAtBy } from "./free_names"
 import {
   bringAround,
   localFunction,
@@ -213,7 +212,6 @@ import {
   listNode,
   madeElement,
   readOf as elementOfList,
-  setsTake,
   sizeAt,
 } from "./lists"
 import { isMaps, keyAt, valueAt, walkedIn } from "./maps"
@@ -251,6 +249,7 @@ import {
   Unset,
   Value,
   Walk,
+  askAmong,
   asked,
   badConstant,
   bare,
@@ -276,7 +275,6 @@ import {
   isGone,
   isNum,
   isShared,
-  isSpent,
   keeperOf,
   lambdaAt,
   lasting,
@@ -777,16 +775,11 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     mayBuild(w, b)
     return
   }
-  let self = if common { null } else { usingItself(w, n, node) }
+  const self = if common { null } else { usingItself(w, n, node) }
   const since = beforeAll(w)
   notePlaced(w, n.letType, n.letInit)
   const v = expr(w, n.letInit, written)
   if self != null { w.kept = [] }
-  if self == null && written < 0 && becomesSelf(w, node, v.ty) {
-    // The functions put there later hold the record by its name, as those in the value do.
-    self = commonSelf(w, n.letName, node, fixed)
-    bind(w, self)
-  }
   if !common { findsWritten(w, n, node, written) }
   if v.ty == VOID { fault(w, node, { q: "novalue" }) }
   // A type parameter that stands for a function is its signature here, and the variable holds the function that
@@ -844,7 +837,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     gotAlone(w, node, v, v.ty)
     return
   }
-  if common && self == null && !isGone(v.ty) && v.ty != VOID {
+  if common && !isGone(v.ty) && v.ty != VOID {
     const b = commonDeclared(w, n, node, v, written)
     bind(w, b)
     beginsWith(w, b, v, n.letInit, since)
@@ -907,7 +900,7 @@ function usingItself(w: Walk, n: LetDecl, node: i32): Binding | null {
     return own
   }
   if !parts.some((k) => uses(w, k, own)) { return null }
-  const b = commonSelf(w, n.letName, node, true)
+  const b = commonSelf(w, n.letName, node)
   bind(w, b)
   w.unset = w.unset.concat([b.slot])
   w.kept = parts
@@ -924,26 +917,8 @@ function holdsItself(w: Walk, b: Binding, v: Value, ty: i32, at: i32) {
   const had = h.raised[b.node]
   if had != null { meets(w, ty, had, "write", at) }
   if had == null || !same(w.ts, given(w.opens, had), given(w.opens, ty)) {
-    if had != null
-      && w.run.anew != null
-      && !isOpen(w.opens, ty)
-      && !isOpen(w.opens, had)
-      && setsTake(w, ty, had) {
-      // The places of the value lacked a function that a use put in the variable, and take it first: else walks of this
-      // function would take turns in what they say of the variable.
-      w.run.stale = true
-    } else {
-      raise(w, h, b.node, keptBy(w.opens, h, ty))
-    }
+    raise(w, h, b.node, keptBy(w.opens, h, ty))
     b.ty = NEVER
-    return
-  }
-  const known = given(w.opens, b.ty)
-  if known != b.ty && w.run.anew != null {
-    // The variable began the round without the types that its places have by now. What reads it takes those at once: a
-    // function made from a place with no type would stay in the variable.
-    b.ty = known
-    w.run.stale = true
     return
   }
   const { ix, whole } = commonPlace(w, b)
@@ -1589,9 +1564,9 @@ function rangeWalk(w: Walk, n: ForRange, range: Range, node: i32) {
 // of them past a write in the loop.
 function listWalk(w: Walk, n: ForIn, node: i32) {
   if looksAt(w, n.fiIter) {
-    turning(w, node, () => { listLoop(w, n, iterated(w, n), node) })
+    turning(w, node, () => { listLoop(w, n, iterated(w, n, node), node) })
   } else {
-    listTurns(w, n, iterated(w, n), node)
+    listTurns(w, n, iterated(w, n, node), node)
   }
 }
 
@@ -1824,8 +1799,9 @@ function holderIn(node: i32): i32 {
   return if n is Member { holderIn(n.memObj) } else { at }
 }
 
-function iterated(w: Walk, n: ForIn): Value {
+function iterated(w: Walk, n: ForIn, node: i32): Value {
   w.passing = holderIn(n.fiIter)
+  w.looks = lookedAtBy(node)
   const v = asOne(w, expr(w, n.fiIter, -1))
   w.passing = -1
   return v
@@ -2163,6 +2139,8 @@ export function walkInstance(run: Run, i: Instance) {
   const around = run.now
   workAt(i.decl)
   const leaned = run.ts.leaned
+  // What it calls is `near` where it is.
+  const near = askAmong(run, i.near)
   dropAnswers(run.ts)
   readFrom(bodiesOf(i.home))
   const declared = i.home.answers[i.name]
@@ -2176,6 +2154,7 @@ export function walkInstance(run: Run, i: Instance) {
   dropAnswers(run.ts)
   workAt(if around == null { -1 } else { around.i.decl })
   run.ts.leaned = leaned
+  askAmong(run, near)
   run.now = around
 }
 
@@ -2193,8 +2172,6 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     < 20
       + 4 * (i.raised.length + i.narrow.length + i.opens.length + i.turns.length) {
     rounds += 1
-    run.bodies += 1
-    if isSpent(run) { return }
     i.askings = Map()
     if declared != null { restOn(i, declared) }
     const w = newWalk(run, i)
@@ -2215,7 +2192,6 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     if i.decl < 0 { topLevel(w) }
     else if i.stands != null { standingBody(w, i) }
     else { functionBody(w, i) }
-    if w.opens.have >= 0 { findSelves(w) }
     if run.told.delete(ownerOf(i)) { w.again = true }
     // What is of no known type stays so: the next walk finds less, as a call that gives such a value ends there.
     let t = if !i.open { -1 } else if i.result == UNKNOWN { UNKNOWN } else { resultOf(w) }

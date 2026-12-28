@@ -807,7 +807,7 @@ it(
     // A new field goes to `saved.vl:putInstance` and `getInstance` and to `reuse.vl:fill`, unless
     // each build works it out.
     expect(fieldsOf(i)).toEqual(
-      " alone anew args around asked askedAt asker askings asks at begun born bound by calls code copies decl deeper depth doubts drops ends events exact faults fed generic gives hands home isMaker joins keeps key leans low makes moved name narrow open opens order owes params proof puts raised reach relied relies remade remadeOpen result ring round said shown small stands steps stores stuck taken tied told tried trusts turns typed types uses values varies was wide words writes wrong",
+      " alone anew args around asked askedAt asker askings asks at begun bends bent born bound by calls code copies decl deeper depth doubts drops ends events exact faults fed generic gives hands home isMaker joins keeps key leans low makes moved name narrow near open opens order owes params proof puts raised reach relied relies remade remadeOpen result ring round said shown small stands steps stores stuck taken tied told tried trusts turns typed types uses values varies was wide words writes wrong",
     )
     const s: Signature = {
       params: [],
@@ -1678,6 +1678,61 @@ it(
   },
 )
 
+it(
+  "walks a caller again where a function further down puts its literal elsewhere",
+  () => {
+    const rest: Text[] = [
+      {
+        key: "b",
+        src: "export function mid(m) { set(m) }",
+        uses: [use("set", "a")],
+      },
+      {
+        key: "c",
+        src: "export function top(m) { mid(m) }",
+        uses: [use("mid", "b")],
+      },
+      {
+        key: "d",
+        src: "top(\"x\")",
+        uses: [use("top", "c")],
+      },
+    ]
+    const set = (t: string) => "export function set(m) {\n  const k: " + t + " = m\n  print(k)\n}\n"
+    const out = edits(
+      [
+        set("\"x\" | \"y\""),
+        set("\"x\" | \"z\""),
+        set("string"),
+        set("\"y\" | \"z\""),
+        set("\"x\" | \"y\""),
+      ],
+      rest,
+    )
+    expect(out.split(", ").map((x) => x.includes("d"))).toEqual(
+      [true, true, true, true, true],
+    )
+    expect(out.split(", ").map((x) => x.includes("refused"))).toEqual(
+      [false, false, false, true, false],
+    )
+  },
+)
+
+it(
+  "gives a shared variable the same type whichever module or build came to its function first",
+  () => {
+    const low = "function set(x) {\n  const c: f32[] = x\n  return x\n}\nfunction mid(x) { return set(x) }\nexport function h(v, r) {\n  let s = null\n  const go = () => { s = mid([3]) }\n  go()\n  if s != null { print(s[0] / 2) }\n}\nexport function f(v) { h(v, mid([1])) }\n"
+    const f = "f(1)"
+    const h = "const xs: i32[] = [5]\nh(1, xs)"
+    const out = editsOver(
+      low,
+      [f, h, f + "\n" + h, h + "\n" + f, h, f],
+      ["f", "h"],
+    )
+    expect(out.includes("refused")).toEqual(false)
+  },
+)
+
 // Modules `a` to `c`, of which `b` makes functions that `c` hands on to the module above.
 const MAKERS: Text[] = [
   {
@@ -2361,37 +2416,3 @@ it("refuses a type that rests on itself in a module that it takes", () => {
     "bmain refused, main refused",
   )
 })
-
-it(
-  "takes a function whose variable goes by its name, as a build from nothing makes it",
-  () => {
-    const user = "export function sizes(n) {\n  const q = [() => n]\n  q.push(() => q.length)\n  return q\n}"
-    const plainly = "export function sizes(n) {\n  const q = [() => n]\n  q.push(() => n + 1)\n  return q\n}"
-    const one = "const q = sizes(5)\nprint(q[1]())"
-    const more = "const q = sizes(5)\nq.push(() => q.length * 2)\nprint(q[2]())"
-    const inside = "function go() {\n  const q = sizes(5)\n  q.push(() => q.length * 3)\n  print(q[2]())\n}\ngo()"
-    forgetTexts()
-    let before: Saved | null = null
-    const got: string[] = []
-    for x in [
-      [user, one],
-      [user, more],
-      [user, inside],
-      [plainly, inside],
-      [plainly, one],
-      [user, one],
-      [user, inside],
-    ] {
-      const s = sourcesOf(
-        [
-          { key: "a", src: x[0], uses: [] },
-          { key: "b", src: x[1], uses: [use("sizes", "a")] },
-        ],
-      )
-      const taken = compileCore(s, before, true)
-      got.push(asFresh(s, taken))
-      before = taken.saved
-    }
-    expect(got.join(", ")).toEqual("ab, b, b, ab, b, ab, b")
-  },
-)

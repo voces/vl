@@ -2,7 +2,7 @@
 // call by name. The value is an object with the function's number, and after that the variables that it
 // captured: a function that captures none is one object, made once.
 
-import { given, isOpen, keptBy, openKey } from "./opens"
+import { given, keptBy, openKey } from "./opens"
 import { isDoneBefore } from "./common_vars"
 import { join } from "std:str"
 import { every, mapIndexed } from "std:array"
@@ -43,7 +43,7 @@ import {
   typeAt,
 } from "./table"
 import { MACHINE, isNumberOp } from "./numbers"
-import { heldBy, nestedIn } from "./known_funcs"
+import { heldBy } from "./known_funcs"
 import { functionOf, keyOf } from "./tops"
 import { heldAt, knownFunc, slotType } from "./types"
 import {
@@ -94,6 +94,26 @@ const MOST_NESTED = 16
 
 // How many of those are known by name.
 const NAMED_NESTED = 4
+
+// How many functions of declaration `decl` a value of type `t` has inside each other. `seen` has what is
+// known of the types met.
+function nestedIn(w: Walk, t: i32, decl: i32, seen: Map<i32, i32>): i32 {
+  const had = seen[t]
+  if had != null { return had }
+  seen[t] = 0
+  const n = typeAt(w.ts, structure(w.ts, t))
+  let most = 0
+  for k in n.kids {
+    const own = nestedIn(w, k, decl, seen)
+    if own > most { most = own }
+  }
+  if n.form == "known" {
+    const f = functionOf(w, t)
+    if f != null && f.node == decl { most += 1 }
+  }
+  seen[t] = most
+  return most
+}
 
 // Function value `v` at the type arguments written at `node`, where there are any (T9.1).
 export function atTypeArgs(w: Walk, v: Value, node: i32): Value {
@@ -211,10 +231,7 @@ function newFunction(
   // What it captures has no value in code that the types rule out, which makes no object.
   if vs.some((v) => v.ty == NEVER) { return noValue() }
   // One that captures itself at each turn of a loop knows what it captures by its written type alone from there on.
-  const held = asKept(w, own, vs.map((v) => slotType(w.ts, v.ty))).map((of) => {
-    // An open part that met another goes by the one name of both, as in the function's name.
-    const met = if w.opens.isAnew { given(w.opens, of) } else { of }
-    const t = if isOpen(w.opens, met) { met } else { of }
+  const held = asKept(w, own, vs.map((v) => slotType(w.ts, v.ty))).map((t) => {
     const isDeep = isFunction(w.ts, t)
       && nestedIn(w, t, a.node, Map()) >= NAMED_NESTED
     const to = if isDeep { writtenAs(w, t) } else { -1 }

@@ -96,6 +96,7 @@ import {
   F64,
   I32,
   I64,
+  NEAR,
   NEVER,
   NOTHING,
   NULL,
@@ -104,6 +105,7 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  dropAnswers,
   intText,
   isContainer,
   pairKey,
@@ -153,10 +155,10 @@ import {
   filledName,
   given,
   isOpen,
+  isShown,
   meetOpens,
   namesOpen,
   ownerOf,
-  typeIsShared,
   usedIn,
 } from "./opens"
 import {
@@ -481,6 +483,8 @@ export type Walk = {
   values: i32[],
   // Whether the function called next is one that another module put into a slot of `Run.lent`.
   guest: boolean,
+  // Whether the storage of every type is known, so that nothing more is put in a slot.
+  settled: boolean,
   opens: Opens,
   // The read that may find nothing whose user says what happens then, as a node.
   asks: i32,
@@ -571,6 +575,8 @@ export type Walk = {
   chose: Set<i32>,
   // The expression that the one around it only reads or writes a part of.
   passed: i32,
+  // The expression that the code around it only looks at, which decides nothing of an empty container (T6.1a).
+  looks: i32,
   // The copies of field walks that the walk is in, the innermost last.
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
@@ -620,16 +626,6 @@ export type Plain = {
 
 export type Reached = { first: string, more: Map<string, boolean> | null }
 
-// How a program is walked that was refused before: the variables of declarations `named` go by their names (selves.vl), a type
-// parameter may stand for a written function type (`bind.vl:atWrittenType`), sets of functions take more
-// (`lists.vl:setsTake`), and what places had stays from round to round. No more than `most` bodies are walked.
-export type Anew = { named: Set<i32>, most: i32 }
-
-// Whether the walk of a refused program took more than it may: then it says nothing.
-export function isSpent(run: Run): boolean {
-  return run.anew != null && run.bodies > run.anew.most
-}
-
 export type Run = {
   // Whether a file is asked for. A check walks no function a second time only for how the host has its values.
   emit: boolean,
@@ -646,14 +642,6 @@ export type Run = {
   // By name, what keeps the types of the variables of common_vars.vl; and by function, the names of its own.
   commons: Map<string, Instance>,
   commonIn: Map<i32, Set<string>>,
-  // The declarations of the variables that `selves.vl` found.
-  selves: Set<i32>,
-  // What the program is walked anew by, where it was refused (`program.vl:compileCore`).
-  anew: Anew | null,
-  // How many times a body was walked.
-  bodies: i32,
-  // Whether what is wrong may go once the program is walked anew.
-  mayGain: boolean,
   // By function, loop body or module, the names that `common_vars.vl:lateIn` finds.
   lateIn: Map<i32, Set<string>>,
   // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
@@ -782,12 +770,25 @@ export type Run = {
   means: Map<string, string>,
 }
 
+// Has the walks from here on ask among the instances that are `near`, or among the program's, and gives the choice that
+// this ends. The answers about types rest on one or the other, so they are dropped.
+export function askAmong(run: Run, near: boolean): boolean {
+  const { all } = run
+  if all.near == near { return near }
+  const others = all.others ?? all
+  others.probes = all.probes
+  run.all = others
+  dropAnswers(run.ts)
+  return !near
+}
+
 // Notes that the walk `w` made `name`, a function inside another or a variable that such share.
 export function noteMade(w: Walk, name: string) {
   // One of the build before has said so already, whichever module is open now.
   if w.i.taken { return }
   addMaker(w.run, name, w.run.open)
-  w.run.makes[name] = w.i
+  // The program reads what its own walks made.
+  if !w.i.near || !w.run.makes.has(name) { w.run.makes[name] = w.i }
   if !w.i.makes.includes(name) { w.i.makes.push(name) }
 }
 
@@ -851,6 +852,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     relies: Map(),
     values: [],
     guest: false,
+    settled: false,
     asks: -1,
     cut: null,
     dropped: -1,
@@ -896,6 +898,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     nested: [],
     chose: Set(),
     passed: -1,
+    looks: -1,
     ready: Map(),
     passing: -1,
     kept: [],
@@ -908,9 +911,6 @@ export function newWalk(run: Run, i: Instance): Walk {
       open: run.open,
       shared: false,
       itself: false,
-      isAnew: run.anew != null,
-      have: -1,
-      want: -1,
       endless: false,
       others: [],
       filled: run.filled,
@@ -920,6 +920,13 @@ export function newWalk(run: Run, i: Instance): Walk {
       putsAt: -1,
     },
   }
+}
+
+// The same for a function that is written once the storage of every type is known, which puts nothing in a slot.
+export function settledWalk(run: Run, i: Instance): Walk {
+  const w = newWalk(run, i)
+  w.settled = true
+  return w
 }
 
 // Notes that the walk `does` this at `node`.
@@ -1592,6 +1599,7 @@ export function narrowed(w: Walk, v: Value): boolean {
   if v.wide < 0 { return false }
   const h = holderOf(w, v.wide)
   if h.narrow.has(v.wide) || !canChange(w, h) { return false }
+  if !mayTell(w, h) { return true }
   h.narrow[v.wide] = true
   if h.raised.has(v.wide) { h.raised[v.wide] = I32 }
   changed(w, h)
@@ -1656,6 +1664,7 @@ export function commonHolder(w: Walk, name: string): Instance {
   const had = w.run.commons[name]
   if had != null { return had }
   const h = newInstance(COMMON + name, w.m, -1, [], NEVER)
+  h.near = startsWith(name, NEAR)
   w.run.commons[name] = h
   noteMade(w, COMMON + name)
   return h
@@ -1699,6 +1708,12 @@ export function canChange(w: Walk, h: Instance): boolean {
     || (if startsWith(h.key, COMMON) { h.at != SETTLED } else { h.home.key == w.run.open })
 }
 
+// Whether the walk may leave a type in what `h` keeps. One that is `Instance.near` leaves none in what other walks read: it
+// takes the use as right, and the walk that runs says.
+export function mayTell(w: Walk, h: Instance): boolean {
+  return h === w.i || !w.i.near || h.near
+}
+
 function changed(w: Walk, h: Instance) {
   if h === w.i { w.again = true } else { w.run.stale = true }
 }
@@ -1724,7 +1739,7 @@ export function hidesGiven(w: Walk, from: i32, f: TypeNode): boolean {
 export function raise(w: Walk, h: Instance, node: i32, to: i32) {
   const at = factIn(w, h, node)
   const had = h.raised[at]
-  if had == to { return }
+  if had == to || !mayTell(w, h) { return }
   if h !== w.i && mayHoldGiven(w.ts, given(w.opens, to)) {
     unbuilt(w, node, KEPT_ANY)
     return
@@ -1836,15 +1851,13 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   if !findMade(w, m, have, to, all) { return false }
   for x in all {
     const h = holderOf(w, x.at)
+    if !mayTell(w, h) { continue }
     h.raised[x.at] = x.ty
     changed(w, h)
   }
   if all.some((x) => holderOf(w, x.at) === w.i) {
-    // What open lists took from the type it had is found anew, but for what a place that outlives the walk holds.
+    // What open lists took from the type it had is found anew.
     for _k, o in w.i.opens {
-      if w.opens.isAnew && o.reader == "module" && !typeIsShared(w.i) {
-        continue
-      }
       o.ty = -1
       o.by = "view"
     }
@@ -1876,6 +1889,7 @@ export function madeInstead(
   for x in go {
     for k in x.m.at {
       const h = holderOf(w, k)
+      if !mayTell(w, h) { continue }
       h.raised[k] = x.t
       changed(w, h)
     }
@@ -1931,16 +1945,35 @@ function findMade(
 // Notes that the open parts of `t` meet a `with_` at `node`, and in the arm of which test.
 function used(w: Walk, t: i32, with_: i32, node: i32) {
   if isGone(with_) || with_ == NOTHING || namesOpen(w.opens, with_) { return }
+  // Several containers beside each other don't say which one it is (`opens.vl:tell`).
+  const n = kindOf(w.ts, t)
+  const alike = membersOf(w.ts, with_).filter(
+    (m) => kindOf(w.ts, m).form == n.form,
+  )
+  if isContainer(n) && alike.length > 1 { return }
+  usedAt(w, t, with_, node)
+}
+
+function usedAt(w: Walk, t: i32, with_: i32, node: i32) {
   // What a caller's test shows is told at the function.
   const here = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   usedIn(
     w.opens,
     t,
+    with_,
     w.known.facts.map(
       (f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty }),
     ),
     node,
   )
+}
+
+// Notes that code at `node` puts something in container `v`. Where that is outside every arm, what arms said of it goes
+// before the value is read at that type. It says nothing of an empty container that `v` holds.
+export function fills(w: Walk, v: Value, node: i32) {
+  if !kindOf(w.ts, v.ty).kids.some((k) => w.opens.all.has(k)) { return }
+  usedAt(w, v.ty, UNKNOWN, node)
+  noteRises(w)
 }
 
 // Asks for another round where a use gave an open part a type.
@@ -1972,8 +2005,6 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
   meetOpens(w.opens, have, want, by)
   noteRises(w)
   if w.opens.itself {
-    w.opens.have = have
-    w.opens.want = want
     if w.i.open && w.i.low <= w.i.at {
       // It has what a call of the function that is being walked gives.
       w.faults.push(faultAt(w.i.decl, { q: "layers", name: nameOf(w.i.decl) }))
@@ -1990,6 +2021,31 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
     unbuilt(w, node, KEPT_ANY)
     w.opens.keeps = false
   }
+}
+
+// `t` with what a test shows of each member in the place of it.
+function shownIn(w: Walk, t: i32): i32 {
+  return unionOf(
+    w.ts,
+    membersOf(w.ts, t).map((m) => {
+      const n = typeAt(w.ts, m)
+      return if n.form == "proved" || n.form == "seen" { n.kids[1] } else { m }
+    }),
+  )
+}
+
+// Notes that `v`, the value of `node`, is used here: an empty container in it that a test shows to be of a type is of
+// that one from then on, whatever it meets outside the test's arm (T6.1a).
+export function goesOn(w: Walk, v: Value, node: i32) {
+  if !isShown(w.opens, v.ty) { return }
+  const shown = shownIn(w, v.ty)
+  meets(w, v.ty, shown, "place", node)
+  const now = given(w.opens, v.ty)
+  // A use outside every arm that has yet to say its type decides instead.
+  if isShown(w.opens, now) { return }
+  // This round is walked again with that type, so nothing is made of the value at another one.
+  v.ty = now
+  v.made = null
 }
 
 // Delivers `v` to a place of type `to`: the operand it has there.
@@ -2111,7 +2167,7 @@ function deliveredNow(
       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
       // The functions of a new list or record take these too, from the next round on.
       w.run.lacks(w, from, to)
-      if f != null { w.run.wants.push({ slot: to, func: f }) }
+      if f != null && !w.i.near { w.run.wants.push({ slot: to, func: f }) }
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
     }

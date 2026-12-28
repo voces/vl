@@ -23,10 +23,11 @@ in the issue "Integrator log".
 
 | What | Example |
 |---|---|
-| a literal through several functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| a literal in a call inside a call, or by its name | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `filled(2, HALF)` for a `const HALF = 0.5` |
+| functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
 | `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
-| an empty list at a generic type's name, and one that a test joins with a list that has a type | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
+| an empty list at a generic type's name | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
 | a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
 | a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
 | `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
@@ -98,14 +99,9 @@ Any other case that expects a mistake and that the new core runs is right by the
 table above are rare: they take a list that a test narrowed, a new record that reaches its place through a type parameter
 or a list, or a `let` that is read while it can only be null:
 
-- a literal that passes two functions without types, or a call inside the call that takes it:
-  `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
-  `inference/literal-handed-through-a-forwarder-at-each-pin.vl`,
-  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`. For the
-  first four, a parameter handed on as it is would go to the first place that the function called puts it in. Not where
-  that may call back, though, or the answer rests on which function is called first, and a kept build on what was built
-  before. Neither the solver's state nor the names in the text tell that in every program (a method found by a value's
-  type, a function that a list holds, a caller in a module above)
+- a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
+- a literal whose place is that of the result of a function it is passed on to, which gives it back:
+  `function two(x): f64[] { return id(x) }` with `two([3])`, or that is passed on in a branch or in a new record (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`
@@ -223,13 +219,7 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
-- The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 6 are refused, two of them rightly: a `new` record
-  put into a list of the plain one (T10.2), and a call at the top level of one of several functions of a list where a later one reads
-  a variable that has no value yet (S3.2). The others are rare: "a call of a value" for a function out of a list that met a
-  list of texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
-  `const v = if c { [g] } else { one(h) }`), and a function put into a parameter with no written type that it uses, `hs.push(() => hs.length)`.
-- A function put into a loop's variable that it uses, `for q in qs { q.push(() => q.length) }`: "a function value that captures one made
-  in its place". And `fs.reduce((f, g) => (n) => g(f(n)), (n) => n)`, where no function says the type of `n`.
+- The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
   over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
