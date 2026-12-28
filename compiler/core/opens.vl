@@ -6,7 +6,14 @@
 // type tests alone: a use outside them decides instead. The name goes wherever the type goes: into a
 // variable, a field or another list.
 
-import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import {
+  every,
+  findIndex,
+  includes,
+  indexOf,
+  mapIndexed,
+  some,
+} from "std:array"
 import {
   Apart,
   CALLED,
@@ -19,10 +26,19 @@ import {
 } from "./record"
 import { LetDecl } from "../ast"
 import { join, startsWith } from "std:str"
-import { isKnown, isNumber, kindOf, mayHoldGiven } from "./fits"
+import {
+  isKnown,
+  isNumber,
+  kindOf,
+  knownAs,
+  madeKind,
+  mayHoldGiven,
+} from "./fits"
 import {
   asGiven,
+  baseOf,
   hasPart,
+  isWrittenIn,
   membersOf,
   same,
   shapeOf,
@@ -48,6 +64,7 @@ import {
   bodyOf,
   intText,
   node,
+  pairKey,
   setBody,
   typeAt,
 } from "./table"
@@ -117,7 +134,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   x.i.opens[key] = o
   x.all[name] = o
   if x.i.asked >= 0 {
-    x.bases[name] = aliasOf(x.ts, NAMED + baseOf(x.ts, x.i) + " " + key, [])
+    x.bases[name] = aliasOf(x.ts, NAMED + unasked(x.ts, x.i) + " " + key, [])
   }
   const to = if reader == "walk" { x.filled[filledName(x, name)] } else { null }
   // Of two parts that met, each may have been filled with the other.
@@ -128,7 +145,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
 }
 
 // `ownerOf` of `i` where no result type is asked of it. What its functions put in its lists is the same.
-function baseOf(ts: Types, i: Instance): string {
+function unasked(ts: Types, i: Instance): string {
   const all = ownerOf(i)
   if i.asked < 0 { return all }
   const n = i.key.length - givenKey(ts, i.asked).length - 1
@@ -345,9 +362,16 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         remade: null,
       }
     }
-  } else if n.form != "new" && n.form != "knot" {
-    for k in n.kids { noteSlots(ts, all, k) }
   }
+  for k in partsOf(ts, t) { noteSlots(ts, all, k) }
+}
+
+// The parts of `t` that its open parts are in: of a declared name, the type arguments that its text says.
+function partsOf(ts: Types, t: i32): i32[] {
+  const n = typeAt(ts, t)
+  if n.form == "knot" { return [] }
+  if n.form != "alias" && n.form != "new" { return n.kids }
+  return if n.name.includes("#") { n.kids.filter((k) => isWrittenIn(ts, bodyOf(ts, t), k)) } else { [] }
 }
 
 // Whether `t` has a part that no use gave a type yet.
@@ -383,14 +407,11 @@ function namesOf(ts: Types, t: i32): i32[] {
   if had != null { return had }
   const n = typeAt(ts, t)
   const out: i32[] = []
-  if n.form == "alias" {
-    if startsWith(n.name, NAMED) { out.push(t) }
-  } else if n.form != "new" && n.form != "knot" {
-    for k in n.kids {
-      if k < 0 { continue }
-      for name in namesOf(ts, k) {
-        if !out.includes(name) { out.push(name) }
-      }
+  if n.form == "alias" && startsWith(n.name, NAMED) { out.push(t) }
+  for k in partsOf(ts, t) {
+    if k < 0 { continue }
+    for name in namesOf(ts, k) {
+      if !out.includes(name) { out.push(name) }
     }
   }
   ts.openNames[t] = out
@@ -409,7 +430,7 @@ function addOpen(x: Opens, t: i32, out: i32[]) {
   if x.all.has(t) {
     out.push(t)
   } else {
-    for k in typeAt(x.ts, t).kids { addOpen(x, k, out) }
+    for k in partsOf(x.ts, t) { addOpen(x, k, out) }
   }
 }
 
@@ -478,8 +499,13 @@ function withParts(
   done: Map<i32, i32> | null,
 ): i32 {
   const n = typeAt(x.ts, t)
+  const parts = partsOf(x.ts, t)
   const kids: i32[] = []
-  for k in n.kids { kids.push(withLeavesIn(x, k, isLeaf, leaf, done)) }
+  for k in n.kids {
+    kids.push(
+      if parts.includes(k) { withLeavesIn(x, k, isLeaf, leaf, done) } else { k },
+    )
+  }
   return match n.form {
     "list" => listOf(x.ts, kids[0], n.marks[0])
     "set" => setOf(x.ts, kids[0], n.marks[0])
@@ -493,11 +519,12 @@ function withParts(
     "held" => heldAt(x.ts, kids[0])
     "seen" | "proved" => kids[0]
     "func" => node(x.ts, "func", "", [], n.marks, kids)
-    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "known" | "new" | "alias" | "knot" => t
+    "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "known" | "knot" => t
+    "alias" | "new" => if parts.length == 0 { t } else { x.ts.namedWith(n.name, kids) }
   }
 }
 
-// Whether an open part is in `t`, or is a type argument of a name in it, which `isOpen` doesn't look at.
+// Whether an open part is in `t`, or is a type argument of a name in it that the text of the name doesn't use.
 export function namesOpen(x: Opens, t: i32): boolean {
   return namesOpenIn(x, t, Set())
 }
@@ -564,10 +591,10 @@ export function apartFrom(x: Opens, t: i32, key: string): i32 {
 }
 
 // `t` with open parts that belong to `h`, which outlives the walk that made them, each under the name it has there.
-// Every function that reads `h` may give them a type.
+// Every function that reads `h` may give them a type. A walk that may say nothing of `h` leaves no part there.
 export function keptBy(x: Opens, h: Instance, t: i32): i32 {
   const names = openIn(x, t)
-  if names.length == 0 { return t }
+  if names.length == 0 || x.i.near && !h.near { return t }
   const own: Opens = {
     ts: x.ts,
     i: h,
@@ -676,24 +703,64 @@ export function resultAt(
     )
     return part
   })
+  // What else is said of the result has the same names for them.
+  for name, k in names {
+    const o = x.all[name]
+    const root = if o == null { name } else { rootOf(x, o).name }
+    if !c.from.includes(root) {
+      c.from.push(root)
+      c.to.push(to[k])
+    }
+  }
   return withOpens(x, t, names, to)
 }
 
-// `t`, the result of an instance that makes it for a place of type `to`, with the names that `to` has for the
-// parts that are open in both.
-export function namedAs(x: Opens, t: i32, to: i32): i32 {
+// `t`, the result of an instance with the open parts `opens` that makes it for a place of type `to`, with the names that
+// `to` has for the parts that are open in both.
+export function namedAs(
+  x: Opens,
+  t: i32,
+  to: i32,
+  opens: Map<string, OpenType>,
+): i32 {
   const theirs = openIn(x, t)
-  const ours = openIn(x, to)
-  return if theirs.length == ours.length { withOpens(x, t, theirs, ours) } else { to }
+  const ours = askedParts(x, to)
+  if theirs.length == 0 && ours.length > 0 { return to }
+  const outs = ours.mapIndexed((_p, k) => opens["out:" + intText(k)])
+  const names: i32[] = []
+  for name in theirs {
+    const o = x.all[name]
+    const at = outs.findIndex(
+      (p) => p != null && o != null && rootOf(x, p) === rootOf(x, o),
+    )
+    if at < 0 { return to }
+    names.push(ours[at])
+  }
+  return withOpens(x, t, theirs, names)
 }
 
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
 export type Shows = { at: i32, ty: i32 }
 
 // What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map or set that `o`
-// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have.
+// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have, or `known` only names
+// `o` itself. A place that says a type comes before the others.
 function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
-  if !isOpen(x, own) { return -2 }
+  return saidIn(x, own, known, o, Set())
+}
+
+// The same past the pairs `seen`: two types that hold themselves come round to one.
+function saidIn(
+  x: Opens,
+  own: i32,
+  known: i32,
+  o: OpenType,
+  seen: Set<i64>,
+): i32 {
+  const here = pairKey(own, known)
+  if seen.has(here) || !isOpen(x, own) { return -2 }
+  seen.add(here)
+  let best = -2
   for m in membersOf(x.ts, own) {
     const n = kindOf(x.ts, m)
     for k in membersOf(x.ts, known) {
@@ -702,13 +769,19 @@ function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
       for kid, i in n.kids {
         const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
         if at < 0 || at >= y.kids.length { continue }
-        const part = x.all[kid]
-        const said = if part == null { saidOf(x, kid, y.kids[at], o) } else if rootOf(x, part) !== o { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
-        if said != -2 { return said }
+        const said = if !x.all.has(kid) { saidIn(x, kid, y.kids[at], o, seen) } else if !isPartOf(x, kid, o) || isPartOf(x, y.kids[at], o) { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
+        if said >= 0 { return said }
+        if said > best { best = said }
       }
     }
   }
-  return -2
+  return best
+}
+
+// Whether `t` is open part `o` itself.
+function isPartOf(x: Opens, t: i32, o: OpenType): boolean {
+  const part = x.all[t]
+  return part != null && rootOf(x, part) === o
 }
 
 // Whether a test shows of what type an open part of `t` is, which no use has made it yet.
@@ -935,6 +1008,19 @@ export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
 
 // `inside_`: whether they are the parts of a value that goes to a place, and not a value that is put in one.
 function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
+  tellIn(x, open, by_, by, inside_, Map())
+}
+
+// The same past the pairs in `seen`: two types that hold themselves come round to one. A "view"
+// says less than any other.
+function tellIn(
+  x: Opens,
+  open: i32,
+  by_: i32,
+  by: OpenBy,
+  inside_: boolean,
+  seen: Map<i64, OpenBy>,
+) {
   if !isOpen(x, open) { return }
   // What a test showed is what its open parts are, whatever the value meets there (T6.1a).
   const shown = typeAt(x.ts, open)
@@ -946,7 +1032,7 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
     if decided { return }
     // What is open itself asks for no type.
     const to = if isOpen(x, by_) || isOpen(x, shown.kids[1]) { by_ } else { shown.kids[1] }
-    tell(x, shown.kids[0], to, by, inside_)
+    tellIn(x, shown.kids[0], to, by, inside_, seen)
     return
   }
   if x.all.has(open) {
@@ -955,50 +1041,98 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
     rise(x, open, by_, put)
     return
   }
+  const here = pairKey(open, by_)
+  const had = seen[here]
+  if had != null && (had != "view" || by == "view") { return }
+  seen[here] = by
   const parts = membersOf(x.ts, open)
   if parts.length > 1 {
-    // Of several containers beside each other, nothing says which one is meant.
-    const forms: Map<string, i32> = Map()
+    const told = toldMembers(x.ts, parts)
     for m in parts {
-      const form = kindOf(x.ts, m).form
-      forms[form] = (forms[form] ?? 0) + 1
-    }
-    for m in parts {
-      if forms[kindOf(x.ts, m).form] == 1 { tell(x, m, by_, by, inside_) }
+      if x.all.has(m) {
+        const rest = leftFor(x, by_, parts.filter((p) => p != m))
+        if rest != NEVER { tellIn(x, m, rest, by, inside_, seen) }
+      } else if told.includes(m) {
+        tellIn(x, m, by_, by, inside_, seen)
+      }
     }
     return
   }
   const n = kindOf(x.ts, open)
-  const ms = membersOf(x.ts, by_).filter((m) => kindOf(x.ts, m).form == n.form)
+  if n.form == "new" {
+    // One of the same declaration says it part by part, and what is made into one says it of what that is made of.
+    const own = membersOf(x.ts, by_).filter((m) => {
+      const y = kindOf(x.ts, m)
+      return y.form == "new" && y.name == n.name
+    })
+    const to = if own.length == 1 { baseOf(x.ts, knownAs(x.ts, own[0])) } else { by_ }
+    tellIn(x, baseOf(x.ts, knownAs(x.ts, open)), to, by, inside_, seen)
+    return
+  }
+  const ms = membersOf(x.ts, by_).filter(
+    (m) => madeKind(x.ts, m).form == n.form,
+  )
   // Several containers beside each other say nothing of which one this is.
   if n.form != "record" && ms.length > 1 { return }
   for m in ms {
-    const y = kindOf(x.ts, m)
+    const y = madeKind(x.ts, m)
     if n.form == "record" {
       for name, k in n.names {
         const at = y.names.indexOf(name)
         if at < 0 { continue }
-        tell(
+        tellIn(
           x,
           n.kids[k],
           y.kids[at],
           if y.marks[at] { "view" } else { by },
           true,
+          seen,
         )
       }
     } else if n.form == "list" || n.form == "map" || n.form == "set" {
       for kid, k in n.kids {
-        tell(x, kid, y.kids[k], if y.marks[0] { "view" } else { by }, true)
+        tellIn(
+          x,
+          kid,
+          y.kids[k],
+          if y.marks[0] { "view" } else { by },
+          true,
+          seen,
+        )
       }
     }
   }
+}
+
+// Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
+// which one is meant.
+export function toldMembers(ts: Types, parts: i32[]): i32[] {
+  const forms = parts.map((m) => kindOf(ts, m).form)
+  return parts.filter((m) => {
+    const form = kindOf(ts, m).form
+    return forms.filter((f) => f == form).length == 1
+  })
+}
+
+// What of `t` is of none of `others`, the members of a union beside an open part. A number is of another number type only
+// where it is written out.
+function leftFor(x: Opens, t: i32, others: i32[]): i32 {
+  const takes = (m: i32, o: i32) => {
+    const form = kindOf(x.ts, m).form
+    return if isNumber(shapeOf(x.ts, m)) { same(x.ts, m, o) } else { form != "prim" && form == kindOf(x.ts, o).form
+      || deliver(x.ts, m, o, true).how != "refused" }
+  }
+  return unionOf(
+    x.ts,
+    membersOf(x.ts, t).filter((m) => !others.some((o) => takes(m, o))),
+  )
 }
 
 // The types that say nothing of an open part.
 const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 
 // Open part `name` holds a `t`. What gave it a type before decides whether `t` changes that (the table on
-// docs/architecture/core/containers.md). Two parts that meet are one from then on. A numeral in `t` is a
+// docs/architecture/core/empty-lists.md). Two parts that meet are one from then on. A numeral in `t` is a
 // number written out.
 export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const t = outliving(x, name, of)
@@ -1357,7 +1491,7 @@ function holdsBare(x: Opens, t: i32, name: i32): boolean {
   return kindOf(x.ts, t).form != "record"
     && isOpen(x, t)
     && !x.all.has(t)
-    && typeAt(x.ts, t).kids.some((k) => holdsBare(x, k, name))
+    && partsOf(x.ts, t).some((k) => holdsBare(x, k, name))
 }
 
 // Has `o` hold `t`. Where a part named in `t` got a type with `o` in it before, `t` goes in as what its parts have by now,
@@ -1384,7 +1518,7 @@ function leadsTo(x: Opens, t: i32, name: i32): boolean {
     if o != null {
       todo.push(o.ty)
     } else {
-      for k in typeAt(x.ts, at).kids { todo.push(k) }
+      for k in partsOf(x.ts, at) { todo.push(k) }
     }
   }
   return false
@@ -1393,5 +1527,5 @@ function leadsTo(x: Opens, t: i32, name: i32): boolean {
 function holds(x: Opens, t: i32, name: i32): boolean {
   if !isOpen(x, t) { return false }
   return t == name
-    || !x.all.has(t) && typeAt(x.ts, t).kids.some((k) => holds(x, k, name))
+    || !x.all.has(t) && partsOf(x.ts, t).some((k) => holds(x, k, name))
 }

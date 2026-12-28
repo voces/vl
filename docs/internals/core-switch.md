@@ -27,7 +27,8 @@ in the issue "Integrator log".
 | functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
 | `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
-| an empty list at a generic type's name | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
+| a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, beside a number type, or only where no place tells it (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
+| a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` gives `y` |
 | a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
 | a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
 | `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
@@ -89,8 +90,14 @@ differently, a `typeof` of itself or a test between types of functions:
   (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
   in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
   `m.get(k) ?? []` (no case)
-- no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
-  expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
+- a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
+  type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
+- one part of a new result, `mk().r` for `function mk<T>(): { r: T[] | i32[], l: T[] }`, at a `string[] | i32[]`: nothing
+  says `T` (no case)
+- a second function put in a list of a record that a function made, after a call that gives one of two such records:
+  `const v = mk()`, `v.p.push(() => 7)`, then `both(v, null).p.push(() => 8)` for `u ?? v` (no case)
+- no program to win: `arrays/error-u8-storage-only.vl` expects an error, and
+  `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
@@ -102,6 +109,14 @@ or a list, or a `let` that is read while it can only be null:
 - a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
 - a literal whose place is that of the result of a function it is passed on to, which gives it back:
   `function two(x): f64[] { return id(x) }` with `two([3])`, or that is passed on in a branch or in a new record (no case)
+- a new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
+  and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
+  `gb<T>(v: { p: T[], n: f32 })`, which today's core refuses too (no case)
+- a new record of a parameter without a type, put in a list literal for one call and passed as it is to another, where its
+  number takes another type there, with lists that start empty as with filled ones: `many([v])`, then `id(v)` for
+  `function id<T>(v: { p: T[], n: f32 })`, with `{ p: [], n: 1 }` (no case)
+- a write of the first value to a field `T | null` of a new record, where no other use says `T`: `const c = mk()`, `c.v = "a"`
+  for `function mk<T>(): { v: T | null } { return { v: null } }` (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`
