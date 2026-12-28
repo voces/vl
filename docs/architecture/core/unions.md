@@ -139,7 +139,8 @@ the next round on (`exprs.vl:addsWord`); past `WAYS` literals the store is refus
 A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
 (`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
-literals as the one number that it is alone (`joints.vl:goesAsOne`).
+literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
+for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
@@ -221,6 +222,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
   leaves of one is also of its member's type, and is compared with that.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
+- A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
 ## How it is checked
 
@@ -257,6 +259,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A choice with `null` in an arm, a chain of `??`, and a loop with many `break`s of numbers keep variables for each link.
 - A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
   says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)` isn't.
   Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
