@@ -206,8 +206,9 @@ in unions count as sharing a value whatever their fields are.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type
   is made of.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
-  nominal types are made of (`tests.vl:equalSeveral`), and which types mix is asked by the nominal type that each value
-  still is of (`exprs.vl:namesApart`), so two of them are refused past a test as well.
+  nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
+  still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
+  leaves of one is also of its member's type, and is compared with that.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
 
@@ -284,6 +285,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A list or a record that is written out goes to no nominal type of several beside a value of it in a new list or among
   several results. In a choice or a loop it does.
 - A list or a record that is written out is not compared with a `new (i32[] | null)` or the like.
+- Past tests that leave each side one type, `newtypes.vl:atBase` refuses by what is left, also where the places share a
+  type: `x == y` where a test left the `N` of `x: N | string`, and `y` is a `string`.
+- A text or boolean that is computed or held by a `let`, as `"a" + ""` or a choice of two texts, is not compared with a
+  nominal type over several, and `includes` takes no record written out for a list of one.
 - A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
   `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. So it is in a field.
   A record written out in a field of a `new` type, as `{ f: { id: 3 } }` in an `{ f: NB }`, is refused.
