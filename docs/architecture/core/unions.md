@@ -47,7 +47,9 @@ several members stored alike goes to the one that each function in it picks by i
 member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the box of its own layout.
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
-does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
+does not, and each member is on one side at least: a record whose place gives its functions another type than `target` is
+on the second, whatever its own functions fit. A value that an earlier test showed more of stays on the first side of
+a test for the type it had before. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
 heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and
 told apart only by the functions in them are asked as one type, whose parts have the types of all of them
@@ -118,8 +120,10 @@ nominal type over one type is made of, and the value stays of the nominal type.
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
 (`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A numeral says which floats and small integers hold it
-(`types.vl:HOLDERS`), so a written `[1]` beside a `u8[]` is a `u8[]`, and `[300]` stays an `i32[]`. One that several lists
-of small integers hold goes to none of them. A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
+(`types.vl:HOLDERS`), so a written `[1]` beside a `u8[]` is a `u8[]`, and `[300]` stays an `i32[]`. One that two lists
+of small integers hold goes to neither, so new lists wait for the values with a type (`joints.vl:waiting`). No small
+integer holds a numeral in what a name, a parameter or another list holds (`made.vl:notSmall`), as a list of small
+integers would cut what is written to it there. A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
 (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
 fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
 union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
@@ -256,6 +260,11 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
+- The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list that only
+  some of the others take depends on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
+  `i32[]`, and with the first two exchanged a `u8[]`. The same holds beside an `f32[]`.
+- A list that begins empty in a variable of the module and gets its elements by `push` is made a `u8[]` where it meets
+  one, and what was written to it is cut: `const n = []`, `n.push(1)`, `n[0] = big()`, `f() ?? n`.
 - A written record beside one that several members of a union would take is refused as not built yet: `(g() ?? { a: 3, b:
   [300] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null`, as `{ a: 2, b: [1] }` goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other
