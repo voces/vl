@@ -87,8 +87,9 @@ comes too early, and which declaration moves up for it, is [a question of its ow
 
 **Numbers.** A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps
 it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
-refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant. A `let` that begins
-as one takes an `i64` where a later use needs it.
+refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant: it takes the count
+modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
+A `let` that begins as one takes an `i64` where a later use needs it.
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
 call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with
@@ -117,7 +118,7 @@ those of the time before. `grows` finds it by the chain of first callers, which 
 all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
 asks for the same instance from everywhere and doesn't grow.
 
-**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md).
+**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md), and what a function at a bound does on [another](bounds.md).
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it
@@ -304,7 +305,6 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
-  Under `as% i32` and narrower, `1 << k` is an `i32`, and 40 places are 8.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.

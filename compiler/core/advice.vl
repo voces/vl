@@ -2,6 +2,7 @@
 // the types of it show. Each note is "" where it has nothing sure to say.
 
 import { srcmapModOfTok } from "../srcmap"
+import { bare } from "./values"
 import {
   ArrayLit,
   AsExpr,
@@ -15,18 +16,15 @@ import {
   Index,
   IsExpr,
   LetDecl,
+  MatchExpr,
   Member,
   NullLit,
-  NumLit,
   ObjLit,
   Param,
   Paren,
   RetStmt,
-  StrLit,
-  TypeRef,
   Unary,
   declExported,
-  exprBodyOf,
 } from "../ast"
 import { nodeAt, nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
 import {
@@ -48,12 +46,14 @@ import {
 } from "../std_receivers"
 import { split, startsWith, trim } from "std:str"
 import { mimpSpecsFor } from "../missing_import"
+import { Asked, AskedPair } from "./asked"
 import { deliver } from "./deliver"
 import { f32LitOverflows } from "../emit_bignum"
 import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
 import {
   Around,
+  Lost,
   codeText,
   freshName,
   holderOf,
@@ -75,6 +75,7 @@ import {
   Types,
   U16,
   U8,
+  VOID,
   intText,
   typeAt,
 } from "./table"
@@ -768,117 +769,64 @@ export function bindingNote(ix: i32): string {
   return ""
 }
 
-// That the call at `ix`, which gives nothing, is of a function that ends in a call and does not return it.
-export function lastCallNote(ix: i32, a: Around): string {
-  const d = holderFrom(ix, a)
-  const last = if d == null { null } else { lastOf(d.fn) }
-  if d == null || last == null { return "" }
-  if givesNothingOf(last.ix) {
-    return " — `"
-      + d.name
-      + "` ends in a value and has no `return`: write `return` before that value"
-  }
-  return if unreturned(ix, a).length > 0 { " — `"
-    + d.name
-    + "` ends in a call and has no `return`: write `return` before that call" } else { "" }
+// Why the value that node `ix` holds or reads is none, where a function lacks a `return`: the function, and where
+// that goes. "" where that is not why.
+export function noReturnNote(asked: Asked, ix: i32, a: Around): string {
+  const lost = unreturned(asked, ix, a)
+  if lost.ends.length == 0 { return "" }
+  const last = nodeOr(bare(lost.at))
+  return " — "
+    + (if lost.name == "" { "this function" } else { "`" + lost.name + "`" })
+    + " ends in a "
+    + (if last is Call { "call" } else { "value" })
+    + " with no `return`: write `return` before "
+    + (match last {
+    Call => "that call"
+    IfStmt => "its last `if`"
+    MatchExpr => "its last `match`"
+    _ => "that value"
+  })
 }
 
-// Whether the statement at `ix` is a value that is neither a call nor stored.
-function givesNothingOf(ix: i32): boolean {
+// The function that leaves node `ix`, or the operand of it that `asked` is about, with no value, and the last statement
+// of each that lacks its `return` for one. Empty where that is not why.
+export function unreturned(asked: Asked, ix: i32, a: Around): Lost {
   const n = nodeOr(ix)
-  return n is ObjLit
-    || n is ArrayLit
-    || n is NumLit
-    || n is Ident
-    || n is StrLit
-    || n is BinExpr && n.binOp != "="
-}
-
-// The last statement of each function that the call at `ix` comes through, a value or a call that it does not
-// return: down to a value, or to a call of a function that gives one. Empty where that is not why it gives nothing.
-export function unreturned(ix: i32, a: Around): i32[] {
-  const out: i32[] = []
-  let at = ix
-  while out.length < 100 {
-    const d = holderFrom(at, a)
-    if d == null { return [] }
-    if givesValue(d.fn) { return out }
-    const last = lastOf(d.fn)
-    if last == null || out.includes(last.ix) { return [] }
-    out.push(last.ix)
-    if givesNothingOf(last.ix) { return out }
-    at = last.ix
+  if n is Ident || n is FuncDecl { return a.lost([ix]) }
+  if asked is AskedPair && n is BinExpr {
+    const left = if asked.left == VOID { callsOf(n.binLeft) } else { [] }
+    return a.lost(
+      if asked.right == VOID { left.concat(callsOf(n.binRight)) } else { left },
+    )
   }
-  return []
-}
-
-// A function, and what a call names it.
-type Callee = { fn: FuncDecl, name: string, node: i32 }
-
-// The function that the call at `ix` runs, or where that is `() => g()`, the one that `g()` runs.
-function holderFrom(ix: i32, a: Around): Callee | null {
-  let d = calleeOf(ix, a)
-  for _ in 0 until 100 {
-    const given = if d == null { -1 } else { exprBodyOf(d.node) }
-    if given < 0 { return d }
-    d = calleeOf(given, a)
+  // What an argument, a test or an arm lacks is told there.
+  const operands = match n {
+    Call => [n.callFn]
+    IfStmt | MatchExpr => []
+    _ => nodeChildren(ix)
   }
-  return null
-}
-
-function calleeOf(ix: i32, a: Around): Callee | null {
-  const n = nodeOr(ix)
-  const inner = if n is Paren { n.parInner } else if n is AsExpr { n.asObj } else if n is BinExpr && n.binOp == "??" { n.binLeft } else { -1 }
-  if inner >= 0 { return calleeOf(inner, a) }
-  return if n is IfStmt { calleeOfArms(n.ifThen, n.ifElse, a) } else if n is Call { calledBy(n.callFn, a) } else { null }
-}
-
-// The one of two arms that gives no value, or the second.
-function calleeOfArms(then: i32, other: i32, a: Around): Callee | null {
-  const one = calleeOf(endOf(then), a)
-  return if one != null && !givesValue(one.fn) { one } else { calleeOf(endOf(other), a) }
-}
-
-// The function that a call of `fn` runs, by its name or by a `const` that holds it.
-function calledBy(fn: i32, a: Around): Callee | null {
-  const f = nodeOr(fn)
-  const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
-  if name == "" { return null }
-  const at = a.declared(fn, name)
-  const d = nodeOr(at)
-  const node = if d is LetDecl && d.letKw == "const" && f is Ident { d.letInit } else { at }
-  const own = nodeOr(node)
-  return if own is FuncDecl { { fn: own, name: if own.fnName == "" { name } else { own.fnName }, node } } else { null }
-}
-
-// What the block at `ix` ends with, or `ix` itself.
-function endOf(ix: i32): i32 {
-  const n = nodeOr(ix)
-  return if n is Block && n.blkStmts.length > 0 { n.blkStmts[n.blkStmts.length - 1] } else { ix }
-}
-
-// The last statement of the block of `d`, whose result nothing says, or null.
-function lastOf(d: FuncDecl): { ix: i32 } | null {
-  const body = nodeOr(d.fnBody)
-  if d.fnRet >= 0 || !(body is Block) || body.blkStmts.length == 0 {
-    return null
+  for p in [ix].concat(operands) {
+    const lost = a.lost(callsOf(p))
+    if lost.ends.length > 0 { return lost }
   }
-  const end = body.blkStmts[body.blkStmts.length - 1]
-  const n = nodeOr(end)
-  return { ix: if n is Paren { n.parInner } else { end } }
+  return a.lost([])
 }
 
-// Whether function `d` is written to give a value.
-function givesValue(d: FuncDecl): boolean {
-  const t = nodeOr(d.fnRet)
-  if t is TypeRef { return t.tyName != "void" && t.tyName != "never" }
-  return d.fnRet >= 0 || returnsIn(d.fnBody)
-}
-
-function returnsIn(ix: i32): boolean {
+// The calls that give the value of `ix`, with -1 for an end that is none. It is read off the text, as the walk notes the
+// ends of bodies alone.
+function callsOf(ix: i32): i32[] {
   const n = nodeOr(ix)
-  if n is RetStmt { return n.retArg >= 0 }
-  return n != null && !(n is FuncDecl) && nodeChildren(ix).some(returnsIn)
+  const calls = match n {
+    Paren => callsOf(n.parInner)
+    AsExpr => callsOf(n.asObj)
+    BinExpr => if n.binOp == "??" { callsOf(n.binLeft) } else { [-1] }
+    Block => callsOf(n.blkStmts.get(n.blkStmts.length - 1) ?? -1)
+    IfStmt => callsOf(n.ifThen).concat(callsOf(n.ifElse))
+    MatchExpr => n.matchBodies.reduce((all: i32[], b) => all.concat(callsOf(b)), [])
+    Call => [ix]
+    _ => [-1]
+  }
+  return calls
 }
 
 // Why the type parameter in `to` is none of the types of a union's members, where no argument gives it one.

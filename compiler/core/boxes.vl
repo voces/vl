@@ -26,8 +26,8 @@ import { Tree, constAt, literalTree, opTree } from "./consts"
 import { Ask, Look, PartAsk, isPlainLook } from "./looks"
 import { WALK_COUNT, WALK_KEY, WALK_LIVE } from "./code"
 import { Making, let_, param, raw, stmt } from "./parts"
-import { Steps, addBefore, keptBefore } from "./retag"
-import { armName, structure } from "./shapes"
+import { Steps, addBefore, idsBefore, keptBefore } from "./retag"
+import { armName, isBox, structure } from "./shapes"
 import { Layouts, repAt, repType } from "./storage"
 import {
   BOOL,
@@ -39,13 +39,15 @@ import {
   NULL,
   STR,
   Types,
+  VOID,
   typeAt,
 } from "./table"
+import { isOfParts, memberFor } from "./unions"
 import { numKind } from "./values"
 import { strHashOf } from "../ir_helper"
 import { operation } from "./strings"
 import { TextTest, isApart, needsMore, textKeys } from "./text_keys"
-import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_TAKE, BOX_VIEW } from "./code"
+import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_SLOT, BOX_TAKE, BOX_VIEW } from "./code"
 
 // ── heap types ──────────────────────────────────────────────────────────────
 
@@ -110,6 +112,16 @@ type Writer = {
   keep: (rep: i32, o: Opnd) => Opnd,
 }
 
+// Whether code `c` takes a value from a slot of one storage to one of another, in a program without boxes too.
+export function hasSlots(c: Code): boolean {
+  return c.stmts.some(
+    (n) => n is SLet
+      && n.lRhs is RRawOp
+      && n.lRhs.rwOp == "call"
+      && n.lRhs.rwHeap == BOX_SLOT,
+  )
+}
+
 // Writes out the steps on boxes in the function of `s`, which the walk leaves as `c`.
 export function addBoxes(b: Boxing, s: Steps, c: Code) {
   const f = s.f
@@ -120,8 +132,7 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
     const r = n.lRhs
     if !(r is RRawOp)
       || r.rwOp != "call"
-      || r.rwHeap > BOX_PUT
-      || r.rwHeap < BOX_VIEW {
+      || r.rwHeap != BOX_SLOT && (r.rwHeap > BOX_PUT || r.rwHeap < BOX_VIEW) {
       continue
     }
     const w: Writer = {
@@ -143,10 +154,49 @@ export function addBoxes(b: Boxing, s: Steps, c: Code) {
           heapsAt(b, b.storage(typeOf(c, o)), r.rwImm),
         )
         BOX_VIEW => asHeap(o, refHeapOf(to))
+        BOX_SLOT => slotted(b, s, o, typeOf(c, o), r.rwImm, id)
         _ => looked(b, f, w, o, { t: typeOf(c, o), x: r.rwImm }, keys[id])
       },
     }
   }
+}
+
+// `x`, a value of type `own`, the type of a storage, as a slot of type `at` holds it, written right before node `node`.
+// Where that holds no such value, no program puts one in what is read here, so it stops.
+function slotted(
+  b: Boxing,
+  s: Steps,
+  x: Opnd,
+  own: i32,
+  at: i32,
+  node: i32,
+): Rhs {
+  // The walk gives one that has parts to the member that takes it, unless there is none or the storage doesn't say which.
+  if isBox(b.ts, at)
+    && !isBox(b.ts, own)
+    && isOfParts(b.ts, own)
+    && memberFor(b.ts, own, at) == -1 {
+    b.missing(
+      "a map read as a union where a member names a literal or a `new` type that its storage lacks",
+    )
+  }
+  const from = b.storage(own)
+  const to = b.storage(at)
+  if from == to { return { dvV: x, dvOp: "retag" } }
+  const plain = { none: b.repOf(VOID), int: b.repOf(I32), bool: b.repOf(BOOL) }
+  const m: Making = { f: s.f, at: [], plain }
+  const o = crossed(b, m, x, from, to)
+  idsBefore(s, m.at, node)
+  if o != null { return { dvV: o, dvOp: "retag" } }
+  const heap = refHeapOf(b.rep(to))
+  if heap == -1 { b.missing("a value read from a map of another type") }
+  const none = addBefore(
+    s,
+    { rwOp: "ref.null", rwHeap: heap, rwArgs: [], rwImm: 0 },
+    rawRef(heap, true),
+    node,
+  )
+  return { rwOp: "ref.as_non_null", rwHeap: heap, rwArgs: [none], rwImm: 0 }
 }
 
 // The tests in `c` that ask whether a variable, one of a few texts, is one of some of them.
@@ -511,7 +561,8 @@ function present(
   if z is RBox {
     const i = z.rbArms.findIndex((r) => {
       const n = repAt(b.ls, r)
-      return r == at || n is RLayouts && n.rlOf.includes(at)
+      return r == at
+        || n is RLayouts && layoutsOf(b, at).every((l) => n.rlOf.includes(l))
     })
     if i < 0 && numberIn(repAt(b.ls, at)) >= 0 {
       return widened(b, m, x, at, to)

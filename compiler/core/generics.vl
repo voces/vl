@@ -21,8 +21,10 @@ import {
   TS_ISECT,
   TS_METHOD,
   TS_NAME,
+  TS_NULL,
   TS_OBJ,
   TS_TYPEOF,
+  TS_UNION,
   TypeRef,
   declBoundOf,
   tsKidAt,
@@ -48,11 +50,17 @@ import {
 import { fieldOf, join } from "./joins"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
+import { asSpelled, memberAt, methodAt } from "./bound_funcs"
 import { asideFor } from "./grants"
 import {
+  BoundCall,
+  METHOD,
   canBe,
+  functionsAt,
+  givesOther,
   listedIn,
   listsOf,
+  needsTypes,
   severalLack,
   staysAs,
   unlisted,
@@ -94,6 +102,7 @@ import {
 } from "./table"
 import {
   Field,
+  funcOf,
   knownFunc,
   openedType,
   recordOf,
@@ -120,6 +129,7 @@ import {
   bindingOf,
   fault,
   isNum,
+  mayBeNull,
   meets,
   newWalk,
   placeName,
@@ -242,8 +252,8 @@ export function writtenArgs(
     return null
   }
   const out = nodes.map((n) => writtenAt(w, n))
-  return if out.includes(NEVER)
-    || !isBounded(w, a, h, out, parametersOf(w, s, h, [], node), node) { null } else { out }
+  if out.includes(NEVER) { return null }
+  return atBounds(w, a, h, out, parametersOf(w, s, h, [], [], node), node)
 }
 
 // `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
@@ -415,10 +425,10 @@ export function boundBy(
       leaves(w.opens, placeOfHole(k), said[k] < 0 && isLeftOut(w, s, vs, hole))
     }
   }
-  const names = parametersOf(w, s, h, nodes, node)
+  const names = parametersOf(w, s, h, nodes, vs, node)
   if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
   for t in out { twinsMeet(w, t, node) }
-  return if isBounded(w, a, h, out, names, node) { out } else { null }
+  return atBounds(w, a, h, out, names, node)
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -671,9 +681,9 @@ function asBound(w: Walk, b: Bound, t: i32): i32 {
     const lacks = missingIn(w, b, to, b.root, false, "new")
     if lacks == null || hasPart(w.ts, lacks.ty, [to]) { break }
     const n = kindOf(w.ts, to)
-    if lacks.part == "itself" {
+    if lacks.part == "itself" || lacks.part == "gives" && lacks.name == "" {
       to = lacks.ty
-    } else if ["field", "written"].includes(lacks.part)
+    } else if ["field", "written", "gives"].includes(lacks.part)
       && n.form == "record"
       && n.names.includes(lacks.name) {
       to = recordOf(
@@ -743,6 +753,19 @@ function heldPart(b: Bound, at: i32): i32 {
   const t = partAt(b.own, b.f.node, at)
   b.own.i.types[b.name] = now
   return t
+}
+
+// The type arguments `args` of a call, bound or written, as their bounds have them, or null after a fault.
+function atBounds(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  names: string[],
+  node: i32,
+): i32[] | null {
+  const out = asSpelled(w, a, h.names, args, node)
+  return if isBounded(w, a, h, out, names, node) { out } else { null }
 }
 
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
@@ -845,7 +868,16 @@ function missingIn(
     }
     return null
   }
-  return if ty == NEVER || staysAs(w, t, ty, true) { null } else { { part: "itself", name: "", ty } }
+  if ty == NEVER { return null }
+  if ask != "new" && needsTypes(w, t, ty, t) {
+    return { part: "typed", name: "", ty }
+  }
+  if staysAs(w, t, ty, true, t) { return null }
+  return {
+    part: if givesOther(w, t, ty, t) { "gives" } else { "itself" },
+    name: "",
+    ty,
+  }
 }
 
 // Whether a type that member `at` of a bound names is not known.
@@ -875,12 +907,14 @@ export function boundsText(w: Walk, a: Answer): string {
   return s
 }
 
-// Whether a value that is not null may be both a `t` and a `u`.
+// Whether a value of type `t`, which nothing says more of, may be one of type argument `u`: also where it came into a wider
+// type, as the other arm of an `if` has, or where a test left it a narrower one or `null`.
 function isShared(w: Walk, t: i32, u: i32): boolean {
   const all = membersOf(w.ts, u)
-  return t == u
-    || membersOf(w.ts, t).some(
-    (m) => m != NULL && all.some((k) => same(w.ts, k, m)),
+  if t == u || t == NULL && all.includes(NULL) { return true }
+  const goes = (a: i32, b: i32) => deliver(w.ts, a, b, false).how != "refused"
+  return membersOf(w.ts, t).some(
+    (m) => m != NULL && all.some((k) => k != NULL && (goes(k, m) || goes(m, k))),
   )
 }
 
@@ -906,6 +940,111 @@ function ownFor(w: Walk, t: i32, name: string, of: string): Lent {
     }
   }
   return { f: null, unsure: false }
+}
+
+// A call in a body of the function that met a member of a bound, which does what the bound says only as one of function type
+// `func` (T9.2). `func` is -1 where nothing says which type that is: the text doesn't say of which type parameter the value
+// is, or the bound names the member at several types. `any` then has, for each type parameter that it may be of, the types
+// that the bound names.
+export type Through = { func: i32, any: i32[][], name: string, isSaid: boolean }
+
+// How the body calls member `name` of a `t` that is of type parameter `of`, as `lentIn` has it, or null where its own type
+// or name says it all. `f` is the type of the method in scope that takes the `t`, or -1 for a field.
+export function throughAt(
+  w: Walk,
+  t: i32,
+  name: string,
+  of: string,
+  f: i32,
+): Through | null {
+  const key = slotType(w.ts, t)
+  const any: i32[][] = []
+  for p, k in typeNames(w).list {
+    if !p.bounded
+      || p.arg < 0
+      || of != "" && of != intText(k)
+      || of == "" && !isShared(w, key, slotType(w.ts, p.arg)) {
+      continue
+    }
+    const has = if f >= 0 { f } else { fieldOf(w.ts, p.arg, name) }
+    if has < 0 || !holdsFunc(w.ts, has) { continue }
+    const own = ownBefore(w, k)
+    const all = if listedIn(own, p.decl, p.k).length > 0 { [] } else { memberAt(own, p.decl, p.k, name) }
+    const funcs: i32[] = []
+    for x in all {
+      const func = if f < 0 { x } else { withSelf(w, x, t) }
+      if !isOpen(w.opens, x) && !funcs.some((y) => same(w.ts, y, func)) {
+        funcs.push(func)
+      }
+    }
+    const by: BoundCall = { own: -1, node: if f < 0 { -1 } else { METHOD } }
+    if funcs.every((x) => functionsAt(w, has, x, by, []) == "same") { continue }
+    if of == "" {
+      any.push(funcs)
+      continue
+    }
+    const isOne = funcs.length == 1
+    return {
+      func: if isOne { funcs[0] } else { -1 },
+      any: if isOne { [] } else { [funcs] },
+      name,
+      isSaid: true,
+    }
+  }
+  return if any.length == 0 { null } else { { func: -1, any, name, isSaid: false } }
+}
+
+// Function type `func` with a `self` of type `t` before its parameters.
+function withSelf(w: Walk, func: i32, t: i32): i32 {
+  const n = kindOf(w.ts, func)
+  const last = n.kids.length - 1
+  return funcOf(
+    w.ts,
+    [t, ...n.kids.slice(0, last)],
+    [false, ...n.marks],
+    n.kids[last],
+  )
+}
+
+// A walk of no code that reads the bound of type parameter `k` of the instance that `w` walks, by the names of the type
+// parameters that the function which declares it has.
+function ownBefore(w: Walk, k: i32): Walk {
+  const own = asideIn(w, w.i.home, null)
+  const list = typeNames(w).list
+  const at = list[k].decl
+  for p in list {
+    const d = if p.decl < 0 { null } else { nodeAt(p.decl) }
+    if d is FuncDecl && p.arg >= 0 { own.i.types[d.fnTyParams[p.k]] = p.arg }
+    if p.decl == at && d is FuncDecl && p.k == d.fnTyParams.length - 1 { break }
+  }
+  own.head = {
+    decl: at,
+    args: list.filter((p) => p.decl == at).map((p) => p.arg),
+  }
+  return own
+}
+
+// Whether a function that a bound with the member type `asked` is to call would be another than the one that the body calls
+// as `name` of a `t`, which this body has by a bound of its own.
+function isOtherThrough(
+  w: Walk,
+  t: i32,
+  name: string,
+  of: string,
+  f: i32,
+  asked: i32,
+): boolean {
+  const had = throughAt(w, t, name, of, f)
+  if had == null { return false }
+  const to = if f < 0 { asked } else { withSelf(w, asked, t) }
+  const all = if had.func >= 0 { [[had.func]] } else { had.any }
+  return !all.every((x) => x.some((g) => same(w.ts, g, to)))
+}
+
+function otherThrough(name: string): string {
+  return "`"
+    + name
+    + "` of a bound handed on to a bound that names it at another type"
 }
 
 // Whether a `t` may be a value of type argument `u`, whole or as a test left it.
@@ -964,8 +1103,15 @@ function fieldIn(
   const left = has >= 0 && isOpen(w.opens, has)
   if has < 0
     || left && ask == "new" && !isSelf && !isOpen(w.opens, ty)
-    || !staysAs(w, has, ty) && !(isSelf && fitsBound(w, b, has, held)) {
-    return { part: "field", name, ty }
+    || !staysAs(w, has, ty, false, t) && !(isSelf && fitsBound(w, b, has, held)) {
+    const part: "gives" | "field" = if has >= 0 && givesOther(w, has, ty, t) { "gives" } else { "field" }
+    return { part, name, ty }
+  }
+  if ask != "new" && needsTypes(w, has, ty, t) {
+    return { part: "typed", name, ty }
+  }
+  if get == null && isOtherThrough(w, t, name, b.of, -1, ty) {
+    unbuilt(w, b.node, otherThrough(name))
   }
   // Of a record that is to hold one like itself, what the function's body stores there is asked in the body.
   if readonly_ || isSelf || left || hasPart(w.ts, ty, [t]) { return null }
@@ -1044,7 +1190,8 @@ function methodIn(
       unbuilt(w, node, "a method that a bound asks for")
       return null
     }
-    return methodBy(w, own, decl, t, at, held)
+    const f = fieldOf(w.ts, t, tsTextAt(at))
+    return methodBy(w, own, decl, t, at, held, f, false)
   }
   const met = metBy(w, own.m, by, t, tsTextAt(at), of)
   if met.unsure {
@@ -1052,6 +1199,7 @@ function methodIn(
     return null
   }
   const a = met.f
+  const f = if a == null { -1 } else { knownFunc(w.ts, a.home.key + "#" + a.name, []) }
   const lacks = methodBy(
     w,
     own,
@@ -1059,6 +1207,8 @@ function methodIn(
     t,
     at,
     if a == null { null } else { a.sig },
+    f,
+    true,
   )
   if lacks != null && a != null {
     return { part: "unfit", name: lacks.name, ty: lacks.ty }
@@ -1068,6 +1218,9 @@ function methodIn(
   const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
   if b != null && !isOne(b, a) {
     unbuilt(w, node, "a method that a bound asks for")
+  }
+  if isOtherThrough(w, t, tsTextAt(at), of, f, methodAt(own, decl, at, [])) {
+    unbuilt(w, node, otherThrough(tsTextAt(at)))
   }
   return null
 }
@@ -1170,12 +1323,27 @@ export function lentIn(w: Walk, t: i32, name: string, of: string): Lent {
 const NOT_ONE = -2
 const NONE = "-"
 
-// The type parameter that expression `node` is declared with, in an instance whose type parameters have a bound, `NONE`
-// where the text says that it is of none, or "" where it says neither. What a value's type is never says it: the body may
-// have values of its own of the same type.
-export function parameterOf(w: Walk, node: i32): string {
-  if !typeNames(w).list.some((p) => p.asks.length > 0) { return "" }
-  return parameterAt(w, declaredAt(w, node))
+// The type parameter that expression `node`, of type `t`, is declared with, in an instance whose type parameters have a
+// bound, `NONE` where the text says that it is of none, or "" where it says neither. What a value's type is never says it:
+// the body may have values of its own of the same type.
+export function parameterOf(w: Walk, node: i32, t: i32): string {
+  if !typeNames(w).list.some((p) => p.bounded) { return "" }
+  const at = declaredAt(w, node)
+  // A `T | null` that isn't null is a `T`.
+  const one = if at >= 0 && tsKindAt(at) == TS_UNION && !mayBeNull(w.ts, t) { besideNullAt(at) } else { at }
+  return parameterAt(w, one)
+}
+
+// The one part of the union spelled at `at` that isn't `null`, or `at` where it has several.
+function besideNullAt(at: i32): i32 {
+  let out = at
+  for k in 0 until tsKidN(at) {
+    const kid = tsKidAt(at, k)
+    if tsKindAt(kid) == TS_NULL { continue }
+    if out != at { return at }
+    out = kid
+  }
+  return out
 }
 
 // The type parameters of the instance that `w` walks.
@@ -1192,6 +1360,9 @@ function typeNames(w: Walk): TypeNames {
       const bound = fnTpBoundOf(f, k)
       out.list.push(
         {
+          decl: f,
+          k,
+          bounded: bound >= 0,
           asks: if bound < 0 { [] } else { methodsAsked(w.i.home, annTsOf(bound)) },
           arg: w.i.types[boundKey(f, k)] ?? -1,
         },
@@ -1336,13 +1507,14 @@ export function elementAt(w: Walk, at: i32): i32 {
 }
 
 // For each type parameter of a function with signature `s`, the one of the instance being walked that every argument at
-// it is declared with, as `parameterOf`. `nodes` are the arguments of call `node`, whose written type
+// it is declared with, as `parameterOf`. `nodes` are the arguments of call `node` and `vs` their values, whose written type
 // arguments say it themselves.
 export function parametersOf(
   w: Walk,
   s: Signature,
   h: Holes,
   nodes: i32[],
+  vs: Value[],
   node: i32,
 ): string[] {
   if nodeAt(node) is Call && callHasTyArgs(node) {
@@ -1355,7 +1527,7 @@ export function parametersOf(
     let found = ""
     for p, k in s.params {
       if p < 0 || !hasPart(w.ts, p, [hole]) { continue }
-      const its = if p == hole && k < nodes.length { parameterOf(w, nodes[k]) } else { "" }
+      const its = if p == hole && k < nodes.length { parameterOf(w, nodes[k], vs[k].ty) } else { "" }
       if its == "" || found != "" && found != its { return "" }
       found = its
     }
@@ -1386,7 +1558,8 @@ function heldMethod(w: Walk, t: i32, name: string): Signature | null {
   }
 }
 
-// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds.
+// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds, of type `f`.
+// `isSelf` is whether that takes the `t` first.
 function methodBy(
   w: Walk,
   own: Walk,
@@ -1394,6 +1567,8 @@ function methodBy(
   t: i32,
   at: i32,
   s: Signature | null,
+  f: i32,
+  isSelf: boolean,
 ): Lack | null {
   const to = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
   let takes = true
@@ -1408,17 +1583,21 @@ function methodBy(
       takes = false
     }
   }
+  // One with no result written gives what it does when it is called as the bound says.
+  const asked = methodAt(own, decl, at, if isSelf { [t] } else { [] })
+  const gives = s != null
+    && (if s.result >= 0 && !hasHole(w.ts, s, s.result) { same(w.ts, s.result, to) } else { deliver(w.ts, f, asked, false).how != "refused"
+    && !givesOther(w, f, asked, t, isSelf) })
   const right = takes
+    && gives
     && s != null
     && s.self
     && s.params.length == tsKidN(at)
     && (s.params[0] < 0
     || hasHole(w.ts, s, s.params[0])
     || deliver(w.ts, t, s.params[0], false).how != "refused")
-    && (s.result < 0
-    || hasHole(w.ts, s, s.result)
-    || same(w.ts, s.result, to))
-  return if right { null } else { { part: "method", name: tsToName(at), ty: to } }
+  if !right { return { part: "method", name: tsToName(at), ty: to } }
+  return if !isSelf && needsTypes(w, f, asked, t) { { part: "typed", name: tsToName(at), ty: to } } else { null }
 }
 
 // Gives the names of the type parameters of `d` their types in the body of `w`, an instance whose

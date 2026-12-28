@@ -4,7 +4,9 @@ import { Foreknown, GivenUsed } from "./through_writes"
 import { startsWith } from "std:str"
 import {
   Asked,
+  AskedFit,
   AskedName,
+  AskedPlace,
   Fault,
   Finding,
   PAST_TEST,
@@ -154,7 +156,6 @@ import {
   namesOpen,
   ownerOf,
   usedIn,
-  withoutPast,
 } from "./opens"
 import {
   hasPart,
@@ -363,10 +364,11 @@ export type Cut = {
   isTold: boolean,
 }
 
-// The type parameters that an instance has, from the outermost function around it in: the methods that the bound of each
-// asks for, and its type argument, or -1 where nothing says it. `firsts` has where in `list` those of each function begin.
+// The type parameters that an instance has, from the outermost function around it in: the function that declares each and
+// its place there, whether it has a bound, the methods that this asks for, and its type argument, or -1 where nothing says
+// it. `firsts` has where in `list` those of each function begin.
 export type TypeNames = {
-  list: { asks: string[], arg: i32 }[],
+  list: { decl: i32, k: i32, bounded: boolean, asks: string[], arg: i32 }[],
   firsts: Map<i32, i32>,
 }
 
@@ -380,9 +382,14 @@ export type TypeTexts = {
 // A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
 export type Used = { at: i32, since: i32, ty: i32, over: string[] }
 
+// A node that runs or hands on a function, and the declaration of the variable that holds it.
+export type Held = { node: i32, of: i32 }
+
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
+  // Its number among the walks of the run.
+  turn: i32,
   ts: Types,
   run: Run,
   // The module whose names the body sees.
@@ -417,6 +424,14 @@ export type Walk = {
   faults: Fault[],
   said: Said[],
   drops: Drop[],
+  // As `Instance.typed`. `held`: the calls of a function out of a variable, and where one that gives nothing is handed on,
+  // each with the variable. `mute`: the variables that got a function whose type says that it gives nothing. `idle`: the
+  // lambdas at a place whose function type gives nothing as they are walked. One that has its type parameter from the
+  // lambda itself is no such place.
+  typed: i32[],
+  held: Held[],
+  mute: Set<i32>,
+  idle: Set<i32>,
   keeps: Kept[],
   calls: Called[],
   // `generics.vl:typeNames`, or null before one is asked.
@@ -500,8 +515,10 @@ export type Walk = {
   guards: Map<i32, { at: i32, some: boolean, exact: boolean, heard: boolean }>,
   // The parts that a getter gave, as nodes.
   gotten: Map<i32, boolean>,
-  // The expression statements whose value nothing took.
-  valued: Set<i32>,
+  // The expression statements that gave a value which nothing took, and with false those that never end.
+  valued: Map<i32, boolean>,
+  // The values of each `return` that gives nothing, as nodes.
+  sent: i32[],
   // The `if` statements whose test leaves nothing for the other side.
   whole: Set<i32>,
   // Each end that a write, a method or a call made, in the order of their counts (`nulls.vl:ahead`).
@@ -596,6 +613,11 @@ export type Run = {
   lateIn: Map<i32, Set<string>>,
   // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
   saidOften: Map<i32, string[]>,
+  // By function, the answers of `free_names.vl:freeNames` and `methodNames`.
+  freeIn: Map<i32, string[]>,
+  methodsIn: Map<i32, string[]>,
+  // By function, the names that it says as values.
+  saidIn: Map<i32, Set<string>>,
   // By function: the names around it of which `typeof` in it asks the type.
   asked: Map<i32, string[]>,
   // By node: the names that code in it assigns to (`free_names.vl:isAssigned`).
@@ -652,6 +674,7 @@ export type Run = {
   fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
   lacks: (w: Walk, from: i32, to: i32) => string,
+  noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
   // The types of the slots that a module above may put functions into.
   lent: i32[],
   // The slots of known functions that this round gave one of a written type, and that type.
@@ -677,6 +700,8 @@ export type Run = {
   grew: boolean,
   // By node, the instances that a call asked for, and the functions of which one asked for very many.
   reached: Map<i32, Reached>,
+  // By node, the calls in any instance's `typed`.
+  typed: Map<i32, boolean>,
   deep: Map<i32, boolean>,
   // The code of the functions of that build and this.
   kept: KeptCode,
@@ -686,6 +711,9 @@ export type Run = {
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
   held: Map<string, i32[]>,
+  // The types that the function around is asked at, by the name of what it makes (self_made.vl).
+  madeFrom: Map<string, i32[]>,
+  walks: i32,
   // The modules whose walks made each function, and those of which something asked how a function is made that
   // no walk of a taken instance makes again.
   makers: Map<string, string[]>,
@@ -731,7 +759,9 @@ export function placeName(w: Walk, node: i32): string {
 }
 
 export function newWalk(run: Run, i: Instance): Walk {
+  run.walks += 1
   return {
+    turn: run.walks,
     ts: run.ts,
     run,
     m: i.home,
@@ -755,6 +785,10 @@ export function newWalk(run: Run, i: Instance): Walk {
     faults: [],
     said: [],
     drops: [],
+    typed: [],
+    held: [],
+    mute: Set(),
+    idle: Set(),
     keeps: [],
     calls: [],
     typeNames: null,
@@ -801,7 +835,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     raw: Map(),
     guards: Map(),
     gotten: Map(),
-    valued: Set(),
+    valued: Map(),
+    sent: [],
     whole: Set(),
     log: [],
     lapsed: Map(),
@@ -825,6 +860,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       open: run.open,
       shared: false,
       itself: false,
+      endless: false,
       others: [],
       filled: run.filled,
       bases: run.bases,
@@ -974,6 +1010,16 @@ const AS_GIVEN = "a field at the type that its record's literal gave it, in anot
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt" && w.lapsed.length > 0
   const part = if lost { lapsedIn(w, node, 1) } else { -1 }
+  if asked is AskedFit && asked.from == VOID && part < 0 {
+    // It says all that "novalue" says there, and the type too.
+    const had = w.faults.findIndex(
+      (f) => f.at.node == node && f.asked is AskedPlace && f.asked.q == "novalue",
+    )
+    if had >= 0 {
+      w.faults[had] = faultAt(node, asked)
+      return
+    }
+  }
   w.faults.push(
     if part >= 0 { faultAt(
       part,
@@ -1608,6 +1654,8 @@ export function factIn(w: Walk, h: Instance, node: i32): i32 {
   return if startsWith(h.key, COMMON) { node } else { factAt(w, node) }
 }
 
+export const SELF_MADE = "a place that holds functions made from what it held, without end"
+
 // What is said of a variable around a function that is given a value of any type: another call may give another type.
 export const KEPT_ANY = "a function that keeps what it is given, in a list of functions with no parameter types"
 
@@ -1837,6 +1885,10 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
     }
     w.opens.itself = false
   }
+  if w.opens.endless {
+    unbuilt(w, if node < 0 { w.b.node } else { node }, SELF_MADE)
+    w.opens.endless = false
+  }
   if w.opens.keeps {
     unbuilt(w, node, KEPT_ANY)
     w.opens.keeps = false
@@ -2021,6 +2073,7 @@ function deliveredNow(
       unbuilt(w, node, KEPT_ANY)
       return v.op
     }
+    w.run.noteRefused(w, v, from, to, node)
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
@@ -2625,18 +2678,12 @@ export function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
   return oneOf(w.ts, raised, ownOf(w.ts, first))
 }
 
-// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
-// under construction (build_records.vl) has no declaration of its own, and stays of its type.
-export function rise(w: Walk, b: Binding, t: i32) {
-  if b.node < 0 { return }
-  // Two open parts that met are one type.
-  const had = given(w.opens, b.ty)
-  const all = given(w.opens, t)
-  if had == all { return }
-  const to = withoutPast(w.opens, oneOf(w.ts, had, all))
-  const h = keeperOf(w, b, b.node)
-  if isGone(to) || to == had || !canChange(w, h) { return }
-  raise(w, h, b.node, to)
+// Notes what function or shared variable `name` is made from: what instance `i` is asked at that is in the name. That of a
+// shared variable has the types of the parameters, and a function has those that it captures.
+export function noteFrom(run: Run, i: Instance, name: string, params: i32[]) {
+  if run.madeFrom.has(name) { return }
+  const from = params.concat(i.args).concat(i.shown.map((s) => s.ty))
+  if from.length > 0 { run.madeFrom[name] = from }
 }
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.

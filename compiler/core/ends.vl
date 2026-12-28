@@ -41,10 +41,11 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  exprBodyOf,
 } from "../ast"
 import { some } from "std:array"
 import { plainly } from "./costs"
-import { Binding } from "./record"
+import { Binding, Owed } from "./record"
 import { shapeOf } from "./shapes"
 import { VOID, typeAt } from "./table"
 import { Walk, bare, bindingOf, finds } from "./values"
@@ -53,14 +54,59 @@ import { nodeAt } from "./tree"
 // Notes that a function with no result ends its body `at` in a value that only a `return` would give.
 export function findsTail(w: Walk, at: i32) {
   const last = lastIn(at)
-  if last < 0 || endsIn(last) != "value" { return }
-  finds(w, last, true, plainly("discarded-tail-value", VOID, last, ""))
+  if last < 0 || endsIn(w, last) != "value" { return }
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  const says = d is FuncDecl && d.fnRet >= 0
+  finds(
+    w,
+    last,
+    true,
+    plainly(
+      if says { "discarded for void" } else { "discarded-tail-value" },
+      VOID,
+      last,
+      "",
+    ),
+  )
 }
 
-// Notes whether `return` statement `node`, of a value of type `ty`, is a body's last and gives nothing.
+// What the ends of `d` would give with a `return` before each (`Instance.owes`), once `w` has walked it to its end.
+export function owedBy(w: Walk, d: FuncDecl): Owed | null {
+  if d.fnRet >= 0 { return null }
+  const out: Owed = { tail: false, gives: false, calls: [] }
+  if !w.sent.every((at) => owesAt(w, at, out)) { return null }
+  const given = exprBodyOf(w.i.decl)
+  out.tail = given < 0 && w.live
+  const last = if out.tail { lastIn(d.fnBody) } else { given }
+  if (out.tail || given >= 0) && !owesAt(w, last, out) { return null }
+  // One that never comes back has no end.
+  return if out.gives || out.calls.length > 0 { out } else { null }
+}
+
+// Adds what the end `at` gives to `out`; false where it has nothing to give.
+function owesAt(w: Walk, at: i32, out: Owed): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(bare(at))
+  const arms = match n {
+    Block => [lastOf(bare(at))]
+    // With no `else`, the choice gives null there.
+    IfStmt => if n.ifElse < 0 { [n.ifThen] } else { [n.ifThen, n.ifElse] }
+    MatchExpr => n.matchBodies
+    _ => []
+  }
+  if arms.length > 0 { return arms.every((x) => owesAt(w, x, out)) }
+  const end = endsIn(w, at)
+  if end == "value" || end == "given" { out.gives = true }
+  if end != "other" { return true }
+  if n is Call { out.calls.push(bare(at)) }
+  return n is Call
+}
+
+// Notes that `return` statement `node`, of a value of type `ty`, gives nothing, and whether it is a body's last.
 export function findsVoid(w: Walk, ty: i32, node: i32) {
   const r = nodeAt(node)
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if r is RetStmt && r.retArg >= 0 && ty == VOID { w.sent.push(r.retArg) }
   if !(r is RetStmt) || r.retArg < 0 || !(d is FuncDecl) { return }
   if lastOf(d.fnBody) != node { return }
   const holds = ty == VOID && !isChosen(w, r.retArg)
@@ -122,7 +168,7 @@ export function leavesValue(w: Walk, at: i32): boolean {
   if n is Block { return leavesValue(w, lastOf(at)) }
   if n is IfStmt { return leavesValue(w, n.ifThen) || leavesValue(w, n.ifElse) }
   if n is MatchExpr { return n.matchBodies.some((b) => leavesValue(w, b)) }
-  return w.valued.has(bare(at)) || endsIn(at) == "value"
+  return ["value", "given"].includes(endsIn(w, at))
 }
 
 // Whether every path through statement `at` ends in a value that nothing takes.
@@ -151,29 +197,41 @@ export function testsOnly(w: Walk, at: i32): boolean {
 }
 
 type End = "value" // it gives a value and does nothing else
+  | "given" // it gives a value, and may do something else too
   | "leaves" // it leaves the function or the loop
+  | "never" // a call that does not come back
   | "other"
 
-function endsIn(at: i32): End {
+function endsIn(w: Walk, at: i32): End {
   if at < 0 { return "other" }
   const n = nodeAt(bare(at))
   return match n {
-    Block => endsIn(lastOf(at))
-    IfStmt => either([n.ifThen, n.ifElse])
-    MatchExpr => either(n.matchBodies)
+    Block => endsIn(w, lastOf(at))
+    IfStmt => either(w, [n.ifThen, n.ifElse])
+    MatchExpr => either(w, n.matchBodies)
     RetStmt | BreakStmt | ContinueStmt => "leaves"
     BinExpr => if n.binOp == "=" { "other" } else { "value" }
     Ident | NumLit | StrLit | CharLit | BoolLit | NullLit => "value"
     Member | OptMember | Index | ObjLit | ArrayLit | Unary => "value"
     FuncDecl => if n.fnName == "" { "value" } else { "other" }
-    Call | Paren | ErrExpr | LetDecl | Param | TypeRef | WhileStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => "other"
+    Call | Paren | ErrExpr | LetDecl | Param | TypeRef | WhileStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {
+      const gave = w.valued[bare(at)]
+      if gave == null { "other" }
+      else if gave { "given" }
+      else { "never" }
+    }
   }
 }
 
 // The end of a choice of `arms`: a value where every arm that stays gives one.
-function either(arms: i32[]): End {
+function either(w: Walk, arms: i32[]): End {
   // An `if` with no `else` has an arm at -1.
-  const ends = arms.filter((a) => a >= 0).map(endsIn)
+  const ends = arms.filter((a) => a >= 0).map((a) => endsIn(w, a))
   if ends.includes("other") { return "other" }
-  return if ends.includes("value") { "value" } else { "leaves" }
+  const gives = ends.includes("given") || ends.includes("value")
+  // What may not come back does something else than give a value.
+  if gives {
+    return if ends.includes("given") || ends.includes("never") { "given" } else { "value" }
+  }
+  return if ends.includes("never") { "never" } else { "leaves" }
 }

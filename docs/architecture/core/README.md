@@ -33,6 +33,7 @@ don't change when another module does.
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
+| `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
 | `self_held.vl` | a result that holds itself ([walk.md](walk.md)) | `compiler/core/self_held.vl:tied`, `compiler/core/self_held.vl:levelsOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
 | `rings.vl`, `result_rings.vl` | whether a type rests on itself through `typeof`, by the declarations and by what functions gave | `compiler/core/rings.vl:ringOf`, `compiler/core/result_rings.vl:refuseRings` |
@@ -202,7 +203,8 @@ wider element only where a slot of the one can be read as a slot of the other
 reference that may be null, or a box. A record of no `new` type that may be null is read as it is
 in any union that has it, and a list or map only where the union has a `readonly` one that takes it
 (`fits.vl:readsInPlace`). What the program puts in a slot never changes its kind. A `readonly` field takes more, since it
-is read by the record's layout ([its own page](readonly.md)).
+is read by the record's layout ([its own page](readonly.md)). A function in a type argument is called as its bound says
+([its own page](bounds.md)).
 
 **Joins.** `join` keeps the members of its arms, merges records of one field set
 ([T4.10](../../spec/records.md#t4-10)), and leaves number literals open until `settle` gives them a

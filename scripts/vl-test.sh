@@ -70,7 +70,7 @@ fi
 # A seed older than the flag keeps every line.
 QUIET=
 if [ -z "${CI:-}" ] && [ -z "${VL_TEST_VERBOSE:-}" ] \
-  && "$VL" test --help --compiler "$SEED" 2>&1 | grep -q -- '--quiet'; then QUIET=--quiet; fi
+  && grep -q -- '--quiet' < <("$VL" test --help --compiler "$SEED" 2>&1); then QUIET=--quiet; fi
 export QUIET
 # tests/vl/core/linked.test.vl links most of the compiler: with the default budget the collector runs
 # about twice as often while it compiles.
