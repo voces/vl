@@ -53,6 +53,7 @@ import {
   literalBase,
   membersOf,
   nameless,
+  rootOf,
   same,
   shapeMembers,
   shapeOf,
@@ -112,6 +113,9 @@ export function testOf(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
   const s = split(w.ts, t, x)
   if s.yes == NEVER { return imm(BOOL, 0) }
   if s.no == NEVER { return imm(BOOL, 1) }
+  if s.at != t && shapeOf(w.ts, s.at) != shapeOf(w.ts, t) {
+    return testOf(w, o, s.at, x)
+  }
   if isBox(w.ts, t) || !mayBeNull(w.ts, t) {
     return if x == NULL { isNull(w, o, t) } else { step(w, BOOL, BOX_LOOK, inLocal(w, o, t), x) }
   }
@@ -141,7 +145,16 @@ export function functionsTest(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
 
 // `o`, of type `t`, in a variable, whose type says what a look at it asks.
 function inLocal(w: Walk, o: Opnd, t: i32): Opnd {
-  if o is OVar { return o }
+  if o is OVar && o.ov >= 0 {
+    const own = w.b.code.vars[o.ov].ty
+    if own == t { return o }
+    const isNamed = membersOf(w.ts, openedType(w.ts, own)).length
+      != membersOf(w.ts, own).length
+      || membersOf(w.ts, own).some(
+      (m) => rootOf(w.ts, m) != shapeOf(w.ts, m),
+    )
+    if !isNamed || same(w.ts, own, t) { return o }
+  }
   const x = local(w.b, t)
   assign(w.b, x, o)
   return ovOf(x)
@@ -533,7 +546,7 @@ export function areOtherTexts(w: Walk, n: BinExpr, node: i32): boolean {
   }
   const left = textsOf(w, n.binLeft)
   const right = if left < 0 { -1 } else { textsOf(w, n.binRight) }
-  if right < 0 || overlap(w.ts, left, right) { return false }
+  if right < 0 || haveCommon(w.ts, left, right) { return false }
   fault(w, node, { q: "disjoint", left, right, op: n.binOp })
   return true
 }
@@ -583,17 +596,22 @@ export function equalSeveral(
   const meets_ = (v: Value, t: i32) => v.tree != null
     && isNum(v.ty)
     && membersOf(w.ts, t).some((m) => isNum(shapeOf(w.ts, knownAs(w.ts, m))))
-  if !overlap(w.ts, a, b) && !meets_(l, r.ty) && !meets_(r, l.ty) {
-    const c = placeAt(w, lAt, a)
-    const d = placeAt(w, rAt, b)
+  if !haveCommon(w.ts, a, b) && !meets_(l, r.ty) && !meets_(r, l.ty) {
+    const placed = (at: i32, own: i32) => {
+      const t = placeAt(w, at, own)
+      return if t == UNSAID { t } else { openedType(w.ts, t) }
+    }
+    const c = placed(lAt, a)
+    const d = placed(rAt, b)
     // What is null by its type is a test for null that never holds (E3.1).
     const isNull = l.ty == NULL || r.ty == NULL
-    if !isNull && c != UNSAID && d != UNSAID && !overlap(w.ts, c, d) {
+    if !isNull && c != UNSAID && d != UNSAID && !haveCommon(w.ts, c, d) {
       fault(w, node, { q: "disjoint", left: a, right: b, op })
       return noValue()
     }
     // A nominal type's value may still be the other's, by what both are made of (T10.2).
-    if !overlap(w.ts, nameless(w.ts, a), nameless(w.ts, b)) {
+    const base = (t: i32) => nameless(w.ts, openedType(w.ts, t))
+    if !haveCommon(w.ts, base(a), base(b)) {
       findsApart(w, node, op, true, a, b, x >= 0 || y >= 0)
       return plain(BOOL, imm(BOOL, 0))
     }
@@ -626,7 +644,7 @@ export function equalSeveral(
 }
 
 // Whether a value may be both an `a` and a `b`, by their members' kinds.
-function overlap(ts: Types, a: i32, b: i32): boolean {
+export function haveCommon(ts: Types, a: i32, b: i32): boolean {
   for x in membersOf(ts, a) {
     const p = shapeOf(ts, knownAs(ts, x))
     const n = kindOf(ts, x).form

@@ -870,6 +870,35 @@ it(
     expect(said("const h: (x: { a: i32 }) => string = f\nprint(h(p))")).toEqual(
       "`h`: expected ({a: i32}) => string, got (T) => string",
     )
+    // Inside a generic function, the place says its types in each instance.
+    const outer = (at: string) => "function outer<V: { show(): string }>(v: V): string {\n  const h: (x: \{at}) => string = n\n  return h(v)\n}\n"
+    gives(outer("V") + "print(outer(p))", "P")
+    gives(outer("V | null") + "print(\"fine\")", "fine")
+    // A type parameter beside null stands for the member, whose type brings another method than the whole does.
+    const union = (at: string) => modules(
+      [
+        [
+          "u",
+          "export type R = { a: i32 }\nexport function show(self: R): string { return \"R\" }",
+        ],
+        [
+          "g",
+          "export type U = R | null\nexport function show(self: U): string { return \"U\" }\nexport function f<T: { show(): string }>(x: T | null): string { return if x == null { \"null\" } else { x.show() } }\nexport function w<T: { show(): string }>(x: T): string { return x.show() }",
+          "R@u",
+        ],
+        ["main", "const r: R = { a: 2 }\n" + at, "f@g", "w@g", "U@g", "R@u"],
+      ],
+    )
+    expect(
+      compiled(union("const h: (x: U) => string = f\nprint(h(r))")).wrong
+        .map((w) => w.text)
+        .join("; "),
+    ).toEqual(
+      none,
+    )
+    expect(prints("whole", union("const h: (x: U) => string = w\nprint(h(r))"))).toEqual(
+      "U",
+    )
   },
 )
 
@@ -896,6 +925,127 @@ it(
       ),
     ).toEqual(
       "true",
+    )
+  },
+)
+
+it(
+  "calls the method of the whole type argument on a value that a test left narrower (T9.2)",
+  () => {
+    const union = (body: string, main: string) => modules(
+      [
+        [
+          "r",
+          "export type R = { a: i32 }\nexport function show(self: R): string { return \"R\" }",
+        ],
+        [
+          "u",
+          "export type U = R | null\nexport function show(self: U): string { return \"U\" }",
+          "R@r",
+        ],
+        [
+          "g",
+          "export function j<S: { show(): string }>(x: S): string { return x.show() }\nfunction mk(): R { return { a: 1 } }\nexport function f<T: { show(): string }>(y: T, o: T): string {\n\{body}\n}",
+          "R@r",
+          "U@u",
+        ],
+        ["main", "const r: R = { a: 1 }\nconst u: U = r\n\{main}", "f@g", "R@r", "U@u"],
+      ],
+    )
+    const gives = (body: string, main: string, out: string) => expect(prints("narrower", union(body, main))).toEqual(out)
+    const test = "  return if y == null { \"null\" } else { y.show() }"
+    gives(test, "print(f(u, u) + f(r, r))", "UR")
+    gives(
+      "  const z = y\n  if z == null { return \"null\" }\n  return z.show()",
+      "print(f(u, u))",
+      "U",
+    )
+    // The type parameter of a function that the body declares.
+    gives(
+      "  function g<S: { show(): string }>(z: S): string { return if z == null { \"null\" } else { z.show() } }\n  return g(y) + g(o)",
+      "print(f(u, r))\nprint(f(u, u))",
+      "UU UU",
+    )
+    // One whose name is that of a type outside it, which the variable around it has.
+    gives(
+      "  const own: R = mk()\n  function g<R: { show(): string }>(z: R): string { return if z == null { \"null\" } else { own.show() + z.show() } }\n  return g(y)",
+      "print(f(u, u))",
+      "RU",
+    )
+    // A `typeof` of a variable outside gives an instance more types than its type parameters have.
+    const typed = (at: string) => "  const c: U = null\n  const own: R = mk()\n  function g<S: { show(): string }>(z: S): string {\n    const k: typeof c = null\n    return if z == null || k != null { \"null\" } else { z.show() }\n  }\n  return g(\{at})"
+    gives(typed("y"), "print(f(u, u))", "U")
+    gives(typed("own"), "print(f(u, u))", "R")
+    // An `infer` that takes the name gives it another type there, and the value keeps its own.
+    gives(
+      "  let a = \"\"\n  match T {\n    (infer T) | null => { a = if y == null { \"null\" } else { y.show() } }\n    _ => { a = \"other\" }\n  }\n  return a + (if y == null { \"null\" } else { y.show() })",
+      "print(f(u, u))",
+      "UU",
+    )
+    gives(
+      "  return match T {\n    (infer T) | null => {\n      const s: T = mk()\n      return s.show() + (if y == null { \"null\" } else { y.show() })\n    }\n    _ => \"other\"\n  }",
+      "print(f(u, u))",
+      "RU",
+    )
+    gives(
+      "  if T is (infer T) | null {\n    const s: T = mk()\n    return s.show() + (if y == null { \"null\" } else { y.show() })\n  } else { return y.show() }",
+      "print(f(u, u) + f(r, r))",
+      "RUR",
+    )
+    // A value of the body's own type, which the text says is no `T`, wider or as wide.
+    gives(
+      "  const own: U = null\n  return y.show() + own.show()",
+      "print(f(r, r))",
+      "RU",
+    )
+    gives(
+      "  const own: R = mk()\n  return if y == null { \"null\" } else { y.show() + own.show() }",
+      "print(f(u, u))",
+      "UR",
+    )
+    expect(
+      prints(
+        "narrower-field",
+        modules(
+          [
+            [
+              "u",
+              "export type R = { show: () => string }\nexport type U = R | null\nexport function show(self: U): string { return \"U\" }",
+            ],
+            [
+              "g",
+              "export function f<T: { show(): string }>(y: T): string { return if y == null { \"null\" } else { y.show() } }",
+            ],
+            [
+              "main",
+              "const r: R = { show: () => \"field\" }\nconst u: U = r\nprint(f(u) + f(r))",
+              "f@g", "R@u", "U@u",
+            ],
+          ],
+        ),
+      ),
+    ).toEqual(
+      "Ufield",
+    )
+    // One that is only null, of a type that the text doesn't say.
+    const nulls = "  let z@ = y\n  return if z == null { z.show() } else { \"other\" }\n}\nfunction show(self: null): string {\n  return \"none\""
+    gives(nulls.replace("@", ": T"), "const v: U = null\nprint(f(v, v))", "U")
+    const said = (body: string) => compiled(union(body, "print(f(u, u))")).wrong.map((w) => w.text).join("; ")
+    // Where the text doesn't say that the value is a `T`, and where the next function would take the method of `R`.
+    const none = "not built yet: a method that a bound asks for"
+    gives(
+      nulls.replace("@", "").replace("z.show()", "null.show() + y.show()"),
+      "const v: U = null\nprint(f(v, v))",
+      "noneU",
+    )
+    expect(said(nulls.replace("@", "")).includes(none)).toEqual(true)
+    expect(said("  return (y ?? o)?.show() ?? \"null\"").includes(none)).toEqual(
+      true,
+    )
+    expect(
+      said("  return if y == null { \"null\" } else { j(y) }").includes(none),
+    ).toEqual(
+      true,
     )
   },
 )

@@ -129,7 +129,7 @@ export function addDecimal(ts: Types, v: Value, all: i32[], to: i32): boolean {
 
 // Whether constant `t` chooses between numbers that have unlike types alone.
 export function isMixed(t: Tree): boolean {
-  if t.op != "pick" { return false }
+  if t.op != "pick" || !t.float && aloneType(t) == I32 { return false }
   const all = waysOf(t)
   return all.some((k) => aloneType(k) != aloneType(all[0]))
 }
@@ -137,6 +137,7 @@ export function isMixed(t: Tree): boolean {
 // Whether constants `a` and `b` are an integer and a float, and one is computed from radix ones whose bits
 // are below zero as an `i64` where the number they spell is not (T2.3).
 export function readsApart(a: Tree, b: Tree): boolean {
+  if !a.float && !b.float || !a.bits && !b.bits { return false }
   const all = waysOf(a).concat(waysOf(b))
   return all.some((k) => k.float)
     && all.some(
@@ -151,13 +152,24 @@ export function readsApart(a: Tree, b: Tree): boolean {
 // Whether a value of choice `v` is held as the bits of a radix constant that spells another number.
 export function holdsBits(v: Value): boolean {
   if v.tree == null { return v.bits }
+  if !v.tree.bits { return false }
   return waysOf(v.tree).some(
     (k) => k.bits && constAt(k, I32).bits != constAt(k, I64).bits,
   )
 }
 
-function waysOf(t: Tree): Tree[] {
-  return if t.op == "pick" { waysOf(t.kids[0]).concat(waysOf(t.kids[1])) } else { [t] }
+export function waysOf(t: Tree): Tree[] {
+  const out: Tree[] = []
+  addWays(t, out)
+  return out
+}
+
+function addWays(t: Tree, out: Tree[]) {
+  if t.op == "pick" {
+    for k in t.kids { addWays(k, out) }
+  } else {
+    out.push(t)
+  }
 }
 
 // The type of the written values that constant `v` chooses between, or -1 where one of them has none.
@@ -229,7 +241,9 @@ function isNoNumber(ts: Types, v: Value): boolean {
 // Whether `v` chooses between a whole constant and a decimal one, which a place takes each as it is written.
 export function goesApart(v: Value): boolean {
   if v.loose { return true }
-  return v.tree != null && waysOf(v.tree).some((k) => k.op == "float")
+  return v.tree != null
+    && v.tree.float
+    && waysOf(v.tree).some((k) => k.op == "float")
 }
 
 // The type at which the arms of `match` `node` meet, where constants stand beside typed numbers of types
@@ -245,6 +259,7 @@ export function meetsAt(w: Walk, vs: Value[], node: i32, others: i32[]): i32 {
   }
   for v in vs {
     if v.tree != null {
+      if v.tree.noted == node { continue }
       for k in waysOf(v.tree) { put(numeralIn(w.ts, k)) }
     } else if v.joint != node {
       for m in membersOf(w.ts, v.ty) { put(shapeOf(w.ts, knownAs(w.ts, m))) }

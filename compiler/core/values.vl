@@ -33,7 +33,17 @@ import {
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
-import { ConstWhy, Tree, aloneType, constAt } from "./consts"
+import {
+  ConstWhy,
+  Tree,
+  aloneType,
+  constAt,
+  exactType,
+  isInFloat,
+  isLongChoice,
+  isPast,
+  isRun,
+} from "./consts"
 import {
   Builder,
   assign,
@@ -109,6 +119,7 @@ import {
   inner,
   leavesOut,
   madeAt,
+  numeralIn,
   settled,
   withElement,
 } from "./made"
@@ -164,7 +175,7 @@ import {
 } from "./shapes"
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
-import { heldAt, isView, seenAs, slotType, varies } from "./types"
+import { heldAt, isView, openedType, seenAs, slotType, varies } from "./types"
 import { codeText } from "./around"
 import { Fact, Known, newKnown } from "./known"
 import { DISCARD, nodeAt, nodeChildren, nodeLastTok, nodeTokOf } from "./tree"
@@ -184,6 +195,7 @@ export function binding(
     slot,
     tree: null,
     text: null,
+    starts: null,
     fixed,
     width,
     writes: 0,
@@ -254,6 +266,9 @@ export type Value = {
   // For a read that a test showed to be a literal which the type of its place does not name: the type that a
   // variable, a list or a record takes from it, the literal as a value of the type it is of (N2.3). Else -1.
   typed: i32,
+  // For what a test left of a value whose nominal type is made of several: the type it had, which still takes it. For a
+  // meeting of values that are written out `UNNAMED`, else -1.
+  named: i32,
   // For a choice by a type that nothing says, whose type is `UNKNOWN`: what each arm gives (idle.vl). Else null.
   ways: Way[] | null,
 }
@@ -337,6 +352,30 @@ export type CallWrites = {
   other: boolean,
 }
 
+// A comment `// 2` behind token `tok` that reads as a divisor. `isNumber`: it is a number, and nothing else. `reads`:
+// the value before it reads a variable. `isTold`: it says something of that value.
+export type Cut = {
+  tok: i32,
+  text: string,
+  isNumber: boolean,
+  reads: boolean,
+  isTold: boolean,
+}
+
+// The type parameters that an instance has, from the outermost function around it in: the methods that the bound of each
+// asks for, and its type argument, or -1 where nothing says it. `firsts` has where in `list` those of each function begin.
+export type TypeNames = {
+  list: { asks: string[], arg: i32 }[],
+  firsts: Map<i32, i32>,
+}
+
+// The type texts of a module that name a type parameter by the scope they are in, with the function that declares it and
+// its place there, and the functions with type parameters that are or hold each function, from the outermost in.
+export type TypeTexts = {
+  texts: Map<i32, { decl: i32, k: i32 }>,
+  around: Map<i32, i32[]>,
+}
+
 // A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
 export type Used = { at: i32, since: i32, ty: i32, over: string[] }
 
@@ -379,6 +418,8 @@ export type Walk = {
   drops: Drop[],
   keeps: Kept[],
   calls: Called[],
+  // `generics.vl:typeNames`, or null before one is asked.
+  typeNames: TypeNames | null,
   // Where the functions are declared whose objects are getting their types.
   forming: i32[],
   // What of its calls says whether a variable may hold the function written to it.
@@ -405,6 +446,10 @@ export type Walk = {
   opens: Opens,
   // The read that may find nothing whose user says what happens then, as a node.
   asks: i32,
+  // The comment that may cut off a division of the value being walked, and where the statement ends whose value is
+  // dropped, or -1 (cuts.vl).
+  cut: Cut | null,
+  dropped: i32,
   // The literals inside one that takes its type from its uses: a variable's record may have more fields
   // than they ask for (T4.6).
   loose: i32[],
@@ -477,6 +522,8 @@ export type Walk = {
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
+  // The variables that keep what chose a literal, which nothing writes later.
+  chose: Set<i32>,
   // The expression that the one around it only reads or writes a part of.
   passed: i32,
   // The copies of field walks that the walk is in, the innermost last.
@@ -632,6 +679,8 @@ export type Run = {
   deep: Map<i32, boolean>,
   // The code of the functions of that build and this.
   kept: KeptCode,
+  // By module: `generics.vl:textsOf`.
+  typeTexts: Map<string, TypeTexts>,
   // By the name that its type has: each function that is a value somewhere.
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
@@ -707,6 +756,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     drops: [],
     keeps: [],
     calls: [],
+    typeNames: null,
     closings: [],
     forming: [],
     i,
@@ -722,6 +772,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     values: [],
     guest: false,
     asks: -1,
+    cut: null,
+    dropped: -1,
     loose: [],
     sits: Map(),
     full: [],
@@ -758,6 +810,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     stored: Map(),
     within: Map(),
     nested: [],
+    chose: Set(),
     passed: -1,
     ready: Map(),
     passing: -1,
@@ -837,6 +890,7 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     room: -1,
     words: b.words,
     typed: -1,
+    named: -1,
     ways: null,
   }
 }
@@ -1049,6 +1103,7 @@ export function plain(ty: i32, op: Opnd): Value {
     room: -1,
     words: -1,
     typed: -1,
+    named: -1,
     ways: null,
   }
 }
@@ -1083,6 +1138,7 @@ export function constant(t: Tree, called: boolean): Value {
     room: -1,
     words: -1,
     typed: -1,
+    named: -1,
     ways: null,
   }
 }
@@ -1125,6 +1181,14 @@ function numberFrom(ts: Types, t: i32): i32 {
 export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   const ty = unnamed(w.ts, to)
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
+    if isLongChoice(t) {
+      const at = exactType(t)
+      if at < 0 || !isInFloat(t, ty) {
+        fault(w, node, { q: "past", on: ty })
+        return imm(ty, 0)
+      }
+      return floatOf(w, computed(w, t, at, node), at, ty)
+    }
     // A shift of whole numbers by a variable count is itself a whole number.
     const own = aloneType(t)
     if own != I32 || ty != F64 {
@@ -1135,7 +1199,32 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   }
   const c = constAt(t, ty)
   if badConstant(w, c.amiss, node, ty, c.text) { return imm(ty, 0) }
+  if isPast(t, ty) {
+    fault(w, node, { q: "past", on: ty })
+    return imm(ty, 0)
+  }
   return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+}
+
+// Whole number `o` of type `from` as float type `to`, which holds it.
+function floatOf(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const op = if from == I32 { if to == F32 { 0xb2 } else { 0xb7 } } else { if to == F32 { 0xb4 } else { 0xb9 } }
+  return let_(
+    w.b,
+    to,
+    {
+      nxArgs: [o],
+      nxOp: op,
+      nxSel: "op",
+      nxPrim: if from == I32 { "i32" } else { "i64" },
+    },
+  )
+}
+
+// A part of a tree that nothing is wrong with at `ty`.
+function partOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
+  const isOwn = t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64)
+  return if isRun(t) && !isOwn { computed(w, t, ty, node) } else { constOperand(w, t, ty, node) }
 }
 
 // What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
@@ -1163,22 +1252,22 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
       w,
       ty,
       t.at,
-      () => constOperand(w, t.kids[0], ty, node),
-      () => constOperand(w, t.kids[1], ty, node),
+      () => partOperand(w, t.kids[0], ty, node),
+      () => partOperand(w, t.kids[1], ty, node),
     )
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
       primOf(t.op),
-      constOperand(w, t.kids[0], ty, node),
+      partOperand(w, t.kids[0], ty, node),
       ty,
       t.kids[1].at,
       t.kids[1].atTy,
     )
   }
-  const a = constOperand(w, t.kids[0], ty, node)
-  if t.op == "float" { return a }
+  const a = partOperand(w, t.kids[0], ty, node)
+  if t.op == "float" || t.op == "computed" { return a }
   const whole = ty == I32 || ty == I64
   if t.op == "neg" {
     return let_(
@@ -1190,7 +1279,7 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "~" {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
-  const b = constOperand(w, t.kids[1], ty, node)
+  const b = partOperand(w, t.kids[1], ty, node)
   return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 
@@ -1247,6 +1336,7 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     loose: v.loose,
     words: v.words,
     typed: v.typed,
+    named: v.named,
     called: v.called,
     annotated: v.annotated,
     room: v.room,
@@ -1791,6 +1881,8 @@ function deliveredNow(
     && deliver(w.ts, v.words, to, slot).how != "refused" {
     return deliveredNow(w, plain(v.words, v.op), to, node, slot)
   }
+  const one = namedAt(w, v, to)
+  if one.ty != v.ty { return deliveredNow(w, one, to, node, slot) }
   const root = rootOf(w.ts, to)
   const named = isNew(w.ts, to) && v.tree != null && !isWritten(v)
   if v.tree != null && isNum(root) && !named {
@@ -1810,9 +1902,10 @@ function deliveredNow(
   if isNew(w.ts, to) && literal && !isSeveral(w.ts, root) {
     return deliveredNow(w, v, root, node, slot)
   }
-  if isNew(w.ts, to) && shapeOf(w.ts, v.ty) == NULL && mayBeNull(w.ts, root) {
-    unbuilt(w, node, "null in a nominal type")
-    return v.op
+  if shapeOf(w.ts, v.ty) == NULL
+    && !mayBeNull(w.ts, to)
+    && hasInnerNull(w.ts, to) {
+    return heldAs(w, v.op, NULL, openedType(w.ts, to))
   }
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
@@ -2223,6 +2316,120 @@ export function mayBeNull(ts: Types, t: i32): boolean {
   return ms.length > 1 && ms.includes(NULL)
 }
 
+// Whether a nominal type in `t` is made of a type with null.
+export function hasInnerNull(ts: Types, t: i32): boolean {
+  if t < 0 || isGone(t) { return false }
+  const all = openedType(ts, t)
+  return all != t && mayBeNull(ts, all)
+}
+
+// `t` or null. A nominal type that has null takes this one too (T10.2).
+export function nullable(ts: Types, t: i32): i32 {
+  return if hasInnerNull(ts, t) { t } else { unionOf(ts, [t, NULL]) }
+}
+
+// `Value.named` of what is of no nominal type yet, and of any that takes it.
+export const UNNAMED = -2
+
+// What a value of type `own` that is known as a `ty` is still a value of by its name, for `Value.named`: the members of
+// `own` that have a part of it, where a nominal type made of several is in `ty` by its parts, or -1.
+export function namedFrom(ts: Types, own: i32, ty: i32): i32 {
+  if isGone(ty) || openedType(ts, own) == own { return -1 }
+  const all = membersOf(ts, own).map((m) => slotType(ts, m))
+  const left = membersOf(ts, ty).map((m) => slotType(ts, m))
+  if left.every((m) => all.includes(m)) { return -1 }
+  const isOf = (p: i32) => left.some(
+    (m) => same(ts, m, p) || literalBase(ts, shapeOf(ts, m)) == shapeOf(ts, p),
+  )
+  const some_ = all.filter(
+    (m) => membersOf(ts, openedType(ts, m)).some((p) => isOf(slotType(ts, p))),
+  )
+  return if some_.length == 0 { slotType(ts, own) } else { unionOf(ts, some_) }
+}
+
+// `Value.named` of what a test or a read left, a `ty`, of value `own`, or of what it reads where it may find nothing.
+export function nameLeft(ts: Types, own: Value, ty: i32): i32 {
+  const m = own.maybe
+  if m != null { return namedFrom(ts, m.ty, ty) }
+  if own.named == UNNAMED { return UNNAMED }
+  return namedFrom(ts, if own.named >= 0 { own.named } else { own.ty }, ty)
+}
+
+// The nominal type as which `v` goes to a place of type `to`, or -1: what a test left of a value of one is of that type
+// still, and what is written out is of any that takes it.
+export function nameFor(w: Walk, v: Value, to: i32): i32 {
+  if v.named == -1 || isGone(v.ty) || isGone(to) { return -1 }
+  if v.named >= 0 {
+    return if deliver(w.ts, v.named, to, false).how == "refused" { -1 } else { v.named }
+  }
+  const all = openedType(w.ts, to)
+  return if all == to || deliver(w.ts, v.ty, all, true).how == "refused" { -1 } else { slotType(w.ts, to) }
+}
+
+// `v` for a place of type `to`: as a value of a nominal type (`nameFor`) where only that goes there.
+export function namedAt(w: Walk, v: Value, to: i32): Value {
+  if v.named == -1
+    || isGone(to)
+    || openedType(w.ts, to) == to && (v.named == UNNAMED || same(w.ts, v.ty, to))
+    || deliver(w.ts, v.ty, to, false).how != "refused" {
+    return v
+  }
+  const name = nameFor(w, v, to)
+  return if name < 0 { v } else { asOne(w, v, name) }
+}
+
+// Whether `v` is of no nominal type yet: null, or written out where it is.
+export function isUnnamed(v: Value): boolean {
+  return v.named == UNNAMED
+    || v.named == -1
+    && (v.ty == NULL || isWritten(v) || v.made != null && v.read == null)
+}
+
+// What type the meeting of `a` and `b` has by its name, for `Value.named`. Two nominal types that don't mix (T10.2) are
+// a union that `twinsMeet` refuses.
+export function namedAmong(w: Walk, a: Value, b: Value): i32 {
+  if isUnnamed(a) && isUnnamed(b) { return UNNAMED }
+  if a.named == -1 && b.named == -1 || isGone(a.ty) || isGone(b.ty) {
+    return -1
+  }
+  const ts = w.ts
+  const nameOf = (v: Value) => if v.named >= 0 { v.named } else if openedType(ts, v.ty) != v.ty { slotType(ts, v.ty) } else { -1 }
+  const x = nameOf(a)
+  const y = nameOf(b)
+  if x >= 0 && y >= 0 {
+    return if same(ts, x, y) { x } else { unionOf(ts, [x, y]) }
+  }
+  const name = if x >= 0 { x } else { y }
+  const other = if x >= 0 { b } else { a }
+  if name < 0 || !isUnnamed(other) { return -1 }
+  if other.ty == NULL { return nullable(ts, name) }
+  const own = if other.tree != null { numeralIn(ts, other.tree) } else { split(ts, other.ty, NULL).no }
+  if deliver(ts, own, openedType(ts, name), true).how == "refused" { return -1 }
+  return if mayBeNull(ts, other.ty) { nullable(ts, name) } else { name }
+}
+
+// Gives `v`, the meeting of `arms` at `node`, the type that it has by its name.
+export function namesMeeting(w: Walk, v: Value, arms: Value[], node: i32) {
+  if arms.length == 0 || isGone(v.ty) || v.ty == VOID { return }
+  let all = arms[0]
+  for x in arms {
+    const next = plain(x.ty, x.op)
+    next.named = namedAmong(w, all, x)
+    all = next
+  }
+  if all.named >= 0 { twinsMeet(w, all.named, node) }
+  v.named = if openedType(w.ts, v.ty) == v.ty { all.named } else { -1 }
+}
+
+// `v`, which a test left of a value of a nominal type, as one of that type.
+export function asNamed(w: Walk, v: Value): Value {
+  return asOne(w, v, v.named)
+}
+
+function asOne(w: Walk, v: Value, name: i32): Value {
+  return plain(name, heldAs(w, v.op, v.ty, openedType(w.ts, name)))
+}
+
 // What each member of `t` is a literal of or is made of, at any depth.
 function basesOf(ts: Types, t: i32): i32[] {
   const out: i32[] = []
@@ -2492,6 +2699,7 @@ export function inVariable(w: Walk, v: Value): Value {
   r.wide = v.wide
   r.words = v.words
   r.typed = v.typed
+  r.named = v.named
   r.made = v.made
   r.tick = v.tick
   return r

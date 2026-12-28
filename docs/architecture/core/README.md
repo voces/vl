@@ -49,7 +49,7 @@ One function answers each question. A caller that combines two of them to decide
 a question that belongs in one of these files.
 
 The core has no module-level mutable state. A function takes the table it works on as its first
-argument. It imports the syntax tree, `bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
+argument. It imports the syntax tree, `compiler/bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
 `const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`. For the names it offers
 in an error it also reads `check_suggest.vl`, whose answers depend on spellings alone,
 `refusal_text.vl` and `missing_import.vl`.

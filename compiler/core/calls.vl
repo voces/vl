@@ -176,6 +176,7 @@ import {
   Walk,
   alikeBase,
   argumentsAt,
+  asNamed,
   bare,
   besideNull,
   bindingOf,
@@ -196,6 +197,7 @@ import {
   isTemp,
   mayBeNull,
   meets,
+  nameFor,
   noValue,
   noteRises,
   nothing,
@@ -428,20 +430,23 @@ function methodOf(
     fault(w, of, { q: "novalue" })
     return noValue()
   }
+  // What met the bound met it for the whole type argument, so it is asked before what takes the type that a test left.
+  const lent = lentIn(w, x.ty, name, parameterOf(w, of))
   // A field is called before any function that takes `x` (E11.6).
   const has = (t: i32) => {
     const rec = recordNode(w, t)
     return rec != null && rec.names.includes(name)
   }
-  if !isGone(x.ty) && membersOf(w.ts, x.ty).every(has) {
+  if lent.f == null
+    && !lent.unsure
+    && !isGone(x.ty)
+    && membersOf(w.ts, x.ty).every(has) {
     const held = asKnown(w, readField(w, x, name, n.callFn), n.callFn)
     const told = heard(w)
     if told != null { told.types[n.callFn] = held.ty }
     return callValueOf(w, n, held, node, want)
   }
   const keeper = if own == null { sharedNamed(w, name) } else if own.ahead || own.func != null { null } else { own }
-  // What met the bound met it for the whole type argument, so it is asked before what takes the type that a test left.
-  const lent = lentIn(w, x.ty, name, parameterOf(w, of))
   const isOwn = keeper != null && holdsMethod(keeper)
     || inner != null && takersOf(w, all, x).length > 0
   if lent.unsure || lent.f != null && isOwn {
@@ -476,14 +481,17 @@ function methodOf(
       return numberOp(w, a.name, n, x, of, node)
     }
   }
+  // A method of the nominal type comes before one that takes only what a test left of the value.
   for found in [all, byTypeName(w, x.ty, name)] {
-    const fit = takersOf(w, found, x)
+    const whole = if x.named < 0 { [] } else { takersOf(w, found, plain(x.named, x.op)) }
+    const fit = if whole.length > 0 { whole } else { takersOf(w, found, x) }
     if fit.length > 1 {
       fault(w, n.callFn, takers("several take", name, x.ty, fit))
       return noValue()
     }
     if fit.length == 1 {
-      const v = callTo(w, fit[0], n, x, of, node, null, want)
+      const on = if whole.length > 0 { asNamed(w, x) } else { x }
+      const v = callTo(w, fit[0], n, on, of, node, null, want)
       const told = heard(w)
       if told != null && own != null && inner != null && fit[0] === inner {
         told.means[n.callFn] = nameTokOf(own.node, own.name)
@@ -1225,7 +1233,7 @@ function run(
   }
   if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
   for v in vs { stillKnown(w, v, v.tick) }
-  const shown = if within == null || from != null { a.shown } else { handedFacts(w, a, false) }
+  const shown = if within == null || from != null { a.shown } else { handedFacts(w, a, "call") }
   let unknown = false
   for v, i in vs {
     if v.ty == VOID { fault(w, nodes[i], { q: "novalue" }) }
@@ -1662,7 +1670,11 @@ function boundAt(
 
 // Whether argument `v` goes to a parameter of type `p`.
 function isTaken(w: Walk, v: Value, p: i32): boolean {
-  if p < 0 || deliver(w.ts, v.ty, p, false).how != "refused" { return true }
+  if p < 0
+    || deliver(w.ts, v.ty, p, false).how != "refused"
+    || nameFor(w, v, p) >= 0 {
+    return true
+  }
   const m = v.made
   return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
     || m != null && deliver(w.ts, m.ty, p, true).how != "refused"

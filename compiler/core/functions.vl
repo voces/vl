@@ -42,10 +42,17 @@ import {
 } from "./free_names"
 import { Answer, Instance, Shown } from "./record"
 import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
-import { unproved } from "./types"
+import { openedType, unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
 import { looksIn } from "./looked"
-import { cameKnown, factsOf, handedOn, keptConst, sinceDeclared } from "./nulls"
+import {
+  cameKnown,
+  factsOf,
+  handedOn,
+  keptConst,
+  knownAt,
+  sinceDeclared,
+} from "./nulls"
 import { answerOf, asAsked, asideIn, askedOf, holedSignature } from "./tops"
 import {
   Binding,
@@ -66,6 +73,7 @@ import {
   isGone,
   isTemp,
   lambdaAt,
+  namedFrom,
   newWalk,
   placeName,
   unbuilt,
@@ -82,7 +90,7 @@ import {
   typeAt,
 } from "./table"
 import { nodeAt, nodeChildren } from "./tree"
-import { asTyped } from "./unions"
+import { ofLiteral } from "./unions"
 
 // Lambda `decl`, which is walked where it is written, as an answer. Null after a fault. At a place of type
 // `want` it gives what a function there does, with that as its written result (T8.3).
@@ -528,18 +536,14 @@ export function sinceFacts(w: Walk, a: Answer): Shown[] {
     const f = g.func
     const own = if f == null { null } else { f.object }
     if f == null || own == null || !a.around.some((x) => x === own) { continue }
-    for b in passedTo(a.around) {
-      if b.common >= 0 || !b.fixed && isAssigned(w, root, b.name) { continue }
-      for s in sinceDeclared(w, f.decl, () => factsOf(w, b)) {
-        if s.path != ""
-          || isGone(s.ty)
-          || same(w.ts, s.ty, b.ty)
-          || looksIn(w.ts, s.ty).length > 0 {
-          continue
-        }
+    for b, place in a.around {
+      if !isPassed(b) { continue }
+      for s in sinceDeclared(w, f.decl, () => factsOf(w, b, place)) {
+        if !isLasting(w, root, b, s) { continue }
         out.push(
           {
             name: s.name,
+            place,
             path: SINCE + f.key,
             steps: s.steps,
             ty: s.ty,
@@ -550,13 +554,35 @@ export function sinceFacts(w: Walk, a: Answer): Shown[] {
     }
   }
   // The name of the object's type has them, and each walk that makes the object comes to them in another order.
-  out.orderBy((x, y) => x.path + " " + x.name < y.path + " " + y.name)
+  out.orderBy(
+    (x, y) => x.path < y.path || x.path == y.path && x.place < y.place,
+  )
   return out
 }
 
+// Whether `s` holds of variable `b` around the function at `root` whenever a function made there runs.
+export function isLasting(w: Walk, root: i32, b: Binding, s: Shown): boolean {
+  return s.path == ""
+    && b.common < 0
+    && (b.fixed || !isAssigned(w, root, b.name))
+    && !isGone(s.ty)
+    && !same(w.ts, s.ty, b.ty)
+    && looksIn(w.ts, s.ty).length == 0
+}
+
+// Whether a test left less of variable `b` than a nominal type of several that it is of.
+export function isLeftOf(w: Walk, b: Binding): boolean {
+  if b.common >= 0 || openedType(w.ts, b.ty) == b.ty { return false }
+  const ty = knownAt(w, b, "")
+  const name = if ty < 0 { -1 } else { namedFrom(w.ts, b.ty, ty) }
+  return name >= 0 && openedType(w.ts, name) != name
+}
+
 // Whether function `a` gets variable `b` at its own type, with what is known of it beside: a function that `a` reads
-// as a value uses `b`, and every read of that one's name has one object, whatever is known where it is read (T8.4).
+// as a value uses `b`, and every read of that one's name has one object, whatever is known where it is read (T8.4); or a
+// test left less of `b` than its nominal type, which it has in the function too.
 export function keepsWhole(w: Walk, a: Answer, b: Binding): boolean {
+  if isLeftOf(w, b) { return true }
   return a.around.some((g) => {
     const f = g.func
     const own = if f == null { null } else { f.object }
@@ -569,22 +595,29 @@ export function keepsWhole(w: Walk, a: Answer, b: Binding): boolean {
 
 // The value of variable `b` that function `a`, made as a value at `node`, captures.
 export function captured(w: Walk, a: Answer, b: Binding, node: i32): Value {
+  const v = asCaptured(w, a, b, node)
+  // The object is laid out around it.
+  return if isTemp(w, v.op) { inVariable(w, v) } else { v }
+}
+
+function asCaptured(w: Walk, a: Answer, b: Binding, node: i32): Value {
   const v = handed(w, b, node)
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   if !b.fixed && isAssigned(w, root, b.name) || keepsWhole(w, a, b) { return v }
   const seen = handedOn(w, v, b, node)
   // Nothing runs where a test left no value.
   if isGone(seen.ty) { return v }
-  asTyped(w, seen, node)
-  // The object is laid out around it.
-  return if isTemp(w, seen.op) { inVariable(w, seen) } else { seen }
+  ofLiteral(w, seen, node)
+  return seen
 }
 
 // The variables among `around`, which a call passes on.
 export function passedTo(around: Binding[]): Binding[] {
-  return around.filter(
-    (b) => b.func == null && b.tree == null && b.text == null,
-  )
+  return around.filter(isPassed)
+}
+
+export function isPassed(b: Binding): boolean {
+  return b.func == null && b.tree == null && b.text == null
 }
 
 // Brings what a call gives instance `i` from around its function into its walk `w`. `first` is how many
@@ -632,6 +665,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
         c.brought = k
         if b.fixed { c.words = b.words }
       }
+      c.starts = b.starts
       k += 1
     }
     own.push(c)

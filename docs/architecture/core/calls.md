@@ -90,7 +90,10 @@ ends the fact for itself. `map` and `filter` call the function that they are giv
 again with the fact ended before the call (`turned`), and a call that assigns a variable that it is handed a fact
 of is refused by name.
 A function that is stored or handed on may run at any time: it is handed only what a test showed of a name that
-nothing assigns again, where the test looked at no field or element. A mistake at a read there is the program's, and its words say that the test is outside the function
+nothing assigns again, where the test looked at no field or element (`functions.vl:isLasting`). The one object of a name that is read more than once
+holds what stands where the function is declared, and so does the walk of a function that nothing calls. `handedFacts` has
+the three cases (`Runs`), so where `keepsWhole` hands a variable at its own type, the fact comes from the same place.
+A fact names its variable by the place in `Answer.around` (`Shown.place`): two variables may share a name. A mistake at a read there is the program's, and its words say that the test is outside the function
 (`advice.vl:nullNote`, `lapsedNote`).
 
 ## Interface
@@ -107,6 +110,8 @@ nothing assigns again, where the test looked at no field or element. A mistake a
   `reuse.vl:take`.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
+- Says what a function inside another is handed of what stands around it: `handed_facts.vl:handedFacts`, read by `calls.vl:run`,
+  `closures.vl:newFunction` and `uncalled.vl:walkAlone`.
 
 ## Prevents by construction
 
@@ -146,3 +151,7 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
   where the function around it is one that nothing calls and has a parameter with no written type,
   where it uses a variable with no written type that it assigns or that holds a list, a map, a record or a function, or where the
   mistake is in another function that it calls or is one that the core names ("not built yet").
+- A function inside another that reads a variable outside which is assigned before the test only, or whose name another variable
+  that is assigned has, does not know what the test showed. Neither does one whose name is read as a value above its declaration.
+- A function inside another that calls or reads a function beside it stops the compiler, where that one uses a constant of
+  the module that a test around both looked at.

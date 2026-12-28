@@ -3,21 +3,18 @@
 
 import { join as joined } from "std:str"
 import { Lack } from "./asked"
+import { namedParts } from "./kinds"
 import {
-  ArrayLit,
-  BinExpr,
   BoolLit,
   Call,
-  FieldInit,
   FuncDecl,
   Ident,
   Index,
   LetDecl,
   Member,
+  NullLit,
   NumLit,
-  ObjLit,
   Param,
-  Paren,
   StrLit,
   TS_ARR,
   TS_FIELD,
@@ -27,7 +24,6 @@ import {
   TS_OBJ,
   TS_TYPEOF,
   TypeRef,
-  Unary,
   declBoundOf,
   tsKidAt,
   tsKidN,
@@ -42,8 +38,6 @@ import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
   funcAt,
-  functionsIn,
-  holdsAnyValue,
   holdsFunc,
   isKnown,
   kindOf,
@@ -51,7 +45,7 @@ import {
   ownOf,
   widens,
 } from "./fits"
-import { commonNumber, fieldOf, join } from "./joins"
+import { fieldOf, join } from "./joins"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
 import { asSpelled, methodAt } from "./bound_funcs"
@@ -67,7 +61,7 @@ import {
   unlisted,
 } from "./listed_bounds"
 import { isLent, lentHere, methodsAsked } from "./lent"
-import { listNode, madeElement, readOf } from "./lists"
+import { listNode, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
 import { foundIn, getterOf, onlyOf, publicsOf } from "./overloads"
 import {
@@ -81,14 +75,11 @@ import {
   hasHole,
 } from "./record"
 import {
-  baseOf,
   hasPart,
   isNew,
   membersOf,
   rootOf,
   same,
-  shapeOf,
-  structure,
   typeText,
   unionOf,
   unnamed,
@@ -97,9 +88,9 @@ import {
   NEVER,
   NULL,
   TypeNode,
-  Types,
   UNKNOWN,
   VOID,
+  intText,
   isContainer,
   pairKey,
   typeAt,
@@ -124,6 +115,8 @@ import {
   typeAt as writtenAt,
 } from "./tops"
 import {
+  TypeNames,
+  TypeTexts,
   Value,
   Walk,
   bare,
@@ -145,11 +138,7 @@ import {
   nodeAt,
   nodeChildren,
 } from "./tree"
-
-// Whether `t` has a type parameter of any function in it.
-function hasParam(ts: Types, t: i32): boolean {
-  return ts.params.has(t) || typeAt(ts, t).kids.some((k) => hasParam(ts, k))
-}
+import { Met, addMet, hasParam, metBySaid, typeOf } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -308,30 +297,7 @@ export function boundBy(
   want: i32,
   nodes: i32[],
 ): i32[] | null {
-  const met: Met[][] = h.types.map((hole) => {
-    const found: Met[] = []
-    // What the other parameters say comes before one that takes a value and a list of it alike.
-    for last in [false, true] {
-      for p, i in s.params {
-        if p >= 0 && takesBoth(w.ts, p, hole) == last {
-          addMet(
-            w,
-            p,
-            {
-              v: vs[i],
-              made: vs[i].made?.ty ?? -1,
-              inner: false,
-              told: false,
-              said: i < nodes.length && saysItself(nodes[i]),
-            },
-            hole,
-            found,
-          )
-        }
-      }
-    }
-    return found
-  })
+  const met = metBySaid(w, h, s, vs, nodes)
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
   const hasBound = h.names
@@ -528,259 +494,6 @@ function givenIn(
   return out
 }
 
-// Whether a parameter of type `p` takes a value of type parameter `hole` and something that holds one.
-function takesBoth(ts: Types, p: i32, hole: i32): boolean {
-  const ms = membersOf(ts, p)
-  return ms.includes(hole)
-    && ms.some((x) => x != hole && hasPart(ts, x, [hole]))
-}
-
-// An argument, or a part of one, that a type parameter stands for. For a part of a new list or record,
-// `made` is its type with the numbers written in it still open, else -1. `inner` says that it is what a list, a
-// map or a record holds, whose type can't change, and `told` that a function only takes or gives it. `said` says that
-// the call writes the whole argument out.
-type Met = {
-  v: Value,
-  made: i32,
-  inner: boolean,
-  told: boolean,
-  said: boolean,
-}
-
-// Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
-function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
-  addIn(w, p, m, hole, met, [])
-}
-
-// `v`, where a test showed what the list, map or set holds, at its declared type, at which alone it is handed on (N1.2).
-function declaredList(w: Walk, v: Value): Value {
-  const n = typeAt(w.ts, v.ty)
-  if n.form != "proved"
-    || !isContainer(typeAt(w.ts, structure(w.ts, n.kids[0]))) {
-    return v
-  }
-  const out = plain(n.kids[0], v.op)
-  out.read = v.read
-  out.made = v.made
-  return out
-}
-
-// `addMet` inside the pairs of recursive types `open`.
-function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
-  const v = declaredList(w, m.v)
-  // A result that is not written says nothing.
-  if p < 0 || v.ty == NEVER { return }
-  if v.ty == VOID {
-    // A function that gives nothing says so (T1.5).
-    if m.told && same(w.ts, p, hole) { met.push(m) }
-    return
-  }
-  // A name may stand for the type parameter alone.
-  if same(w.ts, p, hole) {
-    met.push(m)
-    return
-  }
-  if !hasPart(w.ts, p, [hole]) { return }
-  // One that the body of the named type has nowhere is told by the name of the argument's type.
-  const to = typeAt(w.ts, knownAs(w.ts, p))
-  const from = typeAt(w.ts, knownAs(w.ts, v.ty))
-  if (to.form == "alias" || to.form == "new")
-    && to.form == from.form
-    && to.name == from.name {
-    const body = structure(
-      w.ts,
-      if to.form == "new" { baseOf(w.ts, p) } else { p },
-    )
-    if to.form == "new" || !hasPart(w.ts, body, [hole]) {
-      for k, i in to.kids {
-        addIn(
-          w,
-          k,
-          {
-            v: plain(from.kids[i], ovOf(-1)),
-            made: -1,
-            inner: true,
-            told: m.told,
-            said: m.said,
-          },
-          hole,
-          met,
-          open,
-        )
-      }
-      return
-    }
-  }
-  const pair = pairKey(p, v.ty)
-  if open.includes(pair) { return }
-  const under = open.concat([pair])
-  const ms = membersOf(w.ts, p)
-  if ms.length > 1 {
-    // A member without the type parameter takes the values that it can.
-    const fits = ms.some(
-      (m) => !hasParam(w.ts, m) && deliver(w.ts, v.ty, m, false).how != "refused",
-    )
-    if fits { return }
-    // Of an argument of several types, only what no other member takes is the type parameter's.
-    const free = ms.filter((x) => !hasParam(w.ts, x))
-    const all = membersOf(w.ts, v.ty)
-    const rest = all.filter(
-      (t) => !free.some((x) => deliver(w.ts, t, x, false).how != "refused"),
-    )
-    const one: Met = if rest.length == all.length { m } else { {
-      v: plain(unionOf(w.ts, rest), ovOf(-1)),
-      made: m.made,
-      inner: m.inner,
-      told: m.told,
-      said: m.said,
-    } }
-    // Where nothing else says which, `T | T[]` takes a list as a `T`.
-    const whole = met.length == 0 && ms.includes(hole)
-    if whole { addIn(w, hole, one, hole, met, under) }
-    for x in ms {
-      if whole && x == hole { continue }
-      if x == hole || rest.length < 2 {
-        addIn(w, x, one, hole, met, under)
-        continue
-      }
-      for t in rest {
-        addIn(
-          w,
-          x,
-          {
-            v: plain(t, ovOf(-1)),
-            made: -1,
-            inner: m.inner,
-            told: m.told,
-            said: m.said,
-          },
-          hole,
-          met,
-          under,
-        )
-      }
-    }
-    return
-  }
-  const n = kindOf(w.ts, p)
-  const made = typeAt(
-    w.ts,
-    structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
-  )
-  // A list with a name has its type, whatever is written in it.
-  const named = m.inner || v.read != null
-  if n.form == "func" {
-    for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, under) }
-    const own = kindOf(w.ts, v.ty)
-    if own.form != "func" || own.kids.length != n.kids.length { return }
-    for k, i in n.kids {
-      // A slot that takes a value of any type says nothing of it.
-      if holdsAnyValue(w.ts, own.kids[i]) { continue }
-      addIn(
-        w,
-        k,
-        {
-          v: plain(own.kids[i], ovOf(-1)),
-          made: -1,
-          inner: m.inner,
-          told: m.told || own.kids[i] == VOID,
-          said: m.said,
-        },
-        hole,
-        met,
-        under,
-      )
-    }
-  } else if n.form == "map" || n.form == "set" {
-    const own = kindOf(w.ts, v.ty)
-    if own.form != n.form { return }
-    for k, i in n.kids {
-      addIn(
-        w,
-        k,
-        {
-          v: plain(own.kids[i], ovOf(-1)),
-          made: -1,
-          inner: true,
-          told: m.told,
-          said: m.said,
-        },
-        hole,
-        met,
-        under,
-      )
-    }
-  } else if n.form == "list" {
-    if listNode(w, v.ty) == null { return }
-    const one = plain(readOf(w, v.ty), ovOf(-1))
-    one.made = madeElement(w, v, one)
-    const part = if made.form == "list" { made.kids[0] } else { -1 }
-    addIn(
-      w,
-      n.kids[0],
-      {
-        v: one,
-        made: part,
-        inner: named || part < 0 || same(w.ts, part, one.ty),
-        told: m.told,
-        said: m.said,
-      },
-      hole,
-      met,
-      under,
-    )
-  } else if n.form == "record" {
-    for name, i in n.names {
-      const t = fieldOf(w.ts, v.ty, name)
-      const part = if made.form == "record" { fieldOf(w.ts, m.made, name) } else { -1 }
-      if t >= 0 {
-        addIn(
-          w,
-          n.kids[i],
-          {
-            v: plain(t, ovOf(-1)),
-            made: part,
-            inner: named || part < 0 || same(w.ts, part, t),
-            told: m.told,
-            said: m.said,
-          },
-          hole,
-          met,
-          under,
-        )
-      }
-    }
-  }
-}
-
-// Adds what function type `n` has of `hole` where the function of type `known` has a type written. One with type
-// parameters of its own says nothing.
-function addWritten(
-  w: Walk,
-  n: TypeNode,
-  known: i32,
-  hole: i32,
-  met: Met[],
-  open: i64[],
-) {
-  const a = functionOf(w, known)
-  const s = if a == null { null } else { a.sig }
-  if s == null || s.holes != null || s.params.length != n.kids.length - 1 {
-    return
-  }
-  for t, i in s.params.concat([s.result]) {
-    if t < 0 { continue }
-    addIn(
-      w,
-      n.kids[i],
-      { v: plain(t, ovOf(-1)), made: -1, inner: false, told: true, said: false },
-      hole,
-      met,
-      open,
-    )
-  }
-}
-
 // What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
 // arguments `met` and says no type: a type that all of them go to, or NEVER.
 function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
@@ -869,78 +582,6 @@ function atPlace(
 function isWrittenOut(w: Walk, m: Met): boolean {
   return m.made >= 0
     || (m.said || m.v.tree == null) && literalOf(w.ts, m.v) >= 0
-}
-
-// The type that the values `met` have in common, or that of the first where they have none; -1 for none
-// but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
-// goes before what a function takes, which takes a narrower value too.
-function typeOf(w: Walk, met: Met[]): i32 {
-  // A function that gives any type goes where one that gives nothing does.
-  if met.some((m) => m.v.ty == VOID) {
-    if met.every((m) => m.told) { return VOID }
-    return typeOf(w, met.filter((m) => m.v.ty != VOID))
-  }
-  let all: Value | null = null
-  const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
-  for constants in [false, true] {
-    for m in met {
-      if held && m.told { continue }
-      const v = m.v
-      const gives = v.tree != null || m.made >= 0 && !same(w.ts, m.made, v.ty)
-      if gives != constants || isOpen(w.opens, v.ty) { continue }
-      if all == null {
-        all = plain(knownAs(w.ts, v.ty), ovOf(-1))
-        all.tree = v.tree
-        all.called = v.called
-        all.made = v.made
-        continue
-      }
-      if v.tree == null
-        && gives
-        && all.tree == null
-        && deliver(w.ts, m.made, all.ty, true).how != "refused" {
-        continue
-      }
-      // A type parameter that several functions of the program meet at stands for each of them (T9.14).
-      if areKnown(w, all.ty) && areKnown(w, v.ty) {
-        all.ty = unionOf(w.ts, [all.ty, ownOf(w.ts, v.ty)])
-        continue
-      }
-      const wide = all.tree == null
-        && v.tree == null
-        && isNum(shapeOf(w.ts, all.ty))
-        && isNum(shapeOf(w.ts, v.ty))
-      const t = if wide { commonNumber(w.ts, all.ty, v.ty) } else { w.run.meet(w, all, v, -1) }
-      if t != NEVER && membersOf(w.ts, t).length == 1 {
-        all.ty = knownAs(w.ts, t)
-      }
-    }
-  }
-  if all != null { return all.ty }
-  for m in met { meets(w, met[0].v.ty, m.v.ty, "place", -1) }
-  return if met.length == 0 { -1 } else { met[0].v.ty }
-}
-
-// Whether a value of type `t` is always a function of the program.
-function areKnown(w: Walk, t: i32): boolean {
-  return t >= 0
-    && membersOf(w.ts, ownOf(w.ts, t)).every((m) => isKnown(w.ts, m))
-}
-
-// Whether the argument at `node` is written out in the call: a literal, arithmetic on such numbers, or a list or a
-// record of those. Anything that reads a name isn't (T9.5a).
-function saysItself(node: i32): boolean {
-  const n = nodeAt(node)
-  return n is NumLit
-    || n is StrLit
-    || n is BoolLit
-    || (n is Paren
-    || n is Unary
-    || n is BinExpr
-    || n is ArrayLit
-    || n is ObjLit
-    || n is FieldInit)
-    && nodeChildren(node).every(saysItself)
 }
 
 // The types of `listed` that `found` is each one of where the call writes all of it out: it takes the one that it
@@ -1249,28 +890,40 @@ function isShared(w: Walk, t: i32, u: i32): boolean {
   )
 }
 
-// Whether a value of type `t` may be of a type parameter, of the function that `w` walks or is inside of, whose bound asks
-// for a method `name` that the function's own module doesn't have for the type argument. Only type parameter `of` counts,
-// unless it is "".
-function asksFor(w: Walk, t: i32, name: string, of: string): boolean {
-  const args = w.i.args.filter((a) => !isLent(w.ts, a))
-  if args.length == 0 { return false }
-  const f = outerOf(w)
-  const d = if f.node < 0 { null } else { nodeAt(f.node) }
-  if !(d is FuncDecl) || d.fnTyParams.length > args.length { return false }
+// What a value of type `t` has as method `name` of a type parameter whose bound asks for one that no caller lent. Where the
+// module has it for the whole type argument, that is the one, also for a `t` that a test left narrower and that brings
+// another by its name or in a field. Unsure where the module has none, or where the text doesn't say that the value is
+// of the type parameter. Only type parameter `of` counts, unless it is "".
+function ownFor(w: Walk, t: i32, name: string, of: string): Lent {
   const key = slotType(w.ts, t)
-  for p, k in d.fnTyParams {
-    const at = fnTpBoundOf(f.node, k)
-    if at >= 0
-      && (of == "" || of == p)
-      && isShared(w, key, slotType(w.ts, args[k]))
-      && methodsAsked(f.home, annTsOf(at)).includes(name)
-      && heldMethod(w, args[k], name) == null
-      && foundIn(w, f.home, args[k], name) == null {
-      return true
+  for p, k in typeNames(w).list {
+    if !p.asks.includes(name) || of != "" && of != intText(k) { continue }
+    if p.arg < 0 { return { f: null, unsure: true } }
+    if of == "" && !isWithin(w, key, slotType(w.ts, p.arg))
+      || heldMethod(w, p.arg, name) != null {
+      continue
+    }
+    const whole = foundIn(w, w.i.home, p.arg, name)
+    if whole == null { return { f: null, unsure: true } }
+    if of != "" { return { f: whole, unsure: false } }
+    if heldMethod(w, t, name) != null
+      || !isOne(whole, foundIn(w, w.i.home, t, name)) {
+      return { f: null, unsure: true }
     }
   }
-  return false
+  return { f: null, unsure: false }
+}
+
+// Whether a `t` may be a value of type argument `u`, whole or as a test left it.
+function isWithin(w: Walk, t: i32, u: i32): boolean {
+  const all = membersOf(w.ts, u)
+  return t == u
+    || membersOf(w.ts, t).every((m) => all.some((k) => same(w.ts, k, m)))
+}
+
+// Whether `a` and `b` are one function.
+function isOne(a: Answer, b: Answer | null): boolean {
+  return b != null && a.home.key == b.home.key && a.name == b.name
 }
 
 function askText(own: Walk, decl: i32, at: i32): string {
@@ -1392,6 +1045,12 @@ function methodIn(
 ): Lack | null {
   const held = heldMethod(w, t, tsTextAt(at))
   if held != null {
+    // A field that a test brought to light is not what met the caller's own bound.
+    const met = lentIn(w, t, tsTextAt(at), of)
+    if met.unsure || met.f != null {
+      unbuilt(w, node, "a method that a bound asks for")
+      return null
+    }
     const f = fieldOf(w.ts, t, tsTextAt(at))
     return methodBy(w, own, decl, t, at, held, f, false)
   }
@@ -1416,11 +1075,9 @@ function methodIn(
   }
   if a == null { return lacks }
   // The body looks the method up from its own module first: another one there would be taken for the caller's.
-  if own.m.key != w.m.key || by != null || lentHere(w.ts, w.i.args) != "" {
-    const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
-    if b != null && (b.home.key != a.home.key || b.name != a.name) {
-      unbuilt(w, node, "a method that a bound asks for")
-    }
+  const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
+  if b != null && !isOne(b, a) {
+    unbuilt(w, node, "a method that a bound asks for")
   }
   return null
 }
@@ -1485,12 +1142,7 @@ export function lentTo(
           knownFunc(
             w.ts,
             f.home.key + "#" + f.name,
-            [
-              VOID,
-              slotType(w.ts, t),
-              strLit(w.ts, d.fnTyParams[k]),
-              strLit(w.ts, name),
-            ],
+            [VOID, slotType(w.ts, t), strLit(w.ts, intText(k)), strLit(w.ts, name)],
           ),
         )
       }
@@ -1520,7 +1172,7 @@ export function lentIn(w: Walk, t: i32, name: string, of: string): Lent {
       unsure = true
     }
   }
-  return { f: null, unsure: unsure || asksFor(w, t, name, of) }
+  return if unsure { { f: null, unsure } } else { ownFor(w, t, name, of) }
 }
 
 // What `declaredAt` gives for a value whose text says that it is of no type parameter, and the name that `parameterOf`
@@ -1528,60 +1180,127 @@ export function lentIn(w: Walk, t: i32, name: string, of: string): Lent {
 const NOT_ONE = -2
 const NONE = "-"
 
-// The type parameter that expression `node` is declared with, in an instance with lent functions, `NONE` where the text
-// says that it is of none, or "" where it says neither. What a value's type is never says it: the body may have values
-// of its own of the same type.
+// The type parameter that expression `node` is declared with, in an instance whose type parameters have a bound, `NONE`
+// where the text says that it is of none, or "" where it says neither. What a value's type is never says it: the body may
+// have values of its own of the same type.
 export function parameterOf(w: Walk, node: i32): string {
-  if !w.i.args.some((x) => isLent(w.ts, x)) { return "" }
+  if !typeNames(w).list.some((p) => p.asks.length > 0) { return "" }
   return parameterAt(w, declaredAt(w, node))
 }
 
-// The function that the instance being walked is, or is inside of.
-function outerOf(w: Walk): Answer {
-  const end = w.i.name.indexOf("/")
-  return answerOf(
-    w,
-    w.i.home,
-    if end < 0 { w.i.name } else { w.i.name.slice(0, end) },
-  )
+// The type parameters of the instance that `w` walks.
+function typeNames(w: Walk): TypeNames {
+  const had = w.typeNames
+  if had != null { return had }
+  const out: TypeNames = { list: [], firsts: Map() }
+  w.typeNames = out
+  for f in textsOf(w).around[w.i.decl] ?? [] {
+    const d = nodeAt(f)
+    if !(d is FuncDecl) { continue }
+    out.firsts[f] = out.list.length
+    for _p, k in d.fnTyParams {
+      const bound = fnTpBoundOf(f, k)
+      out.list.push(
+        {
+          asks: if bound < 0 { [] } else { methodsAsked(w.i.home, annTsOf(bound)) },
+          arg: w.i.types[boundKey(f, k)] ?? -1,
+        },
+      )
+    }
+  }
+  return out
 }
 
-// The type parameter of that function that the type text `at` names, or as `parameterOf`.
+// What `Instance.types` has the type argument of type parameter `k` of function `decl` by, whatever its name means where
+// the walk is.
+function boundKey(decl: i32, k: i32): string {
+  return "type " + intText(decl) + " " + intText(k)
+}
+
+function bind(i: Instance, name: string, k: i32, t: i32) {
+  i.types[name] = t
+  i.types[boundKey(i.decl, k)] = t
+}
+
+// What the type texts in the module of the instance that `w` walks say of type parameters, read once for the module.
+function textsOf(w: Walk): TypeTexts {
+  const home = w.i.home
+  const had = w.run.typeTexts[home.key]
+  if had != null { return had }
+  const out: TypeTexts = { texts: Map(), around: Map() }
+  w.run.typeTexts[home.key] = out
+  addNames(out, home.root, [], [])
+  return out
+}
+
+// A name that means a type somewhere: type parameter `k` of function `decl`, or with -1 for `decl` one that a pattern or a
+// loop over fields gives it.
+type Named = { name: string, decl: i32, k: i32 }
+
+// Adds what is at or inside `node`, which the functions `around` are around and where `names` mean something, both from
+// the outermost in.
+function addNames(to: TypeTexts, node: i32, around: i32[], names: Named[]) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  let own = around
+  let inside = names
+  if n is FuncDecl && n.fnTyParams.length > 0 {
+    own = around.concat([node])
+    inside = names.concat(
+      n.fnTyParams.mapIndexed((name, k) => ({ name, decl: node, k })),
+    )
+  }
+  if n is FuncDecl && own.length > 0 { to.around[node] = own }
+  if own.length > 0 {
+    if n is TypeRef { addTexts(to, annTsOf(node), inside) }
+    if n is Call && callHasTyArgs(node) {
+      for t in callTyArgsOf(node) { addTexts(to, annTsOf(t), inside) }
+    }
+  }
+  const taken = namedParts(node)
+  for c in nodeChildren(node) {
+    const more = taken.find((x) => x.at == c)?.names ?? []
+    addNames(
+      to,
+      c,
+      own,
+      inside.concat(more.map((name) => ({ name, decl: -1, k: 0 }))),
+    )
+  }
+}
+
+// Adds the names in the type text `at` that mean a type parameter there, which the innermost of `names` says.
+function addTexts(to: TypeTexts, at: i32, names: Named[]) {
+  if at < 0 { return }
+  if tsKindAt(at) == TS_NAME {
+    const text = tsTextAt(at)
+    let of: Named | null = null
+    for x in names {
+      if x.name == text { of = x }
+    }
+    if of != null && of.decl >= 0 { to.texts[at] = { decl: of.decl, k: of.k } }
+  }
+  for k in 0 until tsKidN(at) { addTexts(to, tsKidAt(at, k), names) }
+}
+
+// The type parameter that the type text `at` names, or as `parameterOf`.
 function parameterAt(w: Walk, at: i32): string {
   if ownAt(w, at) == NOT_ONE { return NONE }
-  if at < 0 || tsKindAt(at) != TS_NAME { return "" }
-  const name = tsTextAt(at)
-  const own = outerOf(w)
-  const d = if own.node < 0 { null } else { nodeAt(own.node) }
-  // A function inside it may call a type parameter of its own the same.
-  return if d is FuncDecl
-    && d.fnTyParams.includes(name)
-    && !nodeChildren(own.node).some((k) => names(k, name)) { name } else { "" }
-}
-
-// Whether a function at or inside `node` has a type parameter `name`.
-function names(node: i32, name: string): boolean {
-  if node < 0 { return false }
-  const n = nodeAt(node)
-  return n is FuncDecl && n.fnTyParams.includes(name)
-    || nodeChildren(node).some((k) => names(k, name))
+  const of = if at < 0 { null } else { textsOf(w).texts[at] }
+  const first = if of == null { null } else { typeNames(w).firsts[of.decl] }
+  return if of == null || first == null { "" } else { intText(first + of.k) }
 }
 
 // The type text `at`, or `NOT_ONE` where it names no type parameter.
 function ownAt(w: Walk, at: i32): i32 {
-  if at < 0 { return at }
-  const own = outerOf(w).node
-  return if namesNone(own, at) { NOT_ONE } else { at }
+  return if at < 0 || !namesNone(textsOf(w), at) { at } else { NOT_ONE }
 }
 
-// Whether the type text `at` names no type parameter of a function at or inside `own`.
-function namesNone(own: i32, at: i32): boolean {
-  if tsKindAt(at) == TS_TYPEOF
-    || tsKindAt(at) == TS_NAME && names(own, tsTextAt(at)) {
-    return false
-  }
+// Whether the type text `at` names no type parameter.
+function namesNone(names: TypeTexts, at: i32): boolean {
+  if tsKindAt(at) == TS_TYPEOF || names.texts.has(at) { return false }
   for k in 0 until tsKidN(at) {
-    if !namesNone(own, tsKidAt(at, k)) { return false }
+    if !namesNone(names, tsKidAt(at, k)) { return false }
   }
   return true
 }
@@ -1590,7 +1309,9 @@ function namesNone(own: i32, at: i32): boolean {
 // one. `NOT_ONE` where it is of no type parameter, -1 where the text doesn't say.
 export function declaredAt(w: Walk, node: i32): i32 {
   const n = if node < 0 { null } else { nodeAt(bare(node)) }
-  if n is NumLit || n is StrLit || n is BoolLit { return NOT_ONE }
+  if n is NumLit || n is StrLit || n is BoolLit || n is NullLit {
+    return NOT_ONE
+  }
   if n is Ident {
     const b = bindingOf(w, n.identName)
     // A module's variable is outside every type parameter, and so is a constant.
@@ -1727,7 +1448,7 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
   const first = i.args.length - d.fnTyParams.length
   const args = i.args.slice(first)
   if args.every((t) => !isOpen(w.opens, t)) {
-    for name, k in d.fnTyParams { i.types[name] = args[k] }
+    for name, k in d.fnTyParams { bind(i, name, k, args[k]) }
     return
   }
   const s = if i.name.includes("/") { innerSignature(w, d) } else { answerOf(w, i.home, d.fnName).sig }
@@ -1735,11 +1456,11 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
   for name, k in d.fnTyParams {
     const t = args[k]
     if !isOpen(w.opens, t) {
-      i.types[name] = t
+      bind(i, name, k, t)
       continue
     }
     const own = if isOwnOpen(w.opens, t) { t } else { openAt(w.opens, "type " + name, "walk") }
-    i.types[name] = own
+    bind(i, name, k, own)
     if s == null || h == null { continue }
     const met: Met[] = []
     for p, j in s.params {

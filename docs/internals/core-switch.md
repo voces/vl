@@ -78,8 +78,7 @@ differently, a `typeof` of itself or a test between types of functions:
 - single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
-  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), null in a nominal type
-  (`types/alias-over-nullable-null-test.vl`), and a list in a record that nothing was put in, handed to a type parameter
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), and a list in a record that nothing was put in, handed to a type parameter
   (`known/D18432`)
 - no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
   expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
@@ -138,7 +137,9 @@ above are rare, single programs with an unusual number, type or bound:
   T2.3b), and a choice with a number past
   `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
   or cast where it is written
-  (`numerics/radix-wide-join-narrowing-cast.vl`)
+  (`numerics/radix-wide-join-narrowing-cast.vl`); `as i32` of a choice with a fraction in a branch, which `as?` takes; and a
+  calculation with more than 256 combinations of whole numbers that may leave the type of its place, by an estimate, or
+  has a `>>>` of a negative number beside one that needs an `i64`
 - a `flat` type tested for in a union with a plain record that it fits (`types/flat-brand-is-test-plain-nullable.vl`, T4.8)
 - single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
   that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a

@@ -109,7 +109,10 @@ slot doesn't name. Where all those stored alike pass, or none does, the types an
 the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
-`types.vl:opened` lists them for every step that reads, fills or compares one.
+`types.vl:opened` lists them for every step that reads, fills or compares one. A test for one of them splits it into them
+(`joins.vl:openedFor`), and `Split.at` says the type that the program then looks at, which `testOf` takes. A new list,
+record or function at a place of it is made as one of them (`exprs.vl:madeInside`). A test for a literal looks at what a
+nominal type over one type is made of, and the value stays of the nominal type.
 
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
@@ -177,7 +180,7 @@ of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
-(`generics.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
+(`bind.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be
@@ -198,9 +201,14 @@ in unions count as sharing a value whatever their fields are.
 - A test of a fixed text that walks the text again: it compares a length or the hash that the string keeps, but where an
   asked text shares its hash with another.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
+- A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type
   is made of.
+- An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
+  nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
+  still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
+  leaves of one is also of its member's type, and is compared with that.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
 
@@ -243,8 +251,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   program makes, also where one member of what is asked takes it and another looks alike, and for a field with a nominal
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`
   pushed to one `{ name: string }[]` have a test of `User | { name: string }` for `User` refused.
-- `y ?? d` keeps the null of a `y` of type `new (i32 | null)`, `y == null` narrows nothing, and a map entry of
-  that type or what `pop()` gives of a list of them is not compared with null.
 - A record with more fields than the `new` type it was cast to is told from another `new` type at the top of a union, or
   the test is refused. As a part of a value it passes as each type that it has the fields of.
 - A field `I | null` tested as `i32 | null`, where `I` is `new i32`, reads as null after the test, or the read is refused
@@ -271,13 +277,23 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   the results `null`, `{ v: 4 }` and `{ v: m }`.
 - A list or a record written out with both a value of a `new` type over an `i64` or a float and an `i32` variable or a
   constant that has a name, as `[l, three]`, is made at no type that it is compared with, and refused.
+- A field that all records of a nominal type over several records have is read only past a test, and a literal of a nominal
+  record type that holds itself is not compared with one (`xs[0] == { a: 5, next: null }`).
+- `match` takes no literal pattern for a `new boolean` or a `new f64`, nor beside other members ([S7.4](../../spec/statements.md#s7-4)).
+- A nominal type made of another nominal type that has several is opened to the end: `else` of `b is string` for a
+  `new (N | string)` has the types of `N`, and doesn't go to a place of `N`.
+- A list or a record that is written out goes to no nominal type of several beside a value of it in a new list or among
+  several results. In a choice or a loop it does.
+- A list or a record that is written out is not compared with a `new (i32[] | null)` or the like.
+- Past tests that leave each side one type, `newtypes.vl:atBase` refuses by what is left, also where the places share a
+  type: `x == y` where a test left the `N` of `x: N | string`, and `y` is a `string`.
+- A text or boolean that is computed or held by a `let`, as `"a" + ""` or a choice of two texts, is not compared with a
+  nominal type over several, and `includes` takes no record written out for a list of one.
 - A list written out is not equal to itself put in a list of a `new` record type that widens a field of it, as
   `[{ id: 3 }]` in an `NB[]` where `NB` is `new { id: i64 }`. So it is in a field.
   A record written out in a field of a `new` type, as `{ f: { id: 3 } }` in an `{ f: NB }`, is refused.
-- Numbers of two types are refused as the elements of two lists, also where one type is nominal, and not beside another
-  member: a `(M | null)[]` with `M` over an `i64` is compared with an `(i32 | null)[]`, and what `==` says of equal numbers
-  there differs between a list and a record with it.
-- A text as the default of a parameter that takes a nominal text or another type (`x: S | i32 = "a"`) is refused.
+- Numbers of two types are refused as the elements of two lists, also where one type is nominal and beside null, and not
+  beside another member: a `(M | string)[]` with `M` over an `i64` is compared with an `(i32 | string)[]`.
 - A record in a variable that holds a list, compared with a union of which a member has a list of a `new` type over an
   `i64` there, is not built.
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
@@ -286,8 +302,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So
   `{ x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a
   literal beside it or to an `{ x: i64, y: i64 }`.
-- `match` takes no literal pattern for a `new` type, and `w is 7` is false for a `w` of type `new (i32 | string)` that is
-  equal to 7, though a value that fits a type passes its test ([T3.4](../../spec/types.md#t3-4)).
 - A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is of the base type there,
   so it is refused. A choice of numbers runs.
 - Values meet two at a time, so results `"a"`, `"b"` and then `id` are refused, where `id` before them runs. A list
@@ -295,8 +309,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
 - A union of which one member is a union with its own `toString` is refused in a string. So is one with
   the members of two declared unions that each have a `toString`: a value's type keeps the members and not the name.
-- Null goes to no nominal type whose own type has it, as `new (string | null)`.
-- A nominal type over several types, as `new (i32 | string)`, is told apart by no test for one of those types.
 - A test of a record, list or map that differs from the value's type only in what its functions take is false, and
   refused where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in
@@ -310,3 +322,4 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.
+- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() => n, () => n + 1]`.
