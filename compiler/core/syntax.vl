@@ -1,15 +1,18 @@
 // What a module's text says that is wrong whatever its types are, names aside (names.vl): a number
-// that no type holds, and an `extern` that no host can provide.
+// that no type holds, and an `extern` that no host can provide. Also the chain that is too long for a stack.
 
 import {
   Block,
   FuncDecl,
+  IfStmt,
+  MatchExpr,
   NumLit,
   ObjLit,
   externDecls,
   externGlobalDecls,
   externGlobals,
   externLinks,
+  i32ToStr,
 } from "../ast"
 import { cexOfLexeme, cexPatFits } from "../const_exact"
 import { radixLitTooWideMsg } from "../refusal_text"
@@ -51,6 +54,44 @@ export function miswritten(root: i32): Wrong[] {
     }
   }
   return out
+}
+
+// The shortest chain that a stack can be too small for. A browser's holds 500 links of any kind.
+const LONG = 500
+
+// The longest chain of `else if`s or arms of a `match` in the trees at `roots`, where a build ran out of stack: the
+// walk of each link is a call inside the last one's. Null where none is long.
+export function longestChain(roots: i32[]): Wrong | null {
+  let most = LONG
+  let found: Wrong | null = null
+  const left = [...roots]
+  while left.length > 0 {
+    const head = left.pop()
+    if head < 0 { continue }
+    let last = head
+    let n = nodeAt(head)
+    let links = if n is MatchExpr { n.matchBodies.length } else { 0 }
+    while n is IfStmt && n.ifElse >= 0 && nodeAt(n.ifElse) is IfStmt {
+      left.push(n.ifCond)
+      left.push(n.ifThen)
+      links += 1
+      last = n.ifElse
+      n = nodeAt(n.ifElse)
+    }
+    for k in nodeChildren(last) { left.push(k) }
+    if links <= most { continue }
+    most = links
+    const count = i32ToStr(links)
+    const what = if n is IfStmt { count + " `else if`s in a chain" } else { "a `match` of " + count + " arms" }
+    found = {
+      node: head,
+      tok: -1,
+      text: "the compiler's stack is too small here for "
+        + what
+        + "; split it into functions of a few hundred each, or look the values up in a `Map` (the `vl` command has a larger stack)",
+    }
+  }
+  return found
 }
 
 const SCALARS = ["i32", "i64", "f32", "f64", "boolean"]

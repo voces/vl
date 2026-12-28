@@ -6,14 +6,18 @@
 // and the playground's. Stays on Node: it drives the LSP's own `createWasmChecker` over the
 // seed instantiated in V8. The native half is tests/vl-opt/deep_else_chain.test.vl.
 //
+// The new core walks each link inside the last one, so a chain of this length runs out of V8's stack
+// there: its error names the chain, and the checker goes on answering.
+//
 // GATING: needs the seed; registers as ignored without it.
 
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 import { nativeRun } from "./support/nativeRun.ts";
 import { checkerOf } from "./support/seed.ts";
-import { newCoreLacks } from "./support/lsp.ts";
+import { NEW_CORE } from "./support/lsp.ts";
 
 const N = 10_000;
 const HAVE_SEED = exists(COMPILER);
@@ -58,7 +62,7 @@ const checker = () => {
 for (const [name, gen, n] of PROGRAMS) {
   const src = gen(n) + probes(n);
   const WANT = want(n);
-  test(`deep chain (V8): a ${n}-link ${name} checks, formats and compiles in the editor, and runs`, { skip: !HAVE_SEED, todo: newCoreLacks("a walk of chains this long on V8's stack") }, async () => {
+  test(`deep chain (V8): a ${n}-link ${name} checks, formats and compiles in the editor, and runs`, { skip: !HAVE_SEED || NEW_CORE }, async () => {
     const c = checker();
     const diags = await c.check(src, "/tmp/main.vl", () => undefined);
     const errs = diags.filter((d) => d.severity === "error");
@@ -73,3 +77,43 @@ for (const [name, gen, n] of PROGRAMS) {
     }
   });
 }
+
+const CHAIN = (what: string) => `the compiler's stack is too small here for ${what};`;
+const told = (diags: { severity?: string; message: string; range: { start: unknown } }[]) =>
+  diags.filter((d) => d.severity === "error").map((d) => [d.message.split(" split it")[0], d.range.start]);
+const NEW = { skip: !HAVE_SEED || !NEW_CORE };
+
+// What each program's error says, and where its chain starts.
+const SAID: [string, (n: number) => string, string, { line: number; character: number }][] = [
+  ["match", genMatch, `a \`match\` of ${N + 1} arms`, { line: 1, character: 9 }],
+  ["else-if statement chain", genElseIf, `${N - 1} \`else if\`s in a chain`, { line: 1, character: 2 }],
+  ["if-expression chain", genIfExpr, `${N - 1} \`else if\`s in a chain`, { line: 1, character: 12 }],
+];
+
+for (const [name, gen, what, at] of SAID) {
+  test(`deep chain (V8, new core): the error names a ${N}-link ${name}, twice, and the next check answers`, NEW, async () => {
+    const c = checker();
+    const src = gen(N) + probes(N);
+    const want = [[CHAIN(what), at]];
+    for (let round = 0; round < 2; round++) {
+      assert.deepEqual(told(await c.check(src, "/tmp/main.vl", () => undefined)), want);
+      const { bytes, diagnostics } = await c.compile(src, "/tmp/main.vl", () => undefined);
+      assert.deepEqual([bytes, told(diagnostics)], [undefined, want]);
+    }
+    assert.deepEqual(told(await c.check(gen(400) + probes(400), "/tmp/main.vl", () => undefined)), []);
+    assert.match((await c.check("nope\n", "/tmp/main.vl", () => undefined))[0].message, /nope/);
+  });
+}
+
+test("deep chain (V8, new core): of a program's chains the longest is named, also in a module that it imports", NEW, async () => {
+  const far = "export " + genMatch(N);
+  const read = (key: string) => key.endsWith("far.vl") ? far : undefined;
+  const near = `import { f } from "./far"\n${genElseIf(600).replaceAll("f(", "g(")}print(f(7) + g(7))\n`;
+  const diags = await checker().check(near, "/tmp/main.vl", read);
+  assert.deepEqual(told(diags).map((d) => d[0]), [CHAIN(`a \`match\` of ${N + 1} arms`)]);
+});
+
+test("deep chain (V8, new core): where no chain is long, what stopped the compiler is thrown", NEW, async () => {
+  const nest = `function f(a: i32): i32 {\n  return ${"(1 + ".repeat(N)}a${")".repeat(N)}\n}\nprint(f(1))\n`;
+  await assert.rejects(checker().check(nest, "/tmp/main.vl", () => undefined), RangeError);
+});

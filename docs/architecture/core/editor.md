@@ -104,6 +104,11 @@ the features are the same for both.
   `coreSpliceEnd`) and scans the changed lines alone for its own tokens (`lsp/src/retokenize.ts`).
 - **A check waits for a pause in the typing** that is as long as the last check took, up to a second, so
   that a completion rarely waits for one.
+- **Where the stack runs out, the error names the chain that used it up.** V8's stack is small, and the walk of each
+  `else if` or arm of a `match` is a call inside the last one's. The host asks a new instance for the longest chain
+  (`wasmChecker.ts:chainDiags`, `core_build.vl:setChainsOnly`), which parses the program and walks no types. No length is
+  refused beforehand: how many links fit depends on the engine. With no chain over 500 links, the report is that the
+  compiler stopped.
 - **A line that is half typed is closed by the server** (`closeLineAt`), as for today's checker. A file with a
   mistake elsewhere is read with the damaged declaration closed or left out (`compiler/mend.vl`).
 - **All of std stands beside the program**, as modules that are `aside`: a completion offers their functions, and

@@ -67,7 +67,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
 
 /** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
 export const CORE_EXPORTS: readonly string[] = (
-  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreIsNew coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt setCoreNew"
+  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreIsNew coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt setChainsOnly setCoreNew"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
@@ -1378,8 +1378,40 @@ export const createWasmChecker = (
     if (!speaksAbi(exp)) return abiMismatchDiag(exp);
     // One `checkSrcSym` per keystroke fills the diagnostics and leaves the tables that hover,
     // tokens and inlays reuse.
-    await ensurePrepared(exp, source, entryKey, read, true);
+    try {
+      await ensurePrepared(exp, source, entryKey, read, true);
+    } catch (err) {
+      const told = await chainDiags(err, source, entryKey, read);
+      if (told === undefined) throw err;
+      return told;
+    }
     return readDiags(exp, source);
+  };
+
+  /**
+   * What to tell of `source` after `err` stopped the compiler on it: its longest chain of `else if`s or `match`
+   * arms, where the stack ran out and there is a long one. Else undefined, and `err` stands. A new instance
+   * looks for the chain, because the one that stopped may hold half of anything.
+   */
+  const chainDiags = async (
+    err: unknown,
+    source: string,
+    entryKey: string,
+    read: ModuleReader,
+  ): Promise<VLDiagnostic[] | undefined> => {
+    if (beside === undefined || !(err instanceof RangeError)) return undefined;
+    giveUp(err);
+    checkedLast = staged = undefined;
+    const exp = usable();
+    if (exp?.setChainsOnly === undefined) return undefined;
+    const staging = await ensureStaged(exp, source, entryKey, read);
+    exp.setChainsOnly(1);
+    try {
+      return exp.checkSrcSym() === 2 ? readDiags(exp, source) : undefined;
+    } finally {
+      exp.setChainsOnly(0);
+      staging.checked = false;
+    }
   };
 
   /** The module keys of the program the last check staged, entry first. */
@@ -1432,7 +1464,14 @@ export const createWasmChecker = (
     }
     const staging = await ensureStaged(exp, source, entryKey, read);
     graphChecks++;
-    const status = exp.compileSrc(); // 0 ok; 1 lex/parse; 2 type; 3 emit
+    let status: number; // 0 ok; 1 lex/parse; 2 type; 3 emit
+    try {
+      status = exp.compileSrc();
+    } catch (err) {
+      const told = await chainDiags(err, source, entryKey, read);
+      if (told === undefined) throw err;
+      return { bytes: undefined, diagnostics: told };
+    }
     staging.checked = false; // the emit path leaves no symbol tables behind
     const diagnostics = readDiags(exp, source);
     // A claim that recorded a refusal declined, so the compile refused: the note names the claim.
@@ -1680,13 +1719,16 @@ export const createWasmChecker = (
     }));
   };
 
-  // `query`, giving up the instance it ran on when it throws, once per error: `ensurePrepared`
-  // repeats one without running.
+  // Gives up the instance that threw `err`, once per error: `ensurePrepared` repeats one without running.
   let gaveUpOver: unknown;
+  const giveUp = (err: unknown): void => {
+    if (err !== gaveUpOver) broken = serving;
+    gaveUpOver = err;
+  };
+  // `query`, giving up the instance it ran on when it throws.
   const guarded = <A extends unknown[], R>(query: (...args: A) => R) => (...args: A): R => {
     const failed = (err: unknown): never => {
-      if (err !== gaveUpOver) broken = serving;
-      gaveUpOver = err;
+      giveUp(err);
       throw err;
     };
     try {
