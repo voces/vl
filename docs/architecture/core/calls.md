@@ -39,7 +39,7 @@ Once the program is walked, right or refused, it is asked what its functions wri
 `Instance.ends` of every instance that stands there (`Instance.stands`), and of the types that those call through
 (`through_writes.vl:throughWrites`). A function that goes from one function type to another stands at the second as a call
 through the first, so that this follows what `routes.vl:arrivals` makes the branches of the call from. Where a noted name
-writes a noted step (`isBroken`), also in a function that nothing calls, `mend.vl` walks that function again in its place,
+writes a noted step (`through_writes.vl:tookTooMuch`), also in a function that nothing calls, `mend.vl` walks that function again in its place,
 given what the walk found, and asks the program anew. The callers' walks stand as long as the function says the same to them
 (`reuse.vl:saysAlike`, what a build after another compares). Where it says something else, or is the start of a module, a
 variable or a function that stands at a type, the whole program is walked again with what the walk found
@@ -48,9 +48,10 @@ an instance that no code calls any more is forgotten (`mend.vl:dropped`).
 
 A walk may make a function for a type that a tested part turns out not to have, and what that function writes is no
 evidence once it is gone. So a function notes what it was given and used too: each fact that it took such a call to end
-(`Instance.endings`), and each type whose places it took as doubted (`Instance.doubts`). One of these that the finished walk does
-not bear out is as wrong as a noted name that is written, and has the function walked again (`through_writes.vl:isBroken`,
-the one that says). So a read has one type whatever else the program holds, and no mistake elsewhere changes it. Each
+(`Instance.endings`), and each type whose places it took as doubted (`Instance.doubts`). Where the finished walk
+does not bear one of these out (`usedMore`), the whole program is walked again from nothing: the function may have handed it
+on, to what it calls, to its variables or to itself. Only one that took too much to stand is walked again in its place.
+So a read has one type whatever else the program holds, and no mistake elsewhere changes it. Each
 walk is given what the one before found and no more (`givenNext`). Walks that go back and forth, `FREE_WALKS` times, are given
 all that was found from then on, and only what they took to hold is asked. After `MOST_WALKS` a last walk is given nothing
 (`Run.given` is null): every such call ends every fact in it.
@@ -96,8 +97,8 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 - Counts a call: `bumpCall` with the names of its function, `bumpThrough` with a function type, `endHere` for one that
   came in from anywhere.
 - Says what the calls through each type write: `Run.given` for what a walk is given and `Run.found` for what it finds,
-  made by `throughWrites`, compared by `isBroken`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
-  walk took to hold, and `restedOn` alone says of the finished walk whether it does (`Run.broke`).
+  made by `throughWrites`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
+  walk took to hold, and `restedOn` has the last word on whether it does (`Run.broke`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
 - Walks again what a finished walk rested on wrongly: `mend.vl:mend`, the one writer of a settled instance besides
@@ -112,8 +113,8 @@ nothing assigns again, where the test looked at no field or element. A mistake a
   for itself notes it beside the question (`stillKnown`, `restsOnWrites`, `begunAs`, `turned`, `lapsedAt`, `typedOut`, and `overAs`
   where paths meet), and a program is built only from a walk of which
   every note holds.
-- Within `FREE_WALKS` walks, a read whose type depends on a mistake or a function elsewhere that writes nothing of it: a right program and a refused one
-  give the answer of a walk by the same rule.
+- A read whose type rests on a mistake or on a function that the program doesn't have, for a program whose walks settle within
+  `FREE_WALKS`: a right program and a refused one give the answer of a walk by the same rule.
 
 ## How it is checked
 
@@ -133,7 +134,7 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
 - What the calls of `map` and `filter` and the turns of a loop leave of a list that a test looked into
   (`restsOnWrites`) rests on the whole program's stores in every walk, and is refused by name where one breaks it.
 - Where each of `program.vl:FREE_WALKS` walks finds something else, a read may have the wider type for what a function
-  writes that the program no longer has.
+  writes that the program no longer has, and so be refused.
 - A program whose walks each break something, `program.vl:MOST_WALKS` times, is refused where a read needs a fact past any
   call through a function type.
 - A mistake in a function inside another that is stored and never called is not reported where a parameter has no written type,
