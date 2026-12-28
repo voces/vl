@@ -91,8 +91,9 @@ refused where the place may not hold it. One `Reading` says how the constants of
 wrapped beside a radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what
 estimates the result (`leaves`, `rangeAt`) and by what writes the code (`partAt`). So a long calculation has the numbers of a
 short one or is refused. `ownWidth` alone says at how many bits a `>>>` works where no type is asked for. A long
-calculation is computed at one type. Where a `>>>` in it needs 32 bits and a number 64 it has none, and the operator that
-brings the two together refuses it (`needsTwoWidths`), so no reader of its type meets it. A shift's count that may be past
+calculation is computed at one type. Where a `>>>` in it needs 32 bits and a number 64 it has none: the operator that
+brings the two together refuses it (`needsTwoWidths`), and so does a cast of a choice whose ways need both (`hasLowWay`). A
+place of several types takes it at the member that takes a short one (`unions.vl:longAt`). A shift's count that may be past
 the type is refused too.
 A shift by an unknown count beside a decimal is no constant: it takes the count
 modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
@@ -312,6 +313,9 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
+- A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
+  `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
+  `i64`, and is then refused.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
