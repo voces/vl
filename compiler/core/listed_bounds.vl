@@ -21,7 +21,7 @@ import {
   readsOther,
 } from "./fits"
 import { isGeneric } from "./known_funcs"
-import { literalBase, membersOf, same, showType } from "./shapes"
+import { literalBase, membersOf, same, showType, unionOf } from "./shapes"
 import {
   F32,
   F64,
@@ -144,6 +144,13 @@ export function givesOther(w: Walk, t: i32, x: i32, own: i32): boolean {
   return functionsAt(w, t, x, { own, node: -1 }, []) == "no"
 }
 
+// What keeps `t`, one of the types `list` that a bound accepts, from doing in its functions what they say, or null.
+function unlike(w: Walk, t: i32, list: i32[]): Lack | null {
+  const ty = unionOf(w.ts, list)
+  const fit = functionsAt(w, t, ty, { own: t, node: -1 }, [])
+  return if fit == "same" { null } else { { part: if fit == "no" { "gives" } else { "typed" }, name: "", ty } }
+}
+
 // Whether a function in a `t` does only through its place what `x` says. In a type argument whose bound is asked for, no
 // type can be that place (`bound_funcs.vl:asSpelled`).
 export function needsTypes(w: Walk, t: i32, x: i32, own: i32): boolean {
@@ -184,7 +191,10 @@ function functionAt(
   if deliver(ts, gives, result, false).how == "refused" { return "asked" }
   const inner = if holdsAs(w, gives, result, true) { functionsAt(w, gives, result, by, under) } else { "no" }
   if inner == "no" {
-    return if a != null && isInside(by.node, a.node) { "asked" } else { "no" }
+    // One that says neither what it takes nor what it gives is made for each place too.
+    const s = a?.sig ?? null
+    const isLoose = s != null && s.result < 0 && s.params.some((p) => p < 0)
+    return if isLoose || a != null && isInside(by.node, a.node) { "asked" } else { "no" }
   }
   // What it gives in a call by its name, which no place says anything of.
   const alone = if n != null { gives } else { resultAt(w, ownOf(ts, m), givesNone(ts, to)) }
@@ -320,7 +330,7 @@ export function unlisted(w: Walk, t: i32, list: i32[]): Lack | null {
     return if isAny { null } else { { part: "none", name: "", ty: t } }
   }
   const fit = list.filter((m) => isOf(w, t, m, []))
-  if fit.length == 1 { return null }
+  if fit.length == 1 { return unlike(w, t, list) }
   if fit.length > 1 { return severalLack(w, fit) }
   const ms = membersOf(w.ts, t)
   const isSeveral = ms.length > 1
