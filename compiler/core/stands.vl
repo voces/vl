@@ -54,6 +54,8 @@ import {
 import { given, isOpen } from "./opens"
 import { THROUGH, isAsIs, passesBy } from "./routes"
 import { isSaid } from "./functions"
+import { metByNames } from "./overloads"
+import { isNamedIn } from "./lent"
 import { settle } from "./solve"
 import {
   BOOL,
@@ -103,6 +105,17 @@ function slotsOf(ts: Types, f: TypeNode): i32[] {
   return f.kids.map(
     (k) => if k == VOID || k == NEVER { k } else { heldAt(ts, k) },
   )
+}
+
+// Function type `t` with its parameters by the names that they are written with.
+function writtenFunc(ts: Types, t: i32): i32 {
+  const n = typeAt(ts, t)
+  if n.form == "held" || n.form == "proved" {
+    return writtenFunc(ts, n.kids[0])
+  }
+  if n.form == "seen" { return writtenFunc(ts, n.kids[1]) }
+  // A name that holds itself is no function type's.
+  return if n.form == "alias" && ts.bodies[t] >= 0 && funcAt(ts, t) != null { writtenFunc(ts, ts.bodies[t]) } else { t }
 }
 
 // What `Run.standing` knows the instance by that calls the function of type `known` as one of `func`.
@@ -328,6 +341,15 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const i = at(w, own, to)
   if i == null { return }
   settle(w.run.solve, i, w.i, w.run.walk)
+  if isNamedIn(w.ts, own) {
+    const a = functionOf(w, own)
+    const met = if a == null { "same" } else { metByNames(w, a, typeAt(w.ts, writtenFunc(w.ts, to)).kids) }
+    if met == "other" { unbuilt(w, node, "a method that a bound asks for") }
+    if met == "none" {
+      fault(w, node, { q: "expected", to, from: own, name: "" })
+    }
+    if met != "same" { return }
+  }
   const lambda = lambdaAt(node)
   // A lambda written where nothing is wanted back says otherwise with a `return` of a value (E13.1).
   const back = if lambda < 0 || f.kids[f.kids.length - 1] != VOID { -1 } else { givenBack(bodyOf(lambda)) }
@@ -530,7 +552,8 @@ export function callThrough(
   marks: i32[],
   node: i32,
 ): Value {
-  const n = funcAt(w.ts, func)
+  const written = typeAt(w.ts, writtenFunc(w.ts, func))
+  const n = if isNamedIn(w.ts, f.ty) && written.form == "func" { written } else { funcAt(w.ts, func) }
   if n == null { return noValue() }
   const last = n.kids.length - 1
   const result = n.kids[last]
