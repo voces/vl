@@ -48,11 +48,12 @@ since a module's record rests on its whole text.
 
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none. The first offers a `return`, and `--fix` writes it where the file has
-an error. It is only told (`Told.told`) where a `return` of a value would be refused: in a function whose result is
-written (`ends.vl:findsTail`), and in a lambda at a place whose function type is written to give nothing. The check that
-refuses the `return` there (`stands.vl:stood`) notes the lambda, and `findings.vl:agreed` reads that. Where a type
-parameter came to nothing, the missing `return` is what made it so (`Walk.idle`). A function that is only named at such
-a place may give a value, and so may a lambda out of an `if`, a `match` or a `??`.
+an error. It is only told (`Told.told`) where a `return` of a value would be refused as the types are: in a function whose
+result is written (`ends.vl:findsTail`), and in a lambda at a place whose function type gives nothing. That type is the
+one at which the lambda is walked (`Walk.idle`): in `timed(() => { 3 })` for `timed<T>(f: () => T)` the lambda itself
+says what `T` is, so it is offered a `return`. The check that refuses the `return` (`stands.vl:stood`) notes the lambda,
+and `findings.vl:agreed` reads that. A function that is only named at such a place may give a value, and so may a
+lambda out of an `if`, a `match` or a `??`.
 
 The same walk notes on its instance what those ends would give with a `return` before each (`Instance.owes`, from
 `ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
@@ -139,10 +140,15 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   parentheses or a call, or by a parameter that two functions without their `return` reach.
   It is wrong where a function calls a `let` from outside it, or another variable was given what the `let` held, and the
   `let` also gets a function that is written to give nothing.
-- A lambda is offered a `return` that is refused where its place takes one of several function types with as many
-  parameters, and only those that give nothing take its own.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
+- The note is not given either where the variable gets a function whose type has its nothing from a type parameter:
+  `g = same(f)` for `same<T>(k: () => T): () => T`. A `return` in `f` would do there.
+- A lambda is offered a `return` that is refused where its place takes one of several function types with as many
+  parameters, and only those that give nothing take its own. So it is where a call gives back what the lambda gives, as
+  a value that is not wanted: `return timed(() => { 3 })` in a function of a written `void`.
+- A lambda is only told where an earlier one without its `return` settled a type parameter:
+  `g = () => { 4 }` behind `let g = once(() => { 3 })`. It takes a `return` once the first has one.
 - A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.
 - Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
 - `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
