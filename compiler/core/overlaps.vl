@@ -2,7 +2,7 @@
 // and a map of its keys' type.
 
 import { every, includes, some } from "std:array"
-import { isAny, knownAs } from "./fits"
+import { NO, isAny, kindOf, knownAs, stands } from "./fits"
 import { split } from "./joins"
 import {
   literalBase,
@@ -14,6 +14,7 @@ import {
 } from "./shapes"
 import {
   BOOL,
+  F32,
   F64,
   I16,
   I32,
@@ -183,6 +184,137 @@ function overlapOf(
   return best
 }
 
+// Whether a value that a slot of type `a` holds and one that a slot of type `b` does can be equal: a record there may
+// have more fields than its type names. The walk has refused what can't be compared, so this only rules out: numbers
+// of two types are compared as numbers are, and two lists, maps or sets may both be empty.
+export function canBeEqual(ts: Types, a: i32, b: i32): boolean {
+  return equalIn(ts, a, b, Map())
+}
+
+// `known` has the answers so far. A pair inside itself adds nothing to its own.
+function equalIn(
+  ts: Types,
+  a: i32,
+  b: i32,
+  known: Map<string, boolean>,
+): boolean {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  if [s, t].some((x) => x == NOTHING || x == UNKNOWN) { return true }
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  if ms.length > 1 || ks.length > 1 {
+    return ms.some((m) => ks.some((k) => equalIn(ts, m, k, known)))
+  }
+  const l = literalBase(ts, s)
+  const r = literalBase(ts, t)
+  if l != s && r != t && l == r { return s == t }
+  if l != s || r != t { return equalIn(ts, l, r, known) }
+  const x = typeAt(ts, structure(ts, s))
+  const y = typeAt(ts, structure(ts, t))
+  if x.form == "new" || y.form == "new" {
+    // A storage has no nominal types, so one beside a type without a name is what it is made of.
+    return (s == t || x.form != y.form)
+      && equalIn(ts, rootOf(ts, s), rootOf(ts, t), known)
+  }
+  if x.form != y.form { return false }
+  if x.form == "prim" {
+    // No place reads both an `i64` and a float as one type.
+    const isApart = s == I64 && [F32, F64].includes(t)
+      || t == I64 && [F32, F64].includes(s)
+    return s == t && s != V128 || isNumber(s) && isNumber(t) && !isApart
+  }
+  if ["list", "map", "set"].includes(x.form) { return true }
+  if x.form != "record" || isAny(ts, s) || isAny(ts, t) { return false }
+  const key = typeKey(ts, s) + "," + typeKey(ts, t)
+  const had = known[key]
+  if had != null { return had }
+  known[key] = true
+  let out = true
+  for n, i in x.names {
+    const j = y.names.indexOf(n)
+    if j >= 0 && !equalIn(ts, x.kids[i], y.kids[j], known) {
+      out = false
+      break
+    }
+  }
+  known[key] = out
+  return out
+}
+
+// Whether the types `a` and `b` name other fields in two records at one place that can be equal. They are two values of
+// no common type there and so unequal, whatever the records hold (E3.1a).
+export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
+  return partsDiffer(ts, a, b, nameOthers, Set())
+}
+
+// Whether `a` and `b` have numbers of two types at one place, which `==` tells apart in a record.
+export function haveOtherNumbers(ts: Types, a: i32, b: i32): boolean {
+  return partsDiffer(
+    ts,
+    a,
+    b,
+    (ts_, s, t) => {
+      const l = literalBase(ts_, rootOf(ts_, s))
+      const r = literalBase(ts_, rootOf(ts_, t))
+      return isNum(l) && isNum(r) && l != r && !areInts(ts_, l, r)
+    },
+    Set(),
+  )
+}
+
+// Whether `differ` holds of the types that `a` and `b` have at one place, whose values can be equal. `done` has the
+// pairs asked so far.
+function partsDiffer(
+  ts: Types,
+  a: i32,
+  b: i32,
+  differ: (ts: Types, a: i32, b: i32) => boolean,
+  done: Set<string>,
+): boolean {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  const key = typeKey(ts, s) + "," + typeKey(ts, t)
+  if s == t || done.has(key) || !canBeEqual(ts, s, t) { return false }
+  done.add(key)
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  if ms.length > 1 || ks.length > 1 {
+    // Two values that a member of both sides takes are values of that one.
+    const both = ms.filter((m) => ks.includes(m))
+    const takes = (own: i32, at: i32) => own == at || stands(ts, own, at, "read") != NO
+    return ms.some(
+      (m) => ks.some(
+        (k) => !both.some((c) => takes(m, c) && takes(k, c))
+          && partsDiffer(ts, m, k, differ, done),
+      ),
+    )
+  }
+  if differ(ts, s, t) { return true }
+  const x = typeAt(ts, structure(ts, rootOf(ts, s)))
+  const y = typeAt(ts, structure(ts, rootOf(ts, t)))
+  if x.form != y.form { return false }
+  for k, i in x.kids {
+    const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
+    if j >= 0
+      && j < y.kids.length
+      && partsDiffer(ts, k, y.kids[j], differ, done) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether `a` and `b` are records whose types name other fields.
+export function nameOthers(ts: Types, a: i32, b: i32): boolean {
+  const x = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  return x.form == "record"
+    && y.form == "record"
+    && (x.names.length != y.names.length
+    || x.names.some((n) => !y.names.includes(n)))
+}
+
 // Whether a comparison that finds `o` is refused, wherever in the two types it is.
 function isRefused(o: Overlap): boolean {
   return o.how != "some" && o.how != "apart"
@@ -192,6 +324,9 @@ function isRefused(o: Overlap): boolean {
 export function isInt(t: i32): boolean {
   return [I32, U8, I8, U16, I16].includes(t)
 }
+
+// Whether `t` is a number type, also a small one that only lists have.
+export function isNumber(t: i32): boolean { return isNum(t) || isInt(t) }
 
 // The number type at which numbers of types `a` and `b` are compared as parts: neither of `i32` and `f32` holds
 // every value of the other.
