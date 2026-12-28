@@ -3,7 +3,36 @@
 The repository holds two cores: today's (`compiler/check_*.vl`, `compiler/emit_*.vl`) and the new one (`compiler/core/`,
 [core/README.md](../architecture/core/README.md)). `VL_CORE=old` or `new` names one for a command. Without it,
 `compiler/core_build.vl:isNew` decides, and it says today's. This page lists what the change of that default needs.
-Its numbers are measured on 2026-12-27.
+Its numbers are measured on 2026-12-28.
+
+## The bar
+
+The change is made when all of these hold:
+
+1. No wrong answer and no crash is known.
+2. Every valid program that is still refused is listed here and judged rare. What ordinary code meets is repaired first,
+   whether a case covers it or not.
+3. Real projects run correctly on a release with the last repairs: a game of 25,000 lines and a planet simulator.
+
+The share of cases that are right is no measure: about 285 of the 360 that should run and aren't right differ on purpose,
+because the spec sides with the new core.
+
+**To repair before the change**, each with a case of its own:
+
+| What | Example |
+|---|---|
+| a list of literal numbers asked for one of them | `ks.includes(1)`, `ks.indexOf(2)` for `const ks: (1 \| 2)[]` |
+| what an assignment showed of a module's variable, in a function below it or a `const` that copies it | `let s: string \| null = null`, `s = "ab"`, `function n() { return s.length }` |
+| `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
+| a list begun as `[]` for a map that nothing gives a type | `let g = groups.get(k)`, `if g == null { g = []; groups.set(k, g) }` |
+| a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type |
+| a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
+| two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
+| 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
+| the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
+
+Every other refusal below is judged rare, for the reason that its list gives.
 
 ## What holds
 
@@ -19,7 +48,7 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,370 | |
+| right | 13,373 | |
 | another error than expected, or other words | 609 and 500 | new expected results with the switch; read them for a worse message |
 | refused or not built | 248 and 29 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
 | accepted, where today's refuses | 191 | known.txt has the reason of each; the one "to repair" is open |
@@ -28,7 +57,8 @@ Its numbers are measured on 2026-12-27.
 
 `--out FILE` writes a row for each program with its answer and the message.
 
-**Not built**, by what each needs (`tests/cases/`, or the file named):
+**Not built**, by what each needs (`tests/cases/`, or the file named). Rare: most take a union of lists that are stored
+differently, a `typeof` of itself or a test between types of functions:
 
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`
 - storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
@@ -57,7 +87,9 @@ Its numbers are measured on 2026-12-27.
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Valid programs refused with "expected …, got …"**, by what has to change (`tests/cases/`):
+**Valid programs refused with "expected …, got …"**, by what has to change (`tests/cases/`). Those that aren't in the
+table above are rare: they take a list that a test narrowed, a new record that reaches its place through a type parameter
+or a list, or a `let` that is read while it can only be null:
 
 - a literal that passes two functions without types, or a call inside the call that takes it:
   `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
@@ -94,7 +126,8 @@ Any other case that expects a mistake and that the new core runs is right by the
   that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
 
-**Valid programs refused with another message**, by what has to change (`tests/cases/`):
+**Valid programs refused with another message**, by what has to change (`tests/cases/`). Those that aren't in the table
+above are rare, single programs with an unusual number, type or bound:
 
 - a list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`
 - a write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
