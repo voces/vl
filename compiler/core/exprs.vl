@@ -1989,7 +1989,8 @@ function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
   return if areTold { null } else { [x, y] }
 }
 
-// `a == b`, two members of unions that hold numbers of two types in the same part: two lists of them are equal where both are empty.
+// `a == b`, two members of unions that hold numbers of two types in the same part: they are equal where that part is null
+// or empty in both.
 function unlike(w: Walk, a: Value, b: Value, node: i32): Value {
   if overlap(w.ts, a.ty, b.ty, true).how == "some" {
     return plain(BOOL, bothAre(w, a, b, SIDES))
@@ -2044,9 +2045,9 @@ function besideWritten(
   node: i32,
   n: BinExpr,
 ): { l: Value, r: Value, byValue: boolean } | null {
-  if same(w.ts, l.ty, r.ty) { return { l, r, byValue: false } }
   const isNewL = isMadeHere(l)
   const isNewR = isMadeHere(r)
+  if same(w.ts, l.ty, r.ty) { return { l, r, byValue: isNewL || isNewR } }
   const right = if isNewR { madeNext(w, r, l, n.binRight) } else { null }
   if right != null && right.isNext { return { l, r: right.v, byValue: true } }
   const left = if isNewL { madeNext(w, l, r, n.binLeft) } else { null }
@@ -2123,7 +2124,7 @@ function basesIn(w: Walk, t: i32): i32 {
 
 // Whether `v` is written out there: something new, or a choice of such, that no name has.
 function isMadeHere(v: Value): boolean {
-  const all = v.arms ?? (if v.made == null { [] } else { [v.made] })
+  const all = (v.arms ?? (if v.made == null { [] } else { [v.made] }))
   return v.read == null && all.length > 0 && !all.some((m) => m.named)
 }
 
@@ -2927,6 +2928,23 @@ function eitherTree(
   return pickTree(by, l, r)
 }
 
+// `v`, the arm at `node`, as it is made beside `other`, an arm from elsewhere, where the type of that takes it whole.
+function besideArm(w: Walk, v: Value, other: Value, node: i32): Value {
+  if isGone(v.ty)
+    || isGone(other.ty)
+    || !isMadeHere(v)
+    || isMadeHere(other)
+    || same(w.ts, v.ty, other.ty) {
+    return v
+  }
+  const all = (v.arms ?? (if v.made == null { [] } else { [v.made] })).map(
+    (m) => exactly(w, m),
+  )
+  const os = besideMade(w.ts, all, v.ty, other.ty)
+  if os.some((o) => o.how != "some" || !o.fits) { return v }
+  return madeNext(w, v, other, node).v
+}
+
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -2990,6 +3008,11 @@ function chosen(
       )
     }
     both = unionOf(w.ts, [I64, F64])
+  }
+  if want < 0 && a.live && b.live {
+    const x_ = besideArm(w, a.value, b.value, a.node)
+    b.value = besideArm(w, b.value, a.value, b.node)
+    a.value = x_
   }
   const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
@@ -3070,13 +3093,19 @@ function chosen(
   // A choice of several types leaves each arm at its own.
   v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if a.value.ty == NULL { b.value.made } else if b.value.ty == NULL { a.value.made } else if isBox(w.ts, ty) { null } else { eitherNow(w, a.value.made, b.value.made) }
   if v.made == null {
+    const given = ends.filter(
+      (arm) => arm.value.ty != NULL && arm.value.ty != NEVER,
+    )
     const all: Made[] = []
-    for arm in ends {
+    for arm in given {
       const m = arm.value.made
       if m != null { all.push(m) }
       for one in arm.value.arms ?? [] { all.push(one) }
     }
-    if all.length > 0 { v.arms = all }
+    // One arm that comes from elsewhere keeps the choice from being written out there.
+    if given.every((arm) => arm.value.made != null || arm.value.arms != null) {
+      v.arms = all
+    }
   }
   return v
 }

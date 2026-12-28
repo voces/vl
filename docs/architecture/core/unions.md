@@ -251,6 +251,11 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- What an arm of a choice writes out is made at the type of the other arm where that takes it whole
+  (`exprs.vl:besideArm`), so `f() ?? [1]` is a `u8[]` where `f` gives one. `f() ?? [300]` is an `i32[] | u8[]`, without
+  an error.
+- A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other
+  side's type, so its numbers get that type. `v == x` is refused there.
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the
   program makes, also where one member of what is asked takes it and another looks alike, and for a field with a nominal
   type that a part's place does not name. One such value counts in every slot of the same type: a `User` and an `Order`

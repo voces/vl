@@ -220,22 +220,21 @@ the map. A read finds the entry, which is its test, and then takes the value (`c
 **Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`): two number
 types, two types with no value in common, and two that would compare functions or vectors are refused. It leaves the
 compare as one operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
-met. It compares lists by length and element, records field by field, and maps and sets by looking up each key of one
-in the other: as it is where the two store keys alike, a number as the type of the other's keys
-(`map_views.vl:keyFor`), and any other key by trying each. Records are equal by their fields, whatever types those have
-([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and
-fields that its place does not name count. Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part
-of several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the
-same part are equal only where both are empty lists, maps or sets (`overlaps.vl:clash`). A [`readonly`
-field](readonly.md) is compared as its place names it. Where a place has one, the parts of both maps are read at the
-types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two maps that are stored alike, or that
-hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A value written out
-beside one that has a type is made at that type first. `beside.vl:besideMade` is one walk over the two, which says for
-each part the type to make it at, or why the two can't be compared: numbers of two types, a number that the narrow
-width does not have, or several members of a union that it could be. What comes from elsewhere keeps its type
-(`Made.parts`). Where an integer that isn't written out goes beside a small one, the lists get an `i32` for each and
-the compare is by value (`byValue` in `overlap`), so that nothing is cut. The walk keeps its answer for each pair of
-types.
+met. It compares lists by length and element, records field by field, and maps and sets by looking up each key of one in
+the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`),
+and any other key by trying each. Records are equal by their fields, whatever types those have
+([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
+that its place does not name count. Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
+several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the same
+part are equal only where that part is null or empty in both (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is
+compared as its place names it. Where a place has one, the parts of both maps are read at the types of their places
+(`equals.vl:seenAt`), and so are those that a hash takes. Two maps that are stored alike, or that hold numbers of one
+type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A value written out beside one that has a
+type is made at that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to
+make it at, or why the two can't be compared: numbers of two types, a number that the narrow width does not have, or
+several members of a union that it could be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`).
+Where an integer that isn't written out goes beside a small one, the lists get an `i32` for each and the compare is by
+value (`byValue` in `overlap`), so that nothing is cut. The walk keeps its answer for each pair of types.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
