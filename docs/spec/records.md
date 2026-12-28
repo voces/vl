@@ -168,8 +168,9 @@ w.x = 0.5
 print(w.x) // prints 0.5
 ```
 
-An existing record cannot be changed in this way, and only a `readonly` field takes it as it is
-([T4.9](#t4-9)). Elsewhere it is refused, because another part of the program may use it at its own type:
+An existing record cannot be changed in this way. Where a field would have to be stored in another way,
+only a `readonly` field takes the record as it is ([T4.9](#t4-9)). Elsewhere it is refused, because
+another part of the program may use it at its own type:
 
 ```vl
 type N = { x: i32 }
@@ -496,7 +497,7 @@ ks[0](q) // prints 1
 
 > Why: Nothing can be written through the field, so reading it at a wider type is safe.
 
-> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union, and a test between two records that read the field as numbers of two types. A union of two records that each have a `readonly` field of one name, at different types, can read the field at the wrong one, for a record that has all the fields of both.
+> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union or as a function with other parameter or result types, and a test between two records that read the field as numbers of two types. A union of two records that each have a `readonly` field of one name, at different types, can read the field at the wrong one or stop the program, for a record that has all the fields of both.
 
 ### <a id="t4-10"></a>**T4.10** Records that meet
 
@@ -1246,3 +1247,5 @@ fewer fields. It is still the same map, so storing a record with other fields is
 
 > Why: With one rule for lists, maps and sets, you do not need to know how a value is stored. The key type
 > stays the same because every lookup is checked against it.
+
+> Status: partial: a `for` over a `readonly` set whose elements have a wider type than the set's own is refused.
