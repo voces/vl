@@ -154,11 +154,9 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 from what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). One
 that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). One
 that several functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter
-`(f: F)` that gives it back) and all the others go there: then it stands for that (`bind.vl:atWrittenType`). Where the
-turns of the call don't settle, as a function holds those of the turn before, `(f, g) => (n: i32) => g(f(n))` for
-`reduce`, it stands for the type that they are written with (`asTheyAreWritten`). A variable typed by one that stands
-for a function ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
-(`generics.vl:isAnother`).
+`(f: F)` that gives it back) and all the others go there: then it stands for that (`bind.vl:atWrittenType`). A variable
+typed by one that stands for a function ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same
+signature, and holds that one (`generics.vl:isAnother`).
 
 **A type parameter around a function that a use decides** ([T9.6](../../spec/functions.md#t9-6)), as in
 `mkId()(1.5)` where `mkId<A>()` gives `(x: A) => x`. The argument of such a call is an open part of the instance that
@@ -336,9 +334,8 @@ Each of these is refused by name.
   variable it captures (`closures.vl:nestedIn`).
 - A function written into a container after the round in which another container met its set.
 - A function that one function makes with an open type parameter and gives to another that decides it.
-- A type parameter with a bound, or for functions that give different types (`(h) => (s) => h(s) ?? "d"`), leave out the types of
-  their parameters (`fs.reduce((f, g) => (n) => g(f(n)), (n) => n)`), or have a default or a rest parameter. Where it stands for the
-  type that functions are written with, a result with no type written is a `string`, not `"a" | "b"`.
+- A type parameter with a bound, beside a function of a written type. And one whose functions hold those of the turn before, as in
+  `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`, unless the first has a written type (`const id: F`).
 - A list of functions out of a generic function, handed to a generic function with one more, `add(add(fs, f), g)`.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.

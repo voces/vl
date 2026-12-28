@@ -225,6 +225,8 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   `const v = if c { [g] } else { one(h) }`), and the next row.
 - A list out of a generic function, handed to a generic function with one more function (3 of the 600):
   `const gs = add(fs, h)` for `add<T>(xs: T[], x: T): T[]` and a `fs` that another `add` gave. It works where `fs` has its type written.
+- Functions composed by a `reduce` whose first one has no written type: `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`.
+  Write that one's type, `const id: (n: i32) => i32 = (n) => n`.
 - A function put into a list or map that begins empty, that it uses, and that a function declares: `const q = []`, then
   `q.push(() => { print(q.length) })`. Write its type, `const q: (() => void)[] = []`, or a first element.
 - An exported function that keeps its own results in a list and gives a function which uses that list, with no result type
