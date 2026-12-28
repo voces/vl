@@ -34,9 +34,9 @@ import { adopted, isOpen } from "./opens"
 import { holdsHole } from "./fits"
 import {
   assignsIn,
-  freeNames,
+  freeIn,
   isAssigned,
-  methodNames,
+  methodsIn,
   readNames,
   typeofNames,
 } from "./free_names"
@@ -292,10 +292,15 @@ function addSaid(node: i32, again: boolean, once: string[], often: string[]) {
 }
 
 // Whether function `decl` says `name` as a value.
-function saysAsValue(decl: i32, name: string): boolean {
+function saysAsValue(w: Walk, decl: i32, name: string): boolean {
+  const had = w.run.saidIn[decl]
+  if had != null { return had.has(name) }
   const said: string[] = []
   for k in nodeChildren(decl) { addSaid(k, true, said, said) }
-  return said.includes(name)
+  const all: Set<string> = Set()
+  for x in said { all.add(x) }
+  w.run.saidIn[decl] = all
+  return all.has(name)
 }
 
 // ── the variables that a function reaches ─────────────────────────────────
@@ -360,12 +365,12 @@ function askedNames(w: Walk, decl: i32): string[] {
 // What the names that the body of `f` has from around it mean, but for names of the module.
 function meantIn(w: Walk, f: Local): Binding[] {
   const out: Binding[] = []
-  for name in freeNames(f.decl) {
+  for name in freeIn(w.run, f.decl) {
     const b = meantAt(w, f, name)
     if b != null { out.push(b) }
   }
   // A function around it is a method too, also one that a variable holds (E11.4).
-  for name in methodNames(f.decl) {
+  for name in methodsIn(w.run, f.decl) {
     const b = meantAt(w, f, name)
     if b != null && holdsMethod(b) && !out.some((o) => o === b) { out.push(b) }
   }
@@ -420,7 +425,7 @@ function reachedBy(w: Walk, f: Local): Binding[] {
       const own = if b.func == null || g.held != null { null } else { b.func.object }
       if own != null
         && !out.some((o) => o === own)
-        && saysAsValue(g.decl, b.name) {
+        && saysAsValue(w, g.decl, b.name) {
         out.push(own)
       }
       if out.some((o) => isSame(o, b)) { continue }
@@ -723,8 +728,8 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
   }
   // What it only hands on to a function that it calls has no name here: a nearer variable may have the
   // same one. What it reads itself comes first in `around`.
-  const read = freeNames(i.decl)
-  const methods = methodNames(i.decl)
+  const read = freeIn(w.run, i.decl)
+  const methods = methodsIn(w.run, i.decl)
   const brought: string[] = []
   for c in own {
     const isRead = read.includes(c.name)

@@ -1,0 +1,157 @@
+// A place whose functions are made from what it held before, as `h = logged(h)` makes them.
+
+import { concat, includes } from "std:array"
+import { writtenAs } from "./export_slots"
+import { isKnown } from "./fits"
+import { membersOf, same, shapeOf, structure, unionOf } from "./shapes"
+import { NOTHING, Remade, Types, UNKNOWN, typeAt } from "./table"
+import { given, newRemade, withoutPast } from "./opens"
+import { Binding } from "./record"
+import {
+  Run,
+  SELF_MADE,
+  Walk,
+  canChange,
+  factIn,
+  isFunction,
+  isGone,
+  keeperOf,
+  oneOf,
+  raise,
+  unbuilt,
+} from "./values"
+
+// How often the functions of a place may be made from all that it had, each time from the ones made before, until it has
+// any function of their type. A chain of functions that the program makes by itself counts once, however long.
+const REMADE = 3
+
+// After how many a place whose functions have no one written type is refused.
+const MOST = 6
+
+// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
+// under construction (build_records.vl) has no declaration of its own, and stays of its type.
+export function rise(w: Walk, b: Binding, t: i32) {
+  if b.node < 0 { return }
+  // Two open parts that met are one type.
+  const had = given(w.opens, b.ty)
+  const all = given(w.opens, t)
+  if had == all { return }
+  const wider = withoutPast(w.opens, oneOf(w.ts, had, all))
+  const h = keeperOf(w, b, b.node)
+  if isGone(wider) || wider == had || !canChange(w, h) { return }
+  const place = factIn(w, h, b.node)
+  const got = h.remade[place] ?? newRemade()
+  h.remade[place] = got
+  const to = closedOver(w, got, had, wider)
+  if to == UNKNOWN {
+    unbuilt(w, b.node, SELF_MADE)
+    return
+  }
+  raise(w, h, b.node, to)
+}
+
+// The type for a place that has functions `had`, and that uses give type `to`: `to`, or one that names no function where
+// those in `to` go on being made from all that the place had before. UNKNOWN is for functions that no one written type
+// takes.
+export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
+  const all = membersOf(w.ts, to)
+  const funcs = all.filter((m) => isFunction(w.ts, m))
+  if funcs.length == 0 { return to }
+  if had >= 0 && !got.was.has(shapeOf(w.ts, had)) {
+    got.was[shapeOf(w.ts, had)] = got.times
+    for m in membersOf(w.ts, had) {
+      const one = shapeOf(w.ts, m)
+      if !got.made.has(one) { got.made[one] = 0 }
+    }
+  }
+  let times = 0
+  for m in funcs {
+    const one = shapeOf(w.ts, m)
+    if got.made.has(one) { continue }
+    const own = timesMade(w.run, one, got)
+    got.made[one] = own
+    if own > times { times = own }
+  }
+  if times > 0 {
+    const turn = got.writers[w.i.key]
+    if got.writers.length == 0 || turn != null && turn != w.turn {
+      got.rounds += 1
+      got.writers = Map()
+    }
+    got.writers[w.i.key] = w.turn
+    if got.rounds > times { times = got.rounds }
+  }
+  if times > got.times { got.times = times }
+  if !got.was.has(shapeOf(w.ts, to)) { got.was[shapeOf(w.ts, to)] = got.times }
+  // A place that is refused gets the same functions in the next round.
+  if times < REMADE && got.times < MOST { return to }
+  const one = oneWritten(w, funcs)
+  if one >= 0 {
+    const closed = unionOf(
+      w.ts,
+      all.filter((m) => !funcs.includes(m)).concat([one]),
+    )
+    got.was[shapeOf(w.ts, closed)] = got.times
+    return closed
+  }
+  return if got.times < MOST { to } else { UNKNOWN }
+}
+
+// The one written type of those of `funcs` that have one by now, or -1. Each of the others is asked whether it fits once
+// the place has that type.
+function oneWritten(w: Walk, funcs: i32[]): i32 {
+  let one = -1
+  for k in funcs {
+    const f = if isKnown(w.ts, k) { writtenAs(w, k) } else { k }
+    if f < 0 { continue }
+    if one >= 0 && !same(w.ts, one, f) { return -1 }
+    one = f
+  }
+  return one
+}
+
+// What a function made from a value of type `at` counts, where each that it may be is one of the place: as the last made of
+// them, and once more where there are several. Else -1.
+function timesOf(ts: Types, at: i32, got: Remade): i32 {
+  const all = membersOf(ts, at)
+  let most = -1
+  for m in all {
+    const own = got.made[shapeOf(ts, m)]
+    if own == null { return -1 }
+    if own > most { most = own }
+  }
+  return if all.length > 1 { most + 1 } else { most }
+}
+
+// How often function `t`, which is new to its place, was made from all that the place had.
+function timesMade(run: Run, t: i32, got: Remade): i32 {
+  const ts = run.ts
+  const seen: Set<i32> = Set()
+  const todo = [t]
+  let times = 0
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at < 0 || seen.has(at) { continue }
+    seen.add(at)
+    if at == NOTHING && times == 0 { times = 1 }
+    const whole = got.was[at]
+    if whole != null && whole >= times { times = whole + 1 }
+    const own = timesOf(ts, at, got)
+    if own >= 0 {
+      if own > times { times = own }
+      continue
+    }
+    const n = typeAt(ts, structure(ts, at))
+    for k in n.kids {
+      if k >= 0 { todo.push(shapeOf(ts, k)) }
+    }
+    for k in run.madeFrom[n.name] ?? [] {
+      if k < 0 { continue }
+      const from = shapeOf(ts, k)
+      // A part that has no type yet may be this one, with all that it has by now.
+      if from == NOTHING && got.times >= times { times = got.times + 1 }
+      todo.push(from)
+    }
+  }
+  return times
+}
