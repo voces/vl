@@ -226,7 +226,10 @@ met. It compares lists by length and element, records field by field, and maps a
 the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`),
 and any other key by trying each. Records are equal by their fields, whatever types those have
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
-that its place does not name count. Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
+that its place does not name count. So the type of a slot never says that two records there differ, only their layouts
+do (`overlaps.vl:slotsOverlap`). Where the two types that the program compares name other fields in the records of two
+lists, maps or sets, these are equal only if empty ([E3.1a](../../spec/expressions.md#e3-1a)): that compare reads both
+sides at the types of their places (`Mode.placed`). Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
 several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the same
 part are equal only where both are empty lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is
 compared as its place names it. Where a place has one, the parts of both maps are read at the types of their places
@@ -273,6 +276,7 @@ and gives the result at the slot's. A part goes there by how the two are stored,
 (`unions.vl:inSlotOf`, `boxes.vl:crossed`): a storage's type doesn't say which text a field is. Which member of a union
 it goes to is asked of the types, without the literals and nominal types that a storage doesn't keep
 (`unions.vl:memberFor`), and it is then delivered as that member. `unit.vl:viewCall` calls it in place of the read. A
+record stored as none of the map's keys is may still equal one, so `equals.vl:entryOf` tries it against each. Any other
 key that such a map can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach`
 asks by each type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one
 of the set's where converting it to the set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes
@@ -313,8 +317,8 @@ compared, and used as keys, where the answer is known from how they were made.
   program stores it.
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
   one base count as equal.
-- Two lists, maps or sets are unequal where the record type of one names a field that the other's does not, though the
-  records in them have the same fields: `{ n: i32, z: string }[]` beside `{ n: i32 }[]`.
+- A mutable field that holds a `readonly` list, map or set of numbers compares those by the type that each is stored as,
+  so `{ a: readonly f64[] }` over an `i32[]` and over an `f64[]` of the same numbers are unequal.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
   refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:

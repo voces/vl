@@ -2,6 +2,7 @@
 // gets a `Map<K, V>`. The walk leaves each read as one operation. The functions that do them are
 // written once the storage of every type is known, one for each read of each type of slot.
 
+import { includes, some } from "std:array"
 import {
   MAP_OP_FIND,
   MAP_OP_KEYS,
@@ -20,7 +21,7 @@ import { asEach, give, kindsAt } from "./by_layout"
 import { RLayouts } from "../rep_node"
 import { exactly } from "./casts"
 import { UNREACHED, closeBody, imm, let_, openBody, param, stmt } from "./code"
-import { kindOf, ownOf } from "./fits"
+import { holdsRecord, kindOf, ownOf } from "./fits"
 import { split } from "./joins"
 import { slotOf } from "./lists"
 import { helper, keyAt, ownSlot, sizeOf, valueAt, walked } from "./maps"
@@ -29,7 +30,7 @@ import { meeting, overlap } from "./overlaps"
 import { Instance, newInstance } from "./record"
 import { shapeOf, typeKey } from "./shapes"
 import { Layouts, repAt, storageOf } from "./storage"
-import { NEVER, Types, intText } from "./table"
+import { BOOL, I32, NEVER, Types, intText } from "./table"
 import { heldAt, listOf } from "./types"
 import { inSlotOf, narrowedTo } from "./unions"
 import {
@@ -80,7 +81,7 @@ export function readWord(r: Rhs): string {
 }
 
 // The function that does `r` of operands of types `takes`, for a variable of type `gives`, where its map may be stored in
-// several ways; else null.
+// several ways, or it looks for a record that is stored in another way than the keys; else null.
 // `deletes` says whether the program deletes from a map.
 export function viewOf(
   ts: Types,
@@ -96,19 +97,43 @@ export function viewOf(
     return null
   }
   const t = takes[0]
-  if !(repAt(ls, storageOf(ts, ls, t)) is RLayouts) { return null }
   const own = ownOf(ts, t)
   const isLook = x.word == "find" || x.word == "has"
+  const isOther = isLook && isStoredApart(ts, ls, takes[1], keyType(ts, own))
+  if !isOther && !(repAt(ls, storageOf(ts, ls, t)) is RLayouts) {
+    return null
+  }
   return {
-    key: "view " + x.word + " " + typeKey(ts, own) + "," + typeKey(ts, gives),
-    // A key that is looked for is given at the type of the map's own.
-    takes: if isLook { [t, keyType(ts, own)] } else { takes },
+    key: "view "
+      + x.word
+      + " "
+      + typeKey(ts, own)
+      + ","
+      + typeKey(ts, gives)
+      + (if isOther { "," + typeKey(ts, takes[1]) } else { "" }),
+    // Any other key that is looked for is given at the type of the map's own.
+    takes: if isLook && !isOther { [t, keyType(ts, own)] } else { takes },
     gives,
   }
 }
 
 // The type at which map or set `own` stores its keys.
-function keyType(ts: Types, own: i32): i32 { return kindOf(ts, own).kids[0] }
+function keyType(ts: Types, own: i32): i32 {
+  return heldAt(ts, kindOf(ts, own).kids[0])
+}
+
+// Whether `t` holds records, and a slot of it a value that is stored in another way than those of a slot of type `at`.
+function isStoredApart(ts: Types, ls: Layouts, t: i32, at: i32): boolean {
+  if storageOf(ts, ls, t) == storageOf(ts, ls, at) || !holdsRecord(ts, t) {
+    return false
+  }
+  const ways = kindsAt(ts, ls, at)
+  return kindsAt(ts, ls, t).some((k) => !ways.includes(k))
+}
+
+// Finds a key among those of a map that may be stored in other ways: the entry, counted from 1, or 0, and null where the
+// types say that it is in none. The program knows the keys at type `at`.
+type EntryOf = (w: Walk, m: Value, key: Value, at: i32) => Opnd | null
 
 // The function `v`, which does `r`, or null where a key can't be looked for in a map of numbers of another type.
 export function viewFunction(
@@ -117,6 +142,7 @@ export function viewFunction(
   v: View,
   r: Rhs,
   by: Instance,
+  entryOf: EntryOf,
 ): Instance | null {
   const ts = run.ts
   const i = newInstance(v.key, by.home, -1, v.takes, v.gives)
@@ -124,7 +150,7 @@ export function viewFunction(
   const os = v.takes.map((t): Opnd => ovOf(param(w.b, t)))
   let built = true
   asEach(w, plain(v.takes[0], os[0]), kindsAt(ts, ls, v.takes[0]), (m) => {
-    const o = readFrom(w, m, r, os, v)
+    const o = readFrom(w, ls, m, r, os, v, entryOf)
     if o == null { built = false } else { give(w, o) }
   })
   stmt(w.b, { tpWhy: UNREACHED })
@@ -134,7 +160,15 @@ export function viewFunction(
 }
 
 // What `r` reads of `m`, a map or set as it is stored, or null.
-function readFrom(w: Walk, m: Value, r: Rhs, os: Opnd[], v: View): Opnd | null {
+function readFrom(
+  w: Walk,
+  ls: Layouts,
+  m: Value,
+  r: Rhs,
+  os: Opnd[],
+  v: View,
+  entryOf: EntryOf,
+): Opnd | null {
   const as_ = (x: Value) => inSlotOf(w, x, v.gives).op
   if r is RMapOp { return sizeOf(w, m.op) }
   if r is RMapEntryRead { return as_(valueAt(w, m.ty, m.op, os[1], r.meFrom)) }
@@ -145,6 +179,13 @@ function readFrom(w: Walk, m: Value, r: Rhs, os: Opnd[], v: View): Opnd | null {
   if r.hoOp != MAP_OP_FIND { return partsIn(w, m, r.hoOp, v.gives) }
   const at = ownSlot(w, m.ty, 0)
   const key = plain(v.takes[1], os[1])
+  if holdsRecord(w.ts, key.ty)
+    && (shapeOf(w.ts, key.ty) != shapeOf(w.ts, at)
+      || isStoredApart(w.ts, ls, key.ty, heldAt(w.ts, at))) {
+    const found = entryOf(w, m, key, heldAt(w.ts, kindOf(w.ts, v.takes[0]).kids[0]))
+    if found == null { return imm(v.gives, 0) }
+    return if r.hoHit { let_(w.b, BOOL, { poOp: "ne", poArgs: [found, imm(I32, 0)] }) } else { found }
+  }
   if overlap(w.ts, key.ty, at).how != "numbers"
     && split(w.ts, key.ty, at).yes == NEVER {
     return imm(v.gives, 0)

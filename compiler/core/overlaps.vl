@@ -23,6 +23,7 @@ import {
   NOTHING,
   NULL,
   STR,
+  TypeNode,
   Types,
   U16,
   U8,
@@ -41,14 +42,52 @@ export type Overlap = {
 }
 
 export function overlap(ts: Types, a: i32, b: i32): Overlap {
-  return overlapIn(ts, a, b, Map())
+  return overlapIn(ts, a, b, newLook(false))
+}
+
+// The same of what slots of types `a` and `b` hold: a record there may have more fields than its type names.
+export function slotsOverlap(ts: Types, a: i32, b: i32): Overlap {
+  return overlapIn(ts, a, b, newLook(true))
+}
+
+// Whether a value of type `a` and one of type `b`, which can be compared, have lists, maps or sets at one place whose
+// parts share no value by their types alone, since the records there have other field names. A record that two such
+// parts are is no reason to call them equal: they are only where both are empty (E3.1a).
+export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
+  const look = newLook(false)
+  overlapIn(ts, a, b, look)
+  return look.others
+}
+
+// Whether `a` and `b` themselves are such lists, maps or sets.
+export function areOtherNames(ts: Types, a: i32, b: i32): boolean {
+  const x = kindOf(ts, a)
+  const y = kindOf(ts, b)
+  return ["list", "map", "set"].includes(x.form)
+    && x.form == y.form
+    && pairsOf(x, y).some((p) => overlap(ts, p.a, p.b).how == "apart")
+}
+
+// The types of the parts of two lists, maps or sets, those of the one beside those of the other.
+function pairsOf(x: TypeNode, y: TypeNode): { a: i32, b: i32 }[] {
+  const out: { a: i32, b: i32 }[] = []
+  for k, i in x.kids { out.push({ a: k, b: y.kids[i] }) }
+  return out
+}
+
+// One look at two types: the pairs that it is in or has done, whether they are types of slots, and what
+// `haveOtherNames` tells.
+type Look = { open: Map<string, boolean>, slots: boolean, others: boolean }
+
+function newLook(slots: boolean): Look {
+  return { open: Map(), slots, others: false }
 }
 
 function overlapIn(
   ts: Types,
   a: i32,
   b: i32,
-  open: Map<string, boolean>,
+  look: Look,
 ): Overlap {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
@@ -65,7 +104,7 @@ function overlapIn(
     if p == NEVER || q == NEVER {
       return if both { said("some") } else { said("apart") }
     }
-    const o = overlapIn(ts, p, q, open)
+    const o = overlapIn(ts, p, q, look)
     return if both && !isRefused(o) && !areNumbers(ts, o) { said("some") } else { o }
   }
   if s == NULL || t == NULL {
@@ -74,13 +113,13 @@ function overlapIn(
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
-    return overlapOf(ts, ms, ks, open, said("apart"))
+    return overlapOf(ts, ms, ks, look, said("apart"))
   }
   const l = literalBase(ts, s)
   const r = literalBase(ts, t)
   if l != s || r != t {
     // Two literals are one value or have none in common, and a literal is one of its type's.
-    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, open) }
+    return if l == r && l != s && r != t && s != t { said("apart") } else { overlapIn(ts, l, r, look) }
   }
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
@@ -88,7 +127,7 @@ function overlapIn(
   if isAny(ts, s) || isAny(ts, t) { return said("unbuilt") }
   if x.form == "new" || y.form == "new" {
     // A nominal type's values are equal to those of its own type alone.
-    return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open) } else { said("apart") }
+    return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), look) } else { said("apart") }
   }
   const known = (form: string) => ["prim", "list", "map", "set", "record", "func", "known"].includes(form)
   if !known(x.form) || !known(y.form) { return said("unbuilt") }
@@ -109,18 +148,21 @@ function overlapIn(
   }
   // A type inside itself meets where its own pair does.
   const key = typeKey(ts, s) + "," + typeKey(ts, t)
-  if open.has(key) { return said("some") }
-  open[key] = true
+  if look.open.has(key) { return said("some") }
+  look.open[key] = true
   if x.form == "record"
+    && !look.slots
     && (x.names.length != y.names.length
       || x.names.some((n) => !y.names.includes(n))) {
     return said("apart")
   }
   const isRecord = x.form == "record"
+  const had = look.others
   let worst = said("some")
   for k, i in x.kids {
     const j = if isRecord { y.names.indexOf(x.names[i]) } else { i }
-    const o = overlapIn(ts, k, y.kids[j], open)
+    if j < 0 { continue }
+    const o = overlapIn(ts, k, y.kids[j], look)
     if isRefused(o) { return o }
     if o.how != "apart" { continue }
     // Two lists whose elements have nothing in common are equal where both are empty. Numbers of two types are
@@ -131,7 +173,17 @@ function overlapIn(
       worst = if isNumbers { o } else { said("apart") }
     }
   }
-  return if isRecord { worst } else { said("some") }
+  if isRecord {
+    if worst.how == "apart" { look.others = had }
+    return worst
+  }
+  if worst.how == "apart"
+    && !look.others
+    && !look.slots
+    && pairsOf(x, y).every((p) => slotsOverlap(ts, p.a, p.b).how != "apart") {
+    look.others = true
+  }
+  return said("some")
 }
 
 // Whether `o`, which has two types apart, has numbers of two types there, one of them nominal.
@@ -146,13 +198,13 @@ function overlapOf(
   ts: Types,
   ms: i32[],
   ks: i32[],
-  open: Map<string, boolean>,
+  look: Look,
   apart: Overlap,
 ): Overlap {
   let best = apart
   for m in ms {
     for k in ks {
-      const o = overlapIn(ts, m, k, open)
+      const o = overlapIn(ts, m, k, look)
       if isRefused(o) && o.how != "numbers" { return o }
       if o.how == "numbers" && areInts(ts, m, k) {
         best = { how: "some", a: m, b: k }
