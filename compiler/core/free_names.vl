@@ -10,13 +10,18 @@ import {
   FuncDecl,
   Ident,
   IsExpr,
-  LetDecl,
   MatchExpr,
   Member,
   OptMember,
   Param,
 } from "../ast"
-import { nodeAt, nodeChildren } from "./tree"
+import {
+  namesOf,
+  nodeAt,
+  nodeChildren,
+  nodeLastTok,
+  nodeStartTok,
+} from "./tree"
 import { firstName, typeofsAt } from "./typeofs"
 import { Walk, bare } from "./values"
 
@@ -46,6 +51,16 @@ export function typeofNames(decl: i32): string[] {
   const out: string[] = []
   addFree(decl, [], out, "typeof")
   return out
+}
+
+// Whether a function, a block or a loop at or under `node` that holds token `tok` declares `name`: a loop also for
+// what it runs over.
+export function declaresAround(node: i32, tok: i32, name: string): boolean {
+  if node < 0 || nodeStartTok(node) > tok || nodeLastTok(node) < tok {
+    return false
+  }
+  return namesOf(nodeAt(node)).includes(name)
+    || nodeChildren(node).some((k) => declaresAround(k, tok, name))
 }
 
 type Which = "all" | "reads" | "methods" | "typeof"
@@ -108,26 +123,12 @@ function addFree(node: i32, own: string[], out: string[], which: Which) {
   }
   const opens = n is FuncDecl || n is Block || n is ForRange || n is ForIn
   const inner = if opens { own.slice(0, own.length) } else { own }
-  if n is FuncDecl {
-    for p in n.fnParams {
-      const q = nodeAt(p)
-      if q is Param { inner.push(q.parName) }
-    }
-  } else if n is Block {
-    // A name means what its block declares in all of the block.
-    for s in n.blkStmts {
-      const d = nodeAt(s)
-      if d is LetDecl { inner.push(d.letName) }
-      if d is FuncDecl { inner.push(d.fnName) }
-    }
-  } else if n is ForRange {
+  if opens { inner.push(...namesOf(n)) }
+  if n is ForRange {
     for k in [n.frFrom, n.frTo, n.frStep] { addFree(k, own, out, which) }
-    inner.push(n.frVar)
     return addFree(n.frBody, inner, out, which)
   } else if n is ForIn {
     addFree(n.fiIter, own, out, which)
-    inner.push(n.fiVar)
-    inner.push(n.fiVar2)
     return addFree(n.fiBody, inner, out, which)
   }
   for k in nodeChildren(node) { addFree(k, inner, out, which) }

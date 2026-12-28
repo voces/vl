@@ -23,16 +23,21 @@ import { knownAs } from "./fits"
 import { named } from "./lists"
 import { nullValue, orNull } from "./nulls"
 import { numbersOnly, picked, picks, spelling, stopsAt } from "./picks"
-import { roomOf } from "./joints"
+import { roomOf, waysOf } from "./joints"
 import {
   ConstAt,
   Tree,
   castFrom,
   constAt,
+  isLongChoice,
   isPastF32,
+  isRun,
+  literalTree,
+  lowType,
   radixAt,
   spelled,
   wholeFloat,
+  withParts,
   wrappedAt,
 } from "./consts"
 import {
@@ -266,11 +271,12 @@ function eachNumber(
 function numberCast(
   w: Walk,
   n: AsExpr,
-  v: Value,
+  of_: Value,
   to: Target,
   node: i32,
 ): Value {
-  const from = rootOf(w.ts, v.ty)
+  let v = of_
+  let from = rootOf(w.ts, v.ty)
   if n.asMode == "wrap" {
     if !isNum(from) {
       return refused(
@@ -295,7 +301,17 @@ function numberCast(
     return plain(to.ty, turned(w, one, I32, to.ty))
   }
   if !isNum(from) { return refused(w, node, numbersOnly(w, n, from)) }
-  if v.tree != null { return plain(to.ty, constantTo(w, v.tree, to, n, node)) }
+  const all = v.tree
+  if all != null {
+    const ways = if n.asMode != "trap" && to.bits > 0 && isRun(all) { waysOf(all).map((t) => holds(t, to)) } else { [] }
+    // What only the run tells is checked as any number is.
+    if !ways.includes("run") {
+      const give = (t: Tree) => plain(to.ty, constantTo(w, t, to, n, node))
+      return if n.asMode == "null" && ways.includes("no") { orNull(w, heldIn(w, all, to), () => give(onlyHeld(all, to)), node) } else { give(all) }
+    }
+    from = castFrom(all, to.ty)
+    v = plain(from, numberAt(w, v, from, n.asObj))
+  }
   if n.asMode == "trap" && (from == F32 || from == F64) && to.bits > 0 {
     finds(w, node, true, plainly("fraction-exact-cast", v.ty, n.asObj, n.asTy))
   }
@@ -317,6 +333,38 @@ function refused(w: Walk, node: i32, text: string): Value {
 }
 
 // ── constants ───────────────────────────────────────────────────────────────
+
+// Whether `to`, a whole type, holds constant `t`, one way of a choice.
+function holds(t: Tree, to: Target): "yes" | "no" | "run" {
+  const c = if t.float { wholeFloat(t) } else { constAt(t, castFrom(t, to.ty)) }
+  if c.run { return "run" }
+  return if c.amiss == "float"
+    || t.float && c.amiss == "range"
+    || c.amiss == "none" && !isHeld(c.bits, to) { "no" } else { "yes" }
+}
+
+function isHeld(n: i64, to: Target): boolean {
+  return to.bits == 64
+    || n < (1 as i64) << (if to.bits == 8 { 8 } else { 31 })
+    && n >= (if to.bits == 8 { 0 } else { -2147483648 })
+}
+
+// Whether the way that choice `t` takes is one that `to` holds.
+function heldIn(w: Walk, t: Tree, to: Target): Opnd {
+  if t.op != "pick" {
+    return imm(BOOL, if holds(t, to) == "no" { 0 } else { 1 })
+  }
+  const way = (i: i32) => heldIn(w, t.kids[i], to)
+  return choice(w, BOOL, t.at, () => way(0), () => way(1))
+}
+
+// `t` with 0 for each way that `to` doesn't hold.
+function onlyHeld(t: Tree, to: Target): Tree {
+  if t.op == "pick" {
+    return withParts(t, t.at, t.kids.map((k) => onlyHeld(k, to)))
+  }
+  return if holds(t, to) == "no" { literalTree("0") } else { t }
+}
 
 // Constant `t` as a value of `to`, each way of a choice by itself.
 function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
@@ -348,9 +396,7 @@ function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
     }
     return checked(w, named(w, plain(from, o)).op, from, to, "none", n, node).op
   }
-  const fits = to.bits == 64
-    || c.bits < (1 as i64) << (if to.bits == 8 { 8 } else { 31 })
-    && c.bits >= (if to.bits == 8 { 0 } else { -2147483648 })
+  const fits = isHeld(c.bits, to)
   if c.amiss == "float" || c.amiss == "none" && !fits {
     refused(
       w,
@@ -374,6 +420,14 @@ function lowBits(w: Walk, t: Tree, to: Target, node: i32): Opnd {
     return choice(w, to.ty, t.at, () => way(0), () => way(1))
   }
   const c = wrappedAt(t, if to.bits == 64 { 64 } else { 32 })
+  if c.run && isLongChoice(t) {
+    const at = lowType(t, to.bits)
+    if at < 0 {
+      fault(w, node, { q: "past", on: I64 })
+      return imm(to.ty, 0)
+    }
+    return cut(w, numberAt(w, constant(t, false), at, node), at, to)
+  }
   if c.run {
     const v = constant(t, false)
     return cut(w, numberAt(w, v, v.ty, node), v.ty, to)
