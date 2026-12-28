@@ -233,8 +233,7 @@ type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A val
 type is made at that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to
 make it at, or why the two can't be compared: numbers of two types, a number that the narrow width does not have, or
 several members of a union that it could be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`).
-Where an integer that isn't written out goes beside a small one, the lists get an `i32` for each and the compare is by
-value (`byValue` in `overlap`), so that nothing is cut.
+Beside a small integer, one that isn't written out makes the compare go by value (`byValue` in `overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
