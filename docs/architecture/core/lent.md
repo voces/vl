@@ -58,6 +58,8 @@ its own, and a function value that does what another module than the one that na
   else may hold (`resultSays`), unless the callee is of the same module and its body is one expression of which the text says the same (`givesSays`).
 - A method of a list or a map counts as the language's own only where neither the function, its module nor any module
   below declares one of its name (`isBuiltIn`): the type of the value may bring that by its name. Else the call is a use.
+  A module above isn't asked: a value has a name of its types only where the text of the function doesn't say that it is
+  a list or a map.
 - What is written is believed: what is read from a variable, a parameter, a field or an element whose place is written `T`
   counts as a `T`, whatever was put there and through whatever name, and so does what a function written to give a `T` gives.
 - What a lambda gives is asked before the walk is in its body. `says.vl:aheadSays` then finds what a call there runs by
@@ -127,6 +129,8 @@ its own, and a function value that does what another module than the one that na
   not, and the module of that function has another that takes it. So is a call where a function made in the body has the
   method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
+- Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
+  module below has a public name, whatever that takes.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several statements, what a
   function without a written result gives whose body is more than one expression, calls another or is in another module, a part of a
