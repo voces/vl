@@ -85,15 +85,19 @@ run the old one's code, which knows too little. So `isPast` compares the record 
 **A list, map or record that a function around this one made.** The function knows its slots at the types they have by now,
 which are no open parts. What it writes there and they don't hold is noted (`Run.wants`). Where a round of the module ends
 and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions. A part begins each
-round with what it had, and lets go of the functions of the round before, so it is compared without them. The function
-may capture a list, map or record of the function around it that has no type yet, under a name that changes in each round. So a part is
-never said to be another one that has no type, and a function is not of the round before for such a name. A caller
-that asks for a result type walks the maker of the function once more, and both walks give the function one name. So a part
-that it captured has a type as soon as it has one in either (`opens.vl:hasType`).
+round with what it had, and may still have functions of the round before, so parts are compared without them.
 
-**Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave nothing in what
-other walks read. They note no call and no `Run.wants`, and in them a place whose functions have no written type is refused
-after six.
+**What a round begins with** (`Opens.filled`) has one writer, `opens.vl:fill`, and `openAt` reads it. A part that has no type is
+there under one name: that of the walk of its maker which no caller asks for a result type, also where another walk of the
+maker or a variable has a copy of it. So a function that captured it has one name in every round. Such a part alone is
+never what another begins with. A function that captured a list, map or record goes when a use has given that its type, in
+whichever walk of the maker (`opens.vl:hasType`), and each such part begins the next round with the type
+(`known_funcs.vl:isPast`): the function may run before its maker ends, and the walk that finds the new function in the place
+runs nothing that gives the type again.
+
+**Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
+no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is
+refused after six.
 
 **An imported module** has its types before an importer calls what it hands out. So `export_slots.vl:fillShown` walks the
 functions that it hands out, at the types they are written with, where one captured a place that holds functions known by
@@ -113,6 +117,14 @@ part a type that leads back to the part itself.
 
 ## Gaps
 
+- Refused by name: a function that nothing calls, where one inside it fills a list, map or record of the outer one and goes to
+  a place that has functions already. `Run.wants` is taken where a round of the module ends, not in the walks of such functions
+  after it (`module.vl:askStill`). A place there that takes functions made from its own may be said to hold nothing that can be
+  called.
+- Refused as types that don't settle: a variable that two functions share, not a field, which takes a function that puts a
+  container with no type yet in another one, where the function around them hands both out.
+- A call that a literal is tried at counts as one of the calls, also where the literal is built at another type then. The
+  place is refused for calls at two types.
 - A literal is not built at the type of a place that it reaches only through a place whose functions have the type of their
   calls.
 - Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
