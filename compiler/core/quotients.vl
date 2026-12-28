@@ -3,14 +3,13 @@
 // and variables, never a call. A comment cuts off no division of a number made of constants alone (D3.1f).
 
 import { some } from "std:array"
+import { startsWith } from "std:str"
 import {
   AsExpr,
   BinExpr,
   Block,
-  Call,
   CharLit,
   FieldInit,
-  FuncDecl,
   Ident,
   IfStmt,
   LetDecl,
@@ -44,14 +43,15 @@ type Look = {
   may: Map<i32, boolean>,
   // Whether a declaration is a constant, once that is asked.
   fixed: Map<i32, boolean>,
-  // The same for the constants that a comment may measure.
+  // Whether a declaration, or the value of a field, is made of constants alone.
   steady: Map<i32, boolean>,
 }
 
 // `all` without the casts of a float that is no quotient, and the comments behind a number made of constants alone.
 export function byOrigin(all: Said[], modules: Map<string, Module>): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
-  const isCut = (s: Said) => s.what.q == "comment-cuts-expression"
+  // `n //= 2` was to assign, whatever `n` is.
+  const isCut = (s: Said) => s.what.q == "comment-cuts-expression" && !startsWith(s.what.name, "//=")
   if !all.some((s) => isCast(s) || isCut(s)) { return all }
   const uses: i32[] = []
   for _key, m in modules { bindInto(m.root, uses) }
@@ -80,7 +80,7 @@ export function byOrigin(all: Said[], modules: Map<string, Module>): Said[] {
     }
   }
   return all.filter(
-    (s) => if isCut(s) { !isSteady(l, s.node, true) } else { !isCast(s) || divides(l, s.what.of) },
+    (s) => if isCut(s) { !isSteady(l, s.node) } else { !isCast(s) || divides(l, s.what.of) },
   )
 }
 
@@ -204,28 +204,19 @@ function picks(at: i32): boolean {
   return nodeAt(at) is IfStmt || nodeChildren(at).some(picks)
 }
 
-// Whether the number at `at` is made of constants alone. Where `calls`, one that a function makes of such numbers is
-// too, as in `align(SIZE, 8)`. A `const` that holds it is none: what the function reads is not looked at.
-function isSteady(l: Look, at: i32, calls: boolean): boolean {
+// Whether the number at `at` is made of constants alone. One that a call gives is not: what the function reads is not
+// looked at.
+function isSteady(l: Look, at: i32): boolean {
   if at < 0 || at >= P.nodes.length { return false }
   const n = nodeAt(at)
-  const goes = (k: i32) => isSteady(l, k, calls)
-  if n is Ident { return holdsSteady(l, at) }
+  if n is Ident {
+    const d = meant(l, at)
+    const v = if d < 0 { null } else { nodeAt(d) }
+    return v is LetDecl && v.letKw == "const" && holdsSteady(l, d, v.letInit)
+  }
   if n is Member {
     const v = fieldAt(l, at)
-    return v >= 0 && isSteady(l, v, false)
-  }
-  if n is Call {
-    const d = meant(l, bare(n.callFn))
-    const f = if d < 0 { null } else { nodeAt(d) }
-    const isFunction = f is FuncDecl
-      || f is LetDecl
-      && f.letInit >= 0
-      && nodeAt(bare(f.letInit)) is FuncDecl
-    return calls
-      && isFunction
-      && n.callArgs.length > 0
-      && n.callArgs.every(goes)
+    return v >= 0 && holdsSteady(l, v, v)
   }
   if n is Block && n.blkStmts.length != 1 { return false }
   const isMade = n is Paren
@@ -234,22 +225,19 @@ function isSteady(l: Look, at: i32, calls: boolean): boolean {
     || n is AsExpr
     || n is IfStmt
     || n is Block
-  return n is NumLit || n is CharLit || isMade && nodeChildren(at).every(goes)
+  return n is NumLit
+    || n is CharLit
+    || isMade && nodeChildren(at).every((k) => isSteady(l, k))
 }
 
-// Whether the name at `at` means a `const` made of constants alone.
-function holdsSteady(l: Look, at: i32): boolean {
-  const d = meant(l, at)
-  if d < 0 { return false }
-  const had = l.steady[d]
+// The same for `value`, which the declaration or field `of` holds, asked once.
+function holdsSteady(l: Look, of: i32, value: i32): boolean {
+  const had = l.steady[of]
   if had != null { return had }
-  const v = nodeAt(d)
   // One that reads itself is none.
-  l.steady[d] = false
-  const steady = v is LetDecl
-    && v.letKw == "const"
-    && isSteady(l, v.letInit, false)
-  l.steady[d] = steady
+  l.steady[of] = false
+  const steady = isSteady(l, value)
+  l.steady[of] = steady
   return steady
 }
 
