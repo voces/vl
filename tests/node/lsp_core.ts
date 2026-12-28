@@ -1,9 +1,6 @@
 // The editor's answers from the new core (`compiler/core_ask.vl`): what a name is, where it is declared and
 // what can stand there, in a checked file and while a statement of it is typed.
 //
-// Needs the tooling compiler, which alone holds the core: `vl build compiler/entry_tooling.vl -o
-// /tmp/t.wasm`, then `VL_TOOLING_COMPILER=/tmp/t.wasm node --test tests/node/lsp_core.ts`.
-// `scripts/both-cores.vl --check` runs it with the one it built.
 import { writeFileSync } from "node:fs";
 import process from "node:process";
 import { test } from "node:test";
@@ -12,11 +9,9 @@ import { type StdSurfaceCache, wrapStdReader } from "../../lsp/src/editorText.ts
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { LITERAL_PLACES, MATCH_ARMS, RECORD_PLACES, TYPES } from "./support/expected.ts";
-import { exists } from "./support/tree.ts";
-import { assertEq, exec, VL, withDir } from "./support/vl.ts";
+import { assertEq, COMPILER, exec, SKIP, VL, withDir } from "./support/vl.ts";
 
-const COMPILER = process.env.VL_TOOLING_COMPILER ?? "";
-const skip = !(COMPILER && exists(COMPILER)) && "needs the tooling compiler ($VL_TOOLING_COMPILER)";
+const skip = SKIP;
 
 const load = (): WasmChecker => {
   const was = process.env.VL_CORE;

@@ -247,7 +247,7 @@ test("playground: a stopped compiler is said in the file, and another takes its 
     lsp.initLsp(await loadBrowserChecker(() => Promise.resolve(response)));
     const messages = async (src: string) => (await lsp.diagnostics(src)).map((d) => d.message);
     // The new core has one instance more, made third, for the passes over one text.
-    const beside = made[0].coreIsNew?.() === 1 ? 1 : 0;
+    const beside = made[0].coreIsNew() === 1 ? 1 : 0;
     for (let round = 0; round < 3; round++) {
       made[round < 2 ? round : round + beside].checkSrcSym = () => {
         throw new RangeError("Maximum call stack size exceeded");

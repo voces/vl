@@ -4,8 +4,7 @@
 
 **Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
 for programs of numbers, strings, functions, and [lists and records](containers.md). [Tests of empty lists](tested-empty.md)
-have a page of their own. Only the tooling compiler
-(`compiler/entry_tooling.vl`, through `compiler/core_build.vl`) holds it, and a check or a compile uses it only
+have a page of their own. Every compiler holds it (`compiler/core_build.vl`), and a check or a compile uses it only
 when `VL_CORE=new` asks for it. `VL_CORE=old` names today's core, and without either the compiler's own
 choice holds (`core_build.vl:isNew`). It answers [what the editor asks](editor.md) too. The driver
 reaches either core through one list of functions (`compiler/driver.vl:Core`).

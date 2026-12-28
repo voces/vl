@@ -382,13 +382,13 @@ const asSeverity = (s: string): VLDiagnostic["severity"] =>
 
 /**
  * Has `made` answer with the core that `named` names (`new` or `old`, as `$VL_CORE` in every `vl` command),
- * or with its own choice without one, and says whether that is the new core. Only the tooling compiler
- * (`compiler/entry_tooling.vl`) holds the new one, so another seed is refused for it.
+ * or with its own choice without one, and says whether that is the new core. A seed that lacks the new one
+ * is refused for it.
  */
 export const nameCore = (made: Exports, named: string | undefined): boolean => {
   if (named && named !== "new" && named !== "old") throw new Error(`unknown $VL_CORE \`${named}\` (new | old)`);
   if (named === "new" && made.setCoreNew === undefined) {
-    throw new Error("VL_CORE=new needs a seed built from compiler/entry_tooling.vl");
+    throw new Error("VL_CORE=new needs a seed that holds the new core");
   }
   if (named) made.setCoreNew?.(named === "new" ? 1 : 0);
   return made.coreIsNew === undefined ? named === "new" : made.coreIsNew() === 1;

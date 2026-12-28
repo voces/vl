@@ -299,7 +299,7 @@ The rest is texts and lists that several of these share.
    or runs: a block with two `const _`, and a refused `print(_)`. `docs/spec/` is owner-locked.
 4. The baselines above.
 
-Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
+Undoing it is step 1 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
 tests/vl`,
 `"VL_CORE", value: "old"`), `scripts/both-cores.vl` and `VL_CORE`. Before the delete, what stays has to stop importing
 from it: `compiler/driver.vl:Core` is the seam between the two.
