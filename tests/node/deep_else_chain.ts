@@ -17,6 +17,7 @@ import { test } from "node:test";
 import { COMPILER, exists } from "./support/tree.ts";
 import { nativeRun } from "./support/nativeRun.ts";
 import { checkerOf } from "./support/seed.ts";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { NEW_CORE } from "./support/lsp.ts";
 
 const N = 10_000;
@@ -78,7 +79,9 @@ for (const [name, gen, n] of PROGRAMS) {
   });
 }
 
-const CHAIN = (what: string) => `the compiler's stack is too small here for ${what};`;
+const CHAIN = (what: string) => `the compiler ran out of stack here, and the longest chain is ${what};`;
+// As the language server makes one: an instance that stopped is given up for a new one.
+const server = () => loadWasmChecker(COMPILER, () => {})!;
 const told = (diags: { severity?: string; message: string; range: { start: unknown } }[]) =>
   diags.filter((d) => d.severity === "error").map((d) => [d.message.split(" split it")[0], d.range.start]);
 const NEW = { skip: !HAVE_SEED || !NEW_CORE };
@@ -86,13 +89,13 @@ const NEW = { skip: !HAVE_SEED || !NEW_CORE };
 // What each program's error says, and where its chain starts.
 const SAID: [string, (n: number) => string, string, { line: number; character: number }][] = [
   ["match", genMatch, `a \`match\` of ${N + 1} arms`, { line: 1, character: 9 }],
-  ["else-if statement chain", genElseIf, `${N - 1} \`else if\`s in a chain`, { line: 1, character: 2 }],
-  ["if-expression chain", genIfExpr, `${N - 1} \`else if\`s in a chain`, { line: 1, character: 12 }],
+  ["else-if statement chain", genElseIf, `one of ${N - 1} \`else if\`s`, { line: 1, character: 2 }],
+  ["if-expression chain", genIfExpr, `one of ${N - 1} \`else if\`s`, { line: 1, character: 12 }],
 ];
 
 for (const [name, gen, what, at] of SAID) {
   test(`deep chain (V8, new core): the error names a ${N}-link ${name}, twice, and the next check answers`, NEW, async () => {
-    const c = checker();
+    const c = server();
     const src = gen(N) + probes(N);
     const want = [[CHAIN(what), at]];
     for (let round = 0; round < 2; round++) {
@@ -109,11 +112,37 @@ test("deep chain (V8, new core): of a program's chains the longest is named, als
   const far = "export " + genMatch(N);
   const read = (key: string) => key.endsWith("far.vl") ? far : undefined;
   const near = `import { f } from "./far"\n${genElseIf(600).replaceAll("f(", "g(")}print(f(7) + g(7))\n`;
-  const diags = await checker().check(near, "/tmp/main.vl", read);
+  const diags = await server().check(near, "/tmp/main.vl", read);
   assert.deepEqual(told(diags).map((d) => d[0]), [CHAIN(`a \`match\` of ${N + 1} arms`)]);
+});
+
+test("deep chain (V8, new core): the chain is named beside a mistake that the parser met", NEW, async () => {
+  for (const bad of ["let q = = 3\n", "function h( {\n"]) {
+    const diags = told(await server().check(genMatch(N) + bad, "/tmp/main.vl", () => undefined));
+    assert.ok(diags.some((d) => d[0] === CHAIN(`a \`match\` of ${N + 1} arms`)), JSON.stringify(diags));
+    assert.ok(diags.length > 1, "the mistake is told too");
+  }
+});
+
+test("deep chain (V8, new core): two files that are checked at once never hear of each other's chain", NEW, async () => {
+  const c = server();
+  const check = async (n: number, key: string) => told(await c.check(genMatch(n), key, () => undefined)).map((d) => d[0]);
+  const want = (n: number) => [CHAIN(`a \`match\` of ${n + 1} arms`)];
+  // The second starts at each of the places where the first one waits. One that loses its place says that it stopped.
+  for (let turns = 0; turns < 12; turns++) {
+    const all: [number, Promise<unknown>][] = [[N + turns, check(N + turns, "/tmp/a.vl")]];
+    for (let i = 0; i < turns; i++) await undefined;
+    all.push([N + 100 + turns, check(N + 100 + turns, "/tmp/b.vl")]);
+    const ends = await Promise.allSettled(all.map((x) => x[1]));
+    ends.forEach((end, i) => {
+      if (end.status === "fulfilled") assert.deepEqual(end.value, want(all[i][0]));
+      else assert.ok(end.reason instanceof RangeError);
+    });
+  }
+  assert.deepEqual(await check(N + 50, "/tmp/a.vl"), want(N + 50));
 });
 
 test("deep chain (V8, new core): where no chain is long, what stopped the compiler is thrown", NEW, async () => {
   const nest = `function f(a: i32): i32 {\n  return ${"(1 + ".repeat(N)}a${")".repeat(N)}\n}\nprint(f(1))\n`;
-  await assert.rejects(checker().check(nest, "/tmp/main.vl", () => undefined), RangeError);
+  await assert.rejects(server().check(nest, "/tmp/main.vl", () => undefined), RangeError);
 });

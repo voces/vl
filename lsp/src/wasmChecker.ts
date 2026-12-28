@@ -372,6 +372,10 @@ const seedRange = (
   return { start: pos(line, col), end: pos(line > 0 ? endLine : 0, endCol) };
 };
 
+/** Whether `err` is how an engine says that the stack ran out: V8 and JavaScriptCore, then SpiderMonkey. */
+const ranOutOfStack = (err: unknown): boolean =>
+  err instanceof RangeError || err instanceof Error && err.name === "InternalError";
+
 /** A severity word of the seed's; an unknown one still surfaces, as a warning. */
 const asSeverity = (s: string): VLDiagnostic["severity"] =>
   s === "error" || s === "info" || s === "hint" ? s : "warning";
@@ -619,25 +623,31 @@ export const createWasmChecker = (
       was !== undefined && was.source === source && was.entryKey === entryKey && was.read === read &&
       was.generation === readerGeneration
     ) throw threw!.err;
-    let s = await ensureStaged(exp, source, entryKey, read);
+    const s = await ensureStaged(exp, source, entryKey, read);
     if (s.checked) return;
     graphChecks++;
     try {
-      exp.checkSrcSym();
-      // Where a file does not parse, the seed sets the damaged declarations aside and takes the
-      // rest for the file's text at the next staging: for the parse, for the files that parse then
-      // brings in, for an import that leads nowhere, and for a name declared twice.
-      for (let round = 0; round < 5 && exp.mendBroken() !== 0; round++) {
-        const led = [...s.led, ...graphOf(exp)];
-        if (staged === s) staged = undefined;
-        s = await ensureStaged(exp, source, entryKey, read);
-        s.led = led;
-        if (s.checked) return;
-        exp.checkSrcSym();
-      }
+      await checkMended(s, () => exp.checkSrcSym());
     } catch (err) {
       threw = { over: { source, entryKey, read, generation: s.generation }, err };
       throw err;
+    }
+  };
+
+  /** Runs `check` over the staging `s`, and again over what is left of the text where a part of it is damaged. */
+  const checkMended = async (s: Staged, check: (s: Staged) => void): Promise<void> => {
+    const { exp, source, entryKey, read } = s;
+    check(s);
+    // Where a file does not parse, the seed sets the damaged declarations aside and takes the
+    // rest for the file's text at the next staging: for the parse, for the files that parse then
+    // brings in, for an import that leads nowhere, and for a name declared twice.
+    for (let round = 0; round < 5 && exp.mendBroken() !== 0; round++) {
+      const led = [...s.led, ...graphOf(exp)];
+      if (staged === s) staged = undefined;
+      s = await ensureStaged(exp, source, entryKey, read);
+      s.led = led;
+      if (s.checked) return;
+      check(s);
     }
     s.checked = true;
     if (beside !== undefined) checkedLast = s;
@@ -1388,6 +1398,8 @@ export const createWasmChecker = (
     return readDiags(exp, source);
   };
 
+  // What `chainDiags` answered for the error it saw last.
+  let toldOver: { err: unknown; diags: VLDiagnostic[] | undefined } | undefined;
   /**
    * What to tell of `source` after `err` stopped the compiler on it: its longest chain of `else if`s or `match`
    * arms, where the stack ran out and there is a long one. Else undefined, and `err` stands. A new instance
@@ -1399,19 +1411,37 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<VLDiagnostic[] | undefined> => {
-    if (beside === undefined || !(err instanceof RangeError)) return undefined;
+    if (beside === undefined || !ranOutOfStack(err)) return undefined;
+    if (toldOver !== undefined && toldOver.err === err) return toldOver.diags;
     giveUp(err);
     checkedLast = staged = undefined;
     const exp = usable();
-    if (exp?.setChainsOnly === undefined) return undefined;
-    const staging = await ensureStaged(exp, source, entryKey, read);
-    exp.setChainsOnly(1);
-    try {
-      return exp.checkSrcSym() === 2 ? readDiags(exp, source) : undefined;
-    } finally {
-      exp.setChainsOnly(0);
-      staging.checked = false;
+    let diags: VLDiagnostic[] | undefined;
+    if (exp !== undefined) {
+      try {
+        // Another file's staging may take the instance while this one's modules are read.
+        let s = await ensureStaged(exp, source, entryKey, read);
+        for (let round = 0; round < 5 && staged !== s; round++) s = await ensureStaged(exp, source, entryKey, read);
+        await checkMended(s, (now) => {
+          if (staged !== now) throw err;
+          exp.setChainsOnly(1);
+          try {
+            diags = exp.checkSrcSym() === 2 ? readDiags(exp, source) : undefined;
+          } finally {
+            exp.setChainsOnly(0);
+          }
+        });
+        // Nothing here was checked but the chains.
+        checkedLast = staged = undefined;
+      } catch (again) {
+        // Another staging took the instance, so the next check may ask again.
+        if (again === err) return undefined;
+        // This instance stopped too. The first error is the one to tell.
+        broken = exp;
+      }
     }
+    toldOver = { err, diags };
+    return diags;
   };
 
   /** The module keys of the program the last check staged, entry first. */
