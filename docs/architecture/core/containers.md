@@ -321,11 +321,8 @@ answer is known from how they were made.
 
 ## Gaps
 
-<<<<<<< HEAD
 - `__deep_equal__` takes time that grows with the square of the number of objects that are linked in rings and whose plain
   fields are all alike, as they share a bucket: a few seconds for graphs of 10,000 such nodes with three links each.
-=======
->>>>>>> origin/master
 - Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
   list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
