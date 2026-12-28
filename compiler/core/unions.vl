@@ -9,6 +9,7 @@ import {
   BOX_IS,
   BOX_LOOK,
   BOX_PUT,
+  BOX_SLOT,
   BOX_TAKE,
   BOX_VIEW,
   assign,
@@ -29,6 +30,7 @@ import {
   isKnown,
   isRecord,
   kindOf,
+  knownAs,
   knownMembers,
   ownOf,
   plainOf,
@@ -41,6 +43,7 @@ import {
   armName,
   armNumber,
   armType,
+  erased,
   hasArms,
   isBox,
   isNew,
@@ -344,6 +347,58 @@ function waysTo(ts: Types, from: i32, to: i32): Way[] {
     x.to = if x.from == NEVER { NEVER } else { layoutOf(ts, at, to) }
   }
   return out
+}
+
+// The member of union `to` that takes a record, list or map of type `own`, the type of a storage, which has neither
+// literals nor nominal types: `to` itself where the types alone say it, else the one that would take it without those of
+// its own. NEVER where there is none, and -1 where the storage doesn't say which it came as.
+export function memberFor(ts: Types, own: i32, to: i32): i32 {
+  const goes = (a: i32, b: i32) => deliver(ts, a, b, false).how != "refused"
+  const all = membersOf(ts, to)
+    .map((x) => knownAs(ts, x))
+    .filter((x) => goes(own, erased(ts, x)))
+  if all.length == 0 { return NEVER }
+  if all.every((x) => goes(own, x)) { return to }
+  if all.some((x) => goes(own, x)) { return -1 }
+  // One that goes to each of the others is where its values go.
+  return all.find((x) => all.every((y) => x == y || goes(x, y))) ?? -1
+}
+
+// Whether a value of type `t` is a record, a list, a map or a set.
+export function isOfParts(ts: Types, t: i32): boolean {
+  return ["record", "list", "map", "set"].includes(kindOf(ts, t).form)
+}
+
+// `v`, which has the type of a storage, as a slot of type `at` holds it that is given the layouts of `v`. That type
+// doesn't say all that a slot's does, such as which text a field is, so the storages say how it is held
+// (`boxes.vl:slotted`), and `memberFor` as which member of a union. A value of any type has no storage to ask.
+export function inSlotOf(w: Walk, v: Value, at: i32): Value {
+  const ts = w.ts
+  if shapeOf(ts, v.ty) == shapeOf(ts, at) { return v }
+  const o = lasting(w, v.op)
+  const ms = membersOf(ts, v.ty).map((m) => armType(ts, m))
+  if !isBox(ts, at) || !ms.some((m) => isAny(ts, m) || isOfParts(ts, m)) {
+    return plain(at, step(w, at, BOX_SLOT, o, at))
+  }
+  if ms.some((m) => isAny(ts, m)) {
+    return plain(at, w.run.restored(w, o, v.ty, at))
+  }
+  if ms.length > 1 {
+    return plain(
+      at,
+      eachWay(
+        w,
+        plain(v.ty, o),
+        at,
+        (x) => if x.ty == NULL { w.run.restored(w, x.op, NULL, at) } else { inSlotOf(w, plain(armType(ts, x.ty), x.op), at).op },
+      ),
+    )
+  }
+  const to = memberFor(ts, ms[0], at)
+  if to == at { return plain(at, w.run.restored(w, o, ms[0], at)) }
+  if to < 0 || to == NEVER { return plain(at, step(w, at, BOX_SLOT, o, at)) }
+  const held = inSlotOf(w, plain(v.ty, o), heldAt(ts, to))
+  return plain(at, w.run.restored(w, held.op, held.ty, at))
 }
 
 // Value `o` of type `own` as a place of type `at`, which takes it, holds it.
