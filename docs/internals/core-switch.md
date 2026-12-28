@@ -19,9 +19,9 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,358 | |
-| another error than expected, or other words | 608 and 500 | new expected results with the switch; read them for a worse message |
-| refused or not built | 254 and 31 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
+| right | 13,370 | |
+| another error than expected, or other words | 609 and 500 | new expected results with the switch; read them for a worse message |
+| refused or not built | 248 and 29 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
 | accepted, where today's refuses | 191 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 83 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
@@ -62,13 +62,15 @@ Any other case that expects a mistake and that the new core runs is right by the
 - a literal that passes two functions without types, or a call inside the call that takes it:
   `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
   `inference/literal-handed-through-a-forwarder-at-each-pin.vl`,
-  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`
+  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`. For the
+  first four, a parameter handed on as it is would go to the first place that the function called puts it in. Not where
+  that may call back, though, or the answer rests on which function is called first, and a kept build on what was built
+  before. Neither the solver's state nor the names in the text tell that in every program (a method found by a value's
+  type, a function that a list holds, a caller in a module above)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`
-- a list, or a union of lists, that a test narrowed: its elements in a `for` loop
-  (`arrays/is-list-arm-for-at-numeric-literal-set.vl`, `unions/list-union-walk-flat-positions.vl`), `values()` of a map
-  (`maps/is-narrower-map-tests-values.vl`), and after a write that fits
+- a list that a test narrowed, after a write that fits and in a copy of one of its rows
   (`soundness/list-element-narrowing-row-copy-runs.vl`, `soundness/list-element-narrowing-survives-harmless-writes.vl`)
 - a copy of a list of functions counts what the other is given:
   `closures/generic-list-slice-copy-own-instances.vl`, `closures/generic-list-sliced-called-at-two-types.vl`
@@ -83,9 +85,13 @@ Any other case that expects a mistake and that the new core runs is right by the
   (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`)
 - a lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`)
-- single ones: a list literal at `i8[] | u8[]` (`lists/list-literal-lands-on-the-storage-member-holding-its-literals.vl`),
-  a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), a string constant that a function
-  returns (`known/D18711`), and an argument that a lambda inside needs as an `i32`
+- a list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]` (no case)
+- a number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
+  base is `i32` (N2.2b). `==` with a variable of the list's own number type is refused, and so are `q[0] += 1` of an
+  `f32[]` and a later store of another number in a `let` that begins with one. Where it runs, `q[0] / 2` divides whole
+  numbers and `q[0] + 2147483647` wraps, as for any `1 | 2` (no case)
+- single ones: a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), and an argument
+  that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
 
 **Valid programs refused with another message**, by what has to change (`tests/cases/`):

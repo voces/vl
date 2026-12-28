@@ -41,7 +41,7 @@ don't change when another module does.
 | `syntax.vl` | what is wrong with a number, an empty block or an `extern` whatever its type | `compiler/core/syntax.vl:miswritten`, `compiler/core/syntax.vl:wrongExterns` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
 | `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
-| `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
+| `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing, a method that gives nothing used as a value | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
@@ -69,9 +69,10 @@ around the work for one answer, and `Kept` holds those that rest on neither apar
 The second kind is dropped (`table.vl:dropAnswers`) where the walk of a function begins and where it
 ends: each function asks `knownFits` itself and is noted as asking, so that an edit of the function
 asked about walks it again. The first kind stays for the whole build, and answers that ask no such
-question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads a function's name:
-`closures.vl:nameOf` writes a `/` in that of every function declared inside another or made at type
-arguments, so one without a `/` captured nothing and has no type that a use decides.
+question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads a function's name
+after its module's key (`bytes_io.vl:isInnerName`): a function declared inside another
+(`functions.vl:localFunction`) or made at type arguments (`closures.vl:nameOf`) has a `/` there, so one
+without it captured nothing and has no type argument for a use to decide.
 No answer rests on what a slot holds: a slot whose type is still open has another handle once it is
 settled. `deliver` also keeps the answer for each record of a union, because each arm of a long `match`
 leaves another union of the same records. It doesn't for a record a test showed, whose answer rests on
@@ -98,7 +99,10 @@ that contains itself becomes one `knot`. The work grows with the square of the g
 with the value it describes and never enters a slot's type. A test shows more than a delivery
 allows: the value is read as `known`, and `deliver` alone decides where it goes from there. So a
 view keeps three things apart at every depth: what the value is, what its place says, and what
-tests showed. A part of a view is a view of the part, and one test more meets what is shown.
+tests showed. A part of a view is a view of the part, and one test more meets what is shown. An `i64[]` or an `f64[]`
+that is a `K[]` gives whole numbers of `K` ([N2.2b](../../spec/narrowing.md#n2-2b), `joins.vl:shownPart`), and the read
+converts them (`unions.vl:asSeen`); a `K` with literals of two number types, or with a number type beside them, keeps
+the list's. A value tested by itself keeps its number type ([T3.3](../../spec/types.md#t3-3)).
 
 **What fits.** `deliver` says how a value gets to a place: as it is, converted to a wider number,
 member by member, built there from a literal, or refused with a reason. `guarded` marks a place
