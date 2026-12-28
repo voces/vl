@@ -2,13 +2,13 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-findings`
 
-**Status:** partial. Nineteen findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
+**Status:** partial. Twenty findings of [D3.1](../../spec/diagnostics.md#d3-1) come from the core:
 `dead-null-test`, `dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
-`inferred-export-param`, `redundant-type` and, for calls, `unused-pure-expression`; and
-`comment-cuts-expression`, which D3.1 doesn't list yet.
+`inferred-export-param`, `redundant-type`, `comment-cuts-expression` and, for calls,
+`unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
 the type it rests on is a caller's choice, but for the questions that the callers there are answer (below).
@@ -116,6 +116,7 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 
 ## Gaps
 
+- A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.
 - Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
 - `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
   `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `SIZE.w * 2 // 160`, since a record
