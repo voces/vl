@@ -62,8 +62,8 @@ each round too, and ends.
    too.
 7. **Calls after the function around the place**, as in `function stack() { let h = f; h = w(h); return h }`, are noted once
    that has given a value, and later still where a list or a record holds that value. So a place whose functions no code has
-   called waits for another round of the module, as long as the round before found types or calls that no round had
-   (`Run.mayWait`). Such rounds are counted apart from the others, and are at most as many (`module.vl:settleModule`).
+   called waits for another round of the walks, as long as the round before found types or calls that no round had
+   (`Run.mayWait`). Such rounds are counted apart from the others, and are at most as many (`module.vl:beginRound`).
 8. **Reuse.** A walk that is taken from the build before notes no calls. So a program where a place asks for the calls
    (`Run.byCalls`) is walked whole, and leaves nothing for the next build (`reuse.vl:tookWrongly`, `savedWalks`).
 
@@ -114,6 +114,7 @@ part a type that leads back to the part itself.
   the functions that they hold have written types (`{ up: () => { h = w(h) }, run: (x: i32) => h(x) }`). A module has its
   types before an importer calls it, and a written parameter of the function that calls the place is not enough.
 - Refused by name: such a place beside a function that the program writes types for, in one list or as two arguments of one
-  type parameter (`pick(h, (x: i32) => x)`). Two functions that no loop made are refused in a list of records too.
-- Refused by name: a function in a loop, or one that wraps itself twice at a time, that holds sixteen of its own declaration
+  type parameter (`pick(h, (x: i32) => x)`, `reduce`). Two functions that no loop made are refused in a list of records too.
+- Refused by name: a function in a loop, one that wraps itself twice at a time, or one of six or more variables that take
+  functions from each other in a ring and are captured, that holds sixteen of its own declaration
   before the count of its place is three.
