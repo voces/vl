@@ -74,6 +74,10 @@ run the old one's code, which knows too little. So `isPast` compares the record 
 which are no open parts. What it writes there and they don't hold is noted (`Run.wants`). Where a round of the module ends
 and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions.
 
+**An imported module** has its types before an importer calls what it hands out. So `export_slots.vl:fillShown` walks the
+functions that it hands out, at the types they are written with, where one captured a place that holds functions known by
+name: `use: (g: (f: F) => F) => { h = g(h) }` gives `h` the type `F` beside them.
+
 **Open parts that meet.** Two parts of new lists that uses bring together are one from there on. `opens.vl:gives` never gives a
 part a type that leads back to the part itself.
 
@@ -91,7 +95,8 @@ part a type that leads back to the part itself.
 - Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
   that the program never calls, or calls at several types. Calls of the functions in other places count too, and so do those
   of each instance of a generic function around the place.
-- Refused by name, "a variable that holds one of several functions": a variable, list or record in a function of an imported
-  module that gets functions from the importer, as `s.use(w)` where `mk` is imported gives. A written type for the place helps.
+- Refused by name: such places in what an imported module hands out, where the functions that change them or the parameters
+  that they are called with have no written type (`{ up: () => { h = w(h) }, run: (x) => h(x) }`). A module has its types
+  before an importer calls it.
 - Refused by name: a function in a loop, or one that wraps itself twice at a time, that holds sixteen of its own declaration
   before the count of its place is three.
