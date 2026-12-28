@@ -153,6 +153,7 @@ import {
   filledName,
   given,
   isOpen,
+  isShown,
   meetOpens,
   namesOpen,
   ownerOf,
@@ -572,6 +573,8 @@ export type Walk = {
   chose: Set<i32>,
   // The expression that the one around it only reads or writes a part of.
   passed: i32,
+  // The expression that the code around it only looks at, which decides nothing of an empty container (T6.1a).
+  looks: i32,
   // The copies of field walks that the walk is in, the innermost last.
   copies: Copy[],
   // The value of each expression that is evaluated already, for a call that takes its node.
@@ -880,6 +883,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     nested: [],
     chose: Set(),
     passed: -1,
+    looks: -1,
     ready: Map(),
     passing: -1,
     kept: [],
@@ -1916,16 +1920,35 @@ function findMade(
 // Notes that the open parts of `t` meet a `with_` at `node`, and in the arm of which test.
 function used(w: Walk, t: i32, with_: i32, node: i32) {
   if isGone(with_) || with_ == NOTHING || namesOpen(w.opens, with_) { return }
+  // Several containers beside each other don't say which one it is (`opens.vl:tell`).
+  const n = kindOf(w.ts, t)
+  const alike = membersOf(w.ts, with_).filter(
+    (m) => kindOf(w.ts, m).form == n.form,
+  )
+  if isContainer(n) && alike.length > 1 { return }
+  usedAt(w, t, with_, node)
+}
+
+function usedAt(w: Walk, t: i32, with_: i32, node: i32) {
   // What a caller's test shows is told at the function.
   const here = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   usedIn(
     w.opens,
     t,
+    with_,
     w.known.facts.map(
       (f) => ({ at: if f.by < 0 { here } else { f.by }, ty: f.ty }),
     ),
     node,
   )
+}
+
+// Notes that code at `node` puts something in container `v`. Where that is outside every arm, what arms said of it goes
+// before the value is read at that type. It says nothing of an empty container that `v` holds.
+export function fills(w: Walk, v: Value, node: i32) {
+  if !kindOf(w.ts, v.ty).kids.some((k) => w.opens.all.has(k)) { return }
+  usedAt(w, v.ty, UNKNOWN, node)
+  noteRises(w)
 }
 
 // Asks for another round where a use gave an open part a type.
@@ -1973,6 +1996,31 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
     unbuilt(w, node, KEPT_ANY)
     w.opens.keeps = false
   }
+}
+
+// `t` with what a test shows of each member in the place of it.
+function shownIn(w: Walk, t: i32): i32 {
+  return unionOf(
+    w.ts,
+    membersOf(w.ts, t).map((m) => {
+      const n = typeAt(w.ts, m)
+      return if n.form == "proved" || n.form == "seen" { n.kids[1] } else { m }
+    }),
+  )
+}
+
+// Notes that `v`, the value of `node`, is used here: an empty container in it that a test shows to be of a type is of
+// that one from then on, whatever it meets outside the test's arm (T6.1a).
+export function goesOn(w: Walk, v: Value, node: i32) {
+  if !isShown(w.opens, v.ty) { return }
+  const shown = shownIn(w, v.ty)
+  meets(w, v.ty, shown, "place", node)
+  const now = given(w.opens, v.ty)
+  // A use outside every arm that has yet to say its type decides instead.
+  if isShown(w.opens, now) { return }
+  // This round is walked again with that type, so nothing is made of the value at another one.
+  v.ty = now
+  v.made = null
 }
 
 // Delivers `v` to a place of type `to`: the operand it has there.

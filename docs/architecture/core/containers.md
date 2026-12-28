@@ -114,12 +114,8 @@ the type parameter's, and nothing else says a type), so a spread, a choice and a
 puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
 first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
 
-Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
-other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
-(`opens.vl:apartIn`).
-
-"Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves that type and
-becomes what gave it.
+"Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
+that type and becomes what gave it.
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
@@ -152,15 +148,7 @@ A variable that functions share is made at a wider type by a use of its own name
 (`Made.held`), and is never made at a type which that value does not have. A `const` with no type that begins as another
 name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
-**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it
-the tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside`
-that a use elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only
-looks into the container gets another one, as empty, of the tested type or else of what the code asks for
-(`compiler/core/build_lists.vl:lookedAt`), whose parts go by the parts they stand for (`opens.vl:apartFrom`). One that
-holds functions stays the container it is, since what is read of it may be given another function. A std function does
-so where its body says no more of its first parameter than `.length`, an index or a `for`
-(`compiler/core/bodies.vl:looksIn`), and one whose parameter is a `readonly T[]` does where arms gave the type
-(`onlyRead`).
+**Tests of an empty container** give it a type in their arm: [tested-empty.md](tested-empty.md).
 
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
