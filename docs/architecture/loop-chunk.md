@@ -22,8 +22,8 @@ code for its whole loop. Wasmtime compiles each function once and has no such cl
 
 A hot loop in the start function, or in a function only run-once code calls, running at V8's
 baseline tier for its whole life. A trap's reporting code copied into the hot loop that can reach it.
-A run-once function called from many places, such as the one that fills the program's texts, copied into each:
-`wasm-opt`'s time grows faster than the calls and the file grows with them, for code that runs once.
+A function that only run-once code calls, from many places outside any loop, such as the one that fills the
+program's texts, copied into each: `wasm-opt`'s time grows faster than the calls and the file grows with them, for code that runs once.
 
 ## Relation to other pages
 
@@ -79,10 +79,12 @@ A run-once function called from many places, such as the one that fills the prog
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`; fewer
-  copies are left to binaryen, since a small function can fold away), and
+  that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
+- **`MOST_COPIES` is 32:** past it a call is smaller than a copy even of a small function, unless the copies'
+  arguments are constants and they fold to nothing; the mark gives that up, for code that runs once. A higher limit
+  would leave out functions whose copies cost both time and size.
 - **Place in the chain:** after the escape step's restore and before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
 - **Types and names:** a chunk's function type reuses an existing singleton function type or is
@@ -145,7 +147,7 @@ chunk adds a function and carried values by design.
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 - `runOnceCopied` counts call sites, not size or nesting. A function that a loop, an export or a table also
   reaches is left to binaryen however often the start calls it, since a mark would keep it out of hot code too.
-  Helpers that call each other from up to `MOST_COPIES` places each can still multiply.
+  Many functions that each stay under `MOST_COPIES` still add up, and multiply when they call each other.
 
 ## Open questions
 
