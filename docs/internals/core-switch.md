@@ -21,8 +21,7 @@ because the spec sides with the new core.
 
 | What | Example |
 |---|---|
-| what an assignment showed of a module's variable, in a function below it or a `const` that copies it | `let s: string \| null = null`, `s = "ab"`, `function n() { return s.length }` |
-| `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
+| `==` with a record written out that has a list of small integers: a wrong `false` where another number of it is no `i32`, else refused | `v == { a: 2, b: [1] }` for `{ a: i64, b: u16[] }`; `x == { b: [1, 2] }` for a `u8[]` in `b` |
 | a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type; a `let` that gets a function which gives it another, `state = () => { state = () => {} }` |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | a function that uses its holder and another list, map or record of the function around it, filled later: "do not settle" | `const b = []`, `b.push(3)`, `a.f = () => a.n + b.length` |
@@ -31,6 +30,12 @@ because the spec sides with the new core.
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
 
 Every other refusal below is judged rare, for the reason that its list gives.
+
+What an assignment showed of a module's `let` stays refused in a function below it
+([N5.3](../spec/narrowing.md#n5-3)): `let s: string | null = null`, `s = "ab"`, `function n() { return s.length }`. A
+variable that is assigned anywhere may be null again when the function runs, and the message names the test to write.
+Taking it as not null there would refuse a common walk of a linked list, `let cur = head`, then `cur = cur.next`.
+`soundness/capture-assignment-narrowing-kept.vl` gets a new expected result with the change.
 
 ## What holds
 
@@ -129,9 +134,10 @@ above are rare, single programs with an unusual number, type or bound:
 
 - a list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`
 - a write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
-- what an assignment showed of a module's variable, in a function below it or in a `const` that copies it:
-  `soundness/capture-assignment-narrowing-kept.vl`, `globals/narrowed-read-initialiser.vl`; and a write in a loop that
-  no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
+- a `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
+  function: `const kept = s` after `s = "ab"`. In a function the same `const` works, and so does `const kept: string = s`
+  (the last part of `globals/narrowed-read-initialiser.vl`)
+- a write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
 - a constant calculation that passes 64 bits on the way: `((3000000000 * (-1)) >>> 47) << 61`
 - a number: an `f32` that meets `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`,
   T2.3b), and a choice with a number past

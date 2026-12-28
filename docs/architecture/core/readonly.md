@@ -47,7 +47,8 @@ reads it.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
-  for it, so that the function that compares the two knows every layout it can meet.
+  for it, so that the function that compares the two knows every layout it can meet. The parts of maps and sets are read
+  at the types of both places (`equals.vl:seenAt`).
 - A getter meets a bound's `readonly` field, as it is read alone (`generics.vl:fieldIn`). The body of a function with a
   bound is walked at its own type parameters, and a write of a field that the bound names as `readonly` is refused there,
   whatever calls it. So is a value of the type parameter in a place that may write the field.
@@ -55,7 +56,7 @@ reads it.
   write as it is. `listed_bounds.vl:staysAs` answers it for every form of a bound, also of a value with a list that
   nothing tells the type of yet: what is known of it is asked at once. A bound that names its own type parameter
   (`{ kids: T[] }`) is asked again of what stands there (`generics.vl:fitsBound`), and a write there that
-  the argument can't take is refused in the body.
+  the argument can't take is refused in the body. Functions in the argument have [their own page](bounds.md).
 
 ## Gaps
 
@@ -69,8 +70,6 @@ reads it.
 - A new list at a bound's `readonly` list is a `readonly` one in the call's result too: after `const q = id({ c: [] })`,
   `q.c.push(2)` is refused.
 - A bound that names its own type parameter takes long for a stored record of a recursive union with 80 or more members.
-- A function meets a bound by its parameters, whatever number type it gives: `() => 1` meets `() => f64`, and its result
-  is read as an `i32`. This gives a wrong number.
 - A method that a bound asks for is not asked of a value with an empty list that nothing tells the type of.
   Where one gives another number type than the bound says, this gives a wrong number.
 - A bound's `readonly` field takes what goes to the asked type as it is: an `i32` field doesn't meet `{ readonly n: f64 }`.

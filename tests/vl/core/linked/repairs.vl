@@ -146,6 +146,204 @@ it("puts no `return` before the body of an arrow, whose value it gives", () => {
   expect(said(one).includes("`c` ends in a call")).toEqual(true)
 })
 
+it(
+  "says once that a value is missing, and puts the `return` before the last statement of its function",
+  () => {
+    const f = (body: string) => "function g(x: i32): i32 { return x - 1 }\nfunction v(x: i32) { print(x) }\nfunction stop(): never { while true {} }\nfunction ap(k: (x: i32) => i32): i32 { return k(1) }\nfunction f(x: i32) { "
+      + body
+      + " }\nlet y = 1\n"
+    const uses = [
+      "y = f(3)", "g(f(3))", "print(f(3))", "y = [1][f(3)]", "f(3)()",
+      "for z in [...f(3)] { print(z) }", "ap(f)", "ap((q) => f(q))",
+    ]
+    const ends: { body: string, says: string }[] = [
+      {
+        body: "if x > 1 { 0 } else { x }",
+        says: "a value with no `return`: write `return` before its last `if`",
+      },
+      {
+        body: "if x > 1 { g(1) } else { stop() }",
+        says: "a value with no `return`: write `return` before its last `if`",
+      },
+      {
+        body: "match x { 1 => 2, _ => g(x) }",
+        says: "a value with no `return`: write `return` before its last `match`",
+      },
+      {
+        body: "if x > 1 { f(x - 1) } else { x }",
+        says: "a value with no `return`: write `return` before its last `if`",
+      },
+      {
+        body: "x as f64",
+        says: "a value with no `return`: write `return` before that value",
+      },
+      {
+        body: "true",
+        says: "a value with no `return`: write `return` before that value",
+      },
+      {
+        body: "[x].length",
+        says: "a value with no `return`: write `return` before that value",
+      },
+      {
+        body: "g(x)",
+        says: "a call with no `return`: write `return` before that call",
+      },
+    ]
+    for e in ends {
+      for use in uses {
+        const all = said(f(e.body) + use)
+        expect(all.split("`f` ends in ").length).toEqual(2)
+        expect(all.includes("`f` ends in " + e.says)).toEqual(true)
+        expect(all.split("got void").length <= 2).toEqual(true)
+        expect(repairs(f(e.body) + use)).toEqual(
+          "void-callee-missing-return mod=0 line=5 col=21 cause=0:5:21 causeCode=discarded-tail-value",
+        )
+      }
+    }
+    for use in [
+      "function h(x: i32) { return f(x) }\nprint(h(3))", "print(if y > 0 { stop() } else { f(3) })",
+      "function h(x: i32): i32 { f(x) }\nprint(h(3))", "print(((x: i32) => { x + 1 })(2))",
+    ] {
+      expect(
+        said(f("x + 1") + use).includes(
+          " ends in a value with no `return`: write `return` before that value",
+        ),
+      ).toEqual(
+        true,
+      )
+    }
+    // A function that also stands at a written type is told where it is handed on.
+    expect(
+      said(
+        f("x + 1")
+          + "function run(k: (x: i32) => i32): i32 { return k(1) }\nconst h: (x: i32) => void = f\nh(1)\nprint(run(f))",
+      ).includes(
+        "write `return` before that value",
+      ),
+    ).toEqual(
+      true,
+    )
+    // The same for one that a list calls.
+    for use in [
+      "function p(x: i32) { x > 1 }\nprint([1, 2].filter(p))",
+      "print([1, 2].filter((x: i32) => { x > 1 }))",
+      "function p(x: i32) { x > 1 }\nfunction c(x: i32) { p(x) }\nprint([1, 2].filter(c))",
+    ] {
+      expect(said(use).includes("with no `return`")).toEqual(true)
+    }
+    // What is wrong in a function at the type that is asked for is told where it is handed on.
+    expect(
+      said(
+        "function z(x) { x + 1 }\nfunction run(k: (x: string) => i32): i32 { return k(\"a\") }\nz(1)\nprint(run(z))",
+      ).includes(
+        "operator '+'",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      said(f("x + 1") + "const h: (x: i32) => void = f\nh(1)\nprint([1].map(f))").includes(
+        "before that value",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      said("const h: (x: i32) => void = (x) => { x + 1 }\nprint([1].map(h))").includes(
+        "no `return`",
+      ),
+    ).toEqual(
+      false,
+    )
+    // Nor is one whose written type gives nothing told, or one that gives nothing at the type that is asked for.
+    const run = "function run(k: (x: i32) => i32): i32 { return k(1) }\n"
+    for use in [
+      "const h: (x: i32) => void = (x) => { x + 1 }\nprint(run(h))",
+      "function q(k) { print(run(k)) }\nconst h: (x: i32) => void = f\nq(h)",
+      "function g(k) { k(1) }\nfunction two(k: (c: (x: i32) => void) => i32): i32 { return k(v) }\ng(f)\nprint(two(g))",
+    ] {
+      const all = said(f("x + 1") + run + use)
+      expect(all.includes("expected")).toEqual(true)
+      expect(all.includes("no `return`")).toEqual(false)
+    }
+    // In a block, it is the block's last statement that lacks it.
+    expect(repairs(f("{ x + 1 }") + "print(f(3))")).toEqual(
+      "void-callee-missing-return mod=0 line=5 col=23 cause=0:5:23 causeCode=discarded-tail-value",
+    )
+    // A `return` there would have nothing to give.
+    for body in [
+      "v(x)", "if x > 1 { v(x) } else { v(2) }", "if x > 1 { 1 } else { v(x) }",
+      "y = x", "for i in 0 until x { v(i) }",
+    ] {
+      expect(said(f(body) + "print(f(3))")).toEqual(
+        "print expects a value, got void",
+      )
+    }
+    // Nor would it do where another end gives nothing.
+    for use in [
+      "function h(x: i32) { if x > 1 { f(x) } else { v(x) } }\nprint(h(3))",
+      "function h(x: i32, cb: (x: i32) => void) { if x > 1 { f(x) } else { cb(x) } }\nprint(h(3, (q) => { print(q) }))",
+      "function h(x: i32) {\n  if x > 5 { return v(x) }\n  f(x)\n}\nprint(h(3))",
+      "function n(x: i32) { stop() }\nfunction h(x: i32) { if x > 1 { n(x) } else { x } }\nprint(h(3))",
+      "function h(k: (x: i32) => void) { k(1) }\nprint(h(f))",
+      "function h(k: (x: i32) => void) { print(k(1)) }\nh(f)",
+      "const h: (x: i32) => void = f\nconst k = h\nprint(k(1))",
+      "const h: (x: i32) => void = f\nfunction run(k) { return k(1) }\nprint(run(h))",
+      "const h: (x: i32) => void = f\nfunction run(k) { k(1) }\nprint(run(h))",
+      "const h: (x: i32) => void = f\nprint((if y > 0 { h } else { f })(1))",
+      "const h: (x: i32) => void = f\nconst k = if y > 0 { f } else { h }\nprint(k(1))",
+      "const h: ((x: i32) => void) | null = f\nprint((h ?? f)(1))",
+      "const h: (x: i32) => void = f\nprint([h, f][0](1))",
+      "const h: (x: i32) => void = f\nfunction q(x: i32) { (if y > 0 { h } else { f })(x) }\nprint(q(1))",
+      "function pick(k: (x: i32) => void) { return k }\nprint(pick(f)(1))",
+      "function h(k: (x: i32) => void) {\n  const g = () => { const j = k; print(j(1)) }\n  g()\n}\nh(f)",
+      "function n(x: i32) { n(x - 1) }\nfunction h(x: i32) { if x > 1 { n(x) } else { 1 } }\nprint(h(3))",
+      "print(if y > 0 { f(1) } else { v(1) })",
+      "print(if y > 0 { v(1) } else { f(1) })",
+      "type R = { f: (x: i32) => void }\nfunction h(r: R) { print(r.f(1)) }\nh({ f: (x) => { print(x) } })",
+    ] {
+      expect(said(f("x") + use)).toEqual("print expects a value, got void")
+      expect(repairs(f("x") + use)).toEqual("-")
+    }
+  },
+)
+
+it(
+  "asks for no `return` where the variable also holds a function typed to give nothing",
+  () => {
+    const top = "function f(x: i32) { x + 1 }\nconst h: (x: i32) => void = f\nfunction run(k: (x: i32) => i32): i32 { return k(1) }\n"
+    for use in [
+      "let g = f\ng = h\nprint(g(1))", "let g = f\nprint(g(1))\ng = h",
+      "function a(k) {\n  let g = f\n  g = k\n  print(g(1))\n}\na(h)",
+      "let g = f\ng = h\nprint(run(g))", "let g = f\ng = h\nprint([1].map(g))",
+      "let g = f\ng = h\nprint([1].filter(g))",
+      "let g = f\nprint(g(1))\ng = (x: i32): void => { print(x) }",
+    ] {
+      expect(said(top + use).includes("no `return`")).toEqual(false)
+      expect(repairs(top + use)).toEqual("-")
+    }
+    for use in [
+      "let g = f\nprint(g(1))", "let g = f\ng = f\nprint(g(1))",
+      "let g = f\nprint(run(g))", "let g = f\nprint([1].map(g))",
+    ] {
+      expect(said(top + use).includes("with no `return`")).toEqual(true)
+    }
+  },
+)
+
+it("puts a `return` in each function of a ring that lacks it", () => {
+  const ring = "function ev(n: i32) { if n == 0 { true } else { od(n - 1) } }\nfunction od(n: i32) { if n == 0 { false } else { ev(n - 1) } }\nprint(ev(3))"
+  expect(said(ring)).toEqual(
+    "print expects a value, got void — `ev` ends in a value with no `return`: write `return` before its last `if`",
+  )
+  expect(repairs(ring)).toEqual(
+    "void-callee-missing-return mod=0 line=2 col=22 mod=0 line=1 col=22 cause=0:1:22 causeCode=discarded-tail-value",
+  )
+  const own = "function f(self: string, n: i32) { if n > 0 { self.f(n - 1) } else { 1 } }\nprint(\"a\".f(3))"
+  expect(said(own).includes("before its last `if`")).toEqual(true)
+})
+
 it("takes a choice with an arm that gives nothing for null", () => {
   const top = "let c = [1].length\nfunction v() { print(\"v\") }\nfunction f(): i32 | null { "
   const end = " }\nprint(f() ?? 0)"

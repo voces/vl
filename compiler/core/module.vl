@@ -10,6 +10,7 @@ import {
   fitsSeveral,
   givesAt,
   lackedAt,
+  noteRefused,
   pickedBy,
   standsAt,
   staysKnown,
@@ -173,6 +174,7 @@ export function newRun(
     used: { endings: Map(), doubts: Set() },
     grew: false,
     reached: Map(),
+    typed: Map(),
     deep: Map(),
     solve: newSolve(ts),
     opens: Map(),
@@ -197,6 +199,7 @@ export function newRun(
     staysKnown,
     fitsSeveral,
     lacks: lackedAt,
+    noteRefused,
     refusedBelow,
     lent: [],
     assigned: Map(),
@@ -811,7 +814,7 @@ function checkImports(run: Run, m: Module, s: Source) {
       continue
     }
     const at = importOf(m, x.local)
-    m.faults.push({ asked: { q: "redeclared", name: x.local }, at })
+    m.faults.push({ asked: { q: "imported twice", name: x.local }, at })
   }
 }
 
@@ -1258,7 +1261,7 @@ function declareTop(run: Run, m: Module, node: i32) {
   if params.length > 0 { name = name.slice(0, name.indexOf("<")) }
   if isType {
     if m.imports.has(name) {
-      m.faults.push(faultAt(node, { q: "redeclared", name }))
+      m.faults.push(faultAt(node, { q: "imported too", name }))
       return
     }
     m.names.decls[name] = {
@@ -1285,7 +1288,7 @@ function declareTop(run: Run, m: Module, node: i32) {
     || m.imports.has(name)
     || m.hosts.has(name) && !m.hostVars.has(node)
     || m.shared.has(name) && !(n is FuncDecl) {
-    m.faults.push(faultAt(node, { q: "redeclared", name }))
+    m.faults.push(faultAt(node, { q: clashAt(m, name), name }))
     m.twice[name] = true
     return
   }
@@ -1296,6 +1299,12 @@ function declareTop(run: Run, m: Module, node: i32) {
     return
   }
   m.tops[name] = node
+}
+
+// What another declaration of `name` in `m` clashes with: an import, or else a declaration.
+function clashAt(m: Module, name: string): "imported too" | "redeclared" {
+  const isOther = (m.shared[name] ?? []).some((x) => x.key != m.key)
+  return if isOther || m.imports.has(name) { "imported too" } else { "redeclared" }
 }
 
 // The name that a call reaches function `name` by: a declaration for one type has the type in its own. A
@@ -1315,7 +1324,7 @@ function declareOneOf(run: Run, m: Module, node: i32, name: string) {
     || m.tops.has(plain)
     || from != null && !isFunction(run, from)
   if again {
-    m.faults.push(faultAt(node, { q: "redeclared", name: plain }))
+    m.faults.push(faultAt(node, { q: clashAt(m, plain), name: plain }))
     return
   }
   if from != null {
