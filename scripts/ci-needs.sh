@@ -37,4 +37,5 @@ case "$job" in
   floor) shared='^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$'; own=$shared ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
 esac
-if [ "$none" = 1 ] || printf '%s\n' "$paths" | grep -Eq "$shared|$own"; then echo true; else echo false; fi
+# `grep -q` stops at its first match, and a `printf` still writing into it would fail the pipeline.
+if [ "$none" = 1 ] || grep -Eq "$shared|$own" <<< "$paths"; then echo true; else echo false; fi
