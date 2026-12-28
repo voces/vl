@@ -273,11 +273,12 @@ and else only stops.
 
 **Values that contain themselves.** `__deep_equal__(a, b)`, which `std:compare` wraps, is read as an `==` marked
 `TRACKS` (`compiler/ast.vl:deepEqualOf`) and compares by the same functions, in a mode of their own (`glance.vl:Mode`).
-In a ring, each function puts the pairs of its parts in the list at once, and `compiler/core/tracks.vl:trackedWalk`
-does them. It takes a pair as equal when its two values are already known to be: it joins the values of each pair that it
-keeps into one class, so there are at most as many such pairs as values, whatever the rings' lengths. It keeps only some
-of the pairs, which is enough to end. A value is found again by `ref.eq` in a bucket, chosen by its plain fields and
-those of the parts beside it (`equals.vl:glimpse`), as wasm gives an object no address.
+All functions that lead to a ring are in its group, so one compare has one list. Each puts the pairs of its parts there
+at once, and `compiler/core/tracks.vl:trackedWalk` does them. It takes a pair as equal when its two values are already
+known to be: it joins the values of each pair that it keeps into one class, so it keeps at most as many pairs as there
+are values, whatever the rings' lengths. It keeps only some of the pairs, which is enough to end. A value is found again by
+`ref.eq` in a bucket, chosen by its plain fields and those of the parts beside it (`equals.vl:glimpse`), as wasm gives an
+object no address. One with no parts of its own kind, as an empty list, is never kept.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
@@ -307,6 +308,7 @@ into them.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
 - A compare or a hash whose stack grows with the value.
+- A `__deep_equal__` that doesn't end, or that forgets within one compare what it met.
 
 ## How it is checked
 
@@ -319,8 +321,8 @@ answer is known from how they were made.
 
 ## Gaps
 
-- `__deep_equal__` takes time that grows with the square of the objects whose plain fields are all alike, as they share a
-  bucket: about 4 s for two graphs of 10,000 such nodes with three links each.
+- `__deep_equal__` takes time that grows with the square of the number of objects that are linked in rings and whose plain
+  fields are all alike, as they share a bucket: a few seconds for graphs of 10,000 such nodes with three links each.
 - Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
   list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the

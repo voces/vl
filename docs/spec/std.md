@@ -917,12 +917,11 @@ errors.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
 
-`deepEqual(a, b)` from `std:compare` tells whether two values hold the same, to any depth. It gives the
-answer of `==` ([expressions.md §E3.1](expressions.md#e3-1)), and also one for two values that contain
-themselves, such as nodes that point back to their parent.
+`deepEqual(a, b)` from `std:compare` tells whether two values have the same content, to any depth. For two
+values of one type it gives the answer of `==` ([expressions.md §E3.1](expressions.md#e3-1)). It also gives
+one for two values that contain themselves, such as nodes that point back to their parent.
 
 ```vl
-// diverges: see Status
 import { deepEqual } from "std:compare"
 
 type Node = { name: string, parent: Node | null, kids: Node[] }
@@ -933,23 +932,36 @@ function family(kid: string): Node {
   return top
 }
 
-print(deepEqual(family("a"), family("a"))) // prints true
 print(deepEqual(family("a"), family("b"))) // prints false
 print(family("a") == { name: "top", parent: null, kids: [] }) // prints false
 ```
 
-- **Two values are equal** if the same fields, elements and keys, followed through both, never lead to a
-  difference. The number of objects does not count: a node whose `next` is itself equals a ring of two nodes
-  with the same content.
-- **What `==` refuses is refused**, such as a type that holds functions, and a NaN equals nothing.
-- **It takes longer than `==`**, which is enough wherever one of the two values cannot contain itself. It
-  takes longest, and much longer, for many thousands of objects that hold the same numbers and strings.
+- **Two values are equal** if following the same fields, elements and keys through both never leads to a
+  difference. How many objects there are does not matter:
+
+```vl
+// diverges: see Status
+import { deepEqual } from "std:compare"
+
+type Item = { id: i32, next: Item | null }
+const one: Item = { id: 1, next: null }
+one.next = one
+const first: Item = { id: 1, next: null }
+const second: Item = { id: 1, next: first }
+first.next = second
+print(deepEqual(one, first)) // prints true
+```
+
+- **Both values are taken as one type**, as in any call, so an `i32` beside an `i64` is converted first. If
+  `==` refuses two values of that type, such as records that hold functions, `deepEqual` does too. A NaN
+  equals nothing.
+- **It mostly takes longer than `==`**, which is enough if one of the two values cannot contain itself. It can
+  take many seconds for tens of thousands of linked objects that hold the same numbers and strings.
 
 `toEqual` from `std:test` compares with `deepEqual`.
 
-> Why: `==` remembers nothing about what it has compared, which keeps it fast. To give an answer for a ring, a
-> comparison has to know which objects it has met. Two values that differ only in the number of their objects
-> can be told apart by nothing but `===`, so they count as equal, as a list equals its copy.
+> Why: `==` keeps no record of what it has compared, which keeps it fast. To answer for a ring, a comparison
+> has to know which objects it has met. Only `===` could tell apart two values that differ just in the number
+> of their objects, so they are equal.
 
-> Status: partial: two values that contain themselves overflow the stack. Values that hold a map of their own type
-> are refused.
+> Status: partial: two equal values that contain themselves overflow the stack, and maps and sets are refused, as by `==`.

@@ -279,7 +279,7 @@ export function withEquals(
   }
   if made.length == 0 { return all }
   const deep: Instance[] = []
-  for keys in ringsIn(joined) {
+  for keys in ringsIn(joined, (key) => wanted[key]?.tracks == true) {
     for i in inRing(run, ls, keys, wanted, tells) {
       deep.push(i)
       glance(ts, g, i)
@@ -331,7 +331,7 @@ function inRing(
   const gives = if kinds[0].takes.length == 1 { I32 } else { BOOL }
   const r = ringOfKinds(run.ts, kinds, gives, first.keys, tells)
   const out = [
-    if first.tracks { trackedWalk(run, ls, r, first.by, (w, v) => glimpse(w, v, 1)) } else { walkOf(run, ls, r, first.by) },
+    if first.tracks { trackedWalk(run, ls, r, first.by, (w, v) => glimpse(w, ls, v, 1)) } else { walkOf(run, ls, r, first.by) },
   ]
   for k in kinds {
     const x = wanted[k.key]
@@ -823,14 +823,16 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   return if leaf { folded(w, code, h) } else { h }
 }
 
-// A number for `v` from its size or its plain fields, and from those of the parts that `more` steps lead to: nothing
-// about what is equal follows from it.
-function glimpse(w: Walk, v: Value, more: i32): Opnd {
+// A number for `v`, 0 only where it has no parts of its own kind: from its size or its plain fields, and from those of
+// the parts that `more` steps lead to. Nothing about what is equal follows from it.
+function glimpse(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
   if isNew(w.ts, v.ty) {
-    return glimpse(w, plain(rootOf(w.ts, v.ty), v.op), more)
+    return glimpse(w, ls, plain(rootOf(w.ts, v.ty), v.op), more)
   }
   const s = shapeOf(w.ts, v.ty)
-  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => glimpse(w, x, more)) }
+  if isBox(w.ts, v.ty) {
+    return eachWay(w, v, I32, (x) => glimpse(w, ls, x, more))
+  }
   if s == NULL || isKeyLeaf(s) { return hashed(w, v, imm(I32, 0)) }
   if mayBeNull(w.ts, v.ty) {
     const o = lasting(w, v.op)
@@ -840,46 +842,84 @@ function glimpse(w: Walk, v: Value, more: i32): Opnd {
     assign(w.b, out, imm(I32, NULL_HASH))
     const then = closeBody(w.b, outer)
     const other = openBody(w.b)
-    assign(w.b, out, glimpse(w, present(w, o, v.ty), more))
+    assign(w.b, out, glimpse(w, ls, present(w, o, v.ty), more))
     stmt(w.b, sIf(none, then, closeBody(w.b, other), -1, true))
     return ovOf(out)
   }
   if isSeveral(w.ts, v.ty) {
-    return glimpse(w, asPlain(w, plain(v.ty, v.op)), more)
+    return glimpse(w, ls, asPlain(w, plain(v.ty, v.op)), more)
   }
-  return glimpseOfParts(w, v, more)
+  return glimpseOfEach(w, ls, v, more)
 }
 
-function glimpseOfParts(w: Walk, v: Value, more: i32): Opnd {
+// `glimpse` of a value whose layouts are told apart first, as `equalOf` does.
+function glimpseOfEach(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
+  const out = local(w.b, I32)
+  assign(w.b, out, imm(I32, 0))
+  const from = plain(v.ty, lasting(w, v.op))
+  asEach(w, from, kindsAt(w.ts, ls, v.ty), (one) => {
+    assign(w.b, out, glimpseOfParts(w, ls, one, more))
+  })
+  return ovOf(out)
+}
+
+// `glimpse` of a list, record, map or set that is stored as its type says.
+function glimpseOfParts(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
   const n = kindOf(w.ts, v.ty)
   const sum = local(w.b, I32)
   assign(w.b, sum, imm(I32, 1))
-  const add = (x: Opnd) => { assign(w.b, sum, folded(w, ovOf(sum), x)) }
+  const hasParts = local(w.b, BOOL)
+  assign(w.b, hasParts, imm(BOOL, 0))
+  const add = (x: Opnd) => {
+    assign(w.b, sum, folded(w, ovOf(sum), x))
+  }
   if n.form == "record" {
-    const from = plain(v.ty, lasting(w, v.op))
     for name in n.names {
       const t = heldAt(w.ts, fieldOf(w.ts, v.ty, name))
       const isLeaf = membersOf(w.ts, t).every(
         (m) => kindOf(w.ts, m).form == "prim",
       )
-      if isLeaf || more > 0 {
-        add(glimpse(w, readField(w, from, name, -1), more - 1))
+      const part = readField(w, v, name, -1)
+      const x = plain(part.ty, lasting(w, part.op))
+      if !isLeaf {
+        const has = if mayBeNull(w.ts, x.ty) { let_(w.b, BOOL, { poOp: "not", poArgs: [isNull(w, x.op, x.ty)] }) } else { imm(BOOL, 1) }
+        assign(
+          w.b,
+          hasParts,
+          let_(w.b, BOOL, { poOp: "or", poArgs: [has, ovOf(hasParts)] }),
+        )
       }
+      if isLeaf || more > 0 { add(glimpse(w, ls, x, more - 1)) }
     }
-  } else if n.form == "list" {
-    const from = lasting(w, v.op)
-    const size = lasting(w, lengthOf(w, from))
+  } else if n.form == "list" || n.form == "map" || n.form == "set" {
+    const isList = n.form == "list"
+    const size = lasting(
+      w,
+      if isList { lengthOf(w, v.op) } else { sizeOf(w, v.op) },
+    )
     add(size)
-    if more > 0 && shapeOf(w.ts, readOf(w, v.ty)) != NOTHING {
-      const some_ = let_(w.b, BOOL, { poOp: "ne", poArgs: [size, imm(I32, 0)] })
+    assign(
+      w.b,
+      hasParts,
+      let_(w.b, BOOL, { poOp: "ne", poArgs: [size, imm(I32, 0)] }),
+    )
+    if isList && more > 0 && shapeOf(w.ts, readOf(w, v.ty)) != NOTHING {
       const outer = openBody(w.b)
-      add(glimpse(w, inside(w, v.ty, from, imm(I32, 0), false), more - 1))
-      stmt(w.b, sIf(some_, closeBody(w.b, outer), [], -1, false))
+      const first = inside(w, v.ty, v.op, imm(I32, 0), false)
+      add(glimpse(w, ls, plain(first.ty, lasting(w, first.op)), more - 1))
+      stmt(w.b, sIf(ovOf(hasParts), closeBody(w.b, outer), [], -1, false))
     }
-  } else if n.form == "map" || n.form == "set" {
-    add(sizeOf(w, v.op))
   }
-  return ovOf(sum)
+  const out = local(w.b, I32)
+  assign(w.b, out, imm(I32, 0))
+  const outer = openBody(w.b)
+  assign(
+    w.b,
+    out,
+    let_(w.b, I32, { poOp: "or", poArgs: [ovOf(sum), imm(I32, 1)] }),
+  )
+  stmt(w.b, sIf(ovOf(hasParts), closeBody(w.b, outer), [], -1, false))
+  return ovOf(out)
 }
 
 // `x` mixed with the code `h`. Its high bits go into the low ones, so that the sum of several depends on which value has
