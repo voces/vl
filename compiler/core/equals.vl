@@ -42,12 +42,12 @@ import {
 } from "./deep"
 import {
   Glance,
-  KEYS,
   Mode,
   glance,
   hashKey,
   hashPartKey,
   isKeyLeaf,
+  keysAt,
   markOf,
   sameKey,
 } from "./glance"
@@ -71,12 +71,12 @@ import { asPlain, pair } from "./tests"
 import { heldAt, openedType } from "./types"
 import {
   areInts,
-  areOtherNames,
+  canBeEqual,
   clash,
   haveOtherNames,
   meeting,
+  nameOthers,
   overlap,
-  slotsOverlap,
   somethingOf,
 } from "./overlaps"
 import { eachWay, inSlotOf, isNull, present, step } from "./unions"
@@ -125,14 +125,6 @@ export function sidesOf(ts: Types, a: i32, b: i32): Mode {
     whole: false,
     placed: haveOtherNames(ts, a, b),
   }
-}
-
-// How a key is tried against each key of a map.
-const WHOLE_KEYS: Mode = {
-  keys: true,
-  strict: false,
-  whole: true,
-  placed: false,
 }
 
 // The type that map storage `r` has for its keys, where the program hashes and compares them itself, or -1.
@@ -239,7 +231,7 @@ export function withEquals(
           takes: [k, k],
           keys: true,
           by: x.by,
-          make: (r): Instance | null => equalOf(run, ls, one, KEYS, k, k, x.by, r),
+          make: (r): Instance | null => equalOf(run, ls, one, keysAt(ts, k), k, k, x.by, r),
         },
       )
     } else if compares < g.compares.length {
@@ -515,16 +507,12 @@ function bothEmpty(w: Walk, a: Value, b: Value): Opnd {
 
 // Whether `a` and `b`, two parts, are equal, or are one key where `how` says so.
 export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
-  if !partsMeet(w, a.ty, b.ty) { return imm(BOOL, 0) }
+  if !canBeEqual(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
   if how.placed {
     if !haveOtherNames(w.ts, a.ty, b.ty) {
       return bothAre(w, a, b, asValues(how))
     }
-    if !isParted(w.ts, a.ty)
-      && !isParted(w.ts, b.ty)
-      && areOtherNames(w.ts, a.ty, b.ty) {
-      return bothEmpty(w, inPlace(w, a), inPlace(w, b))
-    }
+    if nameOthers(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
   }
   // Beside a union or null, a nominal type is one of the members, and loses its name together with the other's.
   const isOne = (t: i32) => isNew(w.ts, t) || !isParted(w.ts, t)
@@ -578,8 +566,8 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     const same_ = let_(w.b, BOOL, { poOp: "eq", poArgs: [x, y] })
     return let_(w.b, BOOL, { poOp: "or", poArgs: [nans, same_] })
   }
-  const p = shownAs(w.ts, a.ty)
-  const q = shownAs(w.ts, b.ty)
+  const p = shownAs(w.ts, a.ty, how.placed)
+  const q = shownAs(w.ts, b.ty, how.placed)
   if p != a.ty || q != b.ty {
     const x = lasting(w, a.op)
     const y = lasting(w, b.op)
@@ -611,11 +599,11 @@ function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   return ovOf(out)
 }
 
-// The type that a value of type `t` is compared at: the one its place knows it at, where that one has a `readonly`
-// field, which the value may store as another type.
-function shownAs(ts: Types, t: i32): i32 {
+// The type that a value of type `t` is compared at: the one its place knows it at, where the compare is `placed` or that
+// one has a `readonly` field, which the value may store as another type.
+function shownAs(ts: Types, t: i32, placed: boolean): i32 {
   const known = knownAs(ts, t)
-  return if known == t || !readsApart(ts, known, []) { t } else { heldAt(ts, known) }
+  return if known == t || !placed && !readsApart(ts, known, []) { t } else { heldAt(ts, known) }
 }
 
 // Whether `a` and `b` are two number types that code tells apart.
@@ -640,7 +628,7 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   const t = somethingOf(w.ts, shapeOf(w.ts, b.ty))
   if s != NEVER
     && t != NEVER
-    && partsMeet(w, s, t)
+    && canBeEqual(w.ts, s, t)
     && !(how.strict && apart(w.ts, s, t)) {
     assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how))
   }
@@ -659,18 +647,12 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
 function mayBe(w: Walk, a: i32, b: i32): boolean {
   return shapeOf(w.ts, a) != NOTHING
     && shapeOf(w.ts, b) != NOTHING
-    && partsMeet(w, a, b)
+    && canBeEqual(w.ts, a, b)
 }
 
-// Whether what a slot of type `a` holds and what one of type `b` does can be equal. A record there may have more fields
-// than its type names, and a `readonly` list may read narrower numbers than its type says.
-function partsMeet(w: Walk, a: i32, b: i32): boolean {
-  return ["some", "numbers"].includes(slotsOverlap(w.ts, a, b).how)
-}
-
-// The same for two values that are stored as `a` and `b` say: a record has the fields that its type names.
+// Whether two values that are stored as `a` and `b` say can be equal: a record has the fields that its type names.
 function canMeet(w: Walk, a: i32, b: i32): boolean {
-  return haveSame(w.ts, a, b) && partsMeet(w, a, b)
+  return haveSame(w.ts, a, b) && canBeEqual(w.ts, a, b)
 }
 
 // `how` for parts that no place shows, or whose places say nothing against it.
@@ -880,15 +862,25 @@ function entryOf(
   if !mayBe(w, key.ty, own) { return null }
   const at = local(w.b, I32)
   assign(w.b, at, imm(I32, 0))
+  const isPlaced = place >= 0 && shapeOf(ts, place) == shapeOf(ts, key.ty)
+  const how: Mode = {
+    keys: true,
+    strict: false,
+    whole: true,
+    placed: isPlaced && haveOtherNames(ts, place, place),
+  }
   const byAll = (x: Value) => {
     eachEntry(w, m, (k, out) => {
       const v = keyAt(w, m.ty, m.op, k)
       const one = if place < 0 { v } else { inSlotOf(w, v, place) }
-      const is_ = bothAre(w, inPlace(w, one), x, WHOLE_KEYS)
+      const is_ = bothAre(w, inPlace(w, one), x, how)
       foundAt(w, at, k, is_, out)
     })
   }
-  if isParted(ts, key.ty) || isParted(ts, own) || readsApart(ts, key.ty, []) {
+  if isParted(ts, key.ty)
+    || isParted(ts, own)
+    || readsApart(ts, key.ty, [])
+    || how.placed {
     byAll(key)
     return ovOf(at)
   }

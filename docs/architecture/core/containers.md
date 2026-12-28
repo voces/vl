@@ -226,10 +226,10 @@ met. It compares lists by length and element, records field by field, and maps a
 the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`),
 and any other key by trying each. Records are equal by their fields, whatever types those have
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
-that its place does not name count. So the type of a slot never says that two records there differ, only their layouts
-do (`overlaps.vl:slotsOverlap`). Where the two types that the program compares name other fields in the records of two
-lists, maps or sets, these are equal only if empty ([E3.1a](../../spec/expressions.md#e3-1a)): that compare reads both
-sides at the types of their places (`Mode.placed`). Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
+that its place does not name count. So the type of a slot rules out only what no layout there can equal
+(`overlaps.vl:canBeEqual`), which is asked apart from what the walk refuses. Where the two types that the program
+compares name other fields in the records at one place, those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): that
+compare, or that of such keys, reads both sides at the types of their places (`Mode.placed`). Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
 several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the same
 part are equal only where both are empty lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is
 compared as its place names it. Where a place has one, the parts of both maps are read at the types of their places
