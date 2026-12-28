@@ -173,7 +173,9 @@ that it was asked with, by the slot that `anyOpen` gave each place, two where on
 with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
 whose written type has none of the call's type parameters is not paired so: the function around hears of the argument
 where it is delivered. A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
-one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
+one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`). The argument goes to the
+type that was asked with, in the names of the function around: a value made again at an instance's names (`slotAt`)
+would hold a part that no use gives a type.
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
