@@ -59,3 +59,4 @@ that lowers the answer of each pair of nodes until nothing changes.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
+- `__deep_equal__` looks keys up as `==` does. If a key contains itself, by a change after it was put in, both stop.

@@ -919,7 +919,8 @@ errors.
 
 `deepEqual(a, b)` from `std:compare` tells whether two values have the same content, to any depth. For two
 values of one type it gives the answer of `==` ([expressions.md §E3.1](expressions.md#e3-1)). It also gives
-one for two values that contain themselves, such as nodes that point back to their parent.
+one for two values that contain themselves, such as nodes that point back to their parent, where `==` can stop
+the program.
 
 ```vl
 import { deepEqual } from "std:compare"
@@ -953,15 +954,23 @@ print(deepEqual(one, first)) // prints true
 ```
 
 - **Both values are taken as one type**, as in any call, so an `i32` beside an `i64` is converted first. If
-  `==` refuses two values of that type, such as records that hold functions, `deepEqual` does too. A NaN
-  equals nothing.
+  `==` refuses two values of that type, such as records that hold functions, `deepEqual` does too:
+
+```vl
+import { deepEqual } from "std:compare"
+
+type Button = { label: string, press: () => i32 }
+const ok: Button = { label: "ok", press: () => 1 }
+print(deepEqual(ok, ok)) // refused: `==` compares values
+```
+
 - **It mostly takes longer than `==`**, which is enough if one of the two values cannot contain itself. It can
   take many seconds for tens of thousands of linked objects that hold the same numbers and strings.
 
 `toEqual` from `std:test` compares with `deepEqual`.
 
 > Why: `==` keeps no record of what it has compared, which keeps it fast. To answer for a ring, a comparison
-> has to know which objects it has met. Only `===` could tell apart two values that differ just in the number
-> of their objects, so they are equal.
+> has to know which objects it has met. The number of objects is not part of the content: `==` also calls two
+> lists equal that are separate objects.
 
-> Status: partial: two equal values that contain themselves overflow the stack, and maps and sets are refused, as by `==`.
+> Status: partial: two values that contain themselves can overflow the stack, and maps, sets and some lists of unions are refused, as by `==`.
