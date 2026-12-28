@@ -424,7 +424,8 @@ export function onlyOf(w: Walk, all: Answer[], t: i32): Answer | null {
 
 // What the names of `params`, the parameters of a written function type, say of the methods that function value `a` has
 // from its own module there (E11.6): "same", or that they bring "none" or an "other" one. The instance that calls `a` as
-// one of that type knows no names, since types of one shape share it.
+// one of that type knows no names, since types of one shape share it. Which part a type parameter stands for isn't asked:
+// each part that such a method takes has to agree, and where some do and some don't, "other" says that it isn't known.
 export function metByNames(
   w: Walk,
   a: Answer,
@@ -432,43 +433,55 @@ export function metByNames(
 ): "same" | "none" | "other" {
   const s = a.sig
   const by = a.by
-  if s == null || s.holes == null || by == null { return "same" }
-  for t, k in s.holes.types {
+  const holes = if s == null { null } else { s.holes }
+  if s == null || holes == null || by == null { return "same" }
+  const names: string[] = []
+  for _t, k in holes.types {
     const at = fnTpBoundOf(a.node, k)
-    const names = if at < 0 { [] } else { methodsAsked(a.home, annTsOf(at)) }
-    for p, i in s.params {
-      const to = if p < 0 || names.length == 0 || i >= params.length { -1 } else { partOf(w, p, params[i], t) }
-      if to < 0 { continue }
+    if at >= 0 { names.push(...methodsAsked(a.home, annTsOf(at))) }
+  }
+  const said: Said = { same: false, none: false, other: false }
+  for p, i in s.params {
+    if i < params.length && (p < 0 || hasPart(w.ts, p, holes.types)) {
       for name in names {
-        const shape = shapeOf(w.ts, to)
-        if fieldOf(w.ts, to, name) >= 0
-          || foundIn(w, by.m, shape, name) != null {
-          continue
-        }
-        const f = onlyOf(w, publicsOf(w, a.home.key, name), shape)
-        if f == null { continue }
-        const g = foundIn(w, by.m, to, name)
-        if g == null { return "none" }
-        if f.home.key != g.home.key || f.name != g.name { return "other" }
+        hearParts(w, a.home, by.m, params[i], name, said, [])
       }
     }
   }
-  return "same"
+  return if said.none && !said.same && !said.other { "none" } else if said.same && !said.none && !said.other { "same" } else { "other" }
 }
 
-// The part of `t` that stands where `hole` does in `p`, or -1.
-function partOf(w: Walk, p: i32, t: i32, hole: i32): i32 {
-  if p == hole { return t }
-  const n = kindOf(w.ts, p)
-  const o = kindOf(w.ts, t)
-  if n.form != o.form
-    || n.kids.length != o.kids.length
-    || !hasPart(w.ts, p, [hole]) {
-    return -1
+type Said = { same: boolean, none: boolean, other: boolean }
+
+// Adds to `said` what the parts of `t` say of method `name`, of which module `home` has a public one and module `m` names
+// the value. `around` are the types that it is in.
+function hearParts(
+  w: Walk,
+  home: Module,
+  m: Module,
+  t: i32,
+  name: string,
+  said: Said,
+  around: i32[],
+) {
+  const shape = shapeOf(w.ts, t)
+  if around.includes(shape) { return }
+  if fieldOf(w.ts, t, name) >= 0 || foundIn(w, m, shape, name) != null {
+    said.same = true
+    return
   }
-  for k, i in n.kids {
-    const at = partOf(w, k, o.kids[i], hole)
-    if at >= 0 { return at }
+  const f = onlyOf(w, publicsOf(w, home.key, name), shape)
+  if f != null {
+    const g = foundIn(w, m, t, name)
+    if g == null { said.none = true }
+    else if f.home.key == g.home.key && f.name == g.name { said.same = true }
+    else { said.other = true }
+    return
   }
-  return -1
+  const all = membersOf(w.ts, t)
+  around.push(shape)
+  for k in if all.length > 1 { all } else { kindOf(w.ts, t).kids } {
+    if k >= 0 { hearParts(w, home, m, k, name, said, around) }
+  }
+  around.pop()
 }

@@ -7,8 +7,8 @@
 **Invariant.** In the body of a generic function, a method that the bound of a type parameter asks for is, on a value of
 that type parameter, the function that met the bound for the whole type argument
 ([T9.2](../../spec/functions.md#t9-2)), also where a test left the value a narrower type. On any other value it is never
-the caller's. A bound of a function value is met by what the module that names the function has for it, and in a call by
-the value's name by what the caller has where that module has none.
+the caller's. A bound of a function value is met by the module that names it, and where that has nothing for it, by the
+caller in a call by name, and at a written type by the function's own module if the type named there brings that method.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own, and a function value that does what another module than the one that names it says.
@@ -43,7 +43,8 @@ its own, and a function value that does what another module than the one that na
   one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose bound
   asks for the method, the call is refused as not built.
 - A function value is met by the module that names it, whoever calls it: the name of its type ends in that module
-  (`lent.vl:namedIn`), as a function named in two modules may do two things. So it has a number and an object for each,
+  (`lent.vl:namedIn`), as a function named in two modules may do two things, and a type is all that
+  goes with a value everywhere. So it has a number and an object for each,
   and a written function type, a set, an open type or a bound that it goes through changes nothing. `tops.vl:functionOf`
   reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
   own module. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
@@ -51,8 +52,9 @@ its own, and a function value that does what another module than the one that na
 - Function types of one shape are one type, so the instance for a call through one knows no names of types
   (`stands.vl:standingAt`). Where the naming module has no method for the shape, it takes the public one of the module
   that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood` asks
-  `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. Whether
-  a function fits a function type has one answer for deliveries, tests and bounds (`Types.knownFits`).
+  `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. It asks
+  each part of the parameters that the method takes. `Types.knownFits` says whether a function fits a shape, to
+  deliveries, tests and bounds alike.
 
 ## Gaps
 
@@ -66,8 +68,10 @@ its own, and a function value that does what another module than the one that na
 - `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than
-  the module of the function: the type has to be imported with its method. Where both bring one, the function is not
-  built there.
+  the module of the function: the type has to be imported with its method. Where both bring one, or only some of
+  the parts that the method takes agree, the function is not built there.
+- A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
+  function's own module has one for the shape, though a place of that type refuses the function.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
