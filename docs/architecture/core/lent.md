@@ -48,6 +48,11 @@ its own, and a function value that does what another module than the one that na
   (`Binding.declared`, `Instance.varies`), a parameter of a lambda in a call what the callee's signature gives it
   (`noteLambdas`), and a function without a written result what its body says where that is one expression of its
   parameters (`lambdaSays`). Of a call of a member of a bound, the bound says what it gives (`noteMember`).
+- What is said of the parts of a list, a map, a set or a record holds only where its type is written or every use of it
+  reads a part that is none of these (`says.vl:onlyReads`): anything else may put another value there, through any name
+  for it. Of the parts of any other the text says nothing (`says.vl:loosened`).
+- What a lambda gives is asked before the walk is in its body. `says.vl:aheadSays` then finds what a call there runs by
+  its name alone, and says nothing where the module has several functions of that name.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a callee,
   they are of a type parameter only where both are said to be. A literal, what an operator gives, a variable of the module
   and a value whose written type names no type parameter are of none.
@@ -114,7 +119,7 @@ its own, and a function value that does what another module than the one that na
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several statements, what a
   function without a written result gives whose body is more than one expression or calls another, an element that
-  `push` put in a list written out, a list or a record written out that is more than read, a `let` that gets a value of the
+  `push` put in a list without a written type, a part of any list, map or record without one that is more than read, a `let` that gets a value of the
   body's own too or that functions share, a variable of a pattern, a type that is `typeof x`, and a parameter
   without a type of a function that a name stands for. So is a call that gives such a value to another function that needs the
   method. This holds for a value that may be of a type argument that a method was lent for, and of a union with a name

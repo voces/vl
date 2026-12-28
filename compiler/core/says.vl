@@ -43,6 +43,8 @@ import {
   tsTextAt,
 } from "../ast"
 import { every, find, findIndex, mapIndexed, some } from "std:array"
+import { deliver } from "./deliver"
+import { isAssigned } from "./free_names"
 import { asideFor } from "./grants"
 import { memberAt } from "./bound_funcs"
 import { kindOf } from "./fits"
@@ -258,7 +260,7 @@ export function eitherSays(w: Walk, a: i32, b: i32): i32 {
     const one = if a == NULL { y } else { x }
     return if same(w.ts, one, unsaid(w)) { one } else { unionOf(w.ts, [one, NULL]) }
   }
-  return if hasMark(w, a) || hasMark(w, b) { unsaid(w) } else { ownMark(w) }
+  return if [a, b].some((t) => hasMark(w, t) || holdsOne(w, t)) { unsaid(w) } else { ownMark(w) }
 }
 
 // What the text says of part `name` of a value of which it says `of`.
@@ -278,16 +280,31 @@ export function elementSays(w: Walk, of: i32, key: boolean): i32 {
   return if key || n.kids.length < 2 { n.kids[0] } else { n.kids[1] }
 }
 
-// What the text says of all that the variable declared at `node` gets, which begins with a value of which it says `says`.
-export function everySays(w: Walk, node: i32, says: i32): i32 {
+// What the text says of all that variable `name`, declared at `node` without a type, gets, which begins with a value of
+// which it says `says`. `isTyped`: that value is read from a place whose type is written.
+export function everySays(
+  w: Walk,
+  node: i32,
+  name: string,
+  says: i32,
+  isTyped: boolean,
+): i32 {
+  if says < 0 { return says }
   const had = w.i.varies[factAt(w, node)]
-  return if had == null || says < 0 { says } else { eitherSays(w, says, had) }
+  const all = if had == null { says } else { eitherSays(w, says, had) }
+  return if isTyped && !isAssigned(w, w.i.decl, name) || isOnlyRead(w, w.i.decl, name, all) { all } else { loosened(w, all) }
 }
 
-// What the text says of what a loop over the value of `iter` gives the variable that it declares at `node`, or -1
+// What the text says of what a loop over the value of `iter` gives variable `name`, which it declares at `node`, or -1
 // where nothing asks.
-export function turnSays(w: Walk, node: i32, iter: i32, key: boolean): i32 {
-  return if isSaying(w) { everySays(w, node, elementSays(w, saidOf(w, iter), key)) } else { -1 }
+export function turnSays(
+  w: Walk,
+  node: i32,
+  name: string,
+  iter: i32,
+  key: boolean,
+): i32 {
+  return if isSaying(w) { everySays(w, node, name, elementSays(w, saidOf(w, iter), key), isTyped(w, iter)) } else { -1 }
 }
 
 // How many lambdas inside each other are read ahead: each is read once more for every one around it.
@@ -483,12 +500,20 @@ function builtSays(
     return listOf(w.ts, if same(w.ts, own, none) { ran } else { own }, false)
   }
   return match name {
-    "filter" | "values" => listOf(w.ts, e, false)
+    "filter" => listOf(w.ts, if arg < 0 || isChanging(w, bare(arg), 0, e) { none } else { e }, false)
+    "values" => listOf(w.ts, e, false)
     "keys" => listOf(w.ts, elementSays(w, s, true), false)
     "pop" | "get" => if same(w.ts, e, none) { e } else { unionOf(w.ts, [e, NULL]) }
     "slice" => s
     _ => none
   }
+}
+
+// Whether method `name` of a value of which the text says `of` can only be one that every list or map has by itself.
+function isBuiltIn(w: Walk, of: i32, name: string): boolean {
+  return ["list", "map", "set"].includes(kindOf(w.ts, of).form)
+    && bindingOf(w, name) == null
+    && meaningsOf(w, name).every((a) => a.means != "function")
 }
 
 // Has the elements of the list that node `of` gives stand for the argument `arg` of a call that runs it for each.
@@ -497,6 +522,17 @@ export function handElements(w: Walk, of: i32, arg: i32) {
   const e = elementSays(w, saidOf(w, of), false)
   if nodeAt(bare(arg)) is FuncDecl { w.takes[bare(arg)] = [e] }
   w.handed[arg] = e
+}
+
+// Whether a value of type `t`, which nothing says more of, may be one of type argument `u`: also where it came into a wider
+// type, as the other arm of an `if` has, or where a test left it a narrower one or `null`.
+export function isShared(w: Walk, t: i32, u: i32): boolean {
+  const all = membersOf(w.ts, u)
+  if t == u || t == NULL && all.includes(NULL) { return true }
+  const goes = (a: i32, b: i32) => deliver(w.ts, a, b, false).how != "refused"
+  return membersOf(w.ts, t).some(
+    (m) => m != NULL && all.some((k) => k != NULL && (goes(k, m) || goes(m, k))),
+  )
 }
 
 // Whether a `t` may be a value of type argument `u`, whole or as a test left it.
@@ -618,15 +654,16 @@ function argumentsSay(
       const place = kindOf(w.ts, s.params[k])
       const takes = kindOf(w.ts, at[k])
       const isFunc = place.form == "func" && takes.form == "func"
+      const gets = if isFunc { takes.kids.slice(0, takes.kids.length - 1) } else { [] }
+      for t, i in gets {
+        if isChanging(w, bare(nodes[k]), i, t) {
+          meet(w, place.kids[i], unsaid(w), h.types, met, [])
+        }
+      }
       meet(
         w,
         if isFunc { place.kids[place.kids.length - 1] } else { s.params[k] },
-        if isFunc { lambdaSays(
-          w,
-          bare(nodes[k]),
-          takes.kids.slice(0, takes.kids.length - 1),
-          around,
-        ) } else { unsaid(w) },
+        if isFunc { lambdaSays(w, bare(nodes[k]), gets, around) } else { unsaid(w) },
         h.types,
         met,
         [],
@@ -679,8 +716,14 @@ function meet(
   } else if a.form == b.form && ["list", "set", "map"].includes(a.form) {
     for x, k in a.kids { each(x, b.kids[k]) }
   } else if a.form == "func" && b.form == "func" {
-    // What it takes says where values go, and not where they come from.
-    each(a.kids[a.kids.length - 1], b.kids[b.kids.length - 1])
+    const last = a.kids.length - 1
+    // What it takes says where values go, and not where they come from, unless it may put one into what it takes.
+    for x, k in a.kids {
+      if k < last && k < b.kids.length - 1 && holdsOne(w, b.kids[k]) {
+        each(x, b.kids[k])
+      }
+    }
+    each(a.kids[last], b.kids[b.kids.length - 1])
   } else if a.form == "record" && b.form == "record" {
     for x, k in a.kids { each(x, fieldSays(w, says, a.names[k])) }
   } else {
@@ -733,7 +776,12 @@ function lambdaSays(
   for p, k in d.fnParams {
     const q = nodeAt(p)
     if !(q is Param) { return unsaid(w) }
-    names[q.parName] = if q.parType >= 0 && !only { textSays(w, annTsOf(q.parType)) } else if k < takes.length { takes[k] } else { unsaid(w) }
+    const isWritten = q.parType >= 0
+    const says = if isWritten && !only { textSays(w, annTsOf(q.parType)) } else if k < takes.length { takes[k] } else { unsaid(w) }
+    const stays = isWritten
+      || !hasCall(d.fnBody)
+      || isOnlyRead(w, d.fnBody, q.parName, says)
+    names[q.parName] = if isAssigned(w, node, q.parName) { unsaid(w) } else if stays { says } else { loosened(w, says) }
   }
   return saysIn(w, d.fnBody, { names, only, deep })
 }
@@ -767,10 +815,7 @@ function aheadSays(w: Walk, n: Call, node: i32, around: Around): i32 {
     const of = saysIn(w, f.memObj, around)
     const bound = boundSays(w, of, f.memProp)
     if bound != null { return bound }
-    const isBuilt = ["list", "map", "set"].includes(kindOf(w.ts, of).form)
-      && bindingOf(w, f.memProp) == null
-      && meaningsOf(w, f.memProp).length == 0
-    return if isBuilt { builtSays(
+    return if isBuiltIn(w, of, f.memProp) { builtSays(
       w,
       of,
       f.memProp,
@@ -848,42 +893,160 @@ export function notePlaced(w: Walk, at: i32, node: i32) {
   if n.form == "func" { w.takes[x] = n.kids.slice(0, n.kids.length - 1) }
 }
 
-// What the text says of the variable that `node` declares without a type, which begins with the value of `init`. One whose
-// new list or record may get other values than those written says nothing.
+// What the text says of the variable that `node` declares without a type, which begins with the value of `init`.
 export function beginSays(w: Walk, node: i32, name: string, init: i32): i32 {
-  if !isSaying(w) { return -1 }
-  const n = nodeAt(bare(init))
-  if (n is ArrayLit || n is ObjLit) && !isOnlyRead(w.i.decl, name) {
-    return unsaid(w)
-  }
-  return everySays(w, node, saidOf(w, init))
+  return if isSaying(w) { everySays(w, node, name, saidOf(w, init), isTyped(w, init)) } else { -1 }
 }
 
-// Whether every use of variable `name` in `node` reads a part of it.
-function isOnlyRead(node: i32, name: string): boolean {
+// What is said of the parts of a list, a map, a set or a record holds only where its type is written or every use of it
+// reads a part that is none of these. Anything else may put another value there, through any name for it.
+
+// Whether a value said to be a `t` is such a one, and has a part that may be of a type parameter with a bound.
+function holdsOne(w: Walk, t: i32): boolean {
+  return membersOf(w.ts, t).some((m) => {
+    const n = kindOf(w.ts, m)
+    return ["list", "map", "set", "record"].includes(n.form)
+      && n.kids.some((k) => mayBeOne(w, k, []))
+  })
+}
+
+// Whether a value said to be a `t`, or a part of it, may be of a type parameter with a bound. `seen` are the types met on
+// the way.
+function mayBeOne(w: Walk, t: i32, seen: i32[]): boolean {
+  if seen.includes(t) { return false }
+  seen.push(t)
+  return isUnclear(w, t)
+    || same(w.ts, t, ownMark(w))
+    || typeNames(w).list.some(
+    (p) => p.bounded && (p.arg < 0 || isShared(w, t, slotType(w.ts, p.arg))),
+  )
+    || kindOf(w.ts, t).kids.some((k) => mayBeOne(w, k, seen))
+}
+
+// `says` without what it says of such parts.
+function loosened(w: Walk, says: i32): i32 {
+  if !holdsOne(w, says) { return says }
+  const any = recordOf(w.ts, [{ name: "?", ty: unsaid(w), readonly_: false }])
+  return unionOf(
+    w.ts,
+    membersOf(w.ts, says).map((m) => if holdsOne(w, m) { any } else { m }),
+  )
+}
+
+// Whether expression `node` reads a place whose type is written, or a part of one.
+function isTyped(w: Walk, node: i32): boolean {
+  const n = nodeAt(bare(node))
+  if n is Member { return isTyped(w, n.memObj) }
+  if n is Index { return isTyped(w, n.idxArr) }
+  if n is AsExpr { return true }
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  const d = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
+  return if d is Param { d.parType >= 0 } else if d is LetDecl { d.letType >= 0 } else { false }
+}
+
+// The methods that a list or a map has by itself and that put nothing into it.
+const READS = [
+  "map",
+  "filter",
+  "slice",
+  "pop",
+  "get",
+  "has",
+  "keys",
+  "values",
+]
+
+// What the text says of `node` where it reads variable `name`, of which it says `says`, or a part of it, else -1.
+function partSays(w: Walk, node: i32, name: string, says: i32): i32 {
+  const n = nodeAt(bare(node))
+  if n is Ident { return if n.identName == name { says } else { -1 } }
+  const f = if n is Call { nodeAt(bare(n.callFn)) } else { null }
+  const at = if n is Member { n.memObj } else if n is OptMember { n.omObj } else if n is Index { n.idxArr } else if f is Member { f.memObj } else { -1 }
+  const s = if at < 0 { -1 } else { partSays(w, at, name, says) }
+  if s < 0 { return -1 }
+  const of = besideNull(w, s)
+  if n is Index { return elementSays(w, of, false) }
+  if f is Member {
+    if !READS.includes(f.memProp) || !isBuiltIn(w, of, f.memProp) { return -1 }
+    if ["get", "pop"].includes(f.memProp) { return elementSays(w, of, false) }
+    // A new list has the same elements.
+    return if isFlat(w, of) { ownMark(w) } else { -1 }
+  }
+  const part = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
+  const k = kindOf(w.ts, of)
+  if k.form == "record" && k.names.includes(part) {
+    return fieldSays(w, of, part)
+  }
+  return if part == "length" { ownMark(w) } else { -1 }
+}
+
+// Whether nothing that a list or a map of which the text says `of` holds is one of those itself.
+function isFlat(w: Walk, of: i32): boolean {
+  return [true, false].every((key) => !holdsOne(w, elementSays(w, of, key)))
+}
+
+// What stands beside the parts that `partSays` follows to `node`: indexes and arguments.
+function besideParts(node: i32): i32[] {
+  const n = nodeAt(bare(node))
+  if n is Member { return besideParts(n.memObj) }
+  if n is OptMember { return besideParts(n.omObj) }
+  if n is Index { return [n.idxIndex, ...besideParts(n.idxArr)] }
+  if n is Call { return [...n.callArgs, ...besideParts(n.callFn)] }
+  return []
+}
+
+// Whether every use under `node` of variable `name`, of which the text says `says`, leaves what it says of its parts.
+function isOnlyRead(w: Walk, node: i32, name: string, says: i32): boolean {
+  return !holdsOne(w, says) || onlyReads(w, node, name, says)
+}
+
+function onlyReads(w: Walk, node: i32, name: string, says: i32): boolean {
+  if node < 0 { return true }
+  const n = nodeAt(node)
+  const part = (x: i32) => partSays(w, x, name, says)
+  const all = (nodes: i32[]) => nodes.every((x) => onlyReads(w, x, name, says))
+  const s = part(node)
+  if s >= 0 { return !holdsOne(w, s) && all(besideParts(node)) }
+  if n is BinExpr && ["=", "==", "!="].includes(n.binOp) {
+    const to = part(n.binLeft)
+    const isWrite = n.binOp == "="
+    // `alsoSays` knows what the variable itself gets.
+    if isWrite
+      && to >= 0
+      && !(nodeAt(bare(n.binLeft)) is Ident)
+      && mayBeOne(w, to, []) {
+      return false
+    }
+    return all(if to >= 0 { besideParts(n.binLeft) } else { [n.binLeft] })
+      && all(
+      if !isWrite && part(n.binRight) >= 0 { besideParts(n.binRight) } else { [n.binRight] },
+    )
+  }
+  if n is ForIn && part(n.fiIter) >= 0 {
+    return isFlat(w, besideNull(w, part(n.fiIter)))
+      && all([...besideParts(n.fiIter), n.fiBody])
+  }
+  return all(nodeChildren(node))
+}
+
+// Whether lambda `node` may put a value into its argument `k`, of which the text says `says`, that is of something else
+// than that says.
+function isChanging(w: Walk, node: i32, k: i32, says: i32): boolean {
+  if !holdsOne(w, says) { return false }
+  const d = nodeAt(node)
+  if !(d is FuncDecl) { return true }
+  const q = if k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+  if !(q is Param) { return false }
+  return if q.parType < 0 { !onlyReads(w, node, q.parName, says) } else { !same(w.ts, textSays(w, annTsOf(q.parType)), says) }
+}
+
+// Whether something under `node` calls or assigns.
+function hasCall(node: i32): boolean {
   if node < 0 { return false }
   const n = nodeAt(node)
-  const isIt = (x: i32) => {
-    const of = nodeAt(bare(x))
-    return of is Ident && of.identName == name
-  }
-  if n is Ident { return n.identName != name }
-  if n is Member && isIt(n.memObj) { return true }
-  if n is Index && isIt(n.idxArr) { return isOnlyRead(n.idxIndex, name) }
-  if n is ForIn && isIt(n.fiIter) { return isOnlyRead(n.fiBody, name) }
-  if n is Call {
-    const f = nodeAt(bare(n.callFn))
-    if f is Member && isIt(f.memObj) { return false }
-  }
-  if n is BinExpr && n.binOp == "=" && partOf(n.binLeft, isIt) { return false }
-  return nodeChildren(node).every((c) => c < 0 || isOnlyRead(c, name))
-}
-
-// Whether `node` is a part, at any depth, of what `isIt` holds for.
-function partOf(node: i32, isIt: (node: i32) => boolean): boolean {
-  if isIt(node) { return true }
-  const n = nodeAt(bare(node))
-  return if n is Member { partOf(n.memObj, isIt) } else if n is Index { partOf(n.idxArr, isIt) } else { false }
+  return n is Call
+    || n is BinExpr && n.binOp == "="
+    || nodeChildren(node).some(hasCall)
 }
 
 // Notes that variable `b`, declared without a type, gets a value of which the text says `says`. Where that is
