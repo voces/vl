@@ -255,6 +255,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
+  says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)` isn't.
+  Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
