@@ -1196,3 +1196,408 @@ it(
     )
   },
 )
+
+it("makes a value written out at the other side's type in every part", () => {
+  expect(
+    prints(
+      "equal_written",
+      [
+        "type I = { k: \"i\", b: u8[], n: i64 } | { k: \"f\", n: f32 }",
+        "type L = { all: I[], c: i64 }",
+        "const l: L = { all: [{ k: \"f\", n: 0.1 }, { k: \"i\", b: [200], n: 3 }], c: 1 }",
+        "print(l == { all: [{ k: \"f\", n: 0.1 }, { k: \"i\", b: [200], n: 3 }], c: 1 })",
+        "print({ c: 1, all: [{ k: \"f\", n: 0.1 }, { b: [201], k: \"i\", n: 3 }] } == l)",
+        "const one: f32 = 0.1",
+        "print(l == { all: [{ k: \"f\", n: one }, { k: \"i\", b: [200], n: 3 }], c: 1 })",
+        "const at: L | null = l",
+        "print(at != { all: [], c: 1 })",
+        "type P = { k: \"p\", a: f64 } | { k: \"q\", a: f32 }",
+        "const ps: P[] = [{ k: \"p\", a: 0.1 }, { k: \"q\", a: 0.1 }]",
+        "const d: f64 = 0.1",
+        "print(ps == [{ k: \"p\", a: d }, { k: \"q\", a: 0.1 }])",
+      ],
+    ),
+  ).toEqual(
+    "true false true true true",
+  )
+})
+
+it(
+  "compares an integer that isn't written out by its value beside a small one",
+  () => {
+    expect(
+      prints(
+        "equal_written_wide",
+        [
+          "function id(n: i32): i32 { return n }",
+          "type T = { a: i64, b: u8[] }",
+          "const v: T = { a: 2, b: [44, 1] }",
+          "print(v == { a: 2, b: [id(44), 1] })",
+          "print(v == { a: 2, b: [id(300), 1] })",
+          "const vs: (T | null)[] = [v, null]",
+          "print(vs == [{ a: 2, b: [id(300), 1] }, null])",
+          "print(vs == [{ a: 2, b: [id(44), 1] }, null])",
+        ],
+      ),
+    ).toEqual(
+      "true false false true",
+    )
+  },
+)
+
+it("compares a written out part with a nominal type's", () => {
+  expect(
+    prints(
+      "equal_written_new",
+      [
+        "type N = new i64",
+        "const x: N = 1",
+        "function f(): N { return 1 }",
+        "type T = { a: N[], b: f32 }",
+        "const v: T | null = { a: [1, 2, 1], b: 0.1 }",
+        "print({ a: [x, 2, f()], b: 0.1 } == v)",
+        "print(v == { a: [x, 2, 3], b: 0.1 })",
+      ],
+    ),
+  ).toEqual(
+    "true false",
+  )
+})
+
+it(
+  "compares a list of more than 32 kinds of records, and one that `map` makes",
+  () => {
+    const kinds: i32[] = []
+    for k in 0 until 40 { kinds.push(k) }
+    const type_ = (k: i32) => "{ k: \"k\{k}\", a: \{if k % 2 == 0 { "i64" } else { "f64" }} }"
+    const one = (k: i32) => "{ k: \"k\{k}\", a: 1 }"
+    expect(
+      prints(
+        "equal_written_many",
+        [
+          "type K = " + kinds.map(type_).join(" | "),
+          "const ks: K[] = [" + kinds.map(one).join(", ") + "]",
+          "print(ks == [" + kinds.map(one).join(", ") + "])",
+          "type T = { a: i64 | null }",
+          "const v: T[] = [{ a: 1 }, { a: 1 }]",
+          "print(v == [1, 2].map((_i) => ({ a: 1 })))",
+          "const e: i32[] | string[] = [1]",
+          "print(e == [])",
+          "const d: { n: i64 | null } | { n: string | null } = { n: null }",
+          "print(d == { n: null })",
+          "type M = { m: Map<string, u8[]> }",
+          "const m: Map<string, u8[]> = Map()",
+          "m[\"a\"] = [1]",
+          "const n = Map()",
+          "n[\"a\"] = [1]",
+          "const w: M = { m: m }",
+          "print(w == { m: n })",
+        ],
+      ),
+    ).toEqual(
+      "true true false true true",
+    )
+  },
+)
+
+it("refuses a value written out whose part can never be the other's", () => {
+  const t = "type T = { a: i64, b: u8[] }\nconst v: T = { a: 2, b: [1] }\nfunction id(n: i32): i32 { return n }\n"
+  expect(wrong("\{t}print(v == { a: 2, b: [300] })").includes("300")).toEqual(
+    true,
+  )
+  expect(
+    wrong("\{t}print(v == { a: id(2), b: [1] })").includes(
+      "compares i64 with i32",
+    ),
+  ).toEqual(
+    true,
+  )
+  expect(
+    wrong("\{t}print(v == { a: 0.5, b: [1] })").includes("compares i64 with f64"),
+  ).toEqual(
+    true,
+  )
+  // Which member it is, only the text in `k` says.
+  expect(
+    wrong(
+      "type V = { k: \"a\", x: i64 } | { k: \"b\", x: f64 }\nconst v: V = { k: \"b\", x: 1 }\nconst s = \"b\"\nprint(v == { k: s, x: 1 })",
+    ).includes(
+      "not built yet",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it(
+  "refuses a record that only a nominal type in a field keeps apart, also beside null",
+  () => {
+    const n = "type N = new i64\ntype S = { b: i32[], c: N }\nconst t = { b: [1], c: 0 }\n"
+    const f = "function f(k: i32): S | null { return if k > 0 { { b: [1], c: 0 } } else { null } }\n"
+    expect(
+      wrong("\{n}const s: S = { b: [1], c: 0 }\nprint(s == t)").includes(
+        "cannot compare S with",
+      ),
+    ).toEqual(
+      true,
+    )
+    expect(
+      wrong("\{n}\{f}print(f(1) == t)").includes("cannot compare S | null with"),
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "compares what is written out with a choice of which one arm has a type",
+  () => {
+    const types = [
+      "type T = { a: i64, b: u8[] }",
+      "function g(k: i32): T | null { return if k > 0 { { a: 2, b: [1] } } else { null } }",
+      "const m: Map<string, i64[]> = Map()",
+      "m[\"x\"] = [1]",
+      "const t: { a: i64 } = { a: 2 }",
+      "function f(k: i32) {",
+      "  print(\"\\{[1] == (m[\"x\"] ?? [2])} \\{(m[\"x\"] ?? [2]) == [1]} \\{[2] == (m[\"y\"] ?? [])}\")",
+      "  print(\"\\{{ a: 2 } == (if k > 0 { t } else { { a: 3 } })} \\{(if k > 0 { t } else { { a: 3 } }) != { a: 2 }}\")",
+      "  print(\"\\{{ a: 2, b: [1] } == (g(k) ?? { a: 3, b: [] })} \\{(g(k) ?? { a: 3, b: [] }) == { a: 2, b: [1] }}\")",
+      "}",
+      "f(1)",
+    ]
+    expect(prints("equal-choice-with-a-typed-arm", types)).toEqual(
+      "true true false true false true true",
+    )
+  },
+)
+
+it(
+  "compares two records of a union by their fields, where null is of either type",
+  () => {
+    const program = [
+      "type A = { x: i32 | null, s: string }",
+      "type B = { x: i64 | null, s: string }",
+      "function u(k: i32): A | B {",
+      "  if k == 0 { const a: A = { x: null, s: \"a\" }; return a }",
+      "  if k == 1 { const a: A = { x: 5, s: \"a\" }; return a }",
+      "  if k == 2 { const b: B = { x: 5, s: \"a\" }; return b }",
+      "  const b: B = { x: null, s: \"a\" }",
+      "  return b",
+      "}",
+      "print(\"\\{u(0) == u(3)} \\{u(1) == u(2)} \\{u(0) == u(2)} \\{u(1) == u(1)}\")",
+    ]
+    expect(prints("equal-records-of-a-union", program)).toEqual(
+      "true false false true",
+    )
+  },
+)
+
+it(
+  "refuses a value written out that two members of a choice take with other numbers",
+  () => {
+    const t = "type T = { a: i64, b: u8[] }\nfunction g(k: i32): T | null { return if k > 0 { { a: 2, b: [1] } } else { null } }\n"
+    for e in [
+      "(g(1) ?? { a: 3, b: [1] }) == { a: 2, b: [1] }",
+      "{ a: 2, b: [1] } == (g(1) ?? { a: 3, b: [1] })",
+    ] {
+      expect(wrong("\{t}print(\{e})").includes("not built yet")).toEqual(true)
+    }
+    // The list that is written out there takes any `i32`.
+    const program = [
+      "function find(k: string): u8[] | null { return if k == \"a\" { [1, 2] } else { null } }",
+      "const buf = find(\"z\") ?? [0, 0]",
+      "buf[1] = buf[1] + 500",
+      "print(buf[1])",
+    ]
+    expect(prints("choice-of-bytes-and-numbers", program)).toEqual("500")
+  },
+)
+
+it(
+  "lets a list of tagged records that is written out meet one with a type",
+  () => {
+    const program = [
+      "type E = { k: \"p\", a: i32 } | { k: \"q\", a: f64 }",
+      "function f(k: i32): E[] | null { return if k > 0 { [{ k: \"q\", a: 1.5 }] } else { null } }",
+      "print((f(0) ?? [{ k: \"p\", a: 3 }, { k: \"q\", a: 0.5 }]).length)",
+      "const a: E[] = [{ k: \"q\", a: 0.5 }]",
+      "print([a, [{ k: \"p\", a: 3 }, { k: \"q\", a: 0.5 }]].length)",
+      "print(a == [{ k: \"q\", a: 0.5 }])",
+    ]
+    expect(prints("choice-of-tagged-lists", program)).toEqual("2 2 true")
+  },
+)
+
+it(
+  "lets records written out that differ in a text, one with an empty list, go to one type",
+  () => {
+    const program = [
+      "type Cmd = { op: \"add\" | \"del\", args: string[] }",
+      "type Flag = { on: boolean, at: i32[] }",
+      "function run(cs: Cmd[]): i32 { return cs.length }",
+      "const cmds = [{ op: \"add\", args: [\"a\", \"b\"] }, { op: \"del\", args: [] }]",
+      "function make() { return [{ on: true, at: [] }, { on: false, at: [1] }] }",
+      "const flags: Flag[] = make()",
+      "print(\"\\{run(cmds)} \\{flags.length}\")",
+      "type A = { k: \"a\", x: i64 }",
+      "type B = { k: \"b\", x: f64 }",
+      "const v: A | B = { k: \"a\", x: 1 }",
+      "print(v == { k: \"a\", x: 1 })",
+    ]
+    expect(prints("records-with-another-text", program)).toEqual("2 2 true")
+  },
+)
+
+// Nodes with three kinds of links, and what a test of them needs.
+const LINKED = [
+  "type N = { v: i32, a: N | null, kids: N[], by: Map<string, N>, x: f64 }",
+  "function node(v: i32): N { return { v, a: null, kids: [], by: Map(), x: 0.5 } }",
+  "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+  "function ring(n: i32, end: i32): N {",
+  "  const last = node(end)",
+  "  let x = last",
+  "  for i in 1 until n {",
+  "    const y = node(0)",
+  "    y.a = x",
+  "    y.kids.push(x)",
+  "    y.by[\"k\"] = x",
+  "    x = y",
+  "  }",
+  "  last.a = x",
+  "  last.kids.push(x)",
+  "  last.by[\"k\"] = x",
+  "  return x",
+  "}",
+]
+
+it("tells whether values that contain themselves hold the same", () => {
+  expect(
+    prints(
+      "deep_rings",
+      LINKED.concat(
+        [
+          "for n in [1, 2, 3, 50, 1000] {",
+          "  print(\"\\{same(ring(n, 1), ring(n, 1))} \\{same(ring(n, 1), ring(n, 2))}\")",
+          "}",
+          // Rings of other lengths with the same content, and one that differs at the end alone.
+          "print(same(ring(1, 0), ring(3, 0)))",
+          "print(same(ring(700, 0), ring(701, 0)))",
+          "print(same(ring(700, 0), ring(701, 1)))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true false true false true false true false true false true true false",
+  )
+})
+
+it("tells a value that contains itself from one written out", () => {
+  const ends = [
+    "const r = ring(1, 0)",
+    "const flat: N = { v: 0, a: null, kids: [], by: Map(), x: 0.5 }",
+    "function equal<T>(a: T, b: T): boolean { return a == b }",
+    "print(r == { v: 0, a: null, kids: [], by: Map(), x: 0.5 })",
+    "print(equal(r, { v: 0, a: null, kids: [], by: Map(), x: 0.5 }))",
+    "print(equal(flat, r))",
+    "print(same(r, { v: 0, a: null, kids: [], by: Map(), x: 0.5 }))",
+    "print(same(flat, r))",
+  ]
+  expect(prints("deep_written_out", LINKED.concat(ends))).toEqual(
+    "false false false false false",
+  )
+})
+
+it("gives the answer of `==` for values that end", () => {
+  expect(
+    prints(
+      "deep_ends",
+      LINKED.concat(
+        [
+          "print(same([1, 2], [1, 2]))",
+          "print(same(\"a\", \"b\"))",
+          // A NaN is unequal to itself, in a value that contains itself too.
+          "const r = ring(500, 0)",
+          "print(same(r, r))",
+          "r.x = 0.0 / 0.0",
+          "print(same(r, r))",
+          "type L = i32 | string | L[]",
+          "const p: L[] = [1, \"a\", [2]]",
+          "const q: L[] = [1, \"a\", [2]]",
+          "print(same(p, q))",
+          "p.push(p)",
+          "print(same(p, q))",
+          "q.push(q)",
+          "print(same(p, q))",
+          // Shared parts are compared once.
+          "type S = { l: S | null, r: S | null }",
+          "function shared(n: i32): S {",
+          "  let s: S = { l: null, r: null }",
+          "  for i in 0 until n { s = { l: s, r: s } }",
+          "  return s",
+          "}",
+          "print(same(shared(2000), shared(2000)))",
+          "print(same(shared(2000), shared(2001)))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true false true false true false true true false",
+  )
+})
+
+it(
+  "keeps what it met for one whole compare, also from a list around it",
+  () => {
+    // Each wide value would take minutes if a part of it began a new search.
+    expect(
+      prints(
+        "deep_wide",
+        [
+          "type T = { v: i32, kids: L[] }",
+          "type L = { v: i32, up: T }",
+          "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+          "function wide(n: i32, end: i32): T {",
+          "  const t: T = { v: 0, kids: [] }",
+          "  for i in 0 until n { t.kids.push({ v: i, up: t }) }",
+          "  t.kids[n - 1].v = end",
+          "  return t",
+          "}",
+          "print(same(wide(20000, 1), wide(20000, 1)))",
+          "print(same([wide(20000, 1)], [wide(20000, 2)]))",
+          "type N = { m: readonly Map<string, string | null>, next: N | null }",
+          "const m: Map<string, string> = Map()",
+          "m[\"a\"] = \"x\"",
+          "const a: N = { m, next: null }",
+          "a.next = a",
+          "print(same(a, { m, next: a }))",
+        ],
+      ),
+    ).toEqual(
+      "true false true",
+    )
+  },
+)
+
+it(
+  "tells apart members of a union that contain themselves and hold other numbers, and takes a value written out",
+  () => {
+    const program = [
+      "type A = A[] | i32[]",
+      "type B = B[] | i64[]",
+      "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+      "const x: A[] = [[1]]",
+      "x.push(x)",
+      "const y: B[] = [[1]]",
+      "y.push(y)",
+      "function f(k: i32): A | B { return if k > 0 { x } else { y } }",
+      "print(\"\\{same(f(1), f(1))} \\{same(f(1), f(0))}\")",
+      "type T = { a: i64, b: u8[] }",
+      "const v: T = { a: 2, b: [1] }",
+      "print(__deep_equal__(v, { a: 2, b: [1] }))",
+      "print(__deep_equal__({ a: 2, b: [2] }, v))",
+    ]
+    expect(prints("deep_union_and_written", program)).toEqual(
+      "true false true false",
+    )
+  },
+)
