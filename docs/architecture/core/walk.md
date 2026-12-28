@@ -112,10 +112,11 @@ types stand wherever the place takes them, and others only where the place takes
 The name of a number is no new value, and the name of a text is. The place decides nothing where it asks for two types
 for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{ a: A[], b: (A | B)[] }`, or has a union inside
 where the result has none. `isBounded` asks of each type found what the bound names
-([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for is found where `deliver` gives every value of the
-field to the asked type as it is (`generics.vl:fieldIn`). A record written out in the call is built as the bound says
-where each argument can be (`asBounds`). `growth.vl` refuses types that grow without end
-([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each time at types that hold
+([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for may be written, so it is one that a parameter of
+that type takes. A `readonly` one is found where `deliver` gives every value of the field to the asked type as it is
+(`generics.vl:fieldIn`). A record written out in the call is built as the bound says where each argument can be
+(`asBounds`), an empty list in it too. A record with a part that no use has told yet is asked at once. `growth.vl`
+refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each time at types that hold
 those of the time before. `grows` finds it by the chain of first callers, which ends the walk, and `refuseGrowing` among
 all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
 asks for the same instance from everywhere and doesn't grow.
@@ -148,7 +149,7 @@ so no walk rests on a build's settings.
 mistakes, and what it calls is checked without a place in the file (`code.vl:neverRuns`). A variable
 of a module that the program sets and never reads, and that the host doesn't see, has no global
 (`unit.vl:isIdle`): its value is still computed and then dropped. `unread.vl:dropUnread` drops what a
-function computes and never reads, and takes out a value made of constants alone. Whether a variable has a
+function computes and never reads, and takes out a copy of a variable, or a value made of variables and constants. Whether a variable has a
 global is part of what kept code asks for (`needsOf`), since a new read elsewhere brings it back.
 
 **The file.** `unit.vl` numbers the host's functions first, then the program's, and writes one start

@@ -1,7 +1,7 @@
 // The walk of a program: each module's declarations and top level, and each function that a call
 // asked for.
 
-import { ThroughWrites } from "./through_writes"
+import { Foreknown } from "./through_writes"
 import { fillInside } from "./opens"
 import { fieldOf } from "./joins"
 import { membersOf } from "./shapes"
@@ -23,7 +23,15 @@ import { reservedSpellingRefusal } from "../check_intrinsics"
 import { agreed } from "./findings"
 import { noteHeld } from "./texts"
 import { sameMembers } from "./same_members"
-import { AskedFit, AskedPart, Fault, Said, Spot, faultAt } from "./asked"
+import {
+  AskedFit,
+  AskedGrant,
+  AskedPart,
+  Fault,
+  Said,
+  Spot,
+  faultAt,
+} from "./asked"
 import { newKeptCode } from "./kept"
 import {
   FuncDecl,
@@ -94,14 +102,17 @@ import { refuseOpen } from "./open_values"
 import { letGo, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { fillShown, openSlots, refusedBelow, takeWritten } from "./export_slots"
-import { faceOf, remadeOf, reuse, reuseModule } from "./reuse"
+import { mend } from "./mend"
+import { faceOf, remadeOf, reuse, reuseModule, savedWalks } from "./reuse"
 import { pack } from "./saved_code"
 import { isGuest } from "./saved"
 import { checkShared } from "./overloads"
 import { answerOf, cellBinding, constantCell, takes } from "./tops"
+import { walkStored } from "./uncalled"
 import { listOf } from "./types"
 import { fieldTree, typeOfDecl } from "./annotations"
 import { literalInto, narrowedTo, restored } from "./unions"
+import { writtenPast } from "./grants"
 import { Run, funcAt, lambdaAt, newWalk } from "./values"
 import {
   declNameTokOf,
@@ -123,6 +134,8 @@ export type Walked = {
   hosts: Host[],
   asked: Instance[],
   alone: Instance[],
+  // What the next build may take, where it can't be told from these any more (`mend.vl`).
+  kept: Map<string, u8[]> | null,
   // The functions that reached code calls.
   called: Map<i32, boolean>,
 }
@@ -133,8 +146,7 @@ export function newRun(
   before: Saved | null,
   emit: boolean = true,
   entryIsStd: boolean = false,
-  through: ThroughWrites | null = null,
-  trusting: boolean = true,
+  given: Foreknown | null = null,
 ): Run {
   const all = noInstances()
   const run: Run = {
@@ -154,11 +166,10 @@ export function newRun(
     open: "",
     stale: false,
     told: Set(),
-    through,
+    given,
     found: null,
-    trusting,
-    ended: Map(),
     broke: false,
+    used: { endings: Map(), doubts: Set() },
     grew: false,
     reached: Map(),
     deep: Map(),
@@ -248,7 +259,12 @@ export function newRun(
 
 // Walks the modules of a program, each after those it imports. What gives a variable its type is in
 // its own module, so the types of a module's variables are settled before the next one.
-export function walkProgram(run: Run, sources: Source[]): Walked {
+// With `keep`, `Walked.kept` has the walks for the next build where some are walked again after it.
+export function walkProgram(
+  run: Run,
+  sources: Source[],
+  keep: boolean = false,
+): Walked {
   const all = sources.map((s) => declared(run, s))
   const modules: Module[] = []
   for m, k in all {
@@ -296,13 +312,32 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     walkAsked(run)
     starts[m.key] = start
   }
-  const alone: Instance[] = []
-  for m in modules {
-    if isStd(m) { continue }
-    for i in walkUnknown(run, m, [m.start ?? startOf(m)].concat(m.asked)) {
-      alone.push(i)
-    }
-  }
+  let kept: Map<string, u8[]> | null = null
+  const marks = modules.map((m) => m.faults.length)
+  const alone = mend(
+    run,
+    starts.values().concat(asked),
+    {
+      first: () => {
+        if !keep || kept != null { return }
+        // The next build begins as this one did.
+        run.over = true
+        kept = savedWalks(run)
+        run.over = false
+      },
+      rest: () => { walkAsked(run) },
+      alone: () => {
+        const out: Instance[] = []
+        for m, k in modules {
+          while m.faults.length > marks[k] { m.faults.pop() }
+          if isStd(m) { continue }
+          const own = [m.start ?? startOf(m)].concat(m.asked)
+          for i in walkUnknown(run, m, own) { out.push(i) }
+        }
+        return out
+      },
+    },
+  )
   refuseOpen(
     run,
     reachedFrom(
@@ -361,6 +396,7 @@ export function walkProgram(run: Run, sources: Source[]): Walked {
     asked,
     alone,
     called,
+    kept,
   }
 }
 
@@ -913,7 +949,12 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
           && !isCalled(node)
           && !inner.has(node)
           && !holdsAny(run.ts, q.on, sig.holes?.types ?? [])
-        if q.q == "not granted" || known { m.faults.push(f) }
+        const past = if q is AskedFit { writtenPast(newWalk(run, i), q.from, q.to) } else { null }
+        if q is AskedGrant || known {
+          m.faults.push(f)
+        } else if past != null {
+          m.faults.push({ asked: past, at: f.at, by: null })
+        }
       }
     }
     const d = nodeAt(node)
@@ -928,6 +969,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
     out.push(i)
     noteCalled(run, inner, [i])
   })
+  walkStored(run, m, own, isCalled, (ask) => askStill(run, ask), out)
   return out
 }
 

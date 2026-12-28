@@ -1,0 +1,185 @@
+// What the body of a function may do with a value of its own type parameter: read what the bound names, and
+// write it where the bound doesn't name it as `readonly` (T4.9, T9.2). A function with a bound is walked at its own type
+// parameters for this, whatever calls it (`module.vl:walkUnknown`).
+
+import { includes, mapIndexed, some } from "std:array"
+import {
+  FuncDecl,
+  TS_ISECT,
+  TS_METHOD,
+  TS_NAME,
+  TS_OBJ,
+  declBoundOf,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { ovOf } from "../ir"
+import { AskedGrant } from "./asked"
+import { fieldType, isReadonlyField } from "./annotations"
+import { NO, kindOf, stands } from "./fits"
+import { hasPart, structure } from "./shapes"
+import { withPart } from "./opens"
+import { Field, recordOf } from "./types"
+import { listedIn } from "./listed_bounds"
+import { Answer } from "./record"
+import { NEVER, Types, VOID, typeAt } from "./table"
+import { answerOf, asideIn, partAt } from "./tops"
+import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
+import { Value, Walk, fault, noValue, plain } from "./values"
+
+// A walk of no code that reads the types written in the declaration of `a`, also by the names of the type
+// parameters around it.
+export function asideFor(w: Walk, a: Answer): Walk {
+  const own = asideIn(w, a.home, a.within?.types ?? null)
+  own.head = { decl: a.node, args: a.within?.args ?? [] }
+  return own
+}
+
+// Part `name` of a value of type `t` where that is a type parameter of the instance being walked: what its bound
+// says it is, or no value after a fault. Null for any other type.
+export function grantOf(
+  w: Walk,
+  t: i32,
+  name: string,
+  node: i32,
+): Value | null {
+  const g = grantsOf(w, t)
+  if g == null { return null }
+  const parts = g.parts
+  for p in parts {
+    if p.name == name {
+      return if p.ty == NEVER || p.ty == VOID { noValue() } else { plain(p.ty, ovOf(-1)) }
+    }
+  }
+  fault(
+    w,
+    node,
+    {
+      q: "not granted",
+      name,
+      param: g.param,
+      grants: parts.map((p) => ({ name: p.name, method: p.method })),
+    },
+  )
+  return noValue()
+}
+
+// Whether `t` is a type parameter as `grantOf` takes one, whose bound names field `name` as `readonly`. A write
+// of it at `node` is then a fault.
+export function isUnwritable(
+  w: Walk,
+  t: i32,
+  name: string,
+  node: i32,
+): boolean {
+  const g = grantsOf(w, t)
+  if g == null || !g.parts.some((p) => p.name == name && p.readonly_) {
+    return false
+  }
+  fault(w, node, { q: "not written", name, param: g.param, grants: [] })
+  return true
+}
+
+// The fault of a value of type `from` in a place of type `to`, where only a `readonly` field that the bound of a type
+// parameter in `from` names keeps it from going there. Null for any other pair.
+export function writtenPast(w: Walk, from: i32, to: i32): AskedGrant | null {
+  for t in w.i.args {
+    if !hasPart(w.ts, from, [t]) { continue }
+    const g = grantsOf(w, t)
+    if g == null { continue }
+    const fields: Field[] = []
+    for p in g.parts {
+      if !p.method && !fields.some((f) => f.name == p.name) {
+        fields.push({ name: p.name, ty: p.ty, readonly_: p.readonly_ })
+      }
+    }
+    const bound = recordOf(w.ts, fields)
+    const names: string[] = []
+    const free = written(w.ts, bound, names)
+    const goes = (x: i32) => stands(w.ts, withPart(w.opens, from, t, x), to, "value") != NO
+    if names.length > 0 && !goes(bound) && goes(free) {
+      return { q: "not written", name: names[0], param: g.param, grants: [] }
+    }
+  }
+  return null
+}
+
+// Record type `t` with every field writable, also those of the records in its fields. Adds to `names` those that `t` marks.
+function written(ts: Types, t: i32, names: string[]): i32 {
+  const n = typeAt(ts, structure(ts, t))
+  if n.form != "record" || n.name != "" { return t }
+  return recordOf(
+    ts,
+    n.names.mapIndexed((name, i) => {
+      if n.marks[i] && !names.includes(name) { names.push(name) }
+      return { name, ty: written(ts, n.kids[i], names), readonly_: false }
+    }),
+  )
+}
+
+type Granted = { name: string, ty: i32, method: boolean, readonly_: boolean }
+
+// What the bound of `t` names, where `t` is a type parameter, `param`, of the instance being walked. Null for any
+// other type.
+function grantsOf(w: Walk, t: i32): { param: string, parts: Granted[] } | null {
+  // A function inside another is walked for its calls alone, at the types that they give.
+  const nth = if w.i.name.includes("/") { -1 } else { w.i.args.indexOf(t) }
+  const d = if nth < 0 { null } else { nodeAt(w.i.decl) }
+  if !(d is FuncDecl) { return null }
+  // The methods that a caller lends come first.
+  const k = nth - w.i.args.length + d.fnTyParams.length
+  if k < 0 { return null }
+  const a = answerOf(w, w.i.home, d.fnName)
+  const h = if a.sig == null { null } else { a.sig.holes }
+  const at = fnTpBoundOf(w.i.decl, k)
+  if h == null
+    || h.types[k] != t
+    || at < 0
+    || listedIn(asideFor(w, a), w.i.decl, k).length > 0 {
+    return null
+  }
+  const parts: Granted[] = []
+  addGranted(w, annTsOf(at), parts)
+  return { param: d.fnTyParams[k], parts }
+}
+
+// Adds what the bound spelled at `at` names, with what a read of the field or a call of the method gives.
+function addGranted(w: Walk, at: i32, out: Granted[]) {
+  if at < 0 { return }
+  const kind = tsKindAt(at)
+  if kind == TS_NAME {
+    const d = w.m.names.decls[tsTextAt(at)]
+    const b = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if b >= 0 {
+      addGranted(w, annTsOf(b), out)
+      return
+    }
+  }
+  if kind == TS_OBJ || kind == TS_ISECT {
+    for k in 0 until tsKidN(at) {
+      const kid = tsKidAt(at, k)
+      if kind == TS_ISECT {
+        addGranted(w, kid, out)
+        continue
+      }
+      const method = tsKindAt(kid) == TS_METHOD
+      const tree = tsKidAt(kid, if method { tsKidN(kid) - 1 } else { 0 })
+      out.push(
+        {
+          name: tsTextAt(kid),
+          ty: partAt(w, w.i.decl, fieldType(tree)),
+          method,
+          readonly_: isReadonlyField(tree),
+        },
+      )
+    }
+    return
+  }
+  const n = kindOf(w.ts, partAt(w, w.i.decl, at))
+  if n.form != "record" { return }
+  for name, i in n.names {
+    out.push({ name, ty: n.kids[i], method: false, readonly_: n.marks[i] })
+  }
+}

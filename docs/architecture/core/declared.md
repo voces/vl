@@ -18,7 +18,7 @@ language's. The left operand is evaluated once: `callOwn` hands its value to the
 An operator whose `self` is a type parameter is judged by the whole program: `idleOperators` refuses it
 where nothing calls it and its module uses the operator.
 
-**Getters** ([E11.5](../../spec/expressions.md#e11-5)). `compiler/core/getters.vl:getterOf` finds one under
+**Getters** ([E11.5](../../spec/expressions.md#e11-5)). `compiler/core/overloads.vl:getterOf` finds one under
 its name with a dot in front, which no function has. What a getter's body may do is judged once the
 program is walked, from the code of its instances (`compiler/core/contract.vl:judgeGetters`): what
 allocates, writes, reads what may change or calls the host is a breach, and so are more than 16

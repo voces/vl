@@ -36,7 +36,15 @@ import {
   rightSide,
   writtenPart,
 } from "./lists"
-import { erased, isBox, membersOf, same, shapeOf, unionOf } from "./shapes"
+import {
+  erased,
+  isBox,
+  membersOf,
+  same,
+  shapeOf,
+  structure,
+  unionOf,
+} from "./shapes"
 import {
   asOwn,
   asSeen,
@@ -49,8 +57,18 @@ import {
 } from "./unions"
 import { isRun } from "./consts"
 import { deliver } from "./deliver"
-import { NO, knownAs, ownOf, stands } from "./fits"
-import { I32, NEVER, NULL, STR, TypeNode, Types, UNKNOWN, VOID } from "./table"
+import { NO, isOtherNumber, knownAs, ownOf, stands } from "./fits"
+import {
+  I32,
+  NEVER,
+  NULL,
+  STR,
+  TypeNode,
+  Types,
+  UNKNOWN,
+  VOID,
+  typeAt,
+} from "./table"
 import { isPlace } from "./tops"
 import { tokOf } from "./record"
 import { recordOf, slotType } from "./types"
@@ -80,7 +98,7 @@ import {
   unbuilt,
 } from "./values"
 import { asKnown, nullValue } from "./nulls"
-import { testOf, writtenType } from "./tests"
+import { testOf, untold, writtenType } from "./tests"
 import { callHasTyArgs, nodeAt, tokCol, tokLine } from "./tree"
 
 // Whether a field of type `t` may be null, or never is anything else.
@@ -527,9 +545,11 @@ export function readField(
   node: i32,
 ): Value {
   const v = viewed(w, from, node)
-  if isBox(w.ts, v.ty) { return readInBox(w, v, name, node) }
   const one = storedApart(w.ts, v.ty, name)
+  if one == NEVER && isBox(w.ts, v.ty) { return readInBox(w, v, name, node) }
   if one != NEVER {
+    const why = untold(w.ts, v.ty, one)
+    if why != "" { return unbuilt(w, node, why) }
     const o = lasting(w, v.op)
     const seen = fieldOf(w.ts, v.ty, name)
     const both = split(w.ts, v.ty, one)
@@ -547,19 +567,27 @@ export function readField(
   return if p == null { noValue() } else { partAt(w, p, v.op, node) }
 }
 
-// The first of the records that a `t` may be, which are stored alike, where field `name` has types that a union tells
-// apart by a number that no field holds, as those of functions; or NEVER. Only a test of the record then says which it is.
+// The first of the records that a `t` may be, which are or may be stored alike, where field `name` has types that a union tells
+// apart by a number that no field holds, as those of functions, or where one of them is `readonly` and they have numbers of
+// two types to read; or NEVER. Only a test of the record then says which it is.
 function storedApart(ts: Types, t: i32, name: string): i32 {
   const ms = membersOf(ts, t)
   if ms.length < 2 { return NEVER }
   const own = ms.map((m) => fieldOf(ts, ownOf(ts, m), name))
   if own.some((f) => f < 0) { return NEVER }
   const all = unionOf(ts, own)
-  const isHeld = isBox(ts, all)
+  const isHeld = !isBox(ts, t)
+    && isBox(ts, all)
     && own.some((f) => erased(ts, f) != erased(ts, all))
+  const isRead = own.some((f) => own.some((g) => isOtherNumber(ts, f, g, [])))
+    && ms.some((m) => {
+    const n = typeAt(ts, structure(ts, slotType(ts, ownOf(ts, m))))
+    const at = n.names.indexOf(name)
+    return at >= 0 && n.marks[at]
+  })
   // A test asks for the type itself, whatever holds the value.
   const one = slotType(ts, ownOf(ts, ms[0]))
-  return if isHeld && split(ts, t, one).no != NEVER { one } else { NEVER }
+  return if (isHeld || isRead) && split(ts, t, one).no != NEVER { one } else { NEVER }
 }
 
 // What field `p` of record `o` holds.
@@ -615,7 +643,7 @@ function writeEach(
         return src
       }
       if known.marks[k] {
-        fault(w, n.binLeft, { q: "view", on: o.ty, name: "field assignment" })
+        fault(w, n.binLeft, { q: "read-only", on: o.ty, name })
         return src
       }
       const s = intoPart(w, x, m, known.kids[k], own.kids[i], name, n.binRight)
@@ -636,7 +664,7 @@ function writeEach(
 }
 
 // `x.f = e`, or `x.f op= e` where `n` joins what the field holds with `join`. `used` says that
-// something reads the value of the assignment.
+// something reads the value of the assignment, and `isBarred` refuses a write to an `x` of its type.
 export function writeField(
   w: Walk,
   n: BinExpr,
@@ -645,6 +673,7 @@ export function writeField(
   used: boolean,
   join: (l: Value, r: Value, at: BinExpr) => Value,
   put: (field: i32, value: i32) => void,
+  isBarred: (t: i32) => boolean,
 ): Value {
   const inner = nodeAt(n.binRight)
   const both = if n.binCompound != "" && inner is BinExpr { inner } else { null }
@@ -653,6 +682,10 @@ export function writeField(
   // What a test showed of the record is for reading it alone (N1.2).
   const shown = o.ty
   asDeclared(w, o)
+  if isBarred(o.ty) {
+    w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
+    return noValue()
+  }
   const p = if o.ty == VOID || isGone(o.ty) { null } else { partOf(w, o.ty, to.memProp, n.binLeft) }
   if p == null {
     w.run.expr(w, if both == null { n.binRight } else { both.binRight }, -1)
@@ -689,7 +722,7 @@ export function writeField(
   }
   const known = recordNode(w, o.ty)
   if known != null && known.marks[known.names.indexOf(to.memProp)] {
-    fault(w, n.binLeft, { q: "view", on: o.ty, name: "field assignment" })
+    fault(w, n.binLeft, { q: "read-only", on: o.ty, name: to.memProp })
     return noValue()
   }
   const own = recordNode(w, ownOf(w.ts, o.ty))

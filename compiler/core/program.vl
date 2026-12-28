@@ -22,7 +22,8 @@ import { aroundAll } from "./around"
 import { sentence, writtenFunc } from "./place_words"
 import { declName, showType } from "./shapes"
 import { ofFinding } from "./words"
-import { buildProgram, reached } from "./unit"
+import { reached } from "./place"
+import { buildProgram } from "./unit"
 import { HostNeed, glanceAt } from "./glance"
 import { codeOf } from "./findings"
 import { readUnits, savedUnits } from "./kept"
@@ -53,11 +54,13 @@ import { quotientsOnly } from "./quotients"
 import { miswritten, wrongExterns } from "./syntax"
 import { brokenTrusts, brokenWrites, judged } from "./writes"
 import {
-  ThroughWrites,
-  bothWrites,
-  covers,
-  stillEnds,
+  Foreknown,
+  givenNext,
+  isNothing,
+  nothingGiven,
   throughWrites,
+  tookTooMuch,
+  usedMore,
 } from "./through_writes"
 import {
   Asked,
@@ -499,48 +502,33 @@ export function compileCore(
   entryIsStd: boolean = false,
 ): Answer {
   if readers != null { readWith(readers) }
-  const walk = (
-  from: Saved | null,
-  through: ThroughWrites | null,
-  trusting: boolean,
-): Answer => compiled(
-    sources,
-    from,
-    keep && through == null,
-    emit,
-    optimized,
-    asks,
-    outside,
-    entryIsStd,
-    through,
-    trusting,
-  )
-  const r = walkedOnce(before, (from) => walk(from, null, true))
-  if r.wrong.length == 0 || !r.run.broke && !restsOnThrough(r.run) { return r }
+  const walk = (from: Saved | null, given: Foreknown | null): Answer => compiled(sources, from, keep, emit, optimized, asks, outside, entryIsStd, given)
+  let x = walkedOnce(before, (from) => walk(from, nothingGiven()))
   // The next build begins with a walk like the first, so what that saved is what it may take.
-  let known = writesFound(r)
-  let trusting = true
+  const first = x.saved
+  let given = nothingGiven()
   for k in 0 until MOST_WALKS {
-    const x = walk(null, known, trusting)
-    const found = writesFound(x)
-    if x.run.broke && trusting {
-      trusting = false
-    } else if covers(known, found)
-      && (x.wrong.length == 0
-        || k > 0
-        || stillEnds(known, found, x.run.ended.values())) {
-      return withSaved(x, r.saved)
+    const found = x.run.found
+    if found == null || !x.run.broke {
+      return if k == 0 { x } else { withWalks(x, first) }
     }
-    // The first walk made functions for types that a tested part doesn't have, so what those write isn't kept.
-    known = if k == 0 { found } else { bothWrites(known, found) }
+    // A walk may make functions for types that a tested part doesn't have, so the next is given what this one found alone.
+    // Two that go back and forth end once all that any found is kept.
+    given = givenNext(given, found)
+    given.firm = k >= FREE_WALKS
+    x = walk(null, given)
   }
-  return r
+  return withWalks(walk(null, null), first)
 }
 
-// How many walks may each find that calls through a function type write more than the one before did.
-const MOST_WALKS = 6
+// How many walks may each rest on what the program then breaks, before one that rests on nothing.
+const MOST_WALKS = 14
 
-function withSaved(a: Answer, saved: Saved): Answer {
+// After how many of them a walk is given what any found, and that is asked no more.
+const FREE_WALKS = 9
+
+// `a`, with the walks of `first` and the code of its own for the next build.
+function withWalks(a: Answer, first: Saved): Answer {
   return {
     wrong: a.wrong,
     findings: a.findings,
@@ -548,29 +536,30 @@ function withSaved(a: Answer, saved: Saved): Answer {
     bytes: a.bytes,
     needs: a.needs,
     entries: a.entries,
-    saved,
+    saved: { modules: first.modules, units: a.saved.units, texts: a.saved.texts },
     side: a.side,
     run: a.run,
     walked: a.walked,
   }
 }
 
-// Whether a walk lost sight of what a test showed at a call through a function type: the next may find that none of the
-// functions there writes it.
-function restsOnThrough(run: Run): boolean {
-  return run.all.list.some((i) => i.rested)
-    || run.modules.values().some((m) => m.start != null && m.start.rested)
-}
-
-// What the walks of `a` found that calls through each function type may write.
-function writesFound(a: Answer): ThroughWrites {
-  if a.run.found != null { return a.run.found }
-  const shown: Instance[] = []
-  for x in a.walked.exports {
-    if x.code != null { shown.push(x.code) }
+// Notes in `run` whether its functions, those of `seen` and `alone`, which no code calls, rested on what is not so of the
+// program, and what is. Its answer is the faults of the broken trusts.
+function restedOn(run: Run, seen: Instance[], alone: Instance[]): Fault[] {
+  const doubted: Set<string> = Set()
+  const all = if alone.length == 0 { seen } else { reached(run, seen.concat(alone)) }
+  const out = brokenTrusts(run, seen, all, doubted)
+  const given = run.given
+  if given == null { return out }
+  const found: Foreknown = {
+    through: throughWrites(run.ts, seen),
+    doubted,
+    firm: given.firm,
   }
-  const all = reached(a.run, a.walked.starts.concat(shown))
-  return throughWrites(a.run.ts, judged(a.run, a.walked.starts, shown, all))
+  run.broke = usedMore(run.ts, run.used, found)
+    || all.some((i) => tookTooMuch(run.ts, i, found))
+  run.found = found
+  return out
 }
 
 // What a build finds, from what the one before left unless that lacks something.
@@ -596,13 +585,13 @@ function compiled(
   asks: boolean,
   outside: boolean,
   entryIsStd: boolean,
-  through: ThroughWrites | null,
-  trusting: boolean,
+  given: Foreknown | null,
 ): Answer {
   const ts = newTypes()
-  const run = newRun(ts, before, emit, entryIsStd, through, trusting)
+  const run = newRun(ts, before, emit, entryIsStd, given)
   if run.before != null { run.before.whole = asks }
-  const done = walkProgram(run, sources)
+  const isFirst = given != null && isNothing(given)
+  const done = walkProgram(run, sources, keep && isFirst)
   run.over = true
   if tookWrongly(run) {
     if run.lost.length == 0 {
@@ -615,15 +604,14 @@ function compiled(
         asks,
         outside,
         entryIsStd,
-        through,
-        trusting,
+        given,
       )
     }
     return noFile([], [], [], nothingSaved(), run, done)
   }
   const saved = nothingSaved()
   if keep {
-    saved.modules = savedWalks(run)
+    if isFirst { saved.modules = done.kept ?? savedWalks(run) }
     if before != null { saved.units = before.units }
   }
   run.before = null
@@ -650,6 +638,14 @@ function compiled(
   const own = if asks || outside { done.faults.filter((f) => !isForHost(f) || !asks && f.asked.q == "export apart") } else { done.faults }
   // What a refused statement would have declared is unknown too.
   const faults = if text.length == 0 && dgLostNames().length == 0 { own } else { besides(ts, text, own) }
+  const shown: Instance[] = []
+  for x in done.exports {
+    if x.code != null { shown.push(x.code) }
+  }
+  const all = reached(run, done.starts.concat(shown))
+  const seen = judged(run, done.starts, shown, all)
+  const trusts = restedOn(run, seen, done.alone)
+  if run.broke { return noFile([], findings, sites, saved, run, done) }
   if text.length + own.length > 0 {
     return noFile(
       text.concat(said(run, sources, faults)),
@@ -660,17 +656,8 @@ function compiled(
       done,
     )
   }
-  const shown: Instance[] = []
-  for x in done.exports {
-    if x.code != null { shown.push(x.code) }
-  }
-  const all = reached(run, done.starts.concat(shown))
   const g = if emit { glanceAt(ts, all, optimized) } else { null }
   const layouts = if g == null { null } else { layoutsOf(ts, all.map((i) => i.puts), g.fields) }
-  const seen = judged(run, done.starts, shown, all)
-  if through != null { run.found = throughWrites(ts, seen) }
-  const trusts = brokenTrusts(run, seen)
-  run.broke = trusts.length > 0
   const broken = brokenWrites(run, shown, all, seen, layouts).concat(trusts)
   if broken.length > 0 {
     return noFile(said(run, sources, broken), findings, sites, saved, run, done)

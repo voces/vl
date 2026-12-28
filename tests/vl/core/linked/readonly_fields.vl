@@ -1,0 +1,610 @@
+// `readonly` fields of records (T4.9): what may not write them, what fits them, and how a field is read that is stored
+// as another type (`compiler/core/fits.vl:standsInPart`, `compiler/core/boxes.vl:crossed`).
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+it(
+  "refuses a write through a type or a bound that names the field as readonly",
+  () => {
+    const r = "type R = { readonly foo: i32, k: i32 }\n"
+    expect(wrong(r + "function f(r: R) { r.k = 1 }")).toEqual("")
+    expect(wrong(r + "function f(r: R) { r.foo = 2 }")).toEqual(
+      "`foo` is read-only in R, so this code may not write it",
+    )
+    expect(
+      wrong("type W = { foo: i32 }\nfunction f(r: readonly W) { r.foo += 2 }"),
+    ).toEqual(
+      "`foo` is read-only in {readonly foo: i32}, so this code may not write it",
+    )
+    expect(
+      wrong(r + "type W = { foo: i32 }\nfunction f(r: R) { const w: W = r }"),
+    ).toEqual(
+      "`w`: expected W, got R",
+    )
+    // Nothing has to call the function.
+    expect(
+      wrong(
+        "function f<T: { readonly n: i32 | null, m: i32 }>(x: T) {\n  x.m = 1\n  x.n = null\n}",
+      ),
+    ).toEqual(
+      "`n` is read-only in the bound of `T`, so this function may not write it",
+    )
+    expect(
+      wrong(
+        "type B = { readonly n: i32, m(): i32 }\nfunction f<T: B>(x: T) { x.n = 1 }",
+      ),
+    ).toEqual(
+      "`n` is read-only in the bound of `T`, so this function may not write it",
+    )
+  },
+)
+
+it(
+  "reads a field at the type that shows it, wherever the record came from",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-read",
+        [
+          "type N = { z: i32 }",
+          "type F = (x: i32) => i32",
+          "type R = { readonly a: i32 | string | null, readonly b: f64 | \"x\", readonly c: N | null, readonly d: F | null, k: i32 }",
+          "const s: { a: string, b: i32, c: N, d: F, k: i32, more: i32 } = { a: \"s\", b: 3, c: { z: 4 }, d: (x: i32) => x + 1, k: 1, more: 0 }",
+          "const t: { k: i32, d: null, c: null, b: \"x\", a: i32 | null } = { a: null, b: \"x\", c: null, d: null, k: 2 }",
+          "function show(r: R): string {",
+          "  const a = r.a",
+          "  let out = if a is string { a } else if a is i32 { \"i\\{a}\" } else { \"null\" }",
+          "  const b = r.b",
+          "  out += if b is f64 { \" \\{b / 2}\" } else { \" \" + b }",
+          "  out += \" \\{r.c?.z ?? 0}\"",
+          "  const d = r.d",
+          "  return out + (if d != null { \" \\{d(1)}\" } else { \" none\" })",
+          "}",
+          "const rs: R[] = [s, t]",
+          "for r in rs { print(show(r)) }",
+          "s.a = \"new\"",
+          "t.a = 7",
+          "rs[0].k = 5",
+          "print(show(rs[0]))",
+          "print(show(rs[1]))",
+          "print(s.k)",
+          "print(show(s))",
+        ],
+      ),
+    ).toEqual(
+      "s 1.5 4 2 null x 0 none new 1.5 4 2 i7 x 0 none 5 new 1.5 4 2",
+    )
+  },
+)
+
+it(
+  "converts a number to the one number type of the union that the field is read as",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-numbers",
+        [
+          "type R = { readonly a: i64 | string | null, readonly b: f64 | null }",
+          "const s: { a: i32, b: i32 } = { a: 3, b: 5 }",
+          "const r: R = s",
+          "const rs: R[] = [r, { a: null, b: null }]",
+          "function show(r: R) {",
+          "  if r.a is i64 { print(r.a * 4000000000) } else { print(r.a ?? \"none\") }",
+          "  print((r.b ?? 1.0) / 2)",
+          "}",
+          "for x in rs { show(x) }",
+          "s.a = 4",
+          "s.b = 7",
+          "show(rs[0])",
+        ],
+      ),
+    ).toEqual(
+      "12000000000 2.5 none 0.5 16000000000 3.5",
+    )
+    // Two numbers of the place would take it.
+    expect(
+      wrong(
+        "const s: { a: i32 } = { a: 1 }\nconst r: { readonly a: i64 | f64 } = s",
+      ).startsWith(
+        "`r`: expected",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "compares and hashes a field as the type that shows it, and hidden ones as they are",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-equal",
+        [
+          "type R = { readonly g: f64 | string, readonly h: i64 }",
+          "const s: { g: i32, h: i32 } = { g: 1, h: 2 }",
+          "const r: R = s",
+          "const n: R = { g: 1.0, h: 2 }",
+          "print(r == n)",
+          "print(n == r)",
+          "const m: Map<R, i32> = Map()",
+          "m[r] = 4",
+          "print(m[n] ?? 0)",
+          "s.h = 3",
+          "print(r == n)",
+          "const wide: { g: i32, h: i32, e: i32 } = { g: 1, h: 2, e: 0 }",
+          "const w: R = wide",
+          "print(w == n)",
+          "type O = { readonly o: R }",
+          "const os: { o: { g: i32, h: i32 } } = { o: { g: 1, h: 2 } }",
+          "const o: O = os",
+          "print(o == { o: n })",
+        ],
+      ),
+    ).toEqual(
+      "true true 4 false false true",
+    )
+  },
+)
+
+it(
+  "compares and hashes the elements of a list, a map or a set in a `readonly` field alike",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-equal-containers",
+        [
+          "type E = { readonly g: f64 }",
+          "type R = { readonly m: readonly Map<string, E> }",
+          "const ms: Map<string, { g: i32 }> = Map()",
+          "ms[\"a\"] = { g: 1 }",
+          "const a: R = { m: ms }",
+          "const mn: Map<string, E> = Map()",
+          "mn[\"a\"] = { g: 2.0 }",
+          "const n: R = { m: mn }",
+          "print(a == n)",
+          "type L = { readonly xs: readonly E[] }",
+          "const s: { xs: { g: i32 }[] } = { xs: [{ g: 1 }, { g: 2 }] }",
+          "const l: L = s",
+          "const k: L = { xs: [{ g: 1.0 }, { g: 3.0 }] }",
+          "print(l == k)",
+          "const by: Map<L, i32> = Map()",
+          "by[l] = 7",
+          "print(by[{ xs: [{ g: 1.0 }, { g: 2.0 }] }] ?? 0)",
+          "print(by.has(k))",
+          "type S = { readonly e: Set<E> | null }",
+          "const w: Set<E> = Set()",
+          "w.add({ g: 1.0 })",
+          "const p: S = { e: w }",
+          "const q: S = { e: null }",
+          "print(p == q)",
+          "print(p == { e: w })",
+        ],
+      ),
+    ).toEqual(
+      "false false 7 false false true",
+    )
+  },
+)
+
+it(
+  "tests which record of a union a value is by what the `readonly` field reads",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-tested",
+        [
+          "type A = { t: \"a\", readonly n: f64 }",
+          "type B = { t: \"b\", readonly n: i64 }",
+          "type C = { t: \"c\", readonly n: i32 | string }",
+          "type I = { t: \"i\", readonly in_: A }",
+          "type J = { t: \"j\", readonly in_: B }",
+          "const a: { t: \"a\", n: i32 } = { t: \"a\", n: 7 }",
+          "const b: { t: \"b\", n: i32 } = { t: \"b\", n: 5 }",
+          "const c: { t: \"c\", n: i32 } = { t: \"c\", n: 9 }",
+          "const c2: { t: \"c\", n: string } = { t: \"c\", n: \"s\" }",
+          "function s(n: f64 | i64 | i32 | string): string {",
+          "  return if n is f64 { \"f\\{(n / 2 * 2) as! i32}\" } else if n is i64 { \"l\\{n / 2}\" } else if n is i32 { \"i\\{n / 2}\" } else { n }",
+          "}",
+          "function l(u: A | B | C) { print(s(u.n)) }",
+          "l(a)",
+          "l(b)",
+          "l(c)",
+          "l(c2)",
+          "const us: readonly (A | B | null)[] = [a, null, b]",
+          "for u in us { print(if u == null { \"null\" } else { s(u.n) }) }",
+          "const { n } = (us[0] ?? us[2])!",
+          "print(s(n))",
+          "const i: { t: \"i\", in_: { t: \"a\", n: i32 } } = { t: \"i\", in_: a }",
+          "const j: { t: \"j\", in_: { t: \"b\", n: i32 } } = { t: \"j\", in_: b }",
+          "function m(u: I | J) { print(s(u.in_.n)) }",
+          "m(i)",
+          "m(j)",
+        ],
+      ),
+    ).toEqual(
+      "f7 l2 i4 s f7 null l2 f7 f7 l2",
+    )
+  },
+)
+
+it("tests what type of value a `readonly` field stores", () => {
+  expect(
+    prints(
+      "readonly-fields-tested-types",
+      [
+        "type R = { readonly n: i32 | string }",
+        "const a: { n: i32 } = { n: 5 }",
+        "const b: { n: string } = { n: \"q\" }",
+        "function f(r: R): string { return if r is { readonly n: string } { r.n } else { \"i\" } }",
+        "print(f(a))",
+        "print(f(b))",
+        "type Q = { readonly n: i64 | { z: i32 } }",
+        "function g(q: Q): i32 { return if q is { readonly n: { z: i32 } } { q.n.z } else { 0 } }",
+        "const c: { n: i32 } = { n: 5 }",
+        "print(g(c))",
+        "print(g({ n: { z: 7 } }))",
+      ],
+    ),
+  ).toEqual(
+    "i q 0 7",
+  )
+})
+
+it(
+  "takes one record out of a union that another one shares its fields with, read only",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-one-of-two",
+        [
+          "type A = { t: \"A\", n: string }",
+          "type B = { t: \"B\", readonly n: string }",
+          "const v0: { t: \"A\", n: string } = { t: \"A\", n: \"s5\" }",
+          "const v1: { t: \"B\", n: string, z: i32 } = { t: \"B\", n: \"s4\", z: 1 }",
+          "function show(x: A | null): string { return x?.n ?? \"nil\" }",
+          "function one(u: A | B): string { return if u is A { show(u) } else { u.n } }",
+          "print(one(v0))",
+          "print(one(v1))",
+          "function some(u: A | B | null): string {",
+          "  const a = if u is B { null } else { u }",
+          "  const l: (A | null)[] = [a]",
+          "  return \"\\{show(a)} \\{l[0]?.n ?? \"none\"}\"",
+          "}",
+          "print(some(v0))",
+          "print(some(v1))",
+          "print(some(null))",
+        ],
+      ),
+    ).toEqual(
+      "s5 s4 s5 s5 nil none nil none",
+    )
+  },
+)
+
+it(
+  "refuses a test between records that read one field as numbers of two types",
+  () => {
+    const types = "type A = { readonly n: f64 }\ntype B = { readonly n: i64 }\n"
+    for body in [
+      "if u is A { print(1) }",
+      "print((u as? B) == null)",
+      "const a = u as! A",
+      "print(match u { A => 1, B => 2 })",
+      "print(u.n is f64)",
+    ] {
+      expect(
+        wrong("\{types}function f(u: A | B) { \{body} }").includes(
+          "not built yet: a test between records that read a `readonly` field as numbers of two types",
+        ),
+      ).toEqual(
+        true,
+      )
+    }
+  },
+)
+
+it("tests lists and maps of records with a `readonly` field", () => {
+  expect(
+    prints(
+      "readonly-fields-tested-containers",
+      [
+        "type R = { readonly n: f64 }",
+        "const s: { n: i32 } = { n: 3 }",
+        "const ss: { n: i32 }[] = [s]",
+        "function f(u: readonly R[] | string): f64 { return if u is string { 0.5 } else { u[0].n / 2 } }",
+        "print(f(ss))",
+        "function g(u: readonly R[] | string): f64 { return if u is readonly R[] { u[0].n / 2 } else { 0.5 } }",
+        "print(g(ss))",
+        "const m: Map<string, { n: i32 }> = Map()",
+        "m[\"a\"] = s",
+        "function h(u: readonly Map<string, R> | string): f64 { return if u is string { 0.5 } else { (u[\"a\"] ?? s).n / 2 } }",
+        "print(h(m))",
+        "const l: readonly (R | string)[] = [s, \"x\"]",
+        "for x in l { print(match x { R => \"R \\{(x.n * 2) as! i32}\", string => x }) }",
+        "const mm: Map<string, R | string> = Map()",
+        "mm[\"s\"] = s",
+        "const v = mm[\"s\"]",
+        "print(if v is R { \"\\{(v.n * 2) as! i32}\" } else { \"none\" })",
+      ],
+    ),
+  ).toEqual(
+    "1.5 1.5 1.5 R 6 x 6",
+  )
+})
+
+it(
+  "refuses a value of a type parameter where a place may write what the bound only reads",
+  () => {
+    const says = "`n` is read-only in the bound of `T`, so this function may not write it"
+    for body in [
+      "const y: { n: i32 } = x",
+      "h(x)",
+      "const l: { n: i32 }[] = [x]",
+    ] {
+      expect(
+        wrong(
+          "function h(x: { n: i32 }) { x.n = 4 }\nfunction f<T: { readonly n: i32 }>(x: T) { \{body} }",
+        ),
+      ).toEqual(
+        says,
+      )
+    }
+  },
+)
+
+it(
+  "refuses a write of the record that a field inside it could not hold",
+  () => {
+    expect(
+      wrong(
+        [
+          "const s: { in_: { v: i64 } } = { in_: { v: 3 } }",
+          "const t: { in_: { readonly v: i64 | null } } = s",
+          "t.in_ = { v: null }",
+        ].join(
+          "\n",
+        ),
+      ),
+    ).toEqual(
+      "this writes a value of type {readonly v: i64 | null} to `in_`, and the record itself holds {v: i64} there",
+    )
+  },
+)
+
+it("takes a stored field or a getter for a readonly field of a bound", () => {
+  expect(
+    prints(
+      "readonly-fields-bound",
+      [
+        "function show<T: { readonly n: i32 | null }>(x: T) { print(x.n ?? 0) }",
+        "const p: { n: i32 } = { n: 1 }",
+        "show(p)",
+        "const q: { n: i32 | null } = { n: null }",
+        "show(q)",
+        "const v: { readonly n: i32 } = { n: 9 }",
+        "show(v)",
+        "type G = new { a: i32 }",
+        "get n(self: G): i32 { return self.a * 2 }",
+        "const g: G = { a: 4 }",
+        "show(g)",
+      ],
+    ),
+  ).toEqual(
+    "1 0 9 8",
+  )
+  expect(
+    wrong(
+      "function f<T: { readonly n: i32 }>(x: T) { print(x.n) }\nconst p: { n: string } = { n: \"\" }\nf(p)",
+    ),
+  ).toEqual(
+    "{n: string} does not satisfy `{readonly n:i32}`: no field `n: i32` — a field bound is satisfied only by a stored field",
+  )
+})
+
+it(
+  "lets a record under construction assign its readonly fields until it is read",
+  () => {
+    const p = "type P = { readonly x: i32, y: i32 }\nfunction mk(): P {\n  let p: P\n  p.x = 1\n  p.y = 2\n"
+    expect(
+      prints("readonly-fields-built", [p + "  return p\n}\nprint(mk().x)"]),
+    ).toEqual(
+      "1",
+    )
+    expect(wrong(p + "  print(p.y)\n  p.x = 3\n  return p\n}")).toEqual(
+      "`x` is read-only in P, so this code may not write it",
+    )
+  },
+)
+
+it("still names a field `readonly`", () => {
+  expect(
+    prints(
+      "readonly-fields-name",
+      [
+        "type K = { readonly: i32, readonly readonly_: i32, readonly type: string }",
+        "const k: K = { readonly: 3, readonly_: 4, type: \"t\" }",
+        "k.readonly = 5",
+        "print(k.readonly + k.readonly_)",
+        "print(k.type)",
+      ],
+    ),
+  ).toEqual(
+    "9 t",
+  )
+})
+
+it(
+  "reads a field that new record types store as values of different types",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-new-types",
+        [
+          "type A = new { v: i32 }",
+          "type B = new { v: string }",
+          "function f(u: A | B) { print(u.v) }",
+          "const a: A = { v: 5 }",
+          "const b: B = { v: \"s\" }",
+          "f(a)",
+          "f(b)",
+          "function pick(k: boolean): A | B { return if k { a } else { b } }",
+          "const x = pick(false)",
+          "const { v } = x",
+          "print(match x { A => \"A\", B => \"B\" })",
+          "print(v)",
+          "type C = { v: string, k: i32 }",
+          "function g(u: A | C) { print(u.v) }",
+          "g({ v: \"x\", k: 1 })",
+          "g(a)",
+        ],
+      ),
+    ).toEqual(
+      "5 s B s x 5",
+    )
+  },
+)
+
+it(
+  "refuses a field whose stored type has a number to convert beside another type",
+  () => {
+    for body in [
+      "type R = { readonly n: f64 | null }\nconst s: { n: i32 | null } = { n: 5 }",
+      "type R = { readonly n: f64 | string }\nconst s: { n: i32 | string } = { n: 5 }",
+      "type R = { readonly n: readonly f64[] | null }\nconst s: { n: i32[] | null } = { n: [5] }",
+      "type R = { readonly n: readonly Map<string, f64> | string }\nconst s: { n: Map<string, i32> | string } = { n: \"a\" }",
+    ] {
+      expect(
+        wrong("\{body}\nfunction f(r: R) { print(1) }\nf(s)").includes(
+          "they store field `n` differently",
+        ),
+      ).toEqual(
+        true,
+      )
+    }
+  },
+)
+
+it("tests whether a record stores what a writable field asks for", () => {
+  expect(
+    prints(
+      "readonly-fields-tested-writable",
+      [
+        "type R = { readonly n: f64 }",
+        "const s: { n: i32 } = { n: 3 }",
+        "const q: R = s",
+        "if q is { n: f64 } { print(\"yes\") } else { print(\"no\") }",
+        "function f(r: R): string { return if r is { n: f64 } { \"f64\" } else { \"narrower\" } }",
+        "print(f(s))",
+        "print(f({ n: 1.5 }))",
+      ],
+    ),
+  ).toEqual(
+    "no narrower f64",
+  )
+})
+
+it("refuses a read that nothing tells the number type of", () => {
+  // The record may store an `i32`, which the first type reads as an `f64`.
+  expect(
+    wrong(
+      "type A = { readonly n: f64 }\ntype B = { readonly n: f64 | i64 }\nfunction f(a: A) { const b: B = a }",
+    ).includes(
+      "they store field `n` differently",
+    ),
+  ).toEqual(
+    true,
+  )
+  // A list in the field is read as one of either type too.
+  expect(
+    wrong(
+      "type A = { readonly q: readonly f64[] }\ntype B = { readonly q: readonly i64[] }\nfunction f(u: A | B) { print(u.q[0] is f64) }",
+    ).includes(
+      "not built yet: a test between records",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it("concludes nothing of a field from a test that what is stored fails", () => {
+  expect(
+    prints(
+      "readonly-fields-failed-test",
+      [
+        "type N = { readonly n: f64 | string }",
+        "const s: { n: i32 } = { n: 3 }",
+        "function f(r: N): string {",
+        "  if r is { n: f64 } { return \"yes\" }",
+        "  const n = r.n",
+        "  return if n is f64 { \"read \\{(n * 2) as! i32}\" } else { n }",
+        "}",
+        "print(f(s))",
+        "print(f({ n: 1.5 }))",
+        "print(f({ n: \"k\" }))",
+        "type R = { readonly n: f64, k: i32 | string }",
+        "const t: { n: i32, k: i32 | string } = { n: 3, k: 7 }",
+        "function g(r: R): string {",
+        "  if r is { n: f64, k: i32 } { return \"yes\" }",
+        "  const k = r.k",
+        "  return if k is string { k } else { \"int\" }",
+        "}",
+        "print(g(t))",
+        "print(g({ n: 1.5, k: 2 }))",
+      ],
+    ),
+  ).toEqual(
+    "read 6 yes k int yes",
+  )
+})
+
+it("leaves a `match` by the only arm that the types let run", () => {
+  expect(
+    prints(
+      "readonly-fields-only-arm",
+      [
+        "type A = { readonly n: f64 | null }",
+        "const s: { n: i32 } = { n: 3 }",
+        "function f(r: A): string { return match r { { n: f64 } => \"yes\", _ => { return \"no\" } } }",
+        "print(f(s))",
+        "function g(r): string { return match r { string => \"yes\", _ => { return \"no\" } } }",
+        "print(g(1))",
+        "print(g(\"a\"))",
+        "function h(r: A): i32 {",
+        "  let t = 0",
+        "  for i in 0 until 3 { t += match r { { n: f64 } => 1, _ => { continue } } }",
+        "  return t",
+        "}",
+        "print(h(s))",
+        "print(h({ n: 1.5 }))",
+      ],
+    ),
+  ).toEqual(
+    "no no yes 0 3",
+  )
+})
+
+it(
+  "tells apart two records of a union that read a number as two types, beside one that has none",
+  () => {
+    expect(
+      prints(
+        "readonly-fields-third-member",
+        [
+          "type A = { t: \"A\", n: string }",
+          "type B = { t: \"B\", readonly n: i64 | string }",
+          "type C = { t: \"C\", readonly n: i32 | null }",
+          "const b: { t: \"B\", n: i32 } = { t: \"B\", n: 9 }",
+          "const c: { t: \"C\", n: i32 } = { t: \"C\", n: 6 }",
+          "function f(u: A | B | C): string { return if u.n is i64 { \"i64\" } else { \"other\" } }",
+          "print(f(b))",
+          "print(f(c))",
+          "print(f({ t: \"A\", n: \"s\" }))",
+        ],
+      ),
+    ).toEqual(
+      "i64 other other",
+    )
+  },
+)

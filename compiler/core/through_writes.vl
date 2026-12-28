@@ -1,12 +1,14 @@
 // What a call through a function type may write: the names of what every function that stands at the type writes
 // (`Instance.ends`), as the calls of the finished code go (`routes.vl`).
 //
-// A walk can't know it, since any module may make another function stand there. So a first walk takes every such call to
-// write anything. A program that is refused where a test ended at such a call alone is walked again with what the walk
-// before found, until a walk finds no more than it is given: that one is right about each call.
+// A walk can't know it, since any module may make another function stand there. So a walk takes a call to write what it
+// is given for the type, nothing at first, and notes each part that it takes to stand over one (`Instance.relies`).
+// Where the functions of the finished walk write such a part, what rested on it is walked again with what that walk
+// found (`mend.vl`).
 
-import { every, some } from "std:array"
+import { some } from "std:array"
 import { startsWith } from "std:str"
+import { lookKey, looksOf } from "./looked"
 import { THROUGH } from "./routes"
 import { Instance } from "./record"
 import { typeKey } from "./shapes"
@@ -14,6 +16,30 @@ import { Types, intText } from "./table"
 
 // By the name that a call through a type is counted under, the names that it may write.
 export type ThroughWrites = Map<string, Set<string>>
+
+// What a walk is given of the whole program: what calls through function types write, and the places that a test looks
+// at (`looked.vl:lookKey`) where the program puts what fails the test. Of a walk that is given something `firm`, no one asks
+// whether that is so of the program it finds.
+export type Foreknown = {
+  through: ThroughWrites,
+  doubted: Set<string>,
+  firm: boolean,
+}
+
+// What of it a walk used: the tests that it took a call through a function type to end, by `endingKey`, and the types
+// that it took a place looked at to be doubted of.
+export type GivenUsed = { endings: Map<string, Ending>, doubts: Set<i32> }
+
+// A test that a walk took a call counted under `name` to end: it looked at `steps`.
+export type Ending = { name: string, steps: string[] }
+
+export function nothingGiven(): Foreknown {
+  return { through: Map(), doubted: Set(), firm: false }
+}
+
+export function isNothing(given: Foreknown): boolean {
+  return given.through.length == 0 && given.doubted.length == 0
+}
 
 // The name that a write of anything is counted under.
 export const ANYTHING = "()"
@@ -58,17 +84,6 @@ export function throughWrites(ts: Types, all: Instance[]): ThroughWrites {
   return out
 }
 
-// Whether `known` has all that `found` does, each type that something calls through among it.
-export function covers(known: ThroughWrites, found: ThroughWrites): boolean {
-  return found
-    .keys()
-    .every((key) => {
-      const had = known[key]
-      return had != null
-        && (found[key] ?? Set<string>()).values().every((x) => had.has(x))
-    })
-}
-
 // What either says.
 export function bothWrites(a: ThroughWrites, b: ThroughWrites): ThroughWrites {
   const out: ThroughWrites = Map()
@@ -82,9 +97,6 @@ export function bothWrites(a: ThroughWrites, b: ThroughWrites): ThroughWrites {
   return out
 }
 
-// A test that a walk took a call counted under `name` to end: it looked at `steps`.
-export type Ending = { name: string, steps: string[] }
-
 // The key of an `Ending`. Each part has its length before it, since a step may hold any text of a written map key.
 export function endingKey(name: string, steps: string[]): string {
   let out = intText(name.length) + ":" + name
@@ -92,25 +104,54 @@ export function endingKey(name: string, steps: string[]): string {
   return out
 }
 
-// Whether a walk that is given `found` is the same as one that is given `known`, which covers it, and takes calls to end
-// `ends`: each of those ends by `found` too, and nothing more does, which a type that `found` lacks would.
-export function stillEnds(
-  known: ThroughWrites,
-  found: ThroughWrites,
-  ends: Ending[],
-): boolean {
-  return known.keys().every((key) => found.has(key))
-    && ends.every((e) => mayReach(found, e.name, e.steps))
-}
-
-// Whether a call counted under `name` may write one of `steps`. One of a type that the walk before called nothing
-// through may write anything.
+// Whether `all` says that a call counted under `name` may write one of `steps`.
 export function mayReach(
-  known: ThroughWrites,
+  all: ThroughWrites,
   name: string,
   steps: string[],
 ): boolean {
-  const names = known[name]
-  return names == null
-    || (names.has(ANYTHING) || steps.some((s) => names.has(s)))
+  const names = all[name]
+  return names != null
+    && (names.has(ANYTHING) || steps.some((s) => names.has(s)))
+}
+
+// Whether the walk of `i` took to stand what `found`, what its program says, ends: a part past a call that may write it,
+// or a test whose place the program breaks.
+export function tookTooMuch(ts: Types, i: Instance, found: Foreknown): boolean {
+  for name, steps in i.relies {
+    if mayReach(found.through, name, steps.values()) { return true }
+  }
+  return i.trusts
+    .keys()
+    .some((ty) => !i.doubts.has(ty) && isDoubtedBy(ts, ty, found))
+}
+
+// Whether a walk used what `found`, what its program says, does not have. Of something `firm` no one asks.
+export function usedMore(
+  ts: Types,
+  used: GivenUsed,
+  found: Foreknown,
+): boolean {
+  return !found.firm
+    && (used.endings
+    .values()
+    .some((e) => !mayReach(found.through, e.name, e.steps))
+    || used.doubts.values().some((ty) => !isDoubtedBy(ts, ty, found)))
+}
+
+// Whether `given` doubts a place that a test of a `ty` looks at.
+export function isDoubtedBy(ts: Types, ty: i32, given: Foreknown): boolean {
+  return given.doubted.length > 0
+    && looksOf(ts, ty).some((l) => given.doubted.has(lookKey(ts, l)))
+}
+
+// What a walk is given after one that had `before` and found `found`.
+export function givenNext(before: Foreknown, found: Foreknown): Foreknown {
+  if !before.firm { return found }
+  for l in before.doubted { found.doubted.add(l) }
+  return {
+    through: bothWrites(before.through, found.through),
+    doubted: found.doubted,
+    firm: true,
+  }
 }
