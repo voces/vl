@@ -22,6 +22,9 @@ code for its whole loop. Wasmtime compiles each function once and has no such cl
 
 A hot loop in the start function, or in a function only run-once code calls, running at V8's
 baseline tier for its whole life. A trap's reporting code copied into the hot loop that can reach it.
+A function that run-once code calls from many places, such as the one that fills the program's texts, copied into
+each: `wasm-opt`'s time grows faster than the calls and the file grows with them, for code that runs once. Up to 32
+copies are left to it, since a few of a small function can fold away.
 
 ## Relation to other pages
 
@@ -77,8 +80,8 @@ baseline tier for its whole life. A trap's reporting code copied into the hot lo
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, the function that fills the program's texts from a data segment (`bodyFills`), which the start
-  calls once a text, and `runOnceHotCallees` of the chunked module: there the hot
+  that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
+  `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **Place in the chain:** after the escape step's restore and before the rung's argument list, so
   no later step renames, twins or inlines a chunk.

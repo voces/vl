@@ -5,9 +5,11 @@ import { toString } from "std:fmt"
 import { repeat } from "std:str"
 import { expect, fail, it } from "std:test"
 import {
+  newScanState,
   optInSet,
   optOutBytes,
   optRungArgv,
+  scanModule,
 } from "../../../../compiler/opt_scan"
 import { decodeUtf8Lossy } from "std:utf8"
 import { compileCore } from "../../../../compiler/core/program"
@@ -734,18 +736,51 @@ it("a module's constant record is there from the start", () => {
   }
 })
 
-// What `-O` asks of `wasm-opt` for the file of a program that prints `texts`.
-function asked(texts: string[]): string {
-  optInSet(
-    made(texts.map((t) => "print(\"" + t + "\")\n").join(""), true).bytes,
-  )
-  expect(optRungArgv(1, 0, 0)).toEqual(1)
-  return decodeUtf8Lossy(optOutBytes())
+// How often the start of the program `src` calls each function that `-O` keeps out of it for being called too
+// often there. `-O` and `-O3` name each to `wasm-opt`.
+function keptOut(src: string, out: string): i32[] {
+  const file = made(src, true)
+  expect(file.out).toEqual(out)
+  optInSet(file.bytes)
+  const s = newScanState(false)
+  expect(scanModule(s)).toEqual(true)
+  const calls: Map<i32, i32> = Map()
+  for f in s.siteCallee { calls[f] = (calls[f] ?? 0) + 1 }
+  const most = calls.keys().filter((f) => (calls[f] ?? 0) > 32)
+  for rung in [1, 3] {
+    expect(optRungArgv(rung, 0, 0)).toEqual(1)
+    const args = decodeUtf8Lossy(optOutBytes()).split("\n")
+    for f in calls.keys() {
+      expect(args.includes("--no-inline=\{f - s.nImports}")).toEqual(
+        most.includes(f),
+      )
+    }
+  }
+  return most.map((f) => calls[f] ?? 0)
 }
 
-it("the function that fills a file's texts stays a call", () => {
-  const short = asked(["a", "b"])
-  const long = asked(["a".repeat(50), "b".repeat(50), "c".repeat(50)])
-  const marks = (s: string): i32 => s.split("--no-inline=").length
-  expect(marks(long)).toEqual(marks(short) + 1)
+it("a function that the start calls from many places stays a call", () => {
+  // The one that fills the file's texts.
+  const texts = (n: i32): string => {
+    let all = ""
+    for i in 0 until n { all += "x = \"" + "a".repeat(50) + "\{i + 10}\"\n" }
+    return all
+  }
+  expect(keptOut("let x = \"\"\n" + texts(32) + "print(x.length)", "52")).toEqual(
+    [],
+  )
+  expect(keptOut("let x = \"\"\n" + texts(40) + "print(x.length)", "52")).toEqual(
+    [40],
+  )
+  // One of the program's own.
+  const puts = (n: i32): string => {
+    const all = "put(".repeat(n) + "0" + ", g)".repeat(n)
+    return "const mem = [0, 0]\nlet g = \"abc\"\n"
+      + "function put(at: i32, s: string): i32 {\n  mem[at % 2] = s.length\n  return at + s.length\n}\n"
+      + "print("
+      + all
+      + ")\ng = \"\""
+  }
+  expect(keptOut(puts(32), "96")).toEqual([])
+  expect(keptOut(puts(40), "120")).toEqual([40])
 })
