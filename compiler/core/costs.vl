@@ -1,13 +1,24 @@
-// Findings about one expression, whatever flow knows of its operands: a float division by a written
-// zero, and an equality of records that walks a list.
+// Findings about one expression, whatever flow knows of its operands: a float division by a written zero, and an
+// equality that may have no end or that walks a list of a record.
 
-import { NumLit, Unary } from "../ast"
+import {
+  ArrayLit,
+  BinExpr,
+  BoolLit,
+  CharLit,
+  NullLit,
+  NumLit,
+  ObjLit,
+  StrLit,
+  TRACKS,
+  Unary,
+} from "../ast"
 import { Finding, FindingQ } from "./asked"
 import { split } from "./joins"
 import { listNode } from "./lists"
 import { recordNode } from "./records"
-import { rootOf } from "./shapes"
-import { F32, F64, NULL } from "./table"
+import { rootOf, shapeOf } from "./shapes"
+import { F32, F64, NULL, Types, typeAt } from "./table"
 import { Value, Walk, bare, finds, isGone } from "./values"
 import { nodeAt } from "./tree"
 
@@ -20,6 +31,44 @@ export function findsZero(w: Walk, l: Value, r: Value, at: i32) {
     || l.tree != null && l.tree.float
     || r.tree != null && r.tree.float
   finds(w, at, float, plainly("divide-by-zero", r.ty, at, ""))
+}
+
+// Notes whether equality `n` at `node`, of types `l` and `r`, has two sides that may contain themselves. None that is
+// written out does.
+export function findsEndless(w: Walk, l: i32, r: i32, n: BinExpr, node: i32) {
+  // One walk where they may is enough, so the others say nothing.
+  if n.binTpl != TRACKS
+    && ![n.binLeft, n.binRight].some(isWritten)
+    && [l, r].every((t) => !isGone(t) && holdsKnot(w.ts, t, Set())) {
+    finds(w, node, true, plainly("endless compare", l, node, ""))
+  }
+}
+
+function isWritten(at: i32): boolean {
+  const n = nodeAt(bare(at))
+  return n is NullLit
+    || n is ObjLit
+    || n is ArrayLit
+    || n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
+}
+
+// Whether a value of type `t` may hold one of its own type, or of another that does. `done` has the types that need no
+// other look.
+function holdsKnot(ts: Types, t: i32, done: Set<i32>): boolean {
+  const s = shapeOf(ts, t)
+  if done.has(s) { return false }
+  done.add(s)
+  const n = typeAt(ts, s)
+  return match n.form {
+    "knot" => true
+    "func" | "known" => false
+    "new" => holdsKnot(ts, rootOf(ts, s), done)
+    "seen" | "proved" => holdsKnot(ts, n.kids[0], done)
+    _ => n.kids.some((k) => holdsKnot(ts, k, done))
+  }
 }
 
 // Notes whether an equality at `node` of types `l` and `r` walks a list that a record holds.
