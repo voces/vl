@@ -47,15 +47,22 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   instance, with the value's type for `self`, and asks `functionsAt`. For all but "same" a call converts each argument to that
   type, runs the function by its name, and converts the result (`calls.vl:ran`, `stands.vl:callThrough`). A read of a field
   gives the value at that type, but as it is in a place of its own type, as in a new `T`.
-- Where the text doesn't say of which type parameter the value is, a call by its name stands if each argument has the bound's
-  type and the function gives the bound's result by itself (`listed_bounds.vl:givesAlone`). Any other use is refused.
+- Where the text doesn't say of which type parameter the value is, it may be of each whose type argument has a member in common
+  with the value's type. A call by its name stands if, for every one of them, each argument has the bound's type and the
+  function gives the bound's result by itself (`calls.vl:isAlike`). Any other use is refused.
 - A value that goes on to another generic function, whose bound names the member at another type, is refused too: that
   function would call the method by its own types.
 
 ## Gaps
 
-- Refused: a new record without a written type that takes a function out of a `T`, given as a `T`: `const r = { n: 1, g: t.g }`.
-- Refused: a value that the text says nothing of, as `const u = pick(t)`, unless a call of it does the same by name.
+- Refused: a function that is read out of a `T` into a variable or a new record and then goes into a `T`, where the bound's type
+  for it holds `T` and has other types than the function: `const h = t.g; t.g = h`, `const r = { n: 1, g: t.g }` given as a
+  `T`. The type argument keeps the function, and the variable has the bound's type. A value of a named type is taken, and so
+  is `t.g({ n: 1, g: t.g })`.
+- Refused: a value of which the text doesn't say that it is a `T` ([lent methods](lent.md), Gaps), as `const u = pick(t)`, the
+  value of a loop over a map, or a `T | string` that a test left as `T`, unless a call of it does the same by name.
+- Refused: a value handed on to a bound that names a method at another type, also where no number is involved: `string` for
+  `string | null`.
 - A new record anywhere in the call lets `asBounds` settle a function's type before `asSpelled`. So
   `f((b) => b.h(1), { h: (x) => x })` is refused at `<C: (b: B) => f64, B: { h: (x: f64) => f64 }>`, and `r(k, { n: 1 })` takes
   a function made already that `r(k, q)` refuses.
