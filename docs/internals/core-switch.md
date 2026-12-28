@@ -28,6 +28,7 @@ because the spec sides with the new core.
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
+| an empty list at a generic type's name: "expected nothing", or an internal error with a result | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` called in a function with an untyped parameter that gets `{ p: [], n: 1 }`, then a store in `p` |
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
