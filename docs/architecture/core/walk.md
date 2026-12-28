@@ -90,9 +90,9 @@ order. Whether a call comes too early, and which declaration moves up for it, is
 own](start-order.md).
 
 **Numbers.** A number written in the source has no type until it is used. `compiler/core/consts.vl`
-keeps an expression over such numbers as a tree and computes it at the type its use asks for, one with a choice of
-up to 16 numbers for each of them (`exprs.vl:eitherTree`). A `let` that begins as one takes an `i64` where a later use
-needs it, and its function is walked again with that type (`Instance.raised`).
+keeps an expression over such numbers as a tree and computes it at the type its use asks for, for each way to combine its
+choices (`exprs.vl:eitherTree`; past 1024 it is refused). A shift by an unknown count beside a decimal is none. A
+`let` that begins as one takes an `i64` where a later use needs it, by another walk (`Instance.raised`).
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
 new in the call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says
@@ -306,7 +306,7 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 ## Gaps
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
-- A calculation with a choice of over 16 numbers, or one with a branch that leaves, has the choice's own type and may wrap.
+- A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.

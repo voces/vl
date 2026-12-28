@@ -143,7 +143,7 @@ import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
-import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
+import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
   Tree,
   aloneType,
@@ -152,6 +152,7 @@ import {
   isRun,
   isZeroAt,
   literalTree,
+  noConstant,
   opTree,
   pickTree,
 } from "./consts"
@@ -294,6 +295,7 @@ import {
   listField,
   listNode,
   named,
+  pastBranch,
   placeOf,
   readElement,
   repeatable,
@@ -1572,8 +1574,11 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   return noValue()
 }
 
-// The most constants that one tree chooses from.
-export const WAYS = 16
+// The most constants that a calculation with several choices works out: one for each way to combine them.
+const COMBINED = 1024
+
+// The most literals that a union is made of by what the program puts together.
+const WAYS = 16
 
 function arithmetic(
   w: Walk,
@@ -1584,7 +1589,14 @@ function arithmetic(
   lAt: i32,
   rAt: i32,
 ): Value {
-  if l.tree != null && r.tree != null && l.tree.ways * r.tree.ways <= WAYS {
+  if l.tree != null
+    && r.tree != null
+    && (isShift(op) || !noConstant(l.tree, r.tree)) {
+    const all = l.tree.ways * r.tree.ways
+    if l.tree.ways > 1 && r.tree.ways > 1 && all > COMBINED {
+      fault(w, node, { q: "ways", name: "\{all}" })
+      return noValue()
+    }
     const t = opTree(
       op,
       [
@@ -2721,21 +2733,12 @@ function eitherTree(
   const by = lasting(w, c)
   if xs.length + ys.length == 0 { return pickTree(by, x, y) }
   w.b.at = xs
-  const l = repeatable(w, x)
-  noteChosen(w, l)
+  const l = pastBranch(w, x)
   w.b.at = ys
-  const r = repeatable(w, y)
-  noteChosen(w, r)
+  const r = pastBranch(w, y)
   w.b.at = outer
   stmt(w.b, sIf(by, xs, ys, -1, false))
   return pickTree(by, l, r)
-}
-
-// Notes the variables that `repeatable` gave `t`, which only the code around the choice writes.
-function noteChosen(w: Walk, t: Tree) {
-  if !isRun(t) { return }
-  if t.at is OVar { w.chose.add(t.at.ov) }
-  for k in t.kids { noteChosen(w, k) }
 }
 
 // `choice`, whose arms meet at one type.
@@ -2780,18 +2783,11 @@ function chosen(
   const y = b.value.tree
   let both = -1
   const hasCode = a.body.length + b.body.length > 0
-  // A shift by a count that isn't known is no constant (E9.1), so a decimal beside one meets it as an `f64`. Branches with
-  // code need no choice after them where their place is a number.
+  // Branches with code need no choice after them where their place is a number.
   const isApartNow = x != null
     && y != null
-    && ((x.float || y.float) && (x.open || y.open)
-    || hasCode && isNumber(w, want))
-  if a.live
-    && b.live
-    && x != null
-    && y != null
-    && !isApartNow
-    && x.ways + y.ways <= WAYS {
+    && (noConstant(x, y) || hasCode && isNumber(w, want))
+  if a.live && b.live && x != null && y != null && !isApartNow {
     const alone = want < 0 || w.nested.includes(node)
     const reads = alone && readsApart(x, y)
     const two = isApart(aloneType(x), aloneType(y))
