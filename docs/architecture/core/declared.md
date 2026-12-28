@@ -32,6 +32,9 @@ the type, where no value has the name `T`. For a type parameter that is the type
 **`__callsite__`.** `compiler/core/records.vl:callSite` builds the record of file, line and column at a
 call that leaves out a parameter with that default. Anywhere else the name is refused.
 
+**A `const` as a default.** One of another type than its parameter is wrong where the function is declared, whatever a test
+around it showed and whether or not a call leaves the argument out (`compiler/core/tops.vl:wrongDefaults`).
+
 **A type declared in a block** ([S9.2](../../spec/statements.md#s9-2)). The parser declares it beside the module's,
 under its name with `$b` and a number, and adds the type parameters of the functions around it that its text uses,
 also through another such type. `Walk.ownTypes` holds those of the body at hand, and `stmts.vl:localType` refuses a
@@ -50,6 +53,9 @@ from the one before with a build from nothing.
 
 ## Gaps
 
+- A `const` with no written type that is a lambda, as the default of a parameter of another type, is refused only at a call that
+  leaves the argument out, and the words there don't name the parameter. Removed when `wrongDefaults` weighs
+  `constantLambda` as it does `constantCell`.
 - A value of a nominal type in a string is refused.
 - A method of a type's module that has no `self` type is not weighed against a getter of the same name.
 - A getter that is read through a parameter with no written type is refused where the parameter is

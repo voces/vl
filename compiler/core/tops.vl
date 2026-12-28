@@ -1,6 +1,7 @@
 // The door to a module's top-level names. `answerOf` says what a name is to code that reads it, and
 // everything that one declaration learns of another goes through it.
 
+import { AskedFit } from "./asked"
 import { deliver } from "./deliver"
 import {
   ArrayLit,
@@ -42,6 +43,7 @@ import {
   asideBy,
   asideOf,
   bodiesOf,
+  hasHole,
   instanceOf,
   newInstance,
   noteAsk,
@@ -83,6 +85,7 @@ import { declaredName, lentHere, valueBy, valueNamed } from "./lent"
 import { overlap } from "./overlaps"
 import {
   baseOf,
+  hasPart,
   isBox,
   isOfBlock,
   shapeOf,
@@ -322,7 +325,7 @@ export function defaultOf(w: Walk, a: Answer, p: i32, node: i32): Value | null {
   const cell = if c == null { null } else { c.cell }
   if c != null && cell != null {
     const b = cellBinding(w, c, cell)
-    // The module that declares the function reports one that does not fit.
+    // What declares the function reports one that does not fit (`wrongDefaults`).
     if !takes(w, cell, s.params[p]) { return null }
     return readOf(w, b, node)
   }
@@ -334,9 +337,36 @@ export function defaultOf(w: Walk, a: Answer, p: i32, node: i32): Value | null {
   return v
 }
 
-// Whether a parameter of type `to` takes what the settled `cell` holds.
+// The defaults of signature `s` of module `m` that are a `const` of another type, known only when the program runs, each
+// with what is wrong with it.
+export function wrongDefaults(
+  w: Walk,
+  m: Module,
+  s: Signature,
+): { node: i32, asked: AskedFit }[] {
+  const out: { node: i32, asked: AskedFit }[] = []
+  for d, p in s.defaults {
+    // `signatureOf` refuses one of a parameter with no type, or of a type parameter's.
+    if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { continue }
+    const c = if d < 0 { null } else { constantCell(w, m, d) }
+    const cell = if c == null { null } else { c.cell }
+    if c == null || cell == null { continue }
+    cellBinding(w, c, cell)
+    if takes(w, cell, s.params[p]) { continue }
+    out.push(
+      {
+        node: d,
+        asked: { q: "expected", to: s.params[p], from: cell.result, name: "" },
+      },
+    )
+  }
+  return out
+}
+
+// Whether a parameter of type `to`, or of none for -1, takes what the settled `cell` holds.
 export function takes(w: Walk, cell: Instance, to: i32): boolean {
-  return cell.result == NEVER
+  return to < 0
+    || cell.result == NEVER
     || deliver(w.ts, cell.result, to, false).how != "refused"
 }
 
@@ -457,6 +487,17 @@ export function sharedNamed(w: Walk, name: string): Binding | null {
   const a = answerOf(w, w.m, name)
   const cell = a.cell
   return if a.known != null || cell == null || isAbove(w, a) { null } else { cellBinding(w, a, cell) }
+}
+
+// The variable of the module that `name` means where no block has it, also where a nearer one hides it here, or null. It
+// goes by `name`, whatever an import calls it.
+export function moduleNamed(w: Walk, name: string): Binding | null {
+  let at = w.latest[name] ?? -1
+  while at >= 0 && w.names[at].cell == "" { at = w.names[at].hides }
+  if at >= 0 { return w.names[at] }
+  const b = sharedNamed(w, name)
+  if b != null { b.name = name }
+  return b
 }
 
 // Whether `name` means the `print` of the language to walk `w`: no declaration takes the name.
@@ -843,6 +884,10 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
   const defaults: i32[] = []
   let rest = false
   if w.head == null { w.head = { decl: at, args: [] } }
+  // Its own type parameters, where no call says what they are: `typeof` of a parameter is one without its name.
+  const holes = d.fnTyParams
+    .map((x) => w.i.types[x] ?? -1)
+    .filter((t) => t >= 0 && w.ts.params.has(t))
   for p in d.fnParams {
     const q = nodeAt(p)
     if !(q is Param) { return null }
@@ -858,7 +903,8 @@ export function signatureOf(w: Walk, at: i32, d: FuncDecl): Signature | null {
       if !isPlace(w.ts, ty) {
         fault(w, q.parDefault, { q: "callsite type", on: ty, name: q.parName })
       }
-    } else if spells(annTsOf(q.parType), d.fnTyParams) {
+    } else if spells(annTsOf(q.parType), d.fnTyParams)
+      || hasPart(w.ts, ty, holes) {
       fault(w, p, { q: "generic default", name: d.fnName, param: q.parName })
     } else {
       const own = newWalk(w.run, asideBy(w.i, w.m))

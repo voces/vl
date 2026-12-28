@@ -1,85 +1,117 @@
 // What a function made or called behind a test is handed of it. A function inside another reads the variables around it, so
-// one that is called by its name knows what stands at the call of each part of them and of each variable of its module that it
-// names (N5.3). One that is handed on may run at any time, so it knows only what holds for good: what a test showed
+// one that is called by its name knows what stands at the call of each part of them and of each variable of its module that it,
+// or a function that it reaches, names (N5.3). One that is handed on may run at any time, so it knows only what holds for good: what a test showed
 // of a name that nothing assigns again.
 
-import { find, findIndex, includes, some } from "std:array"
+import { concat, find, some } from "std:array"
 import { startsWith } from "std:str"
 import { freeNames } from "./free_names"
-import {
-  SINCE,
-  isLasting,
-  isLeftOf,
-  isPassed,
-  keepsWhole,
-  sinceFacts,
-} from "./functions"
+import { SINCE, isLasting, isPassed, keepsWhole, sinceFacts } from "./functions"
 import { looksIn } from "./looked"
 import { factsOf, standingOf } from "./nulls"
 import { learn, newKnown } from "./known"
 import { Answer, Binding, Instance, Shown, shownKey } from "./record"
-import { sharedNamed } from "./tops"
-import { Walk, bindingOf, isApart, isGone } from "./values"
+import { answerOf, moduleNamed } from "./tops"
+import { Walk, isGone } from "./values"
 
 // When a function that is handed facts runs: at the call, at any time later, or later as the one object of each read
 // of its name, which holds nothing of the module.
 type Runs = "call" | "later" | "each"
 
-// What stands here of the variables that `a` reads around it, and of those that only a function further inside reads,
-// where `keepsWhole` hands them at their own type.
+// What stands here of the variables that `a` reads around it, itself or by a function that it reaches.
 export function handedFacts(w: Walk, a: Answer, runs: Runs): Shown[] {
   const out = sinceFacts(w, a)
   if w.known.facts.length == 0 { return out }
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
-  const read = freeNames(a.node)
   for b, place in a.around {
-    // What it reads itself comes first of its name.
-    const isRead = read.includes(b.name)
-      && a.around.findIndex((x) => x.name == b.name) == place
-    if !isPassed(b) || !isRead && !isLeftOf(w, b) { continue }
+    if !isPassed(b) { continue }
     for s in factsOf(w, b, place) {
       // The value of a variable that only this function reads is handed over as what it is known to be.
-      const isHanded = s.path == "" && !isApart(b) && !keepsWhole(w, a, b)
+      const isHanded = s.path == "" && b.common < 0 && !keepsWhole(w, a, b)
       if isHanded || isGone(s.ty) { continue }
       if runs == "call" || isLasting(w, root, b, s) { out.push(s) }
     }
   }
   if runs == "each" { return out }
-  for name in read {
-    const b = if a.around.some((x) => x.name == name) { null } else { ofModule(w, name) }
-    if b == null { continue }
-    for s in factsOf(w, b, -1) {
-      const isKept = s.path == "" && b.fixed && looksIn(w.ts, s.ty).length == 0
-      if !isGone(s.ty) && (runs == "call" || isKept) { out.push(s) }
-    }
+  for s in ofModule(w, a) {
+    if !isGone(s.ty) && (runs == "call" || isKeptOf(w, s)) { out.push(s) }
   }
   return out
+}
+
+// Whether `s`, of a variable of the module, holds whenever a function that names it runs.
+function isKeptOf(w: Walk, s: Shown): boolean {
+  if s.path != "" || looksIn(w.ts, s.ty).length > 0 { return false }
+  const b = moduleNamed(w, s.name)
+  return b != null && b.fixed
 }
 
 // All that stands here of the variables that `a` reads around it, as a text to compare.
 export function standingFor(w: Walk, a: Answer): string {
   let s = ""
   if w.known.facts.length == 0 { return s }
-  for name in freeNames(a.node) {
-    const place = a.around.findIndex((x) => x.name == name)
-    const b = if place < 0 { ofModule(w, name) } else { a.around[place] }
-    if b == null { continue }
+  for b, place in a.around {
+    if !isPassed(b) { continue }
     for x in factsOf(w, b, place) { s = s + shownKey(w.ts, x) }
   }
+  for x in ofModule(w, a) { s = s + shownKey(w.ts, x) }
   return s
 }
 
-// The variable of its module that `name` means in a function here, or null.
-function ofModule(w: Walk, name: string): Binding | null {
-  const b = bindingOf(w, name) ?? sharedNamed(w, name)
-  return if b == null || b.cell == "" { null } else { b }
+// What stands here of the variables of the module that `a`, or a function that it reaches, may read: of each that one of
+// them names, whether or not the call passes it on too. It is true of one that a nearer name hides there as well.
+function ofModule(w: Walk, a: Answer): Shown[] {
+  const out: Shown[] = []
+  const passed = w.names.filter((b) => b.constant != "")
+  // The slots of what a module shares are below -1.
+  if passed.length == 0 && !w.known.facts.some((f) => f.slot < -1) {
+    return out
+  }
+  const seen: Set<string> = Set()
+  for decl in [a.node].concat(
+    a.around.map((x) => if x.func == null { -1 } else { x.func.decl }),
+  ) {
+    if decl < 0 { continue }
+    for name in freeNames(decl) {
+      if seen.has(name) { continue }
+      seen.add(name)
+      // One that nothing here is known of is not asked for its type.
+      const at = answerOf(w, w.m, name)
+      const own = if at.cell == null { null } else { passed.find((b) => b.constant == at.cell?.key) }
+      if at.node < 0 || own == null && !w.known.newest.has(-2 - at.node) {
+        continue
+      }
+      const b = own ?? moduleNamed(w, name)
+      if b == null { continue }
+      const all = factsOf(w, b, -1)
+      for s in all {
+        out.push(
+          {
+            name,
+            place: -1,
+            path: s.path,
+            steps: s.steps,
+            ty: s.ty,
+            rests: s.rests,
+          },
+        )
+      }
+      // One that the call of the function here passed on has the type that is known at that call.
+      if own != null && !all.some((s) => s.path == "") {
+        out.push(
+          { name, place: -1, path: "", steps: [], ty: own.ty, rests: "free" },
+        )
+      }
+    }
+  }
+  return out
 }
 
 // Has walk `w` of `i` begin with the facts that the call of `i` hands over. `around` is what it brought in.
 export function knowHanded(w: Walk, i: Instance, around: Binding[]) {
   for s in i.shown {
     if !startsWith(s.path, SINCE) {
-      const b = if s.place < 0 { bindingOf(w, s.name) ?? sharedNamed(w, s.name) } else { around[s.place] }
+      const b = if s.place < 0 { moduleNamed(w, s.name) } else { around[s.place] }
       if b != null { standingOf(w, b, s) }
       continue
     }

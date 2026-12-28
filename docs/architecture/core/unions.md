@@ -167,6 +167,9 @@ judged by what they hold in the end), and the union is refused where such a `new
   operator between them reads the whole too, as in `v.p!.n`. What a loop or a method takes out with no expression of its
   own is asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
+What a list, map or record that the function may write holds is of one type, so a literal beside it goes to that type or is
+refused (`bind.vl:Met.fixed`): `ks.includes(1)` for a `(1 | 2)[]` asks for a `1 | 2`, and `ks.includes(3)` is an error.
+
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
 (`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
