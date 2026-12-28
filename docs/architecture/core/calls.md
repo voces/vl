@@ -5,9 +5,9 @@
 **Status:** partial. Calls of known functions, of host functions and through function types are counted; functions that
 an importer stores are under Gaps.
 
-**Invariant.** A call ends what a test showed of a part wherever a function that it may run, by the branches its code
-has, writes a part of that name ([N5.1](../../spec/narrowing.md#n5-1)). A function inside another that is called by its name
-is told all that stands at the call of each variable that it, or a function that it reaches, reads ([N5.3](../../spec/narrowing.md#n5-3)).
+**Invariant.** What a test showed of a part goes into each function inside another that is called by its name and that, itself or
+by one that it reaches, reads it ([N5.3](../../spec/narrowing.md#n5-3)), and ends at each call of a function that, by the branches
+its code has, may run a write to a part of that name ([N5.1](../../spec/narrowing.md#n5-1)).
 
 How a fact begins, and how a write in the text ends one, is on [the page of nulls](nulls.md).
 
