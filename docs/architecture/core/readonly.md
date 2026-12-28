@@ -59,7 +59,8 @@ reads it.
 - A write that a bound rules out is not refused in a function declared inside a generic one, through a helper whose
   parameter has no type or through a generic one whose own bound may write, nor after `is` or `as!` to a type that writes
   the field (`if x is { n: i32 } { x.n = 4 }`).
-- A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`.
+- A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`, nor
+  `{ xs: i32[] | null }` the type `{ readonly xs: readonly f64[] | null }`.
 - `==` of two values of a union of such records is not built.
 - Not built: a test between records that read a field as numbers of two types, unless their other fields tell them
   apart, and so a read of that field in a union of the two. Where only the names of those fields differ, a value with
