@@ -54,7 +54,8 @@ from the one before with a build from nothing.
 ## Gaps
 
 - A `const` with no written type that is a lambda, as the default of a parameter of another type, is refused only at a call that
-  leaves the argument out, and the words there don't name the parameter.
+  leaves the argument out, and the words there don't name the parameter. Removed when `wrongDefaults` weighs
+  `constantLambda` as it does `constantCell`.
 - A value of a nominal type in a string is refused.
 - A method of a type's module that has no `self` type is not weighed against a getter of the same name.
 - A getter that is read through a parameter with no written type is refused where the parameter is
