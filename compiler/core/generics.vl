@@ -54,9 +54,11 @@ import {
 import { commonNumber, fieldOf, join } from "./joins"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
+import { asSpelled } from "./bound_funcs"
 import { asideFor } from "./grants"
 import {
   canBe,
+  functionsAt,
   listedIn,
   listsOf,
   severalLack,
@@ -103,6 +105,7 @@ import {
 } from "./table"
 import {
   Field,
+  funcOf,
   knownFunc,
   openedType,
   recordOf,
@@ -443,6 +446,7 @@ export function boundBy(
   }
   const names = parametersOf(w, s, h, nodes, node)
   if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
+  if hasBound { out = asSpelled(w, a, h.names, out) }
   for t in out { twinsMeet(w, t, node) }
   return if isBounded(w, a, h, out, names, node) { out } else { null }
 }
@@ -1015,9 +1019,9 @@ function asBound(w: Walk, b: Bound, t: i32): i32 {
     const lacks = missingIn(w, b, to, b.root, false, "new")
     if lacks == null || hasPart(w.ts, lacks.ty, [to]) { break }
     const n = kindOf(w.ts, to)
-    if lacks.part == "itself" {
+    if lacks.part == "itself" || lacks.part == "gives" && lacks.name == "" {
       to = lacks.ty
-    } else if ["field", "written"].includes(lacks.part)
+    } else if ["field", "written", "gives"].includes(lacks.part)
       && n.form == "record"
       && n.names.includes(lacks.name) {
       to = recordOf(
@@ -1189,7 +1193,12 @@ function missingIn(
     }
     return null
   }
-  return if ty == NEVER || staysAs(w, t, ty, true) { null } else { { part: "itself", name: "", ty } }
+  if ty == NEVER || staysAs(w, t, ty, true) { return null }
+  return {
+    part: if functionsAt(w, t, ty, []) == "no" { "gives" } else { "itself" },
+    name: "",
+    ty,
+  }
 }
 
 // Whether a type that member `at` of a bound names is not known.
@@ -1297,7 +1306,8 @@ function fieldIn(
   if has < 0
     || left && ask == "new" && !isSelf && !isOpen(w.opens, ty)
     || !staysAs(w, has, ty) && !(isSelf && fitsBound(w, b, has, held)) {
-    return { part: "field", name, ty }
+    const part: "gives" | "field" = if has >= 0 && functionsAt(w, has, ty, []) == "no" { "gives" } else { "field" }
+    return { part, name, ty }
   }
   // Of a record that is to hold one like itself, what the function's body stores there is asked in the body.
   if readonly_ || isSelf || left || hasPart(w.ts, ty, [t]) { return null }
@@ -1369,7 +1379,10 @@ function methodIn(
   node: i32,
 ): Lack | null {
   const held = heldMethod(w, t, tsTextAt(at))
-  if held != null { return methodBy(w, own, decl, t, at, held) }
+  if held != null {
+    const f = fieldOf(w.ts, t, tsTextAt(at))
+    return methodBy(w, own, decl, t, at, held, f, false)
+  }
   const met = metBy(w, own.m, by, t, tsTextAt(at), of)
   if met.unsure {
     unbuilt(w, node, "a method that a bound asks for")
@@ -1383,6 +1396,8 @@ function methodIn(
     t,
     at,
     if a == null { null } else { a.sig },
+    if a == null { -1 } else { knownFunc(w.ts, a.home.key + "#" + a.name, []) },
+    true,
   )
   if lacks != null && a != null {
     return { part: "unfit", name: lacks.name, ty: lacks.ty }
@@ -1648,7 +1663,8 @@ function heldMethod(w: Walk, t: i32, name: string): Signature | null {
   }
 }
 
-// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds.
+// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds, of type `f`.
+// `isSelf` is whether that takes the `t` first.
 function methodBy(
   w: Walk,
   own: Walk,
@@ -1656,11 +1672,15 @@ function methodBy(
   t: i32,
   at: i32,
   s: Signature | null,
+  f: i32,
+  isSelf: boolean,
 ): Lack | null {
   const to = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
   let takes = true
+  const params = if isSelf { [t] } else { [] }
   for k in 0 until tsKidN(at) - 1 {
     const given = partAt(own, decl, tsKidAt(at, k))
+    params.push(given)
     const p = if s != null && k + 1 < s.params.length { s.params[k + 1] } else { -1 }
     if s != null
       && p >= 0
@@ -1670,16 +1690,19 @@ function methodBy(
       takes = false
     }
   }
+  // One with no result written gives what it does when it is called as the bound says.
+  const asked = funcOf(w.ts, params, params.map((_p) => false), to)
+  const gives = s != null
+    && (if s.result >= 0 && !hasHole(w.ts, s, s.result) { same(w.ts, s.result, to) } else { deliver(w.ts, f, asked, false).how != "refused"
+    && functionsAt(w, f, asked, []) != "no" })
   const right = takes
+    && gives
     && s != null
     && s.self
     && s.params.length == tsKidN(at)
     && (s.params[0] < 0
     || hasHole(w.ts, s, s.params[0])
     || deliver(w.ts, t, s.params[0], false).how != "refused")
-    && (s.result < 0
-    || hasHole(w.ts, s, s.result)
-    || same(w.ts, s.result, to))
   return if right { null } else { { part: "method", name: tsToName(at), ty: to } }
 }
 

@@ -1,0 +1,124 @@
+// Functions in a type argument whose bound names their type (T9.2): the body reads what the bound says
+// (`compiler/core/bound_funcs.vl`, `compiler/core/listed_bounds.vl:functionsAt`).
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+const GIVES = "function f<T: () => f64>(t: T) { print(t() / 2) }"
+const HOLDS = "function f<T: { g: () => f64 }>(t: T): T { print(t.g() / 2); return t }"
+const TAKES = "function f<T: (x: f64) => f64>(t: T) { print(t(1) / 2) }"
+const ASKS = "function f<T: { val(): f64 }>(t: T) { print(t.val() / 2) }"
+
+it("writes a lambda in the call at the bound's type", () => {
+  expect(
+    prints(
+      "bound-funcs-lambda",
+      [
+        GIVES,
+        "f(() => 1)",
+        "function lists<T: (() => f64)[]>(t: T) { print(t[0]() / 2) }",
+        "lists([() => 1])",
+        "function each<T: () => f64>(ts: T[]) { for t in ts { print(t() / 2) } }",
+        "each([() => 3])",
+        "function made<T: () => { n: f64 }>(t: T) { print(t().n / 2) }",
+        "made(() => ({ n: 5 }))",
+        "function twice<T: () => () => f64>(t: T) { print(t()() / 2) }",
+        "twice(() => () => 7)",
+        "function of<A, T: (a: A) => f64>(a: A, t: T) { print(t(a) / 2) }",
+        "of(\"abc\", (x) => x.length)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5 1.5 2.5 3.5 1.5",
+  )
+})
+
+it(
+  "writes a lambda in a new record at the type of the bound's field or method",
+  () => {
+    expect(
+      prints(
+        "bound-funcs-record",
+        [
+          HOLDS,
+          "const r = f({ g: () => 1, m: \"x\" })",
+          "print(r.m)",
+          "print(r.g() / 2)",
+          "function m<T: { val(x: f64): f64 }>(t: T) { print(t.val(3) / 2) }",
+          "m({ val: (x) => x })",
+          "const p = { val: (x) => x }",
+          "m(p)",
+        ],
+      ),
+    ).toEqual(
+      "0.5 x 0.5 1.5 1.5",
+    )
+  },
+)
+
+it("calls a function without parameter types as the bound says", () => {
+  expect(
+    prints(
+      "bound-funcs-untyped",
+      [
+        TAKES,
+        "function h(x) { return x }",
+        "function id<A>(x: A): A { return x }",
+        "function wide(x: f64): f64 { return x + 2 }",
+        "f(h)",
+        "f(id)",
+        "f(wide)",
+        "f((x) => x)",
+        "function all<T: (x: f64) => f64>(ts: T[]) { for t in ts { print(t(1) / 2) } }",
+        "all([h, wide])",
+        "function held<T: { g: (x: f64) => f64 }>(t: T) { print(t.g(1) / 2) }",
+        "const r = { g: (x) => x }",
+        "held(r)",
+        "function one<T: ((x: f64) => f64) | string>(t: T) { if t is string { print(t) } else { print(t(1) / 2) } }",
+        "one(h)",
+        "function none<T: (x: f64) => void>(t: T) { t(1) }",
+        "none((x) => { print(x / 2) })",
+        "function list<T: () => f64[]>(t: T) { const l = t(); l.push(1); print(l[0] / 2) }",
+        "function empty() { return [] }",
+        "list(empty)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5 1.5 0.5 0.5 1.5 0.5 0.5 0.5 0.5",
+  )
+})
+
+it(
+  "refuses a function already made that gives another type than the bound says",
+  () => {
+    const why = "a function that is already made gives another type than `() => f64` says: write that result type on the function, or write the function in the call"
+    expect(wrong(GIVES + "\nfunction one() { return 1 }\nf(one)")).toEqual(
+      "() => i32 does not satisfy `()=>f64`: " + why,
+    )
+    expect(wrong(GIVES + "\nconst q: () => i32 = () => 1\nf(q)")).toEqual(
+      "() => i32 does not satisfy `()=>f64`: " + why,
+    )
+    expect(wrong(HOLDS + "\nconst r = { g: () => 1 }\nf(r)")).toEqual(
+      "{g: () => i32} does not satisfy `{g:()=>f64}`: in `g`, " + why,
+    )
+    expect(wrong(GIVES + "\nfunction one(): f64 { return 1 }\nf(one)")).toEqual(
+      "",
+    )
+  },
+)
+
+it(
+  "refuses a method without a written result that gives another type than the bound says",
+  () => {
+    const p = "\ntype P = { a: i32 }\nconst p: P = { a: 1 }\n"
+    expect(wrong(ASKS + p + "function val(self: P) { return 1 }\nf(p)")).toEqual(
+      "P does not satisfy `{val():f64}`: the bound asks for `val(): f64`, and the `val` in scope here has other parameters or another result",
+    )
+    expect(wrong(ASKS + p + "function val(self: P) { return 1.0 }\nf(p)")).toEqual(
+      "",
+    )
+    expect(wrong(ASKS + "\nconst r = { val: () => 1 }\nf(r)")).toEqual(
+      "{val: () => i32} does not satisfy `{val():f64}`: no `val(): f64` — the bound needs a field of that type or a `val(self: {val: () => i32}, …)` function in scope at this call",
+    )
+  },
+)

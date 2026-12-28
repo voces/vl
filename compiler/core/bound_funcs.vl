@@ -1,0 +1,135 @@
+// Functions in a type argument whose bound names their type, `<T: (x: f64) => f64>` or `<T: { show(): string }>` (T9.2). The
+// body calls each as the bound says, also one that has no types written.
+
+import {
+  FuncDecl,
+  TS_ISECT,
+  TS_METHOD,
+  TS_NAME,
+  TS_OBJ,
+  declBoundOf,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import { fieldType, isReadonlyField } from "./annotations"
+import { deliver, memberFor } from "./deliver"
+import { funcAt, holdsFunc, kindOf, knownAs } from "./fits"
+import { asideFor } from "./grants"
+import { functionsAt } from "./listed_bounds"
+import { Answer, Signature } from "./record"
+import { membersOf, unionOf } from "./shapes"
+import { NEVER, isContainer, node } from "./table"
+import { partAt, signatureOf } from "./tops"
+import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
+import { Field, funcOf, recordOf } from "./types"
+import { Walk } from "./values"
+
+// The type that the bound at `at` of a type parameter of `decl` spells, with each method as a field that holds it, or
+// NEVER where a part of it is no type that `own` knows.
+function spelledAt(own: Walk, decl: i32, at: i32): i32 {
+  if at < 0 { return NEVER }
+  if tsKindAt(at) == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const of = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if of >= 0 { return spelledAt(own, decl, annTsOf(of)) }
+  }
+  if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
+    return partAt(own, decl, at)
+  }
+  const fields: Field[] = []
+  for i in 0 until tsKidN(at) {
+    const k = tsKidAt(at, i)
+    if tsKindAt(at) == TS_ISECT {
+      const n = kindOf(own.ts, spelledAt(own, decl, k))
+      if n.form != "record" { return NEVER }
+      for name, j in n.names {
+        fields.push({ name, ty: n.kids[j], readonly_: n.marks[j] })
+      }
+      continue
+    }
+    const isMethod = tsKindAt(k) == TS_METHOD
+    const last = tsKidN(k) - 1
+    const parts: i32[] = []
+    for j in 0 until last + 1 {
+      const kid = tsKidAt(k, j)
+      parts.push(partAt(own, decl, if isMethod { kid } else { fieldType(kid) }))
+    }
+    if parts.includes(NEVER) { continue }
+    const params = parts.slice(0, last)
+    fields.push(
+      {
+        name: tsTextAt(k),
+        ty: if isMethod { funcOf(own.ts, params, params.map((_p) => false), parts[last]) } else { parts[0] },
+        readonly_: !isMethod && isReadonlyField(tsKidAt(k, 0)),
+      },
+    )
+  }
+  return recordOf(own.ts, fields)
+}
+
+// The parameters of `s`, the signature of `a`, with the type that its bound spells for each type parameter whose bound
+// names a function: a lambda in an argument is written at that type (T8.3).
+export function placesIn(w: Walk, a: Answer, s: Signature): i32[] {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  const h = s.holes
+  if h == null || !(d is FuncDecl) { return s.params }
+  const own = asideFor(w, a)
+  for name, k in h.names { own.i.types[name] = h.types[k] }
+  const all = h.types.mapIndexed((hole, k) => {
+    const at = fnTpBoundOf(a.node, k)
+    const t = if at < 0 { NEVER } else { spelledAt(own, a.node, annTsOf(at)) }
+    return if t != NEVER && holdsFunc(w.ts, t) { t } else { hole }
+  })
+  if all.mapIndexed((t, k) => t == h.types[k]).every((x) => x) {
+    return s.params
+  }
+  for name, k in h.names { own.i.types[name] = all[k] }
+  return signatureOf(own, a.node, d)?.params ?? s.params
+}
+
+// `args`, the type arguments of a call of `a`, with each function in them at the type that the bound names for it where
+// only a call through that type does what the bound says.
+export function asSpelled(
+  w: Walk,
+  a: Answer,
+  names: string[],
+  args: i32[],
+): i32[] {
+  if !args.some((t) => holdsFunc(w.ts, t)) { return args }
+  const own = asideFor(w, a)
+  for name, k in names { own.i.types[name] = args[k] }
+  return args.mapIndexed((t, k) => {
+    const at = fnTpBoundOf(a.node, k)
+    if at < 0 || !holdsFunc(w.ts, t) { return t }
+    const x = spelledAt(own, a.node, annTsOf(at))
+    return if x != NEVER && functionsAt(w, t, x, []) == "asked" { spelledIn(w, t, x) } else { t }
+  })
+}
+
+// `t` with the functions in it at the types that `x` has for them.
+function spelledIn(w: Walk, t: i32, x: i32): i32 {
+  const ts = w.ts
+  return unionOf(
+    ts,
+    membersOf(ts, knownAs(ts, t)).map((m) => {
+      if !holdsFunc(ts, m)
+        || deliver(ts, m, x, false).how == "refused"
+        || functionsAt(w, m, x, []) != "asked" {
+        return m
+      }
+      const to = memberFor(ts, m, x)
+      if funcAt(ts, to) != null { return to }
+      const n = kindOf(ts, m)
+      const y = kindOf(ts, to)
+      if n.form != y.form || n.form != "record" && !isContainer(n) { return m }
+      const kids = n.kids.mapIndexed((kid, i) => {
+        const j = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
+        return if j < 0 { kid } else { spelledIn(w, kid, y.kids[j]) }
+      })
+      return node(ts, n.form, n.name, n.names, n.marks, kids)
+    }),
+  )
+}

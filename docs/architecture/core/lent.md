@@ -61,6 +61,9 @@ its own, and a function value that does what another module than the one that na
 
 ## Gaps
 
+- A function with a `self` parameter that meets a bound's method and has a parameter with no type written, or typed by a
+  type parameter of its own, takes the argument of the body's call as it is, not as the bound's type: with
+  `{ val(x: f64): f64 }` and `function val(self: P, x) { return x }`, `t.val(1)` gives an `i32`. This gives a wrong number.
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that
