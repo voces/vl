@@ -169,18 +169,29 @@ A full CI run with both cores in `entry.vl` and `isNew = true` (run 52093921582,
 and the lint of `compiler/` pass. This is what fails, by cause. Of the
 14,175 cases of the corpus 4,406 fail; the counts are of the first thing that each says.
 
-**Expected results that change with the switch**
+**Expected results that change with the switch.** `vl run scripts/rewrite-cases.vl -- --write` writes those of `tests/cases/`
+anew, in about two minutes, and prints what moved, grouped by message, to be read once for a worse one. It leaves out a wrong
+answer that known.txt doesn't name. On both cores of 2026-12-28 it changes 3,964 cases, which the corpus oracle then passes:
 
-| What | How many | How |
-|---|---|---|
-| errors in other words, or at another place | the rest, about 2,000 | the "other words" and "another error" rows above |
-| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 2,247 and 536 | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
-| `@error`: a valid program refused, or an error more | 247 | the "refused or not built" rows above |
-| `@warning`: one that only the new core gives, or in other words | 296 and 84 | take the new core's, by "Hints and warnings" |
-| the oracle's facts of the checker | 437 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
-| a different output | 65 | the "wrong" row above |
-| `@emit-error` cases that now compile | 18 | drop the directive |
-| examples of `docs/spec/` and the guide | 65 | with the spec's change |
+| What | How many |
+|---|---|
+| `@error`: other words, another place, no longer said, or one more | 1,672, 125, 678 and 38 |
+| `@hint`: one that only the new core gives, only today's, or in other words | 2,094, 422 and 135 |
+| `@warning` and `@info`: the same | 370, 79 and 80 |
+| a known defect with another outcome: `runs`, refused, or a wrong answer that known.txt names | 682, 75 and 9 |
+| a mistake that the new core accepts, by the rule in known.txt | 143 |
+| a program that the spec refuses, by known.txt | 139 |
+| a valid program that is refused: its error, under a comment with what it should print | 48 |
+| another output, by known.txt | 67 |
+| `@emit-error` cases that now compile | 18 |
+
+Two are left to do by hand. `memory/export-memory-name-collision.vl` gets an internal compiler error where today's core names the
+export. `sets/union-elements-take-the-list-s-members.vl` passes `vl check` and is refused when it runs, which no directive says.
+
+`tests/vl-oracle/oracle.test.vl` asks two things that only today's core answers, and loses them with the switch: whether the
+oracle's facts of the checker (`adoptions.txt`, `fntys.txt`) are fresh, and which types the editor shows, by the host's
+`$VL_INLAY_PROBE`. Without those facts, and with numbers that join by T3.6, the oracle's interpreter differs from the new core
+in 72 more cases: `node scripts/oracle/oracle.ts cases --write-adoptions`, then `--write-baseline`, and a family for each.
 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
 (`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
