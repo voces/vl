@@ -47,7 +47,8 @@ reads it.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
-  for it, so that the function that compares the two knows every layout it can meet.
+  for it, so that the function that compares the two knows every layout it can meet. The parts of maps and sets are read
+  at the types of both places (`equals.vl:seenAt`).
 - A getter meets a bound's `readonly` field, as it is read alone (`generics.vl:fieldIn`). The body of a function with a
   bound is walked at its own type parameters, and a write of a field that the bound names as `readonly` is refused there,
   whatever calls it. So is a value of the type parameter in a place that may write the field.

@@ -25,14 +25,23 @@ import { split } from "./joins"
 import { slotOf } from "./lists"
 import { helper, keyAt, ownSlot, sizeOf, valueAt, walked } from "./maps"
 import { WALK_KEY, WALK_LIVE, isWalkStep } from "./code"
-import { overlap } from "./overlaps"
+import { meeting, overlap } from "./overlaps"
 import { Instance, newInstance } from "./record"
 import { shapeOf, typeKey } from "./shapes"
 import { Layouts, repAt, storageOf } from "./storage"
 import { NEVER, Types, intText } from "./table"
-import { listOf } from "./types"
-import { narrowedTo } from "./unions"
-import { Run, Value, Walk, isNum, lasting, newWalk, plain } from "./values"
+import { heldAt, listOf } from "./types"
+import { inSlotOf, narrowedTo } from "./unions"
+import {
+  Run,
+  Value,
+  Walk,
+  convert,
+  isNum,
+  lasting,
+  newWalk,
+  plain,
+} from "./values"
 
 // One read: the function that does it, the types of what it takes, the map first, and of what it gives.
 export type View = { key: string, takes: i32[], gives: i32 }
@@ -126,7 +135,7 @@ export function viewFunction(
 
 // What `r` reads of `m`, a map or set as it is stored, or null.
 function readFrom(w: Walk, m: Value, r: Rhs, os: Opnd[], v: View): Opnd | null {
-  const as_ = (x: Value) => w.run.restored(w, x.op, x.ty, v.gives)
+  const as_ = (x: Value) => inSlotOf(w, x, v.gives).op
   if r is RMapOp { return sizeOf(w, m.op) }
   if r is RMapEntryRead { return as_(valueAt(w, m.ty, m.op, os[1], r.meFrom)) }
   if r is RRawOp {
@@ -162,20 +171,23 @@ function partsIn(w: Walk, m: Value, op: i32, ty: i32): Opnd {
     w,
     plain(own, lasting(w, o)),
     ty,
-    (e) => w.run.restored(w, e.op, e.ty, slotOf(w, ty)),
+    (e) => inSlotOf(w, e, heldAt(w.ts, slotOf(w, ty))).op,
   )
 }
 
-// Key `k` of a view, as a map that stores its keys at `at` holds it, or null where it has no such form. A key that such
-// a map can't have leaves the function with `none`: it is in no entry.
-function keyFor(w: Walk, k: Value, at: i32, none: i32): Opnd | null {
+// Key `k` as a map that stores its keys at `at` holds it, or null where it has no such form. A key that such
+// a map can't have leaves the function with zero of type `none`: it is in no entry.
+export function keyFor(w: Walk, k: Value, at: i32, none: i32): Opnd | null {
   const ts = w.ts
   if shapeOf(ts, k.ty) == shapeOf(ts, at) { return k.op }
   if overlap(ts, k.ty, at).how == "numbers" {
     const from = shapeOf(ts, k.ty)
     const to = shapeOf(ts, at)
     if !isNum(from) || !isNum(to) { return null }
-    const e = exactly(w, k.op, from, to)
+    const both = meeting(from, to)
+    if both == to { return convert(w, k.op, from, to) }
+    const x = if both == from { k.op } else { lasting(w, convert(w, k.op, from, both)) }
+    const e = exactly(w, x, both, to)
     const past = openBody(w.b)
     give(w, imm(none, 0))
     stmt(w.b, sIf(e.fits, [], closeBody(w.b, past), -1, true))

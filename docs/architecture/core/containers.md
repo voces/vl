@@ -2,13 +2,12 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
-**Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest
-parameters, reads, writes, walks, `==`, `===` and the methods of each. Every other operation is
-refused by name.
+**Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest parameters, reads,
+writes, walks, `==`, `===` and the methods of each. Every other operation is refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
 a value by `intoSlot`, and a list copied whole by one write of its element type. The walk never sees
-how anything is stored, and no refusal depends on it. `==` and a key's hash give the answer, or
+how anything is stored, and no refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or
 the stop, of calls that take the parts one after another, in a stack that doesn't depend on the value.
 
 ## Interface
@@ -39,11 +38,10 @@ the value's own node, and logs the put (`compiler/core/storage.vl:putInto`). Wha
 (`slotOf`) and what reading it gives (`readOf`) are two questions: a `u8[]` stores a byte and gives
 an `i32`, and a `K[]` stores a `K` and gives "a `K`, or any narrower value put there".
 
-**What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w`
-itself, whose type may have more fields than `K`. The view keeps both types: the one its place knows
-says which fields the text may name, and its own says where they are. A `let`, a written result or a
-parameter that is assigned has the one record's type while it only ever holds that record, and "what
-a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
+**What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w` itself, whose type may
+have more fields than `K`. The view keeps both types: the one its place knows says which fields the text may name, and
+its own says where they are. A `let`, a written result or a parameter that is assigned has the one record's type while
+it only ever holds that record, and "what a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
 
 **Writes.** `compiler/core/lists.vl:intoPart` judges a write to a part.
 
@@ -55,20 +53,18 @@ a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
   module changes nothing. The fault is at the write, or at the put where an import writes, or at the
   import where one import writes what another puts.
 
-**Several layouts.** A slot that is given records of several types is one plain reference. After the
-walk, `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and
-turns it into a call of a function made for that type and that part (`compiler/core/parts.vl`). The
-function tests which layout it was given. A new layout changes these functions, and the code that
-calls them stays as it is. Where a record goes from its own storage to such a slot, the same
-reference changes its rep, and `compiler/core/retag.vl` writes that step out.
+**Several layouts.** A slot that is given records of several types is one plain reference. After the walk,
+`compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and turns it into a call of a
+function made for that type and that part (`compiler/core/parts.vl`). The function tests which layout it was given. A
+new layout changes these functions, and the code that calls them stays as it is. Where a record goes from its own
+storage to such a slot, the same reference changes its rep, and `compiler/core/retag.vl` writes that step out.
 
-**A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a
-literal that only its loop names, or a short one that a module's variable holds for good. For a variable the
-question is put when the file is built, of the whole program's code: one statement sets it, and from each
-place that reads it the list is followed through variables and calls, where any use but a read of an
-element or of the length counts as a change. Such a loop reads one list that the program holds
-once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
-(`compiler/ir_const_list.vl`).
+**A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a literal
+that only its loop names, or a short one that a module's variable holds for good. For a variable the question is put
+when the file is built, of the whole program's code: one statement sets it, and from each place that reads it the list
+is followed through variables and calls, where any use but a read of an element or of the length counts as a change.
+Such a loop reads one list that the program holds once, and `compiler/ir_loops.vl` writes a short one out, turn by turn,
+with the numbers in place (`compiler/ir_const_list.vl`).
 
 **A constant record.** `compiler/core/fixed_records.vl` finds each variable that one statement at a module's top level
 sets, to a record or a list written out of numbers, short ASCII texts and further records or lists. The file's
@@ -87,10 +83,9 @@ the one that holds each number written in it, and is refused where none or sever
 
 **Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
 (`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
-(`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the
-last walk alone. A type only rises. Two names that meet are one from then on. A call tells its caller
-what it did with the names in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type
-gets another, what gave each decides:
+(`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the last walk
+alone. A type only rises. Two names that meet are one from then on. A call tells its caller what it did with the names
+in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type gets another, what gave each decides:
 
 | has its type from | a `readonly` place | a number written out | another value written | a slot of a settled type | a place the whole list goes to |
 |---|---|---|---|---|---|
@@ -156,10 +151,9 @@ type and `string`. A name for a text goes to no nominal type (`Value.called`, [T
 
 A variable that functions share is made at a wider type by a use of its own name
 (`compiler/core/record.vl:Instance.raised`), and one that a function only reads by a use inside it
-(`compiler/core/functions.vl:bringAround`). A new list or record that holds a shared variable's value
-lists it (`Made.held`), and is never made at a type which that value does not have.
-A `const` with no type that begins as another name's value is made again by way of that name
-(`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
+(`compiler/core/functions.vl:bringAround`). A new list or record that holds a shared variable's value lists it
+(`Made.held`), and is never made at a type which that value does not have. A `const` with no type that begins as another
+name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
 **Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it
 the tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside`
@@ -200,96 +194,95 @@ is another empty list (`compiler/core/list_calls.vl:ofNone`). Its element type i
 **Loops over strings.** `for c, i in s` gives each code point and its number
 (`compiler/core/stmts.vl:textLoop`). It reads one that is a single byte as it is, and has any other decoded.
 
-**Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list
-together after. A list stored as the new one is copied whole; any other is read element by element, and
-each element goes into its slot like any value. A list that came out of a slot may be stored either way, and
-the walk cannot know. `likeNew` writes both, behind a read of a variable that says whether that slot's lists
-are stored as a new one is (`ALIKE`). `compiler/core/unit.vl:factOf` answers it from the program's layouts
-and keeps one of the two.
+**Lists out of lists.** `compiler/core/build_lists.vl` evaluates every part first and puts the list together after. A
+list stored as the new one is copied whole; any other is read element by element, and each element goes into its slot
+like any value. A list that came out of a slot may be stored either way, and the walk cannot know. `likeNew` writes
+both, behind a read of a variable that says whether that slot's lists are stored as a new one is (`ALIKE`).
+`compiler/core/unit.vl:factOf` answers it from the program's layouts and keeps one of the two.
 
-**Filling a list.** An empty list inside a function, with a range loop as the next statement, is made with
-room for what that loop pushes (`compiler/core/stmts.vl:pushesOf`). Where all of it is sure to come and
-nothing else in the loop names the list, the list has its length from the start: each `push` stores at a
-counter that no turn takes past that length, so with no bounds check (`countStored`), and no one can see
-the elements that are still missing. A
-`break`, a write to a loop's variable, or a function of the block that names the list leaves plain pushes.
+**Filling a list.** An empty list inside a function, with a range loop as the next statement, is made with room for what
+that loop pushes (`compiler/core/stmts.vl:pushesOf`). Where all of it is sure to come and nothing else in the loop names
+the list, the list has its length from the start: each `push` stores at a counter that no turn takes past that length,
+so with no bounds check (`countStored`), and no one can see the elements that are still missing. A `break`, a write to a
+loop's variable, or a function of the block that names the list leaves plain pushes.
 
-**Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say
-what happens then, so the read hands them its test and the code that takes the value
-(`compiler/core/values.vl:Maybe`), and no value that may be null is made. `compiler/core/nonempty.vl` holds
-which lists are known to hold something ([N3.5](../../spec/narrowing.md#n3-5)). Only a test in a condition
-and a `push` that is a statement of its own show it, and `compiler/core/code.vl:stmt` counts, for every
-statement it writes, whether the fact may have ended.
+**Reads that may find nothing.** `xs.pop() ?? d`, `xs.get(i) == null` and a `pop()` as a statement say what happens
+then, so the read hands them its test and the code that takes the value (`compiler/core/values.vl:Maybe`), and no value
+that may be null is made. `compiler/core/nonempty.vl` holds which lists are known to hold something
+([N3.5](../../spec/narrowing.md#n3-5)). Only a test in a condition and a `push` that is a statement of its own show it,
+and `compiler/core/code.vl:stmt` counts, for every statement it writes, whether the fact may have ended.
 
-**Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the
-keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are
-the exception: a `boolean[]` is on the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`),
-and a map has them as `i32`s, which `keys()` and `values()` copy into bytes. So what a map stores is
-answered by the rules of lists, and a value goes into one through `intoSlot`. The list that `values()` or `keys()`
-gives of a tested map is shown to hold what the test showed of the map. A read finds the entry, which
-is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
+**Maps.** A map keeps its keys as a list of its keys' type is kept, and its values likewise; a set has the keys alone
+(`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are the exception: a `boolean[]` is on
+the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`), and a map has them as `i32`s, which `keys()`
+and `values()` copy into bytes. So what a map stores is answered by the rules of lists, and a value goes into one
+through `intoSlot`. The list that `values()` or `keys()` gives of a tested map is shown to hold what the test showed of
+the map. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
-**Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`):
-two number types, two types with no value in common, and two that would compare functions or vectors are
-refused. It leaves the compare as one
-operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
-met. It compares lists by length and element, records field by field, and maps and sets by looking up each
-key of one in the other, or by trying each key where the two keep their keys differently. Records are equal by
-their fields, whatever types those have ([T4.3](../../spec/records.md#t4-3)): a side that may have several
-layouts is first told apart by its layout, and fields that its place does not name count. Numbers of two types
-are never equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member
-(`tests.vl:pair`). Two members with numbers of two types in the same part are equal only where both are empty
-lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. A list or record written out beside a value
-is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a
-`u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a
-number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).
+**Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`): two number
+types, two types with no value in common, and two that would compare functions or vectors are refused. It leaves the
+compare as one operation. Once every storage is known, `withEquals` writes one function for each pair of types that are
+met. It compares lists by length and element, records field by field, and maps and sets by looking up each key of one in
+the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`),
+and any other key by trying each. Records are equal by their fields, whatever types those have
+([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
+that its place does not name count. Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
+several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the same
+part are equal only where both are empty lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is
+compared as its place names it. Where a place has one, the parts of both maps are read at the types of their places
+(`equals.vl:seenAt`), and so are those that a hash takes. Two maps that are stored alike, or that hold numbers of one
+type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A list or record written out beside a value
+is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a `u8[]` and
+an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a number written there
+that the narrow width does not have is refused (`exprs.vl:pastWidth`).
 
-**Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
-key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the
-core's boxes nor a map, so for keys that are or hold one, a `readonly` list or records of several layouts,
-or for keys whose type holds itself (`compiler/core/equals.vl:ownKeyAt`), the program has
-two functions of its own: `equals.vl:wholeHash`, and the compare of two values as keys (`Mode.keys`), where a
-`NaN` is itself. `withEquals` adds both for each map type that the program names, and `unit.vl:mintedMap`
-tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one have one
-hash: a sum over the parts, each mixed with a code of its place (`equals.vl:hashOf`). The code comes from a
-field's place in the order of the names, an element's index, or a map's key, so the order in which the parts are
-done doesn't matter. A list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its
-type says.
+**Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
+follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
+are or hold one, a `readonly` list or records of several layouts, or for keys whose type holds itself
+(`compiler/core/equals.vl:ownKeyAt`), the program has two functions of its own: `equals.vl:wholeHash`, and the compare
+of two values as keys (`Mode.keys`), where a `NaN` is itself. `withEquals` adds both for each map type that the program
+names, and `unit.vl:mintedMap` tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one
+have one hash: a sum over the parts, each mixed with a code of its place (`equals.vl:hashOf`). The code comes from a
+field's place in the order of the names, an element's index, or a map's key, so the order in which the parts are done
+doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
+its type says.
 
 **Values that hold their own type.** The functions for a chain or a tree call each other for the parts, in rings.
-`deep.vl:ringsIn` finds the rings in the calls themselves, once all functions are written, and puts those that
-lead to each other in one group. Each function of a group is written again in a form that also takes how many
-calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a
-list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
-parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
-key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
-compares the fields that can't hold their own type (`equals.vl:holdsItself`), and then the others in their order.
+`deep.vl:ringsIn` finds the rings in the calls themselves, once all functions are written, and puts those that lead to
+each other in one group. Each function of a group is written again in a form that also takes how many calls are open.
+Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a list and answers as if
+they were equal, or 0 for a hash, and the walk does them one after another, a value's parts before what comes after it.
+Only an answer that is joined to those of the other parts can wait so: where a key is tried against each key of another
+map, the compare is asked whole (`glance.vl:Mode`). A record first compares the fields that can't hold their own type
+(`equals.vl:holdsItself`), and then the others in their order.
 
-The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
-depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
-part that differs came first. It says why where its file asks the host for something anyway (`unit.vl:canTell`),
-and else only stops.
+The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the depth
+has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a part that
+differs came first. It says why where its file asks the host for something anyway (`unit.vl:canTell`), and else only
+stops.
 
-**Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
-after its body whether the entries have moved. The questions are written by name, and
-`compiler/core/map_steps.vl:addReads` turns them into code once the whole program is known: where nothing is
-ever deleted or cleared, they are left out.
+**Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and after its
+body whether the entries have moved. The questions are written by name, and `compiler/core/map_steps.vl:addReads` turns
+them into code once the whole program is known: where nothing is ever deleted or cleared, they are left out.
 
-**Maps read as another type.** A slot of type `readonly Map<K, V | null>` also takes a `Map<K, V>`, which may be
-stored another way. The walk writes each read of such a slot as it writes any other. Once every storage is known,
+**Maps read as another type.** A slot of type `readonly Map<K, V | null>` also takes a `Map<K, V>`, which may be stored
+another way. The walk writes each read of such a slot as it writes any other. Once every storage is known,
 `map_views.vl:viewOf` finds the reads whose map may have several layouts, and `viewFunction` writes one function for
-each kind of read and type of slot: it tests which layout the map has (`by_layout.vl:asEach`), reads it at its own
-type, and gives the result at the slot's. `unit.vl:viewCall` calls it in place of the read. A key that such a map
-can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach` asks by each
-type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one of the set's where converting it to the
-set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
+each kind of read and type of slot: it tests which layout the map has (`by_layout.vl:asEach`), reads it at its own type,
+and gives the result at the slot's. A part goes there by how the two are stored, as an element of such a list does
+(`unions.vl:inSlotOf`, `boxes.vl:crossed`): a storage's type doesn't say which text a field is. Which member of a union
+it goes to is asked of the types, without the literals and nominal types that a storage doesn't keep
+(`unions.vl:memberFor`), and it is then delivered as that member. `unit.vl:viewCall` calls it in place of the read. A
+key that such a map can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach`
+asks by each type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one
+of the set's where converting it to the set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes
+through a `readonly` slot, so only reads need this.
 
-**Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and
-an `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
+**Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
+`i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
 
-**Fields of several layouts.** `compiler/core/parts.vl:partFunction` writes the function that reads such a
-field. It is made before the functions that call it, so that `compiler/ir_inline.vl` copies a small one
-into them.
+**Fields of several layouts.** `compiler/core/parts.vl:partFunction` writes the function that reads such a field. It is
+made before the functions that call it, so that `compiler/ir_inline.vl` copies a small one into them.
 
 ## Prevents by construction
 
@@ -297,52 +290,59 @@ into them.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
+- A number read from a map as another type than the one that it is stored as.
 - A compare or a hash whose stack grows with the value.
 
 ## How it is checked
 
-`tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and
-`tests/vl/core/linked/equals.vl` compile small programs, load what comes out and compare their output or
-their refusal, and `tests/vl/core/storage.test.vl` asks `brokenBy` directly. Random programs with lists and records are
-compared with today's compiler: programs with more fields than their slots name are compared with
-the same program without those fields. Random values of one type are compared, and used as keys, where the
-answer is known from how they were made.
+`tests/vl/core/linked/containers.vl`, `tests/vl/core/linked/maps.vl` and `tests/vl/core/linked/equals.vl` compile small
+programs, load what comes out and compare their output or their refusal, and `tests/vl/core/storage.test.vl` asks
+`brokenBy` directly. Random programs with lists and records are compared with today's compiler: programs with more
+fields than their slots name are compared with the same program without those fields. Random values of one type are
+compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
-- Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
-  list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
-- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
-  stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
-  is refused as not built yet.
-- A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2
-  are refused: a union of a part that is still open with null keeps only null.
-- A list whose type a call left out goes to a place with a written list type, which may then put values in it:
-  `const s: i32[] = r` for `r = none(null)`. A write through its own name is still refused.
+- Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the list. If
+  a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
+- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the stack
+  would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set is refused
+  as not built yet.
+- A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
+  say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`). This refusal is of how the
+  program stores it.
+- Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
+  one base count as equal.
+- Two lists, maps or sets are unequal where the record type of one names a field that the other's does not, though the
+  records in them have the same fields: `{ n: i32, z: string }[]` beside `{ n: i32 }[]`.
+- A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
+  refused: a union of a part that is still open with null keeps only null.
+- A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:
+  i32[] = r` for `r = none(null)`. A write through its own name is still refused.
 - Such a list also takes a value in a generic function that it is given to, as `insert`, through a function that a call
   returned, and by the name of a choice or a list that it is in.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
-- Slots are told apart by their type's shape, so a write in one list counts for the records of every list of
-  that shape that the module or its imports fill.
+- Slots are told apart by their type's shape, so a write in one list counts for the records of every list of that shape
+  that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- A map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`) is
-  refused, and so is `m[k] += v`.
-- The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
-  name, in a lambda, or beside another type.
-- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's
-  length, also one that can't shorten it.
-- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the
-  build is refused.
-- Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
-  parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
-- Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
-  wider type further on, though the literal itself would fit. One is a record that a second name holds and a
-  lambda of the module's own code uses.
-- `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an
-  `if`, so a new form is not found missing by the compiler.
-- An object literal in an arm of an `if` that is an argument is refused where it sets a field that the
-  parameter's type does not have. As the argument itself, it is accepted.
-- A write that would break a record names the first place that puts a record of that type in a slot. That is an
-  import's where the module and an import both put one.
+- A map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`) is refused,
+  and so is `m[k] += v`.
+- The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
+  in a lambda, or beside another type.
+- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length,
+  also one that can't shorten it.
+- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the build is
+  refused.
+- Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
+  its type can come out as the narrower record, which refuses a later literal with more fields.
+- Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
+  further on, though the literal itself would fit. One is a record that a second name holds and a lambda of the module's
+  own code uses.
+- `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an `if`, so
+  a new form is not found missing by the compiler.
+- An object literal in an arm of an `if` that is an argument is refused where it sets a field that the parameter's type
+  does not have. As the argument itself, it is accepted.
+- A write that would break a record names the first place that puts a record of that type in a slot. That is an import's
+  where the module and an import both put one.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
