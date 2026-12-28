@@ -17,6 +17,7 @@ import {
   same,
   shapeMembers,
   shapeOf,
+  structure,
   unionOf,
 } from "./shapes"
 import {
@@ -26,6 +27,7 @@ import {
   TypeNode,
   Types,
   UNKNOWN,
+  intText,
   isContainer,
   node,
   sortOf,
@@ -37,7 +39,7 @@ import { isNum, mayBeNull } from "./values"
 // `at` is the type that the part is made at, and `fits` says that a place of the other side's type holds it as it is, so
 // that the part is made at that one. Two parts are `apart` where they have no value in common. `a` and `b` are the two
 // number types where they are `numbers`; for a number `past` the small integers `a`, `name` is that number. `unbuilt` is a
-// nominal type with small integers beside others, which it would cut.
+// nominal type with small integers beside others, which it would cut, or several members that it could be made as.
 export type Beside = {
   how: "some" | "apart" | "numbers" | "past" | "unbuilt",
   at: i32,
@@ -177,7 +179,7 @@ function keptIn(ts: Types, x: i32, kept: i32): i32 {
 
 // `meet` for what is written there.
 function meetHere(w: Both, x: i32, t: i32, from: i32): Beside {
-  const key = "\{x},\{t},\{from}"
+  const key = intText(x) + "," + intText(t) + "," + intText(from)
   const had = w.known[key]
   if had != null { return had }
   // A type inside itself goes where its own pair does.
@@ -229,13 +231,22 @@ function among(w: Both, x: i32, ks: i32[], t: i32, from: i32): Beside {
     const d = deliver(w.ts, x, slotType(w.ts, t), true)
     const at = fit.find((o) => d.how != "refused" && same(w.ts, o.at, d.at))
     // A record that several take is all of them.
-    return at ?? (if d.how == "asIs" && shapeMembers(w.ts, d.at).length > 1 { some_(d.at, true) } else { fit[0] })
+    // Else it is the one that has its fields and no more.
+    const own = typeAt(w.ts, structure(w.ts, x)).names.length
+    const just = fit.filter((o) => typeAt(w.ts, structure(w.ts, o.at)).names.length == own)
+    return at ?? (if d.how == "asIs" && shapeMembers(w.ts, d.at).length > 1 { some_(d.at, true) } else { onlyOne(w.ts, x, if just.length > 0 { just } else { fit }) })
   }
-  return if fit.length > 0 { fit[0] } else { all.find((o) => o.how == "some")
-    ?? all.find((o) => o.how == "past")
+  const may = all.filter((o) => o.how == "some")
+  return if fit.length > 0 { fit[0] } else if may.length > 0 { onlyOne(w.ts, x, may) } else { all.find((o) => o.how == "past")
     ?? all.find(isWrong)
     ?? all.find((o) => sortOf(w.ts, shapeOf(w.ts, o.at)) == "record")
     ?? apart(madeAlone(w.ts, x)) }
+}
+
+// What `all` say where they make `x` at one type. Where they don't, the value has to choose, which is not built.
+function onlyOne(ts: Types, x: i32, all: Beside[]): Beside {
+  if all.every((o) => same(ts, o.at, all[0].at)) { return all[0] }
+  return { how: "unbuilt", at: madeAlone(ts, x), fits: false, a: x, b: all[0].at, name: "" }
 }
 
 // `meet` for one member of each.
