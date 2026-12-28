@@ -247,7 +247,6 @@ import {
   isEmptyList,
   isFunction,
   isGone,
-  isLiteralAt,
   isNum,
   isTemp,
   isUnnamed,
@@ -1910,22 +1909,30 @@ function equal(
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
 }
 
-// The types of `l` and `r` where one is of a nominal type of several, whose values are equal to none of the other's
-// (T10.2), or null. A value is of its type's name also past a test that has ended; what a test leaves is its part too.
+// The types of `l` and `r` where one is of a nominal type of several and no value is of both (T10.2), or null. The types
+// of their places decide (E3.1a), and past a test what it left is of its member's type too. A constant is of the type
+// that it goes to.
 function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
-  if isUnnamed(l)
-    || isUnnamed(r)
-    || isLiteralAt(l, n.binLeft)
-    || isLiteralAt(r, n.binRight) {
+  const isConstant = (v: Value) => v.tree != null || literalOf(w.ts, v) >= 0
+  if isUnnamed(l) || isUnnamed(r) || isConstant(l) || isConstant(r) {
     return null
   }
   const isWide = (t: i32) => openedType(w.ts, t) != t
+  // A test that has ended leaves all of the type.
   const whole = (v: Value) => if v.named >= 0 && same(w.ts, openedType(w.ts, v.named), v.ty) { v.named } else { v.ty }
   const a = whole(l)
   const b = whole(r)
   const x = if l.named >= 0 && (isWide(b) || r.named >= 0) { l.named } else { a }
   const y = if r.named >= 0 && (isWide(a) || l.named >= 0) { r.named } else { b }
-  return if !isWide(x) && !isWide(y) || haveCommon(w.ts, x, y) { null } else { [x, y] }
+  if !isWide(x) && !isWide(y) || haveCommon(w.ts, x, y) { return null }
+  const placed = (at: i32, own: i32) => {
+    const t = placeAt(w, at, own)
+    const v = if t == UNSAID { nodeAt(bare(at)) } else { null }
+    const of = if v is Ident { variableAt(w, v.identName) } else { null }
+    return if t != UNSAID { t } else if of == null { own } else { of.ty }
+  }
+  const areTold = haveCommon(w.ts, placed(n.binLeft, x), placed(n.binRight, y))
+  return if areTold { null } else { [x, y] }
 }
 
 // `a == b`, two members of unions that hold numbers of two types: lists of them are equal where both are empty.
