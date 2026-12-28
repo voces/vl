@@ -159,5 +159,5 @@ between a test and a read, or call functions inside others through others, and `
   where the function around it is one that nothing calls and has a parameter with no written type,
   where it uses a variable with no written type that it assigns or that holds a list, a map, a record or a function, or where the
   mistake is in another function that it calls or is one that the core names ("not built yet").
-- A function inside another that reads a variable outside which is assigned before the test only, or whose name another variable
+- A function inside another that is stored or handed on, and reads a variable outside which is assigned before the test only, or whose name another variable
   that is assigned has, does not know what the test showed. Neither does one whose name is read as a value above its declaration.
