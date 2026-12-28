@@ -10,8 +10,6 @@ import {
   Block,
   Call,
   FieldInit,
-  ForIn,
-  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
@@ -27,12 +25,8 @@ import {
   Paren,
   RetStmt,
   StrLit,
-  TypeRef,
   Unary,
-  WhileStmt,
   declExported,
-  exprBodyOf,
-  ovDeclPlain,
 } from "../ast"
 import { nodeAt, nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
 import {
@@ -54,13 +48,14 @@ import {
 } from "../std_receivers"
 import { split, startsWith, trim } from "std:str"
 import { mimpSpecsFor } from "../missing_import"
+import { Asked, AskedPair } from "./asked"
 import { deliver } from "./deliver"
-import { lastIn } from "./ends"
 import { f32LitOverflows } from "../emit_bignum"
 import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
 import {
   Around,
+  Lost,
   codeText,
   freshName,
   holderOf,
@@ -82,6 +77,7 @@ import {
   Types,
   U16,
   U8,
+  VOID,
   intText,
   typeAt,
 } from "./table"
@@ -777,8 +773,8 @@ export function bindingNote(ix: i32): string {
 
 // Why the value that node `ix` holds or reads is none, where a function lacks a `return`: the function, and where
 // that goes. "" where that is not why.
-export function noReturnNote(ix: i32, a: Around): string {
-  const lost = unreturned(ix, a)
+export function noReturnNote(asked: Asked, ix: i32, a: Around): string {
+  const lost = unreturned(asked, ix, a)
   if lost.ends.length == 0 { return "" }
   const last = nodeOr(bare(lost.ends[0]))
   return " — "
@@ -794,152 +790,43 @@ export function noReturnNote(ix: i32, a: Around): string {
   })
 }
 
-// The function that leaves node `ix`, or an operand of it, with no value, and the last statement of each that lacks
-// its `return` on the way down to one that gives a value. Empty where that is not why.
-export function unreturned(ix: i32, a: Around): { name: string, ends: i32[] } {
+// The function that leaves node `ix`, or the operand of it that `asked` is about, with no value, and the last statement
+// of each that lacks its `return` for one. Empty where that is not why.
+export function unreturned(asked: Asked, ix: i32, a: Around): Lost {
   const n = nodeOr(ix)
-  // What an argument, a test or a body lacks is told there.
+  if n is Ident || n is FuncDecl { return a.lost([ix]) }
+  if asked is AskedPair && n is BinExpr {
+    const left = if asked.left == VOID { callsOf(n.binLeft) } else { [] }
+    return a.lost(
+      if asked.right == VOID { left.concat(callsOf(n.binRight)) } else { left },
+    )
+  }
+  // What an argument, a test or an arm lacks is told there.
   const operands = match n {
     Call => [n.callFn]
-    IfStmt | MatchExpr | FuncDecl => []
+    IfStmt | MatchExpr => []
     _ => nodeChildren(ix)
   }
-  // A function that is handed on gives nothing to what calls it.
-  const handed = match n {
-    Ident => calledBy(ix, ix, a)
-    FuncDecl => { fn: n, name: n.fnName, node: ix, call: ix }
-    _ => null
-  }
-  if handed != null { return lostFrom(innermost(handed, a), a) }
   for p in [ix].concat(operands) {
-    const lost = lostFrom(innermost(calleeOf(p, a), a), a)
+    const lost = a.lost(callsOf(p))
     if lost.ends.length > 0 { return lost }
   }
-  return { name: "", ends: [] }
+  return a.lost([])
 }
 
-function lostFrom(
-  from: Callee | null,
-  a: Around,
-): { name: string, ends: i32[] } {
-  const ends: i32[] = []
-  let name = ""
-  let d = from
-  for _ in 0 until 100 {
-    const last = if d == null || d.fn.fnRet >= 0 { -1 } else { lastIn(d.fn.fnBody) }
-    if d == null || last < 0 || ends.includes(last) { break }
-    const n = nodeOr(last)
-    if n is RetStmt {
-      d = innermost(calleeOf(n.retArg, a), a)
-      continue
-    }
-    if ends.length == 0 { name = d.name }
-    ends.push(last)
-    if a.tails(d.call, d.node) { return { name, ends } }
-    if !mayGive(last, a, [d.node]) { break }
-    d = innermost(calleeOf(last, a), a)
-  }
-  return { name: "", ends: [] }
-}
-
-// Whether each end of statement `ix` gives a value, or would once functions that lack a `return` have it. `seen` has
-// the functions that were asked for it.
-function mayGive(ix: i32, a: Around, seen: i32[]): boolean {
-  const n = nodeOr(bare(ix))
-  if n is Block { return mayGive(endOf(bare(ix)), a, seen) }
-  if n is IfStmt {
-    return mayGive(n.ifThen, a, seen)
-      && (n.ifElse < 0 || mayGive(n.ifElse, a, seen))
-  }
-  if n is MatchExpr { return n.matchBodies.every((b) => mayGive(b, a, seen)) }
-  if n is Call {
-    const d = innermost(calledBy(ix, n.callFn, a), a)
-    if d == null { return written(n.callFn) != "print" }
-    if givesValue(d.fn) || seen.includes(d.node) { return true }
-    seen.push(d.node)
-    return a.tails(d.call, d.node)
-      || d.fn.fnRet < 0 && mayGive(lastIn(d.fn.fnBody), a, seen)
-  }
-  return !(n == null
-    || n is LetDecl
-    || n is WhileStmt
-    || n is ForRange
-    || n is ForIn
-    || n is BinExpr && n.binOp == "=")
-}
-
-// A function, what a call names it or "", and the call, or the node that hands it on.
-type Callee = { fn: FuncDecl, name: string, node: i32, call: i32 }
-
-// `from`, or where that is `() => g()`, the function that `g()` runs.
-function innermost(from: Callee | null, a: Around): Callee | null {
-  let d = from
-  for _ in 0 until 100 {
-    const given = if d == null { -1 } else { exprBodyOf(d.node) }
-    if given < 0 { return d }
-    d = calleeOf(given, a)
-  }
-  return null
-}
-
-// The function whose call the value at `ix` is, or null.
-function calleeOf(ix: i32, a: Around): Callee | null {
+// The calls that give the value of `ix`, with -1 for an end that is none.
+function callsOf(ix: i32): i32[] {
   const n = nodeOr(ix)
-  const inner = if n is Paren { n.parInner } else if n is AsExpr { n.asObj } else if n is BinExpr && n.binOp == "??" { n.binLeft } else { -1 }
-  if inner >= 0 { return calleeOf(inner, a) }
   return match n {
-    IfStmt => calleeOfArms([n.ifThen, n.ifElse], a)
-    MatchExpr => calleeOfArms(n.matchBodies, a)
-    Call => calledBy(ix, n.callFn, a)
-    _ => null
+    Paren => callsOf(n.parInner)
+    AsExpr => callsOf(n.asObj)
+    BinExpr => if n.binOp == "??" { callsOf(n.binLeft) } else { [-1] }
+    Block => callsOf(n.blkStmts.get(n.blkStmts.length - 1) ?? -1)
+    IfStmt => callsOf(n.ifThen).concat(callsOf(n.ifElse))
+    MatchExpr => n.matchBodies.reduce((all: i32[], b) => all.concat(callsOf(b)), [])
+    Call => [ix]
+    _ => [-1]
   }
-}
-
-// The first of `arms` that calls a function which may lack a `return`, or null.
-function calleeOfArms(arms: i32[], a: Around): Callee | null {
-  for arm in arms {
-    const d = calleeOf(endOf(arm), a)
-    if d != null && !givesValue(d.fn) { return d }
-  }
-  return null
-}
-
-// The function that `call`, of `fn`, runs, by its name or by a `const` that holds it.
-function calledBy(call: i32, fn: i32, a: Around): Callee | null {
-  const f = nodeOr(bare(fn))
-  if f is FuncDecl { return { fn: f, name: f.fnName, node: bare(fn), call } }
-  const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
-  if name == "" { return null }
-  const known = a.declared(bare(fn), name)
-  const at = if known < 0 { a.ran(call) } else { known }
-  const d = nodeOr(at)
-  const node = if d is LetDecl && d.letKw == "const" && f is Ident { d.letInit } else { at }
-  const own = nodeOr(node)
-  return if own is FuncDecl { {
-    fn: own,
-    name: if own.fnName == "" { name } else { ovDeclPlain(own.fnName) },
-    node,
-    call,
-  } } else { null }
-}
-
-// What the block at `ix` ends with, or `ix` itself.
-function endOf(ix: i32): i32 {
-  const n = nodeOr(ix)
-  return if n is Block && n.blkStmts.length > 0 { n.blkStmts[n.blkStmts.length - 1] } else { ix }
-}
-
-// Whether function `d` is written to give a value, or never to end.
-function givesValue(d: FuncDecl): boolean {
-  const t = nodeOr(d.fnRet)
-  if t is TypeRef { return t.tyName != "void" }
-  return d.fnRet >= 0 || returnsIn(d.fnBody)
-}
-
-function returnsIn(ix: i32): boolean {
-  const n = nodeOr(ix)
-  if n is RetStmt { return n.retArg >= 0 }
-  return n != null && !(n is FuncDecl) && nodeChildren(ix).some(returnsIn)
 }
 
 // Why the type parameter in `to` is none of the types of a union's members, where no argument gives it one.

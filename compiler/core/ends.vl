@@ -41,10 +41,11 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  exprBodyOf,
 } from "../ast"
 import { some } from "std:array"
 import { plainly } from "./costs"
-import { Binding } from "./record"
+import { Binding, Owed } from "./record"
 import { shapeOf } from "./shapes"
 import { VOID, typeAt } from "./table"
 import { Walk, bare, bindingOf, finds } from "./values"
@@ -57,15 +58,41 @@ export function findsTail(w: Walk, at: i32) {
   finds(w, last, true, plainly("discarded-tail-value", VOID, last, ""))
 }
 
-// Whether a `return` before the last statement of body `at` would give a value.
-export function givesTail(w: Walk, at: i32): boolean {
-  return ["value", "given"].includes(endsIn(w, lastIn(at)))
+// What the ends of `d` would give with a `return` before each (`Instance.owes`), once `w` has walked it to its end.
+export function owedBy(w: Walk, d: FuncDecl): Owed | null {
+  if d.fnRet >= 0 { return null }
+  const out: Owed = { tail: false, gives: false, calls: [] }
+  if !w.sent.every((at) => owesAt(w, at, out)) { return null }
+  const given = exprBodyOf(w.i.decl)
+  if given >= 0 { return if owesAt(w, given, out) { out } else { null } }
+  if !w.live { return out }
+  out.tail = true
+  return if owesAt(w, lastIn(d.fnBody), out) { out } else { null }
 }
 
-// Notes whether `return` statement `node`, of a value of type `ty`, is a body's last and gives nothing.
+// Adds what the end `at` gives to `out`; false where it has nothing to give.
+function owesAt(w: Walk, at: i32, out: Owed): boolean {
+  if at < 0 { return false }
+  const n = nodeAt(bare(at))
+  if n is Block { return owesAt(w, lastOf(bare(at)), out) }
+  // With no `else`, the choice gives null there.
+  if n is IfStmt {
+    return owesAt(w, n.ifThen, out)
+      && (n.ifElse < 0 || owesAt(w, n.ifElse, out))
+  }
+  if n is MatchExpr { return n.matchBodies.every((b) => owesAt(w, b, out)) }
+  const end = endsIn(w, at)
+  if end == "value" || end == "given" { out.gives = true }
+  if end != "other" { return true }
+  if n is Call { out.calls.push(bare(at)) }
+  return n is Call
+}
+
+// Notes that `return` statement `node`, of a value of type `ty`, gives nothing, and whether it is a body's last.
 export function findsVoid(w: Walk, ty: i32, node: i32) {
   const r = nodeAt(node)
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if r is RetStmt && r.retArg >= 0 && ty == VOID { w.sent.push(r.retArg) }
   if !(r is RetStmt) || r.retArg < 0 || !(d is FuncDecl) { return }
   if lastOf(d.fnBody) != node { return }
   const holds = ty == VOID && !isChosen(w, r.retArg)
@@ -158,7 +185,7 @@ export function testsOnly(w: Walk, at: i32): boolean {
 type End = "value" // it gives a value and does nothing else
   | "given" // it gives a value, and may do something else too
   | "leaves" // it leaves the function or the loop
-  | "never" // a call that does not come back, or one of the function itself, which gives what the other ends give
+  | "never" // a call that does not come back
   | "other"
 
 function endsIn(w: Walk, at: i32): End {
@@ -175,13 +202,9 @@ function endsIn(w: Walk, at: i32): End {
     FuncDecl => if n.fnName == "" { "value" } else { "other" }
     Call | Paren | ErrExpr | LetDecl | Param | TypeRef | WhileStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {
       const gave = w.valued[bare(at)]
-      if gave == null {
-        if n is Call && callsItself(w, n.callFn) { "never" } else { "other" }
-      } else if gave {
-        "given"
-      } else {
-        "never"
-      }
+      if gave == null { "other" }
+      else if gave { "given" }
+      else { "never" }
     }
   }
 }
@@ -197,13 +220,4 @@ function either(w: Walk, arms: i32[]): End {
     return if ends.includes("given") || ends.includes("never") { "given" } else { "value" }
   }
   return if ends.includes("never") { "never" } else { "leaves" }
-}
-
-// Whether a call of `fn` is one of the function that `w` walks.
-function callsItself(w: Walk, fn: i32): boolean {
-  const f = nodeAt(bare(fn))
-  if !(f is Ident) || w.i.decl < 0 { return false }
-  const b = bindingOf(w, f.identName)
-  const d = nodeAt(w.i.decl)
-  return if b == null { w.i.around.length == 0 && d is FuncDecl && d.fnName == f.identName } else { b.func?.decl == w.i.decl }
 }

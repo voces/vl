@@ -7,10 +7,11 @@
 `dead-non-null-assertion`, `divide-by-zero`, `deep-record-compare`, `fraction-exact-cast`,
 `discarded-tail-value`, `return-void-value`, `same-type-members`, `dead-test`,
 `test-cannot-tell`, `contained-arm-is-test`, `collapsed-arm-value-test`, `prefer-match`,
-`inferred-export-param`, `redundant-type` and, for calls, `unused-pure-expression`.
+`inferred-export-param`, `redundant-type` and, for calls, `unused-pure-expression`; and
+`comment-cuts-expression`, which D3.1 doesn't list yet.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
-the type it rests on is a caller's choice.
+the type it rests on is a caller's choice, but for the questions that the callers there are answer (below).
 
 ## How it works
 
@@ -34,13 +35,26 @@ written there, an equality of records that walks a list, and an `as!` of a float
 one is given only where the float may be a quotient. That is read off the code as written, once every
 walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
 
+`comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
+and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
+(`n //= 2`) at its statement. The text behind the `//` has to read as a divisor: a whole number from 2 up, a variable or
+field that holds a number, or a sum in parentheses. Then `Walk.cut` holds the comment while the value is walked, and each
+part says what it knows (`seesCut`): whether it reads a variable, whether it is what the comment names, and what a
+constant at its end comes to. The finding is given where the value is a number that reads a variable, and the comment
+repeats nothing of it, as `W * H // 4800` and `n & MASK // 255` do. The last of several commented lines that end
+in commas is a label. As for the linter's questions about strings, the callers there are answer: with no type known,
+`lo + hi` is no number, and Python's midpoint would never be told. No record goes stale by it,
+since a module's record rests on its whole text.
+
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none.
 
-The same walk notes on its instance whether a `return` before the last statement would give a value
-(`Instance.tails`, from `ends.vl:givesTail`). Every error about a value that is `void` ends in one note that names
-the function without its `return` (`advice.vl:noReturnNote`, added by `place_words.vl:wordsAt`), and `--fix` puts the
-`return` before the same statement: both read `advice.vl:unreturned`, which follows calls to a function with `tails`.
+The same walk notes on its instance what those ends would give with a `return` before each (`Instance.owes`, from
+`ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
+from the place that wants a value, and answers the functions without their `return` only where all ends would then give
+one. An error about a value that is `void` ends in a note that names the first of them (`advice.vl:noReturnNote`, added
+by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each. A bare `return` elsewhere in the body is not asked,
+and a function that is wanted at a type which may be null, or whose result is a type parameter, gets no note.
 
 `same-type-members` rests on no walk: `same_members.vl` reads every union that a module writes once its
 types are declared, and compares the shapes of its members. A member that is a type parameter is left out.
@@ -109,6 +123,17 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 
 ## Gaps
 
+- Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
+- `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
+  `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `SIZE.w * 2 // 160`, since a record
+  holds no constant. A constant worked out from constants with written types counts as a variable, so
+  `x * K // 160` is told for `const K = W * 2`.
+- A division that a comment cuts off is not told behind `n + 2 // 2`, whose comment may state the last number, behind
+  `i++` and in a hole of a string, in a function with untyped parameters that nothing calls, and where a function names a
+  variable of the module that is no constant (`// count`), one worked out like that `K`, or a field: its type would be
+  one more thing the function rests on. The same goes for a variable of a function around it that it doesn't read, for
+  one that a test narrowed to one number, and behind `if c { a } else { b } // 2`.
+- `f(a // 2)` and `if a // 2 > 1 {` are errors in the syntax, and the error doesn't name the comment.
 - An assignment's value has the type of its variable, so nothing is found in `(n = null) ?? 1`.
 - A pattern is judged by the variable's declared type where only its first value is narrower.
 - `redundant-type` is not found for some variables of a function that one inside it shares, or for a function whose

@@ -82,16 +82,17 @@ import {
   getDeclPropOf,
 } from "../ast"
 import { findsChain } from "./chains"
+import { findsCutAssign } from "./cuts"
 import { findsReads } from "./lint_facts"
 import { findsWritten, gotAlone, gotShared, isDropped } from "./redundant"
 import { findsArms } from "./dead_tests"
 import {
   findsTail,
   findsVoid,
-  givesTail,
   lastIn,
   leavesValue,
   leavesValues,
+  owedBy,
   testsOnly,
 } from "./ends"
 import { OImm, OStr, OVar, Opnd, PrimOp, SReturn, ovOf, sIf } from "../ir"
@@ -305,6 +306,7 @@ import {
   isDiscard,
   nodeAt,
   nodeChildren,
+  nodeLastTok,
   nodeTokOf,
   readBack,
   readFrom,
@@ -617,7 +619,11 @@ export function statement(w: Walk, node: i32) {
       const from = w.b.code.stmts.length
       const vars = w.b.code.vars.length
       const faults = w.faults.length
+      const outer = w.dropped
+      w.dropped = nodeLastTok(node)
       const v = asStatement(w, bare(node), () => expr(w, node, -1))
+      w.dropped = outer
+      findsCutAssign(w, node, v)
       const m = v.maybe
       if m != null || v.ty != VOID {
         w.valued[bare(node)] = m != null || v.ty != NEVER
@@ -856,6 +862,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   assign(w.b, slot, held)
   const b = binding(n.letName, node, ty, slot, fixed, -1)
   b.written = written >= 0
+  if fixed { b.starts = v.tree ?? v.read?.starts }
   if fixed && written < 0 { b.declared = declaredAt(w, n.letInit) }
   if written < 0 {
     gotAlone(w, node, v, ty)
@@ -2241,6 +2248,9 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     i.writes = w.writes
     i.stores = w.stores
     i.trusts = w.trusts
+    i.doubts = w.doubts
+    i.relies = w.relies
+    i.values = w.values
     i.faults = endless(w.faults)
     i.said = w.said
     i.drops = w.drops
@@ -2506,7 +2516,7 @@ function functionBody(w: Walk, i: Instance) {
   } else if w.live && result == VOID && given < 0 {
     findsTail(w, d.fnBody)
   }
-  w.i.tails = w.live && result == VOID && given < 0 && givesTail(w, d.fnBody)
+  w.i.owes = if result == VOID { owedBy(w, d) } else { null }
   // Every path has returned, which the code's own validation cannot see through a branch.
   const at = w.b.at
   const last = if at.length == 0 { null } else { w.b.code.stmts[at[at.length - 1]] }

@@ -1,0 +1,116 @@
+// Which functions lack a `return` where a value is wanted and a call gives none (D2.6). Each walk of a body notes
+// what its ends give (`ends.vl:owedBy`); this follows the calls among them to the functions that they run.
+
+import { Call, FuncDecl, Ident, LetDecl, Member, ovDeclPlain } from "../ast"
+import { Lost, nodeOr } from "./around"
+import { lastIn } from "./ends"
+import { nameOf } from "./solve"
+import { Instance, isStd } from "./record"
+import { NEVER, VOID } from "./table"
+import { Run, bare } from "./values"
+
+type Met = { i: Instance, name: string }
+
+type Search = {
+  run: Run,
+  // The function that a name at a node means, or -1.
+  declared: (ix: i32, name: string) => i32,
+  // The functions met, with what a call names each.
+  met: Met[],
+  // Whether an end of one gives a value.
+  gives: boolean,
+}
+
+// What `sites` lack to give a value, each a call with none or a function that is handed on: the first function
+// without its `return`, and the last statement of each. Empty where a `return` in them all would not do.
+export function lostAt(
+  run: Run,
+  declared: (ix: i32, name: string) => i32,
+  sites: i32[],
+): Lost {
+  const s: Search = { run, declared, met: [], gives: false }
+  const all = sites.length > 0
+    && sites.every((ix) => mayGive(s, ranBy(s, ix), ix))
+  const ends: i32[] = []
+  let name = ""
+  if !all || !s.gives { return { name, ends } }
+  let last = -1
+  for m in s.met {
+    const d = nodeOr(m.i.decl)
+    if !(m.i.owes?.tail ?? false) || !(d is FuncDecl) { continue }
+    const end = lastIn(d.fnBody)
+    if ends.length == 0 && last < 0 { name = m.name }
+    // One that ends in a value itself comes last.
+    if last < 0 && (m.i.owes?.gives ?? false) { last = end }
+    else if !ends.includes(end) { ends.push(end) }
+  }
+  if last >= 0 && !ends.includes(last) { ends.push(last) }
+  return { name, ends }
+}
+
+// Whether `i`, which `call` runs, gives a value, or would once functions that lack a `return` have it.
+function mayGive(s: Search, i: Instance | null, call: i32): boolean {
+  if i == null { return false }
+  if i.result != VOID {
+    if i.result != NEVER { s.gives = true }
+    return true
+  }
+  // What a call of itself gives is what its other ends give.
+  if s.met.some((m) => m.i === i) { return true }
+  const owes = i.owes
+  if owes == null || isStd(i.home) { return false }
+  s.met.push({ i, name: calledName(i, call) })
+  if owes.gives { s.gives = true }
+  return owes.calls.every((c) => {
+    const keys = i.calls.filter((x) => x.node == c).map((x) => x.key)
+    return mayGive(s, oneOf(s, keys, c), c)
+  })
+}
+
+// What call `ix` runs, or the function that is handed on there, at a type at which it gives no value.
+function ranBy(s: Search, ix: i32): Instance | null {
+  if nodeOr(ix) is Call {
+    const to = s.run.reached[ix]
+    return if to == null { null } else { oneOf(s, [to.first].concat(to.more?.keys() ?? []), ix) }
+  }
+  const at = declOfName(s, ix)
+  if at < 0 { return null }
+  return s.run.all.list.find((i) => i.decl == at && i.result == VOID)
+}
+
+// The instance of `keys` that call `ix` runs, one that gives no value where there are several: the call also notes
+// the functions that it hands on. Null where they are of more than one function and the name doesn't tell.
+function oneOf(s: Search, keys: string[], ix: i32): Instance | null {
+  const all: Instance[] = []
+  for key in keys {
+    const k = s.run.all.byKey[key]
+    if k != null { all.push(s.run.all.list[k]) }
+  }
+  const named = all.filter((i) => nameOf(i.decl) != "")
+  let from = if named.length > 0 { named } else { all }
+  if from.some((i) => i.decl != from[0].decl) {
+    const n = nodeOr(ix)
+    const at = if n is Call { declOfName(s, bare(n.callFn)) } else { -1 }
+    from = all.filter((i) => i.decl == at)
+  }
+  return from.find((i) => i.result == VOID) ?? from.get(0)
+}
+
+// The function that the name or the lambda at `ix` is, or -1.
+function declOfName(s: Search, ix: i32): i32 {
+  const n = nodeOr(ix)
+  if n is FuncDecl { return ix }
+  if !(n is Ident) { return -1 }
+  const at = s.declared(ix, n.identName)
+  const d = nodeOr(at)
+  return if d is LetDecl { if d.letKw == "const" { d.letInit } else { -1 } } else { at }
+}
+
+// The name of the function of `i`, or else the one that `call` has for it, or "".
+function calledName(i: Instance, call: i32): string {
+  const own = nameOf(i.decl)
+  if own != "" { return ovDeclPlain(own) }
+  const n = nodeOr(call)
+  const f = if n is Call { nodeOr(bare(n.callFn)) } else { n }
+  return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
+}

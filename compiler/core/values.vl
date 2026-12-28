@@ -1,6 +1,6 @@
 // The state of one function's walk, and the values its expressions leave.
 
-import { Ending, ThroughWrites } from "./through_writes"
+import { Foreknown, GivenUsed } from "./through_writes"
 import { startsWith } from "std:str"
 import {
   Asked,
@@ -35,7 +35,17 @@ import {
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
-import { ConstWhy, Tree, aloneType, constAt } from "./consts"
+import {
+  ConstWhy,
+  Tree,
+  aloneType,
+  constAt,
+  exactType,
+  isInFloat,
+  isLongChoice,
+  isPast,
+  isRun,
+} from "./consts"
 import {
   Builder,
   assign,
@@ -186,6 +196,7 @@ export function binding(
     slot,
     tree: null,
     text: null,
+    starts: null,
     fixed,
     width,
     writes: 0,
@@ -339,6 +350,19 @@ export type CallWrites = {
   other: boolean,
 }
 
+// A comment `// 2` behind token `tok` that reads as a divisor. `isNumber`: it is a number, and nothing else. `reads`:
+// the value before it reads a variable. `isTold`: it says something of that value.
+export type Cut = {
+  tok: i32,
+  text: string,
+  isNumber: boolean,
+  reads: boolean,
+  isTold: boolean,
+}
+
+// A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
+export type Used = { at: i32, since: i32, ty: i32, over: string[] }
+
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
@@ -396,11 +420,18 @@ export type Walk = {
   // As in `Instance`.
   stores: Store[],
   trusts: Map<i32, i32>,
+  doubts: Set<i32>,
+  relies: Map<string, Set<string>>,
+  values: i32[],
   // Whether the function called next is one that another module put into a slot of `Run.lent`.
   guest: boolean,
   opens: Opens,
   // The read that may find nothing whose user says what happens then, as a node.
   asks: i32,
+  // The comment that may cut off a division of the value being walked, and where the statement ends whose value is
+  // dropped, or -1 (cuts.vl).
+  cut: Cut | null,
+  dropped: i32,
   // The literals inside one that takes its type from its uses: a variable's record may have more fields
   // than they ask for (T4.6).
   loose: i32[],
@@ -419,6 +450,12 @@ export type Walk = {
   // "()" for a call.
   tick: i32,
   ended: Map<string, i32>,
+  // The part of `ended` that has the calls through function types.
+  endedThrough: Map<string, i32>,
+  // By part that a fact is about, the last read that used one (`nulls.vl:use`).
+  used: Map<string, Used>,
+  // The names of `endedThrough` past a count, by the count, as they are at `last` (`nulls.vl:callsSince`).
+  callsBy: { last: i32, names: string[], since: Map<i32, string[]> },
   // By function called: what its calls wrote, and whether `ended` lacks some of it (`nulls.vl:catchUp`).
   wroteBy: Map<string, CallWrites>,
   behind: boolean,
@@ -446,6 +483,8 @@ export type Walk = {
   gotten: Map<i32, boolean>,
   // The expression statements that gave a value which nothing took, and with false those that never end.
   valued: Map<i32, boolean>,
+  // What each `return` of nothing was given, as nodes.
+  sent: i32[],
   // The `if` statements whose test leaves nothing for the other side.
   whole: Set<i32>,
   // Each end that a write, a method or a call made, in the order of their counts (`nulls.vl:ahead`).
@@ -467,6 +506,8 @@ export type Walk = {
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
+  // The variables that keep what chose a literal, which nothing writes later.
+  chose: Set<i32>,
   // The expression that the one around it only reads or writes a part of.
   passed: i32,
   // The copies of field walks that the walk is in, the innermost last.
@@ -554,15 +595,12 @@ export type Run = {
   // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
   told: Set<string>,
   solve: Solve,
-  // What the walk before found that calls through a function type write, or null for a first walk.
-  through: ThroughWrites | null,
-  // What this one finds that they write, once it has walked with that.
-  found: ThroughWrites | null,
-  // Whether a test of what a value holds may rest on what the whole program writes (`Fact.rests`), and whether this
-  // walk rested on what the program then broke.
-  trusting: boolean,
-  // What the walk took calls through function types to end by `through`, each once.
-  ended: Map<string, Ending>,
+  // What the walks before found of the whole program, or null where a walk may rest on nothing that it can't see.
+  given: Foreknown | null,
+  // What of `given` any walk of any function used, also one that is gone: what it made of a type may be left.
+  used: GivenUsed,
+  // What this one found, where it is not the last, and whether it rested on what is not so of the program.
+  found: Foreknown | null,
   broke: boolean,
   // By name: every open part of the program.
   opens: Map<i32, OpenType>,
@@ -710,8 +748,13 @@ export function newWalk(run: Run, i: Instance): Walk {
     writes: [],
     stores: [],
     trusts: Map(),
+    doubts: Set(),
+    relies: Map(),
+    values: [],
     guest: false,
     asks: -1,
+    cut: null,
+    dropped: -1,
     loose: [],
     sits: Map(),
     full: [],
@@ -722,6 +765,9 @@ export function newWalk(run: Run, i: Instance): Walk {
     tested: Map(),
     tick: 0,
     ended: Map(),
+    endedThrough: Map(),
+    used: Map(),
+    callsBy: { last: -1, names: [], since: Map() },
     wroteBy: Map(),
     behind: false,
     changed: 0,
@@ -736,6 +782,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     guards: Map(),
     gotten: Map(),
     valued: Map(),
+    sent: [],
     whole: Set(),
     log: [],
     lapsed: Map(),
@@ -745,6 +792,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     stored: Map(),
     within: Map(),
     nested: [],
+    chose: Set(),
     passed: -1,
     ready: Map(),
     passing: -1,
@@ -1122,6 +1170,14 @@ function numberFrom(ts: Types, t: i32): i32 {
 export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   const ty = unnamed(w.ts, to)
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
+    if isLongChoice(t) {
+      const at = exactType(t)
+      if at < 0 || !isInFloat(t, ty) {
+        fault(w, node, { q: "past", on: ty })
+        return imm(ty, 0)
+      }
+      return floatOf(w, computed(w, t, at, node), at, ty)
+    }
     // A shift of whole numbers by a variable count is itself a whole number.
     const own = aloneType(t)
     if own != I32 || ty != F64 {
@@ -1132,7 +1188,32 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   }
   const c = constAt(t, ty)
   if badConstant(w, c.amiss, node, ty, c.text) { return imm(ty, 0) }
+  if isPast(t, ty) {
+    fault(w, node, { q: "past", on: ty })
+    return imm(ty, 0)
+  }
   return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+}
+
+// Whole number `o` of type `from` as float type `to`, which holds it.
+function floatOf(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const op = if from == I32 { if to == F32 { 0xb2 } else { 0xb7 } } else { if to == F32 { 0xb4 } else { 0xb9 } }
+  return let_(
+    w.b,
+    to,
+    {
+      nxArgs: [o],
+      nxOp: op,
+      nxSel: "op",
+      nxPrim: if from == I32 { "i32" } else { "i64" },
+    },
+  )
+}
+
+// A part of a tree that nothing is wrong with at `ty`.
+function partOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
+  const isOwn = t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64)
+  return if isRun(t) && !isOwn { computed(w, t, ty, node) } else { constOperand(w, t, ty, node) }
 }
 
 // What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
@@ -1160,22 +1241,22 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
       w,
       ty,
       t.at,
-      () => constOperand(w, t.kids[0], ty, node),
-      () => constOperand(w, t.kids[1], ty, node),
+      () => partOperand(w, t.kids[0], ty, node),
+      () => partOperand(w, t.kids[1], ty, node),
     )
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
       primOf(t.op),
-      constOperand(w, t.kids[0], ty, node),
+      partOperand(w, t.kids[0], ty, node),
       ty,
       t.kids[1].at,
       t.kids[1].atTy,
     )
   }
-  const a = constOperand(w, t.kids[0], ty, node)
-  if t.op == "float" { return a }
+  const a = partOperand(w, t.kids[0], ty, node)
+  if t.op == "float" || t.op == "computed" { return a }
   const whole = ty == I32 || ty == I64
   if t.op == "neg" {
     return let_(
@@ -1187,7 +1268,7 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "~" {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
-  const b = constOperand(w, t.kids[1], ty, node)
+  const b = partOperand(w, t.kids[1], ty, node)
   return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 

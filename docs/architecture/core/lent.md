@@ -24,7 +24,7 @@ its own, and a function value that does what another module than the one that na
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
-| whether the types that a place names bring the methods found for their shape | `compiler/core/overloads.vl:metByNames` | `stands.vl:stood` |
+| whether the types that a place names bring the methods found for their shape | `compiler/core/bind.vl:metByNames` | `stands.vl:stood` |
 | whether `===` has two objects of one function | `compiler/core/lent.vl:twiceNamed` | `unit.vl` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
@@ -55,9 +55,12 @@ its own, and a function value that does what another module than the one that na
 - Function types of one shape are one type, so the instance for a call through one knows no names of types
   (`stands.vl:standingAt`). Where the naming module has no method for the shape, it takes the public one of the module
   that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood`
-  asks `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not.
-  It asks the type of the parameter where that is the type parameter or has it as a member, and the types inside it
-  otherwise. `Types.knownFits` says whether a function fits a shape, to deliveries, tests and bounds alike.
+  asks `bind.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. The
+  type asked is what each type parameter stands for there, by the matching that binds the type arguments of a call
+  (`bind.vl:metBySaid`): `R` for a `T | null` at `R | null`, whatever that union is named. In a function that
+  nothing calls, a type parameter of the place stands for nothing yet and is not asked: each instance at real types asks
+  again. One that a call leaves unbound is asked. `Types.knownFits` says whether a function fits a shape, to
+  deliveries, tests and bounds alike.
 
 ## Gaps
 
@@ -69,15 +72,17 @@ its own, and a function value that does what another module than the one that na
   open.
 - A function that is named inside a generic function to which a caller lent a method is refused where a bound of it
   asks for one, unless that body calls it by name.
-- Where the type parameter is a member of a parameter's type (`T | null`) and the place names a union whose module has
-  a method for the whole union, that method is called, also where the member that the type parameter stands for brings
-  another: a wrong answer (`overloads.vl:hearParts`).
+- A union with a name brings no method where a list, a record or a map holds it, in a call by name (`f(x)` with an `x:
+  U[]`) as at a written function type: a slot knows the members alone.
+- After a test, a value whose type parameter stands for a union with a name calls the method of the member's type where
+  that brings one, and not that of the union: a wrong answer, where nothing was lent for it (`generics.vl:lentIn`).
 - `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than
   the module of the function: the type has to be imported with its method. Where both bring one, or only some of the
   parts that the method takes agree, also of another type parameter in the same parameter, the function is not built
-  there.
+  there. Nor is it where arguments of several types meet at one that the place doesn't name (`i32` and `f32` at `f64`),
+  unless the naming module has the method for that type.
 - A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
   function's own module has one for the shape, though a place of that type refuses the function.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
