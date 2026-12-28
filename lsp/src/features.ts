@@ -535,7 +535,9 @@ export const completionsAt = async (
     const byName = new Set(fields.map((f) => f.name));
     const candidates = await ask(ctx, checker.ufcsCandidatesAt(...at), []);
     const taken = (name: string) => byName.has(name);
-    return [...fields, ...ufcsCompletions(file, entryKey, candidates, taken, checker.resolveSpecifier)];
+    // What the receiver has itself comes before a function that takes it.
+    const own = fields.map((f) => ({ ...f, sortText: `0${f.name}` }));
+    return [...own, ...ufcsCompletions(file, entryKey, candidates, taken, checker.resolveSpecifier)];
   }
 
   // The new core reads the names that a name there could have, so the text holds one.
