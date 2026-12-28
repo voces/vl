@@ -5,20 +5,11 @@ import { EARLY, holdsLate } from "./common_records"
 import { awaitsType, given, isOpen, putsIn, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
 import { layoutPart } from "./flat"
-import { every, findIndex } from "std:array"
+import { every, find, findIndex, mapIndexed } from "std:array"
 import { arrive, deliver } from "./deliver"
-import { Asked } from "./asked"
-import { decDigitsOf } from "../strutil"
 import { startsWith } from "std:str"
 import { elementOf, join, settle, split } from "./joins"
-import {
-  becomes,
-  isGiven,
-  madeBeside,
-  metMade,
-  namedMade,
-  numeralIn,
-} from "./made"
+import { Made, becomes, isGiven, metMade, namedMade, numeralIn } from "./made"
 import { unquoted } from "./annotations"
 import { eachValue, isIdleTest, testArms } from "./idle"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
@@ -195,7 +186,6 @@ import {
   VOID,
   intText,
   sortOf,
-  typeAt,
 } from "./table"
 import {
   blind,
@@ -205,7 +195,6 @@ import {
   isSeveral,
   literalBase,
   membersOf,
-  nameless,
   rewrite,
   rootOf,
   same,
@@ -265,6 +254,7 @@ import {
   lambdaAt,
   lasting,
   logStore,
+  madeInstead,
   mayBeNull,
   meeting,
   meets,
@@ -313,12 +303,12 @@ import {
   readElement,
   repeatable,
   rightSide,
-  smallRange,
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
 import { bothAre, sidesOf, valuesOf } from "./equals"
-import { Overlap, haveOtherNames, isOneInt, overlap } from "./overlaps"
+import { Overlap, clash, haveOtherNames, overlap } from "./overlaps"
+import { Beside, besideAsIs, besideMade, isWrong } from "./beside"
 import { getterOf } from "./overloads"
 import { readGetter } from "./getters"
 import { tested } from "./nonempty"
@@ -1943,10 +1933,21 @@ function equal(
   const rhs = besideConstant(w, right, left)
   const l = besideNumber(w, besideSeveral(w, lhs, rhs.ty, n.binLeft), rhs)
   const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
-  const newR = besideNew(w, r, l, n.binRight)
-  if newR != null { return equal(w, op, l, newR, node, n) }
-  const newL = besideNew(w, l, r, n.binLeft)
-  if newL != null { return equal(w, op, newL, r, node, n) }
+  const written = besideWritten(w, op, l, r, node, n)
+  if written == null { return noValue() }
+  return equalNow(w, op, written.l, written.r, node, n, written.byValue)
+}
+
+// `equal`, once what is written out has the type that it is compared at. `byValue` is as for `overlap`.
+function equalNow(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+  byValue: boolean,
+): Value {
   // Two values of one type are compared by what they hold, whichever members they are.
   let isPlaced: boolean | null = null
   const e = equalSeveral(
@@ -1962,7 +1963,7 @@ function equal(
       // The right one first, so that the code it adds doesn't move the end of the left one's.
       const b = asOne(w, r_)
       const a = asOne(w, l_)
-      const o = overlap(w.ts, a.ty, b.ty)
+      const o = overlap(w.ts, a.ty, b.ty, byValue)
       if haveOtherNames(w.ts, a.ty, b.ty) {
         const placed = isPlaced ?? haveOtherNames(w.ts, l.ty, r.ty)
         isPlaced = placed
@@ -1973,10 +1974,10 @@ function equal(
       if o.how == "apart" { return plain(BOOL, imm(BOOL, 0)) }
       const typed = a.tree == null && b.tree == null
       if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
-      return if o.how == "numbers" && typed { unlike(w, a, b, o, node) } else { equalAtBase(w, "==", a, b, node, n) }
+      return if o.how == "numbers" && typed { unlike(w, a, b, node, n.binTpl == TRACKS) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
     },
   )
-  if e == null { return equalAtBase(w, op, l, r, node, n) }
+  if e == null { return equalAtBase(w, op, l, r, node, n, byValue) }
   if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
 }
@@ -2007,19 +2008,38 @@ function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
   return if areTold { null } else { [x, y] }
 }
 
-// `a == b`, two members of unions that hold numbers of two types: lists of them are equal where both are empty.
-function unlike(w: Walk, a: Value, b: Value, o: Overlap, node: i32): Value {
-  if isOneInt(w.ts, o, a.ty, b.ty) {
-    return plain(BOOL, bothAre(w, a, b, valuesOf(false)))
-  }
-  if listNode(w, a.ty) != null {
-    const none = (v: Value) => let_(w.b, BOOL, { poOp: "eq", poArgs: [lengthOf(w, v).op, imm(I32, 0)] })
-    const x = none(a)
-    return plain(BOOL, let_(w.b, BOOL, { poOp: "and", poArgs: [x, none(b)] }))
+// `a == b`, two members of unions that hold numbers of two types in the same part: they are equal where that part is null
+// or empty in both.
+function unlike(
+  w: Walk,
+  a: Value,
+  b: Value,
+  node: i32,
+  tracks: boolean,
+): Value {
+  const how = sidesOf(w.ts, a.ty, b.ty, tracks)
+  if overlap(w.ts, a.ty, b.ty, true).how == "some" {
+    return plain(BOOL, bothAre(w, a, b, how))
   }
   const n = recordNode(w, a.ty)
-  const flat = (t: i32) => membersOf(w.ts, t).every((m) => kindOf(w.ts, m).form == "prim")
-  return if isNum(shapeOf(w.ts, a.ty)) || n != null && n.kids.every(flat) { plain(BOOL, imm(BOOL, 0)) } else { unbuilt(w, node, "an equality of these types") }
+  const isFlat = (t: i32) => membersOf(w.ts, t).every(
+    (m) => kindOf(w.ts, literalBase(w.ts, m)).form == "prim",
+  )
+  // The type of a choice may have such records that nobody wrote, with the same values in them.
+  if n != null && !n.kids.every(isFlat) {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  const c = clash(w.ts, a.ty, b.ty, [])
+  const areBoth = (f: (t: i32) => boolean) => f(a.ty) && f(b.ty)
+  if c == "never" { return plain(BOOL, imm(BOOL, 0)) }
+  if c == "unbuilt"
+    && !areBoth((t) => listNode(w, t) != null)
+    && !areBoth((t) => recordNode(w, t) != null) {
+    return unbuilt(w, node, "an equality of these types")
+  }
+  // Parts may be empty or null on both sides, and no two numbers of theirs are equal.
+  how.strict = true
+  return plain(BOOL, bothAre(w, a, b, how))
 }
 
 function isValueless(o: Overlap): boolean {
@@ -2048,51 +2068,124 @@ function refusedPair(
   return noValue()
 }
 
-// `v` made at the type of `other` where `v` is written out beside a value that has one, or null. Of several types it is
-// the one that `v` would be put in as, by what a nominal type is made of where a constant in `v` has a name.
-function besideNew(w: Walk, v: Value, other: Value, node: i32): Value | null {
-  const m = v.made
-  if m == null || v.read != null { return null }
-  const t = knownAs(w.ts, split(w.ts, other.ty, NULL).no)
-  if t == NEVER { return null }
-  const isOne = shapeMembers(w.ts, shapeOf(w.ts, t)).length == 1
-    && !mayBeNull(w.ts, other.ty)
-  const base = if isOne { t } else { nameless(w.ts, t) }
-  for to in if base == t { [t] } else { [t, base] } {
-    const at = madeBeside(w.ts, m, v.ty, to)
-    if at >= 0 {
-      return if same(w.ts, at, v.ty) { null } else { plain(at, deliverTo(w, v, at, node)) }
+// `l` and `r` with what is written out in one made at the type that the other side has for it (`besideMade`), or null after
+// a fault. Integers are compared `byValue` then, as no part is cut to the width of a small one.
+function besideWritten(
+  w: Walk,
+  op: string,
+  l: Value,
+  r: Value,
+  node: i32,
+  n: BinExpr,
+): { l: Value, r: Value, byValue: boolean } | null {
+  const isNewL = isMadeHere(l)
+  const isNewR = isMadeHere(r)
+  if same(w.ts, l.ty, r.ty) { return { l, r, byValue: isNewL || isNewR } }
+  const right = if isNewR { madeNext(w, r, l, n.binRight) } else { null }
+  if right != null && right.isNext { return { l, r: right.v, byValue: true } }
+  const left = if isNewL { madeNext(w, l, r, n.binLeft) } else { null }
+  if left != null && left.isNext { return { l: left.v, r, byValue: true } }
+  // One that is made as the other side has it says enough.
+  if left != null && left.o == null || right != null && right.o == null {
+    return { l, r, byValue: true }
+  }
+  if left != null && right != null {
+    // Both are written out: they are made at the type that takes both.
+    const t = armType(w, l, r, node)
+    if t != NEVER && overlap(w.ts, t, t).how != "unbuilt" {
+      return {
+        l: plain(t, deliverTo(w, l, t, n.binLeft)),
+        r: plain(t, deliverTo(w, r, t, n.binRight)),
+        byValue: true,
+      }
     }
   }
+  const o = left?.o ?? right?.o
+  if o == null {
+    // Members of unions are compared one pair at a time, so what no pair of them can have in common is told here.
+    const hasParts = membersOf(w.ts, l.ty).some(
+      (m) => kindOf(w.ts, m).kids.length > 0,
+    )
+    if !hasParts || mayBeNull(w.ts, l.ty) && mayBeNull(w.ts, r.ty) {
+      return { l, r, byValue: false }
+    }
+    const c = overlap(w.ts, l.ty, r.ty, true)
+    // Two that only a nominal type in a part keeps apart are refused, as they are with no other member beside them (T10.2).
+    if c.how == "apart"
+      && ![knownAs(w.ts, l.ty), knownAs(w.ts, r.ty)].some(
+        (t) => isNew(w.ts, t) || membersOf(w.ts, t).some((m) => isNew(w.ts, m)),
+      )
+      && overlap(w.ts, basesIn(w, l.ty), basesIn(w, r.ty), true).how != "apart" {
+      fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+      return null
+    }
+    if c.how != "numbers" { return { l, r, byValue: false } }
+    fault(w, node, { q: "part equality", left: c.a, right: c.b, op })
+    return null
+  }
+  if o.how == "past" {
+    fault(
+      w,
+      if left?.o != null { n.binLeft } else { n.binRight },
+      { q: "small range", on: o.a, name: o.name },
+    )
+    return null
+  }
+  if o.how == "unbuilt" {
+    unbuilt(w, node, "an equality of these types")
+    return null
+  }
+  // `a` is the number type of the side that has a type.
+  const isLeft = left?.o != null
+  fault(
+    w,
+    node,
+    {
+      q: "part equality",
+      left: if isLeft { o.b } else { o.a },
+      right: if isLeft { o.a } else { o.b },
+      op,
+    },
+  )
   return null
 }
 
-// The first number written out in `l` or `r` that the small integers of the other, which `o` tells, don't have.
-function pastWidth(ts: Types, o: Overlap, l: Value, r: Value): Asked | null {
-  const on = if smallRange(o.a) != null { o.a } else { o.b }
-  const range = smallRange(on)
-  const made = if on == o.a { r.made } else { l.made }
-  if range == null || made == null || made.exact == null { return null }
-  let e = made.exact
-  let inner = elementOf(ts, e)
-  while inner >= 0 {
-    e = inner
-    inner = elementOf(ts, e)
+// `t` with each nominal type in it as what that is made of.
+function basesIn(w: Walk, t: i32): i32 {
+  return rewrite(w.ts, Map(), "beside base", t, (k) => rootOf(w.ts, k))
+}
+
+// Whether `v` is written out there: something new, or a choice of such, that no name has.
+function isMadeHere(v: Value): boolean {
+  const all = (v.arms ?? (if v.made == null { [] } else { [v.made] }))
+  return v.read == null && all.length > 0 && !all.some((m) => m.named)
+}
+
+// `v`, which is written out, as it is made beside `other`; or what keeps the two from being compared.
+function madeNext(
+  w: Walk,
+  v: Value,
+  other: Value,
+  node: i32,
+): { v: Value, o: Beside | null, isNext: boolean } {
+  const all = (v.arms ?? (if v.made == null { [] } else { [v.made] })).map(
+    (m) => exactly(w, m),
+  )
+  const os = besideMade(w.ts, all, v.ty, other.ty)
+  const wrong = os.find(isWrong)
+  if wrong != null { return { v, o: wrong, isNext: false } }
+  const met = unionOf(w.ts, os.map((o) => o.at))
+  // Beside a value of its base, one of a nominal type is made as that.
+  const madeAt = (t: i32) => if holdsTwins(w.ts, met) { basesIn(w, t) } else { t }
+  const to = if os.length > 0 { madeAt(met) } else { v.ty }
+  const each = all.mapIndexed((m, i) => ({ m, t: madeAt(os[i].at) }))
+  // The next round makes it so.
+  if !same(w.ts, to, v.ty) && madeInstead(w, each, node) {
+    return { v: plain(to, v.op), o: null, isNext: true }
   }
-  for m in shapeMembers(ts, e) {
-    const k = typeAt(ts, m)
-    // A numeral has the number that it is as its one name, where that is known.
-    const text = if k.form == "intLit" { k.name } else if k.form == "numeral" && k.names.length > 0 { k.names[0] } else { "0" }
-    const isLess = text.startsWith("-")
-    const digits = if isLess { text.slice(1, text.length) } else { text }
-    // The widest of these types has five digits.
-    const size = if digits.length > 5 { 99999 } else { decDigitsOf(digits) }
-    const x = if isLess { -size } else { size }
-    if x < range.least || x > range.most {
-      return { q: "small range", on, name: text }
-    }
-  }
-  return null
+  // It stays what it is, and may have a number of another type in a part.
+  const own = besideAsIs(w.ts, v.ty, other.ty)
+  return { v, o: if isWrong(own) { own } else { null }, isNext: false }
 }
 
 // `v` compared with `other`: a nominal type over several types takes a constant as the one of those that it is.
@@ -2151,31 +2244,11 @@ function partsEqual(
   l: Value,
   r: Value,
   node: i32,
-  n: BinExpr,
+  byValue: boolean,
+  tracks: boolean,
 ): Value {
   meets(w, l.ty, r.ty, "place", node)
-  let x = l
-  let y = r
-  let o = overlap(w.ts, l.ty, r.ty)
-  const isNew = (v: Value) => v.made != null && v.read == null
-  const oneInt = (isNew(l) || isNew(r)) && isOneInt(w.ts, o, l.ty, r.ty)
-  const past = if oneInt { pastWidth(w.ts, o, l, r) } else { null }
-  if past != null {
-    fault(w, if isNew(l) { n.binLeft } else { n.binRight }, past)
-    return noValue()
-  }
-  if !oneInt && o.how == "numbers" && (isNew(l) || isNew(r)) {
-    // What is written out there is made at the other side's type. One with a name keeps its own.
-    const lone = (v: Value) => if isNew(v) { v } else { plain(v.ty, v.op) }
-    const t = armType(w, lone(l), lone(r), node)
-    const both = if t == NEVER { o } else { overlap(w.ts, t, t) }
-    // A type that takes both only as a union compares no numbers of two types either.
-    if t != NEVER && both.how != "unbuilt" {
-      y = plain(t, deliverTo(w, r, t, n.binRight))
-      x = plain(t, deliverTo(w, l, t, n.binLeft))
-      o = both
-    }
-  }
+  const o = overlap(w.ts, l.ty, r.ty, byValue)
   if o.how == "unbuilt" {
     return unbuilt(w, node, "an equality of these types")
   }
@@ -2184,12 +2257,12 @@ function partsEqual(
     fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
     return noValue()
   }
-  if o.how == "numbers" && !oneInt {
+  if o.how == "numbers" {
     fault(w, node, { q: "part equality", left: o.a, right: o.b, op })
     return noValue()
   }
   findsDeep(w, l.ty, r.ty, node)
-  const same = bothAre(w, x, y, sidesOf(w.ts, x.ty, y.ty, n.binTpl == TRACKS))
+  const same = bothAre(w, l, r, sidesOf(w.ts, l.ty, r.ty, tracks))
   return plain(
     BOOL,
     if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
@@ -2203,6 +2276,7 @@ function equalAtBase(
   r: Value,
   node: i32,
   n: BinExpr,
+  byValue: boolean,
 ): Value {
   return atBase(
     w,
@@ -2211,7 +2285,7 @@ function equalAtBase(
     r,
     [node, n.binLeft, n.binRight],
     false,
-    (a, b) => equality(w, op, a, b, node, n),
+    (a, b) => equality(w, op, a, b, node, n, byValue),
   )
 }
 
@@ -2249,6 +2323,7 @@ function equality(
   r: Value,
   node: i32,
   n: BinExpr,
+  byValue: boolean,
 ): Value {
   const p: PrimOp = if op == "==" { "eq" } else { "ne" }
   if isBool(w, l.ty) && isBool(w, r.ty) {
@@ -2258,7 +2333,9 @@ function equality(
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
   findsNullBeside(w, op, l, r, node, n)
-  if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, n) }
+  if !isNum(a) || !isNum(b) {
+    return partsEqual(w, op, l, r, node, byValue, n.binTpl == TRACKS)
+  }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
     fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })
@@ -3029,6 +3106,21 @@ function chosen(
     && (holdsBits(a.value) || holdsBits(b.value))
   // A choice of several types leaves each arm at its own.
   v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if a.value.ty == NULL { b.value.made } else if b.value.ty == NULL { a.value.made } else if isBox(w.ts, ty) { null } else { eitherNow(w, a.value.made, b.value.made) }
+  if v.made == null {
+    const given = ends.filter(
+      (arm) => arm.value.ty != NULL && arm.value.ty != NEVER,
+    )
+    const all: Made[] = []
+    for arm in given {
+      const m = arm.value.made
+      if m != null { all.push(m) }
+      for one in arm.value.arms ?? [] { all.push(one) }
+    }
+    // One arm that comes from elsewhere keeps the choice from being written out there.
+    if given.every((arm) => arm.value.made != null || arm.value.arms != null) {
+      v.arms = all
+    }
+  }
   return v
 }
 
