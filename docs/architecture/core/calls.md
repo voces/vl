@@ -122,3 +122,6 @@ between a test and a read.
   (`restsOnWrites`) rests on the whole program's stores in every walk, and is refused by name where one breaks it.
 - After six walks that each find more the first one's refusal stands (`program.vl:MOST_WALKS`).
 - A mistake in a function inside another that nothing calls is not reported.
+- A function inside another that reads a variable outside which is assigned before the test only, or whose name another variable
+  that is assigned has, does not know what the test showed. Neither does one whose name is read as a value above its declaration.
+- A function that reads as a value, twice, a function beside it that uses a tested constant of the module stops the compiler.
