@@ -443,19 +443,6 @@ it(
 )
 
 it(
-  "refuses a method that gives a record of another number type than the bound says",
-  () => {
-    expect(
-      wrong(
-        "type P = { a: i32 }\nfunction val(self: P) { return { n: 1 } }\nfunction f<T: { val(): { n: f64 } }>(t: T) { print(t.val().n / 2) }\nconst p: P = { a: 1 }\nf(p)",
-      ),
-    ).toEqual(
-      "P does not satisfy `{val():{n:f64}}`: the bound asks for `val(): {n:f64}`, and the `val` in scope here has other parameters or another result",
-    )
-  },
-)
-
-it(
   "reads each part of a record that a function gives as the bound says",
   () => {
     expect(
@@ -625,25 +612,9 @@ it(
       "function f<T: { next: () => { rest: T | null, v: f64 } }>(t: T) { print(t.next().v / 2) }\nf({ next: () => ({ rest: null, v: 1 }) })",
       "function f<T: { on: (k: (t: T | null) => f64) => f64 }>(t: T) { print(t.on((q) => 1)) }\nf({ on: (k) => k(null) / 2 })",
       "function f<T: { g: () => T | f64 | null }>(t: T) { const v = t.g() ?? 1; if v is f64 { print(v / 2) } else { print(\"no\") } }\nf({ g: () => null })",
-      "function f<T: { g: (o: T, x: i32) => i32 }>(t: T) { print(t.g(t, 1.5)) }\nf({ g: (o, x) => x })",
     ] {
       expect(wrong(src).includes("so the function needs its own")).toEqual(true)
     }
-  },
-)
-
-it(
-  "refuses a method that gives a list of records with another number type",
-  () => {
-    expect(
-      wrong(
-        "type P = { a: i32 }\nconst p: P = { a: 5 }\nfunction val(self: P) { return [{ n: 1 }] }\nfunction f<T: { val(): { n: f64 }[] }>(t: T) { print(t.val()[0].n / 2) }\nf(p)",
-      ).includes(
-        "has other parameters or another result",
-      ),
-    ).toEqual(
-      true,
-    )
   },
 )
 
@@ -737,14 +708,279 @@ it("refuses at a union a function that gives another type", () => {
   }
 })
 
+it("calls a method in scope at the types of the bound's method", () => {
+  expect(
+    prints(
+      "bound-funcs-61",
+      [
+        "type P = { a: i32 }",
+        "const p: P = { a: 1 }",
+        "function val(self: P, x) { return x }",
+        "function f<T: { val(x: f64): f64 }>(t: T) { print(t.val(1) / 2) }",
+        "f(p)",
+        "function wide(self: P, x: i32 | f64): f64 { return x + 2 }",
+        "function g<T: { wide(x: f64): f64 }>(t: T) { print(t.wide(1) / 2) }",
+        "g(p)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 1.5",
+  )
+  expect(
+    prints(
+      "bound-funcs-62",
+      [
+        "type P = { a: i32 }",
+        "const p: P = { a: 1 }",
+        "function mk(self: P) { return (x) => x }",
+        "function f<T: { mk(): (x: f64) => f64 }>(t: T) { print(t.mk()(1) / 2) }",
+        "f(p)",
+        "function of(self: P, x) { return (y: i32) => y }",
+        "function g<T: { of(x: i32): (y: i32) => f64 }>(t: T) { print(t.of(1)(1) / 2) }",
+        "g(p)",
+        "function any(self) { return (y: i32) => y }",
+        "function h<T: { any(): (y: i32) => f64 }>(t: T) { print(t.any()(1) / 2) }",
+        "h(p)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5 0.5",
+  )
+  expect(
+    prints(
+      "bound-funcs-63",
+      [
+        "type P = { a: i32 }",
+        "const p: P = { a: 1 }",
+        "function mk(self: P, x: i32) { return { n: x } }",
+        "function f<T: { mk(x: i32): { n: f64, m: i32 | null } }>(t: T) { print(t.mk(1).n / 2) }",
+        "f(p)",
+      ],
+    ),
+  ).toEqual(
+    "0.5",
+  )
+  expect(
+    prints(
+      "bound-funcs-64",
+      [
+        "type P = { a: i32 }",
+        "const p: P = { a: 1 }",
+        "function ap(self: P, cb) { return cb(1) }",
+        "function f<T: { ap(cb: (x: f64) => f64): f64 }>(t: T) { print(t.ap((x) => x) / 2) }",
+        "f(p)",
+        "function g<U: { ap(cb: (x: f64) => f64): f64 }>(u: U) { f(u) }",
+        "g(p)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5",
+  )
+  expect(
+    prints(
+      "bound-funcs-65",
+      [
+        "type P = { a: i32 }",
+        "const p: P = { a: 1 }",
+        "function val(self: P, x) { return x }",
+        "function f<T: { val(x: f64): f64 }>(t: T | null, ts: T[]) {",
+        "  if t != null { print(t.val(1) / 2) }",
+        "  for u in ts { print(u.val(1) / 2) }",
+        "  function q() { print(ts[0].val(1) / 2) }",
+        "  q()",
+        "}",
+        "f(p, [p])",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5 0.5",
+  )
+})
+
+it("calls a method with written type arguments as the bound says", () => {
+  expect(
+    prints(
+      "bound-funcs-69",
+      [
+        "type P = { a: i32 }", "const p: P = { a: 1 }",
+        "function same<X>(self: P, x: X): X { return x }",
+        "function f<T: { same(x: f64): f64 }>(t: T) { print(t.same<f64>(1) / 2) }",
+        "f(p)",
+      ],
+    ),
+  ).toEqual(
+    "0.5",
+  )
+})
+
+it("converts a new record that a method gives as the bound says", () => {
+  expect(
+    prints(
+      "bound-funcs-68",
+      [
+        "type P = { a: i32 }",
+        "const p: P = { a: 1 }",
+        "function one(self: P) { return { n: 1 } }",
+        "function f<T: { one(): { n: f64 } }>(t: T) { print(t.one().n / 2) }",
+        "f(p)",
+        "function all(self: P) { return [{ n: 3 }] }",
+        "function g<T: { all(): { n: f64 }[] }>(t: T) { print(t.all()[0].n / 2) }",
+        "g(p)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 1.5",
+  )
+})
+
+it("gives a field that takes the type parameter what the bound says", () => {
+  expect(
+    prints(
+      "bound-funcs-66",
+      [
+        "function f<T: { g: (o: T, x: i32) => i32 }>(t: T) { const h = t.g; print(h(t, 7)); print(t.g(t, 8)) }",
+        "const r = { g: (o, x) => x }",
+        "f(r)",
+      ],
+    ),
+  ).toEqual(
+    "7 8",
+  )
+  expect(
+    prints(
+      "bound-funcs-67",
+      [
+        "function f<T: { n: f64, g: (o: T) => f64 }>(t: T) { print(t.g({ n: 1, g: t.g }) / 2) }",
+        "const r = { n: 3.0, g: (o) => o.n }",
+        "f(r)",
+      ],
+    ),
+  ).toEqual(
+    "0.5",
+  )
+})
+
 it(
-  "refuses a method without types whose result would be converted, which no place does",
+  "refuses a method of a bound on a value that the text says nothing of",
   () => {
-    for src in [
-      "type P = { a: i32 }\nconst p: P = { a: 1 }\nfunction mk(self: P, x) { return (y: i32) => y }\nfunction f<T: { mk(x: i32): (y: i32) => f64 }>(t: T): f64 { return t.mk(1)(1) / 2 }\nprint(f(p))",
-      "type P = { a: i32 }\nconst p: P = { a: 1 }\nfunction mk(self) { return (y: i32) => y }\nfunction f<T: { mk(): (y: i32) => f64 }>(t: T): f64 { return t.mk()(1) / 2 }\nprint(f(p))",
+    const start = "type P = { a: i32 }\nconst p: P = { a: 1 }\nfunction val(self: P, x) { return x }\nfunction pick<A>(a: A): A { return a }\n"
+    const of = (body: string) => wrong(
+      start + "function f<T: { val(x: f64): f64 }>(t: T) { " + body + " }\nf(p)",
+    )
+    const why = "not built yet: `val` of a bound on a value whose type isn't written: give it a variable with its type written"
+    expect(of("const u = pick(t); print(u.val(1) / 2)")).toEqual(why)
+    // With an argument of the bound's own type the method does the same by its name.
+    expect(of("const u = pick(t); print(u.val(1.0) / 2)")).toEqual("")
+    expect(of("const u: T = pick(t); print(u.val(1) / 2)")).toEqual("")
+    // It may be of either type parameter, whichever comes first, or of a union with one.
+    for params in [
+      "T: { val(x: f64): f64 }, U: { val(x: i32): i32 }",
+      "U: { val(x: i32): i32 }, T: { val(x: f64): f64 }",
     ] {
-      expect(wrong(src).includes("does not satisfy")).toEqual(true)
+      expect(
+        wrong(
+          start
+            + "function f<\{params}>(t: T, u: U) { const z = pick(t); print(z.val(1) / 2) }\nf(p, p)",
+        ),
+      ).toEqual(
+        why,
+      )
     }
+    expect(
+      wrong(
+        "type P = { a: i32 }\nconst p: P = { a: 1 }\nfunction val(self: P | string, x) { return x }\nfunction f<T: { val(x: f64): f64 }>(t: T, b: boolean) { const z = if b { t } else { \"s\" }; print(z.val(1) / 2) }\nf(p, true)",
+      ),
+    ).toEqual(
+      why,
+    )
+  },
+)
+
+it(
+  "refuses it where the value has a wider type or a test left a narrower one",
+  () => {
+    const start = "type P = { a: i32 }\nfunction f<T: { val(x: f64): f64 }>(t: T, c: boolean) { "
+    const why = "not built yet: `val` of a bound on a value whose type isn't written: give it a variable with its type written"
+    for body in [
+      "const z = if c { t } else { { a: 5 } }; print(z.val(1) / 2) }\nfunction val(self: P, x) { return x }\nconst p: { a: i32, b: i32 } = { a: 1, b: 2 }\nf(p, true)",
+      "const z = [t][0]; if z == null { print(z.val(1) / 2) } }\nfunction val(self: P | null, x) { return x }\nconst p: P | null = if [1].length > 0 { null } else { { a: 1 } }\nf(p, true)",
+      "const z = [t][0]; if z == \"a\" { print(z.val(1) / 2) } }\nfunction val(self: string, x) { return x }\nf(\"a\" + \"\", true)",
+    ] {
+      expect(wrong(start + body)).toEqual(why)
+    }
+  },
+)
+
+it(
+  "calls a method that a bound names at two types by the one that fits",
+  () => {
+    const start = [
+      "type P = { a: i32 }", "const p: P = { a: 1 }",
+      "function val(self: P, x) { return x }",
+      "function f<T: { val(x: string): string, val(x: f64): f64 }>(t: T) {",
+    ].join(
+      "\n",
+    )
+    expect(
+      prints(
+        "bound-funcs-70",
+        [
+          start,
+          "  print(t.val(\"s\"))",
+          "  print(t.val(1.0) / 2)",
+          "}",
+          "f(p)",
+          "function g<U: { val(x: string): string, val(x: f64): f64 }>(u: U) { f(u) }",
+          "g(p)",
+        ],
+      ),
+    ).toEqual(
+      "s 0.5 s 0.5",
+    )
+    // Two bounds that name it at one type name it once.
+    expect(
+      prints(
+        "bound-funcs-71",
+        [
+          "type P = { a: i32 }", "const p: P = { a: 1 }",
+          "function val(self: P, x) { return x }",
+          "type A = { val(x: f64): f64 }",
+          "function f<T: A & { val(x: f64): f64 }>(t: T) { print(t.val(1) / 2) }",
+          "f(p)",
+        ],
+      ),
+    ).toEqual(
+      "0.5",
+    )
+    expect(wrong(start + " print(t.val(1) / 2) }\nf(p)")).toEqual(
+      "not built yet: `val` of a bound that names it at several types, with arguments of none of these: convert them with `as`",
+    )
+  },
+)
+
+it("refuses an argument that the bound's field doesn't take", () => {
+  expect(
+    wrong(
+      "function f<T: { g: (o: T, x: i32) => i32 }>(t: T) { print(t.g(t, 1.5)) }\nf({ g: (o, x) => x })",
+    ).startsWith(
+      "argument 1: constant 1.5 is a float, so i32 cannot hold it",
+    ),
+  ).toEqual(
+    true,
+  )
+})
+
+it(
+  "refuses a method handed on to a bound that names it at another type",
+  () => {
+    const all = [
+      "type P = { a: i32 }", "const p: P = { a: 1 }",
+      "function val(self: P, x) { return x / 2 }",
+      "function g<U: { val(x: i32): f64 }>(u: U) { print(u.val(1)) }",
+      "function f<T: { val(x: f64): f64 }>(t: T) { g(t) }", "f(p)",
+    ]
+    expect(wrong(all.join("\n"))).toEqual(
+      "not built yet: `val` of a bound handed on to a bound that names it at another type",
+    )
   },
 )
