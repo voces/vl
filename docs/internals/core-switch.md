@@ -138,7 +138,8 @@ above are rare, single programs with an unusual number, type or bound:
   T2.3b), and a choice with a number past
   `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
   or cast where it is written
-  (`numerics/radix-wide-join-narrowing-cast.vl`)
+  (`numerics/radix-wide-join-narrowing-cast.vl`), and `as?` of a choice of literals or of a calculation with them where one
+  doesn't fit, refused in place of null: `(if a { 1 } else { 2.5 }) as? i32`
 - a `flat` type tested for in a union with a plain record that it fits (`types/flat-brand-is-test-plain-nullable.vl`, T4.8)
 - single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
   that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a

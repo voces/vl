@@ -306,6 +306,7 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 ## Gaps
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
+- A calculation with a choice of over 16 numbers, or one with a branch that leaves, has the choice's own type and may wrap.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
