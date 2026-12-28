@@ -322,7 +322,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [D2.5](../spec/diagnostics.md#d2-5) | [`refusals`](refusals.md) | owned |
 | [D2.6](../spec/diagnostics.md#d2-6) | [`refusals`](refusals.md) | owned |
 | [D2.7](../spec/diagnostics.md#d2-7) | [`refusals`](refusals.md) | owned |
-| [D3.1](../spec/diagnostics.md#d3-1), [D3.1a](../spec/diagnostics.md#d3-1a), [D3.1b](../spec/diagnostics.md#d3-1b), [D3.1c](../spec/diagnostics.md#d3-1c), [D3.1d](../spec/diagnostics.md#d3-1d), [D3.1e](../spec/diagnostics.md#d3-1e) | [`refusals`](refusals.md) | unowned |
+| [D3.1](../spec/diagnostics.md#d3-1), [D3.1a](../spec/diagnostics.md#d3-1a), [D3.1b](../spec/diagnostics.md#d3-1b), [D3.1c](../spec/diagnostics.md#d3-1c), [D3.1d](../spec/diagnostics.md#d3-1d), [D3.1e](../spec/diagnostics.md#d3-1e), [D3.1f](../spec/diagnostics.md#d3-1f) | [`refusals`](refusals.md) | unowned |
 | [D3.2](../spec/diagnostics.md#d3-2) | [`refusals`](refusals.md) | unowned |
 | [D3.3](../spec/diagnostics.md#d3-3) | [`refusals`](refusals.md) | unowned |
 | [D3.4](../spec/diagnostics.md#d3-4) | [`refusals`](refusals.md) | partial |
