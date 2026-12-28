@@ -16,8 +16,7 @@ fails when a spec rule has no row here, or a row names a missing rule or disagre
   lives, not how much of it is built; the mechanism table in the README gives the build status.
 - **unowned**: no page states the rule. The mechanism column names the one that should own it,
   an existing page to extend or an id under [To propose](#to-propose).
-- **review**: a std contract held by the std review (`docs/internals/std-api-review.md`), not by a
-  compiler mechanism.
+- **review**: a std contract held by the std review (`docs/internals/std-api-review.md`), not by a compiler mechanism.
 
 A rule moves from unowned to owned in the change that states it on its mechanism's page.
 
