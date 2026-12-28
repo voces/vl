@@ -86,6 +86,8 @@ differently, a `typeof` of itself or a test between types of functions:
 - a result written with a type parameter in a function type and a number type that the body gives another number, from a
   call that leaves the type parameter open: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`, called as `mk()`
   (no case)
+- a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
+  type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
 - a second function put in a list of a record that a function made, after a call that gives one of two such records:
   `const v = mk()`, `v.p.push(() => 7)`, then `both(v, null).p.push(() => 8)` for `u ?? v` (no case)
 - no program to win: `arrays/error-u8-storage-only.vl` expects an error, and

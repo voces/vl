@@ -93,6 +93,7 @@ import {
   unnamed,
 } from "./shapes"
 import {
+  BOOL,
   I32,
   NEVER,
   NULL,
@@ -1704,60 +1705,87 @@ function inFunction(
   return false
 }
 
-// What stands for a type parameter where only the rest of a written type counts.
-export function openMark(ts: Types): i32 { return strLit(ts, "open") }
+// What stands for a type parameter where only the rest of a written type counts: a record with a field that no program can
+// name, so no other member of a union takes it.
+export function openMark(ts: Types): i32 {
+  return recordOf(ts, [{ name: "open mark", ty: BOOL, readonly_: false }])
+}
 
-// Whether a union inside `t` has `mark` beside a number type.
+// Whether `t`, or a union inside it, has `mark` beside a number type.
 function besideNumber(ts: Types, t: i32, mark: i32, seen: Set<i32>): boolean {
   if seen.has(t) { return false }
   seen.add(t)
-  for m in membersOf(ts, t) {
-    for k in madeKind(ts, m).kids {
-      const parts = membersOf(ts, k)
-      if parts.includes(mark) && parts.some((p) => isNumber(shapeOf(ts, p)))
-        || besideNumber(ts, k, mark, seen) {
-        return true
-      }
-    }
+  const parts = membersOf(ts, t)
+  if parts.includes(mark) && parts.some((p) => isNumber(shapeOf(ts, p))) {
+    return true
   }
-  return false
+  return parts.some(
+    (m) => madeKind(ts, m).kids.some((k) => besideNumber(ts, k, mark, seen)),
+  )
 }
 
 // What isn't built of a call that leaves a type parameter open.
 export const OPEN_RESULT = "a result written with another number type than its value has, where a call leaves a type parameter open"
 
-// Whether `got`, what a body gives, has a number of another type where `want`, its written result with `openMark` for its
-// type parameters, has one. What a function gives counts for nothing here.
+// Whether `got`, what a body gives, may have a number of another type where `want`, its written result with `openMark` for
+// its type parameters, has one. What a function gives counts for nothing here.
 export function otherNumber(w: Walk, got: i32, want: i32): boolean {
-  return otherIn(w.ts, got, want, Set())
+  return otherIn(w.ts, got, want, Map())
 }
 
-// The same past the pairs `seen`.
-function otherIn(ts: Types, got: i32, want: i32, seen: Set<i64>): boolean {
+// The same, where `done` has the answers for the pairs met. One that is met inside itself adds nothing.
+function otherIn(
+  ts: Types,
+  got: i32,
+  want: i32,
+  done: Map<i64, boolean>,
+): boolean {
   const here = pairKey(got, want)
-  if seen.has(here) { return false }
-  seen.add(here)
+  const had = done[here]
+  if had != null { return had }
+  done[here] = false
   const wants = membersOf(ts, want)
   const isAny = wants.includes(openMark(ts))
-  return membersOf(ts, got).some((m) => {
+  const written = wants.filter((y) => y != openMark(ts))
+  const differs = membersOf(ts, got).some((m) => {
     const s = shapeOf(ts, m)
     if isNumber(s) {
-      const numbers = wants
+      const numbers = written
         .map((y) => shapeOf(ts, y))
         .filter((y) => isNumber(y))
       return !isAny && numbers.length > 0 && !numbers.includes(s)
     }
-    // Of several members of its form, one that has its fields says what its numbers are.
+    // Each member that the value may be of says what its numbers are.
     const x = madeKind(ts, m)
-    const all = wants
+    const all = written
       .map((y) => madeKind(ts, y))
       .filter((y) => y.form == x.form)
-    const near = all.filter(
-      (y) => y.names.every((name) => x.names.includes(name)),
+    const near = all.filter((y) => mayBeOf(ts, x, y))
+    return (if near.length > 0 || isAny { near } else { all }).some(
+      (y) => partDiffers(ts, x, y, done),
     )
-    const like = if near.length > 0 { near } else { all }
-    return like.length > 0 && like.every((y) => partDiffers(ts, x, y, seen))
   })
+  done[here] = differs
+  return differs
+}
+
+// The forms of types that have one value.
+const LITERALS = ["strLit", "intLit", "boolLit"]
+
+// Whether `x`, a container, has the fields of `y` and none with another literal than is written there.
+function mayBeOf(ts: Types, x: TypeNode, y: TypeNode): boolean {
+  for name, k in y.names {
+    const at = x.names.indexOf(name)
+    if at < 0 { return false }
+    const has = shapeOf(ts, x.kids[at])
+    const wants = membersOf(ts, y.kids[k]).map((m) => shapeOf(ts, m))
+    if LITERALS.includes(typeAt(ts, has).form)
+      && !wants.includes(has)
+      && wants.every((m) => LITERALS.includes(typeAt(ts, m).form)) {
+      return false
+    }
+  }
+  return true
 }
 
 // Whether a part of `x`, a container, has another number than the same part of `y`.
@@ -1765,20 +1793,18 @@ function partDiffers(
   ts: Types,
   x: TypeNode,
   y: TypeNode,
-  seen: Set<i64>,
+  done: Map<i64, boolean>,
 ): boolean {
   if x.form == "record" {
     for name, k in y.names {
       const at = x.names.indexOf(name)
-      if at >= 0 && otherIn(ts, x.kids[at], y.kids[k], seen) { return true }
+      if at >= 0 && otherIn(ts, x.kids[at], y.kids[k], done) { return true }
     }
     return false
   }
+  const isMade = x.form == "list" || x.form == "map" || x.form == "set"
   for k, i in y.kids {
-    if (x.form == "list" || x.form == "map" || x.form == "set")
-      && otherIn(ts, x.kids[i], k, seen) {
-      return true
-    }
+    if isMade && otherIn(ts, x.kids[i], k, done) { return true }
   }
   return false
 }
