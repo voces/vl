@@ -1795,6 +1795,8 @@ f(1)
 > become the result, and it cannot be dropped in silence either, since the function would then return
 > `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
 
+> Status: partial: a function declared to return nothing is still offered a `return`.
+
 ### <a id="e13-2"></a>**E13.2** `if` as a value
 
 `if c { a } else { b }` is an expression. If the branches have different types, its type is the one
