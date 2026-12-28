@@ -7,7 +7,7 @@
 **Invariant.** In the body of a generic function, a method that the bound of a type parameter asks for is, on a value of
 that type parameter, the function that met the bound for the whole type argument
 ([T9.2](../../spec/functions.md#t9-2)), also where a test left the value a narrower type. On any other value it is never
-the caller's.
+the caller's. A bound of a function value is met by the module that names the function.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own.
@@ -16,9 +16,10 @@ its own.
 
 | Asks | Of | Read by |
 |---|---|---|
-| what meets a bound's method | `compiler/core/generics.vl:methodIn` | `generics.vl:isBounded` |
+| what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
+| which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, `valueBy` | `generics.vl:metBy` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
 ## How it works
@@ -38,14 +39,22 @@ its own.
 - The type of a value never says it: a body may have values of its own of the same type, and two type parameters may be
   one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose bound
   asks for the method, the call is refused as not built.
+- A function value is met by the module that names it, whoever calls it: the name of its type ends in that module
+  (`lent.vl:namedIn`), as a function named in two modules may do two things. So it has a number and an object for each,
+  and a written function type, a set, an open type or a bound that it goes through changes nothing. `tops.vl:functionOf`
+  reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
+  own module. Where the module that names it has no such method, a call by name takes that of the caller's module.
 
 ## Gaps
 
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
-- A generic function at a place of a written function type (`const h: (x: string) => string = f`) is asked for its bound
-  from its own module (`stands.vl:standingAt`): it calls that module's method where there is one, also where the module
-  of the place has another or none, and is refused where there is none. The first is a wrong answer.
+- A function value that is called by its name, in a module that has another method for the bound than the module that
+  names the function, is not built: with `export const k = f`, where it is given to a function with no written type or to
+  a type parameter bound by a function type, and in what a generic function gives whose type argument is still open.
+- A function that is named inside a generic function to which a caller lent a method is refused where a bound of it asks
+  for one, unless that body calls it by name.
+- `f === k` is false where two modules name one function whose bound asks for a method, also if both have the same method.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
@@ -58,4 +67,4 @@ its own.
 ## How it is checked
 
 `tests/vl/core/linked/receivers.vl` runs lent methods through two modules, at types that hold each other's values, under
-other names, and beside values of the body's own.
+other names, and beside values of the body's own, and functions that two modules name as values.

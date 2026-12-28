@@ -1,0 +1,118 @@
+// Which module meets the bounds of a generic function that ask for a method (T9.2, `core-lent`).
+
+import { find } from "std:array"
+import { join } from "std:str"
+import {
+  FuncDecl,
+  TS_ISECT,
+  TS_METHOD,
+  TS_NAME,
+  TS_OBJ,
+  declBoundOf,
+  tsKidAt,
+  tsKidN,
+  tsKindAt,
+  tsTextAt,
+} from "../ast"
+import { Answer, Module, argumentKey } from "./record"
+import { Types, VOID, typeAt } from "./table"
+import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
+
+// The names of the methods that the bound spelled at `at` in module `m` asks for.
+export function methodsAsked(m: Module, at: i32): string[] {
+  if at < 0 { return [] }
+  const kind = tsKindAt(at)
+  if kind == TS_METHOD { return [tsTextAt(at)] }
+  if kind == TS_NAME {
+    const d = m.names.decls[tsTextAt(at)]
+    return if d == null { [] } else { methodsAsked(m, annTsOf(declBoundOf(d.declAt))) }
+  }
+  const out: string[] = []
+  if kind == TS_OBJ || kind == TS_ISECT {
+    for k in 0 until tsKidN(at) { out.push(...methodsAsked(m, tsKidAt(at, k))) }
+  }
+  return out
+}
+
+// Whether a bound of function `a` asks for a method.
+function asksMethod(a: Answer): boolean {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  if !(d is FuncDecl) { return false }
+  for _name, k in d.fnTyParams {
+    const at = fnTpBoundOf(a.node, k)
+    if at >= 0 && methodsAsked(a.home, annTsOf(at)).length > 0 { return true }
+  }
+  return false
+}
+
+// Whether `t` is a function that a call lent to an instance, among its type arguments.
+export function isLent(ts: Types, t: i32): boolean {
+  const n = typeAt(ts, t)
+  return n.form == "known" && n.kids.length == 4 && n.kids[0] == VOID
+}
+
+// What `args`, the type arguments of an instance, have of functions that its caller lent, as a text for a name.
+export function lentHere(ts: Types, args: i32[]): string {
+  return join(
+    args
+      .filter((t) => isLent(ts, t))
+      .map((t) => "<" + inName(argumentKey(ts, t))),
+    "",
+  )
+}
+
+// `text` as a part of a function's name, where a `/` says that it is inside another, a `#` ends its module and a `<`
+// begins what is lent. No two texts give the same.
+function inName(text: string): string {
+  return text
+    .replaceAll("~", "~~")
+    .replaceAll("/", "~s")
+    .replaceAll("#", "~h")
+    .replaceAll("<", "~l")
+}
+
+// What the name of the type of function `a` ends in where module `m` names it as a value, in an instance with the type
+// arguments `args`: that module meets the bounds, whoever calls the value.
+export function namedIn(ts: Types, a: Answer, m: Module, args: i32[]): string {
+  return if a.within != null || !asksMethod(a) { "" } else { IN + inName(m.key) + lentHere(ts, args) }
+}
+
+const IN = " in "
+
+// `own`, a function's name in the name of its type, as the module has it that declares it.
+export function declaredName(own: string): string { return own.split(IN)[0] }
+
+// Function `a`, as module `m` names it as a value in an instance that has `lent` of its caller.
+export function valueBy(a: Answer, m: Module, lent: string): Answer {
+  return {
+    means: a.means,
+    home: a.home,
+    name: a.name,
+    node: a.node,
+    sig: a.sig,
+    known: a.known,
+    cell: a.cell,
+    around: a.around,
+    reach: a.reach,
+    within: a.within,
+    shown: a.shown,
+    asks: a.asks,
+    askings: a.askings,
+    by: { m, lent },
+  }
+}
+
+// The same as the name `own` of its type says, `modules` being those of the program.
+export function valueNamed(
+  a: Answer,
+  own: string,
+  modules: Map<string, Module>,
+): Answer {
+  const at = own.indexOf(IN)
+  if at < 0 { return a }
+  const rest = own.slice(at + IN.length, own.length)
+  const end = rest.indexOf("<")
+  const key = if end < 0 { rest } else { rest.slice(0, end) }
+  const m = modules.values().find((x) => inName(x.key) == key)
+  return if m == null { a } else { valueBy(a, m, if end < 0 { "" } else { rest.slice(end, rest.length) }) }
+}

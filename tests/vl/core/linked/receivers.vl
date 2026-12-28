@@ -692,9 +692,9 @@ it(
   },
 )
 
-// A module `g` with generic functions that ask for `show`, the text `own` in front of them, a module `kept` that hands
-// one of them over with a `show` of its own, and `main`.
-function handing(own: string, kept: string, main: string): Text[] {
+// A module `g` with a generic function that asks for `show`, a module `kept` that hands it over with a `show` of its own,
+// and `main`.
+function handing(kept: string, main: string, own: string = ""): Text[] {
   const p = "type P = { a: i32 }\n"
   return modules(
     [
@@ -721,123 +721,85 @@ function handing(own: string, kept: string, main: string): Text[] {
 }
 
 it(
-  "meets the bound of a generic function at a written function type from the module of that place (T9.2)",
+  "meets the bound of a generic function that is a value from the module that names it (T9.2)",
   () => {
-    const plain = "export function k(h: (x: P) => string, x: P): string { return h(x) }"
-    for main in [
-      "const h: (x: P) => string = f\nprint(h(p))", "print(k(f, p))",
-      "const l: { h: ((x: P) => string | null)[] } = { h: [f] }\nprint(l.h[0](p) ?? \"\")",
-      "let h: (x: P) => string = (_x) => \"\"\nh = f\nprint(h(p))",
-      "function w<A: { show(): string }>(x: A): string {\n  const h: (x: A) => string = f\n  return h(x)\n}\nprint(w(p))",
-      "type F = (x: P) => string\nconst h: F = f\nconst i: (x: P) => string | null = h\nprint(i(p) ?? \"\")",
-    ] {
-      expect(prints("stands-here", handing("", plain, main))).toEqual("main")
-    }
-    expect(
-      prints(
-        "stands-there",
-        handing("", "export const k: (x: P) => string = f", "print(k(p) + f(p))"),
-      ),
-    ).toEqual(
-      "keptmain",
+    const typed = "export const k: (x: P) => string = f"
+    const calls = "export function k(h: (x: P) => string, x: P): string { return h(x) }"
+    const gives = (kept: string, main: string, out: string) => expect(prints("named-in", handing(kept, main))).toEqual(out)
+    gives(
+      typed,
+      "const h: (x: P) => string = f\nprint(h(p) + k(p) + f(p))",
+      "mainkeptmain",
     )
-  },
-)
-
-it(
-  "meets the bound of a function that another one gives at the place too",
-  () => {
-    const at = (kept: string, main: string) => expect(
-      prints(
-        "stands-given",
-        handing("", kept, "type R = { h: (x: P) => string }\n" + main),
-      ),
-    ).toEqual(
+    gives(calls, "print(k(f, p))", "main")
+    gives(
+      typed,
+      "const l: { h: ((x: P) => string | null)[] } = { h: [f] }\nprint(l.h[0](p) ?? \"\")",
       "main",
     )
-    at(
-      "export function k() { return f }",
-      "const m: () => (x: P) => string = k\nprint(m()(p))",
+    gives(
+      typed,
+      "function w<A: { show(): string }>(x: A): string {\n  const h: (x: A) => string = f\n  return h(x)\n}\nprint(w(p))",
+      "main",
     )
-    at(
+    // By name beside one of the written type.
+    gives(
+      typed,
+      "print((if p.a == 1 { k } else { f })(p) + [f, k][0](p) + [f, k][1](p))",
+      "keptmainkept",
+    )
+    gives(typed, "let l = [f]\nl.push(k)\nprint(l[1](p) + l[0](p))", "keptmain")
+    // What a function gives, at a type that a call leaves open too.
+    gives(
       "export function k() { return () => f }",
       "const m: () => () => (x: P) => string = k\nprint(m()()(p))",
+      "kept",
     )
-    at(
-      "export function k() { return { h: f } }",
-      "const m: () => R = k\nprint(m().h(p))",
+    gives(
+      "export function k<B>(xs: B[]): { h: (x: P) => string, xs: B[] } { return { h: f, xs } }",
+      "print(k([1]).h(p))",
+      "kept",
     )
-    // In one module: by name beside the written type, and at a type that the call leaves open.
-    at(
-      "export const k = 1",
-      "const h: (x: P) => string = f\nprint((if p.a == 1 { h } else { f })(p))",
-    )
-    at(
-      "export const k = 1",
+    gives(
+      typed,
       "function comp<A, B>(h: (a: A) => B): (a: A) => B { return (a) => h(a) }\nprint(comp(f)(p))",
+      "main",
     )
   },
 )
 
 it(
-  "refuses such a function beside one that another module made of it, or for a bound of another module",
+  "refuses such a value where a call by its name is in a module that has another method",
   () => {
     const none = "not built yet: a method that a bound asks for"
-    const kept = "export const k: (x: P) => string = f"
-    for main in [
-      "const h = if p.a == 1 { k } else { f }\nprint(h(p))",
-      "print([f, k][1](p))", "let l = [f]\nl.push(k)\nprint(l[1](p))",
-      "function j() {\n  if p.a == 1 { return k }\n  return f\n}\nprint(j()(p))",
-    ] {
-      const said = compiled(handing("", kept, main)).wrong
-      expect(said.map((w) => w.text).join("; ")).toEqual(
-        none + ", where two modules have their own",
-      )
-    }
-    const alone = "export function k<F: (x: P) => string>(h: F, x: P): string { return h(x) }"
-    const held = "export function k<R: { h: (x: P) => string }>(o: R, x: P): string { return o.h(x) }"
-    for texts in [
-      handing("", alone, "print(k(f, p))"),
-      handing("", held, "print(k({ h: f }, p))"),
-      handing(
-        "",
-        "export function k<F: () => (x: P) => string>(h: F, x: P): string { return h()(x) }",
-        "print(k(() => f, p))",
-      ),
-      handing(
-        "",
-        "export function k<A, B>(h: (a: A) => B): (a: A) => B { return (a) => h(a) }",
-        "print(k(f)(p))",
-      ),
-    ] {
-      const said = compiled(texts).wrong
-      expect(said.map((w) => w.text).join("; ")).toEqual(none)
-    }
-  },
-)
-
-it(
-  "refuses one whose bound two modules meet each their own way, or its own module does",
-  () => {
-    const main = "const h: (x: P) => string = f\nprint(h(p))"
+    const show = "function show(self: P): string { return \"g\" }\n"
     const said = (texts: Text[]) => compiled(texts).wrong.map((w) => w.text).join("; ")
     expect(
+      said(handing("export function k(h, x) { return h(x) }", "print(k(f, p))")),
+    ).toEqual(
+      none,
+    )
+    expect(said(handing("export const k = f", "print(k(p))"))).toEqual(none)
+    expect(
       said(
-        handing("", "export const k: (x: P) => string = f", main + "\nprint(k(p))"),
+        handing(
+          "export function k<F: (x: P) => string>(h: F, x: P): string { return h(x) }",
+          "print(k(f, p))",
+        ),
       ),
     ).toEqual(
-      "not built yet: a method that a bound asks for, where two modules have their own",
+      none,
     )
     expect(
       said(
         handing(
-          "type P = { a: i32 }\nfunction show(self: P): string { return \"g\" }\n",
           "export const k = 1",
-          main,
+          "const h: (x: P) => string = f\nprint(h(p))",
+          "type P = { a: i32 }\n" + show,
         ),
       ),
     ).toEqual(
-      "not built yet: a method that a bound asks for",
+      none,
     )
   },
 )
