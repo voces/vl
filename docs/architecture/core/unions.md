@@ -19,6 +19,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
+| whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
 | the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
 
 ## How it works
@@ -57,10 +58,11 @@ member has may be laid out as another member is, and `Layouts.owns` says which t
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
 Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
-A text that can only be one of some fixed texts is told by its length, by one unit, or by its length and the few units
-where the others differ (`boxes.vl:byUnits`), so the whole text is never compared.
-Where a function asks one variable for three such texts or more, the length and those units make one number before
-the first test, and each test compares that (`text_keys.vl:textKeys`).
+A text that can only be one of some fixed texts is told by its length where no other has that length, and else by its hash,
+which a string keeps (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them, where one
+statement sets it, or none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it itself.
+Where a text that is asked for shares its hash with another, each test reads the length, and the few units where texts
+of that length differ.
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
@@ -193,6 +195,8 @@ in unions count as sharing a value whatever their fields are.
   get one type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
   ask for the two in the type of the value.
+- A test of a fixed text that walks the text again: it compares a length or the hash that the string keeps, but where an
+  asked text shares its hash with another.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type

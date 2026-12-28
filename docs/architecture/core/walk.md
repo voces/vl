@@ -148,7 +148,7 @@ so no walk rests on a build's settings.
 mistakes, and what it calls is checked without a place in the file (`code.vl:neverRuns`). A variable
 of a module that the program sets and never reads, and that the host doesn't see, has no global
 (`unit.vl:isIdle`): its value is still computed and then dropped. `unread.vl:dropUnread` drops what a
-function computes and never reads, and takes out a value made of constants alone. Whether a variable has a
+function computes and never reads, and takes out a copy of a variable, or a value made of variables and constants. Whether a variable has a
 global is part of what kept code asks for (`needsOf`), since a new read elsewhere brings it back.
 
 **The file.** `unit.vl` numbers the host's functions first, then the program's, and writes one start
