@@ -249,12 +249,6 @@ const a: i64 = 3
 print(a == 3) // prints true
 ```
 
-An object is equal to itself without a look inside, unless its type holds an `f32` or `f64`, as NaN is
-not equal to itself. Two other values that contain themselves, such as nodes in a ring, have no end to
-compare: unless a part that differs comes first, the program stops with an error that names `===` and
-`deepEqual` ([std.md §STD3.11](std.md#std3-11)). Where the types of both sides allow such values, VL warns
-(`deep-record-compare`, [diagnostics.md §D3.1](diagnostics.md#d3-1)).
-
 To ask whether two variables hold the very same object, use `===` ([E3.4](#e3-4)).
 
 **Numbers must have the same type.** Otherwise the comparison is refused, and the error names the
@@ -299,15 +293,23 @@ function f(x: i32) {
 f(3)
 ```
 
+**Values that contain themselves**, such as nodes in a ring, can be compared as long as there is a
+difference to find. If `==` finds none, the program stops with an error that names `===` and `deepEqual`
+([std.md §STD3.11](std.md#std3-11)). An object and itself are equal even then, unless it can hold an `f32`
+or `f64`: a NaN is not equal to itself, so an object that holds one isn't either. If the types of both sides
+allow such values, VL warns, with a few exceptions (`deep-record-compare`, [diagnostics.md
+§D3.1](diagnostics.md#d3-1)).
+
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
 > number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
 > `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
 > it only warns, as an unneeded `??` does.
 
-> Status: partial: `==` is refused on two maps, two sets and some lists of unions, and overflows the stack at
-> values that contain themselves, also at an object and itself, without a warning. The new core follows the rule,
-> but stops with no message in a program that asks nothing of its host, and also at such an object and itself where
-> a wider record with a float is put in a place of the object's type.
+> Status: partial: `==` is refused on two maps, two sets and some lists of unions. On values that contain
+> themselves it overflows the stack, even for an object and itself, and VL does not warn. The new core follows the
+> rule, with three gaps: a program that never uses the host stops with no message; an object that contains itself
+> also stops beside itself if a wider record with a float is put in a place of its type; and an object that holds a
+> function or a `readonly` record where its type does not say so may be unequal to itself.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 

@@ -21,7 +21,7 @@ calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's funct
 list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
 parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
 key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
-compares the fields that can't hold their own type (`equals.vl:holdsItself`), and then the others in their order.
+compares the fields that can't hold their own type (`overlaps.vl:holdsItself`), and then the others in their order.
 
 An object and itself are equal without a look inside, also where a function is in it or two `readonly` places show it
 as two types. Not so where a float may be in it (`equals.vl:holdsFloat`), as a NaN is not equal to itself, unless it is
@@ -60,6 +60,9 @@ that lowers the answer of each pair of nodes until nothing changes.
   fields are all alike, as they share a bucket: a few seconds for graphs of 10,000 such nodes with three links each.
 - Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
   list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
+- A function in a field that the type of a place doesn't name is unequal to itself, and so are two `readonly` places
+  that show one record as records with other fields. An object that holds one is equal to itself only where the
+  compare gets to the object first and no float may be in it.
 - `a == a` stops at an `a` that contains itself where a slot of its type also takes records with a float among more
   fields: from its links on, its own layout doesn't say whether such a record follows.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
