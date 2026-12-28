@@ -27,7 +27,7 @@ declaration and of the types that it reaches (`identity.vl`).
 | `guard` | what a test that calls a function says of an argument, with whether null passes the type it tests (`nulls.vl:guardOf`) |
 | `uses` | how an instance uses its parameters and which calls it hands them on to, asked for what is written in the call, and of each instance that this is handed on to |
 | `body` | what the text of a function's body says to a call (`Body`): whether it gives a value, makes a function or only looks into its first parameter, and which type parameters it looks at; what it tests is `guard` |
-| `right` | whether anything is wrong in an instance and in what it calls. It is asked again of each instance of another module that the answer rests on |
+| `right` | whether anything is wrong in an instance and in what it calls, and whether it is `bent` ([walk](walk.md)). It is asked again of each instance of another module that the answer rests on |
 | `cell` | the type of a module's variable |
 | `code` | nothing that a walk rests on: it is asked while code is written |
 

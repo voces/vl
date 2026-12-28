@@ -90,6 +90,8 @@ table above are rare: they take a list that a test narrowed, a new record that r
 or a list, or a `let` that is read while it can only be null:
 
 - a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
+- a literal whose place is that of the result of a function it is passed on to, which gives it back:
+  `function two(x): f64[] { return id(x) }` with `two([3])`, or that is passed on in a branch or in a new record (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`

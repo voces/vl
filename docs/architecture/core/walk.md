@@ -93,10 +93,13 @@ as one takes an `i64` where a later use needs it.
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
 call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with
 each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is wrong in the instance
-and in what that calls (`calls.vl:chosen`). Where a function only hands a parameter on as it came in, the first place
-of the functions that it hands it to counts, in the order of its calls (`calls.vl:firstPlace`). `Called.hands` has what
-goes on, and each call looks it up anew, from its own callee on. So no function keeps an answer that rests on where a
-ring of calls was entered. A parameter whose type has a type parameter in it is the same:
+and in what that calls (`calls.vl:chosen`). Where a function only hands a parameter on as it came in (`Called.hands`), the
+first place of the functions that it hands it to counts, in the order of its calls (`calls.vl:firstPlace`). That is
+looked up only for a call that is wrong otherwise, and never in the walks that the answer goes into, or it would rest on
+itself and on where a ring of calls was entered. It is looked up among **near** instances (`Instance.near`): the same
+functions walked with calls that look no further than the function called, and that ask for near ones only
+(`Instances.near`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
+is bent, near walks would say what these say, so none are made. A parameter whose type has a type parameter in it is the same:
 `calls.vl:boundAt` binds the call's types anew from what the body makes of the argument, and keeps them if every other
 argument still goes in.
 

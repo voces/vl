@@ -627,20 +627,6 @@ print(first(xs))
 
 Every other place in the body must then accept the parameter's type.
 
-**Through several functions.** A body may have no place that counts and pass the parameter on, unchanged, to
-another unannotated parameter. Then the first place in that function decides, and so on through any
-number of functions. If the parameter is passed on to several, the first one that leads to a place decides.
-
-```vl
-type Suit = "hearts" | "spades"
-function play(suit) {
-  const s: Suit = suit
-  print(s)
-}
-function turn(suit) { play(suit) }
-turn("hearts") // prints hearts
-```
-
 **Which places count.** A place counts when its declared type is a single type, with no type
 parameter, unannotated parameter or undecided `null` in it:
 - another function's parameter;
@@ -657,12 +643,28 @@ These are skipped:
 - a function type, if the body also uses the parameter as a function of another type, or calls it with
   arguments that function type does not take.
 
+**Through several functions.** If the body has no place that counts but passes the parameter itself to
+another unannotated parameter, the first place in that function decides. That function may pass it on
+in the same way. If the body passes it to several functions, the first that leads to a place decides.
+A place in the body itself always comes before these, even if it is further down.
+
+```vl
+type Suit = "hearts" | "spades"
+function play(suit) {
+  const s: Suit = suit
+  print(s)
+}
+function turn(suit) { play(suit) }
+turn("hearts") // prints hearts
+```
+
 > Why: A list or record is shared, so it cannot be converted when it reaches the body, and some
 > numbers have no safe conversion. A literal is new, so it can be built at the right type from the
 > start.
 
 > Status: partial: at a place that is not a plain number type, only a name with a type
-> annotation keeps its own type; any other argument takes the place's. A call above the
+> annotation keeps its own type; any other argument takes the place's. A literal passed on to a function that is itself
+> a parameter keeps its own type, and so does a number passed on through another function. A call above the
 > declaration, of a function with a declared result or through an alias, misses a place the
 > body assigns to; above a nested function's declaration, it misses every place.
 
