@@ -30,10 +30,12 @@ than the function called, and that ask for near ones only (`Instances.near`). Th
 only that search reads: what goes through the program's instances never meets one, and no record keeps one.
 `values.vl:askAmong` is the one switch between the two, and drops the answers about types that rest on either. A near
 walk leaves no type in what other walks read: a variable that functions share, or an open part of another instance
-(`values.vl:mayTell`, `opens.vl:mayTell`). The names of shared variables, of functions inside others and of open parts
-tell of the walk that made them, so `chosen` takes only types without such names out of the search, but for those that
-the call's own arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in which a call took such a
-type. Where nothing that a call reaches is bent, near walks would say what these say, so none are made.
+(`values.vl:mayTell`, `opens.vl:mayTell`). Nor does it count there how often functions are made
+([Functions made from what a place held](self-made.md), `self_made.vl:rise`). The names of shared variables, of
+functions inside others and of open parts tell of the walk that made them, so `chosen` takes only types without such
+names out of the search, but for those that the call's own arguments have (`opens.vl:isPlainBeside`). `Instance.bent`
+marks a function in which a call took such a type. Where nothing that a call reaches is bent, near walks would say what
+these say, so none are made.
 
 A record of a build has the questions about near instances and not the instances, so `reuse.vl:nearStands` asks them again
 once the program's instances are filled.
@@ -51,7 +53,9 @@ once the program's instances are filled.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
 - A literal that is handed on is not built at a type that needs the name of a function made inside another, or of one
-  that shares a variable, where the literal's own type does not have it. A direct call builds it.
+  that shares a variable, where the literal's own type does not have it. A direct call builds some of these. It too
+  refuses a literal whose only place is a variable, list or field that began with functions made there, while another
+  field needs a conversion: `r = v` for `let r = { fs: [() => 1], n: 0.5 as f32 }`.
 - A place whose own type comes from another literal that is handed on (`[mid(5)]`) counts at the type that this one has
   by itself.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
