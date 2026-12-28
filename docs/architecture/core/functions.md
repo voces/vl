@@ -262,9 +262,8 @@ takes neither an offset nor a lane, which are parts of the instruction, so one w
 `__array_new_default__`, whose element type its value could not say (`machine_sigs.vl:onlyCalled`). `__trap__`, whose reason
 may be left out, also goes to `() => never`. A call of one of several functions doesn't see the type that its result goes to.
 
-**A function that wraps the one before it**, as in `const prev = act; act = () => prev() + m()` in a loop, would capture one
-more of its own at each round of the walk. From the fourth on it knows what it captures by the written type of those functions
-alone (`closures.vl:newFunction`), so the types stop there.
+**A function made from the one before it**, as in `h = logged(h)`, has a new type in each round of the walk. A page of its own
+says [where that ends](self-made.md).
 
 A number is a slot of the unit until the module's functions are laid out (`Code.numbers`), and the
 branches of a type are the functions that `Code.uses` says stand there. So the code of a function
@@ -293,7 +292,6 @@ Each of these is refused, by name where nothing else is said.
 
 - A function that a place of a written type adds to a list which other names know by its own functions, where the list went
   through another list, map or record that says so, or belongs to another module.
-- A function that wraps the one before it in a loop, where a parameter has no written type.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.

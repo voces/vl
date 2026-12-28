@@ -23,7 +23,6 @@ because the spec sides with the new core.
 |---|---|
 | `==` with a record written out that has a list of small integers: a wrong `false` where another number of it is no `i32`, else refused | `v == { a: 2, b: [1] }` for `{ a: i64, b: u16[] }`; `x == { b: [1, 2] }` for a `u8[]` in `b` |
 | a wrong answer: an empty list, map or set with no type yet, tested in one branch and joined with a typed one, keeps the other type | `if xs is i32[] { xs } else { y }` as `j` for `[]` and `["bc"]`: `j.length` is 1, not 0. So with `Map()`, `Set()`, `return xs` in the block, and at module level; `match` is right |
-| a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type; a `let` that gets a function which gives it another, `state = () => { state = () => {} }` |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | a function that uses its holder and another list, map or record of the function around it, filled later: "do not settle" | `const b = []`, `b.push(3)`, `a.f = () => a.n + b.length` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
@@ -235,11 +234,11 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
   a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
   (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
-- Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
-  has the first one's name in it, so each round makes a longer name (`common_records.vl:commonName`), as
-  `handler = logged(handler)` does where `logged` has a shared variable of its own and a parameter with no written type;
-  some end with "the types do not settle". A limit on rounds or on the length of names refuses valid programs, since a
-  chain of 34 states makes a name in each round too.
+- A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
+  whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
+- A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no one written
+  type, as for a generic `logged` or an untyped `Map()` ([self-made.md](../architecture/core/self-made.md)).
+- Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees
