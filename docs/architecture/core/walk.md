@@ -117,7 +117,7 @@ those of the time before. `grows` finds it by the chain of first callers, which 
 all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
 asks for the same instance from everywhere and doesn't grow.
 
-**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md).
+**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md), and what a function at a bound does on [another](bounds.md).
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it

@@ -48,11 +48,15 @@ import {
 import { fieldOf, join } from "./joins"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
+import { asSpelled, methodAt } from "./bound_funcs"
 import { asideFor } from "./grants"
 import {
   canBe,
+  givesNumber,
+  givesOther,
   listedIn,
   listsOf,
+  needsTypes,
   severalLack,
   staysAs,
   unlisted,
@@ -242,8 +246,8 @@ export function writtenArgs(
     return null
   }
   const out = nodes.map((n) => writtenAt(w, n))
-  return if out.includes(NEVER)
-    || !isBounded(w, a, h, out, parametersOf(w, s, h, [], node), node) { null } else { out }
+  if out.includes(NEVER) { return null }
+  return atBounds(w, a, h, out, parametersOf(w, s, h, [], node), node)
 }
 
 // `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
@@ -418,7 +422,7 @@ export function boundBy(
   const names = parametersOf(w, s, h, nodes, node)
   if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
   for t in out { twinsMeet(w, t, node) }
-  return if isBounded(w, a, h, out, names, node) { out } else { null }
+  return atBounds(w, a, h, out, names, node)
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -671,9 +675,9 @@ function asBound(w: Walk, b: Bound, t: i32): i32 {
     const lacks = missingIn(w, b, to, b.root, false, "new")
     if lacks == null || hasPart(w.ts, lacks.ty, [to]) { break }
     const n = kindOf(w.ts, to)
-    if lacks.part == "itself" {
+    if lacks.part == "itself" || lacks.part == "gives" && lacks.name == "" {
       to = lacks.ty
-    } else if ["field", "written"].includes(lacks.part)
+    } else if ["field", "written", "gives"].includes(lacks.part)
       && n.form == "record"
       && n.names.includes(lacks.name) {
       to = recordOf(
@@ -743,6 +747,19 @@ function heldPart(b: Bound, at: i32): i32 {
   const t = partAt(b.own, b.f.node, at)
   b.own.i.types[b.name] = now
   return t
+}
+
+// The type arguments `args` of a call, bound or written, as their bounds have them, or null after a fault.
+function atBounds(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  names: string[],
+  node: i32,
+): i32[] | null {
+  const out = asSpelled(w, a, h.names, args, node)
+  return if isBounded(w, a, h, out, names, node) { out } else { null }
 }
 
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
@@ -845,7 +862,16 @@ function missingIn(
     }
     return null
   }
-  return if ty == NEVER || staysAs(w, t, ty, true) { null } else { { part: "itself", name: "", ty } }
+  if ty == NEVER { return null }
+  if ask != "new" && needsTypes(w, t, ty, t) {
+    return { part: "typed", name: "", ty }
+  }
+  if staysAs(w, t, ty, true, t) { return null }
+  return {
+    part: if givesOther(w, t, ty, t) { "gives" } else { "itself" },
+    name: "",
+    ty,
+  }
 }
 
 // Whether a type that member `at` of a bound names is not known.
@@ -964,8 +990,12 @@ function fieldIn(
   const left = has >= 0 && isOpen(w.opens, has)
   if has < 0
     || left && ask == "new" && !isSelf && !isOpen(w.opens, ty)
-    || !staysAs(w, has, ty) && !(isSelf && fitsBound(w, b, has, held)) {
-    return { part: "field", name, ty }
+    || !staysAs(w, has, ty, false, t) && !(isSelf && fitsBound(w, b, has, held)) {
+    const part: "gives" | "field" = if has >= 0 && givesOther(w, has, ty, t) { "gives" } else { "field" }
+    return { part, name, ty }
+  }
+  if ask != "new" && needsTypes(w, has, ty, t) {
+    return { part: "typed", name, ty }
   }
   // Of a record that is to hold one like itself, what the function's body stores there is asked in the body.
   if readonly_ || isSelf || left || hasPart(w.ts, ty, [t]) { return null }
@@ -1044,7 +1074,8 @@ function methodIn(
       unbuilt(w, node, "a method that a bound asks for")
       return null
     }
-    return methodBy(w, own, decl, t, at, held)
+    const f = fieldOf(w.ts, t, tsTextAt(at))
+    return methodBy(w, own, decl, t, at, held, f, false)
   }
   const met = metBy(w, own.m, by, t, tsTextAt(at), of)
   if met.unsure {
@@ -1059,6 +1090,8 @@ function methodIn(
     t,
     at,
     if a == null { null } else { a.sig },
+    if a == null { -1 } else { knownFunc(w.ts, a.home.key + "#" + a.name, []) },
+    true,
   )
   if lacks != null && a != null {
     return { part: "unfit", name: lacks.name, ty: lacks.ty }
@@ -1386,7 +1419,8 @@ function heldMethod(w: Walk, t: i32, name: string): Signature | null {
   }
 }
 
-// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds.
+// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds, of type `f`.
+// `isSelf` is whether that takes the `t` first.
 function methodBy(
   w: Walk,
   own: Walk,
@@ -1394,6 +1428,8 @@ function methodBy(
   t: i32,
   at: i32,
   s: Signature | null,
+  f: i32,
+  isSelf: boolean,
 ): Lack | null {
   const to = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
   let takes = true
@@ -1408,17 +1444,22 @@ function methodBy(
       takes = false
     }
   }
+  // One with no result written gives what it does when it is called as the bound says.
+  const asked = methodAt(own, decl, at, if isSelf { [t] } else { [] })
+  const gives = s != null
+    && (if s.result >= 0 && !hasHole(w.ts, s, s.result) { same(w.ts, s.result, to) } else { deliver(w.ts, f, asked, false).how != "refused"
+    && !givesOther(w, f, asked, t, isSelf)
+    && !givesNumber(w, f, asked) })
   const right = takes
+    && gives
     && s != null
     && s.self
     && s.params.length == tsKidN(at)
     && (s.params[0] < 0
     || hasHole(w.ts, s, s.params[0])
     || deliver(w.ts, t, s.params[0], false).how != "refused")
-    && (s.result < 0
-    || hasHole(w.ts, s, s.result)
-    || same(w.ts, s.result, to))
-  return if right { null } else { { part: "method", name: tsToName(at), ty: to } }
+  if !right { return { part: "method", name: tsToName(at), ty: to } }
+  return if !isSelf && needsTypes(w, f, asked, t) { { part: "typed", name: tsToName(at), ty: to } } else { null }
 }
 
 // Gives the names of the type parameters of `d` their types in the body of `w`, an instance whose
