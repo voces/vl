@@ -255,15 +255,20 @@ field's place in the order of the names, an element's index, or a map's key, so 
 done doesn't matter. A list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its
 type says.
 
-**Values that hold their own type.** The functions for a chain or a tree call each other for the parts:
-`deep.vl:ringsIn` finds these rings in the calls themselves, once all functions are written. Each function of a
-ring is written again in a form that also takes how many calls are open. Past `DEEP` of them, `deep.vl:walkOf`
-takes over: a part's function then puts its values in a list and gives an answer that changes nothing, and the
-walk does them one after another, the last first. So the stack never grows with the value. That is right only for
-an answer that is joined to those of the other parts; where a key is tried against each key of another map,
-the compare is asked whole (`glance.vl:Mode`) and is no part of a ring. The walk also holds one pair that it did
-above against those below it, and moves on to a deeper one each time the depth has doubled. A value that is a
-part of itself is met again that way, and stops the program.
+**Values that hold their own type.** `==` and a key's hash give the answer, or the stop, of calls that take
+the parts from the first to the last, in a stack that doesn't depend on the value. The functions for a chain or
+a tree call each other for the parts: `deep.vl:ringsIn` finds these rings in the calls themselves, once all
+functions are written. Each function of a ring is written again in a form that also takes how many calls are
+open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a list and
+answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's parts before
+what comes after it. Only an answer that is joined to those of the other parts can wait so: where a key is tried
+against each key of another map, the compare is asked whole (`glance.vl:Mode`) and is no part of a ring. A record
+compares the fields that call the ring last.
+
+The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
+depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
+part that differs came first. It says why where its file asks the host for something anyway (`unit.vl:canTell`),
+and else only stops.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
@@ -304,6 +309,9 @@ answer is known from how they were made.
 
 ## Gaps
 
+- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
+  stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
+  is refused as not built yet.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2
   are refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it:

@@ -29,6 +29,7 @@ import { viewFunction, viewOf } from "./map_views"
 import {
   Kind,
   Ring,
+  asksRing,
   deepInstance,
   enterDeep,
   fromOutside,
@@ -126,9 +127,9 @@ function holdsItself(
   around.push(s)
   const found = membersOf(ts, t)
     .concat(kindsAt(ts, ls, t))
-    .some((k) => kindOf(ts, k).kids.some(
-    (x) => holdsItself(ts, ls, heldAt(ts, x), around, done),
-  ))
+    .some(
+      (k) => kindOf(ts, k).kids.some((x) => holdsItself(ts, ls, heldAt(ts, x), around, done)),
+    )
   around.pop()
   done.add(s)
   return found
@@ -278,11 +279,17 @@ function inRing(
   wanted: Map<string, Wanted>,
   tells: boolean,
 ): Instance[] {
-  const kinds = keys.map((key): Kind => ({ key, takes: wanted[key]?.takes ?? [] }))
+  const kinds: Kind[] = []
+  for key in keys {
+    const x = wanted[key]
+    if x != null { kinds.push({ key, takes: x.takes }) }
+  }
   const first = wanted[keys[0]]
   // A value in a box, or that may be null, is told apart before its parts are, so it is no part of a ring.
   if first == null
-    || kinds.some((k) => k.takes.some((t) => isParted(run.ts, openedType(run.ts, t)))) {
+    || kinds.some(
+      (k) => k.takes.some((t) => isParted(run.ts, openedType(run.ts, t))),
+    ) {
     return []
   }
   const gives = if kinds[0].takes.length == 1 { I32 } else { BOOL }
@@ -334,12 +341,23 @@ function equalOf(
     if canMeet(w, p, q) {
       // A field that the types don't show may hold numbers of two types, which are never equal.
       const isTold = isRecord && !(same(run.ts, p, a) && same(run.ts, q, b))
-      sameParts(w, ls, x, y, { keys: how.keys, strict: how.strict || isTold, whole: false })
+      sameParts(
+        w,
+        ls,
+        x,
+        y,
+        { keys: how.keys, strict: how.strict || isTold, whole: false },
+        ring,
+      )
     } else {
       give(w, imm(BOOL, 0))
     }
   } else {
-    const each: Mode = { keys: how.keys, strict: how.strict || isRecord, whole: false }
+    const each: Mode = {
+      keys: how.keys,
+      strict: how.strict || isRecord,
+      whole: false,
+    }
     asEach(w, x, xs, (one) => {
       const near = ys.filter((t) => canMeet(w, one.ty, t))
       asEach(w, y, near, (other) => { give(w, bothAre(w, one, other, each)) })
@@ -500,15 +518,30 @@ function eachEntry(w: Walk, m: Value, each: (k: Opnd) => void) {
 }
 
 // Compares `x` and `y`, each stored as its type says, part by part.
-function sameParts(w: Walk, ls: Layouts, x: Value, y: Value, how: Mode) {
+function sameParts(
+  w: Walk,
+  ls: Layouts,
+  x: Value,
+  y: Value,
+  how: Mode,
+  ring: Ring | null,
+) {
   const n = kindOf(w.ts, x.ty)
   if n.form == "record" {
+    // The fields that call the ring come last, so that a field that differs is found before the way through a link.
+    const last: i32[] = []
     for name in n.names {
+      const from = w.b.code.stmts.length
+      const outer = openBody(w.b)
       need(
         w,
         bothAre(w, readField(w, x, name, -1), readField(w, y, name, -1), how),
       )
+      const body = closeBody(w.b, outer)
+      const to = if ring != null && asksRing(w, ring, from) { last } else { w.b.at }
+      for id in body { to.push(id) }
     }
+    for id in last { w.b.at.push(id) }
     give(w, imm(BOOL, 1))
     return
   }
@@ -631,9 +664,7 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   }
   const s = shapeOf(w.ts, v.ty)
   if s == NULL { return folded(w, code, imm(I32, NULL_HASH)) }
-  if isBox(w.ts, v.ty) {
-    return eachWay(w, v, I32, (x) => hashed(w, x, code))
-  }
+  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => hashed(w, x, code)) }
   if mayBeNull(w.ts, v.ty) {
     const o = lasting(w, v.op)
     const out = local(w.b, I32)
@@ -670,7 +701,11 @@ function folded(w: Walk, h: Opnd, x: Opnd): Opnd {
   const both = let_(w.b, I32, { poOp: "xor", poArgs: [x, up] })
   const wide = lasting(
     w,
-    let_(w.b, I32, { poOp: "mul", poArgs: [both, imm(I32, -1640531527)] }),
+    let_(
+      w.b,
+      I32,
+      { poOp: "mul", poArgs: [both, imm(I32, -1640531527)] },
+    ),
   )
   const high = let_(w.b, I32, { poOp: "shru", poArgs: [wide, imm(I32, 15)] })
   const mixed = let_(w.b, I32, { poOp: "xor", poArgs: [high, wide] })
@@ -713,7 +748,10 @@ function partsHash(w: Walk, v: Value, code: Opnd): Opnd {
       const s = shapeOf(w.ts, e.ty)
       const x = plain(
         if isNum(s) { F64 } else { e.ty },
-        lasting(w, if isNum(s) { convert(w, e.op, s, F64) } else { e.op }),
+        lasting(
+          w,
+          if isNum(s) { convert(w, e.op, s, F64) } else { e.op },
+        ),
       )
       const next = let_(w.b, I32, { poOp: "add", poArgs: [k, imm(I32, 1)] })
       add(hashed(w, x, lasting(w, folded(w, code, next))))

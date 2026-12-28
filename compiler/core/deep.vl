@@ -3,8 +3,8 @@
 // function takes the parts from a list instead, so the stack doesn't grow with the value. A value that is a part of
 // itself is found there and stops the program.
 
-import { Opnd, Rhs, RRawOp, RValEq, SLet, ovOf, sIf } from "../ir"
-import { find, includes } from "std:array"
+import { Opnd, RRawOp, RValEq, Rhs, SLet, ovOf, sIf } from "../ir"
+import { find, includes, reduce } from "std:array"
 import { startsWith } from "std:str"
 import { TRAP_FLUSH } from "../trap_flush"
 import { give } from "./by_layout"
@@ -24,6 +24,7 @@ import {
   newLabel,
   openBody,
   param,
+  stepOn,
   stmt,
   uses,
 } from "./code"
@@ -99,14 +100,7 @@ export function ringOfKinds(
   }
   const item = recordOf(ts, fields)
   const list = listOf(ts, item, false)
-  return {
-    kinds,
-    item,
-    list,
-    state: unionOf(ts, [list, NULL]),
-    gives,
-    tells,
-  }
+  return { kinds, item, list, state: unionOf(ts, [list, NULL]), gives, tells }
 }
 
 // ── which functions are a ring ──────────────────────────────────────────────
@@ -247,9 +241,9 @@ function numberIn(w: Walk, item: Value, name: string): Opnd {
   return lasting(w, readField(w, item, name, -1).op)
 }
 
-function setItem(w: Walk, list: Opnd, at: i32, item: Value) {
-  stmt(w.b, { bcV: list, bcIx: imm(I32, at) })
-  stmt(w.b, { lsV: list, lsIx: imm(I32, at), lsSrc: item.op, lsProven: false })
+function setItem(w: Walk, list: Opnd, at: Opnd, item: Value) {
+  stmt(w.b, { bcV: list, bcIx: at })
+  stmt(w.b, { lsV: list, lsIx: at, lsSrc: item.op, lsProven: false })
 }
 
 // Begins a function of kind `key` that has its values `vals`, and their code where it is a hash, as its parameters so
@@ -274,7 +268,12 @@ export function enterDeep(
   const list = let_(
     w.b,
     r.list,
-    { mlElems: [item, item, item], mlRow: -1, mlAt: -1, mlIter: false },
+    {
+      mlElems: [item, item, item],
+      mlRow: -1,
+      mlAt: -1,
+      mlIter: false,
+    },
   )
   give(w, calls(w, walkKey(r), [r.list], r.gives, [list]))
   stmt(w.b, sIf(far, closeBody(w.b, first), [], -1, false))
@@ -295,6 +294,18 @@ export function enterDeep(
   stmt(w.b, sIf(none, alone, closeBody(w.b, inner), -1, true))
   const next = let_(w.b, I32, { poOp: "add", poArgs: [depth, imm(I32, 1)] })
   return { depth: lasting(w, next), state }
+}
+
+// Whether the code of `w` from statement `from` on calls a function of `r`.
+export function asksRing(w: Walk, r: Ring, from: i32): boolean {
+  const c = w.b.code
+  for i in from until c.stmts.length {
+    const n = c.stmts[i]
+    if n is SLet && isItsKind(r, joinedKey(w.ts, c, n.lRhs)) != null {
+      return true
+    }
+  }
+  return false
 }
 
 // Has the code of `w` call the functions of `r` in the form that knows how deep it is.
@@ -341,25 +352,27 @@ export function fromOutside(
   return i
 }
 
-// The function that does all items of a list. It holds the item before it at half the depth or less against those that
-// are parts of it, so a value that is a part of itself is met again however long the way is.
-export function walkOf(
-  run: Run,
-  ls: Layouts,
-  r: Ring,
-  by: Instance,
-): Instance {
+// The function that does all items of a list, in the order in which calls would: an item's parts, from the first to the
+// last, before what comes after it. So it stops only where calls would never end. It holds an item above the one that is
+// being done, at half its depth or less, against those below. A value that is a part of itself is met again there.
+export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
   const i = newInstance(walkKey(r), by.home, -1, [r.list], r.gives)
   const w = newWalk(run, i)
   const list = ovOf(param(w.b, r.list))
   const sum = local(w.b, I32)
   assign(w.b, sum, imm(I32, 0))
+  const met = r.kinds[0].takes.map((_t) => local(w.b, BOOL))
+  for m in met { assign(w.b, m, imm(BOOL, 0)) }
   const out = newLabel(w.b)
   const again = newLabel(w.b)
   const outer = openBody(w.b)
   const last = lasting(
     w,
-    let_(w.b, I32, { poOp: "sub", poArgs: [lengthOf(w, list), imm(I32, 1)] }),
+    let_(
+      w.b,
+      I32,
+      { poOp: "sub", poArgs: [lengthOf(w, list), imm(I32, 1)] },
+    ),
   )
   leaveUnless(
     w.b,
@@ -367,35 +380,46 @@ export function walkOf(
     out,
   )
   const item = itemAt(w, r, list, last, true)
-  setItem(w, list, 1, item)
+  setItem(w, list, imm(I32, 1), item)
   const above = itemAt(w, r, list, imm(I32, 0), false)
   const depth = numberIn(w, item, DEPTH)
   const from = numberIn(w, above, DEPTH)
-  let met = let_(w.b, BOOL, { poOp: "lt", poArgs: [from, depth] })
-  for name in kindOf(w.ts, r.item).names {
-    if [KIND, DEPTH, CODE].includes(name) { continue }
-    met = lasting(w, met)
-    const x = lasting(w, readField(w, item, name, -1).op)
-    const y = lasting(w, readField(w, above, name, -1).op)
-    const one = let_(
-      w.b,
-      BOOL,
-      { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x, y], rwImm: 0 },
+  // Whether each side is the one that is held, and whether both are.
+  const isBelow = lasting(
+    w,
+    let_(w.b, BOOL, { poOp: "lt", poArgs: [from, depth] }),
+  )
+  const sides = r.kinds[0].takes.mapIndexed((_t, j): Opnd => {
+    let is_ = isBelow
+    for _k, k in r.kinds {
+      const x = lasting(w, readField(w, item, valueName(k, j), -1).op)
+      const y = lasting(w, readField(w, above, valueName(k, j), -1).op)
+      const one = let_(
+        w.b,
+        BOOL,
+        { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x, y], rwImm: 0 },
+      )
+      is_ = lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [is_, one] }))
+    }
+    return is_
+  })
+  const all = sides
+    .slice(1, sides.length)
+    .reduce(
+      (x, y) => let_(w.b, BOOL, { poOp: "and", poArgs: [x, y] }),
+      sides[0],
     )
-    met = let_(w.b, BOOL, { poOp: "and", poArgs: [met, one] })
-  }
   const ends = openBody(w.b)
   stops(w, r)
-  stmt(w.b, sIf(met, closeBody(w.b, ends), [], -1, false))
-  const twice = let_(w.b, I32, { poOp: "add", poArgs: [from, from] })
-  const isFar = lasting(
-    w,
-    let_(w.b, BOOL, { poOp: "le", poArgs: [twice, depth] }),
-  )
+  stmt(w.b, sIf(all, closeBody(w.b, ends), [], -1, false))
+  const way = lasting(w, let_(w.b, I32, { poOp: "sub", poArgs: [depth, from] }))
+  const isFar = lasting(w, let_(w.b, BOOL, { poOp: "le", poArgs: [from, way] }))
+  if sides.length > 1 { eachMet(w, r, sides, met, from, way, isFar) }
   const isOut = let_(w.b, BOOL, { poOp: "le", poArgs: [depth, from] })
   const moves = let_(w.b, BOOL, { poOp: "or", poArgs: [isOut, isFar] })
   const move = openBody(w.b)
-  setItem(w, list, 0, item)
+  setItem(w, list, imm(I32, 0), item)
+  for m in met { assign(w.b, m, imm(BOOL, 0)) }
   stmt(w.b, sIf(moves, closeBody(w.b, move), [], -1, false))
   const no = numberIn(w, item, KIND)
   for kind, k in r.kinds {
@@ -423,6 +447,7 @@ export function walkOf(
       const differs = openBody(w.b)
       give(w, imm(BOOL, 0))
       stmt(w.b, sIf(got, [], closeBody(w.b, differs), -1, true))
+      turned(w, r, list, last)
     } else {
       assign(
         w.b,
@@ -441,6 +466,74 @@ export function walkOf(
   return i
 }
 
+// Turns around the items of `list` from `from` on, which one item has just added: the last is done first.
+function turned(w: Walk, r: Ring, list: Opnd, from: Opnd) {
+  const lo = local(w.b, I32)
+  const hi = local(w.b, I32)
+  assign(w.b, lo, from)
+  assign(
+    w.b,
+    hi,
+    let_(w.b, I32, { poOp: "sub", poArgs: [lengthOf(w, list), imm(I32, 1)] }),
+  )
+  const out = newLabel(w.b)
+  const again = newLabel(w.b)
+  const outer = openBody(w.b)
+  leaveUnless(
+    w.b,
+    let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(lo), ovOf(hi)] }),
+    out,
+  )
+  const x = itemAt(w, r, list, ovOf(lo), false)
+  const y = itemAt(w, r, list, ovOf(hi), false)
+  setItem(w, list, ovOf(lo), y)
+  setItem(w, list, ovOf(hi), x)
+  stepOn(w.b, lo, imm(I32, 1))
+  stepOn(w.b, hi, imm(I32, -1))
+  branch(w.b, again)
+  closeLoop(w.b, outer, again, out)
+}
+
+// The depth from which two values that each contain themselves are taken for ones that never differ.
+const LONG = 1048576
+
+// Stops at two values that contain themselves over ways of different lengths, whose pairs come again only after the
+// product of both. `sides` says which value is the held one again, `met` which was within half the depth `from` of the
+// held one. Two such ways that agree for as long as both together agree for ever.
+function eachMet(
+  w: Walk,
+  r: Ring,
+  sides: Opnd[],
+  met: i32[],
+  from: Opnd,
+  way: Opnd,
+  isFar: Opnd,
+) {
+  const twice = let_(w.b, I32, { poOp: "add", poArgs: [way, way] })
+  const isNear = lasting(
+    w,
+    let_(w.b, BOOL, { poOp: "le", poArgs: [twice, from] }),
+  )
+  for s, j in sides {
+    const now = let_(w.b, BOOL, { poOp: "and", poArgs: [s, isNear] })
+    assign(
+      w.b,
+      met[j],
+      let_(w.b, BOOL, { poOp: "or", poArgs: [now, ovOf(met[j])] }),
+    )
+  }
+  let never = lasting(
+    w,
+    let_(w.b, BOOL, { poOp: "le", poArgs: [imm(I32, LONG), from] }),
+  )
+  for x in met.map((m): Opnd => ovOf(m)).concat([isFar]) {
+    never = lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [never, x] }))
+  }
+  const ends = openBody(w.b)
+  stops(w, r)
+  stmt(w.b, sIf(never, closeBody(w.b, ends), [], -1, false))
+}
+
 // Stops the program at a value that is a part of itself.
 function stops(w: Walk, r: Ring) {
   if r.tells {
@@ -449,7 +542,7 @@ function stops(w: Walk, r: Ring) {
       { key: TRAP_FLUSH, host: true, back: false, params: [], result: VOID },
     )
     const isKey = startsWith(r.kinds[0].key, "key")
-    const osText = if isKey { "a map or set key can't contain itself" } else { "`==` can't compare values that contain themselves; `===` tells whether two are the same object" }
+    const osText = if isKey { "a map or set key can't be a value that contains itself; `===` tells whether two values are the same object" } else { "`==` can't compare values that contain themselves; `===` tells whether two are the same object" }
     const pnV: Opnd = { osAt: -1, osRep: STR, osText }
     stmt(w.b, { efRhs: { pnV, pnKind: 2, pnFlush: TRAP_END } })
   }
