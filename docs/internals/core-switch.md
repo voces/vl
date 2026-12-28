@@ -27,7 +27,6 @@ because the spec sides with the new core.
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
 | the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
-| an empty list at a generic type's name: "expected nothing", or an internal error with a result | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` called in a function with an untyped parameter that gets `{ p: [], n: 1 }`, then a store in `p` |
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
@@ -84,8 +83,10 @@ differently, a `typeof` of itself or a test between types of functions:
   (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
   in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
   `m.get(k) ?? []` (no case)
-- no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
-  expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
+- a result written with a function type and a number type that the body gives another number, from a call that leaves a
+  type parameter open: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`, called as `mk()` (no case)
+- no program to win: `arrays/error-u8-storage-only.vl` expects an error, and
+  `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
@@ -102,6 +103,9 @@ or a list, or a `let` that is read while it can only be null:
   that may call back, though, or the answer rests on which function is called first, and a kept build on what was built
   before. Neither the solver's state nor the names in the text tell that in every program (a method found by a value's
   type, a function that a list holds, a caller in a module above)
+- a new record of a parameter without a type, put in a list literal for one call and passed as it is to another, where its
+  number takes another type there, with lists that start empty as with filled ones: `many([v])`, then `id(v)` for
+  `function id<T>(v: { p: T[], n: f32 })`, with `{ p: [], n: 1 }` (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`

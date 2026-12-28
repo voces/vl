@@ -488,3 +488,237 @@ it(
     )
   },
 )
+
+it(
+  "gives an empty list in a value of a generic type what its uses put in",
+  () => {
+    const b = "type B<T> = { p: T[], n: f32 }"
+    const go = (...body: string[]) => ["function go(v) {"].concat(body).concat(["}", "go({ p: [], n: 1 })"])
+    const both = "function both<T>(v: B<T>): B<T> { return v }"
+    const cases = [
+      {
+        is: "a 1",
+        src: [b, both].concat(
+          go(
+            "const w = both(v)",
+            "w.p.push(\"a\")",
+            "print(v.p[0])",
+            "print(w.n)",
+          ),
+        ),
+      },
+      {
+        is: "0 1",
+        src: [b, "function len<T>(v: B<T>): i32 { return v.p.length }"].concat(
+          go("print(len(v))", "v.p.push(\"a\")", "print(len(v))"),
+        ),
+      },
+      {
+        is: "a",
+        src: [
+          b,
+          "function opt<T>(v: B<T> | null): B<T> | null { return v }",
+        ].concat(
+          go("const w = opt(v)!", "w.p.push(\"a\")", "print(v.p[0])"),
+        ),
+      },
+      {
+        is: "a 2",
+        src: [
+          "type M<V, K> = { m: Map<K, V>, l: V[], n: f64 }",
+          "function same<V, K>(v: M<V, K>): M<V, K> { return v }",
+          "function go(v) {",
+          "  const w = same(v)",
+          "  w.m[\"k\"] = \"a\"",
+          "  print(v.m[\"k\"]!)",
+          "  w.l.push(\"b\")",
+          "  print(v.m.size + v.l.length)",
+          "}",
+          "go({ m: Map(), l: [], n: 1 })",
+        ],
+      },
+      {
+        is: "a b",
+        src: [
+          "type T<A> = { v: A[], kids: T<A>[], n: f32 }",
+          "function root<A>(t: T<A>): T<A> { return t }",
+          "function go(v) {",
+          "  const w = root(v)",
+          "  w.v.push(\"a\")",
+          "  w.kids.push({ v: [\"b\"], kids: [], n: 2 })",
+          "  print(v.v[0])",
+          "  print(w.kids[0].v[0])",
+          "}",
+          "go({ v: [], kids: [], n: 1 })",
+        ],
+      },
+    ]
+    for c, k in cases {
+      expect(prints("told-back-named-\{k}", c.src)).toEqual(c.is)
+    }
+  },
+)
+
+it("gives an empty list in a generic nominal type what its uses put in", () => {
+  expect(
+    prints(
+      "told-back-nominal",
+      [
+        "type N<T> = new { p: T[], n: f32 }",
+        "function g<T>(v: N<T>): N<T> { return v }",
+        "const a = g({ p: [], n: 1 })",
+        "const b = g({ p: [], n: 2 })",
+        "a.p.push(\"a\")",
+        "b.p.push(5)",
+        "print(a.p[0])",
+        "print(b.p[0] + 1)",
+      ],
+    ),
+  ).toEqual(
+    "a 6",
+  )
+})
+
+it("keeps an empty list open in an element that a place makes again", () => {
+  expect(
+    prints(
+      "told-back-element",
+      [
+        "const v = [{ p: [], n: 1 }]",
+        "const w: { n: f32 } = v[0]",
+        "v[0].p.push(\"a\")",
+        "print(v[0].p[0])",
+        "print(w.n)",
+      ],
+    ),
+  ).toEqual(
+    "a 1",
+  )
+})
+
+it(
+  "gives a new value the type that the result of its function is written with",
+  () => {
+    const cases = [
+      {
+        is: "a 0.5",
+        src: [
+          "function mk<T>(): { p: T[], n: f64 } { return { p: [], n: 1 } }",
+          "const v = mk()",
+          "v.p.push(\"a\")",
+          "print(v.p[0])",
+          "print(v.n / 2)",
+        ],
+      },
+      {
+        is: "a z",
+        src: [
+          "type S<T> = { items: T[], size: i32, name: string | null }",
+          "function mk<T>(): S<T> { return { items: [], size: 0, name: null } }",
+          "function put<T>(s: S<T>, x: T) { s.items.push(x) }",
+          "const s = mk()",
+          "put(s, \"a\")",
+          "s.name = \"z\"",
+          "print(s.items[0])",
+          "print(s.name ?? \"none\")",
+        ],
+      },
+      {
+        is: "a 6",
+        src: [
+          "type C<T> = { v: T | null }",
+          "function mk<T>(): C<T> { return { v: null } }",
+          "const c = mk()",
+          "c.v = \"a\"",
+          "print(c.v ?? \"none\")",
+          "function wide<T>(fs: (() => T | f64)[]): { v: T | f64 } { return { v: fs[0]() } }",
+          "const d = wide([() => 5])",
+          "if d.v is f64 { print(\"no\") } else { print(d.v + 1) }",
+        ],
+      },
+      {
+        is: "true 1",
+        src: [
+          "type N<T> = new { p: T[], n: i32 }",
+          "function mk<T>(): N<T> { return { p: [], n: 1 } }",
+          "const v: N<boolean> = mk()",
+          "v.p.push(true)",
+          "print(v.p[0])",
+          "print(v.n)",
+        ],
+      },
+    ]
+    for c, k in cases {
+      expect(prints("told-back-result-\{k}", c.src)).toEqual(c.is)
+    }
+  },
+)
+
+it("takes one function more in a list of a type that holds itself", () => {
+  expect(
+    prints(
+      "told-back-knot",
+      [
+        "type R<T> = { v: T[], kids: R<T>[] }",
+        "function id<T>(v: R<T>): R<T> { return v }",
+        "function go(v) {",
+        "  v.kids.push({ v: [() => 7], kids: [] })",
+        "  const w = id(v)",
+        "  w.v.push(() => 8)",
+        "  print(v.v[0]())",
+        "}",
+        "go({ v: [], kids: [] })",
+      ],
+    ),
+  ).toEqual(
+    "8",
+  )
+})
+
+it(
+  "takes a number beside a type parameter in a list as the function gives it",
+  () => {
+    expect(
+      prints(
+        "told-back-beside",
+        [
+          "function wide<T>(fs: (() => T | f64)[]): (T | f64)[] { return [fs[0]()] }",
+          "const x = wide([() => 5])[0]",
+          "if x is f64 { print(\"f64\") } else { print(x + 1) }",
+        ],
+      ),
+    ).toEqual(
+      "6",
+    )
+  },
+)
+
+it(
+  "refuses a result with a function in it and another number than it is written with",
+  () => {
+    const mk = "function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }\n"
+    expect(wrong(mk + "const v = mk()\nprint(v.f(\"a\"))\nprint(v.n / 2)")).toContain(
+      "a result written with another number type than its value has",
+    )
+  },
+)
+
+it(
+  "gives a number beside a type parameter that only the result names its written type",
+  () => {
+    expect(
+      prints(
+        "told-back-only-result",
+        [
+          "function mk<T>(): { v: T | f64, p: T[], n: f64 } { return { v: 1, p: [], n: 1 } }",
+          "const d = mk()",
+          "d.p.push(\"a\")",
+          "if d.v is f64 { print(d.v / 2) } else { print(\"no\") }",
+          "print(d.n / 2)",
+        ],
+      ),
+    ).toEqual(
+      "0.5 0.5",
+    )
+  },
+)

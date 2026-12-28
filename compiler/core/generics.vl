@@ -42,8 +42,10 @@ import {
   funcAt,
   holdsFunc,
   isKnown,
+  isNumber,
   kindOf,
   knownAs,
+  madeKind,
   ownOf,
   widens,
 } from "./fits"
@@ -85,14 +87,17 @@ import {
   membersOf,
   rootOf,
   same,
+  shapeOf,
   typeText,
   unionOf,
   unnamed,
 } from "./shapes"
 import {
+  I32,
   NEVER,
   NULL,
   TypeNode,
+  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -1652,10 +1657,92 @@ function innerSignature(w: Walk, d: FuncDecl): Signature | null {
   return holedSignature(asideIn(w, w.m, w.i.types), w.i.name, w.i.decl, d)
 }
 
+// Whether the result of `d`, whose body `w` walks, may be written with a type parameter that is open.
+export function isOpenResult(w: Walk, d: FuncDecl): boolean {
+  return d.fnRet >= 0 && w.i.args.some((a) => isOpen(w.opens, a))
+}
+
+// The type written for the result of `d` where each of its type parameters is a `t`.
+export function resultWith(w: Walk, d: FuncDecl, t: i32): i32 {
+  const had = d.fnTyParams.map((p) => w.i.types[p] ?? t)
+  for p in d.fnTyParams { w.i.types[p] = t }
+  const to = resultAtNode(w, d.fnRet)
+  for p, k in d.fnTyParams { w.i.types[p] = had[k] }
+  return to
+}
+
+// The type written for the result of `d`, whose body `w` walks, or -1 where the body says more than that. A function that it
+// makes is told by its own type, and what is beside a number type in a union, as in `(T | f64)[]`, by the arguments.
+export function writtenBound(w: Walk, d: FuncDecl): i32 {
+  const mark = openMark(w.ts)
+  const at = resultWith(w, d, mark)
+  const told = w.i.params.some((p) => isOpen(w.opens, p))
+  return if holdsFunc(w.ts, at) || told && besideNumber(w.ts, at, mark, Set()) { -1 } else { resultAtNode(w, d.fnRet) }
+}
+
+// What stands for a type parameter where only the rest of a written type counts.
+export function openMark(ts: Types): i32 { return strLit(ts, "open") }
+
+// Whether a union inside `t` has `mark` beside a number type.
+function besideNumber(ts: Types, t: i32, mark: i32, seen: Set<i32>): boolean {
+  if seen.has(t) { return false }
+  seen.add(t)
+  for m in membersOf(ts, t) {
+    for k in madeKind(ts, m).kids {
+      const parts = membersOf(ts, k)
+      if parts.includes(mark) && parts.some((p) => isNumber(shapeOf(ts, p)))
+        || besideNumber(ts, k, mark, seen) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+// What isn't built of a call that leaves a type parameter open.
+export const OPEN_RESULT = "a result written with another number type than its value has, where a call leaves a type parameter open"
+
+// Whether `got`, what a body gives, has a number of another type where `want`, its written result, has one.
+export function otherNumber(w: Walk, got: i32, want: i32): boolean {
+  return otherIn(w, got, want, Set())
+}
+
+// The same past the pairs `seen`.
+function otherIn(w: Walk, got: i32, want: i32, seen: Set<i64>): boolean {
+  const here = pairKey(got, want)
+  if seen.has(here) { return false }
+  seen.add(here)
+  const y = madeKind(w.ts, want)
+  for m in membersOf(w.ts, got) {
+    const x = madeKind(w.ts, m)
+    if x.form != y.form { continue }
+    if x.form == "record" {
+      for name, k in y.names {
+        const at = x.names.indexOf(name)
+        if at < 0 { continue }
+        if differs(w, x.kids[at], y.kids[k], seen) { return true }
+      }
+    } else if x.form == "list" || x.form == "map" || x.form == "set" {
+      for k, i in y.kids {
+        if differs(w, x.kids[i], k, seen) { return true }
+      }
+    }
+  }
+  return false
+}
+
+// `otherIn` for one part.
+function differs(w: Walk, got: i32, want: i32, seen: Set<i64>): boolean {
+  const a = shapeOf(w.ts, got)
+  const b = shapeOf(w.ts, want)
+  if isNumber(a) && isNumber(b) { return a != b }
+  return otherIn(w, got, want, seen)
+}
+
 // The body of function `decl` gives a `t` where its result is written with a type parameter that is open.
 export function meetsResult(w: Walk, decl: i32, t: i32) {
   const d = nodeAt(decl)
-  if d is FuncDecl && d.fnRet >= 0 && w.i.args.some((a) => isOpen(w.opens, a)) {
+  if d is FuncDecl && isOpenResult(w, d) {
     meets(w, t, resultAtNode(w, d.fnRet), "place", d.fnRet)
   }
 }
