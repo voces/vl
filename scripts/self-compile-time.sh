@@ -354,7 +354,7 @@ if [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
     LASTPR=$(printf '%s\n' "$LASTLINE" | cut -f3)
     PRNUM="${SELF_COMPILE_PR:-$(printf '%s' "${GITHUB_REF:-}" | sed -n 's|^refs/pull/\([0-9][0-9]*\)/.*|\1|p')}"
     WHY=""
-    if git show "$BASEREF:$LEDGER" 2>/dev/null | grep -qxF -- "$LASTLINE"; then
+    if grep -qxF -- "$LASTLINE" < <(git show "$BASEREF:$LEDGER" 2>/dev/null); then
       WHY="the ledger's last line is already on the base, so this tree adds none"
     elif [ -n "$PRNUM" ] && [ "$LASTPR" != "#$PRNUM" ]; then
       WHY="the ledger's last line names $LASTPR, and this is #$PRNUM"

@@ -1,0 +1,420 @@
+// Functions that a variable, a list or a record gets again and again, each made from the last one
+// (`compiler/core/self_made.vl`), and parts of lists that meet each other.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+const COUNTED = [
+  "function counted(f) {",
+  "  let n = 0",
+  "  return () => {",
+  "    n += 1",
+  "    return f() + n",
+  "  }",
+  "}",
+]
+
+it("a variable takes a function made from its own, once and in a loop", () => {
+  expect(
+    prints(
+      "remade-variable",
+      COUNTED.concat(
+        [
+          "let h = () => 1",
+          "h = counted(h)",
+          "print(h())",
+          "print(h())",
+          "for i in 0 until 5 { h = counted(h) }",
+          "print(h())",
+          "function inside(k: i32) {",
+          "  let g = () => 5000000000",
+          "  for i in 0 until k { g = counted(g) }",
+          "  return g()",
+          "}",
+          "print(inside(3))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    // The third call: 1, 3 from the first wrapper's third run, and 1 from each of the five others.
+    "2 3 9 5000000003",
+  )
+})
+
+it("handlers with a parameter wrap each other", () => {
+  expect(
+    prints(
+      "remade-handlers",
+      [
+        "type Req = { path: string }",
+        "function logger(next) {",
+        "  let count = 0",
+        "  return (r: Req) => {",
+        "    count += 1",
+        "    print(\"\\{count} \\{r.path}\")",
+        "    return next(r)",
+        "  }",
+        "}",
+        "function auth(next) {",
+        "  let denied = 0",
+        "  return (r: Req) => {",
+        "    if r.path == \"/x\" { denied += 1",
+        "      return \"denied \\{denied}\" }",
+        "    return next(r)",
+        "  }",
+        "}",
+        "let handler = (r: Req) => \"ok\"",
+        "handler = logger(handler)",
+        "handler = auth(handler)",
+        "handler = logger(handler)",
+        "print(handler({ path: \"/a\" }))",
+        "print(handler({ path: \"/x\" }))",
+      ],
+    ),
+  ).toEqual(
+    "1 /a 1 /a ok 2 /x denied 1",
+  )
+})
+
+it("lists and fields of records take functions made from their own", () => {
+  expect(
+    prints(
+      "remade-parts",
+      COUNTED.concat(
+        [
+          "let hs = [() => 1]",
+          "for i in 0 until 5 { hs.push(counted(hs[i])) }",
+          "print(hs[5]())",
+          "function wrap(o) {",
+          "  let n = 0",
+          "  return { run: () => {",
+          "    n += 1",
+          "    return o.run() * 10 + n",
+          "  } }",
+          "}",
+          "let r = { run: () => 1 }",
+          "for i in 0 until 5 { r = wrap(r) }",
+          "print(r.run())",
+          "function add(o) {",
+          "  const f = o.run",
+          "  let n = 0",
+          "  o.run = () => {",
+          "    n += 1",
+          "    return f() + n",
+          "  }",
+          "}",
+          "const p = { run: () => 5 }",
+          "add(p)",
+          "add(p)",
+          "print(p.run())",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "6 111111 7",
+  )
+})
+
+it("two variables take functions made from each other's", () => {
+  expect(
+    prints(
+      "remade-in-turn",
+      [
+        "function wrap(p) {",
+        "  const s = { v: p, me: () => s.v }",
+        "  return () => s.me()()",
+        "}",
+        "function both(p) {",
+        "  let a = p",
+        "  let b = p",
+        "  const x = () => {",
+        "    a = wrap(() => b())",
+        "    b = wrap(() => a())",
+        "  }",
+        "  if false { x() }",
+        "  return () => a()",
+        "}",
+        "print(both(() => 1)() + 2147483646)",
+        "print(both(() => 5000000000)())",
+        "print(both(() => \"s\")())",
+      ],
+    ),
+  ).toEqual(
+    "2147483647 5000000000 s",
+  )
+})
+
+it(
+  "a chain of variables, each made from the one before, keeps every function",
+  () => {
+    expect(
+      prints(
+        "remade-chain",
+        COUNTED
+          .concat(
+            [
+              "function chain() {",
+              "  let s0 = () => 1",
+            ],
+          )
+          .concat(
+            [1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => "  let s\{k} = () => 0"),
+          )
+          .concat(["  const go = () => {"])
+          .concat(
+            [1, 2, 3, 4, 5, 6, 7, 8, 9].map(
+              (k) => "    s\{k} = counted(s\{k - 1})",
+            ),
+          )
+          .concat(["  }", "  go()", "  return s9()", "}", "print(chain())"]),
+      ),
+    ).toEqual(
+      "10",
+    )
+  },
+)
+
+it("a shared variable in a function that writes the one which holds it", () => {
+  expect(
+    prints(
+      "remade-by-name",
+      [
+        "function outer_() {",
+        "  let k = () => {}",
+        "  function escaped(): () => f64 {",
+        "    let v: boolean | f64 = 1.5",
+        "    k = () => { v = true }",
+        "    return (): f64 => if v is f64 { v } else { 0.0 }",
+        "  }",
+        "  const e = escaped()",
+        "  print(e())",
+        "  k()",
+        "  print(e())",
+        "}",
+        "outer_()",
+      ],
+    ),
+  ).toEqual(
+    "1.5 0",
+  )
+})
+
+it("refuses by name functions that have no one written type", () => {
+  expect(
+    wrong(
+      "function wrap(f) {\n  let n = 0\n  return (x) => {\n    n += 1\n    return f(x)\n  }\n}\nlet h = (x) => x\nh = wrap(h)\nh = wrap(h)\nprint(h(3))",
+    ).split(
+      "; ",
+    )[0],
+  ).toEqual(
+    "not built yet: a place that holds functions made from what it held, without end",
+  )
+})
+
+it(
+  "a function that gives a function which calls it again is one object",
+  () => {
+    expect(
+      prints(
+        "remade-ring",
+        [
+          "let d = (n: i32) => { return e }",
+          "let e = () => d(1)",
+          "print(d(1) === d(1))",
+        ],
+      ),
+    ).toEqual(
+      "true",
+    )
+  },
+)
+
+it(
+  "an empty list of a type argument that a union alone names takes what is put there",
+  () => {
+    expect(
+      prints(
+        "remade-empty-list",
+        [
+          "type U<A, B> = A[] | Set<B>",
+          "function f<A, B>(u: U<A, B>): B[] { return [] }",
+          "const r = f([1])",
+          "r.push(1.5)",
+          "print(r[0])",
+        ],
+      ),
+    ).toEqual(
+      "1.5",
+    )
+  },
+)
+
+it("ends at functions that give nested records of each other", () => {
+  const src = [
+    "const p = f1(3)",
+    "function f0(n: i32) {",
+    "  if n < 1 { return null }",
+    "  const m = Map()",
+    "  m[\"a\"] = f1(n - 1)",
+    "  const kids = []",
+    "  for i in 0 until 2 { kids.push(f1(n - 1 - i)) }",
+    "  return { n: n + 1, m, kids }",
+    "}",
+    "function f1(n: i32) {",
+    "  if n < 1 { return null }",
+    "  if n % 2 == 0 {",
+    "    const kids = []",
+    "    for i in 0 until 2 { kids.push(f0(n - 1 - i)) }",
+    "    return { n: n + 1, inn: { v: f0(n - 1), w: n }, kids }",
+    "  }",
+    "  const kids = []",
+    "  for i in 0 until 2 { kids.push(f1(n - 1 - i)) }",
+    "  return { kids, n, inn: { v: f1(n - 1), w: n } }",
+    "}",
+  ].join(
+    "\n",
+  )
+  expect(wrong(src).split(":")[0]).toEqual("push")
+})
+
+it("says so of a list whose functions have no one written type", () => {
+  const said = wrong(
+    "function reset(f) {\n  let n = f(1)\n  return (x: i32 = 5) => {\n    n += 1\n    return n\n  }\n}\nconst l = [(x: i32 = 5) => x]\nfor i in 0 until 3 { l.push(reset(l[i])) }\nprint(l[3](3))",
+  )
+  expect(said.includes("a place that holds functions made from what it held")).toEqual(
+    true,
+  )
+})
+
+// The function that `pick` gives captures nothing of `f`, so there is one of it, however many types `b0` gets.
+it("a variable stays open to functions that aren't made from its own", () => {
+  expect(
+    prints(
+      "remade-once",
+      [
+        "function pick(f) {",
+        "  f(1)",
+        "  return (x: i32) => x * 100",
+        "}",
+        "function go() {",
+        "  let c = 0",
+        "  let b0 = (x: i32) => x + 0",
+        "  let b1 = (x: i32) => x + 1",
+        "  let b2 = (x: i32) => x + 2",
+        "  let b3 = (x: i32) => x + 3",
+        "  let b4 = (x: i32) => x + 4",
+        "  let b5 = (x) => \"s\"",
+        "  for i in 0 until 20 {",
+        "    if c == 1 { b0 = pick(b0) }",
+        "    c += 1",
+        "    b0 = b1",
+        "    b1 = b2",
+        "    b2 = b3",
+        "    b3 = b4",
+        "    b4 = b5",
+        "  }",
+        "  return b0(3)",
+        "}",
+        "print(go())",
+      ],
+    ),
+  ).toEqual(
+    "s",
+  )
+})
+
+it("a function that a variable holds may give the variable another", () => {
+  expect(
+    prints(
+      "remade-state",
+      [
+        "function main() {",
+        "  let state = () => { print(\"idle\") }",
+        "  state = () => {",
+        "    print(\"run\")",
+        "    state = () => { print(\"done\") }",
+        "  }",
+        "  state()",
+        "  state()",
+        "}",
+        "main()",
+      ],
+    ),
+  ).toEqual(
+    "run done",
+  )
+})
+
+it(
+  "a chain of ten functions, each made from the last, goes into one variable",
+  () => {
+    const src: string[] = ["const s0 = (x) => x"]
+    for k in 1 to 10 {
+      src.push(
+        "function w\{k}(f) {\n  let n = 0\n  return (x) => {\n    n += 1\n    return f(x) + n\n  }\n}\nconst s\{k} = w\{k}(s\{k - 1})",
+      )
+    }
+    src.push("let h = s0")
+    for k in 1 to 10 { src.push("h = s\{k}") }
+    src.push("print(h(3))")
+    expect(prints("remade-chain", src)).toEqual("13")
+  },
+)
+
+it(
+  "a chain goes into a list or a field through a function, in any number of calls",
+  () => {
+    const src: string[] = [
+      "function w(f) { return (x) => f(x) + 1 }",
+      "const s0 = (x) => x",
+      "const l = [s0]",
+      "const r = { h: s0 }",
+      "function use(f) {",
+      "  l.push(f)",
+      "  r.h = f",
+      "}",
+    ]
+    for k in 1 to 8 { src.push("const s\{k} = w(s\{k - 1})") }
+    for k in 8 to 1 step -1 { src.push("use(s\{k})") }
+    src.push("print(l[1](1))")
+    src.push("print(r.h(1))")
+    expect(prints("remade-through", src)).toEqual("9 2")
+  },
+)
+
+it("a field takes a function made from its own, many times in a row", () => {
+  const src = [
+    "function rec(f) {",
+    "  const o = { f, n: 0 }",
+    "  return () => {",
+    "    o.n += 1",
+    "    return o.f() + o.n",
+    "  }",
+    "}",
+    "const o = { h: () => 1 }",
+    "for i in 0 until 3 { o.h = rec(o.h) }",
+    "o.h = rec(rec(o.h))",
+    "print(o.h())",
+    "print(o.h())",
+  ]
+  expect(prints("remade-field", src)).toEqual("6 11")
+})
+
+it("a function that captures nothing of the place isn't made from it", () => {
+  const src: string[] = [
+    "const s = (x) => x",
+    "const t = (x: i32) => \"a\"",
+    "const l = [s]",
+    "const r = [t]",
+  ]
+  for k in 0 until 7 {
+    src.push("function h\{k}(f) { return (x) => x + \{k} }")
+    src.push("function g\{k}(f) { return (x: i32) => \"b\" }")
+    src.push("l.push(h\{k}(l[0]))")
+    src.push("r.push(g\{k}(r[0]))")
+  }
+  src.push("print(l[7](1))")
+  src.push("const q: \"a\" | \"b\" = r[1](1)")
+  src.push("print(q)")
+  expect(prints("remade-ignored", src)).toEqual("7 b")
+})

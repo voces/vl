@@ -33,6 +33,7 @@ don't change when another module does.
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
+| `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
 | `self_held.vl` | a result that holds itself ([walk.md](walk.md)) | `compiler/core/self_held.vl:tied`, `compiler/core/self_held.vl:levelsOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
 | `rings.vl`, `result_rings.vl` | whether a type rests on itself through `typeof`, by the declarations and by what functions gave | `compiler/core/rings.vl:ringOf`, `compiler/core/result_rings.vl:refuseRings` |

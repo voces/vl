@@ -156,7 +156,6 @@ import {
   namesOpen,
   ownerOf,
   usedIn,
-  withoutPast,
 } from "./opens"
 import {
   hasPart,
@@ -400,6 +399,8 @@ export type Held = { node: i32, of: i32 }
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
+  // Its number among the walks of the run.
+  turn: i32,
   ts: Types,
   run: Run,
   // The module whose names the body sees.
@@ -628,6 +629,11 @@ export type Run = {
   lateIn: Map<i32, Set<string>>,
   // By function: the names that it says as a value more than once, or where that may run again (closures.vl).
   saidOften: Map<i32, string[]>,
+  // By function, the answers of `free_names.vl:freeNames` and `methodNames`.
+  freeIn: Map<i32, string[]>,
+  methodsIn: Map<i32, string[]>,
+  // By function, the names that it says as values.
+  saidIn: Map<i32, Set<string>>,
   // By function: the names around it of which `typeof` in it asks the type.
   asked: Map<i32, string[]>,
   // By node: the names that code in it assigns to (`free_names.vl:isAssigned`).
@@ -721,6 +727,9 @@ export type Run = {
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
   held: Map<string, i32[]>,
+  // The types that the function around is asked at, by the name of what it makes (self_made.vl).
+  madeFrom: Map<string, i32[]>,
+  walks: i32,
   // The modules whose walks made each function, and those of which something asked how a function is made that
   // no walk of a taken instance makes again.
   makers: Map<string, string[]>,
@@ -766,7 +775,9 @@ export function placeName(w: Walk, node: i32): string {
 }
 
 export function newWalk(run: Run, i: Instance): Walk {
+  run.walks += 1
   return {
+    turn: run.walks,
     ts: run.ts,
     run,
     m: i.home,
@@ -868,6 +879,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       open: run.open,
       shared: false,
       itself: false,
+      endless: false,
       others: [],
       filled: run.filled,
       bases: run.bases,
@@ -1661,6 +1673,8 @@ export function factIn(w: Walk, h: Instance, node: i32): i32 {
   return if startsWith(h.key, COMMON) { node } else { factAt(w, node) }
 }
 
+export const SELF_MADE = "a place that holds functions made from what it held, without end"
+
 // What is said of a variable around a function that is given a value of any type: another call may give another type.
 export const KEPT_ANY = "a function that keeps what it is given, in a list of functions with no parameter types"
 
@@ -1889,6 +1903,10 @@ export function meets(w: Walk, have: i32, want: i32, by: OpenBy, node: i32) {
       fault(w, node, { q: "unbuilt", name: "a list that holds itself" })
     }
     w.opens.itself = false
+  }
+  if w.opens.endless {
+    unbuilt(w, if node < 0 { w.b.node } else { node }, SELF_MADE)
+    w.opens.endless = false
   }
   if w.opens.keeps {
     unbuilt(w, node, KEPT_ANY)
@@ -2679,18 +2697,12 @@ export function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
   return oneOf(w.ts, raised, ownOf(w.ts, first))
 }
 
-// Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
-// under construction (build_records.vl) has no declaration of its own, and stays of its type.
-export function rise(w: Walk, b: Binding, t: i32) {
-  if b.node < 0 { return }
-  // Two open parts that met are one type.
-  const had = given(w.opens, b.ty)
-  const all = given(w.opens, t)
-  if had == all { return }
-  const to = withoutPast(w.opens, oneOf(w.ts, had, all))
-  const h = keeperOf(w, b, b.node)
-  if isGone(to) || to == had || !canChange(w, h) { return }
-  raise(w, h, b.node, to)
+// Notes what function or shared variable `name` is made from: what instance `i` is asked at that is in the name. That of a
+// shared variable has the types of the parameters, and a function has those that it captures.
+export function noteFrom(run: Run, i: Instance, name: string, params: i32[]) {
+  if run.madeFrom.has(name) { return }
+  const from = params.concat(i.args).concat(i.shown.map((s) => s.ty))
+  if from.length > 0 { run.madeFrom[name] = from }
 }
 
 // The type that a name written at type `to` has when `v` is all that it ever holds.
