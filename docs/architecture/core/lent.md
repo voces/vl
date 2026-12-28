@@ -30,59 +30,64 @@ its own, and a function value that does what another module than the one that na
 
 ## How it works
 
-- A field of the argument that holds a function meets the bound first (`generics.vl:heldMethod`), then a function that the
-  caller has in scope. Where the body's own module doesn't find that function, the call lends it.
-- A lent function is a known function that captures its type argument, the name of its type parameter and the name of the
-  method that it is lent for. Lent functions stand in front of the type arguments in `Instance.args`, so calls that lend
-  different ones run different instances, and a build that takes from another tells them apart
+- A field of the argument that holds a function meets the bound first (`generics.vl:heldMethod`), then a function that
+  the caller has in scope. Where the body's own module doesn't find that function, the call lends it.
+- A lent function is a known function that captures its type argument, the name of its type parameter and the name of
+  the method that it is lent for. Lent functions stand in front of the type arguments in `Instance.args`, so calls
+  that lend different ones run different instances, and a build that takes from another tells them apart
   ([reuse](reuse.md)). A reader of the type arguments counts from the end.
-- The body looks first at what was lent for the type parameter that the program's text declares the value with, then at
-  what its own module means by the name. A method is lent only where that module has none for the whole type argument,
-  so the two never compete there, and one that takes a narrower type is not asked. The text says it by a variable's
-  written type, a field of a written record type or an element of a written list type, a `const` or a loop's variable
-  that takes one of these (`Binding.declared`). Written type arguments say it themselves. A number, a string, a boolean,
-  a variable of the module and one whose written type names no type parameter are of none.
-- The type of a value never says it: a body may have values of its own of the same type, and two type parameters may be
-  one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose bound
-  asks for the method, the call is refused as not built.
+- The body looks first at what was lent for the type parameter that the program's text declares the value with, then
+  at what its own module means by the name. A method is lent only where that module has none for the whole type
+  argument, so the two never compete there, and one that takes a narrower type is not asked. The text says it by a
+  variable's written type, a field of a written record type or an element of a written list type, a `const` or a
+  loop's variable that takes one of these (`Binding.declared`). Written type arguments say it themselves. A number, a
+  string, a boolean, a variable of the module and one whose written type names no type parameter are of none.
+- The type of a value never says it: a body may have values of its own of the same type, and two type parameters may
+  be one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose
+  bound asks for the method, the call is refused as not built.
 - A function value is met by the module that names it, whoever calls it: the name of its type ends in that module
-  (`lent.vl:namedIn`), as a function named in two modules may do two things, and a type is all that
-  goes with a value everywhere. So it has a number and an object for each,
-  and a written function type, a set, an open type or a bound that it goes through changes nothing. `tops.vl:functionOf`
-  reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
-  own module, whose method then serves at any written type. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
-  where T9.2 looks: `export const k = f` works from a module without the method.
+  (`lent.vl:namedIn`), as a function named in two modules may do two things, and a type is all that goes with a value
+  everywhere. So it has a number and an object for each, and a written function type, a set, an open type or a bound
+  that it goes through changes nothing. `tops.vl:functionOf` reads the module back (`Answer.by`), and
+  `generics.vl:metBy` asks it. A function declared inside another is named by its own module, whose method then serves
+  at any written type. Where the module that names it has no such method, a call by name takes that of the caller's
+  module, which is where T9.2 looks: `export const k = f` works from a module without the method.
 - Function types of one shape are one type, so the instance for a call through one knows no names of types
   (`stands.vl:standingAt`). Where the naming module has no method for the shape, it takes the public one of the module
-  that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood` asks
-  `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. It asks
-  the type of the parameter where that is the type parameter or has it as a member, and the types inside it otherwise. `Types.knownFits` says whether a function fits a shape, to
-  deliveries, tests and bounds alike.
+  that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood`
+  asks `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not.
+  It asks the type of the parameter where that is the type parameter or has it as a member, and the types inside it
+  otherwise. `Types.knownFits` says whether a function fits a shape, to deliveries, tests and bounds alike.
 
 ## Gaps
 
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that
-  names the function, is not built: with `export const k = f`, where it is given to a function with no written type or to
-  a type parameter bound by a function type, and in what a generic function gives whose type argument is still open.
-- A function that is named inside a generic function to which a caller lent a method is refused where a bound of it asks
-  for one, unless that body calls it by name.
+  names the function, is not built: with `export const k = f`, where it is given to a function with no written type or
+  to a type parameter bound by a function type, and in what a generic function gives whose type argument is still
+  open.
+- A function that is named inside a generic function to which a caller lent a method is refused where a bound of it
+  asks for one, unless that body calls it by name.
+- Where the type parameter is a member of a parameter's type (`T | null`) and the place names a union whose module has
+  a method for the whole union, that method is called, also where the member that the type parameter stands for brings
+  another: a wrong answer (`overloads.vl:hearParts`).
 - `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than
-  the module of the function: the type has to be imported with its method. Where both bring one, or only some of
-  the parts that the method takes agree, also of another type parameter in the same parameter, the function is not built there.
+  the module of the function: the type has to be imported with its method. Where both bring one, or only some of the
+  parts that the method takes agree, also of another type parameter in the same parameter, the function is not built
+  there.
 - A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
   function's own module has one for the shape, though a place of that type refuses the function.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
-- Refused, as the text doesn't say of which type parameter the value is: the result of a call, `a ?? b`, an `if`, `x as
-  T`, an entry of a list or a record written out, a map's, a destructured variable, a variable without a type or whose
-  type is `typeof x` or another type with the type parameter as an argument (`Id<T>`), a parameter without a type of a
-  function inside it, and a `const` that a function inside it uses, unless that is a constant. So is a call that gives
-  such a value to another function that needs the method.
+- Refused, as the text doesn't say of which type parameter the value is: the result of a call, `a ?? b`, an `if`, `x
+  as T`, an entry of a list or a record written out, a map's, a destructured variable, a variable without a type or
+  whose type is `typeof x` or another type with the type parameter as an argument (`Id<T>`), a parameter without a
+  type of a function inside it, and a `const` that a function inside it uses, unless that is a constant. So is a call
+  that gives such a value to another function that needs the method.
 
 ## How it is checked
 
