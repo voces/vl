@@ -938,21 +938,8 @@ print(family("a") == { name: "top", parent: null, kids: [] }) // prints false
 ```
 
 - **Two values are equal** if following the same fields, elements and keys through both never leads to a
-  difference. How many objects there are does not matter:
-
-```vl
-// diverges: see Status
-import { deepEqual } from "std:compare"
-
-type Item = { id: i32, next: Item | null }
-const one: Item = { id: 1, next: null }
-one.next = one
-const first: Item = { id: 1, next: null }
-const second: Item = { id: 1, next: first }
-first.next = second
-print(deepEqual(one, first)) // prints true
-```
-
+  difference. How many objects there are does not matter: a list node whose `next` is itself equals a ring of
+  two nodes with the same content.
 - **Both values are taken as one type**, as in any call, so an `i32` beside an `i64` is converted first. If
   `==` refuses two values of that type, such as records that hold functions, `deepEqual` does too:
 
