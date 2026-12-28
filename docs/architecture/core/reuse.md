@@ -25,7 +25,7 @@ declaration and of the types that it reaches (`identity.vl`).
 | `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
 | `call` | what an instance gives. Where that is written, `name` has it already |
 | `guard` | what a test that calls a function says of an argument, with whether null passes the type it tests (`nulls.vl:guardOf`) |
-| `uses` | how an instance uses its parameters, asked for a number written in the call |
+| `uses` | how an instance uses its parameters and which calls it hands them on to, asked for what is written in the call, and of each instance that this is handed on to |
 | `body` | what the text of a function's body says to a call (`Body`): whether it gives a value, makes a function or only looks into its first parameter, and which type parameters it looks at; what it tests is `guard` |
 | `right` | whether anything is wrong in an instance and in what it calls. It is asked again of each instance of another module that the answer rests on |
 | `cell` | the type of a module's variable |

@@ -185,6 +185,7 @@ import {
   factAt,
   fault,
   finds,
+  givenBy as parameterGiven,
   goneBy,
   handed,
   handedBack,
@@ -1413,6 +1414,7 @@ function run(
     )
   }
   const at = chosen(w, ask, s.params, loose, nodes, vs, node)
+  const hands = handedOn(loose, vs)
   if at == null {
     if idle { return goneBy([UNKNOWN]) }
     fault(w, node, { q: "grows", name: a.name })
@@ -1523,7 +1525,7 @@ function run(
     ty = namedAs(w.opens, i.result, ty)
   }
   noteRises(w)
-  w.calls.push({ node, key: i.key, args: nodes })
+  w.calls.push({ node, key: i.key, args: nodes, hands })
   event(w, "call", i.key, node)
   ended.names = i.ends
   ended.by = i.key
@@ -1690,6 +1692,47 @@ function placedArgument(w: Walk, v: Value, p: i32, node: i32): i32 {
     && lambdaStays(w, own, p) { seenAs(w.ts, own, p) } else { placed(w, v, p) }
 }
 
+// By argument, the parameter of the function being walked that it is as it came in, or -1: of those that go to a
+// parameter that is `loose`. Empty where none is.
+function handedOn(loose: boolean[], vs: Value[]): i32[] {
+  const out = vs.mapIndexed((v, k): i32 => {
+    const r = v.read
+    return if r == null || !loose[k] || r.writes != v.writes { -1 } else { parameterGiven(r) }
+  })
+  return if out.every((p) => p < 0) { [] } else { out }
+}
+
+// The place that settles what argument `p` of a call of `i` is built at: the first that `i` puts the parameter in, or else
+// the first of those that it hands it on to, or -1. A place that takes the argument's own type changes nothing, so where
+// all is right with that no function is looked through.
+function firstPlace(w: Walk, i: Instance, p: i32): i32 {
+  if i.uses[p].first >= 0 { return i.uses[p].first }
+  if !i.calls.some((c) => c.hands.includes(p))
+    || i.at == SETTLED && isRight(w, i) {
+    return -1
+  }
+  return placeBelow(w, i, p, Set())
+}
+
+// `firstPlace` past the parameters that are in `seen`. What each function does with its own is a question of its own, and
+// a ring goes round until the answers stand, so the first call of a ring doesn't count.
+function placeBelow(w: Walk, i: Instance, p: i32, seen: Set<string>): i32 {
+  const key = intText(p) + " " + i.key
+  if seen.has(key) { return -1 }
+  seen.add(key)
+  noteAsk(w.run.all, w.i, "uses", i.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  if i.uses[p].first >= 0 { return i.uses[p].first }
+  for c in i.calls {
+    for from, k in c.hands {
+      const at = if from == p { w.run.all.byKey[c.key] } else { null }
+      const to = if at == null { -1 } else { placeBelow(w, w.run.all.list[at], k, seen) }
+      if to >= 0 { return to }
+    }
+  }
+  return -1
+}
+
 // The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
 // except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
 function chosen(
@@ -1720,29 +1763,30 @@ function chosen(
   settle(w.run.solve, own, w.i, w.run.walk)
   const wide = []
   for t, k in told {
-    const u = own.uses[k]
+    if !t { continue }
+    const wideUse = own.uses[k].wide
+    const first = firstPlace(w, own, k)
     const tree = vs[k].tree
     const m = vs[k].made
-    if t && m != null && u.first >= 0 {
-      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, exactly(w, m), types[k], u.first) } else { -1 }
+    if m != null && first >= 0 {
+      const to = if deliver(w.ts, types[k], first, false).how == "refused" { madeAt(w.ts, exactly(w, m), types[k], first) } else { -1 }
       if to >= 0 { types[k] = to }
     }
-    if !t { continue }
     // A literal lands at a union of literals that it is one of.
-    const lit = if u.first >= 0 { literalOf(w.ts, vs[k]) } else { -1 }
+    const lit = if first >= 0 { literalOf(w.ts, vs[k]) } else { -1 }
     if lit >= 0
-      && !isNum(unnamed(w.ts, u.first))
-      && deliver(w.ts, types[k], u.first, false).how == "refused"
-      && deliver(w.ts, lit, u.first, false).how != "refused" {
-      types[k] = u.first
+      && !isNum(unnamed(w.ts, first))
+      && deliver(w.ts, types[k], first, false).how == "refused"
+      && deliver(w.ts, lit, first, false).how != "refused" {
+      types[k] = first
       continue
     }
     if tree == null { continue }
-    if u.first >= 0
-      && deliver(w.ts, types[k], u.first, false).how == "refused"
-      && constAt(tree, u.first).amiss == "none" {
-      types[k] = u.first
-    } else if u.wide
+    if first >= 0
+      && deliver(w.ts, types[k], first, false).how == "refused"
+      && constAt(tree, first).amiss == "none" {
+      types[k] = first
+    } else if wideUse
       && isWritten(nodes[k])
       && types[k] == I32
       && !w.i.narrow.has(factAt(w, nodes[k])) {

@@ -627,6 +627,20 @@ print(first(xs))
 
 Every other place in the body must then accept the parameter's type.
 
+**Through several functions.** A body may have no place that counts and pass the parameter on, unchanged, to
+another unannotated parameter. Then the first place in that function decides, and so on through any
+number of functions. If the parameter is passed on to several, the first one that leads to a place decides.
+
+```vl
+type Suit = "hearts" | "spades"
+function play(suit) {
+  const s: Suit = suit
+  print(s)
+}
+function turn(suit) { play(suit) }
+turn("hearts") // prints hearts
+```
+
 **Which places count.** A place counts when its declared type is a single type, with no type
 parameter, unannotated parameter or undecided `null` in it:
 - another function's parameter;

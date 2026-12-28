@@ -24,7 +24,7 @@ because the spec sides with the new core.
 | what an assignment showed of a module's variable, in a function below it or a `const` that copies it | `let s: string \| null = null`, `s = "ab"`, `function n() { return s.length }` |
 | `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
 | a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type |
-| a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| a literal in a call inside a call, or by its name | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `filled(2, HALF)` for a `const HALF = 0.5` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
@@ -89,14 +89,7 @@ Any other case that expects a mistake and that the new core runs is right by the
 table above are rare: they take a list that a test narrowed, a new record that reaches its place through a type parameter
 or a list, or a `let` that is read while it can only be null:
 
-- a literal that passes two functions without types, or a call inside the call that takes it:
-  `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
-  `inference/literal-handed-through-a-forwarder-at-each-pin.vl`,
-  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`. For the
-  first four, a parameter handed on as it is would go to the first place that the function called puts it in. Not where
-  that may call back, though, or the answer rests on which function is called first, and a kept build on what was built
-  before. Neither the solver's state nor the names in the text tell that in every program (a method found by a value's
-  type, a function that a list holds, a caller in a module above)
+- a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`
