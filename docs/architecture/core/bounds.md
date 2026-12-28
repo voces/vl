@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-bounds`
 
-**Status:** partial. What is refused though a rule allows it, and what gives a wrong number, is listed under Gaps.
+**Status:** partial. What is refused though a rule allows it is listed under Gaps.
 
 **Invariant.** In the body of a generic function, a function that a type argument holds where its bound names a function
 type, and a method in scope that is called on a value of a type parameter whose bound it meets, takes and gives what the bound says
@@ -51,9 +51,10 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   one of the value's type, or the other way round (`generics.vl:isShared`): `if c { t } else { q }` may have a wider type than
   `T`, and a test leaves a narrower one. A call by its name stands if, for every one of them, each argument has the bound's type and the
   function gives the bound's result by itself (`calls.vl:isAlike`). Any other use is refused.
-- Where a bound names a method several times, a call by its name stands if its arguments have the types of one of them and the
+- Where a bound names a method at several types, a call by its name stands if its arguments have the types of one of them and the
   function gives that one's result by itself. Any other is refused.
-- `val(t, 1)` is an ordinary call, at the function's own types, and so is one in a function without a bound that gets the `t`.
+- `val(t, 1)` is an ordinary call, at the function's own types, and so is one in a function without a bound that
+  gets the `t`, or on a variable written as another type.
 - A value that goes on to another generic function, whose bound names the member at another type, is refused too: that
   function would call the method by its own types.
 
@@ -63,8 +64,13 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   for it holds `T` and has other types than the function: `const h = t.g; t.g = h`, `const r = { n: 1, g: t.g }` given as a
   `T`. The type argument keeps the function, and the variable has the bound's type. A value of a named type is taken, and so
   is `t.g({ n: 1, g: t.g })`.
-- Refused: a value of which the text doesn't say that it is a `T` ([lent methods](lent.md), Gaps), as `const u = pick(t)`, the
-  value of a loop over a map, or a `T | string` that a test left as `T`, unless a call of it does the same by name.
+- Refused: a value of which the text doesn't say that it is a `T` ([lent methods](lent.md), Gaps), unless a call of it does the
+  same by name: `const u = pick(t)`, `let u = t`, the parameter of `ts.map((u) => u.val(1))`, a field of a `Box<T>`, the value of
+  a loop over a map, a `T | string` that a test left as `T`. A variable with `T` written is taken.
+- Refused: a method of that name on a value of the body's own whose type isn't written and goes to that of a type argument, or
+  the other way round: `mk().val(4)`. A variable with its type written is taken.
+- Refused: a call of a method that a bound names at several types, where only one can take the argument once it is converted:
+  `t.val(1)` at `{ val(x: f64): f64, val(x: string): string }`.
 - Refused: a value handed on to a bound that names a method at another type, also where no number is involved: `string` for
   `string | null`.
 - A new record anywhere in the call lets `asBounds` settle a function's type before `asSpelled`. So
