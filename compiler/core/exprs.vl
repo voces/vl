@@ -140,6 +140,7 @@ import {
   optChainLinkSyntaxAt,
 } from "../ast"
 import { findsChain } from "./chains"
+import { combinedRange, rangeOfChoice, rangeOfOne } from "./ranges"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
@@ -208,6 +209,7 @@ import {
   Arm,
   Binding,
   Maybe,
+  Range,
   Value,
   Walk,
   Way,
@@ -295,7 +297,6 @@ import {
   listField,
   listNode,
   named,
-  pastBranch,
   placeOf,
   readElement,
   repeatable,
@@ -1233,18 +1234,12 @@ function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   }
   const whole = v.ty == I32 || v.ty == I64
   if n.unOp == "~" && whole {
-    return madeOf(
-      v,
-      v.ty,
-      let_(w.b, v.ty, { poOp: "xor", poArgs: [v.op, imm(v.ty, -1)] }),
-    )
+    const o = let_(w.b, v.ty, { poOp: "xor", poArgs: [v.op, imm(v.ty, -1)] })
+    return withRange(madeOf(v, v.ty, o), rangeOfOne("~", v))
   }
   if n.unOp == "-" && whole {
-    return madeOf(
-      v,
-      v.ty,
-      let_(w.b, v.ty, { poOp: "sub", poArgs: [imm(v.ty, 0), v.op] }),
-    )
+    const o = let_(w.b, v.ty, { poOp: "sub", poArgs: [imm(v.ty, 0), v.op] })
+    return withRange(madeOf(v, v.ty, o), rangeOfOne("-", v))
   }
   if n.unOp == "-" && isNum(v.ty) {
     return madeOf(v, v.ty, let_(w.b, v.ty, { poOp: "neg", poArgs: [v.op] }))
@@ -1574,6 +1569,9 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   return noValue()
 }
 
+// How many combinations of literals are worked out also where the program can compute the result as it goes.
+const MANY = 256
+
 // The most constants that a calculation with several choices works out: one for each way to combine them.
 const COMBINED = 1024
 
@@ -1589,14 +1587,20 @@ function arithmetic(
   lAt: i32,
   rAt: i32,
 ): Value {
+  const all = if l.tree != null && r.tree != null && l.tree.ways > 1 && r.tree.ways > 1 { l.tree.ways * r.tree.ways } else { 1 }
+  // With a decimal it is one step of the program like any other, and so is the number that a shift counts by.
+  const isLong = !(l.tree?.float ?? false)
+    && !(r.tree?.float ?? false)
+    && (all > MANY
+    || l.range != null
+    && (isShift(op) || r.tree != null || r.range != null)
+    || r.range != null && l.tree != null && !isShift(op))
+  const range = if isLong { combinedRange(op, l, r) } else { null }
   if l.tree != null
     && r.tree != null
+    && range == null
+    && all <= COMBINED
     && (isShift(op) || !noConstant(l.tree, r.tree)) {
-    const all = l.tree.ways * r.tree.ways
-    if l.tree.ways > 1 && r.tree.ways > 1 && all > COMBINED {
-      fault(w, node, { q: "ways", name: "\{all}" })
-      return noValue()
-    }
     const t = opTree(
       op,
       [
@@ -1606,7 +1610,11 @@ function arithmetic(
     )
     return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t, false) }
   }
-  if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
+  if isLong && range == null {
+    fault(w, node, { q: "ways", name: "\{COMBINED}" })
+    return noValue()
+  }
+  if isShift(op) { return withRange(shift(w, op, l, r, node, lAt, rAt), range) }
   const p = binPrimOp(op, false)
   const t = meeting(w, l, r)
   if t == NEVER || p == null { return noMeeting(w, op, l, r, node) }
@@ -1624,11 +1632,17 @@ function arithmetic(
   const b = numberAt(w, r, t, rAt)
   const a = numberAt(w, l, t, lAt)
   const v = plain(t, let_(w.b, t, { poOp: p, poArgs: [a, b] }))
+  v.range = range
   v.wide = if l.wide >= 0 { l.wide } else { r.wide }
   if whole { v.room = roomAfter(op, l, r) }
   if t == F64 && !same(w.ts, l.ty, r.ty) {
     v.beside = if r.ty == F32 { l.read } else if l.ty == F32 { r.read } else { null }
   }
+  return v
+}
+
+function withRange(v: Value, r: Range | null): Value {
+  v.range = r
   return v
 }
 
@@ -2733,9 +2747,9 @@ function eitherTree(
   const by = lasting(w, c)
   if xs.length + ys.length == 0 { return pickTree(by, x, y) }
   w.b.at = xs
-  const l = pastBranch(w, x)
+  const l = repeatable(w, x)
   w.b.at = ys
-  const r = pastBranch(w, y)
+  const r = repeatable(w, y)
   w.b.at = outer
   stmt(w.b, sIf(by, xs, ys, -1, false))
   return pickTree(by, l, r)
@@ -2875,7 +2889,10 @@ function chosen(
       .map((x) => x.value),
     ty,
   )
-  if a.live && b.live { v.room = roomOfBoth(a.value, b.value) }
+  if a.live && b.live {
+    v.room = roomOfBoth(a.value, b.value)
+    v.range = if v.ty == I32 { rangeOfChoice(a.value, b.value) } else { null }
+  }
   v.bits = a.live
     && b.live
     && (x != null || a.value.bits)
