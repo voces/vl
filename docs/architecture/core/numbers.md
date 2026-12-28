@@ -19,7 +19,8 @@ or is refused. `ownWidth` alone says at how many bits a `>>>` works where no typ
 
 **One type.** A long calculation is computed at one type. Where a `>>>` in it needs 32 bits and a number 64 it has none:
 the operator that brings the two together refuses it (`needsTwoWidths`), and so does a cast of a choice whose ways need
-both (`hasLowWay`), a short one with a `>>>` by an unknown count too. A place of several types takes it at the member that takes a short one (`unions.vl:longAt`).
+both (`hasLowWay`), a short one with a `>>>` by an unknown count too. A place of several types takes it at the member
+that takes a short one (`unions.vl:longAt`).
 
 **Shifts.** A long calculation's shift count that may be past the type is refused. A shift by an unknown count beside a
 decimal is no constant: it takes the count modulo the size of its place or cast
