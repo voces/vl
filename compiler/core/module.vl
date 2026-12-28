@@ -103,7 +103,7 @@ import { refuseOpen } from "./open_values"
 import { letGo, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
 import { fillShown, openSlots, refusedBelow, takeWritten } from "./export_slots"
-import { MOST, closedOver } from "./self_made"
+import { closedOver } from "./self_made"
 import { mend } from "./mend"
 import { faceOf, remadeOf, reuse, reuseModule, savedWalks } from "./reuse"
 import { pack } from "./saved_code"
@@ -305,7 +305,11 @@ export function walkProgram(
         .map((x) => x.start ?? startOf(x))
         .concat(asked)
         .concat(own)
-      exports = askStill(run, () => exportsOf(run, m, from))
+      exports = askStill(
+        run,
+        () => exportsOf(run, m, from),
+        (out) => out.map((x) => x.code),
+      )
       for x in exports {
         if x.code != null { given.push(x.code) }
       }
@@ -462,14 +466,39 @@ function filledText(run: Run): string {
   return s
 }
 
-// How many rounds the places in functions that the rounds make anew may take until each has functions of one written type.
-function remadeIn(run: Run): i32 {
-  let all = 0
-  for x in run.all.remade.values() { all += x.own.length + x.parts.length }
-  return all * MOST
+// Whether to walk `from` anew, after the rounds have ended: something is wrong in what they reach, and it may go once
+// variables hold functions that use them, or what the rounds found stays between them. What nothing reaches any more is
+// never reported, so it doesn't count.
+function mayGoAnew(run: Run, from: Instance[]): boolean {
+  const wrong = reachedFrom(run, from).filter((i) => i.faults.length > 0)
+  if wrong.length == 0 { return false }
+  if goByName(run) { return true }
+  return run.all.remade == null
+    && wrong.some(
+    (i) => i.faults.some(
+      (f) => ["unbuilt", "unsettled", "endless", "layers"].includes(f.asked.q),
+    ),
+  )
 }
 
-// Has the variables that this round found (selves.vl) go by their names from the next one on. Whether there are any.
+// Forgets what the rounds until now found, which `all` keep.
+function beginAnew(run: Run, all: Instance[]) {
+  run.filled = Map()
+  run.all.remade = Map()
+  forgetKept(run.opens, run.open)
+  for i in all {
+    i.raised = Map()
+    i.opens = Map()
+    i.remade = Map()
+  }
+}
+
+// How many rounds may follow `beginAnew`. The rounds can't move it.
+function roundsAnew(run: Run, cells: i32): i32 {
+  return 30 + 4 * (run.selves.length + cells)
+}
+
+// Has the variables that the rounds found (selves.vl) go by their names from the next one on. Whether there are any.
 function goByName(run: Run): boolean {
   let any = false
   for node, isNamed in run.selves {
@@ -513,6 +542,8 @@ function settleModule(
   const commons = run.commons.length
   let rounds = 0
   let fills = 0
+  // How many rounds are left after `beginAnew`, or -1 before.
+  let left = -1
   let own: Instance[] = []
   while true {
     const filled = filledText(run)
@@ -530,39 +561,41 @@ function settleModule(
       // What those call is of this module's walk too, and a module above lets go of its own alone.
       walkAsked(run)
     }
-    if !run.stale { break }
-    rounds += 1
-    const isAnew = goByName(run)
-    if isAnew {
-      run.filled = Map()
-      forgetKept(run.opens, run.open)
-    }
-    if isAnew || filledText(run) != filled {
-      // The start and the variables may know functions that filled a list of another type, or that hold the value of a
-      // variable which goes by its name now.
-      for i in [start]
-        .concat(m.cells)
-        .concat(run.commons.values().slice(commons, run.commons.length)) {
-        i.raised = Map()
-        i.opens = Map()
-        if isAnew { i.remade = Map() }
-      }
-      if !isAnew { fills += 1 }
+    const isFilled = run.stale && filledText(run) != filled
+    if isFilled {
+      fills += 1
       rounds = 0
+    } else {
+      rounds += 1
     }
-    // Each round gives a variable or an open part another type, and none takes more than four, but for the places whose
-    // functions are made from what they had.
-    if rounds
-        > 4 * (m.cells.length + run.commons.length - commons) + 4 + remadeIn(run)
-      || fills > 4 * run.filled.length + 4 {
-      start.faults.push(unsettled(start))
-      break
-    }
+    // Each round gives a variable or an open part another type, and none takes more than four.
+    const isOver = left == 0
+      || left < 0
+      && (rounds
+      > 4 * (m.cells.length + run.commons.length - commons) + 4
+      || fills > 4 * run.filled.length + 4)
+    if run.stale && isOver { start.faults.push(unsettled(start)) }
+    const isLast = !run.stale || isOver
+    const isAnew = isLast && mayGoAnew(run, [start].concat(m.cells).concat(own))
+    if isLast && !isAnew { break }
+    if left > 0 { left -= 1 }
+    const keepers = [start]
+      .concat(m.cells)
+      .concat(run.commons.values().slice(commons, run.commons.length))
     keepAsks(run, m, start, before)
     letGo(run, before)
-    if isAnew { run.all.remade = Map() }
+    if isAnew {
+      left = roundsAnew(run, m.cells.length)
+      beginAnew(run, keepers)
+    } else if isFilled {
+      // The start and the variables may know functions that filled a list of another type.
+      for i in keepers {
+        i.raised = Map()
+        i.opens = Map()
+      }
+    }
   }
-  run.all.remade = Map()
+  run.all.remade = null
   closeCommons(run)
   lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
@@ -587,30 +620,40 @@ function closeCommons(run: Run) {
 }
 
 // What `ask` gives, which asks for functions once no module is open: it is run again until the variables of
-// common_vars.vl in them keep their types.
-function askStill<T>(run: Run, ask: () => T): T {
+// common_vars.vl in them keep their types. `from` has the functions of what it gives.
+function askStill<T>(
+  run: Run,
+  ask: () => T,
+  from: (out: T) => (Instance | null)[],
+): T {
   const before = run.all.list.length
   const commons = run.commons.length
   let rounds = 0
+  let left = -1
   while true {
     run.stale = false
     const out = ask()
     walkAsked(run)
-    if !run.stale || rounds > 4 * (run.commons.length - commons) + 4 {
+    const isLast = !run.stale
+      || left == 0
+      || left < 0 && rounds > 4 * (run.commons.length - commons) + 4
+    const roots: Instance[] = []
+    for i in from(out) {
+      if i != null { roots.push(i) }
+    }
+    const isAnew = isLast && mayGoAnew(run, roots)
+    if isLast && !isAnew {
+      run.all.remade = null
       closeCommons(run)
       return out
     }
     rounds += 1
-    const isAnew = goByName(run)
-    if isAnew {
-      for h in run.commons.values().slice(commons, run.commons.length) {
-        h.raised = Map()
-        h.opens = Map()
-        h.remade = Map()
-      }
-    }
+    if left > 0 { left -= 1 }
     letGo(run, before)
-    if isAnew { run.all.remade = Map() }
+    if isAnew {
+      left = roundsAnew(run, 0)
+      beginAnew(run, run.commons.values().slice(commons, run.commons.length))
+    }
   }
 }
 
@@ -976,6 +1019,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
           askStill(
             run,
             () => walkedAt(run, m, node, declaredName(nodeAt(node)), params, args),
+            (i) => [i],
           ),
         )
       }
@@ -985,7 +1029,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
       if isAll { return }
     }
     if hasBound(node) {
-      const i = askStill(run, () => at(UNKNOWN))
+      const i = askStill(run, () => at(UNKNOWN), (i) => [i])
       for f in i.faults {
         const q = f.asked
         // A part of what the bound names has its type at every call.
@@ -1010,11 +1054,19 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
     const i = askStill(
       run,
       () => walkedAt(run, m, node, d.fnName, params, args, true),
+      (i) => [i],
     )
     out.push(i)
     noteCalled(run, inner, [i])
   })
-  walkStored(run, m, own, isCalled, (ask) => askStill(run, ask), out)
+  walkStored(
+    run,
+    m,
+    own,
+    isCalled,
+    (ask) => askStill(run, ask, (i) => [i]),
+    out,
+  )
   return out
 }
 
