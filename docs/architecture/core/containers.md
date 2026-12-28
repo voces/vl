@@ -276,8 +276,7 @@ and gives the result at the slot's. A part goes there by how the two are stored,
 (`unions.vl:inSlotOf`, `boxes.vl:crossed`): a storage's type doesn't say which text a field is. Which member of a union
 it goes to is asked of the types, without the literals and nominal types that a storage doesn't keep
 (`unions.vl:memberFor`), and it is then delivered as that member. `unit.vl:viewCall` calls it in place of the read. A
-record stored as none of the map's keys is may still equal one, so `equals.vl:entryOf` tries it against each. Any other
-key that such a map can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach`
+record stored as no key is may equal one, so `equals.vl:entryOf` tries each. Any other such key is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach`
 asks by each type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one
 of the set's where converting it to the set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes
 through a `readonly` slot, so only reads need this.
@@ -317,8 +316,7 @@ compared, and used as keys, where the answer is known from how they were made.
   program stores it.
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
   one base count as equal.
-- A mutable field that holds a `readonly` list, map or set of numbers compares those by the type that each is stored as,
-  so `{ a: readonly f64[] }` over an `i32[]` and over an `f64[]` of the same numbers are unequal.
+- `{ a: readonly f64[] }` over an `i32[]` and one over an `f64[]` of the same numbers are unequal.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
   refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:
