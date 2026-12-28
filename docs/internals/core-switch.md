@@ -216,8 +216,8 @@ text of the built code:
   `closure_copies`, `const_walk_shape`, `release_inline`, `release_shape`, and `release_multivalue:wide-argument` and
   `start-closure-split`
 
-The new core has to do the first list again, or the test gets the new number with a line that says so. Together they cost
-little: the 73 benchmarks built with `-O` run in 0.98 of the time.
+The new core has to do the first list again, or the test gets the new number with a line that says so. With them as
+they are, the 73 benchmarks built with `-O` run in 0.98 of the time.
 
 **Tests of how today's core works**, which name it (`tests/vl/support/harness.vl:TODAY`) or go with it:
 `tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, and `unsupported-lowering` in
@@ -335,8 +335,8 @@ Undoing it is step 2 alone.
 ## Deleting today's core
 
 After a few days today's core goes, with `VL_CORE`. It takes out about 324,000 of the 612,700 lines of `compiler/`. A
-compiler built from what stays gave the same answer as the one with both cores on every case of `tests/cases/`
-(2026-12-28).
+compiler built from what stays gave the same answer as the one with both cores on every case of `tests/cases/`, and
+builds itself in 3:11 minutes to the same bytes, 7.3 MB (2026-12-28).
 
 1. `scripts/unreached.vl` deletes what nothing reaches once these are cut: today's build, the hooks that today's IR
    builder sets, and a plan of today's emitter that no function of the new core asks for. It takes a second:
