@@ -77,7 +77,8 @@ baseline tier for its whole life. A trap's reporting code copied into the hot lo
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
-  that calls them, and `runOnceHotCallees` of the chunked module: there the hot
+  that calls them, the function that fills the program's texts from a data segment (`bodyFills`), which the start
+  calls once a text, and `runOnceHotCallees` of the chunked module: there the hot
   callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **Place in the chain:** after the escape step's restore and before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
