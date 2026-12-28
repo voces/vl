@@ -738,26 +738,65 @@ export function namedAs(
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
 export type Shows = { at: i32, ty: i32 }
 
-// Notes a use at `node` of a value of type `t`: of each open part in it, the arm among `shown` that the use stands
-// in, where its test is of a value with that part.
-export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
-  for name in openIn(x, t) {
+// What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map or set that `o`
+// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have.
+function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
+  if !isOpen(x, own) { return -2 }
+  for m in membersOf(x.ts, own) {
+    const n = kindOf(x.ts, m)
+    for k in membersOf(x.ts, known) {
+      const y = kindOf(x.ts, k)
+      if y.form != n.form { continue }
+      for kid, i in n.kids {
+        const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
+        if at < 0 || at >= y.kids.length { continue }
+        const part = x.all[kid]
+        const said = if part == null { saidOf(x, kid, y.kids[at], o) } else if rootOf(x, part) !== o { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
+        if said != -2 { return said }
+      }
+    }
+  }
+  return -2
+}
+
+// Whether a test shows of what type an open part of `t` is, which no use has made it yet.
+export function isShown(x: Opens, t: i32): boolean {
+  return membersOf(x.ts, t).some((m) => {
+    const n = typeAt(x.ts, m)
+    if n.form != "proved" && n.form != "seen" { return false }
+    return openIn(x, n.kids[0]).some((name) => {
+      const o = x.all[name]
+      return o != null && saidOf(x, n.kids[0], n.kids[1], rootOf(x, o)) >= 0
+    })
+  })
+}
+
+// Notes a use at `node` of a value of type `t` that meets a `with_`: of each open part in it that this says something
+// of, the arm among `shown` that the use stands in, where its test does so too.
+export function usedIn(
+  x: Opens,
+  t: i32,
+  with_: i32,
+  shown: Shows[],
+  node: i32,
+) {
+  const own = typeAt(x.ts, t)
+  const mine = if own.form == "proved" || own.form == "seen" { own.kids[0] } else { t }
+  for name in openIn(x, mine) {
     const had = x.all[name]
     if had == null { continue }
     const o = rootOf(x, had)
+    if saidOf(x, mine, with_, o) == -1 { continue }
     let at = -1
     let needs = -1
     for f in shown {
       for m in membersOf(x.ts, f.ty) {
         const n = typeAt(x.ts, m)
         if n.form != "proved" && n.form != "seen" { continue }
-        const same_ = openIn(x, n.kids[0]).some((k) => {
-          const p = x.all[k]
-          return p != null && rootOf(x, p) === o
-        })
-        if same_ {
+        const said = saidOf(x, n.kids[0], n.kids[1], o)
+        if said >= 0 {
           at = f.at
-          needs = n.kids[1]
+          needs = said
         }
       }
     }
@@ -916,7 +955,7 @@ function tellIn(
   seen: Map<i64, OpenBy>,
 ) {
   if !isOpen(x, open) { return }
-  // What a test showed says nothing of the open parts: the value has them.
+  // What a test showed is what its open parts are, whatever the value meets there (T6.1a).
   const shown = typeAt(x.ts, open)
   if shown.form == "proved" || shown.form == "seen" {
     const decided = openIn(x, shown.kids[0]).some((name) => {
@@ -924,7 +963,9 @@ function tellIn(
       return o != null && rootOf(x, o).outside
     })
     if decided { return }
-    tellIn(x, shown.kids[0], by_, by, inside_, seen)
+    // What is open itself asks for no type.
+    const to = if isOpen(x, by_) || isOpen(x, shown.kids[1]) { by_ } else { shown.kids[1] }
+    tellIn(x, shown.kids[0], to, by, inside_, seen)
     return
   }
   if x.all.has(open) {

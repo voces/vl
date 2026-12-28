@@ -58,9 +58,7 @@ the type parameter's, and nothing else says a type), so a spread, a choice and a
 puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
 first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
 
-Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
-other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
-(`opens.vl:apartIn`).
+What a test of an empty list shows, and what a use under it says, is on [a page of its own](tested-empty.md).
 
 "Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
 that type and becomes what gave it.

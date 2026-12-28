@@ -18,7 +18,8 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 | the type arguments of a call as their bounds have them | `compiler/core/generics.vl:atBounds` | `boundBy` for bound ones, `writtenArgs` for written ones |
 | how the functions in a type stand to those that a bound names | `compiler/core/listed_bounds.vl:functionsAt` | `bound_funcs.vl:asSpelled`, `listed_bounds.vl:staysAs`, `generics.vl:methodBy` |
 | how a body calls what met member `name` of a bound | `compiler/core/generics.vl:throughAt` | `calls.vl:methodOf` for calls, `exprs.vl:boundPart` for reads, `generics.vl:methodIn` and `fieldIn` for a value that is handed on |
-| the type that a bound spells, a method as a field that holds it | `compiler/core/bound_funcs.vl:spelledAt` | `bound_funcs.vl:asSpelled` |
+| the types of the parts that a bound spells, a method as a field that holds it | `compiler/core/bound_funcs.vl:spelledAt` | `bound_funcs.vl:asSpelled` |
+| the types that a bound names a member at | `compiler/core/bound_funcs.vl:memberAt` | `generics.vl:throughAt`, `says.vl:boundSays` |
 
 ## How it works
 
@@ -36,6 +37,13 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   One with a parameter without a type has no type of its own until a place gives it one, and neither has one that is written
   in the call (`isInside`), so they are "asked". One whose parameters are all written, or that has none, has its own result
   type, and is refused though a place would convert it. A written result is a type of its own in each.
+- Each part of a bound `A & B` counts by itself, and so does each member that is listed in `{ … }`. A part that is a
+  number, a text, a list, a map or a function names no member and leaves those that the others name. Nor does one that is
+  a union, since only a test says which of its types a value has there. A function in the type argument is asked at each
+  part, those that are one type first, and in a union at every member that a test in the body can find it to be (`listed_bounds.vl:goalsOf`). A
+  type argument that is some of these already, by the types that its functions are written with, and can't be the
+  others, has the types of those that it is. One that could be told to be one or another, but not both, is refused, also
+  where two parts are unions.
 - A bound may name another type parameter, before or after its own. So `asSpelled` works in rounds, each from the types that
   the call bound (`asBounds` included), until none changes or there were more rounds than type parameters.
 - A parameter or a result of the bound's function that is the type parameter itself (`{ go: (o: T) => i32 }`) is what `T`
@@ -86,6 +94,13 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   taken, and so is a type written on each parameter where only those are missing.
 - Refused: a method whose result is of a member of a union with the same fields as another member that has other number
   types.
+- Refused: a value that is a member of a union without a function, where another member names one that the value has with
+  another result: `{ id: 7, val: () => 2 }` at `({ val: () => f64 } | { id: i32 }) & { id: i32 }`. `() => 2.0`
+  is taken.
+- Not refused: a value whose function has no written result and gives an `i32`, at a union of one record whose function of that name gives an `f64`
+  and another where it gives an `i32`: a test finds it to be the first too, and the call gives the `i32`.
+- Not refused: `(x) => x / 2` written in the call for a field that is `((x: f64) => f64) | null` in one record of a union and
+  `((x: i32) => i32) | null` in another. It becomes one of them.
 - Not refused: an argument in the body that `T` wouldn't take, as `t.g(7)` there.
 - Refused: a type parameter that only the bound of another names, as `B` in `<A, B, F: (x: A) => B>(a: A, g: F)`.
 

@@ -27,8 +27,8 @@ in the issue "Integrator log".
 | functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
 | `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
-| an empty list that a test joins with a list that has a type | `if c { [] } else { xs }` in a function without types |
 | a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, beside a number type, or only where no place tells it (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
+| an empty list at a generic type's name | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
 | a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
 | a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
 | `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
