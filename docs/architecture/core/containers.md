@@ -5,10 +5,10 @@
 **Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest parameters, reads,
 writes, walks, `==`, `===` and the methods of each. Every other operation is refused by name.
 
-**Invariant.** Every element or field that a program puts a value in is logged with the value's type:
-a value by `intoSlot`, and a list copied whole by one write of its element type. The walk never sees
-how anything is stored, and no refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or
-the stop, of calls that take the parts one after another, in a stack that doesn't depend on the value.
+**Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
+`intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
+no refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or the stop, of calls that take the
+parts one after another, in a stack that doesn't depend on the value.
 
 ## Interface
 
@@ -138,8 +138,8 @@ takes no more fields (`handedBack`, `madeElement`, [T4.4](../../spec/records.md#
 empty takes its type from the place instead ([T6.1a](../../spec/records.md#t6-1a)), and the literals put in it are
 written at that type. A map of functions is never made again (`keepsFunctions`): its type names each function put in it, and those keep their own types.
 
-`Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps them apart, up
-to 32 in one place, for a place that takes only some, and `exactly` adds what was put in since (`Walk.within`). A part
+`Made.ty` joins the literals of a list to one type, so `["a", "b"]` is a `string[]`. `Made.exact` keeps up to 32
+numbers and texts of one place apart, for a place that takes only some, and `exactly` adds what was put in since (`Walk.within`). A part
 whose literal is not known makes the whole not known, and a container that is still empty adds nothing to the rest.
 `exact` is asked only where `ty` is refused, since a list that no place gives a type is of the joined one.
 
@@ -259,8 +259,7 @@ map, the compare is asked whole (`glance.vl:Mode`). A record first compares the 
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the depth
 has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a part that
-differs came first. It says why where its file asks the host for something anyway (`unit.vl:canTell`), and else only
-stops.
+differs came first. It says why where its file asks the host for something (`unit.vl:canTell`), and else only stops.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and after its
 body whether the entries have moved. The questions are written by name, and `compiler/core/map_steps.vl:addReads` turns
