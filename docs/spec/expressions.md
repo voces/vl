@@ -1780,7 +1780,8 @@ print(count(7)) // prints null
 ```
 
 **If the function returns no value**, a pure expression at the end only warns
-(`discarded-tail-value`), with the same fix. A call there warns only if it does nothing else
+(`discarded-tail-value`), with the same fix. If the function is declared to return nothing, as with
+`: void`, the warning offers no `return`. A call there warns only if it does nothing else
 (`unused-pure-expression`, [diagnostics.md §D3.1a](diagnostics.md#d3-1a)).
 
 ```vl
@@ -1793,6 +1794,8 @@ f(1)
 > Why: A last expression that is there by accident cannot change what a function returns. It does not
 > become the result, and it cannot be dropped in silence either, since the function would then return
 > `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
+
+> Status: partial: a function declared to return nothing is still offered a `return`.
 
 ### <a id="e13-2"></a>**E13.2** `if` as a value
 

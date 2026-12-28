@@ -122,7 +122,7 @@ import {
 import { isSpread } from "./build_lists"
 import { Tree, constAt, isRun, literalTree, namedTree } from "./consts"
 import { knowHanded } from "./handed_facts"
-import { Answer, Instance, Step, bodiesOf, restOn } from "./record"
+import { Answer, Instance, Step, bodiesOf, restOn, takenAt } from "./record"
 import {
   BOOL,
   F64,
@@ -165,14 +165,9 @@ import {
   usesTyped,
   writtenHere,
 } from "./functions"
+import { beginSays, everySays, notePlaced, turnSays } from "./says"
 import { walkAlone } from "./uncalled"
-import {
-  bindTypes,
-  declaredAt,
-  elementAt,
-  meetsResult,
-  unbounded,
-} from "./generics"
+import { bindTypes, meetsResult, unbounded } from "./generics"
 import { AskedName, AskedPart, Fault, faultAt } from "./asked"
 import { asStatement, inTurns, tested } from "./nonempty"
 import { levelsOf, neverCloses, roundsIn, tied } from "./self_held"
@@ -330,6 +325,7 @@ export function stmts(w: Walk, nodes: i32[], last: (s: i32) => void) {
     if !(n is LetDecl) { continue }
     if (w.latest[n.letName] ?? -1) >= w.block { continue }
     const lambda = lambdaOf(w, n)
+    if lambda >= 0 { notePlaced(w, n.letType, lambda) }
     const b = if lambda < 0 { binding(n.letName, s, NEVER, -1, false, -1) } else { localFunction(w, n.letName, lambda) }
     b.node = s
     b.ahead = true
@@ -713,6 +709,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     if a.means == "function" { return }
   } else if lambdaOf(w, n) >= 0 {
     const had = bindingOf(w, n.letName)
+    notePlaced(w, n.letType, n.letInit)
     const b = if had != null && had.node == node { had } else { localFunction(w, n.letName, lambdaOf(w, n)) }
     declares(w, lambdaOf(w, n))
     usesTyped(w, lambdaOf(w, n))
@@ -779,6 +776,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   }
   const self = if common { null } else { usingItself(w, n, node) }
   const since = beforeAll(w)
+  notePlaced(w, n.letType, n.letInit)
   const v = expr(w, n.letInit, written)
   if self != null { w.kept = [] }
   if !common { findsWritten(w, n, node, written) }
@@ -865,7 +863,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const b = binding(n.letName, node, ty, slot, fixed, -1)
   b.written = written >= 0
   if fixed { b.starts = v.tree ?? v.read?.starts }
-  if fixed && written < 0 { b.declared = declaredAt(w, n.letInit) }
+  if written < 0 { b.declared = beginSays(w, node, n.letName, n.letInit) }
   if written < 0 {
     gotAlone(w, node, v, ty)
     begins(w, b, v, n.letInit)
@@ -1865,7 +1863,7 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     if e.ty != NEVER { assign(w.b, x, e.op) }
     const b = binding(n.fiVar, node, e.ty, x, false, -1)
     b.made = madeElement(w, v, e)
-    b.declared = elementAt(w, declaredAt(w, n.fiIter))
+    b.declared = turnSays(w, node, n.fiVar, n.fiIter, false)
     b.open = e.open
     bindTurn(w, b, n.fiBody)
     if n.fiVar2 != "" {
@@ -2014,20 +2012,29 @@ function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   w.loops.push(l)
   const outer = openBody(w.b)
   scoped(w, () => {
-    const bound = (name: string, e: Value) => {
+    const bound = (name: string, e: Value, said: i32) => {
       twinsMeet(w, e.ty, node)
       const x = local(w.b, e.ty)
       if e.ty != NEVER { assign(w.b, x, e.op) }
       const b = binding(name, node, e.ty, x, false, -1)
       b.open = e.open
+      b.declared = said
       bindTurn(w, b, n.fiBody)
     }
-    bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)))
+    bound(
+      n.fiVar,
+      keyAt(w, v.ty, m, ovOf(at)),
+      turnSays(w, node, n.fiVar, n.fiIter, true),
+    )
     if turns >= 0 {
-      bound(n.fiVar2, plain(I32, ovOf(turns)))
+      bound(n.fiVar2, plain(I32, ovOf(turns)), -1)
       stepOn(w.b, turns, imm(I32, 1))
     } else if n.fiVar2 != "" {
-      bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(at), 0))
+      bound(
+        n.fiVar2,
+        valueAt(w, v.ty, m, ovOf(at), 0),
+        turnSays(w, node, n.fiVar2, n.fiIter, false),
+      )
     }
     eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
   })
@@ -2435,6 +2442,15 @@ function functionBody(w: Walk, i: Instance) {
       const ty = adopted(w.opens, i.params[k], "in " + intText(k), "caller")
       const at = unproved(w.ts, ty)
       const b = binding(q.parName, p, at, param(w.b, at), false, -1)
+      if q.parType < 0 {
+        b.declared = everySays(
+          w,
+          p,
+          q.parName,
+          i.types[takenAt(i.decl, k)] ?? -1,
+          false,
+        )
+      }
       b.from = if q.parType < 0 || namesOne(q.parType, free) { k } else { -1 }
       b.written = true
       own.push(b)
