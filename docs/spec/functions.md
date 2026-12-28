@@ -663,10 +663,11 @@ turn("hearts") // prints hearts
 > start.
 
 > Status: partial: at a place that is not a plain number type, only a name with a type
-> annotation keeps its own type; any other argument takes the place's. A literal passed on to a function that is itself
-> a parameter keeps its own type, and so does a number passed on through another function. A call above the
-> declaration, of a function with a declared result or through an alias, misses a place the
-> body assigns to; above a nested function's declaration, it misses every place.
+> annotation keeps its own type; any other argument takes the place's. A literal passed on to a
+> function that is itself a parameter keeps its own type, and so does a number passed on through
+> another function. A call above the declaration, of a function with a declared result or through
+> an alias, misses a place the body assigns to; above a nested function's declaration, it misses
+> every place.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 

@@ -92,22 +92,24 @@ modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), s
 A `let` that begins as one takes an `i64` where a later use needs it.
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
-call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with
-each parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is wrong in the instance
-and in what that calls (`calls.vl:chosen`). Where a function only hands a parameter on as it came in (`Called.hands`), the
+call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with each
+parameter, and the call tries an `i64` where some use takes one, keeping it if nothing is wrong in the instance and in
+what that calls (`calls.vl:chosen`). Where a function only hands a parameter on as it came in (`Called.hands`), the
 first place of the functions that it hands it to counts, in the order of its calls (`calls.vl:firstPlace`). That is
 looked up only for a call that is wrong otherwise, and never in the walks that the answer goes into, or it would rest on
-itself and on where a ring of calls was entered. It is looked up among **near** instances (`Instance.near`): the same
-functions walked with calls that look no further than the function called, and that ask for near ones only
-(`Instances.near`). They stand in a list of their own, which only that search reads: what goes through the program's
-instances never meets one, and no record keeps one. `values.vl:askAmong` is the one switch between the two, and drops
-the answers about types that rest on either. A near walk leaves no type in what other walks read: a variable that
-functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). The names of shared
-variables, of functions inside others and of open parts tell of the walk that made them, so `chosen` takes only types
-without such names out of the search, but for those that the call's own arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
-is bent, near walks would say what these say, so none are made. A parameter whose type has a type parameter in it is the same:
+itself and on where a ring of calls was entered. A parameter whose type has a type parameter in it is the same:
 `calls.vl:boundAt` binds the call's types anew from what the body makes of the argument, and keeps them if every other
 argument still goes in.
+
+The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
+than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which
+only that search reads: what goes through the program's instances never meets one, and no record keeps one.
+`values.vl:askAmong` is the one switch between the two, and drops the answers about types that rest on either. A near
+walk leaves no type in what other walks read: a variable that functions share, or an open part of another instance
+(`values.vl:mayTell`, `opens.vl:mayTell`). The names of shared variables, of functions inside others and of open parts
+tell of the walk that made them, so `chosen` takes only types without such names out of the search, but for those that
+the call's own arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in which a call took such a
+type. Where nothing that a call reaches is bent, near walks would say what these say, so none are made.
 
 **Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its own that
 stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a call, or `writtenArgs`
@@ -297,7 +299,8 @@ function around it once more.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
-- A literal handed on at a type that depends on which call, module or build reached the function first.
+- A literal handed on at a type that depends on which call, module or build reached the function first, but for what
+  Gaps says of variables that functions share and of calls through a function type.
 - A `_` that one scope or reader takes for a name and another does not.
 - A module refused, or typed differently, because of one it does not import.
 
@@ -324,8 +327,10 @@ the cache folder and compares that with a build from nothing; `--again` takes al
   function type counts in the order of the start.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
-- A literal that is handed on is not built at a place whose type holds a function made inside another, or one that
-  shares a variable. A call of the function with the place builds it.
+- A literal that is handed on is not built at a type that needs the name of a function made inside another, or of one
+  that shares a variable, where the literal's own type does not have it. A direct call builds it.
+- A literal whose empty list has its function type only from a test can give a module that does not validate, called
+  directly or handed on.
 - A place whose own type comes from another literal that is handed on (`[mid(5)]`) counts at the type that this one has
   by itself.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
