@@ -145,6 +145,7 @@ import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, grantOf } from "./generics"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
+  Tree,
   aloneType,
   constAt,
   countTree,
@@ -2705,6 +2706,29 @@ function unfit(w: Walk, node: i32, to: i32): Value {
   return noValue()
 }
 
+// The choice by `c` between `x` and `y`, what is left of two arms once the code of each has run. What that code
+// chose by is kept in variables that the choice reads after it.
+function eitherTree(
+  w: Walk,
+  c: Opnd,
+  xs: i32[],
+  x: Tree,
+  ys: i32[],
+  y: Tree,
+  outer: i32[],
+): Tree {
+  w.b.at = outer
+  const by = lasting(w, c)
+  if xs.length + ys.length == 0 { return pickTree(by, x, y) }
+  w.b.at = xs
+  const l = repeatable(w, x)
+  w.b.at = ys
+  const r = repeatable(w, y)
+  w.b.at = outer
+  stmt(w.b, sIf(by, xs, ys, -1, false))
+  return pickTree(by, l, r)
+}
+
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -2746,12 +2770,7 @@ function chosen(
   const x = a.value.tree
   const y = b.value.tree
   let both = -1
-  if a.live
-    && b.live
-    && x != null
-    && y != null
-    && a.body.length + b.body.length == 0
-    && x.ways + y.ways <= WAYS {
+  if a.live && b.live && x != null && y != null && x.ways + y.ways <= WAYS {
     const alone = want < 0 || w.nested.includes(node)
     const reads = alone && readsApart(x, y)
     const two = isApart(aloneType(x), aloneType(y))
@@ -2762,9 +2781,8 @@ function chosen(
     }
     // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
     if !reads && (want >= 0 || !two) {
-      w.b.at = outer
       return constant(
-        pickTree(lasting(w, c), x, y),
+        eitherTree(w, c, a.body, x, b.body, y, outer),
         a.value.called || b.value.called,
       )
     }

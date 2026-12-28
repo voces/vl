@@ -90,9 +90,9 @@ order. Whether a call comes too early, and which declaration moves up for it, is
 own](start-order.md).
 
 **Numbers.** A number written in the source has no type until it is used. `compiler/core/consts.vl`
-keeps an expression over such numbers as a tree and computes it at the type its use asks for. A
-`let` that begins as one takes an `i64` where a later use needs it, and its function is walked again
-with that type (`Instance.raised`).
+keeps an expression over such numbers as a tree and computes it at the type its use asks for, one with a choice of
+up to 16 numbers for each of them (`exprs.vl:eitherTree`). A `let` that begins as one takes an `i64` where a later use
+needs it, and its function is walked again with that type (`Instance.raised`).
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
 new in the call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says
