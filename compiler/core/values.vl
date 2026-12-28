@@ -99,6 +99,7 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Remade,
   STR,
   TypeNode,
   Types,
@@ -646,6 +647,7 @@ export type Run = {
   // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
   filled: Map<i32, i32>,
   bases: Map<i32, i32>,
+  remade: Map<i32, Remade>,
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   loopValue: (w: Walk, node: i32, want: i32) => Value,
@@ -677,8 +679,11 @@ export type Run = {
   noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
   // The types of the slots that a module above may put functions into.
   lent: i32[],
-  // The slots of known functions that this round gave one of a written type, and that type.
+  // The functions, or those of one written type, that something wrote in a slot which holds functions by name and not
+  // these. They count where nothing else has the module walked again.
   wants: { slot: i32, func: i32 }[],
+  // Such slots whose functions have no one type (self_made.vl).
+  endless: Set<i32>,
   // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
   refusedBelow: (w: Walk, from: i32, to: i32) => Asked | null,
   // Who hears what the walk of one instance finds, or null.
@@ -713,6 +718,14 @@ export type Run = {
   held: Map<string, i32[]>,
   // The types that the function around is asked at, by the name of what it makes (self_made.vl).
   madeFrom: Map<string, i32[]>,
+  // The type of each shared record that the last walk to declare its variable made, by its name, and of a type the shared
+  // records inside it (known_funcs.vl).
+  commonNow: Map<string, i32>,
+  commonsIn: Map<i32, i32[]>,
+  // By the type of a function value with a parameter of no written type, and by the instance that calls it: the function
+  // types with the parameters of those calls, and the types that places have from them (self_made.vl).
+  calledAt: Map<i32, Map<string, CalledAt>>,
+  calledTypes: Set<i32>,
   walks: i32,
   // The modules whose walks made each function, and those of which something asked how a function is made that
   // no walk of a taken instance makes again.
@@ -864,6 +877,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       others: [],
       filled: run.filled,
       bases: run.bases,
+      remade: run.remade,
       keeps: false,
       pending: [],
       putsAt: -1,
@@ -1654,7 +1668,7 @@ export function factIn(w: Walk, h: Instance, node: i32): i32 {
   return if startsWith(h.key, COMMON) { node } else { factAt(w, node) }
 }
 
-export const SELF_MADE = "a place that holds functions made from what it held, without end"
+export const SELF_MADE = "a place that gets functions made from its own again and again, where no one function type fits them all: write its type"
 
 // What is said of a variable around a function that is given a value of any type: another call may give another type.
 export const KEPT_ANY = "a function that keeps what it is given, in a list of functions with no parameter types"
@@ -2015,7 +2029,11 @@ function deliveredNow(
       // The functions of a new list or record take these too, from the next round on.
       w.run.lacks(w, from, to)
       if f != null { w.run.wants.push({ slot: to, func: f }) }
-      unbuilt(w, node, "a variable that holds one of several functions")
+      unbuilt(
+        w,
+        node,
+        if w.run.endless.has(slotType(w.ts, to)) { SELF_MADE } else { "a variable that holds one of several functions" },
+      )
       return v.op
     }
     if d.why == "several" && isFunction(w.ts, from) {
@@ -2677,6 +2695,9 @@ export function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
   }
   return oneOf(w.ts, raised, ownOf(w.ts, first))
 }
+
+// The function types, which give nothing, that a walk calls a function at.
+export type CalledAt = { turn: i32, types: i32[] }
 
 // Notes what function or shared variable `name` is made from: what instance `i` is asked at that is in the name. That of a
 // shared variable has the types of the parameters, and a function has those that it captures.

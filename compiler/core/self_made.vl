@@ -1,12 +1,24 @@
 // A place whose functions are made from what it held before, as `h = logged(h)` makes them.
 
-import { concat, includes } from "std:array"
+import { concat, every, find, includes, some } from "std:array"
 import { writtenAs } from "./export_slots"
-import { isKnown } from "./fits"
+import { holdsAnyValue, isAllKnown, isKnown, ownOf } from "./fits"
+import { split } from "./joins"
 import { membersOf, same, shapeOf, structure, unionOf } from "./shapes"
-import { NOTHING, Remade, Types, UNKNOWN, typeAt } from "./table"
-import { given, newRemade, withoutPast } from "./opens"
-import { Binding } from "./record"
+import {
+  NEVER,
+  NOTHING,
+  NULL,
+  Remade,
+  Types,
+  UNKNOWN,
+  VOID,
+  typeAt,
+} from "./table"
+import { funcOf, slotType } from "./types"
+import { given, isOpen, newRemade, withoutPast } from "./opens"
+import { Binding, Signature } from "./record"
+import { resultAt } from "./stands"
 import {
   Run,
   SELF_MADE,
@@ -16,6 +28,7 @@ import {
   isFunction,
   isGone,
   keeperOf,
+  mayBeNull,
   oneOf,
   raise,
   unbuilt,
@@ -29,25 +42,37 @@ const REMADE = 3
 const MOST = 6
 
 // Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
-// under construction (build_records.vl) has no declaration of its own, and stays of its type.
-export function rise(w: Walk, b: Binding, t: i32) {
-  if b.node < 0 { return }
+// under construction (build_records.vl) has no declaration of its own, and stays of its type. Whether `b` is refused.
+export function rise(w: Walk, b: Binding, t: i32): boolean {
+  if b.node < 0 { return false }
   // Two open parts that met are one type.
   const had = given(w.opens, b.ty)
   const all = given(w.opens, t)
-  if had == all { return }
-  const wider = withoutPast(w.opens, oneOf(w.ts, had, all))
+  if had == all { return false }
+  const wider = withoutPast(w.opens, bothOf(w.ts, had, all))
   const h = keeperOf(w, b, b.node)
-  if isGone(wider) || wider == had || !canChange(w, h) { return }
+  if isGone(wider) || wider == had || !canChange(w, h) { return false }
   const place = factIn(w, h, b.node)
   const got = h.remade[place] ?? newRemade()
   h.remade[place] = got
   const to = closedOver(w, got, had, wider)
   if to == UNKNOWN {
     unbuilt(w, b.node, SELF_MADE)
-    return
+    return true
   }
   raise(w, h, b.node, to)
+  return false
+}
+
+// `oneOf` of `a` and `b`, also where they are functions that may be null too.
+function bothOf(ts: Types, a: i32, b: i32): i32 {
+  const x = if mayBeNull(ts, a) { split(ts, a, NULL).no } else { a }
+  const y = if mayBeNull(ts, b) { split(ts, b, NULL).no } else { b }
+  if x == a && y == b || !isAllKnown(ts, x) || !isFunction(ts, y) {
+    return oneOf(ts, a, b)
+  }
+  const all = oneOf(ts, x, y)
+  return if isGone(all) { all } else { unionOf(ts, [all, NULL]) }
 }
 
 // The type for a place that has functions `had`, and that uses give type `to`: `to`, or one that names no function where
@@ -85,7 +110,8 @@ export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
   if !got.was.has(shapeOf(w.ts, to)) { got.was[shapeOf(w.ts, to)] = got.times }
   // A place that is refused gets the same functions in the next round.
   if times < REMADE && got.times < MOST { return to }
-  const one = oneWritten(w, funcs)
+  const written = oneWritten(w, funcs)
+  const one = if written >= 0 { written } else { oneCalled(w, funcs) }
   if one >= 0 {
     const closed = unionOf(
       w.ts,
@@ -108,6 +134,69 @@ function oneWritten(w: Walk, funcs: i32[]): i32 {
     one = f
   }
   return one
+}
+
+// Notes that `w` calls function `known`, whose signature is `s`, with arguments of the types that `params` begins with.
+export function noteCalled(w: Walk, known: i32, s: Signature, params: i32[]) {
+  if s.holes != null || s.rest || s.params.every((p) => p >= 0) { return }
+  const own = params.slice(0, s.params.length)
+  if own.some((p) => isGone(p) || isOpen(w.opens, p) || holdsAnyValue(w.ts, p)) {
+    return
+  }
+  const ty = funcOf(w.ts, own, own.map((_p) => false), VOID)
+  const f = structure(
+    w.ts,
+    [known, slotType(w.ts, known)].find((t) => isKnown(w.ts, t))
+      ?? known,
+  )
+  const all = w.run.calledAt[f] ?? Map()
+  w.run.calledAt[f] = all
+  const had = all[w.i.key]
+  if had == null || had.turn != w.turn {
+    all[w.i.key] = { turn: w.turn, types: [ty] }
+  } else if !had.types.includes(ty) {
+    had.types.push(ty)
+  }
+}
+
+// The one function type of `funcs`, where some have a parameter with no written type: its parameters are those that the
+// program calls each of them with, and its result what each gives there. Or -1.
+function oneCalled(w: Walk, funcs: i32[]): i32 {
+  // One that captures nothing of its maker's argument may be in other places too, which are called at other types.
+  let met: i32[] = []
+  for k in funcs {
+    const own: i32[] = []
+    for c in (w.run.calledAt[structure(w.ts, k)] ?? Map()).values() {
+      for t in c.types { own.push(t) }
+    }
+    if own.length == 0 { continue }
+    met = if met.length == 0 { own } else { met.filter((t) => own.some((x) => same(w.ts, t, x))) }
+    if met.length == 0 { return -1 }
+  }
+  if met.length == 0 || met.some((t) => !same(w.ts, t, met[0])) { return -1 }
+  const at = met[0]
+  const kids = typeAt(w.ts, structure(w.ts, at)).kids
+  const params = kids.slice(0, kids.length - 1)
+  let one = -1
+  for k in funcs {
+    const own = if isKnown(w.ts, k) { resultAt(w, k, at) } else { -1 }
+    if own < 0 || own == NEVER { return -1 }
+    const f = funcOf(
+      w.ts,
+      params,
+      params.map((_p) => false),
+      if own == VOID { own } else { slotType(w.ts, own) },
+    )
+    if one >= 0 && !same(w.ts, one, f) { return -1 }
+    one = f
+  }
+  if one >= 0 { w.run.calledTypes.add(one) }
+  return one
+}
+
+// Whether `t` is the type that `oneCalled` gave a place in place of its functions.
+export function isCalled(w: Walk, t: i32): boolean {
+  return w.run.calledTypes.has(slotType(w.ts, ownOf(w.ts, t)))
 }
 
 // What a function made from a value of type `at` counts, where each that it may be is one of the place: as the last made of

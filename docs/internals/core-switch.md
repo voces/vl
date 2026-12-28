@@ -229,8 +229,8 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
 - A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
   whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
-- A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no one written
-  type, as for a generic `logged` or an untyped `Map()` ([self-made.md](../architecture/core/self-made.md)).
+- A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
+  and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 

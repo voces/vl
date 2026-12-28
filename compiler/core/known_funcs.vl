@@ -6,9 +6,9 @@ import { functionsIn, ownOf } from "./fits"
 import { passedTo } from "./functions"
 import { given, isOpen, isOwnOpen } from "./opens"
 import { membersOf, structure, typeKey } from "./shapes"
-import { sortOf } from "./table"
+import { sortOf, typeAt } from "./table"
 import { functionOf } from "./tops"
-import { Walk, funcAt } from "./values"
+import { Walk, funcAt, isByName, isCommonRecord } from "./values"
 import { nodeAt } from "./tree"
 
 // The types, with their names, of what a value of function type `ty` captured, or null.
@@ -19,7 +19,8 @@ export function heldBy(w: Walk, ty: i32): i32[] | null {
 }
 
 // Whether known function `m` is one made at an open type parameter that a use now decides, or one that captured a list
-// or map before a use gave it a type: the same code makes one with that type.
+// or map before a use gave it a type, or a shared variable before one gave it another: the same code makes one with that
+// type.
 export function isPast(w: Walk, m: i32): boolean {
   const f = functionOf(w, m)
   if f == null { return false }
@@ -30,6 +31,32 @@ export function isPast(w: Walk, m: i32): boolean {
     || (heldBy(w, m) ?? []).some(
     (t) => isOpen(w.opens, t) && given(w.opens, t) != t,
   )
+    || commonsIn(w, m).some((t) => {
+    const now = w.run.commonNow[typeAt(w.ts, t).name]
+    return now != null && now != t
+  })
+}
+
+// The records of shared variables that a value of type `t` captured, at any depth. One known by its name alone is of one
+// type always.
+function commonsIn(w: Walk, t: i32): i32[] {
+  const had = w.run.commonsIn[t]
+  if had != null { return had }
+  const out: i32[] = []
+  const seen: Set<i32> = Set()
+  const todo = [t]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at < 0 || seen.has(at) { continue }
+    seen.add(at)
+    if isCommonRecord(w.ts, at) && !isByName(w.ts, at) { out.push(at) }
+    const n = typeAt(w.ts, structure(w.ts, at))
+    for k in (if n.form == "known" { heldBy(w, at) } else { null }) ?? n.kids {
+      todo.push(k)
+    }
+  }
+  w.run.commonsIn[t] = out
+  return out
 }
 
 // Whether every function that type `t` names is generic: it has a type parameter, or a parameter with no

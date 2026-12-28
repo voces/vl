@@ -4,13 +4,17 @@
 
 **Status:** partial. Variables, and parts of new lists, maps and records are covered.
 
-**Invariant.** A place whose functions are made from all that it had, three times one after the other, has the one written
-type of its functions from there on, or is refused by name after six.
+**Invariant.** A place whose functions are made from all that it had, three times one after the other, has the one type of
+its functions from there on: the one they are written with, or that of their calls. Where there is none, it is refused by
+name after six.
 
 ## Interface
 
 - `self_made.vl:closedOver`: the type for a place that uses give another function. Variables ask it in `self_made.vl:rise`,
   open parts of new lists, maps and records in `opens.vl:rise`, through `Types.knownEnds`.
+- `self_made.vl:noteCalled`: notes what a function with a parameter of no written type is called with. `calls.vl:run`, which
+  every call of a function value comes to, calls it.
+- `known_funcs.vl:isPast`: whether the same code makes another function in place of this one by now.
 - `values.vl:noteFrom`: says what a function or a shared variable was made from. `closures.vl:newFunction` and
   `common_records.vl:commonName` call it, the only two that make such names.
 
@@ -36,16 +40,32 @@ each round too, and ends.
    brought new ones count (`Remade.rounds`): one ends when an instance that wrote such a function is walked again.
 3. **The end.** From a count of three on (`REMADE`) the place has the one written type of its functions. A function made
    from it then captures that type, so the next round finds nothing new. A call of the place goes through the written type, as
-   at any place that the program writes one at. Functions with no one written type are refused after six (`MOST`).
+   at any place that the program writes one at.
+4. **Functions with no written type** have the types of their calls (`oneCalled`). A call goes to each function that the place
+   may hold, so what the program calls the place with is noted at those. One that captures nothing of its maker's argument
+   may be in other places too, so only what all of them are called with counts. If that is one type, the place has the
+   function type with these parameters and the result that every one of its functions gives there, and a call at another type
+   is refused where it stands. A `let` of generic functions takes a value of such a type (`isCalled`), as it takes the
+   functions themselves. Without calls, or with calls at several types, the place is refused after six (`MOST`).
 
-What a place had outlives a walk of its instance from the beginning (`Instance.remade`, `remadeOpen`), where its type
-doesn't: such walks are what the functions bring about, and a count that began again would never end.
+What a place had outlives a walk of its instance from the beginning (`Instance.remade`), and for an open part the instance
+too (`Opens.remade`, by the name that each round of the module gives the part), where its type doesn't: such walks are what
+the functions bring about, and a count that began again would never end.
 
 **A function that captures itself in a loop**, as in `const prev = act; act = () => prev() + m()`, needs no call to grow.
 From the fourth inside each other on it knows what it captures by the written type of those functions alone
 (`closures.vl:newFunction`, `NAMED_NESTED`). That is a count of its own, since no place is written there. One that still
 holds sixteen of its own declaration is refused (`MOST_NESTED`): a place that gets four or more in a row holds twelve
 before its count is three.
+
+**Functions of the round before.** A function captures a shared variable as a record whose type says what the variable holds.
+Once a use gives the variable more, the same code makes a function with the new record, and a place that keeps both would
+run the old one's code, which knows too little. So `isPast` compares the record with the last that was made under its name
+(`Run.commonNow`), and the place lets the old function go.
+
+**A list, map or record that a function around this one made.** The function knows its slots at the types they have by now,
+which are no open parts. What it writes there and they don't hold is noted (`Run.wants`). Where a round of the module ends
+and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions.
 
 **Open parts that meet.** Two parts of new lists that uses bring together are one from there on. `opens.vl:gives` never gives a
 part a type that leads back to the part itself.
@@ -61,12 +81,7 @@ part a type that leads back to the part itself.
 
 ## Gaps
 
-- Refused: functions with several written types or none, as a generic `counted` gives, and an untyped `Map()` that gets them.
-  The message names the place, or says "a variable that holds one of several functions" of a list and "a function written
-  through its type where others know the functions by name" of a record.
-- Refused so as well, though it ends: six functions with no written type that each may wrap any of those before it, in a
-  variable, a list or a record, as `if a { h = w1(h) }` or `const b = if c { w(a) } else { a }` give.
-- Refused with an untrue message, "called value is not a function": a list and a record field that take functions made from
-  each other's, `r.f = counted(l[0])` and `l.push(counted(r.f))`.
-- Refused with a type error: such functions in a variable that may also be null, `let h = if c { () => 1 } else { null }`.
-- Refused by name: a function that wraps the one before it in a loop, where a parameter has no written type.
+- Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
+  that the program never calls, or calls at several types.
+- Refused by name: a function in a loop, or one that wraps itself twice at a time, that holds sixteen of its own declaration
+  before the count of its place is three.

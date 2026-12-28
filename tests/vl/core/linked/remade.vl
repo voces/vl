@@ -199,16 +199,121 @@ it("a shared variable in a function that writes the one which holds it", () => {
   )
 })
 
-it("refuses by name functions that have no one written type", () => {
-  expect(
-    wrong(
-      "function wrap(f) {\n  let n = 0\n  return (x) => {\n    n += 1\n    return f(x)\n  }\n}\nlet h = (x) => x\nh = wrap(h)\nh = wrap(h)\nprint(h(3))",
-    ).split(
-      "; ",
-    )[0],
-  ).toEqual(
-    "not built yet: a place that holds functions made from what it held, without end",
-  )
+it("functions with no written type have the one of their calls", () => {
+  const src = [
+    "function logged(h) { return (x) => h(x) + 1 }",
+    "let h = (x) => x + 1",
+    "for i in 0 until 4 { h = logged(h) }",
+    "h = logged(h)",
+    "print(h(2))",
+    "function use(f: (x: i64) => i64) { return f(5000000000) }",
+    "const r = { in_: { f: (x) => x + 1 } }",
+    "for i in 0 until 4 { r.in_.f = logged(r.in_.f) }",
+    "print(use(r.in_.f))",
+    "let a = (x) => x + 1.5",
+    "let b = (x) => x * 2.0",
+    "for i in 0 until 4 {",
+    "  const t = a",
+    "  a = logged(b)",
+    "  b = t",
+    "}",
+    "print(a(2.5))",
+  ]
+  expect(prints("remade-called", src)).toEqual("8 5000000005 6")
+})
+
+it("refuses by name functions that have no one type", () => {
+  const wrap = "function wrap(f) {\n  let n = 0\n  return (x) => {\n    n += 1\n    return f(x)\n  }\n}\nlet h = (x) => x\nh = wrap(h)\nh = wrap(h)\nh = wrap(h)\n"
+  const said = "not built yet: a place that gets functions made from its own again and again, where no one function type fits them all: write its type"
+  expect(wrong(wrap + "print(h(3))\nprint(h(\"a\"))")).toEqual(said)
+  expect(wrong(wrap)).toEqual(said)
+})
+
+it(
+  "a function changes a variable, a field or an element that another reads",
+  () => {
+    const src = [
+      "type F = (x: i64) => i64",
+      "function w(f: F): F { return (x) => f(x) + 1 }",
+      "function v(f) { return (x: i64) => f(x) * 2 }",
+      "function mk() {",
+      "  let h = (x: i64) => x + 1",
+      "  return { use: (g: (f: F) => F) => { h = g(h) }, run: (x: i64) => h(x) }",
+      "}",
+      "const s = mk()",
+      "const t = mk()",
+      "s.use(w)",
+      "s.use(w)",
+      "t.use(v)",
+      "print(s.run(3))",
+      "print(t.run(3))",
+      "function rec() {",
+      "  const s = { h: (x: i64) => x + 1 }",
+      "  const l = [(x: i64) => x + 1]",
+      "  return {",
+      "    use: () => {",
+      "      s.h = v(s.h)",
+      "      l[0] = v(l[0])",
+      "    },",
+      "    run: (x: i64) => s.h(x) + l[0](x),",
+      "  }",
+      "}",
+      "const r = rec()",
+      "for i in 0 until 3 { r.use() }",
+      "print(r.run(3))",
+      "const o = { f: (x: i64) => x + 4, add: () => { o.f = v(o.f) } }",
+      "for i in 0 until 4 { o.add() }",
+      "print(o.f(3))",
+    ]
+    expect(prints("remade-inside", src)).toEqual("6 8 64 112")
+  },
+)
+
+it("a variable that may be null takes functions made from its own", () => {
+  const src = [
+    "function logged(f) { return (x: i32) => f(x) + 1 }",
+    "let g = null",
+    "g = (x: i32) => x * 2",
+    "for i in 0 until 5 {",
+    "  const had = g",
+    "  if had != null { g = logged(had) }",
+    "}",
+    "print(if g == null { 0 } else { g(3) })",
+    "const l = [null, (x: i32) => x + 1]",
+    "for i in 0 until 5 {",
+    "  const had = l[1]",
+    "  if had != null { l[1] = logged(had) }",
+    "}",
+    "const at = l[1]",
+    "print(if at == null { 0 } else { at(3) })",
+  ]
+  expect(prints("remade-null", src)).toEqual("11 9")
+})
+
+it("a field takes functions of a written type and others in turn", () => {
+  const src = [
+    "type F = (x: i64) => i64",
+    "function w(f: F): F { return (x) => f(x) + 2 }",
+    "function v(f) { return (x: i64) => f(x) * 2 }",
+    "function counted(f: F) {",
+    "  let n = 0",
+    "  return (x: i64) => {",
+    "    n += 1",
+    "    return f(x) + n",
+    "  }",
+    "}",
+    "const r = { f: (x: i64) => x + 1 }",
+    "for i in 0 until 2 {",
+    "  r.f = w(r.f)",
+    "  r.f = v(r.f)",
+    "}",
+    "print(r.f(3))",
+    "const l = [(x: i64) => x + 4]",
+    "for i in 0 until 3 { l[0] = counted(l[0]) }",
+    "print(l[0](3))",
+    "print(l[0](3))",
+  ]
+  expect(prints("remade-mixed", src)).toEqual("28 10 13")
 })
 
 it(
@@ -281,7 +386,7 @@ it("says so of a list whose functions have no one written type", () => {
   const said = wrong(
     "function reset(f) {\n  let n = f(1)\n  return (x: i32 = 5) => {\n    n += 1\n    return n\n  }\n}\nconst l = [(x: i32 = 5) => x]\nfor i in 0 until 3 { l.push(reset(l[i])) }\nprint(l[3](3))",
   )
-  expect(said.includes("a place that holds functions made from what it held")).toEqual(
+  expect(said.includes("a place that gets functions made from its own")).toEqual(
     true,
   )
 })

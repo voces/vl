@@ -78,6 +78,9 @@ export type Opens = {
   filled: Map<i32, i32>,
   // By its own name, what `filled` calls an open part of an instance that a caller asks for a result type.
   bases: Map<i32, i32>,
+  // By that name too, what functions a part got. It outlives the instance, which a later round of the module makes anew
+  // under the name.
+  remade: Map<i32, Remade>,
   // Whether a use gave a part that outlives this walk what one call gets (`fits.vl:givenOf`).
   keeps: boolean,
   // What the calls in this walk gave of functions whose results may still rise.
@@ -108,7 +111,6 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     outside: false,
     isLeft: false,
     put: null,
-    remade: null,
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -152,15 +154,10 @@ export function newRemade(): Remade {
 export function openFunctions(x: Opens, key: string, t: i32): i32 {
   if !hasKnown(x, t) { return t }
   const had = openAt(x, key, "walk")
-  const own = x.i.opens[key]
-  if own != null && own.remade == null {
-    const got = x.i.remadeOpen[key] ?? newRemade()
-    x.i.remadeOpen[key] = got
-    own.remade = got
-  }
   const o = x.all[had]
   if o == null { return together(x, had, t) }
   o.by = "functions"
+  rise(x, had, t, "write")
   return had
 }
 
@@ -171,9 +168,7 @@ export function openSets(x: Opens, t: i32, key: string): i32 {
   const part = (k: i32) => {
     const inner = openSets(x, n.kids[k], key + "." + intText(k))
     if inner != n.kids[k] || x.all.has(inner) { return inner }
-    const to = openFunctions(x, key + ":" + intText(k), inner)
-    if x.all.has(to) { rise(x, to, inner, "write") }
-    return to
+    return openFunctions(x, key + ":" + intText(k), inner)
   }
   return match n.form {
     "list" => listOf(x.ts, part(0), n.marks[0])
@@ -337,7 +332,6 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         outside: false,
         isLeft: false,
         put: null,
-        remade: null,
       }
     }
   } else if n.form != "new" && n.form != "knot" {
@@ -575,6 +569,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     others: [],
     filled: Map(),
     bases: Map(),
+    remade: x.remade,
     keeps: false,
     pending: [],
     putsAt: -1,
@@ -1011,12 +1006,16 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
     if !functions || all == has || !addsOnlyFunctions(x, has, to) { return }
-    if kindOf(x.ts, has).form == "func"
+    // One of a written type, that may be null too, takes each that fits.
+    if membersOf(x.ts, has).every(
+        (m) => m == NULL || kindOf(x.ts, m).form == "func",
+      )
       && deliver(x.ts, to, has, false).how != "refused" {
       return
     }
-    const got = o.remade ?? newRemade()
-    o.remade = got
+    const place = filledName(x, o.name)
+    const got = x.remade[place] ?? newRemade()
+    x.remade[place] = got
     const ends = x.ts.knownEnds(got, has, all)
     if ends == UNKNOWN {
       x.endless = true
@@ -1202,6 +1201,7 @@ export function openText(
     others: [],
     filled: Map(),
     bases: Map(),
+    remade: Map(),
     keeps: false,
     pending: [],
     putsAt: -1,
