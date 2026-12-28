@@ -317,6 +317,7 @@ compared, and used as keys, where the answer is known from how they were made.
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
   one base count as equal.
 - `{ a: readonly f64[] }` over an `i32[]` and one over an `f64[]` of the same numbers are unequal.
+- A record that fits two members of a union is compared as one, so a `C[]` and a `(C | N)[]` of one record may differ.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
   refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:
@@ -340,8 +341,7 @@ compared, and used as keys, where the answer is known from how they were made.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
-  further on, though the literal itself would fit. One is a record that a second name holds and a lambda of the module's
-  own code uses.
+  that the literal would fit, as for a record that a second name holds and a lambda of the module's code uses.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an `if`, so
   a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the parameter's type
