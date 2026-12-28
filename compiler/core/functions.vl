@@ -64,6 +64,8 @@ import {
   bindingOf,
   bringIn,
   commonType,
+  constantOf,
+  constantsIn,
   fault,
   funcAt,
   handed,
@@ -225,7 +227,8 @@ function lacksPart(ts: Types, t: i32, seen: Map<i32, boolean>): boolean {
 export function localFunction(w: Walk, name: string, decl: i32): Binding {
   const b = binding(name, decl, NEVER, -1, true, -1)
   // What a variable of the module begins with is walked for its type too, and is the same function there.
-  const around = if funcAt(w.i.decl) == null { "" } else { w.i.name }
+  // The constants that a call passed on to the function around it are no part of what this one is.
+  const around = if funcAt(w.i.decl) == null { "" } else { w.i.name.slice(0, w.i.name.length - constantsIn(w.i.around).length) }
   b.func = {
     key: around + "/" + name + "@" + placeName(w, decl),
     decl,
@@ -361,6 +364,11 @@ function meantIn(w: Walk, f: Local): Binding[] {
   return out
 }
 
+// `meantIn` as it is said at the declaration of function `since`, or here for -1.
+function meantSince(w: Walk, f: Local, since: i32): Binding[] {
+  return if since < 0 { meantIn(w, f) } else { sinceDeclared(w, since, () => meantIn(w, f)) }
+}
+
 // Whether `b` is a function whose first parameter is `self`, or a variable that its declaration gives such a lambda.
 export function holdsMethod(b: Binding): boolean {
   if b.func != null { return isMethod(b.func.decl) }
@@ -392,12 +400,15 @@ export function isMethod(decl: i32): boolean {
 function reachedBy(w: Walk, f: Local): Binding[] {
   if f.held != null { return f.held }
   const out: Binding[] = []
-  const todo = [f]
+  // The one object that every read of a name gives has the constants of the module that a test showed something of at its
+  // declaration, for each function that it reaches too.
+  const todo: { g: Local, from: i32 }[] = [{ g: f, from: -1 }]
   while todo.length > 0 {
-    const g = todo[todo.length - 1]
+    const { g, from } = todo[todo.length - 1]
+    const since = if g.object == null { from } else { g.decl }
     todo.pop()
     // What a call handed over is known, and a name nearer may hide it here.
-    for b in g.held ?? meantIn(w, g) {
+    for b in g.held ?? meantSince(w, g, since) {
       const own = if b.func == null || g.held != null { null } else { b.func.object }
       if own != null
         && !out.some((o) => o === own)
@@ -406,7 +417,9 @@ function reachedBy(w: Walk, f: Local): Binding[] {
       }
       if out.some((o) => isSame(o, b)) { continue }
       out.push(b)
-      if b.func != null && b.func !== f { todo.push(b.func) }
+      if b.func != null && b.func !== f {
+        todo.push({ g: b.func, from: since })
+      }
     }
   }
   return out
@@ -512,16 +525,18 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     means: "function",
     home: w.m,
     // One that takes a constant of the module is told from the same function where nothing is known of it.
-    name: f.key
-      + around.filter((x) => constantOf(x) != "").map((x) => "?" + x.name).join(""),
+    name: f.key + constantsIn(around),
     node: f.decl,
     sig: f.sig,
     known: null,
     cell: null,
     around,
-    // What a function here reaches is a part of what this one does.
+    // What a function here reaches is a part of what this one does, but for a constant that this one reads out of the
+    // module.
     reach: around.map(
-      (x) => if x.func == null { [] } else { reachedBy(w, x.func).map((y) => around.findIndex((z) => isSame(z, y))) },
+      (x) => if x.func == null { [] } else { reachedBy(w, x.func)
+        .map((y) => around.findIndex((z) => isSame(z, y)))
+        .filter((at) => at >= 0) },
     ),
     within: if asked.length == 0 { f.within } else { { args: f.within.args.concat(asked), types: f.within.types, of: f.within.of } },
     shown: [],
@@ -613,11 +628,6 @@ function asCaptured(w: Walk, a: Answer, b: Binding, node: i32): Value {
   if isGone(seen.ty) { return v }
   ofLiteral(w, seen, node)
   return seen
-}
-
-// The key of the module's constant that `b` is, or that a call passed on as `b`, or "".
-export function constantOf(b: Binding): string {
-  return if b.cell != "" { b.cell } else { b.constant }
 }
 
 // The variables among `around`, which a call passes on.
