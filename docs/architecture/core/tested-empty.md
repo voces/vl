@@ -78,7 +78,11 @@ in records, are compared with outputs worked out from the rule.
   the arm said of `r.v`.
 - A function in an arm uses nothing there where it is called above its declaration, or only by another function of the
   arm, or takes no more than a part or a method of the container (`xs.pop()`, `r.v`).
-- A whole value of a `new` type: `if b is N<i32> { b.v }` for `type N<T> = new { v: T[] }` says nothing of `b.v`.
+- A test for a type that is a `new` type with an open part, or has one in a field, is false: `b is N<i32>` for
+  `type N<T> = new { v: T[] }`, and `b is O<i32>` for `type O<T> = { n: N<T>, v: T[] }`, also for the other fields.
+- A record that is null in another branch or before an assignment, `const b = if c { { v: [] } } else { null }`:
+  `if b is { v: i32[] } { b.v } else { y }` takes the type of `y`, and the test is then false.
+- One open part that a single test shows at two types, `P<i32, string>` for a `P<A, A>`, takes that of the first use.
 - A test of one field says nothing of another whose type names the same type parameter: `if b.kids is R<i32>[] { b.v }`.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
