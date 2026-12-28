@@ -363,3 +363,4 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [STD3.8](../spec/std.md#std3-8), [STD3.8a](../spec/std.md#std3-8a) | [`host-floor`](host-floor.md) | unowned |
 | [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |
 | [STD3.10](../spec/std.md#std3-10) | [std review](../internals/std-api-review.md) | review |
+| [STD3.11](../spec/std.md#std3-11) | [std review](../internals/std-api-review.md) | review |

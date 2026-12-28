@@ -23,8 +23,6 @@ the stop, of calls that take the parts one after another, in a stack that doesn'
   `mapMethod` is a method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
 - `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
-- `compiler/core/deep.vl`: the forms of those functions for values that hold others of their own type.
-- `compiler/core/tracks.vl`: the walk that also answers for values that contain themselves.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
@@ -257,28 +255,8 @@ field's place in the order of the names, an element's index, or a map's key, so 
 done doesn't matter. A list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its
 type says.
 
-**Values that hold their own type.** The functions for a chain or a tree call each other for the parts, in rings.
-`deep.vl:ringsIn` finds the rings in the calls themselves, once all functions are written, and puts those that
-lead to each other in one group. Each function of a group is written again in a form that also takes how many
-calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a
-list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
-parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
-key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
-compares the fields that can't hold their own type (`equals.vl:holdsItself`), and then the others in their order.
-
-The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
-depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
-part that differs came first. It says why where its file asks the host for something anyway (`unit.vl:canTell`),
-and else only stops.
-
-**Values that contain themselves.** `__deep_equal__(a, b)`, which `std:compare` wraps, is read as an `==` marked
-`TRACKS` (`compiler/ast.vl:deepEqualOf`) and compares by the same functions, in a mode of their own (`glance.vl:Mode`).
-All functions that lead to a ring are in its group, so one compare has one list. Each puts the pairs of its parts there
-at once, and `compiler/core/tracks.vl:trackedWalk` does them. It takes a pair as equal when its two values are already
-known to be: it joins the values of each pair that it keeps into one class, so it keeps at most as many pairs as there
-are values, whatever the rings' lengths. It keeps only some of the pairs, which is enough to end. A value is found again by
-`ref.eq` in a bucket, chosen by its plain fields and those of the parts beside it (`equals.vl:glimpse`), as wasm gives an
-object no address. One with no parts of its own kind, as an empty list, is never kept.
+**Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
+hash and `__deep_equal__` do there.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
@@ -307,8 +285,6 @@ into them.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
-- A compare or a hash whose stack grows with the value.
-- A `__deep_equal__` that doesn't end, or that forgets within one compare what it met.
 
 ## How it is checked
 
@@ -321,13 +297,6 @@ answer is known from how they were made.
 
 ## Gaps
 
-- `__deep_equal__` takes time that grows with the square of the number of objects that are linked in rings and whose plain
-  fields are all alike, as they share a bucket: a few seconds for graphs of 10,000 such nodes with three links each.
-- Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
-  list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
-- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
-  stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
-  is refused as not built yet.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2
   are refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it:

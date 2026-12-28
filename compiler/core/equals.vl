@@ -823,7 +823,7 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
   return if leaf { folded(w, code, h) } else { h }
 }
 
-// A number for `v`, 0 only where it has no parts of its own kind: from its size or its plain fields, and from those of
+// A number for `v`, 0 only for null and where nothing that it holds leads further: from its size or its plain fields, and from those of
 // the parts that `more` steps lead to. Nothing about what is equal follows from it.
 function glimpse(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
   if isNew(w.ts, v.ty) {
@@ -839,7 +839,7 @@ function glimpse(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
     const out = local(w.b, I32)
     const none = isNull(w, o, v.ty)
     const outer = openBody(w.b)
-    assign(w.b, out, imm(I32, NULL_HASH))
+    assign(w.b, out, imm(I32, 0))
     const then = closeBody(w.b, outer)
     const other = openBody(w.b)
     assign(w.b, out, glimpse(w, ls, present(w, o, v.ty), more))
@@ -881,15 +881,30 @@ function glimpseOfParts(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
       )
       const part = readField(w, v, name, -1)
       const x = plain(part.ty, lasting(w, part.op))
+      const code = local(w.b, I32)
+      assign(w.b, code, imm(I32, 1))
+      if isLeaf || more > 0 {
+        assign(w.b, code, glimpse(w, ls, x, more - 1))
+      } else if mayBeNull(w.ts, x.ty) {
+        // Without a look inside, any link but null may lead further.
+        const none = isNull(w, x.op, x.ty)
+        const outer = openBody(w.b)
+        assign(w.b, code, imm(I32, 0))
+        stmt(w.b, sIf(none, closeBody(w.b, outer), [], -1, false))
+      }
+      add(ovOf(code))
       if !isLeaf {
-        const has = if mayBeNull(w.ts, x.ty) { let_(w.b, BOOL, { poOp: "not", poArgs: [isNull(w, x.op, x.ty)] }) } else { imm(BOOL, 1) }
+        const has = let_(
+          w.b,
+          BOOL,
+          { poOp: "ne", poArgs: [ovOf(code), imm(I32, 0)] },
+        )
         assign(
           w.b,
           hasParts,
           let_(w.b, BOOL, { poOp: "or", poArgs: [has, ovOf(hasParts)] }),
         )
       }
-      if isLeaf || more > 0 { add(glimpse(w, ls, x, more - 1)) }
     }
   } else if n.form == "list" || n.form == "map" || n.form == "set" {
     const isList = n.form == "list"
