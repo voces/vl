@@ -27,6 +27,7 @@ its own, and a function value that does what another module than the one that na
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
+| whether a module below has a public name | `compiler/core/tops.vl:isBelow`, which `reuse.vl:answerNow` answers again in a later build | `says.vl:isBuiltIn` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
 | whether the types that a place names bring the methods found for their shape | `compiler/core/bind.vl:metByNames` | `stands.vl:stood` |
 | whether `===` has two objects of one function | `compiler/core/lent.vl:twiceNamed` | `unit.vl` |
@@ -46,29 +47,33 @@ its own, and a function value that does what another module than the one that na
   say it themselves.
 - What the text says of an expression is a type in which each type parameter is a mark, a type of its own, and so is a
   part of which nothing is said (`says.vl:saidOf`). It comes from written types: that of a variable, a field, an
-  element, an entry or a cast, and the result that is written for the function called, with what the arguments say for its type
-  parameters (`argumentsSay`). A variable without a type has what is said of its value and of all that is assigned to it
-  (`Binding.declared`, `Instance.varies`), a parameter of a lambda in a call what the callee's signature gives it
-  (`noteLambdas`), and a function of the module without a written result what its body says where that is one expression of its
-  parameters (`lambdaSays`). Of a call of a member of a bound, the bound says what it gives (`noteMember`).
-- What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or every
-  use of it reads, by the language itself (`says.vl:stepSays`), a part that is none of these (`says.vl:onlyReads`): anything else may put another value there, through
-  any name for it. Of the parts of any other the text says nothing (`says.vl:loosened`). That holds of one that is given
-  as a value of a callee's type parameter, which may write into it (`meetAt`), and of one that a call gives, which something
-  else may hold (`resultSays`), unless the callee is of the same module and its body is one expression of which the text says the same (`givesSays`).
-- A method of a list or a map counts as the language's own only where neither the function, its module nor any module
-  below declares one of its name (`isBuiltIn`): the type of the value may bring that by its name. Else the call is a use.
-  A module above isn't asked: a value has a name of its types only where the text of the function doesn't say that it is
-  a list or a map.
-- What is written is believed: what is read from a variable, a parameter, a field or an element whose place is written `T`
-  counts as a `T`, whatever was put there and through whatever name, and so does what a function written to give a `T` gives.
+  element, an entry or a cast, and the result that is written for the function called, with what the arguments say for
+  its type parameters (`argumentsSay`). A variable without a type has what is said of its value and of all that is
+  assigned to it (`Binding.declared`, `Instance.varies`), a parameter of a lambda in a call what the callee's
+  signature gives it (`noteLambdas`), and a function of the module without a written result what its body says where
+  that is one expression of its parameters (`lambdaSays`). Of a call of a member of a bound, the bound says what it
+  gives (`noteMember`).
+- What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or
+  every use of it reads, by the language itself (`says.vl:stepSays`), a part that is none of these
+  (`says.vl:onlyReads`): anything else may put another value there, through any name for it. Of the parts of any other
+  the text says nothing (`says.vl:loosened`). That holds of one that is given as a value of a callee's type parameter,
+  which may write into it (`meetAt`), and of one that a call gives, which something else may hold (`resultSays`),
+  unless the callee is of the same module and its body is one expression of which the text says the same
+  (`givesSays`).
+- A method of a list or a map counts as the language's own only where neither the function nor its module declares one
+  of its name, and no module below has a public one (`isBuiltIn`): the type of the value may bring that by its name.
+  Else the call is a use. A module above isn't asked: a value has a name of its types only where the text of the
+  function doesn't say that it is a list or a map.
+- What is written is believed: what is read from a variable, a parameter, a field or an element whose place is written
+  `T` counts as a `T`, whatever was put there and through whatever name, and so does what a function written to give a
+  `T` gives.
 - What a lambda gives is asked before the walk is in its body. `says.vl:aheadSays` then finds what a call there runs by
   its name alone, and says nothing where the module has several functions of that name, nor of an operator that a program
   can declare. In the body itself, the function or the operator that ran says it (`noteCall`, `noteOperator`), so what
   is asked before may only say less.
-- Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a callee,
-  they are of a type parameter only where both are said to be. A literal, a number or a boolean that an operator gives, a variable of the module
-  and a value whose written type names no type parameter are of none.
+- Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
+  callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
+  operator gives, a variable of the module and a value whose written type names no type parameter are of none.
 - What the text says goes into a function inside the body with its parameters and with the variables that it reads, and
   is a part of its name there: an instance walked where less was known is another one.
 - Nothing is lent where the body's own module finds the method for the whole type argument, also by the name of its
@@ -107,8 +112,8 @@ its own, and a function value that does what another module than the one that na
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that
-  names the function, is not built: with `export const k = f`, where it is given to a function with no written type, and in what a generic function gives whose type argument is still
-  open.
+  names the function, is not built: with `export const k = f`, where it is given to a function with no written type,
+  and in what a generic function gives whose type argument is still open.
 - A function that is named inside a generic function to which a caller lent a method is refused where a bound of it
   asks for one, unless that body calls it by name.
 - A union with a name brings no method where a list, a record or a map holds it, in a call by name (`f(x)` with an `x:
@@ -132,15 +137,17 @@ its own, and a function value that does what another module than the one that na
 - Refused: a part of a list, a map or a set without a written type after a call of a method of the language for which a
   module below has a public name, whatever that takes.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
-  intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several statements, what a
-  function without a written result gives whose body is more than one expression, calls another or is in another module, a part of a
-  list or a record that a function of another module gives (`wrap(t).v`), an element that
-  `push` put in a list without a written type, a part of any list, map or record without one that is more than read or that a function took as a value of its type parameter (`pick([t])[0]`), what a function value in a variable without a type gives, a `let` that gets a value of the
-  body's own too or that functions share, a variable of a pattern, a type that is `typeof x`, and a parameter
-  without a type of a function that a name stands for. So is a call that gives such a value to another function that needs the
-  method. This holds for a value that may be of a type argument that a method was lent for, and of a union with a name
-  whose module has the method, where the value's own type finds another: also for one of the body's own, which a
-  written type then settles.
+  intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
+  statements, what a lambda gives that is more than four deep in others, what a function without a written result
+  gives whose body is more than one expression, calls another or is in another module, a part of a list or a record
+  that a function of another module gives (`wrap(t).v`), an element that `push` put in a list without a written type,
+  a part of any list, map or record without one that is more than read or that a function took as a value of its type
+  parameter (`pick([t])[0]`), what a function value in a variable without a type gives, a `let` that gets a value of
+  the body's own too or that functions share, a variable of a pattern, a type that is `typeof x`, and a parameter
+  without a type of a function that a name stands for. So is a call that gives such a value to another function that
+  needs the method. This holds for a value that may be of a type argument that a method was lent for, and of a union
+  with a name whose module has the method, where the value's own type finds another: also for one of the body's own,
+  which a written type then settles.
 
 ## How it is checked
 
