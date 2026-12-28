@@ -1245,6 +1245,8 @@ function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
   if boxed >= 0 {
     return { rwOp: "struct.get", rwHeap: boxed, rwArgs: [x], rwImm: 0 }
   }
+  const cast = castTo(p, x, a, b)
+  if cast != null { return cast }
   if p.nullable.has(a) && !p.nullable.has(b) {
     return {
       rwOp: "ref.as_non_null",
@@ -1254,6 +1256,28 @@ function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
     }
   }
   return { dvV: x, dvOp: "retag" }
+}
+
+// `x`, of rep `a` for a record in one of several layouts, at rep `b`, where that is of one layout: as a member of a
+// union whose records are read alike. Else null.
+function castTo(p: Build, x: Opnd, a: i32, b: i32): RRawOp | null {
+  const inner = (r: i32) => {
+    const n = repNodeAt(r)
+    return if n is RNullable { n.rnInner } else { r }
+  }
+  const to = inner(b)
+  if !p.several.has(inner(a))
+    || p.several.has(to)
+    || !(repNodeAt(to) is RRecord) {
+    return null
+  }
+  const takesNull = p.nullable.has(a) && p.nullable.has(b)
+  return {
+    rwOp: "ref.cast",
+    rwHeap: repStoreHeap(to),
+    rwArgs: [x],
+    rwImm: if takesNull { 1 } else { 0 },
+  }
 }
 
 function mintedLayouts(p: Build, r: i32, n: RLayouts): i32 {
@@ -1725,7 +1749,7 @@ function opndOf(p: Build, o: Opnd): Opnd {
   }
 }
 
-// Writes out each step of `f` from a record's own rep to one of several layouts.
+// Writes out each step of `f` from a record's own rep to one of several layouts, or back.
 function addSteps(p: Build, f: IrFn) {
   const s = newSteps(f)
   const count = f.irNodes.length
@@ -1739,7 +1763,8 @@ function addSteps(p: Build, f: IrFn) {
       if !p.several.has(rep)
         && !p.structs.has(rep)
         && !(repNodeAt(rep) is RBox) {
-        return o
+        const cast = if o is OVar { castTo(p, o, f.irVars[o.ov].vRep, rep) } else { null }
+        return if cast == null { o } else { atRep(s, o, rep, id, cast) }
       }
       p.kin[rep] = true
       // A null written out there has no value that gets another rep.

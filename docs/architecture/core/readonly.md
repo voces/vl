@@ -17,7 +17,7 @@ reads it.
 |---|---|---|
 | whether a field stored as one type is read as another | `compiler/core/fits.vl:standsInPart` | `fits.vl:records`, `deliver.vl:agrees` |
 | the same for a test (`is`, `match`, `as?`) | `compiler/core/fits.vl:readsAs` | `fits.vl:fieldsTest`, `looks.vl:layoutLook` |
-| whether that read makes a number another | `compiler/core/fits.vl:converts`, `readsOther` for a whole record | `joins.vl:readAlike`, `partOf`, `unions.vl:isSeenAs` |
+| whether two records read a field as numbers of two types | `compiler/core/fits.vl:readsOther` | `tests.vl:untold` |
 | the code of such a read | `compiler/core/unit.vl:partOf`, `compiler/core/boxes.vl:crossed` | every read of a field of several layouts |
 | whether a write is one of a `readonly` field | `compiler/core/records.vl:writeField`, `compiler/core/grants.vl:isUnwritable` for a type parameter | `exprs.vl` |
 | what a bound names, and which of it is only read | `compiler/core/grants.vl:grantsOf` | `grants.vl:grantOf`, `isUnwritable`, `writtenPast` |
@@ -33,11 +33,12 @@ reads it.
   `boxes.vl:crossed` has code for: a list or a map in the field goes where it would as an element of a `readonly` list.
 - In a box, a number takes the box's one number type. With two that it could be, nothing says which, and it is refused.
   So is a number that the record stores beside other types (`i32 | null` read as `f64 | null`), if it would be converted.
-- **Tests.** A value is a record that a place would take it as, so a test asks the same relation. Where a test shows that a
-  value is a second record too, a field that the two read as different numbers is what the test's type says.
-- **Unions.** Records of one layout can be members that read a field as numbers of two types. The layout can't tell them,
-  so the read first tests which member the value is (`records.vl:storedApart`). A value that is several of them is read as
-  the first in the compiler's own order of the union's members, not in the order that they are written.
+- **Tests.** A value is a record that a place would take it as, so a test asks the same relation. The layout of a record
+  can rule out what its place leaves open (`joins.vl:splitFresh`). A test between two records that read one field as
+  numbers of two types has no answer in the type of the value, as a stored `i32` is of both. `tests.vl:untold` refuses it.
+- **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
+  (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. Two records that
+  differ in `readonly` alone are read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
 - A field that isn't `readonly` keeps the rule of a place that writes, also inside a `readonly` one.
 - **Equality and hashes** read a field that the place names as the type that it is there, and the others as they are
   stored. `equals.vl:shownAs` finds the type that the place knows a value at, and `shownIn` logs the value's own layout
@@ -56,6 +57,11 @@ reads it.
   the field (`if x is { n: i32 } { x.n = 4 }`).
 - A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`.
 - `==` of two values of a union of such records is not built.
+- Not built: a test between records that read a field as numbers of two types, unless another field tells them apart, and
+  so a read of that field in a union of the two.
+- A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
+- `as?` and `as!` to a type that would write a `readonly` field say that the cast does nothing, though the place then
+  refuses the value.
 
 ## How it is checked
 

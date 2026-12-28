@@ -941,73 +941,46 @@ export function readsAs(ts: Types, a: i32, b: i32): boolean {
   return stands(ts, a, b, "part") != NO
 }
 
-// Whether reading an `a` as a `b` makes a number of `a`, or of what it holds, another.
-export function converts(ts: Types, a: i32, b: i32, seen: i64[]): boolean {
-  const pair = pairKey(shapeOf(ts, a), shapeOf(ts, b))
+// Whether some number in `a` is of none of the types of `b`, which has another number type.
+function isOtherNumber(ts: Types, a: i32, b: i32): boolean {
+  const xs = shapeMembers(ts, slotType(ts, b))
+    .map((x) => literalBase(ts, x))
+    .filter((x) => isNumber(x))
+  return xs.length > 0
+    && shapeMembers(ts, slotType(ts, a))
+    .map((m) => literalBase(ts, m))
+    .some((m) => isNumber(m) && !xs.includes(m))
+}
+
+// Whether an `a` and an `x` both have a `readonly` field, where one of the two may be written elsewhere, that they read as
+// numbers of two types. `inPart` says that these are types of such a field.
+export function readsOther(
+  ts: Types,
+  a: i32,
+  x: i32,
+  inPart: boolean,
+  seen: i64[],
+): boolean {
+  const pair = pairKey(shapeOf(ts, a), shapeOf(ts, x))
   if seen.includes(pair) { return false }
   seen.push(pair)
-  const ms = shapeMembers(ts, slotType(ts, a)).map((m) => literalBase(ts, m))
-  const xs = shapeMembers(ts, slotType(ts, b)).map((x) => literalBase(ts, x))
-  for m in ms {
-    if isNumber(m) {
-      if !xs.includes(m) { return true }
-      continue
-    }
+  if inPart && isOtherNumber(ts, a, x) { return true }
+  for m in shapeMembers(ts, slotType(ts, a)) {
     const n = typeAt(ts, structure(ts, m))
     if !["record", "list", "map", "set"].includes(n.form) { continue }
-    for x in xs {
-      const y = typeAt(ts, structure(ts, x))
-      if n.form != y.form { continue }
-      for k, i in y.kids {
+    for k in shapeMembers(ts, slotType(ts, x)) {
+      const y = typeAt(ts, structure(ts, k))
+      if n.form != y.form || tests(ts, m, k) == NEVER_FITS { continue }
+      for kid, i in y.kids {
         const at = if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }
-        if at >= 0 && converts(ts, n.kids[at], k, seen) { return true }
+        if at < 0 { continue }
+        const isRead = inPart
+          || n.form == "record" && (n.marks[at] || y.marks[i])
+        if readsOther(ts, n.kids[at], kid, isRead, seen) { return true }
       }
     }
   }
   return false
-}
-
-// Whether a value read as record `a` is read in some field as other numbers once it is known as an `x`.
-export function readsOther(ts: Types, a: i32, x: i32): boolean {
-  const n = typeAt(ts, structure(ts, slotType(ts, a)))
-  const y = typeAt(ts, structure(ts, slotType(ts, x)))
-  return n.form == "record"
-    && y.form == "record"
-    && n.names.some((f) => fieldReadsOther(ts, n, y, f))
-}
-
-// The same for field `f` of `n`, read as an `x`.
-export function fieldReadsOther(
-  ts: Types,
-  n: TypeNode,
-  x: TypeNode,
-  f: string,
-): boolean {
-  const i = n.names.indexOf(f)
-  const at = x.names.indexOf(f)
-  return i >= 0
-    && at >= 0
-    && x.marks[at]
-    && converts(ts, n.kids[i], x.kids[at], [])
-    && (n.marks[i] || readsAs(ts, n.kids[i], x.kids[at]))
-}
-
-// Whether a number may be stored that a `readonly` field reads as one of type `a`, and that is or, where `isRead`, reads
-// as one of type `b`.
-function sharesNumber(ts: Types, a: i32, b: i32, isRead: boolean): boolean {
-  const goes = (x: i32, to: i32) => x == to || widens(x, to)
-  const xs = shapeMembers(ts, b)
-    .map((x) => literalBase(ts, x))
-    .filter((x) => isNumber(x))
-  return shapeMembers(ts, a)
-    .map((m) => literalBase(ts, m))
-    .some(
-      (m) => isNumber(m)
-        && xs.some((x) => {
-        const all = if isRead { [I32, F32, x, m] } else { [x] }
-        return all.some((s) => goes(s, m) && goes(s, x))
-      }),
-    )
 }
 
 function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
@@ -1016,9 +989,10 @@ function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
     const at = n.names.indexOf(f)
     if at < 0 || y.marks[i] && readsAs(ts, n.kids[at], y.kids[i]) { continue }
     const t = unionTest(ts, q, n.kids[at], y.kids[i])
+    // The record may store a number that reads as each of the two.
     const isStored = t == NEVER_FITS
-      && n.marks[at]
-      && sharesNumber(ts, n.kids[at], y.kids[i], y.marks[i])
+      && (n.marks[at] || y.marks[i])
+      && isOtherNumber(ts, n.kids[at], y.kids[i])
     r = least(r, if isStored { MAY_FIT } else { t })
   }
   return r

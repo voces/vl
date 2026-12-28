@@ -53,8 +53,6 @@ import {
   FITS,
   NEVER_FITS,
   NO,
-  converts,
-  fieldReadsOther,
   holdsExactly,
   holdsHole,
   isNumber,
@@ -65,10 +63,10 @@ import {
   mayFit,
   numeralAlone,
   numeralFits,
+  ownOf,
   plainOf,
   readAt,
   readsAs,
-  readsOther,
   stands,
   storageBase,
   tests,
@@ -382,6 +380,12 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       const r = tests(ts, m, x)
       sure = sure || r == FITS
       if r == NEVER_FITS { continue }
+      // What the type of its place leaves open, the record's own may rule out.
+      if sortOf(ts, m) == "seen"
+        && isRecord(ts, x)
+        && tests(ts, ownOf(ts, m), x) == NEVER_FITS {
+        continue
+      }
       const record = isRecord(ts, x) && isRecordArm(ts, m)
       yes.push(
         if record { recordIs(ts, m, x, named.includes(shapeOf(ts, x))) } else if r == FITS { fitted(ts, m, x) } else { narrowed(ts, m, x) },
@@ -488,9 +492,7 @@ function readBy(ts: Types, m: i32, x: i32): i32 {
 function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   const goes = named || stands(ts, plainOf(ts, m), x, "value") != NO
   const ks = readAt(ts, m)
-  if ks.every((k) => stands(ts, k, x, "value") != NO && !readsOther(ts, k, x)) {
-    return m
-  }
+  if ks.every((k) => stands(ts, k, x, "value") != NO) { return m }
   // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
   const known = unionOf(
     ts,
@@ -502,25 +504,11 @@ function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
 }
 
-// Record `a` without the fields whose numbers `x` reads as others: after the test they are what `x` says.
-function readAlike(ts: Types, a: i32, x: i32): i32 {
-  if !readsOther(ts, a, x) { return a }
-  const n = typeAt(ts, structure(ts, a))
-  const y = typeAt(ts, structure(ts, x))
-  const fields: Field[] = []
-  for name, i in n.names {
-    if !fieldReadsOther(ts, n, y, name) {
-      fields.push({ name, ty: n.kids[i], readonly_: n.marks[i] })
-    }
-  }
-  return recordOf(ts, fields)
-}
-
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at
 // what both say of it. `goes` says that the value can be delivered as an `x`, and so be written
 // where `x` says; otherwise a test gives no field a write that `a` keeps from it.
 function bothRecords(ts: Types, a: i32, x: i32, goes: boolean): i32 {
-  const met = meet(ts, [readAlike(ts, a, x), x], { made: [], of: [] })
+  const met = meet(ts, [a, x], { made: [], of: [] })
   if met == NEVER || goes { return met }
   const n = typeAt(ts, structure(ts, met))
   const has = typeAt(ts, structure(ts, a))
@@ -727,10 +715,9 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
         out.push(seenPart(ts, own, known))
       } else {
         const at = slotOf(ts, known)
-        const isRead = converts(ts, own, at, [])
-          && split(ts, own, at).yes == NEVER
-          || readsAs(ts, own, at) && converts(ts, own, at, [])
-        out.push(if isRead { known } else { split(ts, own, at).yes })
+        const yes = split(ts, own, at).yes
+        // A `readonly` field also reads a number that is stored as one of another type.
+        out.push(if yes == NEVER && readsAs(ts, own, at) { known } else { yes })
       }
       continue
     }
