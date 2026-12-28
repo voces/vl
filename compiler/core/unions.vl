@@ -64,6 +64,7 @@ import {
   Tree,
   aloneType,
   constAt,
+  isLongChoice,
   isPastI64,
   isRun,
   narrowTree,
@@ -1269,6 +1270,17 @@ export function readFor(ts: Types, v: Value, to: i32): Value | null {
   return if x.bits { null } else { constant(x, v.called) }
 }
 
+// The number type at which a place of type `to` takes `t`, a long choice, where that isn't the one that it has alone, or -1.
+// NEVER where each number that `t` may be would go to a type of its own: a radix one beside both whole types.
+function longAt(ts: Types, t: Tree, to: i32): i32 {
+  if t.op == "pick" || !isLongChoice(t) { return -1 }
+  const own = aloneType(t)
+  const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
+  if t.bits && ms.includes(I32) && ms.includes(I64) { return NEVER }
+  if ms.includes(own) { return -1 }
+  return [I64, F64, F32].find((n) => ms.includes(n)) ?? -1
+}
+
 // The type that a place of type `to` holds `v` at.
 export function landsAs(ts: Types, v: Value, to: i32): i32 {
   const t = v.tree
@@ -1291,6 +1303,8 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
   }
   const read = readFor(ts, v, to)
   if read != null { return landsAs(ts, read, to) }
+  const long = longAt(ts, t, to)
+  if long >= 0 && long != NEVER { return long }
   const own = literalOf(ts, v)
   const at = if own < 0 { NEVER } else { deliver(ts, own, to, true).at }
   return if at == NEVER { v.ty } else { at }
@@ -1340,6 +1354,12 @@ export function literalInto(
     fault(w, node, { q: "no member", on: to, name: spelled(t) })
     return ovOf(-1)
   }
+  const long = if t == null { -1 } else { longAt(w.ts, t, to) }
+  if long == NEVER {
+    fault(w, node, { q: "past", on: I32 })
+    return ovOf(-1)
+  }
+  if long >= 0 { return restored(w, numberAt(w, v, long, node), long, to) }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
   // A name for a constant is no literal: it goes to its literal type, and to no nominal one (T10.2).
