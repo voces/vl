@@ -182,10 +182,19 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   the links is nested too.
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
-- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), as the ratio at four
-  times the size, which today's core keeps under 5: a chain of `let`s that each take the last one's `i64` (15), functions in
-  one table (14), `for` loops over a list in one function (12), a long chain of operators (12), records that a union's arms
-  give (7), nested value `if`s of records (7) and a function handed over again and again (7).
+- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
+  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
+  chain of module constants, which overflows the stack as the chains above do; appends to a field, an element or a
+  map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
+  800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
+  once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
+  a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
+  (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
+- Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
+  has the first one's name in it, so each round makes a longer name (`common_records.vl:commonName`), as
+  `handler = logged(handler)` does where `logged` has a shared variable of its own and a parameter with no written type;
+  some end with "the types do not settle". A limit on rounds or on the length of names refuses valid programs, since a
+  chain of 34 states makes a name in each round too.
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees

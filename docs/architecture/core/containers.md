@@ -100,6 +100,10 @@ After null alone, the first other value `T` gives the name `T | null`.
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
 
+A list of three or more of the program's functions takes their union at once, which is what meeting them one by one gives,
+unless two of them can't be told apart: those are met one by one, so that the fault names them
+(`compiler/core/build_lists.vl:typeOfAll`).
+
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
 (`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
@@ -160,12 +164,12 @@ so where its body says no more of its first parameter than `.length`, an index o
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
 of how the container is made (`compiler/core/values.vl:remade`). The instance's parts are paired with those of the type
-that it was asked with, by the slot that `anyOpen` gave each (`compiler/core/opens.vl:askedParts`), and the call joins
-the argument's to them (`calls.vl:run`). So no part is paired with another one of the instance. A part inside a declared
-function's type has no slot and keeps its name. A parameter whose written type has none of the call's type parameters is
-not paired so: the function around hears of the argument where it is delivered. A part of the module that takes a part
-of a walk, as the `V` of `Map<string, V[]>`, makes that one a part of the module too, since it outlives the walk
-(`compiler/core/opens.vl:outliving`).
+that it was asked with, by the slot that `anyOpen` gave each place, two where one part stands at two places
+(`compiler/core/opens.vl:askedParts`), and the call joins the argument's to them (`calls.vl:run`). So no part is paired
+with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
+whose written type has none of the call's type parameters is not paired so: the function around hears of the argument
+where it is delivered. A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
+one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
