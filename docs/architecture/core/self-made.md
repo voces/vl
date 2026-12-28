@@ -13,7 +13,10 @@ one type of its functions, written or else that of their calls, or is refused by
   open parts of new lists, maps and records in `opens.vl:rise`, through `Types.knownEnds`.
 - `self_made.vl:noteCalled`: notes what a function with a parameter of no written type is called with. `calls.vl:run`, which
   every call of a function value comes to, calls it.
-- `types.vl:isByCalls`: whether a function type comes from calls. `stands.vl:callThrough`, `fits.vl:funcs` and `bind.vl` ask.
+- `types.vl:isByCalls`: whether a function type comes from calls. `stands.vl:callThrough` and `isCalled`, `fits.vl:funcs`,
+  `bind.vl` and `joins.vl:joinGroup` ask.
+- `types.vl:oneFunc`: the one type of functions that meet, written or from calls. `values.vl:oneOf` and
+  `self_made.vl:oneWritten` ask it.
 - `known_funcs.vl:isPast`: whether the same code makes another function in place of this one by now.
 - `values.vl:noteFrom`: says what a function or a shared variable was made from. `closures.vl:newFunction` and
   `common_records.vl:commonName` call it, the only two that make such names.
@@ -46,15 +49,17 @@ each round too, and ends.
    may be in other places too, so only what all of them are called with counts. If that is one type, the place has the
    function type with these parameters and the result that every one of its functions gives there. A `let` of generic functions takes a value of such a type (`isCalled`), as it takes the
    functions themselves. Without calls, or with calls at several types, the place is refused after six (`MOST`).
-5. **Such a type converts nothing.** An `i32` would go into a parameter of type `f64` and calculate as one, where the
+5. **A type from calls converts nothing.** An `i32` would go into a parameter of type `f64` and calculate as one, where the
    functions themselves take it as it is. So the type says that it comes from calls (`types.vl:calledFunc`), and is another
-   than the same one written by the program. It keeps that wherever it goes without a written type: into a variable, a type
-   parameter, a list. A call through it with an argument of another type than the parameter is refused by name
-   (`stands.vl:callThrough`), and it fits no function type with other parameters (`fits.vl:funcs`). Where a type parameter
-   stands for such a parameter, the other arguments say first what it is (`bind.vl:metBySaid`). A place whose type the
-   program writes takes the function as one of the written type, which converts as that says. So the order of the calls
-   decides where the message stands, not whether there is one.
-6. **Reuse.** A walk that is taken from the build before notes no calls. So a program where a place asks for the calls
+   than the same one written by the program. A call through it with an argument of another type than the parameter is refused
+   by name (`stands.vl:callThrough`), and it fits no function type with other parameters (`fits.vl:funcs`). Where a type
+   parameter stands for such a parameter, the other arguments say first what it is (`bind.vl:metBySaid`).
+6. **Where a written type meets it**, the written one counts, which converts as the program says: a place, the arms of an `if`
+   and the fields of records that meet take it (`types.vl:oneFunc`), and so does a place whose type is written.
+7. **Calls after the function around the place**, as in `function stack() { let h = f; h = w(h); return h }`, are noted once
+   that has given a value. So a place whose functions no code has called waits for another round of the module, as long as the
+   round before noted calls of more functions (`Run.callsGrew`).
+8. **Reuse.** A walk that is taken from the build before notes no calls. So a program where a place asks for the calls
    (`Run.byCalls`) is walked whole, and leaves nothing for the next build (`reuse.vl:tookWrongly`, `savedWalks`).
 
 What a place had outlives a walk of its instance from the beginning (`Instance.remade`), and for an open part the instance
@@ -97,6 +102,9 @@ part a type that leads back to the part itself.
 - Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
   that the program never calls, or calls at several types. Calls of the functions in other places count too, and so do those
   of each instance of a generic function around the place.
+  Such a place that also meets a function of a written type, with calls at two types, is among them, as today's core has it.
+- Refused, with a text that shows both types alike: such a function in a value of a generic type with a name,
+  `const z: Box<F> = box(h)`.
 - Refused by name: such places in what an imported module hands out, where the functions that change them or the parameters
   that they are called with have no written type (`{ up: () => { h = w(h) }, run: (x) => h(x) }`). A module has its types
   before an importer calls it.
