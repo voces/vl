@@ -313,8 +313,7 @@ compared, and used as keys, where the answer is known from how they were made.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the stack
   would grow with keys in keys. No program gets there: a type that holds itself through a key is not built yet.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
-  say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`). This refusal is of how the
-  program stores it.
+  say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
   one base count as equal.
 - `{ a: readonly f64[] }` over an `i32[]` and one over an `f64[]` of the same numbers are unequal.
@@ -347,6 +346,5 @@ compared, and used as keys, where the answer is known from how they were made.
   a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the parameter's type
   does not have. As the argument itself, it is accepted.
-- A write that would break a record names the first place that puts a record of that type in a slot. That is an import's
-  where the module and an import both put one.
+- A write that would break a record names the first place that puts one of that type in a slot, an import's before others.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
