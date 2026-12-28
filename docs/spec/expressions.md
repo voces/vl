@@ -157,15 +157,14 @@ If a side is a union of number types, the result is computed at the type that th
 
 `+`, `-` and `*` wrap when the result does not fit. `/` drops the fraction. `/` and `%` stop the
 program when you divide by zero. `/` also stops it when you divide the smallest value of the type by
--1, because the result does not fit. The remainder there is 0 ([types.md §T1.2](types.md#t1-2)).
+-1, because the result does not fit. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a / b }
 print(div(-7, 2)) // prints -3
 function rem(a: i32, b: i32): i32 { return a % b }
 print(rem(-2147483648, -1)) // prints 0
-const low: i64 = -9223372036854775808
-print(low % -1) // prints 0
+print(div(-2147483648, -1)) // traps: integer overflow
 ```
 
 > Why: Wrapping is what the processor does and what systems languages do. Division has no such form,
