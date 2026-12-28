@@ -6988,6 +6988,17 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean, at: i32) {
   return 0
 }
 
+// The type that a valued `if` or switch of a unit leaves for its result `t`: its local's, but not nullable (100
+// for 99) where the rep isn't, since every arm leaves a value.
+function unitOutType(t: i32): u8[] {
+  const rep = lw.irVars[t].vRep
+  const own = repLocalValtype(rep, lw.irVars[t].vTy)
+  if own.length > 0 && own[0] == 99 && !(repNodeAt(rep) is RNullable) {
+    own[0] = 100
+  }
+  return own
+}
+
 // Opens a switch's outer frame at the type its out `t` is held at, as a valued `if` opens: a plain
 // valtype, an atom's `i32`, the union box, or the reference join at `at`'s row. False on a miss.
 function switchFrameOpen(t: i32, at: i32): boolean {
@@ -7006,7 +7017,13 @@ function switchFrameOpen(t: i32, at: i32): boolean {
     fbBlock(127)
     return true
   }
-  if nodeIsBoxShaped(rr) {
+  const own = if lw.irUnit { unitOutType(t) } else { [] }
+  if own.length > 0 {
+    fbOpenBlock()
+    for b in own { wU8(b) }
+    return true
+  }
+  if !lw.irUnit && nodeIsBoxShaped(rr) {
     fbOpenBlock()
     fbValtype("union", -1)
     return true
@@ -7301,15 +7318,9 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   const rk = rj.rjKind
   // A join no plan keys (a `??`'s by its rep alone, or a value `if` whose node the checker left
   // untyped) opens at the out's own valtype (`coalNative`): the out's rep is the IR's fact.
-  const ownVt = if vt < 0 && !refOut && !strOut && !boxOut && rk == null && (at >= 0 || lw.irUnit) { repLocalValtype(lw.irVars[t].vRep, lw.irVars[t].vTy) } else { [] }
-  if (
-    vt < 0
-    && !refOut
-    && !strOut
-    && !boxOut
-    && rk == null
-    && ownVt.length == 0
-  ) {
+  const own = vt < 0 && !refOut && !strOut && !boxOut && rk == null
+  const ownVt = if own && lw.irUnit { unitOutType(t) } else if own && at >= 0 { repLocalValtype(lw.irVars[t].vRep, lw.irVars[t].vTy) } else { [] }
+  if own && ownVt.length == 0 {
     irLRetry("valued if rep")
     return IF_DONE
   }
@@ -7363,7 +7374,8 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     // A `??`'s plain record out is held nullable (`rowlessRecHeap`), but the join yields it
     // non-null; any other join keeps its local's nullable type.
     if ownVt[0] == 99
-      && (lw.irUnit || coalNodeAt(at))
+      && !lw.irUnit
+      && coalNodeAt(at)
       && !(repNodeAt(lw.irVars[t].vRep) is RNullable) {
       ownVt[0] = 100
     }

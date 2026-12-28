@@ -37,7 +37,8 @@ import {
 } from "./ir"
 import { RunCopy, copyRereads, copyRun, copySpans } from "./ir_copy"
 import { irWritesOnly } from "./ir_bce"
-import { irWritesIn, irWrittenIn } from "./ir_defuse"
+import { irDuOf, irDuSetFirst, irWritesIn, irWrittenIn } from "./ir_defuse"
+import { irSliceDef } from "./ir_str_view"
 import { CopyFact, irLoopStep, irLoopTest, letRhsIn } from "./ir_loop_copy"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
 
@@ -65,6 +66,8 @@ export type LoopSite = {
   // What the statements before a loop of a unit write, by node: a function of many loops asks it at each. `loopsIn`
   // is done with a statement before a later one asks.
   lsWrites: Map<i32, Map<i32, boolean>>,
+  // The locals that each written-out turn has its own of (`slicesIn`).
+  lsOwn: Map<i32, boolean>,
 }
 
 // Whether a loop's trips may be written out: never, within the limits, within them with the
@@ -128,6 +131,7 @@ export function irWriteOut(
     const c = oiOf(f.irVars[v].vRep, val as i64)
     put(w, out, { asDst: v, asSrc: c })
     const cp = copyNew(w, v, c, 0)
+    cp.cpOwn = w.lsOwn
     copyRun(f, cp, run, out)
     copySpans(f, cp, w.lsSpans, spans)
     if i == vals.length - 1 { copyRereads(f, cp) }
@@ -139,6 +143,7 @@ function copyNew(w: LoopSite, v: i32, as: Opnd | null, k: i32): RunCopy {
   return {
     cpFrom: w.lsF,
     cpLocals: false,
+    cpOwn: Map(),
     cpV: v,
     cpAs: as,
     cpK: k,
@@ -492,7 +497,38 @@ export function unitSite(
     lsNone: noValue,
     lsLabel: label.lbNew,
     lsWrites: label.lbWrites,
+    lsOwn: Map(),
   }
+}
+
+// The locals that a turn of loop body `body` sets to a slice before it reads them, where its turns may be written
+// out. Each copy needs its own: a slice is read without an object only from a local set in one place
+// (`irStrViewSplit`). The loop still stands in its function, after `before`.
+function slicesIn(w: LoopSite, before: i32[], body: i32[]): Map<i32, boolean> {
+  const f = w.lsF
+  const out: Map<i32, boolean> = Map()
+  const sets: i32[] = []
+  const bodies: i32[][] = [body]
+  while bodies.length > 0 {
+    for id in bodies.pop() ?? [] {
+      irPushBodies(f, id, bodies, [])
+      const n = f.irNodes[id]
+      if n is SAssign && repPrim(f.irVars[n.asDst].vRep) == "str" {
+        sets.push(id)
+      }
+    }
+  }
+  if sets.length == 0 || constTrips(w, before, body) == null { return out }
+  const d = irDuOf(f)
+  for id in sets {
+    const n = f.irNodes[id]
+    if n is SAssign
+      && irSliceDef(f, d, n.asDst) == id
+      && irDuSetFirst(f, d, n.asDst) {
+      out[n.asDst] = true
+    }
+  }
+  return out
 }
 
 function loopsIn(f: IrFn, b: i32[], noValue: i32, label: Labels) {
@@ -507,6 +543,7 @@ function loopsIn(f: IrFn, b: i32[], noValue: i32, label: Labels) {
     const site = unitSite(f, lp.lpLabel, n.bkLabel, noValue, label)
     const at = b.length - (all - j)
     const after = b.slice(at, b.length)
+    site.lsOwn = slicesIn(site, b.slice(0, at), lp.lpBody)
     while b.length > at { b.pop() }
     lengthBefore(site, b, id, lp.lpBody)
     const end = lp.lpBody.length - 3
