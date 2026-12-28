@@ -44,9 +44,16 @@ each round too, and ends.
 4. **Functions with no written type** have the types of their calls (`oneCalled`). A call goes to each function that the place
    may hold, so what the program calls the place with is noted at those. One that captures nothing of its maker's argument
    may be in other places too, so only what all of them are called with counts. If that is one type, the place has the
-   function type with these parameters and the result that every one of its functions gives there, and a call at another type
-   is refused where it stands. A `let` of generic functions takes a value of such a type (`isCalled`), as it takes the
+   function type with these parameters and the result that every one of its functions gives there. A `let` of generic functions takes a value of such a type (`isCalled`), as it takes the
    functions themselves. Without calls, or with calls at several types, the place is refused after six (`MOST`).
+5. **Such a type converts nothing.** An `i32` would go into a parameter of type `f64` and calculate as one, where the
+   functions themselves take it as it is. So every call through a function type compares its arguments with the parameters
+   (`stands.vl:isCalledElse`, in `callThrough`). Where the type is one from calls (`Run.calledTypes`), another argument is
+   refused by name. Where it is not, and no type written at the variable says that the argument may be converted, the type
+   is noted in `Run.converts`, and no place gets it from calls. So the order of the calls decides where the message stands,
+   not whether there is one.
+6. **Reuse.** A walk that is taken from the build before notes no calls. So a program where a place asks for the calls
+   (`Run.byCalls`) is walked whole, and leaves nothing for the next build (`reuse.vl:tookWrongly`, `savedWalks`).
 
 What a place had outlives a walk of its instance from the beginning (`Instance.remade`), and for an open part the instance
 too (`Opens.remade`, by the name that each round of the module gives the part), where its type doesn't: such walks are what
@@ -82,6 +89,9 @@ part a type that leads back to the part itself.
 ## Gaps
 
 - Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
-  that the program never calls, or calls at several types.
+  that the program never calls, or calls at several types. Calls of the functions in other places count too, and so do those
+  of each instance of a generic function around the place.
+- Refused by name, "a variable that holds one of several functions": a variable, list or record in a function of an imported
+  module that gets functions from the importer, as `s.use(w)` where `mk` is imported gives. A written type for the place helps.
 - Refused by name: a function in a loop, or one that wraps itself twice at a time, that holds sixteen of its own declaration
   before the count of its place is three.
