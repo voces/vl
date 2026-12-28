@@ -1891,6 +1891,8 @@ print(first("s")) // prints s
 > Why: An annotation names one type, and a generic function has a type for each set of type
 > arguments.
 
+> Status: partial: `typeof` of a parameter with no annotation is refused in the function's own signature.
+
 ### <a id="t11-4"></a>**T11.4** `typeof` does not affect the type it copies
 
 Assigning to a variable typed `typeof x` has no effect on the type of `x`, although an ordinary use

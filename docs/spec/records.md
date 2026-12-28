@@ -168,8 +168,8 @@ w.x = 0.5
 print(w.x) // prints 0.5
 ```
 
-An existing record cannot be changed in this way. It is refused, because another part of the program may
-use it at its own type:
+An existing record cannot be changed in this way, and only a `readonly` field takes it as it is
+([T4.9](#t4-9)). Elsewhere it is refused, because another part of the program may use it at its own type:
 
 ```vl
 type N = { x: i32 }
@@ -446,7 +446,8 @@ function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this code
 - **It is not a freeze.** Code that knows the same record by another type may still write the field.
 - **While a record is being built**, its `readonly` fields can be assigned, as long as nothing can
   read it yet ([statements.md §S2.3a](statements.md#s2-3a)).
-- **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`.
+- **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`. A
+  number does not convert there: an `i32` field does not meet `{ readonly foo: f64 }`.
 
 **`readonly R`** is `R` with every field `readonly`. It does not cover the fields of a record inside
 `R`.
@@ -470,8 +471,18 @@ function g(r: { readonly foo: i32 }) { const w: W = r } // refused: `w`: expecte
 
 [T4.5](#t4-5) and [T4.5a](#t4-5a) still say what fits an ordinary field.
 
-A `readonly` field accepts such a record everywhere: also in a list, in a record field, and in a call of a
-function value.
+Such a record also fits as an element of a list, in a record field and in a call of a function value.
+A whole list of them needs a `readonly R[]` ([T6.2](#t6-2)):
+
+```vl
+type R = { readonly foo: i32 | string }
+type S = { foo: string }
+const s: S = { foo: "ok" }
+const rs: R[] = [s]
+print(rs[0].foo) // prints ok
+const ss: S[] = [s]
+const no: R[] = ss // refused: `no`: expected R[], got S[]
+```
 
 ```vl
 const q: { x: i32 } = { x: 1 }
@@ -483,7 +494,9 @@ const ks = [
 ks[0](q) // prints 1
 ```
 
-> Why: Each read is compiled for the record's own type, so it is as fast as an ordinary read.
+> Why: Nothing can be written through the field, so reading it at a wider type is safe.
+
+> Status: partial: refused though this rule allows it are a number stored beside other types that would have to convert (`i32 | null` read as `f64 | null`), a number read as a union of two number types that both hold it, a function read as a union, and a test between two records that read the field as numbers of two types. A union of two records that each have a `readonly` field of one name, at different types, can read the field at the wrong one, for a record that has all the fields of both.
 
 ### <a id="t4-10"></a>**T4.10** Records that meet
 
@@ -898,7 +911,8 @@ function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` write
 - a literal type, where `T` is the type of the literal, as with `(1 | 2)[]` and `readonly i32[]`;
 - a `string`, a `boolean`, or a record, list or other shared value, where `T` also allows `null`;
 - a union, where `T` is a wider union that stores it in the same way;
-- a record, where `T` is a record with fewer fields or a union that holds it;
+- a record, where `T` is a record with fewer fields or a union that holds it, or has a `readonly` field
+  that the record stores in another way ([T4.9](#t4-9));
 - a list, map or set, where `T` is a `readonly` one whose elements or values can be read in the same
   way:
 

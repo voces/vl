@@ -589,7 +589,7 @@ builds is new, so it can be used where a field is a `string` ([T4.5](records.md#
 > Why: A `string` accepts every string, so a typo would go through. Programs lose little, since a literal
 > type can be used as a `string`.
 
-> Status: partial: a comparison of a call's result with a string that it never equals is not refused, as `mode()` is not above.
+> Status: partial: a comparison of a call's result with a string that it never equals is not refused, as `mode()` is not above. A `let` that is assigned more than one literal is a `string`.
 
 ### <a id="t2-8"></a>**T2.8** A limit on inferred string unions
 
@@ -1032,6 +1032,8 @@ Arithmetic on such a union is in [expressions.md](expressions.md).
 
 > Why: `(if c { a } else { b }) / 2` should divide as `(a + b) / 2` does. With one rule for every form,
 > rewriting `??` as an `if` never changes what a program prints.
+
+> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for.
 
 ### <a id="t3-7"></a>**T3.7** Operators on literal types
 

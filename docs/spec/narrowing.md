@@ -267,6 +267,8 @@ Reading a map by key still gives `V2 | null`, since the key may be missing.
 > Why: A list or map fits a type when its contents do, as a record does. An empty list has only its
 > element type to go by. If VL cannot tell whether a write reaches the list or map, the narrowing ends.
 
+> Status: partial: a test for `i32[]` of an `i32[] | readonly f64[]` is refused.
+
 ### <a id="n2-3"></a>**N2.3** Testing for a literal
 
 Where `x is "a"` holds, `x` is `"a"`. Where it fails, `"a"` is no longer one of its types. This

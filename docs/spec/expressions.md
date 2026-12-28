@@ -1835,6 +1835,8 @@ This goes for `match`, `else if` and `??` ([E5.1](#e5-1)) too, but not for the e
 
 > Why: The same `if` has the type `U` where `U` is asked for, so it has it without the annotation too.
 
+> Status: partial: a `let` whose first value has a literal outside `U` is a `string`.
+
 ### <a id="e13-3"></a>**E13.3** `match` as a value
 
 `match` is an expression. [statements.md](statements.md) describes its arms and when they cover
