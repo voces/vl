@@ -32,9 +32,8 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   One that is written in the call (`isInside`) is made for its place, so it is "asked".
 - A bound may name another type parameter, so `asSpelled` repeats until no type argument changes.
 - A parameter or a result of the bound's function that is the type parameter itself (`{ go: (o: T) => i32 }`) is what `T`
-  stands for as it is. Where the bound's type holds `T`, the type argument can't have that type, which would hold itself
-  without end. So a function there has to be "same": `functionAt` takes a parameter without a type at an `i32`, a `string`
-  or a `boolean`, which only their own values go to, and `isAt` takes a `null` for a `T | null`.
+  stands for as it is, and a `null` is a `T | null` (`isAt`). Where the bound's type holds `T`, the type argument can't
+  have that type, which would hold itself without end. A function that is "asked" there is refused (`needsTypes`).
 - A method in scope that meets a bound's method is called by name, so one that gives another number type by itself is
   refused (`listed_bounds.vl:givesNumber`).
 
@@ -43,9 +42,13 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 - A function with a `self` parameter that meets a bound's method takes the body's argument, and gives its result, at its own
   types where these take in the bound's: with `{ val(x: f64): f64 }` and `function val(self: P, x) { return x }`, or one with
   `x: i32 | f64`, `t.val(1)` passes an `i32`, and an `i32` stands for an `i32 | null`. This gives a wrong number.
-- Refused: a function that isn't "same" where the bound's type holds the type parameter, as `(o, x) => x` at
-  `{ g: (o: T, x: f64) => f64 }`, and `() => ({ rest: null, v: 1 })` at `{ next: () => { rest: T | null, v: f64 } }`. A type
-  written on each parameter and result, or a named type for the value, is taken.
+- Refused: a function that is "asked" where the bound's type holds the type parameter, also where no number is involved:
+  `(o, x) => x` at `{ g: (o: T, x: i32) => i32 }`, `() => "x"` at `{ at: () => T | string }`. A value of a named type is
+  taken, and so is a type written on each parameter where only those are missing.
+- Refused: a method whose result is of a member of a union with the same fields as another member that has other number
+  types.
+- Not refused: an argument in the body that the bound's type wouldn't take, where the type argument keeps its own function
+  and that takes it: `t.g(7)` at `{ g: (o: T) => i32 }`.
 - Refused: a type parameter that only the bound of another names, as `B` in `<A, B, F: (x: A) => B>(a: A, g: F)`.
 
 ## How it is checked

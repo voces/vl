@@ -13,7 +13,6 @@ import { writtenAs } from "./export_slots"
 import {
   funcAt,
   holdsFunc,
-  holdsHole,
   isKnown,
   isOtherNumber,
   kindOf,
@@ -24,14 +23,12 @@ import {
 import { isGeneric } from "./known_funcs"
 import { hasPart, literalBase, membersOf, same, showType } from "./shapes"
 import {
-  BOOL,
   F32,
   F64,
   I32,
   I64,
   NEVER,
   NULL,
-  STR,
   TypeNode,
   Types,
   UNKNOWN,
@@ -147,6 +144,12 @@ export function givesOther(w: Walk, t: i32, x: i32, own: i32): boolean {
   return functionsAt(w, t, x, { own, node: -1 }, []) == "no"
 }
 
+// Whether a function in a `t` does only through its place what `x` says. In a type argument whose bound is asked for, no
+// type can be that place (`bound_funcs.vl:asSpelled`).
+export function needsTypes(w: Walk, t: i32, x: i32, own: i32): boolean {
+  return functionsAt(w, t, x, { own, node: -1 }, []) == "asked"
+}
+
 function worst(all: BoundFit[]): BoundFit {
   return if all.includes("no") { "no" } else if all.includes("asked") { "asked" } else { "same" }
 }
@@ -167,16 +170,11 @@ function functionAt(
   const n = funcAt(ts, m)
   const a = if n == null { functionOf(w, m) } else { null }
   const params = if n != null { n.kids.slice(0, n.kids.length - 1) } else { a?.sig?.params ?? [] }
-  const isNamed = hasPart(ts, to, [by.own])
+  // The type parameter itself is what it stands for.
   const takes: BoundFit = if params
-    .mapIndexed((p, k) => {
-      if k >= last || p >= 0 && same(ts, p, f.kids[k]) { return true }
-      // The type parameter itself is what it stands for. Beside it, a type that takes only its own values needs no place.
-      return same(ts, f.kids[k], by.own)
-        || isNamed
-        && (p < 0 || holdsHole(ts, p))
-        && [I32, STR, BOOL].includes(f.kids[k])
-    })
+    .mapIndexed(
+      (p, k) => k >= last || p >= 0 && same(ts, p, f.kids[k]) || same(ts, f.kids[k], by.own),
+    )
     .every((x) => x) { "same" } else { "asked" }
   const gives = if n != null { n.kids[n.kids.length - 1] } else { resultAt(w, ownOf(ts, m), to) }
   if result == VOID || gives < 0 || gives == VOID || gives == NEVER {
@@ -203,8 +201,9 @@ function isAt(w: Walk, a: i32, b: i32, by: BoundCall, under: i64[]): boolean {
   if same(ts, b, by.own) { return deliver(ts, a, b, false).how != "refused" }
   const all = membersOf(ts, a)
   const others = membersOf(ts, b)
-  // A `null` beside the type parameter has no number that could be read as another.
-  if same(ts, a, NULL) && hasPart(ts, b, [by.own]) {
+  // A `null` is that also where the other member is the type parameter.
+  if same(ts, a, NULL)
+    && others.every((o) => o == NULL || same(ts, o, by.own)) {
     return others.includes(NULL)
   }
   const within = under.concat([pair])
@@ -254,25 +253,32 @@ export function givesNumber(w: Walk, f: i32, asked: i32): boolean {
     && hasOther(w.ts, alone, n.kids[n.kids.length - 1], [])
 }
 
-// Whether a number in an `a`, or in a field of it, is of another type than a `b` has there.
+// Whether a number in some part of an `a` is of another type than a `b` has there.
 function hasOther(ts: Types, a: i32, b: i32, under: i64[]): boolean {
   const pair = pairKey(a, b)
   if under.includes(pair) { return false }
   if isOtherNumber(ts, a, b, []) { return true }
   const within = under.concat([pair])
-  const records = (t: i32) => membersOf(ts, t).map((m) => kindOf(ts, m)).filter((n) => n.form == "record")
-  return records(a).some((x) => {
-    const near = records(b).filter(
-      (y) => y.names.every((name) => x.names.includes(name)),
-    )
-    return near.length > 0
-      && near.every(
-      (y) => y.names
+  return membersOf(ts, a).some((m) => {
+    const n = kindOf(ts, m)
+    return membersOf(ts, b).some((o) => {
+      const y = kindOf(ts, o)
+      if n.form != y.form || n.form != "record" && !isContainer(n) {
+        return false
+      }
+      // One that lacks a field is another member of the union.
+      if y.names.some((name) => !n.names.includes(name)) { return false }
+      return y.kids
         .mapIndexed(
-          (name, i) => hasOther(ts, x.kids[x.names.indexOf(name)], y.kids[i], within),
+          (kid, i) => hasOther(
+            ts,
+            n.kids[if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }],
+            kid,
+            within,
+          ),
         )
-        .some((o) => o),
-    )
+        .some((x) => x)
+    })
   })
 }
 
