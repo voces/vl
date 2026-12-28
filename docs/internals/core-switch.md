@@ -23,12 +23,11 @@ because the spec sides with the new core.
 |---|---|
 | what an assignment showed of a module's variable, in a function below it or a `const` that copies it | `let s: string \| null = null`, `s = "ab"`, `function n() { return s.length }` |
 | `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
-| a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type |
+| a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type; a `let` that gets a function which gives it another, `state = () => { state = () => {} }` |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
-| the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
@@ -212,7 +211,14 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
-- The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
+- The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 6 are refused, two of them rightly: a `new` record
+  put into a list of the plain one (T4.7), and a call at the top level of one of several functions of a list where a later one reads
+  a variable that has no value yet (S3.2). The others are rare: "a call of a value" for a function out of a list that met a
+  list of texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
+  `const v = if c { [g] } else { one(h) }`), and a function put into a parameter with no written type that it uses, `hs.push(() => hs.length)`.
+- A function that uses the list it is put into, where another list or a variable brings it there: `const more = [() => q.length]`,
+  `for f in more { q.push(f) }`, "a function value that captures one made in its place"; and `fs.reduce((f, g) => (n) => g(f(n)), (n) => n)`,
+  where no function says the type of `n`.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
   over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a

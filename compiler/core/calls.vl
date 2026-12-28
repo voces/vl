@@ -1313,12 +1313,20 @@ function run(
   )
   let bare = s.params.map((_p) => false)
   const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
+  // The result's type with a part for the functions that its uses put there, or -1.
+  let asUsed = -1
   if h != null {
-    const met = boundBy(w, a, h, s, vs, node, want, nodes)
+    const uses: i32[] = []
+    const met = boundBy(w, a, h, s, vs, node, want, nodes, uses)
     if met == null { return noValue() }
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
+    if uses.some(
+        (t) => w.opens.all.has(t) && !isOpen(w.opens, given(w.opens, t)),
+      ) {
+      asUsed = signatureAt(w, a, uses, node)?.result ?? -1
+    }
     s = withMore(at, nodes.length - at.params.length)
     for p, k in sig.params {
       if p >= 0 && hasHole(w.ts, sig, p) {
@@ -1490,6 +1498,9 @@ function run(
     out,
     left.map((name) => i.opens["type " + name]),
   )
+  const isUsed = asUsed >= 0
+    && same(w.ts, given(w.opens, ty), given(w.opens, asUsed))
+  if isUsed { ty = asUsed }
   // The callee's names for what is still open mean nothing here, and its uses here say what the rest becomes.
   const gives = if i.gives >= 0 && (isOpen(w.opens, i.gives) || isOpen(w.opens, ty)) { ty } else { i.gives }
   if i.isMaker { w.makers[factAt(w, node)] = true }
@@ -1506,7 +1517,7 @@ function run(
   if i.gives >= 0 {
     ty = raisedTo(w, node) ?? ty
     // No code can add to what only a loop goes over.
-    if node != w.passing {
+    if node != w.passing && !isUsed {
       // Once a use decided a type parameter, the functions of the round before are none of these.
       const round = if isApart { now.args.map((t) => argumentKey(w.ts, t)).join("") } else { "" }
       ty = openSets(w.opens, ty, "sets " + placeName(w, node) + round)
@@ -1650,7 +1661,7 @@ function boundAt(
   })
   if own.mapIndexed((v, k) => v === vs[k]).every((x) => x) { return null }
   const said = w.faults.length
-  const met = boundBy(w, a, h, sig, own, node, want, [])
+  const met = boundBy(w, a, h, sig, own, node, want, [], [])
   const s = if met == null { null } else { signatureAt(w, a, met.map((t) => settledName(w.ts, t)), node) }
   const fits = s != null
     && w.faults.length == said
