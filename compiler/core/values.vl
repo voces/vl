@@ -1492,6 +1492,7 @@ export function narrowed(w: Walk, v: Value): boolean {
   if v.wide < 0 { return false }
   const h = holderOf(w, v.wide)
   if h.narrow.has(v.wide) || !canChange(w, h) { return false }
+  if !mayTell(w, h) { return true }
   h.narrow[v.wide] = true
   if h.raised.has(v.wide) { h.raised[v.wide] = I32 }
   changed(w, h)
@@ -1551,11 +1552,15 @@ export function commonPlace(w: Walk, b: Binding): { ix: i32, whole: i32 } {
   return { ix: 0, whole: heldAt(w.ts, typeAt(w.ts, b.common).kids[0]) }
 }
 
+// What the names of such variables begin with in walks that are `Instance.near`.
+export const NEAR = "near "
+
 // What keeps the type of the variable of common_vars.vl that has `name`, in every function that uses it.
 export function commonHolder(w: Walk, name: string): Instance {
   const had = w.run.commons[name]
   if had != null { return had }
   const h = newInstance(COMMON + name, w.m, -1, [], NEVER)
+  h.near = startsWith(name, NEAR)
   w.run.commons[name] = h
   noteMade(w, COMMON + name)
   return h
@@ -1599,6 +1604,12 @@ export function canChange(w: Walk, h: Instance): boolean {
     || (if startsWith(h.key, COMMON) { h.at != SETTLED } else { h.home.key == w.run.open })
 }
 
+// Whether the walk may leave a type in what `h` keeps. One that is `Instance.near` leaves none in what other walks read: it
+// takes the use as right, and the walk that runs says.
+export function mayTell(w: Walk, h: Instance): boolean {
+  return h === w.i || !w.i.near || h.near
+}
+
 function changed(w: Walk, h: Instance) {
   if h === w.i { w.again = true } else { w.run.stale = true }
 }
@@ -1622,7 +1633,7 @@ export function hidesGiven(w: Walk, from: i32, f: TypeNode): boolean {
 export function raise(w: Walk, h: Instance, node: i32, to: i32) {
   const at = factIn(w, h, node)
   const had = h.raised[at]
-  if had == to { return }
+  if had == to || !mayTell(w, h) { return }
   if h !== w.i && mayHoldGiven(w.ts, given(w.opens, to)) {
     unbuilt(w, node, KEPT_ANY)
     return
@@ -1732,6 +1743,7 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   if !findMade(w, m, have, to, all) { return false }
   for x in all {
     const h = holderOf(w, x.at)
+    if !mayTell(w, h) { continue }
     h.raised[x.at] = x.ty
     changed(w, h)
   }
@@ -1962,7 +1974,7 @@ function deliveredNow(
       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
       // The functions of a new list or record take these too, from the next round on.
       w.run.lacks(w, from, to)
-      if f != null { w.run.wants.push({ slot: to, func: f }) }
+      if f != null && !w.i.near { w.run.wants.push({ slot: to, func: f }) }
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
     }

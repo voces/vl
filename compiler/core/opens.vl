@@ -99,6 +99,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     // A module that calls a function of one below settles what that call makes.
     home: if x.open != "" { x.open } else { x.i.home.key },
     owner: ownerOf(x.i),
+    near: x.i.near,
     arm: -1,
     armTy: -1,
     apart: null,
@@ -316,6 +317,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         reader: "caller",
         home: "",
         owner: "",
+        near: false,
         arm: -1,
         armTy: -1,
         apart: null,
@@ -604,7 +606,7 @@ export function toldBy(
     const had = x.all[c.to[k]]
     if o.arm != -1 && !o.outside && had != null {
       const to = rootOf(x, had)
-      if to.outside { continue }
+      if to.outside || !mayTell(x, to) { continue }
       if to.arm == -1 { to.arm = CALLED }
     }
     const t = given(x, o.ty)
@@ -684,6 +686,7 @@ export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
         }
       }
     }
+    if !mayTell(x, o) { continue }
     if at < 0 {
       usedOutside(x, o)
     } else if o.arm < 0 {
@@ -741,7 +744,7 @@ export function apartIn(
     const from = rootOf(x, there)
     const o = rootOf(x, here)
     const a = from.apart
-    if from === o { continue }
+    if from === o || !mayTell(x, o) { continue }
     if a != null && !from.outside {
       if o.apart == null {
         o.apart = {
@@ -807,6 +810,9 @@ export function awaitsType(x: Opens, t: i32): boolean {
 }
 
 // The part that stands for `o` and all it has met.
+// Whether the walk may say something of `o`: one that is `Instance.near` doesn't where other walks read it.
+function mayTell(x: Opens, o: OpenType): boolean { return !x.i.near || o.near }
+
 function rootOf(x: Opens, o: OpenType): OpenType {
   let r = o
   while true {
@@ -895,7 +901,11 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   if at == null || at.home == "" { return }
   if x.putsAt >= 0 {
     const to = given(x, slotType(x.ts, t))
-    if at.isLeft && at.put == null && !isOpen(x, to) && !NONE.includes(to) {
+    if at.isLeft
+      && mayTell(x, at)
+      && at.put == null
+      && !isOpen(x, to)
+      && !NONE.includes(to) {
       at.put = { at: x.putsAt, ty: to }
     }
     return
@@ -928,12 +938,17 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       return
     }
     // A part of the module outlives the walk that made the other, so it is the one that keeps the type.
-    const isKept = o.reader == "module" && other.reader != "module"
+    const tells = mayTell(x, other)
+    if !mayTell(x, o) && !tells { return }
+    const isKept = !mayTell(x, o)
+      || tells && o.reader == "module" && other.reader != "module"
     const part = if isKept { other } else { o }
     const into = if isKept { o } else { other }
     const ty = part.ty
     const was = part.by
     part.ty = into.name
+    noteRise(x, part)
+    if !mayTell(x, into) { return }
     if was == "functions" && into.by != "place" { into.by = was }
     into.outside = into.outside || part.outside
     into.apart = into.apart ?? part.apart
@@ -941,10 +956,10 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       into.arm = part.arm
       into.armTy = part.armTy
     }
-    noteRise(x, part)
     if ty >= 0 { rise(x, into.name, ty, was) }
     return
   }
+  if !mayTell(x, o) { return }
   const parts = given(x, slotType(x.ts, t))
   const to = settled(x.ts, parts)
   // The open parts in it stay named, so that a place which says more of `o` says it of them.
@@ -1111,7 +1126,7 @@ function outliving(x: Opens, name: i32, t: i32): i32 {
     return t
   }
   const o = rootOf(x, at)
-  if o.reader != "module" { return t }
+  if o.reader != "module" || !mayTell(x, o) { return t }
   const from: i32[] = []
   const to: i32[] = []
   for p in openIn(x, t) {
