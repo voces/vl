@@ -437,11 +437,7 @@ export function aloneType(t: Tree): i32 {
 
 function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
-  // A shift by 32 or more in one branch says nothing of the bits that a `>>>` reads in another, so a long choice with both
-  // is refused.
-  if t.long {
-    return if t.op != "pick" && !t.bits && isLongChoice(t) && readsSign(t) { I32 } else { I64 }
-  }
+  if t.long { return I64 }
   if isRun(t) {
     // Beside a radix literal it wraps at the width of the literals, as one that is known here does. A shift that needs
     // more is refused there (`isPast`).
@@ -801,6 +797,27 @@ function signWidth(t: Tree): i32 {
 // Whether the program computes `t` from choices of constants, and nothing else.
 export function isLongChoice(t: Tree): boolean {
   return t.open && t.ways > 1 && !t.float && !holdsCount(t)
+}
+
+// Whether `t` is a long choice with no type of its own: a `>>>` in it reads a negative decimal at 32 bits, and a number in
+// it needs 64. A choice worked out here has a type for each of its ways, and the program computes at one.
+export function needsTwoWidths(t: Tree): boolean {
+  if !t.open || t.bits || t.float { return false }
+  if t.op == "pick" { return t.kids.some((k) => needsTwoWidths(k)) }
+  return isLongChoice(t) && readsSign(t) && (t.long || leaves(t, I32, null))
+}
+
+// Whether the ways of choice `t` have several types and one that the program computes holds a `>>>` of a negative decimal,
+// so that it can't be computed at the type of them all.
+export function hasOwnWidths(t: Tree): boolean {
+  return t.op == "pick"
+    && t.open
+    && !t.bits
+    && !t.float
+    && aloneType(t) == I64
+    && t.kids.some(
+    (k) => if k.op == "pick" { hasOwnWidths(k) } else { k.open && readsSign(k) },
+  )
 }
 
 // The type at which the program computes `t`, a long choice, without loss, a `>>>` at 32 bits where that matters; or -1

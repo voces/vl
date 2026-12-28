@@ -91,8 +91,9 @@ refused where the place may not hold it. One `Reading` says how the constants of
 wrapped beside a radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what
 estimates the result (`leaves`, `rangeAt`) and by what writes the code (`partAt`). So a long calculation has the numbers of a
 short one or is refused. `ownWidth` alone says at how many bits a `>>>` works where no type is asked for. A long
-calculation is computed at one type, so it is refused where the `>>>`s of a negative number in it need two, or need 32 bits
-and the result 64. The same goes for a shift's count that may be past that type.
+calculation is computed at one type. Where a `>>>` in it needs 32 bits and a number 64 it has none, and the operator that
+brings the two together refuses it (`needsTwoWidths`), so no reader of its type meets it. A shift's count that may be past
+the type is refused too.
 A shift by an unknown count beside a decimal is no constant: it takes the count
 modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 A `let` that begins as one takes an `i64` where a later use needs it.

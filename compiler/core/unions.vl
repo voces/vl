@@ -64,6 +64,7 @@ import {
   Tree,
   aloneType,
   constAt,
+  isLongChoice,
   isPastI64,
   isRun,
   narrowTree,
@@ -1268,6 +1269,13 @@ export function readFor(ts: Types, v: Value, to: i32): Value | null {
   return if x.bits { null } else { constant(x, v.called) }
 }
 
+// Whether the program computes `t`, an `i32` by itself, as the `i64` that a place of type `to` has and takes no `i32` beside.
+function goesWide(ts: Types, t: Tree, to: i32): boolean {
+  if t.op == "pick" || !isLongChoice(t) || aloneType(t) != I32 { return false }
+  const ms = membersOf(ts, to).map((m) => shapeOf(ts, m))
+  return ms.includes(I64) && !ms.includes(I32)
+}
+
 // The type that a place of type `to` holds `v` at.
 export function landsAs(ts: Types, v: Value, to: i32): i32 {
   const t = v.tree
@@ -1290,6 +1298,7 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
   }
   const read = readFor(ts, v, to)
   if read != null { return landsAs(ts, read, to) }
+  if goesWide(ts, t, to) { return I64 }
   const own = literalOf(ts, v)
   const at = if own < 0 { NEVER } else { deliver(ts, own, to, true).at }
   return if at == NEVER { v.ty } else { at }
@@ -1343,6 +1352,9 @@ export function literalInto(
     // More than an `i64` holds, where no float takes it.
     fault(w, node, { q: "no member", on: to, name: spelled(t) })
     return ovOf(-1)
+  }
+  if t != null && goesWide(w.ts, t, to) {
+    return restored(w, numberAt(w, v, I64, node), I64, to)
   }
   const own = literalOf(w.ts, v)
   if own < 0 { return null }
