@@ -7,8 +7,11 @@
 **Invariant.** In the body of a generic function, a method that the bound of a type parameter asks for is, on a value of
 that type parameter, the function that met the bound for the whole type argument
 ([T9.2](../../spec/functions.md#t9-2)), also where a test left the value a narrower type. On any other value it is never
-the caller's. A bound of a function value is met by the module that names it, and where that has nothing for it, by the
-caller in a call by name, and at a written type by the function's own module if the type named there brings that method.
+the caller's.
+
+**Invariant of function values.** A bound of a function value is met by the module that names it, and where that has
+nothing for it, by the caller in a call by name, and at a written type by the function's own module if the type named
+there brings that method.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own, and a function value that does what another module than the one that names it says.
@@ -47,13 +50,13 @@ its own, and a function value that does what another module than the one that na
   goes with a value everywhere. So it has a number and an object for each,
   and a written function type, a set, an open type or a bound that it goes through changes nothing. `tops.vl:functionOf`
   reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
-  own module, whose method then serves at any type. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
+  own module, whose method then serves at any written type. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
   where T9.2 looks: `export const k = f` works from a module without the method.
 - Function types of one shape are one type, so the instance for a call through one knows no names of types
   (`stands.vl:standingAt`). Where the naming module has no method for the shape, it takes the public one of the module
   that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood` asks
   `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. It asks
-  each part of the parameters that the method takes. `Types.knownFits` says whether a function fits a shape, to
+  the type of the parameter where that is the type parameter or has it as a member, and the types inside it otherwise. `Types.knownFits` says whether a function fits a shape, to
   deliveries, tests and bounds alike.
 
 ## Gaps
@@ -69,7 +72,7 @@ its own, and a function value that does what another module than the one that na
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than
   the module of the function: the type has to be imported with its method. Where both bring one, or only some of
-  the parts that the method takes agree, one of another type parameter among them, the function is not built there.
+  the parts that the method takes agree, also of another type parameter in the same parameter, the function is not built there.
 - A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
   function's own module has one for the shape, though a place of that type refuses the function.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
