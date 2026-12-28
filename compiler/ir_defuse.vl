@@ -5,6 +5,7 @@
 // a range loop's bounds are read by its own lowering at `rlAt`, not through an operand. An `IrDu`
 // is a snapshot: any rewrite of `f` makes it wrong, so a rewriting pass drops it and calls
 // `irDuOf` again. Only the lowering keeps one between questions (`ir_clo_copy.vl`): it rewrites no statement.
+// `duAt` and `duEnd` are filled at the first ask of `irDuHeld` or `irDuSetFirst`, which must come before any edit.
 import {
   IrFn,
   IrNode,
@@ -50,10 +51,10 @@ export type DuDefKind = "param"
   | "brOut"
   | "sink"
 
-// Variable `v`'s writes are `duDef[duDefLo[v] .. duDefLo[v + 1]]` (kinds in `duDefKind` alike),
-// its reads `duUse[duUseLo[v] .. duUseLo[v + 1]]`, in walk order: a statement before the bodies
-// it holds, in `irPushBodies`' order. `duParent[id]`: the statement holding node `id`, `-1` at
-// the top-level body, `-2` for a node the body does not reach.
+// Variable `v`'s writes are `duDef[duDefLo[v] .. duDefLo[v + 1]]` (kinds in `duDefKind` alike), its reads the same of
+// `duUse`, in walk order: a statement before the bodies it holds (`irPushBodies`). `duParent[id]`: the statement holding
+// node `id`, `-1` at the top-level body, `-2` for a node the body does not reach. `duAt[id]`: its place in walk order, from
+// 1, and `duEnd[id]` the one past the body that holds it; 0 at `-2`. Both are empty until `placeAll`.
 export type IrDu = {
   duDefLo: i32[],
   duDef: i32[],
@@ -61,6 +62,8 @@ export type IrDu = {
   duUseLo: i32[],
   duUse: i32[],
   duParent: i32[],
+  duAt: i32[],
+  duEnd: i32[],
 }
 
 // The (variable, node) pairs one walk found, writes and reads apart, before bucketing.
@@ -235,6 +238,8 @@ export function irDuOf(f: IrFn): IrDu {
     duUseLo: u.lo,
     duUse: use,
     duParent: parent,
+    duAt: [],
+    duEnd: [],
   }
 }
 
@@ -242,8 +247,7 @@ export function irDuOf(f: IrFn): IrDu {
 // `irDuOf` counts writes, without its reads.
 export function irWritten(f: IrFn): boolean[] {
   const p = duPairs(f, false)
-  const none: i32[] = []
-  duWalkInto(f, f.irBody, p, none)
+  duWalkInto(f, f.irBody, p, [])
   const w: boolean[] = []
   for _v in f.irVars { w.push(false) }
   for v in p.dpDefV {
@@ -262,8 +266,7 @@ export function irWrittenIn(f: IrFn, id: i32): Map<i32, boolean> {
     dpUseN: [],
     dpUses: false,
   }
-  const none: i32[] = []
-  duWalkInto(f, [id], p, none)
+  duWalkInto(f, [id], p, [])
   const out: Map<i32, boolean> = Map()
   for v in p.dpDefV { out[v] = true }
   return out
@@ -377,15 +380,12 @@ export function irDuParent(d: IrDu, id: i32): i32 {
   return d.duParent[id]
 }
 
-// Marks in `f.irHeld` each local that an assignment sets before every read, in the body that holds the
-// read or one around it, as WebAssembly asks of a local with no default.
-export function irDuHeld(f: IrFn, d: IrDu) {
-  // By node, its place in the order the body runs through, and where the body that holds it ends.
-  const place: i32[] = []
-  const end: i32[] = []
+// Fills `duAt` and `duEnd` of `d` from `f` as it is now, so the first ask comes before any edit since its `irDuOf`.
+function placeAll(f: IrFn, d: IrDu) {
+  if d.duAt.length > 0 { return 0 }
   for _n in f.irNodes {
-    place.push(0)
-    end.push(0)
+    d.duAt.push(0)
+    d.duEnd.push(0)
   }
   const bodies: i32[][] = [f.irBody]
   const pos: i32[] = [0]
@@ -396,29 +396,41 @@ export function irDuHeld(f: IrFn, d: IrDu) {
     const k = pos[top]
     if k < b.length {
       pos[top] = k + 1
-      place[b[k]] = next
+      d.duAt[b[k]] = next
       next = next + 1
       irPushBodies(f, b[k], bodies, pos)
     } else {
-      for id in b { end[id] = next }
+      for id in b { d.duEnd[id] = next }
       bodies.pop()
       pos.pop()
     }
   }
+  return 0
+}
+
+// Whether an assignment to `v` stands before node `u` in the body that holds `u` or in one around that.
+function isSetAbove(d: IrDu, v: i32, u: i32): boolean {
+  const at = d.duAt[u]
+  for j in d.duDefLo[v] until d.duDefLo[v + 1] {
+    const w = d.duDef[j]
+    if d.duDefKind[j] == "assign" && d.duAt[w] < at && at < d.duEnd[w] {
+      return true
+    }
+  }
+  return false
+}
+
+// Marks in `f.irHeld` each local that an assignment sets before every read, in the body that holds the
+// read or one around it, as WebAssembly asks of a local with no default.
+export function irDuHeld(f: IrFn, d: IrDu) {
+  placeAll(f, d)
   let v = 0
   while v < f.irVars.length {
     if f.irVars[v].vKind == "local" {
       let held = true
       let i = d.duUseLo[v]
       while held && i < d.duUseLo[v + 1] {
-        const at = place[d.duUse[i]]
-        held = false
-        let j = d.duDefLo[v]
-        while !held && j < d.duDefLo[v + 1] {
-          const w = d.duDef[j]
-          held = d.duDefKind[j] == "assign" && place[w] < at && at < end[w]
-          j = j + 1
-        }
+        held = isSetAbove(d, v, d.duUse[i])
         i = i + 1
       }
       if held { f.irHeld[v] = true }
@@ -428,13 +440,17 @@ export function irDuHeld(f: IrFn, d: IrDu) {
   return 0
 }
 
-// Whether local `v` of `f` is set before every read, whichever way the body runs.
+// Whether local `v` of `f` is set before every read, whichever way the body runs: by an assignment, or by an `if` that
+// sets it on both of its ways.
 export function irDuSetFirst(f: IrFn, d: IrDu, v: i32): boolean {
+  placeAll(f, d)
   // An `if` that sets it on both of its ways holds two writes.
   const forks = d.duDefLo[v + 1] - d.duDefLo[v] > 1
   for u in irDuUses(d, v) {
+    if isSetAbove(d, v, u) { continue }
+    if !forks { return false }
     let at = u
-    while at >= 0 && !setBefore(f, irDuParent(d, at), at, v, forks) {
+    while at >= 0 && !setBefore(f, irDuParent(d, at), at, v) {
       at = irDuParent(d, at)
     }
     if at < 0 { return false }
@@ -442,15 +458,8 @@ export function irDuSetFirst(f: IrFn, d: IrDu, v: i32): boolean {
   return true
 }
 
-// Whether a statement before `at`, in the body of node `owner` (-1: of `f`) that holds it, sets `v`. `forks` says whether
-// an `if` may set it on both of its ways.
-function setBefore(
-  f: IrFn,
-  owner: i32,
-  at: i32,
-  v: i32,
-  forks: boolean,
-): boolean {
+// Whether a statement before `at`, in the body of node `owner` (-1: of `f`) that holds it, sets `v`.
+function setBefore(f: IrFn, owner: i32, at: i32, v: i32): boolean {
   const bodies: i32[][] = []
   if owner < 0 {
     bodies.push(f.irBody)
@@ -458,21 +467,21 @@ function setBefore(
     irPushBodies(f, owner, bodies, [])
   }
   for b in bodies {
-    if setAmong(f, b, at, v, forks) { return true }
+    for id in b {
+      if id == at { return setAmong(f, b, at, v) }
+    }
   }
   return false
 }
 
 // Whether one of the statements `b` sets `v` whichever way it runs, and stands before `to`, one of them, or
 // anywhere where that is -1.
-function setAmong(f: IrFn, b: i32[], to: i32, v: i32, forks: boolean): boolean {
+function setAmong(f: IrFn, b: i32[], to: i32, v: i32): boolean {
   let set = false
   for id in b {
     if id == to { return set }
     const n = f.irNodes[id]
-    if n is SAssign && n.asDst == v || forks && setInBoth(f, n, v) {
-      set = true
-    }
+    if n is SAssign && n.asDst == v || setInBoth(f, n, v) { set = true }
   }
   return set && to < 0
 }
@@ -480,6 +489,6 @@ function setAmong(f: IrFn, b: i32[], to: i32, v: i32, forks: boolean): boolean {
 // Whether `n` is an `if` that sets `v` on both of its ways.
 function setInBoth(f: IrFn, n: IrNode, v: i32): boolean {
   return n is SIf
-    && setAmong(f, n.siThen, -1, v, true)
-    && setAmong(f, n.siElse, -1, v, true)
+    && setAmong(f, n.siThen, -1, v)
+    && setAmong(f, n.siElse, -1, v)
 }

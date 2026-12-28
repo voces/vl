@@ -88,6 +88,7 @@ import {
   UnitNeeds,
   unitHostHelper,
   unitLink,
+  unitLinkAt,
   unitLinkOpen,
   unitLinkRest,
   unitLinkRuntime,
@@ -95,6 +96,7 @@ import {
   unitMake,
   unitsPlan,
 } from "../ir_unit_store"
+import { irIsCalm } from "../ir_effect"
 import {
   RBox,
   RLayouts,
@@ -220,6 +222,7 @@ import {
 } from "./table"
 import { Layouts, canHold, repAt, repType, storageOf } from "./storage"
 import { fixedLists } from "./fixed_lists"
+import { Fixed, readFixed } from "./fixed_records"
 import { opndText } from "./reuse"
 import { Fitted, sendCalls, textCopies } from "./text_copies"
 
@@ -275,6 +278,8 @@ type Build = {
   uses: Map<i32, i32>,
   kin: Map<i32, boolean>,
   numbers: Map<string, i32>,
+  // Those of them that change nothing another function can see, of the functions made so far.
+  calm: Map<i32, boolean>,
   // The place of each module variable among the file's globals.
   globals: Map<string, i32>,
   // The place of each function that a call may branch to, by name.
@@ -287,6 +292,8 @@ type Build = {
   known: Map<i32, Opnd>,
   // The numbers of the module variables whose list the whole program only reads.
   lists: Map<string, Opnd[]>,
+  // The module variables that hold one record or list of constants from the start.
+  fixed: Map<string, Fixed>,
   names: string[],
   // What the walk writes and this file does not map, or "".
   missing: string,
@@ -337,6 +344,8 @@ type Entry = {
   over: i32,
   open: boolean,
 }
+
+const SET_ELSEWHERE = "a constant that a start doesn't make where it sets it"
 
 type Part = { rec: i32, name: string, field: i32, partOp: PartOp }
 
@@ -641,6 +650,7 @@ export function buildProgram(
     uses: Map(),
     kin: Map(),
     numbers,
+    calm: Map(),
     globals,
     slots,
     facts: factsOf(memory),
@@ -653,6 +663,7 @@ export function buildProgram(
       g.cells,
       seen.map((i) => kept[i].key),
     ),
+    fixed: Map(),
     names,
     missing: "",
     nullable: Map(),
@@ -681,6 +692,17 @@ export function buildProgram(
   // The functions' types, and at `-O` the functions whose code waits for all the others.
   const sigs: Map<string, UnitSig> = Map()
   const waiting: PlanUnit[] = []
+  const starts = w.starts.map((i) => i.key)
+  for key, x in g.fixed {
+    if globals.has(key)
+      && !seen.includes(globals[key] ?? 0)
+      && starts.includes(x.by.key)
+      && repOf(p, g.cells[key]?.ty ?? NEVER) == repOf(p, x.fixed.ty)
+      && canFix(p, x.fixed) {
+      p.fixed[key] = x.fixed
+    }
+  }
+  const fixedNow = fixedSyms(p)
   const add = (key: string, own: Code | null, make: () => IrFn): string => {
     p.uses = Map()
     p.kin = Map()
@@ -691,6 +713,11 @@ export function buildProgram(
     const fit = copies.fitted[key]
     if own != null && fit != null { sendCalls(own, fit) }
     const ir = make()
+    if !optimized && !readFixed(ir, fixedNow) { p.missing = SET_ELSEWHERE }
+    for at in ir.irSigFn {
+      if p.calm.has(at) { ir.irCalm[at] = true }
+    }
+    if irIsCalm(ir) { p.calm[p.numbers[key] ?? -1] = true }
     if p.missing != "" { return "not built yet: " + p.missing }
     const digest = (if own == null { key + p.places } else { bodyDigest(ts, k, key, own) })
       + p.asked
@@ -752,8 +779,23 @@ export function buildProgram(
   if optimized {
     const why = unitsPlan(k.store, waiting)
     if why != "" { return { why, bytes: [], entries: [], units: [] } }
+    // One that the plan holds as its fields is set no more.
+    const still = fixedSyms(p)
+    const sets: Set<i32> = Set()
+    for x in waiting {
+      for at in x.puFn.irBody {
+        const n = x.puFn.irNodes[at]
+        if n is SGlobalSet && still.has(n.gsSym) { sets.add(n.gsSym) }
+      }
+    }
+    for key in p.fixed.keys() {
+      if !sets.has(-2 - (p.globals[key] ?? 0)) { p.fixed.delete(key) }
+    }
     for x in waiting {
       workAt(owns[x.puFn.irName]?.decl ?? -1)
+      if !readFixed(x.puFn, sets) {
+        return { why: SET_ELSEWHERE, bytes: [], entries: [], units: [] }
+      }
       const u = unitMake(k.store, x.puFn, x.puNeeds)
       const name = x.puFn.irName
       if u.kuWhy != "" {
@@ -1462,6 +1504,7 @@ function needsOf(
       said = said + ";" + g.key + " idle"
     }
     if v != null { said = said + ";" + g.key + "=" + intText(v as% i32) }
+    if p.fixed.has(g.key) { said = said + ";" + g.key + " fixed" }
     const l = p.lists[g.key]
     if l != null { said = said + ";" + g.key + "=" + l.map(opndText).join(" ") }
   }
@@ -1481,6 +1524,7 @@ function needsOf(
         ulParams: ir.irSigParams[k],
         ulRet: ir.irSigRet[k],
         ulNever: false,
+        ulCalm: ir.irCalm.has(at),
       }),
     ),
   }
@@ -2232,13 +2276,88 @@ function constantEntry(t: i32, bits: i64): u8[] {
   return out
 }
 
+// The module variables of `p.fixed`, as the IR names them.
+function fixedSyms(p: Build): Set<i32> {
+  const out: Set<i32> = Set()
+  for key in p.fixed.keys() { out.add(-2 - (p.globals[key] ?? 0)) }
+  return out
+}
+
+// Whether the file's entry can make `x`: each part is on the rep that its place has.
+function canFix(p: Build, x: Fixed): boolean {
+  const r = repOf(p, x.ty)
+  const n = repNodeAt(r)
+  const kids = if n is RList && x.list { [n.rlsElem] } else if n is RRecord && !x.list { n.rrFields } else { [] }
+  if p.nullable.has(r) || p.several.has(r) || p.structs.has(r) { return false }
+  if kids.length != (if x.list { 1 } else { x.parts.length }) { return false }
+  for e, i in x.parts {
+    const at = kids[if x.list { 0 } else { i }]
+    const o = e.o
+    const of = e.of
+    if of != null {
+      if x.list || repOf(p, of.ty) != at || !canFix(p, of) { return false }
+      continue
+    }
+    const has = if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { NEVER }
+    const k = repNodeAt(at)
+    if repOf(p, has) != at || p.nullable.has(at) || !(k is RPrim) {
+      return false
+    }
+    if (k.rpK == "str") != (o is OStr) { return false }
+  }
+  return true
+}
+
+// Writes what makes `x`, one of `p.fixed`.
+function putFixed(p: Build, l: UnitLink, out: u8[], x: Fixed) {
+  const r = repOf(p, x.ty)
+  for e in x.parts {
+    const o = e.o
+    const of = e.of
+    if of != null {
+      putFixed(p, l, out, of)
+    } else if o is OImm {
+      const entry = constantEntry(shapeOf(p.ts, o.oiRep), o.oiBits)
+      pushAll(out, entry.slice(2, entry.length - 1))
+    } else if o is OStr {
+      const text = o.osText
+      for i in 0 until text.length { putInt(out, text[i]) }
+      putGc(out, 8, unitLinkRuntime(l, "string bytes"))
+      putUleb(out, text.length)
+      for k in [0, text.length, 0] { putInt(out, k) }
+      putGc(out, 0, unitLinkRuntime(l, "string"))
+    }
+  }
+  if x.list {
+    putGc(out, 8, unitLinkAt(l, repStoreBack(r)))
+    putUleb(out, x.parts.length)
+    for _k in 0 until 2 { putInt(out, x.parts.length) }
+  }
+  putGc(out, 0, unitLinkAt(l, repStoreHeap(r)))
+}
+
+function putInt(out: u8[], k: i32) {
+  out.push(0x41)
+  putSleb(out, k)
+}
+
+// GC operation `op` on heap type `heap`: 0 is `struct.new`, 8 is `array.new_fixed`.
+function putGc(out: u8[], op: i32, heap: i32) {
+  pushAll(out, [0xfb, op as% u8])
+  putUleb(out, heap)
+}
+
 // The entry of a variable that begins as zero, or as no string.
 function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
   const t = g.ty
   const own: u8[] = []
   putType(p, l, own, t)
   const kind = own[0]
-  if kind == 0x64 && isFunctionObject(p.ts, g) {
+  const fixed = p.fixed[g.key]
+  if fixed != null {
+    own.push(0)
+    putFixed(p, l, own, fixed)
+  } else if kind == 0x64 && isFunctionObject(p.ts, g) {
     // A function that captures nothing is one object, which holds its number.
     own.push(0)
     own.push(0x41)

@@ -172,7 +172,6 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 **Faults left in the new core**
 
 - `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
-- An integer `match` makes no jump table (`match_br_table`: 1 expected, 0 made).
 - `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
 - Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
   `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
@@ -181,10 +180,19 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   the links is nested too.
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
-- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), as the ratio at four
-  times the size, which today's core keeps under 5: a chain of `let`s that each take the last one's `i64` (15), functions in
-  one table (14), `for` loops over a list in one function (12), a long chain of operators (12), records that a union's arms
-  give (7), nested value `if`s of records (7) and a function handed over again and again (7).
+- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
+  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
+  chain of module constants, which overflows the stack as the chains above do; appends to a field, an element or a
+  map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
+  800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
+  once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
+  a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
+  (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
+- Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
+  has the first one's name in it, so each round makes a longer name (`common_records.vl:commonName`), as
+  `handler = logged(handler)` does where `logged` has a shared variable of its own and a parameter with no written type;
+  some end with "the types do not settle". A limit on rounds or on the length of names refuses valid programs, since a
+  chain of 34 states makes a name in each round too.
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees
@@ -205,11 +213,11 @@ Measured on one machine, both cores in one unoptimized compiler (`scripts/perf/w
 | `vl build`, 343 lines (`games/roguelike`) | 96 ms | 90 ms |
 | `vl check`, `compiler/parser.vl` with its imports | 0.84 s | 1.11 s |
 | `vl build`, the same | 1.07 s | 1.34 s |
-| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.18) |
+| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.15) |
 | their modules | 320 KB | 305 KB |
 
-The slowest against today's are `strings/char-scan` (1.18), `arith/intdivmod` (1.16) and `recursion/fib` (1.12).
-`strings/keyword-match` allocates 3.9 times as often, `strings/slice-extract` far more often than today's few.
+The slowest against today's are `recursion/fib` (1.15) and `strings/char-scan` (1.12). Their code is today's but for the
+order of functions and of locals, which decides where the machine code lands and what it holds in registers.
 Holding both cores costs every command 12 ms (27 to 40 ms for one line), and makes the compiler 10.1 MB, not 8.1 MB.
 
 ## The build of the compiler

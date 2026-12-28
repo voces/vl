@@ -62,21 +62,25 @@ module. A written name is an alias node, kept for messages. `shapeOf` gives a ty
 names, and two types are the same when their shapes are one handle. A nominal type stands for
 itself; `baseOf` is the one way to what it is made of, and storage, reads and tests all ask it.
 
-**Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers
-in the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set
-before it is asked, and it may rest on `knownFits` or `knownPicks`, which set `leaned`. `begin` and
-`keep` go around the work for one answer, and `Kept` holds those that rest on neither apart from
-those that do. The second kind is dropped (`table.vl:dropAnswers`) where the walk of a function
-begins and where it ends: each function asks `knownFits` itself and is noted as asking, so that an
-edit of the function asked about walks it again. The first kind stays for the whole build. No
-answer rests on what a slot holds: a slot whose type is still open has another handle once it is
-settled. `deliver` also keeps the answer for each record of a union, because each
-arm of a long `match` leaves another union of the same records. It doesn't for a record a test
-showed, whose answer rests on the other members, or inside a question still open. Members are found
-by key, so listing or joining a union costs about one step for each member. In the first delivery of
-a union of records, a record known as a member of the place goes to that member, and is asked about
-only the members it isn't known as. `brokenBy` keeps the types that a part has in the values of a
-slot in the closed table, which nothing changes.
+**Kept answers.** `membersOf`, `stands`, `tests`, `deliver`, `split` and `join` keep their answers in
+the `Types` table, by handle. An answer rests on the bodies of the names in it, which are set before it
+is asked, and it may rest on `knownFits` or `knownPicks`, which set `leaned`. `begin` and `keep` go
+around the work for one answer, and `Kept` holds those that rest on neither apart from those that do.
+The second kind is dropped (`table.vl:dropAnswers`) where the walk of a function begins and where it
+ends: each function asks `knownFits` itself and is noted as asking, so that an edit of the function
+asked about walks it again. The first kind stays for the whole build, and answers that ask no such
+question need no `Kept` (`Types.separate`, `typedFrom`, `aging`). `aging` reads a function's name
+after its module's key (`bytes_io.vl:isInnerName`): a function declared inside another
+(`functions.vl:localFunction`) or made at type arguments (`closures.vl:nameOf`) has a `/` there, so one
+without it captured nothing and has no type argument for a use to decide.
+No answer rests on what a slot holds: a slot whose type is still open has another handle once it is
+settled. `deliver` also keeps the answer for each record of a union, because each arm of a long `match`
+leaves another union of the same records. It doesn't for a record a test showed, whose answer rests on
+the other members, or inside a question still open. Members are found by key, so listing or joining a
+union costs about one step for each member. In the first delivery of a union of records, a record known
+as a member of the place goes to that member, and is asked about only the members it isn't known as.
+`brokenBy` keeps the types that a part has in the values of a slot in the closed table, which nothing
+changes.
 
 **Recursive types.** A type's nodes form a graph. The nodes that contain each other are taken as
 one group and split by what tells them apart until nothing does, which is how a minimal automaton

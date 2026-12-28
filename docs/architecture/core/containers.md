@@ -25,6 +25,8 @@ how anything is stored, and no refusal depends on it.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
+- `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
+  `compiler/core/unit.vl:globalEntry` writes it in the file and `readFixed` has the code read it.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
 
 ## How it works
@@ -66,6 +68,12 @@ element or of the length counts as a change. Such a loop reads one list that the
 once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
 (`compiler/ir_const_list.vl`).
 
+**A constant record.** `compiler/core/fixed_records.vl` finds each variable that one statement at a module's top level
+sets, to a record or a list written out of numbers, short ASCII texts and further records or lists. The file's
+global then holds the object from the start (`compiler/core/unit.vl:putFixed`), so a read of one tests for no
+null. The object is the same for the whole run, and its fields can change as any other's. A variable that is set
+twice, one that the host sees, and a list of records are set by the start.
+
 **Order.** A literal's fields are computed as written and stored in the type's order, so values that a
 later field could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the
 index and stores. `xs[i] op= e` computes the place once.
@@ -99,6 +107,10 @@ After null alone, the first other value `T` gives the name `T | null`.
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
+
+A list of three or more of the program's functions takes their union at once, which is what meeting them one by one gives,
+unless two of them can't be told apart: those are met one by one, so that the fault names them
+(`compiler/core/build_lists.vl:typeOfAll`).
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -160,12 +172,12 @@ so where its body says no more of its first parameter than `.length`, an index o
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
 of how the container is made (`compiler/core/values.vl:remade`). The instance's parts are paired with those of the type
-that it was asked with, by the slot that `anyOpen` gave each (`compiler/core/opens.vl:askedParts`), and the call joins
-the argument's to them (`calls.vl:run`). So no part is paired with another one of the instance. A part inside a declared
-function's type has no slot and keeps its name. A parameter whose written type has none of the call's type parameters is
-not paired so: the function around hears of the argument where it is delivered. A part of the module that takes a part
-of a walk, as the `V` of `Map<string, V[]>`, makes that one a part of the module too, since it outlives the walk
-(`compiler/core/opens.vl:outliving`).
+that it was asked with, by the slot that `anyOpen` gave each place, two where one part stands at two places
+(`compiler/core/opens.vl:askedParts`), and the call joins the argument's to them (`calls.vl:run`). So no part is paired
+with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
+whose written type has none of the call's type parameters is not paired so: the function around hears of the argument
+where it is delivered. A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
+one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
@@ -294,7 +306,10 @@ answer is known from how they were made.
   refused, and so is `m[k] += v`.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
-- Any call ends what is known of a list's length, also one that can't shorten it.
+- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's
+  length, also one that can't shorten it.
+- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the
+  build is refused.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
