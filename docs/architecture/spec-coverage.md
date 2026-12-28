@@ -99,7 +99,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [T4.6](../spec/records.md#t4-6) | [`records`](records/README.md) | owned |
 | [T4.7](../spec/records.md#t4-7) | [`rep`](rep/README.md) | partial |
 | [T4.8](../spec/records.md#t4-8) | [`records`](records/README.md) | owned |
-| [T4.9](../spec/records.md#t4-9) | [`records`](records/README.md) | unowned |
+| [T4.9](../spec/records.md#t4-9) | [`core`](core/README.md) | partial |
 | [T4.10](../spec/records.md#t4-10) | [`union-arms`](union-arms/README.md) | unowned |
 | [T5.1](../spec/records.md#t5-1) | [`union-arms`](union-arms/README.md) | owned |
 | [T5.2](../spec/records.md#t5-2) | [`union-arms`](union-arms/README.md) | unowned |
