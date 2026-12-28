@@ -630,11 +630,28 @@ These are skipped:
 - a function type, if the body also uses the parameter as a function of another type, or calls it with
   arguments that function type does not take.
 
+**Through several functions.** If the body has no place that counts but passes the parameter itself to
+another unannotated parameter, the first place in that function decides. That function may pass it on
+in the same way. If the body passes it to several functions, the first that leads to a place decides.
+A place in the body itself always comes before these, even if it is further down.
+
+```vl
+type Suit = "hearts" | "spades"
+function play(suit) {
+  const s: Suit = suit
+  print(s)
+}
+function turn(suit) { play(suit) }
+turn("hearts") // prints hearts
+```
+
 > Why: A list or record is shared, so it cannot be converted when it reaches the body, and some
 > numbers have no safe conversion. A literal is new, so it can be built at the right type from the
 > start.
 
-> Status: partial: at a place that is not a plain number type, only a name with a type annotation keeps its own type; any other argument takes the place's.
+> Status: partial: at a place that is not a plain number type, only a name with a type annotation
+> keeps its own type; any other argument takes the place's. A literal passed on to a function that
+> is itself a parameter keeps its own type, and so does a number passed on through another function.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 

@@ -108,3 +108,448 @@ it(
     )
   },
 )
+
+it(
+  "builds a literal at the first place that the functions it is handed on to have",
+  () => {
+    expect(
+      prints(
+        "handed on",
+        [
+          "type K = \"a\" | \"b\"",
+          "function set(m) {",
+          "  const k: K = m",
+          "  print(k)",
+          "}",
+          "function half(m) {",
+          "  const xs: f32[] = m",
+          "  print(xs[0] / 2)",
+          "}",
+          "function one(f, m) { f(m) }",
+          "function two(f, m) { one(f, m) }",
+          "function three(m) {",
+          "  const go = () => { two(half, m) }",
+          "  go()",
+          "  print(m[0] / 2)",
+          "}",
+          "two(set, \"a\")",
+          "two((x: f32) => { print(x) }, 0.1)",
+          "three([3])",
+          "function keeps(x) {",
+          "  print(x / 2)",
+          "  wide(x)",
+          "}",
+          "function wide(x) {",
+          "  const y: f64 = x",
+          "  print(y / 2)",
+          "}",
+          "keeps(3)",
+        ],
+      ),
+    ).toEqual(
+      "a 0.1 1.5 1.5 1 1.5",
+    )
+  },
+)
+
+it(
+  "builds a literal the same in functions that call each other, whichever is called first",
+  () => {
+    const ring = [
+      "type K = \"a\" | \"b\"",
+      "type J = \"a\" | \"c\"",
+      "function f(n: i32, m) { if n > 0 { g(n - 1, m) } else { atK(m) } }",
+      "function g(n: i32, m) { if n > 0 { f(n - 1, m) } }",
+      "function atK(m) {",
+      "  const k: K = m",
+      "  print(k)",
+      "}",
+    ]
+    expect(prints("ring f", ring.concat(["f(2, \"a\")", "g(1, \"b\")"]))).toEqual(
+      "a b",
+    )
+    expect(prints("ring g", ring.concat(["g(1, \"b\")", "f(2, \"a\")"]))).toEqual(
+      "b a",
+    )
+    // What a function does may rest on the type of another literal, whose place is found in the same ring.
+    const tests = [
+      "function leaf(x) {",
+      "  const c: f32 = x",
+      "  print(c / 2)",
+      "}",
+      "function f(n: i32, v) { if n > 0 { m(n - 1, v, 1); g(n - 1, v, 1) } }",
+      "function m(n: i32, v, z) {",
+      "  if z is i32 { leaf(v) }",
+      "  if n > 100 { f(n, z) }",
+      "  leaf(z)",
+      "}",
+      "function g(n: i32, v, w) {",
+      "  if w is f32 { leaf(v) } else { print(v / 2) }",
+      "  f(n, w)",
+      "}",
+    ]
+    expect(prints("ring tests f", tests.concat(["f(1, 1)"]))).toEqual("0.5 0.5")
+    expect(prints("ring tests m", tests.concat(["m(1, 1, 1)", "f(1, 1)"]))).toEqual(
+      "0.5 0.5 0.5",
+    )
+    // The own place of `h` decides for it, and `f` refuses that type.
+    const apart = ring.concat(
+      [
+        "function h(n: i32, m) {", "  f(n, m)", "  const j: J = m", "}",
+      ],
+    )
+    expect(prints("ring h", apart.concat(["f(0, \"a\")"]))).toEqual("a")
+    expect(
+      wrong(apart.concat(["h(0, \"a\")", "f(0, \"a\")"]).join("\n")).length > 0,
+    ).toEqual(
+      true,
+    )
+    expect(
+      wrong(apart.concat(["f(0, \"a\")", "h(0, \"a\")"]).join("\n")).length > 0,
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "keeps the type of a literal where all is right with it, whatever a function further down asks for",
+  () => {
+    expect(
+      prints(
+        "kept own",
+        [
+          "function h(v) {",
+          "  const x: f32 = v",
+          "  print(x / 2)",
+          "}",
+          "function int(v) {",
+          "  const x: i32 = v",
+          "  print(x)",
+          "}",
+          "function g(v, w) {",
+          "  const y: f32 = w",
+          "  if w is i32 { h(v) }",
+          "  int(v)",
+          "}",
+          "g(3, 1)",
+          "function k(v, w) {",
+          "  const y: f32 = w",
+          "  if w is f32 { print(v / 2) } else { h(v) }",
+          "}",
+          "k(1, 1)",
+        ],
+      ),
+    ).toEqual(
+      "3 0",
+    )
+  },
+)
+
+it(
+  "gives a variable that functions share no type while it looks for the place of a literal",
+  () => {
+    const set = [
+      "function set(x) {", "  const c: f32[] = x", "  return x", "}",
+      "function mid(x) { return set(x) }",
+    ]
+    const held = set.concat(
+      [
+        "function h(v, r) {",
+        "  let s = null",
+        "  const go = () => { s = mid([3]) }",
+        "  go()",
+        "  if s != null { print(s[0] / 2) }",
+        "}",
+        "function f(v) { h(v, mid([1])) }",
+        "const xs: i32[] = [5]",
+      ],
+    )
+    expect(prints("shared f", held.concat(["f(1)", "h(1, xs)"]))).toEqual(
+      "1.5 1.5",
+    )
+    expect(prints("shared h", held.concat(["h(1, xs)", "f(1)"]))).toEqual(
+      "1.5 1.5",
+    )
+    // The arm of a test that is false for the type that the literal has in the end.
+    const cells = set.concat(
+      [
+        "let s = null",
+        "let all = []",
+        "function f(v) {",
+        "  const r = mid([1])",
+        "  if r is i32[] {",
+        "    s = 5",
+        "    all.push(r)",
+        "  } else {",
+        "    print(\"floats\")",
+        "  }",
+        "}",
+        "f(1)",
+        "s = \"text\"",
+        "all.push(mid([3]))",
+        "print(s)",
+        "print(all[0][0] / 2)",
+      ],
+    )
+    expect(prints("shared cells", cells)).toEqual("floats text 1.5")
+  },
+)
+
+it(
+  "answers about a function the same before and after it looks for the place of a literal",
+  () => {
+    const low = [
+      "function set(x) {", "  const c: f32[] = x", "  return x", "}",
+      "function mid(x) { return set(x) }",
+    ]
+    const tests = low.concat(
+      [
+        "type A = { go: () => f32[] | null }",
+        "type B = { go: () => f32[] }",
+        "function t() { return mid([1]) }",
+        "function f(o) {",
+        "  const r = mid([1])",
+        "  if r is f32[] { const a: A = o } else { const b: B = o }",
+        "}",
+        "function w() {",
+        "  const q = { go: t }",
+        "  f({ go: t })",
+        "  if q is B { print(\"B\") } else { print(\"other\") }",
+        "  const k: B = q",
+        "  print(k.go()[0] / 2)",
+        "}",
+        "w()",
+      ],
+    )
+    expect(prints("same answers", tests)).toEqual("B 0.5")
+    // Only the search reaches the arm that prints, so the start of the module may still move `last` up.
+    const start = low.concat(
+      [
+        "type G = { go: () => i32 }",
+        "function u(): i32 {",
+        "  const v = mid([1])",
+        "  if v is f32[] { return 1 }",
+        "  print(\"never\")",
+        "  return 2",
+        "}",
+        "function up(v) {",
+        "  const g: G = { go: u }",
+        "  print(g.go())",
+        "  set(v)",
+        "}",
+        "function top(v) { up(v) }",
+        "function t(): i32 { return 3 }",
+        "const h: G = { go: t }",
+        "function use() { print(last) }",
+        "use()",
+        "const last = h.go()",
+        "top([1])",
+      ],
+    )
+    expect(prints("same start", start)).toEqual("3 1")
+  },
+)
+
+it(
+  "refuses a literal that is handed on to a place with a function that shares a variable as it is",
+  () => {
+    const src = (call: string) => [
+      "function mk() {",
+      "  let c = 0",
+      "  return { f: () => {",
+      "    c += 1",
+      "    return c",
+      "  }, n: 0.5 as f32 }",
+      "}",
+      "function deep(v) {",
+      "  const r = [mk()]",
+      "  r.push(v)",
+      "  for e in r { print(e.n / 2) }",
+      "}",
+      "function mid(x) { deep(x) }",
+      call,
+    ]
+    expect(prints("shared place", src("deep({ f: () => 2, n: 1 })"))).toEqual(
+      "0.25 0.5",
+    )
+    // The words are of the literal, and name no type that only the search has.
+    expect(
+      wrong(src("mid({ f: () => 2, n: 1 })").join("\n")).includes(
+        "expected f32, got i32",
+      ),
+    ).toEqual(
+      true,
+    )
+  },
+)
+
+it(
+  "builds a literal that is not handed on as before where a call beside it is looked up",
+  () => {
+    expect(
+      prints(
+        "own names",
+        [
+          "function mk(n: i32) { let c = 0",
+          " const f = () => { c += 1",
+          "  return c }",
+          " return { fs: [f], n: 0.5 as f32, next: if n == 0 { null } else { mk(n - 1) } } }",
+          "function deep(v, n: i32) { const r = mk(1)",
+          " r.next = v",
+          " const e = r.next",
+          " if e != null { print(e.n / 2) }",
+          " if n > 0 { deep({ fs: [], n: 1, next: null }, n - 1) } }",
+          "deep({ fs: [], n: 3, next: null }, 1)",
+        ],
+      ),
+    ).toEqual(
+      "1.5 0.5",
+    )
+    expect(
+      prints(
+        "own lambdas",
+        [
+          "function mk() { let c = 0",
+          " return { f: () => { c += 1",
+          "  return c } } }",
+          "function g<T>(x: T) { return () => 5 }",
+          "function deep(v, n: i32) { const r = [{ f: g(mk()), n: 0.5 as f32 }]",
+          " r.push(v)",
+          " for e in r { print(e.n / 2)",
+          "  print(e.f()) }",
+          " if n > 0 { deep({ f: () => 2, n: 1 }, n - 1) } }",
+          "deep({ f: () => 2, n: 3 }, 1)",
+        ],
+      ),
+    ).toEqual(
+      "0.25 5 1.5 2 0.25 5 0.5 2",
+    )
+    expect(
+      prints(
+        "own rings",
+        [
+          "function mk(n: i32) { let c = 0",
+          " const f = () => { c += 1",
+          "  return c }",
+          " return { fs: [f], n: 0.5 as f32, next: if n == 0 { null } else { mk(n - 1) } } }",
+          "function deep(v, n: i32) { const m = mk(2)",
+          " const a = m.next",
+          " if a != null { a.next = v",
+          "  const l = [a]",
+          "  l.push(v)",
+          "  for e in l { print(e.n / 2)",
+          "   for f in e.fs { print(f()) } } }",
+          " if n > 0 { deep({ fs: [], n: 1, next: null }, n - 1) } }",
+          "deep({ fs: [], n: 3, next: null }, 1)",
+        ],
+      ),
+    ).toEqual(
+      "0.25 1 1.5 0.25 1 0.5",
+    )
+    expect(
+      prints(
+        "beside a search",
+        [
+          "function mk(n: i32) { let c = 0",
+          " const f = () => { c += 1",
+          "  return c }",
+          " return { fs: [f], n: 0.5 as f32, next: if n == 0 { null } else { mk(n - 1) } } }",
+          "function set(x) { const c: f32 = x",
+          " return x }",
+          "function mid(x) { return set(x) }",
+          "function deep(v) { const r = mk(1)",
+          " r.next = v",
+          " const e = r.next",
+          " if e != null { print(e.n / 2) }",
+          " print(mid(1) / 2) }",
+          "deep({ fs: [], n: 3, next: null })",
+        ],
+      ),
+    ).toEqual(
+      "1.5 0.5",
+    )
+  },
+)
+
+it(
+  "puts a record that holds itself where another of its kind stands, with functions of two makers",
+  () => {
+    expect(
+      prints(
+        "two makers",
+        [
+          "function mk(n: i32) { let c = 0",
+          " const f = () => { c += 1",
+          "  return c }",
+          " return { fs: [f], n: 0.5 as f32, next: if n == 0 { null } else { mk(n - 1) } } }",
+          "function mj(n: i32) { let c = 0",
+          " const f = () => { c += 1",
+          "  return c }",
+          " return { fs: [f], n: 0.5 as f32, next: if n == 0 { null } else { mj(n - 1) } } }",
+          "function deep(v) { const m = mk(2)",
+          " const a = m.next",
+          " if a != null { a.next = v",
+          "  const l = [a]",
+          "  l.push(v)",
+          "  for e in l { print(e.n / 2)",
+          "   for f in e.fs { print(f()) } } } }",
+          "deep(mj(1))",
+        ],
+      ),
+    ).toEqual(
+      "0.25 1 0.25 1",
+    )
+  },
+)
+
+it(
+  "hands a literal on where the functions also wrap the one that a variable holds",
+  () => {
+    expect(
+      prints(
+        "wrapped on the way",
+        [
+          "type Suit = \"c\" | \"d\"",
+          "let h = () => 0",
+          "function counted(f) { let n = 0",
+          " return () => { n += 1",
+          "  return f() + n } }",
+          "function set(s: Suit) { h = counted(h)",
+          " print(s) }",
+          "function play(s) { set(s) }",
+          "function turn(s) { h = counted(h)",
+          " play(s) }",
+          "turn(\"c\")",
+          "turn(\"d\")",
+          "print(h())",
+        ],
+      ),
+    ).toEqual(
+      "c d 4",
+    )
+  },
+)
+
+it(
+  "hands on a literal with an empty list that its place makes one of functions",
+  () => {
+    expect(
+      prints(
+        "an empty list on the way",
+        [
+          "type W = { n: f32 }",
+          "function deep(v) { let r = { fs: [() => 1], n: 0.5 as f32 }",
+          " r = v",
+          " const w: W = v",
+          " print(w.n / 2)",
+          " print(r.fs.length) }",
+          "function mid(v) { deep(v) }",
+          "mid({ fs: [], n: 1 })",
+        ],
+      ),
+    ).toEqual(
+      "0.5 0",
+    )
+  },
+)

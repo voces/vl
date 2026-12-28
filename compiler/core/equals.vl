@@ -6,6 +6,7 @@
 import { concat, every, includes, some } from "std:array"
 import { MAP_OP_FIND, OVar, Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
+  BOX_SLOT,
   KEY_HASH,
   assign,
   branch,
@@ -23,7 +24,7 @@ import {
 } from "./code"
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
-import { hasOwnHash, kindOf, knownAs } from "./fits"
+import { hasOwnHash, holdsRecord, kindOf, knownAs, ownOf } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { keyFor, viewFunction, viewOf } from "./map_views"
@@ -43,6 +44,7 @@ import {
   Glance,
   KEYS,
   Mode,
+  equalKey,
   glance,
   hashKey,
   hashPartKey,
@@ -61,7 +63,7 @@ import {
   literalBase,
   membersOf,
   rootOf,
-  same,
+  shapeMembers,
   shapeOf,
   structure,
 } from "./shapes"
@@ -69,8 +71,17 @@ import { Layouts, repType, storageOf } from "./storage"
 import { asPlain, pair } from "./tests"
 import { trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
-import { areInts, clash, meeting, overlap, somethingOf } from "./overlaps"
-import { eachWay, inSlotOf, isNull, present } from "./unions"
+import {
+  areInts,
+  canBeEqual,
+  haveOtherNames,
+  haveOtherNumbers,
+  meeting,
+  nameOthers,
+  overlap,
+  somethingOf,
+} from "./overlaps"
+import { eachWay, inSlotOf, isNull, present, step } from "./unions"
 import { compared } from "./strings"
 import {
   BOOL,
@@ -93,27 +104,24 @@ import {
   isNum,
   lasting,
   mayBeNull,
-  newWalk,
   plain,
   puts,
+  settledWalk,
+  unbuilt,
 } from "./values"
 
 // ── the functions ───────────────────────────────────────────────────────────
 
-// How the two sides that a program compares are.
-export const SIDES: Mode = {
-  keys: false,
-  strict: false,
-  whole: false,
-  tracks: false,
+// How two values that a program compares are, by what they hold; `tracks` for `__deep_equal__`.
+export function valuesOf(tracks: boolean): Mode {
+  return { keys: false, strict: false, whole: false, tracks, placed: false }
 }
 
-// The same for `__deep_equal__`.
-export const TRACKED: Mode = {
-  keys: false,
-  strict: false,
-  whole: false,
-  tracks: true,
+// The same of the two sides, whose types are `a` and `b`.
+export function sidesOf(ts: Types, a: i32, b: i32, tracks: boolean): Mode {
+  const how = valuesOf(tracks)
+  how.placed = haveOtherNames(ts, a, b)
+  return how
 }
 
 // The type that map storage `r` has for its keys, where the program hashes and compares them itself, or -1.
@@ -268,7 +276,14 @@ export function withEquals(
             keys: false,
             tracks: false,
             by: x.by,
-            make: (_r): Instance | null => viewFunction(run, ls, v, x.read, x.by),
+            make: (_r): Instance | null => viewFunction(
+              run,
+              ls,
+              v,
+              x.read,
+              x.by,
+              (w, m, key, at) => entryOf(w, ls, m, key, at, false),
+            ),
           },
         )
       }
@@ -364,36 +379,31 @@ function equalOf(
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
   // A `readonly` field is read by the type that shows it, where its number is the one that the type says.
-  const isShown = (readsApart(run.ts, a, []) || readsApart(run.ts, b, []))
+  const isShown = how.placed
+    || (readsApart(run.ts, a, []) || readsApart(run.ts, b, []))
     && !haveOneNumber(run.ts, xs.concat(ys))
   const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
   const i = if ring == null { newInstance(key, by.home, -1, [p, q], BOOL) } else { deepInstance(ring, key, [p, q], by) }
-  const w = newWalk(run, i)
+  const w = settledWalk(run, i)
   const x = plain(p, ovOf(param(w.b, p)))
   const y = plain(q, ovOf(param(w.b, q)))
   const turn = if ring == null { null } else { enterDeep(w, ring, key, [x.op, y.op], null) }
+  // A field that the types don't show may hold numbers of two types, which are never equal.
+  const each: Mode = {
+    keys: how.keys,
+    strict: how.strict || isRecord,
+    whole: false,
+    tracks: how.tracks,
+    placed: how.placed,
+  }
   if isParted(run.ts, a) || isParted(run.ts, b) {
     give(w, bothAre(w, x, y, how))
   } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
-      // A field that the types don't show may hold numbers of two types, which are never equal.
-      const isTold = isRecord && !(same(run.ts, p, a) && same(run.ts, q, b))
-      sameParts(
-        w,
-        ls,
-        x,
-        y,
-        {
-          keys: how.keys,
-          strict: how.strict || isTold,
-          whole: false,
-          tracks: how.tracks,
-        },
-        null,
-      )
+      sameParts(w, ls, x, y, each, null)
     } else {
       give(w, imm(BOOL, 0))
     }
@@ -401,21 +411,15 @@ function equalOf(
     // Each element is read by the list's layout, as the type that the place shows.
     sameParts(w, ls, x, y, how, null)
   } else {
-    const each: Mode = {
-      keys: how.keys,
-      strict: how.strict || isRecord,
-      whole: false,
-      tracks: how.tracks,
-    }
     asEach(w, x, xs, (one) => {
       // What a shown field is stored as rules nothing out.
       const near = ys.filter(
-        (t) => if isShown { haveSame(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
+        (t) => if isShown { !nameOthers(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
       )
       asEach(w, y, near, (other) => {
         if isShown {
           // Two maps that are stored alike hold the same numbers whatever their places show.
-          const isAlike = !isRecord && one.ty == other.ty
+          const isAlike = !isRecord && one.ty == other.ty && !how.placed
           sameParts(
             w,
             ls,
@@ -424,6 +428,9 @@ function equalOf(
             each,
             if isAlike { null } else { { x, y, how } },
           )
+        } else if equalKey(run.ts, one.ty, other.ty, each) == key {
+          // The function for these two layouts is this one.
+          sameParts(w, ls, one, other, each, null)
         } else {
           give(w, bothAre(w, one, other, each))
         }
@@ -472,15 +479,6 @@ function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
   for k in typeAt(ts, s).kids { numbersIn(ts, k, seen, found) }
 }
 
-// Whether `a` and `b` are records with the same field names, or neither is a record.
-function haveSame(ts: Types, a: i32, b: i32): boolean {
-  const n = kindOf(ts, a)
-  const m = kindOf(ts, b)
-  return n.form == m.form
-    && n.names.length == m.names.length
-    && n.names.every((f) => m.names.includes(f))
-}
-
 // Gives false unless `o`.
 function need(w: Walk, o: Opnd) {
   const outer = openBody(w.b)
@@ -488,16 +486,17 @@ function need(w: Walk, o: Opnd) {
   stmt(w.b, sIf(o, [], closeBody(w.b, outer), -1, true))
 }
 
-// Whether nothing is in either of `a` and `b`, lists, sets or maps.
-export function bothEmpty(w: Walk, a: Value, b: Value): Opnd {
-  const size = (v: Value) => if kindOf(w.ts, v.ty).form == "list" { lengthOf(w, v.op) } else { sizeOf(w, v.op) }
-  const all = let_(w.b, I32, { poOp: "add", poArgs: [size(a), size(b)] })
-  return let_(w.b, BOOL, { poOp: "eq", poArgs: [all, imm(I32, 0)] })
-}
-
 // Whether `a` and `b`, two parts, are equal, or are one key where `how` says so.
 export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
-  if !canMeet(w, a.ty, b.ty) { return imm(BOOL, 0) }
+  if !canBeEqual(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
+  if how.placed {
+    if !haveOtherNames(w.ts, a.ty, b.ty) {
+      return bothAre(w, a, b, asValues(how))
+    }
+    if nameOthers(w.ts, oneOf(w.ts, a.ty), oneOf(w.ts, b.ty)) {
+      return imm(BOOL, 0)
+    }
+  }
   // Beside a union or null, a nominal type is one of the members, and loses its name together with the other's.
   const isOne = (t: i32) => isNew(w.ts, t) || !isParted(w.ts, t)
   if (isNew(w.ts, a.ty) || isNew(w.ts, b.ty)) && isOne(a.ty) && isOne(b.ty) {
@@ -514,12 +513,21 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
     return pair(w, a, b, -1, (x, y) => {
       // Numbers of two types are never equal here.
-      const c = if !same(w.ts, x.ty, y.ty)
-        && !areInts(w.ts, x.ty, y.ty)
-        && overlap(w.ts, x.ty, y.ty, true).how == "numbers" { clash(w.ts, x.ty, y.ty, []) } else { "" }
+      const isApart = haveOtherNumbers(w.ts, x.ty, y.ty)
       return plain(
         BOOL,
-        if c == "" { bothAre(w, x, y, how) } else if c == "empty" { bothEmpty(w, x, y) } else { imm(BOOL, 0) },
+        bothAre(
+          w,
+          x,
+          y,
+          {
+            keys: how.keys,
+            strict: how.strict || isApart,
+            whole: how.whole,
+            tracks: how.tracks,
+            placed: how.placed,
+          },
+        ),
       )
     }).op
   }
@@ -552,8 +560,8 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     const same_ = let_(w.b, BOOL, { poOp: "eq", poArgs: [x, y] })
     return let_(w.b, BOOL, { poOp: "or", poArgs: [nans, same_] })
   }
-  const p = shownAs(w.ts, a.ty)
-  const q = shownAs(w.ts, b.ty)
+  const p = shownAs(w.ts, a.ty, how.placed, w.settled)
+  const q = shownAs(w.ts, b.ty, how.placed, w.settled)
   if p != a.ty || q != b.ty {
     const x = lasting(w, a.op)
     const y = lasting(w, b.op)
@@ -585,11 +593,21 @@ function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   return ovOf(out)
 }
 
-// The type that a value of type `t` is compared at: the one its place knows it at, where that one has a `readonly`
-// field, which the value may store as another type.
-function shownAs(ts: Types, t: i32): i32 {
+// The type that a value of type `t` is compared at: the one its place knows it at, where the compare is `placed` or that
+// one has a `readonly` field, which the value may store as another type. A function that is written `settled` puts nothing
+// in a slot, and takes such a value as its place knows it.
+function shownAs(ts: Types, t: i32, placed: boolean, settled: boolean): i32 {
   const known = knownAs(ts, t)
-  return if known == t || !readsApart(ts, known, []) { t } else { heldAt(ts, known) }
+  const isOther = known != t
+    && !settled
+    && (placed || readsApart(ts, known, []))
+  return if isOther { heldAt(ts, known) } else { t }
+}
+
+// A record type that names the fields of each record that a value of type `t` may be, where all name the same ones:
+// the members of a union without a box do. Else `t`.
+function oneOf(ts: Types, t: i32): i32 {
+  return if isParted(ts, t) { t } else { shapeMembers(ts, shapeOf(ts, knownAs(ts, t)))[0] }
 }
 
 // Whether `a` and `b` are two number types that code tells apart.
@@ -614,7 +632,7 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   const t = somethingOf(w.ts, shapeOf(w.ts, b.ty))
   if s != NEVER
     && t != NEVER
-    && canMeet(w, s, t)
+    && canBeEqual(w.ts, s, t)
     && !(how.strict && apart(w.ts, s, t)) {
     assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how))
   }
@@ -633,13 +651,23 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
 function mayBe(w: Walk, a: i32, b: i32): boolean {
   return shapeOf(w.ts, a) != NOTHING
     && shapeOf(w.ts, b) != NOTHING
-    && canMeet(w, a, b)
+    && canBeEqual(w.ts, a, b)
 }
 
-// Whether a value of type `a` and one of type `b`, each as it is stored, can be equal. A `readonly` list may
-// read narrower numbers than its type says.
+// Whether two values that are stored as `a` and `b` say can be equal: a record has the fields that its type names.
 function canMeet(w: Walk, a: i32, b: i32): boolean {
-  return ["some", "numbers"].includes(overlap(w.ts, a, b, true).how)
+  return !nameOthers(w.ts, a, b) && canBeEqual(w.ts, a, b)
+}
+
+// `how` for parts that no place shows, or whose places say nothing against it.
+function asValues(how: Mode): Mode {
+  return {
+    keys: how.keys,
+    strict: how.strict,
+    whole: how.whole,
+    tracks: how.tracks,
+    placed: false,
+  }
 }
 
 // Does `each` with the place of every entry of map `m`, counted from 0, and the label behind the loop. It adds and
@@ -712,7 +740,12 @@ function sameParts(
       } else {
         need(
           w,
-          bothAre(w, readField(w, x, name, -1), readField(w, y, name, -1), how),
+          bothAre(
+            w,
+            readField(w, x, name, -1),
+            readField(w, y, name, -1),
+            asValues(how),
+          ),
         )
       }
       const body = closeBody(w.b, outer)
@@ -752,7 +785,12 @@ function sameParts(
         }
         assign(w.b, at, let_(w.b, I32, find))
       } else {
-        findsByAll(w, x, y, k, at, how, p, q)
+        const one = if shown == null && !how.strict { inPlace(w, keyAt(w, x.ty, x.op, k)) } else { null }
+        if one != null && holdsRecord(w.ts, one.ty) {
+          assign(w.b, at, entryOf(w, ls, y, one, -1, how.tracks) ?? imm(I32, 0))
+        } else {
+          findsByAll(w, x, y, k, at, how, p, q)
+        }
       }
       need(w, let_(w.b, BOOL, { poOp: "ne", poArgs: [ovOf(at), imm(I32, 0)] }))
       if n.form == "set" { return }
@@ -782,7 +820,7 @@ function keyFrom(
 ): Opnd | null {
   const from = kindOf(w.ts, x.ty).kids[0]
   const to = kindOf(w.ts, y.ty).kids[0]
-  if how.strict && apart(w.ts, from, to) { return null }
+  if how.placed || how.strict && apart(w.ts, from, to) { return null }
   if storageOf(w.ts, ls, heldAt(w.ts, from))
     == storageOf(w.ts, ls, heldAt(w.ts, to)) {
     return keyAt(w, x.ty, x.op, k).op
@@ -814,13 +852,102 @@ function findsByAll(
         strict: how.strict,
         whole: true,
         tracks: how.tracks,
+        placed: how.placed,
       },
     )
-    const outer = openBody(w.b)
-    assign(w.b, at, let_(w.b, I32, { poOp: "add", poArgs: [j, imm(I32, 1)] }))
-    branch(w.b, out)
-    stmt(w.b, sIf(is_, closeBody(w.b, outer), [], -1, false))
+    foundAt(w, at, j, is_, out)
   })
+}
+
+// The types that values in a slot of type `t` are stored as, by each member that it has.
+function waysOf(ts: Types, ls: Layouts, t: i32): i32[] {
+  const out: i32[] = []
+  for m in membersOf(ts, t) {
+    for k in kindsAt(ts, ls, heldAt(ts, m)) { out.push(k) }
+  }
+  return out
+}
+
+// The entry of map `m` whose key equals `looked`, counted from 1, or 0; null where the types say that none does. That may be
+// stored in a way that no key of `m` is. `place` is the type that the program knows the keys at, or -1.
+function entryOf(
+  w: Walk,
+  ls: Layouts,
+  m: Value,
+  looked: Value,
+  place: i32,
+  tracks: boolean,
+): Opnd | null {
+  const ts = w.ts
+  // By what it is stored as: no slot of the type that its place knows it at has to hold it.
+  const key = plain(ownOf(ts, looked.ty), looked.op)
+  const own = heldAt(ts, kindOf(ts, m.ty).kids[0])
+  if !mayBe(w, key.ty, own) { return null }
+  const at = local(w.b, I32)
+  assign(w.b, at, imm(I32, 0))
+  const ways = kindsAt(ts, ls, own)
+  const kinds = kindsAt(ts, ls, key.ty)
+  // A `readonly` field is read at the type of the place, as `equalOf` does, which has to know how the keys are stored.
+  const all = waysOf(ts, ls, own).concat(waysOf(ts, ls, key.ty))
+  const isShown = place >= 0
+    && readsApart(ts, place, [])
+    && all.some((k) => haveOtherNumbers(ts, k, place))
+  if isShown {
+    const known = waysOf(ts, ls, place)
+    if !all.every((k) => known.includes(k)) {
+      unbuilt(w, w.b.node, "a key that a view reads at another type")
+      return null
+    }
+  }
+  const how: Mode = {
+    keys: true,
+    strict: false,
+    whole: true,
+    tracks,
+    placed: false,
+  }
+  const byAll = (x: Value) => {
+    eachEntry(w, m, (k, out) => {
+      const v = keyAt(w, m.ty, m.op, k)
+      const one = if isShown { inSlotOf(w, v, place) } else { v }
+      const is_ = bothAre(w, inPlace(w, one), x, how)
+      foundAt(w, at, k, is_, out)
+    })
+  }
+  if isParted(ts, key.ty) || isParted(ts, own) || isShown {
+    byAll(if isShown { inPlace(w, inSlotOf(w, key, place)) } else { key })
+    return ovOf(at)
+  }
+  // A key that is stored as one of the map's is found by its hash.
+  const out = newLabel(w.b)
+  const outer = openBody(w.b)
+  asEach(w, key, kinds, (x) => {
+    if ways.includes(x.ty) {
+      const k = step(w, own, BOX_SLOT, x.op, own)
+      assign(
+        w.b,
+        at,
+        let_(
+          w.b,
+          I32,
+          { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m.op, k], hoHit: false },
+        ),
+      )
+    } else if ways.some((t) => canMeet(w, t, x.ty)) {
+      byAll(x)
+    }
+    branch(w.b, out)
+  })
+  stmt(w.b, { bkLabel: out, bkBody: closeBody(w.b, outer), bkOut: -1 })
+  return ovOf(at)
+}
+
+// Where `is_`, sets `at` to entry `k`, counted from 1, and goes to `out`.
+function foundAt(w: Walk, at: i32, k: Opnd, is_: Opnd, out: i32) {
+  const outer = openBody(w.b)
+  assign(w.b, at, let_(w.b, I32, { poOp: "add", poArgs: [k, imm(I32, 1)] }))
+  branch(w.b, out)
+  stmt(w.b, sIf(is_, closeBody(w.b, outer), [], -1, false))
 }
 
 // ── a map's keys ────────────────────────────────────────────────────────────
@@ -832,7 +959,7 @@ const WHOLE = 17
 // Function `key`, which gives the hash of a `t`: one for all values that are one key with it.
 function wholeHash(run: Run, key: string, t: i32, by: Instance): Instance {
   const i = newInstance(key, by.home, -1, [t], I32)
-  const w = newWalk(run, i)
+  const w = settledWalk(run, i)
   give(w, hashed(w, plain(t, ovOf(param(w.b, t))), imm(I32, WHOLE)))
   i.code = w.b.code
   i.code.result = I32
@@ -856,7 +983,7 @@ function hashOf(
     && !haveOneNumber(run.ts, xs)
   const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
   const i = if ring == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(ring, key, [p], by) }
-  const w = newWalk(run, i)
+  const w = settledWalk(run, i)
   const v = plain(p, ovOf(param(w.b, p)))
   const code = ovOf(param(w.b, I32))
   const turn = if ring == null { null } else { enterDeep(w, ring, key, [v.op], code) }
