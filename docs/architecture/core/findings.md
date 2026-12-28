@@ -60,8 +60,8 @@ The same walk notes on its instance what those ends would give with a `return` b
 from the place that wants a value, and answers the functions without their `return` only where all ends would then give
 one. A call through a function type gives what the type says, so the walk marks it where that is nothing
 (`Instance.typed`), and `lostAt` stops there. So does it at a call of a variable that is assigned such a
-function, above the call or below it (`Walk.mute`, `stands.vl:typedIn`). A function that is handed on where its result doesn't fit counts as a call
-at the type that the place asks for (`stands.vl:noteRefused`, `list_calls.vl:ranAt`), so what is wrong in the function at
+function, above the call or below it (`Walk.mute`, `stands.vl:typedIn`). A function that is handed on where its result
+doesn't fit counts as a call at the type that the place asks for (`stands.vl:noteRefused`, `list_calls.vl:ranAt`), so what is wrong in the function at
 that type is told there too. An error about a value that is `void` ends in a note that names the first of them
 (`advice.vl:noReturnNote`, added by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each.
 
