@@ -169,8 +169,12 @@ judged by what they hold in the end), and the union is refused where such a `new
   operator between them reads the whole too, as in `v.p!.n`. What a loop or a method takes out with no expression of its
   own is asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
-What a list, map or record that the function may write holds is of one type, so a literal beside it goes to that type or is
-refused (`bind.vl:Met.fixed`): `ks.includes(1)` for a `(1 | 2)[]` asks for a `1 | 2`, and `ks.includes(3)` is an error.
+What a list, map or record that the function may write holds is of one type, so what the call writes out beside it goes to
+that type where its literals do, a choice being each of its own (`bind.vl:Met.fixed`, `Met.exact`): `ks.includes(1)` for a
+`(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The result of
+the call, its callbacks and its other arguments then have that type too. A value with a name or a call in it keeps its say, as
+does a choice between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an
+`A[]`. A record or list written out is made by the literals in it (`lists.vl:partExact`).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
@@ -253,6 +257,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
+  says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)` isn't.
+  Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
