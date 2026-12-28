@@ -49,9 +49,10 @@ since a module's record rests on its whole text.
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none. The first offers a `return`, and `--fix` writes it where the file has
 an error. It is only told (`Told.told`) where a `return` of a value would be refused: in a function whose result is
-written (`ends.vl:findsTail`), and in a lambda at a place whose function type gives nothing. The check that refuses
-the `return` there (`stands.vl:stood`) notes the lambda, and `findings.vl:agreed` reads that. A function that is only
-named at such a place may give a value.
+written (`ends.vl:findsTail`), and in a lambda at a place whose function type is written to give nothing. The check that
+refuses the `return` there (`stands.vl:stood`) notes the lambda, and `findings.vl:agreed` reads that. Where a type
+parameter came to nothing, the missing `return` is what made it so (`Walk.idle`). A function that is only named at such
+a place may give a value, and so may a lambda out of an `if`, a `match` or a `??`.
 
 The same walk notes on its instance what those ends would give with a `return` before each (`Instance.owes`, from
 `ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
@@ -136,8 +137,10 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   for a call of a variable that is one of two functions, or that has a written type at another caller of the function.
   Nor is it given for the default of a parameter, and for a function that is handed on out of a field, an `if`,
   parentheses or a call, or by a parameter that two functions without their `return` reach.
-  It is wrong where a function calls a `let` from outside it, or a `const` was given what the `let` held, and the `let`
-  also gets a function of a written `=> void` type.
+  It is wrong where a function calls a `let` from outside it, or another variable was given what the `let` held, and the
+  `let` also gets a function that is written to give nothing.
+- A lambda is offered a `return` that is refused where its place takes one of several function types with as many
+  parameters, and only those that give nothing take its own.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
 - A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.
