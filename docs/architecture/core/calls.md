@@ -65,6 +65,7 @@ notes its name and the type of its value (`Instance.stores`). Once the program i
 the places that such a test looked at where a store of that name fails it, in whatever record. The functions that trusted one
 are then walked again as above, with those places doubted (`Foreknown.doubted`): what a test showed by looking at one ends at a call by its names, as any
 other fact, and every other test keeps its trust.
+A trust that a walk notes though it was told of the doubt is refused by name and not walked again (`restsOnWrites`).
 
 **A call of a function that the module can't see** (`Walk.guest`, `endHere`,
 [N5.1a](../../spec/narrowing.md#n5-1a)) and one of a host function that may call back count as a write of anything, in
@@ -99,6 +100,7 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 - Says what the calls through each type write: `Run.given` for what a walk is given and `Run.found` for what it finds,
   made by `throughWrites`, compared by `tookTooMuch` and `usedMore`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
   walk took to hold, and `restedOn` has the last word on whether it does (`Run.broke`).
+  `Run.used` has what any walk used of `Run.given`, written only where that is asked (`givenEnds`, `isDoubted`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
 - Walks again what a finished walk rested on wrongly: `mend.vl:mend`, the one writer of a settled instance besides
@@ -134,8 +136,8 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
 - What the calls of `map` and `filter` and the turns of a loop leave of a list that a test looked into
   (`restsOnWrites`) rests on the whole program's stores in every walk, and is refused by name where one breaks it.
 - Where each of `program.vl:FREE_WALKS` walks finds something else, a read may have the wider type for what a function
-  writes that the program no longer has, and so be refused.
-- A function made only in an early round, for a type that a variable then outgrows, leaves in lists and variables what it put
+  writes that the program no longer has, and so be refused or choose another branch by its type.
+- A function made only in an early round, for a type that a variable then outgrows, leaves in lists, maps and variables what it put
   there. What that is depends on whether the walk was given what the calls write, so code elsewhere that has the whole
   walked again can give such a read a wider type.
 - A program whose walks each break something, `program.vl:MOST_WALKS` times, is refused where a read needs a fact past any
