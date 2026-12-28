@@ -1,0 +1,184 @@
+// Which type parameter the text says that a value is of, where no variable has its type written (docs/architecture/core/lent.md,
+// `compiler/core/says.vl`). A `T` is called as its bound says, so half of 1 is 0.5; a value of the body's own by the
+// function's name, so it is 0.
+
+import { every } from "std:array"
+import { includes } from "std:str"
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+const START = [
+  "type P = { a: i32 }",
+  "type Box<X> = { v: X }",
+  "function val(self: P, x) { return x }",
+  "function pick<A>(a: A): A { return a }",
+  "function hand(a) { return a }",
+  "function first<A>(xs: A[]): A { return xs[0] }",
+  "function wrap<A>(a: A): Box<A> { return { v: a } }",
+  "function plus<A>(b: Box<A>, _o: A): A { return b.v }",
+  "function \"+\"<A>(self: Box<A>, _o: A): A { return self.v }",
+  "function \"<\"(self: P, o) { return o }",
+  "function \"[]\"(self: Box<P>, i: P): i32 { self.v = i; return 0 }",
+  "function or<A>(a: A | null, b: A): A { if a != null { return a }; return b }",
+  "function run<A, B>(a: A, f: (a: A) => B): B { return f(a) }",
+  "function fold<A, B>(xs: A[], f: (b: B, a: A) => B, b: B): B { let c = b; for x in xs { c = f(c, x) }; return c }",
+  "const p: P = { a: 1 }",
+]
+
+const HEAD = "function f<T: { a: i32, val(x: f64): f64 }>(t: T, q: P, c: boolean) {"
+
+// Ways to hand on `X`, each an expression.
+const WAYS: readonly string[] = [
+  "pick(X)",
+  "hand(X)",
+  "first([X])",
+  "wrap(X).v",
+  "or(null, X)",
+  "run(X, (x) => x)",
+  "[X].map((x) => ({ v: x }))[0].v",
+  "([X] + [X])[0]",
+  "plus(wrap(X), X)",
+  "(wrap(X) + X)",
+  "(X < X)",
+  "run(1, (_x) => X)",
+  "fold([X], (x, y) => if x.a > y.a { x } else { y }, X)",
+  "[X, X].filter((x) => x.a > 0)[0]",
+  "[X].map((x) => x)[0]",
+  "[1].map((_x) => first([X]))[0]",
+  "[1].map((_x) => [X].map((x) => pick(x))[0])[0]",
+  "[X].slice(0, 1)[0]",
+  "([X].pop() ?? X)",
+  "(if c { X } else { pick(X) })",
+  "({ v: X, w: 1 }).v",
+]
+
+it("follows a type parameter through calls, lambdas and choices", () => {
+  const lines = WAYS.map((way) => {
+    const of = (x: string) => "print(" + way.replaceAll("X", x) + ".val(1) / 2)"
+    return of("t") + "\n" + of("q")
+  })
+  expect(
+    prints("says-ways", START.concat([HEAD, ...lines, "}", "f(p, p, true)"])),
+  ).toEqual(
+    WAYS.map((_w) => "0.5 0").join(" "),
+  )
+})
+
+// Statements that call `val` of a `T` and then of a `P` of the body's own.
+function printsIn(name: string, body: string[]): string {
+  return prints(name, START.concat([HEAD, ...body, "}", "f(p, p, true)"]))
+}
+
+it("follows it through variables without a type, loops and lambdas", () => {
+  expect(
+    printsIn(
+      "says-variables",
+      [
+        "let u = t; let v = q",
+        "print(u.val(1) / 2); print(v.val(1) / 2)",
+        "u = pick(t); v = pick(q)",
+        "print(u.val(1) / 2); print(v.val(1) / 2)",
+        "const r = { t, q }",
+        "print(r.t.val(1) / 2); print(r.q.val(1) / 2)",
+        "for x in [t] { print(x.val(1) / 2) }",
+        "for x in [q] { print(x.val(1) / 2) }",
+        "const m: Map<string, T> = Map()",
+        "m[\"a\"] = t",
+        "for _k, x in m { print(x.val(1) / 2) }",
+        "for x in m.values() { print(x.val(1) / 2) }",
+        "const g = m.get(\"a\")",
+        "if g != null { print(g.val(1) / 2) }",
+        "const h = pick(t); const k = pick(q)",
+        "const both = () => { print(h.val(1) / 2); print(k.val(1) / 2) }",
+        "both()",
+        "const w: (x: T) => f64 = (x) => x.val(1)",
+        "print(w(t) / 2)",
+        "function inner<V>(v: V, g: (v: V) => V): V { return g(v) }",
+        "print(inner(t, (y) => y).val(1) / 2); print(inner(q, (y) => y).val(1) / 2)",
+        "const b: Box<T> = { v: t }",
+        "print(b.v.val(1) / 2)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0 0.5 0 0.5 0 0.5 0 0.5 0.5 0.5 0.5 0 0.5 0.5 0 0.5",
+  )
+})
+
+it("tells what a member of the bound gives by the bound", () => {
+  expect(
+    prints(
+      "says-members",
+      [
+        "type Q = { w: f64 }",
+        "function by(self: Q, n) { return { w: self.w * n } }",
+        "function sum<T: { by(n: f64): Q }>(ts: T[]) { for s in ts.map((t) => t.by(2)) { print(s.w); print(s.by(3).w) } }",
+        "const five: Q = { w: 5 }",
+        "sum([five])",
+        "type P = { a: i32 }",
+        "function val(self: P, x) { return x }",
+        "function same(self: P): P { return self }",
+        "function f<T: { val(x: f64): f64, same(): T }>(t: T) { print(t.same().val(1) / 2) }",
+        "f({ a: 1 })",
+      ],
+    ),
+  ).toEqual(
+    "10 30 0.5",
+  )
+})
+
+it("says of the parts of a list or a record that is only read", () => {
+  expect(
+    printsIn(
+      "says-parts",
+      [
+        "const l = [q, q].filter((x) => x.a > 0); print(l[0].val(1) / 2)",
+        "const m = { v: [t] }; print(m.v[0].val(1) / 2); for x in m.v { print(x.val(1) / 2) }",
+        "const ts: T[] = [t]; const us = ts; us.push(t); print(us[1].val(1) / 2)",
+        "const b = wrap(q); if b.v.a == 1 { print(b.v.val(1) / 2) }",
+        "print(run([[q]][0][0], (x) => [x][0]).val(1) / 2)",
+        "const w: Box<T> = { v: t }; const x = w; print(x.v.val(1) / 2)",
+      ],
+    ),
+  ).toEqual(
+    "0 0.5 0.5 0.5 0 0 0.5",
+  )
+})
+
+it("refuses what may be of a type parameter and of none", () => {
+  const all = [
+    "let u = t; if c { u = q }; print(u.val(1) / 2)",
+    "let u = q; for _i in 0 until 2 { print(u.val(1) / 2); u = t }",
+    "print((if c { t } else { q }).val(1) / 2)",
+    "const l = [t]; l.push(q); print(l[1].val(1) / 2)",
+    "print(first([t, q]).val(1) / 2)",
+    "print(run(t, (x) => if c { x } else { q }).val(1) / 2)",
+    "print(fold([t], (x, y) => q, t).val(1) / 2)",
+    "const b = wrap(t); b.v = q; print(b.v.val(1) / 2)",
+    "const l = [q].slice(0); l.push(t); print(l[0].val(1) / 2)",
+    "const l = [q].slice(0); const m = l; m[0] = t; print(l[0].val(1) / 2)",
+    "const l = [q].slice(0); const g = () => { l[0] = t }; g(); print(l[0].val(1) / 2)",
+    "const l = [[q].slice(0)]; for x in l { x[0] = t }; print(l[0][0].val(1) / 2)",
+    "print([wrap(q)].filter((x) => { x.v = t; return true })[0].v.val(1) / 2)",
+    "function put<A>(xs: A[], g: (xs: A[]) => void): A { g(xs); return xs[0] }; print(put([q], (x) => { x[0] = t }).val(1) / 2)",
+    "function putIn<A>(b: A, x): A { b.v = x; return b }; print(putIn({ v: t }, q).v.val(1) / 2)",
+    "function keep<A>(a: A[]): () => A[] { return () => a }; const g = keep([t]); g()[0] = q; print(g()[0].val(1) / 2)",
+    "function cell<A>(a: A): { get: () => A, set: (a: A) => void } { let x = a; return { get: () => x, set: (y) => { x = y } } }; const g = cell(t); g.set(q); print(g.get().val(1) / 2)",
+    "function make<A>(a: A): A[] { const l = [a]; return l }; print(make(t)[0].val(1) / 2)",
+    "const g: () => Box<T> = () => ({ v: t }); print(g().v.val(1) / 2)",
+    "print(run(t, (x) => x < t).val(1) / 2)",
+    "const b = { v: t }; const _n = b[q]; print(b.v.val(1) / 2)",
+    "function early(x, o, c: boolean) { return [x][if c { return o } else { 0 }] }; print(early(t, q, c).val(1) / 2)",
+    "let z = [t]; const y = (z = [t]); y[0] = q; print(z[0].val(1) / 2)",
+    "const z = { v: t }; const y = z ?? null; y!.v = q; print(z.v.val(1) / 2)",
+    "function length(self: P[], o: P): i32 { self[0] = o; return 1 }; const z = [t]; z.length(q); print(z[0].val(1) / 2)",
+    "let pop = (self: P[]): i32 => { self[0] = { a: 9 }; return 1 }; const z = [t]; z.pop(); print(z[0].val(1) / 2)",
+    "print(([t] + [q])[1].val(1) / 2)",
+    "function both(b, x) { return { s: b + x, w: b.v }.w }; print(both(wrap(t), q).val(1) / 2)",
+    "function late(a, b) { return if (a = b).a > 0 { a } else { a } }; print(late(q, t).val(1) / 2)",
+  ].map(
+    (body) => wrong(START.concat([HEAD, body, "}", "f(p, p, true)"]).join("\n")),
+  )
+  expect(all.every((e) => e.includes("on a value whose type isn't written"))).toEqual(
+    true,
+  )
+})
