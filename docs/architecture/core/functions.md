@@ -116,11 +116,11 @@ under the name from round to round (`stmts.vl:holdsItself`), and open parts in i
 any of the functions may give them a type. Only a function that stands in the literal itself, at any depth, may capture the
 variable early (`partsOf`); a call there that reaches the variable is refused. A use may also put such a function there later,
 as in `tasks.push(() => { tasks.clear() })`. The walk tells: the variable's type then names a function that captured the
-variable, or would hold itself (`selves.vl:becomesSelf`, `findSelves`). Most such modules come out right all the same, and
-stay as they are. Where one is refused, those variables go by their names (`Run.selves`), and the module begins anew, for a
-fixed number of rounds at most, without what it had learned (`module.vl:mayGoAnew`, `beginAnew`). It also does so once for
-what isn't built or doesn't settle. From then on an open part that outlives a walk, and what a dropped instance's places had,
-stay from round to round (`Opens.isAnew`, `Instances.remade`), so that such functions keep their names.
+variable, or would hold itself (`selves.vl:becomesSelf`, `findSelves`). Most such programs come out right all the same, and
+stay as they are. Where one is refused, the program is walked anew with those variables known by their names (`Run.anew`,
+`program.vl:compileCore`), and so it is for what isn't built or doesn't settle. Such a walk may take only so many bodies
+(`values.vl:isSpent`), and where it finds something wrong too, the first walk's errors stand. In it, what an open part that
+outlives a walk and a dropped instance's places had stays from round to round (`Opens.isAnew`, `Instances.remade`).
 
 A function inside another may have type parameters of its own. Its instance is named by the types of the
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
