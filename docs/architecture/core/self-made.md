@@ -87,7 +87,9 @@ which are no open parts. What it writes there and they don't hold is noted (`Run
 and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions. A part begins each
 round with what it had, and lets go of the functions of the round before, so it is compared without them. The function
 may capture a list, map or record of the function around it that has no type yet, under a name that changes in each round. So a part is
-never said to be another one that has no type, and a function is not of the round before for such a name.
+never said to be another one that has no type, and a function is not of the round before for such a name. A caller
+that asks for a result type walks the maker of the function once more, and both walks give the function one name. So a part
+that it captured has a type as soon as it has one in either (`opens.vl:hasType`).
 
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave nothing in what
 other walks read. They note no call and no `Run.wants`, and in them a place whose functions have no written type is refused
