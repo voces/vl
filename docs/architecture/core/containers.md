@@ -173,9 +173,7 @@ that it was asked with, by the slot that `anyOpen` gave each place, two where on
 with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
 whose written type has none of the call's type parameters is not paired so: the function around hears of the argument
 where it is delivered. A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
-one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`). The argument goes to the
-type that was asked with, in the names of the function around: a value made again at an instance's names (`slotAt`)
-would hold a part that no use gives a type.
+one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
@@ -292,6 +290,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
+- An empty list in a new value that no use can fill once the value is made again: the type it is made at (`raised`) names
+  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
 - A compare or a hash whose stack grows with the value.
 
@@ -332,10 +332,10 @@ compared, and used as keys, where the answer is known from how they were made.
   and so is `m[k] += v`.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
   in a lambda, or beside another type.
-- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length,
-  also one that can't shorten it.
-- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the build is
-  refused.
+- A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
+- `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
+- An open part is not seen inside a generic type's name: `f<T>(v: B<T>)` for `type B<T> = { p: T[], n: f32 }` takes a
+  `{ p: [], n: 1 }` whose `p` nothing fills after. Written out as `{ p: T[], n: f32 }`, the parameter leaves it open.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
