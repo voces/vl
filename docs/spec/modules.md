@@ -631,7 +631,7 @@ print(trim(" a ")) // prints a
 ```
 
 ```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"
 ```
 
 **Methods need no import** in two cases. A method of a named type is found in the module that
@@ -660,7 +660,7 @@ declaration, the error names `std:math`, even if another std module has a functi
 for its own types:
 
 ```vl
-print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"; add `import { sqrt } from "std:math"`
+print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"
 ```
 
 **The compiler intrinsics** are what std is built on. Every program can see them, but std is the
@@ -755,8 +755,6 @@ import { f as __f__ } from "./lib" // refused: '__f__' is a reserved spelling: a
 > Why: There is one rule for all names. If a later version of VL adds a name, a program that already uses it
 > keeps its meaning.
 
-> Status: partial: a type parameter named like a built-in type, and an import renamed to one (`import { Circle as f64 }`), do not hide it.
-
 ### <a id="m5-4"></a>**M5.4** Where a method is found
 
 `x.f(…)` finds a function `f` that is in scope. If the type of `x` has a name, it also finds one
@@ -786,7 +784,7 @@ print(" a ".trim()) // prints a
 A call without a dot needs the function in scope:
 
 ```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"
 ```
 
 **No other module is searched.** If a third module declares a method for the type, you must import it.
@@ -928,5 +926,3 @@ print(half()) // prints 0
 
 > Why: A module then means something by itself. Compiling modules one at a time and answering an editor's
 > questions need that.
-
-> Status: planned.

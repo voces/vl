@@ -292,7 +292,7 @@ const k = () => {
 }
 if v is f64 {
   k()
-  print(v * 2.0) // refused: 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
+  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — `v` is no longer known to be `f64` here
 }
 ```
 
@@ -320,7 +320,7 @@ function f(x: i32 | null): i32 {
   if v != null {
     let t = 0
     for i in 0 until 2 {
-      t += v // refused: 'v' is no longer narrowed to i32
+      t += v // refused: operator '+' is not defined for i32 and i32 | null — `v` may be `null` again here
       v = null
     }
     return t
@@ -349,7 +349,7 @@ print(f({ v: 1 })) // prints 2
 type O = { v: i32 | null }
 function f(o: O): () => i32 {
   if o.v != null {
-    return (): i32 => o.v + 1 // refused: 'o.v' is not narrowed inside the function
+    return (): i32 => o.v + 1 // refused: operator '+' is not defined for i32 | null and i32 — `o.v` may be `null` again when this function runs
   }
   return (): i32 => 0
 }
