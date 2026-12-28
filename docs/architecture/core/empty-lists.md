@@ -89,8 +89,11 @@ that type and becomes what gave it.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - A nominal type whose type parameter is only beside `null`, `type N<T> = new { v: T | null }`, is refused at `N<string>`
   where a call left `T` open.
-- An open part that stands only beside other members of a union, or in one of two members of one form, takes no value by a
-  write: `c.v = "a"` is refused after `const c = mk()` for `function mk<T>(): { v: T | null } { return { v: null } }`.
+- A write to a field whose type has an open part beside other members of a union, or in one of two members of one form,
+  is refused where no other use says that part, also if the value fits another member: `c.v = "a"` after
+  `const c = mk()` for `function mk<T>(): { v: T | null } { return { v: null } }`.
+- Where a type parameter is itself an open list beside another list, as `T | E[]` after `start([])`, a write gives its
+  type to `T`'s.
 - Where a type parameter is told in one part of a result and not in another, as in `{ r: T[] | i32[], l: T[] }`, a program
   that passes on only the second part, `mk().r`, is refused if nothing else says `T`.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,

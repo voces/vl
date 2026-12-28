@@ -117,7 +117,7 @@ or a list, or a `let` that is read while it can only be null:
 - a new record of a parameter without a type, put in a list literal for one call and passed as it is to another, where its
   number takes another type there, with lists that start empty as with filled ones: `many([v])`, then `id(v)` for
   `function id<T>(v: { p: T[], n: f32 })`, with `{ p: [], n: 1 }` (no case)
-- a write of the first value to a field `T | null` of a new record, where no list says `T`: `const c = mk()`, `c.v = "a"`
+- a write of the first value to a field `T | null` of a new record, where no other use says `T`: `const c = mk()`, `c.v = "a"`
   for `function mk<T>(): { v: T | null } { return { v: null } }` (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
