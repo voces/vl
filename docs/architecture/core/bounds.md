@@ -48,7 +48,7 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   type, runs the function by its name, and converts the result (`calls.vl:ran`, `stands.vl:callThrough`). A read of a field
   gives the value at that type, but as it is in a place of its own type, as in a new `T`.
 - Where the text doesn't say of which type parameter the value is, it may be of each with a member that goes to
-  one of the value's type, or the other way round (`generics.vl:isShared`): `if c { t } else { q }` may have a wider type than
+  one of the value's type, or the other way round (`says.vl:isShared`): `if c { t } else { q }` may have a wider type than
   `T`, and a test leaves a narrower one. A call by its name stands if, for every one of them, each argument has the bound's type and the
   function gives the bound's result by itself (`calls.vl:isAlike`). Any other use is refused.
 - Where a bound names a method at several types, a call by its name stands if its arguments have the types of one of them and the
