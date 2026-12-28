@@ -56,8 +56,8 @@ its own, and a function value that does what another module than the one that na
 - A function without a bound asks for no method: in one with an unwritten parameter, the type of the value that a call
   gives says which it is.
 - The type of a value never says it: a body may have values of its own of the same type, and two type parameters may
-  be one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose
-  bound asks for the method, the call is refused as not built.
+  be one type. Where the text doesn't say it, and a value of the type may be one of a type argument whose bound asks for
+  the method, also in a wider type or as a test left it (`generics.vl:isShared`), the call is refused as not built.
 - A function value is met by the module that names it, whoever calls it: the name of its type ends in that module
   (`lent.vl:namedIn`), as a function named in two modules may do two things, and a type is all that goes with a value
   everywhere. So it has a number and an object for each, and a written function type, a set, an open type or a bound

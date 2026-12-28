@@ -110,7 +110,7 @@ wait
 if [ -n "$STASH" ] && [ -n "$CACHE" ]; then
   for f in "$CACHE"/*.cwasm; do
     [ -e "$f" ] || continue
-    if printf '%s\n' "$before" | grep -qxF "$f"; then continue; fi
+    if grep -qxF "$f" <<< "$before"; then continue; fi
     mkdir -p "$STASH"
     place "$f" "$STASH"
     echo "stashed $(basename "$f") in $STASH"

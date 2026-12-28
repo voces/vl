@@ -41,6 +41,7 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Remade,
   Types,
   UNKNOWN,
   VOID,
@@ -72,6 +73,8 @@ export type Opens = {
   open: string,
   shared: boolean,
   itself: boolean,
+  // Whether a part got functions made from its own that have no one written type.
+  endless: boolean,
   // The parts of other instances that a use here gave a type, and by name the types that functions gave the parts of the
   // one around them after its end.
   others: OpenType[],
@@ -109,6 +112,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     outside: false,
     isLeft: false,
     put: null,
+    remade: null,
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -116,7 +120,8 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     x.bases[name] = aliasOf(x.ts, NAMED + baseOf(x.ts, x.i) + " " + key, [])
   }
   const to = if reader == "walk" { x.filled[filledName(x, name)] } else { null }
-  if to == null || isPast(x, to) { return name }
+  // Of two parts that met, each may have been filled with the other.
+  if to == null || isPast(x, to) || holds(x, given(x, to), name) { return name }
   o.ty = to
   o.by = "write"
   return given(x, to)
@@ -142,11 +147,21 @@ export function givenAt(x: Opens, key: string): i32 {
   return if isOpen(x, t) { -1 } else { t }
 }
 
+export function newRemade(): Remade {
+  return { was: Map(), made: Map(), times: 0, rounds: 0, writers: Map() }
+}
+
 // The type of the part `key` of a new list or record, which begins with functions of type `t`: those, and each
 // that is written there later.
 export function openFunctions(x: Opens, key: string, t: i32): i32 {
   if !hasKnown(x, t) { return t }
   const had = openAt(x, key, "walk")
+  const own = x.i.opens[key]
+  if own != null && own.remade == null {
+    const got = x.i.remadeOpen[key] ?? newRemade()
+    x.i.remadeOpen[key] = got
+    own.remade = got
+  }
   const o = x.all[had]
   if o == null { return together(x, had, t) }
   o.by = "functions"
@@ -327,6 +342,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         outside: false,
         isLeft: false,
         put: null,
+        remade: null,
       }
     }
   } else if n.form != "new" && n.form != "knot" {
@@ -483,9 +499,16 @@ function withParts(
 
 // Whether an open part is in `t`, or is a type argument of a name in it, which `isOpen` doesn't look at.
 export function namesOpen(x: Opens, t: i32): boolean {
+  return namesOpenIn(x, t, Set())
+}
+
+function namesOpenIn(x: Opens, t: i32, seen: Set<i32>): boolean {
+  if seen.has(t) { return false }
+  seen.add(t)
   const n = typeAt(x.ts, t)
   return isOpen(x, t)
-    || n.form != "knot" && n.kids.some((k) => k >= 0 && namesOpen(x, k))
+    || n.form != "knot"
+    && n.kids.some((k) => k >= 0 && namesOpenIn(x, k, seen))
 }
 
 // `t` at the types that uses gave its open parts so far.
@@ -553,6 +576,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     open: x.open,
     shared: false,
     itself: false,
+    endless: false,
     others: [],
     filled: Map(),
     bases: Map(),
@@ -968,8 +992,10 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     // One of them is inside the other, in what a call of the function that is being walked gives.
     const there = given(x, other.name)
     const here = given(x, o.name)
-    if holds(x, there, o.name) || holds(x, here, other.name) {
-      const isInside = holds(x, there, o.name)
+    const isInside = holds(x, there, o.name) || leadsTo(x, other.name, o.name)
+    if isInside
+      || holds(x, here, other.name)
+      || leadsTo(x, o.name, other.name) {
       rise(
         x,
         if isInside { o.name } else { other.name },
@@ -1041,7 +1067,18 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
     if !functions || all == has || !addsOnlyFunctions(x, has, to) { return }
-    o.ty = all
+    if kindOf(x.ts, has).form == "func"
+      && deliver(x.ts, to, has, false).how != "refused" {
+      return
+    }
+    const got = o.remade ?? newRemade()
+    o.remade = got
+    const ends = x.ts.knownEnds(got, has, all)
+    if ends == UNKNOWN {
+      x.endless = true
+      return
+    }
+    o.ty = ends
     noteRise(x, o)
     return
   }
@@ -1061,7 +1098,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     if o.by != "zero" && o.by != "view" && by != "place" && by != "slot" {
       // After null alone, the first value says what else is there.
       if shapeOf(x.ts, has) == NULL && !takes(has, to) {
-        o.ty = unionOf(x.ts, [kept, NULL])
+        gives(x, o, unionOf(x.ts, [kept, NULL]))
         o.by = by
         noteRise(x, o)
         return
@@ -1080,14 +1117,14 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       if o.by == "write" && by == "number" {
         // It raises the type of the numbers put there before it, as it would first.
         if number(has) && number(to) {
-          o.ty = kept
+          gives(x, o, kept)
           noteRise(x, o)
         }
         return
       }
     }
   }
-  o.ty = kept
+  gives(x, o, kept)
   o.by = by
   noteFed(x, o, to)
   noteRise(x, o)
@@ -1217,6 +1254,7 @@ export function openText(
     open: "",
     shared: false,
     itself: false,
+    endless: false,
     others: [],
     filled: Map(),
     bases: Map(),
@@ -1279,6 +1317,36 @@ function holdsBare(x: Opens, t: i32, name: i32): boolean {
     && isOpen(x, t)
     && !x.all.has(t)
     && typeAt(x.ts, t).kids.some((k) => holdsBare(x, k, name))
+}
+
+// Has `o` hold `t`. Where a part named in `t` got a type with `o` in it before, `t` goes in as what its parts have by now,
+// since a type that leads back to itself has no end.
+function gives(x: Opens, o: OpenType, t: i32) {
+  const to = if leadsTo(x, t, o.name) { given(x, t) } else { t }
+  if leadsTo(x, to, o.name) {
+    x.itself = true
+    return
+  }
+  o.ty = to
+}
+
+// Whether open part `name` is in `t`, or in what uses gave the open parts there.
+function leadsTo(x: Opens, t: i32, name: i32): boolean {
+  const seen: Set<i32> = Set()
+  const todo = [t]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at == name { return true }
+    if at < 0 || seen.has(at) || !isOpen(x, at) { continue }
+    seen.add(at)
+    const o = x.all[at]
+    if o != null {
+      todo.push(o.ty)
+    } else {
+      for k in typeAt(x.ts, at).kids { todo.push(k) }
+    }
+  }
+  return false
 }
 
 function holds(x: Opens, t: i32, name: i32): boolean {
