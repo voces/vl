@@ -1,0 +1,249 @@
+// `comment-cuts-expression` (`compiler/core/cuts.vl`): `x // 2` is `x` and a comment, where another language divides.
+
+import { expect, it } from "std:test"
+import { tokCol, tokLine } from "../../../../compiler/ast"
+import { compileCore } from "../../../../compiler/core/program"
+import { nodeLastTok, nodeStartTok } from "../../../../compiler/fmt_util"
+import { forgetTexts, sourcesOf } from "../../support/core_program"
+
+const CODE = "comment-cuts-expression"
+
+function told(src: string) {
+  forgetTexts()
+  const a = compileCore(
+    sourcesOf([{ key: "m", src, uses: [] }]),
+    null,
+    false,
+    false,
+    false,
+    false,
+    {
+      node: (_at) => {},
+      tok: (_at) => {},
+      all: (_nodes) => {},
+      source: (_at) => src,
+    },
+  )
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  return a.findings.filter((f) => f.code == CODE)
+}
+
+// The value before each comment that is told in the program of `lines`, with its line.
+function cuts(lines: string[]): string {
+  return told(lines.join("\n"))
+    .map((f) => {
+      const a = nodeStartTok(f.node)
+      const b = nodeLastTok(f.node)
+      const line = lines[tokLine(b) - 1]
+      const from = if tokLine(a) == tokLine(b) { tokCol(a) } else { 0 }
+      return "\{tokLine(b)} " + line.slice(from, line.length)
+    })
+    .join("; ")
+}
+
+const VARS = "let a = 7; let b = 3; let xs = [a, b]; function f(n: i32, m: i32) { return n + m }"
+
+it("tells a divisor behind a value that is used", () => {
+  const lines = [
+    VARS,
+    "const mid = (a + b) // 2",
+    "a = a - b//2",
+    "a += b // 2 + 1",
+    "a //= 2",
+    "function half(n: i32) { return n // 2",
+    "}",
+    "const avg = (n: i32, count: i32) => n // count",
+    "const ys = [",
+    "  f(a, 1) // 10,",
+    "]",
+    "const r = { k: xs[0] // (a + b)",
+    "}",
+    "const c = f(a, 1) // xs.length # the mean",
+    "const d = a // r.k // the half",
+    "const e = f(",
+    "  1,",
+    "  a // 1_000",
+    ")",
+    "const g = match a {",
+    "  1 => b // 60 % 60",
+    "  _ => 2",
+    "}",
+    "print(f(",
+    "  1, a // 3;",
+    "))",
+  ]
+  expect(cuts(lines)).toEqual(
+    [
+      "2 (a + b) // 2",
+      "3 a - b//2",
+      "4 b // 2 + 1",
+      "5 a //= 2",
+      "10 f(a, 1) // 10,",
+      "12 xs[0] // (a + b)",
+      "14 f(a, 1) // xs.length # the mean",
+      "15 a // r.k // the half",
+      "18 a // 1_000",
+      "21 b // 60 % 60",
+      "25 a // 3;",
+      "6 n // 2",
+      "8 n // count",
+    ].join(
+      "; ",
+    ),
+  )
+})
+
+it("tells it by the types of the callers there are", () => {
+  expect(
+    cuts(
+      [
+        "function mid(lo, hi) { return (lo + hi) // 2",
+        "}",
+        "function own(s, n) { return s // n",
+        "}",
+        "print(mid(1, 2) + mid(3, 4))",
+        "const TILE = 16",
+        "function tile(x: i32) { return x // TILE",
+        "}",
+        "print(tile(20))",
+        "print(own(\"a\", 2))",
+      ],
+    ),
+  ).toEqual(
+    "7 x // TILE; 1 (lo + hi) // 2",
+  )
+})
+
+it(
+  "knows a constant whose type is written, and what a name means in a function",
+  () => {
+    expect(
+      cuts(
+        [
+          "const W: i32 = 80",
+          "const H: i32 = 60",
+          "const S = W",
+          "const F: f64 = 16",
+          "let n = 7",
+          "print(W * H // 4800",
+          ")",
+          "const a = n * W // 80",
+          "const b = n + S // 80",
+          "const c = n // W",
+          "function f(x: i32, y: f64) {",
+          "  const Z: i32 = 4",
+          "  const d = W * H // 4800",
+          "  const e = x * W // 80",
+          "  const g = y * F // 16",
+          "  const h = x // W",
+          "  const i = x * Z // 4",
+          "  const j = x // Z",
+          "  const k = (m: i32) => m * Z // 4",
+          "  print(g)",
+          "  return d + e + h + i + j + k(2)",
+          "}",
+          "function o(W: string, x: i32) {",
+          "  const g = (y: i32) => y // W",
+          "  return g(x)",
+          "}",
+          "print(f(1, 2.0) + o(\"a\", 2) + a + b + c)",
+          "function p(x: i32) {",
+          "  function W(): i32 { return 3 }",
+          "  const g = (y: i32) => y // W",
+          "  return g(x) + W()",
+          "}",
+          "function q(x: i32) {",
+          "  if x > 1 {",
+          "    const W = \"s\"",
+          "    print(W)",
+          "  }",
+          "  return x // W",
+          "}",
+          "print(p(1) + q(2))",
+          "type Lit = 4 | 8",
+          "const L: Lit = 4",
+          "function r(x: i32, z: Lit) {",
+          "  const a = x * L // 4",
+          "  const b = x // z",
+          "  return a + b",
+          "}",
+          "print(r(3, 8))",
+        ],
+      ),
+    ).toEqual(
+      "10 n // W; 16 x // W; 18 x // Z; 38 x // W; 45 x // z",
+    )
+  },
+)
+
+it("tells nothing of a comment", () => {
+  expect(
+    cuts(
+      [
+        VARS,
+        "print(a) // 2",
+        "a++ // 8",
+        "a += 17 // 24",
+        "const W = 80",
+        "const H = 60",
+        "const cells = W * H // 4800",
+        "const bits = 1 << 16 // 65536",
+        "const op = 0x0b // 11",
+        "const sum = f(2, 3) // 5",
+        "const g = a + b // = 10",
+        "const h = a + b // 1",
+        "const i = a + b // 10 by now",
+        "const j = a + b // 2.5",
+        "const k = a + b // 1 + 2 + 3",
+        "const l = a + b // 2 + 3 + 4",
+        "const m = a + b // a + b",
+        "const n = a + b // (a + b) / 2",
+        "const o = a + b // f(a, b)",
+        "const p = a + b // other",
+        "const q = a + b // -2",
+        "const r = a + b // f",
+        "const s = \"x\" // 2",
+        "const t = [a, b] // 2",
+        "/// 2",
+        "const u = a + b /// 2",
+        "const v = a + b // 10-20",
+        "const w = a + b //",
+        "const x = \"a // 2\"",
+        "const y = a & 0xff // 255",
+        "const z = W >> 1 // 40",
+        "const aa = W * 2.5 // 200",
+        "const ab = xs // 2",
+        "const ac = a == 3 // 2",
+        "const ad = a + b // b",
+        "const ae = a // s",
+        "const ag = a + 24 * 60 * 60 // 86400",
+        "const ah = a * W // 80",
+        "const ai = f(n: 2, m: 3) // 5",
+        "const aj = [1, 2, 3].length // 3",
+        "const ak = [",
+        "  a, // 0",
+        "  a, // 1",
+        "  a // 2",
+        "]",
+        "function al(n: i32): i32 {",
+        "  const k = n + 1 // xs",
+        "  return k + 1 // a",
+        "}",
+        "const af = f(",
+        "  a, // left",
+        "  1 + a // b",
+        ")",
+      ],
+    ),
+  ).toEqual(
+    "",
+  )
+})
+
+it("says what to write", () => {
+  const src = "let a = 7\nlet b = 3\nconst c = a // b\na //= 2"
+  expect(told(src).map((f) => f.text).join("\n")).toEqual(
+    "`// b` is a comment here and divides nothing: write `/ b` to divide, or put the comment in words\n"
+      + "`//= 2` is a comment here and divides nothing: write `/= 2` to divide, or put the comment in words",
+  )
+})
