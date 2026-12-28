@@ -157,7 +157,7 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
 what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`).
-One that gives nothing binds a type parameter to `void` where every function met there gives nothing (`generics.vl:typeOf`).
+One that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`).
 One that several functions meet at stands for each of them. A variable typed by one that stands for a function
 ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that one
 (`generics.vl:isAnother`).
