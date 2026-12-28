@@ -17,6 +17,6 @@ if [ "$FIX" != "$SEED" ]; then keep="$keep
 $("$VL" seed --cache-files --compiler "$FIX")"; fi
 for f in "$dir"/*.cwasm; do
   [ -e "$f" ] || continue
-  if ! printf '%s\n' "$keep" | grep -qxF "$f"; then rm -f "$f" && echo "trimmed $(basename "$f")"; fi
+  if ! grep -qxF "$f" <<< "$keep"; then rm -f "$f" && echo "trimmed $(basename "$f")"; fi
 done
 echo "seed cache $dir: $(printf '%s\n' "$keep" | grep -c . || true) entr(ies) of $SEED kept"
