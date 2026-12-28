@@ -32,10 +32,12 @@ reads it.
   number, put a value in a box or take `null` as any reference that may be null. `standsInPart` allows what
   `boxes.vl:crossed` has code for: a list or a map in the field goes where it would as an element of a `readonly` list.
 - In a box, a number takes the box's one number type. With two that it could be, nothing says which, and it is refused.
-  So is a number that the record stores beside other types (`i32 | null` read as `f64 | null`), if it would be converted.
+  A `readonly` field may hold a narrower number than it says, so it doesn't go to one with two number types either
+  (`fits.vl:losesNumber`). Refused too is a number that the record stores beside other types (`i32 | null` read as `f64 | null`), if it would be converted.
 - **Tests.** A value is a record that a place would take it as, so a test asks the same relation. The layout of a record
   can rule out what its place leaves open (`joins.vl:splitFresh`). A test between two records that read one field as
-  numbers of two types has no answer in the type of the value, as a stored `i32` is of both. `tests.vl:untold` refuses it.
+  numbers of two types, also in a list or a map there, has no answer in the type of the value, as a stored `i32` is of
+  both. `tests.vl:untold` refuses it. A `readonly` field never proves that a writable one stores its type: the layout does.
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. Two records that
   differ in `readonly` alone are read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
@@ -57,8 +59,9 @@ reads it.
   the field (`if x is { n: i32 } { x.n = 4 }`).
 - A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`.
 - `==` of two values of a union of such records is not built.
-- Not built: a test between records that read a field as numbers of two types, unless another field tells them apart, and
-  so a read of that field in a union of the two.
+- Not built: a test between records that read a field as numbers of two types, unless their other fields tell them
+  apart, and so a read of that field in a union of the two. Where only the names of those fields differ, a value with
+  the fields of both passes both tests, and is read as the first.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
 - `as?` and `as!` to a type that would write a `readonly` field say that the cast does nothing, though the place then
   refuses the value.
