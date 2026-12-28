@@ -404,9 +404,7 @@ function reachedBy(w: Walk, f: Local): Binding[] {
         && saysAsValue(g.decl, b.name) {
         out.push(own)
       }
-      if out.some((o) => o === b || o.cell != "" && o.cell == b.cell) {
-        continue
-      }
+      if out.some((o) => isSame(o, b)) { continue }
       out.push(b)
       if b.func != null && b.func !== f { todo.push(b.func) }
     }
@@ -414,9 +412,14 @@ function reachedBy(w: Walk, f: Local): Binding[] {
   return out
 }
 
+// Whether `a` and `b` are one variable: each question about a constant of the module makes its own binding.
+function isSame(a: Binding, b: Binding): boolean {
+  return a === b || a.cell != "" && a.cell == b.cell
+}
+
 // Whether `node`, a lambda or a name, is a function that reaches variable `b`.
 export function uses(w: Walk, node: i32, b: Binding): boolean {
-  return reachedFrom(w, node).some((x) => x === b)
+  return reachedFrom(w, node).some((x) => isSame(x, b))
 }
 
 // The variables and functions that `node`, a lambda or a name, reaches as a function.
@@ -509,7 +512,8 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     means: "function",
     home: w.m,
     // One that takes a constant of the module is told from the same function where nothing is known of it.
-    name: f.key + around.filter((x) => x.cell != "").map((x) => "?" + x.name).join(""),
+    name: f.key
+      + around.filter((x) => constantOf(x) != "").map((x) => "?" + x.name).join(""),
     node: f.decl,
     sig: f.sig,
     known: null,
@@ -517,7 +521,7 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
     around,
     // What a function here reaches is a part of what this one does.
     reach: around.map(
-      (x) => if x.func == null { [] } else { reachedBy(w, x.func).map((y) => around.findIndex((z) => z === y)) },
+      (x) => if x.func == null { [] } else { reachedBy(w, x.func).map((y) => around.findIndex((z) => isSame(z, y))) },
     ),
     within: if asked.length == 0 { f.within } else { { args: f.within.args.concat(asked), types: f.within.types, of: f.within.of } },
     shown: [],
@@ -571,7 +575,7 @@ export function isLasting(w: Walk, root: i32, b: Binding, s: Shown): boolean {
 }
 
 // Whether a test left less of variable `b` than a nominal type of several that it is of.
-export function isLeftOf(w: Walk, b: Binding): boolean {
+function isLeftOf(w: Walk, b: Binding): boolean {
   if b.common >= 0 || openedType(w.ts, b.ty) == b.ty { return false }
   const ty = knownAt(w, b, "")
   const name = if ty < 0 { -1 } else { namedFrom(w.ts, b.ty, ty) }
@@ -589,7 +593,7 @@ export function keepsWhole(w: Walk, a: Answer, b: Binding): boolean {
     return f != null
       && own != null
       && a.around.some((o) => o === own)
-      && reachedBy(w, f).some((x) => x === b)
+      && reachedBy(w, f).some((x) => isSame(x, b))
   })
 }
 
@@ -609,6 +613,11 @@ function asCaptured(w: Walk, a: Answer, b: Binding, node: i32): Value {
   if isGone(seen.ty) { return v }
   ofLiteral(w, seen, node)
   return seen
+}
+
+// The key of the module's constant that `b` is, or that a call passed on as `b`, or "".
+export function constantOf(b: Binding): string {
+  return if b.cell != "" { b.cell } else { b.constant }
 }
 
 // The variables among `around`, which a call passes on.
@@ -663,6 +672,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
         c.written = true
         // A use here says what a new list or record around the function is made as.
         c.brought = k
+        c.constant = constantOf(b)
         if b.fixed { c.words = b.words }
       }
       k += 1

@@ -81,8 +81,8 @@ is handed on reads that variable at its declared type.
 A function called by its name has a variable around it at its declared type, with what a test showed of the whole value as a fact that
 ends as a parameter's does (`functions.vl:bringAround`, `cameKnown`).
 A function inside another that is called by its name begins with what stands at the call
-([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it
-reads around it, and of each variable of its module that it names. They are part of the instance's key
+([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it,
+or a function that it reaches, reads around it, and of each variable of the module that one of them names. They are part of the instance's key
 (`record.vl:Shown`), and the instance's walk takes them as its first facts (`knowHanded`), which end there by the
 same counts as any other. So two calls that know different things are two instances, and a body that writes the part
 ends the fact for itself. `map` and `filter` call the function that they are given the same way
@@ -93,7 +93,9 @@ A function that is stored or handed on may run at any time: it is handed only wh
 nothing assigns again, where the test looked at no field or element (`functions.vl:isLasting`). The one object of a name that is read more than once
 holds what stands where the function is declared, and so does the walk of a function that nothing calls. `handedFacts` has
 the three cases (`Runs`), so where `keepsWhole` hands a variable at its own type, the fact comes from the same place.
-A fact names its variable by the place in `Answer.around` (`Shown.place`): two variables may share a name. A mistake at a read there is the program's, and its words say that the test is outside the function
+A fact names its variable by the place in `Answer.around` (`Shown.place`): two variables may share a name. One of the module has no
+place and goes by the name that the module has for it (`tops.vl:moduleNamed`), whatever a nearer variable hides. A constant of the module that a test looked at is
+passed on like a variable around the function, and is told by its key wherever it is compared (`constantOf`). A mistake at a read there is the program's, and its words say that the test is outside the function
 (`advice.vl:nullNote`, `lapsedNote`).
 
 ## Interface
@@ -153,5 +155,3 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
   mistake is in another function that it calls or is one that the core names ("not built yet").
 - A function inside another that reads a variable outside which is assigned before the test only, or whose name another variable
   that is assigned has, does not know what the test showed. Neither does one whose name is read as a value above its declaration.
-- A function inside another that calls or reads a function beside it stops the compiler, where that one uses a constant of
-  the module that a test around both looked at.
