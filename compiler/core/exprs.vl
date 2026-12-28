@@ -35,6 +35,7 @@ import {
   areOtherTexts,
   asPlain,
   equalSeveral,
+  haveCommon,
   pair,
   placeAt,
   unfolded,
@@ -245,8 +246,10 @@ import {
   isEmptyList,
   isFunction,
   isGone,
+  isLiteralAt,
   isNum,
   isTemp,
+  isUnnamed,
   isWritten,
   keeperOf,
   keepsFunctions,
@@ -375,7 +378,7 @@ import {
 } from "./build_records"
 import { callOf } from "./calls"
 import { callOwn, leftFor, operatorOf } from "./operators"
-import { areApart, asString, atBase, based } from "./newtypes"
+import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
   character,
@@ -1852,10 +1855,10 @@ function equal(
   if holdsAnyValue(w.ts, left.ty) || holdsAnyValue(w.ts, right.ty) {
     return unbuilt(w, node, ANY_TEST)
   }
-  // Two nominal types don't mix, also where a test showed one to be null.
-  if (left.ty == NULL && left.named >= 0 || right.ty == NULL && right.named >= 0)
-    && areApart(w, left, right) {
-    return equalAtBase(w, op, left, right, node, n)
+  const apart = namesApart(w, left, right, n)
+  if apart != null {
+    fault(w, node, { q: "disjoint", left: apart[0], right: apart[1], op })
+    return noValue()
   }
   if right.ty == NULL && hasInnerNull(w.ts, left.ty) {
     return nullTest(w, op, withInner(w, left, node), node)
@@ -1894,6 +1897,24 @@ function equal(
   if e == null { return equalAtBase(w, op, l, r, node, n) }
   if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
+}
+
+// The types of `l` and `r` where one is of a nominal type of several, whose values are equal to none of the other's
+// (T10.2), or null. A value is of its type's name also past a test that has ended; what a test leaves is its part too.
+function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
+  if isUnnamed(l)
+    || isUnnamed(r)
+    || isLiteralAt(l, n.binLeft)
+    || isLiteralAt(r, n.binRight) {
+    return null
+  }
+  const isWide = (t: i32) => openedType(w.ts, t) != t
+  const whole = (v: Value) => if v.named >= 0 && same(w.ts, openedType(w.ts, v.named), v.ty) { v.named } else { v.ty }
+  const a = whole(l)
+  const b = whole(r)
+  const x = if l.named >= 0 && (isWide(b) || r.named >= 0) { l.named } else { a }
+  const y = if r.named >= 0 && (isWide(a) || l.named >= 0) { r.named } else { b }
+  return if !isWide(x) && !isWide(y) || haveCommon(w.ts, x, y) { null } else { [x, y] }
 }
 
 // `a == b`, two members of unions that hold numbers of two types: lists of them are equal where both are empty.

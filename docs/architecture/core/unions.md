@@ -200,6 +200,9 @@ in unions count as sharing a value whatever their fields are.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type
   is made of.
+- An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
+  nominal types are made of (`tests.vl:equalSeveral`), and which types mix is asked by the nominal type that each value
+  still is of (`exprs.vl:namesApart`), so two of them are refused past a test as well.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
 
