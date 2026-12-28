@@ -435,53 +435,69 @@ export function metByNames(
   const by = a.by
   const holes = if s == null { null } else { s.holes }
   if s == null || holes == null || by == null { return "same" }
-  const names: string[] = []
-  for _t, k in holes.types {
-    const at = fnTpBoundOf(a.node, k)
-    if at >= 0 { names.push(...methodsAsked(a.home, annTsOf(at))) }
-  }
   const said: Said = { same: false, none: false, other: false }
-  for p, i in s.params {
-    if i < params.length && (p < 0 || hasPart(w.ts, p, holes.types)) {
-      for name in names {
-        hearParts(w, a.home, by.m, params[i], name, said, [])
+  for hole, k in holes.types {
+    const at = fnTpBoundOf(a.node, k)
+    for name in if at < 0 { [] } else { methodsAsked(a.home, annTsOf(at)) } {
+      for p, i in s.params {
+        if i >= params.length || p >= 0 && !hasPart(w.ts, p, [hole]) {
+          continue
+        }
+        const whole = p < 0 || membersOf(w.ts, p).includes(hole)
+        hearParts(w, a.home, by.m, params[i], name, whole, said, [])
       }
     }
   }
-  return if said.none && !said.same && !said.other { "none" } else if said.same && !said.none && !said.other { "same" } else { "other" }
+  if said.same != said.none && !said.other {
+    return if said.same { "same" } else { "none" }
+  }
+  return "other"
 }
 
 type Said = { same: boolean, none: boolean, other: boolean }
 
 // Adds to `said` what the parts of `t` say of method `name`, of which module `home` has a public one and module `m` names
-// the value. `around` are the types that it is in.
+// the value. `around` are the types that it is in. The type parameter stands for one that the method takes where it is
+// the `whole` parameter or a member of it, and for one inside `t` where not.
 function hearParts(
   w: Walk,
   home: Module,
   m: Module,
   t: i32,
   name: string,
+  whole: boolean,
   said: Said,
   around: i32[],
 ) {
   const shape = shapeOf(w.ts, t)
   if around.includes(shape) { return }
-  if fieldOf(w.ts, t, name) >= 0 || foundIn(w, m, shape, name) != null {
-    said.same = true
-    return
-  }
-  const f = onlyOf(w, publicsOf(w, home.key, name), shape)
-  if f != null {
-    const g = foundIn(w, m, t, name)
-    if g == null { said.none = true }
-    else if f.home.key == g.home.key && f.name == g.name { said.same = true }
-    else { said.other = true }
-    return
-  }
+  const f = if whole || around.length > 0 { partMet(w, home, m, t, name) } else { "" }
+  if f == "same" { said.same = true }
+  if f == "none" { said.none = true }
+  if f == "other" { said.other = true }
+  if whole && f != "" { return }
   const all = membersOf(w.ts, t)
   around.push(shape)
   for k in if all.length > 1 { all } else { kindOf(w.ts, t).kids } {
-    if k >= 0 { hearParts(w, home, m, k, name, said, around) }
+    if k >= 0 { hearParts(w, home, m, k, name, whole, said, around) }
   }
   around.pop()
+}
+
+// The same of `t` alone, or "" where no such method takes it.
+function partMet(
+  w: Walk,
+  home: Module,
+  m: Module,
+  t: i32,
+  name: string,
+): string {
+  const shape = shapeOf(w.ts, t)
+  if fieldOf(w.ts, t, name) >= 0 || foundIn(w, m, shape, name) != null {
+    return "same"
+  }
+  const f = onlyOf(w, publicsOf(w, home.key, name), shape)
+  if f == null { return "" }
+  const g = foundIn(w, m, t, name)
+  return if g == null { "none" } else if f.home.key == g.home.key && f.name == g.name { "same" } else { "other" }
 }

@@ -47,7 +47,7 @@ its own, and a function value that does what another module than the one that na
   goes with a value everywhere. So it has a number and an object for each,
   and a written function type, a set, an open type or a bound that it goes through changes nothing. `tops.vl:functionOf`
   reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
-  own module. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
+  own module, whose method then serves at any type. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
   where T9.2 looks: `export const k = f` works from a module without the method.
 - Function types of one shape are one type, so the instance for a call through one knows no names of types
   (`stands.vl:standingAt`). Where the naming module has no method for the shape, it takes the public one of the module
@@ -69,7 +69,7 @@ its own, and a function value that does what another module than the one that na
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than
   the module of the function: the type has to be imported with its method. Where both bring one, or only some of
-  the parts that the method takes agree, the function is not built there.
+  the parts that the method takes agree, one of another type parameter among them, the function is not built there.
 - A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
   function's own module has one for the shape, though a place of that type refuses the function.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
