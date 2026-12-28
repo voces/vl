@@ -39,7 +39,7 @@ reads it.
   can rule out what its place leaves open (`joins.vl:splitFresh`). A test between two records that read one field as
   numbers of two types, also in a list or a map there, has no answer in the type of the value, as a stored `i32` is of
   both. `tests.vl:untold` refuses it. A `readonly` field never proves that a writable one stores its type: the layout does.
-  So a test for a writable field that fails says nothing of any field (`nulls.vl:onlyField`).
+  So a failed test that asks to write a `readonly` field says nothing of any field (`nulls.vl:onlyField`).
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. Two records that
   differ in `readonly` alone are read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
