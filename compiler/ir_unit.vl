@@ -82,6 +82,7 @@ import {
   StrOp,
   irFnNew,
   irOpndRep,
+  irPushBodies,
   irRhsOpnds,
 } from "./ir"
 import { heapUnder, irVerify } from "./ir_verify"
@@ -802,6 +803,23 @@ export function unitWalk(
   return irWriteOut(w, out, run, v, vals, WALK_MAX_NODES)
 }
 
+// By node of `f`, the innermost loop around it, -1 for none.
+function loopsOf(f: IrFn): i32[] {
+  const out = f.irNodes.map((_) => -1)
+  const bodies = [f.irBody]
+  const around = [-1]
+  while bodies.length > 0 {
+    const loop = around.pop() ?? -1
+    for id in bodies.pop() ?? [] {
+      out[id] = loop
+      irPushBodies(f, id, bodies, [])
+      const inner = if f.irNodes[id] is SLoop { id } else { loop }
+      while around.length < bodies.length { around.push(inner) }
+    }
+  }
+  return out
+}
+
 // Writes `f`'s loops, copies the offered functions it calls and runs the passes, once; answers why it
 // is broken, or "".
 export function unitReady(f: IrFn): string {
@@ -820,10 +838,18 @@ export function unitReady(f: IrFn): string {
     if why != "" { return "node " + i32ToStr(i) + " " + why }
   }
   const d = irDuOf(f)
+  const loops = loopsOf(f)
   for v, i in f.irVars {
-    if v.vKind == "temp" && irDuUses(d, i).length == 0 {
-      for at in irDuDefs(d, i) {
+    if v.vKind != "temp" { continue }
+    const uses = irDuUses(d, i)
+    for at in irDuDefs(d, i) {
+      if uses.length == 0 {
         return "node " + i32ToStr(at) + " is a value nothing reads or drops"
+      }
+      if uses.some((u) => loops[u] != loops[at]) {
+        return "node "
+          + i32ToStr(at)
+          + " is a value read in another loop than the one that makes it"
       }
     }
   }

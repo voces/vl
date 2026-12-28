@@ -51,6 +51,10 @@ native `vl` CLI, and an in-browser playground.
      `vl check --only <name>`, `vl run` ignoring unused extern globals, optional JS-engine
      executors,
      `vl test` timings/timeouts/diffs/reporters, and tagged GitHub releases + Homebrew install.
+   - **`vl codemod`:** a command for syntax-aware edits over many files, by a pattern or by a VL module
+     (design: `docs/internals/syntax-tree-api-design.md` in
+     [#3218](https://github.com/voces/vl/pull/3218)). Migrations between versions run on it
+     ([`dev-reference.md`](docs/internals/dev-reference.md#migrations-between-versions)).
    - **LSP & formatter:** lossless parser recovery stage 2, bound-granted completion/hover,
      workspace-wide UFCS completion, AST type-syntax fidelity, and syntax-tree lints/quick-fixes.
    - **Playground:** sandboxed Web Worker execution with time/step limits before public deploy.

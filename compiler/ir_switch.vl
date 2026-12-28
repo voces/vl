@@ -1,0 +1,181 @@
+// A chain of comparisons of one integer with constants, `if x == 1 {} else if x == 2 {} else {}`, as one
+// jump over a table (`SIntSwitch`), in a function that has no syntax tree.
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OVar,
+  Opnd,
+  RPrimOp,
+  SAssign,
+  SIf,
+  SIntSwitch,
+  SLet,
+  irPushBodies,
+} from "./ir"
+import { repPrim } from "./rep_table"
+
+// The fewest values that a table is made for. Below it the comparisons run faster: most take a branch that
+// the machine guesses, and an optimizer turns small arms into code without one.
+const MIN_VALUES = 16
+
+// What a chain compares, the arm each value goes to, and the links' bodies in order.
+type Chain = {
+  on: Opnd | null,
+  to: Map<i32, i32>,
+  arms: i32[][],
+  rest: i32[],
+}
+
+// Turns the chains of `f` into tables where their values lie close together.
+export function irSwitches(f: IrFn) {
+  const todo: i32[][] = [f.irBody]
+  while todo.length > 0 {
+    const b = todo.pop() ?? []
+    switchesIn(f, b)
+    for id in b { irPushBodies(f, id, todo, []) }
+  }
+}
+
+// Turns the chains that begin in body `b`, whose tests stand right before them.
+function switchesIn(f: IrFn, b: i32[]) {
+  const out: i32[] = []
+  let isMade = false
+  for id in b {
+    const n = f.irNodes[id]
+    if n is SIf {
+      const tests = testsAt(f, out, n.siCond)
+      const c = if tests == null { null } else { chainOf(f, n, tests) }
+      const s = if c == null { null } else { tableOf(f, c, n.siOut) }
+      if tests != null && s != null {
+        for _t in tests { out.pop() }
+        f.irNodes[id] = s
+        isMade = true
+      }
+    }
+    out.push(id)
+  }
+  if !isMade { return }
+  while b.length > 0 { b.pop() }
+  for id in out { b.push(id) }
+}
+
+// The statements at the end of `b` that work out `cond`, a comparison with a constant or several joined by
+// `or`, or null where it is something else. Nothing but `cond` reads what they give.
+function testsAt(f: IrFn, b: i32[], cond: Opnd): i32[] | null {
+  const want = [cond]
+  const out: i32[] = []
+  let k = b.length - 1
+  while want.length > 0 {
+    const o = want.pop()
+    const n = if k >= 0 { f.irNodes[b[k]] } else { null }
+    if !(o is OVar) || !(n is SLet) || n.lDst != o.ov { return null }
+    const r = n.lRhs
+    if !(r is RPrimOp) || r.poArgs.length != 2 { return null }
+    const isOr = r.poOp == "or"
+    if !isOr && r.poOp != "eq" { return null }
+    if isOr { want.push(...r.poArgs) }
+    out.push(b[k])
+    k = k - 1
+  }
+  return out
+}
+
+// Adds to `c` that the values which `tests` name go to its next arm, unless an arm before it has them; false
+// where a test compares anything but the chain's one integer with a constant of 32 bits.
+function takesValues(f: IrFn, c: Chain, tests: i32[]): boolean {
+  const named: i32[] = []
+  let on = c.on
+  for id in tests {
+    const n = f.irNodes[id]
+    const r = if n is SLet { n.lRhs } else { null }
+    if !(r is RPrimOp) { return false }
+    if r.poOp == "or" { continue }
+    const isLeft = r.poArgs[0] is OImm
+    const x = r.poArgs[if isLeft { 1 } else { 0 }]
+    const k = r.poArgs[if isLeft { 0 } else { 1 }]
+    if !(x is OVar) || !(k is OImm) || x.ov < 0 { return false }
+    if on == null {
+      const p = repPrim(f.irVars[x.ov].vRep)
+      if f.irVars[x.ov].vKind == "temp" || p != "i32" && p != "i64" {
+        return false
+      }
+      on = x
+    }
+    if !(on is OVar) || on.ov != x.ov { return false }
+    if k.oiBits != k.oiBits as% i32 as i64 { return false }
+    named.push(k.oiBits as% i32)
+  }
+  c.on = on
+  for v in named {
+    if !c.to.has(v) { c.to[v] = c.arms.length }
+  }
+  return true
+}
+
+// The chain that `head` begins, whose own test is `tests`.
+function chainOf(f: IrFn, head: SIf, tests: i32[]): Chain | null {
+  const c: Chain = { on: null, to: Map(), arms: [], rest: head.siElse }
+  if !takesValues(f, c, tests) { return null }
+  c.arms.push(head.siThen)
+  let out = head.siOut
+  while true {
+    // The next link: its test, the `if`, and where the chain gives a value the store of the link's own.
+    const b = c.rest
+    const at = b.length - (if out < 0 { 1 } else { 2 })
+    const n = if at < 0 { null } else { f.irNodes[b[at]] }
+    if !(n is SIf) || (n.siOut < 0) != (out < 0) { return c }
+    if out >= 0 && !isStoreOf(f.irNodes[b[at + 1]], out, n.siOut) { return c }
+    const next = testsAt(f, b.slice(0, at), n.siCond)
+    if next == null || next.length != at || !takesValues(f, c, next) {
+      return c
+    }
+    c.arms.push(n.siThen)
+    c.rest = n.siElse
+    out = n.siOut
+  }
+}
+
+function isStoreOf(n: IrNode, to: i32, from: i32): boolean {
+  const src = if n is SAssign && n.asDst == to { n.asSrc } else { null }
+  return src is OVar && src.ov == from
+}
+
+// The table for `c`, which gives its value in `out` (-1 for none), or null where comparing is better.
+function tableOf(f: IrFn, c: Chain, out: i32): SIntSwitch | null {
+  const on = c.on
+  if !(on is OVar) || c.to.length < MIN_VALUES { return null }
+  let lo = 2147483647
+  let hi = -2147483647 - 1
+  for v, _arm in c.to {
+    lo = lo.min(v)
+    hi = hi.max(v)
+  }
+  const span = hi as i64 - lo as i64
+  if span >= (2 * c.to.length + 8) as i64 { return null }
+  const table: i32[] = []
+  for d in 0 until (span as% i32) + 1 {
+    table.push(c.to[lo + d] ?? c.arms.length)
+  }
+  if out >= 0 {
+    for a in c.arms { givesIn(f, a, out) }
+    givesIn(f, c.rest, out)
+  }
+  return {
+    isTail: out < 0,
+    isOut: out,
+    isOn: on,
+    isWide: repPrim(f.irVars[on.ov].vRep) == "i64",
+    isLo: lo,
+    isTable: table,
+    isArms: c.arms,
+    isElse: c.rest,
+  }
+}
+
+// Has `arm`, the body of one link, leave its value in `out`: it ends in the store of it, or leaves the chain.
+function givesIn(f: IrFn, arm: i32[], out: i32) {
+  const id = if arm.length == 0 { -1 } else { arm[arm.length - 1] }
+  const n = if id < 0 { null } else { f.irNodes[id] }
+  if n is SAssign { f.irNodes[id] = { asDst: out, asSrc: n.asSrc } }
+}
