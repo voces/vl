@@ -118,7 +118,15 @@ import {
   unbuilt,
 } from "./values"
 import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
-import { Met, addMet, hasParam, metBySaid, typeOf } from "./bind"
+import {
+  Met,
+  addMet,
+  asTheyAreWritten,
+  atWrittenType,
+  hasParam,
+  metBySaid,
+  typeOf,
+} from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -314,7 +322,11 @@ export function boundBy(
     return null
   }
   // What the uses of the result said in an earlier round.
-  let said = met.mapIndexed(bound)
+  let said = met
+    .mapIndexed(bound)
+    .mapIndexed(
+      (t, k) => if hasBound { t } else { atWrittenType(w, met[k], t, -1) },
+    )
   let out = said.mapIndexed((t, k) => {
     return if t < 0 { givenAt(w.opens, placeOfHole(k)) } else { t }
   })
@@ -326,7 +338,18 @@ export function boundBy(
     }
   }
   let turns = 0
-  while funcs.length > 0 && turns < MOST_TURNS {
+  let isWritten = hasBound
+  while funcs.length > 0 {
+    if turns == MOST_TURNS {
+      if isWritten { break }
+      // The turns don't settle where a function holds those of the turn before, as in `(f, g) => (n: i32) => g(f(n))`. It
+      // goes by the type that it is written with, and holds that from there on.
+      isWritten = true
+      turns = 0
+      const before = out
+      out = out.map((t) => asTheyAreWritten(w, t, node))
+      if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
+    }
     turns += 1
     const at = signatureAt(
       w,
@@ -362,7 +385,11 @@ export function boundBy(
       }
     }
     const before = out
-    said = now.mapIndexed(bound)
+    said = now
+      .mapIndexed(bound)
+      .mapIndexed(
+        (t, k) => if hasBound { t } else { atWrittenType(w, now[k], t, before[k]) },
+      )
     out = said.mapIndexed((t, k) => if t >= 0 { t } else { before[k] })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
