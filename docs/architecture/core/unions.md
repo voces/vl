@@ -186,15 +186,15 @@ member with no type parameter takes the values that it can, and what is left bin
 (`bind.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
-never equal, and lists of them only where both are empty. A number written out is of the one member that it would be
-put in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a
-record written out is made at the member that it would be at as the value of a place of the other side's type: of
-several records that have the same types for its fields, the one with just those. Where the types leave
-several (`beside.vl:onlyOne`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an
-`i64` is refused as two such numbers are. A `new` type's value is compared as
-what the type is made of: `M | null` with `i32 | null`, or with a constant that has a name (`tests.vl:asBase`). Two
-declared types that share no value but for that are refused, as `M` with `i32` or with another `new` type. Two records
-in unions count as sharing a value whatever their fields are.
+never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
+in as, so `==` and `is` agree where no member is a `new` type ([T3.4](../../spec/types.md#t3-4)). A list or a record
+written out is made at the member that it would be at as the value of a place of the other side's type: of several
+records that have the same types for its fields, the one with just those. Where the types leave several
+(`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
+refused as two such numbers are. A `new` type's value is compared as what the type is made of: `M | null` with `i32 |
+null`, or with a constant that has a name (`tests.vl:asBase`). Two declared types that share no value but for that are
+refused, as `M` with `i32` or with another `new` type. Two records in unions count as sharing a value whatever their
+fields are, but for two that only a `new` type in a part keeps apart: those are refused unless both sides may be null.
 
 ## Prevents by construction
 
@@ -251,6 +251,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
+  a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
+  null.
 - The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
   null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g()
   ?? { a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a:
