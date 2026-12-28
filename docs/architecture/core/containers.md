@@ -290,8 +290,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
-- An empty list in a new value that no use can fill once the value is made again: the type it is made at (`raised`) names
-  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps them. Generic names are a gap.
+- An empty list that no use can fill once the new value around it is made again, but for two gaps below: that type names
+  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
 - A compare or a hash whose stack grows with the value.
 
@@ -333,9 +333,9 @@ compared, and used as keys, where the answer is known from how they were made.
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
 - `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
-- An open part is not seen inside a generic type's name: `function g(v) { f(v) }` leaves `p` of `g({ p: [], n: 1 })` open
-  for `f<T>(v: { p: T[], n: f32 })`, and not for an `f<T>(v: B<T>)` with `B<T>` declared as that record.
-- The first place decides all fields of a new value: after `const w: { n: f32 } = v`, a `next: null` in `v` is null alone.
+- An open part is lost inside a generic type's name (`B<T>`, `L<T> | null`, a generic `new`), and in an element of a list
+  that a place makes again (`w: { n: f32 } = v[0]`). A call's new result with one is not made again at another number.
+- The first place decides all fields of a new value: `next: null` is null alone after it, a `readonly` field stays so.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
