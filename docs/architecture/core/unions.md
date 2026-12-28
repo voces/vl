@@ -167,10 +167,12 @@ judged by what they hold in the end), and the union is refused where such a `new
   operator between them reads the whole too, as in `v.p!.n`. What a loop or a method takes out with no expression of its
   own is asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
-What a list, map or record that the function may write holds is of one type, so every other argument goes to that type or is
-refused, however it is written (`bind.vl:Met.fixed`): `ks.includes(1)` for a `(1 | 2)[]` asks for a `1 | 2`, as does
-`ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. A record or list written out there is made at that
-type by the literals in it, a choice being each of its own (`lists.vl:partExact`).
+What a list, map or record that the function may write holds is of one type. Where the arguments have another type in
+common, every one goes to that type or is refused, however it is written (`bind.vl:typeOf`): `ks.includes(1)` for a
+`(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. An argument
+that may go at another type all the same (`Met.loose`), as a list for a `T | T[]` or an unwritten `const xs = [1]`, doesn't
+decide so. A record or list written out there is made at that type by the literals in it, a choice being each of its own
+(`lists.vl:partExact`).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
