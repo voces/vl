@@ -17,7 +17,7 @@ import { fieldType, isReadonlyField } from "./annotations"
 import { deliver, memberFor } from "./deliver"
 import { funcAt, holdsFunc, kindOf, knownAs } from "./fits"
 import { asideFor } from "./grants"
-import { BoundCall, functionsAt } from "./listed_bounds"
+import { BoundCall, BoundFit, functionsAt } from "./listed_bounds"
 import { Answer } from "./record"
 import { hasPart, membersOf, unionOf } from "./shapes"
 import { NEVER, isContainer, node } from "./table"
@@ -38,15 +38,32 @@ function spelledAt(own: Walk, decl: i32, at: i32): i32 {
   if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
     return partAt(own, decl, at)
   }
+  const fields = fieldsAt(own, decl, at)
+  return if fields == null { NEVER } else { recordOf(own.ts, fields) }
+}
+
+// What the bound spelled at `at` names, one for each time that it names a member, or null where it names no members.
+function fieldsAt(own: Walk, decl: i32, at: i32): Field[] | null {
+  if at < 0 { return null }
+  if tsKindAt(at) == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const of = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if of >= 0 { return fieldsAt(own, decl, annTsOf(of)) }
+  }
+  if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
+    const n = kindOf(own.ts, partAt(own, decl, at))
+    if n.form != "record" { return null }
+    return n.names.mapIndexed(
+      (name, i): Field => ({ name, ty: n.kids[i], readonly_: n.marks[i] }),
+    )
+  }
   const fields: Field[] = []
   for i in 0 until tsKidN(at) {
     const k = tsKidAt(at, i)
     if tsKindAt(at) == TS_ISECT {
-      const n = kindOf(own.ts, spelledAt(own, decl, k))
-      if n.form != "record" { return NEVER }
-      for name, j in n.names {
-        fields.push({ name, ty: n.kids[j], readonly_: n.marks[j] })
-      }
+      const part = fieldsAt(own, decl, k)
+      if part == null { return null }
+      fields.push(...part)
       continue
     }
     const isMethod = tsKindAt(k) == TS_METHOD
@@ -60,7 +77,14 @@ function spelledAt(own: Walk, decl: i32, at: i32): i32 {
       },
     )
   }
-  return recordOf(own.ts, fields)
+  return fields
+}
+
+// The types that the bound of type parameter `k` of function `decl` names for its member `name`, a method without its
+// `self`: one for each time that it names it.
+export function memberAt(own: Walk, decl: i32, k: i32, name: string): i32[] {
+  const all = fieldsAt(own, decl, annTsOf(fnTpBoundOf(decl, k))) ?? []
+  return all.filter((f) => f.name == name).map((f) => f.ty)
 }
 
 // The type of a function that is method `at` of a bound, which takes the types `first` before the bound's own.
@@ -100,7 +124,7 @@ export function asSpelled(
       own.i.types[name] = t
       const x = spelledAt(own, a.node, annTsOf(at))
       const by: BoundCall = { own: t, node }
-      const isAsked = x != NEVER && functionsAt(w, t, x, by, []) == "asked"
+      const isAsked = x != NEVER && isThrough(functionsAt(w, t, x, by, []))
       const to = if isAsked { spelledIn(w, t, x, by) } else { t }
       own.i.types[name] = to
       if to != out[k] { changed = true }
@@ -111,6 +135,11 @@ export function asSpelled(
   return out
 }
 
+// Whether a type argument has the bound's type for a function that stands to it as `fit`.
+function isThrough(fit: BoundFit): boolean {
+  return fit == "asked" || fit == "told"
+}
+
 // `t` with the functions in it at the types that `x` has for them.
 function spelledIn(w: Walk, t: i32, x: i32, by: BoundCall): i32 {
   const ts = w.ts
@@ -119,7 +148,7 @@ function spelledIn(w: Walk, t: i32, x: i32, by: BoundCall): i32 {
     membersOf(ts, knownAs(ts, t)).map((m) => {
       if !holdsFunc(ts, m)
         || deliver(ts, m, x, false).how == "refused"
-        || functionsAt(w, m, x, by, []) != "asked" {
+        || !isThrough(functionsAt(w, m, x, by, [])) {
         return m
       }
       const to = memberFor(ts, m, x)
