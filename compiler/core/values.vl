@@ -4,7 +4,9 @@ import { Foreknown, GivenUsed } from "./through_writes"
 import { startsWith } from "std:str"
 import {
   Asked,
+  AskedFit,
   AskedName,
+  AskedPlace,
   Fault,
   Finding,
   PAST_TEST,
@@ -427,6 +429,8 @@ export type Walk = {
   faults: Fault[],
   said: Said[],
   drops: Drop[],
+  // As `Instance.typed`.
+  typed: i32[],
   keeps: Kept[],
   calls: Called[],
   // `generics.vl:typeNames`, or null before one is asked.
@@ -510,8 +514,10 @@ export type Walk = {
   guards: Map<i32, { at: i32, some: boolean, exact: boolean, heard: boolean }>,
   // The parts that a getter gave, as nodes.
   gotten: Map<i32, boolean>,
-  // The expression statements whose value nothing took.
-  valued: Set<i32>,
+  // The expression statements that gave a value which nothing took, and with false those that never end.
+  valued: Map<i32, boolean>,
+  // The values of each `return` that gives nothing, as nodes.
+  sent: i32[],
   // The `if` statements whose test leaves nothing for the other side.
   whole: Set<i32>,
   // Each end that a write, a method or a call made, in the order of their counts (`nulls.vl:ahead`).
@@ -661,7 +667,7 @@ export type Run = {
   // Whether function `own`, the value of `node`, fits several of the function types `to`, and its own types pick none.
   fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
-  lacks: (w: Walk, from: i32, to: i32) => string,
+  lacks: (w: Walk, from: i32, to: i32, node: i32) => string,
   // The types of the slots that a module above may put functions into.
   lent: i32[],
   // The slots of known functions that this round gave one of a written type, and that type.
@@ -687,6 +693,8 @@ export type Run = {
   grew: boolean,
   // By node, the instances that a call asked for, and the functions of which one asked for very many.
   reached: Map<i32, Reached>,
+  // By node, the calls in any instance's `typed`.
+  typed: Map<i32, boolean>,
   deep: Map<i32, boolean>,
   // The code of the functions of that build and this.
   kept: KeptCode,
@@ -765,6 +773,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     faults: [],
     said: [],
     drops: [],
+    typed: [],
     keeps: [],
     calls: [],
     typeNames: null,
@@ -811,7 +820,8 @@ export function newWalk(run: Run, i: Instance): Walk {
     raw: Map(),
     guards: Map(),
     gotten: Map(),
-    valued: Set(),
+    valued: Map(),
+    sent: [],
     whole: Set(),
     log: [],
     lapsed: Map(),
@@ -984,6 +994,16 @@ const AS_GIVEN = "a field at the type that its record's literal gave it, in anot
 export function fault(w: Walk, node: i32, asked: Asked) {
   const lost = asked.q != "unbuilt" && w.lapsed.length > 0
   const part = if lost { lapsedIn(w, node, 1) } else { -1 }
+  if asked is AskedFit && asked.from == VOID && part < 0 {
+    // It says all that "novalue" says there, and the type too.
+    const had = w.faults.findIndex(
+      (f) => f.at.node == node && f.asked is AskedPlace && f.asked.q == "novalue",
+    )
+    if had >= 0 {
+      w.faults[had] = faultAt(node, asked)
+      return
+    }
+  }
   w.faults.push(
     if part >= 0 { faultAt(
       part,
@@ -2005,7 +2025,7 @@ function deliveredNow(
       }
       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
       // The functions of a new list or record take these too, from the next round on.
-      w.run.lacks(w, from, to)
+      w.run.lacks(w, from, to, node)
       if f != null { w.run.wants.push({ slot: to, func: f }) }
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
@@ -2015,7 +2035,7 @@ function deliveredNow(
       return v.op
     }
     if narrowed(w, v) || remade(w, v, to) { return v.op }
-    const lacks = w.run.lacks(w, from, to)
+    const lacks = w.run.lacks(w, from, to, node)
     if lacks != "" {
       unbuilt(w, node, lacks)
       return v.op
