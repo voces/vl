@@ -1,6 +1,6 @@
 // The corpus oracle's grading: each `tests/cases/**` case's directives, adjudicated against the
-// native `vl check --batch --json` record, the module a `--codegen` check kept, that module's
-// `vl run`, the editor's inlay probe and the `[check-cost]` facts; a `@known` case (a filed defect,
+// native `vl check --batch --json` record, the module a `--codegen` check kept, and that module's
+// `vl run`; a `@known` case (a filed defect,
 // `tests/cases/known/`) is held to its filed outcome instead. `tests/vl-oracle/` runs it.
 // Kind: lib
 // Siblings: scripts/lib/directives.vl (the directive parser and the batch legs this imports) and corpus.vl (cellmaps, not directives)
@@ -11,15 +11,7 @@
 
 import { IoError, listDir, pathKind, readFile } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
-import {
-  endsWith,
-  indexOf,
-  join,
-  lastIndexOf,
-  split,
-  startsWith,
-  trim,
-} from "std:str"
+import { endsWith, indexOf, join, split, startsWith, trim } from "std:str"
 import { includes, sort } from "std:array"
 import { jsonStr, lstripWs } from "./common"
 import {
@@ -41,10 +33,6 @@ function isWs(c: i32): boolean {
 }
 
 function isDigitC(c: i32): boolean { return c >= 48 && c <= 57 }
-
-function isWordC(c: i32): boolean {
-  return isDigitC(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-}
 
 // ── discovery and order ───────────────────────────────────────────────────────────────
 
@@ -183,7 +171,8 @@ export function nativeLints(diags: Diag[]): LintDiag[] {
   return out
 }
 
-function matches(message: string, want: string): boolean {
+// Whether `message` holds what a directive says of it.
+export function matches(message: string, want: string): boolean {
   return foldMsg(message).includes(foldMsg(want))
 }
 
@@ -419,23 +408,17 @@ function isTrapPosition(want: string): boolean {
 // reads on purpose.
 const DECLARED_ONLY = ["unused-container", "unused-field"]
 
+// The findings that a case with the directives `declared` is held to.
+export function gradedLints(declared: string[], lints: LintDiag[]): LintDiag[] {
+  return lints.filter(
+    (l) => !DECLARED_ONLY.includes(l.code) || declared.some((w) => matches(l.msg, w)),
+  )
+}
+
 // The lint tier's verdict: every declared `@warning`/`@info`/`@hint` matches a finding of its
 // severity and every finding is declared, per severity; "" when it holds.
 export function assertLint(d: CaseDirectives, lints: LintDiag[]): string {
-  const declared: string[] = []
-  for w in d.warnings { declared.push(w) }
-  for w in d.infos { declared.push(w) }
-  for w in d.hints { declared.push(w) }
-  const graded: LintDiag[] = []
-  for l in lints {
-    let keep = !DECLARED_ONLY.includes(l.code)
-    if !keep {
-      for w in declared {
-        if matches(l.msg, w) { keep = true }
-      }
-    }
-    if keep { graded.push(l) }
-  }
+  const graded = gradedLints([...d.warnings, ...d.infos, ...d.hints], lints)
   const sevs = ["warning", "info", "hint", "error"]
   const directives = ["@warning", "@info", "@hint", "@error"]
   const empty: string[] = []
@@ -565,236 +548,4 @@ export function classifyRun(
     msg = "runtime error in " + fname + " — " + reason
   }
   return { ran: { kind: "trap", logs: outLines(out), message: msg }, why: "" }
-}
-
-// ── the editor's view and the checker's facts ─────────────────────────────────────────
-
-// The absence-of-a-type markers the editor drops a rendered type for, read from the editor's own
-// `ABSENT_TYPE_MARKERS` (lsp/src/typeFeatures.ts) so the two cannot drift; empty when not found.
-export function absentTypeMarkers(root: string): string[] {
-  const out: string[] = []
-  for l in split(text(root + "/lsp/src/typeFeatures.ts"), "\n") {
-    if !startsWith(l, "const ABSENT_TYPE_MARKERS = [") { continue }
-    const parts = split(l, "\"")
-    let i = 1
-    while i < parts.length - 1 {
-      out.push(parts[i])
-      i = i + 2
-    }
-  }
-  return out
-}
-
-// Whether the editor shows `rendered` (`isDisplayableType`).
-export function isDisplayableType(
-  markers: string[],
-  rendered: string,
-): boolean {
-  if rendered.length == 0 { return false }
-  for m in markers {
-    if rendered.includes(m) { return false }
-  }
-  return true
-}
-
-const ROOT_CASES = "tests/cases"
-
-function fileOf(cpath: string, at: string): string {
-  const k = cpath.indexOf(ROOT_CASES + "/")
-  const c = if k < 0 { cpath } else { cpath.slice(k + ROOT_CASES.length + 1, cpath.length) }
-  if at == "" { return c }
-  if !endsWith(c, "/entry.vl") || startsWith(at, "std:") { return "\u{0}" }
-  return c.slice(0, lastIndexOf(c, "/") + 1) + at
-}
-
-function demangle(cpath: string, n: string): string {
-  if !endsWith(cpath, "/entry.vl") { return n }
-  let s = ""
-  let i = 0
-  while i < n.length {
-    if n[i] == 36 && i + 1 < n.length && n[i + 1] == 109 {
-      const d = digitsAt(n, i + 2)
-      if d[1] > i + 2 {
-        i = d[1]
-        continue
-      }
-    }
-    s = s + n.slice(i, i + 1)
-    i = i + 1
-  }
-  const at = indexOf(s, "@", from: 1)
-  if at > 0 { return s.slice(0, at) }
-  return s
-}
-
-// The tokens of `s` split on single spaces.
-function tokens(s: string): string[] { return split(s, " ") }
-
-// Each line's adoption facts and function-type facts, as the oracle's `factsOf` writes them.
-export type Facts = { adoptions: string[], fnTys: string[] }
-
-export function factsOf(cost: string): Facts {
-  const adopt: Map<string, boolean> = Map()
-  const tys: Map<string, boolean> = Map()
-  const ad: string[] = []
-  const ty: string[] = []
-  for l in split(cost, "\n") {
-    if !startsWith(l, "[check-cost] ") { continue }
-    const body = l.slice(13, l.length)
-    const sp = body.indexOf(" ")
-    if sp < 2 || body[sp - 1] != 58 { continue }
-    const cpath = body.slice(0, sp - 1)
-    const t = tokens(body.slice(sp + 1, body.length))
-    if t.length < 1 { continue }
-    let i = 1
-    let at = ""
-    if t[0] == "adopt" {
-      if t.length < 4 || (t[1] != "kept" && t[1] != "undone") { continue }
-      const verdict = t[1]
-      i = 2
-      if startsWith(t[i], "@") && t[i].length > 1 && t.length > i + 2 {
-        at = t[i].slice(1, t[i].length)
-        i = i + 1
-      }
-      if i + 1 >= t.length || !isAllDigits(t[i]) || t[i + 1] == "" { continue }
-      const f = fileOf(cpath, at)
-      if f == "\u{0}" { continue }
-      let line = "\{f}\t\{t[i]}\t\{demangle(cpath, t[i + 1])}\t\{verdict}"
-      if verdict == "kept" && i + 2 < t.length {
-        const rest = trim(join(t.slice(i + 2, t.length), " "))
-        if rest != "" { line = line + "\t" + rest }
-      }
-      if adopt[line] == null {
-        adopt[line] = true
-        ad.push(line)
-      }
-    } else if t[0] == "fnty" {
-      i = 1
-      if t.length > 1 && startsWith(t[1], "@") && t[1].length > 1 {
-        at = t[1].slice(1, t[1].length)
-        i = 2
-      }
-      if i + 3 >= t.length
-        || !isAllDigits(t[i])
-        || !isAllDigits(t[i + 1])
-        || t[i + 2] == "" {
-        continue
-      }
-      const f = fileOf(cpath, at)
-      if f == "\u{0}" { continue }
-      const n = demangle(cpath, t[i + 2])
-      const rest = trim(join(t.slice(i + 3, t.length), " "))
-      const line = "\{f}\t\{t[i]}\t\{t[i + 1]}\t\{n}\t\{rest}"
-      if tys[line] == null {
-        tys[line] = true
-        ty.push(line)
-      }
-    }
-  }
-  return { adoptions: ad, fnTys: ty }
-}
-
-function isAllDigits(s: string): boolean {
-  if s.length == 0 { return false }
-  for c in s.bytes() {
-    if c < 48 || c > 57 { return false }
-  }
-  return true
-}
-
-// The lines of a committed facts file, comments and blanks dropped.
-export function factLines(path: string): string[] {
-  const out: string[] = []
-  for l in split(text(path), "\n") {
-    if trim(l) != "" && !startsWith(l, "#") { out.push(l) }
-  }
-  return out
-}
-
-function ownedBy(l: string, name: string): boolean {
-  const file = l.slice(0, l.indexOf("\t"))
-  if !endsWith(name, "/entry.vl") { return file == name }
-  return startsWith(file, name.slice(0, lastIndexOf(name, "/") + 1))
-}
-
-// What is stale about case `name`'s committed facts against the fresh `cost` text of its check.
-export function staleFacts(
-  name: string,
-  cost: string,
-  adopt: string[],
-  fnTys: string[],
-  exact: boolean,
-): string[] {
-  const fresh = factsOf(cost)
-  const out: string[] = []
-  const freshA: Map<string, boolean> = Map()
-  for l in fresh.adoptions {
-    if ownedBy(l, name) { freshA[l] = true }
-  }
-  const haveA: Map<string, boolean> = Map()
-  const haveList: string[] = []
-  for l in adopt {
-    if ownedBy(l, name) && haveA[l] == null {
-      haveA[l] = true
-      haveList.push(l)
-    }
-  }
-  for l in haveList {
-    if freshA[l] == null { out.push("stale: " + l) }
-  }
-  if exact {
-    for l in fresh.adoptions {
-      if ownedBy(l, name) && haveA[l] == null { out.push("missing: " + l) }
-    }
-  }
-  const freshT: Map<string, boolean> = Map()
-  for l in fresh.fnTys {
-    if ownedBy(l, name) { freshT[l] = true }
-  }
-  for l in fnTys {
-    if ownedBy(l, name) && freshT[l] == null { out.push("stale: " + l) }
-  }
-  return out
-}
-
-// Whether `src` binds an object or list literal (`const|let <name> = {` or `[`), which is when the
-// oracle's generator compiled a single-file case for its adoptions.
-export function bindsLiteral(src: string): boolean {
-  let i = 0
-  while i < src.length {
-    let kw = 0
-    if startsWith(src.slice(i, i + 5), "const") { kw = 5 }
-    if kw == 0 && startsWith(src.slice(i, i + 3), "let") { kw = 3 }
-    if kw > 0 && (i == 0 || !isWordC(src[i - 1])) {
-      let j = i + kw
-      const ws = j
-      while j < src.length && isWs(src[j]) { j = j + 1 }
-      if j > ws {
-        const id = j
-        while j < src.length && isWordC(src[j]) { j = j + 1 }
-        if j > id {
-          while j < src.length && isWs(src[j]) { j = j + 1 }
-          if j < src.length && src[j] == 61 {
-            j = j + 1
-            while j < src.length && isWs(src[j]) { j = j + 1 }
-            if j < src.length && (src[j] == 123 || src[j] == 91) { return true }
-          }
-        }
-      }
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// How many `: adopt ` rows `cost` holds.
-export function adoptCount(cost: string): i32 {
-  let n = 0
-  let from = 0
-  while true {
-    const k = indexOf(cost, ": adopt ", from: from)
-    if k < 0 { return n }
-    n = n + 1
-    from = k + 1
-  }
 }

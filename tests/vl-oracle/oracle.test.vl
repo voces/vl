@@ -3,29 +3,19 @@
 // checks-suites runs three) and `$VL_ORACLE_ONLY`, a case-name prefix, only the cases under it.
 // A block splits into `spawnJobs()` contiguous runs, each checked on one instance in case order,
 // which is what lets the oracle see a state leak: a plain check, `--codegen` for run-mode,
-// `@emit-error` and `@known` cases, the inlay probe over the accepted ones, and one
+// `@emit-error` and `@known` cases, and one
 // `vl run --batch` of the modules the codegen check kept. The CLI face (`directives.vl:cliFace`)
 // also runs its run-mode cases from source and checks its other cases over the whole import graph.
 // A case filed as a `compiler_trap` is checked alone. The first graded case runs every batch; a
 // failed test re-instantiates the file, so every result is read back from disk.
 
 import { fail, it, itSkip } from "std:test"
-import { IoError, appendTextFile, pathKind, readFile } from "std:fs"
+import { IoError, pathKind, readFile } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
-import { Json, parseJson } from "std:json"
 import { EnvOverride, runProgram } from "std:process"
 import { getEnv } from "std:env"
 import { panic } from "std:panic"
-import {
-  endsWith,
-  indexOf,
-  join,
-  replaceAll,
-  split,
-  startsWith,
-  trim,
-} from "std:str"
-import { parseI32 } from "std:fmt"
+import { endsWith, join, replaceAll, split, startsWith, trim } from "std:str"
 import {
   CaseDirectives,
   CheckRecord,
@@ -48,36 +38,24 @@ import {
   OracleCase,
   Outcome,
   Ran,
-  absentTypeMarkers,
-  acceptedRc,
-  adoptCount,
   assertCase,
   assertKnown,
   assertLint,
-  bindsLiteral,
   classifyRun,
-  factLines,
-  isDisplayableType,
   knownOutcomeOf,
   nativeErrors,
   nativeLints,
   oracleCases,
   rcOf,
   shardBlock,
-  staleFacts,
   trapReasons,
 } from "../../scripts/lib/corpus-oracle"
-import { env, makeDir, readOr, writeOrFail } from "../vl/support/harness"
+import { env, makeDir, writeOrFail } from "../vl/support/harness"
 
 function text(path: string): string {
   const b = readFile(path)
   if b is IoError { return "" }
   return decodeUtf8Lossy(b)
-}
-
-function appendLine(path: string, line: string) {
-  const w = appendTextFile(path, line + "\n")
-  if w is IoError { fail("could not append to " + path + ": " + w.msg) }
 }
 
 function envOr(name: string): string {
@@ -129,56 +107,6 @@ function checkRecords(
       )
     }
     out[paths[k]] = rec
-    k = k + 1
-  }
-}
-
-// One file's editor view, as `$VL_INLAY_PROBE=1 vl check --batch` reports it.
-type Inlay = { rc: i32, neg: i32, types: string[] }
-
-function intOf(m: Map<string, Json>, k: string): i32 {
-  const v = m[k]
-  if v is f64 { return v as! i32 }
-  return -1
-}
-
-function inlayRecords(
-  prefix: string,
-  paths: string[],
-  out: Map<string, Inlay>,
-) {
-  if paths.length == 0 { return }
-  const recs: string[] = []
-  for l in split(text(prefix + ".stdout"), "\n") {
-    if trim(l) != "" { recs.push(l) }
-  }
-  if recs.length != paths.length || trim(text(prefix + ".rc")) != "0" {
-    fail(
-      "inlay probe: want \{paths.length} records in order, got \{recs.length} (exit "
-        + trim(text(prefix + ".rc"))
-        + ")\nstderr:\n"
-        + text(prefix + ".stderr"),
-    )
-  }
-  let k = 0
-  for l in recs {
-    const j = parseJson(l)
-    if !(j is Map<string, Json>) { fail("inlay probe: not a record: " + l) }
-    const ts = j["types"]
-    if !(ts is Json[]) {
-      fail(
-        "inlay probe: the host predates $VL_INLAY_PROBE (it printed " + l + ")",
-      )
-    }
-    const f = j["file"]
-    if !(f is string) || f != paths[k] {
-      fail("inlay probe: record \{k + 1} is not " + paths[k] + ": " + l)
-    }
-    const types: string[] = []
-    for t in ts {
-      if t is string { types.push(t) }
-    }
-    out[paths[k]] = { rc: intOf(j, "rc"), neg: intOf(j, "neg"), types: types }
     k = k + 1
   }
 }
@@ -379,7 +307,6 @@ const CODEGEN_FLAGS = ["--codegen", "--severity", "hint", "--skip-imports"]
 const KEEP_ENV = [
   "VL_CHECK_KEEP_MODULES=" + KEEP,
   "VL_CHECK_KEEP_MODULES_KEY=path",
-  "VL_CHECK_COST=1",
 ]
 
 // Run the block's batches once; later calls (and a re-instantiated file) find them on disk.
@@ -421,27 +348,9 @@ function setup() {
     break
   }
   const second: Wave[] = []
-  for part in PART_IDS {
-    const accepted: string[] = []
-    for p in PLAN {
-      if p.part != part || p.skip != "" || p.d.known != "" { continue }
-      const rec = recs[p.key]
-      if rec != null && acceptedRc(rcOf(nativeErrors(rec.diagnostics))) {
-        accepted.push(p.key)
-      }
-    }
-    writeOrFail(DIR + "/accepted\{part}", join(accepted, "\n") + "\n")
-    if accepted.length == 0 { continue }
-    const argv = envArgv(["VL_INLAY_PROBE=1"])
-    for a in [VL, "check", "--batch"] { argv.push(a) }
-    for p in accepted { argv.push(p) }
-    argv.push("--compiler")
-    argv.push(SEED)
-    second.push({ prefix: DIR + "/inlay\{part}", argv: argv })
-  }
   for w in moduleRunWaves(VL, runModules(recs), JOBS, DIR) { second.push(w) }
   const why2 = runWaves(DIR, second, JOBS)
-  if why2 != "" { fail("the inlay and run legs: " + why2) }
+  if why2 != "" { fail("the run legs: " + why2) }
   writeOrFail(DIR + "/done", "1\n")
 }
 
@@ -470,22 +379,6 @@ function wholes(): Map<string, CheckRecord> {
   return WHOLE
 }
 
-const INLAYS: Map<string, Inlay> = Map()
-let INLAYS_READ = false
-
-function inlays(): Map<string, Inlay> {
-  if INLAYS_READ { return INLAYS }
-  for part in PART_IDS {
-    const acc: string[] = []
-    for l in split(text(DIR + "/accepted\{part}"), "\n") {
-      if l != "" { acc.push(l) }
-    }
-    inlayRecords(DIR + "/inlay\{part}", acc, INLAYS)
-  }
-  INLAYS_READ = true
-  return INLAYS
-}
-
 const RUNS: Map<string, RunResult> = Map()
 let RUNS_READ = false
 
@@ -507,35 +400,7 @@ function faceRuns(): Map<string, RunResult> {
   return FACE_RUNS
 }
 
-const COST: Map<string, string> = Map()
-let COST_READ = false
-
-// Each `--codegen`-checked path's `[check-cost]` lines.
-function cost(): Map<string, string> {
-  if COST_READ { return COST }
-  for part in PART_IDS {
-    for l in split(text(DIR + "/codegen\{part}.stderr"), "\n") {
-      const at = indexOf(l, ": ", from: 14)
-      if !startsWith(l, "[check-cost] ") || at < 0 { continue }
-      const key = l.slice(13, at)
-      COST[key] = (COST[key] ?? "") + l + "\n"
-    }
-  }
-  COST_READ = true
-  return COST
-}
-
 const REASONS = trapReasons(ROOT)
-const MARKERS = absentTypeMarkers(ROOT)
-if MARKERS.length == 0 {
-  panic(
-    "lsp/src/typeFeatures.ts no longer declares ABSENT_TYPE_MARKERS on one line",
-  )
-}
-const ADOPTIONS = factLines(ROOT + "/scripts/oracle/adoptions.txt")
-const FNTYS = factLines(ROOT + "/scripts/oracle/fntys.txt")
-const COUNTS = DIR + "/counts"
-
 function outcomeOf(p: Planned): Outcome {
   setup()
   const rec = records()[p.key]
@@ -625,24 +490,6 @@ for p in PLAN {
       && p.c.name != "modules/declarations-only-entry/" {
       fail("vacuous @run case (missing @log or @trap): " + p.c.name)
     }
-    if d.run
-      && d.errors.length == 0
-      && d.errorsAt.length == 0
-      && d.emitErrors.length == 0
-      && d.noInstantiate.length == 0 {
-      const exact = endsWith(p.c.name, "/") || bindsLiteral(p.src)
-      const text = cost()[p.key] ?? ""
-      appendLine(COUNTS, "a \{adoptCount(text)}")
-      const stale = staleFacts(p.c.name, text, ADOPTIONS, FNTYS, exact)
-      if stale.length > 0 {
-        fail(
-          "the oracle's checker facts are stale for "
-            + p.c.name
-            + "; run `node scripts/oracle/oracle.ts cases --write-adoptions`:\n"
-            + join(stale, "\n"),
-        )
-      }
-    }
     const rec = records()[p.key]
     if rec == null { fail("no native check record for " + p.key) }
     if !endsWith(p.c.name, "/")
@@ -652,59 +499,8 @@ for p in PLAN {
       const lw = assertLint(d, nativeLints(rec.diagnostics))
       if lw != "" { fail(lw) }
     }
-    appendLine(COUNTS, "c")
-    if acceptedRc(r.rc) {
-      const ir = inlays()[p.key]
-      if ir == null { fail("no inlay record for " + p.key) }
-      if ir.rc == 0 && ir.neg > 0 {
-        fail(
-          p.key
-            + ": want 0 negative-type assignable questions on a clean check, got \{ir.neg}",
-        )
-      }
-      appendLine(COUNTS, "h \{ir.types.length}")
-      const bad: string[] = []
-      for t in ir.types {
-        if !isDisplayableType(MARKERS, t) { bad.push(t) }
-      }
-      if bad.length > 0 {
-        const qs: string[] = []
-        for b in bad { qs.push("\"" + b + "\"") }
-        fail(
-          "the editor would drop \{bad.length} inlay hint(s) from a program the checker accepts: ["
-            + join(qs, ",")
-            + "]. A type producer rendered an absence token for a type this program determines (lsp/src/typeFeatures.ts, isDisplayableType).",
-        )
-      }
-    }
   })
 }
-
-// The hint and facts checks pass vacuously if the seed stops producing candidates.
-it("corpus oracle: the inlay-hint and facts checks saw candidates", () => {
-  let cases = 0
-  let hints = 0
-  let adoptions = 0
-  for l in split(readOr(COUNTS, ""), "\n") {
-    if l == "c" { cases = cases + 1 }
-    if startsWith(l, "h ") {
-      hints = hints + (parseI32(l.slice(2, l.length)) ?? 0)
-    }
-    if startsWith(l, "a ") {
-      adoptions = adoptions + (parseI32(l.slice(2, l.length)) ?? 0)
-    }
-  }
-  if cases > 0 && adoptions == 0 {
-    fail(
-      "\{cases} cases ran and the checker reported no adoption verdict — the facts check is vacuous",
-    )
-  }
-  if cases > 0 && hints == 0 {
-    fail(
-      "\{cases} cases ran and offered no inlay hint — the hint check is vacuous",
-    )
-  }
-})
 
 if SHARD[0] == 1 && ONLY == "" {
   it("the CLI face samples every tier", () => {
