@@ -72,19 +72,69 @@ function globalKey(sym: i32): i32 {
   return -1000 - (if sym < 0 { -1 - 2 * sym } else { 2 * sym })
 }
 
-// A body still to scan and the facts that hold at its start, owned by the task.
-type BceTask = { btBody: i32[], btFacts: BceFact[] }
+// A fact and the time it is learned at, on the clock of `BceKnown`.
+type BceNoted = { bnFact: BceFact, bnAt: i32 }
 
-// Marks the access after every provable list check of `f`; answers how many. Bodies are scanned
-// from a work list, not by recursion, so nesting depth costs no stack.
+// What is known where the scan is. A fact goes by its index variable, and holds while no write of that or of its list
+// comes later (`bkEnded`, by variable or key, and `bkNone` for a write of anything). `bkLog` has what
+// to put back at the end of a body: a fact's variable (`blWas` -1 for none before), an end or a `bkNone`. `bkLast` is
+// the time of the last fact learned: where `bkNone` is later, no fact holds.
+type BceKnown = {
+  bkBy: Map<i32, BceNoted[]>,
+  bkEnded: Map<i32, i32>,
+  bkNone: i32,
+  bkLast: i32,
+  bkClock: i32,
+  bkLog: BceUndo[],
+}
+
+type BceUndo = { blKind: "fact" | "end" | "none", blKey: i32, blWas: i32 }
+
+// A body being scanned: the next statement is at `btAt`. It starts from what the body around it knows, or from
+// nothing (`btAlone`), with `btFacts`. `btMark` is the log's length at its start, -1 before. The writes of
+// `btAfter`, a statement whose bodies are scanned by then, end what they touch before the next one; -1 for none.
+type BceTask = {
+  btBody: i32[],
+  btFacts: BceFact[],
+  btAlone: boolean,
+  btAt: i32,
+  btMark: i32,
+  btAfter: i32,
+}
+
+// Marks the access after every provable list check of `f`; answers how many. The open bodies are on a
+// stack of their own, so nesting depth costs no call stack.
 export function irBce(f: IrFn, d: IrDu): i32 {
   irKeyReset(f)
-  const work: BceTask[] = [{ btBody: f.irBody, btFacts: [] }]
+  const w: BceKnown = {
+    bkBy: Map(),
+    bkEnded: Map(),
+    bkNone: -1,
+    bkLast: -1,
+    bkClock: 0,
+    bkLog: [],
+  }
+  const work: BceTask[] = []
+  queueBody(work, f.irBody, false, [])
   let n = 0
   while work.length > 0 {
     const t = work[work.length - 1]
-    work.pop()
-    n = n + scanBody(f, d, t.btBody, t.btFacts, work)
+    if t.btMark < 0 {
+      t.btMark = w.bkLog.length
+      if t.btAlone { endAll(w) }
+      for x in t.btFacts { learn(w, x) }
+    }
+    if t.btAfter >= 0 {
+      endWrites(f, w, t.btAfter)
+      learnFilled(f, d, w, t)
+      t.btAfter = -1
+    }
+    if t.btAt == t.btBody.length {
+      putBack(w, t.btMark)
+      work.pop()
+    } else {
+      n = n + scanNext(f, d, w, t, work)
+    }
   }
   return n
 }
@@ -97,84 +147,157 @@ function irKeyReset(f: IrFn) {
   return 0
 }
 
-// Queues body `b` to be scanned from a copy of `facts`.
-function queueBody(work: BceTask[], b: i32[], facts: BceFact[]) {
-  work.push({ btBody: b, btFacts: facts.slice(0, facts.length) })
+// Queues body `b`, to be scanned before the rest of the one that is open now.
+function queueBody(
+  work: BceTask[],
+  b: i32[],
+  alone: boolean,
+  facts: BceFact[],
+) {
+  work.push(
+    {
+      btBody: b,
+      btFacts: facts,
+      btAlone: alone,
+      btAt: 0,
+      btMark: -1,
+      btAfter: -1,
+    },
+  )
   return 0
 }
 
-// Walks body `b` in order from the facts `facts`, which it owns; answers the checks marked. A
-// compound statement's own bodies are queued on `work` with the facts that hold at it, which they
-// cannot change; afterwards, everything it may write ends the facts it touches.
-function scanBody(
-  f: IrFn,
-  d: IrDu,
-  b: i32[],
-  from: BceFact[],
-  work: BceTask[],
-): i32 {
-  let facts = from
-  let n = 0
-  let k = 0
-  while k < b.length {
-    const id = b[k]
-    const node = f.irNodes[id]
-    k = k + 1
-    if node is SBoundsCheck {
-      const fa = factOf(f, d, node.bcV, node.bcIx)
-      if fa != null {
-        if holds(facts, fa) || slackProves(f, d, facts, fa) {
-          if k < b.length && markAccess(f, d, b[k], fa) { n = n + 1 }
-        } else {
-          facts.push(fa)
-        }
-      }
-    } else if node is SLoop {
-      // A fact nothing in the loop ends holds on every pass; the head fact holds only past the
-      // exit test, so the condition's own nodes see the others alone.
-      const inv = afterWrites(f, id, facts)
-      const at = exitAt(f, node)
-      const head = if at >= 0 { headFacts(f, d, id, node, at, facts) } else { [] }
-      if head.length > 0 {
-        queueBody(work, node.lpBody.slice(0, at + 1), inv)
-        const past = inv.slice(0, inv.length)
-        for h in head { past.push(h) }
-        queueBody(work, node.lpBody.slice(at + 1, node.lpBody.length), past)
-      } else {
-        queueBody(work, node.lpBody, inv)
-      }
-      facts = inv
-    } else if node is SAssign {
-      facts = afterWrites(f, id, facts)
-      const lf = lenFactOf(f, d, node, facts)
-      if lf != null { facts.push(lf) }
-    } else if node is SIf || node is SBlock {
-      const subs: i32[][] = []
-      const pos: i32[] = []
-      irPushBodies(f, id, subs, pos)
-      for s in subs { queueBody(work, s, facts) }
-      facts = afterWrites(f, id, facts)
-      // A `while`: its loop alone in the block its exit test leaves.
-      if node is SBlock && node.bkBody.length == 1 {
-        const lid = node.bkBody[0]
-        const lp = f.irNodes[lid]
-        if lp is SLoop {
-          for fa in fillFacts(f, d, lid, lp, node.bkLabel, b, k - 1) {
-            facts.push(fa)
-          }
-        }
-      }
+function learn(w: BceKnown, x: BceFact) {
+  w.bkClock = w.bkClock + 1
+  w.bkLast = w.bkClock
+  const one: BceNoted = { bnFact: x, bnAt: w.bkClock }
+  const had = w.bkBy[x.bfIx]
+  if had == null { w.bkBy[x.bfIx] = [one] } else { had.push(one) }
+  w.bkLog.push({ blKind: "fact", blKey: x.bfIx, blWas: -1 })
+  return 0
+}
+
+// Ends what is known by variable or list key `k`.
+function endKey(w: BceKnown, k: i32) {
+  w.bkClock = w.bkClock + 1
+  w.bkLog.push({ blKind: "end", blKey: k, blWas: w.bkEnded[k] ?? -1 })
+  w.bkEnded[k] = w.bkClock
+  return 0
+}
+
+function endAll(w: BceKnown) {
+  w.bkClock = w.bkClock + 1
+  w.bkLog.push({ blKind: "none", blKey: -1, blWas: w.bkNone })
+  w.bkNone = w.bkClock
+  return 0
+}
+
+// Takes back what the log of `w` has past `mark`.
+function putBack(w: BceKnown, mark: i32) {
+  while w.bkLog.length > mark {
+    const u = w.bkLog[w.bkLog.length - 1]
+    w.bkLog.pop()
+    if u.blKind == "end" {
+      w.bkEnded[u.blKey] = u.blWas
+    } else if u.blKind == "none" {
+      w.bkNone = u.blWas
     } else {
-      // Every other statement holding bodies is a loop or an arm walk this does not model: its
-      // bodies start from nothing.
-      const subs: i32[][] = []
-      const pos: i32[] = []
-      irPushBodies(f, id, subs, pos)
-      for s in subs { queueBody(work, s, []) }
-      facts = afterWrites(f, id, facts)
+      const all = w.bkBy[u.blKey]
+      if all != null { all.pop() }
     }
   }
-  return n
+  return 0
+}
+
+// The facts over index variable `ix` that hold here.
+function factsOf(w: BceKnown, ix: i32): BceFact[] {
+  const all = w.bkBy[ix]
+  if all == null { return [] }
+  const from = later(w.bkNone, w.bkEnded[ix] ?? -1)
+  const out: BceFact[] = []
+  for x in all {
+    if x.bnAt > from && x.bnAt > keyEnded(w, x.bnFact.bfList) {
+      out.push(x.bnFact)
+    }
+  }
+  return out
+}
+
+// The time of the last write of list key `k`, or -1.
+function keyEnded(w: BceKnown, k: i32): i32 {
+  let at = -1
+  for x in enders(k) { at = later(at, w.bkEnded[x] ?? -1) }
+  return at
+}
+
+function later(a: i32, b: i32): i32 { return if a > b { a } else { b } }
+
+// Scans the next statement of `t`, the open body; answers the checks marked. A compound statement's own bodies
+// are queued on `work` with the facts that hold at it, which they cannot change; afterwards, everything
+// it may write ends the facts it touches.
+function scanNext(
+  f: IrFn,
+  d: IrDu,
+  w: BceKnown,
+  t: BceTask,
+  work: BceTask[],
+): i32 {
+  const b = t.btBody
+  const id = b[t.btAt]
+  const node = f.irNodes[id]
+  t.btAt = t.btAt + 1
+  if node is SBoundsCheck {
+    const fa = factOf(f, d, node.bcV, node.bcIx)
+    if fa == null { return 0 }
+    if holds(w, fa) || slackProves(f, d, w, fa) {
+      return if t.btAt < b.length && markAccess(f, d, b[t.btAt], fa) { 1 } else { 0 }
+    }
+    learn(w, fa)
+  } else if node is SLoop {
+    // A fact nothing in the loop ends holds on every pass; the head fact holds only past the
+    // exit test, so the condition's own nodes see the others alone.
+    const at = exitAt(f, node)
+    const head = if at >= 0 { headFacts(f, d, id, node, at, w) } else { [] }
+    endWrites(f, w, id)
+    if head.length > 0 {
+      queueBody(work, node.lpBody.slice(0, at + 1), false, [])
+      queueBody(
+        work,
+        node.lpBody.slice(at + 1, node.lpBody.length),
+        false,
+        head,
+      )
+    } else {
+      queueBody(work, node.lpBody, false, [])
+    }
+  } else if node is SAssign {
+    endWrites(f, w, id)
+    const lf = lenFactOf(f, d, node, w)
+    if lf != null { learn(w, lf) }
+  } else {
+    // Every other statement holding bodies is a loop or an arm walk this does not model: its
+    // bodies start from nothing.
+    const subs: i32[][] = []
+    const pos: i32[] = []
+    irPushBodies(f, id, subs, pos)
+    const alone = !(node is SIf || node is SBlock)
+    for s in subs { queueBody(work, s, alone, []) }
+    if subs.length > 0 { t.btAfter = id } else { endWrites(f, w, id) }
+  }
+  return 0
+}
+
+// Learns what `t.btAfter` leaves where it is a `while`: its loop alone in the block its exit test leaves.
+function learnFilled(f: IrFn, d: IrDu, w: BceKnown, t: BceTask) {
+  const node = f.irNodes[t.btAfter]
+  if !(node is SBlock) || node.bkBody.length != 1 { return 0 }
+  const lid = node.bkBody[0]
+  const lp = f.irNodes[lid]
+  if !(lp is SLoop) { return 0 }
+  for x in fillFacts(f, d, lid, lp, node.bkLabel, t.btBody, t.btAt - 1) {
+    learn(w, x)
+  }
+  return 0
 }
 
 // Marks the read or store at node `id` proven when it is the access of the pair `fa` a check
@@ -247,21 +370,16 @@ function rootOf(k: i32): i32 {
 // Whether list key `k` is a path rather than a variable.
 function isPath(k: i32): boolean { return k >= bceVars }
 
-function holds(facts: BceFact[], fa: BceFact): boolean {
-  for x in facts {
-    if !x.bfLen && x.bfList == fa.bfList && x.bfIx == fa.bfIx { return true }
+function holds(w: BceKnown, fa: BceFact): boolean {
+  for x in factsOf(w, fa.bfIx) {
+    if !x.bfLen && x.bfList == fa.bfList { return true }
   }
   return false
 }
 
 // The length fact assignment `a` sets: its local takes `len(xs) - m`, or `n - m` for a local `n`
-// holding `len(xs) - m0` among `facts`, each `m` a constant in `[0, 2^30]`.
-function lenFactOf(
-  f: IrFn,
-  d: IrDu,
-  a: SAssign,
-  facts: BceFact[],
-): BceFact | null {
+// known to hold `len(xs) - m0`, each `m` a constant in `[0, 2^30]`.
+function lenFactOf(f: IrFn, d: IrDu, a: SAssign, w: BceKnown): BceFact | null {
   if f.irVars[a.asDst].vKind != "local" { return null }
   let minus = 0
   let src = a.asSrc
@@ -278,23 +396,23 @@ function lenFactOf(
     if xs < 0 { return null }
     return { bfList: xs, bfIx: a.asDst, bfLen: true, bfMinus: minus }
   }
-  return chainedLenFact(f, a, src, minus, facts)
+  return chainedLenFact(f, a, src, minus, w)
 }
 
-// Any right side but a length: the fact `a` sets when `src` is a local holding `len(xs) - m0`
-// among `facts`, so `a` holds `len(xs) - m0 - minus`; null otherwise.
+// Any right side but a length: the fact `a` sets when `src` is a local known
+// to hold `len(xs) - m0`, so `a` holds `len(xs) - m0 - minus`; null otherwise.
 function chainedLenFact(
   f: IrFn,
   a: SAssign,
   src: Opnd,
   minus: i32,
-  facts: BceFact[],
+  w: BceKnown,
 ): BceFact | null {
   if !(src is OVar) || src.ov < 0 || f.irVars[src.ov].vKind == "temp" {
     return null
   }
-  for x in facts {
-    if x.bfLen && x.bfIx == src.ov && x.bfMinus + minus <= 1073741824 {
+  for x in factsOf(w, src.ov) {
+    if x.bfLen && x.bfMinus + minus <= 1073741824 {
       return {
         bfList: x.bfList,
         bfIx: a.asDst,
@@ -308,7 +426,7 @@ function chainedLenFact(
 
 // Whether a check of pair `fa`, over an index temp holding `i + k`, is proved by an index fact on
 // `i` whose slack covers `k`.
-function slackProves(f: IrFn, d: IrDu, facts: BceFact[], fa: BceFact): boolean {
+function slackProves(f: IrFn, d: IrDu, w: BceKnown, fa: BceFact): boolean {
   const r = rhsOfTemp(f, d, ovOf(fa.bfIx))
   if !(r is RPrimOp) || r.poOp != "add" || r.poArgs.length != 2 { return false }
   const a = r.poArgs[0]
@@ -316,40 +434,39 @@ function slackProves(f: IrFn, d: IrDu, facts: BceFact[], fa: BceFact): boolean {
   const iv = if a is OVar { a } else { b }
   const kk = if a is OVar { b } else { a }
   if !(iv is OVar) || !(kk is OImm) || kk.oiBits < 0 { return false }
-  for x in facts {
-    if (
-      !x.bfLen
-      && x.bfList == fa.bfList
-      && x.bfIx == iv.ov
-      && kk.oiBits <= x.bfMinus as i64
-    ) {
+  for x in factsOf(w, iv.ov) {
+    if (!x.bfLen && x.bfList == fa.bfList && kk.oiBits <= x.bfMinus as i64) {
       return true
     }
   }
   return false
 }
 
-// The facts that survive statement `id` and every node it holds: a write of a fact's variable
+// Ends the facts that statement `id` and every node it holds may touch: a write of a fact's variable
 // ends it, and a call, a right side that writes, or a statement this does not model ends all.
-function afterWrites(f: IrFn, id: i32, facts: BceFact[]): BceFact[] {
-  if facts.length == 0 { return facts }
+function endWrites(f: IrFn, w: BceKnown, id: i32) {
+  if w.bkLast <= w.bkNone { return 0 }
   const wrote: Map<i32, boolean> = Map()
-  if !irWritesOnly(f, id, wrote, null) { return [] }
-  const out: BceFact[] = []
-  for x in facts {
-    if !irKeyWritten(x.bfList, wrote) && !(wrote[x.bfIx] ?? false) {
-      out.push(x)
-    }
+  if irWritesOnly(f, id, wrote, null) {
+    for k in wrote.keys() { endKey(w, k) }
+  } else {
+    endAll(w)
   }
-  return out
+  return 0
 }
 
-// Whether list key `k` is ended by the writes `wrote`: its variable, or a path's root or any
-// field store.
+// What a write of ends list key `k`: its variable, or a path's root and, where it reads a field, any field store.
+function enders(k: i32): i32[] {
+  if !isPath(k) { return [k] }
+  return if pathHasField(k) { [rootOf(k), FIELD_STORE] } else { [rootOf(k)] }
+}
+
+// Whether list key `k` is ended by the writes `wrote`.
 export function irKeyWritten(k: i32, wrote: Map<i32, boolean>): boolean {
-  if !isPath(k) { return wrote[k] ?? false }
-  return (wrote[rootOf(k)] ?? false)
-    || pathHasField(k) && (wrote[FIELD_STORE] ?? false)
+  for x in enders(k) {
+    if wrote[x] ?? false { return true }
+  }
+  return false
 }
 
 // Whether path key `k` reads a field: a global itself is not moved by a field store.
@@ -496,7 +613,7 @@ function exitAt(f: IrFn, lp: SLoop): i32 {
 }
 
 // The facts the head of loop `id` proves past its exit test at body position `at`: the test's `c`
-// is `i < len(xs)` over variables, or `i < n` over a bound `n` that `entry` holds at most a list's
+// is `i < len(xs)` over variables, or `i < n` over a bound `n` that `w` knows to hold at most a list's
 // length, one fact per such list; `xs` and `n` are not written inside the loop, and `i` is written
 // only by non-negative constants before it and steps `i = i + k` inside.
 function headFacts(
@@ -505,7 +622,7 @@ function headFacts(
   id: i32,
   lp: SLoop,
   at: i32,
-  entry: BceFact[],
+  w: BceKnown,
 ): BceFact[] {
   const out: BceFact[] = []
   const iv = headIndex(f, d, id, lp, at)
@@ -526,10 +643,10 @@ function headFacts(
   // itself an index past the test, at least `i`, so at least 0: slack `m - 1`.
   const n = c.poArgs[1]
   if !(n is OVar) || n.ov < 0 { return out }
-  for x in entry {
+  for x in factsOf(w, n.ov) {
     // `i < len - m` leaves slack `m`, `i <= len - m` slack `m - 1`.
     const slack = if c.poOp == "lt" { x.bfMinus } else { x.bfMinus - 1 }
-    if x.bfLen && x.bfIx == n.ov && slack >= 0 {
+    if x.bfLen && slack >= 0 {
       out.push({ bfList: x.bfList, bfIx: iv, bfLen: false, bfMinus: slack })
       if x.bfMinus >= 1 {
         out.push(

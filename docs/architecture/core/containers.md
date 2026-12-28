@@ -80,7 +80,8 @@ index and stores. `xs[i] op= e` computes the place once.
 
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
 stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
-so what goes into it is cut first (`compiler/core/lists.vl:intoField`).
+so what goes into it is cut first (`compiler/core/lists.vl:intoField`). A list literal at a union of such lists is
+the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
 **Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
 (`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
@@ -106,6 +107,10 @@ After null alone, the first other value `T` gives the name `T | null`.
 
 A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
 place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
+
+A list of three or more of the program's functions takes their union at once, which is what meeting them one by one gives,
+unless two of them can't be told apart: those are met one by one, so that the fault names them
+(`compiler/core/build_lists.vl:typeOfAll`).
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -167,12 +172,12 @@ so where its body says no more of its first parameter than `.length`, an index o
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
 of how the container is made (`compiler/core/values.vl:remade`). The instance's parts are paired with those of the type
-that it was asked with, by the slot that `anyOpen` gave each (`compiler/core/opens.vl:askedParts`), and the call joins
-the argument's to them (`calls.vl:run`). So no part is paired with another one of the instance. A part inside a declared
-function's type has no slot and keeps its name. A parameter whose written type has none of the call's type parameters is
-not paired so: the function around hears of the argument where it is delivered. A part of the module that takes a part
-of a walk, as the `V` of `Map<string, V[]>`, makes that one a part of the module too, since it outlives the walk
-(`compiler/core/opens.vl:outliving`).
+that it was asked with, by the slot that `anyOpen` gave each place, two where one part stands at two places
+(`compiler/core/opens.vl:askedParts`), and the call joins the argument's to them (`calls.vl:run`). So no part is paired
+with another one of the instance. A part inside a declared function's type has no slot and keeps its name. A parameter
+whose written type has none of the call's type parameters is not paired so: the function around hears of the argument
+where it is delivered. A part of the module that takes a part of a walk, as the `V` of `Map<string, V[]>`, makes that
+one a part of the module too, since it outlives the walk (`compiler/core/opens.vl:outliving`).
 
 **An empty container that a function's result captured.** In `function store() { const log = []; return { add: (n: i32) =>
 { log.push(n) } } }` the walk of `add` comes after that of `store` has ended. What it gives `log` is kept in `Run.filled`,
@@ -218,7 +223,8 @@ statement it writes, whether the fact may have ended.
 keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are
 the exception: a `boolean[]` is on the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`),
 and a map has them as `i32`s, which `keys()` and `values()` copy into bytes. So what a map stores is
-answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
+answered by the rules of lists, and a value goes into one through `intoSlot`. The list that `values()` or `keys()`
+gives of a tested map is shown to hold what the test showed of the map. A read finds the entry, which
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
 **Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`):

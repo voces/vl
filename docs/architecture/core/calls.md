@@ -40,8 +40,9 @@ counts as a write of anything. In that walk a call through a type ends a
 fact where one of its names is a step of the fact (`nulls.vl:callEnds`), and the mistake that is left there is the
 program's. A walk that keeps more facts may make other instances, so what it found is compared with what it was told
 (`covers`): the answer, right or refused, is that of a walk that found nothing more, and else the program is walked once
-more. The third walk is told what the second found, without the functions that only the first one made; each later one
-is told both.
+more. A refused second walk is also the answer where being told what it found would end the same tests (`stillEnds`).
+The third walk is told what the second found, without the functions that only the first one made; each later one is told
+both.
 
 A walk after the first takes nothing from the build before and leaves nothing for the next, which begins with the first
 walk again. So the bytes and the refusals are those of a build from nothing.

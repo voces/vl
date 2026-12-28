@@ -58,6 +58,7 @@ import {
   V128,
   VOID,
 } from "./table"
+import { raw, turned, wholeOf } from "./number_ops"
 import { typeAt } from "./tops"
 import { heldAt } from "./types"
 import { asTyped, eachWay } from "./unions"
@@ -452,21 +453,7 @@ function wholly(
   const low = if from == F32 || from == F64 { null } else { inSlot(w, to.ty, turned(w, x, from, to.ty)) }
   return {
     fits: if low == null { floatFits(w, x, to, how) } else { wholeFits(w, x, from, low, to) },
-    held: () => low
-      ?? inSlot(
-      w,
-      to.ty,
-      let_(
-        w.b,
-        to.ty,
-        {
-          nxArgs: [x],
-          nxOp: if to.ty == I64 { CUT_I64 } else { CUT_I32 },
-          nxSel: "op",
-          nxPrim: "f64",
-        },
-      ),
-    ),
+    held: () => low ?? inSlot(w, to.ty, wholeOf(w, x, F64, to.ty)),
   }
 }
 
@@ -537,11 +524,8 @@ const UNDER_0: i64 = -0x4010000000000000
 const UNDER_31: i64 = -0x3e1fffffffe00000
 const LOW_63: i64 = -0x3c20000000000000
 
-// `f64.abs`, `i32.trunc_f64_s` and `i64.trunc_sat_f64_s`. V8 converts to an `i32` faster with the one that
-// traps, and to an `i64` with the one that saturates.
+// `f64.abs`.
 const ABS_F64 = 0x99
-const CUT_I32 = 0xaa
-const CUT_I64 = 0xfc06
 
 function inSlot(w: Walk, ty: i32, o: Opnd): Opnd {
   const v = local(w.b, ty)
@@ -576,35 +560,8 @@ function failed(
 
 // ── the instructions ────────────────────────────────────────────────────────
 
-function raw(w: Walk, o: Opnd, prim: string, op: i32, to: i32): Opnd {
-  return let_(w.b, to, { nxArgs: [o], nxOp: op, nxSel: "op", nxPrim: prim })
-}
-
 // Whole number `o` cut to the low bits of `to`.
 function cut(w: Walk, o: Opnd, from: i32, to: Target): Opnd {
   const a = turned(w, o, from, to.ty)
   return if to.bits == 8 { let_(w.b, I32, { poOp: "and", poArgs: [a, imm(I32, 0xff)] }) } else { a }
-}
-
-// Number `o` of type `from` as one of type `to`: rounded to a float, or the low half of an `i64`.
-function turned(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
-  if from == to { return o }
-  return match from {
-    I32 => raw(
-      w,
-      o,
-      "i32",
-      if to == I64 { 0xac } else if to == F32 { 0xb2 } else { 0xb7 },
-      to,
-    )
-    I64 => raw(
-      w,
-      o,
-      "i64",
-      if to == I32 { 0xa7 } else if to == F32 { 0xb4 } else { 0xb9 },
-      to,
-    )
-    F32 => raw(w, o, "f32", 0xbb, to)
-    _ => raw(w, o, "f64", 0xb6, to)
-  }
 }
