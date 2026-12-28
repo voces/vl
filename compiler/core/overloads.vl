@@ -3,6 +3,8 @@
 // receiver's type (E11.4).
 
 import { recordNode } from "./records"
+import { fieldOf } from "./joins"
+import { methodsAsked } from "./lent"
 import { listNode } from "./lists"
 import { deliver } from "./deliver"
 import { every, find, includes, some } from "std:array"
@@ -16,9 +18,16 @@ import {
   getDeclExported,
   getDeclPropOf,
 } from "../ast"
-import { nodeAt } from "./tree"
+import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
 import { Answer, Import, Module, Signature, hasHole, startOf } from "./record"
-import { argumentOf, membersOf, same, shapeMembers, shapeOf } from "./shapes"
+import {
+  argumentOf,
+  hasPart,
+  membersOf,
+  same,
+  shapeMembers,
+  shapeOf,
+} from "./shapes"
 import { BOOL, NEVER, NULL, STR, Types, intText, typeAt } from "./table"
 import { answerOf, passedOn, publicOf } from "./tops"
 import { isView } from "./types"
@@ -402,4 +411,123 @@ export function checkShared(
       { asked: { q: if clash { "redeclared" } else { "overlap" }, name }, at },
     )
   }
+}
+
+// The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one
+// beside the type that `t` is named by (E11.6).
+export function foundIn(
+  w: Walk,
+  m: Module,
+  t: i32,
+  name: string,
+): Answer | null {
+  for all in [meaningsIn(w, m, name), broughtTo(w, m, t, name)] {
+    const fit = takersOf(w, all, plain(t, ovOf(-1)))
+    if fit.length > 0 { return if fit.length == 1 { fit[0] } else { null } }
+  }
+  return null
+}
+
+// The one of `all` that takes a `t`, or null.
+export function onlyOf(w: Walk, all: Answer[], t: i32): Answer | null {
+  const fit = takersOf(w, all, plain(t, ovOf(-1)))
+  return if fit.length == 1 { fit[0] } else { null }
+}
+
+// What the names of `params`, those of a written function type, say of the methods that function value `a` has from its
+// own module there (E11.6): "same", or that they bring "none" or an "other" one. The instance that calls `a` there knows
+// no names, since types of one shape share it. A type parameter may stand for several parts (`Asks`): where some agree and
+// some don't, "other" says that it isn't known.
+export function metByNames(
+  w: Walk,
+  a: Answer,
+  params: i32[],
+): "same" | "none" | "other" {
+  const s = a.sig
+  const by = a.by
+  const holes = if s == null { null } else { s.holes }
+  if s == null || holes == null || by == null { return "same" }
+  const said: Said = { same: false, none: false, other: false }
+  for hole, k in holes.types {
+    const at = fnTpBoundOf(a.node, k)
+    for name in if at < 0 { [] } else { methodsAsked(a.home, annTsOf(at)) } {
+      for p, i in s.params {
+        if i >= params.length || p >= 0 && !hasPart(w.ts, p, [hole]) {
+          continue
+        }
+        hearParts(
+          w,
+          a.home,
+          by.m,
+          params[i],
+          name,
+          asksOf(w, p, hole),
+          said,
+          [],
+        )
+      }
+    }
+  }
+  if said.same != said.none && !said.other {
+    return if said.same { "same" } else { "none" }
+  }
+  return "other"
+}
+
+type Said = { same: boolean, none: boolean, other: boolean }
+
+// Which parts of a parameter's type at a place type parameter `hole` may stand for, by what `p`, the parameter's own type,
+// is: the "whole" or a member of it, one "inside" it, or "any" of these.
+type Asks = "whole" | "inside" | "any"
+
+function asksOf(w: Walk, p: i32, hole: i32): Asks {
+  const own = shapeOf(w.ts, hole)
+  const all = if p < 0 { [] } else { membersOf(w.ts, shapeOf(w.ts, p)).filter((m) => hasPart(w.ts, m, [hole, own])) }
+  if all.every((m) => shapeOf(w.ts, m) == own) { return "whole" }
+  return if all.some((m) => shapeOf(w.ts, m) == own) { "any" } else { "inside" }
+}
+
+// Adds to `said` what the parts of `t` that `asks` says tell of method `name`, of which module `home` has a public one
+// and module `m` names the value. `around` are the types that `t` is in.
+function hearParts(
+  w: Walk,
+  home: Module,
+  m: Module,
+  t: i32,
+  name: string,
+  asks: Asks,
+  said: Said,
+  around: i32[],
+) {
+  const shape = shapeOf(w.ts, t)
+  if around.includes(shape) { return }
+  const f = if asks != "inside" || around.length > 0 { partMet(w, home, m, t, name) } else { "" }
+  if f == "same" { said.same = true }
+  if f == "none" { said.none = true }
+  if f == "other" { said.other = true }
+  if asks == "whole" && f != "" { return }
+  const all = membersOf(w.ts, t)
+  around.push(shape)
+  for k in if all.length > 1 { all } else { kindOf(w.ts, t).kids } {
+    if k >= 0 { hearParts(w, home, m, k, name, asks, said, around) }
+  }
+  around.pop()
+}
+
+// The same of `t` alone, or "" where no such method takes it.
+function partMet(
+  w: Walk,
+  home: Module,
+  m: Module,
+  t: i32,
+  name: string,
+): string {
+  const shape = shapeOf(w.ts, t)
+  if fieldOf(w.ts, t, name) >= 0 || foundIn(w, m, shape, name) != null {
+    return "same"
+  }
+  const f = onlyOf(w, publicsOf(w, home.key, name), shape)
+  if f == null { return "" }
+  const g = foundIn(w, m, t, name)
+  return if g == null { "none" } else if f.home.key == g.home.key && f.name == g.name { "same" } else { "other" }
 }

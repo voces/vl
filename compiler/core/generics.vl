@@ -64,14 +64,16 @@ import {
   severalLack,
   unlisted,
 } from "./listed_bounds"
+import { isLent, lentHere, methodsAsked } from "./lent"
 import { listNode, madeElement, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
-import { broughtTo, getterOf, meaningsIn, takersOf } from "./overloads"
+import { foundIn, getterOf, onlyOf, publicsOf } from "./overloads"
 import {
   Answer,
   Holes,
   Instance,
   Module,
+  Namer,
   Signature,
   asideBy,
   hasHole,
@@ -993,7 +995,7 @@ function fieldsAsBound(
 ): i32 {
   let to = t
   for _ in 0 until kindOf(w.ts, t).names.length {
-    const lacks = missingIn(w, own, decl, to, at, of, node, false, true)
+    const lacks = missingIn(w, own, null, decl, to, at, of, node, false, true)
     const n = kindOf(w.ts, to)
     if lacks == null
       || lacks.part != "field"
@@ -1032,7 +1034,7 @@ function isBounded(
     // One that is still open is asked once a use says what it is.
     if at < 0 || isOpen(w.opens, t) { continue }
     const listed = listedIn(own, a.node, k)
-    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.node, t, annTsOf(at), names[k], node, false) }
+    const lacks = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, own, a.by, a.node, t, annTsOf(at), names[k], node, false) }
     if own.faults.length > 0 {
       for f in own.faults { w.faults.push(f) }
       return false
@@ -1052,6 +1054,7 @@ function isBounded(
 function missingIn(
   w: Walk,
   own: Walk,
+  by: Namer | null,
   decl: i32,
   t: i32,
   at: i32,
@@ -1067,7 +1070,7 @@ function missingIn(
     const d = own.m.names.decls[tsTextAt(at)]
     const b = if d == null { -1 } else { declBoundOf(d.declAt) }
     if b >= 0 {
-      return missingIn(w, own, decl, t, annTsOf(b), of, node, true, fields)
+      return missingIn(w, own, by, decl, t, annTsOf(b), of, node, true, fields)
     }
   }
   if tsKindAt(at) == TS_OBJ || tsKindAt(at) == TS_ISECT {
@@ -1077,9 +1080,9 @@ function missingIn(
         continue
       }
       const lacks = if tsKindAt(at) == TS_ISECT {
-        missingIn(w, own, decl, t, k, of, node, named, fields)
+        missingIn(w, own, by, decl, t, k, of, node, named, fields)
       } else if tsKindAt(k) == TS_METHOD {
-        if fields { null } else { methodIn(w, own, decl, t, k, of, node) }
+        if fields { null } else { methodIn(w, own, by, decl, t, k, of, node) }
       } else {
         fieldIn(
           w,
@@ -1213,6 +1216,7 @@ function fieldIn(
 function methodIn(
   w: Walk,
   own: Walk,
+  by: Namer | null,
   decl: i32,
   t: i32,
   at: i32,
@@ -1221,12 +1225,12 @@ function methodIn(
 ): Lack | null {
   const held = heldMethod(w, t, tsTextAt(at))
   if held != null { return methodBy(w, own, decl, t, at, held) }
-  const lent = lentIn(w, t, tsTextAt(at), of)
-  if lent.unsure {
+  const met = metBy(w, own.m, by, t, tsTextAt(at), of)
+  if met.unsure {
     unbuilt(w, node, "a method that a bound asks for")
     return null
   }
-  const a = lent.f ?? foundIn(w, w.m, t, tsTextAt(at))
+  const a = met.f
   const lacks = methodBy(
     w,
     own,
@@ -1240,13 +1244,47 @@ function methodIn(
   }
   if a == null { return lacks }
   // The body looks the method up from its own module first: another one there would be taken for the caller's.
-  if own.m.key != w.m.key || lent.f != null {
+  if own.m.key != w.m.key || by != null || lentHere(w.ts, w.i.args) != "" {
     const b = if isOpen(w.opens, t) { null } else { foundIn(w, own.m, t, tsTextAt(at)) }
     if b != null && (b.home.key != a.home.key || b.name != a.name) {
       unbuilt(w, node, "a method that a bound asks for")
     }
   }
   return null
+}
+
+// What meets method `name` of a bound for a `t` that is of type parameter `of`, in a call from `w`: what the caller has
+// from its own caller, or what its module has (T9.2). Of a function value, which `by` names, the module that names it is
+// asked, and the caller's only where that one has none, or at a written type what module `home` of the function brings
+// (E11.6; `stands.vl:stood`). Unsure where each has its own, or one of them something lent.
+function metBy(
+  w: Walk,
+  home: Module,
+  by: Namer | null,
+  t: i32,
+  name: string,
+  of: string,
+): Lent {
+  if by == null
+    || by.m.key == w.m.key
+      && by.lent == lentHere(w.ts, w.i.args)
+      && w.i.stands == null {
+    const lent = lentIn(w, t, name, of)
+    return if lent.unsure || lent.f != null { lent } else { { f: foundIn(w, w.m, t, name), unsure: false } }
+  }
+  if by.lent != "" { return { f: null, unsure: true } }
+  const f = foundIn(w, by.m, t, name)
+  // An instance that calls a function at a written type is no caller of the program's, and its types have no names.
+  if w.i.stands != null {
+    return { f: f ?? onlyOf(w, publicsOf(w, home.key, name), t), unsure: false }
+  }
+  const here = metBy(w, home, null, t, name, of)
+  const g = here.f
+  if f == null || here.unsure { return here }
+  return {
+    f,
+    unsure: g != null && (f.home.key != g.home.key || f.name != g.name),
+  }
 }
 
 // The functions that a call of `a` from `w` lends to the instance at type arguments `args`, which they stand in front of:
@@ -1269,7 +1307,7 @@ export function lentTo(
       if heldMethod(w, t, name) != null || foundIn(w, a.home, t, name) != null {
         continue
       }
-      const f = lentIn(w, t, name, names[k]).f ?? foundIn(w, w.m, t, name)
+      const f = metBy(w, a.home, a.by, t, name, names[k]).f
       if f != null {
         out.push(
           knownFunc(
@@ -1289,30 +1327,9 @@ export function lentTo(
   return out
 }
 
-// The names of the methods that the bound spelled at `at` in module `m` asks for.
-function methodsAsked(m: Module, at: i32): string[] {
-  if at < 0 { return [] }
-  const kind = tsKindAt(at)
-  if kind == TS_METHOD { return [tsTextAt(at)] }
-  if kind == TS_NAME {
-    const d = m.names.decls[tsTextAt(at)]
-    return if d == null { [] } else { methodsAsked(m, annTsOf(declBoundOf(d.declAt))) }
-  }
-  const out: string[] = []
-  if kind == TS_OBJ || kind == TS_ISECT {
-    for k in 0 until tsKidN(at) { out.push(...methodsAsked(m, tsKidAt(at, k))) }
-  }
-  return out
-}
-
 // What the caller of an instance lent it for a value: a function, or `unsure` where the value may be of a type parameter
 // that has one, and the program's text doesn't say so.
 export type Lent = { f: Answer | null, unsure: boolean }
-
-function isLent(ts: Types, t: i32): boolean {
-  const n = typeAt(ts, t)
-  return n.form == "known" && n.kids.length == 4 && n.kids[0] == VOID
-}
 
 // What the caller of this walk's instance lent it as method `name` of a `t` that is of type parameter `of`, or of
 // "" where nothing says of which. Unsure where it may be of one whose method the caller has: neither the body's module nor
@@ -1486,17 +1503,7 @@ function heldMethod(w: Walk, t: i32, name: string): Signature | null {
   }
 }
 
-// The function that a method call `name` on a `t` finds from module `m`: one in scope there, or else one
-// beside the type that `t` is named by (E11.6).
-function foundIn(w: Walk, m: Module, t: i32, name: string): Answer | null {
-  for all in [meaningsIn(w, m, name), broughtTo(w, m, t, name)] {
-    const fit = takersOf(w, all, plain(t, ovOf(-1)))
-    if fit.length > 0 { return if fit.length == 1 { fit[0] } else { null } }
-  }
-  return null
-}
-
-// The same for the function that `s` declares.
+// What a `t` lacks of the method that the bound at `at` asks for, where `s` is the function that it finds.
 function methodBy(
   w: Walk,
   own: Walk,
