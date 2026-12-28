@@ -39,6 +39,7 @@ reads it.
   can rule out what its place leaves open (`joins.vl:splitFresh`). A test between two records that read one field as
   numbers of two types, also in a list or a map there, has no answer in the type of the value, as a stored `i32` is of
   both. `tests.vl:untold` refuses it. A `readonly` field never proves that a writable one stores its type: the layout does.
+  So a test for a writable field that fails says nothing of any field (`nulls.vl:onlyField`).
 - **Unions.** Where a field is read as numbers of two types, the read first tests which member the value is
   (`records.vl:storedApart`), so a field that tells the members apart, such as a literal tag, is needed. Two records that
   differ in `readonly` alone are read alike in a union, and `unit.vl:castTo` gives one that is taken out its own layout.
@@ -63,6 +64,7 @@ reads it.
 - Not built: a test between records that read a field as numbers of two types, unless their other fields tell them
   apart, and so a read of that field in a union of the two. Where only the names of those fields differ, a value with
   the fields of both passes both tests, and is read as the first.
+- `match` on a `readonly` field read as a union, of a record that stores one member, says that it is no union; `is` works.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
 - `as?` and `as!` to a type that would write a `readonly` field say that the cast does nothing, though the place then
   refuses the value.

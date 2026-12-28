@@ -95,7 +95,8 @@ is stays known (`nulls.vl:standing`). A field that the value's own type doesn't
 name is one no write there is seen to reach, so a write that would put another type in such a field of any
 record that comes there is refused (`storage.vl:testedAs`, `brokenBy`).
 Where a record of one type fails a test by one field alone, that field is known to have none of what the test
-asked for there (`nulls.vl:onlyField`).
+asked for there (`nulls.vl:onlyField`). A test for a field to write can fail by what a [`readonly`](readonly.md) field
+stores, and says nothing of any field then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
 what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
