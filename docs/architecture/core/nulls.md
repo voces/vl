@@ -128,8 +128,8 @@ loop, as for a field that a call in the loop writes. What a `for` goes over and 
 they are read with what is known there, but for a list whose elements a test looked at: its loop reads them at each
 turn (`stmts.vl:listWalk`).
 
-Some ends are more than the language asks: the count of storing statements ("[at]"), and in a first walk a call through
-a function type ([calls](calls.md)). A mistake found at a read of a
+Some ends are more than the language asks: the count of storing statements ("[at]"), and a call through
+a function type in a walk that is given nothing of them ([calls](calls.md)). A mistake found at a read of a
 part whose fact ended at those alone is the core's, and is said by name ("not built yet"), not as
 a mistake of the program. Every end that a write makes is one row of `Walk.log` (`ahead`). A call's row has no name, and the names it
 ends are in `Walk.wroteBy` (`catchUp`), so a write's `End.prev` that is a call's count leads to no row. A row

@@ -139,3 +139,78 @@ it("says nothing of what a value of an open type was written to", () => {
     "3",
   )
 })
+
+it("checks a function that is stored where nothing reads it", () => {
+  const keep = "type O = { v: string | null }\nlet keep = (): i32 => 0\n"
+  const past = "no field 'length' on null"
+  for c in [
+    [
+      "function f(o: O) {\n  if o.v != null { keep = (): i32 => o.v.length }\n}",
+      past,
+    ],
+    [
+      "function f(o: O) {\n  if o.v != null {\n    const c = (): i32 => o.v.length\n    keep = c\n  }\n}\nf({ v: \"a\" })",
+      past,
+    ],
+    [
+      "function f<T>(t: T) {\n  const c = (): i32 => \"a\"\n  keep = c\n}\nf(1)",
+      "expected i32, got \"a\"",
+    ],
+  ] {
+    expect(wrong(keep + c[0])).toEqual(c[1])
+  }
+  expect(
+    prints(
+      "stored-unread",
+      [
+        keep,
+        "function f(o: O, k: i32) {",
+        "  const v = o.v",
+        "  if v != null { keep = (): i32 => v.length + k }",
+        "}",
+        "f({ v: \"a\" }, 2)",
+        "print(1)",
+      ],
+    ),
+  ).toEqual(
+    "1",
+  )
+  // What only that function would store in a variable gives it no type, which is no mistake.
+  expect(
+    prints(
+      "stored-unread-stores",
+      [
+        "function mk(k: i32) {",
+        "  const acc = []",
+        "  let last = null",
+        "  let cur = (): i32 => 1",
+        "  return {",
+        "    add: (x: i32) => { acc.push(x) },",
+        "    put: (x: i32) => { last = x },",
+        "    set: () => { cur = (): i32 => k },",
+        "    size: () => acc.length,",
+        "  }",
+        "}",
+        "print(mk(1).size())",
+        "function of(all, m, k: i32) {",
+        "  return {",
+        "    add: (x: i32) => { all.push(x) },",
+        "    on: (g: () => void) => { m[\"k\"] = k },",
+        "    size: () => all.length + m.length,",
+        "  }",
+        "}",
+        "print(of([], Map(), 1).size())",
+      ],
+    ),
+  ).toEqual(
+    "0 0",
+  )
+  // One that such a function stores is checked too.
+  expect(
+    wrong(
+      "function mk(k: i32) {\n  return { a: () => { const b = { c: (): i32 => \"x\" }; return b }, n: k }\n}\nprint(mk(1).n)",
+    ),
+  ).toEqual(
+    "expected i32, got \"x\"",
+  )
+})
