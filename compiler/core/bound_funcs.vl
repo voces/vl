@@ -12,47 +12,69 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { indexOf, mapIndexed, some } from "std:array"
+import {
+  concat,
+  every,
+  includes,
+  indexOf,
+  mapIndexed,
+  reversed,
+  some,
+} from "std:array"
 import { fieldType, isReadonlyField } from "./annotations"
-import { deliver, memberFor } from "./deliver"
 import { funcAt, holdsFunc, kindOf, knownAs } from "./fits"
 import { asideFor } from "./grants"
-import { BoundCall, BoundFit, functionsAt } from "./listed_bounds"
+import {
+  BoundCall,
+  BoundFit,
+  fitting,
+  functionsAt,
+  goalsOf,
+  listedIn,
+} from "./listed_bounds"
 import { Answer } from "./record"
-import { hasPart, membersOf, unionOf } from "./shapes"
+import { hasPart, membersOf, same, unionOf } from "./shapes"
 import { NEVER, isContainer, node } from "./table"
 import { partAt } from "./tops"
 import { annTsOf, fnTpBoundOf } from "./tree"
 import { Field, funcOf, recordOf } from "./types"
 import { Walk } from "./values"
 
-// The type that the bound at `at` of a type parameter of `decl` spells, with each method as a field that holds it, or
-// NEVER where a part of it is no type that `own` knows.
-function spelledAt(own: Walk, decl: i32, at: i32): i32 {
-  if at < 0 { return NEVER }
-  if tsKindAt(at) == TS_NAME {
-    const d = own.m.names.decls[tsTextAt(at)]
-    const of = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if of >= 0 { return spelledAt(own, decl, annTsOf(of)) }
+// The types that the bound spelled at `spelled` of a type parameter of `decl` has as its parts, each of which a type
+// argument goes to: each member that is listed is a record of its own, a method as a field that holds it.
+function spelledAt(own: Walk, decl: i32, spelled: i32): i32[] {
+  const at = namedAt(own, spelled)
+  if at < 0 { return [] }
+  if tsKindAt(at) == TS_OBJ {
+    return fieldsAt(own, decl, at).map((f) => recordOf(own.ts, [f]))
   }
-  if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
-    return partAt(own, decl, at)
+  if tsKindAt(at) != TS_ISECT {
+    const t = partAt(own, decl, at)
+    return if t == NEVER { [] } else { [t] }
   }
-  const fields = fieldsAt(own, decl, at)
-  return if fields == null { NEVER } else { recordOf(own.ts, fields) }
+  const out: i32[] = []
+  for i in 0 until tsKidN(at) {
+    out.push(...spelledAt(own, decl, tsKidAt(at, i)))
+  }
+  return out
 }
 
-// What the bound spelled at `at` names, one for each time that it names a member, or null where it names no members.
-function fieldsAt(own: Walk, decl: i32, at: i32): Field[] | null {
-  if at < 0 { return null }
-  if tsKindAt(at) == TS_NAME {
-    const d = own.m.names.decls[tsTextAt(at)]
-    const of = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if of >= 0 { return fieldsAt(own, decl, annTsOf(of)) }
-  }
+// The bound that the name spelled at `at` stands for, or `at` itself.
+function namedAt(own: Walk, at: i32): i32 {
+  const d = if at < 0 || tsKindAt(at) != TS_NAME { null } else { own.m.names.decls[tsTextAt(at)] }
+  const of = if d == null { -1 } else { declBoundOf(d.declAt) }
+  return if of < 0 { at } else { namedAt(own, annTsOf(of)) }
+}
+
+// What the bound spelled at `spelled` names, one for each time that it names a member. A part of it that is no record
+// names none, and leaves those that the others name. Nor does one that is a union: which of its records a value is only a
+// test says, and then the value's own type has the fields.
+function fieldsAt(own: Walk, decl: i32, spelled: i32): Field[] {
+  const at = namedAt(own, spelled)
+  if at < 0 { return [] }
   if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
     const n = kindOf(own.ts, partAt(own, decl, at))
-    if n.form != "record" { return null }
+    if n.form != "record" { return [] }
     return n.names.mapIndexed(
       (name, i): Field => ({ name, ty: n.kids[i], readonly_: n.marks[i] }),
     )
@@ -61,9 +83,7 @@ function fieldsAt(own: Walk, decl: i32, at: i32): Field[] | null {
   for i in 0 until tsKidN(at) {
     const k = tsKidAt(at, i)
     if tsKindAt(at) == TS_ISECT {
-      const part = fieldsAt(own, decl, k)
-      if part == null { return null }
-      fields.push(...part)
+      fields.push(...fieldsAt(own, decl, k))
       continue
     }
     const isMethod = tsKindAt(k) == TS_METHOD
@@ -83,8 +103,9 @@ function fieldsAt(own: Walk, decl: i32, at: i32): Field[] | null {
 // The types that the bound of type parameter `k` of function `decl` names for its member `name`, a method without its
 // `self`: one for each time that it names it.
 export function memberAt(own: Walk, decl: i32, k: i32, name: string): i32[] {
-  const all = fieldsAt(own, decl, annTsOf(fnTpBoundOf(decl, k))) ?? []
-  return all.filter((f) => f.name == name).map((f) => f.ty)
+  return fieldsAt(own, decl, annTsOf(fnTpBoundOf(decl, k)))
+    .filter((f) => f.name == name)
+    .map((f) => f.ty)
 }
 
 // The type of a function that is method `at` of a bound, which takes the types `first` before the bound's own.
@@ -122,10 +143,19 @@ export function asSpelled(
       const t = args[k]
       if at < 0 || !holdsFunc(w.ts, t) { continue }
       own.i.types[name] = t
-      const x = spelledAt(own, a.node, annTsOf(at))
       const by: BoundCall = { own: t, node }
-      const isAsked = x != NEVER && isThrough(functionsAt(w, t, x, by, []))
-      const to = if isAsked { spelledIn(w, t, x, by) } else { t }
+      // Of the types that a bound lists, the argument is one (T9.13). One that fits several is refused.
+      const fit = fitting(w, t, listedIn(own, a.node, k))
+      const parts = if fit.length == 1 { fit } else if fit.length > 1 { [] } else { spelledAt(own, a.node, annTsOf(at)) }
+      // The parts that are one type say what a function has to be. Two unions that each could tell it something else, so
+      // that the first one asked would win, leave it as it is, which the bound then refuses.
+      const isOne = (x: i32) => membersOf(w.ts, x).length == 1
+      const first = settled(w, t, parts.filter(isOne), by)
+      const unions = parts.filter((x) => !isOne(x))
+      const next = settled(w, first, unions, by)
+      const isSame = unions.length < 2
+        || same(w.ts, next, settled(w, first, unions.reversed(), by))
+      const to = if isSame { next } else { t }
       own.i.types[name] = to
       if to != out[k] { changed = true }
       out[k] = to
@@ -135,35 +165,85 @@ export function asSpelled(
   return out
 }
 
+// `t` with its functions at the types of each of `parts` in turn.
+function settled(w: Walk, t: i32, parts: i32[], by: BoundCall): i32 {
+  let to = t
+  for x in parts {
+    if isThrough(functionsAt(w, to, x, by, [])) { to = spelledIn(w, to, x, by) }
+  }
+  return to
+}
+
 // Whether a type argument has the bound's type for a function that stands to it as `fit`.
 function isThrough(fit: BoundFit): boolean {
   return fit == "asked" || fit == "told"
 }
 
-// `t` with the functions in it at the types that `x` has for them.
-function spelledIn(w: Walk, t: i32, x: i32, by: BoundCall): i32 {
+// `t` with the functions in it at the types that `x` has for them, also those that do by themselves what these say if
+// `whole`.
+function spelledIn(
+  w: Walk,
+  t: i32,
+  x: i32,
+  by: BoundCall,
+  whole: boolean = false,
+): i32 {
   const ts = w.ts
   return unionOf(
     ts,
     membersOf(ts, knownAs(ts, t)).map((m) => {
-      if !holdsFunc(ts, m)
-        || deliver(ts, m, x, false).how == "refused"
-        || !isThrough(functionsAt(w, m, x, by, [])) {
-        return m
+      const goals = goalsOf(w, m, x, by, [])
+      const isAt = (t: i32, y: i32) => goalsOf(w, t, y, by, []).length > 0 && functionsAt(w, t, y, by, []) == "same"
+      const isAsked = (t: i32, y: i32) => goalsOf(w, t, y, by, []).length > 0 && isThrough(functionsAt(w, t, y, by, []))
+      if goals.length == 1 {
+        return if whole || isAsked(m, goals[0]) { spelledOne(w, m, goals[0], by, whole) } else { m }
       }
-      const to = memberFor(ts, m, x)
-      // One that names the type parameter would hold itself.
-      if funcAt(ts, to) != null {
-        return if hasPart(ts, to, [by.own]) { m } else { to }
+      // Those that `m` is already come first, and what makes it another may not take it from one.
+      const first = goals.filter((y) => isAt(m, y))
+      const made = (t: i32, y: i32) => if isAsked(t, y) { spelledOne(w, t, y, by, false) } else { t }
+      const goes = (next: i32, y: i32, had: i32[]) => isAt(next, y) && had.every((d) => isAt(next, d))
+      const done = first.concat([])
+      let out = m
+      for y in goals {
+        if first.includes(y) { continue }
+        const next = made(out, y)
+        if goes(next, y, done) {
+          out = next
+          done.push(y)
+        } else if goes(made(m, y), y, first) {
+          // It can be this one or one before it, and nothing says which.
+          return m
+        }
       }
-      const n = kindOf(ts, m)
-      const y = kindOf(ts, to)
-      if n.form != y.form || n.form != "record" && !isContainer(n) { return m }
-      const kids = n.kids.mapIndexed((kid, i) => {
-        const j = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
-        return if j < 0 { kid } else { spelledIn(w, kid, y.kids[j], by) }
-      })
-      return node(ts, n.form, n.name, n.names, n.marks, kids)
+      if done.length == goals.length && !whole { return out }
+      // One that is none by itself keeps its own functions, which the bound then refuses.
+      if first.length == 0 { return m }
+      // One that can't be the others has the types of those that it is, so that no test finds it to be another.
+      for y in done { out = spelledOne(w, out, y, by, true) }
+      return out
     }),
   )
+}
+
+// The same for an `m` and an `x` that are no unions.
+function spelledOne(
+  w: Walk,
+  m: i32,
+  x: i32,
+  by: BoundCall,
+  whole: boolean,
+): i32 {
+  const ts = w.ts
+  // One that names the type parameter would hold itself.
+  if funcAt(ts, x) != null {
+    return if hasPart(ts, x, [by.own]) { m } else { x }
+  }
+  const n = kindOf(ts, m)
+  const y = kindOf(ts, x)
+  if n.form != y.form || n.form != "record" && !isContainer(n) { return m }
+  const kids = n.kids.mapIndexed((kid, i) => {
+    const j = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
+    return if j < 0 { kid } else { spelledIn(w, kid, y.kids[j], by, whole) }
+  })
+  return node(ts, n.form, n.name, n.names, n.marks, kids)
 }

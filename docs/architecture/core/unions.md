@@ -47,7 +47,9 @@ several members stored alike goes to the one that each function in it picks by i
 member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the box of its own layout.
 
 **A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
-does not. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
+does not, and each member is on one side at least: a record whose place gives its functions another type than `target` is
+on the second, whatever its own functions fit. A value that an earlier test showed more of stays on the first side of
+a test for the type it had before. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
 heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
 several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and
 told apart only by the functions in them are asked as one type, whose parts have the types of all of them
