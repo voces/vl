@@ -79,7 +79,7 @@ for (const [name, gen, n] of PROGRAMS) {
   });
 }
 
-const CHAIN = (what: string) => `the compiler ran out of stack here, and the longest chain is ${what};`;
+const CHAIN = (what: string) => `the compiler ran out of stack, and the longest chain is ${what};`;
 // As the language server makes one: an instance that stopped is given up for a new one.
 const server = () => loadWasmChecker(COMPILER, () => {})!;
 const told = (diags: { severity?: string; message: string; range: { start: unknown } }[]) =>
@@ -112,8 +112,14 @@ test("deep chain (V8, new core): of a program's chains the longest is named, als
   const far = "export " + genMatch(N);
   const read = (key: string) => key.endsWith("far.vl") ? far : undefined;
   const near = `import { f } from "./far"\n${genElseIf(600).replaceAll("f(", "g(")}print(f(7) + g(7))\n`;
-  const diags = await server().check(near, "/tmp/main.vl", read);
-  assert.deepEqual(told(diags).map((d) => d[0]), [CHAIN(`a \`match\` of ${N + 1} arms`)]);
+  const c = server();
+  // Twice, with another file between: the module that has the chain stays known, so an edit of it checks this one again.
+  for (let round = 0; round < 2; round++) {
+    const diags = await c.check(near, "/tmp/main.vl", read);
+    assert.deepEqual(told(diags).map((d) => d[0]), [CHAIN(`a \`match\` of ${N + 1} arms`)]);
+    assert.ok(c.checkGraph().some((key) => key.endsWith("far.vl")), c.checkGraph().join(" "));
+    await c.check("print(1)\n", "/tmp/other.vl", read);
+  }
 });
 
 test("deep chain (V8, new core): the chain is named beside a mistake that the parser met", NEW, async () => {
@@ -124,22 +130,24 @@ test("deep chain (V8, new core): the chain is named beside a mistake that the pa
   }
 });
 
-test("deep chain (V8, new core): two files that are checked at once never hear of each other's chain", NEW, async () => {
+test("deep chain (V8, new core): files that are checked at once each hear of their own mistake", NEW, async () => {
   const c = server();
-  const check = async (n: number, key: string) => told(await c.check(genMatch(n), key, () => undefined)).map((d) => d[0]);
-  const want = (n: number) => [CHAIN(`a \`match\` of ${n + 1} arms`)];
-  // The second starts at each of the places where the first one waits. One that loses its place says that it stopped.
-  for (let turns = 0; turns < 12; turns++) {
-    const all: [number, Promise<unknown>][] = [[N + turns, check(N + turns, "/tmp/a.vl")]];
+  const check = async (src: string, key: string) => {
+    const diags = told(await c.check(src, key, () => undefined)).map((d) => d[0]);
+    return [diags, c.checkGraph()[0]];
+  };
+  // The others start at each of the places where the first one waits.
+  for (let turns = 0; turns < 40; turns++) {
+    const long = check(genMatch(N + turns), "/tmp/a.vl");
     for (let i = 0; i < turns; i++) await undefined;
-    all.push([N + 100 + turns, check(N + 100 + turns, "/tmp/b.vl")]);
-    const ends = await Promise.allSettled(all.map((x) => x[1]));
-    ends.forEach((end, i) => {
-      if (end.status === "fulfilled") assert.deepEqual(end.value, want(all[i][0]));
-      else assert.ok(end.reason instanceof RangeError);
-    });
+    const plain = check(`print(nope${turns})\n`, "/tmp/b.vl");
+    const other = check(genElseIf(N + turns), "/tmp/c.vl");
+    assert.deepEqual(await Promise.all([long, plain, other]), [
+      [[CHAIN(`a \`match\` of ${N + turns + 1} arms`)], "/tmp/a.vl"],
+      [[`undeclared identifier 'nope${turns}'`], "/tmp/b.vl"],
+      [[CHAIN(`one of ${N + turns - 1} \`else if\`s`)], "/tmp/c.vl"],
+    ]);
   }
-  assert.deepEqual(await check(N + 50, "/tmp/a.vl"), want(N + 50));
 });
 
 test("deep chain (V8, new core): where no chain is long, what stopped the compiler is thrown", NEW, async () => {
