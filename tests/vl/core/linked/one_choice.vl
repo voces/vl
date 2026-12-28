@@ -1,31 +1,58 @@
 // A choice between constants whose arms have code (`compiler/core/one_choice.vl`): one variable says which way was taken.
 
-import { P } from "../../../../compiler/ast"
-import { newRun, walkProgram } from "../../../../compiler/core/module"
-import { newTypes } from "../../../../compiler/core/table"
-import { join } from "std:str"
-import { expect, it } from "std:test"
-import { forgetTexts, sourcesOf } from "../../support/core_program"
-import { prints } from "../../support/core_programs"
+import { IoError, writeFile } from "std:fs"
+import { includes, join } from "std:str"
+import { expect, fail, it } from "std:test"
+import { compiled, prints } from "../../support/core_programs"
+import { scratchDir } from "../../support/harness"
+import { dis } from "../../support/wat"
 
-// How many variables with a value of their own a chain of `n` links takes, those that a link gives its value in aside.
-function variables(n: i32): i32 {
-  forgetTexts()
-  const links: string[] = []
-  for k in 0 until n { links.push("if x == \{k * 3} { \{k + 5} } else ") }
-  const src = "for x in 0 until 3 {\n  const r = "
-    + links.join("")
-    + "{ 1 }\n  print(r)\n}"
-  const w = walkProgram(
-    newRun(newTypes(), null),
-    sourcesOf([{ key: "m", src, uses: [] }]),
+const DIR = scratchDir("core-one-choice")
+
+// How many locals a program has in its file that prints `value`, for a few values of `x`.
+function locals(value: string): i32 {
+  const a = compiled(
+    "for x in 0 until 3 {\n  const r = \{value}\n  print(r)\n}",
   )
-  expect(P.diags.length).toEqual(0)
-  return w.starts[0].code.vars.filter((v) => v.role != "temp").length - n
+  expect(a.wrong.map((w) => w.text).join("; ")).toEqual("")
+  const f = DIR + "/m.wasm"
+  if writeFile(f, a.bytes) is IoError { fail("cannot write " + f) }
+  return dis(f).filter((l) => includes(l, "(local $")).length
 }
 
-it("needs no variable for each link of a chain", () => {
-  expect(variables(40)).toEqual(variables(20))
+// What `link` writes for each of `n` numbers, one after another.
+function each(n: i32, link: (k: i32) => string): string {
+  const out: string[] = []
+  for k in 0 until n { out.push(link(k)) }
+  return out.join("")
+}
+
+function chain(n: i32): string {
+  return each(n, (k) => "if x == \{k * 3} { \{k + 5} } else ") + "{ 1 }"
+}
+
+function mixed(n: i32): string {
+  return each(
+    n,
+    (k) => "if x == \{k} { \{k}\{(if k % 2 == 0 { "" } else { ".5" })} } else ",
+  )
+    + "{ 1 }"
+}
+
+function nested(n: i32): string {
+  return each(n, (k) => "if x == \{k} { \{k + 5} } else { ")
+    + "1"
+    + each(n, (_k) => " }")
+}
+
+function matched(n: i32): string {
+  return "match x {\n" + each(n, (k) => "\{k} => \{k + 5}\n") + "_ => 1\n}"
+}
+
+it("needs no local for each link of a chain", () => {
+  for make in [chain, mixed, nested, matched] {
+    expect(locals(make(40))).toEqual(locals(make(20)))
+  }
 })
 
 it("takes the same way as the arms, however they are nested", () => {

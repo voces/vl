@@ -139,7 +139,8 @@ nulls goes to its place arm by arm, however deep it is, and says nothing to the 
 (`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
 literals as the one number that it is alone (`joints.vl:goesAsOne`).
 Where the arms of such a choice have code, a test for one, they leave in one variable which way was taken, and the type is
-still decided at the use (`one_choice.vl:eitherTree`, `Tree.by`): a chain of any length needs one variable.
+still decided at the use (`one_choice.vl:eitherTree`, `Tree.by`). A chain of numbers needs one variable however long
+it is; an arm that is itself such a chain, and a shift by an unknown count, add one each.
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
@@ -217,6 +218,8 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
   leaves of one is also of its member's type, and is compared with that.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
+- A variable for each link of a chain of numbers: the arms leave in one which way was taken, and
+  `values.vl:pickOperand` alone reads it.
 
 ## How it is checked
 
@@ -253,6 +256,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A choice with `null` among its arms, a chain of `??`, and a loop that many `break`s leave with a number keep a variable
+  or more for each link.
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
