@@ -326,8 +326,8 @@ export function saidOf(w: Walk, node: i32): i32 {
   return saysIn(w, node, noNames())
 }
 
-// The operators that give a boolean.
-const TRUTHS = ["&&", "||", "==", "!=", "<", "<=", ">", ">=", "in"]
+// The operators that no program can declare, which give a boolean.
+const TRUTHS = ["&&", "||", "==", "!=", "in"]
 
 function noNames(): Around { return { names: Map(), only: false, deep: 0 } }
 
@@ -352,8 +352,13 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
   }
   if n is Index {
     const of = saysIn(w, n.idxArr, around)
+    if !isHolder(w, of) {
+      // A function that the program declares for `[]` may give what it is asked with.
+      const own = if around.deep == 0 && same(w.ts, of, ownMark(w)) { of } else { unsaid(w) }
+      return if around.deep > 0 { own } else { w.says[factAt(w, bare(node))] ?? own }
+    }
     const e = elementSays(w, of, false)
-    const isMap = !same(w.ts, of, ownMark(w)) && kindOf(w.ts, of).form == "map"
+    const isMap = kindOf(w.ts, of).form == "map"
     return if isMap && !same(w.ts, e, unsaid(w)) { unionOf(w.ts, [e, NULL]) } else { e }
   }
   if n is BinExpr {
@@ -439,10 +444,11 @@ function callSays(w: Walk, n: Call, node: i32): i32 {
   return if same(w.ts, s, ownMark(w)) { had } else { resultSays(w, s) }
 }
 
-// What the text says of what a function value gives of which it says `of`.
+// What the text says of what a function value gives of which it says `of`. Something else may hold a list or a record that
+// it gives, and write into it.
 function resultSays(w: Walk, of: i32): i32 {
   const n = kindOf(w.ts, of)
-  return if n.form == "func" { n.kids[n.kids.length - 1] } else { unsaid(w) }
+  return if n.form == "func" { loosened(w, n.kids[n.kids.length - 1]) } else { unsaid(w) }
 }
 
 // Notes what the text says of what an operator of the language gives at `node` for `left` and `right`: with `lists` a list
@@ -542,9 +548,14 @@ function builtSays(
   }
 }
 
+// Whether a value of which the text says `of` is a list, a map or a set.
+function isHolder(w: Walk, of: i32): boolean {
+  return ["list", "map", "set"].includes(kindOf(w.ts, of).form)
+}
+
 // Whether method `name` of a value of which the text says `of` can only be one that every list or map has by itself.
 function isBuiltIn(w: Walk, of: i32, name: string): boolean {
-  return ["list", "map", "set"].includes(kindOf(w.ts, of).form)
+  return isHolder(w, of)
     && bindingOf(w, name) == null
     && meaningsOf(w, name).every((a) => a.means != "function")
 }
@@ -673,7 +684,6 @@ function argumentsSay(
           argumentSays(w, nodes[k], valueOf(vs, k), around),
           h.types,
           met,
-          isTyped(w, nodes[k]),
         )
       }
     }
@@ -699,7 +709,6 @@ function argumentsSay(
         if isFunc { lambdaSays(w, bare(nodes[k]), gets, around) } else { unsaid(w) },
         h.types,
         met,
-        false,
       )
     }
     changes = met
@@ -716,21 +725,13 @@ function settled(w: Walk, met: i32[]): i32[] {
 }
 
 // Adds to `met` what each of `holes` stands for where a place of type `p` gets an argument of which the text says `says`.
-// The function may write into a list or a record that is a value of its type parameter, so nothing is said of the parts
-// unless the type of the argument is written (`isTyped`).
-function meetAt(
-  w: Walk,
-  p: i32,
-  says: i32,
-  holes: i32[],
-  met: i32[],
-  isTyped: boolean,
-) {
+// The function may write into a list or a record that is a value of its type parameter, so nothing is said of the parts.
+function meetAt(w: Walk, p: i32, says: i32, holes: i32[], met: i32[]) {
   const own = holes.map((_h) => -1)
   meet(w, p, says, holes, own, [])
   for t, k in own {
     if t < 0 { continue }
-    const one = if isTyped { t } else { loosened(w, t) }
+    const one = loosened(w, t)
     met[k] = if met[k] < 0 { one } else { eitherSays(w, met[k], one) }
   }
 }
@@ -819,9 +820,7 @@ function lambdaSays(
   const deep = if around == null { 1 } else { around.deep + 1 }
   const d = nodeAt(node)
   if !(d is FuncDecl) || deep > DEEPEST { return unsaid(w) }
-  if d.fnRet >= 0 {
-    return if only { unsaid(w) } else { textSays(w, annTsOf(d.fnRet)) }
-  }
+  if d.fnRet >= 0 && !only { return loosened(w, textSays(w, annTsOf(d.fnRet))) }
   const names: Map<string, i32> = Map()
   if around != null {
     for name, t in around.names { names[name] = t }
@@ -831,7 +830,7 @@ function lambdaSays(
     if !(q is Param) { return unsaid(w) }
     const isWritten = q.parType >= 0
     const says = if isWritten && !only { textSays(w, annTsOf(q.parType)) } else if k < takes.length { takes[k] } else { unsaid(w) }
-    const stays = isWritten || isOnlyRead(w, d.fnBody, q.parName, says)
+    const stays = isWritten && !only || isOnlyRead(w, d.fnBody, q.parName, says)
     names[q.parName] = if isAssigned(w, node, q.parName) { unsaid(w) } else if stays { says } else { loosened(w, says) }
   }
   return saysIn(w, d.fnBody, { names, only, deep })
@@ -849,13 +848,16 @@ function givesSays(
   const d = if a.node < 0 { null } else { nodeAt(a.node) }
   if !(d is FuncDecl) { return unsaid(w) }
   const at = paramsSay(w, a, argumentsSay(w, a, nodes, vs, node, around))
-  if d.fnRet >= 0 { return at[at.length - 1] }
   const takes = d.fnParams.mapIndexed((p, k) => {
     const q = nodeAt(p)
     const isWritten = q is Param && q.parType >= 0
     return if isWritten || k >= nodes.length || nodes[k] < 0 { at[k] } else { argumentSays(w, nodes[k], valueOf(vs, k), around) }
   })
-  return lambdaSays(w, a.node, takes, null)
+  const made = lambdaSays(w, a.node, takes, null)
+  if d.fnRet < 0 { return made }
+  // Something else may hold a list or a record that isn't made in the one expression of the body.
+  const says = at[at.length - 1]
+  return if same(w.ts, made, says) { says } else { loosened(w, says) }
 }
 
 // What the text says of what call `n`, at `node`, in the body of a lambda gives, which is still to be walked: of one of a
@@ -895,7 +897,7 @@ export function noteCall(
   node: i32,
 ) {
   const n = nodeAt(node)
-  if !isSaying(w) || !(n is Call || n is BinExpr) { return }
+  if !isSaying(w) || !(n is Call || n is BinExpr || n is Index) { return }
   const says = givesSays(w, a, nodes, vs, node, noNames())
   const had = w.says[factAt(w, node)]
   noteSays(w, node, if had == null { says } else { eitherSays(w, had, says) })
@@ -1017,7 +1019,9 @@ function partSays(w: Walk, node: i32, name: string, says: i32): i32 {
   const s = if at < 0 { -1 } else { partSays(w, at, name, says) }
   if s < 0 { return -1 }
   const of = besideNull(w, s)
-  if n is Index { return elementSays(w, of, false) }
+  if n is Index {
+    return if isHolder(w, of) { elementSays(w, of, false) } else { -1 }
+  }
   if f is Member {
     if !READS.includes(f.memProp) || !isBuiltIn(w, of, f.memProp) { return -1 }
     if ["get", "pop"].includes(f.memProp) { return elementSays(w, of, false) }
@@ -1029,7 +1033,7 @@ function partSays(w: Walk, node: i32, name: string, says: i32): i32 {
   if k.form == "record" && k.names.includes(part) {
     return fieldSays(w, of, part)
   }
-  return if part == "length" { ownMark(w) } else { -1 }
+  return if part == "length" && isHolder(w, of) { ownMark(w) } else { -1 }
 }
 
 // Whether nothing that a list or a map of which the text says `of` holds is one of those itself.

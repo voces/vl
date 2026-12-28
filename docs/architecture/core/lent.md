@@ -50,12 +50,15 @@ its own, and a function value that does what another module than the one that na
   parameters (`lambdaSays`). Of a call of a member of a bound, the bound says what it gives (`noteMember`).
 - What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or every
   use of it reads a part that is none of these (`says.vl:onlyReads`): anything else may put another value there, through
-  any name for it. Of the parts of any other the text says nothing (`says.vl:loosened`), and so of one that is given as a
-  value of a callee's type parameter, which may write into it (`meetAt`).
-- What is written is believed: a value put at a place written `T` counts as a `T`, whether it was one or not, also in the
-  function that a call runs: `function put<A>(xs: A[], x): A[] { xs.push(x); return xs }` gives a list of `A`.
+  any name for it. Of the parts of any other the text says nothing (`says.vl:loosened`). That holds of one that is given
+  as a value of a callee's type parameter, which may write into it (`meetAt`), and of one that a call gives, which something
+  else may hold (`resultSays`), unless the callee's body is one expression that makes it (`givesSays`).
+- What is written is believed: what is read from a variable, a parameter, a field or an element whose place is written `T`
+  counts as a `T`, whatever was put there and through whatever name, and so does what a function written to give a `T` gives.
 - What a lambda gives is asked before the walk is in its body. `says.vl:aheadSays` then finds what a call there runs by
-  its name alone, and says nothing where the module has several functions of that name.
+  its name alone, and says nothing where the module has several functions of that name, nor of an operator that a program
+  can declare. In the body itself, the function or the operator that ran says it (`noteCall`, `noteOperator`), so what
+  is asked before may only say less.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a callee,
   they are of a type parameter only where both are said to be. A literal, a number or a boolean that an operator gives, a variable of the module
   and a value whose written type names no type parameter are of none.
