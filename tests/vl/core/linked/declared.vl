@@ -406,14 +406,14 @@ it(
       prints(
         "declared-bound-fields",
         [
-          "function show<T: { x: i32 | string }>(t: T) { if t.x is i32 { print(t.x + 1) } else { print(t.x) } }",
+          "function show<T: { readonly x: i32 | string }>(t: T) { if t.x is i32 { print(t.x + 1) } else { print(t.x) } }",
           "const n: { x: i32 } = { x: 7 }",
           "show(n)",
           "const s: { x: string } = { x: \"q\" }",
           "show(s)",
           "const u: { x: i32 | string } = { x: \"u\" }",
           "show(u)",
-          "function text<T: { x: string }>(t: T) { print(t.x) }",
+          "function text<T: { readonly x: string }>(t: T) { print(t.x) }",
           "const l: { x: \"a\" | \"b\" } = { x: \"a\" }",
           "text(l)",
           "function part<T: { p: { y: i32 }, xs: readonly i32[] }>(t: T) { print(t.p.y + t.xs.length) }",
@@ -423,6 +423,119 @@ it(
       ),
     ).toEqual(
       "8 q u a 2",
+    )
+  },
+)
+
+it("takes only a field that holds each value its bound may write there", () => {
+  for text in [
+    "function f<T: { n: i32 | null }>(t: T) { t.n = null }\nconst s: { n: i32 } = { n: 5 }\nf(s)",
+    "function f<T: { n: string }>(t: T) { t.n = \"b\" }\nconst s: { n: \"a\" } = { n: \"a\" }\nf(s)",
+    "function f<T: { n: i32[] | null }>(t: T) { t.n = null }\nconst s = { n: [1], k: [] }\nf(s)\ns.n.push(2)",
+  ] {
+    expect(wrong(text).includes("write `readonly n: ")).toEqual(true)
+  }
+  expect(
+    prints(
+      "declared-bound-written",
+      [
+        "function f<T: { n: i32 | null }>(t: T) { t.n = null; print(t.n ?? 9) }",
+        "f({ n: 1 })",
+        "const s: { n: i32 | null, k: i32 } = { n: 5, k: 1 }",
+        "f(s)",
+        "print(s.n ?? 8)",
+        "function r<T: { readonly n: i32 | null }>(t: T) { print(t.n ?? 0) }",
+        "const w: { n: i32 } = { n: 5 }",
+        "r(w)",
+        "type V = new { n: i32 }",
+        "function v<T: { n: i32 }>(t: T) { t.n = 4; print(t.n) }",
+        "v({ n: 1 } as V)",
+        "function next<T: { next: T | null }>(t: T) { print(if t.next == null { 1 } else { 2 }) }",
+        "next({ next: null })",
+        "type List<X> = { head: X, tail: List<X> | null }",
+        "type S = { kids: List<S> | null, n: i32 }",
+        "function own<T: { kids: List<T> | null, n: i32 }>(t: T) { print(t.n) }",
+        "const o: S = { kids: null, n: 2 }",
+        "own(o)",
+        "own({ kids: null, n: 3 })",
+        "type A = { readonly n: i32, readonly s: string }",
+        "type B = { readonly n: f64 }",
+        "type L = { a: A | B, next: L | null }",
+        "function same<T: { p: A | B }>(t: T) { print(7) }",
+        "same({ p: { n: 1, s: \"x\" } })",
+        "const p: { p: A } = { p: { n: 1, s: \"x\" } }",
+        "function reads<T: { readonly p: A | B }>(t: T) { print(8) }",
+        "reads(p)",
+        "function in_<T: { readonly l: L, next: T | null }>(t: T) { print(9) }",
+        "const l: L = { a: { n: 1.5 }, next: null }",
+        "in_({ l, next: null })",
+        "function lists<T: { p: i32[] | f64[], l: (i32[] | f64[])[] }>(t: T) { print(5) }",
+        "const ls: { p: i32[] | f64[], l: (i32[] | f64[])[] } = { p: [1], l: [[1], [1.5]] }",
+        "lists(ls)",
+        "function whole<T: (i32[] | f64[])[]>(t: T) { print(4) }",
+        "whole(ls.l)",
+        "function both<T: { b: U | null }, U: { a: T | null }>(t: T, u: U) { print(6) }",
+        "both({ b: null }, { a: null })",
+      ],
+    ),
+  ).toEqual(
+    "9 9 8 5 4 1 2 3 7 8 9 5 4 6",
+  )
+})
+
+it(
+  "asks a record beside whose empty list a field differs from the bound",
+  () => {
+    for text in [
+      "function g<T: { c: f64[], a: f64 }>(t: T) { print(t.a) }\nconst r = { c: [], a: 1 }\ng(r)",
+      "function g<T: { p: { c: f64[], a: f64 } }>(t: T) { print(t.p.a) }\nconst r = { p: { c: [], a: 1 } }\ng(r)",
+      "function g<T: { v: f64[] | f64 }>(t: T) { print(1) }\nconst r = { v: if [1].length == 1 { 1 } else { [] } }\ng(r)",
+      "function g<T: { k: T[], n: f64 }>(t: T) { print(t.n) }\ng({ k: [{ k: [], n: 1 }], n: 1.5 })",
+      "function g<T: f64>(t: T) { print(t / 2) }\ng(1)",
+      "function g<T: readonly f64[]>(t: T) { print(t[0] / 2) }\nconst r: i32[] = [1]\ng(r)",
+      "type M = { kids: M[], n: i32 }\ntype S = { kids: M[], n: f64 }\nfunction g<T: { kids: S[] }>(t: T) { print(t.kids[0].n) }\nconst r: S = { kids: [{ kids: [], n: 1 }], n: 1.5 }\ng(r)",
+      "type M = { kids: M[], p: { a: i32 } }\ntype S = { kids: M[], p: { a: f64 } }\nfunction g<T: { kids: T[], p: { readonly a: f64 } }>(t: T) { print(1) }\nconst r: S = { kids: [], p: { a: 1.5 } }\ng(r)",
+      "function g<T: { p: { readonly a: f64 } }>(t: T) { print(1) }\nconst r: { p: { a: i32 } } = { p: { a: 1 } }\ng(r)",
+      "function g<T: { p: { readonly a: readonly f64[] } }>(t: T) { print(1) }\nconst r: { p: { a: i32[] } } = { p: { a: [1] } }\ng(r)",
+      "type M = { n: i32 }\ntype S = { v: M | null, n: f64 }\nfunction g<T: { v: U | null }, U: { n: f64 }>(t: T, u: U) { print(1) }\nconst r: S = { v: null, n: 1.5 }\ng(r, r)",
+      "type B = { kids: B[], b: i32 }\ntype A = { kids: B[], a: i32 }\nfunction val(self: A): f64 { return 1.5 }\nfunction val(self: B): i32 { return 1 }\nfunction g<T: { kids: T[], val(): f64 }>(t: T) { print(1) }\nconst r: A = { kids: [], a: 1 }\ng(r)",
+      "function g<T: { c: f64[], a: f64 }[]>(t: T) { print(t[0].a) }\nconst r = [{ c: [], a: 1 }]\ng(r)",
+      "function g<T: { c: f64[], a: f64 } | { d: i32 }>(t: T) { print(t.a) }\nconst r = { c: [], a: 1 }\ng(r)",
+      "function g<T: { c: f64[], a: f64 }>(t: T) { print(t.a) }\nconst p = { k: 1, c: [], a: 1 }\nconst q = { c: [], a: 2 }\ng(if [1].length == 1 { p } else { q })",
+    ] {
+      expect(wrong(text).includes("does not satisfy")).toEqual(true)
+    }
+    expect(
+      prints(
+        "declared-bound-beside-empty",
+        [
+          "function whole(x: f64): i32 { return (x * 2) as! i32 }",
+          "function g<T: { c: f64[], a: f64 }>(t: T) { t.c.push(1); print(whole(t.a / 2 + t.c.length)) }",
+          "g({ c: [], a: 1 })",
+          "const xs = []",
+          "g({ c: xs, a: 1 })",
+          "xs.push(2.5)",
+          "print(whole(xs[1]))",
+          "function h<T: { c: f64[], a: { x: f64 } }>(t: T) { print(whole(t.a.x / 2)) }",
+          "h({ c: [], a: { x: 3 } })",
+          "function k<U, T: { c: U[], a: f64 }>(t: T, u: U[]) { print(whole(t.a / 2)) }",
+          "k({ c: [], a: 1 }, [\"a\"])",
+          "k({ c: [\"b\"], a: 1 }, [\"a\"])",
+          "k({ c: [], a: 1 }, [])",
+          "function l<T: { c: f64[], a: f64 }[]>(ts: T) { print(whole(ts[0].a / 2)) }",
+          "l([{ c: [], a: 1 }])",
+          "function m<T: { a: f64 }, U: { c: i32[] | null }>(t: T, u: U) { print(whole(t.a / 2)) }",
+          "const r = { c: [], z: 1 }",
+          "m({ a: 1 }, r)",
+          "function p<T: { c: i32[] | null }, U: { t: T, a: f64 }>(t: T, u: U, ts: T[]) { print(whole(u.a / 2)) }",
+          "const q = { c: [] }",
+          "p(q, { t: q, a: 1 }, [q])",
+          "function sum<T: { kids: T[], n: f64 }>(t: T): i32 { return whole(t.n / 2) + t.kids.length }",
+          "print(sum({ kids: [{ kids: [], n: 1.5 }], n: 1 }))",
+        ],
+      ),
+    ).toEqual(
+      "3 3 5 3 1 1 1 1 1 1 2",
     )
   },
 )
