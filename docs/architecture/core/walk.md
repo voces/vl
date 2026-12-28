@@ -98,8 +98,10 @@ first place of the functions that it hands it to counts, in the order of its cal
 looked up only for a call that is wrong otherwise, and never in the walks that the answer goes into, or it would rest on
 itself and on where a ring of calls was entered. It is looked up among **near** instances (`Instance.near`): the same
 functions walked with calls that look no further than the function called, and that ask for near ones only
-(`Instances.near`). A near walk leaves no type in what other walks read: a variable that functions share, or an open
-part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
+(`Instances.near`). They stand in a list of their own, which only that search reads: what goes through the program's
+instances never meets one, and no record keeps one. `values.vl:askAmong` is the one switch between the two, and drops
+the answers about types that rest on either. A near walk leaves no type in what other walks read: a variable that
+functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
 is bent, near walks would say what these say, so none are made. A parameter whose type has a type parameter in it is the same:
 `calls.vl:boundAt` binds the call's types anew from what the body makes of the argument, and keeps them if every other
 argument still goes in.
@@ -316,8 +318,11 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - A call tries its literals at other types (`calls.vl:nearest`), and what a try that it drops stores in a variable
-  that functions share gives that variable a type. A store of another type is then refused.
-- A long chain or ring of functions that hand a literal on takes more than linear time: 800 of them take seconds.
+  that functions share gives that variable a type. A store of another type is then refused. What it calls through a
+  function type counts in the order of the start.
+- A parameter that a function inside another captures before it is handed on to its place has the captured value's type
+  as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
+- A long chain or ring of functions that hand a literal on takes more than linear time.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.
 - `p({ f: 1 }, (t) => ({ q: t }))` is refused where `p` bounds the type of its first argument by `{ f: f64 }`.

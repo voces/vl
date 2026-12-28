@@ -43,7 +43,7 @@ import {
   knownDefault,
   publicOf,
 } from "./tops"
-import { Run, Walk, addMaker, isNum, newWalk } from "./values"
+import { Run, Walk, addMaker, askAmong, isNum, newWalk } from "./values"
 import { nodeAt } from "./tree"
 
 // Module `m` as the build before left it, or null where its text or its imports are others.
@@ -321,6 +321,8 @@ function stillSays(t: Taking, o: Instance): boolean {
   const run = t.run
   for _key, q in o.asks {
     const at = q.whom
+    // Those are asked once the instances are filled (`nearStands`).
+    if at?.near ?? false { continue }
     // What functions share in it follows from the rest.
     if t.whole && q.about == "common" { continue }
     if t.whole && at != null {
@@ -388,12 +390,26 @@ function stillCame(run: Run, had: Module, m: Module): boolean {
   let same = true
   for _key, q in had.thrown {
     const at = q.whom
-    if same && q.about != "code" && (at == null || at.home != m.key) {
+    if same
+      && q.about != "code"
+      && !(at?.near ?? false)
+      && (at == null || at.home != m.key) {
       same = answerNow(run, q) == q.says
     }
   }
   letGo(run, count)
   return same
+}
+
+// Whether each question of `asks` about a `near` instance has its old answer. No record has those instances, so they are
+// walked again. One of a function inside another can't be made alone, and says nothing.
+function nearStands(run: Run, asks: Map<string, Ask>): boolean {
+  for _key, q in asks {
+    if !(q.whom?.near ?? false) { continue }
+    const says = answerNow(run, q)
+    if says == "none" || says != q.says { return false }
+  }
+  return true
 }
 
 // Fills the instances of `from`, all of module `had`, into those of `m`, the first into `first`, if
@@ -464,9 +480,12 @@ function take(
     noteCalls(run, news[n])
   }
   // Whether anything is wrong in what a call reaches is asked of the filled ones.
-  const stands = olds.every((o) => {
-    let same = true
+  let stands = !whole || nearStands(run, had.thrown)
+  stands = stands
+    && olds.every((o) => {
+    let same = nearStands(run, o.asks)
     for _key, q in o.asks {
+      if !same || (q.whom?.near ?? false) { continue }
       const own = whole
         && q.whom != null
         && (q.whom.home == m.key || t.inside.has(q.whom.key))
@@ -497,16 +516,13 @@ function placed(run: Run, o: Instance): Instance | null {
     i.args = o.args
     i.asked = o.asked
     i.small = o.small
-    i.near = o.near
     i.alone = o.alone
     i.bound = o.bound
     i.stands = o.stands
     addInstance(run.all, i)
   }
   const s = i.stands
-  if s != null && !o.near {
-    run.standing[standingKey(run.ts, s.known, s.func)] = i
-  }
+  if s != null { run.standing[standingKey(run.ts, s.known, s.func)] = i }
   return i
 }
 
@@ -694,9 +710,7 @@ function instanceNow(run: Run, p: Place): Instance | null {
   if s == null || s.params.length != p.params.length { return null }
   for t in p.params { noteSlots(run.ts, run.opens, t) }
   if p.asked >= 0 { noteSlots(run.ts, run.opens, p.asked) }
-  const was = run.all.near
-  run.all.near = p.near
-  const i = instanceOf(
+  return instanceOf(
     run.ts,
     run.all,
     m,
@@ -708,8 +722,6 @@ function instanceNow(run: Run, p: Place): Instance | null {
     p.asked,
     p.small,
   )
-  run.all.near = was
-  return i
 }
 
 // What the instance at `p` says to `q`, if this build has asked it before and nothing can change it.
@@ -721,6 +733,13 @@ function toldOf(run: Run, q: Ask, p: Place): string | null {
 
 // The answer to `q` in this build, as text.
 function answerNow(run: Run, q: Ask): string {
+  const was = askAmong(run, q.whom?.near ?? false)
+  const says = answerAmong(run, q)
+  askAmong(run, was)
+  return says
+}
+
+function answerAmong(run: Run, q: Ask): string {
   const old = q.whom
   if old != null {
     const known = toldOf(run, q, old)
