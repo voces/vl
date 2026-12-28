@@ -291,7 +291,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
 - An empty list in a new value that no use can fill once the value is made again: the type it is made at (`raised`) names
-  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
+  the open parts of the function around, not an instance's (`calls.vl:run`). `fits.vl:asWritten` keeps their names where
+  a type is built of another's parts, and `fits.vl:pastGeneric` takes them out of a generic type's arguments.
 - A number read from a map as another type than the one that it is stored as.
 - A compare or a hash whose stack grows with the value.
 
@@ -334,8 +335,6 @@ compared, and used as keys, where the answer is known from how they were made.
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
 - `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
-- An open part is not seen inside a generic type's name. In `function g(v) { f(v) }` with `f<T>(v: { p: T[], n: f32 })`,
-  `g({ p: [], n: 1 })` leaves `p` open, but not where `f` takes a `B<T>` that is declared as that record.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
