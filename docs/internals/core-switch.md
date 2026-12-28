@@ -25,6 +25,7 @@ because the spec sides with the new core.
 | `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
 | a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type; a `let` that gets a function which gives it another, `state = () => { state = () => {} }` |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| a function that uses its holder and another list, map or record of the function around it, filled later: "do not settle" | `const b = []`, `b.push(3)`, `a.f = () => a.n + b.length` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
@@ -216,8 +217,7 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   a variable that has no value yet (S3.2). The others are rare: "a call of a value" for a function out of a list that met a
   list of texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
   `const v = if c { [g] } else { one(h) }`), and a function put into a parameter with no written type that it uses, `hs.push(() => hs.length)`.
-- Two records whose functions use each other, one of them its own record too (`p.f = () => q.f() + p.n`, `q.f = () => p.n`): "do not settle".
-  A function put into a loop's variable that it uses, `for q in qs { q.push(() => q.length) }`: "a function value that captures one made
+- A function put into a loop's variable that it uses, `for q in qs { q.push(() => q.length) }`: "a function value that captures one made
   in its place". And `fs.reduce((f, g) => (n) => g(f(n)), (n) => n)`, where no function says the type of `n`.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
