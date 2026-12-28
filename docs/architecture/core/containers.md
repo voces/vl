@@ -8,7 +8,8 @@ refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
 a value by `intoSlot`, and a list copied whole by one write of its element type. The walk never sees
-how anything is stored, and no refusal depends on it.
+how anything is stored, and no refusal depends on it. `==` and a key's hash give the answer, or
+the stop, of calls that take the parts one after another, in a stack that doesn't depend on the value.
 
 ## Interface
 
@@ -255,15 +256,14 @@ field's place in the order of the names, an element's index, or a map's key, so 
 done doesn't matter. A list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its
 type says.
 
-**Values that hold their own type.** `==` and a key's hash give the answer, or the stop, of calls that take
-the parts from the first to the last, in a stack that doesn't depend on the value. The functions for a chain or
-a tree call each other for the parts: `deep.vl:ringsIn` finds these rings in the calls themselves, once all
-functions are written. Each function of a ring is written again in a form that also takes how many calls are
-open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a list and
-answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's parts before
-what comes after it. Only an answer that is joined to those of the other parts can wait so: where a key is tried
-against each key of another map, the compare is asked whole (`glance.vl:Mode`) and is no part of a ring. A record
-compares the fields that call the ring last.
+**Values that hold their own type.** The functions for a chain or a tree call each other for the parts, in rings.
+`deep.vl:ringsIn` finds the rings in the calls themselves, once all functions are written, and puts those that
+lead to each other in one group. Each function of a group is written again in a form that also takes how many
+calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a
+list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
+parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
+key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
+compares the fields that reach no ring, and then the others in their order.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
@@ -297,6 +297,7 @@ into them.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
+- A compare or a hash whose stack grows with the value.
 
 ## How it is checked
 

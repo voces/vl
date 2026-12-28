@@ -1,11 +1,10 @@
-// `==` and hashes on values that hold others of their own type, as the records of a chain do. Functions that call each
-// other for the parts of such a value form a ring. Each has a form that knows how deep it is: past `DEEP` calls, one
+// `==` and hashes on values that hold others of their own type, as the records of a chain do. The functions for the parts
+// of such a value call each other in a ring. Each has a form that knows how deep it is: past `DEEP` calls, one
 // function takes the parts from a list instead, so the stack doesn't grow with the value. A value that is a part of
 // itself is found there and stops the program.
 
 import { Opnd, RRawOp, RValEq, Rhs, SLet, ovOf, sIf } from "../ir"
 import { find, includes } from "std:array"
-import { startsWith } from "std:str"
 import { TRAP_FLUSH } from "../trap_flush"
 import { give } from "./by_layout"
 import {
@@ -57,6 +56,8 @@ export type Ring = {
   list: i32,
   state: i32,
   gives: i32,
+  // Whether the values are a map's keys.
+  keys: boolean,
   // Whether the program can say why it stops.
   tells: boolean,
 }
@@ -82,6 +83,7 @@ export function ringOfKinds(
   ts: Types,
   kinds: Kind[],
   gives: i32,
+  keys: boolean,
   tells: boolean,
 ): Ring {
   const fields: Field[] = [KIND, DEPTH, CODE].map(
@@ -100,7 +102,15 @@ export function ringOfKinds(
   }
   const item = recordOf(ts, fields)
   const list = listOf(ts, item, false)
-  return { kinds, item, list, state: unionOf(ts, [list, NULL]), gives, tells }
+  return {
+    kinds,
+    item,
+    list,
+    state: unionOf(ts, [list, NULL]),
+    gives,
+    keys,
+    tells,
+  }
 }
 
 // ── which functions are a ring ──────────────────────────────────────────────
@@ -131,21 +141,62 @@ export function joinedIn(ts: Types, c: Code): string[] {
   return out
 }
 
-// A search for groups: when each key was reached, and those without a group yet.
+// The groups of functions whose calls have to go through one list, by their keys: `next` has the keys that each asks. In
+// them is every key on a way that begins in keys that reach each other and ends in such keys. So what one of them asks
+// for ends without a list, or waits in the same one, and the order of calls is kept.
+export function ringsIn(next: Map<string, string[]>): string[][] {
+  const s: Search = { next, at: Map(), open: [], round: [] }
+  for key in next.keys() {
+    if !s.at.has(key) { searchFrom(s, key) }
+  }
+  const back: Map<string, string[]> = Map()
+  for key, to in next {
+    for x in to {
+      const from = back[x] ?? []
+      from.push(key)
+      back[x] = from
+    }
+  }
+  const below = reachedFrom(s.round, (key) => next[key] ?? [])
+  const above = reachedFrom(s.round, (key) => back[key] ?? [])
+  const isIn = (key: string) => below.has(key) && above.has(key)
+  const done: Set<string> = Set()
+  const out: string[][] = []
+  for key in next.keys() {
+    if done.has(key) || !isIn(key) { continue }
+    const group = reachedFrom(
+      [key],
+      (x) => (next[x] ?? []).concat(back[x] ?? []).filter(isIn),
+    )
+    for x in group { done.add(x) }
+    out.push(next.keys().filter((x) => group.has(x)))
+  }
+  return out
+}
+
+// `from` and all keys that `next` leads to from there.
+function reachedFrom(
+  from: string[],
+  next: (key: string) => string[],
+): Set<string> {
+  const out: Set<string> = Set()
+  const todo = from.slice(0, from.length)
+  while todo.length > 0 {
+    const key = todo[todo.length - 1]
+    todo.pop()
+    if out.has(key) { continue }
+    out.add(key)
+    for x in next(key) { todo.push(x) }
+  }
+  return out
+}
+
+// A search for keys that reach each other: when each key was reached, those on the way, and the ones found.
 type Search = {
   next: Map<string, string[]>,
   at: Map<string, i32>,
   open: string[],
-  groups: string[][],
-}
-
-// The groups of keys that reach each other over `next`, those of one key only where it reaches itself.
-export function ringsIn(next: Map<string, string[]>): string[][] {
-  const s: Search = { next, at: Map(), open: [], groups: [] }
-  for key in next.keys() {
-    if !s.at.has(key) { searchFrom(s, key) }
-  }
-  return s.groups
+  round: string[],
 }
 
 // Searches from `key`, and gives when the first of the open keys was reached that it reaches.
@@ -161,9 +212,10 @@ function searchFrom(s: Search, key: string): i32 {
   }
   if low != no { return low }
   const from = s.open.indexOf(key)
-  const group = s.open.slice(from, s.open.length)
+  if s.open.length - from > 1 || next.includes(key) {
+    for x in s.open.slice(from, s.open.length) { s.round.push(x) }
+  }
   while s.open.length > from { s.open.pop() }
-  if group.length > 1 || next.includes(key) { s.groups.push(group) }
   return low
 }
 
@@ -497,9 +549,6 @@ function turned(w: Walk, r: Ring, list: Opnd, from: Opnd) {
   closeLoop(w.b, outer, again, out)
 }
 
-// The depth from which two values that each contain themselves are taken for ones that never differ.
-const LONG = 1048576
-
 // Stops at two values that contain themselves over ways of different lengths, whose pairs come again only after the
 // product of both. `sides` says which value is the held one again, `met` one that came within half the depth `from` of the
 // held one. Two such ways that agree for as long as both together agree for ever.
@@ -525,12 +574,12 @@ function eachMet(
       let_(w.b, BOOL, { poOp: "or", poArgs: [now, ovOf(met[j])] }),
     )
   }
-  let never = lasting(
-    w,
-    let_(w.b, BOOL, { poOp: "le", poArgs: [imm(I32, LONG), from] }),
-  )
-  for x in met.map((m): Opnd => ovOf(m)).concat([isFar]) {
-    never = lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [never, x] }))
+  let never = isFar
+  for m in met {
+    never = lasting(
+      w,
+      let_(w.b, BOOL, { poOp: "and", poArgs: [never, ovOf(m)] }),
+    )
   }
   const ends = openBody(w.b)
   stops(w, r)
@@ -544,8 +593,7 @@ function stops(w: Walk, r: Ring) {
       w.b,
       { key: TRAP_FLUSH, host: true, back: false, params: [], result: VOID },
     )
-    const isKey = startsWith(r.kinds[0].key, "key")
-    const osText = if isKey { "a map or set key can't be a value that contains itself; `===` tells whether two values are the same object" } else { "`==` can't compare values that contain themselves; `===` tells whether two are the same object" }
+    const osText = if r.keys { "a map or set key can't be a value that contains itself; `===` tells whether two values are the same object" } else { "`==` can't compare values that contain themselves; `===` tells whether two are the same object" }
     const pnV: Opnd = { osAt: -1, osRep: STR, osText }
     stmt(w.b, { efRhs: { pnV, pnKind: 2, pnFlush: TRAP_END } })
   }
