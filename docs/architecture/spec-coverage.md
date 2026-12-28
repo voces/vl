@@ -16,8 +16,7 @@ fails when a spec rule has no row here, or a row names a missing rule or disagre
   lives, not how much of it is built; the mechanism table in the README gives the build status.
 - **unowned**: no page states the rule. The mechanism column names the one that should own it,
   an existing page to extend or an id under [To propose](#to-propose).
-- **review**: a std contract held by the std review (`docs/internals/std-api-review.md`), not by a
-  compiler mechanism.
+- **review**: a std contract held by the std review (`docs/internals/std-api-review.md`), not by a compiler mechanism.
 
 A rule moves from unowned to owned in the change that states it on its mechanism's page.
 
@@ -363,3 +362,4 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [STD3.8](../spec/std.md#std3-8), [STD3.8a](../spec/std.md#std3-8a) | [`host-floor`](host-floor.md) | unowned |
 | [STD3.9](../spec/std.md#std3-9) | [std review](../internals/std-api-review.md) | review |
 | [STD3.10](../spec/std.md#std3-10) | [std review](../internals/std-api-review.md) | review |
+| [STD3.11](../spec/std.md#std3-11) | [std review](../internals/std-api-review.md) | review |
