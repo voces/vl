@@ -67,6 +67,7 @@ import {
 } from "./shapes"
 import { Layouts, repType, storageOf } from "./storage"
 import { asPlain, pair } from "./tests"
+import { trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import { areInts, clash, isInt, overlap, somethingOf } from "./overlaps"
 import { eachWay, isNull, present } from "./unions"
@@ -101,7 +102,20 @@ import {
 // ── the functions ───────────────────────────────────────────────────────────
 
 // How the two sides that a program compares are.
-export const SIDES: Mode = { keys: false, strict: false, whole: false }
+export const SIDES: Mode = {
+  keys: false,
+  strict: false,
+  whole: false,
+  tracks: false,
+}
+
+// The same for `__deep_equal__`.
+export const TRACKED: Mode = {
+  keys: false,
+  strict: false,
+  whole: false,
+  tracks: true,
+}
 
 // The type that map storage `r` has for its keys, where the program hashes and compares them itself, or -1.
 export function ownKeyAt(ts: Types, ls: Layouts, r: i32): i32 {
@@ -180,6 +194,7 @@ export function withEquals(
       {
         takes: [t],
         keys: true,
+        tracks: false,
         by,
         make: (_r): Instance | null => wholeHash(run, key, t, by),
       },
@@ -206,6 +221,7 @@ export function withEquals(
         {
           takes: [k, k],
           keys: true,
+          tracks: false,
           by: x.by,
           make: (r): Instance | null => equalOf(run, ls, one, KEYS, k, k, x.by, r),
         },
@@ -218,6 +234,7 @@ export function withEquals(
         {
           takes: [x.a, x.b],
           keys: x.how.keys,
+          tracks: x.how.tracks,
           by: x.by,
           make: (r): Instance | null => equalOf(run, ls, x.key, x.how, x.a, x.b, x.by, r),
         },
@@ -235,6 +252,7 @@ export function withEquals(
         {
           takes: [x.t],
           keys: true,
+          tracks: false,
           by: x.by,
           make: (r): Instance | null => hashOf(run, ls, key, x.t, x.by, r),
         },
@@ -249,6 +267,7 @@ export function withEquals(
           {
             takes: v.takes,
             keys: false,
+            tracks: false,
             by: x.by,
             make: (_r): Instance | null => viewFunction(run, ls, v, x.read, x.by),
           },
@@ -282,6 +301,8 @@ type Wanted = {
   takes: i32[],
   // Whether they are keys of a map.
   keys: boolean,
+  // Whether it answers for values that contain themselves.
+  tracks: boolean,
   by: Instance,
   make: (r: Ring | null) => Instance | null,
 }
@@ -309,13 +330,15 @@ function inRing(
   }
   const gives = if kinds[0].takes.length == 1 { I32 } else { BOOL }
   const r = ringOfKinds(run.ts, kinds, gives, first.keys, tells)
-  const out = [walkOf(run, ls, r, first.by)]
+  const out = [
+    if first.tracks { trackedWalk(run, ls, r, first.by, (w, v) => glimpse(w, v, 1)) } else { walkOf(run, ls, r, first.by) },
+  ]
   for k in kinds {
     const x = wanted[k.key]
     const i = if x == null { null } else { x.make(r) }
     if x != null && i != null {
       out.push(i)
-      out.push(fromOutside(run, r, k, x.by))
+      out.push(fromOutside(run, r, k, x.by, first.tracks))
     }
   }
   return out
@@ -365,7 +388,12 @@ function equalOf(
         ls,
         x,
         y,
-        { keys: how.keys, strict: how.strict || isTold, whole: false },
+        {
+          keys: how.keys,
+          strict: how.strict || isTold,
+          whole: false,
+          tracks: how.tracks,
+        },
         null,
       )
     } else {
@@ -379,6 +407,7 @@ function equalOf(
       keys: how.keys,
       strict: how.strict || isRecord,
       whole: false,
+      tracks: how.tracks,
     }
     asEach(w, x, xs, (one) => {
       // What a shown field is stored as rules nothing out.
@@ -693,7 +722,12 @@ function findsByAll(w: Walk, x: Value, y: Value, k: Opnd, at: i32, how: Mode) {
       w,
       keyAt(w, x.ty, x.op, k),
       keyAt(w, y.ty, y.op, j),
-      { keys: true, strict: how.strict, whole: true },
+      {
+        keys: true,
+        strict: how.strict,
+        whole: true,
+        tracks: how.tracks,
+      },
     )
     const outer = openBody(w.b)
     assign(w.b, at, let_(w.b, I32, { poOp: "add", poArgs: [j, imm(I32, 1)] }))
@@ -787,6 +821,65 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
     },
   )
   return if leaf { folded(w, code, h) } else { h }
+}
+
+// A number for `v` from its size or its plain fields, and from those of the parts that `more` steps lead to: nothing
+// about what is equal follows from it.
+function glimpse(w: Walk, v: Value, more: i32): Opnd {
+  if isNew(w.ts, v.ty) {
+    return glimpse(w, plain(rootOf(w.ts, v.ty), v.op), more)
+  }
+  const s = shapeOf(w.ts, v.ty)
+  if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => glimpse(w, x, more)) }
+  if s == NULL || isKeyLeaf(s) { return hashed(w, v, imm(I32, 0)) }
+  if mayBeNull(w.ts, v.ty) {
+    const o = lasting(w, v.op)
+    const out = local(w.b, I32)
+    const none = isNull(w, o, v.ty)
+    const outer = openBody(w.b)
+    assign(w.b, out, imm(I32, NULL_HASH))
+    const then = closeBody(w.b, outer)
+    const other = openBody(w.b)
+    assign(w.b, out, glimpse(w, present(w, o, v.ty), more))
+    stmt(w.b, sIf(none, then, closeBody(w.b, other), -1, true))
+    return ovOf(out)
+  }
+  if isSeveral(w.ts, v.ty) {
+    return glimpse(w, asPlain(w, plain(v.ty, v.op)), more)
+  }
+  return glimpseOfParts(w, v, more)
+}
+
+function glimpseOfParts(w: Walk, v: Value, more: i32): Opnd {
+  const n = kindOf(w.ts, v.ty)
+  const sum = local(w.b, I32)
+  assign(w.b, sum, imm(I32, 1))
+  const add = (x: Opnd) => { assign(w.b, sum, folded(w, ovOf(sum), x)) }
+  if n.form == "record" {
+    const from = plain(v.ty, lasting(w, v.op))
+    for name in n.names {
+      const t = heldAt(w.ts, fieldOf(w.ts, v.ty, name))
+      const isLeaf = membersOf(w.ts, t).every(
+        (m) => kindOf(w.ts, m).form == "prim",
+      )
+      if isLeaf || more > 0 {
+        add(glimpse(w, readField(w, from, name, -1), more - 1))
+      }
+    }
+  } else if n.form == "list" {
+    const from = lasting(w, v.op)
+    const size = lasting(w, lengthOf(w, from))
+    add(size)
+    if more > 0 && shapeOf(w.ts, readOf(w, v.ty)) != NOTHING {
+      const some_ = let_(w.b, BOOL, { poOp: "ne", poArgs: [size, imm(I32, 0)] })
+      const outer = openBody(w.b)
+      add(glimpse(w, inside(w, v.ty, from, imm(I32, 0), false), more - 1))
+      stmt(w.b, sIf(some_, closeBody(w.b, outer), [], -1, false))
+    }
+  } else if n.form == "map" || n.form == "set" {
+    add(sizeOf(w, v.op))
+  }
+  return ovOf(sum)
 }
 
 // `x` mixed with the code `h`. Its high bits go into the low ones, so that the sum of several depends on which value has

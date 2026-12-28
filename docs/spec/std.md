@@ -305,6 +305,7 @@ program's exports, on every host, also on one that you write.
 | `std:base64` | base64 as in RFC 4648, with the standard alphabet and padding |
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
+| `std:compare` | comparing two values that may contain themselves ([STD3.11](#std3-11)) |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
@@ -913,3 +914,42 @@ errors.
 > the first would lose the fields of the others.
 
 > Status: planned: a call of either function is refused with "need a newer compiler than this one".
+
+### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
+
+`deepEqual(a, b)` from `std:compare` tells whether two values hold the same, to any depth. It gives the
+answer of `==` ([expressions.md §E3.1](expressions.md#e3-1)), and also one for two values that contain
+themselves, such as nodes that point back to their parent.
+
+```vl
+// diverges: see Status
+import { deepEqual } from "std:compare"
+
+type Node = { name: string, parent: Node | null, kids: Node[] }
+
+function family(kid: string): Node {
+  const top: Node = { name: "top", parent: null, kids: [] }
+  top.kids.push({ name: kid, parent: top, kids: [] })
+  return top
+}
+
+print(deepEqual(family("a"), family("a"))) // prints true
+print(deepEqual(family("a"), family("b"))) // prints false
+print(family("a") == { name: "top", parent: null, kids: [] }) // prints false
+```
+
+- **Two values are equal** if the same fields, elements and keys, followed through both, never lead to a
+  difference. The number of objects does not count: a node whose `next` is itself equals a ring of two nodes
+  with the same content.
+- **What `==` refuses is refused**, such as a type that holds functions, and a NaN equals nothing.
+- **It takes longer than `==`**, which is enough wherever one of the two values cannot contain itself. It
+  takes longest, and much longer, for many thousands of objects that hold the same numbers and strings.
+
+`toEqual` from `std:test` compares with `deepEqual`.
+
+> Why: `==` remembers nothing about what it has compared, which keeps it fast. To give an answer for a ring, a
+> comparison has to know which objects it has met. Two values that differ only in the number of their objects
+> can be told apart by nothing but `===`, so they count as equal, as a list equals its copy.
+
+> Status: partial: two values that contain themselves overflow the stack. Values that hold a map of their own type
+> are refused.

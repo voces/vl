@@ -50,7 +50,7 @@ runs no test.
 
 | Matcher | Passes when |
 | --- | --- |
-| `.toEqual(y)` | the value `==` `y`; records, lists and maps are compared by what they hold |
+| `.toEqual(y)` | the value holds the same as `y`, to any depth; the values may contain themselves |
 | `.toBeTrue()`, `.toBeFalse()` | the value is that boolean |
 | `.toBeCloseTo(y)` | it is `y` to two decimal places; `.toBeCloseTo(y, 5)` asks for five |
 | `.toBeNear(y, t)` | it differs from `y` by at most `t` |
