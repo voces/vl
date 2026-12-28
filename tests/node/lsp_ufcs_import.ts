@@ -459,9 +459,9 @@ test("seed: a WORKSPACE module's exported self-function is offered, its private 
   );
 });
 
-test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: SEED_SKIP }, async () => {
+test("seed: a plain struct gets only what takes any value", { skip: SEED_SKIP }, async () => {
   const { checker, read } = checkerAndReader();
-  // `Box` is local, no self-function anywhere accepts it, and no std module does.
+  // `Box` is local, and only `std:compare`'s `deepEqual` takes every type.
   const src = "type Box = { n: i32 }\n\nconst b: Box = { n: 1 }\nb.\n";
   const cursor = { line: 3, character: 2 };
   const probe = ufcsProbeSource(src, file(src).imports, stdProbeModules(checker), cursor);
@@ -473,8 +473,8 @@ test("seed: a receiver with no UFCS candidates gets nothing extra", { skip: SEED
     cursor.character,
   );
   assert(
-    candidates.length === 0,
-    `no candidates for a plain struct; got ${JSON.stringify(candidates.map((c) => c.name))}`,
+    candidates.every((c) => c.name === "deepEqual"),
+    `no other candidates for a plain struct; got ${JSON.stringify(candidates.map((c) => c.name))}`,
   );
 });
 

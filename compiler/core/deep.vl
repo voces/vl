@@ -65,7 +65,7 @@ export type Ring = {
 // What a function of a ring hands to those that it calls.
 type Turn = { depth: Opnd, state: Opnd }
 
-const KIND = "kind"
+export const KIND = "kind"
 const DEPTH = "depth"
 const CODE = "code"
 
@@ -76,7 +76,9 @@ function valueName(k: i32, j: i32): string {
 
 function deepKey(key: string): string { return "deep " + key }
 
-function walkKey(r: Ring): string { return "deep walk " + r.kinds[0].key }
+export function walkKey(r: Ring): string {
+  return "deep walk " + r.kinds[0].key
+}
 
 // The ring of `kinds`, of functions that give a `gives`.
 export function ringOfKinds(
@@ -143,8 +145,12 @@ export function joinedIn(ts: Types, c: Code): string[] {
 
 // The groups of functions whose calls have to go through one list, by their keys: `next` has the keys that each asks. In
 // them is every key on a way that begins in keys that reach each other and ends in such keys. So what one of them asks
-// for ends without a list, or waits in the same one, and the order of calls is kept.
-export function ringsIn(next: Map<string, string[]>): string[][] {
+// for ends without a list, or waits in the same one, and the order of calls is kept. Of those that keep what they met
+// (`tracks`), all that lead to a ring are in the group, so that one compare has one list.
+export function ringsIn(
+  next: Map<string, string[]>,
+  tracks: (key: string) => boolean,
+): string[][] {
   const s: Search = { next, at: Map(), open: [], round: [] }
   for key in next.keys() {
     if !s.at.has(key) { searchFrom(s, key) }
@@ -159,7 +165,7 @@ export function ringsIn(next: Map<string, string[]>): string[][] {
   }
   const below = reachedFrom(s.round, (key) => next[key] ?? [])
   const above = reachedFrom(s.round, (key) => back[key] ?? [])
-  const isIn = (key: string) => below.has(key) && above.has(key)
+  const isIn = (key: string) => above.has(key) && (below.has(key) || tracks(key))
   const done: Set<string> = Set()
   const out: string[][] = []
   for key in next.keys() {
@@ -289,16 +295,22 @@ function itemOf(
   return madeOf(w, r.item, os)
 }
 
-function itemAt(w: Walk, r: Ring, list: Opnd, at: Opnd, last: boolean): Value {
+export function itemAt(
+  w: Walk,
+  r: Ring,
+  list: Opnd,
+  at: Opnd,
+  last: boolean,
+): Value {
   const v = inside(w, r.list, list, at, last)
   return plain(v.ty, lasting(w, v.op))
 }
 
-function numberIn(w: Walk, item: Value, name: string): Opnd {
+export function numberIn(w: Walk, item: Value, name: string): Opnd {
   return lasting(w, readField(w, item, name, -1).op)
 }
 
-function setItem(w: Walk, list: Opnd, at: Opnd, item: Value) {
+export function setItem(w: Walk, list: Opnd, at: Opnd, item: Value) {
   stmt(w.b, { bcV: list, bcIx: at })
   stmt(w.b, { lsV: list, lsIx: at, lsSrc: item.op, lsProven: false })
 }
@@ -377,19 +389,20 @@ export function goDeeper(w: Walk, r: Ring, t: Turn) {
   }
 }
 
-// The function `kind.key` as others call it, which begins at no depth.
+// The function `kind.key` as others call it, which begins at no depth, or with the list where it `tracks`.
 export function fromOutside(
   run: Run,
   r: Ring,
   kind: Kind,
   by: Instance,
+  tracks: boolean,
 ): Instance {
   const isHash = r.gives == I32
   const takes = if isHash { kind.takes.concat([I32]) } else { kind.takes }
   const i = newInstance(kind.key, by.home, -1, takes, r.gives)
   const w = newWalk(run, i)
   const args = takes.map((t): Opnd => ovOf(param(w.b, t)))
-  args.push(imm(I32, 0))
+  args.push(imm(I32, if tracks { DEEP + 1 } else { 0 }))
   args.push(heldAs(w, imm(NULL, 0), NULL, r.state))
   give(w, calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
   i.code = w.b.code
@@ -435,18 +448,8 @@ export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
     let_(w.b, BOOL, { poOp: "lt", poArgs: [from, depth] }),
   )
   const sides = r.kinds[0].takes.mapIndexed((_t, j): Opnd => {
-    let is_ = isBelow
-    for _k, k in r.kinds {
-      const x = lasting(w, readField(w, item, valueName(k, j), -1).op)
-      const y = lasting(w, readField(w, above, valueName(k, j), -1).op)
-      const one = let_(
-        w.b,
-        BOOL,
-        { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x, y], rwImm: 0 },
-      )
-      is_ = lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [is_, one] }))
-    }
-    return is_
+    const same = sameIn(w, r, item, above, j)
+    return lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [isBelow, same] }))
   })
   let all = sides[0]
   for s in sides.slice(1, sides.length) {
@@ -464,32 +467,9 @@ export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
   setItem(w, list, imm(I32, 0), item)
   for m in met { assign(w.b, m, imm(BOOL, 0)) }
   stmt(w.b, sIf(moves, closeBody(w.b, move), [], -1, false))
-  const no = numberIn(w, item, KIND)
-  for kind, k in r.kinds {
-    const isIt = let_(w.b, BOOL, { poOp: "eq", poArgs: [no, imm(I32, k)] })
-    const does = openBody(w.b)
-    const args = kind.takes.mapIndexed((t, j): Opnd => {
-      const v = readField(w, item, valueName(k, j), -1)
-      const x = present(w, lasting(w, v.op), v.ty)
-      if storageOf(w.ts, ls, x.ty) == storageOf(w.ts, ls, t) {
-        return lasting(w, x.op)
-      }
-      // The field takes whatever a slot does, and this function one layout.
-      const own = let_(
-        w.b,
-        t,
-        { rwOp: "ref.cast", rwHeap: t, rwArgs: [x.op], rwImm: 0 },
-      )
-      return lasting(w, own)
-    })
-    if r.gives == I32 { args.push(numberIn(w, item, CODE)) }
-    args.push(imm(I32, 0))
-    args.push(heldAs(w, list, r.list, r.state))
-    const got = calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args)
+  eachKind(w, ls, r, list, item, (got) => {
     if r.gives == BOOL {
-      const differs = openBody(w.b)
-      give(w, imm(BOOL, 0))
-      stmt(w.b, sIf(got, [], closeBody(w.b, differs), -1, true))
+      orFalse(w, got)
       turned(w, r, list, last)
     } else {
       assign(
@@ -499,14 +479,85 @@ export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
       )
     }
     branch(w.b, again)
-    stmt(w.b, sIf(isIt, closeBody(w.b, does), [], -1, false))
-  }
+  })
   branch(w.b, again)
   closeLoop(w.b, outer, again, out)
   give(w, if r.gives == BOOL { imm(BOOL, 1) } else { ovOf(sum) })
   i.code = w.b.code
   i.code.result = r.gives
   return i
+}
+
+// Whether value `j` of item `x` is the very same object as that of `y`, and both are of one kind.
+export function sameIn(w: Walk, r: Ring, x: Value, y: Value, j: i32): Opnd {
+  let is_ = imm(BOOL, 1)
+  for _k, k in r.kinds {
+    const a = lasting(w, readField(w, x, valueName(k, j), -1).op)
+    const b = lasting(w, readField(w, y, valueName(k, j), -1).op)
+    const one = let_(
+      w.b,
+      BOOL,
+      { rwOp: "ref.eq", rwHeap: -1, rwArgs: [a, b], rwImm: 0 },
+    )
+    is_ = if k == 0 { lasting(w, one) } else { lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [is_, one] })) }
+  }
+  return is_
+}
+
+// Gives false unless `got`.
+export function orFalse(w: Walk, got: Opnd) {
+  const differs = openBody(w.b)
+  give(w, imm(BOOL, 0))
+  stmt(w.b, sIf(got, [], closeBody(w.b, differs), -1, true))
+}
+
+// Asks the function of `item`'s kind about its values, whose parts then wait in `list`, and does `then` with what it
+// gives.
+export function eachKind(
+  w: Walk,
+  ls: Layouts,
+  r: Ring,
+  list: Opnd,
+  item: Value,
+  then: (got: Opnd) => void,
+) {
+  const no = numberIn(w, item, KIND)
+  for kind, k in r.kinds {
+    const isIt = let_(w.b, BOOL, { poOp: "eq", poArgs: [no, imm(I32, k)] })
+    const does = openBody(w.b)
+    const args = kind.takes.mapIndexed(
+      (_t, j): Opnd => valueIn(w, ls, r, item, k, j),
+    )
+    if r.gives == I32 { args.push(numberIn(w, item, CODE)) }
+    args.push(imm(I32, 0))
+    args.push(heldAs(w, list, r.list, r.state))
+    then(calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
+    stmt(w.b, sIf(isIt, closeBody(w.b, does), [], -1, false))
+  }
+}
+
+// Value `j` of `item`, which is of kind `k`, as the kind's function takes it.
+export function valueIn(
+  w: Walk,
+  ls: Layouts,
+  r: Ring,
+  item: Value,
+  k: i32,
+  j: i32,
+): Opnd {
+  const t = r.kinds[k].takes[j]
+  const v = readField(w, item, valueName(k, j), -1)
+  const x = present(w, lasting(w, v.op), v.ty)
+  if storageOf(w.ts, ls, x.ty) == storageOf(w.ts, ls, t) {
+    return lasting(w, x.op)
+  }
+  // The field takes whatever a slot does, and this function one layout.
+  const own = let_(
+    w.b,
+    t,
+    { rwOp: "ref.cast", rwHeap: t, rwArgs: [x.op], rwImm: 0 },
+  )
+  return lasting(w, own)
 }
 
 // Turns around the items of `list` from `from` on, which one item has just added: the last is done first.
