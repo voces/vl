@@ -5,8 +5,9 @@
 **Status:** partial. Calls of known functions, of host functions and through function types are counted; functions that
 an importer stores are under Gaps.
 
-**Invariant.** A call ends what a test showed of a part wherever a function that it may run, by the branches its code
-has, writes a part of that name ([N5.1](../../spec/narrowing.md#n5-1)).
+**Invariant.** What a test showed of a part is handed to each function inside another that is called by its name and reads that
+part, itself or by a function that it reaches ([N5.3](../../spec/narrowing.md#n5-3)), and ends at each call of a function that, by
+the branches its code has, may write a part of that name ([N5.1](../../spec/narrowing.md#n5-1)).
 
 How a fact begins, and how a write in the text ends one, is on [the page of nulls](nulls.md).
 
@@ -81,8 +82,9 @@ is handed on reads that variable at its declared type.
 A function called by its name has a variable around it at its declared type, with what a test showed of the whole value as a fact that
 ends as a parameter's does (`functions.vl:bringAround`, `cameKnown`).
 A function inside another that is called by its name begins with what stands at the call
-([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it
-reads around it, and of each variable of its module that it names. They are part of the instance's key
+([N5.3](../../spec/narrowing.md#n5-3)). `handed_facts.vl:handedFacts` lists the facts of each part of a variable that it,
+or a function that it reaches, reads around it, and of each variable of the module that one of them names, also where it is passed on as a value
+(`ofModule`). They are part of the instance's key
 (`record.vl:Shown`), and the instance's walk takes them as its first facts (`knowHanded`), which end there by the
 same counts as any other. So two calls that know different things are two instances, and a body that writes the part
 ends the fact for itself. `map` and `filter` call the function that they are given the same way
@@ -93,7 +95,11 @@ A function that is stored or handed on may run at any time: it is handed only wh
 nothing assigns again, where the test looked at no field or element (`functions.vl:isLasting`). The one object of a name that is read more than once
 holds what stands where the function is declared, and so does the walk of a function that nothing calls. `handedFacts` has
 the three cases (`Runs`), so where `keepsWhole` hands a variable at its own type, the fact comes from the same place.
-A fact names its variable by the place in `Answer.around` (`Shown.place`): two variables may share a name. A mistake at a read there is the program's, and its words say that the test is outside the function
+A fact names its variable by the place in `Answer.around` (`Shown.place`): two variables may share a name. One of the module has no
+place and goes by the name that the module has for it (`tops.vl:moduleNamed`), whatever a nearer variable hides. A constant of the module that a test looked at is
+passed on like a variable around the function, and is told by its key wherever it is compared (`isSame`, `constantsIn`).
+What a call hands over for a function further inside has no name in the function between, whose walk counts its writes all the same
+(`bringUnnamed`). A mistake at a read there is the program's, and its words say that the test is outside the function
 (`advice.vl:nullNote`, `lapsedNote`).
 
 ## Interface
@@ -122,11 +128,13 @@ A fact names its variable by the place in `Answer.around` (`Shown.place`): two v
   every note holds.
 - A read whose type rests on what a mistake or a function that the program doesn't have was taken to write, for a program
   whose walks settle within `FREE_WALKS`: a right program and a refused one give the answer of a walk by the same rule.
+- A function inside another that knows less, or something else, than what stands at its call: one list says what is handed over
+  (`handedFacts`) and is in the instance's key, and the walk of the function between counts the writes to all of it.
 
 ## How it is checked
 
 `tests/vl/core/linked/nulls.vl` compiles programs that store functions in variables, fields and lists and call them
-between a test and a read, and `uncalled.vl` there ones that store a function and never call it.
+between a test and a read, or call functions inside others through others, and `uncalled.vl` there ones that store a function and never call it.
 
 ## Gaps
 
@@ -151,7 +159,6 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
   where the function around it is one that nothing calls and has a parameter with no written type,
   where it uses a variable with no written type that it assigns or that holds a list, a map, a record or a function, or where the
   mistake is in another function that it calls or is one that the core names ("not built yet").
-- A function inside another that reads a variable outside which is assigned before the test only, or whose name another variable
-  that is assigned has, does not know what the test showed. Neither does one whose name is read as a value above its declaration.
-- A function inside another that calls or reads a function beside it stops the compiler, where that one uses a constant of
-  the module that a test around both looked at.
+- A function inside another that is stored or handed on, and reads a variable outside which is assigned before the test only, or whose name another variable
+  that is assigned has, does not know what the test showed. Neither does one whose name is read as a value more than once,
+  first above its declaration.

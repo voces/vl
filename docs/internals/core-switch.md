@@ -21,10 +21,8 @@ because the spec sides with the new core.
 
 | What | Example |
 |---|---|
-| a list of literal numbers asked for one of them | `ks.includes(1)`, `ks.indexOf(2)` for `const ks: (1 \| 2)[]` |
 | what an assignment showed of a module's variable, in a function below it or a `const` that copies it | `let s: string \| null = null`, `s = "ab"`, `function n() { return s.length }` |
 | `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
-| a list begun as `[]` for a map that nothing gives a type | `let g = groups.get(k)`, `if g == null { g = []; groups.set(k, g) }` |
 | a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
@@ -78,8 +76,9 @@ differently, a `typeof` of itself or a test between types of functions:
 - single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
-  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), and a list in a record that nothing was put in, handed to a type parameter
-  (`known/D18432`)
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
+  in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
+  `m.get(k) ?? []` (no case)
 - no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
   expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
@@ -121,7 +120,7 @@ or a list, or a `let` that is read while it can only be null:
   base is `i32` (N2.2b). `==` with a variable of the list's own number type is refused, and so are `q[0] += 1` of an
   `f32[]` and a later store of another number in a `let` that begins with one. Where it runs, `q[0] / 2` divides whole
   numbers and `q[0] + 2147483647` wraps, as for any `1 | 2` (no case)
-- single ones: a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), and an argument
+- single ones: a spread of `x ?? []` (`known/D20401`) and an argument
   that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
 
@@ -133,6 +132,7 @@ above are rare, single programs with an unusual number, type or bound:
 - what an assignment showed of a module's variable, in a function below it or in a `const` that copies it:
   `soundness/capture-assignment-narrowing-kept.vl`, `globals/narrowed-read-initialiser.vl`; and a write in a loop that
   no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`
+- a constant calculation that passes 64 bits on the way: `((3000000000 * (-1)) >>> 47) << 61`
 - a number: an `f32` that meets `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`,
   T2.3b), and a choice with a number past
   `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
