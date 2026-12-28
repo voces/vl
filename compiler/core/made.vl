@@ -787,6 +787,29 @@ function isMixed(ts: Types, m: Made, to: i32, ms: i32[]): boolean {
     && !ms.some((k) => same(ts, slotType(ts, k), to))
 }
 
+// `t`, one of `Made.exact`, with the kinds in each part joined to one, field by field, or null where they can't be: a list
+// has met at one type by then, which its elements don't leave again.
+function oneKind(ts: Types, t: i32): i32 | null {
+  const all = shapeMembers(ts, t).filter((m) => m != NOTHING)
+  if all.length == 0 || all.every((m) => isFlat(ts, m)) { return t }
+  const x = typeAt(ts, all[0])
+  const isOpen = isContainer(x) || x.form == "record" && x.name == ""
+  if !isOpen { return if all.length == 1 { t } else { null } }
+  for m in all {
+    const y = typeAt(ts, m)
+    if y.form != x.form || y.name != x.name || y.names != x.names {
+      return null
+    }
+  }
+  const kids: i32[] = []
+  for _k, i in x.kids {
+    const k = oneKind(ts, unionOf(ts, all.map((m) => typeAt(ts, m).kids[i])))
+    if k == null { return null }
+    kids.push(k)
+  }
+  return node(ts, x.form, "", x.names, x.marks, kids)
+}
+
 function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
   // An element of a list that began empty is what goes in.
   const ty = if shapeOf(ts, m.ty) == NOTHING { have } else { m.ty }
@@ -794,7 +817,8 @@ function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
   const wide = deliver(ts, ty, want, true)
   // Something empty in it goes where its type does.
   const exact = if m.exact == null || hasPart(ts, m.exact, [NOTHING]) { ty } else { m.exact }
-  const own = if wide.how == "refused" && exact != ty { deliver(ts, exact, want, true) } else { wide }
+  const kind = if wide.how == "refused" && exact != ty { oneKind(ts, exact) } else { null }
+  const own = if kind == null { wide } else { deliver(ts, kind, want, true) }
   const d = if own.how == "refused" && takesEach(ts, ty, want) { deliver(ts, want, want, true) } else { own }
   if d.how == "refused" { return -1 }
   // One that several members of `want` take is built as what they say of it together.
