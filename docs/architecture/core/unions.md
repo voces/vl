@@ -260,8 +260,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
-- The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list that only
-  some of the others take depends on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
+- The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list
+  among several others may depend on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
   `i32[]`, and with the first two exchanged a `u8[]`. The same holds beside an `f32[]`.
 - A list that begins empty in a variable of the module and gets its elements by `push` is made a `u8[]` where it meets
   one, and what was written to it is cut: `const n = []`, `n.push(1)`, `n[0] = big()`, `f() ?? n`.
