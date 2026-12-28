@@ -1,7 +1,15 @@
 // Which functions lack a `return` where a value is wanted and a call gives none (D2.6). Each walk of a body notes
 // what its ends give (`ends.vl:owedBy`); this follows the calls among them to the functions that they run.
 
-import { Call, FuncDecl, Ident, LetDecl, Member, ovDeclPlain } from "../ast"
+import {
+  Call,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  Member,
+  Param,
+  ovDeclPlain,
+} from "../ast"
 import { Lost, nodeOr } from "./around"
 import { lastIn } from "./ends"
 import { nameOf } from "./solve"
@@ -9,16 +17,15 @@ import { Instance, isStd } from "./record"
 import { NEVER, VOID } from "./table"
 import { Run, bare } from "./values"
 
-type Met = { i: Instance, name: string }
+// A function met on the way, what a call names it, whether an end of it is known to give a value, and the places in
+// `Search.met` of those that its other ends call.
+type Met = { i: Instance, name: string, gives: boolean, to: i32[] }
 
 type Search = {
   run: Run,
   // The function that a name at a node means, or -1.
   declared: (ix: i32, name: string) => i32,
-  // The functions met, with what a call names each.
   met: Met[],
-  // Whether an end of one gives a value.
-  gives: boolean,
 }
 
 // What `sites` lack to give a value, each a call with none or a function that is handed on: the first function
@@ -28,13 +35,13 @@ export function lostAt(
   declared: (ix: i32, name: string) => i32,
   sites: i32[],
 ): Lost {
-  const s: Search = { run, declared, met: [], gives: false }
+  const s: Search = { run, declared, met: [] }
   const all = sites.length > 0
-    && sites.every((ix) => mayGive(s, ranBy(s, ix), ix))
+    && sites.every((ix) => mayGive(s, null, ranBy(s, ix), ix))
   const ends: i32[] = []
   let name = ""
   let at = -1
-  if !all || !s.gives { return { name, at, ends } }
+  if !all || !allGive(s.met) { return { name, at, ends } }
   let last = -1
   for m in s.met {
     const d = nodeOr(m.i.decl)
@@ -52,23 +59,59 @@ export function lostAt(
   return { name, at, ends }
 }
 
-// Whether `i`, which `call` runs, gives a value, or would once functions that lack a `return` have it.
-function mayGive(s: Search, i: Instance | null, call: i32): boolean {
-  if i == null { return false }
+// Whether `i`, which `call` in `from` runs, gives a value, or may once functions that lack a `return` have it.
+function mayGive(
+  s: Search,
+  from: Met | null,
+  i: Instance | null,
+  call: i32,
+): boolean {
+  if i == null || isTyped(s, call) { return false }
   if i.result != VOID {
-    if i.result != NEVER { s.gives = true }
+    if from != null && i.result != NEVER { from.gives = true }
     return true
   }
-  // What a call of itself gives is what its other ends give.
-  if s.met.some((m) => m.i === i) { return true }
+  const had = s.met.findIndex((m) => m.i === i)
+  if had >= 0 {
+    if from != null { from.to.push(had) }
+    return true
+  }
   const owes = i.owes
   if owes == null || isStd(i.home) { return false }
-  s.met.push({ i, name: calledName(i, call) })
-  if owes.gives { s.gives = true }
-  return owes.calls.every((c) => {
-    const keys = i.calls.filter((x) => x.node == c).map((x) => x.key)
-    return mayGive(s, oneOf(s, keys, c), c)
-  })
+  const m: Met = { i, name: calledName(i, call), gives: owes.gives, to: [] }
+  if from != null { from.to.push(s.met.length) }
+  s.met.push(m)
+  const keys: Map<i32, string[]> = Map()
+  for c in owes.calls { keys[c] = [] }
+  for x in i.calls { keys[x.node]?.push(x.key) }
+  return owes.calls.every((c) => mayGive(s, m, oneOf(s, keys[c] ?? [], c), c))
+}
+
+// Whether each of `met` has an end that gives a value, its own or that of a function which it calls. A ring of calls
+// alone has none.
+function allGive(met: Met[]): boolean {
+  let left = met.length
+  let was = left + 1
+  while left > 0 && left < was {
+    was = left
+    left = 0
+    // Those that are called come later, as a rule.
+    for k in 0 until met.length {
+      const m = met[met.length - 1 - k]
+      if !m.gives && m.to.some((x) => met[x].gives) { m.gives = true }
+      if !m.gives { left += 1 }
+    }
+  }
+  return met.length > 0 && left == 0
+}
+
+// Whether `call` is of a variable with a written type, which says what the call gives whatever function it holds.
+function isTyped(s: Search, call: i32): boolean {
+  const n = nodeOr(call)
+  const f = if n is Call { nodeOr(bare(n.callFn)) } else { null }
+  if !(n is Call) || !(f is Ident) { return false }
+  const d = nodeOr(s.declared(bare(n.callFn), f.identName))
+  return d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0
 }
 
 // What call `ix` runs, or the function that is handed on there, at a type at which it gives no value.

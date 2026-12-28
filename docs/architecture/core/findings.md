@@ -53,8 +53,7 @@ The same walk notes on its instance what those ends would give with a `return` b
 `ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
 from the place that wants a value, and answers the functions without their `return` only where all ends would then give
 one. An error about a value that is `void` ends in a note that names the first of them (`advice.vl:noReturnNote`, added
-by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each. A bare `return` elsewhere in the body is not asked,
-and a function that is wanted at a type which may be null, or whose result is a type parameter, gets no note.
+by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each.
 
 `same-type-members` rests on no walk: `same_members.vl` reads every union that a module writes once its
 types are declared, and compares the shapes of its members. A member that is a type parameter is left out.
@@ -123,6 +122,9 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 
 ## Gaps
 
+- The note on a missing `return` is also given where the body has a bare `return` elsewhere, which then needs a value too.
+  It is not given where a function is wanted at a type that may be null or whose result is a type parameter, for
+  `xs[0] += f(1)`, for an operator that a function declares, or where an end lies in a `match` arm that never runs.
 - Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
 - `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
   `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `SIZE.w * 2 // 160`, since a record
