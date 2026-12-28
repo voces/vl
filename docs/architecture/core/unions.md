@@ -138,6 +138,8 @@ A choice inside another is made first; the arms of a `match` all meet at once. A
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
 (`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
 literals as the one number that it is alone (`joints.vl:goesAsOne`).
+Where the arms of such a choice have code, a test for one, they leave in one variable which way was taken, and the type is
+still decided at the use (`one_choice.vl:eitherTree`, `Tree.by`): a chain of any length needs one variable.
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).

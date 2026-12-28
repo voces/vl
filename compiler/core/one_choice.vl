@@ -1,0 +1,92 @@
+// The choice that a chain of `if`s or `match` arms makes between constants, whose type its use decides later
+// (`consts.vl:Tree`). However many arms there are, their code leaves in one variable which way was taken.
+
+import { OVar, Opnd, ovOf, sIf } from "../ir"
+import { Tree, Ways, isRun, pickTree, withParts } from "./consts"
+import { assign, imm, joinVar, let_, stmt } from "./code"
+import { repeatable } from "./lists"
+import { I32 } from "./table"
+import { Walk, choice, lasting } from "./values"
+
+// The choice by `c` between `x` and `y`, what is left of two arms once the code of each, `xs` and `ys`, has run.
+// The ways are numbered from the left, and the arm that has more of them keeps its numbers.
+export function eitherTree(
+  w: Walk,
+  c: Opnd,
+  xs: i32[],
+  x: Tree,
+  ys: i32[],
+  y: Tree,
+  outer: i32[],
+): Tree {
+  w.b.at = outer
+  const hasCode = xs.length + ys.length > 0
+  if !hasCode || !isRun(x) && !isRun(y) {
+    const by = lasting(w, c)
+    if hasCode { stmt(w.b, sIf(by, xs, ys, -1, false)) }
+    return pickTree(by, null, x, y)
+  }
+  const a = waysIn(x)
+  const b = waysIn(y)
+  const isLeft = a.last - a.first > b.last - b.first
+  const most = if isLeft { x } else { y }
+  const way = if most.by != null { most.at } else { ovOf(joinVar(w.b, I32)) }
+  if way is OVar { w.chose.add(way.ov) }
+  const next = if isLeft { a.last + 1 } else { b.first }
+  const first = next - (a.last - a.first + 1)
+  w.b.at = xs
+  const l = numbered(w, x, way, first)
+  w.b.at = ys
+  const r = numbered(w, y, way, next)
+  w.b.at = outer
+  stmt(w.b, sIf(c, xs, ys, -1, false))
+  return pickTree(way, { first, next, last: next + b.last - b.first }, l, r)
+}
+
+// The numbers of `t`'s ways. A choice by a test gets two, and any other tree is one way.
+function waysIn(t: Tree): Ways {
+  return t.by ?? { first: 0, next: 1, last: if t.op == "pick" { 1 } else { 0 } }
+}
+
+// `t` with its ways numbered from `first` in variable `way`, which the open code sets to the one that is taken.
+function numbered(w: Walk, t: Tree, way: Opnd, first: i32): Tree {
+  if !(way is OVar) { return t }
+  const by = t.by
+  if by != null {
+    if t.at is OVar && t.at.ov == way.ov { return t }
+    const up = first - by.first
+    assign(
+      w.b,
+      way.ov,
+      let_(w.b, I32, { poOp: "add", poArgs: [t.at, imm(I32, up)] }),
+    )
+    return moved(t, t.at, way, up)
+  }
+  if t.op != "pick" {
+    assign(w.b, way.ov, imm(I32, first))
+    return repeatable(w, t)
+  }
+  assign(
+    w.b,
+    way.ov,
+    choice(w, I32, t.at, () => imm(I32, first), () => imm(I32, first + 1)),
+  )
+  return pickTree(
+    way,
+    { first, next: first + 1, last: first + 1 },
+    repeatable(w, t.kids[0]),
+    repeatable(w, t.kids[1]),
+  )
+}
+
+// `t` with its ways in variable `from` numbered `up` higher in variable `to`.
+function moved(t: Tree, from: Opnd, to: Opnd, up: i32): Tree {
+  const kids = t.kids.map((k) => moved(k, from, to, up))
+  const isIts = t.at is OVar && from is OVar && t.at.ov == from.ov
+  const x = withParts(t, if isIts { to } else { t.at }, kids)
+  const by = t.by
+  if isIts && by != null {
+    x.by = { first: by.first + up, next: by.next + up, last: by.last + up }
+  }
+  return x
+}
