@@ -35,21 +35,21 @@ written there, an equality of records that walks a list, and an `as!` of a float
 one is given only where the float may be a quotient. That is read off the code as written, once every
 walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
 
-`comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum and
-a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one (`n
-//= 2`) at its statement. The text behind the `//` has to read as a divisor: a whole number from 2 up, a variable or
-field that holds a number, or a sum in parentheses. Then `Walk.cut` holds the comment while the value is walked, and
+`comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
+and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
+(`n //= 2`) at its statement. The text behind the `//` has to read as a divisor: a whole number from 2 up, a variable
+or field that holds a number, or a sum in parentheses. Then `Walk.cut` holds the comment while the value is walked, and
 each part says what it knows (`seesCut`): whether it reads a variable, whether it is what the comment names, and what a
 constant at its end comes to. The finding is given where the value is a number that reads a variable or stands in
 parentheses, and the comment repeats nothing of it, as `W * H // 4800` and `n & MASK // 255` do. Once every walk is
 done, `quotients.vl` drops those behind a number made of constants alone, as in a table of offsets, by what each name
-means: a `const` counts whose value is numbers, other such `const`s and fields of a `const` record that no code assigns.
-A call never does, as what the function reads is not looked at. (`quotients.vl:isConstant`, which the casts ask, is
-about a value known to the compiler, so an `f32`, which rounds, is none there.) `n //= 2` is told whatever `n` is, and
-so is `(WIDTH + GAP) // 2`, which needs its parentheses only to be divided. The last of several commented lines that end
-in commas is a label. As for the linter's questions about strings, the callers there are answer: with no type known, `lo
-+ hi` is no number, and Python's midpoint would never be told. No record goes stale by it, since a module's record rests
-on its whole text.
+means: a `const` counts whose value is numbers, other such `const`s and fields of a `const` record that no code
+assigns. A call never does, as what the function reads is not looked at. (`quotients.vl:isConstant`, which the casts
+ask, is about a value known to the compiler, so an `f32`, which rounds, is none there.) `n //= 2` is told whatever `n`
+is, and so is `(WIDTH + GAP) // 2`, which needs its parentheses only to be divided. The last of several commented lines
+that end in commas is a label. As for the linter's questions about strings, the callers there are answer: with no type
+known, `lo + hi` is no number, and Python's midpoint would never be told. No record goes stale by it, since a module's
+record rests on its whole text.
 
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none. The first offers a `return`, and `--fix` writes it where the file has
@@ -159,10 +159,11 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   gives nothing for the same type parameter: `use(() => { print(1) }, () => { 3 })` for `use<T>(f: () => T, g: () => T)`.
 - A lambda is only told where an earlier one without its `return` settled a type parameter:
   `g = () => { 4 }` behind `let g = once(() => { 3 })`. It takes a `return` once the first has one.
-- A number made of constants alone is not told without parentheses around it: `const c = a // b` for `const a = 7` and `const b = 2`. A `let` that
-  nothing assigns again is no constant there, and neither is a `const` that a call gives, as in
-  `const DATA = align(KIND, 8)`: `DATA + 8 // 40` is told. So is a number out of a `const` list, a destructured one,
-  and a field of `const T = S` for a `const` record `S`.
+- A number made of constants alone is not told without parentheses around it: `const c = a // b` for `const a = 7` and
+  `const b = 2`. A `let` that nothing assigns again is no constant there, and neither is a `const` that a call gives,
+  as in `const DATA = align(KIND, 8)`: `DATA + 8 // 40` is told. So is a number out of a `const` list, a destructured
+  one, and a field of `const T = S` for a `const` record `S`. A call is not told where its arguments are literals, or
+  constants that begin with one: `align(8, 4) // 16`.
 - Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
 - `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
   `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `x * SIZE.w // 80`, since the

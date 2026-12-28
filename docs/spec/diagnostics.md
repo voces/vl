@@ -443,8 +443,9 @@ const TAIL = BODY + 40 // 8
 ```
 
 > Status: partial: `vl check` does not report it yet. The new core does, but not where a function's
-> comment names a module variable that is not a constant, or in a function without parameter types that
-> nothing calls. It also reports `xs.length // 3` where the comment states the length.
+> comment names a module variable that is not a constant, in a function without parameter types that
+> nothing calls, or behind a call on constants alone, as in `align(8, 4) // 16`. It also reports
+> `xs.length // 3` where the comment states the length.
 
 ### <a id="d3-2"></a>**D3.2** Unused on purpose
 
