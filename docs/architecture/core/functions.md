@@ -329,12 +329,10 @@ Each of these is refused, by name where nothing else is said.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
 - What a test showed of a part, as `r.v != null`, inside a function value, or of a variable that takes a function which uses it.
-- A function that captures one made at its own place, eight deep (`closures.vl:MOST_NESTED`): a lambda in a loop written to the
+- A function that captures one made at its own place, sixteen deep (`closures.vl:MOST_NESTED`): a lambda in a loop written to the
   variable it captures, or one put into a loop's variable or a parameter with no written type that it uses, `(hs) => hs.push(() => hs.length)`,
   or one that also uses what a call of the function around it gave.
-- A function that uses its holder and also a list, map or record of the same function whose type its uses decide:
-  `a.f = () => a.n + b.length` for `const b = []`. The error is that the types "do not settle", as it is for one put into a copy of
-  a parameter with no written type.
+- A function that uses its holder, put into a copy of a parameter with no written type. The error is that the types "do not settle".
 - A type parameter for functions that give different types (`(h) => (s) => h(s) ?? "d"`), or for records or lists of functions that wrap the last.
 - A function written into a container after the round in which another container met its set.
 - A function that one function makes with an open type parameter and gives to another that decides it.

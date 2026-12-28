@@ -24,7 +24,6 @@ because the spec sides with the new core.
 | `==` with a record written out that has a list of small integers: a wrong `false` where another number of it is no `i32`, else refused | `v == { a: 2, b: [1] }` for `{ a: i64, b: u16[] }`; `x == { b: [1, 2] }` for a `u8[]` in `b` |
 | a wrong answer: an empty list, map or set with no type yet, tested in one branch and joined with a typed one, keeps the other type | `if xs is i32[] { xs } else { y }` as `j` for `[]` and `["bc"]`: `j.length` is 1, not 0. So with `Map()`, `Set()`, `return xs` in the block, and at module level; `match` is right |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
-| a function that uses its holder and another list, map or record of the function around it, filled later: "do not settle" | `const b = []`, `b.push(3)`, `a.f = () => a.n + b.length` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |

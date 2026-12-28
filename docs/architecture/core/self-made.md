@@ -38,7 +38,8 @@ each round too, and ends.
    from it then captures that type, so the next round finds nothing new. A call of the place goes through the written type, as
    at any place that the program writes one at. Functions with no one written type are refused after six (`MOST`).
 
-What a place had outlives a walk of its instance from the beginning (`Instance.remade`, `remadeOpen`), where its type
+What a place had outlives a walk of its instance from the beginning (`Instance.remade`, `remadeOpen`), and the instance
+itself where a round of the module lets go of it and the next makes it anew (`Instances.remade`), where its type
 doesn't: such walks are what the functions bring about, and a count that began again would never end.
 
 **A function that captures itself in a loop**, as in `const prev = act; act = () => prev() + m()`, needs no call to grow.
