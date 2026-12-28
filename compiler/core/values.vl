@@ -1,6 +1,6 @@
 // The state of one function's walk, and the values its expressions leave.
 
-import { Ending, ThroughWrites } from "./through_writes"
+import { Foreknown, GivenUsed } from "./through_writes"
 import { startsWith } from "std:str"
 import {
   Asked,
@@ -337,6 +337,9 @@ export type CallWrites = {
   other: boolean,
 }
 
+// A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
+export type Used = { at: i32, since: i32, ty: i32, over: string[] }
+
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
@@ -394,6 +397,9 @@ export type Walk = {
   // As in `Instance`.
   stores: Store[],
   trusts: Map<i32, i32>,
+  doubts: Set<i32>,
+  relies: Map<string, Set<string>>,
+  values: i32[],
   // Whether the function called next is one that another module put into a slot of `Run.lent`.
   guest: boolean,
   opens: Opens,
@@ -417,6 +423,12 @@ export type Walk = {
   // "()" for a call.
   tick: i32,
   ended: Map<string, i32>,
+  // The part of `ended` that has the calls through function types.
+  endedThrough: Map<string, i32>,
+  // By part that a fact is about, the last read that used one (`nulls.vl:use`).
+  used: Map<string, Used>,
+  // The names of `endedThrough` past a count, by the count, as they are at `last` (`nulls.vl:callsSince`).
+  callsBy: { last: i32, names: string[], since: Map<i32, string[]> },
   // By function called: what its calls wrote, and whether `ended` lacks some of it (`nulls.vl:catchUp`).
   wroteBy: Map<string, CallWrites>,
   behind: boolean,
@@ -552,15 +564,12 @@ export type Run = {
   // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
   told: Set<string>,
   solve: Solve,
-  // What the walk before found that calls through a function type write, or null for a first walk.
-  through: ThroughWrites | null,
-  // What this one finds that they write, once it has walked with that.
-  found: ThroughWrites | null,
-  // Whether a test of what a value holds may rest on what the whole program writes (`Fact.rests`), and whether this
-  // walk rested on what the program then broke.
-  trusting: boolean,
-  // What the walk took calls through function types to end by `through`, each once.
-  ended: Map<string, Ending>,
+  // What the walks before found of the whole program, or null where a walk may rest on nothing that it can't see.
+  given: Foreknown | null,
+  // What of `given` any walk of any function used, also one that is gone: what it made of a type may be left.
+  used: GivenUsed,
+  // What this one found, where it is not the last, and whether it rested on what is not so of the program.
+  found: Foreknown | null,
   broke: boolean,
   // By name: every open part of the program.
   opens: Map<i32, OpenType>,
@@ -708,6 +717,9 @@ export function newWalk(run: Run, i: Instance): Walk {
     writes: [],
     stores: [],
     trusts: Map(),
+    doubts: Set(),
+    relies: Map(),
+    values: [],
     guest: false,
     asks: -1,
     loose: [],
@@ -720,6 +732,9 @@ export function newWalk(run: Run, i: Instance): Walk {
     tested: Map(),
     tick: 0,
     ended: Map(),
+    endedThrough: Map(),
+    used: Map(),
+    callsBy: { last: -1, names: [], since: Map() },
     wroteBy: Map(),
     behind: false,
     changed: 0,

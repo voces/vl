@@ -310,6 +310,8 @@ answer is known from how they were made.
 
 ## Gaps
 
+- A map or set whose keys hold their own type is compared before the fields that call the ring. If a key was changed
+  to contain itself after it was put in, the compare stops, also where a later field differs.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
