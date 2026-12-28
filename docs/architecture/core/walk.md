@@ -91,8 +91,8 @@ own](start-order.md).
 
 **Numbers.** A number written in the source has no type until it is used. `consts.vl` keeps an expression over such numbers
 as a tree and computes it at the type its use asks for, for each way to combine its choices (`exprs.vl:eitherTree`). Past 256
-ways the program computes it if no result can leave `i32` (`ranges.vl`), else it is refused. A shift by an unknown count beside
-a decimal is no constant. A `let` that begins as one takes an `i64` where a later use needs it (`Instance.raised`).
+ways the program computes it there (`consts.vl:computedTree`), and it is refused if that type may not hold it. A shift by an
+unknown count beside a decimal is no constant. A `let` that begins as one takes an `i64` where a later use needs it.
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is
 new in the call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says

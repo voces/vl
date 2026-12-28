@@ -31,7 +31,8 @@ import {
   f64LitOverflows,
 } from "../emit_bignum"
 import { Opnd, ovOf } from "../ir"
-import { mapIndexed, some } from "std:array"
+import { mapIndexed, reduce, some } from "std:array"
+import { max, min } from "std:math"
 import { F32, F64, I32, I64, intText } from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
@@ -40,7 +41,9 @@ import { F32, F64, I32, I64, intText } from "./table"
 
 // `op` "pick" is `kids[0]` where boolean `at` is true, else `kids[1]`, and is in no other tree.
 // "float" is a whole tree as the float it equals, and "count" a shift's count, `at` of type `atTy`.
-// `ways` counts the constants a tree chooses from, and `open` says that it holds a count.
+// "computed" is a choice that no operator goes into: the program computes what is made of it.
+// `ways` counts the constants a tree chooses from, `open` says that it holds a count or a "computed", and `alone` is what
+// `aloneType` found, or -1. `noted` is the `match` that made it, which has met its ways (`joints.vl:meetsAt`), or -1.
 export type Tree = {
   op: string,
   text: string,
@@ -53,6 +56,8 @@ export type Tree = {
   atTy: i32,
   ways: i32,
   open: boolean,
+  alone: i32,
+  noted: i32,
   kept: Kept | null,
 }
 
@@ -84,6 +89,8 @@ export function literalTree(text: string): Tree {
     atTy: -1,
     ways: 1,
     open: false,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
@@ -107,14 +114,16 @@ export function pickTree(cond: Opnd, a: Tree, b: Tree): Tree {
     atTy: -1,
     ways: x.ways + y.ways,
     open: x.open || y.open,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
 
-// Whether `a` and `b` make no constant together: a shift by a count that isn't known is none (E9.1), and beside a decimal
-// its value is a plain integer.
+// Whether `a` and `b` make no constant together: a shift by a count that isn't known is none (E9.1), nor is what the program
+// computes, and beside a decimal their value is a plain integer.
 export function noConstant(a: Tree, b: Tree): boolean {
-  return (a.float || b.float) && (a.open || b.open)
+  return a.float != b.float && (if a.float { b.open } else { a.open })
 }
 
 // `t` as one way of a choice that holds a radix literal (`bits`) or needs 64 bits (`wide`).
@@ -147,8 +156,19 @@ export function countTree(count: Opnd, ty: i32): Tree {
     atTy: ty,
     ways: 1,
     open: true,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
+}
+
+// `t` as a part of what the program computes, at the type that the whole of it goes to.
+export function computedTree(t: Tree): Tree {
+  if t.op != "pick" { return t }
+  const r = withParts(t, NOTHING_AT, [t])
+  r.op = "computed"
+  r.open = true
+  return r
 }
 
 // `t` with other parts and another operand of the same types.
@@ -165,9 +185,14 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     atTy: t.atTy,
     ways: t.ways,
     open: t.open,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
+
+// More ways than this are counted as this many.
+const MOST = 10000
 
 // An operator over a choice is the choice between the operator's values.
 export function opTree(op: string, kids: Tree[]): Tree {
@@ -203,8 +228,10 @@ export function opTree(op: string, kids: Tree[]): Tree {
     long,
     at: NOTHING_AT,
     atTy: -1,
-    ways: 1,
+    ways: kids.reduce((n, k) => min(n * min(k.ways, MOST), MOST), 1),
     open: kids.some((k) => k.open),
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
@@ -397,10 +424,17 @@ function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
 
 // The type a tree has where nothing asks for one.
 export function aloneType(t: Tree): i32 {
+  if t.alone < 0 { t.alone = aloneFresh(t) }
+  return t.alone
+}
+
+function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
   if t.long { return I64 }
   if isRun(t) {
-    return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
+    if t.kids.some((k) => aloneType(k) == I64) { return I64 }
+    const r = if t.op == "pick" || t.bits { null } else { rangeAt(t, I64) }
+    return if r == null || isIn(r, I32) { I32 } else { I64 }
   }
   if t.bits { return if t.wide { I64 } else { I32 } }
   return if cexFitsSigned(exact(t), 32) { I32 } else { I64 }
@@ -641,4 +675,96 @@ function floatBits(text: string, neg: boolean, ty: i32): i64 {
     at += 8
   }
   return if neg { bits | ((1 as i64) << (at - 1)) } else { bits }
+}
+
+// ── what the program computes ───────────────────────────────────────────────
+
+// The least and the most that a whole number can be, rounded where they need more than 53 bits.
+type Range = { least: f64, most: f64 }
+
+const LARGE = 9.2e18
+
+const ENDLESS = 1e300
+
+function rangeOf(least: f64, most: f64): Range { return { least, most } }
+
+// Whether whole type `ty` holds everything in `r`. Near the end of an `i64` the answer is no.
+function isIn(r: Range, ty: i32): boolean {
+  return if ty == I32 { r.least >= -2147483648 && r.most <= 2147483647 } else { r.least >= -LARGE && r.most <= LARGE }
+}
+
+// Whether an operator in `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't
+// hold. A tree with a radix literal wraps instead, as one known here does.
+export function isPast(t: Tree, ty: i32): boolean {
+  if !t.open || t.ways == 1 || t.bits || ty != I32 && ty != I64 { return false }
+  if t.kids.some((k) => isPast(k, ty)) { return true }
+  const r = if ["+", "-", "*", "neg"].includes(t.op) || isShiftOp(t.op) { rangeAt(t, ty) } else { null }
+  return r != null && !isIn(r, ty)
+}
+
+// What `t` can be at whole type `ty`, or null where a count that isn't known has a say, or a part of it is wrong.
+function rangeAt(t: Tree, ty: i32): Range | null {
+  if !isRun(t) {
+    const c = constAt(t, ty)
+    return if c.amiss != "none" || c.run {
+      null
+    } else {
+      const n = (if ty == I32 { (c.bits as% i32) as i64 } else { c.bits }) as f64
+      rangeOf(n, n)
+    }
+  }
+  if t.kids.length == 0 { return null }
+  const a = rangeAt(t.kids[0], ty)
+  if a == null { return null }
+  if t.kids.length == 1 {
+    return match t.op {
+      "neg" => rangeOf(-a.most, -a.least)
+      "~" => rangeOf(-a.most - 1, -a.least - 1)
+      _ => a
+    }
+  }
+  const b = rangeAt(t.kids[1], ty)
+  if b == null { return null }
+  if isShiftOp(t.op)
+    && (b.least < 0 || b.most > (if ty == I32 { 31 } else { 63 })) {
+    return rangeOf(-ENDLESS, ENDLESS)
+  }
+  return match t.op {
+    "pick" => rangeOf(min(a.least, b.least), max(a.most, b.most))
+    "+" => rangeOf(a.least + b.least, a.most + b.most)
+    "-" => rangeOf(a.least - b.most, a.most - b.least)
+    "*" => amongProducts(a, b)
+    "<<" => amongProducts(a, rangeOf(powerOf(b.least), powerOf(b.most)))
+    ">>" => rangeOf(min(a.least, 0), max(a.most, 0))
+    ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else if ty == I32 { rangeOf(-2147483648, 2147483647) } else { rangeOf(-LARGE, LARGE) }
+    "/" | "%" => within(a, max(-a.least, a.most), b)
+    _ => within(a, bitsOver(max(max(-a.least, a.most), max(-b.least, b.most))), b)
+  }
+}
+
+function amongProducts(a: Range, b: Range): Range {
+  const w = a.least * b.least
+  const x = a.least * b.most
+  const y = a.most * b.least
+  const z = a.most * b.most
+  return rangeOf(min(min(w, x), min(y, z)), max(max(w, x), max(y, z)))
+}
+
+function powerOf(count: f64): f64 {
+  let n: f64 = 1
+  for i in 0 until 64 {
+    if i < count { n *= 2 }
+  }
+  return n
+}
+
+// The greatest number with as many bits as `n` has.
+function bitsOver(n: f64): f64 {
+  let all: f64 = 1
+  while all <= n { all *= 2 }
+  return all - 1
+}
+
+function within(a: Range, size: f64, b: Range): Range {
+  return rangeOf(if a.least < 0 || b.least < 0 { -size - 1 } else { 0 }, size)
 }

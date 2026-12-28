@@ -33,7 +33,7 @@ import {
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
-import { ConstWhy, Tree, aloneType, constAt } from "./consts"
+import { ConstWhy, Tree, aloneType, constAt, isPast, isRun } from "./consts"
 import {
   Builder,
   assign,
@@ -249,8 +249,6 @@ export type Value = {
   annotated: boolean,
   // The least `n` for which what wrote it says that it is a whole number from 0 to below 2^n, or -1.
   room: i32,
-  // What a number computed from very many combinations of literals can be (`ranges.vl`).
-  range: Range | null,
   // The type of the literals that a string is one of, though it has type `string`, or -1 (T2.7).
   words: i32,
   // For a read that a test showed to be a literal which the type of its place does not name: the type that a
@@ -338,9 +336,6 @@ export type CallWrites = {
   part: boolean,
   other: boolean,
 }
-
-// The least and the most that a whole number can be.
-export type Range = { least: i64, most: i64 }
 
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
@@ -828,7 +823,6 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
     called: false,
     annotated: false,
     room: -1,
-    range: null,
     words: b.words,
     typed: -1,
     ways: null,
@@ -1041,7 +1035,6 @@ export function plain(ty: i32, op: Opnd): Value {
     called: false,
     annotated: false,
     room: -1,
-    range: null,
     words: -1,
     typed: -1,
     ways: null,
@@ -1076,7 +1069,6 @@ export function constant(t: Tree, called: boolean): Value {
     called,
     annotated: false,
     room: -1,
-    range: null,
     words: -1,
     typed: -1,
     ways: null,
@@ -1131,7 +1123,17 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   }
   const c = constAt(t, ty)
   if badConstant(w, c.amiss, node, ty, c.text) { return imm(ty, 0) }
+  if isPast(t, ty) {
+    fault(w, node, { q: "past", on: ty })
+    return imm(ty, 0)
+  }
   return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+}
+
+// A part of a tree that nothing is wrong with at `ty`.
+function partOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
+  const isOwn = t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64)
+  return if isRun(t) && !isOwn { computed(w, t, ty, node) } else { constOperand(w, t, ty, node) }
 }
 
 // What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
@@ -1159,22 +1161,22 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
       w,
       ty,
       t.at,
-      () => constOperand(w, t.kids[0], ty, node),
-      () => constOperand(w, t.kids[1], ty, node),
+      () => partOperand(w, t.kids[0], ty, node),
+      () => partOperand(w, t.kids[1], ty, node),
     )
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
       primOf(t.op),
-      constOperand(w, t.kids[0], ty, node),
+      partOperand(w, t.kids[0], ty, node),
       ty,
       t.kids[1].at,
       t.kids[1].atTy,
     )
   }
-  const a = constOperand(w, t.kids[0], ty, node)
-  if t.op == "float" { return a }
+  const a = partOperand(w, t.kids[0], ty, node)
+  if t.op == "float" || t.op == "computed" { return a }
   const whole = ty == I32 || ty == I64
   if t.op == "neg" {
     return let_(
@@ -1186,7 +1188,7 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "~" {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
-  const b = constOperand(w, t.kids[1], ty, node)
+  const b = partOperand(w, t.kids[1], ty, node)
   return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 
@@ -1246,7 +1248,6 @@ export function held(w: Walk, v: Value, mark: i32): Value {
     called: v.called,
     annotated: v.annotated,
     room: v.room,
-    range: v.range,
     ways: v.ways,
   }
 }
