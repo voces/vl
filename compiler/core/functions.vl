@@ -40,7 +40,7 @@ import {
   readNames,
   typeofNames,
 } from "./free_names"
-import { Answer, Instance, Shown } from "./record"
+import { Answer, Instance, Shown, takenAt } from "./record"
 import { hasPart, membersOf, same, structure, typeKey } from "./shapes"
 import { openedType, unproved } from "./types"
 import { captures, halfBuilt, isFinished } from "./building"
@@ -132,6 +132,11 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
       + ")"
   }
   return calledLocal(w, b, decl)
+}
+
+// `says`, what the text says of several values, in the name of a function that it means something to.
+function saysKey(w: Walk, says: i32[]): string {
+  return says.map((t) => typeKey(w.ts, t)).joinText(",")
 }
 
 // What `walk` gives for the arguments `nodes`, whose place has type `to` with a type parameter in it. Only the lambdas
@@ -238,8 +243,14 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
   // What a variable of the module begins with is walked for its type too, and is the same function there.
   // The constants that a call passed on to the function around it are no part of what this one is.
   const around = if funcAt(w.i.decl) == null { "" } else { w.i.name.slice(0, w.i.name.length - constantsIn(w.i.around).length) }
+  const says = w.takes[decl] ?? []
   b.func = {
-    key: around + "/" + name + "@" + placeName(w, decl),
+    key: around
+      + "/"
+      + name
+      + "@"
+      + placeName(w, decl)
+      + (if says.length == 0 { "" } else { "~" + saysKey(w, says) }),
     decl,
     depth: w.depth,
     within: { args: w.i.args, types: w.i.types, of: w.i.types },
@@ -247,6 +258,7 @@ export function localFunction(w: Walk, name: string, decl: i32): Binding {
     held: null,
     gives: -1,
     takes: [],
+    says,
     sig: null,
     called: false,
     object: if name != "" && isSaidOften(w, name) { commonSelf(w, "", decl) } else { null },
@@ -533,11 +545,20 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
       return null
     }
   }
+  let types = f.within.types
+  if f.says.length > 0 {
+    types = Map()
+    for name, t in f.within.types { types[name] = t }
+    for t, k in f.says { types[takenAt(f.decl, k)] = t }
+  }
+  const said = around.filter((x) => isPassed(x) && x.declared >= 0)
   return {
     means: "function",
     home: w.m,
     // One that takes a constant of the module is told from the same function where nothing is known of it.
-    name: f.key + constantsIn(around),
+    name: f.key
+      + (if said.length == 0 { "" } else { "~" + saysKey(w, said.map((x) => x.declared)) })
+      + constantsIn(around),
     node: f.decl,
     sig: f.sig,
     known: null,
@@ -550,7 +571,7 @@ export function calledLocal(w: Walk, b: Binding, node: i32): Answer | null {
         .map((y) => around.findIndex((z) => isSame(z, y)))
         .filter((at) => at >= 0) },
     ),
-    within: if asked.length == 0 { f.within } else { { args: f.within.args.concat(asked), types: f.within.types, of: f.within.of } },
+    within: if asked.length == 0 && types === f.within.types { f.within } else { { args: f.within.args.concat(asked), types, of: f.within.of } },
     shown: [],
   }
 }
@@ -700,6 +721,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
       c.starts = b.starts
       k += 1
     }
+    if b.func == null { c.declared = b.declared }
     own.push(c)
   }
   // Each parameter comes before the other variables.
@@ -717,6 +739,7 @@ export function bringAround(w: Walk, i: Instance, first: i32): Binding[] {
       held: i.reach[at].map((k) => own[k]),
       gives: f.gives,
       takes: f.takes,
+      says: f.says,
       sig: f.sig,
       called: true,
       object: if f.object == null || has < 0 { null } else { own[has] },

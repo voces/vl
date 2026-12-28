@@ -43,7 +43,7 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   have that type, which would hold itself without end. A function that is "asked" there is refused (`needsTypes`).
 - The type argument can't say what a method in scope takes and gives, nor what a field does whose type in the bound holds
   the type parameter. So the body says it at each use. `throughAt` finds the type parameter that the program's text
-  declares the value with ([lent methods](lent.md)), reads the member's type from its bound at the type arguments of the
+  says the value is of ([lent methods](lent.md)), reads the member's type from its bound at the type arguments of the
   instance, with the value's type for `self`, and asks `functionsAt`. For all but "same" a call converts each argument to that
   type, runs the function by its name, and converts the result (`calls.vl:ran`, `stands.vl:callThrough`). A read of a field
   gives the value at that type, but as it is in a place of its own type, as in a new `T`.
@@ -65,10 +65,10 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   `T`. The type argument keeps the function, and the variable has the bound's type. A value of a named type is taken, and so
   is `t.g({ n: 1, g: t.g })`.
 - Refused: a value of which the text doesn't say that it is a `T` ([lent methods](lent.md), Gaps), unless a call of it does the
-  same by name: `const u = pick(t)`, `let u = t`, the parameter of `ts.map((u) => u.val(1))`, a field of a `Box<T>`, the value of
-  a loop over a map, a `T | string` that a test left as `T`. A variable with `T` written is taken.
+  same by name: what a `match` gives, an element of `const l = []` after `l.push(t)`, a `T | string` that a test left
+  as `T`. A variable with `T` written is taken.
 - Refused: a method of that name on a value of the body's own whose type isn't written and goes to that of a type argument, or
-  the other way round: `mk().val(4)`. A variable with its type written is taken.
+  the other way round: `mk().val(4)` where `mk` has no written result. A variable with its type written is taken.
 - Refused: a call of a method that a bound names at several types, where only one can take the argument once it is converted:
   `t.val(1)` at `{ val(x: f64): f64, val(x: string): string }`.
 - Refused: a value handed on to a bound that names a method at another type, also where no number is involved: `string` for

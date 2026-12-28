@@ -22,8 +22,8 @@ its own, and a function value that does what another module than the one that na
 |---|---|---|
 | what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
-| the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
-| the type parameters that the type texts of a module name | `compiler/core/generics.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `generics.vl:parameterAt` |
+| the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
+| the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
 | whether the types that a place names bring the methods found for their shape | `compiler/core/bind.vl:metByNames` | `stands.vl:stood` |
 | whether `===` has two objects of one function | `compiler/core/lent.vl:twiceNamed` | `unit.vl` |
@@ -37,17 +37,26 @@ its own, and a function value that does what another module than the one that na
   the method that it is lent for. Lent functions stand in front of the type arguments in `Instance.args`, so calls
   that lend different ones run different instances, and a build that takes from another tells them apart
   ([reuse](reuse.md)). A reader of the type arguments counts from the end.
-- The body looks first at what was lent for the type parameter that the program's text declares the value with, then
+- The body looks first at what was lent for the type parameter that the program's text says the value is of, then
   at what its own module means by the name. A method is lent only where that module has none for the whole type
-  argument, so the two never compete there, and one that takes a narrower type is not asked. The text says it by a
-  variable's written type, a field of a written record type or an element of a written list type, a `const` or a
-  loop's variable that takes one of these (`Binding.declared`). Written type arguments say it themselves. A number, a
-  string, a boolean or `null` written out, a variable of the module and one whose written type names no type parameter
-  are of none.
+  argument, so the two never compete there, and one that takes a narrower type is not asked. Written type arguments
+  say it themselves.
+- What the text says of an expression is a type in which each type parameter is a mark, a type of its own, and so is a
+  part of which nothing is said (`says.vl:saidOf`). It comes from written types: that of a variable, a field, an
+  element, an entry or a cast, and the result that is written for the function called, with what the arguments say for its type
+  parameters (`argumentsSay`). A variable without a type has what is said of its value and of all that is assigned to it
+  (`Binding.declared`, `Instance.varies`), a parameter of a lambda in a call what the callee's signature gives it
+  (`noteLambdas`), and a function without a written result what its body says where that is one expression of its
+  parameters (`lambdaSays`). Of a call of a member of a bound, the bound says what it gives (`noteMember`).
+- Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a callee,
+  they are of a type parameter only where both are said to be. A literal, what an operator gives, a variable of the module
+  and a value whose written type names no type parameter are of none.
+- What the text says goes into a function inside the body with its parameters and with the variables that it reads, and
+  is a part of its name there: an instance walked where less was known is another one.
 - Nothing is lent where the body's own module finds the method for the whole type argument, also by the name of its
   type. For a value that a test left narrower, `generics.vl:ownFor` still gives that one: with `T` as `U`, a named `R |
   null`, `y.show()` after `y == null` is the `show` of `U`, whether `R` brings another by its name or in a field.
-- A type parameter is told by the function that declares it and its place there: `generics.vl:textsOf` reads,
+- A type parameter is told by the function that declares it and its place there: `says.vl:textsOf` reads,
   once for a module, which type texts name one, by the scope that each is written in. So a type of the module and a
   type parameter of an inner function may have one name, and an `infer` or a loop over fields may take that of a type
   parameter: where they give names a type is what `kinds.vl:namedParts` says, beside the code that runs them.
@@ -102,12 +111,12 @@ its own, and a function value that does what another module than the one that na
   not, and the module of that function has another that takes it. So is a call where a function made in the body has the
   method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
-- Refused, as the text doesn't say of which type parameter the value is: one whose written type, or that of what holds
-  it, is a union or an intersection with the type parameter (`T | null`), the result of a call, `a ?? b`, an `if`,
-  `x?.y`, `x as T`, a text put together, an entry of a list or a record written out, a map's, a variable of a loop's
-  pattern, a `let` without a type, a type that is `typeof x`, declared in the body or has the type parameter as an
-  argument (`Id<T>`), a parameter without a type of a function inside it, and a `const` without a type that a function
-  inside it uses, unless that is a constant. So is a call that gives such a value to another function that needs the
+- Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
+  intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several statements, what a
+  function without a written result gives whose body is more than one expression or calls another, an element that
+  `push` put in a list written out, a list or a record written out that is more than read, a `let` that gets a value of the
+  body's own too or that functions share, a variable of a pattern, a type that is `typeof x`, and a parameter
+  without a type of a function that a name stands for. So is a call that gives such a value to another function that needs the
   method. This holds for a value that may be of a type argument that a method was lent for, and of a union with a name
   whose module has the method, where the value's own type finds another: also for one of the body's own, which a
   written type then settles.
