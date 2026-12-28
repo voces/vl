@@ -10,6 +10,8 @@
 
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/opens.vl:partsOf` says where the open parts of a type are, and `withParts` puts others in their place.
+- `compiler/core/opens.vl:toldMembers` says which members of a union a use tells. `opens.vl:tellIn` and
+  `generics.vl:writtenBound` read it.
 - `compiler/core/lists.vl:intoPart` puts a value in such a list.
 
 ## How it works
@@ -87,7 +89,9 @@ that type and becomes what gave it.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - A nominal type whose type parameter is only beside `null`, `type N<T> = new { v: T | null }`, is refused at `N<string>`
   where a call left `T` open.
-- An open part beside `null` alone takes no value by a write: `c.v = "a"` is refused after `const c = mk()` for
-  `function mk<T>(): { v: T | null } { return { v: null } }`.
+- An open part that stands only beside other members of a union, or in one of two members of one form, takes no value by a
+  write: `c.v = "a"` is refused after `const c = mk()` for `function mk<T>(): { v: T | null } { return { v: null } }`.
+- Where a type parameter is told in one part of a result and not in another, as in `{ r: T[] | i32[], l: T[] }`, a program
+  that passes on only the second part, `mk().r`, is refused if nothing else says `T`.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
