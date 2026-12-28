@@ -263,7 +263,7 @@ calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's funct
 list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
 parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
 key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
-compares the fields that reach no ring, and then the others in their order.
+compares the fields that can't hold their own type (`equals.vl:holdsItself`), and then the others in their order.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
@@ -310,8 +310,8 @@ answer is known from how they were made.
 
 ## Gaps
 
-- A map or set whose keys hold their own type is compared before the fields that call the ring. If a key was changed
-  to contain itself after it was put in, the compare stops, also where a later field differs.
+- Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
+  list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
