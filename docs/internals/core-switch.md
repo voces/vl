@@ -170,9 +170,24 @@ the two cores share no words there. These differ in the answer:
 
 ## What a trial run breaks
 
-A full CI run with both cores in `entry.vl` and `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
-and the lint of `compiler/` pass. This is what fails, by cause. Of the
-14,175 cases of the corpus 4,406 fail; the counts are of the first thing that each says.
+The switch as it would land today is on the branch `claude/project-thread-brp315-switch`: master 65adaf1c, both cores in
+`entry.vl`, `isNew = true`, the new expected results, the examples of the spec and the counts of `bench-fuel`. A full CI run of it
+(run 52400564443, 2026-12-28) passes 8 of 17 jobs whole, among them the seed, its fixpoint, `tsc`, `vl-seed` and the embedded
+seed. All of the 14,192 cases of the corpus pass but 2. What is still red, by cause:
+
+| Red | Cause | What to do |
+|---|---|---|
+| 2 cases of `tests/cases/` | faults, named below | a repair, or an expected result for the day |
+| the four parts of `both-cores --check` | 387 rows of known.txt are right by the new expected results, and 14 cases are now read otherwise | drop those rows, `--accept`; the tool goes with today's core |
+| 62 tests of `tests/vl-opt` | counts of today's code, below | new counts, once the list below is judged |
+| self-compile: 1,195 G fuel, bar 288 G | the new core costs more, and 61% more than the 742 G of 2026-12-27 | find what the last merges added, then a new baseline and ledger line |
+| seed size: 12.5 MB, was 7.7 | both cores | a new baseline; it falls to 7.3 MB with the deletion |
+| 9 rows of the scaling test | growth named below | a repair or a bar for each |
+| 5 tests | today's core (`probe_rollback`, `capability_matrix`) | they go with it |
+| 5 tests of `tests/vl` | `fnrep_flip_verify` and `program text: hints`, below; two of `shared_constants` allocate less (0 for 2, 14 for 18); `as!` names a line that a new `@hint` moved | the last is done in the branch, the others need a new expected result |
+| `tests/node/oracle_smoke.ts` | the oracle's interpreter knows neither `for field` nor a `let` without a type and a value, which two examples of the spec use | teach it, or list them |
+| the typed generator | 14 refused programs of its baseline pass | `--write-baseline` |
+| `lint-self` | four rewritten cases weren't formatted | `vl fmt -w tests/cases` after the rewrite; done in the branch |
 
 **Expected results that change with the switch.** `vl run scripts/rewrite-cases.vl -- --write` writes those of `tests/cases/`
 anew, in about two minutes, and prints what moved, grouped by message, to be read once for a worse one. It leaves out a wrong
@@ -199,8 +214,7 @@ oracle's facts of the checker (`adoptions.txt`, `fntys.txt`) are fresh, and whic
 in 72 more cases: `node scripts/oracle/oracle.ts cases --write-adoptions`, then `--write-baseline`, and a family for each.
 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
-(`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
-Seed size: 12.5 MB.
+(`scripts/bench-fuel.vl -- --write-baseline`). The others are in the table above.
 
 **`tests/vl-opt`**: 62 of 524 tests fail. Of the chains of 10,000 links 5 trap, as named below. The others hold counts or
 text of the built code:
@@ -250,22 +264,28 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
-- The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
+- The random programs of the oracle: 21 of 600 are refused, most as "not built yet".
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
-  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
-  chain of module constants, which overflows the stack as the chains above do; appends to a field, an element or a
-  map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
-  800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
-  once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
-  a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
-  (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
+  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15.2, bar 5); a call
+  through a table of 800 functions (11.0, bar 5); 6,000 statements inside each other (5.1, bar 2.5:
+  `core/paths.vl:countsAt` reads each write once for every branch around it); record types that hold one twice (5.4, bar
+  4.45); and five that are just over it (field calls of a record parameter, functions under a callback parameter as a copy
+  and rewritten, nested `if`s that give records, closures that each write a captured variable). That run skips 60 of the rows. Of those,
+  an earlier one had over the bar: a chain of module constants, which overflows the stack as the chains above do; appends to
+  a field, an element or a map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5);
+  `for` loops over a list in one function; and tests that each use a generic. Outside that test, records
+  that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types,
+  double per level: 5.8 s at 14.
 - A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
   whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no one written
   type, as for a generic `logged` or an untyped `Map()` ([self-made.md](../architecture/core/self-made.md)).
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
-- `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
+- `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of `core/tree.vl:readFrom`
+  ("rule 2 at node 2: a retag is not of an atom…"). `entry.vl`, which holds the same function, builds.
+- Which module "is exported by …; import it from one of them" names depends on the programs that the same process checked
+  before (`modules/missing-import-*`).
 
 ## What a JavaScript host sees
 
@@ -300,7 +320,8 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 |---|---|---|---|
 | today's core alone | 52 s | 0.91 GB | 192 G |
 | both, built by today's core | 215 s | 1.44 GB | 1,033 G |
-| both, built by the new core | 190 s | 1.02 GB | 742 G |
+| both, built by the new core (2026-12-27) | 190 s | 1.02 GB | 742 G |
+| the same on 2026-12-28 | | 1.14 GB | 1,195 G |
 
 CI fails a build of `entry.vl` that holds more than 1.57 GB. Built by today's core, both cores leave 9% of room for
 more source in `compiler/core/`. So `entry.vl` takes both cores in the days of the switch, not before.
