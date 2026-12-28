@@ -7,8 +7,8 @@
 **Invariant.** In the body of a generic function, a function that a type argument holds where its bound names a function
 type takes and gives what that type says ([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
 
-**Class prevented.** A result read, or an argument passed, as another number type than the bound names: `() => 1` at
-`<T: () => f64>`, whose result divided by 2 is 0.
+**Class prevented.** A body that reads a function's result, or passes it an argument, at the function's own type where the
+bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is 0.
 
 ## Interface
 
@@ -21,24 +21,25 @@ type takes and gives what that type says ([T9.2](../../spec/functions.md#t9-2)),
 ## How it works
 
 - A type argument keeps a function that is known by name, so a call of it in the body is a call by name, at the types of
-  the body's own arguments. That does what the bound says only where the function's parameters have types written and its
-  own result is what the bound names. `functionsAt` answers it for functions in unions, records, lists and maps too: "same", "asked" or
-  "no".
-- "asked": a parameter has no type written, or one that a type parameter of the function gives, or the result is not
-  known without a place. The type argument then has the bound's type there (`asSpelled`), and a call converts
-  what it passes and gets as one through any written function type ([functions](functions.md)). The type of a result `T`
-  is that type too.
-- "no": the function gives another type. One that is already made is refused, as a stored field of another type is. One
-  that is written in the call (`isInside`) is made for its place, so it is "asked".
+  the body's own arguments. That does what the bound says only where each parameter is written with the bound's type and
+  the function gives the bound's result by itself. `functionsAt` answers it, also for functions in unions, records, lists
+  and maps: "same", "asked" or "no". A record that it gives may have more fields than the bound names.
+- "asked": all else that a place of the bound's type would take with no number converted in the result. The type argument
+  then has the bound's type there (`asSpelled`), and a call converts what it passes as one through any written function
+  type ([functions](functions.md)). A result of type `T` then is of that type too: `() => 1` at `() => i32 | null` gives an
+  `i32 | null`.
+- "no": what it gives would have to be converted. One that is already made is refused, as a stored field of another type is.
+  One that is written in the call (`isInside`) is made for its place, so it is "asked".
 - A bound may name another type parameter, so `asSpelled` repeats until no type argument changes.
 - A parameter of the bound's function that is the type parameter itself (`{ go: (o: T) => i32 }`) takes a `T` as it is.
-- A method in scope that meets a bound's method gives what the bound says, also where its result is not written.
+- A method in scope that meets a bound's method is called by name, so one that gives another number type by itself is
+  refused (`listed_bounds.vl:givesNumber`).
 
 ## Gaps
 
-- A function with a `self` parameter that meets a bound's method and has a parameter with no type written, or typed by a
-  type parameter of its own, takes the argument of the body's call as it is, not as the bound's type: with
-  `{ val(x: f64): f64 }` and `function val(self: P, x) { return x }`, `t.val(1)` gives an `i32`. This gives a wrong number.
+- A function with a `self` parameter that meets a bound's method takes the body's argument, and gives its result, at its own
+  types where these take in the bound's: with `{ val(x: f64): f64 }` and `function val(self: P, x) { return x }`, or one with
+  `x: i32 | f64`, `t.val(1)` passes an `i32`, and an `i32` stands for an `i32 | null`. This gives a wrong number.
 - Refused: a function without parameter types where the bound's function takes the type parameter and something else, as in
   `{ g: (o: T, x: f64) => f64 }`.
 - Refused: a type parameter that only the bound of another names, as `B` in `<A, B, F: (x: A) => B>(a: A, g: F)`.
