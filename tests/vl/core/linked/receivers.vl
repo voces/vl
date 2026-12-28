@@ -691,3 +691,219 @@ it(
     }
   },
 )
+
+// A module `g` with a generic function that asks for `show`, a module `kept` that hands it over with a `show` of its own,
+// and `main`.
+function handing(kept: string, main: string, own: string = ""): Text[] {
+  const p = "type P = { a: i32 }\n"
+  return modules(
+    [
+      [
+        "g",
+        own
+          + "export function f<T: { show(): string }>(x: T): string { return x.show() }",
+      ],
+      [
+        "kept",
+        p + "function show(self: P): string { return \"kept\" }\n" + kept,
+        "f@g",
+      ],
+      [
+        "main",
+        p
+          + "function show(self: P): string { return \"main\" }\nconst p: P = { a: 1 }\n"
+          + main,
+        "f@g",
+        "k@kept",
+      ],
+    ],
+  )
+}
+
+it(
+  "meets the bound of a generic function that is a value from the module that names it (T9.2)",
+  () => {
+    const typed = "export const k: (x: P) => string = f"
+    const calls = "export function k(h: (x: P) => string, x: P): string { return h(x) }"
+    const gives = (kept: string, main: string, out: string) => expect(prints("named-in", handing(kept, main))).toEqual(out)
+    gives(
+      typed,
+      "const h: (x: P) => string = f\nprint(h(p) + k(p) + f(p))",
+      "mainkeptmain",
+    )
+    gives(calls, "print(k(f, p))", "main")
+    gives(
+      typed,
+      "const l: { h: ((x: P) => string | null)[] } = { h: [f] }\nprint(l.h[0](p) ?? \"\")",
+      "main",
+    )
+    gives(
+      typed,
+      "function w<A: { show(): string }>(x: A): string {\n  const h: (x: A) => string = f\n  return h(x)\n}\nprint(w(p))",
+      "main",
+    )
+    // By name beside one of the written type.
+    gives(
+      typed,
+      "print((if p.a == 1 { k } else { f })(p) + [f, k][0](p) + [f, k][1](p))",
+      "keptmainkept",
+    )
+    gives(typed, "let l = [f]\nl.push(k)\nprint(l[1](p) + l[0](p))", "keptmain")
+    // What a function gives, at a type that a call leaves open too.
+    gives(
+      "export function k() { return () => f }",
+      "const m: () => () => (x: P) => string = k\nprint(m()()(p))",
+      "kept",
+    )
+    gives(
+      "export function k<B>(xs: B[]): { h: (x: P) => string, xs: B[] } { return { h: f, xs } }",
+      "print(k([1]).h(p))",
+      "kept",
+    )
+    gives(
+      typed,
+      "function comp<A, B>(h: (a: A) => B): (a: A) => B { return (a) => h(a) }\nprint(comp(f)(p))",
+      "main",
+    )
+  },
+)
+
+it(
+  "refuses such a value where a call by its name is in a module that has another method",
+  () => {
+    const none = "not built yet: a method that a bound asks for"
+    const show = "function show(self: P): string { return \"g\" }\n"
+    const said = (texts: Text[]) => compiled(texts).wrong.map((w) => w.text).join("; ")
+    expect(
+      said(handing("export function k(h, x) { return h(x) }", "print(k(f, p))")),
+    ).toEqual(
+      none,
+    )
+    expect(said(handing("export const k = f", "print(k(p))"))).toEqual(none)
+    expect(
+      said(
+        handing(
+          "export function k<F: (x: P) => string>(h: F, x: P): string { return h(x) }",
+          "print(k(f, p))",
+        ),
+      ),
+    ).toEqual(
+      none,
+    )
+    expect(
+      said(
+        handing(
+          "export const k = 1",
+          "const h: (x: P) => string = f\nprint(h(p))",
+          "type P = { a: i32 }\n" + show,
+        ),
+      ),
+    ).toEqual(
+      none,
+    )
+  },
+)
+
+// `src` as `main`, which imports a function `f` that asks for `show` and type `P` out of `g`, and type `R` of the same
+// shape out of `u`. Each type has a public `show` beside it, which `main` doesn't import.
+function besideType(src: string): Text[] {
+  const of = (name: string) => "export type \{name} = { a: i32 }\nexport function show(self: \{name}): string { return \"\{name}\" }\n"
+  return modules(
+    [
+      [
+        "g",
+        of("P")
+          + "export function f<T: { show(): string }>(x: T): string { return x.show() }\nexport function n<T: { show(): string }>(x: T | null): string { return if x == null { \"null\" } else { x.show() } }\nexport function v<T: { show(): string }>(x: { v: T }): string { return x.v.show() }\ntype Id<T> = T\nexport function d<T: { show(): string }>(x: Id<T>): string { return x.show() }",
+      ],
+      ["u", of("R")],
+      [
+        "main",
+        "const p: P = { a: 1 }\nconst r: R = { a: 2 }\n" + src,
+        "f@g",
+        "d@g",
+        "n@g",
+        "v@g",
+        "P@g",
+        "R@u",
+      ],
+    ],
+  )
+}
+
+it(
+  "finds the method of a function value beside its module's own type (E11.6)",
+  () => {
+    const gives = (src: string, out: string) => expect(prints("beside", besideType(src))).toEqual(out)
+    gives("const h: (x: P) => string = f\nprint(f(p) + h(p))", "PP")
+    gives(
+      "type H<A> = { h: ((x: A) => string)[] }\nconst l: H<P> = { h: [f, (x) => \"l\"] }\nprint(l.h[0](p) + l.h[1](p))",
+      "Pl",
+    )
+    gives(
+      "const h: (x: P | null) => string = n\nprint(h(p) + h(null))",
+      "Pnull",
+    )
+    gives(
+      "const h: (x: { v: P, w: i32 }) => string = v\nprint(h({ v: p, w: 1 }))",
+      "P",
+    )
+    gives("const h: (x: P) => string = d\nprint(h(p))", "P")
+    // What it doesn't fit, a test finds that it isn't.
+    gives(
+      "function u<H>(h: H): string {\n  return if h is ((x: string) => string) { \"text\" } else if h is ((x: P) => string) { h(p) } else { \"none\" }\n}\nprint(u(f))",
+      "P",
+    )
+    const said = (src: string) => compiled(besideType(src)).wrong.map((w) => w.text).join("; ")
+    // The type brings another method than the module of `f` has, or none.
+    expect(said("const h: (x: R) => string = f\nprint(h(r))")).toEqual(
+      "not built yet: a method that a bound asks for",
+    )
+    const none = "not built yet: a method that a bound asks for"
+    // A method for the whole says nothing of the part that the type parameter stands for.
+    expect(
+      said(
+        "type W = { v: R, w: i32 }\nfunction show(self: W): string { return \"W\" }\nconst h: (x: W) => string = v\nprint(h({ v: r, w: 1 }))",
+      ),
+    ).toEqual(
+      none,
+    )
+    expect(said("const h: (x: R) => string = n\nprint(h(r))")).toEqual(none)
+    expect(
+      said(
+        "const h: (x: { v: R, w: i32 }) => string = v\nprint(h({ v: r, w: 1 }))",
+      ),
+    ).toEqual(
+      none,
+    )
+    expect(said("const h: (x: { a: i32 }) => string = f\nprint(h(p))")).toEqual(
+      "`h`: expected ({a: i32}) => string, got (T) => string",
+    )
+  },
+)
+
+it(
+  "refuses `===` on functions where two modules name one whose bound asks for a method (T8.4)",
+  () => {
+    const typed = "export const k: (x: P) => string = f"
+    const said = compiled(handing(typed, "print(f === k)")).wrong
+      .map((w) => w.text)
+      .join("; ")
+    expect(said.includes("not built yet: `===` on functions")).toEqual(true)
+    // One inside a function that is given such a function has its name in its own.
+    const inner = "function ap<H, X>(h: H, x: X): boolean {\n  const a = () => 1\n  const l = [a]\n  return l[0] === a\n}\nprint(ap(f, 1) && ap(f, \"s\"))"
+    expect(prints("inner-name", handing("export const k = 1", inner))).toEqual(
+      "true",
+    )
+    expect(
+      prints(
+        "one-name",
+        handing(
+          "export const k = 1",
+          "const h: (x: P) => string = f\nprint(f === h)",
+        ),
+      ),
+    ).toEqual(
+      "true",
+    )
+  },
+)
