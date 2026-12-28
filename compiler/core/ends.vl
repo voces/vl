@@ -53,8 +53,13 @@ import { nodeAt } from "./tree"
 // Notes that a function with no result ends its body `at` in a value that only a `return` would give.
 export function findsTail(w: Walk, at: i32) {
   const last = lastIn(at)
-  if last < 0 || endsIn(last) != "value" { return }
+  if last < 0 || endsIn(w, last) != "value" { return }
   finds(w, last, true, plainly("discarded-tail-value", VOID, last, ""))
+}
+
+// Whether a `return` before the last statement of body `at` would give a value.
+export function givesTail(w: Walk, at: i32): boolean {
+  return ["value", "given"].includes(endsIn(w, lastIn(at)))
 }
 
 // Notes whether `return` statement `node`, of a value of type `ty`, is a body's last and gives nothing.
@@ -122,7 +127,7 @@ export function leavesValue(w: Walk, at: i32): boolean {
   if n is Block { return leavesValue(w, lastOf(at)) }
   if n is IfStmt { return leavesValue(w, n.ifThen) || leavesValue(w, n.ifElse) }
   if n is MatchExpr { return n.matchBodies.some((b) => leavesValue(w, b)) }
-  return w.valued.has(bare(at)) || endsIn(at) == "value"
+  return ["value", "given"].includes(endsIn(w, at))
 }
 
 // Whether every path through statement `at` ends in a value that nothing takes.
@@ -151,29 +156,33 @@ export function testsOnly(w: Walk, at: i32): boolean {
 }
 
 type End = "value" // it gives a value and does nothing else
+  | "given" // it gives a value, and may do something else too
   | "leaves" // it leaves the function or the loop
   | "other"
 
-function endsIn(at: i32): End {
+function endsIn(w: Walk, at: i32): End {
   if at < 0 { return "other" }
   const n = nodeAt(bare(at))
   return match n {
-    Block => endsIn(lastOf(at))
-    IfStmt => either([n.ifThen, n.ifElse])
-    MatchExpr => either(n.matchBodies)
+    Block => endsIn(w, lastOf(at))
+    IfStmt => either(w, [n.ifThen, n.ifElse])
+    MatchExpr => either(w, n.matchBodies)
     RetStmt | BreakStmt | ContinueStmt => "leaves"
     BinExpr => if n.binOp == "=" { "other" } else { "value" }
     Ident | NumLit | StrLit | CharLit | BoolLit | NullLit => "value"
     Member | OptMember | Index | ObjLit | ArrayLit | Unary => "value"
     FuncDecl => if n.fnName == "" { "value" } else { "other" }
-    Call | Paren | ErrExpr | LetDecl | Param | TypeRef | WhileStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => "other"
+    Call | Paren | ErrExpr | LetDecl | Param | TypeRef | WhileStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {
+      const gave = w.valued[bare(at)]
+      if gave == null { "other" } else if gave { "given" } else { "leaves" }
+    }
   }
 }
 
 // The end of a choice of `arms`: a value where every arm that stays gives one.
-function either(arms: i32[]): End {
+function either(w: Walk, arms: i32[]): End {
   // An `if` with no `else` has an arm at -1.
-  const ends = arms.filter((a) => a >= 0).map(endsIn)
+  const ends = arms.filter((a) => a >= 0).map((a) => endsIn(w, a))
   if ends.includes("other") { return "other" }
-  return if ends.includes("value") { "value" } else { "leaves" }
+  return if ends.includes("given") { "given" } else if ends.includes("value") { "value" } else { "leaves" }
 }
