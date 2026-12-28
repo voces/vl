@@ -29,15 +29,16 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   type ([functions](functions.md)). A result of type `T` then is of that type too: `() => 1` at `() => i32 | null` gives an
   `i32 | null`.
 - "no": what it gives would have to be converted. One that is already made is refused, as a stored field of another type is.
-  One that is written in the call (`isInside`), or that has a parameter without a type and no result written, is made for
-  each place, so it is "asked".
+  One with a parameter without a type has no type of its own until a place gives it one, and neither has one that is written
+  in the call (`isInside`), so they are "asked". One whose parameters are all written, or that has none, has its own result
+  type, and is refused though a place would convert it. A written result is a type of its own in each.
 - A bound may name another type parameter, before or after its own. So `asSpelled` works in rounds, each from the types that
   the call bound (`asBounds` included), until none changes or there were more rounds than type parameters.
 - A parameter or a result of the bound's function that is the type parameter itself (`{ go: (o: T) => i32 }`) is what `T`
   stands for as it is, and a `null` is a `T | null` (`isAt`). Where the bound's type holds `T`, the type argument can't
   have that type, which would hold itself without end. A function that is "asked" there is refused (`needsTypes`).
-- A method in scope that meets a bound's method is called by name, so one that gives another number type by itself is
-  refused (`listed_bounds.vl:givesNumber`).
+- A method in scope that meets a bound's method is called by name, so no place gives it a type or converts its
+  result. One that gives another number type by itself is refused (`listed_bounds.vl:givesNumber`).
 
 ## Gaps
 
@@ -49,6 +50,8 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   convert it: `t.g({ n: 1, g: t.g })` at `{ n: f64, g: (o: T) => f64 }`. This gives a wrong number.
 - A method in scope whose result is or holds a function, or that takes one without types, gives a wrong number:
   `function mk(self: P) { return (x) => x }` at `{ mk(): (x: f64) => f64 }`, where `a.mk()(1)` is an `i32`.
+- A method whose result lacks a nullable field of the bound's result gives a wrong number: `return { n: x }` at
+  `{ mk(x: i32): { n: f64, m: i32 | null } }`.
 - A new record anywhere in the call lets `asBounds` settle a function's type before `asSpelled`. So
   `f((b) => b.h(1), { h: (x) => x })` is refused at `<C: (b: B) => f64, B: { h: (x: f64) => f64 }>`, and `r(k, { n: 1 })` takes
   a function made already that `r(k, q)` refuses.
