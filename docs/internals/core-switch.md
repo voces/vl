@@ -24,6 +24,7 @@ because the spec sides with the new core.
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
+| a wrong number in a function's result where a call leaves a type parameter open | `function mk<T>(): (x: T) => f64 { return (x) => 1 }`: `mk()("a") / 2` is 0, not 0.5; and the 1 in `function mk<T>(x: T \| null): (T \| f64)[] { return [1] }` is an `i32` after `mk(null)` |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
 | the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
 
@@ -82,8 +83,11 @@ differently, a `typeof` of itself or a test between types of functions:
   (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
   in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
   `m.get(k) ?? []` (no case)
-- a result written with a function type and a number type that the body gives another number, from a call that leaves a
-  type parameter open: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`, called as `mk()` (no case)
+- a result written with a type parameter in a function type and a number type that the body gives another number, from a
+  call that leaves the type parameter open: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`, called as `mk()`
+  (no case)
+- a second function put in a list of a record that a function made, after a call that gives one of two such records:
+  `const v = mk()`, `v.p.push(() => 7)`, then `both(v, null).p.push(() => 8)` for `u ?? v` (no case)
 - no program to win: `arrays/error-u8-storage-only.vl` expects an error, and
   `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
@@ -105,6 +109,8 @@ or a list, or a `let` that is read while it can only be null:
 - a new record of a parameter without a type, put in a list literal for one call and passed as it is to another, where its
   number takes another type there, with lists that start empty as with filled ones: `many([v])`, then `id(v)` for
   `function id<T>(v: { p: T[], n: f32 })`, with `{ p: [], n: 1 }` (no case)
+- a write of the first value to a field `T | null` of a new record, where no list says `T`: `const c = mk()`, `c.v = "a"`
+  for `function mk<T>(): { v: T | null } { return { v: null } }` (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`

@@ -493,24 +493,26 @@ it(
   "gives an empty list in a value of a generic type what its uses put in",
   () => {
     const b = "type B<T> = { p: T[], n: f32 }"
-    const go = (...body: string[]) => ["function go(v) {"].concat(body).concat(["}", "go({ p: [], n: 1 })"])
+    const go = (body: string[]) => ["function go(v) {"].concat(body).concat(["}", "go({ p: [], n: 1 })"])
     const both = "function both<T>(v: B<T>): B<T> { return v }"
     const cases = [
       {
         is: "a 1",
         src: [b, both].concat(
           go(
-            "const w = both(v)",
-            "w.p.push(\"a\")",
-            "print(v.p[0])",
-            "print(w.n)",
+            [
+              "const w = both(v)",
+              "w.p.push(\"a\")",
+              "print(v.p[0])",
+              "print(w.n)",
+            ],
           ),
         ),
       },
       {
         is: "0 1",
         src: [b, "function len<T>(v: B<T>): i32 { return v.p.length }"].concat(
-          go("print(len(v))", "v.p.push(\"a\")", "print(len(v))"),
+          go(["print(len(v))", "v.p.push(\"a\")", "print(len(v))"]),
         ),
       },
       {
@@ -519,7 +521,7 @@ it(
           b,
           "function opt<T>(v: B<T> | null): B<T> | null { return v }",
         ].concat(
-          go("const w = opt(v)!", "w.p.push(\"a\")", "print(v.p[0])"),
+          go(["const w = opt(v)!", "w.p.push(\"a\")", "print(v.p[0])"]),
         ),
       },
       {
@@ -532,7 +534,7 @@ it(
           "  w.m[\"k\"] = \"a\"",
           "  print(v.m[\"k\"]!)",
           "  w.l.push(\"b\")",
-          "  print(v.m.size + v.l.length)",
+          "  print(v.m.length + v.l.length)",
           "}",
           "go({ m: Map(), l: [], n: 1 })",
         ],
@@ -624,13 +626,13 @@ it(
         ],
       },
       {
-        is: "a 6",
+        is: "0.5 6",
         src: [
-          "type C<T> = { v: T | null }",
-          "function mk<T>(): C<T> { return { v: null } }",
-          "const c = mk()",
-          "c.v = \"a\"",
-          "print(c.v ?? \"none\")",
+          "function one(): i32 { return 1 }",
+          "function mk<T>(): { l: T[], g: () => f64, n: f64 | null } { return { l: [], g: one, n: 1 } }",
+          "const m = mk()",
+          "m.l.push(\"a\")",
+          "print(m.g() / 2)",
           "function wide<T>(fs: (() => T | f64)[]): { v: T | f64 } { return { v: fs[0]() } }",
           "const d = wide([() => 5])",
           "if d.v is f64 { print(\"no\") } else { print(d.v + 1) }",
@@ -696,10 +698,45 @@ it(
 it(
   "refuses a result with a function in it and another number than it is written with",
   () => {
-    const mk = "function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }\n"
-    expect(wrong(mk + "const v = mk()\nprint(v.f(\"a\"))\nprint(v.n / 2)")).toContain(
-      "a result written with another number type than its value has",
-    )
+    const cases = [
+      {
+        to: "{ f: (x: T) => T, n: f64 }",
+        gives: "{ f: (x) => x, n: 1 }",
+        read: "print(v.n / 2)",
+      },
+      {
+        to: "{ f: (x: T) => T, n: f64 | null }",
+        gives: "{ f: (x) => x, n: 1 }",
+        read: "print((v.n ?? 0) / 2)",
+      },
+      {
+        to: "{ f: (x: T) => T, n: f64[] } | null",
+        gives: "{ f: (x) => x, n: [1] }",
+        read: "print(v!.n[0] / 2)",
+      },
+      {
+        to: "{ ok: true, f: (x: T) => T } | { ok: false, e: f64 }",
+        gives: "{ ok: false, e: 3 }",
+        read: "if !v.ok { print(v.e / 2) }",
+      },
+    ]
+    for c in cases {
+      const said = wrong(
+        "function mk<T>(): "
+          + c.to
+          + " { return "
+          + c.gives
+          + " }\nconst v = mk()\n"
+          + c.read,
+      )
+      expect(
+        said.includes(
+          "a result written with another number type than its value has",
+        ),
+      ).toEqual(
+        true,
+      )
+    }
   },
 )
 

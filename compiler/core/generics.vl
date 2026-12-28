@@ -1671,13 +1671,37 @@ export function resultWith(w: Walk, d: FuncDecl, t: i32): i32 {
   return to
 }
 
-// The type written for the result of `d`, whose body `w` walks, or -1 where the body says more than that. A function that it
-// makes is told by its own type, and what is beside a number type in a union, as in `(T | f64)[]`, by the arguments.
+// The type written for the result of `d`, whose body `w` walks, or -1 where the body says more than that. A function type
+// with a type parameter in it is told by the function that the body makes, and what is beside a number type in a union, as
+// in `(T | f64)[]`, by the arguments.
 export function writtenBound(w: Walk, d: FuncDecl): i32 {
   const mark = openMark(w.ts)
   const at = resultWith(w, d, mark)
-  return if holdsFunc(w.ts, at)
+  return if inFunction(w.ts, at, mark, false, Set())
     || d.fnParams.length > 0 && besideNumber(w.ts, at, mark, Set()) { -1 } else { resultAtNode(w, d.fnRet) }
+}
+
+// Whether `mark` is in a function type in `t`, or anywhere in it where `inside` says that a function type is around `t`.
+function inFunction(
+  ts: Types,
+  t: i32,
+  mark: i32,
+  inside: boolean,
+  seen: Set<i64>,
+): boolean {
+  const here = pairKey(t, if inside { 1 } else { 0 })
+  if seen.has(here) { return false }
+  seen.add(here)
+  for m in membersOf(ts, t) {
+    if inside && m == mark { return true }
+    const n = madeKind(ts, m)
+    if n.kids.some(
+        (k) => inFunction(ts, k, mark, inside || n.form == "func", seen),
+      ) {
+      return true
+    }
+  }
+  return false
 }
 
 // What stands for a type parameter where only the rest of a written type counts.
@@ -1702,41 +1726,61 @@ function besideNumber(ts: Types, t: i32, mark: i32, seen: Set<i32>): boolean {
 // What isn't built of a call that leaves a type parameter open.
 export const OPEN_RESULT = "a result written with another number type than its value has, where a call leaves a type parameter open"
 
-// Whether `got`, what a body gives, has a number of another type where `want`, its written result, has one.
+// Whether `got`, what a body gives, has a number of another type where `want`, its written result with `openMark` for its
+// type parameters, has one. What a function gives counts for nothing here.
 export function otherNumber(w: Walk, got: i32, want: i32): boolean {
-  return otherIn(w, got, want, Set())
+  return otherIn(w.ts, got, want, Set())
 }
 
 // The same past the pairs `seen`.
-function otherIn(w: Walk, got: i32, want: i32, seen: Set<i64>): boolean {
+function otherIn(ts: Types, got: i32, want: i32, seen: Set<i64>): boolean {
   const here = pairKey(got, want)
   if seen.has(here) { return false }
   seen.add(here)
-  const y = madeKind(w.ts, want)
-  for m in membersOf(w.ts, got) {
-    const x = madeKind(w.ts, m)
-    if x.form != y.form { continue }
-    if x.form == "record" {
-      for name, k in y.names {
-        const at = x.names.indexOf(name)
-        if at < 0 { continue }
-        if differs(w, x.kids[at], y.kids[k], seen) { return true }
-      }
-    } else if x.form == "list" || x.form == "map" || x.form == "set" {
-      for k, i in y.kids {
-        if differs(w, x.kids[i], k, seen) { return true }
-      }
+  const wants = membersOf(ts, want)
+  const isAny = wants.includes(openMark(ts))
+  return membersOf(ts, got).some((m) => {
+    const s = shapeOf(ts, m)
+    if isNumber(s) {
+      const numbers = wants
+        .map((y) => shapeOf(ts, y))
+        .filter((y) => isNumber(y))
+      return !isAny && numbers.length > 0 && !numbers.includes(s)
+    }
+    // Of several members of its form, one that has its fields says what its numbers are.
+    const x = madeKind(ts, m)
+    const all = wants
+      .map((y) => madeKind(ts, y))
+      .filter((y) => y.form == x.form)
+    const near = all.filter(
+      (y) => y.names.every((name) => x.names.includes(name)),
+    )
+    const like = if near.length > 0 { near } else { all }
+    return like.length > 0 && like.every((y) => partDiffers(ts, x, y, seen))
+  })
+}
+
+// Whether a part of `x`, a container, has another number than the same part of `y`.
+function partDiffers(
+  ts: Types,
+  x: TypeNode,
+  y: TypeNode,
+  seen: Set<i64>,
+): boolean {
+  if x.form == "record" {
+    for name, k in y.names {
+      const at = x.names.indexOf(name)
+      if at >= 0 && otherIn(ts, x.kids[at], y.kids[k], seen) { return true }
+    }
+    return false
+  }
+  for k, i in y.kids {
+    if (x.form == "list" || x.form == "map" || x.form == "set")
+      && otherIn(ts, x.kids[i], k, seen) {
+      return true
     }
   }
   return false
-}
-
-// `otherIn` for one part.
-function differs(w: Walk, got: i32, want: i32, seen: Set<i64>): boolean {
-  const a = shapeOf(w.ts, got)
-  const b = shapeOf(w.ts, want)
-  if isNumber(a) && isNumber(b) { return a != b }
-  return otherIn(w, got, want, seen)
 }
 
 // The body of function `decl` gives a `t` where its result is written with a type parameter that is open.

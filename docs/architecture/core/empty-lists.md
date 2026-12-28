@@ -45,9 +45,9 @@ unless two of them can't be told apart: those are met one by one, so that the fa
 **Open parts in the name of a generic type.** The open parts of `B<T>` are those of its type arguments, as far as its
 text says them (`opens.vl:partsOf`). `B` with other arguments in their place is what its declaration says at those
 (`Types.namedWith`), so a type that holds itself stays one name, and a part of a nominal type is found like any other.
-A result written with a type parameter that a call leaves open is of the written type, at the names that the walk of the
-function has for its type parameters (`generics.vl:writtenBound`). An open part beside other members of a union, as in
-`T | null`, takes what none of those does (`opens.vl:leftFor`).
+A result written with a type parameter that a call leaves open is of the written type, at the names that the walk of
+the function has for its type parameters (`generics.vl:writtenBound`). Of what a use gives an open part beside other
+members of a union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -69,8 +69,9 @@ that type and becomes what gave it.
   the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says where the open parts of a
   type are.
-- A result with a number of another type than its function is written with, where a call leaves a type parameter open
-  (`generics.vl:writtenBound`, `generics.vl:otherNumber`).
+- A number in a result that is of another type than its function is written with, where a call leaves a type parameter
+  open, but for the gaps below. The result has its written type (`generics.vl:writtenBound`), or the numbers that it has
+  outside of functions are compared with the written ones (`generics.vl:otherNumber`).
 
 ## How it is checked
 
@@ -78,8 +79,13 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- A result written with a function type in it, or with a type parameter beside a number type in a union, as in `(T | f64)[]`,
-  has the type that the body gives it where a call leaves a type parameter open. With another number type in it than the
-  written one, it is refused as not built: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`.
+- A result written with a type parameter in a function type, or beside a number type in a union where the function has
+  parameters, has the type that the body gives it where a call leaves the type parameter open. With another number type in
+  it than the written one, it is refused as not built: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`.
+- What a function in such a result gives isn't compared: `mk()("a") / 2` is 0 for
+  `function mk<T>(): (x: T) => f64 { return (x) => 1 }`. Nor is a number beside the type parameter itself: the 1 in
+  `function mk<T>(x: T | null): (T | f64)[] { return [1] }` is an `i32` after `mk(null)`.
+- An open part beside `null` alone takes no value by a write: `c.v = "a"` is refused after `const c = mk()` for
+  `function mk<T>(): { v: T | null } { return { v: null } }`.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
