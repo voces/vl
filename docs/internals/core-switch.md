@@ -9,7 +9,8 @@ Its numbers are measured on 2026-12-28.
 
 The change is made when all of these hold:
 
-1. No wrong answer and no crash is known.
+1. No wrong answer and no crash is known in ordinary code. What the table below names is repaired in any case. A rarer
+   wrong answer that turns up later is repaired after the change and doesn't hold it up.
 2. Every valid program that is still refused is listed here and judged rare. What ordinary code meets is repaired first,
    whether a case covers it or not.
 3. Real projects run correctly on a release with the last repairs: a game of 25,000 lines and a planet simulator.
@@ -17,16 +18,22 @@ The change is made when all of these hold:
 The share of cases that are right is no measure: about 285 of the 360 that should run and aren't right differ on purpose,
 because the spec sides with the new core.
 
-**To repair before the change**, each with a case of its own:
+**To repair before the change.** The list is closed: only a wrong answer in ordinary code adds to it. The chapters are
+in the issue "Integrator log".
 
 | What | Example |
 |---|---|
-| a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
-| one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
-| two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
+| a literal through several functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
+| a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
+| `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
+| an empty list that a test joins with a list that has a type | `if c { [] } else { xs }` in a function without types |
 | a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, beside a number type, or only where no place tells it (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
-| 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
-| the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
+| a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
+| a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
+| `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
+| a false warning that a comment cuts off code, where it states a number | `const B = C1 + 0x28 // 8`, with `const C0: i64 = 16` under `C1` |
+| a value given by hundreds of `else if`s takes too long to check | 2,000 links take 12 s |
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
@@ -221,9 +228,10 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 
 - `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
 - `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
-- Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
-  `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
-  `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
+- Chains of 10,000 `else if`s or arms of a `match` overflow V8's stack, so the editor and the playground refuse them
+  with an error that names the chain (`syntax.vl:longestChain`, `tests/node/deep_else_chain.ts`). Chains of 1,500 links
+  work there, 500 for an `if` that gives a value. The `vl` command takes 100,000, but not on its small stack
+  (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
