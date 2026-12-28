@@ -14,7 +14,9 @@ one type of its functions, written or else that of their calls, or is refused by
 - `self_made.vl:noteCalled`: notes what a function with a parameter of no written type is called with. `calls.vl:run`, which
   every call of a function value comes to, calls it.
 - `types.vl:isByCalls`: whether a function type comes from calls. `stands.vl:callThrough` and `isCalled`, `fits.vl:funcs`,
-  `bind.vl` and `joins.vl:joinGroup` ask.
+  `bind.vl` ask.
+- `types.vl:asMet`: whether the type of functions that meet comes from calls: only where all of theirs do. `types.vl:oneFunc`
+  and `joins.vl:joinGroup` ask it.
 - `types.vl:oneFunc`: the one type of functions that meet, written or from calls. `values.vl:oneOf` and
   `self_made.vl:oneWritten` ask it.
 - `known_funcs.vl:isPast`: whether the same code makes another function in place of this one by now.
@@ -55,10 +57,13 @@ each round too, and ends.
    by name (`stands.vl:callThrough`), and it fits no function type with other parameters (`fits.vl:funcs`). Where a type
    parameter stands for such a parameter, the other arguments say first what it is (`bind.vl:metBySaid`).
 6. **Where a written type meets it**, the written one counts, which converts as the program says: a place, the arms of an `if`
-   and the fields of records that meet take it (`types.vl:oneFunc`), and so does a place whose type is written.
+   and the fields of records that meet take it (`types.vl:oneFunc`), and so does a place whose type is written. A type
+   holds in the whole program, so a written function that a branch gives to the place counts for the calls before that branch
+   too.
 7. **Calls after the function around the place**, as in `function stack() { let h = f; h = w(h); return h }`, are noted once
-   that has given a value. So a place whose functions no code has called waits for another round of the module, as long as the
-   round before noted calls of more functions (`Run.callsGrew`).
+   that has given a value, and later still where a list or a record holds that value. So a place whose functions no code has
+   called waits for another round of the module, as long as the round before found types or calls that no round had
+   (`Run.mayWait`). Such rounds are counted apart from the others, and are at most as many (`module.vl:settleModule`).
 8. **Reuse.** A walk that is taken from the build before notes no calls. So a program where a place asks for the calls
    (`Run.byCalls`) is walked whole, and leaves nothing for the next build (`reuse.vl:tookWrongly`, `savedWalks`).
 
@@ -105,8 +110,10 @@ part a type that leads back to the part itself.
   Such a place that also meets a function of a written type, with calls at two types, is among them, as today's core has it.
 - Refused, with a text that shows both types alike: such a function in a value of a generic type with a name,
   `const z: Box<F> = box(h)`.
-- Refused by name: such places in what an imported module hands out, where the functions that change them or the parameters
-  that they are called with have no written type (`{ up: () => { h = w(h) }, run: (x) => h(x) }`). A module has its types
-  before an importer calls it.
+- Refused by name: such places in an imported module, whether an importer calls them or not, unless the module calls them itself or
+  the functions that they hold have written types (`{ up: () => { h = w(h) }, run: (x: i32) => h(x) }`). A module has its
+  types before an importer calls it, and a written parameter of the function that calls the place is not enough.
+- Refused by name: such a place beside a function that the program writes types for, in one list or as two arguments of one
+  type parameter (`pick(h, (x: i32) => x)`). Two functions that no loop made are refused in a list of records too.
 - Refused by name: a function in a loop, or one that wraps itself twice at a time, that holds sixteen of its own declaration
   before the count of its place is three.
