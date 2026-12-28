@@ -110,8 +110,9 @@ the features are the same for both.
   reports a failure and prevents none: the chain is the likely cause, not a proven one. No length is refused
   beforehand, because how many links fit depends on the engine. Without such a chain the report is that the compiler
   stopped.
-- **Checks run one after another** (`wasmChecker.ts:inTurn`), so two files never mix their modules in the instance.
-  Each check keeps the modules it read (`checkGraph`), and an edit of one of them checks the file again.
+- **Checks, builds and lints run one after another** (`wasmChecker.ts:inTurn`). A question about a place is not in that
+  queue: a check that loses the instance to one before its walk stages its file again. Each check keeps the modules it
+  read (`checkGraph`), and an edit of one of them checks the file again. A check that stopped without a chain keeps none.
 - **A line that is half typed is closed by the server** (`closeLineAt`), as for today's checker. A file with a
   mistake elsewhere is read with the damaged declaration closed or left out (`compiler/mend.vl`).
 - **All of std stands beside the program**, as modules that are `aside`: a completion offers their functions, and
