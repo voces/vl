@@ -32,18 +32,20 @@ import {
 } from "./shapes"
 import { deliver } from "./deliver"
 import { settled } from "./made"
+import { isInnerName } from "./bytes_io"
 import { touches } from "./self_held"
 import {
+  CLOSURE,
   COMMON,
   F64,
   I64,
-  NEAR,
   NEVER,
   NOTHING,
   NULL,
   Types,
   UNKNOWN,
   VOID,
+  bodyOf,
   intText,
   node,
   setBody,
@@ -811,24 +813,48 @@ export function awaitsType(x: Opens, t: i32): boolean {
   })
 }
 
-// The part that stands for `o` and all it has met.
+// Whether `t` says the same in every walk, but for the parts of `own`, which the caller has: it is made of types that a
+// program can write and of functions at the top of a module. The names of all others tell of the walk that made them.
+export function isPlainBeside(x: Opens, t: i32, own: i32): boolean {
+  const met: Set<i32> = Set()
+  partsInto(x, own, met)
+  return isPlain(x, t, met)
+}
+
+// Adds `t` and all that it is made of to `met`.
+function partsInto(x: Opens, t: i32, met: Set<i32>) {
+  if t < 0 || met.has(t) { return }
+  met.add(t)
+  partsInto(x, given(x, t), met)
+  partsInto(x, bodyOf(x.ts, t), met)
+  for k in typeAt(x.ts, t).kids { partsInto(x, k, met) }
+}
+
+// The same where the types `met` are known to be.
+function isPlain(x: Opens, t: i32, met: Set<i32>): boolean {
+  if t < 0 || met.has(t) { return true }
+  met.add(t)
+  const n = typeAt(x.ts, t)
+  if n.form == "known" {
+    return n.kids.length == 0
+      && !isInnerName(n.name)
+      && !n.name.includes("<")
+      && !n.name.includes("\n")
+  }
+  if n.form == "knot" && bodyOf(x.ts, t) < 0 { return false }
+  if n.form == "alias" && startsWith(n.name, NAMED) { return false }
+  if n.form == "record"
+    && (startsWith(n.name, COMMON) || startsWith(n.name, CLOSURE)) {
+    return false
+  }
+  return isPlain(x, bodyOf(x.ts, t), met)
+    && n.kids.every((k) => isPlain(x, k, met))
+}
+
 // Whether the walk may say something of `o`: one that is `Instance.near` doesn't where other walks read it.
 function mayTell(x: Opens, o: OpenType): boolean { return !x.i.near || o.near }
 
-// Whether `t` holds a variable or an open part that only walks which are `Instance.near` have.
-export function isOfNear(x: Opens, t: i32): boolean {
-  return holdsNear(x, t, Set())
-}
-
-function holdsNear(x: Opens, t: i32, seen: Set<i32>): boolean {
-  if t < 0 || seen.has(t) { return false }
-  seen.add(t)
-  const n = typeAt(x.ts, t)
-  return (x.all[t]?.near ?? false)
-    || startsWith(n.name, COMMON + NEAR)
-    || n.kids.some((k) => holdsNear(x, k, seen))
-}
-
+// The part that stands for `o` and all it has met.
 function rootOf(x: Opens, o: OpenType): OpenType {
   let r = o
   while true {

@@ -102,9 +102,9 @@ functions walked with calls that look no further than the function called, and t
 (`Instances.near`). They stand in a list of their own, which only that search reads: what goes through the program's
 instances never meets one, and no record keeps one. `values.vl:askAmong` is the one switch between the two, and drops
 the answers about types that rest on either. A near walk leaves no type in what other walks read: a variable that
-functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). The variables that
-functions share inside a near instance have names of their own in the types that hold them (`common_records.vl:commonName`),
-and `chosen` takes no type with such a name out of the search (`opens.vl:isOfNear`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
+functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). The names of shared
+variables, of functions inside others and of open parts tell of the walk that made them, so `chosen` takes only types
+without such names out of the search, but for those that the call's own arguments have (`opens.vl:isPlainBeside`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
 is bent, near walks would say what these say, so none are made. A parameter whose type has a type parameter in it is the same:
 `calls.vl:boundAt` binds the call's types anew from what the body makes of the argument, and keeps them if every other
 argument still goes in.
@@ -324,8 +324,8 @@ the cache folder and compares that with a build from nothing; `--again` takes al
   function type counts in the order of the start.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
-- A literal that is handed on is not built at a place whose type holds a function that shares a variable. A call of the
-  function with the place builds it.
+- A literal that is handed on is not built at a place whose type holds a function made inside another, or one that
+  shares a variable. A call of the function with the place builds it.
 - A place whose own type comes from another literal that is handed on (`[mid(5)]`) counts at the type that this one has
   by itself.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
