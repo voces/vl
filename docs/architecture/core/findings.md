@@ -46,10 +46,10 @@ done, `quotients.vl` drops those behind a number made of constants alone, as in 
 means: a `const` counts whose value is numbers, other such `const`s and fields of a `const` record that no code
 assigns. A call never does, as what the function reads is not looked at. (`quotients.vl:isConstant`, which the casts
 ask, is about a value known to the compiler, so an `f32`, which rounds, is none there.) `n //= 2` is told whatever `n`
-is, and so is `(WIDTH + GAP) // 2`, which needs its parentheses only to be divided. The last of several commented lines
-that end in commas is a label. As for the linter's questions about strings, the callers there are answer: with no type
-known, `lo + hi` is no number, and Python's midpoint would never be told. No record goes stale by it, since a module's
-record rests on its whole text.
+is, and so is `(WIDTH + GAP) // 2`, which needs its parentheses only to be divided. `findsCut` marks the others with a
+`count` of 1, and only marked ones are dropped. The last of several commented lines that end in commas is a label. As
+for the linter's questions about strings, the callers there are answer: with no type known, `lo + hi` is no number, and
+Python's midpoint would never be told. No record goes stale by it, since a module's record rests on its whole text.
 
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none. The first offers a `return`, and `--fix` writes it where the file has
@@ -163,7 +163,8 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   `const b = 2`. A `let` that nothing assigns again is no constant there, and neither is a `const` that a call gives,
   as in `const DATA = align(KIND, 8)`: `DATA + 8 // 40` is told. So is a number out of a `const` list, a destructured
   one, and a field of `const T = S` for a `const` record `S`. A call is not told where its arguments are literals, or
-  constants that begin with one: `align(8, 4) // 16`.
+  constants that begin with one: `align(8, 4) // 16`. A comment is worked out before it is compared with the constant
+  in front of it, so `n * 65536 // 64 * 1024` isn't told, and neither is `n * 120 // 2 * 60`.
 - Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
 - `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
   `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `x * SIZE.w // 80`, since the
