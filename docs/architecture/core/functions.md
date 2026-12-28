@@ -333,6 +333,8 @@ Each of these is refused, by name where nothing else is said.
   variable it captures, or one put into a loop's variable or a parameter with no written type that it uses, `(hs) => hs.push(() => hs.length)`,
   or one that also uses what a call of the function around it gave.
 - A function that uses its holder, put into a copy of a parameter with no written type. The error is that the types "do not settle".
+- Two functions pushed into a list that both use it and a list or map that is filled later, `a.push(() => a.length + b.length)`
+  twice: "do not settle", or "one of several functions". It is well for a record, and for a map or one push.
 - A type parameter for functions that give different types (`(h) => (s) => h(s) ?? "d"`), or for records or lists of functions that wrap the last.
 - A function written into a container after the round in which another container met its set.
 - A function that one function makes with an open type parameter and gives to another that decides it.
