@@ -251,9 +251,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
-- What an arm of a choice writes out is made at the type of the other arm where that takes it whole
-  (`exprs.vl:besideArm`), so `f() ?? [1]` is a `u8[]` where `f` gives one. `f() ?? [300]` is an `i32[] | u8[]`, without
-  an error.
+- The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
+  null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g()
+  ?? { a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a:
+  2, b: [1] }` goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other
   side's type, so its numbers get that type. `v == x` is refused there.
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the
