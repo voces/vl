@@ -6,9 +6,10 @@ import { concat, every, find, includes, mapIndexed, some } from "std:array"
 import { deliver } from "./deliver"
 import { YES, kindOf, knownAs, numeralAlone, numeralFits } from "./fits"
 import { smallRange } from "./lists"
-import { Held, Made, madeAlone } from "./made"
+import { Held, Made, exactAlone } from "./made"
 import { isInt } from "./overlaps"
 import {
+  hasPart,
   isNew,
   literalBase,
   membersOf,
@@ -163,7 +164,7 @@ function meet(w: Both, x: i32, t: i32, from: i32): Beside {
   if kept < 0 { return meetHere(w, x, t, from) }
   const own = meet(w, kept, t, FIXED)
   // The others of the same list are written out.
-  return if same(w.ts, madeAlone(w.ts, x), madeAlone(w.ts, kept)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
+  return if same(w.ts, exactAlone(w.ts, x), exactAlone(w.ts, kept)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
 }
 
 // What a value of type `x` may be of `kept`, the types that the elements of its list have which come from elsewhere, or
@@ -195,7 +196,7 @@ function meetAll(w: Both, x: i32, t: i32, from: i32): Beside {
   const to = shapeOf(ts, knownAs(ts, t))
   const own = shapeOf(ts, knownAs(ts, x))
   if [NOTHING, UNKNOWN].includes(to) || [NOTHING, UNKNOWN].includes(own) {
-    return some_(if own == NOTHING { to } else { madeAlone(ts, x) }, own == NOTHING)
+    return some_(if own == NOTHING { to } else { exactAlone(ts, x) }, own == NOTHING)
   }
   const ks = membersOf(ts, knownAs(ts, t)).filter((k) => shapeOf(ts, k) != NULL)
   let out: Beside | null = null
@@ -234,19 +235,25 @@ function among(w: Both, x: i32, ks: i32[], t: i32, from: i32): Beside {
     // Else it is the one that has its fields and no more.
     const own = typeAt(w.ts, structure(w.ts, x)).names.length
     const just = fit.filter((o) => typeAt(w.ts, structure(w.ts, o.at)).names.length == own)
-    return at ?? (if d.how == "asIs" && shapeMembers(w.ts, d.at).length > 1 { some_(d.at, true) } else { onlyOne(w.ts, x, if just.length > 0 { just } else { fit }) })
+    return at ?? (if d.how == "asIs" && shapeMembers(w.ts, d.at).length > 1 { some_(d.at, true) } else { onlyOne(w, x, if just.length > 0 { just } else { fit }, ks) })
   }
   const may = all.filter((o) => o.how == "some")
-  return if fit.length > 0 { fit[0] } else if may.length > 0 { onlyOne(w.ts, x, may) } else { all.find((o) => o.how == "past")
+  return if fit.length > 0 { fit[0] } else if may.length > 0 { onlyOne(w, x, may, ks) } else { all.find((o) => o.how == "past")
     ?? all.find(isWrong)
     ?? all.find((o) => sortOf(w.ts, shapeOf(w.ts, o.at)) == "record")
-    ?? apart(madeAlone(w.ts, x)) }
+    ?? apart(exactAlone(w.ts, x)) }
 }
 
-// What `all` say where they make `x` at one type. Where they don't, the value has to choose, which is not built.
-function onlyOne(ts: Types, x: i32, all: Beside[]): Beside {
+// What `all` say where they make `x` at one type. Where they don't, only what is empty or null in it can be left as it is
+// beside each of `ks`: else the value has to choose, which is not built.
+function onlyOne(w: Both, x: i32, all: Beside[], ks: i32[]): Beside {
+  const ts = w.ts
   if all.every((o) => same(ts, o.at, all[0].at)) { return all[0] }
-  return { how: "unbuilt", at: madeAlone(ts, x), fits: false, a: x, b: all[0].at, name: "" }
+  const alone = exactAlone(ts, x)
+  if hasPart(ts, x, [NOTHING, NULL]) && ks.every((k) => !isWrong(one(w, alone, k, FIXED))) {
+    return some_(alone, false)
+  }
+  return { how: "unbuilt", at: alone, fits: false, a: x, b: all[0].at, name: "" }
 }
 
 // `meet` for one member of each.
@@ -284,11 +291,11 @@ function one(w: Both, x: i32, k: i32, from: i32): Beside {
   }
   const a = kindOf(ts, x)
   const b = kindOf(ts, k)
-  if a.form != b.form { return apart(madeAlone(ts, x)) }
+  if a.form != b.form { return apart(exactAlone(ts, x)) }
   if a.form == "prim" { return apart(p) }
   if isContainer(a) { return containers(w, x, a, k, b, from) }
   if a.form == "record" { return records(w, x, a, k, b, from) }
-  return some_(madeAlone(ts, x), false)
+  return some_(exactAlone(ts, x), false)
 }
 
 // Whether `t` is a number type, also a small one that only lists have.
@@ -326,11 +333,12 @@ function numeral(
   const isLess = value.startsWith("-")
   const size = decDigitsOf(if isLess { value.slice(1, value.length) } else { value }) as i64
   const v = if isLess { -size } else { size }
+  // A list with a name takes other numbers too.
+  if from != "written" { return byValue(w) }
   if v < range.least || v > range.most {
     return { how: "past", at: I32, fits: false, a: base, b: I32, name: value }
   }
-  // A list with a name takes other numbers too.
-  return if from == "written" { some_(k, true) } else { byValue(w) }
+  return some_(k, true)
 }
 
 function byValue(w: Both): Beside {
@@ -387,7 +395,7 @@ function records(
     const j = b.names.indexOf(name)
     if j < 0 {
       isApart = true
-      fields.push({ name, ty: madeAlone(ts, a.kids[i]), readonly_: false })
+      fields.push({ name, ty: exactAlone(ts, a.kids[i]), readonly_: false })
       continue
     }
     const o = meet(w, a.kids[i], b.kids[j], partOf(w, from, name))

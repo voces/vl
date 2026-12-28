@@ -1,7 +1,8 @@
 // Literals that take a wider type than their own (T4.5, T6.2): a list or a record that nothing else
 // holds yet is made at the type of the place it goes to, and the function is walked again with it.
 
-import { every, findIndex, includes, mapIndexed, some } from "std:array"
+import { every, find, includes, mapIndexed, some } from "std:array"
+import { join as joinText } from "std:str"
 import { Call } from "../ast"
 import { Tree, aloneType, constAt, isPastI64 } from "./consts"
 import { deliver } from "./deliver"
@@ -39,6 +40,7 @@ import {
   STR,
   TypeNode,
   Types,
+  intText,
   isContainer,
   node,
   pairKey,
@@ -62,6 +64,8 @@ export type Made = {
   exact: i32 | null,
   // Whether it is a list or a map that began with nothing in it, or may be one that did.
   empty: boolean,
+  // Whether a variable or a list may hold it, or one of the values that it may be.
+  named: boolean,
 }
 
 // A part of a new list or record that functions share, so that it stays a `ty`. `path` leads there by field
@@ -118,7 +122,21 @@ export function eitherMade(
     parts,
     exact: eitherExact(ts, a.exact, b.exact),
     empty: a.empty || b.empty,
+    named: a.named || b.named,
   }
+}
+
+// `eitherExact` of all of `all`, joined two by two, so that what many elements hold is looked at once for each doubling.
+export function eachExact(ts: Types, all: (i32 | null)[]): i32 | null {
+  let now = all
+  while now.length > 1 {
+    const next: (i32 | null)[] = []
+    for x, i in now {
+      if i % 2 == 0 { next.push(if i + 1 < now.length { eitherExact(ts, x, now[i + 1]) } else { x }) }
+    }
+    now = next
+  }
+  return if now.length == 0 { null } else { now[0] }
 }
 
 // Makes `a`, which `eitherMade` gave and nothing else holds, `eitherMade` of itself and `b`; or says that a place can't
@@ -136,8 +154,11 @@ export function addMade(ts: Types, a: Made, b: Made): boolean {
   } else if parts != null {
     for h in b.parts { parts.push(h) }
   }
-  a.exact = eitherExact(ts, a.exact, b.exact)
+  // `eachExact` joins those of many.
+  const exact = eitherExact(ts, a.exact, b.exact)
+  a.exact = if exact == null || shapeMembers(ts, exact).length > MOST { null } else { exact }
   a.empty = a.empty || b.empty
+  a.named = a.named || b.named
   return true
 }
 
@@ -177,11 +198,22 @@ export function eitherExact(
   if a == b || b == NOTHING { return a }
   if a == NOTHING { return b }
   const ms = shapeMembers(ts, a).concat([])
+  const had: Set<i32> = Set()
+  // Where those with each `tagOf` are in `ms`.
+  const places: Map<string, i32[]> = Map()
+  const add = (m: i32, i: i32) => {
+    had.add(m)
+    const tag = tagOf(ts, m)
+    const all = places[tag]
+    if all == null { places[tag] = [i] } else { all.push(i) }
+  }
+  for m, i in ms { add(m, i) }
   for m in shapeMembers(ts, b) {
-    const at = ms.findIndex((k) => areAlike(ts, k, m))
-    if ms.includes(m) { continue }
+    if had.has(m) { continue }
+    const at = (places[tagOf(ts, m)] ?? []).find((i) => areAlike(ts, ms[i], m)) ?? -1
     if at < 0 || isFlat(ts, m) {
       ms.push(m)
+      add(m, ms.length - 1)
       continue
     }
     const x = typeAt(ts, ms[at])
@@ -199,6 +231,17 @@ export function eitherExact(
 
 function isFlat(ts: Types, t: i32): boolean {
   return ["prim", "numeral"].includes(sortOf(ts, literalBase(ts, t)))
+}
+
+// What two of `Made.exact` that are of one kind have in common: the fields of a record, with the texts in them.
+function tagOf(ts: Types, t: i32): string {
+  const n = typeAt(ts, t)
+  if n.form != "record" { return n.form }
+  let out = n.names.joinText(",")
+  for k in n.kids {
+    if typeAt(ts, k).form == "strLit" { out = out + " " + intText(k) }
+  }
+  return out
 }
 
 // Whether `a` and `b`, two of `Made.exact`, are of one kind at any depth. Records with another text in a field are of two:
@@ -430,25 +473,47 @@ export function madeAlone(ts: Types, t: i32): i32 {
   return alone(ts, t, true, true)
 }
 
+// `madeAlone` of one of `Made.exact`, which has a union of all that is written out in one place.
+export function exactAlone(ts: Types, t: i32): i32 { return alone(ts, t, true, true, true) }
+
+// The members `ms` with the numbers among them that meet at one type as that one.
+function met(ts: Types, ms: i32[]): i32[] {
+  const out = ms.filter((m) => !isFlat(ts, m))
+  let number = -1
+  for m in ms.filter((k) => isFlat(ts, k)) {
+    const both = if number < 0 { -1 } else { eitherIn(ts, number, m, false, Map()) }
+    if both >= 0 { number = both } else if number < 0 && [I32, I64, F32, F64].includes(alone(ts, m, true, false)) { number = m } else { out.push(m) }
+  }
+  if number >= 0 { out.push(number) }
+  return out
+}
+
 // What an open list hears of something made as `t`, which goes into it: the numerals stay.
 export function madeOpen(ts: Types, t: i32): i32 {
   return alone(ts, t, false, true)
 }
 
-function alone(ts: Types, t: i32, numbers: boolean, texts: boolean): i32 {
+function alone(
+  ts: Types,
+  t: i32,
+  numbers: boolean,
+  texts: boolean,
+  unions: boolean = false,
+): i32 {
   const n = typeAt(ts, t)
   if numbers && n.form == "numeral" { return numeralAlone(n) }
   if texts && (n.form == "strLit" || n.form == "boolLit") {
     return literalBase(ts, t)
   }
+  if unions && n.form == "union" { return unionOf(ts, met(ts, n.kids).map((k) => alone(ts, k, numbers, texts, true))) }
   if isContainer(n) {
-    return holding(ts, n, n.kids.map((k) => alone(ts, k, numbers, texts)))
+    return holding(ts, n, n.kids.map((k) => alone(ts, k, numbers, texts, unions)))
   }
   if n.form != "record" || n.name != "" { return t }
   const fields: Field[] = []
   for name, i in n.names {
     fields.push(
-      { name, ty: alone(ts, n.kids[i], numbers, texts), readonly_: n.marks[i] },
+      { name, ty: alone(ts, n.kids[i], numbers, texts, unions), readonly_: n.marks[i] },
     )
   }
   return recordOf(ts, fields)
@@ -520,6 +585,7 @@ export function namedMade(ts: Types, m: Made): Made {
     parts: null,
     exact: if m.exact == null { null } else { exactKind(ts, m.exact) },
     empty: m.empty,
+    named: true,
   }
 }
 
