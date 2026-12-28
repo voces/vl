@@ -87,8 +87,9 @@ comes too early, and which declaration moves up for it, is [a question of its ow
 
 **Numbers.** A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps
 it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
-refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant. A `let` that begins
-as one takes an `i64` where a later use needs it.
+refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant: it takes the count
+modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
+A `let` that begins as one takes an `i64` where a later use needs it.
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
 call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with
@@ -101,7 +102,9 @@ functions walked with calls that look no further than the function called, and t
 (`Instances.near`). They stand in a list of their own, which only that search reads: what goes through the program's
 instances never meets one, and no record keeps one. `values.vl:askAmong` is the one switch between the two, and drops
 the answers about types that rest on either. A near walk leaves no type in what other walks read: a variable that
-functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
+functions share, or an open part of another instance (`values.vl:mayTell`, `opens.vl:mayTell`). The variables that
+functions share inside a near instance have names of their own in the types that hold them (`common_records.vl:commonName`),
+and `chosen` takes no type with such a name out of the search (`opens.vl:isOfNear`). `Instance.bent` marks a function in which a call took such a type. Where nothing that a call reaches
 is bent, near walks would say what these say, so none are made. A parameter whose type has a type parameter in it is the same:
 `calls.vl:boundAt` binds the call's types anew from what the body makes of the argument, and keeps them if every other
 argument still goes in.
@@ -126,7 +129,7 @@ those of the time before. `grows` finds it by the chain of first callers, which 
 all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
 asks for the same instance from everywhere and doesn't grow.
 
-**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md).
+**Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md), and what a function at a bound does on [another](bounds.md).
 
 **A `let` with neither a type nor a value** ([S2.3](../../spec/statements.md#s2-3)). Its first store declares it
 (`exprs.vl:firstStore`), by the functions that `let x = v` goes through (`typeBegun`, `begins`): no path reads it
@@ -314,7 +317,6 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
-  Under `as% i32` and narrower, `1 << k` is an `i32`, and 40 places are 8.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - A call tries its literals at other types (`calls.vl:nearest`), and what a try that it drops stores in a variable
@@ -322,6 +324,10 @@ the cache folder and compares that with a build from nothing; `--again` takes al
   function type counts in the order of the start.
 - A parameter that a function inside another captures before it is handed on to its place has the captured value's type
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
+- A literal that is handed on is not built at a place whose type holds a function that shares a variable. A call of the
+  function with the place builds it.
+- A place whose own type comes from another literal that is handed on (`[mid(5)]`) counts at the type that this one has
+  by itself.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.
 - A variable that only its own assignments read (`hits = hits + 1`) counts as read.

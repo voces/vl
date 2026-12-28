@@ -2,6 +2,7 @@
 
 import { isInnerName } from "./bytes_io"
 import { savedWalks, tookWrongly } from "./reuse"
+import { lostAt } from "./lost"
 import { nameOf } from "./solve"
 import { Run } from "./values"
 import { Walked, newRun, walkProgram } from "./module"
@@ -213,16 +214,17 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
     const s = sources.find((s) => ix >= s.span.node && ix <= s.root)
     return if s == null { null } else { run.modules[s.key] }
   }
+  const declared = (ix: i32, name: string) => {
+    const m = moduleOf(ix)
+    return if m == null { -1 } else { functionAt(run, m, uses, ix, name) }
+  }
   const a = aroundAll(
     uses,
     (ix, name, self) => {
       const m = moduleOf(ix)
       return m != null && admitsImport(run, m, name, self)
     },
-    (ix, name) => {
-      const m = moduleOf(ix)
-      return if m == null { -1 } else { functionAt(run, m, uses, ix, name) }
-    },
+    declared,
     (ix, on, name, beside) => {
       const m = moduleOf(ix)
       return if m == null { [] } else { exportersOf(run, m, mimpKeys.indexOf(m.key), name, on, beside) }
@@ -232,20 +234,10 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
       return m != null && isFreeIn(m, m.root, name)
     },
     (ix) => {
-      const to = run.reached[ix]
-      if to == null { return "" }
-      const all: string[] = []
-      for key in [to.first].concat(to.more?.keys() ?? []) {
-        // A lambda that the call hands on is noted at the call too, and an instance that only a walk of everything
-        // asked for is gone.
-        const k = run.all.byKey[key]
-        if k == null || nameOf(run.all.list[k].decl) == "" { continue }
-        const i = run.all.list[k]
-        const name = i.home.key + "#" + nameOf(i.decl)
-        if !all.includes(name) { all.push(name) }
-      }
-      return if all.length == 1 { all[0] } else { "" }
+      const i = ranAt(run, ix)
+      return if i == null { "" } else { i.home.key + "#" + nameOf(i.decl) }
     },
+    (sites) => lostAt(run, declared, sites),
   )
   return faults.map((f): Wrong => {
     const text = sentence(ts, f, a)
@@ -334,6 +326,23 @@ function functionAt(
   const own = if x == null { name } else { x.name }
   if home == null || home.shared.has(own) { return -1 }
   return home.tops[own] ?? -1
+}
+
+// An instance of the one function that call `ix` runs, or null for several or none.
+function ranAt(run: Run, ix: i32): Instance | null {
+  const to = run.reached[ix]
+  if to == null { return null }
+  let one: Instance | null = null
+  for key in [to.first].concat(to.more?.keys() ?? []) {
+    // A lambda that the call hands on is noted at the call too, and an instance that only a walk of everything
+    // asked for is gone.
+    const k = run.all.byKey[key]
+    const i = if k == null { null } else { run.all.list[k] }
+    if i == null || nameOf(i.decl) == "" { continue }
+    if one != null && one.decl != i.decl { return null }
+    one = i
+  }
+  return one
 }
 
 // The token that names `name` in an `export { … }` of the module of nodes `from` to `root`, or -1.

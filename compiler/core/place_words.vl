@@ -58,16 +58,17 @@ import {
   declOf,
   elseNote,
   lapsedNote,
-  lastCallNote,
   memberNote,
   methodNote,
   nearNote,
+  noReturnNote,
   nominalNote,
   nullNote,
   openNote,
   openTypeNote,
   smallNote,
   startNote,
+  unreturned,
   wantedText,
   widerNote,
 } from "./advice"
@@ -84,7 +85,7 @@ import {
 import { rangeNeverRunsMsg } from "../refusal_text"
 import { endsWith, startsWith } from "std:str"
 import { deliver } from "./deliver"
-import { kindOf, widens } from "./fits"
+import { funcAt, kindOf, widens } from "./fits"
 import { literalBase, membersOf, shapeOf, showType } from "./shapes"
 import {
   BOOL,
@@ -214,14 +215,23 @@ export function sentence(ts: Types, f: Fault, a: Around): string {
 function wordsAt(ts: Types, asked: Asked, ix: i32, a: Around): string {
   if ix < 0 || ix >= P.nodes.length { return words(ts, asked) }
   return placedWords(ts, asked, ix, a)
-    + (if wantsValue(asked) { inPlaceNote(ix, a) } else { "" })
+    + (if wantsValue(ts, asked) { noReturnNote(asked, ix, a) + inPlaceNote(ix, a) } else { "" })
 }
 
 // Whether `asked` says that something gives no value where one is wanted.
-function wantsValue(asked: Asked): boolean {
-  return asked is AskedFit && asked.from == VOID && asked.to != VOID
+function wantsValue(ts: Types, asked: Asked): boolean {
+  return asked is AskedFit && (asked.from == VOID || wantsGiver(ts, asked))
     || asked is AskedType && asked.on == VOID
+    || asked is AskedPart && asked.on == VOID
+    || asked is AskedPair && (asked.left == VOID || asked.right == VOID)
     || asked is AskedPlace && asked.q == "novalue"
+    || asked is AskedPart && asked.q == "void tail"
+}
+
+// Whether a function that gives a value is wanted: the one there may give nothing.
+function wantsGiver(ts: Types, f: AskedFit): boolean {
+  const to = if f.to < 0 { null } else { funcAt(ts, f.to) }
+  return to != null && to.kids.get(to.kids.length - 1) != VOID
 }
 
 function placedWords(ts: Types, asked: Asked, ix: i32, a: Around): string {
@@ -256,15 +266,15 @@ function partWords(
   ix: i32,
   a: Around,
 ): string {
-  if asked.q == "condition" {
-    return conditionWords(ts, asked, ix)
-      + (if asked.on == VOID { lastCallNote(ix, a) } else { "" })
-  }
+  if asked.q == "condition" { return conditionWords(ts, asked, ix) }
   if asked.q == "generic let" && annotationOf(ts, asked.on, ix, a) == "" {
     return plain.slice(0, plain.indexOf(", `let "))
   }
   if asked.q == "never is" {
     return plain + testedTextNote(ts, asked.on, asked.name, ix, a)
+  }
+  if asked.q == "void tail" && unreturned(asked, ix, a).ends.length > 0 {
+    return plain.slice(0, plain.indexOf(": write a `return`"))
   }
   if asked.q == "left" { return plain + elseNote(ix, showType(ts, asked.on)) }
   if asked.q == "extra" { return plain + extraNote(ts, asked, ix) }
@@ -338,7 +348,7 @@ function pairWords(
       + (if n.unOp == "!" { "boolean" } else { "number" })
       + ", got "
       + showType(ts, asked.left)
-      + (if asked.left == VOID { lastCallNote(n.unArg, a) } else { none })
+      + none
   }
   const bits = bindingNote(ix)
   if bits != "" || !(n is BinExpr) { return plain + bits }
@@ -348,8 +358,7 @@ function pairWords(
   if asked.left == NULL || asked.right == NULL { return plain }
   const left = nullNote(ts, asked.left, n.binLeft, a)
   const none = if left == "" { nullNote(ts, asked.right, n.binRight, a) } else { left }
-  const last = if asked.left == VOID { n.binLeft } else if asked.right == VOID { n.binRight } else { -1 }
-  return plain + (if last < 0 { none } else { lastCallNote(last, a) })
+  return plain + none
 }
 
 const ORDERS = ["<", "<=", ">", ">="]
@@ -387,9 +396,6 @@ function typeWords(
   a: Around,
 ): string {
   if asked.q == "index" { return plain + nullNote(ts, asked.on, ix, a) }
-  if asked.q == "hole" && asked.on == VOID {
-    return plain + lastCallNote(ix, a)
-  }
   if asked.q != "no function" { return plain }
   const n = nodeOr(ix)
   const callee = if n is Call { n.callFn } else { ix }
@@ -525,11 +531,10 @@ function noValueWords(ix: i32, a: Around): string {
       + " no value (`void`), so it cannot initialize `"
       + d.letName
       + "`"
-      + lastCallNote(d.letInit, a)
       + loopNote(d.letInit)
   }
   const place = placeOf(a, ix)
-  const note = lastCallNote(ix, a) + loopNote(ix)
+  const note = loopNote(ix)
   const op = operatorOver(a, ix)
   if place == "" && (op.startsWith("==") || op.startsWith("!=")) {
     return "`" + op + "` expects a value, got void" + note

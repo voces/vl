@@ -80,8 +80,7 @@ its own, and a function value that does what another module than the one that na
 - The method is not built where the module of the generic function has another function of the name that takes the
   argument.
 - A function value that is called by its name, in a module that has another method for the bound than the module that
-  names the function, is not built: with `export const k = f`, where it is given to a function with no written type or
-  to a type parameter bound by a function type, and in what a generic function gives whose type argument is still
+  names the function, is not built: with `export const k = f`, where it is given to a function with no written type, and in what a generic function gives whose type argument is still
   open.
 - A function that is named inside a generic function to which a caller lent a method is refused where a bound of it
   asks for one, unless that body calls it by name.
