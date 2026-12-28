@@ -78,12 +78,15 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- `generics.vl:writtenBound` gives no written type for a result with a type parameter in a function type, only beside other
-  members of a union (`{ some: T | null }`), or beside a number type where the function has parameters. Where a call
+- `generics.vl:writtenBound` gives no written type for a result with a type parameter in a function type, only where no
+  place tells it (`opens.vl:toldMembers`: beside other members of a union, `{ some: T | null }`, or in one of two members of
+  one form, `{ v: T } | { e: E }`), or beside a number type where the function has parameters. Where a call
   leaves the type parameter open, such a result has the type that the body gives it and isn't checked against the
   written one, so another number or type in it passes: `mk().n / 2` is 0 for
   `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
+- A nominal type whose type parameter is only beside `null`, `type N<T> = new { v: T | null }`, is refused at `N<string>`
+  where a call left `T` open.
 - An open part beside `null` alone takes no value by a write: `c.v = "a"` is refused after `const c = mk()` for
   `function mk<T>(): { v: T | null } { return { v: null } }`.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
