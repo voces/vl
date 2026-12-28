@@ -1,0 +1,129 @@
+// The variables of modules that hold one record or list of constants for good. The file has each made before
+// any code runs, so a read of one asks for no null.
+
+import {
+  IrFn,
+  OImm,
+  OStr,
+  OVar,
+  Opnd,
+  RGlobalGet,
+  RMakeList,
+  RMakeRec,
+  SAssign,
+  SGlobalSet,
+  SLet,
+} from "../ir"
+import { Code } from "./code"
+
+// The most elements of such a list, and the longest text in one: each is written out in the file.
+const MOST_PARTS = 1000
+const MOST_TEXT = 64
+
+// A record's fields or a list's elements, in order, each a constant or another of these. `ty` is its type.
+export type Fixed = { ty: i32, list: boolean, parts: FixedPart[] }
+export type FixedPart = { o: Opnd, of: Fixed | null }
+
+// What statement `at` of `c` sets a variable to, where the statements right before it make that of constants
+// and all of them run once whenever `c` does: `top` has the statements in no loop and no branch.
+export function fixedSet(c: Code, top: Set<i32>, at: i32): Fixed | null {
+  const n = c.stmts[at]
+  if !(n is SGlobalSet) || !top.has(at) { return null }
+  // What each temp holds, and each variable that takes one: code further on may name that, so no part is one.
+  const made: Map<i32, Fixed> = Map()
+  const named: Map<i32, Fixed> = Map()
+  let from = at - 1
+  while from >= 0 && top.has(from) && isMade(c, from) { from = from - 1 }
+  for k in from + 1 until at {
+    const x = c.stmts[k]
+    if x is SAssign {
+      const of = if x.asSrc is OVar { made[x.asSrc.ov] } else { null }
+      if of != null { named[x.asDst] = of } else { named.delete(x.asDst) }
+    }
+    if !(x is SLet) { continue }
+    const r = x.lRhs
+    const os = if r is RMakeRec { r.mrFields } else if r is RMakeList { r.mlElems } else { [] }
+    if os.length > MOST_PARTS || !os.every((o) => isFixed(o, made)) { continue }
+    made[x.lDst] = {
+      ty: c.vars[x.lDst].ty,
+      list: r is RMakeList,
+      parts: os.map(
+        (o) => ({ o, of: if o is OVar { made[o.ov] } else { null } }),
+      ),
+    }
+  }
+  const o = n.gsSrc
+  return if o is OVar { made[o.ov] ?? named[o.ov] } else { null }
+}
+
+// Whether statement `at` of `c` makes a record or a list, or puts what one holds in a variable.
+function isMade(c: Code, at: i32): boolean {
+  const n = c.stmts[at]
+  if n is SAssign { return n.asSrc is OVar }
+  const r = if n is SLet { n.lRhs } else { null }
+  return r is RMakeRec || r is RMakeList
+}
+
+function isFixed(o: Opnd, made: Map<i32, Fixed>): boolean {
+  if o is OVar { return made.has(o.ov) }
+  return o is OImm || o is OStr && isShort(o)
+}
+
+// A text of ASCII has one byte a character.
+function isShort(o: OStr): boolean {
+  if o.osAt >= 0 || o.osText.length > MOST_TEXT { return false }
+  for i in 0 until o.osText.length {
+    if o.osText[i] > 127 { return false }
+  }
+  return true
+}
+
+// Has `f` read each variable of `fixed`, by its `Sym`, as one that is there from the start, and set none. False
+// where `f` sets one to what it didn't make right there.
+export function readFixed(f: IrFn, fixed: Set<i32>): boolean {
+  if !f.irGlobalSym.some((s) => fixed.has(s)) { return true }
+  for n, id in f.irNodes {
+    const r = if n is SLet { n.lRhs } else { null }
+    if n is SLet && r is RGlobalGet && fixed.has(r.ggSym) {
+      f.irNodes[id] = { lDst: n.lDst, lRhs: thereAlready(r.ggSym) }
+    }
+  }
+  // By variable, the statement that made what it holds.
+  const makes: Map<i32, i32> = Map()
+  const parts: Set<i32> = Set()
+  for id in f.irBody {
+    const n = f.irNodes[id]
+    const r = if n is SLet { n.lRhs } else { null }
+    if n is SLet && (r is RMakeRec || r is RMakeList) { makes[n.lDst] = id }
+    if n is SAssign {
+      const at = if n.asSrc is OVar { makes[n.asSrc.ov] } else { null }
+      if at != null { makes[n.asDst] = at } else { makes.delete(n.asDst) }
+    }
+    if !(n is SGlobalSet) || !fixed.has(n.gsSym) { continue }
+    const at = if n.gsSrc is OVar { makes[n.gsSrc.ov] } else { null }
+    const x = if at == null { null } else { f.irNodes[at] }
+    if at == null || !(x is SLet) { return false }
+    partsOf(f, x, makes, parts)
+    f.irNodes[at] = { lDst: x.lDst, lRhs: thereAlready(n.gsSym) }
+    f.irNodes[id] = { dpV: n.gsSrc }
+  }
+  if parts.length > 0 { f.irBody = f.irBody.filter((id) => !parts.has(id)) }
+  return true
+}
+
+// Notes in `out` the statements that make the parts of what `x` makes, which nothing else reads.
+function partsOf(f: IrFn, x: SLet, makes: Map<i32, i32>, out: Set<i32>) {
+  const r = x.lRhs
+  const os = if r is RMakeRec { r.mrFields } else if r is RMakeList { r.mlElems } else { [] }
+  for o in os {
+    const at = if o is OVar { makes[o.ov] } else { null }
+    const n = if at == null { null } else { f.irNodes[at] }
+    if at == null || !(n is SLet) { continue }
+    out.add(at)
+    partsOf(f, n, makes, out)
+  }
+}
+
+function thereAlready(sym: i32): RGlobalGet {
+  return { ggSym: sym, ggNonNull: false, ggNn: -1 }
+}

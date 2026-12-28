@@ -36,6 +36,7 @@ import { fsIntrinsicSlot, fsSlotTouchesMemory } from "../check_intrinsics"
 import { typeOf } from "./boxes"
 import { BOX_LOOK, Code, KEY_HASH, TRAP_END } from "./code"
 import { Cell, numbersSet } from "./fixed_lists"
+import { Fixed, fixedSet } from "./fixed_records"
 import { ownOf } from "./fits"
 import { hostName } from "./hosts"
 import { readArgs, readWord } from "./map_views"
@@ -72,6 +73,8 @@ export type MapRead = { read: Rhs, takes: i32[], gives: i32, by: Instance }
 // What asks the host for the function `name`, in words, and its node, or -1.
 export type HostNeed = { what: string, name: string, node: i32 }
 
+export type FixedBy = { fixed: Fixed, by: Instance }
+
 export type Glance = {
   // The fields of the records that the code makes.
   fields: Set<string>,
@@ -95,6 +98,8 @@ export type Glance = {
   cells: Map<string, Cell>,
   // Those that one statement sets, and to a list of a few numbers.
   lists: Map<string, Opnd[]>,
+  // Those that one statement sets, and to a record or a list of constants, each with whose statement it is.
+  fixed: Map<string, FixedBy>,
   set: Set<string>,
   // Those that a statement reads.
   got: Set<string>,
@@ -131,6 +136,7 @@ export function glanceAt(
     touched: Map(),
     cells: Map(),
     lists: Map(),
+    fixed: Map(),
     set: Set(),
     got: Set(),
     stored: Set(),
@@ -180,6 +186,8 @@ export function glance(
   }
   for name in c.numbers { g.stored.add(name) }
   for v in c.vars { mapsIn(ts, g, v.ty, i) }
+  // The statements in no loop and no branch, once a variable is set.
+  const top: Set<i32> = Set()
   for n, at in c.stmts {
     if g.needs == null { g.needs = hostNeed(c, n, c.ats[at]) }
     if n is SSetField { touch(g, c, n.sfV, n.sfIx, "write") }
@@ -188,6 +196,15 @@ export function glance(
     if n is SGlobalSet {
       const key = c.globals[n.gsSym].key
       const vals = if g.set.has(key) { [] } else { numbersSet(c, n) }
+      if top.length == 0 {
+        for id in c.body { top.add(id) }
+      }
+      const fixed = if g.set.has(key) { null } else { fixedSet(c, top, at) }
+      if fixed != null {
+        g.fixed[key] = { fixed, by: i }
+      } else {
+        g.fixed.delete(key)
+      }
       g.set.add(key)
       if vals.length > 0 { g.lists[key] = vals } else { g.lists.delete(key) }
     }

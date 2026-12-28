@@ -173,7 +173,6 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 **Faults left in the new core**
 
 - `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
-- An integer `match` makes no jump table (`match_br_table`: 1 expected, 0 made).
 - `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
 - Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
   `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
@@ -215,11 +214,11 @@ Measured on one machine, both cores in one unoptimized compiler (`scripts/perf/w
 | `vl build`, 343 lines (`games/roguelike`) | 96 ms | 90 ms |
 | `vl check`, `compiler/parser.vl` with its imports | 0.84 s | 1.11 s |
 | `vl build`, the same | 1.07 s | 1.34 s |
-| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.18) |
+| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.15) |
 | their modules | 320 KB | 305 KB |
 
-The slowest against today's are `strings/char-scan` (1.18), `arith/intdivmod` (1.16) and `recursion/fib` (1.12).
-`strings/keyword-match` allocates 3.9 times as often, `strings/slice-extract` far more often than today's few.
+The slowest against today's are `recursion/fib` (1.15) and `strings/char-scan` (1.12). Their code is today's but for the
+order of functions and of locals, which decides where the machine code lands and what it holds in registers.
 Holding both cores costs every command 12 ms (27 to 40 ms for one line), and makes the compiler 10.1 MB, not 8.1 MB.
 
 ## The build of the compiler

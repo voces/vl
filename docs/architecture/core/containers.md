@@ -25,6 +25,8 @@ how anything is stored, and no refusal depends on it.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
+- `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
+  `compiler/core/unit.vl:globalEntry` writes it in the file and `readFixed` has the code read it.
 - `compiler/core/values.vl:Maybe` is a read that may find nothing.
 
 ## How it works
@@ -65,6 +67,12 @@ place that reads it the list is followed through variables and calls, where any 
 element or of the length counts as a change. Such a loop reads one list that the program holds
 once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
 (`compiler/ir_const_list.vl`).
+
+**A constant record.** `compiler/core/fixed_records.vl` finds each variable that one statement at a module's top level
+sets, to a record or a list written out of numbers, short ASCII texts and further records or lists. The file's
+global then holds the object from the start (`compiler/core/unit.vl:putFixed`), so a read of one tests for no
+null. The object is the same for the whole run, and its fields can change as any other's. A variable that is set
+twice, one that the host sees, and a list of records are set by the start.
 
 **Order.** A literal's fields are computed as written and stored in the type's order, so values that a
 later field could change wait in variables. `xs[i] = e` computes `xs`, `i` and `e`, then checks the
@@ -298,7 +306,10 @@ answer is known from how they were made.
   refused, and so is `m[k] += v`.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another
   name, in a lambda, or beside another type.
-- Any call ends what is known of a list's length, also one that can't shorten it.
+- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's
+  length, also one that can't shorten it.
+- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the
+  build is refused.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]`
   parameter, its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a
