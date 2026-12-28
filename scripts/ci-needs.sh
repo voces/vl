@@ -11,8 +11,8 @@
 # tool no job runs) skips it. ci.yml runs the job's steps only on `true`, and the job stays green
 # either way, so CI's inherit and tree verdicts still see it.
 #
-# The files of `$new` are built into the compiler with both cores alone (compiler/entry_tooling.vl), so
-# they leave the seed byte for byte as it is, and reach only the jobs that build that compiler.
+# The files of `$new` are built into the tooling compiler alone (compiler/entry_tooling.vl), so they leave the
+# seed byte for byte as it is, and reach only the jobs that build that compiler.
 # tests/vl-scripts/ci_needs.test.vl holds them out of compiler/entry.vl's imports.
 #
 #   l2, engine, cost, corpus   ci-cost part 2, engine parity, ci-cost part 1, checks-suites
@@ -21,7 +21,7 @@
 #   host, floor   ci-embed-seed's two builds; neither reads the compiler
 set -euo pipefail
 job=${1:?usage: scripts/ci-needs.sh <job> < changed-paths}
-new='^compiler/(core/|core_(ask|build|listing)\.vl$|entry_tooling\.vl$)'
+new='^compiler/entry_tooling\.vl$'
 shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|scripts/optimize-seed\.vl$|\.github/workflows/ci\.yml$|\.github/actions/|package(-lock)?\.json$|tests/support/)'
 paths=$(cat); none=0
 [ -n "$paths" ] || none=1
