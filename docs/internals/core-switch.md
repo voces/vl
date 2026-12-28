@@ -21,7 +21,6 @@ because the spec sides with the new core.
 
 | What | Example |
 |---|---|
-| `==` with a record written out that has a list of small integers: a wrong `false` where another number of it is no `i32`, else refused | `v == { a: 2, b: [1] }` for `{ a: i64, b: u16[] }`; `x == { b: [1, 2] }` for a `u8[]` in `b` |
 | a wrong answer: an empty list, map or set with no type yet, tested in one branch and joined with a typed one, keeps the other type | `if xs is i32[] { xs } else { y }` as `j` for `[]` and `["bc"]`: `j.length` is 1, not 0. So with `Map()`, `Set()`, `return xs` in the block, and at module level; `match` is right |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
@@ -72,7 +71,7 @@ differently, a `typeof` of itself or a test between types of functions:
   (`unions/nested-one-list-member-union-positions.vl`), a set or map read at another element type
   (`sets/union-elements-take-the-list-s-members.vl`, `sets/readonly-view-member-beside-one-that-cannot-view.vl`,
   `narrowing/set-map-test-unwritten-then-arm-reads-it-empty.vl`), and `==` of parts stored apart
-  (`lists/error-list-eq-elements-stored-apart.vl`, `records/eq-literal-delivered-at-other-operand.vl`)
+  (`lists/error-list-eq-elements-stored-apart.vl`)
 - a function's type as a value of the program: a choice by a type that nothing has given yet
   (`generics/shape-fn-value-callback.vl`, `generics/shape-passers-bound.vl`), a test between two function types
   (`unions/lists-of-records-that-hold-lists-of-function-records.vl`), and a function written through its type (`known/D17013`)

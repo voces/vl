@@ -116,8 +116,11 @@ under the name from round to round (`stmts.vl:holdsItself`), and open parts in i
 any of the functions may give them a type. Only a function that stands in the literal itself, at any depth, may capture the
 variable early (`partsOf`); a call there that reaches the variable is refused. A use may also put such a function there later,
 as in `tasks.push(() => { tasks.clear() })`. The walk tells: the variable's type then names a function that captured the
-variable, or would hold itself (`selves.vl:becomesSelf`, `findSelves`). The variable goes by its name from then on
-(`Run.selves`), and the module begins anew without what it had learned (`module.vl:settleModule`).
+variable, or would hold itself (`selves.vl:becomesSelf`, `findSelves`). Most such modules come out right all the same, and
+stay as they are. Where one is refused, those variables go by their names (`Run.selves`), and the module begins anew, for a
+fixed number of rounds at most, without what it had learned (`module.vl:mayGoAnew`, `beginAnew`). It also does so once for
+what isn't built or doesn't settle. From then on an open part that outlives a walk, and what a dropped instance's places had,
+stay from round to round (`Opens.isAnew`, `Instances.remade`), so that such functions keep their names.
 
 A function inside another may have type parameters of its own. Its instance is named by the types of the
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
@@ -332,9 +335,8 @@ Each of these is refused, by name where nothing else is said.
 - A function that captures one made at its own place, sixteen deep (`closures.vl:MOST_NESTED`): a lambda in a loop written to the
   variable it captures, or one put into a loop's variable or a parameter with no written type that it uses, `(hs) => hs.push(() => hs.length)`,
   or one that also uses what a call of the function around it gave.
-- A function that uses its holder, put into a copy of a parameter with no written type. The error is that the types "do not settle".
-- Two functions pushed into a list that both use it and a list or map that is filled later, `a.push(() => a.length + b.length)`
-  twice: "do not settle", or "one of several functions". It is well for a record, and for a map or one push.
+- A function that uses a list filled later, handed to one that keeps it in a list or record of its own and returns another:
+  `h = twice(() => late.length)`, where `twice(f)` has `const l = [f]`. The error is that the types "do not settle".
 - A type parameter for functions that give different types (`(h) => (s) => h(s) ?? "d"`), or for records or lists of functions that wrap the last.
 - A function written into a container after the round in which another container met its set.
 - A function that one function makes with an open type parameter and gives to another that decides it.

@@ -66,6 +66,10 @@ test("completion: member completion after `.` lists a struct's fields", { skip: 
   const cs = await completion(src, { line: 1, character: 12 }, ".");
   assertEquals(fields(cs), ["x", "y"], "fields of `p`");
   assertEquals(find(cs, "x")?.kind, "variable", "a plain field is a variable");
+  // The editor sorts by `sortText`, or by the label where an item has none.
+  const place = (c: CompletionItem) => c.sortText ?? c.label;
+  const sorted = [...cs].sort((a, b) => place(a) < place(b) ? -1 : 1);
+  assertEquals(labels(sorted).slice(0, 3), ["x", "y", "deepEqual"], "fields first");
   // Member items carry the inline type detail + a highlighted documentation block,
   // never a keyword/snippet kind.
   assertEquals(find(cs, "x")?.labelDetail, ": i32");
