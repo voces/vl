@@ -631,7 +631,7 @@ print(trim(" a ")) // prints a
 ```
 
 ```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"
 ```
 
 **Methods need no import** in two cases. A method of a named type is found in the module that
@@ -660,7 +660,7 @@ declaration, the error names `std:math`, even if another std module has a functi
 for its own types:
 
 ```vl
-print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"; add `import { sqrt } from "std:math"`
+print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"
 ```
 
 **The compiler intrinsics** are what std is built on. Every program can see them, but std is the
@@ -784,7 +784,7 @@ print(" a ".trim()) // prints a
 A call without a dot needs the function in scope:
 
 ```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"
 ```
 
 **No other module is searched.** If a third module declares a method for the type, you must import it.
