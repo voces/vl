@@ -52,8 +52,8 @@ none, or in a `return` of a call that gives none.
 The same walk notes on its instance what those ends would give with a `return` before each (`Instance.owes`, from
 `ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
 from the place that wants a value, and answers the functions without their `return` only where all ends would then give
-one. A call through a value of a written function type gives what the type says, so the walk marks it where that is
-nothing (`Called.typed`), and `lostAt` stops there. An error about a value that is `void` ends in a note that names the
+one. A call through a function type gives what the type says, so the walk marks it where that is
+nothing (`Instance.typed`), and `lostAt` stops there. An error about a value that is `void` ends in a note that names the
 first of them (`advice.vl:noReturnNote`, added by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each.
 
 `same-type-members` rests on no walk: `same_members.vl` reads every union that a module writes once its
@@ -126,7 +126,7 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 - The note on a missing `return` is also given where the body has a bare `return` elsewhere, which then needs a value too.
   It is not given where a function is wanted at a type that may be null or whose result is a type parameter, for
   `xs[0] += f(1)`, for an operator that a function declares, where an end lies in a `match` arm that never runs, or
-  for a call of a variable that is one of two functions.
+  for a call of a variable that is one of two functions, or that has a written type at another caller of the function.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
 - A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.
