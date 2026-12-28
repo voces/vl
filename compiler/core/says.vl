@@ -52,10 +52,10 @@ import { methodsAsked } from "./lent"
 import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
 import { meaningsOf } from "./overloads"
-import { Answer, Holes } from "./record"
+import { Answer, Holes, Module } from "./record"
 import { hasPart, membersOf, same, unionOf } from "./shapes"
 import { I32, NEVER, NULL, intText, setBody } from "./table"
-import { asideIn, partAt } from "./tops"
+import { asideIn, partAt, publicOf } from "./tops"
 import {
   annTsOf,
   callHasTyArgs,
@@ -358,7 +358,8 @@ const TRUTHS = ["&&", "||", "==", "!=", "in"]
 function noNames(): Around { return { names: Map(), only: false, deep: 0 } }
 
 function saysIn(w: Walk, node: i32, around: Around): i32 {
-  const n = if node < 0 { null } else { nodeAt(bare(node)) }
+  if node < 0 { return unsaid(w) }
+  const n = nodeAt(bare(node))
   if n is NullLit { return NULL }
   if n is NumLit || n is StrLit || n is BoolLit || n is CharLit || n is IsExpr {
     return ownMark(w)
@@ -583,12 +584,31 @@ function isHolder(w: Walk, of: i32): boolean {
   return ["list", "map", "set"].includes(kindOf(w.ts, of).form)
 }
 
-// Whether method `name` of a value of which the text says `of` can only be one that every list or map has by itself.
+// Whether method `name` of a value of which the text says `of` can only be one that every list or map has by itself. The text
+// doesn't say the name of its type, which may bring one from the module that declares it, so none below may have one.
 function isBuiltIn(w: Walk, of: i32, name: string): boolean {
+  const around = textsOf(w).around[w.i.decl] ?? []
   return isHolder(w, of)
     && bindingOf(w, name) == null
-    && !isNamed(w.i.decl, name)
+    && !isNamed(if around.length > 0 { around[0] } else { w.i.decl }, name)
     && meaningsOf(w, name).every((a) => a.means != "function")
+    && modulesBelow(w).every((key) => publicOf(w, key, name) == null)
+}
+
+// The keys of the modules that the module of `w` rests on.
+function modulesBelow(w: Walk): string[] {
+  const out: string[] = []
+  const add = (m: Module) => {
+    for x in m.imports.values() {
+      const home = w.run.modules[x.key]
+      if home != null && !out.includes(x.key) {
+        out.push(x.key)
+        add(home)
+      }
+    }
+  }
+  add(w.m)
+  return out
 }
 
 // Whether something in `node` declares `name`.
@@ -915,7 +935,8 @@ function givesSays(
     const isWritten = q is Param && q.parType >= 0
     return if isWritten || k >= nodes.length || nodes[k] < 0 { at[k] } else { argumentSays(w, nodes[k], valueOf(vs, k), around) }
   })
-  const made = lambdaSays(w, a.node, takes, null)
+  // A walk reads no body of another module's function.
+  const made = if a.home === w.m { lambdaSays(w, a.node, takes, null) } else { unsaid(w) }
   if d.fnRet < 0 { return made }
   // Something else may hold a list or a record that isn't made in the one expression of the body.
   const says = at[at.length - 1]
