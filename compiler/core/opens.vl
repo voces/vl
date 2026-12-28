@@ -119,9 +119,12 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   x.i.opens[key] = o
   x.all[name] = o
   if x.i.asked >= 0 {
-    x.bases[name] = aliasOf(x.ts, NAMED + baseOf(x.ts, x.i) + " " + key, [])
+    const base = aliasOf(x.ts, NAMED + baseOf(x.ts, x.i) + " " + key, [])
+    setBody(x.ts, base, NOTHING)
+    x.bases[name] = base
   }
-  const to = if reader == "walk" { x.filled[filledName(x, name)] } else { null }
+  const has = if reader == "walk" { x.filled[filledName(x, name)] } else { null }
+  const to = if has == null { null } else { asOwn(x, has) }
   // Of two parts that met, each may have been filled with the other.
   if to == null || isPast(x, to) || holds(x, given(x, to), name) { return name }
   o.ty = to
@@ -135,6 +138,48 @@ function baseOf(ts: Types, i: Instance): string {
   if i.asked < 0 { return all }
   const n = i.key.length - givenKey(ts, i.asked).length - 1
   return i.key.slice(0, n) + all.slice(i.key.length, all.length)
+}
+
+// `t` out of `Opens.filled`, with the open parts of the instance being walked by the names that they have here. What the
+// round before gave one that the walk hasn't come to yet is gone.
+function asOwn(x: Opens, t: i32): i32 {
+  const base = NAMED + baseOf(x.ts, x.i) + " "
+  let to = t
+  for name in namesOf(x.ts, t) {
+    const n = typeAt(x.ts, name).name
+    if !startsWith(n, base) { continue }
+    const key = n.slice(base.length, n.length)
+    const own = aliasOf(x.ts, NAMED + ownerOf(x.i) + " " + key, [])
+    setBody(x.ts, own, NOTHING)
+    if !x.i.opens.has(key) { x.all.delete(own) }
+    if own != name { to = withPart(x, to, name, own) }
+  }
+  return to
+}
+
+// Has open part `name` begin the next round of the module at `t`. The parts in `t` that have no type yet go by the names
+// that they have in `Opens.filled`. Another such part alone says nothing.
+export function fill(x: Opens, name: i32, t: i32) {
+  const to = given(x, t)
+  if x.all.has(to) { return }
+  const parts = openIn(x, to)
+  x.filled[filledName(x, name)] = withOpens(
+    x,
+    to,
+    parts,
+    parts.map((p) => filledName(x, madeAs(x, p))),
+  )
+}
+
+// The part that `name` stands for, where `keptBy` made it for a variable that has what another walk made.
+function madeAs(x: Opens, name: i32): i32 {
+  const o = x.all[name]
+  if o == null { return name }
+  const all = typeAt(x.ts, name).name
+  const key = all.slice(NAMED.length + o.owner.length + 1, all.length)
+  // That of a type parameter begins with it too, and goes on with a place.
+  if !startsWith(key, KEPT + NAMED) { return name }
+  return madeAs(x, aliasOf(x.ts, key.slice(KEPT.length, key.length), []))
 }
 
 // What `Opens.filled` knows open part `name` by.
@@ -231,8 +276,7 @@ function isPast(x: Opens, t: i32): boolean {
 // Has the open parts of `t` begin the next round of the module at what uses gave them.
 export function fillNext(x: Opens, t: i32) {
   for name in openIn(x, t) {
-    const to = given(x, name)
-    if to != name && !x.all.has(to) { x.filled[filledName(x, name)] = to }
+    if given(x, name) != name { fill(x, name, name) }
   }
 }
 
@@ -241,11 +285,9 @@ export function fillInside(x: Opens): boolean {
   let any = false
   for name in x.filled.keys() {
     const t = x.filled[name] ?? name
-    const to = given(x, t)
-    if to != t && !x.all.has(to) {
-      x.filled[name] = to
-      any = true
-    }
+    if given(x, t) == t { continue }
+    fill(x, name, t)
+    if x.filled[name] != t { any = true }
   }
   return any
 }
@@ -364,6 +406,9 @@ export function isOpen(x: Opens, t: i32): boolean {
 }
 
 const NAMED = "open "
+
+// What the key of a part that `keptBy` made begins with. The name of the part that it stands for comes after it.
+const KEPT = "of "
 
 // Whether `t` is an open part that an instance knows by a name of its own, and not one that any caller may have.
 export function isOwnOpen(x: Opens, t: i32): boolean {
@@ -596,7 +641,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     names.map((name) => {
       const o = x.all[name]
       if o != null && o.owner == ownerOf(h) { return name }
-      const key = "of " + typeAt(x.ts, name).name
+      const key = KEPT + typeAt(x.ts, name).name
       const kept = openAt(own, key, "module")
       leaves(own, key, o?.isLeft ?? false)
       return kept
