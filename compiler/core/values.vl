@@ -383,6 +383,9 @@ export type TypeTexts = {
 // A read that used a fact: the count then and where the fact began, its type, and the calls it stood over.
 export type Used = { at: i32, since: i32, ty: i32, over: string[] }
 
+// A node that runs or hands on a function, and the declaration of the variable that holds it.
+export type Held = { node: i32, of: i32 }
+
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
@@ -420,8 +423,14 @@ export type Walk = {
   faults: Fault[],
   said: Said[],
   drops: Drop[],
-  // As `Instance.typed`.
+  // As `Instance.typed`. `held`: the calls of a function out of a variable, and where one that gives nothing is handed on,
+  // each with the variable. `mute`: the variables that got a function whose type says that it gives nothing. `idle`: the
+  // lambdas at a place whose function type gives nothing as they are walked. One that has its type parameter from the
+  // lambda itself is no such place.
   typed: i32[],
+  held: Held[],
+  mute: Set<i32>,
+  idle: Set<i32>,
   keeps: Kept[],
   calls: Called[],
   // `generics.vl:typeNames`, or null before one is asked.
@@ -658,7 +667,8 @@ export type Run = {
   // Whether function `own`, the value of `node`, fits several of the function types `to`, and its own types pick none.
   fitsSeveral: (w: Walk, own: i32, to: i32[], node: i32) => boolean,
   // What of a function of the first type can't be built yet as one of the second, or "".
-  lacks: (w: Walk, from: i32, to: i32, node: i32) => string,
+  lacks: (w: Walk, from: i32, to: i32) => string,
+  noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
   // The types of the slots that a module above may put functions into.
   lent: i32[],
   // The slots of known functions that this round gave one of a written type, and that type.
@@ -765,6 +775,9 @@ export function newWalk(run: Run, i: Instance): Walk {
     said: [],
     drops: [],
     typed: [],
+    held: [],
+    mute: Set(),
+    idle: Set(),
     keeps: [],
     calls: [],
     typeNames: null,
@@ -1982,7 +1995,7 @@ function deliveredNow(
       }
       const f = functionsIn(w.ts, from).find((t) => !isKnown(w.ts, t))
       // The functions of a new list or record take these too, from the next round on.
-      w.run.lacks(w, from, to, node)
+      w.run.lacks(w, from, to)
       if f != null { w.run.wants.push({ slot: to, func: f }) }
       unbuilt(w, node, "a variable that holds one of several functions")
       return v.op
@@ -1992,7 +2005,7 @@ function deliveredNow(
       return v.op
     }
     if narrowed(w, v) || remade(w, v, to) { return v.op }
-    const lacks = w.run.lacks(w, from, to, node)
+    const lacks = w.run.lacks(w, from, to)
     if lacks != "" {
       unbuilt(w, node, lacks)
       return v.op
@@ -2042,6 +2055,7 @@ function deliveredNow(
       unbuilt(w, node, KEPT_ANY)
       return v.op
     }
+    w.run.noteRefused(w, v, from, to, node)
     fault(w, node, { q: "expected", to: to, from: from, name: "" })
     return v.op
   }
