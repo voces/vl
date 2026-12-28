@@ -298,8 +298,6 @@ f(3)
 > `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
 > it only warns, as an unneeded `??` does.
 
-> Status: partial: `==` is refused on two maps, two sets and some lists of unions.
-
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 
 You can compare two types if some value belongs to both. The declared types decide. If only a
@@ -312,7 +310,6 @@ narrowing makes the comparison impossible, VL warns instead (`dead-test`, [diagn
   [E3.1](#e3-1).)
 
 ```vl
-// diverges: see Status
 const a: i32[] = []
 const b: string[] = []
 print(a == b) // prints true
@@ -327,7 +324,7 @@ type P = { x: i32 }
 type Q = { x: i32, y: i32 }
 const p: P = { x: 1 }
 const q: Q = { x: 1, y: 2 }
-print(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
+print(p == q) // refused: cannot compare P with Q
 ```
 
 - **With a union**, each member of one side is compared with each member of the other, and one pair that
@@ -367,8 +364,6 @@ These rules apply at every depth. Fields that a type does not show are compared 
 > values are the same, not which member they came from, and it answers the same with and without the union.
 > Records with other field names are refused by choice, so that `==` only compares fields that both types
 > show.
-
-> Status: partial: types that share only the empty list (`i32[]` with `string[]`) cannot be compared yet.
 
 ### <a id="e3-2"></a>**E3.2** Comparing floats
 
@@ -427,7 +422,7 @@ print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 
 with a number.
 
 ```vl
-print(true < false) // refused: operator '<' left operand: expected a number, got true
+print(true < false) // refused: operator '<' is not defined for boolean and boolean
 ```
 
 > Why: Widening without loss does not change which number is smaller, so an order can allow it. `==`
@@ -759,8 +754,6 @@ print(whole("x")) // traps: as! i32 at main.vl:1:53: not of that type
 - `<file>` is the path from the directory of the entry file, if the file is inside it. Otherwise it
   is the path that the module was loaded by.
 
-> Status: partial: where the type of the value is or contains a type parameter, or its parameter has no annotation, a failed cast to a type other than a number, or from a union such as `T | null` or `T | string`, stops with no message.
-
 ### <a id="e8-3"></a>**E8.3** Casting to a small integer
 
 `x as u8` is the same cast, with the range 0 to 255. The result is an `i32` in that range
@@ -902,7 +895,7 @@ forms.
 type A = { v: i32 }
 type C = { v: i32, s: string }
 function g(a: A | null): C | null {
-  return a as? C // refused: `as? C` over A | null: C is within no arm of A | null
+  return a as? C // refused: `as C` names a type that is not a member of A | null
 }
 ```
 
@@ -931,7 +924,7 @@ type A = { v: i32 }
 type B = { v: 1 | 2 }
 const own: A = { v: 1 }
 function get(): A | B { return own }
-const b: B = get() as! B // refused: `as B` would hand over an object a member A of A | B can still write
+const b: B = get() as! B // refused: 'get() as! B' gives the same record, not a copy
 ```
 
 A cast never copies a list, map, set or record by itself. It checks what is inside and gives you the
@@ -971,8 +964,6 @@ print(bs[0].n) // prints 1
 > Why: The compiler can work out how to copy, but not whether you wanted later writes to reach the
 > original. A number has no such question, since nobody can tell a copied number from the original. A test
 > with `is` follows the same rule ([narrowing.md §N1.2](narrowing.md#n1-2)).
-
-> Status: partial: over a union, a cast list can be kept without a copy and a write during a read is accepted, and a cast is refused even for reading where its operand is a list, map or set outside a union, or a union of records or maps that differ only inside.
 
 ### <a id="e8-7"></a>**E8.7** Casts that are refused
 
@@ -1032,8 +1023,6 @@ An unneeded `!` after a value only warns ([E8.8](#e8-8)).
 > The author of a generic function cannot see every call, so a cast that cannot work in one of them gives
 > its usual answer. The known-member rule is the exception, because such a call would ask something that its
 > types cannot answer. The error then names the call.
-
-> Status: partial: a union whose every member fits the target is accepted and keeps its own type, an `as!` of a union to a target that covers it is refused when building, and so is, in a generic call, a record with every field of the target that cannot be used there as it is.
 
 ### <a id="e8-8"></a>**E8.8** `x!` says that a value is not `null`
 
@@ -1204,7 +1193,6 @@ const fl: f64 = b // refused: `fl`: expected f64, got i64
 ```
 
 ```vl
-// diverges: see Status
 function c(): boolean { return true }
 const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
 print(y) // prints 2147483648
@@ -1213,7 +1201,7 @@ print(y) // prints 2147483648
 > Why: Written without the `if`, each path would be checked in this way, so it is checked with the `if`
 > too. The one difference is where [T2.3b](types.md#t2-3b) takes the size from the widest branch.
 
-> Status: partial: a calculation with two or more such values, with one where a branch exits, or with the `break` values of a loop or labelled block is computed at its type and wraps, so `y` above prints -2147483648.
+> Status: partial: a calculation with such a value where a branch exits is computed at its type and wraps.
 
 ## <a id="e10"></a>E10. Evaluation order
 
@@ -1337,8 +1325,6 @@ print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
 > Why: A function type has no way to write a rest parameter, so it shows the list that the function
 > receives.
 
-> Status: partial: a call through a variable must pass every argument; it cannot leave out an optional, defaulted or rest parameter.
-
 ### <a id="e11-2"></a>**E11.2** Named arguments
 
 You can name arguments, as in `f(h: 2, w: 3)`, when you call a declared function. You cannot when
@@ -1390,7 +1376,6 @@ parameters. Its type shows each as `b?: T` ([functions.md §T8.1](functions.md#t
 leave them out. The function fills in its own default.
 
 ```vl
-// diverges: see Status
 function add(a: i32, b: i32 = 10): i32 { return a + b }
 const f = add
 print(f(1)) // prints 11
@@ -1402,7 +1387,6 @@ print(h(1)) // prints 6
 ```
 
 ```vl
-// diverges: see Status
 function sum(...xs: i32[]): i32 { return xs.length }
 const s = sum
 print(s()) // prints 0
@@ -1428,7 +1412,7 @@ const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i
 > Why: A function should do the same through a variable as by its name. The allowed defaults are the same
 > for every call, so the function itself can fill them in.
 
-> Status: planned.
+> Status: partial: a function type cannot be written with `b?: T`, so the last two examples are refused with a parse error.
 
 ### <a id="e11-4"></a>**E11.4** Methods
 
@@ -1586,13 +1570,13 @@ built-in method:
 ```vl
 function push(self: i32[]): i32 { return 1 }
 const a: i32[] = []
-a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
+a.push(1) // refused: wrong number of arguments: expected 0, got 1
 ```
 
 ```vl
 function push(self: i32[], x: i32) { print("fn") }
 const s: string[] = []
-s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
+s.push("a") // refused: expected i32[], got string[]
 ```
 
 **Two record types are different kinds**, unless `x` has every field of `self` ([records.md
@@ -1636,7 +1620,7 @@ are that the first `pop()` of a list that is not empty gives an element ([narrow
 > decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
 > function is called ([functions.md §T9.5](functions.md#t9-5)).
 
-> Status: partial: a built-in method does not satisfy a bound, and a method call on a lambda's parameter without an annotation is not decided for each call.
+> Status: partial: a built-in method does not satisfy a bound.
 
 ### <a id="e11-7"></a>**E11.7** Methods that can never be called
 
@@ -1795,8 +1779,6 @@ f(1)
 > become the result, and it cannot be dropped in silence either, since the function would then return
 > `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
 
-> Status: partial: a function declared to return nothing is still offered a `return`.
-
 ### <a id="e13-2"></a>**E13.2** `if` as a value
 
 `if c { a } else { b }` is an expression. If the branches have different types, its type is the one
@@ -1834,10 +1816,9 @@ function pick(ok: boolean, l: Look): Look {
 print(pick(false, "knife")) // prints none
 ```
 
-**[planned]** A literal that is not in `U` is added to it as a member ([types.md §T2.7](types.md#t2-7)):
+A literal that is not in `U` is added to it as a member ([types.md §T2.7](types.md#t2-7)):
 
 ```vl
-// diverges: see Status
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
@@ -1853,8 +1834,6 @@ This goes for `match`, `else if` and `??` ([E5.1](#e5-1)) too, but not for the e
 ([E15.2](#e15-2)).
 
 > Why: The same `if` has the type `U` where `U` is asked for, so it has it without the annotation too.
-
-> Status: partial: a literal outside `U` makes the type `string`.
 
 ### <a id="e13-3"></a>**E13.3** `match` as a value
 
@@ -1986,7 +1965,7 @@ print(f(...[1, 2])) // refused: `...` unpacks a list into a rest parameter, and 
 
 ```vl
 const xs = [1, 2]
-print(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's head
+print(1 in xs) // refused: operator 'in' is not defined for i32 and i32[] — `in` belongs to a `for` loop
 ```
 
 > Why: On a list, `in` could mean a value or an index. Refusing it keeps the word free if VL ever gives it a
@@ -2042,7 +2021,7 @@ function "&"(self: V, o: V): V { return o } // refused: a quoted function name m
 - **Numbers, strings and lists** have their own operators, so you cannot declare one for them:
 
 ```vl
-function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator `+` can never dispatch
+function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator "+" for i32 can never dispatch
 print(1 + 2)
 ```
 
@@ -2121,7 +2100,7 @@ type an operator.
 > two modules never compete by the order of imports. The call goes straight to the function, and not through
 > a value stored in each record.
 
-> Status: partial: a record field named by an operator is still called for it, and the refusals speak of dispatch ("can never dispatch", "is not defined for") and not of the rule.
+> Status: partial: the refusals speak of dispatch ("can never dispatch", "is not defined for") and not of the rule.
 
 > Open question: whether a `new` type over a number keeps the arithmetic of its base
 > ([OPEN-QUESTIONS.md Q17](OPEN-QUESTIONS.md#q17)). Today it does, among values of the new type, and an

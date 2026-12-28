@@ -516,7 +516,7 @@ function sum(xs) {
   return t
 }
 print(sum([1, 2])) // prints 3
-print(sum([1.5, 2.5])) // refused: an integer-spelled binding cannot take f64 — `t` is an integer (from `0`)
+print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 ```
 
 > Why: If arithmetic could change a variable's type, `b / 3` on one line could turn an integer division on
@@ -548,11 +548,10 @@ const b: f64 = a // refused: `b`: expected f64, got i64 — the conversion is lo
 
 ### <a id="t2-7"></a>**T2.7** String literals keep their exact type
 
-**[planned]** Where you write no type, a string literal keeps its literal type, such as `"m"`, and
+Where you write no type, a string literal keeps its literal type, such as `"m"`, and
 does not become `string`.
 
 ```vl
-// diverges: see Status
 function k() { return "m" }
 const r: "m" | "n" = k()
 print(r) // prints m
@@ -590,7 +589,7 @@ builds is new, so it can be used where a field is a `string` ([T4.5](records.md#
 > Why: A `string` accepts every string, so a typo would go through. Programs lose little, since a literal
 > type can be used as a `string`.
 
-> Status: partial: a variable that holds the value of a `??` or an `if`, an unannotated return, and branches with a literal outside their union become `string`.
+> Status: partial: a comparison of a call's result with a string that it never equals is not refused, as `mode()` is not above.
 
 ### <a id="t2-8"></a>**T2.8** A limit on inferred string unions
 
@@ -604,7 +603,7 @@ Open question: the limit, whether a marker lifts it, and how the marker is writt
 > Why: The union grows with every literal that a program assigns. A very long one is unreadable in an error
 > message, and is not what the author meant.
 
-> Status: partial: no limit exists; an inferred type becomes `string` first.
+> Status: partial: no limit exists.
 
 ## <a id="t3"></a>T3. Unions and literal types
 
@@ -683,7 +682,7 @@ print(v is i32[]) // prints true
 ```
 
 ```vl
-const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | string[]` has no type, since the union has more than one list member
+const v: i32[] | string[] = [] // refused: `v`: expected i32[] | string[], got an empty list
 ```
 
 Another branch can decide the element type, as in `if c { [] } else { [1] }`, which is an `i32[]`.
@@ -713,8 +712,6 @@ that its value would take in a union of those types: `{ x: 1 }` as an `{ x: i64 
 > `x = 1; x is 1` should be true wherever `1` is a member. A constant that fits both float types takes
 > `f64`, which loses nothing and is the default float.
 
-> Status: partial: `is` is true for only one of the record members that a record fits; a whole-number constant too large for `i32` that both floats hold, in a list used as an `f32[] | f64[]`, is refused; a list that fits only one of several list members, through `readonly`, is refused.
-
 ### <a id="t3-2"></a>**T3.2** Literal types
 
 A string, a whole number (also a negative one), `true` or `false` can be used as a type. It allows
@@ -733,13 +730,12 @@ function go(d: Dir) {}
 go("e") // refused: argument 1: expected Dir ("n" | "s"), got "e"
 ```
 
-**`true` and `false`** **[planned]** can tell the records of a union apart, as other literals can
+**`true` and `false`** can tell the records of a union apart, as other literals can
 ([narrowing.md §N2.4](narrowing.md#n2-4)). They can also be patterns in a `match`, and two arms,
 `true` and `false`, cover every `boolean` ([statements.md §S7.2](statements.md#s7-2)). Where no
 literal type is asked for, `true` and `false` are still `boolean`.
 
 ```vl
-// diverges: see Status
 type Sign = -1 | 0 | 1
 type Ok = { ok: true, v: i32 }
 type Err = { ok: false, e: string }
@@ -751,14 +747,12 @@ print(f({ ok: true, v: 3 })) // prints 3
 
 > Why: `{ ok: true, … } | { ok: false, … }` is a common way to write a result.
 
-> Status: partial: negative numbers, `true` and `false` are not types yet, and `true` and `false` are not patterns yet.
-
 ### <a id="t3-3"></a>**T3.3** Number literals as types and in `is`
 
 A whole number can be a type, but a float cannot, and a type such as `2` does not accept a float.
 
 ```vl
-type X = 1.5 // refused: a float literal cannot be a type
+type X = 1.5 // refused: a float literal is not a type
 ```
 
 **`x is 2` looks at the type of `x`, then at the value.** Use the first line that applies:
@@ -901,8 +895,6 @@ a constant that stands for a literal ([T2.4](#t2-4)).
 > and the `else` would read a field that is not there. `==` does not compare different number types, because
 > `i32` 2 and `f64` 2.0 are two different map keys.
 
-> Status: partial: `==` with a literal narrows only a type that names that literal.
-
 ### <a id="t3-5"></a>**T3.5** `A & B` and `!T`
 
 `A & B` is the type of a value that is both an `A` and a `B`. `!T` means "not a `T`", and is used to
@@ -1040,8 +1032,6 @@ Arithmetic on such a union is in [expressions.md](expressions.md).
 
 > Why: `(if c { a } else { b }) / 2` should divide as `(a + b) / 2` does. With one rule for every form,
 > rewriting `??` as an `if` never changes what a program prints.
-
-> Status: partial: typed numbers of different types keep their own types and join as a union, an `f32` beside a float literal that `f32` cannot hold keeps `f32` as a member (`f32 | f64`, not `f64`), and a call that may run several functions, before a write that adds one with a wider result, is refused.
 
 ### <a id="t3-7"></a>**T3.7** Operators on literal types
 

@@ -755,8 +755,6 @@ import { f as __f__ } from "./lib" // refused: '__f__' is a reserved spelling: a
 > Why: There is one rule for all names. If a later version of VL adds a name, a program that already uses it
 > keeps its meaning.
 
-> Status: partial: a type parameter named like a built-in type, and an import renamed to one (`import { Circle as f64 }`), do not hide it.
-
 ### <a id="m5-4"></a>**M5.4** Where a method is found
 
 `x.f(…)` finds a function `f` that is in scope. If the type of `x` has a name, it also finds one
@@ -928,5 +926,3 @@ print(half()) // prints 0
 
 > Why: A module then means something by itself. Compiling modules one at a time and answering an editor's
 > questions need that.
-
-> Status: planned.
