@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-bounds`
 
-**Status:** partial. What is refused though a rule allows it, and one wrong answer, are listed under Gaps.
+**Status:** partial. What is refused though a rule allows it, and what gives a wrong number, is listed under Gaps.
 
 **Invariant.** In the body of a generic function, a function that a type argument holds where its bound names a function
 type takes and gives what that type says ([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
@@ -30,7 +30,8 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   `i32 | null`.
 - "no": what it gives would have to be converted. One that is already made is refused, as a stored field of another type is.
   One that is written in the call (`isInside`) is made for its place, so it is "asked".
-- A bound may name another type parameter, so `asSpelled` repeats until no type argument changes.
+- A bound may name another type parameter, before or after its own, so `asSpelled` repeats, each time from the types that
+  the call has, until none changes.
 - A parameter or a result of the bound's function that is the type parameter itself (`{ go: (o: T) => i32 }`) is what `T`
   stands for as it is, and a `null` is a `T | null` (`isAt`). Where the bound's type holds `T`, the type argument can't
   have that type, which would hold itself without end. A function that is "asked" there is refused (`needsTypes`).
@@ -42,13 +43,16 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 - A function with a `self` parameter that meets a bound's method takes the body's argument, and gives its result, at its own
   types where these take in the bound's: with `{ val(x: f64): f64 }` and `function val(self: P, x) { return x }`, or one with
   `x: i32 | f64`, `t.val(1)` passes an `i32`, and an `i32` stands for an `i32 | null`. This gives a wrong number.
+  One that gives `[]` or `null` keeps that type, so a number put there later has its own type.
+- An argument in the body for a parameter that is the type parameter itself is passed at its own type, also where `T` would
+  convert it: `t.g({ n: 1, g: t.g })` at `{ n: f64, g: (o: T) => f64 }`. This gives a wrong number.
+- Refused: functions at bounds that name each other, as in `<A: (b: B) => f64, B: (a: A) => f64>`.
 - Refused: a function that is "asked" where the bound's type holds the type parameter, also where no number is involved:
   `(o, x) => x` at `{ g: (o: T, x: i32) => i32 }`, `() => "x"` at `{ at: () => T | string }`. A value of a named type is
   taken, and so is a type written on each parameter where only those are missing.
 - Refused: a method whose result is of a member of a union with the same fields as another member that has other number
   types.
-- Not refused: an argument in the body that the bound's type wouldn't take, where the type argument keeps its own function
-  and that takes it: `t.g(7)` at `{ g: (o: T) => i32 }`.
+- Not refused: an argument in the body that `T` wouldn't take, as `t.g(7)` there.
 - Refused: a type parameter that only the bound of another names, as `B` in `<A, B, F: (x: A) => B>(a: A, g: F)`.
 
 ## How it is checked
