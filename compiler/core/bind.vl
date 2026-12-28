@@ -25,7 +25,7 @@ import {
 } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { methodsAsked } from "./lent"
-import { listNode, madeElement, readOf } from "./lists"
+import { listNode, madeElement, partExact, readOf } from "./lists"
 import { isOpen } from "./opens"
 import { foundIn, onlyOf, publicsOf } from "./overloads"
 import { Answer, Holes, Module, Signature } from "./record"
@@ -83,6 +83,8 @@ export function metBySaid(
               fixed: false,
               told: false,
               said: i < nodes.length && saysItself(nodes[i]),
+              // For a `T | T[]`, what a list holds needn't be a `T`.
+              exact: if last { null } else { writtenAs(w, vs[i]) },
             },
             hole,
             found,
@@ -92,6 +94,13 @@ export function metBySaid(
     }
     return found
   })
+}
+
+// The type of argument `v` with each number and text that the call writes in it as that literal, or null where a name
+// holds it or not all of it is known.
+function writtenAs(w: Walk, v: Value): i32 | null {
+  const m = v.made
+  return if v.read != null || m != null && m.named { null } else { partExact(w, v) }
 }
 
 // Whether a parameter of type `p` takes a value of type parameter `hole` and something that holds one.
@@ -105,8 +114,7 @@ function takesBoth(ts: Types, p: i32, hole: i32): boolean {
 // `made` is its type with the numbers written in it still open, else -1. `inner` says that it is what a list, a
 // map or a record holds, whose type can't change, `fixed` that something may write it there, so that no wider type
 // takes it, and `told` that a function only takes or gives it. `said` says that the call writes the whole argument out.
-// `loose` says that the argument may go at another type all the same: as the type parameter whole, as a list for a
-// `T | T[]`, or as a new list or record that takes its type from its uses.
+// `exact` is its type with each number and text that the call writes in it as that literal, or null where it isn't known.
 export type Met = {
   v: Value,
   made: i32,
@@ -114,14 +122,12 @@ export type Met = {
   fixed: boolean,
   told: boolean,
   said: boolean,
-  loose: boolean | null,
+  exact: i32 | null,
 }
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
 export function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
-  const from = met.length
   addIn(w, p, m, hole, met, [])
-  if m.v.made != null { loosen(met, from) }
 }
 
 // `v`, where a test showed what the list, map or set holds, at its declared type, at which alone it is handed on (N1.2).
@@ -135,22 +141,6 @@ function declaredList(w: Walk, v: Value): Value {
   out.read = v.read
   out.made = v.made
   return out
-}
-
-// Says of those of `met` after the first `from` that they are loose.
-function loosen(met: Met[], from: i32) {
-  for i in from until met.length {
-    const m = met[i]
-    met[i] = {
-      v: m.v,
-      made: m.made,
-      inner: m.inner,
-      fixed: m.fixed,
-      told: m.told,
-      said: m.said,
-      loose: true,
-    }
-  }
 }
 
 // `addMet` inside the pairs of recursive types `open`.
@@ -225,9 +215,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       said: m.said,
     } }
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
-    const either = ms.includes(hole)
-    const from = met.length
-    const whole = from == 0 && either
+    const whole = met.length == 0 && ms.includes(hole)
     if whole { addIn(w, hole, one, hole, met, under) }
     for x in ms {
       if whole && x == hole { continue }
@@ -253,7 +241,6 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         )
       }
     }
-    if either { loosen(met, from) }
     return
   }
   const n = kindOf(w.ts, p)
@@ -261,6 +248,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     w.ts,
     structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
   )
+  const exact = typeAt(w.ts, structure(w.ts, m.exact ?? NEVER))
   // A list with a name has its type, whatever is written in it.
   const named = m.inner || v.read != null
   if n.form == "func" {
@@ -321,6 +309,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         fixed: m.fixed || (named || part < 0) && !n.marks[0],
         told: m.told,
         said: m.said,
+        exact: if exact.form == "list" { exact.kids[0] } else { null },
       },
       hole,
       met,
@@ -341,6 +330,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
             fixed: m.fixed || (named || part < 0) && !n.marks[i],
             told: m.told,
             said: m.said,
+            exact: if exact.form == "record" { fieldOf(w.ts, m.exact ?? NEVER, name) } else { null },
           },
           hole,
           met,
@@ -386,39 +376,31 @@ function addWritten(
   }
 }
 
-// The type of the type parameter that the values `met` are for; -1 for none but open ones. It is what they have in common.
-// But what something may write into holds is of one type, so where that isn't it, every other value goes there or nowhere.
-export function typeOf(w: Walk, met: Met[]): i32 {
-  const t = commonOf(w, met)
-  const own = met.filter(
-    (m) => m.fixed && !m.told && !(m.loose ?? false) && !isOpen(w.opens, m.v.ty),
-  )
-  const takes = own.every(
-    (m) => t < 0 || same(w.ts, m.v.ty, t) || areKnown(w, t),
-  )
-  return if takes { t } else { commonOf(w, own) }
-}
-
 // The type that the values `met` have in common, or that of the first where they have none; -1 for none
 // but open ones. The numbers written out come last, as each takes a type beside the others. What a list holds
 // goes before what a function takes, which takes a narrower value too.
-function commonOf(w: Walk, met: Met[]): i32 {
+export function typeOf(w: Walk, met: Met[]): i32 {
   // A function that gives any type goes where one that gives nothing does.
   if met.some((m) => m.v.ty == VOID) {
     if met.every((m) => m.told) { return VOID }
-    return commonOf(w, met.filter((m) => m.v.ty != VOID))
+    return typeOf(w, met.filter((m) => m.v.ty != VOID))
   }
   let all: Value | null = null
   const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
-  // What the call writes out goes to the type of what can be written, or nowhere.
-  const isFixed = met.some(
-    (m) => m.fixed && !m.told && !isOpen(w.opens, m.v.ty),
-  )
+  // What the call writes out goes to the type of what can be written where its literals do, a choice being each of its own.
+  const own = met.filter((m) => m.fixed && !m.told && !isOpen(w.opens, m.v.ty))
+  const goes = (m: Met) => {
+    const x = m.exact ?? -1
+    return !m.inner && literalOf(w.ts, m.v) >= 0
+      || !m.fixed
+      && x >= 0
+      && own.some((o) => deliver(w.ts, x, o.v.ty, true).how != "refused")
+  }
   for constants in [false, true] {
     for m in met {
       if held && m.told { continue }
       const v = m.v
-      if isFixed && !m.inner && literalOf(w.ts, v) >= 0 { continue }
+      if own.length > 0 && goes(m) { continue }
       const gives = v.tree != null || m.made >= 0 && !same(w.ts, m.made, v.ty)
       if gives != constants || isOpen(w.opens, v.ty) { continue }
       if all == null {
