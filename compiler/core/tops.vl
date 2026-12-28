@@ -89,7 +89,7 @@ import {
   showType,
   structure,
 } from "./shapes"
-import { funcOf, newtypeOf } from "./types"
+import { funcOf, newtypeOf, openedType } from "./types"
 import { literalOf } from "./unions"
 import {
   Binding,
@@ -105,6 +105,7 @@ import {
   event,
   fault,
   funcAt,
+  hasInnerNull,
   heard,
   isGone,
   isNum,
@@ -368,20 +369,27 @@ export function knownDefault(w: Walk, a: Answer, p: i32): Known | null {
 function defaultIn(own: Walk, node: i32, ty: i32): Known | null {
   const none = nodeAt(node) is NullLit
   if !none && !isPlain(node) { return null }
-  const to = if ty < 0 || !mayBeNull(own.ts, ty) { ty } else if none { NULL } else { split(own.ts, ty, NULL).no }
-  const k = knownIn(own, node, to)
+  const all = if hasInnerNull(own.ts, ty) { openedType(own.ts, ty) } else { ty }
+  const to = if ty < 0 || !mayBeNull(own.ts, all) { ty } else if none { NULL } else { split(own.ts, all, NULL).no }
+  // A literal for a nominal type that has null stays one, and each call makes it.
+  const k = if all == ty || none { knownIn(own, node, to) } else { null }
   if k != null || own.faults.length > 0 { return k }
   // A constant of a narrower number type is converted by each call.
   const held = knownIn(newWalk(own.run, asideBy(own.i, own.m)), node, -1)
   if held == null { return null }
   // A number goes to the member of a union of numbers that it would as an argument.
-  if held.tree != null && !isBox(own.ts, to) { return null }
-  if held.tree == null {
-    return if deliver(own.ts, held.ty, to, false).how != "refused" { held } else { null }
+  if held.tree != null && !isBox(own.ts, to) && all == ty { return null }
+  if held.tree == null && deliver(own.ts, held.ty, to, false).how != "refused" {
+    return held
   }
   // One with a name that would go to a nominal type is refused by `knownIn` (`unions.vl:literalInto`).
   const at = literalOf(own.ts, valueOf(held))
-  const d = deliver(own.ts, if at < 0 { held.ty } else { at }, to, true)
+  const d = deliver(
+    own.ts,
+    if at < 0 { held.ty } else { at },
+    if all == ty { to } else { ty },
+    true,
+  )
   return if at < 0 || d.how == "refused" { null } else { held }
 }
 

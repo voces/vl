@@ -47,6 +47,8 @@ import {
   isNum,
   isWritten,
   lasting,
+  nameFor,
+  namesMeeting,
   noValue,
   plain,
   unbuilt,
@@ -85,7 +87,8 @@ export function loopValue(w: Walk, node: i32, want: i32): Value {
   const none = g.ways.filter((x) => isGone(x.value.ty))
   if none.length > 0 { return goneBy(none.map((x) => x.value.ty)) }
   if areConstants(g) { return ofConstants(w, g, body, node) }
-  const ty = typeOf(w, g)
+  const all = typeOf(w, g)
+  const ty = all.ty
   if isGone(ty) {
     notOne(w, g.ways.map((x) => x.value), g.ways.map((x) => x.node), node)
     return noValue()
@@ -99,7 +102,8 @@ export function loopValue(w: Walk, node: i32, want: i32): Value {
     for s in closeBody(w.b, around) { x.body.push(s) }
   }
   stmt(w.b, { bkLabel: label, bkBody: body, bkOut: -1 })
-  return plain(ty, ovOf(out))
+  all.op = ovOf(out)
+  return all
 }
 
 // Whether loop `node` can end by itself, with no value.
@@ -152,29 +156,36 @@ function leave(w: Walk, g: Leaving, v: Value, node: i32) {
   g.ways.push({ value: v, body, node })
 }
 
-// The type of the place that takes every value of `g`, or what they are together.
-function typeOf(w: Walk, g: Leaving): i32 {
+// What every value of `g` goes to, of the type of its place or of what they are together, with no operand yet.
+function typeOf(w: Walk, g: Leaving): Value {
   const goes = (own: i32) => own >= 0 && deliver(w.ts, own, slotType(w.ts, g.want), true).how != "refused"
   const fits = (v: Value) => if v.tree != null { isNum(g.want)
     || takesNumbers(w.ts, g.want)
     || goes(literalOf(w.ts, v))
-    || isWritten(v) && nominalFor(w, v, slotType(w.ts, g.want)) >= 0 } else { deliver(w.ts, armAt(w, v, g.want).ty, g.want, v.made != null).how != "refused" }
+    || isWritten(v) && nominalFor(w, v, slotType(w.ts, g.want)) >= 0 } else { deliver(w.ts, armAt(w, v, g.want).ty, g.want, v.made != null).how != "refused"
+    || nameFor(w, v, g.want) >= 0 }
   if g.want >= 0 && !isGone(g.want) && g.ways.every((x) => fits(x.value)) {
-    return g.want
+    return plain(g.want, ovOf(-1))
   }
   let ty = NEVER
   let last: Value | null = null
   for x in g.ways {
     ty = if last == null { x.value.ty } else { w.run.meet(w, last, x.value, x.node) }
-    if ty == NEVER { return NEVER }
+    if ty == NEVER { return noValue() }
     const now = plain(ty, ovOf(-1))
+    namesMeeting(
+      w,
+      now,
+      if last == null { [x.value] } else { [last, x.value] },
+      x.node,
+    )
     if x.value.tree != null && (last == null || last.tree != null) {
       now.tree = x.value.tree
       now.called = x.value.called || last != null && last.called
     }
     last = now
   }
-  return ty
+  return last ?? noValue()
 }
 
 // Whether every value of `g` is a constant, or a choice of them, that goes in one tree.

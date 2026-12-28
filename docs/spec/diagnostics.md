@@ -216,6 +216,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `shadowed-function` | warning | a variable that hides a function which the same function calls above the variable's block |
 | `byte-as-code-point` | warning | a byte `s[i]` of a string, passed where a code point is expected |
 | `dollar-brace-hole` | warning | `${…}` in a string, where `\{…}` was probably meant ([D3.1d](#d3-1d)) |
+| `comment-cuts-expression` | warning | a number followed by a comment that reads as its divisor, as in `(lo + hi) // 2` ([D3.1f](#d3-1f)) |
 | `dead-coalesce-default` | warning | `x ?? d` where `x` cannot be `null`, so `d` is never used |
 | `dead-coalesce-left` | warning | `x ?? d` where `x` is only ever `null`, so the result is always `d` |
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only ever `null`, so the result is always `null` |
@@ -424,6 +425,19 @@ print(f(2) + g(2.0)) // prints 40
 
 > Why: A `match` names the value once, and reports a literal that comes twice
 > ([statements.md §S7.7](statements.md#s7-7)).
+
+### <a id="d3-1f"></a>**D3.1f** `comment-cuts-expression`
+
+`//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning is reported
+where a number that is used ends its line and the comment after it reads as a divisor: a whole number
+from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
+what to write instead: `/ 2` to divide, or the comment in words. A comment that states what the value
+comes to, as in `W * H // 4800`, is not reported.
+
+> Status: partial: `vl check` does not report it yet. The new core does, but not where the number is made
+> of constants alone, where a function's comment names a module variable that is not a constant, or in a
+> function without parameter types that nothing calls. It also reports `xs.length // 3` where the comment
+> states the length.
 
 ### <a id="d3-2"></a>**D3.2** Unused on purpose
 

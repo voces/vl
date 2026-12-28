@@ -23,16 +23,17 @@ its own, and a function value that does what another module than the one that na
 | what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
+| the type parameters that the type texts of a module name | `compiler/core/generics.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `generics.vl:parameterAt` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
 | whether the types that a place names bring the methods found for their shape | `compiler/core/bind.vl:metByNames` | `stands.vl:stood` |
 | whether `===` has two objects of one function | `compiler/core/lent.vl:twiceNamed` | `unit.vl` |
-| what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
+| the method of a value of a type parameter: lent, or its own module's for the whole type argument | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
 ## How it works
 
 - A field of the argument that holds a function meets the bound first (`generics.vl:heldMethod`), then a function that
   the caller has in scope. Where the body's own module doesn't find that function, the call lends it.
-- A lent function is a known function that captures its type argument, the name of its type parameter and the name of
+- A lent function is a known function that captures its type argument, the place of its type parameter and the name of
   the method that it is lent for. Lent functions stand in front of the type arguments in `Instance.args`, so calls
   that lend different ones run different instances, and a build that takes from another tells them apart
   ([reuse](reuse.md)). A reader of the type arguments counts from the end.
@@ -41,7 +42,19 @@ its own, and a function value that does what another module than the one that na
   argument, so the two never compete there, and one that takes a narrower type is not asked. The text says it by a
   variable's written type, a field of a written record type or an element of a written list type, a `const` or a
   loop's variable that takes one of these (`Binding.declared`). Written type arguments say it themselves. A number, a
-  string, a boolean, a variable of the module and one whose written type names no type parameter are of none.
+  string, a boolean or `null` written out, a variable of the module and one whose written type names no type parameter
+  are of none.
+- Nothing is lent where the body's own module finds the method for the whole type argument, also by the name of its
+  type. For a value that a test left narrower, `generics.vl:ownFor` still gives that one: with `T` as `U`, a named `R |
+  null`, `y.show()` after `y == null` is the `show` of `U`, whether `R` brings another by its name or in a field.
+- A type parameter is told by the function that declares it and its place there: `generics.vl:textsOf` reads,
+  once for a module, which type texts name one, by the scope that each is written in. So a type of the module and a
+  type parameter of an inner function may have one name, and an `infer` or a loop over fields may take that of a type
+  parameter: where they give names a type is what `kinds.vl:namedParts` says, beside the code that runs them.
+- A value in a text (`"\{y}"`) is written by the `toString` of the type that it has there
+  ([L7.3a](../../spec/lexical.md#l7-3a)), and not by the method that met a bound.
+- A function without a bound asks for no method: in one with an unwritten parameter, the type of the value that a call
+  gives says which it is.
 - The type of a value never says it: a body may have values of its own of the same type, and two type parameters may
   be one type. Where the text doesn't say it, and the type has a member in common with that of a type argument whose
   bound asks for the method, the call is refused as not built.
@@ -74,8 +87,6 @@ its own, and a function value that does what another module than the one that na
   asks for one, unless that body calls it by name.
 - A union with a name brings no method where a list, a record or a map holds it, in a call by name (`f(x)` with an `x:
   U[]`) as at a written function type: a slot knows the members alone.
-- After a test, a value whose type parameter stands for a union with a name calls the method of the member's type where
-  that brings one, and not that of the union: a wrong answer, where nothing was lent for it (`generics.vl:lentIn`).
 - `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
 - At a written function type, a method that only the module of the type brings is not found where that is another than
@@ -83,16 +94,24 @@ its own, and a function value that does what another module than the one that na
   parts that the method takes agree, also of another type parameter in the same parameter, the function is not built
   there. Nor is it where arguments of several types meet at one that the place doesn't name (`i32` and `f32` at `f64`),
   unless the naming module has the method for that type.
+- Nor is one built at a place whose record type names the function to take of two in the module
+  ([M5.1a](../../spec/modules.md#m5-1a)): `const h: (x: Q) => string = f` with a `show` for `P` and one for `Q`, which has
+  a field more. A slot knows the shape alone, and `f(q)` runs.
 - A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
   function's own module has one for the shape, though a place of that type refuses the function.
-- A value handed on to another generic function is refused where the caller lent it a method and the module of that
-  function has another that takes it. So is a call where a function made in the body has the method's name.
+- A value handed on to another generic function is refused where its method is that of the whole type argument, lent or
+  not, and the module of that function has another that takes it. So is a call where a function made in the body has the
+  method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
-- Refused, as the text doesn't say of which type parameter the value is: the result of a call, `a ?? b`, an `if`, `x
-  as T`, an entry of a list or a record written out, a map's, a destructured variable, a variable without a type or
-  whose type is `typeof x` or another type with the type parameter as an argument (`Id<T>`), a parameter without a
-  type of a function inside it, and a `const` that a function inside it uses, unless that is a constant. So is a call
-  that gives such a value to another function that needs the method.
+- Refused, as the text doesn't say of which type parameter the value is: one whose written type, or that of what holds
+  it, is a union or an intersection with the type parameter (`T | null`), the result of a call, `a ?? b`, an `if`,
+  `x?.y`, `x as T`, a text put together, an entry of a list or a record written out, a map's, a variable of a loop's
+  pattern, a `let` without a type, a type that is `typeof x`, declared in the body or has the type parameter as an
+  argument (`Id<T>`), a parameter without a type of a function inside it, and a `const` without a type that a function
+  inside it uses, unless that is a constant. So is a call that gives such a value to another function that needs the
+  method. This holds for a value that may be of a type argument that a method was lent for, and of a union with a name
+  whose module has the method, where the value's own type finds another: also for one of the body's own, which a
+  written type then settles.
 
 ## How it is checked
 

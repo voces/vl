@@ -9,6 +9,7 @@ import {
   MatchExpr,
   SHAPE_MATCH,
   SHAPE_TEST,
+  ShapeForm,
   TS_APP,
   TS_ARR,
   TS_INFER,
@@ -17,11 +18,12 @@ import {
   TS_UNION,
   Unary,
   shapeSubjAt,
+  shapeTyAt,
   tsKidAt,
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { every, find, some } from "std:array"
+import { every, find, mapIndexed, some } from "std:array"
 import { unwrapped } from "./annotations"
 import { kindOf } from "./fits"
 import { split } from "./joins"
@@ -89,7 +91,46 @@ export function branchFor(w: Walk, n: IfStmt): Taken | null {
   if t == null || !(c is IsExpr) { return null }
   const names: Map<string, i32> = Map()
   const holds = fits(w, t, at, names)
-  return if holds == (c.isNeg == 0) { { body: n.ifThen, names } } else { { body: n.ifElse, names } }
+  // A pattern that a type doesn't fit binds nothing.
+  const bound: Map<string, i32> = if holds { names } else { Map() }
+  return {
+    body: if holds == (c.isNeg == 0) { n.ifThen } else { n.ifElse },
+    names: bound,
+  }
+}
+
+// A child of a node, or -1 for an `else` that is not there, and the names that mean there what a pattern or a loop over
+// fields gives them (T9.11f), as `within` runs it.
+export type NamedPart = { at: i32, names: string[] }
+
+function inferred(p: i32): string[] {
+  return shapeInferRows(p).map((row) => shapeTyAt(row))
+}
+
+export function namedArms(n: MatchExpr): NamedPart[] {
+  return n.matchBodies.mapIndexed(
+    (at, k) => ({ at, names: inferred(n.matchPats[n.matchArmStart[k]]) }),
+  )
+}
+
+export function namedBranches(n: IfStmt): NamedPart[] {
+  const at = typeTestAt(n.ifCond)
+  const c = if at < 0 { null } else { nodeAt(at) }
+  if !(c is IsExpr) { return [] }
+  const names = inferred(at)
+  const none: string[] = []
+  const fits = c.isNeg == 0
+  return [
+    { at: n.ifThen, names: if fits { names } else { none } },
+    { at: n.ifElse, names: if fits { none } else { names } },
+  ]
+}
+
+export function namedParts(node: i32): NamedPart[] {
+  const n = nodeAt(node)
+  if n is ShapeForm { return [{ at: n.shB, names: [n.shTy] }] }
+  if n is MatchExpr && matchesType(node) { return namedArms(n) }
+  return if n is IfStmt { namedBranches(n) } else { [] }
 }
 
 // The type that `name` has in this instance, or null where that is not known, after a fault. In what a
