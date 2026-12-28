@@ -420,6 +420,45 @@ function told(src: string[]): string[] {
   )
 }
 
+it("asks for no `return` where the type of the function takes none", () => {
+  const offers = "this value is discarded; did you mean `return …`?"
+  const tells = "this value is discarded: no value is wanted from this function"
+  const says = (src: string) => compiled(src).findings.map(
+    (f) => [f.code, f.text, if f.told { "told" } else { "" }].join("|"),
+  )
+  // A written result, and a lambda where a function type gives nothing.
+  for src in [
+    "function p(x: i32): void { x > 1 }\np(1)",
+    "const p = (x: i32): void => { x > 1 }\np(1)",
+    "const h: (n: i32) => void = (n) => { n + 1 }\nh(1)",
+    "const h: ((n: i32) => void) | null = (n) => { n + 1 }\nif h != null { h(1) }",
+    "function run(k: (n: i32) => void) { k(1) }\nrun((n) => { if n > 1 { n } else { 2 } })",
+    "function run<T>(k: (n: T) => void, x: T) { k(x) }\nrun((n) => { n + 1 }, 2)",
+    "type R = { go: (n: i32) => void }\nconst r: R = { go: (n) => { n + 1 } }\nr.go(1)",
+    "const xs: ((n: i32) => void)[] = [(n) => { n + 1 }]\nxs[0](1)",
+    "function mk(): (n: i32) => void { return (n) => { n + 1 } }\nmk()(1)",
+  ] {
+    expect(says(src)).toEqual(["discarded-tail-value|\{tells}|told"])
+  }
+  // A function that is only named there may give a value, and so may a lambda where a type parameter or another
+  // function type takes it.
+  for src in [
+    "function p(x: i32) { x > 1 }\np(1)",
+    "const p = (n: i32) => { n + 1 }\nconst h: (n: i32) => void = p\nh(1)",
+    "function run(k: (n: i32) => void) { k(1) }\nfunction p(n: i32) { n + 1 }\nrun(p)",
+    "function ap<T>(body: () => T): T { return body() }\nap(() => { 3 })",
+    "function ap<R>(f: (n: i32) => R): R { return f(1) }\nap((n) => { n + 1 })",
+    "function both(f: ((n: i32) => void) | ((n: i32) => i32)) { print(1) }\nboth((x: i32) => { x + 1 })",
+  ] {
+    expect(says(src)).toEqual(["discarded-tail-value|\{offers}|"])
+  }
+  // What one lambda settles holds for the next, which takes no `return` of its own.
+  const once = "function once<T>(f: () => T): () => T { return () => f() }\nlet g = once(() => { 3 })\ng = () => { 4 }\ng()"
+  expect(says(once)).toEqual(
+    ["discarded-tail-value|\{offers}|", "discarded-tail-value|\{tells}|told"],
+  )
+})
+
 it(
   "finds a test that no value or every value passes, and the arm it rules out",
   () => {
