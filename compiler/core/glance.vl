@@ -86,6 +86,9 @@ export type Glance = {
   // The types of the keys whose hash it asks.
   hashes: MapUse[],
   hashed: Set<i32>,
+  // The types whose hash as a part it asks.
+  hashParts: MapUse[],
+  hashedParts: Set<i32>,
   reads: MapRead[],
   read: Set<string>,
   // The tests of values in boxes by key: the value's type and what is asked. A type's number is no key, since
@@ -129,6 +132,8 @@ export function glanceAt(
     mapped: Set(),
     hashes: [],
     hashed: Set(),
+    hashParts: [],
+    hashedParts: Set(),
     reads: [],
     read: Set(),
     tests: Map(),
@@ -231,10 +236,14 @@ export function glance(
     if r is RRawOp
       && r.rwOp == "call"
       && r.rwHeap == KEY_HASH
-      && !isKeyLeaf(r.rwImm)
-      && !g.hashed.has(r.rwImm) {
-      g.hashed.add(r.rwImm)
-      g.hashes.push({ t: r.rwImm, by: i })
+      && !isKeyLeaf(r.rwImm) {
+      const isPart = r.rwArgs.length == 2
+      const seen = if isPart { g.hashedParts } else { g.hashed }
+      if !seen.has(r.rwImm) {
+        seen.add(r.rwImm)
+        const to = if isPart { g.hashParts } else { g.hashes }
+        to.push({ t: r.rwImm, by: i })
+      }
     }
     if n is SLet { readIn(g, i, r, c.vars[n.lDst].ty) }
     touchIn(g, c, r)
@@ -246,12 +255,25 @@ export function glance(
 
 // How two parts are compared: as keys, where every NaN is one key (T7.3), and strictly, where numbers of two types are
 // never equal: what a record holds is seen at no other type, as an element of a `readonly` list is.
-export type Mode = { keys: boolean, strict: boolean }
+// `whole` asks for the answer at once, where the code does more with it than to join it to those of the other parts.
+export type Mode = { keys: boolean, strict: boolean, whole: boolean }
 
-export const KEYS: Mode = { keys: true, strict: false }
+export const KEYS: Mode = { keys: true, strict: false, whole: false }
+
+// Mode `m` as an `RValEq.veAt`, which is -1 for none of them.
+export function markOf(m: Mode): i32 {
+  return (if m.keys { -2 } else { -1 })
+    - (if m.strict { 2 } else { 0 })
+    - (if m.whole { 4 } else { 0 })
+}
 
 export function modeOf(at: i32): Mode {
-  return { keys: at == -2 || at == -4, strict: at < -2 }
+  const bits = -1 - at
+  return {
+    keys: (bits & 1) != 0,
+    strict: (bits & 2) != 0,
+    whole: (bits & 4) != 0,
+  }
 }
 
 function nameOf(m: Mode): string {
@@ -277,6 +299,11 @@ export function hashKey(ts: Types, t: i32): string {
   return "key hash " + typeKey(ts, ownOf(ts, t))
 }
 
+// The function that gives what a `t` at a place with some code adds to the hash that it is a part of.
+export function hashPartKey(ts: Types, t: i32): string {
+  return "key hash part " + typeKey(ts, ownOf(ts, t))
+}
+
 // Whether the code generator has the hash and the compare of keys of type `t`, a shape.
 export function isKeyLeaf(t: i32): boolean {
   return t == STR || t == BOOL || isNum(t)
@@ -288,6 +315,7 @@ function compare(ts: Types, g: Glance, i: Instance, r: RValEq) {
   const key = equalKey(ts, at[0], at[1], how)
   if g.compared.has(key) { return }
   g.compared.add(key)
+  how.whole = false
   g.compares.push({ key, a: at[0], b: at[1], how, by: i })
 }
 

@@ -8,7 +8,8 @@ refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
 a value by `intoSlot`, and a list copied whole by one write of its element type. The walk never sees
-how anything is stored, and no refusal depends on it.
+how anything is stored, and no refusal depends on it. `==` and a key's hash give the answer, or
+the stop, of calls that take the parts one after another, in a stack that doesn't depend on the value.
 
 ## Interface
 
@@ -22,6 +23,7 @@ how anything is stored, and no refusal depends on it.
   `mapMethod` is a method call on one, and `walked` and `keyAt` are what a walk reads.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
 - `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
+- `compiler/core/deep.vl`: the forms of those functions for values that hold others of their own type.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
@@ -244,13 +246,29 @@ number written there that the narrow width does not have is refused (`exprs.vl:p
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
 key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the
-core's boxes nor a map, so for keys that are or hold one, a `readonly` list or records of several layouts
-(`compiler/core/equals.vl:ownKeyAt`), the program has
-two functions of its own: `equals.vl:hashOf`, and the compare of two values as keys (`Mode.keys`), where a
+core's boxes nor a map, so for keys that are or hold one, a `readonly` list or records of several layouts,
+or for keys whose type holds itself (`compiler/core/equals.vl:ownKeyAt`), the program has
+two functions of its own: `equals.vl:wholeHash`, and the compare of two values as keys (`Mode.keys`), where a
 `NaN` is itself. `withEquals` adds both for each map type that the program names, and `unit.vl:mintedMap`
 tells the helpers their numbers (`compiler/ir_eq.vl:keyFnsAre`). Two keys that are one have one
-hash: a list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its type
-says, a record's fields in the order of their names, and a map's entries in no order.
+hash: a sum over the parts, each mixed with a code of its place (`equals.vl:hashOf`). The code comes from a
+field's place in the order of the names, an element's index, or a map's key, so the order in which the parts are
+done doesn't matter. A list's numbers are hashed as `f64`, since a `readonly` list may hold narrower ones than its
+type says.
+
+**Values that hold their own type.** The functions for a chain or a tree call each other for the parts, in rings.
+`deep.vl:ringsIn` finds the rings in the calls themselves, once all functions are written, and puts those that
+lead to each other in one group. Each function of a group is written again in a form that also takes how many
+calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a
+list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
+parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
+key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
+compares the fields that reach no ring, and then the others in their order.
+
+The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
+depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
+part that differs came first. It says why where its file asks the host for something anyway (`unit.vl:canTell`),
+and else only stops.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and
 after its body whether the entries have moved. The questions are written by name, and
@@ -279,6 +297,7 @@ into them.
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
+- A compare or a hash whose stack grows with the value.
 
 ## How it is checked
 
@@ -291,6 +310,11 @@ answer is known from how they were made.
 
 ## Gaps
 
+- A map or set whose keys hold their own type is compared before the fields that call the ring. If a key was changed
+  to contain itself after it was put in, the compare stops, also where a later field differs.
+- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
+  stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
+  is refused as not built yet.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2
   are refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it:

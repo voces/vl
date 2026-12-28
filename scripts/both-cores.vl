@@ -52,10 +52,10 @@ import { programArgs } from "std:args"
 import { find, includes, sorted } from "std:array"
 import { parseI32 } from "std:fmt"
 import { exit } from "std:process"
-import { endsWith, join, replaceAll, split, startsWith } from "std:str"
+import { endsWith, join, replaceAll, split, startsWith, trim } from "std:str"
 import { monotonicNanos } from "std:time"
 import { Utf8Error } from "std:utf8"
-import { die, exists } from "./lib/common"
+import { die, envOr, exists } from "./lib/common"
 import {
   Answer,
   Grade,
@@ -230,6 +230,16 @@ function answerPath(dir: string, p: Program): string {
   return dir + "/out/" + replaceAll(p.path, "/", "__")
 }
 
+// The setting that names the wasm-opt to use, where the environment has none: the native build, which writes the
+// bytes of npm's many times faster (scripts/fetch-binaryen.sh).
+function optimizer(): string[] {
+  if envOr("VL_WASM_OPT", "") != "" { return [] }
+  const r = spawn("scripts/fetch-binaryen.sh", [])
+  if r.code == 0 { return ["VL_WASM_OPT=\{trim(r.out)}/wasm-opt"] }
+  print("no native wasm-opt, so -O takes hours: \{trim(r.err)}")
+  return []
+}
+
 // Runs `ps`, and again without the first when a process dies on it, whose answer is its `.died`.
 function runAll(
   dir: string,
@@ -241,6 +251,7 @@ function runAll(
   opt: boolean,
 ) {
   const flags = if opt { ["-O"] } else { [] }
+  const tool = if opt { optimizer() } else { [] }
   let left = ps
   while left.length > 0 {
     const waves: Wave[] = []
@@ -257,6 +268,7 @@ function runAll(
             "VL_NO_CACHE=compile",
             "NO_COLOR=1",
             "VL_CORE=\{coreName(core)}",
+            ...tool,
             VL,
             "run",
             "--batch",

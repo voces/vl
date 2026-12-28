@@ -76,9 +76,9 @@ differently, a `typeof` of itself or a test between types of functions:
 - single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
-  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), null in a nominal type
-  (`types/alias-over-nullable-null-test.vl`), and a list in a record that nothing was put in, handed to a type parameter
-  (`known/D18432`), or an untyped map in an exported generic function that returns `m.get(k) ?? []` (no case)
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
+  in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
+  `m.get(k) ?? []` (no case)
 - no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
   expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
