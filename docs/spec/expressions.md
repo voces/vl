@@ -249,6 +249,10 @@ const a: i64 = 3
 print(a == 3) // prints true
 ```
 
+An object is equal to itself without a look inside, unless its type holds an `f32` or `f64`, as NaN is
+not equal to itself. Two other values that contain themselves have no end to compare: unless a part that
+differs comes first, the program stops with an error that names `===`.
+
 To ask whether two variables hold the very same object, use `===` ([E3.4](#e3-4)).
 
 **Numbers must have the same type.** Otherwise the comparison is refused, and the error names the
@@ -298,7 +302,9 @@ f(3)
 > `i32` 5 and an `i64` 5 are two keys. A `null` test with a known answer is unneeded code, not a mistake, so
 > it only warns, as an unneeded `??` does.
 
-> Status: partial: `==` is refused on two maps, two sets and some lists of unions.
+> Status: partial: `==` is refused on two maps, two sets and some lists of unions, and overflows the stack at
+> values that contain themselves, also at an object and itself. The new core follows the rule, but stops with no
+> message in a program that asks nothing of its host.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 
