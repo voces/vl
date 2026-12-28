@@ -82,9 +82,8 @@ slots can hold records with more fields is a slot of its written type.
 program may assign keeps its place but not its value. Code that reads an operand again, or in a loop, takes it
 from `values.vl:lasting`, which holds it in a variable where it doesn't stay.
 
-**Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in
-order. Whether a call comes too early, and which declaration moves up for it, is [a question of its
-own](start-order.md).
+**Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in order. Whether a call
+comes too early, and which declaration moves up for it, is [a question of its own](start-order.md).
 
 **Numbers.** A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps
 it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
@@ -134,12 +133,11 @@ program's first call of the function, then the first typed place that the body p
 export is refused. An `extern` function may run every export, which the
 [order of the start](start-order.md) takes into account.
 
-**The machine's functions.** A `__name__` that `std` calls is found by
-`compiler/core/machine.vl:machineCall` in the tables of `check_intrinsics.vl`: linear memory, atomics,
-vectors, and the host's files, processes and streams. A lane is a literal in the source; an offset may also be
-a constant's name. What a build says of its memory (`FACTS`: where the heap begins and ends,
-the io window) is a read of a variable of that name in the function's code. `unit.vl` puts the number there,
-so no walk rests on a build's settings.
+**The machine's functions.** A `__name__` that `std` calls is found by `compiler/core/machine.vl:machineCall` in the
+tables of `check_intrinsics.vl`: linear memory, atomics, vectors, and the host's files, processes and streams. A lane
+is a literal in the source; an offset may also be a constant's name. What a build says of its memory (`FACTS`: where
+the heap begins and ends, the io window) is a read of a variable of that name in the function's code. `unit.vl` puts
+the number there, so no walk rests on a build's settings.
 
 **What is left out.** An `if` statement whose test is a constant has code for one arm. The other is walked for its
 mistakes, and what it calls is checked without a place in the file (`code.vl:neverRuns`). A variable
@@ -148,12 +146,11 @@ of a module that the program sets and never reads, and that the host doesn't see
 function computes and never reads, and takes out a value made of constants alone. Whether a variable has a
 global is part of what kept code asks for (`needsOf`), since a new read elsewhere brings it back.
 
-**The file.** `unit.vl` numbers the host's functions first, then the program's, and writes one start
-function that runs each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each
-exported value crosses ([`js-embed`](../js-embed.md)), and a program whose exports take or give strings
-or `u8[]`s carries the helpers that a host makes and reads them with. The memory is there only where
-the code touches it. `compiler/core/boundary.vl:boundaryOf` gives
-`vl build --dts` what it declares: the file's imports, exports and memory.
+**The file.** `unit.vl` numbers the host's functions first, then the program's, and writes one start function that runs
+each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each exported value crosses
+([`js-embed`](../js-embed.md)), and a program whose exports take or give strings or `u8[]`s carries the helpers that a
+host makes and reads them with. The memory is there only where the code touches it.
+`compiler/core/boundary.vl:boundaryOf` gives `vl build --dts` what it declares: the file's imports, exports and memory.
 
 **Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it
 stands, and any other value needs a cast (`casts.vl:renamed`), which gives the same value under the other name: the
