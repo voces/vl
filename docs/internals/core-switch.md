@@ -23,11 +23,11 @@ in the issue "Integrator log".
 
 | What | Example |
 |---|---|
-| a literal through several functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| a literal in a call inside a call, or by its name | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `filled(2, HALF)` for a `const HALF = 0.5` |
 | functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
 | `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
-| an empty list at a generic type's name, and one that a test joins with a list that has a type | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
+| an empty list at a generic type's name | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
 | a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
 | a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
 | `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
@@ -99,14 +99,9 @@ Any other case that expects a mistake and that the new core runs is right by the
 table above are rare: they take a list that a test narrowed, a new record that reaches its place through a type parameter
 or a list, or a `let` that is read while it can only be null:
 
-- a literal that passes two functions without types, or a call inside the call that takes it:
-  `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
-  `inference/literal-handed-through-a-forwarder-at-each-pin.vl`,
-  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`. For the
-  first four, a parameter handed on as it is would go to the first place that the function called puts it in. Not where
-  that may call back, though, or the answer rests on which function is called first, and a kept build on what was built
-  before. Neither the solver's state nor the names in the text tell that in every program (a method found by a value's
-  type, a function that a list holds, a caller in a module above)
+- a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
+- a literal whose place is that of the result of a function it is passed on to, which gives it back:
+  `function two(x): f64[] { return id(x) }` with `two([3])`, or that is passed on in a branch or in a new record (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`

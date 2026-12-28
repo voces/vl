@@ -20,7 +20,6 @@ import {
 import { LetDecl } from "../ast"
 import { join, startsWith } from "std:str"
 import { isKnown, isNumber, kindOf, mayHoldGiven } from "./fits"
-import { isInnerName } from "./bytes_io"
 import {
   asGiven,
   hasPart,
@@ -32,8 +31,11 @@ import {
 } from "./shapes"
 import { deliver } from "./deliver"
 import { settled } from "./made"
+import { isInnerName } from "./bytes_io"
 import { touches } from "./self_held"
 import {
+  CLOSURE,
+  COMMON,
   F64,
   I64,
   NEVER,
@@ -43,6 +45,7 @@ import {
   Types,
   UNKNOWN,
   VOID,
+  bodyOf,
   intText,
   node,
   setBody,
@@ -105,6 +108,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     // A module that calls a function of one below settles what that call makes.
     home: if x.open != "" { x.open } else { x.i.home.key },
     owner: ownerOf(x.i),
+    near: x.i.near,
     arm: -1,
     armTy: -1,
     apart: null,
@@ -156,8 +160,10 @@ export function openFunctions(x: Opens, key: string, t: i32): i32 {
   const had = openAt(x, key, "walk")
   const o = x.all[had]
   if o == null { return together(x, had, t) }
-  o.by = "functions"
-  rise(x, had, t, "write")
+  if mayTell(x, o) {
+    o.by = "functions"
+    rise(x, had, t, "write")
+  }
   return had
 }
 
@@ -326,6 +332,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         reader: "caller",
         home: "",
         owner: "",
+        near: false,
         arm: -1,
         armTy: -1,
         apart: null,
@@ -623,7 +630,7 @@ export function toldBy(
     const had = x.all[c.to[k]]
     if o.arm != -1 && !o.outside && had != null {
       const to = rootOf(x, had)
-      if to.outside { continue }
+      if to.outside || !mayTell(x, to) { continue }
       if to.arm == -1 { to.arm = CALLED }
     }
     const t = given(x, o.ty)
@@ -680,29 +687,69 @@ export function namedAs(x: Opens, t: i32, to: i32): i32 {
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
 export type Shows = { at: i32, ty: i32 }
 
-// Notes a use at `node` of a value of type `t`: of each open part in it, the arm among `shown` that the use stands
-// in, where its test is of a value with that part.
-export function usedIn(x: Opens, t: i32, shown: Shows[], node: i32) {
-  for name in openIn(x, t) {
+// What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map or set that `o`
+// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have.
+function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
+  if !isOpen(x, own) { return -2 }
+  for m in membersOf(x.ts, own) {
+    const n = kindOf(x.ts, m)
+    for k in membersOf(x.ts, known) {
+      const y = kindOf(x.ts, k)
+      if y.form != n.form { continue }
+      for kid, i in n.kids {
+        const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
+        if at < 0 || at >= y.kids.length { continue }
+        const part = x.all[kid]
+        const said = if part == null { saidOf(x, kid, y.kids[at], o) } else if rootOf(x, part) !== o { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
+        if said != -2 { return said }
+      }
+    }
+  }
+  return -2
+}
+
+// Whether a test shows of what type an open part of `t` is, which no use has made it yet.
+export function isShown(x: Opens, t: i32): boolean {
+  return membersOf(x.ts, t).some((m) => {
+    const n = typeAt(x.ts, m)
+    if n.form != "proved" && n.form != "seen" { return false }
+    return openIn(x, n.kids[0]).some((name) => {
+      const o = x.all[name]
+      return o != null && saidOf(x, n.kids[0], n.kids[1], rootOf(x, o)) >= 0
+    })
+  })
+}
+
+// Notes a use at `node` of a value of type `t` that meets a `with_`: of each open part in it that this says something
+// of, the arm among `shown` that the use stands in, where its test does so too.
+export function usedIn(
+  x: Opens,
+  t: i32,
+  with_: i32,
+  shown: Shows[],
+  node: i32,
+) {
+  const own = typeAt(x.ts, t)
+  const mine = if own.form == "proved" || own.form == "seen" { own.kids[0] } else { t }
+  for name in openIn(x, mine) {
     const had = x.all[name]
     if had == null { continue }
     const o = rootOf(x, had)
+    if saidOf(x, mine, with_, o) == -1 { continue }
     let at = -1
     let needs = -1
     for f in shown {
       for m in membersOf(x.ts, f.ty) {
         const n = typeAt(x.ts, m)
         if n.form != "proved" && n.form != "seen" { continue }
-        const same_ = openIn(x, n.kids[0]).some((k) => {
-          const p = x.all[k]
-          return p != null && rootOf(x, p) === o
-        })
-        if same_ {
+        const said = saidOf(x, n.kids[0], n.kids[1], o)
+        if said >= 0 {
           at = f.at
-          needs = n.kids[1]
+          needs = said
         }
       }
     }
+    if !mayTell(x, o) { continue }
     if at < 0 {
       usedOutside(x, o)
     } else if o.arm < 0 {
@@ -760,7 +807,7 @@ export function apartIn(
     const from = rootOf(x, there)
     const o = rootOf(x, here)
     const a = from.apart
-    if from === o { continue }
+    if from === o || !mayTell(x, o) { continue }
     if a != null && !from.outside {
       if o.apart == null {
         o.apart = {
@@ -825,6 +872,47 @@ export function awaitsType(x: Opens, t: i32): boolean {
   })
 }
 
+// Whether `t` says the same in every walk, but for the parts of `own`, which the caller has: it is made of types that a
+// program can write and of functions at the top of a module. The names of all others tell of the walk that made them.
+export function isPlainBeside(x: Opens, t: i32, own: i32): boolean {
+  const met: Set<i32> = Set()
+  partsInto(x, own, met)
+  return isPlain(x, t, met)
+}
+
+// Adds `t` and all that it is made of to `met`.
+function partsInto(x: Opens, t: i32, met: Set<i32>) {
+  if t < 0 || met.has(t) { return }
+  met.add(t)
+  partsInto(x, given(x, t), met)
+  partsInto(x, bodyOf(x.ts, t), met)
+  for k in typeAt(x.ts, t).kids { partsInto(x, k, met) }
+}
+
+// The same where the types `met` are known to be.
+function isPlain(x: Opens, t: i32, met: Set<i32>): boolean {
+  if t < 0 || met.has(t) { return true }
+  met.add(t)
+  const n = typeAt(x.ts, t)
+  if n.form == "known" {
+    return n.kids.length == 0
+      && !isInnerName(n.name)
+      && !n.name.includes("<")
+      && !n.name.includes("\n")
+  }
+  if n.form == "knot" && bodyOf(x.ts, t) < 0 { return false }
+  if n.form == "alias" && startsWith(n.name, NAMED) { return false }
+  if n.form == "record"
+    && (startsWith(n.name, COMMON) || startsWith(n.name, CLOSURE)) {
+    return false
+  }
+  return isPlain(x, bodyOf(x.ts, t), met)
+    && n.kids.every((k) => isPlain(x, k, met))
+}
+
+// Whether the walk may say something of `o`: one that is `Instance.near` doesn't where other walks read it.
+function mayTell(x: Opens, o: OpenType): boolean { return !x.i.near || o.near }
+
 // The part that stands for `o` and all it has met.
 function rootOf(x: Opens, o: OpenType): OpenType {
   let r = o
@@ -845,7 +933,7 @@ export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
 // `inside_`: whether they are the parts of a value that goes to a place, and not a value that is put in one.
 function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   if !isOpen(x, open) { return }
-  // What a test showed says nothing of the open parts: the value has them.
+  // What a test showed is what its open parts are, whatever the value meets there (T6.1a).
   const shown = typeAt(x.ts, open)
   if shown.form == "proved" || shown.form == "seen" {
     const decided = openIn(x, shown.kids[0]).some((name) => {
@@ -853,7 +941,9 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
       return o != null && rootOf(x, o).outside
     })
     if decided { return }
-    tell(x, shown.kids[0], by_, by, inside_)
+    // What is open itself asks for no type.
+    const to = if isOpen(x, by_) || isOpen(x, shown.kids[1]) { by_ } else { shown.kids[1] }
+    tell(x, shown.kids[0], to, by, inside_)
     return
   }
   if x.all.has(open) {
@@ -914,7 +1004,11 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   if at == null || at.home == "" { return }
   if x.putsAt >= 0 {
     const to = given(x, slotType(x.ts, t))
-    if at.isLeft && at.put == null && !isOpen(x, to) && !NONE.includes(to) {
+    if at.isLeft
+      && mayTell(x, at)
+      && at.put == null
+      && !isOpen(x, to)
+      && !NONE.includes(to) {
       at.put = { at: x.putsAt, ty: to }
     }
     return
@@ -949,12 +1043,17 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       return
     }
     // A part of the module outlives the walk that made the other, so it is the one that keeps the type.
-    const isKept = o.reader == "module" && other.reader != "module"
+    const tells = mayTell(x, other)
+    if !mayTell(x, o) && !tells { return }
+    const isKept = !mayTell(x, o)
+      || tells && o.reader == "module" && other.reader != "module"
     const part = if isKept { other } else { o }
     const into = if isKept { o } else { other }
     const ty = part.ty
     const was = part.by
     part.ty = into.name
+    noteRise(x, part)
+    if !mayTell(x, into) { return }
     if was == "functions" && into.by != "place" { into.by = was }
     into.outside = into.outside || part.outside
     into.apart = into.apart ?? part.apart
@@ -962,10 +1061,10 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       into.arm = part.arm
       into.armTy = part.armTy
     }
-    noteRise(x, part)
     if ty >= 0 { rise(x, into.name, ty, was) }
     return
   }
+  if !mayTell(x, o) { return }
   const parts = given(x, slotType(x.ts, t))
   const to = settled(x.ts, parts)
   // The open parts in it stay named, so that a place which says more of `o` says it of them.
@@ -1147,7 +1246,7 @@ function outliving(x: Opens, name: i32, t: i32): i32 {
     return t
   }
   const o = rootOf(x, at)
-  if o.reader != "module" { return t }
+  if o.reader != "module" || !mayTell(x, o) { return t }
   const from: i32[] = []
   const to: i32[] = []
   for p in openIn(x, t) {

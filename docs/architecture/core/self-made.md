@@ -84,7 +84,14 @@ run the old one's code, which knows too little. So `isPast` compares the record 
 
 **A list, map or record that a function around this one made.** The function knows its slots at the types they have by now,
 which are no open parts. What it writes there and they don't hold is noted (`Run.wants`). Where a round of the module ends
-and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions.
+and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions. A part begins each
+round with what it had, and lets go of the functions of the round before, so it is compared without them. The function
+may capture a list, map or record of the function around it that has no type yet, under a name that changes in each round. So a part is
+never said to be another one that has no type, and a function is not of the round before for such a name.
+
+**Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave nothing in what
+other walks read. They note no call and no `Run.wants`, and in them a place whose functions have no written type is refused
+after six.
 
 **An imported module** has its types before an importer calls what it hands out. So `export_slots.vl:fillShown` walks the
 functions that it hands out, at the types they are written with, where one captured a place that holds functions known by
@@ -104,6 +111,8 @@ part a type that leads back to the part itself.
 
 ## Gaps
 
+- A literal is not built at the type of a place that it reaches only through a place whose functions have the type of their
+  calls.
 - Refused by name, with the advice to write a type: functions with several written types, and functions with no written type
   that the program never calls, or calls at several types. Calls of the functions in other places count too, and so do those
   of each instance of a generic function around the place.

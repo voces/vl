@@ -114,12 +114,8 @@ the type parameter's, and nothing else says a type), so a spread, a choice and a
 puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
 first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
 
-Each use notes the test that it stands under (`opens.vl:usedIn`). Where two tests need types of which neither fits the
-other, and no use outside a test says which, the second use is refused (T6.1a), or the call where a function has both
-(`opens.vl:apartIn`).
-
-"Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves that type and
-becomes what gave it.
+"Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
+that type and becomes what gave it.
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
@@ -152,15 +148,7 @@ A variable that functions share is made at a wider type by a use of its own name
 (`Made.held`), and is never made at a type which that value does not have. A `const` with no type that begins as another
 name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
-**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it
-the tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside`
-that a use elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only
-looks into the container gets another one, as empty, of the tested type or else of what the code asks for
-(`compiler/core/build_lists.vl:lookedAt`), whose parts go by the parts they stand for (`opens.vl:apartFrom`). One that
-holds functions stays the container it is, since what is read of it may be given another function. A std function does
-so where its body says no more of its first parameter than `.length`, an index or a `for`
-(`compiler/core/bodies.vl:looksIn`), and one whose parameter is a `readonly T[]` does where arms gave the type
-(`onlyRead`).
+**Tests of an empty container** give it a type in their arm: [tested-empty.md](tested-empty.md).
 
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
@@ -223,16 +211,20 @@ met. It compares lists by length and element, records field by field, and maps a
 the other: as it is where the two store keys alike, a number as the type of the other's keys (`map_views.vl:keyFor`),
 and any other key by trying each. Records are equal by their fields, whatever types those have
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
-that its place does not name count. Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
-several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the same
-part are equal only where that part is null or empty in both (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is
-compared as its place names it. Where a place has one, the parts of both maps are read at the types of their places
-(`equals.vl:seenAt`), and so are those that a hash takes. Two maps that are stored alike, or that hold numbers of one
-type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A value written out beside one that has a
-type is made at that type first. `beside.vl:besideMade` is one walk over the two, which says for each part the type to
-make it at, or why the two can't be compared: numbers of two types, a number that the narrow width does not have, or
-several members of a union that it could be. What comes from elsewhere keeps its type (`Made.parts`, `Made.named`).
-Beside a small integer, one that isn't written out makes the compare go by value (`byValue` in `overlap`).
+that its place does not name count. So the type of a slot rules out only what no layout there can equal
+(`overlaps.vl:canBeEqual`). Where the two types that the program compares name other fields in the records at one place,
+those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): such a compare reads both sides at the types of their
+places (`Mode.placed`). What a member of both types takes is compared by its fields. Numbers of two types are never
+equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
+Two members with numbers of two types in the same part are equal only where that part is null or empty in both
+(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
+parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
+maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
+are stored. A value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
+walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
+types, a number that the narrow width does not have, or several members of a union that it could be. What comes from
+elsewhere keeps its type (`Made.parts`, `Made.named`). Beside a small integer, one that isn't written out makes the
+compare go by value (`byValue` in `overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
@@ -260,10 +252,10 @@ and gives the result at the slot's. A part goes there by how the two are stored,
 (`unions.vl:inSlotOf`, `boxes.vl:crossed`): a storage's type doesn't say which text a field is. Which member of a union
 it goes to is asked of the types, without the literals and nominal types that a storage doesn't keep
 (`unions.vl:memberFor`), and it is then delivered as that member. `unit.vl:viewCall` calls it in place of the read. A
-key that such a map can't hold is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach`
-asks by each type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one
-of the set's where converting it to the set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes
-through a `readonly` slot, so only reads need this.
+record stored as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Where the walk knows the set's
+own type, `compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a type that the set can't hold
+gives false. A number of a wider type is one of the set's where converting it to the set's own loses nothing
+(`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
@@ -281,6 +273,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
   the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
+- Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
+  and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
 
 ## How it is checked
 
@@ -293,12 +287,14 @@ compared, and used as keys, where the answer is known from how they were made.
 ## Gaps
 
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
-  say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`). This refusal is of how the
-  program stores it.
+  say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
-  one base count as equal.
-- Two lists, maps or sets are unequal where the record type of one names a field that the other's does not, though the
-  records in them have the same fields: `{ n: i32, z: string }[]` beside `{ n: i32 }[]`.
+  one base, or of a nominal type and its base, count as equal. So do those in the records and containers of a union.
+- `==` can say false where `has` says true: `w == q` for `w: A[] | B[] | C[]`, an `A[]`, and `q: A[] | B[]`, a `B[]`
+  with the same record, where `type A = { n: i32 }`, `type B = { n: i32, z: string }` and `type C = { q: i32 }`. No
+  member of `q` takes a `C[]`, and `exprs.vl:equalNow` then reads every pair of members by the names of its places.
+- `{ a: readonly f64[] }` over an `i32[]` and one over an `f64[]` of the same numbers are unequal.
+- A record that fits two members of a union is compared as one, so a `C[]` and a `(C | N)[]` of one record may differ.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
   refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:
@@ -310,8 +306,8 @@ compared, and used as keys, where the answer is known from how they were made.
 - Slots are told apart by their type's shape, so a write in one list counts for the records of every list of that shape
   that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
-- A map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`) is refused,
-  and so is `m[k] += v`.
+- Refused: a map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`),
+  `m[k] += v` on it, and a key with a `readonly` number that a view reads as another type.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
@@ -322,13 +318,11 @@ compared, and used as keys, where the answer is known from how they were made.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
-  further on, though the literal itself would fit. One is a record that a second name holds and a lambda of the module's
-  own code uses.
+  that the literal would fit, as for a record that a second name holds and a lambda of the module's code uses.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an `if`, so
   a new form is not found missing by the compiler.
 - An object literal in an arm of an `if` that is an argument is refused where it sets a field that the parameter's type
   does not have. As the argument itself, it is accepted.
-- A write that would break a record names the first place that puts a record of that type in a slot. That is an import's
-  where the module and an import both put one.
+- A write that would break a record names the first place that puts one of that type in a slot, an import's before others.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
 - `v == { k: s, x: 1 }` for `{ k: "a", x: i64 } | { k: "b", x: f64 }` is refused as not built.

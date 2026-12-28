@@ -40,6 +40,7 @@ import {
   bare,
   baseIn,
   compareShapes,
+  hasPart,
   isNew,
   literalBase,
   membersOf,
@@ -404,17 +405,21 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
         && isRecord(ts, x)
         && tests(ts, ownOf(ts, m), x) == NEVER_FITS
       const r = if isOut { NEVER_FITS } else { tests(ts, if named_ && isLiteral(x) { roots[i] } else { m }, x) }
-      sure = sure || r == FITS
       if r == NEVER_FITS { continue }
       if named_ && isLiteral(x) {
+        sure = sure || r == FITS
         isTaken = true
         yes.push(m)
         continue
       }
       const record = isRecord(ts, x) && isRecordArm(ts, m)
-      yes.push(
-        if record { recordIs(ts, m, x, named.includes(shapeOf(ts, x))) } else if r == FITS { fitted(ts, m, x) } else { narrowed(ts, m, x) },
-      )
+      const is_ = if record { recordIs(ts, m, x, named.includes(shapeOf(ts, x))) } else if r == FITS { fitted(ts, m, x) } else { narrowed(ts, m, x) }
+      // What a test before this one showed takes nothing from a value whose own type is an `x`.
+      const as_ = if is_ == NEVER && r == FITS && isOwn(ts, m, x) { m } else { is_ }
+      // A record whose own functions fit `x` is none where its place gives them another type: it is left on the other side.
+      if as_ == NEVER { continue }
+      sure = sure || r == FITS
+      yes.push(as_)
     }
     looked.push(if isTaken { roots[i] } else { m })
     if isTaken { at = NEVER }
@@ -539,22 +544,59 @@ function readBy(ts: Types, m: i32, x: i32): i32 {
   return node(ts, y.form, "", [], [true], y.kids)
 }
 
+// Whether `m`, which a test showed more of, is an `x` by the type that it had before.
+function isOwn(ts: Types, m: i32, x: i32): boolean {
+  const n = typeAt(ts, m)
+  return n.form == "proved"
+    && sortOf(ts, n.kids[0]) != "seen"
+    && tests(ts, n.kids[0], x) == FITS
+}
+
 // What record `m` is known to be once a test for `x` held, beside what tests before it showed.
 // Where a member of its union is `x`, or its own type goes where an `x` is asked for, it can be
 // delivered as one.
 function recordIs(ts: Types, m: i32, x: i32, named: boolean): i32 {
   const goes = named || stands(ts, plainOf(ts, m), x, "value") != NO
   const ks = readAt(ts, m)
-  if ks.every((k) => stands(ts, k, x, "value") != NO) { return m }
+  if ks.every((k) => stands(ts, k, x, "value") != NO) {
+    const all = if ks.length == 1 { filledAs(ts, ks[0], x) } else { m }
+    return if all == m || all == ks[0] { m } else { provedAs(ts, m, all) }
+  }
   // A test asks nothing of the names of nominal types in a part, by which no value would be both (T10.2).
   const known = unionOf(
     ts,
     ks.map((k) => {
       const both = bothRecords(ts, k, x, goes)
-      return if both == NEVER && tests(ts, k, x) != NEVER_FITS { x } else { both }
+      return if both == NEVER && tests(ts, k, x) != NEVER_FITS { x } else { filledAs(ts, both, x) }
     }),
   )
   return if known == NEVER { NEVER } else { provedAs(ts, m, known) }
+}
+
+// Record type `a` with what `x` says of each field whose value is a container that nothing gave a type yet: a test
+// decides that one (T6.1a), and says nothing of the others.
+function filledAs(ts: Types, a: i32, x: i32): i32 {
+  const n = typeAt(ts, structure(ts, a))
+  const y = typeAt(ts, structure(ts, x))
+  if n.form != "record"
+    || n.name != ""
+    || y.form != "record"
+    || !hasPart(ts, shapeOf(ts, a), [NOTHING]) {
+    return a
+  }
+  const fields: Field[] = []
+  let isFilled = false
+  for f, i in n.names {
+    const at = y.names.indexOf(f)
+    const own = n.kids[i]
+    let ty = own
+    if at >= 0 && hasPart(ts, shapeOf(ts, own), [NOTHING]) {
+      ty = if isContainer(typeAt(ts, structure(ts, own))) { y.kids[at] } else { filledAs(ts, own, y.kids[at]) }
+    }
+    if ty != own { isFilled = true }
+    fields.push({ name: f, ty, readonly_: n.marks[i] })
+  }
+  return if isFilled { recordOf(ts, fields) } else { a }
 }
 
 // The record type of a value that is an `a` and an `x`, or `never`: each field either one names, at

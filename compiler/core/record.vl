@@ -70,6 +70,8 @@ export type OpenType = {
   home: string,
   // The instance that it belongs to, as `ownerOf` gives it.
   owner: string,
+  // Whether that is `Instance.near`.
+  near: boolean,
   // The test in whose arm a use gave it a type, as a node, and the type that this one asks for. -1 where no arm did, and
   // `CALLED` where only the arms of a called function did.
   arm: i32,
@@ -146,6 +148,7 @@ export type Place = {
   // The type that a caller asked for in place of the one written or found, or -1.
   asked: i32,
   small: boolean,
+  near: boolean,
 }
 
 // How far an instance is: not walked, walked while a call around it is still open, or settled. One
@@ -168,8 +171,10 @@ export type Closing = {
 // and the calls that end it and give none.
 export type Owed = { tail: boolean, gives: boolean, calls: i32[] }
 
-// The call at `node` of the instance `key`. `args` has the node of each argument, by parameter.
-export type Called = { node: i32, key: string, args: i32[] }
+// The call at `node` of the instance `key`. `args` has the node of each argument, by parameter. `hands` says which
+// parameter of the caller each is as it came in, or -1, where the callee's has no type of its own. It is empty where
+// there is none.
+export type Called = { node: i32, key: string, args: i32[], hands: i32[] }
 
 // More than the nodes of any program.
 export const COPY = 4194304
@@ -221,6 +226,11 @@ export type Instance = {
   asked: i32,
   // Whether a caller needs an `i32` that a literal inside could make an `i64`.
   small: boolean,
+  // Whether its calls look for what a literal is built at no further than in the function called (`calls.vl:chosen`), and
+  // so do those of all that it asks for. They are in `Instances` of their own, which nothing but that search reads.
+  near: boolean,
+  // Whether a call in it looked further and built one at another type for it.
+  bent: boolean,
   // Whether nothing calls the function: this walk of it, with nothing said of its types, is no call's.
   alone: boolean,
   // Whether a literal that a call inside took as an `i64` gave the result its type.
@@ -317,6 +327,8 @@ export type Instance = {
   // Whether something is wrong in it or in what it calls, as far as its walk knew.
   wrong: boolean,
   proof: Proof,
+  // Whether it or something that it calls is `bent`, or null while nothing asked.
+  bends: boolean | null,
   // Whether the build before has had its turn to give it, and whether it did.
   tried: boolean,
   taken: boolean,
@@ -754,11 +766,23 @@ export type Instances = {
   // Whether the walks only ask what a function would do at types nothing is known of (open_values.vl): nothing that
   // is wrong in them is told, and no other walk shares their instances of such types.
   probes: boolean,
+  // Whether they are `Instance.near`.
+  near: boolean,
+  // Those that are `near`, and of those all the others.
+  others: Instances | null,
 }
 
 export type Twins = { all: Instance[] }
 
 export function noInstances(): Instances {
+  const all = instancesOf(false)
+  const near = instancesOf(true)
+  all.others = near
+  near.others = all
+  return all
+}
+
+function instancesOf(near: boolean): Instances {
   return {
     list: [],
     byKey: Map(),
@@ -767,6 +791,8 @@ export function noInstances(): Instances {
     asks: Map(),
     lost: 0,
     probes: false,
+    near,
+    others: null,
   }
 }
 
@@ -808,6 +834,7 @@ export function placeOf(i: Instance): Place {
     args: i.args,
     asked: i.asked,
     small: i.small,
+    near: i.near,
   }
 }
 
@@ -848,6 +875,7 @@ export function isMade(all: Instances, i: Instance): boolean {
 // Lets go of what only walks, checks and the saved records read of `all`: the code of a large program is made in
 // the memory that it took.
 export function dropWalks(all: Instances) {
+  forgetNear(all)
   if all.list.length == 0 { return }
   const none = asideOf(all.list[0].home)
   for i in all.list {
@@ -868,8 +896,15 @@ export function dropWalks(all: Instances) {
   all.asks = Map()
 }
 
+// Forgets the `near` ones of `all`: they rest on the types that the program's variables have in this round.
+function forgetNear(all: Instances) {
+  const near = all.others
+  if near != null && near.near && near.list.length > 0 { forget(near, 0) }
+}
+
 // Forgets the instances after the first `count`.
 export function forget(all: Instances, count: i32) {
+  forgetNear(all)
   while all.list.length > count {
     const last = all.list[all.list.length - 1]
     all.byKey.delete(last.key)
@@ -887,6 +922,7 @@ export function forget(all: Instances, count: i32) {
 
 // Forgets the instances that `gone` has by key, wherever they stand.
 export function forgetThese(all: Instances, gone: Set<string>) {
+  forgetNear(all)
   const list = all.list.filter((i) => !gone.has(i.key))
   all.list = list
   all.byKey.clear()
@@ -1009,6 +1045,8 @@ export function newInstance(
     bound: -1,
     asked: -1,
     small: false,
+    near: false,
+    bent: false,
     alone: false,
     wide: false,
     told: null,
@@ -1061,6 +1099,7 @@ export function newInstance(
     said: [],
     wrong: false,
     proof: "unknown",
+    bends: null,
     tried: false,
     taken: false,
     ring: key,
@@ -1097,6 +1136,7 @@ export function instanceOf(
   for t in args { key = key + "<" + argumentKey(ts, t) }
   if small { key = key + "i32" }
   if alone { key = key + "alone" }
+  if all.near { key = key + "near" }
   const known = shown ?? []
   for s in known { key = key + shownKey(ts, s) }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
@@ -1112,6 +1152,7 @@ export function instanceOf(
   f.name = name
   f.small = small
   f.alone = alone
+  f.near = all.near
   f.shown = known
   f.args = args
   f.asked = asked

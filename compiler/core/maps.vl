@@ -21,7 +21,7 @@ import { copied } from "./build_lists"
 import { exactly } from "./casts"
 import { deliver } from "./deliver"
 import { WALK_KEY, assign, imm, let_, local, stmt } from "./code"
-import { holdsAnyValue, holdsFunc, isKeyType, ownOf } from "./fits"
+import { holdsAnyValue, holdsFunc, holdsRecord, isKeyType, ownOf } from "./fits"
 import { elementOf, keyOf, split } from "./joins"
 import {
   Place,
@@ -41,7 +41,7 @@ import {
 } from "./lists"
 import { maybe, takes } from "./list_methods"
 import { given, isOpen, openAt } from "./opens"
-import { overlap } from "./overlaps"
+import { canBeEqual, overlap } from "./overlaps"
 import { plainly } from "./costs"
 import {
   isBox,
@@ -74,7 +74,9 @@ import {
   choice,
   factAt,
   fault,
+  fills,
   finds,
+  goesOn,
   held,
   isAsked,
   isGone,
@@ -269,6 +271,17 @@ function hasEach(w: Walk, p: Place, node: i32): Value {
       && shapeMembers(w.ts, own).every(
       (m) => literalBase(w.ts, m) != source,
     )
+    // A record that the set can't take may be stored as one that is in it.
+    if holdsRecord(w.ts, x.ty)
+      && meets != "numbers"
+      && canBeEqual(w.ts, x.ty, own)
+      && deliver(w.ts, x.ty, own, false).how == "refused" {
+      return let_(
+        w.b,
+        BOOL,
+        { hoOp: MAP_OP_FIND, hoShape: -1, hoArgs: [m, x.op], hoHit: true },
+      )
+    }
     if meets == "apart" || isOther { return imm(BOOL, 0) }
     if source != to && isNum(source) && to >= 0 {
       const e = exactly(w, x.op, source, to)
@@ -495,6 +508,7 @@ export function putEntry(
     return if isGone(v.ty) { noValue() } else { unbuilt(w, node, "null") }
   }
   const key = keyIn(w, p, false)
+  fills(w, p.list, n.binLeft)
   const v = w.run.expr(w, n.binRight, elementOf(w.ts, p.list.ty))
   if key != null {
     put(putAs(w.ts, v, elementOf(w.ts, p.list.ty)))
@@ -606,7 +620,10 @@ export function mapMethod(
   if writes && !mapWritable(w, v, node, "`." + name + "()`") {
     return noValue()
   }
-  if writes { asDeclared(w, v) }
+  if writes {
+    goesOn(w, v, node)
+    asDeclared(w, v)
+  }
   const m = named(w, v)
   if name == "clear" {
     w.b.node = node
@@ -632,6 +649,7 @@ export function mapMethod(
   if name == "has" && isPastKeys(w, p) { return hasEach(w, p, node) }
   const key = keyIn(w, p, many == 1)
   if name == "set" {
+    fills(w, m, node)
     const x = w.run.expr(w, n.callArgs[1], elementOf(w.ts, v.ty))
     if key != null {
       writeEntry(w, p, key, x, node, n.callArgs[1], false)

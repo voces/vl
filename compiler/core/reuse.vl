@@ -10,7 +10,7 @@ import { letGo, noteCalls } from "./growth"
 import { LetDecl, i32ToStr, paramDefaultIsCallsite } from "../ast"
 import { OImm, OStr, Opnd } from "../ir"
 import { typeOfDecl } from "./annotations"
-import { isRight } from "./calls"
+import { isBent, isRight } from "./calls"
 import { isLambda } from "./closures"
 import { Tree } from "./consts"
 import {
@@ -44,7 +44,7 @@ import {
   knownDefault,
   publicOf,
 } from "./tops"
-import { Run, Walk, addMaker, isNum, newWalk } from "./values"
+import { Run, Walk, addMaker, askAmong, isNum, newWalk } from "./values"
 import { nodeAt } from "./tree"
 
 // Module `m` as the build before left it, or null where its text or its imports are others.
@@ -322,6 +322,8 @@ function stillSays(t: Taking, o: Instance): boolean {
   const run = t.run
   for _key, q in o.asks {
     const at = q.whom
+    // Those are asked once the instances are filled (`nearStands`).
+    if at?.near ?? false { continue }
     // What functions share in it follows from the rest.
     if t.whole && q.about == "common" { continue }
     if t.whole && at != null {
@@ -389,12 +391,26 @@ function stillCame(run: Run, had: Module, m: Module): boolean {
   let same = true
   for _key, q in had.thrown {
     const at = q.whom
-    if same && q.about != "code" && (at == null || at.home != m.key) {
+    if same
+      && q.about != "code"
+      && !(at?.near ?? false)
+      && (at == null || at.home != m.key) {
       same = answerNow(run, q) == q.says
     }
   }
   letGo(run, count)
   return same
+}
+
+// Whether each question of `asks` about a `near` instance has its old answer. No record has those instances, so they are
+// walked again. One of a function inside another can't be made alone, and says nothing.
+function nearStands(run: Run, asks: Map<string, Ask>): boolean {
+  for _key, q in asks {
+    if !(q.whom?.near ?? false) { continue }
+    const says = answerNow(run, q)
+    if says == "none" || says != q.says { return false }
+  }
+  return true
 }
 
 // Fills the instances of `from`, all of module `had`, into those of `m`, the first into `first`, if
@@ -465,9 +481,12 @@ function take(
     noteCalls(run, news[n])
   }
   // Whether anything is wrong in what a call reaches is asked of the filled ones.
-  const stands = olds.every((o) => {
-    let same = true
+  let stands = !whole || nearStands(run, had.thrown)
+  stands = stands
+    && olds.every((o) => {
+    let same = nearStands(run, o.asks)
     for _key, q in o.asks {
+      if !same || (q.whom?.near ?? false) { continue }
       const own = whole
         && q.whom != null
         && (q.whom.home == m.key || t.inside.has(q.whom.key))
@@ -584,7 +603,9 @@ export function fill(i: Instance, o: Instance, settled: boolean) {
   i.makes = o.makes
   i.values = o.values
   i.wrong = o.wrong
+  i.bent = o.bent
   i.proof = "unknown"
+  i.bends = null
   i.taken = true
   i.ring = o.ring
   if settled {
@@ -614,6 +635,7 @@ export function remadeOf(i: Instance): Instance {
   c.bound = i.bound
   c.asked = i.asked
   c.small = i.small
+  c.near = i.near
   c.alone = i.alone
   // The walk adds to these.
   c.uses = i.uses.map((u) => ({ first: u.first, wide: u.wide }))
@@ -714,6 +736,13 @@ function toldOf(run: Run, q: Ask, p: Place): string | null {
 
 // The answer to `q` in this build, as text.
 function answerNow(run: Run, q: Ask): string {
+  const was = askAmong(run, q.whom?.near ?? false)
+  const says = answerAmong(run, q)
+  askAmong(run, was)
+  return says
+}
+
+function answerAmong(run: Run, q: Ask): string {
   const old = q.whom
   if old != null {
     const known = toldOf(run, q, old)
@@ -721,7 +750,9 @@ function answerNow(run: Run, q: Ask): string {
     const i = instanceNow(run, old)
     if i == null { return "none" }
     if q.about == "right" {
-      return if isRight(newWalk(run, asideOf(i.home)), i) { "right" } else { "wrong" }
+      const w = newWalk(run, asideOf(i.home))
+      return (if isRight(w, i) { "right" } else { "wrong" })
+        + (if i.at == SETTLED && isBent(w, i) { " bent" } else { "" })
     }
     settle(run.solve, i, null, run.walk)
     if q.about == "uses" { return usesText(run.ts, i) }
@@ -792,6 +823,11 @@ function usesText(ts: Types, i: Instance): string {
   let s = ""
   for u in i.uses {
     s = s + " " + typeText(ts, u.first) + (if u.wide { "+" } else { "" })
+  }
+  for c in i.calls {
+    if c.hands.length > 0 {
+      s = s + " " + c.hands.map((p) => i32ToStr(p)).join(",") + ":" + c.key
+    }
   }
   return s
 }
