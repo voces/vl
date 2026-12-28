@@ -144,7 +144,7 @@ import { findsChain } from "./chains"
 import { findsDeep, findsZero, plainly } from "./costs"
 import { cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
-import { atWritten } from "./generics"
+import { atWritten, parameterOf, throughAt } from "./generics"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
@@ -381,7 +381,7 @@ import {
   partHasValue,
   readPart,
 } from "./build_records"
-import { callOf } from "./calls"
+import { atBound, callOf } from "./calls"
 import { callOwn, leftFor, operatorOf } from "./operators"
 import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
@@ -495,9 +495,13 @@ function valued(w: Walk, node: i32, want: i32): Value {
     StrLit => literalText(n.strText)
     CharLit => character(n)
     NullLit => nullValue()
-    Member => atTypeArgs(w, part(w, n, node), node)
+    Member => atTypeArgs(w, part(w, n, node, want), node)
     Index => atTypeArgs(w, element(w, n, node), node)
-    OptMember => asKnown(w, partOf(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node), node)
+    OptMember => asKnown(
+      w,
+      boundPart(w, expr(w, n.omObj, -1), n.omProp, n.omObj, node, want),
+      node,
+    )
     ObjLit => madeInside(w, want, node, (t) => recordLiteral(w, n, node, t))
     ArrayLit => madeInside(w, want, node, (t) => listLiteral(w, n, node, t, armType))
     Spread => unbuilt(w, node, "a spread")
@@ -1198,15 +1202,35 @@ function element(w: Walk, n: Index, node: i32): Value {
   )
 }
 
-function part(w: Walk, n: Member, node: i32): Value {
+function part(w: Walk, n: Member, node: i32, want: i32): Value {
   const l = layoutPart(w, n, node) ?? ofField(w, n.memObj, n.memProp)
   if l != null { return l }
   const b = underWay(w, n.memObj)
   return asKnown(
     w,
-    if b != null { readPart(w, b, n.memProp, n.memObj, node) } else { partOf(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node) },
+    if b != null { readPart(w, b, n.memProp, n.memObj, node) } else { boundPart(w, expr(w, n.memObj, -1), n.memProp, n.memObj, node, want) },
     node,
   )
+}
+
+// Part `name` of `x`, the value of `of`, with each function in it as the bound of a type parameter says it (T9.2). A place
+// of the part's own type, as in a new value of the type parameter, takes it as it is.
+function boundPart(
+  w: Walk,
+  x: Value,
+  name: string,
+  of: i32,
+  node: i32,
+  want: i32,
+): Value {
+  const v = partOf(w, x, name, of, node)
+  if isGone(v.ty)
+    || !holdsFunc(w.ts, v.ty)
+    || want >= 0 && same(w.ts, v.ty, want) {
+    return v
+  }
+  const by = throughAt(w, x.ty, name, parameterOf(w, of, x.ty), -1)
+  return if by == null { v } else { atBound(w, v, by, node) }
 }
 
 // Part `name` of `x`, the value of `of`.
