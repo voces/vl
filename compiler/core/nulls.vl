@@ -88,7 +88,13 @@ import { boolLit, heldAt, unproved } from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
-import { ANYTHING, isThrough, mayReach, throughName } from "./through_writes"
+import {
+  ANYTHING,
+  isDoubtedBy,
+  isThrough,
+  mayReach,
+  throughName,
+} from "./through_writes"
 import {
   Binding,
   End,
@@ -534,12 +540,17 @@ const KNOWN_NOWHERE = "(!)"
 
 // Notes in `Walk.ended` that `name` ended at count `tick`.
 function endsAt(w: Walk, name: string, tick: i32) {
-  w.ended[name] = tick
-  if name == ANYTHING { w.ended[KNOWN_NOWHERE] = tick }
+  lastAt(w, name, tick)
+  if name == ANYTHING { lastAt(w, KNOWN_NOWHERE, tick) }
   if isThrough(name) {
-    w.ended[ANYTHING] = tick
-    w.endedThrough[name] = tick
+    lastAt(w, ANYTHING, tick)
+    w.endedThrough[name] = w.ended[name] ?? tick
   }
+}
+
+// Has `name` end at `tick`, unless it ended later: `catchUp` goes by function and not by count.
+function lastAt(w: Walk, name: string, tick: i32) {
+  if (w.ended[name] ?? -1) < tick { w.ended[name] = tick }
 }
 
 // Whether every end of the name `s` since fact `f` is a write that leaves what `f` says true, whichever record, list
@@ -696,9 +707,7 @@ function allAmong(ts: Types, t: i32, of: i32): boolean {
 // Whether the program puts, at a place that a test of a `ty` looks at, what fails the test.
 function isDoubted(w: Walk, ty: i32): boolean {
   const given = w.run.given
-  return given == null
-    || given.doubted.length > 0
-    && looksOf(w.ts, ty).some((l) => given.doubted.has(lookKey(w.ts, l)))
+  return given == null || isDoubtedBy(w.ts, ty, given)
 }
 
 // Whether what a test shows of variable `b`, a `ty` by looking at the fields `looked`, can rest on what the whole
@@ -1369,6 +1378,7 @@ export function lapsedAt(w: Walk, b: Binding, path: string, ty: i32): boolean {
   // A call since may write the part.
   if w.run.given != null && callEnds(w, f.at, f.steps) { return false }
   if w.i.leans.length > 0 { w.i.relied.add(ANY) }
+  restsOver(w, overCalls(w, f.at, f.over), f.steps, false, f.ty, w.b.node)
   // What is written before the last place that found it whole ended nothing of it.
   const whole = w.known.whole[at]
   // A fact that shows no more than the type, or that the part is null, helps no read.
@@ -2461,12 +2471,14 @@ export function ruledOut(w: Walk, facts: Fact[], walk: () => void) {
 
 // Whether the types of the call at hand, with no test, say that no value gets here.
 export function typedOut(w: Walk): boolean {
-  return w.known.facts.some(
+  const out = w.known.facts.find(
     (f) => f.ty == NEVER
       && !f.byKnown
       && w.known.facts[newestOf(w.known, f.slot, f.path, w.known.facts.length)] === f
       && leftOf(w, f) != null,
   )
+  if out != null && out.ends && !out.own { use(w, out) }
+  return out != null
 }
 
 // Has `facts` hold from here.

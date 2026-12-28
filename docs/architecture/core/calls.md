@@ -32,7 +32,7 @@ type's key (`through_writes.vl:throughName`), and that name is among what its fu
 given what such calls write (`Run.given`), which is nothing at first. A name that is given as writing a step of a
 fact ends the fact (`nulls.vl:callEnds`), and a mistake that is left there is the program's. Any other leaves the fact. A
 read that uses the fact then notes on the instance each such name that the fact stood over, with its steps
-(`nulls.vl:restsOver`, `Instance.relies`), and a fact that nothing reads asks nothing of the program. Where paths part, each
+(`nulls.vl:restsOver`, `Instance.relies`), and a fact that nothing reads mostly asks nothing of the program. Where paths part, each
 takes along the names that its own way led over (`Fact.over`, `asOfNow`): a call in one branch is none on the other.
 
 Once the program is walked, right or refused, it is asked what its functions write: for each type, the names in
@@ -43,7 +43,8 @@ writes a noted step (`isBroken`), also in a function that nothing calls, `mend.v
 given what the walk found, and asks the program anew. The callers' walks stand as long as the function says the same to them
 (`reuse.vl:saysAlike`, what a build after another compares). Where it says something else, or is the start of a module, a
 variable or a function that stands at a type, the whole program is walked again with what the walk found
-(`program.vl:restedOn`). A walk that relied on nothing that the program breaks gives the answer. The third walk is told what the second
+(`program.vl:restedOn`). The functions that nothing calls are walked after that, by what the mended ones store and call, and
+an instance that no code calls any more is forgotten (`mend.vl:dropped`). A walk that relied on nothing that the program breaks gives the answer. The third walk is told what the second
 found, without the functions that only the first one made; each later one is told both. So a read has one type whatever else
 the program holds, and no mistake elsewhere changes it. After `MOST_WALKS` that each broke something, a last walk is given
 nothing (`Run.given` is null): every such call ends every fact in it.
@@ -93,13 +94,17 @@ nothing assigns again, where the test looked at no field or element. A mistake a
   walk took to hold, and `restedOn` alone says of the finished walk whether it does (`Run.broke`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
+- Walks again what a finished walk rested on wrongly: `mend.vl:mend`, the one writer of a settled instance besides
+  `reuse.vl:take`.
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
 
 ## Prevents by construction
 
 - A read at a type that a function stored elsewhere has made wrong: every call through a type is counted where its code
-  is written, a read has a fact from `factOf` alone, which notes what it stands over, and a program is built only from a walk of which
+  is written, a read has a fact from `factOf`, which notes what it stands over (`use`), and what asks `callEnds` or `stands`
+  for itself notes it beside the question (`stillKnown`, `restsOnWrites`, `begunAs`, `turned`, `lapsedAt`, `typedOut`, and `overAs`
+  where paths meet), and a program is built only from a walk of which
   every note holds.
 - Within `MOST_WALKS` walks, a read whose type depends on a mistake or a function elsewhere that writes nothing of it: a right program and a refused one
   give the answer of a walk by the same rule.

@@ -1,10 +1,12 @@
 // Once a program is walked, what its walks rested on is asked of the whole of it (`through_writes.vl`). The few that
 // rested on what is not so are walked again, each in its place: where one then says the same to those that call it, no
-// other has to be.
+// other has to be. What is derived from the walks, as the functions that nothing calls, comes after.
 
 import { some } from "std:array"
 import { LetDecl } from "../ast"
-import { Instance, SETTLED } from "./record"
+import { letGo } from "./growth"
+import { reached } from "./place"
+import { Instance, SETTLED, forgetThese } from "./record"
 import { fill, remadeOf, saysAlike } from "./reuse"
 import { pack } from "./saved_code"
 import { walkInstance } from "./stmts"
@@ -12,45 +14,101 @@ import {
   Foreknown,
   bothWrites,
   isBroken,
-  nothingGiven,
   throughWrites,
 } from "./through_writes"
 import { nodeAt } from "./tree"
-import { reached } from "./place"
 import { Run } from "./values"
 import { brokenTrusts } from "./writes"
 
-// Walks again what of a program that begins at `from`, with the functions `alone` that no code calls, rested on what the
-// program breaks. `first` runs ahead of that, and `rest` walks what a walk asked for. Where that isn't enough `run` is
-// given nothing, as before, and `program.vl:restedOn` finds what is broken still.
-export function mend(
+// What `mend` asks of the program's walk: `first` runs before it changes anything, `rest` walks what a walk asked for,
+// and `alone` walks the functions that no code calls.
+export type Mending = {
+  first: () => void,
+  rest: () => void,
+  alone: () => Instance[],
+}
+
+// Walks again what of a program that begins at `from` rested on what the program breaks, and gives the walks of the
+// functions that no code calls. Where that isn't enough `run` is given what it was, and `program.vl:restedOn` finds what
+// is broken still.
+export function mend(run: Run, from: Instance[], by: Mending): Instance[] {
+  const was = run.given
+  if was == null || !mendCalled(run, from, by, was) { return by.alone() }
+  const known = run.given ?? was
+  const count = run.all.list.length
+  const commons = run.commons.length
+  const alone = by.alone()
+  const asked = askedOf(run, from, alone, known)
+  if asked.broken.length == 0 || run.commons.length != commons { return alone }
+  // Nothing rests on these, so they are all walked anew.
+  by.first()
+  letGo(run, count)
+  run.given = asked.given
+  return by.alone()
+}
+
+// What `given` and the program say, and the instances that rested on what that says is not so.
+type Asked = { given: Foreknown, broken: Instance[], seen: Instance[] }
+
+function askedOf(
   run: Run,
   from: Instance[],
   alone: Instance[],
-  first: () => void,
-  rest: () => void,
-) {
-  const was = run.given
-  if was == null { return }
-  let given: Foreknown = was
-  for k in 0 until MOST_ROUNDS {
-    const seen = reached(run, from)
-    const all = if alone.length == 0 { seen } else { reached(run, seen.concat(alone)) }
-    const doubted: Set<string> = Set()
-    brokenTrusts(run, seen, all, doubted)
-    const through = throughWrites(run.ts, seen)
-    for l in given.doubted { doubted.add(l) }
-    given = { through: bothWrites(given.through, through), doubted }
-    const broken = all.filter((i) => isBroken(run.ts, i, given))
-    if broken.length == 0 { return }
-    if k == 0 { first() }
-    run.given = given
-    if broken.some((i) => !renewed(run, i, rest)) { break }
+  given: Foreknown,
+): Asked {
+  const seen = reached(run, from)
+  const all = if alone.length == 0 { seen } else { reached(run, seen.concat(alone)) }
+  const doubted: Set<string> = Set()
+  brokenTrusts(run, seen, all, doubted)
+  for l in given.doubted { doubted.add(l) }
+  const now: Foreknown = {
+    through: bothWrites(given.through, throughWrites(run.ts, seen)),
+    doubted,
   }
-  run.given = was
+  return {
+    given: now,
+    broken: all.filter((i) => isBroken(run.ts, i, now)),
+    seen,
+  }
 }
 
 const MOST_ROUNDS = 4
+
+// Mends the walks that `from` comes to. False where that isn't enough.
+function mendCalled(
+  run: Run,
+  from: Instance[],
+  by: Mending,
+  was: Foreknown,
+): boolean {
+  let given = was
+  const before: Set<string> = Set()
+  for k in 0 until MOST_ROUNDS {
+    const asked = askedOf(run, from, [], given)
+    if asked.broken.length == 0 {
+      if k > 0 { dropped(run, before, asked.seen) }
+      return true
+    }
+    if k == 0 { by.first() }
+    for i in asked.seen { before.add(i.key) }
+    given = asked.given
+    run.given = given
+    if asked.broken.some((i) => !renewed(run, i, by.rest)) { break }
+  }
+  run.given = was
+  return false
+}
+
+// Forgets what `before` has and no code calls any more.
+function dropped(run: Run, before: Set<string>, seen: Instance[]) {
+  for i in seen { before.delete(i.key) }
+  if before.length == 0 { return }
+  forgetThese(run.all, before)
+  for key in run.standing.keys() {
+    const i = run.standing[key]
+    if i != null && before.has(i.key) { run.standing.delete(key) }
+  }
+}
 
 // Walks settled `i` again in its place. False where it then says something else to those that call it, or where
 // other walks rest on its order: then it stays as it was.
