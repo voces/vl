@@ -52,6 +52,7 @@ import { functionOf } from "./tops"
 import { Value, Walk, isNum, meets, plain } from "./values"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { literalOf } from "./unions"
+import { isByCalls } from "./types"
 
 // Whether `t` has a type parameter of any function in it.
 export function hasParam(ts: Types, t: i32): boolean {
@@ -69,10 +70,12 @@ export function metBySaid(
 ): Met[][] {
   return h.types.map((hole) => {
     const found: Met[] = []
-    // What the other parameters say comes before one that takes a value and a list of it alike.
+    // What the other parameters say comes before one that takes a value and a list of it alike, and before what a function
+    // takes whose type comes from calls.
     for last in [false, true] {
       for p, i in s.params {
-        if p >= 0 && takesBoth(w.ts, p, hole) == last {
+        if p >= 0
+          && (takesBoth(w.ts, p, hole) || holdsCalled(w.ts, vs[i].ty, [])) == last {
           addMet(
             w,
             p,
@@ -92,6 +95,15 @@ export function metBySaid(
     }
     return found
   })
+}
+
+// Whether a value of type `t` is or holds a function of a type that comes from calls.
+function holdsCalled(ts: Types, t: i32, seen: i32[]): boolean {
+  const at = structure(ts, t)
+  if seen.includes(at) { return false }
+  seen.push(at)
+  const n = typeAt(ts, at)
+  return isByCalls(n) || n.kids.some((k) => holdsCalled(ts, k, seen))
 }
 
 // Whether a parameter of type `p` takes a value of type parameter `hole` and something that holds one.
@@ -246,6 +258,8 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     for k, i in n.kids {
       // A slot that takes a value of any type says nothing of it.
       if holdsAnyValue(w.ts, own.kids[i]) { continue }
+      // Another argument says it, or the function would have it converted.
+      if isByCalls(own) && i < n.kids.length - 1 && met.length > 0 { continue }
       addIn(
         w,
         k,

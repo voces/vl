@@ -10,8 +10,8 @@ import { step } from "./unions"
 import { aloneType } from "./consts"
 import { plainly } from "./costs"
 import { deliver } from "./deliver"
-import { every, findIndex, mapIndexed, some } from "std:array"
-import { ArrayLit, FuncDecl, LetDecl, ObjLit, Param } from "../ast"
+import { every, findIndex, includes, mapIndexed, some } from "std:array"
+import { FuncDecl } from "../ast"
 import { Opnd, ovOf } from "../ir"
 import {
   BOX_VIEW,
@@ -71,7 +71,7 @@ import {
   pairKey,
   typeAt,
 } from "./table"
-import { funcOf, heldAt, recordOf, slotType } from "./types"
+import { funcOf, heldAt, isByCalls, recordOf, slotType } from "./types"
 import { split } from "./joins"
 import { givenBack } from "./bodies"
 import { functionOf } from "./tops"
@@ -649,7 +649,10 @@ export function callThrough(
   }
   const own = structure(w.ts, ownOf(w.ts, f.ty))
   const params = n.kids.slice(0, last)
-  if isCalledElse(w, f, func, params, nodes, vs) {
+  if isByCalls(n)
+    && vs
+      .mapIndexed((v, i) => same(w.ts, slotType(w.ts, aloneAt(v)), params[i]))
+      .includes(false) {
     return unbuilt(w, node, CALLED_ELSE)
   }
   // A parameter that takes a value of any type takes one at the type that it has here.
@@ -729,40 +732,11 @@ export function aloneAt(v: Value): i32 {
   return if v.tree == null { v.ty } else { aloneType(v.tree) }
 }
 
-// Whether `t` is the type that `self_made.vl:oneCalled` gave a place in place of its functions.
+// Whether a value of type `t` is a function of a type that comes from calls.
 export function isCalled(w: Walk, t: i32): boolean {
-  return w.run.calledTypes.has(shapeOf(w.ts, slotType(w.ts, ownOf(w.ts, t))))
-}
-
-// Whether the variable that `node` declares has a type written there.
-function hasWritten(node: i32): boolean {
-  const n = nodeAt(node)
-  return n is LetDecl && n.letType >= 0 || n is Param && n.parType >= 0
-}
-
-// Whether a call of `f` through function type `func`, whose parameters are `params`, gives one another type than it takes,
-// where the type comes from other calls. Elsewhere it is noted: no place may have the type from calls then.
-function isCalledElse(
-  w: Walk,
-  f: Value,
-  func: i32,
-  params: i32[],
-  nodes: i32[],
-  vs: Value[],
-): boolean {
-  const b = f.read
-  if b != null && b.node >= 0 && hasWritten(b.node) { return false }
-  const isByCalls = isCalled(w, func)
-  for v, i in vs {
-    const n = nodeAt(bare(nodes[i]))
-    // One written out for a parameter has its type.
-    const isMade = !isByCalls && (n is ArrayLit || n is ObjLit)
-    if !isMade && same(w.ts, slotType(w.ts, aloneAt(v)), params[i]) { continue }
-    if isByCalls { return true }
-    w.run.converts.add(shapeOf(w.ts, func))
-    return false
-  }
-  return false
+  return membersOf(w.ts, ownOf(w.ts, t)).some(
+    (m) => isByCalls(typeAt(w.ts, structure(w.ts, m))),
+  )
 }
 
 // The record in which a value of type `t` goes where any may.

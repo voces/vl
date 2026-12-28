@@ -4,9 +4,8 @@
 
 **Status:** partial. Variables, and parts of new lists, maps and records are covered.
 
-**Invariant.** A place whose functions are made from all that it had, three times one after the other, has the one type of
-its functions from there on: the one they are written with, or that of their calls. Where there is none, it is refused by
-name after six.
+**Invariant.** A place whose functions are made from all that it had, three times one after the other, has from there on the
+one type of its functions, written or else that of their calls, or is refused by name after six.
 
 ## Interface
 
@@ -14,6 +13,7 @@ name after six.
   open parts of new lists, maps and records in `opens.vl:rise`, through `Types.knownEnds`.
 - `self_made.vl:noteCalled`: notes what a function with a parameter of no written type is called with. `calls.vl:run`, which
   every call of a function value comes to, calls it.
+- `types.vl:isByCalls`: whether a function type comes from calls. `stands.vl:callThrough`, `fits.vl:funcs` and `bind.vl` ask.
 - `known_funcs.vl:isPast`: whether the same code makes another function in place of this one by now.
 - `values.vl:noteFrom`: says what a function or a shared variable was made from. `closures.vl:newFunction` and
   `common_records.vl:commonName` call it, the only two that make such names.
@@ -47,11 +47,13 @@ each round too, and ends.
    function type with these parameters and the result that every one of its functions gives there. A `let` of generic functions takes a value of such a type (`isCalled`), as it takes the
    functions themselves. Without calls, or with calls at several types, the place is refused after six (`MOST`).
 5. **Such a type converts nothing.** An `i32` would go into a parameter of type `f64` and calculate as one, where the
-   functions themselves take it as it is. So every call through a function type compares its arguments with the parameters
-   (`stands.vl:isCalledElse`, in `callThrough`). Where the type is one from calls (`Run.calledTypes`), another argument is
-   refused by name. Where it is not, and no type written at the variable says that the argument may be converted, the type
-   is noted in `Run.converts`, and no place gets it from calls. So the order of the calls decides where the message stands,
-   not whether there is one.
+   functions themselves take it as it is. So the type says that it comes from calls (`types.vl:calledFunc`), and is another
+   than the same one written by the program. It keeps that wherever it goes without a written type: into a variable, a type
+   parameter, a list. A call through it with an argument of another type than the parameter is refused by name
+   (`stands.vl:callThrough`), and it fits no function type with other parameters (`fits.vl:funcs`). Where a type parameter
+   stands for such a parameter, the other arguments say first what it is (`bind.vl:metBySaid`). A place whose type the
+   program writes takes the function as one of the written type, which converts as that says. So the order of the calls
+   decides where the message stands, not whether there is one.
 6. **Reuse.** A walk that is taken from the build before notes no calls. So a program where a place asks for the calls
    (`Run.byCalls`) is walked whole, and leaves nothing for the next build (`reuse.vl:tookWrongly`, `savedWalks`).
 
