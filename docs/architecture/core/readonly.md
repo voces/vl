@@ -55,11 +55,7 @@ reads it.
   write as it is. `listed_bounds.vl:staysAs` answers it for every form of a bound, also of a value with a list that
   nothing tells the type of yet: what is known of it is asked at once. A bound that names its own type parameter
   (`{ kids: T[] }`) is asked again of what stands there (`generics.vl:fitsBound`), and a write there that
-  the argument can't take is refused in the body.
-- **Functions at a bound** (`<T: (x: f64) => f64>`) do in the body what the bound says. A lambda in the call is written at
-  the bound's type (`bound_funcs.vl:placesIn`). One that is already made has to give the bound's result
-  (`listed_bounds.vl:functionsAt`), and one without parameter types has the bound's type in the type argument
-  (`bound_funcs.vl:asSpelled`), so the body calls it through that.
+  the argument can't take is refused in the body. Functions in the argument have [their own page](bounds.md).
 
 ## Gaps
 

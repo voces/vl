@@ -2,7 +2,6 @@
 // body calls each as the bound says, also one that has no types written.
 
 import {
-  FuncDecl,
   TS_ISECT,
   TS_METHOD,
   TS_NAME,
@@ -13,17 +12,17 @@ import {
   tsKindAt,
   tsTextAt,
 } from "../ast"
-import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import { indexOf, mapIndexed, some } from "std:array"
 import { fieldType, isReadonlyField } from "./annotations"
 import { deliver, memberFor } from "./deliver"
 import { funcAt, holdsFunc, kindOf, knownAs } from "./fits"
 import { asideFor } from "./grants"
-import { functionsAt } from "./listed_bounds"
-import { Answer, Signature } from "./record"
-import { membersOf, unionOf } from "./shapes"
+import { BoundCall, functionsAt } from "./listed_bounds"
+import { Answer } from "./record"
+import { hasPart, membersOf, unionOf } from "./shapes"
 import { NEVER, isContainer, node } from "./table"
-import { partAt, signatureOf } from "./tops"
-import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
+import { partAt } from "./tops"
+import { annTsOf, fnTpBoundOf } from "./tree"
 import { Field, funcOf, recordOf } from "./types"
 import { Walk } from "./values"
 
@@ -51,18 +50,12 @@ function spelledAt(own: Walk, decl: i32, at: i32): i32 {
       continue
     }
     const isMethod = tsKindAt(k) == TS_METHOD
-    const last = tsKidN(k) - 1
-    const parts: i32[] = []
-    for j in 0 until last + 1 {
-      const kid = tsKidAt(k, j)
-      parts.push(partAt(own, decl, if isMethod { kid } else { fieldType(kid) }))
-    }
-    if parts.includes(NEVER) { continue }
-    const params = parts.slice(0, last)
+    const ty = if isMethod { methodAt(own, decl, k, []) } else { partAt(own, decl, fieldType(tsKidAt(k, 0))) }
+    if hasPart(own.ts, ty, [NEVER]) { continue }
     fields.push(
       {
         name: tsTextAt(k),
-        ty: if isMethod { funcOf(own.ts, params, params.map((_p) => false), parts[last]) } else { parts[0] },
+        ty,
         readonly_: !isMethod && isReadonlyField(tsKidAt(k, 0)),
       },
     )
@@ -70,54 +63,62 @@ function spelledAt(own: Walk, decl: i32, at: i32): i32 {
   return recordOf(own.ts, fields)
 }
 
-// The parameters of `s`, the signature of `a`, with the type that its bound spells for each type parameter whose bound
-// names a function: a lambda in an argument is written at that type (T8.3).
-export function placesIn(w: Walk, a: Answer, s: Signature): i32[] {
-  const d = if a.node < 0 { null } else { nodeAt(a.node) }
-  const h = s.holes
-  if h == null || !(d is FuncDecl) { return s.params }
-  const own = asideFor(w, a)
-  for name, k in h.names { own.i.types[name] = h.types[k] }
-  const all = h.types.mapIndexed((hole, k) => {
-    const at = fnTpBoundOf(a.node, k)
-    const t = if at < 0 { NEVER } else { spelledAt(own, a.node, annTsOf(at)) }
-    return if t != NEVER && holdsFunc(w.ts, t) { t } else { hole }
-  })
-  if all.mapIndexed((t, k) => t == h.types[k]).every((x) => x) {
-    return s.params
-  }
-  for name, k in h.names { own.i.types[name] = all[k] }
-  return signatureOf(own, a.node, d)?.params ?? s.params
+// The type of a function that is method `at` of a bound, which takes the types `first` before the bound's own.
+export function methodAt(own: Walk, decl: i32, at: i32, first: i32[]): i32 {
+  const last = tsKidN(at) - 1
+  const params = first.slice(0, first.length)
+  for k in 0 until last { params.push(partAt(own, decl, tsKidAt(at, k))) }
+  return funcOf(
+    own.ts,
+    params,
+    params.map((_p) => false),
+    partAt(own, decl, tsKidAt(at, last)),
+  )
 }
 
-// `args`, the type arguments of a call of `a`, with each function in them at the type that the bound names for it where
-// only a call through that type does what the bound says.
+// `args`, the type arguments that the call at `node` of `a` binds or writes, with each function in them at the type that
+// its bound names where only a call through that type does what the bound says.
 export function asSpelled(
   w: Walk,
   a: Answer,
   names: string[],
   args: i32[],
+  node: i32,
 ): i32[] {
   if !args.some((t) => holdsFunc(w.ts, t)) { return args }
   const own = asideFor(w, a)
   for name, k in names { own.i.types[name] = args[k] }
-  return args.mapIndexed((t, k) => {
-    const at = fnTpBoundOf(a.node, k)
-    if at < 0 || !holdsFunc(w.ts, t) { return t }
-    const x = spelledAt(own, a.node, annTsOf(at))
-    return if x != NEVER && functionsAt(w, t, x, []) == "asked" { spelledIn(w, t, x) } else { t }
-  })
+  const out = args.slice(0, args.length)
+  // A bound can name another type parameter, whose type changes too.
+  for _ in names {
+    let changed = false
+    for name, k in names {
+      const at = fnTpBoundOf(a.node, k)
+      const t = out[k]
+      if at < 0 || !holdsFunc(w.ts, t) { continue }
+      const x = spelledAt(own, a.node, annTsOf(at))
+      const by: BoundCall = { own: t, node }
+      if x == NEVER || functionsAt(w, t, x, by, []) != "asked" { continue }
+      const to = spelledIn(w, t, x, by)
+      if to == t { continue }
+      out[k] = to
+      own.i.types[name] = to
+      changed = true
+    }
+    if !changed { break }
+  }
+  return out
 }
 
 // `t` with the functions in it at the types that `x` has for them.
-function spelledIn(w: Walk, t: i32, x: i32): i32 {
+function spelledIn(w: Walk, t: i32, x: i32, by: BoundCall): i32 {
   const ts = w.ts
   return unionOf(
     ts,
     membersOf(ts, knownAs(ts, t)).map((m) => {
       if !holdsFunc(ts, m)
         || deliver(ts, m, x, false).how == "refused"
-        || functionsAt(w, m, x, []) != "asked" {
+        || functionsAt(w, m, x, by, []) != "asked" {
         return m
       }
       const to = memberFor(ts, m, x)
@@ -127,7 +128,7 @@ function spelledIn(w: Walk, t: i32, x: i32): i32 {
       if n.form != y.form || n.form != "record" && !isContainer(n) { return m }
       const kids = n.kids.mapIndexed((kid, i) => {
         const j = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
-        return if j < 0 { kid } else { spelledIn(w, kid, y.kids[j]) }
+        return if j < 0 { kid } else { spelledIn(w, kid, y.kids[j], by) }
       })
       return node(ts, n.form, n.name, n.names, n.marks, kids)
     }),

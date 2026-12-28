@@ -2,7 +2,7 @@
 // walked once for each.
 
 import { FuncDecl, TS_UNION, tsKidAt, tsKidN, tsKindAt } from "../ast"
-import { every, includes, indexOf, mapIndexed, some } from "std:array"
+import { concat, every, includes, indexOf, mapIndexed, some } from "std:array"
 import { join } from "std:str"
 import { unwrapped } from "./annotations"
 import { deliver, memberFor } from "./deliver"
@@ -37,7 +37,7 @@ import {
 } from "./table"
 import { resultAt } from "./stands"
 import { functionOf, partAt } from "./tops"
-import { annTsOf, fnTpBoundOf, nodeAt } from "./tree"
+import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { funcOf } from "./types"
 import { literalOf } from "./unions"
 import { Value, Walk } from "./values"
@@ -86,33 +86,38 @@ export function staysAs(
   x: i32,
   whole: boolean = false,
 ): boolean {
-  return staysIn(w, t, x, whole, [])
+  return holdsAs(w, t, x, whole) && !givesOther(w, t, x)
 }
 
-// `under` are the pairs that the answer is asked inside of.
-function staysIn(
-  w: Walk,
-  t: i32,
-  x: i32,
-  whole: boolean,
-  under: i64[],
-): boolean {
+// The same of all but what the functions in a `t` do.
+function holdsAs(w: Walk, t: i32, x: i32, whole: boolean): boolean {
   return membersOf(w.ts, knownAs(w.ts, t)).every((m) => {
     const how = deliver(w.ts, m, x, false).how
     const goes = how != "refused"
       && (whole && how != "convert" || isOpen(w.opens, m))
     return (how == "asIs" || goes) && !readsOther(w.ts, m, x, true, false, [])
   })
-    && functionsAt(w, t, x, under) != "no"
 }
 
 // How the functions in a value stand to the types that a bound names for them. "same": a call of each does what the bound
-// says. "asked": it does so only through the bound's type, as what the function takes isn't written on it. "no": one gives
-// another type.
+// says. "asked": it does so only through the bound's type. "no": one that is made already gives another type.
 export type BoundFit = "same" | "asked" | "no"
 
-// How the functions in a `t` stand to those of `x`, which `t` goes to.
-export function functionsAt(w: Walk, t: i32, x: i32, under: i64[]): BoundFit {
+// The call that binds a type parameter to `own`: a function written in it is made for its place. -1 for each where that is
+// not known.
+export type BoundCall = { own: i32, node: i32 }
+
+const ANY_CALL: BoundCall = { own: -1, node: -1 }
+
+// How the functions in a `t` stand to those of `x`, which `t` goes to. `under` are the pairs that the answer is asked
+// inside of.
+export function functionsAt(
+  w: Walk,
+  t: i32,
+  x: i32,
+  by: BoundCall,
+  under: i64[],
+): BoundFit {
   const ts = w.ts
   const pair = pairKey(t, x)
   if t == UNKNOWN
@@ -122,21 +127,35 @@ export function functionsAt(w: Walk, t: i32, x: i32, under: i64[]): BoundFit {
     return "same"
   }
   const within = under.concat([pair])
-  let out: BoundFit = "same"
-  for m in membersOf(ts, knownAs(ts, t)) {
-    if !holdsFunc(ts, m) || deliver(ts, m, x, false).how == "refused" {
-      continue
-    }
-    const to = memberFor(ts, m, x)
-    const how = if funcAt(ts, to) != null { functionAt(w, m, to, within) } else { insideAt(w, m, to, within) }
-    if how == "no" { return "no" }
-    if how == "asked" { out = "asked" }
-  }
-  return out
+  return worst(
+    membersOf(ts, knownAs(ts, t))
+      .filter(
+        (m) => holdsFunc(ts, m) && deliver(ts, m, x, false).how != "refused",
+      )
+      .map((m): BoundFit => {
+        const to = memberFor(ts, m, x)
+        return if funcAt(ts, to) != null { functionAt(w, m, to, by, within) } else { insideAt(w, m, to, by, within) }
+      }),
+  )
+}
+
+// Whether a function in a `t` that is made already gives another type than `x` says.
+export function givesOther(w: Walk, t: i32, x: i32): boolean {
+  return functionsAt(w, t, x, ANY_CALL, []) == "no"
+}
+
+function worst(all: BoundFit[]): BoundFit {
+  return if all.includes("no") { "no" } else if all.includes("asked") { "asked" } else { "same" }
 }
 
 // The same for one function `m` and function type `to`.
-function functionAt(w: Walk, m: i32, to: i32, under: i64[]): BoundFit {
+function functionAt(
+  w: Walk,
+  m: i32,
+  to: i32,
+  by: BoundCall,
+  under: i64[],
+): BoundFit {
   const ts = w.ts
   const f = funcAt(ts, to)
   if f == null { return "same" }
@@ -144,36 +163,49 @@ function functionAt(w: Walk, m: i32, to: i32, under: i64[]): BoundFit {
   const n = funcAt(ts, m)
   const a = if n == null { functionOf(w, m) } else { null }
   const params = a?.sig?.params ?? []
-  const isAsked = params
-    .mapIndexed((p, k) => k < last && (p < 0 || holdsHole(ts, p)))
-    .some((x) => x)
+  // An argument of the type parameter's own type has that already.
+  const takes: BoundFit = if params
+    .mapIndexed(
+      (p, k) => k < last && (p < 0 || holdsHole(ts, p)) && !hasPart(ts, f.kids[k], [by.own]),
+    )
+    .some((x) => x) { "asked" } else { "same" }
   // What it gives where its place says nothing of that, as the body may keep it so.
   const gives = if n != null { n.kids[n.kids.length - 1] } else { resultAt(w, ownOf(ts, m), funcOf(ts, f.kids.slice(0, last), f.marks, VOID)) }
   if gives < 0 || gives == VOID || gives == NEVER || f.kids[last] == VOID {
-    return if isAsked { "asked" } else { "same" }
+    return takes
   }
   if isOpen(w.opens, gives) || hasPart(ts, gives, [NOTHING, UNKNOWN]) {
     return "asked"
   }
-  if !staysIn(w, gives, f.kids[last], true, under) { return "no" }
-  return if isAsked { "asked" } else { functionsAt(w, gives, f.kids[last], under) }
+  const back = if holdsAs(w, gives, f.kids[last], true) { functionsAt(w, gives, f.kids[last], by, under) } else { "no" }
+  return if back != "no" { worst([takes, back]) } else if a != null && isInside(by.node, a.node) { "asked" } else { "no" }
+}
+
+// Whether `node` is `at` or inside it.
+function isInside(at: i32, node: i32): boolean {
+  return at >= 0
+    && (at == node || nodeChildren(at).some((k) => isInside(k, node)))
 }
 
 // The same for the functions in a container or a record `m`, whose type at its place is `to`.
-function insideAt(w: Walk, m: i32, to: i32, under: i64[]): BoundFit {
+function insideAt(
+  w: Walk,
+  m: i32,
+  to: i32,
+  by: BoundCall,
+  under: i64[],
+): BoundFit {
   const a = kindOf(w.ts, m)
-  let out: BoundFit = "same"
+  const all: BoundFit[] = []
   for r in membersOf(w.ts, to) {
     const b = kindOf(w.ts, r)
     if a.form != b.form || a.form != "record" && !isContainer(a) { continue }
     for kid, i in b.kids {
       const at = if a.form == "record" { a.names.indexOf(b.names[i]) } else { i }
-      const how = if at < 0 { "same" } else { functionsAt(w, a.kids[at], kid, under) }
-      if how == "no" { return "no" }
-      if how == "asked" { out = "asked" }
+      if at >= 0 { all.push(functionsAt(w, a.kids[at], kid, by, under)) }
     }
   }
-  return out
+  return worst(all)
 }
 
 // What keeps `t` from being one of the types `list`, all that a bound accepts, or null.

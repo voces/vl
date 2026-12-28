@@ -54,11 +54,11 @@ import {
 import { commonNumber, fieldOf, join } from "./joins"
 import { askBody } from "./bodies"
 import { fieldType, isReadonlyField } from "./annotations"
-import { asSpelled } from "./bound_funcs"
+import { asSpelled, methodAt } from "./bound_funcs"
 import { asideFor } from "./grants"
 import {
   canBe,
-  functionsAt,
+  givesOther,
   listedIn,
   listsOf,
   severalLack,
@@ -105,7 +105,6 @@ import {
 } from "./table"
 import {
   Field,
-  funcOf,
   knownFunc,
   openedType,
   recordOf,
@@ -256,8 +255,8 @@ export function writtenArgs(
     return null
   }
   const out = nodes.map((n) => writtenAt(w, n))
-  return if out.includes(NEVER)
-    || !isBounded(w, a, h, out, parametersOf(w, s, h, [], node), node) { null } else { out }
+  if out.includes(NEVER) { return null }
+  return atBounds(w, a, h, out, parametersOf(w, s, h, [], node), node)
 }
 
 // `a` as the function that the type arguments written at `node` make of it (T9.1), or null after a fault. Its type
@@ -446,9 +445,8 @@ export function boundBy(
   }
   const names = parametersOf(w, s, h, nodes, node)
   if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
-  if hasBound { out = asSpelled(w, a, h.names, out) }
   for t in out { twinsMeet(w, t, node) }
-  return if isBounded(w, a, h, out, names, node) { out } else { null }
+  return atBounds(w, a, h, out, names, node)
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -1093,6 +1091,19 @@ function heldPart(b: Bound, at: i32): i32 {
   return t
 }
 
+// The type arguments `args` of a call, bound or written, as their bounds have them, or null after a fault.
+function atBounds(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  names: string[],
+  node: i32,
+): i32[] | null {
+  const out = asSpelled(w, a, h.names, args, node)
+  return if isBounded(w, a, h, out, names, node) { out } else { null }
+}
+
 // Whether each of `args` is what the bound of its type parameter asks for (T9.2).
 function isBounded(
   w: Walk,
@@ -1195,7 +1206,7 @@ function missingIn(
   }
   if ty == NEVER || staysAs(w, t, ty, true) { return null }
   return {
-    part: if functionsAt(w, t, ty, []) == "no" { "gives" } else { "itself" },
+    part: if givesOther(w, t, ty) { "gives" } else { "itself" },
     name: "",
     ty,
   }
@@ -1306,7 +1317,7 @@ function fieldIn(
   if has < 0
     || left && ask == "new" && !isSelf && !isOpen(w.opens, ty)
     || !staysAs(w, has, ty) && !(isSelf && fitsBound(w, b, has, held)) {
-    const part: "gives" | "field" = if has >= 0 && functionsAt(w, has, ty, []) == "no" { "gives" } else { "field" }
+    const part: "gives" | "field" = if has >= 0 && givesOther(w, has, ty) { "gives" } else { "field" }
     return { part, name, ty }
   }
   // Of a record that is to hold one like itself, what the function's body stores there is asked in the body.
@@ -1677,10 +1688,8 @@ function methodBy(
 ): Lack | null {
   const to = partAt(own, decl, tsKidAt(at, tsKidN(at) - 1))
   let takes = true
-  const params = if isSelf { [t] } else { [] }
   for k in 0 until tsKidN(at) - 1 {
     const given = partAt(own, decl, tsKidAt(at, k))
-    params.push(given)
     const p = if s != null && k + 1 < s.params.length { s.params[k + 1] } else { -1 }
     if s != null
       && p >= 0
@@ -1691,10 +1700,9 @@ function methodBy(
     }
   }
   // One with no result written gives what it does when it is called as the bound says.
-  const asked = funcOf(w.ts, params, params.map((_p) => false), to)
+  const asked = methodAt(own, decl, at, if isSelf { [t] } else { [] })
   const gives = s != null
-    && (if s.result >= 0 && !hasHole(w.ts, s, s.result) { same(w.ts, s.result, to) } else { deliver(w.ts, f, asked, false).how != "refused"
-    && functionsAt(w, f, asked, []) != "no" })
+    && (if s.result >= 0 && !hasHole(w.ts, s, s.result) { same(w.ts, s.result, to) } else { deliver(w.ts, f, asked, false).how != "refused" && !givesOther(w, f, asked) })
   const right = takes
     && gives
     && s != null
