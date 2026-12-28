@@ -61,6 +61,7 @@ import {
   callHasTyArgs,
   callTyArgsOf,
   fnTpBoundOf,
+  namesOf,
   nodeAt,
   nodeChildren,
 } from "./tree"
@@ -278,6 +279,30 @@ function fieldSays(w: Walk, of: i32, name: string): i32 {
   return if k < 0 { unsaid(w) } else { n.kids[k] }
 }
 
+// A step from the value of `from` to a part of it: its field `field`, or with "" for that an element. `beside` is what is
+// asked with.
+type Step = { from: i32, field: string, beside: i32[] }
+
+// The step that expression `node` takes, unless it is the function of a call, or null.
+function stepOf(node: i32): Step | null {
+  const n = nodeAt(bare(node))
+  if n is Member { return { from: n.memObj, field: n.memProp, beside: [] } }
+  if n is OptMember && n.omDot {
+    return { from: n.omObj, field: n.omProp, beside: [] }
+  }
+  return if n is Index { { from: n.idxArr, field: "", beside: [n.idxIndex] } } else { null }
+}
+
+// What the text says of the part that `step` takes of a value of which it says `of`, or -1 where it isn't known to be one that
+// the language itself takes: a program may declare a function for the others.
+function stepSays(w: Walk, step: Step, of: i32): i32 {
+  if isHolder(w, of) {
+    return if step.field == "" { elementSays(w, of, false) } else if step.field == "length" { ownMark(w) } else { -1 }
+  }
+  const n = kindOf(w.ts, of)
+  return if step.field != "" && n.form == "record" && n.names.includes(step.field) { fieldSays(w, of, step.field) } else { -1 }
+}
+
 // What the text says of an element of a list, or an entry of a map, of which it says `of`. `key` asks for the key.
 export function elementSays(w: Walk, of: i32, key: boolean): i32 {
   if same(w.ts, of, ownMark(w)) { return of }
@@ -299,7 +324,8 @@ export function everySays(
   if says < 0 { return says }
   const had = w.i.varies[factAt(w, node)]
   const all = if had == null { says } else { eitherSays(w, says, had) }
-  return if isTyped && !isAssigned(w, w.i.decl, name) || isOnlyRead(w, w.i.decl, name, all) { all } else { loosened(w, all) }
+  return if isTyped && !isAssigned(w, w.i.decl, name)
+    || isOnlyRead(w, w.i.decl, { name, says: all, near: true }) { all } else { loosened(w, all) }
 }
 
 // What the text says of what a loop over the value of `iter` gives variable `name`, which it declares at `node`, or -1
@@ -338,28 +364,32 @@ function saysIn(w: Walk, node: i32, around: Around): i32 {
     return ownMark(w)
   }
   if n is Unary {
-    return if n.unOp == "p!" { besideNull(w, saysIn(w, n.unArg, around)) } else { ownMark(w) }
+    // What `x++` gives is what `x` held.
+    return if n.unOp == "p!" { besideNull(w, saysIn(w, n.unArg, around)) } else if n.unOp == "p+" || n.unOp == "p-" { unsaid(w) } else { ownMark(w) }
   }
   if n is Ident {
     const had = around.names[n.identName]
     return if had != null { had } else if around.only { unsaid(w) } else { nameSays(w, n.identName) }
   }
-  if n is Member { return fieldSays(w, saysIn(w, n.memObj, around), n.memProp) }
-  if n is OptMember && n.omDot {
-    const of = besideNull(w, saysIn(w, n.omObj, around))
-    const f = fieldSays(w, of, n.omProp)
-    return if same(w.ts, f, unsaid(w)) { f } else { unionOf(w.ts, [f, NULL]) }
-  }
-  if n is Index {
-    const of = saysIn(w, n.idxArr, around)
-    if !isHolder(w, of) {
+  const step = stepOf(node)
+  if step != null {
+    const from = saysIn(w, step.from, around)
+    const isMaybe = n is OptMember
+    const part = stepSays(
+      w,
+      step,
+      if isMaybe { besideNull(w, from) } else { from },
+    )
+    if part < 0 {
       // A function that the program declares for `[]` may give what it is asked with.
-      const own = if around.deep == 0 && same(w.ts, of, ownMark(w)) { of } else { unsaid(w) }
-      return if around.deep > 0 { own } else { w.says[factAt(w, bare(node))] ?? own }
+      const had = if around.deep > 0 { null } else { w.says[factAt(w, bare(node))] }
+      const isOwn = same(w.ts, from, ownMark(w))
+        && (step.field != "" || around.deep == 0)
+      return had ?? (if isOwn { from } else { unsaid(w) })
     }
-    const e = elementSays(w, of, false)
-    const isMap = kindOf(w.ts, of).form == "map"
-    return if isMap && !same(w.ts, e, unsaid(w)) { unionOf(w.ts, [e, NULL]) } else { e }
+    const orNull = isMaybe
+      || step.field == "" && kindOf(w.ts, from).form == "map"
+    return if orNull && !same(w.ts, part, unsaid(w)) { unionOf(w.ts, [part, NULL]) } else { part }
   }
   if n is BinExpr {
     if n.binOp != "??" {
@@ -557,7 +587,15 @@ function isHolder(w: Walk, of: i32): boolean {
 function isBuiltIn(w: Walk, of: i32, name: string): boolean {
   return isHolder(w, of)
     && bindingOf(w, name) == null
+    && !isNamed(w.i.decl, name)
     && meaningsOf(w, name).every((a) => a.means != "function")
+}
+
+// Whether something in `node` declares `name`.
+function isNamed(node: i32, name: string): boolean {
+  return node >= 0
+    && (namesOf(nodeAt(node)).includes(name)
+    || nodeChildren(node).some((c) => isNamed(c, name)))
 }
 
 // Has the elements of the list that node `of` gives stand for the argument `arg` of a call that runs it for each.
@@ -830,10 +868,34 @@ function lambdaSays(
     if !(q is Param) { return unsaid(w) }
     const isWritten = q.parType >= 0
     const says = if isWritten && !only { textSays(w, annTsOf(q.parType)) } else if k < takes.length { takes[k] } else { unsaid(w) }
-    const stays = isWritten && !only || isOnlyRead(w, d.fnBody, q.parName, says)
+    const stays = isWritten && !only
+      || isOnlyRead(
+      w,
+      d.fnBody,
+      { name: q.parName, says, near: !only },
+    )
     names[q.parName] = if isAssigned(w, node, q.parName) { unsaid(w) } else if stays { says } else { loosened(w, says) }
   }
-  return saysIn(w, d.fnBody, { names, only, deep })
+  return if returnsLast(d.fnBody) { saysIn(w, d.fnBody, { names, only, deep }) } else { unsaid(w) }
+}
+
+// Whether each `return` under `node`, the body of a function or the last of it, gives what `node` does: `saysIn` reads no other.
+function returnsLast(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  if n is RetStmt { return !hasReturn(n.retArg) }
+  if n is Block && n.blkStmts.length == 1 { return returnsLast(n.blkStmts[0]) }
+  if n is IfStmt && n.ifElse >= 0 {
+    return !hasReturn(n.ifCond)
+      && returnsLast(n.ifThen)
+      && returnsLast(n.ifElse)
+  }
+  return !hasReturn(node)
+}
+
+function hasReturn(node: i32): boolean {
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  return n is RetStmt || !(n is FuncDecl) && nodeChildren(node).some(hasReturn)
 }
 
 // What the text says of what call `node` of `a` gives. The rest is as in `argumentsSay`.
@@ -990,8 +1052,11 @@ function loosened(w: Walk, says: i32): i32 {
 // Whether expression `node` reads a place whose type is written, or a part of one.
 function isTyped(w: Walk, node: i32): boolean {
   const n = nodeAt(bare(node))
-  if n is Member { return isTyped(w, n.memObj) }
-  if n is Index { return isTyped(w, n.idxArr) }
+  const step = stepOf(node)
+  if step != null {
+    return isTyped(w, step.from)
+      && stepSays(w, step, besideNull(w, saidOf(w, step.from))) >= 0
+  }
   if n is AsExpr { return true }
   const b = if n is Ident { bindingOf(w, n.identName) } else { null }
   const d = if b == null || b.node < 0 { null } else { nodeAt(b.node) }
@@ -1010,30 +1075,27 @@ const READS = [
   "values",
 ]
 
-// What the text says of `node` where it reads variable `name`, of which it says `says`, or a part of it, else -1.
-function partSays(w: Walk, node: i32, name: string, says: i32): i32 {
+// A variable `name` of which the text says `says`, among the uses of it. `near`: they are in the module that is walked,
+// where a name means what it means to the walk.
+type Used = { name: string, says: i32, near: boolean }
+
+// What the text says of `node` where it reads variable `x`, or a part of it, else -1.
+function partSays(w: Walk, node: i32, x: Used): i32 {
   const n = nodeAt(bare(node))
-  if n is Ident { return if n.identName == name { says } else { -1 } }
-  const f = if n is Call { nodeAt(bare(n.callFn)) } else { null }
-  const at = if n is Member { n.memObj } else if n is OptMember { n.omObj } else if n is Index { n.idxArr } else if f is Member { f.memObj } else { -1 }
-  const s = if at < 0 { -1 } else { partSays(w, at, name, says) }
-  if s < 0 { return -1 }
-  const of = besideNull(w, s)
-  if n is Index {
-    return if isHolder(w, of) { elementSays(w, of, false) } else { -1 }
+  if n is Ident { return if n.identName == x.name { x.says } else { -1 } }
+  const step = stepOf(node)
+  if step != null {
+    const s = partSays(w, step.from, x)
+    return if s < 0 { -1 } else { stepSays(w, step, besideNull(w, s)) }
   }
-  if f is Member {
-    if !READS.includes(f.memProp) || !isBuiltIn(w, of, f.memProp) { return -1 }
-    if ["get", "pop"].includes(f.memProp) { return elementSays(w, of, false) }
-    // A new list has the same elements.
-    return if isFlat(w, of) { ownMark(w) } else { -1 }
-  }
-  const part = if n is Member { n.memProp } else if n is OptMember { n.omProp } else { "" }
-  const k = kindOf(w.ts, of)
-  if k.form == "record" && k.names.includes(part) {
-    return fieldSays(w, of, part)
-  }
-  return if part == "length" && isHolder(w, of) { ownMark(w) } else { -1 }
+  const call = if n is Call { stepOf(n.callFn) } else { null }
+  if call == null || !x.near || !READS.includes(call.field) { return -1 }
+  const s = partSays(w, call.from, x)
+  const of = if s < 0 { -1 } else { besideNull(w, s) }
+  if of < 0 || !isBuiltIn(w, of, call.field) { return -1 }
+  if ["get", "pop"].includes(call.field) { return elementSays(w, of, false) }
+  // A new list has the same elements.
+  return if isFlat(w, of) { ownMark(w) } else { -1 }
 }
 
 // Whether nothing that a list or a map of which the text says `of` holds is one of those itself.
@@ -1044,42 +1106,67 @@ function isFlat(w: Walk, of: i32): boolean {
 // What stands beside the parts that `partSays` follows to `node`: indexes and arguments.
 function besideParts(node: i32): i32[] {
   const n = nodeAt(bare(node))
-  if n is Member { return besideParts(n.memObj) }
-  if n is OptMember { return besideParts(n.omObj) }
-  if n is Index { return [n.idxIndex, ...besideParts(n.idxArr)] }
   if n is Call { return [...n.callArgs, ...besideParts(n.callFn)] }
-  return []
+  const step = stepOf(node)
+  return if step == null { [] } else { [...step.beside, ...besideParts(step.from)] }
 }
 
-// Whether every use under `node` of variable `name`, of which the text says `says`, leaves what it says of its parts.
-function isOnlyRead(w: Walk, node: i32, name: string, says: i32): boolean {
-  return !holdsOne(w, says) || onlyReads(w, node, name, says)
+// Whether every use of variable `x` under `node` leaves what the text says of its parts.
+function isOnlyRead(w: Walk, node: i32, x: Used): boolean {
+  return !holdsOne(w, x.says) || onlyReads(w, node, x)
 }
 
-function onlyReads(w: Walk, node: i32, name: string, says: i32): boolean {
+function onlyReads(w: Walk, node: i32, x: Used): boolean {
   if node < 0 { return true }
   const n = nodeAt(node)
-  const part = (x: i32) => partSays(w, x, name, says)
-  const all = (nodes: i32[]) => nodes.every((x) => onlyReads(w, x, name, says))
+  const part = (at: i32) => partSays(w, at, x)
+  const all = (nodes: i32[]) => nodes.every((at) => onlyReads(w, at, x))
   const s = part(node)
   if s >= 0 { return !holdsOne(w, s) && all(besideParts(node)) }
+  if n is Call {
+    // A function of that name gets the whole value, unless it is one that a field holds.
+    const step = stepOf(n.callFn)
+    const of = if step == null { -1 } else { part(step.from) }
+    if of >= 0 && holdsOne(w, of) {
+      const held = if isHolder(w, besideNull(w, of)) { -1 } else { part(n.callFn) }
+      return held >= 0 && !holdsOne(w, held) && all(besideParts(node))
+    }
+  }
   if n is BinExpr
-    && n.binOp != "="
+    && ["==", "!="].includes(n.binOp)
     && nodeAt(bare(n.binRight)) is NullLit
     && part(n.binLeft) >= 0 {
     return all(besideParts(n.binLeft))
   }
-  if n is BinExpr && n.binOp == "=" && part(n.binLeft) >= 0 {
-    // `alsoSays` knows what the variable itself gets.
-    return (nodeAt(bare(n.binLeft)) is Ident
-      || !mayBeOne(w, part(n.binLeft), []))
+  if n is BinExpr
+    && n.binOp == "="
+    && stepOf(n.binLeft) != null
+    && part(n.binLeft) >= 0 {
+    return !mayBeOne(w, part(n.binLeft), [])
       && all([...besideParts(n.binLeft), n.binRight])
+  }
+  if n is Block {
+    // `alsoSays` knows what the variable itself gets. The last statement may be the value of the block.
+    return all(
+      n.blkStmts.mapIndexed((at, k) => {
+        const a = nodeAt(at)
+        const isOwn = a is BinExpr
+          && a.binOp == "="
+          && isName(a.binLeft, x.name)
+        return if a is BinExpr && isOwn && k + 1 < n.blkStmts.length { a.binRight } else { at }
+      }),
+    )
   }
   if n is ForIn && part(n.fiIter) >= 0 {
     return isFlat(w, besideNull(w, part(n.fiIter)))
       && all([...besideParts(n.fiIter), n.fiBody])
   }
   return all(nodeChildren(node))
+}
+
+function isName(node: i32, name: string): boolean {
+  const n = nodeAt(bare(node))
+  return n is Ident && n.identName == name
 }
 
 // Whether lambda `node` may put a value into its argument `k`, of which the text says `says`, that is of something else
@@ -1090,7 +1177,7 @@ function isChanging(w: Walk, node: i32, k: i32, says: i32): boolean {
   if !(d is FuncDecl) { return true }
   const q = if k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
   if !(q is Param) { return false }
-  return if q.parType < 0 { !onlyReads(w, node, q.parName, says) } else { !same(w.ts, textSays(w, annTsOf(q.parType)), says) }
+  return if q.parType < 0 { !onlyReads(w, node, { name: q.parName, says, near: true }) } else { !same(w.ts, textSays(w, annTsOf(q.parType)), says) }
 }
 
 // Notes that variable `b`, declared without a type, gets a value of which the text says `says`. Where that is

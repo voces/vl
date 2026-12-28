@@ -49,10 +49,10 @@ its own, and a function value that does what another module than the one that na
   (`noteLambdas`), and a function without a written result what its body says where that is one expression of its
   parameters (`lambdaSays`). Of a call of a member of a bound, the bound says what it gives (`noteMember`).
 - What is said of what a list, a map, a set, a record or a function holds stands only where its type is written or every
-  use of it reads a part that is none of these (`says.vl:onlyReads`): anything else may put another value there, through
+  use of it reads, by the language itself (`says.vl:stepSays`), a part that is none of these (`says.vl:onlyReads`): anything else may put another value there, through
   any name for it. Of the parts of any other the text says nothing (`says.vl:loosened`). That holds of one that is given
   as a value of a callee's type parameter, which may write into it (`meetAt`), and of one that a call gives, which something
-  else may hold (`resultSays`), unless the callee's body is one expression that makes it (`givesSays`).
+  else may hold (`resultSays`), unless the callee's body is one expression of which the text says the same (`givesSays`).
 - What is written is believed: what is read from a variable, a parameter, a field or an element whose place is written `T`
   counts as a `T`, whatever was put there and through whatever name, and so does what a function written to give a `T` gives.
 - What a lambda gives is asked before the walk is in its body. `says.vl:aheadSays` then finds what a call there runs by
@@ -135,4 +135,5 @@ its own, and a function value that does what another module than the one that na
 ## How it is checked
 
 `tests/vl/core/linked/receivers.vl` runs lent methods through two modules, at types that hold each other's values, under
-other names, and beside values of the body's own, and functions that two modules name as values.
+other names, and beside values of the body's own, and functions that two modules name as values. `says.vl` beside it hands
+values on in each way that the text follows, and in ways that it must refuse.
