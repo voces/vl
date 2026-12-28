@@ -7,7 +7,6 @@ import {
   Ident,
   LetDecl,
   Member,
-  Param,
   ovDeclPlain,
 } from "../ast"
 import { Lost, nodeOr } from "./around"
@@ -26,6 +25,8 @@ type Search = {
   // The function that a name at a node means, or -1.
   declared: (ix: i32, name: string) => i32,
   met: Met[],
+  // By key of an instance, its place in `met`.
+  places: Map<string, i32>,
 }
 
 // What `sites` lack to give a value, each a call with none or a function that is handed on: the first function
@@ -35,7 +36,7 @@ export function lostAt(
   declared: (ix: i32, name: string) => i32,
   sites: i32[],
 ): Lost {
-  const s: Search = { run, declared, met: [] }
+  const s: Search = { run, declared, met: [], places: Map() }
   const all = sites.length > 0
     && sites.every((ix) => mayGive(s, null, ranBy(s, ix), ix))
   const ends: i32[] = []
@@ -66,13 +67,13 @@ function mayGive(
   i: Instance | null,
   call: i32,
 ): boolean {
-  if i == null || isTyped(s, call) { return false }
+  if i == null { return false }
   if i.result != VOID {
     if from != null && i.result != NEVER { from.gives = true }
     return true
   }
-  const had = s.met.findIndex((m) => m.i === i)
-  if had >= 0 {
+  const had = s.places[i.key]
+  if had != null {
     if from != null { from.to.push(had) }
     return true
   }
@@ -80,10 +81,12 @@ function mayGive(
   if owes == null || isStd(i.home) { return false }
   const m: Met = { i, name: calledName(i, call), gives: owes.gives, to: [] }
   if from != null { from.to.push(s.met.length) }
+  s.places[i.key] = s.met.length
   s.met.push(m)
   const keys: Map<i32, string[]> = Map()
   for c in owes.calls { keys[c] = [] }
   for x in i.calls { keys[x.node]?.push(x.key) }
+  if i.calls.some((x) => x.typed && keys.has(x.node)) { return false }
   return owes.calls.every((c) => mayGive(s, m, oneOf(s, keys[c] ?? [], c), c))
 }
 
@@ -105,20 +108,12 @@ function allGive(met: Met[]): boolean {
   return met.length > 0 && left == 0
 }
 
-// Whether `call` is of a variable with a written type, which says what the call gives whatever function it holds.
-function isTyped(s: Search, call: i32): boolean {
-  const n = nodeOr(call)
-  const f = if n is Call { nodeOr(bare(n.callFn)) } else { null }
-  if !(n is Call) || !(f is Ident) { return false }
-  const d = nodeOr(s.declared(bare(n.callFn), f.identName))
-  return d is Param && d.parType >= 0 || d is LetDecl && d.letType >= 0
-}
-
-// What call `ix` runs, or the function that is handed on there, at a type at which it gives no value.
+// What call `ix` runs, or the function that is handed on there, at a type at which it gives no value. Null for a call
+// that a function type says gives none.
 function ranBy(s: Search, ix: i32): Instance | null {
   if nodeOr(ix) is Call {
     const to = s.run.reached[ix]
-    return if to == null { null } else { oneOf(s, [to.first].concat(to.more?.keys() ?? []), ix) }
+    return if to == null || to.typed { null } else { oneOf(s, [to.first].concat(to.more?.keys() ?? []), ix) }
   }
   const at = declOfName(s, ix)
   if at < 0 { return null }
