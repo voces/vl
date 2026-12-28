@@ -1,16 +1,29 @@
-// The walk of a function inside another that nothing in its block calls.
+// The walk of a function inside another that nothing calls: in its block, or anywhere once it is stored.
 
 import { some } from "std:array"
-import { Param } from "../ast"
-import { closeBody, openBody } from "./code"
+import { LetDecl, Param } from "../ast"
+import { ovOf } from "../ir"
+import { closeBody, local, openBody } from "./code"
+import { assignsIn, freeNames } from "./free_names"
 import { calledLocal, captured, passedTo, sinceFacts } from "./functions"
 import { signatureAt } from "./generics"
 import { anyOpen } from "./opens"
-import { NEW, instanceOf, noteAsk } from "./record"
+import { hasParts } from "./nulls"
+import { reachedFrom } from "./place"
+import {
+  Answer,
+  Instance,
+  Module,
+  NEW,
+  instanceOf,
+  noteAsk,
+  startOf,
+} from "./record"
+import { answerOf, cellBinding, functionOf } from "./tops"
 import { isFresh, settle } from "./solve"
 import { UNKNOWN } from "./table"
 import { nodeAt } from "./tree"
-import { Binding, Walk, funcAt, unbuilt } from "./values"
+import { Binding, Run, Walk, funcAt, newWalk, plain, unbuilt } from "./values"
 
 // Walks the function that `b` means, which nothing in its block calls, at `node`, its declaration: what is wrong in it
 // is wrong, and no code calls it. Nothing says a type that its parameters leave out, or its type parameters.
@@ -72,4 +85,86 @@ export function walkAlone(w: Walk, b: Binding, node: i32) {
   noteAsk(w.run.all, w.i, "call", i.home.key, i.key, i)
   settle(w.run.solve, i, w.i, w.run.walk)
   w.calls.push({ node, key: i.key, args: [] })
+}
+
+// Calls each function value that the functions `own` of module `m` make and nothing calls (`Instance.values`) as itself,
+// and adds its instance to `out`: what is wrong in it is wrong. `still` asks until no variable changes its type.
+export function walkStored(
+  run: Run,
+  m: Module,
+  own: Instance[],
+  isCalled: (node: i32) => boolean,
+  still: (ask: () => Instance | null) => Instance | null,
+  out: Instance[],
+) {
+  const from = reachedFrom(run, own).filter((i) => i.home === m)
+  const done: Set<i32> = Set()
+  let at = 0
+  while at < from.length {
+    for t in from[at].values {
+      const w = newWalk(run, startOf(m))
+      const a = if done.has(t) { null } else { functionOf(w, t) }
+      done.add(t)
+      if a == null
+        || isCalled(a.node)
+        // Its place refused it, and so is wrong about its types.
+        || from[at].faults.some((f) => f.at.node == a.node)
+        || !isSaidWhole(w, a.node, a.around, []) {
+        continue
+      }
+      const x = still(() => valueAt(newWalk(run, startOf(m)), a, t))
+      if x == null { continue }
+      const all = reachedFrom(run, [x])
+      // What it lacks yet, or what a call of it from here finds elsewhere, is no mistake while nothing calls it.
+      if x.faults.some((f) => f.asked.q == "unbuilt")
+        || all.some((i) => i !== x && i.faults.length > 0) {
+        continue
+      }
+      out.push(x)
+      for i in all {
+        if i.home === m && !from.some((f) => f === i) { from.push(i) }
+      }
+    }
+    at += 1
+  }
+}
+
+// Whether no store in function `decl` has a say in the type of a variable around it, of `around` or of the module: each
+// that it uses has its type written, or holds a value without parts and isn't assigned there. The types
+// of the others are settled by the functions that something calls.
+function isSaidWhole(
+  w: Walk,
+  decl: i32,
+  around: Binding[],
+  seen: i32[],
+): boolean {
+  if seen.includes(decl) { return true }
+  seen.push(decl)
+  return freeNames(decl).every((name) => {
+    const b = around.find((x) => x.name == name)
+    if b != null && b.func != null {
+      return isSaidWhole(w, b.func.decl, around, seen)
+    }
+    const top = if b == null { answerOf(w, w.m, name) } else { null }
+    const v = b
+      ?? (if top == null || top.cell == null { null } else { cellBinding(w, top, top.cell) })
+    if v == null { return true }
+    const n = if v.node < 0 { null } else { nodeAt(v.node) }
+    return n is Param && n.parType >= 0
+      || n is LetDecl && n.letType >= 0
+      || !assignsIn(decl, name) && !hasParts(w, v.ty)
+  })
+}
+
+// The instance that a call of function `a` as a value of type `t` runs, or null.
+function valueAt(w: Walk, a: Answer, t: i32): Instance | null {
+  if a.sig == null { return null }
+  const outer = openBody(w.b)
+  const vs = a.sig.params.map((p) => plain(p, ovOf(local(w.b, p))))
+  const nodes = vs.map((_v) => a.node)
+  w.run.call(w, plain(t, ovOf(local(w.b, t))), nodes, vs, a.node)
+  closeBody(w.b, outer)
+  const c = w.calls.pop()
+  const at = if c == null { null } else { w.run.all.byKey[c.key] }
+  return if at == null { null } else { w.run.all.list[at] }
 }
