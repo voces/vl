@@ -24,7 +24,7 @@ because the spec sides with the new core.
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
-| a wrong number in a function's result where a call leaves a type parameter open | `function mk<T>(): (x: T) => f64 { return (x) => 1 }`: `mk()("a") / 2` is 0, not 0.5; and the 1 in `function mk<T>(x: T \| null): (T \| f64)[] { return [1] }` is an `i32` after `mk(null)` |
+| a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, or beside a number type (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
 | the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
 
@@ -83,9 +83,6 @@ differently, a `typeof` of itself or a test between types of functions:
   (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
   in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
   `m.get(k) ?? []` (no case)
-- a result written with a type parameter in a function type and a number type that the body gives another number, from a
-  call that leaves the type parameter open: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`, called as `mk()`
-  (no case)
 - a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
   type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
 - a second function put in a list of a record that a function made, after a call that gives one of two such records:

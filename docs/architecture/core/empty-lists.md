@@ -69,10 +69,8 @@ that type and becomes what gave it.
   the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says where the open parts of a
   type are.
-- A number in a result that is of another type than its function is written with, where a call leaves a type parameter
-  open, but for the gaps below. The result has its written type (`generics.vl:writtenBound`), or the numbers that it has
-  outside of functions are compared with the written ones (`generics.vl:otherNumber`), which refuses where a union leaves
-  open which of its numbers is meant.
+- A new record, list or map in a result that is made at another type than its function is written with, where a call
+  leaves a type parameter open and `generics.vl:writtenBound` gives the written type.
 
 ## How it is checked
 
@@ -81,11 +79,9 @@ that type and becomes what gave it.
 ## Gaps
 
 - A result written with a type parameter in a function type, or beside a number type in a union where the function has
-  parameters, has the type that the body gives it where a call leaves the type parameter open. With another number type in
-  it than the written one, it is refused as not built: `n: 1` in `function mk<T>(): { f: (x: T) => T, n: f64 }`.
-- What a function in such a result gives isn't compared: `mk()("a") / 2` is 0 for
-  `function mk<T>(): (x: T) => f64 { return (x) => 1 }`. Nor is a number beside the type parameter itself: the 1 in
-  `function mk<T>(x: T | null): (T | f64)[] { return [1] }` is an `i32` after `mk(null)`.
+  parameters, has the type that the body gives it where a call leaves the type parameter open (`writtenBound` gives
+  none). It isn't checked against the written one, so another number or type in it passes: `mk().n / 2` is 0 for
+  `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - An open part beside `null` alone takes no value by a write: `c.v = "a"` is refused after `const c = mk()` for
   `function mk<T>(): { v: T | null } { return { v: null } }`.
