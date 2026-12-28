@@ -733,12 +733,24 @@ export function exactType(t: Tree): i32 {
 
 // The same for the low `bits` of `t`. A `>>>` works at 64 bits for an `i64` and at 32 for a smaller type (E8.4a).
 export function lowType(t: Tree, bits: i32): i32 {
-  const ty = if bits < 64 && holdsUnsigned(t) { I32 } else { I64 }
-  return if t.wide && ty == I32 || holdsPattern(t, ty) || partLeaves(t, ty) { -1 } else { ty }
+  const ty = if bits < 64 && holdsOp(t, [">>>"]) { I32 } else { I64 }
+  // What a `>>>` leaves in place is below zero in the program, and not in the exact result.
+  const isAsIs = holdsOp(t, ["/", "%", ">>"]) && leavesSign(t)
+  return if t.wide && ty == I32 || isAsIs || holdsPattern(t, ty) || partLeaves(t, ty) { -1 } else { ty }
 }
 
-function holdsUnsigned(t: Tree): boolean {
-  return t.op == ">>>" || t.kids.some((k) => holdsUnsigned(k))
+function holdsOp(t: Tree, ops: string[]): boolean {
+  return ops.includes(t.op) || t.kids.some((k) => holdsOp(k, ops))
+}
+
+// Whether a `>>>` in `t` may move a negative number by no place.
+function leavesSign(t: Tree): boolean {
+  if t.op == ">>>" {
+    const a = rangeAt(t.kids[0], I64)
+    const by = rangeAt(t.kids[1], I64)
+    if a == null || by == null || a.least < 0 && by.least <= 0 { return true }
+  }
+  return t.kids.some((k) => leavesSign(k))
 }
 
 // Whether float type `ty` holds every number that long choice `t` may be.
@@ -749,7 +761,7 @@ export function isInFloat(t: Tree, ty: i32): boolean {
 }
 
 function leaves(t: Tree, ty: i32): boolean {
-  if !isRun(t) { return false }
+  if !isRun(t) { return constAt(t, ty).amiss == "range" }
   if t.op == "pick" { return t.kids.some((k) => leaves(k, ty)) }
   const r = rangeAt(t, ty)
   // A `>>>` always gives a number of its type.
@@ -760,6 +772,7 @@ function leaves(t: Tree, ty: i32): boolean {
 // Whether a part of `t` is computed wrong at `ty`. The low bits of a sum are right whatever its parts are, so only an
 // operator that reads the high ones needs parts that `ty` holds, and so does what an unknown count has a say in.
 function partLeaves(t: Tree, ty: i32): boolean {
+  if !isRun(t) { return constAt(t, ty).amiss == "range" }
   if isShiftOp(t.op) && countLeaves(t.kids[1], ty) { return true }
   const reads = isShiftOp(t.op) && t.op != "<<" || t.op == "/" || t.op == "%"
   return t.kids.some(

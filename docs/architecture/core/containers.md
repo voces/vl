@@ -161,12 +161,12 @@ lists it (`Made.held`), and is never made at a type which that value does not ha
 A `const` with no type that begins as another name's value is made again by way of that name
 (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
-**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it the
-tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
-elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only looks into the
-container gets another one, as empty, of the tested type or else of what the code asks for
-(`compiler/core/build_lists.vl:lookedAt`). One that holds functions stays the container it is, since what is read of it may
-be given another function. A std function does
+**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it
+the tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside`
+that a use elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only
+looks into the container gets another one, as empty, of the tested type or else of what the code asks for
+(`compiler/core/build_lists.vl:lookedAt`), whose parts go by the parts they stand for (`opens.vl:apartFrom`). One that
+holds functions stays the container it is, since what is read of it may be given another function. A std function does
 so where its body says no more of its first parameter than `.length`, an index or a `for`
 (`compiler/core/bodies.vl:looksIn`), and one whose parameter is a `readonly T[]` does where arms gave the type
 (`onlyRead`).
@@ -263,7 +263,7 @@ calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's funct
 list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
 parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
 key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
-compares the fields that reach no ring, and then the others in their order.
+compares the fields that can't hold their own type (`equals.vl:holdsItself`), and then the others in their order.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
@@ -310,8 +310,8 @@ answer is known from how they were made.
 
 ## Gaps
 
-- A map or set whose keys hold their own type is compared before the fields that call the ring. If a key was changed
-  to contain itself after it was put in, the compare stops, also where a later field differs.
+- Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
+  list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
