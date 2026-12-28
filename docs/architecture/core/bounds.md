@@ -5,7 +5,8 @@
 **Status:** partial. What is refused though a rule allows it, and what gives a wrong number, is listed under Gaps.
 
 **Invariant.** In the body of a generic function, a function that a type argument holds where its bound names a function
-type takes and gives what that type says ([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
+type, and a method in scope that meets a bound's method, takes and gives what the bound says
+([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
 
 **Class prevented.** A body that reads a function's result, or passes it an argument, at the function's own type where the
 bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is 0.
@@ -16,6 +17,7 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 |---|---|---|
 | the type arguments of a call as their bounds have them | `compiler/core/generics.vl:atBounds` | `boundBy` for bound ones, `writtenArgs` for written ones |
 | how the functions in a type stand to those that a bound names | `compiler/core/listed_bounds.vl:functionsAt` | `bound_funcs.vl:asSpelled`, `listed_bounds.vl:staysAs`, `generics.vl:methodBy` |
+| how a body calls what met member `name` of a bound | `compiler/core/generics.vl:throughAt` | `calls.vl:methodOf` for calls, `exprs.vl:boundPart` for reads, `generics.vl:methodIn` and `fieldIn` for a value that is handed on |
 | the type that a bound spells, a method as a field that holds it | `compiler/core/bound_funcs.vl:spelledAt` | `bound_funcs.vl:asSpelled` |
 
 ## How it works
@@ -23,7 +25,9 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 - A type argument keeps a function that is known by name, so a call of it in the body is a call by name, at the types of
   the body's own arguments. That does what the bound says only where each parameter is written with the bound's type and
   the function gives the bound's result by itself. `functionsAt` answers it, also for functions in unions, records, lists
-  and maps: "same", "asked" or "no". A record that it gives may have more fields than the bound names.
+  and maps: "same", "told", "asked" or "no". A record that it gives may have more fields than the bound names.
+- "told": all that is missing are the types of parameters that the bound has as `i32`, `string` or `boolean`. The type
+  argument has the bound's type there, as for "asked", or keeps the function where it couldn't hold that type.
 - "asked": all else that a place of the bound's type would take with no number converted in the result. The type argument
   then has the bound's type there (`asSpelled`), and a call converts what it passes as one through any written function
   type ([functions](functions.md)). A result of type `T` then is of that type too: `() => 1` at `() => i32 | null` gives an
@@ -37,21 +41,21 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 - A parameter or a result of the bound's function that is the type parameter itself (`{ go: (o: T) => i32 }`) is what `T`
   stands for as it is, and a `null` is a `T | null` (`isAt`). Where the bound's type holds `T`, the type argument can't
   have that type, which would hold itself without end. A function that is "asked" there is refused (`needsTypes`).
-- A method in scope that meets a bound's method is called by name, so no place gives it a type or converts its
-  result. One that gives another number type by itself is refused (`listed_bounds.vl:givesNumber`).
+- The type argument can't say what a method in scope takes and gives, nor what a field does whose type in the bound holds
+  the type parameter. So the body says it at each use. `throughAt` finds the type parameter that the program's text
+  declares the value with ([lent methods](lent.md)), reads the member's type from its bound at the type arguments of the
+  instance, with the value's type for `self`, and asks `functionsAt`. For all but "same" a call converts each argument to that
+  type, runs the function by its name, and converts the result (`calls.vl:ran`, `stands.vl:callThrough`). A read of a field
+  gives the value at that type, but as it is in a place of its own type, as in a new `T`.
+- Where the text doesn't say of which type parameter the value is, a call by its name stands if each argument has the bound's
+  type and the function gives the bound's result by itself (`listed_bounds.vl:givesAlone`). Any other use is refused.
+- A value that goes on to another generic function, whose bound names the member at another type, is refused too: that
+  function would call the method by its own types.
 
 ## Gaps
 
-- A function with a `self` parameter that meets a bound's method takes the body's argument, and gives its result, at its own
-  types where these take in the bound's: with `{ val(x: f64): f64 }` and `function val(self: P, x) { return x }`, or one with
-  `x: i32 | f64`, `t.val(1)` passes an `i32`, and an `i32` stands for an `i32 | null`. This gives a wrong number.
-  One that gives `[]` or `null` keeps that type, so a number put there later has its own type.
-- An argument in the body for a parameter that is the type parameter itself is passed at its own type, also where `T` would
-  convert it: `t.g({ n: 1, g: t.g })` at `{ n: f64, g: (o: T) => f64 }`. This gives a wrong number.
-- A method in scope whose result is or holds a function, or that takes one without types, gives a wrong number:
-  `function mk(self: P) { return (x) => x }` at `{ mk(): (x: f64) => f64 }`, where `a.mk()(1)` is an `i32`.
-- A method whose result lacks a nullable field of the bound's result gives a wrong number: `return { n: x }` at
-  `{ mk(x: i32): { n: f64, m: i32 | null } }`.
+- Refused: a new record without a written type that takes a function out of a `T`, given as a `T`: `const r = { n: 1, g: t.g }`.
+- Refused: a value that the text says nothing of, as `const u = pick(t)`, unless a call of it does the same by name.
 - A new record anywhere in the call lets `asBounds` settle a function's type before `asSpelled`. So
   `f((b) => b.h(1), { h: (x) => x })` is refused at `<C: (b: B) => f64, B: { h: (x: f64) => f64 }>`, and `r(k, { n: 1 })` takes
   a function made already that `r(k, q)` refuses.
@@ -60,8 +64,8 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 - Refused: two functions at `<T: (x: i32) => i32, U: T>`, since `T` keeps the first one by name and the second is no such
   function. The message shows both by the same type.
 - `functionsAt` keeps no answers, so a chain of 13 type parameters takes seconds to check.
-- Refused: a function that is "asked" where the bound's type holds the type parameter, also where no number is involved:
-  `(o, x) => x` at `{ g: (o: T, x: i32) => i32 }`, `() => "x"` at `{ at: () => T | string }`. A value of a named type is
+- Refused: a function that is "asked" where the bound's type holds the type parameter: `(o, x) => x` at
+  `{ g: (o: T, x: f64) => f64 }`, `() => "x"` at `{ at: () => T | string }`. A value of a named type is
   taken, and so is a type written on each parameter where only those are missing.
 - Refused: a method whose result is of a member of a union with the same fields as another member that has other number
   types.
@@ -71,4 +75,4 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
 ## How it is checked
 
 `tests/vl/core/linked/bound_funcs.vl` runs functions at bounds of each form, with inferred and written type arguments, and
-refuses those with another result.
+refuses those with another result, methods in scope and fields that take the type parameter among them.

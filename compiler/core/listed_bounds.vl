@@ -14,21 +14,22 @@ import {
   funcAt,
   holdsFunc,
   isKnown,
-  isOtherNumber,
   kindOf,
   knownAs,
   ownOf,
   readsOther,
 } from "./fits"
 import { isGeneric } from "./known_funcs"
-import { literalBase, membersOf, same, showType, unionOf } from "./shapes"
+import { literalBase, membersOf, same, showType, unionOf, unnamed } from "./shapes"
 import {
+  BOOL,
   F32,
   F64,
   I32,
   I64,
   NEVER,
   NULL,
+  STR,
   TypeNode,
   Types,
   UNKNOWN,
@@ -102,12 +103,15 @@ function holdsAs(w: Walk, t: i32, x: i32, whole: boolean): boolean {
 }
 
 // How the functions in a value stand to the types that a bound names for them. "same": a call of each does what the bound
-// says. "asked": it does so only through the bound's type. "no": one that is made already gives another type.
-export type BoundFit = "same" | "asked" | "no"
+// says. "told": it does so given the bound's types. "asked": only through the bound's type. "no": one that is made already
+// gives another type.
+export type BoundFit = "same" | "told" | "asked" | "no"
 
 // The call that binds a type parameter to `own`: a function written in it is made for its place. -1 for each where that is
-// not known, and -2 for a method, which is called by its name: no place converts what it gives.
+// not known. The first parameter of a method in scope, `METHOD`, is the value that it is called on.
 export type BoundCall = { own: i32, node: i32 }
+
+export const METHOD = -2
 
 // How the functions in a `t` stand to those of `x`, which `t` goes to. `under` are the pairs that the answer is asked
 // inside of.
@@ -148,7 +152,7 @@ export function givesOther(
   own: i32,
   isMethod: boolean = false,
 ): boolean {
-  return functionsAt(w, t, x, { own, node: if isMethod { -2 } else { -1 } }, [])
+  return functionsAt(w, t, x, { own, node: if isMethod { METHOD } else { -1 } }, [])
     == "no"
 }
 
@@ -166,7 +170,17 @@ export function needsTypes(w: Walk, t: i32, x: i32, own: i32): boolean {
 }
 
 function worst(all: BoundFit[]): BoundFit {
-  return if all.includes("no") { "no" } else if all.includes("asked") { "asked" } else { "same" }
+  return if all.includes("no") { "no" } else if all.includes("asked") { "asked" } else if all.includes("told") { "told" } else { "same" }
+}
+
+// Whether `t` is what the type parameter of `by` stands for.
+function isOwn(ts: Types, t: i32, by: BoundCall): boolean {
+  return by.own >= 0 && same(ts, t, by.own)
+}
+
+// Whether an argument for a parameter of type `t` is of that type whatever it is written as.
+function isPlain(ts: Types, t: i32): boolean {
+  return [I32, STR, BOOL].includes(unnamed(ts, t))
 }
 
 // The same for one function `m` and function type `to`.
@@ -185,32 +199,48 @@ function functionAt(
   const n = funcAt(ts, m)
   const a = if n == null { functionOf(w, m) } else { null }
   const params = if n != null { n.kids.slice(0, n.kids.length - 1) } else { a?.sig?.params ?? [] }
+  // What it gives is asked of it as a function of any kind.
+  const on: BoundCall = if by.node == METHOD { { own: by.own, node: -1 } } else { by }
   // The type parameter itself is what it stands for.
-  const takes: BoundFit = if params
-    .mapIndexed(
-      (p, k) => k >= last || p >= 0 && same(ts, p, f.kids[k]) || same(ts, f.kids[k], by.own),
-    )
-    .every((x) => x) { "same" } else { "asked" }
+  const takes = worst(
+    params.mapIndexed((p, k): BoundFit => {
+      if k >= last
+        || k == 0 && by.node == METHOD
+        || p >= 0 && same(ts, p, f.kids[k])
+        || isOwn(ts, f.kids[k], by) {
+        return "same"
+      }
+      return if p < 0 && isPlain(ts, f.kids[k]) { "told" } else { "asked" }
+    }),
+  )
   const gives = if n != null { n.kids[n.kids.length - 1] } else { resultAt(w, ownOf(ts, m), to) }
   if result == VOID || gives < 0 || gives == VOID || gives == NEVER {
     return takes
   }
   // A text written out in the function goes to a type of a few texts, though what the function gives is any text.
   if deliver(ts, gives, result, false).how == "refused" { return "asked" }
-  const inner = if holdsAs(w, gives, result, true) { functionsAt(w, gives, result, by, under) } else { "no" }
+  const inner = if holdsAs(w, gives, result, true) { functionsAt(w, gives, result, on, under) } else { "no" }
   if inner == "no" {
-    // One that says neither what it takes nor what it gives is made for each place too, where there is one.
+    // One that says neither what it takes nor what it gives is made for each place too.
     const s = a?.sig ?? null
-    const isLoose = by.node != -2
-      && s != null
+    const isLoose = s != null
       && s.result < 0
       && s.params.some((p) => p < 0)
     return if isLoose || a != null && isInside(by.node, a.node) { "asked" } else { "no" }
   }
   // What it gives in a call by its name, which no place says anything of.
   const alone = if n != null { gives } else { resultAt(w, ownOf(ts, m), givesNone(ts, to)) }
-  const keeps = isAt(w, alone, result, by, under)
-  return if keeps { worst([takes, inner]) } else { "asked" }
+  return if isAt(w, alone, result, on, under) { worst([takes, inner]) } else { "asked" }
+}
+
+// Whether function `m` gives by itself what function type `to` says, once it is given what that says.
+export function givesAlone(w: Walk, m: i32, to: i32): boolean {
+  const f = funcAt(w.ts, to)
+  if f == null || funcAt(w.ts, m) != null { return false }
+  const result = f.kids[f.kids.length - 1]
+  const alone = resultAt(w, ownOf(w.ts, m), givesNone(w.ts, to))
+  return result == VOID
+    || alone >= 0 && isAt(w, alone, result, { own: -1, node: -1 }, [])
 }
 
 // Whether an `a` that a function gives is what a `b` says in each part, but for more fields of a record: no part of it is
@@ -219,12 +249,12 @@ function isAt(w: Walk, a: i32, b: i32, by: BoundCall, under: i64[]): boolean {
   const ts = w.ts
   const pair = pairKey(a, b)
   if same(ts, a, b) || under.includes(pair) { return true }
-  if same(ts, b, by.own) { return deliver(ts, a, b, false).how != "refused" }
+  if isOwn(ts, b, by) { return deliver(ts, a, b, false).how != "refused" }
   const all = membersOf(ts, a)
   const others = membersOf(ts, b)
   // A `null` is that also where the other member is the type parameter.
   if same(ts, a, NULL)
-    && others.every((o) => o == NULL || same(ts, o, by.own)) {
+    && others.every((o) => o == NULL || isOwn(ts, o, by)) {
     return others.includes(NULL)
   }
   const within = under.concat([pair])
@@ -263,44 +293,6 @@ function arePartsAt(
 function givesNone(ts: Types, t: i32): i32 {
   const n = funcAt(ts, t)
   return if n == null { t } else { funcOf(ts, n.kids.slice(0, n.kids.length - 1), n.marks, VOID) }
-}
-
-// Whether a call by name of the function of type `f` gives a number of another type than `asked` says.
-export function givesNumber(w: Walk, f: i32, asked: i32): boolean {
-  const n = funcAt(w.ts, asked)
-  const alone = if n == null || !isKnown(w.ts, f) { -1 } else { resultAt(w, f, givesNone(w.ts, asked)) }
-  return n != null
-    && alone >= 0
-    && hasOther(w.ts, alone, n.kids[n.kids.length - 1], [])
-}
-
-// Whether a number in some part of an `a` is of another type than a `b` has there.
-function hasOther(ts: Types, a: i32, b: i32, under: i64[]): boolean {
-  const pair = pairKey(a, b)
-  if under.includes(pair) { return false }
-  if isOtherNumber(ts, a, b, []) { return true }
-  const within = under.concat([pair])
-  return membersOf(ts, a).some((m) => {
-    const n = kindOf(ts, m)
-    return membersOf(ts, b).some((o) => {
-      const y = kindOf(ts, o)
-      if n.form != y.form || n.form != "record" && !isContainer(n) {
-        return false
-      }
-      // One that lacks a field is another member of the union.
-      if y.names.some((name) => !n.names.includes(name)) { return false }
-      return y.kids
-        .mapIndexed(
-          (kid, i) => hasOther(
-            ts,
-            n.kids[if n.form == "record" { n.names.indexOf(y.names[i]) } else { i }],
-            kid,
-            within,
-          ),
-        )
-        .some((x) => x)
-    })
-  })
 }
 
 // Whether `node` is `at` or inside it.
