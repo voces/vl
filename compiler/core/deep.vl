@@ -4,7 +4,7 @@
 // itself is found there and stops the program.
 
 import { Opnd, RRawOp, RValEq, Rhs, SLet, ovOf, sIf } from "../ir"
-import { find, includes, reduce } from "std:array"
+import { find, includes } from "std:array"
 import { startsWith } from "std:str"
 import { TRAP_FLUSH } from "../trap_flush"
 import { give } from "./by_layout"
@@ -131,35 +131,40 @@ export function joinedIn(ts: Types, c: Code): string[] {
   return out
 }
 
+// A search for groups: when each key was reached, and those without a group yet.
+type Search = {
+  next: Map<string, string[]>,
+  at: Map<string, i32>,
+  open: string[],
+  groups: string[][],
+}
+
 // The groups of keys that reach each other over `next`, those of one key only where it reaches itself.
 export function ringsIn(next: Map<string, string[]>): string[][] {
-  const out: string[][] = []
-  const at: Map<string, i32> = Map()
-  const low: Map<string, i32> = Map()
-  const open: string[] = []
-  const visit = (key: string) => {
-    const no = at.length
-    at[key] = no
-    low[key] = no
-    open.push(key)
-    for to in next[key] ?? [] {
-      if !at.has(to) {
-        visit(to)
-        low[key] = least(low[key] ?? no, low[to] ?? no)
-      } else if open.includes(to) {
-        low[key] = least(low[key] ?? no, at[to] ?? no)
-      }
-    }
-    if low[key] != no { return }
-    const from = open.indexOf(key)
-    const group = open.slice(from, open.length)
-    while open.length > from { open.pop() }
-    if group.length > 1 || (next[key] ?? []).includes(key) { out.push(group) }
-  }
+  const s: Search = { next, at: Map(), open: [], groups: [] }
   for key in next.keys() {
-    if !at.has(key) { visit(key) }
+    if !s.at.has(key) { searchFrom(s, key) }
   }
-  return out
+  return s.groups
+}
+
+// Searches from `key`, and gives when the first of the open keys was reached that it reaches.
+function searchFrom(s: Search, key: string): i32 {
+  const no = s.at.length
+  s.at[key] = no
+  s.open.push(key)
+  const next = s.next[key] ?? []
+  let low = no
+  for to in next {
+    if !s.at.has(to) { low = least(low, searchFrom(s, to)) }
+    else if s.open.includes(to) { low = least(low, s.at[to] ?? no) }
+  }
+  if low != no { return low }
+  const from = s.open.indexOf(key)
+  const group = s.open.slice(from, s.open.length)
+  while s.open.length > from { s.open.pop() }
+  if group.length > 1 || next.includes(key) { s.groups.push(group) }
+  return low
 }
 
 function least(a: i32, b: i32): i32 { return if a < b { a } else { b } }
@@ -403,12 +408,10 @@ export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
     }
     return is_
   })
-  const all = sides
-    .slice(1, sides.length)
-    .reduce(
-      (x, y) => let_(w.b, BOOL, { poOp: "and", poArgs: [x, y] }),
-      sides[0],
-    )
+  let all = sides[0]
+  for s in sides.slice(1, sides.length) {
+    all = let_(w.b, BOOL, { poOp: "and", poArgs: [all, s] })
+  }
   const ends = openBody(w.b)
   stops(w, r)
   stmt(w.b, sIf(all, closeBody(w.b, ends), [], -1, false))
@@ -498,7 +501,7 @@ function turned(w: Walk, r: Ring, list: Opnd, from: Opnd) {
 const LONG = 1048576
 
 // Stops at two values that contain themselves over ways of different lengths, whose pairs come again only after the
-// product of both. `sides` says which value is the held one again, `met` which was within half the depth `from` of the
+// product of both. `sides` says which value is the held one again, `met` one that came within half the depth `from` of the
 // held one. Two such ways that agree for as long as both together agree for ever.
 function eachMet(
   w: Walk,
