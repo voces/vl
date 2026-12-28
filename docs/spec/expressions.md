@@ -304,7 +304,8 @@ f(3)
 
 > Status: partial: `==` is refused on two maps, two sets and some lists of unions, and overflows the stack at
 > values that contain themselves, also at an object and itself. The new core follows the rule, but stops with no
-> message in a program that asks nothing of its host.
+> message in a program that asks nothing of its host, and also at such an object and itself where a wider record
+> with a float is put in a place of the object's type.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 

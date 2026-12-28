@@ -744,6 +744,7 @@ If it can fail for a reason, the result is a union with an error.
 | an integer `/` or `%` by zero, and `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
+| `==` of two values that contain themselves, where no part that differs comes first | [expressions.md §E3.1](expressions.md#e3-1) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 | a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
