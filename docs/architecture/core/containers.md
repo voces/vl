@@ -232,7 +232,7 @@ those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): such a compare rea
 places (`Mode.placed`). What a member of both types takes is compared by its fields. Numbers of two types are never
 equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
 Two members with numbers of two types in the same part are equal only where both are empty lists, maps or sets
-(`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
+(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
 parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
 maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
 are stored. A list or record written out beside a value is made at that value's type before the compare. Lists of
