@@ -139,8 +139,8 @@ above are rare, single programs with an unusual number, type or bound:
   `i64` after `??` (`numerics/past-i64-literal-tail-and-default-land-on-float-member.vl`), as an operand,
   or cast where it is written
   (`numerics/radix-wide-join-narrowing-cast.vl`); `as i32` of a choice with a fraction in a branch, which `as?` takes; and a
-  calculation with more than 256 combinations of whole numbers that may leave the type of its place, comes near the end of
-  `i64`, or goes to an `f32`, or needs an `i64` on its way to an `f64`
+  calculation with more than 256 combinations of whole numbers that may leave the type of its place, by an estimate, or
+  has a `>>>` of a negative number beside one that needs an `i64`
 - a `flat` type tested for in a union with a plain record that it fits (`types/flat-brand-is-test-plain-nullable.vl`, T4.8)
 - single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
   that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a

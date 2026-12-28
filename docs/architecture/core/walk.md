@@ -305,7 +305,7 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
-- A long calculation of whole numbers (`computedTree`) goes to no `f32`, and to an `f64` only from an `i32`.
+- A long calculation (`computedTree`) is refused where only an estimate of its result says too much for its type.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.

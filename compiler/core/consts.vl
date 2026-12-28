@@ -32,7 +32,7 @@ import {
 } from "../emit_bignum"
 import { Opnd, ovOf } from "../ir"
 import { mapIndexed, reduce, some } from "std:array"
-import { max, min } from "std:math"
+import { ceil, floor, max, min } from "std:math"
 import { F32, F64, I32, I64, intText } from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
@@ -433,8 +433,10 @@ function aloneFresh(t: Tree): i32 {
   if t.long { return I64 }
   if isRun(t) {
     if t.op != "pick" && t.ways > 1 && !t.bits {
-      return if t.wide || leaves(t, I32) { I64 } else { I32 }
+      // What it may be says only that an `i64` holds it. That is no reason to read other bits with a `>>>`.
+      return if !readsSign(t) && (t.wide || leaves(t, I32)) { I64 } else { I32 }
     }
+    if t.ways > 1 && t.op != "pick" && readsSign(t) { return I32 }
     return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
   }
   if t.bits { return if t.wide { I64 } else { I32 } }
@@ -699,6 +701,52 @@ export function isPast(t: Tree, ty: i32): boolean {
   return leaves(t, ty)
 }
 
+// Whether a `>>>` in `t` may read a negative number, so that its result depends on the width.
+function readsSign(t: Tree): boolean {
+  if t.op == ">>>" {
+    const r = rangeAt(t.kids[0], I64)
+    if r == null || r.least < 0 { return true }
+  }
+  return t.kids.some((k) => readsSign(k))
+}
+
+// Whether a radix literal in `t` is no number that `ty` holds, but its bits.
+function holdsPattern(t: Tree, ty: i32): boolean {
+  if isRun(t) { return t.kids.some((k) => holdsPattern(k, ty)) }
+  return t.bits
+    && (ty == I32 && constAt(t, I64).bits != constAt(t, I32).bits
+    || cexLexeme(exact(t)) != cexLexeme(valueOf(t, 64, 64)))
+}
+
+// Whether the program computes `t` from choices of constants, and nothing else.
+export function isLongChoice(t: Tree): boolean {
+  return t.open && t.ways > 1 && !t.float && !holdsCount(t)
+}
+
+// The type at which the program computes `t`, a long choice, without loss, a `>>>` at 32 bits where that matters; or -1
+// where it surely can't.
+export function exactType(t: Tree): i32 {
+  const ty = if readsSign(t) { I32 } else { I64 }
+  return if t.wide && ty == I32 || holdsPattern(t, ty) || leaves(t, ty) { -1 } else { ty }
+}
+
+// The same for the low `bits` of `t`. A `>>>` works at 64 bits for an `i64` and at 32 for a smaller type (E8.4a).
+export function lowType(t: Tree, bits: i32): i32 {
+  const ty = if bits < 64 && holdsUnsigned(t) { I32 } else { I64 }
+  return if t.wide && ty == I32 || holdsPattern(t, ty) || partLeaves(t, ty) { -1 } else { ty }
+}
+
+function holdsUnsigned(t: Tree): boolean {
+  return t.op == ">>>" || t.kids.some((k) => holdsUnsigned(k))
+}
+
+// Whether float type `ty` holds every number that long choice `t` may be.
+export function isInFloat(t: Tree, ty: i32): boolean {
+  const r = rangeAt(t, I64)
+  const most = if ty == F32 { 16777216.0 } else { 9007199254740992.0 }
+  return r != null && r.least >= -most && r.most <= most
+}
+
 function leaves(t: Tree, ty: i32): boolean {
   if !isRun(t) { return false }
   if t.op == "pick" { return t.kids.some((k) => leaves(k, ty)) }
@@ -762,11 +810,22 @@ function rangeAt(t: Tree, ty: i32): Range | null {
     "-" => rangeOf(a.least - b.most, a.most - b.least)
     "*" => amongProducts(a, b)
     "<<" => amongProducts(a, rangeOf(powerOf(b.least), powerOf(b.most)))
-    ">>" => rangeOf(min(a.least, 0), max(a.most, 0))
+    ">>" => widened(quotients(a, powerOf(b.least), powerOf(b.most)))
     ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else { unsignedRange(a, b, if ty == I32 { 32 } else { 64 }) }
-    "&" => if a.least >= 0 && b.least >= 0 { rangeOf(0, min(a.most, b.most)) } else if a.least >= 0 { rangeOf(0, a.most) } else if b.least >= 0 { rangeOf(0, b.most) } else { within(a, bitsOver(max(-a.least, -b.least)), b) }
-    "/" | "%" => within(a, max(-a.least, a.most), b)
-    _ => within(a, bitsOver(max(max(-a.least, a.most), max(-b.least, b.most))), b)
+    "&" => if a.least >= 0 && b.least >= 0 { rangeOf(0, min(a.most, b.most)) } else if a.least >= 0 { rangeOf(0, a.most) } else if b.least >= 0 { rangeOf(0, b.most) } else { within(a, bitsOver(max(-a.least - 1, -b.least - 1)), b) }
+    "/" => if b.least > 0 { widened(quotients(a, b.least, b.most)) } else { within(a, max(-a.least, a.most), b) }
+    "%" => {
+      const size = min(max(-a.least, a.most), max(-b.least, b.most) - 1)
+      rangeOf(
+        if a.least < 0 { -size } else { 0 },
+        if a.most > 0 { size } else { 0 },
+      )
+    }
+    _ => within(
+      a,
+      bitsOver(max(max(-a.least - 1, a.most), max(-b.least - 1, b.most))),
+      b,
+    )
   }
 }
 
@@ -775,6 +834,19 @@ function unsignedRange(a: Range, count: Range, width: i32): Range {
   const all = powerOf(width - 1.0)
   if count.most == 0 { return a }
   return if count.least > 0 { rangeOf(0, powerOf(width - count.least) - 1) } else { rangeOf(-all, all - 1) }
+}
+
+// `a` divided by a number from `least` to `most`, both above zero.
+function quotients(a: Range, least: f64, most: f64): Range {
+  return rangeOf(
+    a.least / (if a.least < 0 { least } else { most }),
+    a.most / (if a.most < 0 { most } else { least }),
+  )
+}
+
+// The whole numbers around `r`.
+function widened(r: Range): Range {
+  return rangeOf(floor(r.least), floor(r.most) + 1)
 }
 
 function amongProducts(a: Range, b: Range): Range {
