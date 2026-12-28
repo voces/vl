@@ -87,7 +87,11 @@ comes too early, and which declaration moves up for it, is [a question of its ow
 
 **Numbers.** A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps
 it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
-refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant: it takes the count
+refused where the place may not hold it. One `Reading` says how the constants of a calculation are taken: exact for a float,
+wrapped beside a radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what
+estimates the result (`leaves`, `rangeAt`) and by what writes the code (`partAt`), so a long calculation is computed from the
+numbers that a short one has. A `>>>` works at one width in the program, and a calculation that needs two is refused
+(`signWidth`). A shift by an unknown count beside a decimal is no constant: it takes the count
 modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 A `let` that begins as one takes an `i64` where a later use needs it.
 
