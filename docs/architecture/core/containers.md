@@ -285,6 +285,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
   the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
+- Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
+  and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
 
 ## How it is checked
 
@@ -299,7 +301,10 @@ compared, and used as keys, where the answer is known from how they were made.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
-  one base count as equal.
+  one base, or of a nominal type and its base, count as equal. So do those in the records and containers of a union.
+- `==` can say false where `has` says true: `w == q` for `w: A[] | B[] | C[]`, an `A[]`, and `q: A[] | B[]`, a `B[]`
+  with the same record, where `type A = { n: i32 }`, `type B = { n: i32, z: string }` and `type C = { q: i32 }`. No
+  member of `q` takes a `C[]`, and `exprs.vl:equalNow` then reads every pair of members by the names of its places.
 - `{ a: readonly f64[] }` over an `i32[]` and one over an `f64[]` of the same numbers are unequal.
 - A record that fits two members of a union is compared as one, so a `C[]` and a `(C | N)[]` of one record may differ.
 - A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
