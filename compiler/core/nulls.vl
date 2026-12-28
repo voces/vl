@@ -64,7 +64,7 @@ import {
 } from "./fits"
 import { isOpen } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
-import { ANY_TEST, testedAt, writtenType } from "./tests"
+import { ANY_TEST, testedAt, unfolded, writtenType } from "./tests"
 import { looksIn, stillPasses } from "./looked"
 import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
@@ -85,7 +85,7 @@ import {
   sortOf,
   typeAt as typeNode,
 } from "./table"
-import { boolLit, heldAt, unproved } from "./types"
+import { boolLit, heldAt, openedType, unproved } from "./types"
 import { Fact, isNewest, learn, newKnown, newestOf, unlearn } from "./known"
 import { isNull, narrowedTo, seenAsKnown } from "./unions"
 import { FindingQ } from "./asked"
@@ -111,7 +111,9 @@ import {
   fault,
   finds,
   goneBy,
+  hasInnerNull,
   heard,
+  held,
   heldAs,
   isApart,
   isGone,
@@ -119,9 +121,12 @@ import {
   isTemp,
   lasting,
   mayBeNull,
+  nameLeft,
+  namedFrom,
   newWalk,
   noValue,
   nothing,
+  nullable,
   operand,
   ownType,
   plain,
@@ -132,10 +137,8 @@ import {
 import { aloneType, constAt, literalTree } from "./consts"
 import {
   isBox,
-  isNew,
   literalBase,
   membersOf,
-  rootOf,
   same,
   shapeOf,
   structure,
@@ -173,6 +176,9 @@ export function nullTest(w: Walk, op: string, v: Value, node: i32): Value {
 // type with null.
 export function withNull(w: Walk, a: Value, b: Value): i32 {
   const ts = w.ts
+  // Null goes to a nominal type that has it.
+  if a.ty == NULL && hasInnerNull(ts, b.ty) { return b.ty }
+  if b.ty == NULL && hasInnerNull(ts, a.ty) { return a.ty }
   const null_ = (v: Value) => shapeOf(ts, v.ty) == NULL || mayBeNull(ts, v.ty)
   if isGone(a.ty) || isGone(b.ty) || !null_(a) && !null_(b) { return NEVER }
   // Two records of unlike fields are held as a slot gives the one with fewer.
@@ -197,6 +203,20 @@ export function withNull(w: Walk, a: Value, b: Value): i32 {
     if v.tree == null && same(ts, t, v.ty) { return v.ty }
   }
   return t
+}
+
+// `v`, whose null something asks for, with the null that its nominal type is made of (T10.2). A read that finds nothing
+// and one that finds such a null are both null.
+export function withInner(w: Walk, v: Value, node: i32): Value {
+  const m = v.maybe
+  if m != null && hasInnerNull(w.ts, m.ty) {
+    return orNull(w, m.has, () => unfolded(w, m.take()), node)
+  }
+  if !hasInnerNull(w.ts, v.ty) { return v }
+  const out = held(w, v, v.end)
+  out.ty = openedType(w.ts, v.ty)
+  out.end = v.end
+  return out
 }
 
 // What a read that may find nothing gives where nothing around it says what happens then: the
@@ -227,12 +247,12 @@ export function orNull(
     return noValue()
   }
   // `unionOf` keeps the part of `v` that has no type yet as its own.
-  const ty = unionOf(w.ts, [v.ty, NULL])
+  const ty = nullable(w.ts, v.ty)
   const out = joinVar(w.b, ty)
   assign(w.b, out, heldAs(w, operand(w, v, node), v.ty, ty))
   const some_ = closeBody(w.b, outer)
   w.b.at = []
-  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, ty))
+  assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, openedType(w.ts, ty)))
   const none = closeBody(w.b, outer)
   stmt(w.b, sIf(c, some_, none, out, true))
   const x = plain(ty, { ov: out })
@@ -283,8 +303,8 @@ export function knownAt(w: Walk, b: Binding, path: string): i32 {
   return if f == null { -1 } else { f.ty }
 }
 
-// What stands here of `b` and of its parts, as a function that uses it is handed it.
-export function factsOf(w: Walk, b: Binding): Shown[] {
+// What stands here of `b` and of its parts, as a function that has it at `place` around it is handed it.
+export function factsOf(w: Walk, b: Binding, place: i32): Shown[] {
   const out: Shown[] = []
   let at = w.known.newest[b.slot] ?? -1
   while at >= 0 {
@@ -294,7 +314,7 @@ export function factsOf(w: Walk, b: Binding): Shown[] {
     const ty = knownAt(w, b, f.path)
     if ty >= 0 {
       out.push(
-        { name: b.name, path: f.path, steps: f.steps, ty, rests: f.rests },
+        { name: b.name, place, path: f.path, steps: f.steps, ty, rests: f.rests },
       )
     }
   }
@@ -1373,11 +1393,14 @@ function atSpot(w: Walk, v: Value, b: Binding, path: string, node: i32): Value {
   const o = operand(w, v, node)
   if to == NULL {
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
-    return nullValue()
+    const none = nullValue()
+    none.named = nameLeft(w.ts, v, NULL)
+    return none
   }
   if to == NEVER { return plain(v.ty, o) }
   const read = seenAsKnown(w, plain(to, narrowedTo(w, o, v.ty, to)), node)
   read.typed = typedFrom(w.ts, v.ty, to)
+  read.named = nameLeft(w.ts, v, to)
   return read
 }
 
@@ -1445,14 +1468,14 @@ function shownAt(w: Walk, s: Spot): boolean {
 function amongst(w: Walk, t: i32, known: i32): i32 {
   const ts = w.ts
   const all = membersOf(ts, t)
+  const parts = membersOf(ts, openedType(ts, t))
   const out: i32[] = []
   for k in membersOf(ts, known) {
     const own = plainOf(ts, k)
     // One text or number that a test showed is a value of the type it is of.
     const of = literalBase(ts, shapeOf(ts, own))
-    const m = all.find(
-      (x) => same(ts, plainOf(ts, x), own) || plainOf(ts, x) == of,
-    )
+    const isIt = (x: i32) => same(ts, plainOf(ts, x), own) || plainOf(ts, x) == of
+    const m = all.find(isIt) ?? parts.find(isIt)
     if m == null { continue }
     out.push(
       if sortOf(ts, m) == "proved" && sortOf(ts, k) != "proved" { m } else { k },
@@ -1629,7 +1652,7 @@ function typedFrom(ts: Types, own: i32, ty: i32): i32 {
 }
 
 function freshTyped(ts: Types, own: i32, ty: i32): i32 {
-  const named = membersOf(ts, own).map((m) => plainOf(ts, m))
+  const named = membersOf(ts, openedType(ts, own)).map((m) => plainOf(ts, m))
   const out: i32[] = []
   let wider = false
   for m in membersOf(ts, ty) {
@@ -1672,7 +1695,11 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
 
 // The read of variable `b` at what it is known to be, `ty`.
 export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
-  if ty == NULL { return nullValue() }
+  if ty == NULL {
+    const none = nullValue()
+    none.named = namedFrom(w.ts, b.ty, NULL)
+    return none
+  }
   // No value gets here: the test that guards this place is never true.
   if ty == UNKNOWN { return goneBy([ty]) }
   if b.ty == UNKNOWN && ty != NEVER { return nothing(w, ty) }
@@ -1695,6 +1722,7 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
   )
   v.made = b.made
   v.typed = typedFrom(w.ts, b.ty, ty)
+  v.named = namedFrom(w.ts, b.ty, ty)
   if b.words >= 0 && v.ty == STR { v.words = split(w.ts, b.words, NULL).no }
   return v
 }
@@ -2384,35 +2412,8 @@ export function unwalkedTests(w: Walk, node: i32) {
 function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   const l = writtenType(w, n.binLeft)
   const r = writtenType(w, n.binRight)
-  if l >= 0 && r < 0 {
-    showSplit(
-      w,
-      n.binRight,
-      if yes { equalTo(w, n.binRight, l) } else { l },
-      yes,
-      out,
-    )
-  }
-  if r >= 0 && l < 0 {
-    showSplit(
-      w,
-      n.binLeft,
-      if yes { equalTo(w, n.binLeft, r) } else { r },
-      yes,
-      out,
-    )
-  }
-}
-
-// The types that the value read at `node` may be of where it equals one of type `x` that is written out: `x`, or a
-// nominal type that takes that (T10.2).
-function equalTo(w: Walk, node: i32, x: i32): i32 {
-  const read = w.testedTy[bare(node)]
-  if read == null || isGone(read) { return x }
-  const named = membersOf(w.ts, read).filter(
-    (m) => isNew(w.ts, m) && deliver(w.ts, x, rootOf(w.ts, m), true).how != "refused",
-  )
-  return if named.length == 0 { x } else { unionOf(w.ts, named.concat([x])) }
+  if l >= 0 && r < 0 { showSplit(w, n.binRight, l, yes, out) }
+  if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
 }
 
 // Notes that a test against null reads the part at `node` now, as a value of type `ty`.
