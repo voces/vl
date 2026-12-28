@@ -203,7 +203,9 @@ function equalIn(
   const x = typeAt(ts, structure(ts, s))
   const y = typeAt(ts, structure(ts, t))
   if x.form == "new" || y.form == "new" {
-    return s == t && equalIn(ts, rootOf(ts, s), rootOf(ts, t), known)
+    // A storage has no nominal types, so one beside a type without a name is what it is made of.
+    return (s == t || x.form != y.form)
+      && equalIn(ts, rootOf(ts, s), rootOf(ts, t), known)
   }
   if x.form != y.form { return false }
   if x.form == "prim" {
@@ -233,10 +235,33 @@ function equalIn(
 // Whether the types `a` and `b` name other fields in two records at one place that can be equal. They are two values of
 // no common type there and so unequal, whatever the records hold (E3.1a).
 export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
-  return othersIn(ts, a, b, Set())
+  return partsDiffer(ts, a, b, nameOthers, Set())
 }
 
-function othersIn(ts: Types, a: i32, b: i32, done: Set<string>): boolean {
+// Whether `a` and `b` have numbers of two types at one place, which `==` tells apart in a record.
+export function haveOtherNumbers(ts: Types, a: i32, b: i32): boolean {
+  return partsDiffer(
+    ts,
+    a,
+    b,
+    (ts_, s, t) => {
+      const l = literalBase(ts_, rootOf(ts_, s))
+      const r = literalBase(ts_, rootOf(ts_, t))
+      return isNum(l) && isNum(r) && l != r && !areInts(ts_, l, r)
+    },
+    Set(),
+  )
+}
+
+// Whether `differ` holds of the types that `a` and `b` have at one place, whose values can be equal. `done` has the
+// pairs that were asked.
+function partsDiffer(
+  ts: Types,
+  a: i32,
+  b: i32,
+  differ: (ts: Types, a: i32, b: i32) => boolean,
+  done: Set<string>,
+): boolean {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
   const key = typeKey(ts, s) + "," + typeKey(ts, t)
@@ -245,51 +270,24 @@ function othersIn(ts: Types, a: i32, b: i32, done: Set<string>): boolean {
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
-    // One that is a member of both sides is told apart from the others by no type.
+    // Two values that a member of both sides takes are values of that one.
+    const both = ms.filter((m) => ks.includes(m))
     return ms.some(
-      (m) => !ks.includes(m) && ks.some((k) => !ms.includes(k) && othersIn(ts, m, k, done)),
+      (m) => ks.some(
+        (k) => !both.some((c) => canBeEqual(ts, c, m) && canBeEqual(ts, c, k))
+          && partsDiffer(ts, m, k, differ, done),
+      ),
     )
   }
-  if nameOthers(ts, s, t) { return true }
+  if differ(ts, s, t) { return true }
   const x = typeAt(ts, structure(ts, rootOf(ts, s)))
   const y = typeAt(ts, structure(ts, rootOf(ts, t)))
   if x.form != y.form { return false }
   for k, i in x.kids {
     const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
-    if j >= 0 && j < y.kids.length && othersIn(ts, k, y.kids[j], done) {
-      return true
-    }
-  }
-  return false
-}
-
-// Whether `a` and `b` name numbers of two types at one place, which `==` tells apart in a record.
-export function haveOtherNumbers(ts: Types, a: i32, b: i32): boolean {
-  return numbersApart(ts, a, b, Set())
-}
-
-function numbersApart(ts: Types, a: i32, b: i32, done: Set<string>): boolean {
-  const s = shapeOf(ts, knownAs(ts, a))
-  const t = shapeOf(ts, knownAs(ts, b))
-  const key = typeKey(ts, s) + "," + typeKey(ts, t)
-  if s == t || done.has(key) || !canBeEqual(ts, s, t) { return false }
-  done.add(key)
-  const ms = shapeMembers(ts, s)
-  const ks = shapeMembers(ts, t)
-  if ms.length > 1 || ks.length > 1 {
-    return ms.some(
-      (m) => !ks.includes(m) && ks.some((k) => numbersApart(ts, m, k, done)),
-    )
-  }
-  const l = literalBase(ts, rootOf(ts, s))
-  const r = literalBase(ts, rootOf(ts, t))
-  if isNum(l) && isNum(r) { return l != r && !areInts(ts, l, r) }
-  const x = typeAt(ts, structure(ts, l))
-  const y = typeAt(ts, structure(ts, r))
-  if x.form != y.form { return false }
-  for k, i in x.kids {
-    const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
-    if j >= 0 && j < y.kids.length && numbersApart(ts, k, y.kids[j], done) {
+    if j >= 0
+      && j < y.kids.length
+      && partsDiffer(ts, k, y.kids[j], differ, done) {
       return true
     }
   }
@@ -349,7 +347,7 @@ export function isOneInt(ts: Types, o: Overlap, a: i32, b: i32): boolean {
 
 // When a value of type `a` equals one of `b`, two members of a union with numbers of two types in the same part, which
 // are never equal there: never, or only where both have no parts. `open` has the pairs around this one.
-export function clash(
+function clash(
   ts: Types,
   a: i32,
   b: i32,

@@ -73,7 +73,6 @@ import { heldAt, openedType } from "./types"
 import {
   areInts,
   canBeEqual,
-  clash,
   haveOtherNames,
   haveOtherNumbers,
   meeting,
@@ -104,9 +103,9 @@ import {
   isNum,
   lasting,
   mayBeNull,
-  newWalk,
   plain,
   puts,
+  settledWalk,
   unbuilt,
 } from "./values"
 
@@ -383,7 +382,7 @@ function equalOf(
   const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
   const i = if ring == null { newInstance(key, by.home, -1, [p, q], BOOL) } else { deepInstance(ring, key, [p, q], by) }
-  const w = newWalk(run, i)
+  const w = settledWalk(run, i)
   const x = plain(p, ovOf(param(w.b, p)))
   const y = plain(q, ovOf(param(w.b, q)))
   const turn = if ring == null { null } else { enterDeep(w, ring, key, [x.op, y.op], null) }
@@ -410,7 +409,7 @@ function equalOf(
     asEach(w, x, xs, (one) => {
       // What a shown field is stored as rules nothing out.
       const near = ys.filter(
-        (t) => if isShown { haveSame(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
+        (t) => if isShown { !nameOthers(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
       )
       asEach(w, y, near, (other) => {
         if isShown {
@@ -475,27 +474,11 @@ function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
   for k in typeAt(ts, s).kids { numbersIn(ts, k, seen, found) }
 }
 
-// Whether `a` and `b` are records with the same field names, or neither is a record.
-function haveSame(ts: Types, a: i32, b: i32): boolean {
-  const n = kindOf(ts, a)
-  const m = kindOf(ts, b)
-  return n.form == m.form
-    && n.names.length == m.names.length
-    && n.names.every((f) => m.names.includes(f))
-}
-
 // Gives false unless `o`.
 function need(w: Walk, o: Opnd) {
   const outer = openBody(w.b)
   give(w, imm(BOOL, 0))
   stmt(w.b, sIf(o, [], closeBody(w.b, outer), -1, true))
-}
-
-// Whether nothing is in either of `a` and `b`, lists, sets or maps.
-function bothEmpty(w: Walk, a: Value, b: Value): Opnd {
-  const size = (v: Value) => if kindOf(w.ts, v.ty).form == "list" { lengthOf(w, v.op) } else { sizeOf(w, v.op) }
-  const all = let_(w.b, I32, { poOp: "add", poArgs: [size(a), size(b)] })
-  return let_(w.b, BOOL, { poOp: "eq", poArgs: [all, imm(I32, 0)] })
 }
 
 // Whether `a` and `b`, two parts, are equal, or are one key where `how` says so.
@@ -525,10 +508,21 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if isBox(w.ts, a.ty) || isBox(w.ts, b.ty) {
     return pair(w, a, b, -1, (x, y) => {
       // Numbers of two types are never equal here.
-      const c = if !areInts(w.ts, x.ty, y.ty) && overlap(w.ts, x.ty, y.ty).how == "numbers" { clash(w.ts, x.ty, y.ty, []) } else { "" }
+      const isApart = !areInts(w.ts, x.ty, y.ty)
+        && overlap(w.ts, x.ty, y.ty).how == "numbers"
       return plain(
         BOOL,
-        if c == "" { bothAre(w, x, y, how) } else if c == "empty" { bothEmpty(w, x, y) } else { imm(BOOL, 0) },
+        bothAre(
+          w,
+          x,
+          y,
+          {
+            keys: how.keys,
+            strict: how.strict || isApart,
+            whole: how.whole,
+            placed: how.placed,
+          },
+        ),
       )
     }).op
   }
@@ -561,8 +555,8 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     const same_ = let_(w.b, BOOL, { poOp: "eq", poArgs: [x, y] })
     return let_(w.b, BOOL, { poOp: "or", poArgs: [nans, same_] })
   }
-  const p = shownAs(w.ts, a.ty, how.placed)
-  const q = shownAs(w.ts, b.ty, how.placed)
+  const p = shownAs(w.ts, a.ty, how.placed, w.settled)
+  const q = shownAs(w.ts, b.ty, how.placed, w.settled)
   if p != a.ty || q != b.ty {
     const x = lasting(w, a.op)
     const y = lasting(w, b.op)
@@ -594,15 +588,14 @@ function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   return ovOf(out)
 }
 
-// The type that a value of type `t` is compared at: the one its place knows it at, where the compare is `placed` or a
-// `readonly` field of that one has numbers of another type than the value stores there. Any other value is compared as
-// it is, since no slot of the place's type has to hold it.
-function shownAs(ts: Types, t: i32, placed: boolean): i32 {
+// The type that a value of type `t` is compared at: the one its place knows it at, where the compare is `placed` or that
+// one has a `readonly` field, which the value may store as another type. A function that is written `settled` puts nothing
+// in a slot, and takes such a value as its place knows it.
+function shownAs(ts: Types, t: i32, placed: boolean, settled: boolean): i32 {
   const known = knownAs(ts, t)
   const isOther = known != t
-    && (placed
-    || readsApart(ts, known, [])
-    && haveOtherNumbers(ts, ownOf(ts, t), known))
+    && !settled
+    && (placed || readsApart(ts, known, []))
   return if isOther { heldAt(ts, known) } else { t }
 }
 
@@ -658,7 +651,7 @@ function mayBe(w: Walk, a: i32, b: i32): boolean {
 
 // Whether two values that are stored as `a` and `b` say can be equal: a record has the fields that its type names.
 function canMeet(w: Walk, a: i32, b: i32): boolean {
-  return haveSame(w.ts, a, b) && canBeEqual(w.ts, a, b)
+  return !nameOthers(w.ts, a, b) && canBeEqual(w.ts, a, b)
 }
 
 // `how` for parts that no place shows, or whose places say nothing against it.
@@ -947,7 +940,7 @@ const WHOLE = 17
 // Function `key`, which gives the hash of a `t`: one for all values that are one key with it.
 function wholeHash(run: Run, key: string, t: i32, by: Instance): Instance {
   const i = newInstance(key, by.home, -1, [t], I32)
-  const w = newWalk(run, i)
+  const w = settledWalk(run, i)
   give(w, hashed(w, plain(t, ovOf(param(w.b, t))), imm(I32, WHOLE)))
   i.code = w.b.code
   i.code.result = I32
@@ -971,7 +964,7 @@ function hashOf(
     && !haveOneNumber(run.ts, xs)
   const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
   const i = if ring == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(ring, key, [p], by) }
-  const w = newWalk(run, i)
+  const w = settledWalk(run, i)
   const v = plain(p, ovOf(param(w.b, p)))
   const code = ovOf(param(w.b, I32))
   const turn = if ring == null { null } else { enterDeep(w, ring, key, [v.op], code) }
