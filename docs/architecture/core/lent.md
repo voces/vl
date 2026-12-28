@@ -57,7 +57,9 @@ its own, and a function value that does what another module than the one that na
   that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood`
   asks `bind.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. The
   type asked is what each type parameter stands for there, by the matching that binds the type arguments of a call
-  (`bind.vl:metBySaid`): `R` for a `T | null` at `R | null`, whatever that union is named. `Types.knownFits` says
+  (`bind.vl:metBySaid`): `R` for a `T | null` at `R | null`, whatever that union is named. In a function that
+  nothing calls, a type parameter of the place stands for nothing yet and is not asked: each instance at real types asks
+  again. One that a call leaves unbound is asked. `Types.knownFits` says
   whether a function fits a shape, to deliveries, tests and bounds alike.
 
 ## Gaps
@@ -77,7 +79,8 @@ its own, and a function value that does what another module than the one that na
 - At a written function type, a method that only the module of the type brings is not found where that is another than
   the module of the function: the type has to be imported with its method. Where both bring one, or only some of the
   parts that the method takes agree, also of another type parameter in the same parameter, the function is not built
-  there.
+  there. Nor is it where arguments of several types meet at one that the place doesn't name (`i32` and `f32` at `f64`),
+  unless the naming module has the method for that type.
 - A test (`h is ((x: P) => string)`) sees the shape alone. It holds for a type that brings no such method where the
   function's own module has one for the shape, though a place of that type refuses the function.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
