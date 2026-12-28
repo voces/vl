@@ -38,6 +38,7 @@ import {
 } from "./table"
 import {
   bare,
+  baseIn,
   compareShapes,
   literalBase,
   membersOf,
@@ -574,7 +575,8 @@ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
     for m in ms {
       if tests(ts, met, m) == FITS || widens(met, m) { continue }
       if tests(ts, m, met) != FITS && !widens(m, met) {
-        const both = meetParts(ts, met, m, w)
+        const whole = literalOfBoth(ts, met, m)
+        const both = if whole != NEVER { whole } else { meetParts(ts, met, m, w) }
         if both == NEVER { return NEVER }
         met = both
       } else {
@@ -584,6 +586,19 @@ function meetOne(ts: Types, ms: i32[], w: Overlap): i32 {
     return met
   }
   return metRecord(ts, ns, (tys) => meet(ts, tys, w))
+}
+
+// Which of `a` and `b` is a whole number that the other, a number type, holds, or `never`.
+function literalOfBoth(ts: Types, a: i32, b: i32): i32 {
+  const isIn = (lit: i32, t: i32) => {
+    const n = typeAt(ts, shapeOf(ts, lit))
+    const own = storageBase(shapeOf(ts, t))
+    return n.form == "intLit"
+      && (own == I64
+      || own == literalBase(ts, shapeOf(ts, lit))
+      || (own == F64 || own == F32) && holdsExactly(n.name, own))
+  }
+  return if isIn(a, b) { a } else if isIn(b, a) { b } else { NEVER }
 }
 
 // Each way to take one member from every list, as a set in the order first met.
@@ -713,7 +728,7 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
         out.push(seenPart(ts, own, known))
       } else {
         const at = slotOf(ts, known)
-        const yes = split(ts, own, at).yes
+        const yes = shownPart(ts, own, at)
         // A `readonly` field also reads a number that is stored as one of another type.
         out.push(if yes == NEVER && readsAs(ts, own, at) { known } else { yes })
       }
@@ -724,6 +739,23 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
     out.push(heldAt(ts, storageBase(p)))
   }
   return if out.length == 1 { out[0] } else { unionOf(ts, out) }
+}
+
+// A part of type `own` in a value that a test showed to have a `known` there. A number that no number type
+// of `known` holds is one of its whole numbers, whatever type stores it: `K` in an `i64[]` that is a `K[]`. Where those
+// are of two number types it stays the number that is stored.
+function shownPart(ts: Types, own: i32, known: i32): i32 {
+  const yes = split(ts, own, known).yes
+  const isNumeric = (m: i32) => isNumber(storageBase(shapeOf(ts, m)))
+  const all = membersOf(ts, known)
+  const whole = all.filter((m) => typeAt(ts, shapeOf(ts, m)).form == "intLit")
+  const base = baseIn(ts, unionOf(ts, whole))
+  if whole.length == 0 || base == NEVER || all.some(isNumeric) { return yes }
+  const out: i32[] = []
+  for m in membersOf(ts, yes) {
+    if isNumeric(m) { out.push(...whole) } else { out.push(m) }
+  }
+  return unionOf(ts, out)
 }
 
 // A part of type `own` in a value whose place says it is a `known`. One that can be no `known` by

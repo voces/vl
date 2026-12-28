@@ -72,7 +72,8 @@ index and stores. `xs[i] op= e` computes the place once.
 
 **Small integers.** A `u8`, `i8`, `u16` or `i16` ([T1.3](../../spec/types.md#t1-3)) reads as an `i32`. A list
 stores each in one or two bytes, which keep the low bits. A field of a `flat` record has the room of an `i32`,
-so what goes into it is cut first (`compiler/core/lists.vl:intoField`).
+so what goes into it is cut first (`compiler/core/lists.vl:intoField`). A list literal at a union of such lists is
+the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
 **Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
 (`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
@@ -210,7 +211,8 @@ statement it writes, whether the fact may have ended.
 keys alone (`compiler/core/unit.vl:mintedMap`, `compiler/ir_unit_map.vl:unitMap`). Booleans are
 the exception: a `boolean[]` is on the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`),
 and a map has them as `i32`s, which `keys()` and `values()` copy into bytes. So what a map stores is
-answered by the rules of lists, and a value goes into one through `intoSlot`. A read finds the entry, which
+answered by the rules of lists, and a value goes into one through `intoSlot`. The list that `values()` or `keys()`
+gives of a tested map is shown to hold what the test showed of the map. A read finds the entry, which
 is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
 
 **Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`):

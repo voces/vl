@@ -33,7 +33,8 @@ reads it.
   `boxes.vl:crossed` has code for: a list or a map in the field goes where it would as an element of a `readonly` list.
 - In a box, a number takes the box's one number type. With two that it could be, nothing says which, and it is refused.
   A `readonly` field may hold a narrower number than it says, so it doesn't go to one with two number types either
-  (`fits.vl:losesNumber`). Refused too is a number that the record stores beside other types (`i32 | null` read as `f64 | null`), if it would be converted.
+  (`fits.vl:losesNumber`). Refused too is a number that the record stores beside other types (`i32 | null` read as
+  `f64 | null`), if it would be converted.
 - **Tests.** A value is a record that a place would take it as, so a test asks the same relation. The layout of a record
   can rule out what its place leaves open (`joins.vl:splitFresh`). A test between two records that read one field as
   numbers of two types, also in a list or a map there, has no answer in the type of the value, as a stored `i32` is of

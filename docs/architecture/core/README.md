@@ -41,7 +41,7 @@ don't change when another module does.
 | `syntax.vl` | what is wrong with a number, an empty block or an `extern` whatever its type | `compiler/core/syntax.vl:miswritten`, `compiler/core/syntax.vl:wrongExterns` |
 | `words.vl`, `place_words.vl` | the sentence of a fault, from its facts and from the text around it | `compiler/core/words.vl:words`, `compiler/core/place_words.vl:wordsAt` |
 | `advice.vl` | what a sentence adds about how to put a mistake right | `compiler/core/advice.vl:widerNote`, `compiler/core/advice.vl:nullNote` |
-| `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
+| `use_advice.vl` | the same for how a value is used: a name that hides a function, a branch or call that gives nothing, a method that gives nothing used as a value | `compiler/core/use_advice.vl:hidesNote`, `compiler/core/use_advice.vl:nameFirst` |
 | `around.vl` | what holds a node, and how a value is written | `compiler/core/around.vl:aroundAll` |
 | `storage.vl` | how a type is stored, and what its slots hold | `compiler/core/storage.vl:putInto`, `compiler/core/storage.vl:layoutsOf`, `compiler/core/storage.vl:storageOf`, `compiler/core/storage.vl:armAt`, `compiler/core/storage.vl:brokenBy` |
 
@@ -95,7 +95,10 @@ that contains itself becomes one `knot`. The work grows with the square of the g
 with the value it describes and never enters a slot's type. A test shows more than a delivery
 allows: the value is read as `known`, and `deliver` alone decides where it goes from there. So a
 view keeps three things apart at every depth: what the value is, what its place says, and what
-tests showed. A part of a view is a view of the part, and one test more meets what is shown.
+tests showed. A part of a view is a view of the part, and one test more meets what is shown. An `i64[]` or an `f64[]`
+that is a `K[]` gives whole numbers of `K` ([N2.2b](../../spec/narrowing.md#n2-2b), `joins.vl:shownPart`), and the read
+converts them (`unions.vl:asSeen`); a `K` with literals of two number types, or with a number type beside them, keeps
+the list's. A value tested by itself keeps its number type ([T3.3](../../spec/types.md#t3-3)).
 
 **What fits.** `deliver` says how a value gets to a place: as it is, converted to a wider number,
 member by member, built there from a literal, or refused with a reason. `guarded` marks a place
