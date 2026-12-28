@@ -18,11 +18,16 @@ import { Types, intText } from "./table"
 export type ThroughWrites = Map<string, Set<string>>
 
 // What a walk is given of the whole program: what calls through function types write, and the places that a test looks
-// at (`looked.vl:lookKey`) where the program puts what fails the test.
-export type Foreknown = { through: ThroughWrites, doubted: Set<string> }
+// at (`looked.vl:lookKey`) where the program puts what fails the test. Of a walk that is given something `firm`, no one asks
+// whether that is so of the program it finds.
+export type Foreknown = {
+  through: ThroughWrites,
+  doubted: Set<string>,
+  firm: boolean,
+}
 
 export function nothingGiven(): Foreknown {
-  return { through: Map(), doubted: Set() }
+  return { through: Map(), doubted: Set(), firm: false }
 }
 
 export function isNothing(given: Foreknown): boolean {
@@ -85,19 +90,11 @@ export function bothWrites(a: ThroughWrites, b: ThroughWrites): ThroughWrites {
   return out
 }
 
-// A test that a walk took a call counted under `name` to end: it looked at `steps`.
-export type Ending = { name: string, steps: string[] }
-
 // The key of an `Ending`. Each part has its length before it, since a step may hold any text of a written map key.
 export function endingKey(name: string, steps: string[]): string {
   let out = intText(name.length) + ":" + name
   for s in steps { out = out + intText(s.length) + ":" + s }
   return out
-}
-
-// Whether calls that write what `found` says end each of `ends` too.
-export function stillEnds(found: ThroughWrites, ends: Ending[]): boolean {
-  return ends.every((e) => mayReach(found, e.name, e.steps))
 }
 
 // Whether `all` says that a call counted under `name` may write one of `steps`.
@@ -111,27 +108,42 @@ export function mayReach(
     && (names.has(ANYTHING) || steps.some((s) => names.has(s)))
 }
 
-// Whether a function of `all` takes a part to stand over a call through a function type that `found` says may write it.
-export function reliesWrongly(all: Instance[], found: ThroughWrites): boolean {
-  return all.some((i) => isEnded(i, found))
-}
-
-function isEnded(i: Instance, found: ThroughWrites): boolean {
-  if found.length == 0 { return false }
+// Whether the walk of `i` rested on what `found`, what its program says, tells otherwise: on a call that writes nothing of a
+// part, on a test whose place nothing breaks, or, unless what it was given is `firm`, on something it was given.
+export function isBroken(
+  ts: Types,
+  i: Instance,
+  found: Foreknown,
+  firm: boolean,
+): boolean {
   for name, steps in i.relies {
-    if mayReach(found, name, steps.values()) { return true }
+    if mayReach(found.through, name, steps.values()) { return true }
   }
-  return false
-}
-
-// Whether the walk of `i` rested on what `given` says is not so.
-export function isBroken(ts: Types, i: Instance, given: Foreknown): boolean {
-  return isEnded(i, given.through)
-    || i.trusts.keys().some((ty) => isDoubtedBy(ts, ty, given))
+  if i.trusts
+      .keys()
+      .some((ty) => !i.doubts.has(ty) && isDoubtedBy(ts, ty, found)) {
+    return true
+  }
+  return !firm
+    && (i.endings
+    .values()
+    .some((e) => !mayReach(found.through, e.name, e.steps))
+    || i.doubts.values().some((ty) => !isDoubtedBy(ts, ty, found)))
 }
 
 // Whether `given` doubts a place that a test of a `ty` looks at.
 export function isDoubtedBy(ts: Types, ty: i32, given: Foreknown): boolean {
   return given.doubted.length > 0
     && looksOf(ts, ty).some((l) => given.doubted.has(lookKey(ts, l)))
+}
+
+// What the walk after one that was given `was` and found `found` is given.
+export function givenNext(was: Foreknown, found: Foreknown): Foreknown {
+  if !was.firm { return found }
+  for l in was.doubted { found.doubted.add(l) }
+  return {
+    through: bothWrites(was.through, found.through),
+    doubted: found.doubted,
+    firm: true,
+  }
 }
