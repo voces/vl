@@ -22,7 +22,7 @@ because the spec sides with the new core.
 | What | Example |
 |---|---|
 | `==` with a record written out that has a list of small integers: a wrong `false` where another number of it is no `i32`, else refused | `v == { a: 2, b: [1] }` for `{ a: i64, b: u16[] }`; `x == { b: [1, 2] }` for a `u8[]` in `b` |
-| an empty list at a generic type's name: "expected nothing", or an internal error with a result | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` called with `{ p: [], n: 1 }`, then a store in `p` |
+| an empty list at a generic type's name: "expected nothing", or an internal error with a result | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` called in a function with an untyped parameter that gets `{ p: [], n: 1 }`, then a store in `p` |
 | a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type |
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |

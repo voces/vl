@@ -334,8 +334,8 @@ compared, and used as keys, where the answer is known from how they were made.
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
 - `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
-- An open part is not seen inside a generic type's name: `f<T>(v: B<T>)` for `type B<T> = { p: T[], n: f32 }` takes a
-  `{ p: [], n: 1 }` whose `p` nothing fills after. Written out as `{ p: T[], n: f32 }`, the parameter leaves it open.
+- An open part is not seen inside a generic type's name. In `function g(v) { f(v) }` with `f<T>(v: { p: T[], n: f32 })`,
+  `g({ p: [], n: 1 })` leaves `p` open, but not where `f` takes a `B<T>` that is declared as that record.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
