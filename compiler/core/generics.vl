@@ -47,6 +47,8 @@ import {
 } from "./fits"
 import { fieldOf, join } from "./joins"
 import { askBody } from "./bodies"
+import { fieldType, isReadonlyField } from "./annotations"
+import { asideFor } from "./grants"
 import {
   canBe,
   listedIn,
@@ -57,7 +59,7 @@ import {
 import { isLent, lentHere, methodsAsked } from "./lent"
 import { listNode, readOf } from "./lists"
 import { givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
-import { foundIn, onlyOf, publicsOf } from "./overloads"
+import { foundIn, getterOf, onlyOf, publicsOf } from "./overloads"
 import {
   Answer,
   Holes,
@@ -90,7 +92,6 @@ import {
   isNum,
   meets,
   newWalk,
-  noValue,
   placeName,
   plain,
   twinsMeet,
@@ -105,14 +106,6 @@ import {
   nodeChildren,
 } from "./tree"
 import { Met, addMet, hasParam, metBySaid, typeOf } from "./bind"
-
-// A walk of no code that reads the types written in the declaration of `a`, also by the names of the type
-// parameters around it.
-function asideFor(w: Walk, a: Answer): Walk {
-  const own = asideIn(w, a.home, a.within?.types ?? null)
-  own.head = { decl: a.node, args: a.within?.args ?? [] }
-  return own
-}
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -706,7 +699,19 @@ function missingIn(
         if named { return { part: "type", name: tsTextAt(k), ty: NEVER } }
         continue
       }
-      const lacks = if tsKindAt(at) == TS_ISECT { missingIn(w, own, by, decl, t, k, of, node, named, fields) } else if tsKindAt(k) == TS_METHOD { if fields { null } else { methodIn(w, own, by, decl, t, k, of, node) } } else { fieldIn(w, t, tsTextAt(k), partAt(own, decl, tsKidAt(k, 0))) }
+      const lacks = if tsKindAt(at) == TS_ISECT {
+        missingIn(w, own, by, decl, t, k, of, node, named, fields)
+      } else if tsKindAt(k) == TS_METHOD {
+        if fields { null } else { methodIn(w, own, by, decl, t, k, of, node) }
+      } else {
+        fieldIn(
+          w,
+          t,
+          tsTextAt(k),
+          partAt(own, decl, fieldType(tsKidAt(k, 0))),
+          isReadonlyField(tsKidAt(k, 0)),
+        )
+      }
       if lacks != null { return lacks }
     }
     return null
@@ -715,7 +720,7 @@ function missingIn(
   const n = kindOf(w.ts, b)
   if n.form == "record" {
     for name, i in n.names {
-      const lacks = fieldIn(w, t, name, n.kids[i])
+      const lacks = fieldIn(w, t, name, n.kids[i], n.marks[i])
       if lacks != null { return lacks }
     }
     return null
@@ -729,87 +734,6 @@ function hasUnknown(own: Walk, decl: i32, at: i32): boolean {
     if partAt(own, decl, tsKidAt(at, k)) == NEVER { return true }
   }
   return false
-}
-
-// Part `name` of a value of type `t` where that is a type parameter of the instance being walked: what its bound
-// says it is, or no value after a fault. Null for any other type.
-export function grantOf(
-  w: Walk,
-  t: i32,
-  name: string,
-  node: i32,
-): Value | null {
-  // A function inside another is walked for its calls alone, at the types that they give.
-  const nth = if w.i.name.includes("/") { -1 } else { w.i.args.indexOf(t) }
-  const d = if nth < 0 { null } else { nodeAt(w.i.decl) }
-  if !(d is FuncDecl) { return null }
-  // The methods that a caller lends come first.
-  const k = nth - w.i.args.length + d.fnTyParams.length
-  if k < 0 { return null }
-  const s = answerOf(w, w.i.home, d.fnName).sig
-  const h = if s == null { null } else { s.holes }
-  const at = fnTpBoundOf(w.i.decl, k)
-  if h == null
-    || h.types[k] != t
-    || at < 0
-    || listedIn(asideFor(w, answerOf(w, w.i.home, d.fnName)), w.i.decl, k).length
-      > 0 {
-    return null
-  }
-  const parts: Granted[] = []
-  addGranted(w, annTsOf(at), parts)
-  for p in parts {
-    if p.name == name {
-      return if p.ty == NEVER || p.ty == VOID { noValue() } else { plain(p.ty, ovOf(-1)) }
-    }
-  }
-  fault(
-    w,
-    node,
-    {
-      q: "not granted",
-      name,
-      param: d.fnTyParams[k],
-      grants: parts.map((p) => ({ name: p.name, method: p.method })),
-    },
-  )
-  return noValue()
-}
-
-type Granted = { name: string, ty: i32, method: boolean }
-
-// Adds what the bound spelled at `at` names, with what a read of the field or a call of the method gives.
-function addGranted(w: Walk, at: i32, out: Granted[]) {
-  if at < 0 { return }
-  const kind = tsKindAt(at)
-  if kind == TS_NAME {
-    const d = w.m.names.decls[tsTextAt(at)]
-    const b = if d == null { -1 } else { declBoundOf(d.declAt) }
-    if b >= 0 {
-      addGranted(w, annTsOf(b), out)
-      return
-    }
-  }
-  if kind == TS_OBJ || kind == TS_ISECT {
-    for k in 0 until tsKidN(at) {
-      const kid = tsKidAt(at, k)
-      if kind == TS_ISECT {
-        addGranted(w, kid, out)
-        continue
-      }
-      const method = tsKindAt(kid) == TS_METHOD
-      const ty = partAt(
-        w,
-        w.i.decl,
-        tsKidAt(kid, if method { tsKidN(kid) - 1 } else { 0 }),
-      )
-      out.push({ name: tsTextAt(kid), ty, method })
-    }
-    return
-  }
-  const n = kindOf(w.ts, partAt(w, w.i.decl, at))
-  if n.form != "record" { return }
-  for name, i in n.names { out.push({ name, ty: n.kids[i], method: false }) }
 }
 
 // The bounds of the type parameters of `a`, in what they ask for.
@@ -881,14 +805,25 @@ function askText(own: Walk, decl: i32, at: i32): string {
   }
   const t = partAt(own, decl, at)
   if t == NEVER && tsKidN(at) == 1 {
-    return tsTextAt(at) + ":" + askText(own, decl, tsKidAt(at, 0))
+    const kid = tsKidAt(at, 0)
+    return tsTextAt(at)
+      + (if isReadonlyField(kid) { ":readonly " } else { ":" })
+      + askText(own, decl, fieldType(kid))
   }
   return typeText(own.ts, t)
 }
 
 // The field `name` that a bound asks for at `ty`, where `t` has none whose every value goes to a `ty` as it is.
-function fieldIn(w: Walk, t: i32, name: string, ty: i32): Lack | null {
-  const has = fieldOf(w.ts, t, name)
+// A getter gives one that is only read (T4.9).
+function fieldIn(
+  w: Walk,
+  t: i32,
+  name: string,
+  ty: i32,
+  readonly_: boolean,
+): Lack | null {
+  const get = if readonly_ { getterOf(w, t, name)?.sig ?? null } else { null }
+  const has = if get != null { get.result } else { fieldOf(w.ts, t, name) }
   const fits = has >= 0
     && membersOf(w.ts, knownAs(w.ts, has)).every(
     (m) => deliver(w.ts, m, ty, false).how == "asIs",
