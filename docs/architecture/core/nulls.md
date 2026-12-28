@@ -80,7 +80,8 @@ A test splits such a type by those types too, so past `y != null`, `y` is an `i3
 nominal type wherever it goes, which `Value.named` says: it goes where only that is taken (`nameFor`). What takes its type
 from it, as a `let`, an empty list or a result, takes the nominal type (`asTyped`, `takenType`), and a `let` also begins with
 what the test showed. Where it meets others, in a choice, a loop or several results, `namesMeeting` says the name of what
-they are together. A string takes it as what the test
+they are together. A function inside takes it at its nominal type, with what the test showed as a
+fact beside it (`functions.vl:keepsWhole`). A string takes it as what the test
 left, so a `toString` can write its own `self`.
 
 What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
@@ -275,7 +276,8 @@ what the function knows, but for the facts that a call can end, each of which is
 - A read of the elements of a list or a map at a type that a store into a container of the same kind of elements has made wrong: a store and a fact name the kinds by the container's own type through `elementNames` alone.
 - A variable, a list or a record that can hold nothing but the literal which a comparison of the value it began with showed,
   where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.
-- A tested value that is of its nominal type in one kind of choice and not in another: all are named by `namesMeeting`.
+- A tested value that is of its nominal type in one choice or function inside and not in another: `namesMeeting` names all
+  choices, and `keepsWhole` hands a function the whole type.
 - A null inside a nominal type that one way to ask for null misses: each asks for it by `withInner`.
 - A record read at what a test of the whole showed, past a write that fails the test at a place which it looked at:
   `looksOf` lists each place with its holder's type, and `leaves` alone judges a write against one.
@@ -327,8 +329,7 @@ print, or their refusal.
   that rules the arm out, where the arm is one of a `match`, or where the fact is of the record
   that holds the tested field.
 - A fact about an element ends at every write into any list or map but a store at another written
-  key, one that says what it put, and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so
-  `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
+  key, one that says what it put, and a push, and at a call of a function that does one of these. The effect table has one class for all writes, so `code.vl:changing` leaves out a push, a new list and a `print` by their kind, and the steps that the core itself
   names (on a value of several types, and of a walk over a map), which only read. A class in the effect table for
   a write into a list or a map that exists would take the place of that list.
 - The type of a `let` with none written grows in four places: a wider number (`exprs.vl:store`), the first value beside
@@ -345,5 +346,4 @@ print, or their refusal.
   third value.
 - A set's elements and a map's keys may not be null, and a record that is not new does not
   go to a place that may be null and names fewer fields.
-- A list or a map that may be null does not go to a place of another list or map type that may be
-  null.
+- A list or a map that may be null does not go to a place of another list or map type that may be null.
