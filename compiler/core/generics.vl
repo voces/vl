@@ -907,12 +907,15 @@ export function boundsText(w: Walk, a: Answer): string {
   return s
 }
 
-// Whether a value that is not null may be both a `t` and a `u`.
+// Whether a value of type `t`, which nothing says more of, may be one of type argument `u`: also where it came into a wider
+// type, as the other arm of an `if` has, or where a test left it a narrower one or `null`.
 function isShared(w: Walk, t: i32, u: i32): boolean {
   const all = membersOf(w.ts, u)
-  return t == u
-    || membersOf(w.ts, t).some(
-    (m) => m != NULL && all.some((k) => same(w.ts, k, m)),
+  if t == u || t == NULL && all.includes(NULL) { return true }
+  const goes = (a: i32, b: i32) => deliver(w.ts, a, b, false).how != "refused"
+  return membersOf(w.ts, t).some(
+    (m) => m != NULL
+      && all.some((k) => k != NULL && (goes(k, m) || goes(m, k))),
   )
 }
 
@@ -941,9 +944,10 @@ function ownFor(w: Walk, t: i32, name: string, of: string): Lent {
 }
 
 // A call in a body of the function that met a member of a bound, which does what the bound says only as one of function type
-// `func` (T9.2). Where the text doesn't say of which type parameter the value is, `func` is -1 and `any` has that type for
-// each that it may be of.
-export type Through = { func: i32, any: i32[], name: string }
+// `func` (T9.2). `func` is -1 where nothing says which type that is: the text doesn't say of which type parameter the value
+// is, or the bound names the member several times. `any` then has, for each type parameter that it may be of, the types that
+// the bound names.
+export type Through = { func: i32, any: i32[][], name: string, isSaid: boolean }
 
 // How the body calls member `name` of a `t` that is of type parameter `of`, as `lentIn` has it, or null where its own type
 // or name says it all. `f` is the type of the method in scope that takes the `t`, or -1 for a field.
@@ -955,7 +959,7 @@ export function throughAt(
   f: i32,
 ): Through | null {
   const key = slotType(w.ts, t)
-  const any: i32[] = []
+  const any: i32[][] = []
   for p, k in typeNames(w).list {
     if !p.bounded
       || p.arg < 0
@@ -966,15 +970,25 @@ export function throughAt(
     const has = if f >= 0 { f } else { fieldOf(w.ts, p.arg, name) }
     if has < 0 || !holdsFunc(w.ts, has) { continue }
     const own = ownBefore(w, k)
-    const says = if listedIn(own, p.decl, p.k).length > 0 { NEVER } else { memberAt(own, p.decl, p.k, name) }
-    if says == NEVER || isOpen(w.opens, says) { continue }
-    const func = if f < 0 { says } else { withSelf(w, says, t) }
+    const all = if listedIn(own, p.decl, p.k).length > 0 { [] } else { memberAt(own, p.decl, p.k, name) }
+    const funcs = all
+      .filter((x) => !isOpen(w.opens, x))
+      .map((x) => if f < 0 { x } else { withSelf(w, x, t) })
     const by: BoundCall = { own: -1, node: if f < 0 { -1 } else { METHOD } }
-    if functionsAt(w, has, func, by, []) == "same" { continue }
-    if of != "" { return { func, any, name } }
-    any.push(func)
+    if funcs.every((x) => functionsAt(w, has, x, by, []) == "same") { continue }
+    if of == "" {
+      any.push(funcs)
+      continue
+    }
+    const isOne = funcs.length == 1
+    return {
+      func: if isOne { funcs[0] } else { -1 },
+      any: if isOne { [] } else { [funcs] },
+      name,
+      isSaid: true,
+    }
   }
-  return if any.length == 0 { null } else { { func: -1, any, name } }
+  return if any.length == 0 { null } else { { func: -1, any, name, isSaid: false } }
 }
 
 // Function type `func` with a `self` of type `t` before its parameters.
@@ -1017,7 +1031,8 @@ function isOtherThrough(
   const had = throughAt(w, t, name, of, f)
   if had == null { return false }
   const to = if f < 0 { asked } else { withSelf(w, asked, t) }
-  return !(if had.func >= 0 { [had.func] } else { had.any }).every((x) => same(w.ts, x, to))
+  const all = if had.func >= 0 { [[had.func]] } else { had.any }
+  return !all.every((x) => x.some((g) => same(w.ts, g, to)))
 }
 
 function otherThrough(name: string): string {

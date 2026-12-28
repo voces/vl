@@ -5,7 +5,7 @@
 **Status:** partial. What is refused though a rule allows it, and what gives a wrong number, is listed under Gaps.
 
 **Invariant.** In the body of a generic function, a function that a type argument holds where its bound names a function
-type, and a method in scope that meets a bound's method, takes and gives what the bound says
+type, and a method in scope that is called on a value of a type parameter whose bound it meets, takes and gives what the bound says
 ([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
 
 **Class prevented.** A body that reads a function's result, or passes it an argument, at the function's own type where the
@@ -47,9 +47,13 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   instance, with the value's type for `self`, and asks `functionsAt`. For all but "same" a call converts each argument to that
   type, runs the function by its name, and converts the result (`calls.vl:ran`, `stands.vl:callThrough`). A read of a field
   gives the value at that type, but as it is in a place of its own type, as in a new `T`.
-- Where the text doesn't say of which type parameter the value is, it may be of each whose type argument has a member in common
-  with the value's type. A call by its name stands if, for every one of them, each argument has the bound's type and the
+- Where the text doesn't say of which type parameter the value is, it may be of each with a member that goes to
+  one of the value's type, or the other way round (`generics.vl:isShared`): `if c { t } else { q }` may have a wider type than
+  `T`, and a test leaves a narrower one. A call by its name stands if, for every one of them, each argument has the bound's type and the
   function gives the bound's result by itself (`calls.vl:isAlike`). Any other use is refused.
+- Where a bound names a method several times, a call by its name stands if its arguments have the types of one of them and the
+  function gives that one's result by itself. Any other is refused.
+- `val(t, 1)` is an ordinary call, at the function's own types, and so is one in a function without a bound that gets the `t`.
 - A value that goes on to another generic function, whose bound names the member at another type, is refused too: that
   function would call the method by its own types.
 

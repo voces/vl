@@ -38,15 +38,32 @@ function spelledAt(own: Walk, decl: i32, at: i32): i32 {
   if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
     return partAt(own, decl, at)
   }
+  const fields = fieldsAt(own, decl, at)
+  return if fields == null { NEVER } else { recordOf(own.ts, fields) }
+}
+
+// What the bound spelled at `at` names, one for each time that it names a member, or null where it names no members.
+function fieldsAt(own: Walk, decl: i32, at: i32): Field[] | null {
+  if at < 0 { return null }
+  if tsKindAt(at) == TS_NAME {
+    const d = own.m.names.decls[tsTextAt(at)]
+    const of = if d == null { -1 } else { declBoundOf(d.declAt) }
+    if of >= 0 { return fieldsAt(own, decl, annTsOf(of)) }
+  }
+  if tsKindAt(at) != TS_OBJ && tsKindAt(at) != TS_ISECT {
+    const n = kindOf(own.ts, partAt(own, decl, at))
+    if n.form != "record" { return null }
+    return n.names.mapIndexed(
+      (name, i): Field => ({ name, ty: n.kids[i], readonly_: n.marks[i] }),
+    )
+  }
   const fields: Field[] = []
   for i in 0 until tsKidN(at) {
     const k = tsKidAt(at, i)
     if tsKindAt(at) == TS_ISECT {
-      const n = kindOf(own.ts, spelledAt(own, decl, k))
-      if n.form != "record" { return NEVER }
-      for name, j in n.names {
-        fields.push({ name, ty: n.kids[j], readonly_: n.marks[j] })
-      }
+      const part = fieldsAt(own, decl, k)
+      if part == null { return null }
+      fields.push(...part)
       continue
     }
     const isMethod = tsKindAt(k) == TS_METHOD
@@ -60,15 +77,14 @@ function spelledAt(own: Walk, decl: i32, at: i32): i32 {
       },
     )
   }
-  return recordOf(own.ts, fields)
+  return fields
 }
 
-// The type that the bound of type parameter `k` of function `decl` names for its member `name`, a method without its
-// `self`, or NEVER where it names none.
-export function memberAt(own: Walk, decl: i32, k: i32, name: string): i32 {
-  const n = kindOf(own.ts, spelledAt(own, decl, annTsOf(fnTpBoundOf(decl, k))))
-  const i = if n.form == "record" { n.names.indexOf(name) } else { -1 }
-  return if i < 0 { NEVER } else { n.kids[i] }
+// The types that the bound of type parameter `k` of function `decl` names for its member `name`, a method without its
+// `self`: one for each time that it names it.
+export function memberAt(own: Walk, decl: i32, k: i32, name: string): i32[] {
+  const all = fieldsAt(own, decl, annTsOf(fnTpBoundOf(decl, k))) ?? []
+  return all.filter((f) => f.name == name).map((f) => f.ty)
 }
 
 // The type of a function that is method `at` of a bound, which takes the types `first` before the bound's own.
