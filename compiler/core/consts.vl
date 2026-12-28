@@ -415,12 +415,18 @@ function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
     ">>>" => if at == CUT_32 || at == CUT_64 {
       cexShrUCarrier(a, b, if at == CUT_32 { 32 } else { 64 })
     } else {
-      const l = t.kids[0]
-      const w = if width != 0 { width } else if at == 64 || at < 32 && l.bits || aloneType(l) == I64 { 64 } else { 32 }
+      const w = if width != 0 { width } else if at == 64 { 64 } else { ownWidth(t) }
       cexWrapSigned(cexShrUCarrier(a, b, w), w)
     }
     _ => cexBitwise(a, b, t.op)
   }
+}
+
+// The bits at which `>>>` `t` reads its operand where no type is asked for (T2.3b). Of an operand that the program computes
+// from decimals it is 32: one that may need more is not computed at an `i32` (`leaves`).
+function ownWidth(t: Tree): i32 {
+  const l = t.kids[0]
+  return if l.bits || isLong(t.kids[1]) || !isRun(l) && aloneType(l) == I64 { 64 } else { 32 }
 }
 
 // The type a tree has where nothing asks for one.
@@ -431,9 +437,14 @@ export function aloneType(t: Tree): i32 {
 
 function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
-  if t.long { return I64 }
+  // A shift by 32 or more in one branch says nothing of the bits that a `>>>` reads in another, so a long choice with both
+  // is refused.
+  if t.long {
+    return if t.op != "pick" && !t.bits && isLongChoice(t) && readsSign(t) { I32 } else { I64 }
+  }
   if isRun(t) {
-    // Beside a radix literal it wraps at the width of the literals, as one that is known here does.
+    // Beside a radix literal it wraps at the width of the literals, as one that is known here does. A shift that needs
+    // more is refused there (`isPast`).
     if t.op != "pick" && t.bits && isLongChoice(t) {
       return if t.wide { I64 } else { I32 }
     }
@@ -550,6 +561,11 @@ export function readingIn(t: Tree, ty: i32, r: Reading | null): Reading | null {
   return if !isRun(t) || t.op != "pick" && isLongChoice(t) { placeReading(t, ty) } else { null }
 }
 
+// How part `i` of `t` is read where `t` is read as `r` says: a shift's count is a number of its own.
+export function readingOf(t: Tree, i: i32, r: Reading | null): Reading | null {
+  return if r != null && i == 1 && isShiftOp(t.op) { EXACT } else { r }
+}
+
 // Whole tree `t`, known here, at whole type `ty`, which computes with it. Under a cast to low bits it is cut to `ty`.
 function wholeAt(t: Tree, ty: i32, r: Reading): ConstAt {
   const width = if ty == I32 { 32 } else { 64 }
@@ -636,8 +652,8 @@ function longCount(t: Tree): string {
 // The first part of a tree known only when the program runs that is wrong at `ty`.
 function runAt(t: Tree, ty: i32, given: Reading | null): ConstAt {
   const r = readingIn(t, ty, given)
-  for k in t.kids {
-    const c = partAt(k, ty, r)
+  for k, i in t.kids {
+    const c = partAt(k, ty, readingOf(t, i, r))
     if c.amiss != "none" { return c }
   }
   const divides = (t.op == "/" || t.op == "%") && (ty == I32 || ty == I64)
@@ -745,25 +761,36 @@ function isIn(r: Range, ty: i32): boolean {
 }
 
 // Whether `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't hold. A tree with
-// a radix literal wraps instead, as one known here does.
+// a radix literal wraps instead, as one known here does, but for a shift's count.
 export function isPast(t: Tree, ty: i32): boolean {
-  if !t.open || t.ways == 1 || t.bits || ty != I32 && ty != I64 { return false }
-  return leaves(t, ty, null)
+  if !t.open || t.ways == 1 || ty != I32 && ty != I64 { return false }
+  return if t.bits { isLongChoice(t) && shiftsPast(t, ty) } else { leaves(t, ty, null) }
 }
 
-// Whether a `>>>` in `t` may read a negative number, so that its result depends on the width.
-function readsSign(t: Tree): boolean { return signWidth(t) != 0 }
+// Whether a shift in `t` that the program computes may have a count that `ty` has no bit for.
+function shiftsPast(t: Tree, ty: i32): boolean {
+  if !isRun(t) { return false }
+  return isShiftOp(t.op) && countLeaves(t.kids[1], ty)
+    || t.kids.some((k) => shiftsPast(k, ty))
+}
 
-// The bits at which the `>>>`s that the program computes in `t` read what may be a negative number, as `binary` has it where
-// no type is asked for: 0 where none does, -1 where not all agree.
+// The bits at which `t`, a `>>>`, reads what may be a negative number, so that its result depends on them, or else 0.
+function signAt(t: Tree): i32 {
+  if t.op != ">>>" { return 0 }
+  const r = rangeAt(t.kids[0], I64, EXACT)
+  return if r == null || r.least < 0 { ownWidth(t) } else { 0 }
+}
+
+// Whether a `>>>` in `t`, also one that is known here, gives another number in an `i64` than where no type is asked for.
+function readsSign(t: Tree): boolean {
+  return signAt(t) == 32 || t.kids.some((k) => readsSign(k))
+}
+
+// The `signAt` of the `>>>`s that the program computes in `t`, or -1 where not all agree. One that is known here is read
+// at its own (`EXACT`).
 function signWidth(t: Tree): i32 {
   if !isRun(t) { return 0 }
-  let all = 0
-  if t.op == ">>>" {
-    const l = t.kids[0]
-    const r = rangeAt(l, I64, EXACT)
-    if r == null || r.least < 0 { all = if l.bits { 64 } else { 32 } }
-  }
+  let all = signAt(t)
   for k in t.kids {
     const n = signWidth(k)
     if n != 0 { all = if all == 0 || all == n { n } else { -1 } }
@@ -835,18 +862,21 @@ function leaves(t: Tree, ty: i32, given: Reading | null): boolean {
 function partLeaves(t: Tree, ty: i32, given: Reading | null): boolean {
   const r = readingIn(t, ty, given)
   if !isRun(t) { return partAt(t, ty, r).amiss == "range" }
-  if isShiftOp(t.op) && countLeaves(t.kids[1], ty, r) { return true }
+  if isShiftOp(t.op) && countLeaves(t.kids[1], ty) { return true }
   const reads = isShiftOp(t.op) && t.op != "<<" || t.op == "/" || t.op == "%"
-  return t.kids.some(
+  // The count of a shift is asked above.
+  const kids = if isShiftOp(t.op) { [t.kids[0]] } else { t.kids }
+  return kids.some(
     (k) => if reads || holdsCount(t) { leaves(k, ty, r) } else { partLeaves(k, ty, r) },
   )
 }
 
 // Whether shift count `t` may be one that `ty` has no bit for.
-function countLeaves(t: Tree, ty: i32, r: Reading | null): boolean {
-  const all = rangeAt(t, ty, r)
+function countLeaves(t: Tree, ty: i32): boolean {
+  const all = rangeAt(t, ty, EXACT)
   const last = if ty == I32 { 31 } else { 63 }
-  return all != null && (all.least < 0 || all.most > last) || leaves(t, ty, r)
+  return all != null && (all.least < 0 || all.most > last)
+    || leaves(t, ty, EXACT)
 }
 
 function holdsCount(t: Tree): boolean {
@@ -889,7 +919,7 @@ function rangeAt(t: Tree, ty: i32, given: Reading | null): Range | null {
       _ => a
     }
   }
-  const b = rangeAt(t.kids[1], ty, r)
+  const b = rangeAt(t.kids[1], ty, readingOf(t, 1, r))
   if b == null { return null }
   return match t.op {
     "+" => rangeOf(a.least + b.least, a.most + b.most)

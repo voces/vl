@@ -89,9 +89,11 @@ comes too early, and which declaration moves up for it, is [a question of its ow
 it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
 refused where the place may not hold it. One `Reading` says how the constants of a calculation are taken: exact for a float,
 wrapped beside a radix literal, cut under `as%`. The root's use picks it, and every part is then asked with it, by what
-estimates the result (`leaves`, `rangeAt`) and by what writes the code (`partAt`), so a long calculation is computed from the
-numbers that a short one has. A `>>>` works at one width in the program, and a calculation that needs two is refused
-(`signWidth`). A shift by an unknown count beside a decimal is no constant: it takes the count
+estimates the result (`leaves`, `rangeAt`) and by what writes the code (`partAt`). So a long calculation has the numbers of a
+short one or is refused. `ownWidth` alone says at how many bits a `>>>` works where no type is asked for. A long
+calculation is computed at one type, so it is refused where the `>>>`s of a negative number in it need two, or need 32 bits
+and the result 64. The same goes for a shift's count that may be past that type.
+A shift by an unknown count beside a decimal is no constant: it takes the count
 modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
 A `let` that begins as one takes an `i64` where a later use needs it.
 
@@ -287,6 +289,7 @@ function around it once more.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
 - A calculation with choices of literals that wraps because it had a type before its place asked for one.
+- A calculation whose number depends on whether it has few enough choices to be worked out here.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
