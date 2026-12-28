@@ -7,7 +7,8 @@
 **Invariant.** In the body of a generic function, a method that the bound of a type parameter asks for is, on a value of
 that type parameter, the function that met the bound for the whole type argument
 ([T9.2](../../spec/functions.md#t9-2)), also where a test left the value a narrower type. On any other value it is never
-the caller's. A bound of a function value is met by the module that names the function.
+the caller's. A bound of a function value is met by what the module that names the function has for it, and in a call by
+the value's name by what the caller has where that module has none.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own.
@@ -19,7 +20,9 @@ its own.
 | what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
-| which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, `valueBy` | `generics.vl:metBy` |
+| which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
+| the instance of such a function at a written function type | `compiler/core/stands.vl:standingAt` | `stands.vl:stood`, `calls.vl` |
+| whether `===` has two objects of one function | `compiler/core/lent.vl:twiceNamed` | `unit.vl` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
 ## How it works
@@ -43,7 +46,12 @@ its own.
   (`lent.vl:namedIn`), as a function named in two modules may do two things. So it has a number and an object for each,
   and a written function type, a set, an open type or a bound that it goes through changes nothing. `tops.vl:functionOf`
   reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
-  own module. Where the module that names it has no such method, a call by name takes that of the caller's module.
+  own module. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
+  where T9.2 looks: `export const k = f` works from a module without the method.
+- The module that declares a type brings its public methods with the type's name (E11.6), and function types of one shape
+  are one type. So places of one shape share an instance, and one that no method in scope serves is made anew with the
+  names that the place is written with (`stands.vl:standingAt`). `deliver.vl` knows no names: it lets such a function
+  pass (`stands.vl:standsByName`), and `stands.vl:stood` refuses it at the place.
 
 ## Gaps
 
@@ -54,7 +62,9 @@ its own.
   a type parameter bound by a function type, and in what a generic function gives whose type argument is still open.
 - A function that is named inside a generic function to which a caller lent a method is refused where a bound of it asks
   for one, unless that body calls it by name.
-- `f === k` is false where two modules name one function whose bound asks for a method, also if both have the same method.
+- `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
+  module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
+- Such a function is not built at two places of one shape whose types bring a method each.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.

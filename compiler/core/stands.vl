@@ -46,6 +46,7 @@ import {
   blind,
   hasPart,
   membersOf,
+  namesKey,
   same,
   shapeOf,
   structure,
@@ -54,6 +55,7 @@ import {
 import { given, isOpen } from "./opens"
 import { THROUGH, isAsIs, passesBy } from "./routes"
 import { isSaid } from "./functions"
+import { isNamedIn } from "./lent"
 import { settle } from "./solve"
 import {
   BOOL,
@@ -104,9 +106,25 @@ function slotsOf(ts: Types, f: TypeNode): i32[] {
   )
 }
 
-// What `Run.standing` knows the instance by that calls the function of type `known` as one of `func`.
+// What `Run.standing` knows the instance by that calls the function of type `known` as one of `func`, whose names count.
 export function standingKey(ts: Types, known: i32, func: i32): string {
-  return typeKey(ts, known) + " at " + typeKey(ts, func)
+  return typeKey(ts, known) + " at " + typeKey(ts, func) + namesKey(ts, func)
+}
+
+// Function type `t` with its parameters by the names that they are written with.
+function writtenFunc(ts: Types, t: i32): i32 {
+  const n = typeAt(ts, t)
+  if n.form == "held" || n.form == "proved" {
+    return writtenFunc(ts, n.kids[0])
+  }
+  if n.form == "seen" { return writtenFunc(ts, n.kids[1]) }
+  // A name that holds itself is no function type's.
+  return if n.form == "alias" && ts.bodies[t] >= 0 && funcAt(ts, t) != null { writtenFunc(ts, ts.bodies[t]) } else { t }
+}
+
+function writtenAt(ts: Types, t: i32): TypeNode | null {
+  const n = typeAt(ts, writtenFunc(ts, t))
+  return if n.form == "func" { n } else { funcAt(ts, t) }
 }
 
 // The instance that calls the function of type `known` as one of written type `func`, which the walk asks about.
@@ -116,8 +134,24 @@ function at(w: Walk, known: i32, func: i32): Instance | null {
   return i
 }
 
-// The same, where nothing keeps the question.
+// The same, where nothing keeps the question. All places of one shape share the instance (`Run.standing`), but for a
+// function whose bound asks for a method that is found only beside the type that a place names (E11.6). Where two such
+// places find two, `routes.vl:throughsOf` has two ways to one function, which is refused.
 export function standingAt(w: Walk, known: i32, func: i32): Instance | null {
+  const i = standingOne(w, known, shapeOf(w.ts, func))
+  if i == null || !isNamedIn(w.ts, known) { return i }
+  const to = writtenFunc(w.ts, func)
+  if namesKey(w.ts, to) == "" { return i }
+  settle(w.run.solve, i, w.i, w.run.walk)
+  return if lacksBound(i) { standingOne(w, known, to) } else { i }
+}
+
+// Whether nothing but a bound refuses what `i` does.
+function lacksBound(i: Instance): boolean {
+  return i.faults.length > 0 && i.faults.every((f) => f.asked.q == "bound")
+}
+
+function standingOne(w: Walk, known: i32, func: i32): Instance | null {
   const own = structure(w.ts, ownOf(w.ts, known))
   const had = w.run.standing[standingKey(w.ts, own, func)]
   // One that `run` let go of, or that did not stand after all, is made anew.
@@ -146,7 +180,7 @@ function calledAs(
   name: string,
   node: i32,
 ): Instance | null {
-  const f = funcAt(w.ts, func)
+  const f = writtenAt(w.ts, func)
   if f == null { return null }
   const all = slotsOf(w.ts, f)
   const last = all.length - 1
@@ -154,7 +188,7 @@ function calledAs(
     w.ts,
     w.run.all,
     home,
-    name + "/at " + typeKey(w.ts, func),
+    name + "/at " + typeKey(w.ts, func) + namesKey(w.ts, func),
     node,
     all.slice(0, last).concat([own]),
     [],
@@ -177,6 +211,14 @@ export function standsAt(w: Walk, known: i32, func: i32): boolean {
   return i.faults.length == 0
 }
 
+// Whether only a bound refuses that, of a function that is told where its type is named: a type's names, which deliver.vl
+// doesn't know, may say what meets it. `stood` asks at the place.
+export function standsByName(w: Walk, known: i32, func: i32): boolean {
+  if !isNamedIn(w.ts, known) { return false }
+  const i = at(w, known, func)
+  return i != null && lacksBound(i)
+}
+
 // What the function of type `known` gives when it is called as one of `func`, or -1.
 export function resultAt(w: Walk, known: i32, func: i32): i32 {
   if !standsAt(w, known, func) { return -1 }
@@ -187,6 +229,8 @@ export function resultAt(w: Walk, known: i32, func: i32): i32 {
 // The one of function types `to` with the parameters that function `own` is written with, and the result it gives
 // where several have those, or -1. A parameter with no written type picks none.
 export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
+  const sure = if isNamedIn(w.ts, own) { to.filter((t) => standsAt(w, own, t)) } else { [] }
+  if sure.length == 1 { return sure[0] }
   const a = functionOf(w, own)
   const s = if a == null { null } else { a.sig }
   if s == null || s.params.some((p) => p < 0) { return -1 }
@@ -232,13 +276,17 @@ function partsOf(w: Walk, t: i32): i32[] {
   return if f == null { [] } else { f.kids }
 }
 
-// What of a function of type `from` can't be built yet as one of written type `func`, or "" where that is not
-// what refuses it.
+// What of a function of type `from` can't be built yet as one of written type `func`, or that its bound isn't met
+// where that waits for the names of the place (`standsByName`), or "" where neither refuses it.
 export function lackedAt(w: Walk, from: i32, func: i32): string {
   const f = funcAt(w.ts, func)
   for m in if f == null { [] } else { functionsIn(w.ts, from) } {
     const i = at(w, m, func)
     if i == null { continue }
+    if isNamedIn(w.ts, m) {
+      settle(w.run.solve, i, w.i, w.run.walk)
+      if lacksBound(i) { return "a method that a bound asks for" }
+    }
     for x in i.faults {
       const q = x.asked
       if q.q == "unbuilt" { return q.name }
@@ -327,6 +375,15 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const i = at(w, own, to)
   if i == null { return }
   settle(w.run.solve, i, w.i, w.run.walk)
+  if isNamedIn(w.ts, own) && i.faults.length > 0 {
+    const lacks = i.faults[0].asked
+    if lacks.q == "expected" {
+      fault(w, node, { q: "expected", to, from: own, name: "" })
+    } else {
+      fault(w, node, i.faults[0].asked)
+    }
+    return
+  }
   const lambda = lambdaAt(node)
   // A lambda written where nothing is wanted back says otherwise with a `return` of a value (E13.1).
   const back = if lambda < 0 || f.kids[f.kids.length - 1] != VOID { -1 } else { givenBack(bodyOf(lambda)) }
@@ -387,7 +444,7 @@ function staysAt(w: Walk, from: i32, to: i32, tells: boolean): boolean {
 // Notes that a function of which only function type `from` is known goes where `to`, another one, is: a call
 // through `to` is then one through `from`, whose conversions it makes too.
 function relayed(w: Walk, from: i32, to: i32, node: i32) {
-  const i = calledAs(w, from, to, w.m, "passed", w.m.root)
+  const i = calledAs(w, from, shapeOf(w.ts, to), w.m, "passed", w.m.root)
   if i == null { return }
   settle(w.run.solve, i, w.i, w.run.walk)
   if i.faults.length > 0 {
@@ -522,7 +579,7 @@ export function callThrough(
   marks: i32[],
   node: i32,
 ): Value {
-  const n = funcAt(w.ts, func)
+  const n = if isNamedIn(w.ts, f.ty) { writtenAt(w.ts, func) } else { funcAt(w.ts, func) }
   if n == null { return noValue() }
   const last = n.kids.length - 1
   const result = n.kids[last]
