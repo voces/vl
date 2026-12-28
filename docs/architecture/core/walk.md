@@ -315,7 +315,8 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
-  `i64`, and is then refused.
+  `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
+- A long calculation that a `u8` doesn't hold is cut in a `u8[]`, as any computed value, and a short one is refused.
 - A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
