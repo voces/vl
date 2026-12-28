@@ -1968,6 +1968,13 @@ function unlike(w: Walk, a: Value, b: Value, node: i32): Value {
     return plain(BOOL, bothAre(w, a, b, SIDES))
   }
   const c = clash(w.ts, a.ty, b.ty, [])
+  if c == "unbuilt" && listNode(w, a.ty) != null && listNode(w, b.ty) != null {
+    // Lists in them may be empty on both sides, and no two numbers in them are equal.
+    return plain(
+      BOOL,
+      bothAre(w, a, b, { keys: false, strict: true, whole: false }),
+    )
+  }
   return if c == "unbuilt" { unbuilt(w, node, "an equality of these types") } else { plain(BOOL, if c == "empty" { bothEmpty(w, a, b) } else { imm(BOOL, 0) }) }
 }
 
@@ -2007,6 +2014,7 @@ function besideWritten(
   node: i32,
   n: BinExpr,
 ): { l: Value, r: Value, byValue: boolean } | null {
+  if same(w.ts, l.ty, r.ty) { return { l, r, byValue: false } }
   const isNewL = isMadeHere(l)
   const isNewR = isMadeHere(r)
   const right = if isNewR { madeNext(w, r, l, n.binRight) } else { null }
@@ -2031,15 +2039,23 @@ function besideWritten(
   const o = left?.o ?? right?.o
   if o == null {
     // Members of unions are compared one pair at a time, so what no pair of them can have in common is told here.
-    const c = overlap(w.ts, l.ty, r.ty, true)
     const hasParts = membersOf(w.ts, l.ty).some(
       (m) => kindOf(w.ts, m).kids.length > 0,
     )
-    if c.how != "numbers"
-      || !hasParts
-      || mayBeNull(w.ts, l.ty) && mayBeNull(w.ts, r.ty) {
+    if !hasParts || mayBeNull(w.ts, l.ty) && mayBeNull(w.ts, r.ty) {
       return { l, r, byValue: false }
     }
+    const c = overlap(w.ts, l.ty, r.ty, true)
+    // Two that only a nominal type in a part keeps apart are refused, as they are with no other member beside them (T10.2).
+    if c.how == "apart"
+      && ![knownAs(w.ts, l.ty), knownAs(w.ts, r.ty)].some(
+        (t) => isNew(w.ts, t) || membersOf(w.ts, t).some((m) => isNew(w.ts, m)),
+      )
+      && overlap(w.ts, basesIn(w, l.ty), basesIn(w, r.ty), true).how != "apart" {
+      fault(w, node, { q: "disjoint", left: l.ty, right: r.ty, op })
+      return null
+    }
+    if c.how != "numbers" { return { l, r, byValue: false } }
     fault(w, node, { q: "part equality", left: c.a, right: c.b, op })
     return null
   }
@@ -2070,6 +2086,11 @@ function besideWritten(
   return null
 }
 
+// `t` with each nominal type in it as what that is made of.
+function basesIn(w: Walk, t: i32): i32 {
+  return rewrite(w.ts, Map(), "beside base", t, (k) => rootOf(w.ts, k))
+}
+
 // Whether `v` is written out there: something new, or a choice of such, that no name has.
 function isMadeHere(v: Value): boolean {
   const all = v.arms ?? (if v.made == null { [] } else { [v.made] })
@@ -2091,8 +2112,7 @@ function madeNext(
   if wrong != null { return { v, o: wrong, isNext: false } }
   const met = unionOf(w.ts, os.map((o) => o.at))
   // Beside a value of its base, one of a nominal type is made as that.
-  const known = Map<i32, i32>()
-  const madeAt = (t: i32) => if holdsTwins(w.ts, met) { rewrite(w.ts, known, "beside base", t, (k) => rootOf(w.ts, k)) } else { t }
+  const madeAt = (t: i32) => if holdsTwins(w.ts, met) { basesIn(w, t) } else { t }
   const to = if os.length > 0 { madeAt(met) } else { v.ty }
   const each = all.mapIndexed((m, i) => ({ m, t: madeAt(os[i].at) }))
   // The next round makes it so.
