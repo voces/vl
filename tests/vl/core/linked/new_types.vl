@@ -614,3 +614,330 @@ it(
     )
   },
 )
+
+it("sees the types that a nominal type is made of in every test", () => {
+  expect(
+    prints(
+      "new-types-tested",
+      [
+        "type P = { a: i32 }",
+        "type N = new (i32 | null)",
+        "type R = new (P | null)",
+        "type U = new (i32 | string | null)",
+        "function add(y: N): i32 { return if y == null { -1 } else { y + 1 } }",
+        "print(\"\\{add(null)} \\{add(3)}\")",
+        "function or(y: N, z: N): N { return y ?? z }",
+        "print(\"\\{or(null, 5) ?? 7} \\{or(null, null) ?? 7} \\{or(1, 5)! + 1}\")",
+        "function field(r: R): i32 { return r?.a ?? 9 }",
+        "print(\"\\{field(null)} \\{field({ a: 4 })}\")",
+        "function kind(u: U): string {",
+        "  return match u { i32 => \"i\\{u + 1}\", string => \"s\\{u.length}\", null => \"n\" }",
+        "}",
+        "print(\"\\{kind(3)} \\{kind(\"ab\")} \\{kind(null)}\")",
+        "const z: N = null",
+        "print(\"\\{z is null} \\{z == null} \\{z is i32}\")",
+        "const none: R = null",
+        "print(none === null)",
+      ],
+    ),
+  ).toEqual(
+    "-1 4 5 7 2 9 4 i4 s2 n true true false true",
+  )
+})
+
+it("asks a list and a map of a nominal type for the null inside", () => {
+  expect(
+    prints(
+      "new-types-null-in-parts",
+      [
+        "type N = new (i32 | null)",
+        "const m: Map<string, N> = Map()",
+        "m[\"a\"] = 3",
+        "m[\"b\"] = null",
+        "print(\"\\{m[\"a\"] == null} \\{m[\"b\"] == null} \\{m[\"c\"] == null}\")",
+        "const xs: N[] = [3, null]",
+        "print(\"\\{xs.pop() == null} \\{xs.pop() == null} \\{xs.pop() == null}\")",
+      ],
+    ),
+  ).toEqual(
+    "false true true true false true",
+  )
+})
+
+it("keeps a tested value one of its nominal type", () => {
+  expect(
+    prints(
+      "new-types-named",
+      [
+        "type N = new (i32 | null)",
+        "const xs: N[] = []",
+        "function put(y: N, z: N): boolean {",
+        "  if y == null { return false }",
+        "  const q = y",
+        "  xs.push(y)",
+        "  xs.push(q)",
+        "  const either: N = if xs.length > 2 { y } else { z }",
+        "  xs.push(either)",
+        "  return y == z",
+        "}",
+        "print(\"\\{put(3, 3)} \\{put(3, 4)} \\{put(null, 4)} \\{xs.length}\")",
+        "print(\"\\{xs[2] == 3} \\{xs[5] == 3}\")",
+      ],
+    ),
+  ).toEqual(
+    "true false false 6 true true",
+  )
+  expect(
+    wrong(
+      "type N = new i32\nfunction f(y: N | null) { if y != null { const q: i32 = y } }\nf(3)",
+    ),
+  ).toEqual(
+    "`q`: expected i32, got N",
+  )
+})
+
+it(
+  "matches literals of a nominal type and tests a value renamed by a cast",
+  () => {
+    expect(
+      prints(
+        "new-types-literals",
+        [
+          "type M = new i32",
+          "type S = new string",
+          "function f(m: M): string { return match m { 3 => \"three\", _ => \"other\" } }",
+          "function g(s: S): i32 { return match s { \"a\" => 1, \"b\" => 2, _ => 3 } }",
+          "print(\"\\{f(3)} \\{f(4)} \\{g(\"b\")} \\{g(\"c\")}\")",
+          "type U = new (i32 | string)",
+          "function h(u: U): boolean { return (u as (i32 | string)) == \"zz\" }",
+          "print(\"\\{h(\"zz\")} \\{h(\"a\")} \\{h(1)}\")",
+          "function d(x: S | i32 = \"a\"): boolean { return x == \"a\" }",
+          "print(\"\\{d()} \\{d(3)}\")",
+        ],
+      ),
+    ).toEqual(
+      "three other 2 3 true false false true false",
+    )
+  },
+)
+
+it("refuses numbers of two types beside null, one of them nominal", () => {
+  const types = "type M = new i64\n"
+  expect(
+    wrong(
+      types
+        + "function f(a: (M | null)[], b: (i32 | null)[]): boolean { return a == b }\nprint(f([4], [4]))",
+    ),
+  ).toEqual(
+    "`==` compares numbers of one type, and this compares M with i32",
+  )
+  expect(
+    wrong(
+      types
+        + "function f(a: { x: M | null }, b: { x: i32 | null }): boolean { return a == b }\nprint(f({ x: 4 }, { x: 4 }))",
+    ),
+  ).toEqual(
+    "cannot compare {x: M | null} with {x: i32 | null}",
+  )
+})
+
+it("hands a tested value on as one of its nominal type", () => {
+  expect(
+    prints(
+      "new-types-handed-on",
+      [
+        "type N = new (i32 | null)",
+        "type R = { n: N }",
+        "function k(n: N): i32 { return n ?? 0 }",
+        "function id<T>(x: T): T { return x }",
+        "function open(y: N) {",
+        "  if y == null { return y }",
+        "  return y",
+        "}",
+        "function f(y: N): i32 {",
+        "  if y == null { return -1 }",
+        "  const g = () => k(y) + y",
+        "  let t = y",
+        "  const r = { n: y }",
+        "  const s: R = r",
+        "  const xs = [y]",
+        "  xs.push(null)",
+        "  t = null",
+        "  return g() + k(t) + k(s.n) + xs.length + k(id(y))",
+        "}",
+        "print(\"\\{f(3)} \\{f(null)} \\{k(open(4))}\")",
+        "type U = new (i32 | string)",
+        "function h(n: U): i32 {",
+        "  if n == 3 {",
+        "    let t = n",
+        "    t = 4",
+        "    return if t is i32 { t } else { 0 }",
+        "  }",
+        "  return 0",
+        "}",
+        "print(h(3))",
+        "function d(x: N = null, y: N = 3): i32 { return (x ?? 10) + (y ?? 20) }",
+        "print(d())",
+      ],
+    ),
+  ).toEqual(
+    "14 -1 4 4 13",
+  )
+  expect(
+    wrong(
+      "type A = new (i32 | null)\ntype B = new (i32 | null)\nfunction f(a: A, b: B): i32 { return if a == null || b == null { 0 } else { a + b } }\nprint(f(3, 4))",
+    ),
+  ).toEqual(
+    "operator '+' is not defined for A and B",
+  )
+})
+
+it("finds a nominal type and a literal inside a nominal union", () => {
+  expect(
+    prints(
+      "new-types-inside",
+      [
+        "type I = new i32",
+        "type S = new string",
+        "type L = new i64",
+        "type U = new (I | S | null)",
+        "function k(i: I): i32 { return i as i32 }",
+        "function f(u: U): i32 { return match u { I => k(u), S => 0, null => -1 } }",
+        "print(\"\\{f(3)} \\{f(\"a\")} \\{f(null)}\")",
+        "function g(u: { u: U }): boolean { return u.u is I }",
+        "print(\"\\{g({ u: 3 })} \\{g({ u: \"a\" })}\")",
+        "function a(s: S | i32): boolean { return s is \"a\" }",
+        "print(\"\\{a(\"a\")} \\{a(\"b\")} \\{a(3)}\")",
+        "function l(m: L): boolean { return m is 3 }",
+        "print(\"\\{l(3)} \\{l(4)}\")",
+        "type N = new (i32 | null)",
+        "const xs: (N | string)[] = [3, \"a\", null]",
+        "for x in xs { print(if x is N { x ?? 0 } else { 8 }) }",
+        "type F = new ((() => i32) | i32[])",
+        "function c(f: F): i32 { return if f is i32[] { f.length } else { f() } }",
+        "print(\"\\{c(() => 6)} \\{c([1, 2])}\")",
+      ],
+    ),
+  ).toEqual(
+    "3 0 -1 true false true false false true false 3 8 0 6 2",
+  )
+})
+
+it(
+  "keeps the nominal type of a tested value where it meets another and calls a method",
+  () => {
+    expect(
+      prints(
+        "new-types-meet",
+        [
+          "type N = new (i32 | null)",
+          "type U = new (i32 | string)",
+          "function size(self: U): string { return \"big\" }",
+          "function f(s: U): string { return if s == 3 { s.size() } else { \"\" } }",
+          "function g(y: U, d: U): boolean {",
+          "  const z = if y == 3 { y } else { d }",
+          "  return z == 7",
+          "}",
+          "print(\"\\{f(3)} \\{g(4, 7)} \\{g(3, 7)}\")",
+          "function has(y: N, xs: N[]): boolean { return [xs[0], y ?? 4][1] == xs[0] }",
+          "print(\"\\{has(3, [3])} \\{has(null, [3])}\")",
+          "function open(y: N) {",
+          "  if y == null { return null }",
+          "  return y",
+          "}",
+          "print(\"\\{open(3) ?? 0} \\{open(null) ?? 0}\")",
+          "function late(n: N): i32 {",
+          "  let x = null",
+          "  x = n",
+          "  return if x == null { 0 } else { x }",
+          "}",
+          "print(\"\\{late(5)} \\{late(null)}\")",
+          "type T = new (i32 | null)",
+          "function toString(self: T): string { return if self == null { \"none\" } else { \"T\\{self}\" } }",
+          "const ts: T[] = [6, null]",
+          "for t in ts { print(\"\\{t}\") }",
+        ],
+      ),
+    ).toEqual(
+      "big true false true false 3 0 5 0 T6 none",
+    )
+    expect(
+      wrong(
+        "type A = new (i32 | null)\ntype B = new (i32 | null)\nfunction f(a: A, b: B): boolean { return if b == null { a == b } else { false } }\nprint(f(3, null))",
+      ),
+    ).toEqual(
+      "cannot compare A with B",
+    )
+  },
+)
+
+it(
+  "keeps the nominal type of a tested value in every kind of choice and in a new list",
+  () => {
+    const head = "type N = new (i32 | null)\ntype M = new (i32 | null)\nfunction show(self: N): string { return \"N\" }\nfunction show(self: i32): string { return \"i\" }\nfunction k(n: N): i32 { return n ?? 0 }\n"
+    expect(
+      prints(
+        "new-types-choices",
+        [
+          head,
+          "function f(y: N, i: i32): string {",
+          "  if y == null { return \"-\" }",
+          "  const a = (match i { 0 => y, _ => 5 }).show()",
+          "  const b = (while true { break y }).show()",
+          "  const xs = []",
+          "  xs.push(y)",
+          "  const m = Map()",
+          "  m[\"a\"] = y",
+          "  let x = null",
+          "  x = y",
+          "  const n = k(match i { 0 => y, 1 => 7, _ => null }) + k(xs[0]) + k(x) + k(m[\"a\"] ?? 1)",
+          "  return \"\\{a}\\{b}\\{xs[0].show()} \\{n}\"",
+          "}",
+          "print(\"\\{f(3, 0)} \\{f(3, 1)} \\{f(3, 2)} \\{f(null, 0)}\")",
+        ],
+      ),
+    ).toEqual(
+      "NNN 12 NNN 16 NNN 9 -",
+    )
+    expect(
+      wrong(
+        head
+          + "function f(a: N, b: M, i: i32): boolean { return if a == null || b == null { false } else { (match i { 0 => a, _ => 4 }) == b } }\nprint(f(3, 3, 0))",
+      ),
+    ).toEqual(
+      "cannot compare N with M",
+    )
+  },
+)
+
+it("keeps the nominal type past `!`, an assignment and a store", () => {
+  expect(
+    prints(
+      "new-types-past",
+      [
+        "type U = new (i32 | string | null)",
+        "type V = new (i32 | string)",
+        "type C = { v: V | null }",
+        "function show(self: U): string { return \"U\" }",
+        "function show(self: i32): string { return \"i\" }",
+        "function kv(v: V): string { return if v == 3 { \"3\" } else { \"?\" } }",
+        "function f(u: U): string {",
+        "  if u is string { return \"\" }",
+        "  return u!.show() + (u ?? 4).show() + (u?.show() ?? \"\")",
+        "}",
+        "print(f(3))",
+        "function g(y: V, c: C): string {",
+        "  if y != 3 { return \"\" }",
+        "  c.v = y",
+        "  let r: V | null = null",
+        "  r = y",
+        "  let s: V = 4",
+        "  return kv(c.v) + kv(r) + kv(s = y)",
+        "}",
+        "print(g(3, { v: null }))",
+      ],
+    ),
+  ).toEqual(
+    "UUU 333",
+  )
+})

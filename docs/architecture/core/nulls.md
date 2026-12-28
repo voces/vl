@@ -72,8 +72,16 @@ tests. What a caller took from that is a question of its own, `guard`
 nothing, as `xs.pop()` or `m[k]`, gives its test to whichever of them asks; where none does, it gives
 the value or null (`orNull`).
 
-A nominal type that is made of a type with null, as `new (i32 | null)`, has that null inside. `== null` and `!= null` ask
-for it (`exprs.vl:innerNull`), and show nothing of the variable.
+A nominal type that is made of a type with null, as `new (i32 | null)`, has that null inside, and null goes there without
+a cast. Everything that asks a value for its null asks by `nulls.vl:withInner`, which gives the value the types that its
+nominal type is made of. A read that finds nothing and one that finds such a null are both null.
+
+A test splits such a type by those types too, so past `y != null`, `y` is an `i32`. It is still a value of the
+nominal type wherever it goes, which `Value.named` says: it goes where only that is taken (`nameFor`). What takes its type
+from it, as a `let`, an empty list or a result, takes the nominal type (`asTyped`, `takenType`), and a `let` also begins with
+what the test showed. Where it meets others, in a choice, a loop or several results, `namesMeeting` says the name of what
+they are together. A string takes it as what the test
+left, so a `toString` can write its own `self`.
 
 What follows `?.` in one chain, its calls, reads and indexes, runs only where the value before it is
 one (T5.2a). `exprs.vl:guardOf` finds the first `?.` of a chain, and `optional` tests its receiver once
@@ -244,6 +252,9 @@ what the function knows, but for the facts that a call can end, each of which is
 - Says what a place takes its type as from a read that a test showed to be a literal: `Value.typed`, from `typedFrom` in
   `readKnown` and for a part (`asKnown`) and from `unions.vl:typedAmong` for a choice between such reads (`exprs.vl:chosen`), read by `casts.vl:castOf` for a cast to a number and by `unions.vl:asTyped` where a `let`, a `const`, a list, a record, an open result, a parameter with no type or a captured variable takes its type, and by
   `stmts.vl:declare`, which notes the literal of the new variable (`beginsAs`).
+- Says which nominal type a tested value still has: `Value.named`, from `values.vl:nameLeft` for a read, a part and past
+  `??`, `?.` and `!`, and from `namesMeeting`. It is read by `asTyped`, by `namedAt` for a place, by `methodOf` for a
+  method and by `atBase` for an operator.
 - Names a refusal that is the core's: `Walk.lapsed` by `asKnown`, read by `values.vl:fault`.
 - Reads one: `knownOf` at a read of a variable, `asKnown` at a read of a field, an element or a
   shared variable, `leftOf` where arms meet and, through `takenInto`, where a loop or a call that runs a function
@@ -264,6 +275,8 @@ what the function knows, but for the facts that a call can end, each of which is
 - A read of the elements of a list or a map at a type that a store into a container of the same kind of elements has made wrong: a store and a fact name the kinds by the container's own type through `elementNames` alone.
 - A variable, a list or a record that can hold nothing but the literal which a comparison of the value it began with showed,
   where that value's own type holds more: what takes its type from a read takes `Value.typed`, by `asTyped` alone.
+- A tested value that is of its nominal type in one kind of choice and not in another: all are named by `namesMeeting`.
+- A null inside a nominal type that one way to ask for null misses: each asks for it by `withInner`.
 - A record read at what a test of the whole showed, past a write that fails the test at a place which it looked at:
   `looksOf` lists each place with its holder's type, and `leaves` alone judges a write against one.
 - A fact lost or kept where paths meet because one construct joined them its own way: all go through `forked`,
@@ -289,9 +302,9 @@ print, or their refusal.
 - A store or a copy of records or lists ends what a test showed of the elements, also where they pass: the row names the member of the declared type that holds them.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
+- A `let` that begins with a tested value of `new (i32 | null)` has that type, so `n = n + 1` is refused without `as`. With
+  `let n: i32 = y` it runs.
 - A comparison with a number that is no type (`x == 2.5`) shows nothing.
-- `??`, `is null` and a `null` pattern don't see the null inside a nominal type: for a `z` of `new (i32 | null)` that is
-  null, `z == null` is true and `z is null` is false. `===` is refused on such a type, also where the rest is a record.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. A store at a

@@ -39,9 +39,11 @@ import {
 import {
   bare,
   compareShapes,
+  isNew,
   literalBase,
   membersOf,
   rewrite,
+  rootOf,
   same,
   shapeMembers,
   shapeOf,
@@ -78,6 +80,7 @@ import {
   boolLit,
   heldAt,
   numeralOf,
+  openedType,
   provedAs,
   recordOf,
   seenAs,
@@ -355,7 +358,8 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
   // A test for one of `true` and `false` leaves the other.
   const isTruth = qs.some((x) => typeAt(ts, shapeOf(ts, x)).form == "boolLit")
   const ms: i32[] = []
-  for m in membersOf(ts, t) {
+  const opened = openedFor(ts, t, qs)
+  for m in opened {
     if isTruth && shapeOf(ts, m) == BOOL {
       ms.push(boolLit(ts, true))
       ms.push(boolLit(ts, false))
@@ -367,22 +371,42 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
   for m in ms {
     for k in knownMembers(ts, m) { named.push(shapeOf(ts, k)) }
   }
-  for m in ms {
+  const hasLiteral = qs.some(
+    (x) => literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x),
+  )
+  const isLiteral = (x: i32) => hasLiteral && literalBase(ts, shapeOf(ts, x)) != shapeOf(ts, x)
+  const roots = if ms.some((m) => isNew(ts, m)) { ms.map((m) => rootOf(ts, m)) } else { ms }
+  let at = if opened.length == membersOf(ts, t).length { t } else { NEVER }
+  const looked: i32[] = []
+  for m, i in ms {
     let sure = false
+    // A literal is asked of what a nominal type is made of, and the value stays of the nominal type (T10.2).
+    const named_ = isNew(ts, m)
+    let isTaken = false
     for x in qs {
-      const lit = literalAt(ts, ms, m, x)
+      const lit = literalAt(ts, roots, roots[i], x)
       if lit != -1 {
-        if lit >= 0 { yes.push(lit) }
+        if lit >= 0 {
+          isTaken = isTaken || named_
+          yes.push(if named_ || lit != x { m } else { lit })
+        }
         continue
       }
-      const r = tests(ts, m, x)
+      const r = tests(ts, if named_ && isLiteral(x) { roots[i] } else { m }, x)
       sure = sure || r == FITS
       if r == NEVER_FITS { continue }
+      if named_ && isLiteral(x) {
+        isTaken = true
+        yes.push(m)
+        continue
+      }
       const record = isRecord(ts, x) && isRecordArm(ts, m)
       yes.push(
         if record { recordIs(ts, m, x, named.includes(shapeOf(ts, x))) } else if r == FITS { fitted(ts, m, x) } else { narrowed(ts, m, x) },
       )
     }
+    looked.push(if isTaken { roots[i] } else { m })
+    if isTaken { at = NEVER }
     if !sure { no.push(besides(ts, m, qs)) }
   }
   const legal = qs.every((x) => {
@@ -391,7 +415,31 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
       || !ms.some((m) => isRecordArm(ts, m))
       || ms.some((m) => hasFields(ts, m, n))
   })
-  return { yes: unionOf(ts, yes), no: unionOf(ts, no), legal }
+  if at == NEVER { at = unionOf(ts, looked) }
+  return { yes: unionOf(ts, yes), no: unionOf(ts, no), legal, at }
+}
+
+// The members of `t` that a test for one of `qs` tells apart: a nominal type made of several is each of them, unless
+// one of `qs` names it or none of them takes a part of it (T3.4).
+function openedFor(ts: Types, t: i32, qs: i32[]): i32[] {
+  const whole = openedType(ts, t)
+  if whole == t { return membersOf(ts, t) }
+  const all = membersOf(ts, whole)
+  const roots = all.map((m) => rootOf(ts, m))
+  const out: i32[] = []
+  for m in membersOf(ts, t) {
+    const parts = membersOf(ts, openedType(ts, m))
+    const takes = (p: i32, x: i32) => {
+      const lit = literalAt(ts, roots, rootOf(ts, p), x)
+      return if lit == -1 { tests(ts, p, x) != NEVER_FITS } else { lit >= 0 }
+    }
+    const opens = parts.length > 1
+      && membersOf(ts, m).length == 1
+      && !qs.some((x) => tests(ts, m, x) == FITS)
+      && parts.some((p) => qs.some((x) => takes(p, x)))
+    for p in if opens { parts } else { [m] } { out.push(p) }
+  }
+  return out
 }
 
 // Member `m` of a value that is none of `xs`: what its place or a test before knows of it leaves those out.
@@ -460,7 +508,7 @@ export function splitByField(
     if s.yes != NEVER { yes.push(m) }
     if s.no != NEVER { no.push(m) }
   }
-  return { yes: unionOf(ts, yes), no: unionOf(ts, no), legal }
+  return { yes: unionOf(ts, yes), no: unionOf(ts, no), legal, at: t }
 }
 
 // What `m`, whose values all fit `x`, is known to be once it is tested.

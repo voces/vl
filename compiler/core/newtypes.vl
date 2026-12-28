@@ -34,6 +34,19 @@ export function asString(w: Walk, v: Value): Value {
   return if rootOf(w.ts, v.ty) == STR { based(w, v) } else { v }
 }
 
+// The nominal type that `v` is of, also where a test left less of it, else its own type.
+function nominalOf(w: Walk, v: Value): i32 {
+  const own = slotType(w.ts, v.ty)
+  return if v.named >= 0 && isNew(w.ts, v.named) && !isNew(w.ts, own) { v.named } else { own }
+}
+
+// Whether `a` and `b` are of two nominal types.
+export function areApart(w: Walk, a: Value, b: Value): boolean {
+  const x = nominalOf(w, a)
+  const y = nominalOf(w, b)
+  return isNew(w.ts, x) && isNew(w.ts, y) && !same(w.ts, x, y)
+}
+
 // What `go` gives for operands `l` and `r`, each at its base. Two nominal types don't mix, and one
 // mixes with its base only in a literal. Where `keeps`, a result at the base is of the nominal type.
 export function atBase(
@@ -45,8 +58,11 @@ export function atBase(
   keeps: boolean,
   go: (l: Value, r: Value) => Value,
 ): Value {
-  const x = slotType(w.ts, l.ty)
-  const y = slotType(w.ts, r.ty)
+  // What a test left of a value of a nominal type is one of it still, beside one of a nominal type.
+  const isOne = isNew(w.ts, nominalOf(w, l)) && isNew(w.ts, nominalOf(w, r))
+  const own = (v: Value) => if isOne { nominalOf(w, v) } else { slotType(w.ts, v.ty) }
+  const x = own(l)
+  const y = own(r)
   const a = isNew(w.ts, x)
   const b = isNew(w.ts, y)
   if !a && !b { return go(l, r) }
@@ -58,21 +74,39 @@ export function atBase(
   if mixed {
     const areNumbers = isNum(rootOf(w.ts, x)) && isNum(rootOf(w.ts, y))
     if keeps {
-      fault(w, nodes[0], { q: "operator", left: l.ty, right: r.ty, op })
+      fault(
+        w,
+        nodes[0],
+        {
+          q: "operator",
+          left: if isOne { x } else { l.ty },
+          right: if isOne { y } else { r.ty },
+          op,
+        },
+      )
     } else if (op == "==" || op == "!=") && !areNumbers {
       fault(w, nodes[0], { q: "disjoint", left: x, right: y, op })
     } else {
-      fault(w, nodes[0], { q: "equality", left: l.ty, right: r.ty, op })
+      fault(
+        w,
+        nodes[0],
+        {
+          q: "equality",
+          left: if isOne { x } else { l.ty },
+          right: if isOne { y } else { r.ty },
+          op,
+        },
+      )
     }
     return noValue()
   }
-  const own = if a { x } else { y }
+  const at = if a { x } else { y }
   if op != "=="
     && op != "!="
-    && kindOf(w.ts, rootOf(w.ts, own)).form == "record" {
+    && kindOf(w.ts, rootOf(w.ts, at)).form == "record" {
     fault(w, nodes[0], { q: "operator", left: l.ty, right: r.ty, op })
     return noValue()
   }
   const v = go(based(w, l), based(w, r))
-  return if keeps && v.tree == null && same(w.ts, v.ty, rootOf(w.ts, own)) { plain(own, v.op) } else { v }
+  return if keeps && v.tree == null && same(w.ts, v.ty, rootOf(w.ts, at)) { plain(at, v.op) } else { v }
 }

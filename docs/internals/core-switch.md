@@ -48,8 +48,7 @@ Its numbers are measured on 2026-12-27.
 - single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
-  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), null in a nominal type
-  (`types/alias-over-nullable-null-test.vl`), and a list in a record that nothing was put in, handed to a type parameter
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), and a list in a record that nothing was put in, handed to a type parameter
   (`known/D18432`)
 - no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
   expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.

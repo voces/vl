@@ -103,6 +103,7 @@ import {
   Value,
   Walk,
   asDeclared,
+  asNamed,
   bare,
   beside,
   choice,
@@ -575,9 +576,25 @@ export function atArm(w: Walk, v: Value, x: i32, node: i32): Value {
   return plain(provedAs(ts, to, x), viewedAs(w, v, to, node).op)
 }
 
+// The type that a new variable, list or map takes from `v`.
+export function takenType(v: Value): i32 {
+  return if v.named >= 0 { v.named } else if v.typed >= 0 { v.typed } else { v.ty }
+}
+
 // Gives `v`, which a new variable, list or record takes its type from, the type that it is typed as there
 // (`Value.typed`), and says whether it had one. `node` is asked for a `new` type beside its base, unless it is -1.
 export function asTyped(w: Walk, v: Value, node: i32): boolean {
+  if v.named < 0 { return ofLiteral(w, v, node) }
+  const own = asNamed(w, v)
+  v.ty = own.ty
+  v.op = own.op
+  v.typed = -1
+  v.named = -1
+  return true
+}
+
+// `asTyped` for a read that keeps the parts of its nominal type that a test left.
+export function ofLiteral(w: Walk, v: Value, node: i32): boolean {
   if v.typed < 0 { return false }
   v.ty = v.typed
   v.typed = -1
@@ -589,13 +606,16 @@ export function asTyped(w: Walk, v: Value, node: i32): boolean {
 // of them says so.
 export function typedAmong(ts: Types, arms: Value[], ty: i32): i32 {
   if !arms.some((x) => x.typed >= 0) || isGone(ty) { return -1 }
-  const t = join(ts, arms.map((x) => if x.typed >= 0 { x.typed } else { x.ty }))
+  // Beside a whole value of its nominal type, what a test left of one is of that type.
+  const isWhole = openedType(ts, ty) != ty
+  const own = (x: Value) => if isWhole && x.named >= 0 { x.named } else if x.typed >= 0 { x.typed } else { x.ty }
+  const t = join(ts, arms.map(own))
   return if isGone(t) || t == NEVER || same(ts, t, ty) { -1 } else { t }
 }
 
 // `v` once `asTyped` gave it that type: what a function is handed of a variable around it.
 export function typedAs(w: Walk, v: Value, node: i32): Value {
-  asTyped(w, v, node)
+  ofLiteral(w, v, node)
   return v
 }
 
@@ -1148,7 +1168,12 @@ export function landsAs(ts: Types, v: Value, to: i32): i32 {
     const at = if isGone(v.ty) { -1 } else { literalOf(ts, v) }
     const one = if at < 0 { v.words } else { at }
     const d = if one < 0 { null } else { deliver(ts, one, to, true) }
-    return if d == null || d.how == "refused" { v.ty } else { d.at }
+    if d != null && d.how != "refused" { return d.at }
+    const isNamed = v.named >= 0
+      && !isGone(to)
+      && deliver(ts, v.ty, to, false).how == "refused"
+      && deliver(ts, v.named, to, false).how != "refused"
+    return if isNamed { v.named } else { v.ty }
   }
   if t.op == "pick" {
     return unionOf(
@@ -1223,7 +1248,7 @@ export function literalInto(
     fault(w, node, { q: "expected", to, from: own, name: "" })
     return ovOf(-1)
   }
-  if isNew(w.ts, d.at) && isBox(w.ts, d.at) {
+  if openedType(w.ts, d.at) != d.at {
     // It is one of the types that a nominal type is made of first.
     const o = literalInto(w, v, rootOf(w.ts, d.at), node)
     return if o == null { null } else { restored(w, o, d.at, to) }
