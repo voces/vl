@@ -2,8 +2,9 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-containers`
 
-**Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest parameters,
-reads, writes, walks, `==`, `===` and the methods of each. Every other operation is refused by name.
+**Status:** partial. Lists, small-integer lists, records, maps and sets: literals, spreads, `+`, rest
+parameters, reads, writes, walks, `==`, `===` and the methods of each. Every other operation is
+refused by name.
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type:
 a value by `intoSlot`, and a list copied whole by one write of its element type. The walk never sees
@@ -38,10 +39,11 @@ the value's own node, and logs the put (`compiler/core/storage.vl:putInto`). Wha
 (`slotOf`) and what reading it gives (`readOf`) are two questions: a `u8[]` stores a byte and gives
 an `i32`, and a `K[]` stores a `K` and gives "a `K`, or any narrower value put there".
 
-**What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w` itself, whose type may
-have more fields than `K`. The view keeps both types: the one its place knows says which fields the text may name, and
-its own says where they are. A `let`, a written result or a parameter that is assigned has the one record's type while
-it only ever holds that record, and "what a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
+**What a place knows, and what a value is.** After `const k: K = w`, `k.x` reads the record `w`
+itself, whose type may have more fields than `K`. The view keeps both types: the one its place knows
+says which fields the text may name, and its own says where they are. A `let`, a written result or a
+parameter that is assigned has the one record's type while it only ever holds that record, and "what
+a slot of `K` gives" once two meet (`compiler/core/values.vl:oneOf`).
 
 **Writes.** `compiler/core/lists.vl:intoPart` judges a write to a part.
 
@@ -53,18 +55,20 @@ it only ever holds that record, and "what a slot of `K` gives" once two meet (`c
   module changes nothing. The fault is at the write, or at the put where an import writes, or at the
   import where one import writes what another puts.
 
-**Several layouts.** A slot that is given records of several types is one plain reference. After the walk,
-`compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and turns it into a call of
-a function made for that type and that part (`compiler/core/parts.vl`). The function tests which layout it was given.
-A new layout changes these functions, and the code that calls them stays as it is. Where a record goes from its own
-storage to such a slot, the same reference changes its rep, and `compiler/core/retag.vl` writes that step out.
+**Several layouts.** A slot that is given records of several types is one plain reference. After the
+walk, `compiler/core/unit.vl` finds every read, write, index, length and `push` on such a value and
+turns it into a call of a function made for that type and that part (`compiler/core/parts.vl`). The
+function tests which layout it was given. A new layout changes these functions, and the code that
+calls them stays as it is. Where a record goes from its own storage to such a slot, the same
+reference changes its rep, and `compiler/core/retag.vl` writes that step out.
 
-**A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a literal
-that only its loop names, or a short one that a module's variable holds for good. For a variable the question is put
-when the file is built, of the whole program's code: one statement sets it, and from each place that reads it the list
-is followed through variables and calls, where any use but a read of an element or of the length counts as a change.
-Such a loop reads one list that the program holds once, and `compiler/ir_loops.vl` writes a short one out, turn by
-turn, with the numbers in place (`compiler/ir_const_list.vl`).
+**A loop over constants.** `compiler/core/fixed_lists.vl` knows a list of numbers that nothing can change: a
+literal that only its loop names, or a short one that a module's variable holds for good. For a variable the
+question is put when the file is built, of the whole program's code: one statement sets it, and from each
+place that reads it the list is followed through variables and calls, where any use but a read of an
+element or of the length counts as a change. Such a loop reads one list that the program holds
+once, and `compiler/ir_loops.vl` writes a short one out, turn by turn, with the numbers in place
+(`compiler/ir_const_list.vl`).
 
 **A constant record.** `compiler/core/fixed_records.vl` finds each variable that one statement at a module's top level
 sets, to a record or a list written out of numbers, short ASCII texts and further records or lists. The file's
@@ -83,9 +87,10 @@ the one that holds each number written in it, and is refused where none or sever
 
 **Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
 (`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
-(`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the last walk
-alone. A type only rises. Two names that meet are one from then on. A call tells its caller what it did with the names
-in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type gets another, what gave each decides:
+(`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the
+last walk alone. A type only rises. Two names that meet are one from then on. A call tells its caller
+what it did with the names in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type
+gets another, what gave each decides:
 
 | has its type from | a `readonly` place | a number written out | another value written | a slot of a settled type | a place the whole list goes to |
 |---|---|---|---|---|---|
@@ -156,14 +161,15 @@ lists it (`Made.held`), and is never made at a type which that value does not ha
 A `const` with no type that begins as another name's value is made again by way of that name
 (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
-**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it
-the tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside`
-that a use elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only
-looks into the container gets another one, as empty, of the tested type or else of what the code asks for
-(`compiler/core/build_lists.vl:lookedAt`). One that holds functions stays the container it is, since what is read of
-it may be given another function. A std function does so where its body says no more of its first parameter than
-`.length`, an index or a `for` (`compiler/core/bodies.vl:looksIn`), and one whose parameter is a `readonly T[]` does
-where arms gave the type (`onlyRead`).
+**Tests of an empty container.** In the arm of a type test, a use of a container that nothing gave a type yet gives it the
+tested one ([T6.1a](../../spec/records.md#t6-1a)). `OpenType.arm` says that only arms did, and `OpenType.outside` that a use
+elsewhere decides, which drops what the arms gave (`compiler/core/opens.vl:usedOutside`). Code that only looks into the
+container gets another one, as empty, of the tested type or else of what the code asks for
+(`compiler/core/build_lists.vl:lookedAt`). One that holds functions stays the container it is, since what is read of it may
+be given another function. A std function does
+so where its body says no more of its first parameter than `.length`, an index or a `for`
+(`compiler/core/bodies.vl:looksIn`), and one whose parameter is a `readonly T[]` does where arms gave the type
+(`onlyRead`).
 
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
@@ -257,12 +263,7 @@ calls are open. Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's funct
 list and answers as if they were equal, or 0 for a hash, and the walk does them one after another, a value's
 parts before what comes after it. Only an answer that is joined to those of the other parts can wait so: where a
 key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
-compares the fields that can't hold their own type, as they are stored (`equals.vl:holdsItself`), and then the others in
-their order.
-
-**An object and itself** are equal without a look inside, also where a function is in it or two `readonly` places
-show it as two types. Not so where a float may be in it (`equals.vl:holdsFloat`), as a `NaN` is not equal to
-itself, unless it is compared as a key.
+compares the fields that can't hold their own type (`equals.vl:holdsItself`), and then the others in their order.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
@@ -311,8 +312,6 @@ answer is known from how they were made.
 
 - Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
   list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
-- `a == a` stops at an `a` that contains itself where a slot of its type also takes records with a float among more
-  fields: from its links on, its own layout doesn't say whether such a record follows.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
