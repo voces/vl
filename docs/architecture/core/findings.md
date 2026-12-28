@@ -59,8 +59,8 @@ The same walk notes on its instance what those ends would give with a `return` b
 `ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
 from the place that wants a value, and answers the functions without their `return` only where all ends would then give
 one. A call through a function type gives what the type says, so the walk marks it where that is nothing
-(`Instance.typed`), and `lostAt` stops there. So does it at a call of a variable that also gets such a function, before
-or after (`Walk.mute`, `stands.vl:typedIn`). A function that is handed on where its result doesn't fit counts as a call
+(`Instance.typed`), and `lostAt` stops there. So does it at a call of a variable that is assigned such a
+function, above the call or below it (`Walk.mute`, `stands.vl:typedIn`). A function that is handed on where its result doesn't fit counts as a call
 at the type that the place asks for (`stands.vl:noteRefused`, `list_calls.vl:ranAt`), so what is wrong in the function at
 that type is told there too. An error about a value that is `void` ends in a note that names the first of them
 (`advice.vl:noReturnNote`, added by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each.
@@ -135,18 +135,23 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
 - The note on a missing `return` is also given where the body has a bare `return` elsewhere, which then needs a value too.
   It is not given where a function is wanted at a type that may be null or whose result is a type parameter, for
   `xs[0] += f(1)`, for an operator that a function declares, where an end lies in a `match` arm that never runs, or
-  for a call of a variable that is one of two functions, or that has a written type at another caller of the function.
+  for a call of a variable that is one of two named functions, or that has a written type at another caller of the function.
   Nor is it given for the default of a parameter, and for a function that is handed on out of a field, an `if`,
   parentheses or a call, or by a parameter that two functions without their `return` reach.
   It is wrong where a function calls a `let` from outside it, or another variable was given what the `let` held, and the
   `let` also gets a function that is written to give nothing.
+  It is wrong, too, where a variable begins with a lambda that gives nothing and then gets a function without its
+  `return` (`let g = (x: i32): void => { print(x) }`, then `g = f`), or where it gets a lambda that gives nothing and
+  isn't written to: `lost.vl:oneOf` looks at functions with a name first.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
 - The note is not given either where the variable gets a function whose type has its nothing from a type parameter:
   `g = same(f)` for `same<T>(k: () => T): () => T`. A `return` in `f` would do there.
 - A lambda is offered a `return` that is refused where its place takes one of several function types with as many
   parameters, and only those that give nothing take its own. So it is where a call gives back what the lambda gives, as
-  a value that is not wanted: `return timed(() => { 3 })` in a function of a written `void`.
+  a value that is not wanted: `return timed(() => { 3 })` in a function of a written `void`. The same goes for a lambda
+  with one parameter more, with a default, than its place gives, and for one beside another lambda of the call that
+  gives nothing for the same type parameter: `use(() => { print(1) }, () => { 3 })` for `use<T>(f: () => T, g: () => T)`.
 - A lambda is only told where an earlier one without its `return` settled a type parameter:
   `g = () => { 4 }` behind `let g = once(() => { 3 })`. It takes a `return` once the first has one.
 - A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.
