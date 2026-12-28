@@ -37,6 +37,11 @@ walk is done, by what each name means (`quotients.vl`), in the module that decla
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none.
 
+The same walk notes on its instance whether a `return` before the last statement would give a value
+(`Instance.tails`, from `ends.vl:givesTail`). Every error about a value that is `void` ends in one note that names
+the function without its `return` (`advice.vl:noReturnNote`, added by `place_words.vl:wordsAt`), and `--fix` puts the
+`return` before the same statement: both read `advice.vl:unreturned`, which follows calls to a function with `tails`.
+
 `same-type-members` rests on no walk: `same_members.vl` reads every union that a module writes once its
 types are declared, and compares the shapes of its members. A member that is a type parameter is left out.
 

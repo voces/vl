@@ -158,6 +158,7 @@ export function testsOnly(w: Walk, at: i32): boolean {
 type End = "value" // it gives a value and does nothing else
   | "given" // it gives a value, and may do something else too
   | "leaves" // it leaves the function or the loop
+  | "never" // a call that does not come back, or one of the function itself, which gives what the other ends give
   | "other"
 
 function endsIn(w: Walk, at: i32): End {
@@ -174,7 +175,13 @@ function endsIn(w: Walk, at: i32): End {
     FuncDecl => if n.fnName == "" { "value" } else { "other" }
     Call | Paren | ErrExpr | LetDecl | Param | TypeRef | WhileStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {
       const gave = w.valued[bare(at)]
-      if gave == null { "other" } else if gave { "given" } else { "leaves" }
+      if gave == null {
+        if n is Call && callsItself(w, n.callFn) { "never" } else { "other" }
+      } else if gave {
+        "given"
+      } else {
+        "never"
+      }
     }
   }
 }
@@ -184,5 +191,19 @@ function either(w: Walk, arms: i32[]): End {
   // An `if` with no `else` has an arm at -1.
   const ends = arms.filter((a) => a >= 0).map((a) => endsIn(w, a))
   if ends.includes("other") { return "other" }
-  return if ends.includes("given") { "given" } else if ends.includes("value") { "value" } else { "leaves" }
+  const gives = ends.includes("given") || ends.includes("value")
+  // What may not come back does something else than give a value.
+  if gives {
+    return if ends.includes("given") || ends.includes("never") { "given" } else { "value" }
+  }
+  return if ends.includes("never") { "never" } else { "leaves" }
+}
+
+// Whether a call of `fn` is one of the function that `w` walks.
+function callsItself(w: Walk, fn: i32): boolean {
+  const f = nodeAt(bare(fn))
+  if !(f is Ident) || w.i.decl < 0 { return false }
+  const b = bindingOf(w, f.identName)
+  const d = nodeAt(w.i.decl)
+  return if b == null { w.i.around.length == 0 && d is FuncDecl && d.fnName == f.identName } else { b.func?.decl == w.i.decl }
 }

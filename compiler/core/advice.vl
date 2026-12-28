@@ -10,6 +10,8 @@ import {
   Block,
   Call,
   FieldInit,
+  ForIn,
+  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
@@ -24,12 +26,13 @@ import {
   Param,
   Paren,
   RetStmt,
-  Spread,
   StrLit,
   TypeRef,
   Unary,
+  WhileStmt,
   declExported,
   exprBodyOf,
+  ovDeclPlain,
 } from "../ast"
 import { nodeAt, nodeChildren, nodeStartTok, tokCol, tokLine } from "./tree"
 import {
@@ -52,6 +55,7 @@ import {
 import { split, startsWith, trim } from "std:str"
 import { mimpSpecsFor } from "../missing_import"
 import { deliver } from "./deliver"
+import { lastIn } from "./ends"
 import { f32LitOverflows } from "../emit_bignum"
 import { kindOf, widens } from "./fits"
 import { nearest } from "./name_words"
@@ -775,11 +779,11 @@ export function bindingNote(ix: i32): string {
 // that goes. "" where that is not why.
 export function noReturnNote(ix: i32, a: Around): string {
   const lost = unreturned(ix, a)
-  if lost.name == "" { return "" }
+  if lost.ends.length == 0 { return "" }
   const last = nodeOr(bare(lost.ends[0]))
-  return " — `"
-    + lost.name
-    + "` ends in a "
+  return " — "
+    + (if lost.name == "" { "this function" } else { "`" + lost.name + "`" })
+    + " ends in a "
     + (if last is Call { "call" } else { "value" })
     + " with no `return`: write `return` before "
     + (match last {
@@ -790,48 +794,86 @@ export function noReturnNote(ix: i32, a: Around): string {
   })
 }
 
-// The function whose call leaves node `ix` with no value, and the last statement of each function that the call
-// comes through, down to one that gives a value: each lacks its `return`. The name is "" where that is not why.
+// The function that leaves node `ix`, or an operand of it, with no value, and the last statement of each that lacks
+// its `return` on the way down to one that gives a value. Empty where that is not why.
 export function unreturned(ix: i32, a: Around): { name: string, ends: i32[] } {
   const n = nodeOr(ix)
-  const parts = match n {
-    LetDecl => [n.letInit]
-    BinExpr => [n.binLeft, n.binRight]
-    Unary => [n.unArg]
-    RetStmt => [n.retArg]
-    Index => [n.idxArr, n.idxIndex]
-    Spread => [n.spdArg]
-    Call => [ix, n.callFn]
-    FuncDecl => [exprBodyOf(ix)]
-    _ => [ix]
+  // What an argument, a test or a body lacks is told there.
+  const operands = match n {
+    Call => [n.callFn]
+    IfStmt | MatchExpr | FuncDecl => []
+    _ => nodeChildren(ix)
   }
-  for p in parts {
-    const d = holderFrom(p, a)
-    const ends = lostFrom(d, a)
-    if d != null && ends.length > 0 { return { name: d.name, ends } }
+  // A function that is handed on gives nothing to what calls it.
+  const handed = match n {
+    Ident => calledBy(ix, ix, a)
+    FuncDecl => { fn: n, name: n.fnName, node: ix, call: ix }
+    _ => null
+  }
+  if handed != null { return lostFrom(innermost(handed, a), a) }
+  for p in [ix].concat(operands) {
+    const lost = lostFrom(innermost(calleeOf(p, a), a), a)
+    if lost.ends.length > 0 { return lost }
   }
   return { name: "", ends: [] }
 }
 
-function lostFrom(from: Callee | null, a: Around): i32[] {
-  const out: i32[] = []
+function lostFrom(
+  from: Callee | null,
+  a: Around,
+): { name: string, ends: i32[] } {
+  const ends: i32[] = []
+  let name = ""
   let d = from
-  while d != null && out.length < 100 {
-    const last = lastOf(d.fn)
-    if last < 0 || out.includes(last) { return [] }
-    out.push(last)
-    if a.tails(d.call, d.node) { return out }
-    d = holderFrom(last, a)
+  for _ in 0 until 100 {
+    const last = if d == null || d.fn.fnRet >= 0 { -1 } else { lastIn(d.fn.fnBody) }
+    if d == null || last < 0 || ends.includes(last) { break }
+    const n = nodeOr(last)
+    if n is RetStmt {
+      d = innermost(calleeOf(n.retArg, a), a)
+      continue
+    }
+    if ends.length == 0 { name = d.name }
+    ends.push(last)
+    if a.tails(d.call, d.node) { return { name, ends } }
+    if !mayGive(last, a, [d.node]) { break }
+    d = innermost(calleeOf(last, a), a)
   }
-  return []
+  return { name: "", ends: [] }
 }
 
-// A function, what a call names it, and the call.
+// Whether each end of statement `ix` gives a value, or would once functions that lack a `return` have it. `seen` has
+// the functions that were asked for it.
+function mayGive(ix: i32, a: Around, seen: i32[]): boolean {
+  const n = nodeOr(bare(ix))
+  if n is Block { return mayGive(endOf(bare(ix)), a, seen) }
+  if n is IfStmt {
+    return mayGive(n.ifThen, a, seen)
+      && (n.ifElse < 0 || mayGive(n.ifElse, a, seen))
+  }
+  if n is MatchExpr { return n.matchBodies.every((b) => mayGive(b, a, seen)) }
+  if n is Call {
+    const d = innermost(calledBy(ix, n.callFn, a), a)
+    if d == null { return written(n.callFn) != "print" }
+    if givesValue(d.fn) || seen.includes(d.node) { return true }
+    seen.push(d.node)
+    return a.tails(d.call, d.node)
+      || d.fn.fnRet < 0 && mayGive(lastIn(d.fn.fnBody), a, seen)
+  }
+  return !(n == null
+    || n is LetDecl
+    || n is WhileStmt
+    || n is ForRange
+    || n is ForIn
+    || n is BinExpr && n.binOp == "=")
+}
+
+// A function, what a call names it or "", and the call, or the node that hands it on.
 type Callee = { fn: FuncDecl, name: string, node: i32, call: i32 }
 
-// The function that the call at `ix` runs, or where that is `() => g()`, the one that `g()` runs.
-function holderFrom(ix: i32, a: Around): Callee | null {
-  let d = calleeOf(ix, a)
+// `from`, or where that is `() => g()`, the function that `g()` runs.
+function innermost(from: Callee | null, a: Around): Callee | null {
+  let d = from
   for _ in 0 until 100 {
     const given = if d == null { -1 } else { exprBodyOf(d.node) }
     if given < 0 { return d }
@@ -840,6 +882,7 @@ function holderFrom(ix: i32, a: Around): Callee | null {
   return null
 }
 
+// The function whose call the value at `ix` is, or null.
 function calleeOf(ix: i32, a: Around): Callee | null {
   const n = nodeOr(ix)
   const inner = if n is Paren { n.parInner } else if n is AsExpr { n.asObj } else if n is BinExpr && n.binOp == "??" { n.binLeft } else { -1 }
@@ -852,7 +895,7 @@ function calleeOf(ix: i32, a: Around): Callee | null {
   }
 }
 
-// The first of `arms` that calls a function which is not written to give a value, or null.
+// The first of `arms` that calls a function which may lack a `return`, or null.
 function calleeOfArms(arms: i32[], a: Around): Callee | null {
   for arm in arms {
     const d = calleeOf(endOf(arm), a)
@@ -863,14 +906,21 @@ function calleeOfArms(arms: i32[], a: Around): Callee | null {
 
 // The function that `call`, of `fn`, runs, by its name or by a `const` that holds it.
 function calledBy(call: i32, fn: i32, a: Around): Callee | null {
-  const f = nodeOr(fn)
+  const f = nodeOr(bare(fn))
+  if f is FuncDecl { return { fn: f, name: f.fnName, node: bare(fn), call } }
   const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
   if name == "" { return null }
-  const at = a.declared(fn, name)
+  const known = a.declared(bare(fn), name)
+  const at = if known < 0 { a.ran(call) } else { known }
   const d = nodeOr(at)
   const node = if d is LetDecl && d.letKw == "const" && f is Ident { d.letInit } else { at }
   const own = nodeOr(node)
-  return if own is FuncDecl { { fn: own, name: if own.fnName == "" { name } else { own.fnName }, node, call } } else { null }
+  return if own is FuncDecl { {
+    fn: own,
+    name: if own.fnName == "" { name } else { ovDeclPlain(own.fnName) },
+    node,
+    call,
+  } } else { null }
 }
 
 // What the block at `ix` ends with, or `ix` itself.
@@ -879,16 +929,10 @@ function endOf(ix: i32): i32 {
   return if n is Block && n.blkStmts.length > 0 { n.blkStmts[n.blkStmts.length - 1] } else { ix }
 }
 
-// The last statement of the block of `d`, whose result nothing says, or -1.
-function lastOf(d: FuncDecl): i32 {
-  const body = nodeOr(d.fnBody)
-  return if d.fnRet >= 0 || !(body is Block) { -1 } else { body.blkStmts.get(body.blkStmts.length - 1) ?? -1 }
-}
-
-// Whether function `d` is written to give a value.
+// Whether function `d` is written to give a value, or never to end.
 function givesValue(d: FuncDecl): boolean {
   const t = nodeOr(d.fnRet)
-  if t is TypeRef { return t.tyName != "void" && t.tyName != "never" }
+  if t is TypeRef { return t.tyName != "void" }
   return d.fnRet >= 0 || returnsIn(d.fnBody)
 }
 
