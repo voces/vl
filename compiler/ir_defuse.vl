@@ -53,7 +53,8 @@ export type DuDefKind = "param"
 // Variable `v`'s writes are `duDef[duDefLo[v] .. duDefLo[v + 1]]` (kinds in `duDefKind` alike),
 // its reads `duUse[duUseLo[v] .. duUseLo[v + 1]]`, in walk order: a statement before the bodies it holds (`irPushBodies`).
 // `duParent[id]`: the statement holding node `id`, `-1` at the top-level body, `-2` for a node the body does not reach.
-// `duAt[id]`: its place in walk order, from 1, and `duEnd[id]` the one past the body that holds it; 0 at `-2`.
+// `duAt[id]`: its place in walk order, from 1, and `duEnd[id]` the one past the body that holds it; 0 at `-2`. Both are
+// empty until `placeAll`.
 export type IrDu = {
   duDefLo: i32[],
   duDef: i32[],
@@ -217,14 +218,8 @@ function bucket(nv: i32, vs: i32[]): { lo: i32[], order: i32[] } {
 export function irDuOf(f: IrFn): IrDu {
   const p = duPairs(f, true)
   const parent: i32[] = []
-  const at: i32[] = []
-  const end: i32[] = []
-  for _n in f.irNodes {
-    parent.push(-2)
-    at.push(0)
-    end.push(0)
-  }
-  duWalkInto(f, f.irBody, p, parent, at, end)
+  for _n in f.irNodes { parent.push(-2) }
+  duWalkInto(f, f.irBody, p, parent)
   const nv = f.irVars.length
   const d = bucket(nv, p.dpDefV)
   const u = bucket(nv, p.dpUseV)
@@ -243,8 +238,8 @@ export function irDuOf(f: IrFn): IrDu {
     duUseLo: u.lo,
     duUse: use,
     duParent: parent,
-    duAt: at,
-    duEnd: end,
+    duAt: [],
+    duEnd: [],
   }
 }
 
@@ -252,7 +247,7 @@ export function irDuOf(f: IrFn): IrDu {
 // `irDuOf` counts writes, without its reads.
 export function irWritten(f: IrFn): boolean[] {
   const p = duPairs(f, false)
-  duWalkInto(f, f.irBody, p, [], [], [])
+  duWalkInto(f, f.irBody, p, [])
   const w: boolean[] = []
   for _v in f.irVars { w.push(false) }
   for v in p.dpDefV {
@@ -271,7 +266,7 @@ export function irWrittenIn(f: IrFn, id: i32): Map<i32, boolean> {
     dpUseN: [],
     dpUses: false,
   }
-  duWalkInto(f, [id], p, [], [], [])
+  duWalkInto(f, [id], p, [])
   const out: Map<i32, boolean> = Map()
   for v in p.dpDefV { out[v] = true }
   return out
@@ -330,17 +325,9 @@ function duPairs(f: IrFn, uses: boolean): DuPairs {
   return p
 }
 
-// Notes every statement the body of `f` reaches into `p`; and its holder into `parent`, its place into `place` and
-// the end of its body into `end`, where those are as long as the arena.
-function duWalkInto(
-  f: IrFn,
-  from: i32[],
-  p: DuPairs,
-  parent: i32[],
-  place: i32[],
-  end: i32[],
-) {
-  let next = 1
+// Notes every statement the body of `f` reaches into `p`, and its holder into `parent` where
+// `parent` is as long as the arena.
+function duWalkInto(f: IrFn, from: i32[], p: DuPairs, parent: i32[]) {
   const outOf: Map<i32, i32> = Map()
   // A walk stack of bodies, the next position in each, and the statement holding each.
   const bodies: i32[][] = [from]
@@ -351,9 +338,6 @@ function duWalkInto(
     const b = bodies[top]
     const k = pos[top]
     if k >= b.length {
-      for id in b {
-        if id >= 0 && id < end.length { end[id] = next }
-      }
       bodies.pop()
       pos.pop()
       owner.pop()
@@ -362,11 +346,7 @@ function duWalkInto(
     pos[top] = k + 1
     const id = b[k]
     if id >= 0 && id < f.irNodes.length {
-      if id < parent.length {
-        parent[id] = owner[top]
-        place[id] = next
-      }
-      next = next + 1
+      if id < parent.length { parent[id] = owner[top] }
       noteStmt(p, f.irNodes[id], id, outOf)
       irPushBodies(f, id, bodies, pos)
       while owner.length < bodies.length { owner.push(id) }
@@ -400,6 +380,34 @@ export function irDuParent(d: IrDu, id: i32): i32 {
   return d.duParent[id]
 }
 
+// Fills `duAt` and `duEnd` of `d`, just made of `f`.
+function placeAll(f: IrFn, d: IrDu) {
+  if d.duAt.length > 0 { return 0 }
+  for _n in f.irNodes {
+    d.duAt.push(0)
+    d.duEnd.push(0)
+  }
+  const bodies: i32[][] = [f.irBody]
+  const pos: i32[] = [0]
+  let next = 1
+  while bodies.length > 0 {
+    const top = bodies.length - 1
+    const b = bodies[top]
+    const k = pos[top]
+    if k < b.length {
+      pos[top] = k + 1
+      d.duAt[b[k]] = next
+      next = next + 1
+      irPushBodies(f, b[k], bodies, pos)
+    } else {
+      for id in b { d.duEnd[id] = next }
+      bodies.pop()
+      pos.pop()
+    }
+  }
+  return 0
+}
+
 // Whether an assignment to `v` stands before node `u` in the body that holds `u` or in one around that.
 function isSetAbove(d: IrDu, v: i32, u: i32): boolean {
   const at = d.duAt[u]
@@ -415,6 +423,7 @@ function isSetAbove(d: IrDu, v: i32, u: i32): boolean {
 // Marks in `f.irHeld` each local that an assignment sets before every read, in the body that holds the
 // read or one around it, as WebAssembly asks of a local with no default.
 export function irDuHeld(f: IrFn, d: IrDu) {
+  placeAll(f, d)
   let v = 0
   while v < f.irVars.length {
     if f.irVars[v].vKind == "local" {
@@ -434,6 +443,7 @@ export function irDuHeld(f: IrFn, d: IrDu) {
 // Whether local `v` of `f` is set before every read, whichever way the body runs: by an assignment, or by an `if` that
 // sets it on both of its ways.
 export function irDuSetFirst(f: IrFn, d: IrDu, v: i32): boolean {
+  placeAll(f, d)
   // An `if` that sets it on both of its ways holds two writes.
   const forks = d.duDefLo[v + 1] - d.duDefLo[v] > 1
   for u in irDuUses(d, v) {
