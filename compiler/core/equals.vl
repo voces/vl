@@ -24,7 +24,7 @@ import {
 } from "./code"
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
-import { hasOwnHash, holdsRecord, kindOf, knownAs } from "./fits"
+import { hasOwnHash, holdsRecord, kindOf, knownAs, ownOf } from "./fits"
 import { elementOf, fieldOf, keyOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { keyFor, viewFunction, viewOf } from "./map_views"
@@ -42,12 +42,13 @@ import {
 } from "./deep"
 import {
   Glance,
+  KEYS,
   Mode,
+  equalKey,
   glance,
   hashKey,
   hashPartKey,
   isKeyLeaf,
-  keysAt,
   markOf,
   sameKey,
 } from "./glance"
@@ -63,6 +64,7 @@ import {
   membersOf,
   rootOf,
   same,
+  shapeMembers,
   shapeOf,
   structure,
 } from "./shapes"
@@ -74,6 +76,7 @@ import {
   canBeEqual,
   clash,
   haveOtherNames,
+  haveOtherNumbers,
   meeting,
   nameOthers,
   overlap,
@@ -105,6 +108,7 @@ import {
   newWalk,
   plain,
   puts,
+  unbuilt,
 } from "./values"
 
 // ── the functions ───────────────────────────────────────────────────────────
@@ -231,7 +235,7 @@ export function withEquals(
           takes: [k, k],
           keys: true,
           by: x.by,
-          make: (r): Instance | null => equalOf(run, ls, one, keysAt(ts, k), k, k, x.by, r),
+          make: (r): Instance | null => equalOf(run, ls, one, KEYS, k, k, x.by, r),
         },
       )
     } else if compares < g.compares.length {
@@ -434,6 +438,9 @@ function equalOf(
             each,
             if isAlike { null } else { { x, y, how } },
           )
+        } else if equalKey(run.ts, one.ty, other.ty, each) == key {
+          // The function for these two layouts is this one.
+          sameParts(w, ls, one, other, each, null)
         } else {
           give(w, bothAre(w, one, other, each))
         }
@@ -512,7 +519,9 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     if !haveOtherNames(w.ts, a.ty, b.ty) {
       return bothAre(w, a, b, asValues(how))
     }
-    if nameOthers(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
+    if nameOthers(w.ts, oneOf(w.ts, a.ty), oneOf(w.ts, b.ty)) {
+      return imm(BOOL, 0)
+    }
   }
   // Beside a union or null, a nominal type is one of the members, and loses its name together with the other's.
   const isOne = (t: i32) => isNew(w.ts, t) || !isParted(w.ts, t)
@@ -604,6 +613,12 @@ function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
 function shownAs(ts: Types, t: i32, placed: boolean): i32 {
   const known = knownAs(ts, t)
   return if known == t || !placed && !readsApart(ts, known, []) { t } else { heldAt(ts, known) }
+}
+
+// A record type that names the fields of each record that a value of type `t` may be, where all name the same ones:
+// the members of a union without a box do. Else `t`.
+function oneOf(ts: Types, t: i32): i32 {
+  return if isParted(ts, t) { t } else { shapeMembers(ts, shapeOf(ts, knownAs(ts, t)))[0] }
 }
 
 // Whether `a` and `b` are two number types that code tells apart.
@@ -848,47 +863,62 @@ function findsByAll(
   })
 }
 
-// The entry of map `m` whose key equals `key`, counted from 1, or 0; null where the types say that none does. `key` may be
+// The types that values in a slot of type `t` are stored as, by each member that it has.
+function waysOf(ts: Types, ls: Layouts, t: i32): i32[] {
+  const out: i32[] = []
+  for m in membersOf(ts, t) {
+    for k in kindsAt(ts, ls, heldAt(ts, m)) { out.push(k) }
+  }
+  return out
+}
+
+// The entry of map `m` whose key equals `looked`, counted from 1, or 0; null where the types say that none does. That may be
 // stored in a way that no key of `m` is. `place` is the type that the program knows the keys at, or -1.
 function entryOf(
   w: Walk,
   ls: Layouts,
   m: Value,
-  key: Value,
+  looked: Value,
   place: i32,
 ): Opnd | null {
   const ts = w.ts
+  // By what it is stored as: no slot of the type that its place knows it at has to hold it.
+  const key = plain(ownOf(ts, looked.ty), looked.op)
   const own = heldAt(ts, kindOf(ts, m.ty).kids[0])
   if !mayBe(w, key.ty, own) { return null }
   const at = local(w.b, I32)
   assign(w.b, at, imm(I32, 0))
-  const isPlaced = place >= 0 && shapeOf(ts, place) == shapeOf(ts, key.ty)
-  const how: Mode = {
-    keys: true,
-    strict: false,
-    whole: true,
-    placed: isPlaced && haveOtherNames(ts, place, place),
+  const ways = kindsAt(ts, ls, own)
+  const kinds = kindsAt(ts, ls, key.ty)
+  // A `readonly` field is read at the type of the place, as `equalOf` does, which has to know how the keys are stored.
+  const all = waysOf(ts, ls, own).concat(waysOf(ts, ls, key.ty))
+  const isShown = place >= 0
+    && readsApart(ts, place, [])
+    && all.some((k) => haveOtherNumbers(ts, k, place))
+  if isShown {
+    const known = waysOf(ts, ls, place)
+    if !all.every((k) => known.includes(k)) {
+      unbuilt(w, w.b.node, "a key that a view reads at another type")
+      return null
+    }
   }
+  const how: Mode = { keys: true, strict: false, whole: true, placed: false }
   const byAll = (x: Value) => {
     eachEntry(w, m, (k, out) => {
       const v = keyAt(w, m.ty, m.op, k)
-      const one = if place < 0 { v } else { inSlotOf(w, v, place) }
+      const one = if isShown { inSlotOf(w, v, place) } else { v }
       const is_ = bothAre(w, inPlace(w, one), x, how)
       foundAt(w, at, k, is_, out)
     })
   }
-  if isParted(ts, key.ty)
-    || isParted(ts, own)
-    || readsApart(ts, key.ty, [])
-    || how.placed {
-    byAll(key)
+  if isParted(ts, key.ty) || isParted(ts, own) || isShown {
+    byAll(if isShown { inPlace(w, inSlotOf(w, key, place)) } else { key })
     return ovOf(at)
   }
   // A key that is stored as one of the map's is found by its hash.
-  const ways = kindsAt(ts, ls, own)
   const out = newLabel(w.b)
   const outer = openBody(w.b)
-  asEach(w, key, kindsAt(ts, ls, key.ty), (x) => {
+  asEach(w, key, kinds, (x) => {
     if ways.includes(x.ty) {
       const k = step(w, own, BOX_SLOT, x.op, own)
       assign(

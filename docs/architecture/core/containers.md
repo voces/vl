@@ -227,17 +227,19 @@ the other: as it is where the two store keys alike, a number as the type of the 
 and any other key by trying each. Records are equal by their fields, whatever types those have
 ([T4.3](../../spec/records.md#t4-3)): a side that may have several layouts is first told apart by its layout, and fields
 that its place does not name count. So the type of a slot rules out only what no layout there can equal
-(`overlaps.vl:canBeEqual`), which is asked apart from what the walk refuses. Where the two types that the program
-compares name other fields in the records at one place, those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): that
-compare, or that of such keys, reads both sides at the types of their places (`Mode.placed`). Numbers of two types are never equal there (`glance.vl:Mode`), nor in a part of
-several types, which is compared member by member (`tests.vl:pair`). Two members with numbers of two types in the same
-part are equal only where both are empty lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is
-compared as its place names it. Where a place has one, the parts of both maps are read at the types of their places
-(`equals.vl:seenAt`), and so are those that a hash takes. Two maps that are stored alike, or that hold numbers of one
-type at most (`equals.vl:haveOneNumber`), are compared as they are stored. A list or record written out beside a value
-is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a `u8[]` and
-an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a number written there
-that the narrow width does not have is refused (`exprs.vl:pastWidth`).
+(`overlaps.vl:canBeEqual`), which is asked apart from what the walk refuses. Where one of the two types that the program
+compares names other fields than the other in the records at one place, those are unequal
+([E3.1a](../../spec/expressions.md#e3-1a)): such a compare reads both sides at the types of their places
+(`Mode.placed`). Records of a member that both types have are compared by their fields. Numbers of two types are never
+equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
+Two members with numbers of two types in the same part are equal only where both are empty lists, maps or sets
+(`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
+parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
+maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
+are stored. A list or record written out beside a value is made at that value's type before the compare, as at any typed
+place. Lists of integers of two widths, as a `u8[]` and an `i32[]`, are compared by value where a union holds both or
+one is written out (`isOneInt`); a number written there that the narrow width does not have is refused
+(`exprs.vl:pastWidth`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
@@ -276,10 +278,10 @@ and gives the result at the slot's. A part goes there by how the two are stored,
 (`unions.vl:inSlotOf`, `boxes.vl:crossed`): a storage's type doesn't say which text a field is. Which member of a union
 it goes to is asked of the types, without the literals and nominal types that a storage doesn't keep
 (`unions.vl:memberFor`), and it is then delivered as that member. `unit.vl:viewCall` calls it in place of the read. A
-record stored as no key is may equal one, so `equals.vl:entryOf` tries each. Any other such key is in no entry. Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach`
-asks by each type that the key may have, and a type that the set can't hold gives false. A number of a wider type is one
-of the set's where converting it to the set's own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes
-through a `readonly` slot, so only reads need this.
+record stored as none of the keys is may still equal one: `equals.vl:entryOf` tries each. Any other such key is in none.
+Where the walk knows the set's own type, `compiler/core/maps.vl:hasEach` asks by each type that the key may have, and a
+type that the set can't hold gives false. A number of a wider type is one of the set's where converting it to the set's
+own loses nothing (`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
