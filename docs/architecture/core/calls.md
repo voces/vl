@@ -30,27 +30,32 @@ isn't. It may run each function of the program that stands at the
 type, and a walk can't know those: a later module may make one. The call is counted under a name of its own, "()" and the
 type's key (`through_writes.vl:throughName`), and that name is among what its function writes, for its callers. The walk is
 given what such calls write (`Run.given`), which is nothing at first. A name that is given as writing a step of a
-fact ends the fact (`nulls.vl:callEnds`), and a mistake that is left there is the program's. Any other leaves the fact, and
-the instance notes the name with the fact's steps (`Instance.relies`).
+fact ends the fact (`nulls.vl:callEnds`), and a mistake that is left there is the program's. Any other leaves the fact. A
+read that uses the fact then notes on the instance each such name that the fact stood over, with its steps
+(`nulls.vl:restsOver`, `Instance.relies`), and a fact that nothing reads asks nothing of the program. Where paths part, each
+takes along the names that its own way led over (`Fact.over`, `asOfNow`): a call in one branch is none on the other.
 
-Once the program is walked, right or refused, `program.vl:restedOn` asks what its functions write: for each type, the names in
+Once the program is walked, right or refused, it is asked what its functions write: for each type, the names in
 `Instance.ends` of every instance that stands there (`Instance.stands`), and of the types that those call through
 (`through_writes.vl:throughWrites`). A function that goes from one function type to another stands at the second as a call
 through the first, so that this follows what `routes.vl:arrivals` makes the branches of the call from. Where a noted name
-writes a noted step (`reliesWrongly`), also in a function that nothing calls, the program is walked again with what
-the walk found. A walk that relied on nothing that the program breaks gives the answer. The third walk is told what the second
+writes a noted step (`isBroken`), also in a function that nothing calls, `mend.vl` walks that function again in its place,
+given what the walk found, and asks the program anew. The callers' walks stand as long as the function says the same to them
+(`reuse.vl:saysAlike`, what a build after another compares). Where it says something else, or is the start of a module, a
+variable or a function that stands at a type, the whole program is walked again with what the walk found
+(`program.vl:restedOn`). A walk that relied on nothing that the program breaks gives the answer. The third walk is told what the second
 found, without the functions that only the first one made; each later one is told both. So a read has one type whatever else
 the program holds, and no mistake elsewhere changes it. After `MOST_WALKS` that each broke something, a last walk is given
 nothing (`Run.given` is null): every such call ends every fact in it.
 
 A walk after the first takes nothing from the build before and leaves nothing for the next, which begins with the first
-walk again. So the bytes and the refusals are those of a build from nothing.
+walk again. What the first leaves is written before `mend` changes a function. So the bytes and the refusals are those of a build from nothing.
 
 **A test that looked at fields** (`u is A`, told by `k: "a"`) stands on trust over a call whose type the walk is given as
 writing such a field (`Fact.rests`, `mayRest`). The instance notes the type at the read (`Instance.trusts`), and every assignment to a field
 notes its name and the type of its value (`Instance.stores`). Once the program is walked, `writes.vl:brokenTrusts` finds
-the places that such a test looked at where a store of that name fails it, in whatever record. The program is then walked
-again with those places doubted (`Foreknown.doubted`): what a test showed by looking at one ends at a call by its names, as any
+the places that such a test looked at where a store of that name fails it, in whatever record. The functions that trusted one
+are then walked again as above, with those places doubted (`Foreknown.doubted`): what a test showed by looking at one ends at a call by its names, as any
 other fact, and every other test keeps its trust.
 
 **A call of a function that the module can't see** (`Walk.guest`, `endHere`,
@@ -85,7 +90,7 @@ nothing assigns again, where the test looked at no field or element. A mistake a
   came in from anywhere.
 - Says what the calls through each type write: `Run.given` for what a walk is given and `Run.found` for what it finds,
   made by `throughWrites`, compared by `covers`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
-  walk took to hold, and `restedOn` alone says whether it does (`Run.broke`).
+  walk took to hold, and `restedOn` alone says of the finished walk whether it does (`Run.broke`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
@@ -94,7 +99,7 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 ## Prevents by construction
 
 - A read at a type that a function stored elsewhere has made wrong: every call through a type is counted where its code
-  is written, `callEnds` notes each fact that it leaves standing over one, and a program is built only from a walk of which
+  is written, a read has a fact from `factOf` alone, which notes what it stands over, and a program is built only from a walk of which
   every note holds.
 - Within `MOST_WALKS` walks, a read whose type depends on a mistake or a function elsewhere that writes nothing of it: a right program and a refused one
   give the answer of a walk by the same rule.
@@ -113,7 +118,7 @@ between a test and a read, and `uncalled.vl` there ones that store a function an
   ([N5.1a](../../spec/narrowing.md#n5-1a)).
 - A name stands for the fields of that name in every record, and an element's for that key in every list and map.
 - A function counts at a type once an instance stands there, also where the value never reaches the call.
-- A program that needs a second walk is walked again in each build, from nothing.
+- A program that needs a second walk of the whole is walked again in each build, from nothing.
 - What the calls of `map` and `filter` and the turns of a loop leave of a list that a test looked into
   (`restsOnWrites`) rests on the whole program's stores in every walk, and is refused by name where one breaks it.
 - A program whose walks each break something, `program.vl:MOST_WALKS` times, is refused where a read needs a fact past any

@@ -21,7 +21,8 @@ import { aroundAll } from "./around"
 import { sentence, writtenFunc } from "./place_words"
 import { declName, showType } from "./shapes"
 import { ofFinding } from "./words"
-import { buildProgram, reached } from "./unit"
+import { reached } from "./place"
+import { buildProgram } from "./unit"
 import { HostNeed, glanceAt } from "./glance"
 import { codeOf } from "./findings"
 import { readUnits, savedUnits } from "./kept"
@@ -54,6 +55,7 @@ import {
   Foreknown,
   bothWrites,
   covers,
+  isNothing,
   nothingGiven,
   reliesWrongly,
   throughWrites,
@@ -482,20 +484,10 @@ export function compileCore(
   entryIsStd: boolean = false,
 ): Answer {
   if readers != null { readWith(readers) }
-  const walk = (from: Saved | null, given: Foreknown | null, first: boolean): Answer => compiled(
-    sources,
-    from,
-    keep && first,
-    emit,
-    optimized,
-    asks,
-    outside,
-    entryIsStd,
-    given,
-  )
+  const walk = (from: Saved | null, given: Foreknown | null): Answer => compiled(sources, from, keep, emit, optimized, asks, outside, entryIsStd, given)
+  let x = walkedOnce(before, (from) => walk(from, nothingGiven()))
   // The next build begins with a walk like the first, so what that saved is what it may take.
-  const first = walkedOnce(before, (from) => walk(from, nothingGiven(), true))
-  let x = first
+  const first = x.saved
   let given = nothingGiven()
   for k in 0 until MOST_WALKS {
     const found = x.run.found
@@ -505,7 +497,7 @@ export function compileCore(
       && x.wrong.length > 0
       && !covers(found.through, given.through)
     if found == null || !x.run.broke && !lessWrites {
-      return if k == 0 { x } else { withSaved(x, first.saved) }
+      return if k == 0 { x } else { withWalks(x, first) }
     }
     const doubted = found.doubted
     for l in given.doubted { doubted.add(l) }
@@ -513,15 +505,16 @@ export function compileCore(
       through: if k == 1 { found.through } else { bothWrites(given.through, found.through) },
       doubted,
     }
-    x = walk(null, given, false)
+    x = walk(null, given)
   }
-  return withSaved(walk(null, null, false), first.saved)
+  return withWalks(walk(null, null), first)
 }
 
 // How many walks may each rest on what the program then breaks, before one that rests on nothing.
 const MOST_WALKS = 6
 
-function withSaved(a: Answer, saved: Saved): Answer {
+// `a`, with the walks of `first` and the code of its own for the next build.
+function withWalks(a: Answer, first: Saved): Answer {
   return {
     wrong: a.wrong,
     findings: a.findings,
@@ -529,7 +522,7 @@ function withSaved(a: Answer, saved: Saved): Answer {
     bytes: a.bytes,
     needs: a.needs,
     entries: a.entries,
-    saved,
+    saved: { modules: first.modules, units: a.saved.units, texts: a.saved.texts },
     side: a.side,
     run: a.run,
     walked: a.walked,
@@ -550,9 +543,10 @@ function restedOn(
   const all = if alone.length == 0 { seen } else { reached(run, seen.concat(alone)) }
   const out = brokenTrusts(run, seen, all, doubted)
   if given == null { return out }
-  const isLater = given.through.length > 0 || given.doubted.length > 0
   const isNew = doubted.values().some((l) => !given.doubted.has(l))
-  if !isNew && !(isWrong && isLater) && all.every((i) => i.relies.length == 0) {
+  if !isNew
+    && !(isWrong && !isNothing(given))
+    && all.every((i) => i.relies.length == 0) {
     return out
   }
   const through = throughWrites(run.ts, seen)
@@ -589,7 +583,8 @@ function compiled(
   const ts = newTypes()
   const run = newRun(ts, before, emit, entryIsStd, given)
   if run.before != null { run.before.whole = asks }
-  const done = walkProgram(run, sources)
+  const isFirst = given != null && isNothing(given)
+  const done = walkProgram(run, sources, keep && isFirst)
   run.over = true
   if tookWrongly(run) {
     if run.lost.length == 0 {
@@ -609,7 +604,7 @@ function compiled(
   }
   const saved = nothingSaved()
   if keep {
-    saved.modules = savedWalks(run)
+    if isFirst { saved.modules = done.kept ?? savedWalks(run) }
     if before != null { saved.units = before.units }
   }
   run.before = null
@@ -643,6 +638,7 @@ function compiled(
   const all = reached(run, done.starts.concat(shown))
   const seen = judged(run, done.starts, shown, all)
   const trusts = restedOn(run, seen, done.alone, text.length + own.length > 0)
+  if run.broke { return noFile([], findings, sites, saved, run, done) }
   if text.length + own.length > 0 {
     return noFile(
       text.concat(said(run, sources, faults)),

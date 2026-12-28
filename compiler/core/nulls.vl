@@ -271,9 +271,7 @@ export function knownOf(w: Walk, b: Binding): i32 { return knownAt(w, b, "") }
 // What part `path` of variable `b` is known to be here, or -1.
 export function knownAt(w: Walk, b: Binding, path: string): i32 {
   const f = factOf(w, b, path)
-  if f == null { return -1 }
-  if restsOnAll(w, f) && !w.trusts.has(f.ty) { w.trusts[f.ty] = w.b.node }
-  return f.ty
+  return if f == null { -1 } else { f.ty }
 }
 
 // What stands here of `b` and of its parts, as a function that uses it is handed it.
@@ -322,6 +320,7 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       by: -1,
       own: false,
       hops: 0,
+      over: [],
       way: [],
     },
   )
@@ -330,9 +329,25 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
 function factOf(w: Walk, b: Binding, path: string): Fact | null {
   const at = newestOf(w.known, b.slot, path, w.known.facts.length)
   if at < 0 { return null }
-  const f = w.known.facts[at]
-  return if f.writes == writesNow(w, b) { standing(w, f) } else { null }
+  const had = w.known.facts[at]
+  const f = if had.writes == writesNow(w, b) { standing(w, had) } else { null }
+  if f != null && f.ends && !f.own { use(w, f) }
+  return f
 }
+
+// Notes a read that uses fact `f`.
+function use(w: Walk, f: Fact) {
+  const over = overCalls(w, f.at, f.over)
+  const name = usedName(f)
+  const had = w.used[name]
+  w.used[name] = { at: w.tick, since: f.at, ty: f.ty, over }
+  if had == null || had.over !== over || had.ty != f.ty || had.since != f.at {
+    restsOver(w, over, f.steps, f.rests == "may", f.ty, w.b.node)
+  }
+}
+
+// What `Walk.used` knows the part of fact `f` by.
+function usedName(f: Fact): string { return intText(f.slot) + f.path }
 
 // What is left of fact `f` here, or null. A write into the value ends what a test showed of its fields or
 // elements, and which member of its type the value is stays true.
@@ -357,6 +372,7 @@ function standing(w: Walk, f: Fact): Fact | null {
     byKnown: false,
     own: false,
     hops: f.hops,
+    over: f.over,
     way: f.way,
     by: f.by,
   }
@@ -425,25 +441,91 @@ function stands(w: Walk, f: Fact): boolean {
 }
 
 // Whether a call past count `since` may write a part whose steps are `steps`: one that may write anything, or one through
-// a function type that the walk is given as writing it. Any other writes none of `steps`, as the walk notes for the
-// program to be asked (`Instance.relies`).
+// a function type that the walk is given as writing it.
 function callEnds(w: Walk, since: i32, steps: string[]): boolean {
   if endedAt(w, ANYTHING) <= since { return false }
   if w.run.given == null || (w.ended[KNOWN_NOWHERE] ?? -1) > since {
     return true
   }
-  const over: string[] = []
+  if w.run.given.through.length == 0 { return false }
   for name, at in w.endedThrough {
-    if at <= since { continue }
-    if mayReach(w.run.given.through, name, steps) { return true }
-    over.push(name)
+    if at > since && mayReach(w.run.given.through, name, steps) { return true }
+  }
+  return false
+}
+
+// The names of the calls past count `since` that say no function, one list for the same names in a row.
+function callsSince(w: Walk, since: i32): string[] {
+  const last = endedAt(w, ANYTHING)
+  if last <= since { return NO_CALLS }
+  const c = w.callsBy
+  if c.last != last {
+    c.last = last
+    c.since.clear()
+  }
+  const had = c.since[since]
+  if had != null { return had }
+  const out: string[] = []
+  if (w.ended[KNOWN_NOWHERE] ?? -1) > since { out.push(ANYTHING) }
+  for name, at in w.endedThrough {
+    if at > since { out.push(name) }
+  }
+  if !alike(c.names, out) { c.names = out }
+  c.since[since] = c.names
+  return c.names
+}
+
+const NO_CALLS: string[] = []
+
+// The names of `over` and of the calls past count `since` that say no function.
+function overCalls(w: Walk, since: i32, over: string[]): string[] {
+  return bothCalls(over, callsSince(w, since))
+}
+
+function bothCalls(a: string[], b: string[]): string[] {
+  if a.length == 0 { return b }
+  const more = if a === b { [] } else { b.filter((x) => !a.includes(x)) }
+  return if more.length == 0 { a } else { a.concat(more) }
+}
+
+// Whether one of the calls `over` may write one of `steps`, as far as the walk is given, or with `unsure` has no word of
+// the program yet.
+function mayEnd(
+  w: Walk,
+  over: string[],
+  steps: string[],
+  unsure: boolean,
+): boolean {
+  const given = w.run.given
+  return over.some(
+    (name) => given == null
+      || name == ANYTHING
+      || unsure && !given.through.has(name)
+      || mayReach(given.through, name, steps),
+  )
+}
+
+// Notes that a read at `node` takes a part whose steps are `steps` to stand over the calls `over`, for the program to be
+// asked: what a test shows of a `ty`, where it `trusts`, by what the program puts there, and else by what those
+// calls write.
+function restsOver(
+  w: Walk,
+  over: string[],
+  steps: string[],
+  trusts: boolean,
+  ty: i32,
+  node: i32,
+) {
+  if over.length == 0 { return }
+  if trusts && mayEnd(w, over, steps, true) {
+    if !w.trusts.has(ty) { w.trusts[ty] = node }
+    return
   }
   for name in over {
     const had = w.relies[name] ?? Set()
     for s in steps { had.add(s) }
     w.relies[name] = had
   }
-  return false
 }
 
 // What `Walk.ended` has the last call under that may write anything, where `ANYTHING` has that of each call through a
@@ -597,6 +679,7 @@ function widened(w: Walk, f: Fact): Fact | null {
     byKnown: false,
     own: f.own,
     hops: f.hops,
+    over: f.over,
     way: f.way,
     by: f.by,
   }
@@ -608,11 +691,6 @@ function allAmong(ts: Types, t: i32, of: i32): boolean {
   return membersOf(ts, t).every(
     (k) => all.some((x) => ownOf(ts, x) == x && same(ts, plainOf(ts, x), plainOf(ts, k))),
   )
-}
-
-// Whether fact `f`, which stands, does so only if no function writes what its test looked at.
-function restsOnAll(w: Walk, f: Fact): boolean {
-  return f.rests == "rests" || f.rests == "may" && callEnds(w, f.at, f.steps)
 }
 
 // Whether the program puts, at a place that a test of a `ty` looks at, what fails the test.
@@ -1373,8 +1451,8 @@ export function foundWhole(w: Walk, left: Left[]) {
   }
 }
 
-// What is left of the fact at `at` of `Walk.known`.
-export type Left = { at: i32, f: Fact }
+// What is left of the fact at `at` of `Walk.known`, and the calls that it stood over until then.
+export type Left = { at: i32, f: Fact, over: string[] }
 
 // What is left here of each fact that a call or a write to a field can end.
 export function endingNow(w: Walk): Left[] {
@@ -1384,7 +1462,7 @@ export function endingNow(w: Walk): Left[] {
     const at = k.ending[k.ending.length - 1 - j]
     if !isNewest(k, at) { continue }
     const f = leftOf(w, k.facts[at])
-    if f != null { out.push({ at, f }) }
+    if f != null { out.push({ at, f, over: overNow(w, f) }) }
   }
   return out
 }
@@ -1415,29 +1493,33 @@ export function writesOf(w: Walk, slot: i32): i32 {
 // one stands past a call that ends the other.
 export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
   const strict = f.ends && f.rests == "free" || g.ends && g.rests == "free"
-  const past = f.rests == "rests" || g.rests == "rests"
-  if strict && past { return null }
+  const isPast = (x: Fact) => x.rests == "may" && mayEnd(w, x.over, x.steps, false)
+  if strict && (isPast(f) || isPast(g)) { return null }
   // Where both name the place alike the count of its steps stays, and what either test looked at in it follows them.
   const isOne = f.hops == g.hops
     && alike(f.steps.slice(0, f.hops), g.steps.slice(0, g.hops))
   const hops = if isOne { f.hops } else { 0 }
   const had = f.steps.slice(hops, f.steps.length)
+  const steps = f.steps.concat(
+    g.steps
+      .slice(hops, g.steps.length)
+      .filter((s) => !had.includes(s)),
+  )
   return {
     slot: f.slot,
     ty: if f.ty == g.ty { f.ty } else { unionOf(w.ts, [f.ty, g.ty]) },
     writes: f.writes,
     path: f.path,
-    steps: f.steps.concat(
-      g.steps.slice(hops, g.steps.length).filter((s) => !had.includes(s)),
-    ),
+    steps,
     ends: f.ends || g.ends,
     at: if f.at < g.at { f.at } else { g.at },
     wrote: f.wrote || g.wrote,
-    rests: if past { "rests" } else if strict || !f.ends && !g.ends { "free" } else { "may" },
+    rests: if strict || !f.ends && !g.ends { "free" } else { "may" },
     byKnown: false,
     by: f.by,
     own: f.own && g.own,
     hops,
+    over: bothCalls(overAs(w, f, steps), overAs(w, g, steps)),
     way: if isOne && isWay(f.way, g.way) { f.way } else { [] },
   }
 }
@@ -1460,11 +1542,27 @@ function alike(a: string[], b: string[]): boolean {
 
 // Has `facts`, each true of its variable as it is now, hold from here.
 export function knowAll(w: Walk, facts: Fact[]) {
-  for f in facts { knowNow(w, again(w, f)) }
+  for f in facts { knowNow(w, again(w, f, f.over)) }
 }
 
-// Fact `f`, true of its part as it is now.
-export function again(w: Walk, f: Fact): Fact {
+// The calls that `f` stands over, for a fact whose steps are `steps`: none where its own are fewer, which is noted here.
+function overAs(w: Walk, f: Fact, steps: string[]): string[] {
+  if f.steps.length == steps.length { return f.over }
+  restsOver(w, f.over, f.steps, f.rests == "may", f.ty, w.b.node)
+  return []
+}
+
+// Fact `f` as it stands at the end of a path, with the calls that it stood over on the way there.
+export function asOfNow(w: Walk, f: Fact): Fact {
+  return again(w, f, overNow(w, f))
+}
+
+function overNow(w: Walk, f: Fact): string[] {
+  return if f.own || !f.ends { f.over } else { overCalls(w, f.at, f.over) }
+}
+
+// Fact `f`, true of its part as it is now, where the way here has it stand over the calls `over`.
+export function again(w: Walk, f: Fact, over: string[]): Fact {
   taken(w)
   return {
     slot: f.slot,
@@ -1475,7 +1573,8 @@ export function again(w: Walk, f: Fact): Fact {
     ends: f.ends,
     at: w.tick,
     wrote: f.wrote,
-    rests: if restsOnAll(w, f) { "rests" } else { f.rests },
+    rests: f.rests,
+    over,
     byKnown: f.byKnown,
     by: f.by,
     own: f.own,
@@ -1523,6 +1622,7 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
+      over: [],
       way: [],
     },
   )
@@ -1578,6 +1678,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
+      over: [],
       way: [],
     },
   )
@@ -1669,7 +1770,9 @@ function begunAs(w: Walk, b: Binding, node: i32, ty: i32): boolean {
   const name = p.steps[p.steps.length - 1]
   if endedAt(w, name) >= 0 || callEnds(w, -1, p.steps) { return false }
   const t = partIn(w.ts, first, node)
-  return t >= 0 && !isGone(t) && !mayBeNull(w.ts, t)
+  if t < 0 || isGone(t) || mayBeNull(w.ts, t) { return false }
+  restsOver(w, overCalls(w, -1, []), p.steps, false, ty, node)
+  return true
 }
 
 // The type of the part that `node` reads of a variable that is a `t`, or -1.
@@ -1731,6 +1834,7 @@ function fieldsBegin(
           by: -1,
           own: false,
           hops: way.length,
+          over: [],
           way: alongs.concat([field]),
         },
       )
@@ -1774,8 +1878,9 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
   if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
     || (looked.includes("[]") || isDoubted(w, v.ty)) && callEnds(w, since, looked) {
     asDeclared(w, v)
-  } else if !w.trusts.has(v.ty) && callEnds(w, since, looked) {
-    w.trusts[v.ty] = w.b.node
+  } else {
+    const trusts = !looked.includes("[]") && !isDoubted(w, v.ty)
+    restsOver(w, overCalls(w, since, []), looked, trusts, v.ty, w.b.node)
   }
 }
 
@@ -1784,9 +1889,10 @@ export function stillKnown(w: Walk, v: Value, since: i32) {
 export function restsOnWrites(w: Walk, v: Value, since: i32, node: i32) {
   const ended = (name: string) => endedAt(w, name) > since
   const looked = looksIn(w.ts, v.ty)
-  if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty))
-    || looked.length > 0 && callEnds(w, since, looked) {
+  if looked.some((l) => ended(l) && !passedSince(w, since, l, v.ty)) {
     if !w.trusts.has(v.ty) { w.trusts[v.ty] = node }
+  } else if looked.length > 0 {
+    restsOver(w, overCalls(w, since, []), looked, true, v.ty, node)
   }
 }
 
@@ -1809,6 +1915,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       by: -1,
       own: false,
       hops: 0,
+      over: [],
       way: [],
     },
   )
@@ -1908,6 +2015,7 @@ export function partHolds(
       by: -1,
       own: p.own,
       hops: p.steps.length,
+      over: overCalls(w, before.tick, []),
       way,
     },
   )
@@ -2066,6 +2174,7 @@ function addFact(
     by: node,
     own: of.own && looked.length == 0,
     hops: of.steps.length,
+    over: if of.own && looked.length == 0 { [] } else { callsSince(w, at) },
     way: if of.path == "" { [] } else { saidAlong(w, of) },
   }
   if stands(w, f) { out.push(f) }
@@ -2406,7 +2515,7 @@ export function takenInto(w: Walk, node: i32): Fact[] {
   foundWhole(w, left)
   for l in left {
     if !isFresh(w, l.f) || w.known.facts[l.at] !== l.f {
-      knowNow(w, again(w, l.f))
+      knowNow(w, again(w, l.f, l.over))
     }
   }
   return endingNow(w).map((l) => l.f)
@@ -2426,7 +2535,22 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
         names.push(name)
       }
     }
-    if f.own || !callEnds(w, f.at, f.steps) { continue }
+    if f.own { continue }
+    if !callEnds(w, f.at, f.steps) {
+      // What a turn read of it stood over the calls of the turn before.
+      const last = w.used[usedName(f)]
+      if last != null && last.at >= f.at {
+        restsOver(
+          w,
+          overCalls(w, f.at, f.over),
+          f.steps,
+          f.rests == "may",
+          f.ty,
+          node,
+        )
+      }
+      continue
+    }
     const all = w.ended[KNOWN_NOWHERE] ?? -1
     if all > f.at && !names.includes(KNOWN_NOWHERE) {
       names.push(KNOWN_NOWHERE)
