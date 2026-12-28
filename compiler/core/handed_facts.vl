@@ -3,10 +3,17 @@
 // names (N5.3). One that is handed on may run at any time, so it knows only what holds for good: what a test showed
 // of a name that nothing assigns again.
 
-import { concat, find, includes } from "std:array"
+import { find, findIndex, includes, some } from "std:array"
 import { startsWith } from "std:str"
-import { freeNames, isAssigned } from "./free_names"
-import { SINCE, isLeftOf, keepsWhole, passedTo, sinceFacts } from "./functions"
+import { freeNames } from "./free_names"
+import {
+  SINCE,
+  isLasting,
+  isLeftOf,
+  isPassed,
+  keepsWhole,
+  sinceFacts,
+} from "./functions"
 import { looksIn } from "./looked"
 import { factsOf, standingOf } from "./nulls"
 import { learn, newKnown } from "./known"
@@ -14,32 +21,36 @@ import { Answer, Binding, Instance, Shown, shownKey } from "./record"
 import { sharedNamed } from "./tops"
 import { Walk, bindingOf, isApart, isGone } from "./values"
 
-// What stands here of the variables that `a` reads around it, by name. `later` says that it may run at any time.
-export function handedFacts(w: Walk, a: Answer, later: boolean): Shown[] {
+// When a function that is handed facts runs: at the call, at any time later, or later as the one object of each read
+// of its name, which holds nothing of the module.
+type Runs = "call" | "later" | "each"
+
+// What stands here of the variables that `a` reads around it, and of those that only a function further inside reads,
+// where `keepsWhole` hands them at their own type.
+export function handedFacts(w: Walk, a: Answer, runs: Runs): Shown[] {
   const out = sinceFacts(w, a)
   if w.known.facts.length == 0 { return out }
-  const around = passedTo(a.around)
   const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
   const read = freeNames(a.node)
-  // What only a function that `a` calls reads goes with what is known of it too.
-  const passed = around
-    .filter((x) => !read.includes(x.name) && isLeftOf(w, x))
-    .map((x) => x.name)
-  for name in read.concat(passed) {
-    const own = a.around.find((x) => x.name == name)
-    const b = if own == null { ofModule(w, name) } else if around.some((x) => x === own) { own } else { null }
-    if b == null { continue }
-    for s in factsOf(w, b) {
+  for b, place in a.around {
+    // What it reads itself comes first of its name.
+    const isRead = read.includes(b.name)
+      && a.around.findIndex((x) => x.name == b.name) == place
+    if !isPassed(b) || !isRead && !isLeftOf(w, b) { continue }
+    for s in factsOf(w, b, place) {
       // The value of a variable that only this function reads is handed over as what it is known to be.
-      const handed = s.path == "" && !isApart(b) && !keepsWhole(w, a, b)
-      if handed || isGone(s.ty) { continue }
-      if later
-        && !(s.path == ""
-          && (b.fixed || own != null && !isAssigned(w, root, b.name))
-          && looksIn(w.ts, s.ty).length == 0) {
-        continue
-      }
-      out.push(s)
+      const isHanded = s.path == "" && !isApart(b) && !keepsWhole(w, a, b)
+      if isHanded || isGone(s.ty) { continue }
+      if runs == "call" || isLasting(w, root, b, s) { out.push(s) }
+    }
+  }
+  if runs == "each" { return out }
+  for name in read {
+    const b = if a.around.some((x) => x.name == name) { null } else { ofModule(w, name) }
+    if b == null { continue }
+    for s in factsOf(w, b, -1) {
+      const isKept = s.path == "" && b.fixed && looksIn(w.ts, s.ty).length == 0
+      if !isGone(s.ty) && (runs == "call" || isKept) { out.push(s) }
     }
   }
   return out
@@ -50,9 +61,10 @@ export function standingFor(w: Walk, a: Answer): string {
   let s = ""
   if w.known.facts.length == 0 { return s }
   for name in freeNames(a.node) {
-    const b = a.around.find((x) => x.name == name) ?? ofModule(w, name)
+    const place = a.around.findIndex((x) => x.name == name)
+    const b = if place < 0 { ofModule(w, name) } else { a.around[place] }
     if b == null { continue }
-    for x in factsOf(w, b) { s = s + shownKey(w.ts, x) }
+    for x in factsOf(w, b, place) { s = s + shownKey(w.ts, x) }
   }
   return s
 }
@@ -67,24 +79,29 @@ function ofModule(w: Walk, name: string): Binding | null {
 export function knowHanded(w: Walk, i: Instance, around: Binding[]) {
   for s in i.shown {
     if !startsWith(s.path, SINCE) {
-      const b = bindingOf(w, s.name)
-        ?? around.find((x) => x.name == s.name)
-        ?? sharedNamed(w, s.name)
+      const b = if s.place < 0 { bindingOf(w, s.name) ?? sharedNamed(w, s.name) } else { around[s.place] }
       if b != null { standingOf(w, b, s) }
       continue
     }
     const key = s.path.slice(SINCE.length, s.path.length)
     const g = around.find((x) => x.func != null && x.func.key == key)
     const f = if g == null { null } else { g.func }
-    const b = if f == null || f.held == null { null } else { f.held.find((x) => x.name == s.name) }
-    if f == null || b == null { continue }
+    if f == null { continue }
+    const b = around[s.place]
     const decl = f.decl
     // It stands in the whole of `i` too, which runs after that declaration.
     const before = w.known.facts.length
     standingOf(
       w,
       b,
-      { name: s.name, path: "", steps: s.steps, ty: s.ty, rests: s.rests },
+      {
+        name: s.name,
+        place: s.place,
+        path: "",
+        steps: s.steps,
+        ty: s.ty,
+        rests: s.rests,
+      },
     )
     const had = w.declared[decl] ?? newKnown()
     for k in before until w.known.facts.length { learn(had, w.known.facts[k]) }

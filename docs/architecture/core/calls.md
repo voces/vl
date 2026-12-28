@@ -76,7 +76,10 @@ ends the fact for itself. `map` and `filter` call the function that they are giv
 again with the fact ended before the call (`turned`), and a call that assigns a variable that it is handed a fact
 of is refused by name.
 A function that is stored or handed on may run at any time: it is handed only what a test showed of a name that
-nothing assigns again, where the test looked at no field or element. A mistake at a read there is the program's, and its words say that the test is outside the function
+nothing assigns again, where the test looked at no field or element (`functions.vl:isLasting`). The one object of a name that is read more than once
+holds what stands where the function is declared, and so does the walk of a function that nothing calls. `handedFacts` has
+the three cases (`Runs`), so where `keepsWhole` hands a variable at its own type, the fact comes from the same place.
+A fact names its variable by the place in `Answer.around` (`Shown.place`): two variables may share a name. A mistake at a read there is the program's, and its words say that the test is outside the function
 (`advice.vl:nullNote`, `lapsedNote`).
 
 ## Interface

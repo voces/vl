@@ -536,18 +536,14 @@ export function sinceFacts(w: Walk, a: Answer): Shown[] {
     const f = g.func
     const own = if f == null { null } else { f.object }
     if f == null || own == null || !a.around.some((x) => x === own) { continue }
-    for b in passedTo(a.around) {
-      if b.common >= 0 || !b.fixed && isAssigned(w, root, b.name) { continue }
-      for s in sinceDeclared(w, f.decl, () => factsOf(w, b)) {
-        if s.path != ""
-          || isGone(s.ty)
-          || same(w.ts, s.ty, b.ty)
-          || looksIn(w.ts, s.ty).length > 0 {
-          continue
-        }
+    for b, place in a.around {
+      if !isPassed(b) { continue }
+      for s in sinceDeclared(w, f.decl, () => factsOf(w, b, place)) {
+        if !isLasting(w, root, b, s) { continue }
         out.push(
           {
             name: s.name,
+            place,
             path: SINCE + f.key,
             steps: s.steps,
             ty: s.ty,
@@ -558,15 +554,28 @@ export function sinceFacts(w: Walk, a: Answer): Shown[] {
     }
   }
   // The name of the object's type has them, and each walk that makes the object comes to them in another order.
-  out.orderBy((x, y) => x.path + " " + x.name < y.path + " " + y.name)
+  out.orderBy(
+    (x, y) => x.path < y.path || x.path == y.path && x.place < y.place,
+  )
   return out
 }
 
-// Whether a test left less of variable `b` than the nominal type of several that it is of.
+// Whether `s` holds of variable `b` around the function at `root` whenever a function made there runs.
+export function isLasting(w: Walk, root: i32, b: Binding, s: Shown): boolean {
+  return s.path == ""
+    && b.common < 0
+    && (b.fixed || !isAssigned(w, root, b.name))
+    && !isGone(s.ty)
+    && !same(w.ts, s.ty, b.ty)
+    && looksIn(w.ts, s.ty).length == 0
+}
+
+// Whether a test left less of variable `b` than a nominal type of several that it is of.
 export function isLeftOf(w: Walk, b: Binding): boolean {
   if b.common >= 0 || openedType(w.ts, b.ty) == b.ty { return false }
   const ty = knownAt(w, b, "")
-  return ty >= 0 && namedFrom(w.ts, b.ty, ty) >= 0
+  const name = if ty < 0 { -1 } else { namedFrom(w.ts, b.ty, ty) }
+  return name >= 0 && openedType(w.ts, name) != name
 }
 
 // Whether function `a` gets variable `b` at its own type, with what is known of it beside: a function that `a` reads
@@ -599,9 +608,11 @@ export function captured(w: Walk, a: Answer, b: Binding, node: i32): Value {
 
 // The variables among `around`, which a call passes on.
 export function passedTo(around: Binding[]): Binding[] {
-  return around.filter(
-    (b) => b.func == null && b.tree == null && b.text == null,
-  )
+  return around.filter(isPassed)
+}
+
+export function isPassed(b: Binding): boolean {
+  return b.func == null && b.tree == null && b.text == null
 }
 
 // Brings what a call gives instance `i` from around its function into its walk `w`. `first` is how many
