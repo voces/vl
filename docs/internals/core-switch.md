@@ -153,8 +153,7 @@ the two cores share no words there. These differ in the answer:
   `records.md` t4-9.5 (its `q` alone holds a new record, which takes its place's type by T4.5; with a type written on
   `q` the call is refused)
 - accepted by both cores: `functions.md` t9-11e.1, t9-12.3; `types.md` t2-7.2
-- not looked into: `records.md` t4-9.1 and `modules.md` m6-2.1, refused by the parser and the import
-  check that both cores share
+- not looked into: `modules.md` m6-2.1, refused by the import check that both cores share
 - another output: the guide's `unions.md` prints `float` by T3.6, so the guide changes.
 
 ## What a trial run breaks

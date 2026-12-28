@@ -42,7 +42,9 @@ import {
   typeAt,
 } from "./table"
 import { numKind } from "./values"
-import { TextKey, TextTest, keyOf, textKeys, unitAt } from "./text_keys"
+import { strHashOf } from "../ir_helper"
+import { operation } from "./strings"
+import { TextTest, isApart, needsMore, textKeys } from "./text_keys"
 import { BOX_IS, BOX_LOOK, BOX_PUT, BOX_TAKE, BOX_VIEW } from "./code"
 
 // ── heap types ──────────────────────────────────────────────────────────────
@@ -111,7 +113,7 @@ type Writer = {
 // Writes out the steps on boxes in the function of `s`, which the walk leaves as `c`.
 export function addBoxes(b: Boxing, s: Steps, c: Code) {
   const f = s.f
-  const keys = textKeys(s, textTests(b, s, c), b.repOf(I32), b.repOf(BOOL))
+  const keys = textKeys(s, textTests(b, s, c), b.repOf(I32))
   for id in 0 until c.stmts.length {
     const n = f.irNodes[id]
     if !(n is SLet) { continue }
@@ -355,14 +357,14 @@ function looked(
   w: Writer,
   o: Opnd,
   a: Ask,
-  key: TextKey | null,
+  hash: i32 | null,
 ): Rhs {
   const l = b.look(a)
-  if key != null && l.how == "one" {
+  if hash != null && l.how == "one" {
     const int = b.repOf(I32)
     const has = (t: i32): Rhs => ({
       poOp: "eq",
-      poArgs: [ovOf(key.v), oiOf(int, keyOf(key, typeAt(b.ts, t).name))],
+      poArgs: [ovOf(hash), oiOf(int, strHashOf(typeAt(b.ts, t).name))],
     })
     return anyOf(b, w, l.literals.map(has))
   }
@@ -382,7 +384,7 @@ export function crossed(
   const a = repAt(b.ls, from)
   const z = repAt(b.ls, to)
   const rep = b.rep(to)
-  if a is RBox && z is RBox { return let_(m, rep, { dvV: x, dvOp: "retag" }) }
+  if a is RBox && z is RBox { return reboxed(b, m, x, from, to) }
   const v = inVar(m, b.rep(from), x)
   const w = writerOf(m)
   const onlyNull = (n: RepNode) => n is RPrim && n.rpK == "null"
@@ -396,7 +398,9 @@ export function crossed(
         rwImm: 0,
       }
     }
-    return if onlyNull(z) { { dvV: oiOf(rep, 0), dvOp: "retag" } } else { null }
+    if onlyNull(z) { return { dvV: oiOf(rep, 0), dvOp: "retag" } }
+    if !isRef(b, to) { return null }
+    return { rwOp: "ref.null", rwHeap: repStoreHeap(rep), rwArgs: [], rwImm: 0 }
   }
   if onlyNull(a) {
     const r = nothing()
@@ -429,6 +433,60 @@ export function crossed(
   return ovOf(out)
 }
 
+// `x` from the box of one union in that of another: as it is, but for a number that the other holds as a wider one.
+function reboxed(b: Boxing, m: Making, x: Opnd, from: i32, to: i32): Opnd {
+  const rep = b.rep(to)
+  const at = numberOf(b, from)
+  const wide = numberOf(b, to)
+  if at < 0
+    || wide < 0
+    || widening(repAt(b.ls, at), repAt(b.ls, wide)).length == 0 {
+    return let_(m, rep, { dvV: x, dvOp: "retag" })
+  }
+  const v = inVar(m, b.rep(from), x)
+  const w = writerOf(m)
+  const isNumber = let_(
+    m,
+    m.plain.bool,
+    isOneOf(b, w, v, from, heapsOf(b, from, at)),
+  )
+  const out = irVarNew(m.f, rep, -1, "local", -1)
+  const outer = m.at
+  m.at = []
+  const n = let_(m, b.rep(at), takenOut(b, w, v, from, at, b.rep(at)))
+  const y = widened(b, m, n, at, to)
+  stmt(m, if y == null { { tpWhy: 0 } } else { { asDst: out, asSrc: y } })
+  const then = m.at
+  m.at = []
+  stmt(m, { asDst: out, asSrc: let_(m, rep, { dvV: v, dvOp: "retag" }) })
+  const rest = m.at
+  m.at = outer
+  stmt(m, sIf(isNumber, then, rest, -1, false))
+  return ovOf(out)
+}
+
+// The one number that the box `r` holds, or -1.
+function numberOf(b: Boxing, r: i32): i32 {
+  const n = repAt(b.ls, r)
+  return if n is RBox { theNumber(b, n.rbArms) } else { -1 }
+}
+
+// Number `x`, stored at `at`, in the box `to` as the one that it holds, or null where that takes none.
+function widened(b: Boxing, m: Making, x: Opnd, at: i32, to: i32): Opnd | null {
+  const n = repAt(b.ls, to)
+  const wide = numberOf(b, to)
+  if !(n is RBox) || wide < 0 { return null }
+  const by = widening(repAt(b.ls, at), repAt(b.ls, wide))
+  if by.length == 0 { return null }
+  const y = let_(
+    m,
+    b.rep(wide),
+    { dvV: x, dvOp: { dwSrc: by[0], dwDst: by[1], dwBack: false } },
+  )
+  const arm = b.ls.arms[to][n.rbArms.indexOf(wide)].at
+  return let_(m, b.rep(to), putIn(b, writerOf(m), y, arm))
+}
+
 // The same for `v`, a variable that is known not to be null.
 function present(
   b: Boxing,
@@ -455,6 +513,9 @@ function present(
       const n = repAt(b.ls, r)
       return r == at || n is RLayouts && n.rlOf.includes(at)
     })
+    if i < 0 && numberIn(repAt(b.ls, at)) >= 0 {
+      return widened(b, m, x, at, to)
+    }
     return if i < 0 { null } else { let_(m, b.rep(to), putIn(b, writerOf(m), x, b.ls.arms[to][i].at)) }
   }
   const kinds = widening(repAt(b.ls, at), repAt(b.ls, inner))
@@ -523,11 +584,14 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
     return isOneOf(b, w, o, r, heaps)
   } else if l.how == "one" {
     const x = if l.literals.length == 1 { o } else { w.keep(b.rep(r), o) }
-    for t in l.literals {
-      ways.push(
-        byUnits(b, w, x, t, l.literals, l.others)
-          ?? isLiteral(b, x, t, repType(b.ls, r)),
-      )
+    const others = l.others
+    const named = (t: i32) => typeAt(b.ts, t).name
+    if others != null
+      && l.literals.every((t) => typeAt(b.ts, t).form == "strLit") {
+      const told = areTold(b, w, x, l.literals.map(named), others.map(named))
+      for y in told { ways.push(y) }
+    } else {
+      for t in l.literals { ways.push(isLiteral(b, x, t, repType(b.ls, r))) }
     }
   }
   const bool = b.repOf(BOOL)
@@ -538,35 +602,34 @@ function plainLook(b: Boxing, w: Writer, l: Look, o: Opnd, r: i32): Rhs {
   return anyOf(b, w, ways)
 }
 
-// Whether `x`, a text that is one of `asked` or of `others`, is `lit`, one of `asked`: by its length, one of its units,
-// or its length and the few units that `tells` finds. It may say so of another of `asked`, which passes the test too.
-function byUnits(
+// Whether `x`, a text that is one of `asked` or of `others`, is one of `asked`: by its length where that is enough, else
+// by its hash, or by its length and the few units that `tells` finds where two of the texts have one hash. It may say
+// so of another of `asked`, which passes the test too.
+function areTold(
   b: Boxing,
   w: Writer,
   x: Opnd,
-  lit: i32,
-  asked: i32[],
-  others: i32[] | null,
-): Rhs | null {
-  const text = typeAt(b.ts, lit).name
-  if others == null || typeAt(b.ts, lit).form != "strLit" { return null }
-  const rest = others.map((o) => typeAt(b.ts, o).name)
+  asked: string[],
+  others: string[],
+): Rhs[] {
+  const all = asked.concat(others)
   const int = b.repOf(I32)
-  const is_ = (read: Rhs, n: i32): Rhs => ({ poOp: "eq", poArgs: [w.keep(int, w.let_(int, read)), oiOf(int, n)] })
-  const alike = rest.filter((o) => o.length == text.length)
-  if alike.length == 0 { return is_({ llV: x, llAt: -1 }, text.length) }
-  // Every text that `x` may be has these units.
-  let shortest = text.length
-  for o in asked.concat(others) {
-    const n = typeAt(b.ts, o).name.length
-    if n < shortest { shortest = n }
+  const size: Rhs = { llV: x, llAt: -1 }
+  const byHash = needsMore(asked, all)
+  if byHash && !isApart(asked, all) {
+    return asked.map((t): Rhs => {
+      const alike = others.filter((o) => o.length == t.length)
+      return if alike.length > 0 { equalsText(b, x, t, tells(t, alike)) } else { { poOp: "eq", poArgs: [w.keep(int, w.let_(int, size)), oiOf(int, t.length)] } }
+    })
   }
-  for i in 0 until shortest {
-    if rest.every((o) => o.charCodeAt(i) != text.charCodeAt(i)) {
-      return is_(unitAt(x, i, int), text.charCodeAt(i))
-    }
-  }
-  return equalsText(b, x, text, tells(text, alike))
+  const n = w.let_(int, if byHash { operation("hash", [x]) } else { size })
+  const had = if asked.length == 1 { n } else { w.keep(int, n) }
+  return asked.map(
+    (t): Rhs => ({
+      poOp: "eq",
+      poArgs: [had, oiOf(int, if byHash { strHashOf(t) } else { t.length })],
+    }),
+  )
 }
 
 // The units, each the one that tells `text` from the most of `alike` that are left, which tell it from them all.

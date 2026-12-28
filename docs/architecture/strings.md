@@ -116,7 +116,8 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 ## Entry points
 
 - `compiler/gen_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
-- `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash every string-keyed map reads.
+- `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash that every string-keyed map reads, and
+  each test of a text for one of a few in the new core. `strHashOf` gives the same when the program is built.
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
 - `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search from a start, `__str_index_of__`, that `std:str`'s `indexOf` calls.
 - `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
@@ -170,7 +171,8 @@ Built: the representation, all three lowerings and split views hold today.
 String identity for equality, measured by a census of every `__str_eq__` call in the self-compile
 (64.9M calls) and the benches. Of the self-compile's calls, 26.4%
 are identical references, 52.3% differ in length, 6.8% are equal but not identical and 14.6% are
-equal-length and unequal. None of the candidates below is built:
+equal-length and unequal. None of the candidates below is built. They are about any two strings; the new core
+compares a hash with a constant only where a text can be one of a few fixed ones ([core-unions](core/unions.md)):
 
 - *A cached-hash test* before the byte walk (both hashes set and different answers 0) was built
   and measured. 93% of the equal-length unequal calls take it, yet it saves only 0.04% of the

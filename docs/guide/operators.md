@@ -78,10 +78,13 @@ print(a + 1) // prints -9223372036854775808
 A sum of two `i32` values stays an `i32`; it does not become an `i64`. If a program needs to
 detect or clamp an overflow, it writes that check itself.
 
-`/` and `%` do not wrap. They trap on a zero divisor, and on the one quotient that does not fit
-back in its width, `i32` minimum divided by `-1` (and the same for `i64`):
+`/` and `%` do not wrap. Both trap on a zero divisor. `/` also traps on the one quotient that does not
+fit back in its width, `i32` minimum divided by `-1` (and the same for `i64`), while `%` of the same two
+is 0:
 
 ```vl
+function remI32(a: i32, b: i32): i32 { return a % b }
+print(remI32(-2147483648, -1)) // prints 0
 function divI32(a: i32, b: i32): i32 { return a / b }
 print(divI32(-2147483648, -1)) // traps
 ```
