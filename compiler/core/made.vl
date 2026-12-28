@@ -1,7 +1,7 @@
 // Literals that take a wider type than their own (T4.5, T6.2): a list or a record that nothing else
 // holds yet is made at the type of the place it goes to, and the function is walked again with it.
 
-import { every, includes, mapIndexed, some } from "std:array"
+import { every, findIndex, includes, mapIndexed, some } from "std:array"
 import { Call } from "../ast"
 import { Tree, aloneType, constAt, isPastI64 } from "./consts"
 import { deliver } from "./deliver"
@@ -9,7 +9,6 @@ import { join, settle, twinsIn } from "./joins"
 import {
   YES,
   holdsFunc,
-  holdsName,
   isApart,
   isNumeralPast,
   numeralAlone,
@@ -142,11 +141,11 @@ export function addMade(ts: Types, a: Made, b: Made): boolean {
   return true
 }
 
-// The most literals that `Made.exact` tells apart in one place.
+// The most kinds of values, or literals, that `Made.exact` tells apart in one place.
 const MOST = 32
 
-// The type of what is an `a` or a `b`, two of `Made.exact`: a literal of either stays one. Null where they are of
-// several kinds.
+// The type of what is an `a` or a `b`, two of `Made.exact`: a literal of either stays one, and two values of one kind are
+// one with parts of either. Null where they are of too many kinds.
 export function eitherExact(
   ts: Types,
   a: i32 | null,
@@ -156,27 +155,65 @@ export function eitherExact(
   // A list or a map with nothing in it holds `NOTHING`.
   if a == b || b == NOTHING { return a }
   if a == NOTHING { return b }
-  const x = typeAt(ts, a)
-  const y = typeAt(ts, b)
-  const isRecord = x.form == "record" && x.name == ""
-  if x.form == y.form
-    && x.kids.length == y.kids.length
-    && (isContainer(x) || isRecord) {
-    if x.names != y.names { return null }
+  const ms = shapeMembers(ts, a).concat([])
+  for m in shapeMembers(ts, b) {
+    const at = ms.findIndex((k) => areAlike(ts, k, m))
+    if ms.includes(m) { continue }
+    if at < 0 || isFlat(ts, m) {
+      ms.push(m)
+      continue
+    }
+    const x = typeAt(ts, ms[at])
+    const y = typeAt(ts, m)
     const kids: i32[] = []
     for k, i in x.kids {
       const t = eitherExact(ts, k, y.kids[i])
       if t == null { return null }
       kids.push(t)
     }
-    return node(ts, x.form, "", x.names, x.marks, kids)
+    ms[at] = node(ts, x.form, "", x.names, x.marks, kids)
   }
-  const all = unionOf(ts, [a, b])
-  const ms = shapeMembers(ts, shapeOf(ts, all))
-  const flat = ms.every(
-    (m) => ["prim", "numeral"].includes(sortOf(ts, literalBase(ts, m))),
-  )
-  return if flat && ms.length <= MOST { all } else { null }
+  return if ms.length > MOST { null } else { unionOf(ts, ms) }
+}
+
+function isFlat(ts: Types, t: i32): boolean {
+  return ["prim", "numeral"].includes(sortOf(ts, literalBase(ts, t)))
+}
+
+// Whether `a` and `b`, two of `Made.exact`, are of one kind at any depth. Records with another text in a field are of two:
+// it may be what tells the members of a union apart.
+function areAlike(ts: Types, a: i32, b: i32): boolean {
+  if a == b || a == NOTHING || b == NOTHING { return true }
+  const x = typeAt(ts, a)
+  const y = typeAt(ts, b)
+  if x.form == "numeral" && y.form == "numeral" {
+    return numeralAlone(x) == numeralAlone(y)
+  }
+  const isRecord = x.form == "record" && x.name == "" && y.name == ""
+  if x.form != y.form || !isContainer(x) && !isRecord || x.names != y.names {
+    return false
+  }
+  for k, i in x.kids {
+    const ok = if isRecord { areAlike(ts, k, y.kids[i]) } else { areElementsAlike(ts, k, y.kids[i]) }
+    if !ok { return false }
+  }
+  return true
+}
+
+// Whether each member of `a` is of a kind that `b` has. Texts are of one kind there, and so are `boolean`s.
+function areElementsAlike(ts: Types, a: i32, b: i32): boolean {
+  for m in shapeMembers(ts, a) {
+    const base = literalBase(ts, m)
+    let has = false
+    for n in shapeMembers(ts, b) {
+      if areAlike(ts, m, n)
+        || (base == STR || base == BOOL) && literalBase(ts, n) == base {
+        has = true
+      }
+    }
+    if !has { return false }
+  }
+  return true
 }
 
 // The type that stands for both `a` and `b`, or -1. `tied` says that they are of a result that holds itself.
@@ -433,6 +470,8 @@ export function metMade(
     if at != NEVER { return at }
     const there = if placed(y, b) { becomes(ts, x, a, b) } else { NEVER }
     if there != NEVER { return there }
+    // Neither of two that places gave types is made at another.
+    if placed(x, a) && placed(y, b) { return NEVER }
     const both = madeAlone(ts, t)
     // A part from elsewhere keeps its type, and with it the record that it is in.
     const stay = (m: Made) => !meetsNew(ts, m.ty, both, m.parts)
@@ -627,35 +666,6 @@ export function madeAt(ts: Types, m: Made, have: i32, want: i32): i32 {
   return if fit.length == 1 || to >= 0 && fit.length > 0 { fit[0] } else { to }
 }
 
-// The one record among several members of `want` that has the fields of `m` and no other, where each that takes `m` has
-// the same types for those, or -1. A nominal one counts as what it is made of.
-function justIn(ts: Types, m: Made, have: i32, want: i32): i32 {
-  const all = membersOf(ts, want)
-  const names = typeAt(ts, structure(ts, m.ty)).names
-  if all.length < 2 || sortOf(ts, structure(ts, m.ty)) != "record" { return -1 }
-  const fit = all
-    .map((k) => slotType(ts, k))
-    .filter(
-      (k) => sortOf(ts, structure(ts, rootOf(ts, k))) == "record"
-        && (same(ts, rootOf(ts, k), have) || madeFor(ts, m, have, rootOf(ts, k)) >= 0),
-    )
-  const just = fit.filter((k) => {
-    const n = typeAt(ts, structure(ts, rootOf(ts, k)))
-    return n.names.length == names.length
-      && n.names.every((name) => names.includes(name))
-  })
-  if just.length != 1 { return -1 }
-  const own = typeAt(ts, structure(ts, rootOf(ts, just[0])))
-  const alike = fit.every((k) => {
-    const n = typeAt(ts, structure(ts, rootOf(ts, k)))
-    return names.every((name) => {
-      const i = n.names.indexOf(name)
-      return i < 0 || same(ts, n.kids[i], own.kids[own.names.indexOf(name)])
-    })
-  })
-  return if alike { just[0] } else { -1 }
-}
-
 // Whether `to`, what `m` is made at for one of `ms`, has fields of both that the other lacks: it would read as a record that
 // it has nothing of.
 function isMixed(ts: Types, m: Made, to: i32, ms: i32[]): boolean {
@@ -685,58 +695,13 @@ function madeFor(ts: Types, m: Made, have: i32, want: i32): i32 {
   return to
 }
 
-// The member of `want` that `m`, a `have` so far, is made at where it is compared with a `want`, or -1: the one that it is
-// at a place of type `want` where it stands there itself (`records.vl:onlyOne`). Where a place can't tell, it is the
-// first with no field that `m` leaves out, or else the first where that may be null.
-export function madeBeside(ts: Types, m: Made, have: i32, want: i32): i32 {
-  const all = membersOf(ts, want)
-  if all.some((k) => same(ts, slotType(ts, k), have)) { return have }
-  const just = justIn(ts, m, have, want)
-  const d = deliver(ts, have, want, false)
-  // Where a nominal record doesn't take it, `exprs.vl:besideNew` goes on to what that is made of.
-  if just >= 0 && isNew(ts, just) { return besideOne(ts, m, have, just) }
-  let first = besideOne(
-    ts,
-    m,
-    have,
-    if just >= 0 { just } else if d.how == "refused" { want } else { slotType(ts, d.at) },
-  )
-  if first >= 0 { return first }
-  for k in all {
-    const t = besideOne(ts, m, have, k)
-    if t >= 0 && !leavesOut(ts, m.ty, t) { return t }
-    if first < 0 { first = t }
-  }
-  return first
-}
-
 // Whether a `t` takes each part of `m` that comes from elsewhere as it is, as far as those are known.
 export function partsStay(ts: Types, m: Made, t: i32): boolean {
   return m.parts?.every((h) => staysAt(ts, h, t)) ?? true
 }
 
-// `madeBeside`, where a place of type `want` picks the member by itself.
-function besideOne(ts: Types, m: Made, have: i32, want: i32): i32 {
-  const t = madeAt(
-    ts,
-    m,
-    if shapeOf(ts, m.ty) == NOTHING { have } else { NEVER },
-    want,
-  )
-  if t < 0 || leavesOut(ts, t, m.ty) { return -1 }
-  const isMember = membersOf(ts, want).some(
-    (k) => same(ts, writableFor(ts, slotType(ts, k), want), t),
-  )
-  return if isMember && (m.parts?.every((h) => staysAt(ts, h, t, true)) ?? false) { t } else { -1 }
-}
-
-// Whether a `t` takes `h` as it is. Where they are `compared`, it gets no nominal type there that it hasn't.
-function staysAt(
-  ts: Types,
-  h: Held,
-  t: i32,
-  compared: boolean = false,
-): boolean {
+// Whether a `t` takes `h` as it is.
+export function staysAt(ts: Types, h: Held, t: i32): boolean {
   let at = t
   for name in h.path {
     const n = typeAt(ts, structure(ts, slotType(ts, at)))
@@ -745,12 +710,5 @@ function staysAt(
     at = n.kids[i]
   }
   const isShort = h.short ?? false
-  const d = deliver(ts, h.ty, at, isShort)
-  if compared
-    && d.how != "refused"
-    && isNew(ts, slotType(ts, d.at))
-    && !holdsName(ts, h.ty) {
-    return false
-  }
-  return if isShort { !leavesOut(ts, h.ty, at) } else { d.how != "refused" }
+  return if isShort { !leavesOut(ts, h.ty, at) } else { deliver(ts, h.ty, at, false).how != "refused" }
 }

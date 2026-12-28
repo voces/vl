@@ -1,0 +1,417 @@
+// What `==` makes of a value written out beside one that has a type (E3.1): one walk over both says for each part the
+// type that it is made at, or why the two can't be compared.
+
+import { decDigitsOf } from "../strutil"
+import { concat, every, find, includes, mapIndexed, some } from "std:array"
+import { deliver } from "./deliver"
+import { YES, kindOf, knownAs, numeralAlone, numeralFits } from "./fits"
+import { smallRange } from "./lists"
+import { Held, Made, madeAlone } from "./made"
+import { isInt } from "./overlaps"
+import {
+  isNew,
+  literalBase,
+  membersOf,
+  rewrite,
+  rootOf,
+  same,
+  shapeMembers,
+  shapeOf,
+  unionOf,
+} from "./shapes"
+import {
+  I32,
+  NOTHING,
+  NULL,
+  TypeNode,
+  Types,
+  UNKNOWN,
+  isContainer,
+  node,
+  sortOf,
+  typeAt,
+} from "./table"
+import { Field, recordOf, slotType } from "./types"
+import { isNum, mayBeNull } from "./values"
+
+// `at` is the type that the part is made at, and `fits` says that a place of the other side's type holds it as it is, so
+// that the part is made at that one. Two parts are `apart` where they have no value in common. `a` and `b` are the two
+// number types where they are `numbers`; for a number `past` the small integers `a`, `name` is that number. `unbuilt` is a
+// nominal type with small integers beside others, which it would cut.
+export type Beside = {
+  how: "some" | "apart" | "numbers" | "past" | "unbuilt",
+  at: i32,
+  fits: boolean,
+  a: i32,
+  b: i32,
+  name: string,
+}
+
+// Where a part of the written value comes from: it is written there; it has a name, or nothing says which it is, so
+// that no literal in it goes to a nominal type (T10.2); or it is fixed at the type that it has. What comes from elsewhere
+// stays a `ty`: it is this part, or one of the elements that a list has there. That is -1 where nothing does.
+type From = {
+  how: "written" | "named" | "fixed",
+  ty: i32,
+  kids: Map<string, i32>,
+}
+
+const WRITTEN = 0
+const NAMED = 1
+const FIXED = 2
+
+// One walk: `froms` are the places of parts that `Made` tells apart, and `known` has the answer for each pair of types
+// at each of them, so that a pair is looked at once however often the types hold it.
+type Both = {
+  ts: Types,
+  froms: From[],
+  known: Map<string, Beside>,
+  // Whether an integer in the written value goes beside a small one, which would cut it.
+  wide: boolean,
+}
+
+function newBoth(ts: Types): Both {
+  return {
+    ts,
+    froms: [
+      { how: "written", ty: -1, kids: Map() },
+      { how: "named", ty: -1, kids: Map() },
+      { how: "fixed", ty: -1, kids: Map() },
+    ],
+    known: Map(),
+    wide: false,
+  }
+}
+
+// What a value of type `t`, which stays as it is, is beside a `other`.
+export function besideAsIs(ts: Types, t: i32, other: i32): Beside {
+  return meet(newBoth(ts), t, other, FIXED)
+}
+
+// What a value of type `t`, which is made as one of `all`, is made at beside a `other`, for each of them.
+export function besideMade(ts: Types, all: Made[], t: i32, other: i32): Beside[] {
+  const w = newBoth(ts)
+  const xs = all.map((m) => {
+    const x = m.exact ?? m.ty
+    return if shapeOf(ts, x) == NOTHING { t } else { x }
+  })
+  const froms = all.map((m) => fromOf(w, m))
+  const first = xs.mapIndexed((x, i) => meet(w, x, other, froms[i]))
+  if !w.wide || first.some(isWrong) { return first }
+  // They are made with an `i32` for each small integer, and are compared by value.
+  w.known = Map()
+  const to = widened(ts, other)
+  return xs.mapIndexed((x, i) => meet(w, x, to, froms[i]))
+}
+
+// The place that `m` itself is at, which knows those of its parts.
+function fromOf(w: Both, m: Made): i32 {
+  // What functions share keeps its type.
+  const parts = (m.parts ?? []).concat(m.held)
+  const how: "written" | "named" = if m.parts == null { "named" } else { "written" }
+  if parts.length == 0 { return if how == "named" { NAMED } else { WRITTEN } }
+  const at = w.froms.length
+  w.froms.push({ how, ty: -1, kids: Map() })
+  for h in parts { addPart(w, at, h) }
+  return at
+}
+
+// `t` with an `i32` for each small integer in it, but for those in nominal types.
+function widened(ts: Types, t: i32): i32 {
+  const known = Map<i32, i32>()
+  return rewrite(ts, known, "wide", knownAs(ts, t), (k) => if smallRange(k) != null { I32 } else { k })
+}
+
+function addPart(w: Both, from: i32, h: Held) {
+  let at = from
+  for name in h.path {
+    const had = w.froms[at].kids[name]
+    if had == null {
+      w.froms.push({ how: w.froms[at].how, ty: -1, kids: Map() })
+      w.froms[at].kids[name] = w.froms.length - 1
+      at = w.froms.length - 1
+    } else {
+      at = had
+    }
+  }
+  const f = w.froms[at]
+  if h.short ?? false {
+    f.how = "named"
+  } else {
+    f.ty = if f.ty >= 0 { unionOf(w.ts, [f.ty, h.ty]) } else { h.ty }
+  }
+}
+
+// The place of part `name`, or for "" of the elements or values, of one at place `from`.
+function partOf(w: Both, from: i32, name: string): i32 {
+  const f = w.froms[from]
+  return f.kids[name] ?? (if f.how == "written" { WRITTEN } else if f.how == "named" { NAMED } else { FIXED })
+}
+
+function some_(at: i32, fits: boolean): Beside {
+  return { how: "some", at, fits, a: -1, b: -1, name: "" }
+}
+
+function apart(at: i32): Beside {
+  return { how: "apart", at, fits: false, a: -1, b: -1, name: "" }
+}
+
+function meet(w: Both, x: i32, t: i32, from: i32): Beside {
+  const kept = keptIn(w.ts, x, w.froms[from].ty)
+  if kept < 0 { return meetHere(w, x, t, from) }
+  const own = meet(w, kept, t, FIXED)
+  // The others of the same list are written out.
+  return if same(w.ts, madeAlone(w.ts, x), madeAlone(w.ts, kept)) { own } else { both(w.ts, meetHere(w, x, t, from), own) }
+}
+
+// What a value of type `x` may be of `kept`, the types that the elements of its list have which come from elsewhere, or
+// -1: a number of another type is in another element.
+function keptIn(ts: Types, x: i32, kept: i32): i32 {
+  if kept < 0 { return -1 }
+  const ms = membersOf(ts, x)
+  const all = membersOf(ts, kept).filter(
+    (k) => ms.some((m) => same(ts, m, k)) || !isNumber(literalBase(ts, shapeOf(ts, k))) && !isNew(ts, k),
+  )
+  return if all.length == 0 { -1 } else { unionOf(ts, all) }
+}
+
+// `meet` for what is written there.
+function meetHere(w: Both, x: i32, t: i32, from: i32): Beside {
+  const key = "\{x},\{t},\{from}"
+  const had = w.known[key]
+  if had != null { return had }
+  // A type inside itself goes where its own pair does.
+  w.known[key] = some_(x, true)
+  const out = meetAll(w, x, t, from)
+  w.known[key] = out
+  return out
+}
+
+// `meet`, each member of `x` beside those of `t`.
+function meetAll(w: Both, x: i32, t: i32, from: i32): Beside {
+  const ts = w.ts
+  const to = shapeOf(ts, knownAs(ts, t))
+  const own = shapeOf(ts, knownAs(ts, x))
+  if [NOTHING, UNKNOWN].includes(to) || [NOTHING, UNKNOWN].includes(own) {
+    return some_(if own == NOTHING { to } else { madeAlone(ts, x) }, own == NOTHING)
+  }
+  const ks = membersOf(ts, knownAs(ts, t)).filter((k) => shapeOf(ts, k) != NULL)
+  let out: Beside | null = null
+  for m in membersOf(ts, knownAs(ts, x)) {
+    const one: Beside = if shapeOf(ts, m) != NULL { among(w, m, ks, t, from) } else if mayBeNull(ts, to) || to == NULL { some_(NULL, true) } else { apart(NULL) }
+    out = if out == null { one } else { both(ts, out, one) }
+  }
+  return out ?? apart(x)
+}
+
+// What a value that is what `a` says or what `b` says is made at. A mistake in one is one in the whole.
+function both(ts: Types, a: Beside, b: Beside): Beside {
+  const first = if isWrong(a) || !isWrong(b) && a.how == "some" { a } else { b }
+  return {
+    how: first.how,
+    at: unionOf(ts, [a.at, b.at]),
+    fits: a.fits && b.fits,
+    a: first.a,
+    b: first.b,
+    name: first.name,
+  }
+}
+
+export function isWrong(o: Beside): boolean { return o.how != "some" && o.how != "apart" }
+
+// `meet` for `x`, one member, beside `ks`, the members of `t`: the one that a place of type `t` would put it in, else the
+// first that takes it, else one that it has a value in common with.
+function among(w: Both, x: i32, ks: i32[], t: i32, from: i32): Beside {
+  const all: Beside[] = []
+  for k in ks { all.push(one(w, x, k, from)) }
+  const fit = all.filter((o) => o.fits)
+  if fit.length > 1 {
+    const d = deliver(w.ts, x, slotType(w.ts, t), true)
+    const at = fit.find((o) => d.how != "refused" && same(w.ts, o.at, d.at))
+    // A record that several take is all of them.
+    return at ?? (if d.how == "asIs" && shapeMembers(w.ts, d.at).length > 1 { some_(d.at, true) } else { fit[0] })
+  }
+  return if fit.length > 0 { fit[0] } else { all.find((o) => o.how == "some")
+    ?? all.find((o) => o.how == "past")
+    ?? all.find(isWrong)
+    ?? all.find((o) => sortOf(w.ts, shapeOf(w.ts, o.at)) == "record")
+    ?? apart(madeAlone(w.ts, x)) }
+}
+
+// `meet` for one member of each.
+function one(w: Both, x: i32, k: i32, from: i32): Beside {
+  const ts = w.ts
+  const f = w.froms[from]
+  if isNew(ts, x) || isNew(ts, k) {
+    if same(ts, x, k) { return some_(x, true) }
+    // One of a nominal type is never what another holds, but may have numbers of two types as well.
+    if isNew(ts, x) {
+      const o = if isNew(ts, k) { apart(x) } else { meetHere(w, rootOf(ts, x), k, FIXED) }
+      return if isWrong(o) { numbersOf(x, o) } else { apart(x) }
+    }
+    const o = meetHere(w, x, rootOf(ts, k), from)
+    if isWrong(o) || f.how != "written" { return if isWrong(o) { o } else { apart(o.at) } }
+    return if o.fits { some_(k, true) } else if o.how == "some" && w.wide { { how: "unbuilt", at: o.at, fits: false, a: k, b: x, name: "" } } else { apart(o.at) }
+  }
+  const s = shapeOf(ts, x)
+  const q = shapeOf(ts, k)
+  if s == q && sortOf(ts, s) != "record" { return some_(k, true) }
+  const p = literalBase(ts, s)
+  const base = literalBase(ts, q)
+  const n = typeAt(ts, s)
+  if n.form == "numeral" && isNumber(base) { return numeral(w, n, k, base, q != base, f.how) }
+  if isNumber(p) && isNumber(base) {
+    if isInt(p) && isInt(base) {
+      if p != base && smallRange(base) != null && smallRange(p) == null { return byValue(w) }
+      return if p != s && q != base { apart(p) } else { some_(p, p == base && q == base) }
+    }
+    return if p == base { some_(p, q == base) } else { numbers(p, base, p) }
+  }
+  if p != s || base != q {
+    if p != base { return apart(p) }
+    return if p != s && base != q { apart(p) } else { some_(p, q == base) }
+  }
+  const a = kindOf(ts, x)
+  const b = kindOf(ts, k)
+  if a.form != b.form { return apart(madeAlone(ts, x)) }
+  if a.form == "prim" { return apart(p) }
+  if isContainer(a) { return containers(w, x, a, k, b, from) }
+  if a.form == "record" { return records(w, x, a, k, b, from) }
+  return some_(madeAlone(ts, x), false)
+}
+
+// Whether `t` is a number type, also a small one that only lists have.
+function isNumber(t: i32): boolean { return isNum(t) || isInt(t) }
+
+function numbers(at: i32, a: i32, b: i32): Beside {
+  return { how: "numbers", at, fits: false, a, b, name: "" }
+}
+
+// Numeral `n` beside `k`, numbers of type `base` or, where `isOne`, one of them.
+function numeral(
+  w: Both,
+  n: TypeNode,
+  k: i32,
+  base: i32,
+  isOne: boolean,
+  from: "written" | "named" | "fixed",
+): Beside {
+  const ts = w.ts
+  const alone = numeralAlone(n)
+  const value = if n.names.length > 0 { n.names[0] } else { "" }
+  if isOne {
+    if !isInt(base) && numeralFits(n, base) != YES || isInt(base) && alone != I32 {
+      return apart(alone)
+    }
+    return if value == "" { some_(alone, false) } else if value == typeAt(ts, shapeOf(ts, k)).name { some_(k, true) } else { apart(alone) }
+  }
+  const range = smallRange(base)
+  if range == null {
+    return if numeralFits(n, base) == YES { some_(k, true) } else { numbers(alone, base, alone) }
+  }
+  if alone != I32 { return numbers(alone, base, alone) }
+  // One that nothing says the value of is compared by it.
+  if value == "" { return byValue(w) }
+  const isLess = value.startsWith("-")
+  const size = decDigitsOf(if isLess { value.slice(1, value.length) } else { value }) as i64
+  const v = if isLess { -size } else { size }
+  if v < range.least || v > range.most {
+    return { how: "past", at: I32, fits: false, a: base, b: I32, name: value }
+  }
+  // A list with a name takes other numbers too.
+  return if from == "written" { some_(k, true) } else { byValue(w) }
+}
+
+function byValue(w: Both): Beside {
+  w.wide = true
+  return some_(I32, false)
+}
+
+// `meet` for two lists, maps or sets.
+function containers(
+  w: Both,
+  x: i32,
+  a: TypeNode,
+  k: i32,
+  b: TypeNode,
+  from: i32,
+): Beside {
+  const ts = w.ts
+  const last = a.kids.length - 1
+  const all: Beside[] = []
+  for e, i in a.kids {
+    const at = if i == last { partOf(w, from, "") } else { keyOf(w, from) }
+    all.push(meet(w, e, b.kids[i], at))
+  }
+  const wrong = all.find(isWrong)
+  const fits = all.every((o) => o.fits)
+  if w.froms[from].how == "fixed" { return stays(ts, x, k, fits, wrong) }
+  const own = node(
+    ts,
+    a.form,
+    "",
+    [],
+    [false],
+    all.mapIndexed((o, i) => slotType(ts, if o.fits { b.kids[i] } else { o.at })),
+  )
+  return if wrong != null { numbersOf(own, wrong) } else { some_(if fits { k } else { own }, fits) }
+}
+
+// `meet` for two records.
+function records(
+  w: Both,
+  x: i32,
+  a: TypeNode,
+  k: i32,
+  b: TypeNode,
+  from: i32,
+): Beside {
+  const ts = w.ts
+  const how = w.froms[from].how
+  const fields: Field[] = []
+  let isApart = false
+  let fits = true
+  let wrong: Beside | null = null
+  for name, i in a.names {
+    const j = b.names.indexOf(name)
+    if j < 0 {
+      isApart = true
+      fields.push({ name, ty: madeAlone(ts, a.kids[i]), readonly_: false })
+      continue
+    }
+    const o = meet(w, a.kids[i], b.kids[j], partOf(w, from, name))
+    if o.how == "apart" { isApart = true }
+    if isWrong(o) { wrong = wrong ?? o }
+    fits = fits && o.fits
+    fields.push(
+      { name, ty: if o.fits { b.kids[j] } else { o.at }, readonly_: b.marks[j] },
+    )
+  }
+  for name, j in b.names {
+    if a.names.includes(name) { continue }
+    // One that is written out may leave out a field that can be null (T4.4).
+    if how != "written" || !mayBeNull(ts, b.kids[j]) { isApart = true }
+  }
+  fits = fits && !isApart
+  if how == "fixed" {
+    return if isApart { apart(x) } else { stays(ts, x, k, fits, wrong) }
+  }
+  const own = if fits { k } else { recordOf(ts, fields) }
+  // Two records that differ in another field are never compared by this one.
+  return if isApart { apart(own) } else if wrong != null { numbersOf(own, wrong) } else { some_(own, fits) }
+}
+
+function numbersOf(at: i32, o: Beside): Beside {
+  return { how: o.how, at, fits: false, a: o.a, b: o.b, name: o.name }
+}
+
+// `x`, which comes from elsewhere, beside `k`, which holds it where its parts and the type itself do.
+function stays(ts: Types, x: i32, k: i32, fits: boolean, wrong: Beside | null): Beside {
+  if wrong != null { return numbersOf(x, wrong) }
+  return some_(x, fits && deliver(ts, x, k, false).how != "refused")
+}
+
+// The place of the keys of one at place `from`.
+function keyOf(w: Both, from: i32): i32 {
+  return if w.froms[from].how == "fixed" { FIXED } else { NAMED }
+}

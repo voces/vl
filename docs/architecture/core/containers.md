@@ -239,10 +239,15 @@ their fields, whatever types those have ([T4.3](../../spec/records.md#t4-3)): a 
 layouts is first told apart by its layout, and fields that its place does not name count. Numbers of two types
 are never equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member
 (`tests.vl:pair`). Two members with numbers of two types in the same part are equal only where both are empty
-lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. A list or record written out beside a value
-is made at that value's type before the compare, as at any typed place. Lists of integers of two widths, as a
-`u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out (`isOneInt`); a
-number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).
+lists, maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it.
+
+A value written out beside one that has a type is made at that type first, part by part. `beside.vl:besideMade` is one
+walk over the two, which says for each part the type to make it at, that the two have no value in common there, or why
+they can't be compared: numbers of two types, or a number that the narrow width does not have. What comes from
+elsewhere, as a variable in it does, keeps its type (`Made.parts`) and is held against the other side's type as it is.
+Where an integer that isn't written out goes beside a small one, no small integer is made: the lists get an `i32` for
+each, and the compare is by value (`byValue` in `overlap`), so that nothing is cut. The answer for each pair of types is
+kept for the whole walk, so its time grows with the types and not with the ways through them.
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a
 key's floats follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the
