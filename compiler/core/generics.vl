@@ -94,8 +94,8 @@ import {
 } from "./shapes"
 import {
   BOOL,
-  I32,
   NEVER,
+  NOTHING,
   NULL,
   TypeNode,
   Types,
@@ -1663,65 +1663,74 @@ export function isOpenResult(w: Walk, d: FuncDecl): boolean {
   return d.fnRet >= 0 && w.i.args.some((a) => isOpen(w.opens, a))
 }
 
-// The type written for the result of `d` where each of its type parameters is a `t`.
-export function resultWith(w: Walk, d: FuncDecl, t: i32): i32 {
-  const had = d.fnTyParams.map((p) => w.i.types[p] ?? t)
-  for p in d.fnTyParams { w.i.types[p] = t }
+// The type written for the result of `d` where its type parameter `k` is what `at` gives.
+export function resultWith(w: Walk, d: FuncDecl, at: (k: i32) => i32): i32 {
+  const had = d.fnTyParams.map((p) => w.i.types[p] ?? NOTHING)
+  for p, k in d.fnTyParams { w.i.types[p] = at(k) }
   const to = resultAtNode(w, d.fnRet)
   for p, k in d.fnTyParams { w.i.types[p] = had[k] }
   return to
 }
 
-// The type written for the result of `d`, whose body `w` walks, or -1 where the body says more than that. A function type
-// with a type parameter in it is told by the function that the body makes, and what is beside a number type in a union, as
-// in `(T | f64)[]`, by the arguments.
+// The type written for the result of `d`, whose body `w` walks, or -1 where that says too little of a type parameter: in a
+// function type, which the function that the body makes says more of, or only beside other members of a union, as in
+// `{ some: T | null }`, which tells no place what `T` is. One beside a number type, as in `T | f64`, is told by the
+// arguments where the function has any.
 export function writtenBound(w: Walk, d: FuncDecl): i32 {
-  const mark = openMark(w.ts)
-  const at = resultWith(w, d, mark)
-  return if inFunction(w.ts, at, mark, false, Set())
-    || d.fnParams.length > 0 && besideNumber(w.ts, at, mark, Set()) { -1 } else { resultAtNode(w, d.fnRet) }
+  const marks = d.fnTyParams.map((p) => openMark(w.ts, p))
+  const u: Uses = {
+    alone: Set(),
+    beside: Set(),
+    inFunction: false,
+    besideNumber: false,
+  }
+  usesIn(w.ts, resultWith(w, d, (k) => marks[k]), marks, false, u, Set())
+  const isLoose = marks.some((m) => u.beside.has(m) && !u.alone.has(m))
+  return if u.inFunction || isLoose || u.besideNumber && d.fnParams.length > 0 { -1 } else { resultAtNode(w, d.fnRet) }
 }
 
-// Whether `mark` is in a function type in `t`, or anywhere in it where `inside` says that a function type is around `t`.
-function inFunction(
+// Where a type has each of some marks: as a whole part, beside other members of a union, in a function type.
+type Uses = {
+  alone: Set<i32>,
+  beside: Set<i32>,
+  inFunction: boolean,
+  besideNumber: boolean,
+}
+
+// Notes in `u` where `t` has each of `marks`. `inside` says that a function type is around `t`.
+function usesIn(
   ts: Types,
   t: i32,
-  mark: i32,
+  marks: i32[],
   inside: boolean,
+  u: Uses,
   seen: Set<i64>,
-): boolean {
+) {
   const here = pairKey(t, if inside { 1 } else { 0 })
-  if seen.has(here) { return false }
+  if seen.has(here) { return }
   seen.add(here)
-  for m in membersOf(ts, t) {
-    if inside && m == mark { return true }
-    const n = madeKind(ts, m)
-    if n.kids.some(
-        (k) => inFunction(ts, k, mark, inside || n.form == "func", seen),
-      ) {
-      return true
+  const parts = membersOf(ts, t)
+  for m in parts {
+    if !marks.includes(m) {
+      const n = madeKind(ts, m)
+      for k in n.kids {
+        usesIn(ts, k, marks, inside || n.form == "func", u, seen)
+      }
+    } else if inside {
+      u.inFunction = true
+    } else if parts.length == 1 {
+      u.alone.add(m)
+    } else {
+      u.beside.add(m)
+      if parts.some((p) => isNumber(shapeOf(ts, p))) { u.besideNumber = true }
     }
   }
-  return false
 }
 
-// What stands for a type parameter where only the rest of a written type counts: a record with a field that no program can
-// name, so no other member of a union takes it.
-function openMark(ts: Types): i32 {
-  return recordOf(ts, [{ name: "open mark", ty: BOOL, readonly_: false }])
-}
-
-// Whether `t`, or a union inside it, has `mark` beside a number type.
-function besideNumber(ts: Types, t: i32, mark: i32, seen: Set<i32>): boolean {
-  if seen.has(t) { return false }
-  seen.add(t)
-  const parts = membersOf(ts, t)
-  if parts.includes(mark) && parts.some((p) => isNumber(shapeOf(ts, p))) {
-    return true
-  }
-  return parts.some(
-    (m) => madeKind(ts, m).kids.some((k) => besideNumber(ts, k, mark, seen)),
-  )
+// What stands for type parameter `name` where only the rest of a written type counts: a record with a field that no
+// program can name, so no other member of a union takes it.
+function openMark(ts: Types, name: string): i32 {
+  return recordOf(ts, [{ name: "open " + name, ty: BOOL, readonly_: false }])
 }
 
 // The body of function `decl` gives a `t` where its result is written with a type parameter that is open.

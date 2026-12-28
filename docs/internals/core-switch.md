@@ -24,7 +24,7 @@ because the spec sides with the new core.
 | a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
-| a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, or beside a number type (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
+| a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, or only beside other members of a union (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
 | 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
 | the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
 

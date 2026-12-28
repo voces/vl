@@ -45,9 +45,9 @@ unless two of them can't be told apart: those are met one by one, so that the fa
 **Open parts in the name of a generic type.** The open parts of `B<T>` are those of its type arguments, as far as its
 text says them (`opens.vl:partsOf`). `B` with other arguments in their place is what its declaration says at those
 (`Types.namedWith`), so a type that holds itself stays one name, and a part of a nominal type is found like any other.
-A result written with a type parameter that a call leaves open is of the written type, at the names that the walk of
-the function has for its type parameters (`generics.vl:writtenBound`). Of what a use gives an open part beside other
-members of a union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
+A result written with a type parameter that a call leaves open is of the written type, where that says enough, at the
+names that the walk of the function has for its type parameters (`generics.vl:writtenBound`). Of what a use gives an
+open part beside other members of a union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -65,8 +65,8 @@ that type and becomes what gave it.
 
 ## Prevents by construction
 
-- An empty list that no use can fill once the new value around it is made again, but for a gap below: that type names
-  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
+- An empty list that no use can fill once the new value around it is made again: that type names the
+  open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says where the open parts of a
   type are.
 - A new record, list or map in a result that is made at another type than its function is written with, where a call
@@ -78,9 +78,10 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- A result written with a type parameter in a function type, or beside a number type in a union where the function has
-  parameters, has the type that the body gives it where a call leaves the type parameter open (`writtenBound` gives
-  none). It isn't checked against the written one, so another number or type in it passes: `mk().n / 2` is 0 for
+- `generics.vl:writtenBound` gives no written type for a result with a type parameter in a function type, only beside other
+  members of a union (`{ some: T | null }`), or beside a number type where the function has parameters. Where a call
+  leaves the type parameter open, such a result has the type that the body gives it and isn't checked against the
+  written one, so another number or type in it passes: `mk().n / 2` is 0 for
   `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - An open part beside `null` alone takes no value by a write: `c.v = "a"` is refused after `const c = mk()` for
