@@ -2,21 +2,9 @@
 // lambda counts up what its maker reads. The variable lives in a record of one field, and each function
 // that uses it holds that record.
 
-import { madeOf, partsOf } from "./common_records"
+import { madeOf } from "./common_records"
 
-import { some } from "std:array"
-import {
-  BinExpr,
-  Call,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  Index,
-  LetDecl,
-  Member,
-  WhileStmt,
-} from "../ast"
+import { BinExpr, ForIn, ForRange, FuncDecl, Ident, WhileStmt } from "../ast"
 import { assign, imm, local } from "./code"
 import { addAssigned, freeNames, methodNames } from "./free_names"
 
@@ -34,7 +22,6 @@ import {
   commonType,
   deliverTo,
   heldAs,
-  lambdaAt,
   toSlot,
 } from "./values"
 import { nodeAt, nodeChildren } from "./tree"
@@ -118,80 +105,6 @@ function collect(node: i32, reads: Set<string>, written: Set<string>) {
   const to = assignedAt(node)
   if to != "" { written.add(to) }
   for k in nodeChildren(node) { collect(k, reads, written) }
-}
-
-// The methods that put a value into a list, a map or a set.
-const PUTS = ["push", "set", "add"]
-
-// Whether code inside the function being walked puts a function that uses variable `name` into what the variable holds,
-// as `tasks.push(() => { tasks.clear() })` does, or `on(tasks, f)`. It goes by the name alone, as `isCommon` does.
-export function takesUser(w: Walk, name: string): boolean {
-  const root = if w.i.decl < 0 { w.m.root } else { w.i.decl }
-  const had = w.run.takersIn[root]
-  if had != null { return had.has(name) }
-  const named: Map<string, string[]> = Map()
-  const all: Set<string> = Set()
-  for k in nodeChildren(root) { addNamed(k, named) }
-  for k in nodeChildren(root) { addTakers(k, named, all) }
-  w.run.takersIn[root] = all
-  return all.has(name)
-}
-
-// Adds what each function under `node` that has a name uses around it.
-function addNamed(node: i32, named: Map<string, string[]>) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  const name = if n is FuncDecl { n.fnName } else if n is LetDecl { n.letName } else { "" }
-  const at = if n is LetDecl { lambdaAt(n.letInit) } else { node }
-  if name != "" && at >= 0 {
-    named[name] = (named[name] ?? []).concat(usedBy(at))
-  }
-  for k in nodeChildren(node) { addNamed(k, named) }
-}
-
-function usedBy(decl: i32): string[] {
-  return freeNames(decl).concat(methodNames(decl))
-}
-
-function addTakers(node: i32, named: Map<string, string[]>, all: Set<string>) {
-  if node < 0 { return }
-  const n = nodeAt(node)
-  const holders: string[] = []
-  let given: i32[] = []
-  if n is Call {
-    const f = nodeAt(bare(n.callFn))
-    given = n.callArgs
-    if f is Member && PUTS.includes(f.memProp) {
-      holders.push(holderName(f.memObj))
-    }
-    // A function may put one of its arguments into another.
-    if f is Ident { holders.push(...given.map((g) => holderName(g))) }
-  } else if n is BinExpr
-    && n.binOp == "="
-    && !(nodeAt(bare(n.binLeft)) is Ident) {
-    given = [n.binRight]
-    holders.push(holderName(n.binLeft))
-  }
-  if holders.some((x) => x != "") {
-    for g in given {
-      for p in partsOf(g) {
-        const f = nodeAt(p)
-        const used = if f is Ident { named[f.identName] ?? [] } else { usedBy(p) }
-        for x in holders {
-          if used.includes(x) { all.add(x) }
-        }
-      }
-    }
-  }
-  for k in nodeChildren(node) { addTakers(k, named, all) }
-}
-
-// The variable that a path such as `x.f[0]` begins with, or "".
-function holderName(node: i32): string {
-  const n = nodeAt(bare(node))
-  if n is Ident { return n.identName }
-  if n is Member { return holderName(n.memObj) }
-  return if n is Index { holderName(n.idxArr) } else { "" }
 }
 
 // Declares variable `x` of type `ty`, which has no value yet, in a record of its own.

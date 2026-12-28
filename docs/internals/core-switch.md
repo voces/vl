@@ -212,13 +212,13 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
 - The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 6 are refused, two of them rightly: a `new` record
-  put into a list of the plain one (T4.7), and a call at the top level of one of several functions of a list where a later one reads
+  put into a list of the plain one (T10.2), and a call at the top level of one of several functions of a list where a later one reads
   a variable that has no value yet (S3.2). The others are rare: "a call of a value" for a function out of a list that met a
   list of texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
   `const v = if c { [g] } else { one(h) }`), and a function put into a parameter with no written type that it uses, `hs.push(() => hs.length)`.
-- A function that uses the list it is put into, where another list or a variable brings it there: `const more = [() => q.length]`,
-  `for f in more { q.push(f) }`, "a function value that captures one made in its place"; and `fs.reduce((f, g) => (n) => g(f(n)), (n) => n)`,
-  where no function says the type of `n`.
+- Two records whose functions use each other, one of them its own record too (`p.f = () => q.f() + p.n`, `q.f = () => p.n`): "do not settle".
+  A function put into a loop's variable that it uses, `for q in qs { q.push(() => q.length) }`: "a function value that captures one made
+  in its place". And `fs.reduce((f, g) => (n) => g(f(n)), (n) => n)`, where no function says the type of `n`.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
   over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a

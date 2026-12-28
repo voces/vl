@@ -12,7 +12,7 @@ import {
   StrLit,
   Unary,
 } from "../ast"
-import { every, find, mapIndexed, some } from "std:array"
+import { every, mapIndexed, some } from "std:array"
 import { ovOf } from "../ir"
 import { arrive, deliver } from "./deliver"
 import {
@@ -422,41 +422,65 @@ export function typeOf(w: Walk, met: Met[]): i32 {
 }
 
 // What a type parameter stands for where `met` give it functions of the program, type `t`: the written type that one of
-// them has, if each of the others goes there. A function that captures what the type parameter stands for, as in
-// `(f, g) => (n: i32) => g(f(n))`, would have itself inside once more at each turn, so it goes by the type that it
-// is written with. The first `direct` are arguments, the others what functions among them give. `had` is what the turn
-// before found.
+// them has, if each of the others goes there. A function that captures what the type parameter stood for in the turn
+// before, `had`, as in `(f, g) => (n: i32) => g(f(n))`, would have itself inside once more at each turn, so it goes by the
+// type that it is written with.
 export function atWrittenType(
   w: Walk,
   met: Met[],
-  direct: i32,
   t: i32,
   had: i32,
   node: i32,
 ): i32 {
   if t < 0 || !holdsFunc(w.ts, t) || !namesFunction(w, t) { return t }
   const given: i32[] = []
-  const each = if had < 0 { [] } else { [had] }
-  for m, k in met {
+  let isMany = false
+  for m in met {
     const u = m.v.ty
     if m.told || u == VOID || isOpen(w.opens, u) { continue }
     given.push(u)
-    // One that a function was handed and gives back has the type that the function writes.
-    if k >= direct && isFunction(w.ts, u) {
-      each.push(...membersOf(w.ts, u).map((x) => writtenBeside(w, x)))
+    isMany = isMany || !same(w.ts, u, given[0])
+  }
+  const each = if had < 0 { [] } else { [had] }
+  for u in given {
+    // One of several that is known beside a written type has that type for the others.
+    if isMany && isFunction(w.ts, u) {
+      for m in membersOf(w.ts, u) { each.push(writtenBeside(w, m)) }
     } else {
       each.push(u)
     }
   }
-  const found = each.find(
-    (u) => !namesFunction(w, u) && blind(w.ts, u) == blind(w.ts, t),
-  )
-  const wraps = (u: i32) => membersOf(w.ts, ownOf(w.ts, u)).some((m) => {
-    const a = functionOf(w, m)
-    return a != null && nestedIn(w, m, a.node, Map()) > 1
-  })
-  const to = if found != null { found } else if given.some(wraps) { writtenOf(w, t, node) } else { -1 }
-  return if to >= 0 && given.every((u) => arrive(w.ts, u, to).how != "refused") { to } else { t }
+  for u in each {
+    if !namesFunction(w, u)
+      && blind(w.ts, u) == blind(w.ts, t)
+      && takesAll(w, u, given) {
+      return u
+    }
+  }
+  const to = if hasGrown(w, given, had) { writtenOf(w, t, node) } else { -1 }
+  return if to >= 0 && takesAll(w, to, given) { to } else { t }
+}
+
+// Whether a value of each of the types `given` goes to a place of type `to`.
+function takesAll(w: Walk, to: i32, given: i32[]): boolean {
+  for u in given {
+    if arrive(w.ts, u, to).how == "refused" { return false }
+  }
+  return true
+}
+
+// Whether a function of the types `given` has more of its own declaration inside each other than `had` has.
+function hasGrown(w: Walk, given: i32[], had: i32): boolean {
+  if had < 0 { return false }
+  for u in given {
+    for m in membersOf(w.ts, ownOf(w.ts, u)) {
+      const a = functionOf(w, m)
+      if a == null { continue }
+      const most = nestedIn(w, had, a.node, Map())
+      if most > 0 && nestedIn(w, m, a.node, Map()) > most { return true }
+    }
+  }
+  return false
 }
 
 // The written type that `m`, a function known beside one, is seen at, or `m`.

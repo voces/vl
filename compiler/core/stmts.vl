@@ -13,14 +13,9 @@ import {
   nominalIn,
   ownOf,
 } from "./fits"
-import {
-  commonLate,
-  commonOf,
-  isCommon,
-  isDoneBefore,
-  takesUser,
-} from "./common_vars"
+import { commonLate, commonOf, isCommon, isDoneBefore } from "./common_vars"
 import { commonName, commonRaised, commonSelf, partsOf } from "./common_records"
+import { becomesSelf, findSelves } from "./selves"
 import { holdsOther, holeAt, judgeClosings } from "./closed_params"
 import { writtenAs } from "./export_slots"
 import { isGeneric } from "./known_funcs"
@@ -783,13 +778,9 @@ function declare(w: Walk, n: LetDecl, node: i32) {
   const since = beforeAll(w)
   const v = expr(w, n.letInit, written)
   if self != null { w.kept = [] }
-  if self == null
-    && !common
-    && written < 0
-    && takesUser(w, n.letName)
-    && mayHoldFunction(w, v.ty) {
+  if self == null && written < 0 && becomesSelf(w, node, v.ty) {
     // The functions put there later hold the record by its name, as those in the value do.
-    self = commonSelf(w, n.letName, node)
+    self = commonSelf(w, n.letName, node, fixed)
     bind(w, self)
   }
   if !common { findsWritten(w, n, node, written) }
@@ -849,7 +840,7 @@ function declare(w: Walk, n: LetDecl, node: i32) {
     gotAlone(w, node, v, v.ty)
     return
   }
-  if common && !isGone(v.ty) && v.ty != VOID {
+  if common && self == null && !isGone(v.ty) && v.ty != VOID {
     const b = commonDeclared(w, n, node, v, written)
     bind(w, b)
     beginsWith(w, b, v, n.letInit, since)
@@ -912,19 +903,11 @@ function usingItself(w: Walk, n: LetDecl, node: i32): Binding | null {
     return own
   }
   if !parts.some((k) => uses(w, k, own)) { return null }
-  const b = commonSelf(w, n.letName, node)
+  const b = commonSelf(w, n.letName, node, true)
   bind(w, b)
   w.unset = w.unset.concat([b.slot])
   w.kept = parts
   return b
-}
-
-// Whether a function may be put into a value of type `t`: it holds some, or
-// what it holds is not known yet.
-function mayHoldFunction(w: Walk, t: i32): boolean {
-  if isGone(t) || t == VOID { return false }
-  const now = given(w.opens, t)
-  return holdsFunc(w.ts, now) || isOpen(w.opens, now)
 }
 
 // Gives variable `b` its value `v`, which node `at` is, as a `ty`. Those that use it know the type from the next
@@ -2198,6 +2181,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     if i.decl < 0 { topLevel(w) }
     else if i.stands != null { standingBody(w, i) }
     else { functionBody(w, i) }
+    if w.opens.have >= 0 { findSelves(w) }
     if run.told.delete(ownerOf(i)) { w.again = true }
     // What is of no known type stays so: the next walk finds less, as a call that gives such a value ends there.
     let t = if !i.open { -1 } else if i.result == UNKNOWN { UNKNOWN } else { resultOf(w) }
