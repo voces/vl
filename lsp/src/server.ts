@@ -287,7 +287,7 @@ const checkDocument = async (uri: string): Promise<void> => {
       const lintDiags = await wasmChecker.lintInGraph(text, key, workspaceReader);
       const errors = await wasmChecker.check(text, key, workspaceReader);
       diagnostics = [...errors, ...lintDiags];
-      graph = wasmChecker.lastGraph();
+      graph = wasmChecker.checkGraph();
     } catch (err) {
       connection.console.log(`[wasm-checker] check failed: ${err}`);
       diagnostics = [stoppedDiagnostic()];

@@ -67,7 +67,7 @@ export const REQUIRED_EXPORTS: readonly string[] = (
 
 /** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
 export const CORE_EXPORTS: readonly string[] = (
-  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreIsNew coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt setCoreNew"
+  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreIsNew coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt setChainsOnly setCoreNew"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
@@ -372,6 +372,10 @@ const seedRange = (
   return { start: pos(line, col), end: pos(line > 0 ? endLine : 0, endCol) };
 };
 
+/** Whether `err` is how an engine says that the stack ran out: V8 and JavaScriptCore, then SpiderMonkey. */
+const ranOutOfStack = (err: unknown): boolean =>
+  err instanceof RangeError || err instanceof Error && err.name === "InternalError";
+
 /** A severity word of the seed's; an unknown one still surfaces, as a warning. */
 const asSeverity = (s: string): VLDiagnostic["severity"] =>
   s === "error" || s === "info" || s === "hint" ? s : "warning";
@@ -619,26 +623,47 @@ export const createWasmChecker = (
       was !== undefined && was.source === source && was.entryKey === entryKey && was.read === read &&
       was.generation === readerGeneration
     ) throw threw!.err;
-    let s = await ensureStaged(exp, source, entryKey, read);
+    const s = await ensureStaged(exp, source, entryKey, read);
     if (s.checked) return;
     graphChecks++;
     try {
-      exp.checkSrcSym();
-      // Where a file does not parse, the seed sets the damaged declarations aside and takes the
-      // rest for the file's text at the next staging: for the parse, for the files that parse then
-      // brings in, for an import that leads nowhere, and for a name declared twice.
-      for (let round = 0; round < 5 && exp.mendBroken() !== 0; round++) {
-        const led = [...s.led, ...graphOf(exp)];
-        if (staged === s) staged = undefined;
-        s = await ensureStaged(exp, source, entryKey, read);
-        s.led = led;
-        if (s.checked) return;
-        exp.checkSrcSym();
-      }
+      await checkMended(s, () => exp.checkSrcSym());
     } catch (err) {
       threw = { over: { source, entryKey, read, generation: s.generation }, err };
       throw err;
     }
+  };
+
+  /**
+   * Runs `check` over the staging `s`, and again over what is left of the text where a part of it is damaged.
+   * `whole` is whether that checks the program, so that questions about it can follow.
+   */
+  const checkMended = async (s: Staged, check: (s: Staged) => void, whole = true): Promise<void> => {
+    const { exp, source, entryKey, read } = s;
+    // A question about another file may stage it while this one waits.
+    const restage = async (): Promise<void> => {
+      for (let round = 0; round < 5 && staged !== s; round++) {
+        const led = s.led;
+        s = await ensureStaged(exp, source, entryKey, read);
+        s.led = [...new Set([...led, ...s.led])];
+      }
+    };
+    if (staged !== s) await restage();
+    if (s.checked) return;
+    check(s);
+    // Where a file does not parse, the seed sets the damaged declarations aside and takes the
+    // rest for the file's text at the next staging: for the parse, for the files that parse then
+    // brings in, for an import that leads nowhere, and for a name declared twice.
+    for (let round = 0; round < 5 && exp.mendBroken() !== 0; round++) {
+      const led = [...s.led, ...graphOf(exp)];
+      if (staged === s) staged = undefined;
+      s = await ensureStaged(exp, source, entryKey, read);
+      s.led = led;
+      if (staged !== s) await restage();
+      if (s.checked) return;
+      check(s);
+    }
+    if (!whole) return;
     s.checked = true;
     if (beside !== undefined) checkedLast = s;
   };
@@ -1378,15 +1403,78 @@ export const createWasmChecker = (
     if (!speaksAbi(exp)) return abiMismatchDiag(exp);
     // One `checkSrcSym` per keystroke fills the diagnostics and leaves the tables that hover,
     // tokens and inlays reuse.
-    await ensurePrepared(exp, source, entryKey, read, true);
+    try {
+      await ensurePrepared(exp, source, entryKey, read, true);
+    } catch (err) {
+      const told = await chainDiags(err, source, entryKey, read);
+      if (told === undefined) {
+        checkedGraph = [];
+        throw err;
+      }
+      return told;
+    }
+    checkedGraph = stagedGraph(exp);
     return readDiags(exp, source);
   };
 
-  /** The module keys of the program the last check staged, entry first. */
+  // Kept with the check, because another file may be staged by the time that `checkGraph` is asked.
+  let checkedGraph: string[] = [];
+  const stagedGraph = (exp: Exports): string[] =>
+    staged?.exp !== exp ? [] : [...new Set([...graphOf(exp), ...staged.led])];
+
+  // What `chainDiags` answered for the error it saw last.
+  let toldOver: { err: unknown; diags: VLDiagnostic[] | undefined; graph: string[] } | undefined;
+  /**
+   * What to tell of `source` after `err` stopped the compiler on it: its longest chain of `else if`s or `match`
+   * arms, where the stack ran out and there is a long one. Else undefined, and `err` stands. A new instance
+   * looks for the chain, because the one that stopped may hold half of anything.
+   */
+  const chainDiags = async (
+    err: unknown,
+    source: string,
+    entryKey: string,
+    read: ModuleReader,
+  ): Promise<VLDiagnostic[] | undefined> => {
+    if (beside === undefined || !ranOutOfStack(err)) return undefined;
+    if (toldOver !== undefined && toldOver.err === err) {
+      checkedGraph = toldOver.graph;
+      return toldOver.diags;
+    }
+    giveUp(err);
+    checkedLast = staged = undefined;
+    const exp = usable();
+    // With no instance yet, the next check asks again.
+    if (exp === undefined) return undefined;
+    let diags: VLDiagnostic[] | undefined;
+    try {
+      await checkMended(await ensureStaged(exp, source, entryKey, read), (now) => {
+        if (staged !== now) throw err;
+        exp.setChainsOnly(1);
+        try {
+          diags = exp.checkSrcSym() === 2 ? readDiags(exp, source) : undefined;
+          checkedGraph = stagedGraph(exp);
+        } finally {
+          exp.setChainsOnly(0);
+        }
+      }, false);
+    } catch (again) {
+      // Another staging took the instance, so the next check may ask again.
+      if (again === err) return undefined;
+      // This instance stopped too. The first error is the one to tell.
+      broken = exp;
+    }
+    toldOver = { err, diags, graph: checkedGraph };
+    return diags;
+  };
+
+  /** The module keys of the program staged last, entry first. */
   const lastGraph = (): string[] => {
     const exp = usable();
-    return exp === undefined || staged?.exp !== exp ? [] : [...new Set([...graphOf(exp), ...staged.led])];
+    return exp === undefined ? [] : stagedGraph(exp);
   };
+
+  /** Those of the program that the last `check` answered for, whatever is staged since; none where it threw. */
+  const checkGraph = (): string[] => checkedGraph;
 
   /**
    * Emit the name and `vl-src` sections in the next `compile` (`--names`). Off by default so
@@ -1432,7 +1520,14 @@ export const createWasmChecker = (
     }
     const staging = await ensureStaged(exp, source, entryKey, read);
     graphChecks++;
-    const status = exp.compileSrc(); // 0 ok; 1 lex/parse; 2 type; 3 emit
+    let status: number; // 0 ok; 1 lex/parse; 2 type; 3 emit
+    try {
+      status = exp.compileSrc();
+    } catch (err) {
+      const told = await chainDiags(err, source, entryKey, read);
+      if (told === undefined) throw err;
+      return { bytes: undefined, diagnostics: told };
+    }
     staging.checked = false; // the emit path leaves no symbol tables behind
     const diagnostics = readDiags(exp, source);
     // A claim that recorded a refusal declined, so the compile refused: the note names the claim.
@@ -1680,13 +1775,16 @@ export const createWasmChecker = (
     }));
   };
 
-  // `query`, giving up the instance it ran on when it throws, once per error: `ensurePrepared`
-  // repeats one without running.
+  // Gives up the instance that threw `err`, once per error: `ensurePrepared` repeats one without running.
   let gaveUpOver: unknown;
+  const giveUp = (err: unknown): void => {
+    if (err !== gaveUpOver) broken = serving;
+    gaveUpOver = err;
+  };
+  // `query`, giving up the instance it ran on when it throws.
   const guarded = <A extends unknown[], R>(query: (...args: A) => R) => (...args: A): R => {
     const failed = (err: unknown): never => {
-      if (err !== gaveUpOver) broken = serving;
-      gaveUpOver = err;
+      giveUp(err);
       throw err;
     };
     try {
@@ -1697,9 +1795,17 @@ export const createWasmChecker = (
     }
   };
 
+  // `query`, once those before it have answered. Two that stage files at once would mix their modules in the instance.
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = <A extends unknown[], R>(query: (...args: A) => Promise<R>) => (...args: A): Promise<R> => {
+    const answer = last.then(() => query(...args));
+    last = answer.catch(() => {});
+    return answer;
+  };
+
   const queries = {
-    check,
-    compile,
+    check: inTurn(check),
+    compile: inTurn(compile),
     setEmitNames,
     setTestEmitRefusal,
     setOptimized,
@@ -1737,11 +1843,12 @@ export const createWasmChecker = (
     asksCore: () => beside !== undefined,
     /** What module `key`, held beside the program, exports: the new core's alone to answer. */
     exportsAt: coreQueries.exportsAt,
-    lintInGraph,
+    lintInGraph: inTurn(lintInGraph),
     bumpReaderGeneration,
     graphCheckCount,
     stagingCounts,
     lastGraph,
+    checkGraph,
     ...(beside === undefined ? {} : coreQueries),
   };
   return Object.fromEntries(
