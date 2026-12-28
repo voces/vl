@@ -126,11 +126,14 @@ import {
   ShapeForm,
   Spread,
   StrLit,
+  TRACKS,
   TypeDecl,
   TypeRef,
   Unary,
   UnionDecl,
   WhileStmt,
+  deepEqualOf,
+  isDeepEqual,
   optChainLinkSyntaxAt,
 } from "../ast"
 import { findsChain } from "./chains"
@@ -303,9 +306,10 @@ import {
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
-import { SIDES, bothAre, bothEmpty } from "./equals"
+import { SIDES, TRACKED, bothAre, bothEmpty } from "./equals"
 import { Overlap, clash, overlap } from "./overlaps"
 import { Beside, besideAsIs, besideMade, isWrong } from "./beside"
+import { Mode } from "./glance"
 import { getterOf } from "./overloads"
 import { readGetter } from "./getters"
 import { tested } from "./nonempty"
@@ -481,7 +485,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     Ident => readName(w, n, node)
     Unary => unary(w, n, node)
     BinExpr => binary(w, n, node, want)
-    Call => callOf(w, n, node, want)
+    Call => if isDeepEqual(n) { binary(w, deepEqualOf(n), node, want) } else { callOf(w, n, node, want) }
     IfStmt => ifValue(w, n, node, want)
     StrLit => literalText(n.strText)
     CharLit => character(n)
@@ -1962,7 +1966,7 @@ function equalNow(
       if o.how == "apart" { return plain(BOOL, imm(BOOL, 0)) }
       const typed = a.tree == null && b.tree == null
       if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
-      return if o.how == "numbers" && typed { unlike(w, a, b, node) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
+      return if o.how == "numbers" && typed { unlike(w, a, b, node, sidesOf(n)) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
     },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n, byValue) }
@@ -1996,11 +2000,16 @@ function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
   return if areTold { null } else { [x, y] }
 }
 
+// How the sides of `n` are compared.
+function sidesOf(n: BinExpr): Mode {
+  return if n.binTpl == TRACKS { TRACKED } else { SIDES }
+}
+
 // `a == b`, two members of unions that hold numbers of two types in the same part: they are equal where that part is null
 // or empty in both.
-function unlike(w: Walk, a: Value, b: Value, node: i32): Value {
+function unlike(w: Walk, a: Value, b: Value, node: i32, how: Mode): Value {
   if overlap(w.ts, a.ty, b.ty, true).how == "some" {
-    return plain(BOOL, bothAre(w, a, b, SIDES))
+    return plain(BOOL, bothAre(w, a, b, how))
   }
   const n = recordNode(w, a.ty)
   const isFlat = (t: i32) => membersOf(w.ts, t).every(
@@ -2018,7 +2027,12 @@ function unlike(w: Walk, a: Value, b: Value, node: i32): Value {
     // Parts may be empty or null on both sides, and no two numbers of theirs are equal.
     return plain(
       BOOL,
-      bothAre(w, a, b, { keys: false, strict: true, whole: false }),
+      bothAre(
+        w,
+        a,
+        b,
+        { keys: false, strict: true, whole: false, tracks: how.tracks },
+      ),
     )
   }
   return if c == "unbuilt" { unbuilt(w, node, "an equality of these types") } else { plain(BOOL, if c == "empty" { bothEmpty(w, a, b) } else { imm(BOOL, 0) }) }
@@ -2227,6 +2241,7 @@ function partsEqual(
   r: Value,
   node: i32,
   byValue: boolean,
+  how: Mode,
 ): Value {
   meets(w, l.ty, r.ty, "place", node)
   const o = overlap(w.ts, l.ty, r.ty, byValue)
@@ -2243,7 +2258,7 @@ function partsEqual(
     return noValue()
   }
   findsDeep(w, l.ty, r.ty, node)
-  const same = bothAre(w, l, r, SIDES)
+  const same = bothAre(w, l, r, how)
   return plain(
     BOOL,
     if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
@@ -2314,7 +2329,9 @@ function equality(
   const a = shapeOf(w.ts, l.ty)
   const b = shapeOf(w.ts, r.ty)
   findsNullBeside(w, op, l, r, node, n)
-  if !isNum(a) || !isNum(b) { return partsEqual(w, op, l, r, node, byValue) }
+  if !isNum(a) || !isNum(b) {
+    return partsEqual(w, op, l, r, node, byValue, sidesOf(n))
+  }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
     fault(w, node, { q: "equality", left: l.ty, right: r.ty, op })

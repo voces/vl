@@ -1447,3 +1447,157 @@ it(
     expect(prints("records-with-another-text", program)).toEqual("2 2 true")
   },
 )
+
+// Nodes with three kinds of links, and what a test of them needs.
+const LINKED = [
+  "type N = { v: i32, a: N | null, kids: N[], by: Map<string, N>, x: f64 }",
+  "function node(v: i32): N { return { v, a: null, kids: [], by: Map(), x: 0.5 } }",
+  "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+  "function ring(n: i32, end: i32): N {",
+  "  const last = node(end)",
+  "  let x = last",
+  "  for i in 1 until n {",
+  "    const y = node(0)",
+  "    y.a = x",
+  "    y.kids.push(x)",
+  "    y.by[\"k\"] = x",
+  "    x = y",
+  "  }",
+  "  last.a = x",
+  "  last.kids.push(x)",
+  "  last.by[\"k\"] = x",
+  "  return x",
+  "}",
+]
+
+it("tells whether values that contain themselves hold the same", () => {
+  expect(
+    prints(
+      "deep_rings",
+      LINKED.concat(
+        [
+          "for n in [1, 2, 3, 50, 1000] {",
+          "  print(\"\\{same(ring(n, 1), ring(n, 1))} \\{same(ring(n, 1), ring(n, 2))}\")",
+          "}",
+          // Rings of other lengths with the same content, and one that differs at the end alone.
+          "print(same(ring(1, 0), ring(3, 0)))",
+          "print(same(ring(700, 0), ring(701, 0)))",
+          "print(same(ring(700, 0), ring(701, 1)))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true false true false true false true false true false true true false",
+  )
+})
+
+it("tells a value that contains itself from one written out", () => {
+  const ends = [
+    "const r = ring(1, 0)",
+    "const flat: N = { v: 0, a: null, kids: [], by: Map(), x: 0.5 }",
+    "function equal<T>(a: T, b: T): boolean { return a == b }",
+    "print(r == { v: 0, a: null, kids: [], by: Map(), x: 0.5 })",
+    "print(equal(r, { v: 0, a: null, kids: [], by: Map(), x: 0.5 }))",
+    "print(equal(flat, r))",
+    "print(same(r, { v: 0, a: null, kids: [], by: Map(), x: 0.5 }))",
+    "print(same(flat, r))",
+  ]
+  expect(prints("deep_written_out", LINKED.concat(ends))).toEqual(
+    "false false false false false",
+  )
+})
+
+it("gives the answer of `==` for values that end", () => {
+  expect(
+    prints(
+      "deep_ends",
+      LINKED.concat(
+        [
+          "print(same([1, 2], [1, 2]))",
+          "print(same(\"a\", \"b\"))",
+          // A NaN is unequal to itself, in a value that contains itself too.
+          "const r = ring(500, 0)",
+          "print(same(r, r))",
+          "r.x = 0.0 / 0.0",
+          "print(same(r, r))",
+          "type L = i32 | string | L[]",
+          "const p: L[] = [1, \"a\", [2]]",
+          "const q: L[] = [1, \"a\", [2]]",
+          "print(same(p, q))",
+          "p.push(p)",
+          "print(same(p, q))",
+          "q.push(q)",
+          "print(same(p, q))",
+          // Shared parts are compared once.
+          "type S = { l: S | null, r: S | null }",
+          "function shared(n: i32): S {",
+          "  let s: S = { l: null, r: null }",
+          "  for i in 0 until n { s = { l: s, r: s } }",
+          "  return s",
+          "}",
+          "print(same(shared(2000), shared(2000)))",
+          "print(same(shared(2000), shared(2001)))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true false true false true false true true false",
+  )
+})
+
+it(
+  "keeps what it met for one whole compare, also from a list around it",
+  () => {
+    // Each wide value would take minutes if a part of it began a new search.
+    expect(
+      prints(
+        "deep_wide",
+        [
+          "type T = { v: i32, kids: L[] }",
+          "type L = { v: i32, up: T }",
+          "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+          "function wide(n: i32, end: i32): T {",
+          "  const t: T = { v: 0, kids: [] }",
+          "  for i in 0 until n { t.kids.push({ v: i, up: t }) }",
+          "  t.kids[n - 1].v = end",
+          "  return t",
+          "}",
+          "print(same(wide(20000, 1), wide(20000, 1)))",
+          "print(same([wide(20000, 1)], [wide(20000, 2)]))",
+          "type N = { m: readonly Map<string, string | null>, next: N | null }",
+          "const m: Map<string, string> = Map()",
+          "m[\"a\"] = \"x\"",
+          "const a: N = { m, next: null }",
+          "a.next = a",
+          "print(same(a, { m, next: a }))",
+        ],
+      ),
+    ).toEqual(
+      "true false true",
+    )
+  },
+)
+
+it(
+  "tells apart members of a union that contain themselves and hold other numbers, and takes a value written out",
+  () => {
+    const program = [
+      "type A = A[] | i32[]",
+      "type B = B[] | i64[]",
+      "function same<T>(a: T, b: T): boolean { return __deep_equal__(a, b) }",
+      "const x: A[] = [[1]]",
+      "x.push(x)",
+      "const y: B[] = [[1]]",
+      "y.push(y)",
+      "function f(k: i32): A | B { return if k > 0 { x } else { y } }",
+      "print(\"\\{same(f(1), f(1))} \\{same(f(1), f(0))}\")",
+      "type T = { a: i64, b: u8[] }",
+      "const v: T = { a: 2, b: [1] }",
+      "print(__deep_equal__(v, { a: 2, b: [1] }))",
+      "print(__deep_equal__({ a: 2, b: [2] }, v))",
+    ]
+    expect(prints("deep_union_and_written", program)).toEqual(
+      "true false true false",
+    )
+  },
+)

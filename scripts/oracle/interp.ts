@@ -1332,8 +1332,8 @@ function cmpCodePoints(a: string, b: string): number {
 }
 
 // E3.1: `==` on lists and records compares contents, whatever types the fields are declared at (T4.3). A pattern (`wide`, S7.6) meets two numbers
-// of different types at the wider one.
-function equal(a: Val, b: Val, wide = false): boolean {
+// of different types at the wider one. `seen` holds the pairs that `deepEqual` met (STD3.11), which count as equal.
+function equal(a: Val, b: Val, wide = false, seen: Map<Val, Set<Val>> | null = null): boolean {
   if (a === null || b === null) return a === b;
   if (typeof a === "string" || typeof b === "string") return a === b;
   if (typeof a === "boolean" || typeof b === "boolean") return a === b;
@@ -1348,10 +1348,15 @@ function equal(a: Val, b: Val, wide = false): boolean {
     const p = toKind(a, k), q = toKind(b, k);
     return p instanceof Flt ? p.v === (q as Flt).v : p === q;
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide));
+  if (seen !== null) {
+    const met = seen.get(a) ?? new Set();
+    if (met.has(b)) return true;
+    seen.set(a, met.add(b));
+  }
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => equal(x, b[i], wide, seen));
   if (a instanceof Rec && b instanceof Rec) {
     if (a.f.size !== b.f.size) return false;
-    for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide)) return false; }
+    for (const [k, v] of a.f) { if (!b.f.has(k) || !equal(v, b.f.get(k)!, wide, seen)) return false; }
     return true;
   }
   if (na || nb || Array.isArray(a) || Array.isArray(b) || a instanceof Rec || b instanceof Rec) return false;
@@ -5706,6 +5711,7 @@ function installMemIntrinsics(env: Env) {
     return new TextDecoder().decode(new Uint8Array(xs.slice(at, at + n).map((x) => c.asI32(x, "byte") & 0xff)));
   });
   def("__str_index_of__", (a, c) => byteIndexOf(a[0] as string, a[1] as string, c.asI32(a[2], "from")));
+  def("__deep_equal__", (a) => equal(a[0], a[1], false, new Map()));
   def("__array_new_default__", (a, c) => {
     const n = c.asI32(a[0], "__array_new_default__ count");
     if (n < 0) throw new Trap("__array_new_default__: negative count");

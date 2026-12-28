@@ -22,7 +22,6 @@ parts one after another, in a stack that doesn't depend on the value.
 - `compiler/core/overlaps.vl`: `overlap` answers whether two types have a value in common.
 - `compiler/core/beside.vl`: `besideMade` and `besideAsIs` answer what a value is beside another in a `==`.
 - `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
-- `compiler/core/deep.vl`: the forms of those functions for values that hold others of their own type.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
@@ -246,18 +245,8 @@ field's place in the order of the names, an element's index, or a map's key, so 
 doesn't matter. Numbers in a list, map or set are hashed as `f64`, since a `readonly` one may hold narrower ones than
 its type says.
 
-**Values that hold their own type.** The functions for a chain or a tree call each other for the parts, in rings.
-`deep.vl:ringsIn` finds the rings in the calls themselves, once all functions are written, and puts those that lead to
-each other in one group. Each function of a group is written again in a form that also takes how many calls are open.
-Past `DEEP` of them, `deep.vl:walkOf` takes over: a part's function then puts its values in a list and answers as if
-they were equal, or 0 for a hash, and the walk does them one after another, a value's parts before what comes after it.
-Only an answer that is joined to those of the other parts can wait so: where a key is tried against each key of another
-map, the compare is asked whole (`glance.vl:Mode`). A record first compares the fields that can't hold their own type
-(`equals.vl:holdsItself`), and then the others in their order.
-
-The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the depth
-has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a part that
-differs came first. It says why where its file asks the host for something (`unit.vl:canTell`), and else only stops.
+**Values that hold their own type**, as a chain or a tree does, have [their own page](deep-compares.md): what `==`, a key's
+hash and `__deep_equal__` do there.
 
 **Walks over a map.** A walk (`compiler/core/stmts.vl:mapLoop`) asks at each entry whether it is live, and after its
 body whether the entries have moved. The questions are written by name, and `compiler/core/map_steps.vl:addReads` turns
@@ -291,7 +280,6 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - An empty list that no use can fill once the new value around it is made again, but for two gaps below: that type names
   the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
-- A compare or a hash whose stack grows with the value.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 
 ## How it is checked
@@ -304,10 +292,6 @@ compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
-- Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the list. If
-  a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
-- A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the stack
-  would grow with keys in keys. No program gets there: a type that holds itself through a key is not built yet.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`). This refusal is of how the
   program stores it.

@@ -1,0 +1,369 @@
+// The walk of `__deep_equal__`: it compares what `==` does (`deep.vl`), and answers for values that contain themselves
+// too. Two values that it has met are taken as equal, since what they hold is compared at the first meeting.
+//
+// wasm gives an object no number to find it by, so the values are kept in buckets by a glimpse of what they hold.
+// Most items are done without a look there, and only some between them are kept: enough to meet a value again, while a
+// tree costs little more than its compare (Adams and Dybvig, "Efficient nondestructive equality checking for trees and
+// graphs", 2008). Once a value is met again, each item that isn't kept has to be paid for by some that are, so the list
+// stays in proportion to the number of values. Before that, a long search in the buckets is followed by as much work
+// without one, so a tree whose nodes all look alike takes no more than about twice its compare.
+
+import { Opnd, PrimOp, ovOf, sIf } from "../ir"
+import { give } from "./by_layout"
+import {
+  assign,
+  branch,
+  closeBody,
+  closeLoop,
+  imm,
+  leaveUnless,
+  let_,
+  local,
+  newLabel,
+  openBody,
+  param,
+  stepOn,
+  stmt,
+} from "./code"
+import {
+  KIND,
+  Ring,
+  eachKind,
+  itemAt,
+  numberIn,
+  orFalse,
+  sameIn,
+  setItem,
+  valueIn,
+  walkKey,
+} from "./deep"
+import { inside, lengthOf } from "./lists"
+import { Instance, newInstance } from "./record"
+import { Layouts } from "./storage"
+import { BOOL, I32 } from "./table"
+import { listOf } from "./types"
+import { Run, Value, Walk, lasting, newWalk, plain } from "./values"
+
+// How many items are done, and put in the list, before the first is kept.
+const FREE = 800
+
+// How many new items are kept at least, also after each pair that is met again.
+const KEPT = 40
+
+// One more is kept for each so many that go in the list while none is kept.
+const PAID = 16
+
+// How many steps of a search take as long as an item, and how many items may follow for that reason at most.
+const STEPS = 8
+
+const MOST = 262144
+
+// How many buckets there are at first, a power of two.
+const BUCKETS = 64
+
+// The variables that hold what the walk has met. Item `m` of `items` has the values 2m and 2m + 1, its two sides. A
+// value has a `code`, the `next` one of its bucket, and one that it is equal to, or itself (`up`). `heads` has the first
+// of each bucket, and `next` and `heads` count from 1.
+type Met = {
+  items: i32,
+  codes: i32,
+  next: i32,
+  up: i32,
+  heads: i32,
+  // How many steps the searches of the items kept in a row have taken.
+  steps: i32,
+}
+
+function calc(w: Walk, op: PrimOp, a: Opnd, b: Opnd): Opnd {
+  return lasting(w, let_(w.b, I32, { poOp: op, poArgs: [a, b] }))
+}
+
+function holds(w: Walk, op: PrimOp, a: Opnd, b: Opnd): Opnd {
+  return lasting(w, let_(w.b, BOOL, { poOp: op, poArgs: [a, b] }))
+}
+
+function when(w: Walk, test: Opnd, then: () => void) {
+  const outer = openBody(w.b)
+  then()
+  stmt(w.b, sIf(test, closeBody(w.b, outer), [], -1, false))
+}
+
+// Does `body` as long as the test that `go` writes holds.
+function loop(w: Walk, go: () => Opnd, body: () => void) {
+  const out = newLabel(w.b)
+  const again = newLabel(w.b)
+  const outer = openBody(w.b)
+  leaveUnless(w.b, go(), out)
+  body()
+  branch(w.b, again)
+  closeLoop(w.b, outer, again, out)
+}
+
+function newNumbers(w: Walk, length: Opnd): Opnd {
+  return let_(
+    w.b,
+    listOf(w.ts, I32, false),
+    { lnLen: length, lnFill: [imm(I32, 0)], lnRow: -1, lnOpen: false },
+  )
+}
+
+function numberAt(w: Walk, list: i32, at: Opnd): Opnd {
+  const ty = listOf(w.ts, I32, false)
+  return lasting(w, inside(w, ty, ovOf(list), at, false).op)
+}
+
+function setNumber(w: Walk, list: i32, at: Opnd, to: Opnd) {
+  stmt(w.b, { bcV: ovOf(list), bcIx: at })
+  stmt(w.b, { lsV: ovOf(list), lsIx: at, lsSrc: to, lsProven: false })
+}
+
+function push(w: Walk, list: i32, x: Opnd) {
+  stmt(w.b, { efRhs: { lpV: ovOf(list), lpX: x, lpRow: -1, lpAt: -1 } })
+}
+
+// The function that does all items of a list, and gives whether each is equal. `code` gives a number for a value, always
+// the same one for the same object, and 0 only where it has no parts.
+export function trackedWalk(
+  run: Run,
+  ls: Layouts,
+  r: Ring,
+  by: Instance,
+  code: (w: Walk, v: Value) => Opnd,
+): Instance {
+  const i = newInstance(walkKey(r), by.home, -1, [r.list], BOOL)
+  const w = newWalk(run, i)
+  const list = ovOf(param(w.b, r.list))
+  const numbers = listOf(w.ts, I32, false)
+  const met: Met = {
+    items: local(w.b, r.list),
+    codes: local(w.b, numbers),
+    next: local(w.b, numbers),
+    up: local(w.b, numbers),
+    heads: local(w.b, numbers),
+    steps: local(w.b, I32),
+  }
+  assign(
+    w.b,
+    met.items,
+    let_(w.b, r.list, { mlElems: [], mlRow: -1, mlAt: -1, mlIter: false }),
+  )
+  assign(w.b, met.codes, newNumbers(w, imm(I32, 0)))
+  assign(w.b, met.next, newNumbers(w, imm(I32, 0)))
+  assign(w.b, met.up, newNumbers(w, imm(I32, 0)))
+  assign(w.b, met.heads, newNumbers(w, imm(I32, BUCKETS)))
+  // How many are left until the next change between items that are kept and those that are not, and how many the latter
+  // have put in the list.
+  const left = local(w.b, I32)
+  const keeps = local(w.b, BOOL)
+  const owed = local(w.b, I32)
+  const isGraph = local(w.b, BOOL)
+  const seed = local(w.b, I32)
+  assign(w.b, left, imm(I32, FREE))
+  assign(w.b, keeps, imm(BOOL, 0))
+  assign(w.b, owed, imm(I32, 0))
+  assign(w.b, isGraph, imm(BOOL, 0))
+  assign(w.b, met.steps, imm(I32, 0))
+  assign(w.b, seed, imm(I32, 1))
+  const out = newLabel(w.b)
+  const again = newLabel(w.b)
+  const outer = openBody(w.b)
+  const last = calc(w, "sub", lengthOf(w, list), imm(I32, 1))
+  // The first two items hold no pair of their own.
+  leaveUnless(
+    w.b,
+    let_(w.b, BOOL, { poOp: "lt", poArgs: [imm(I32, 1), last] }),
+    out,
+  )
+  const item = itemAt(w, r, list, last, true)
+  setItem(w, list, imm(I32, 1), item)
+  when(w, holds(w, "le", ovOf(left), imm(I32, 0)), () => {
+    assign(w.b, keeps, let_(w.b, BOOL, { poOp: "not", poArgs: [ovOf(keeps)] }))
+    assign(w.b, left, imm(I32, KEPT))
+    when(w, ovOf(isGraph), () => {
+      const paid = calc(w, "div", ovOf(owed), imm(I32, PAID))
+      assign(w.b, left, calc(w, "add", paid, imm(I32, KEPT)))
+    })
+    assign(w.b, owed, imm(I32, 0))
+    const free = let_(w.b, BOOL, { poOp: "not", poArgs: [ovOf(keeps)] })
+    // A number by chance, or a graph could hide its rings where nothing is kept.
+    when(w, lasting(w, free), () => {
+      const x = calc(w, "mul", ovOf(seed), imm(I32, 1103515245))
+      assign(w.b, seed, calc(w, "add", x, imm(I32, 12345)))
+      const high = calc(w, "shru", ovOf(seed), imm(I32, 16))
+      const some_ = calc(w, "rem", high, imm(I32, 2 * FREE))
+      assign(w.b, left, calc(w, "add", some_, imm(I32, 1)))
+      const isTree = let_(w.b, BOOL, { poOp: "not", poArgs: [ovOf(isGraph)] })
+      when(w, lasting(w, isTree), () => {
+        const more = local(w.b, I32)
+        assign(w.b, more, calc(w, "div", ovOf(met.steps), imm(I32, STEPS)))
+        when(w, holds(w, "lt", imm(I32, MOST), ovOf(more)), () => {
+          assign(w.b, more, imm(I32, MOST))
+        })
+        assign(w.b, left, calc(w, "add", ovOf(left), ovOf(more)))
+      })
+      assign(w.b, met.steps, imm(I32, 0))
+    })
+  })
+  when(w, ovOf(keeps), () => {
+    const codes = codesOf(w, ls, r, item, code)
+    const parts = holds(w, "and", hasParts(w, codes[0]), hasParts(w, codes[1]))
+    when(w, parts, () => {
+      const isMet = meets(w, r, met, item, codes)
+      when(w, isMet, () => {
+        assign(w.b, isGraph, imm(BOOL, 1))
+        when(w, holds(w, "lt", ovOf(left), imm(I32, KEPT)), () => {
+          assign(w.b, left, imm(I32, KEPT))
+        })
+        branch(w.b, again)
+      })
+      stepOn(w.b, left, imm(I32, -1))
+    })
+  })
+  eachKind(w, ls, r, list, item, (got) => {
+    orFalse(w, got)
+    const free = let_(w.b, BOOL, { poOp: "not", poArgs: [ovOf(keeps)] })
+    when(w, lasting(w, free), () => {
+      const more = calc(w, "sub", lengthOf(w, list), last)
+      assign(w.b, owed, calc(w, "add", ovOf(owed), more))
+      const done = calc(w, "add", more, imm(I32, 1))
+      assign(w.b, left, calc(w, "sub", ovOf(left), done))
+    })
+    branch(w.b, again)
+  })
+  branch(w.b, again)
+  closeLoop(w.b, outer, again, out)
+  give(w, imm(BOOL, 1))
+  i.code = w.b.code
+  i.code.result = BOOL
+  return i
+}
+
+// Whether a value with this code has parts that can lead back to it.
+function hasParts(w: Walk, code: Opnd): Opnd {
+  return holds(w, "ne", code, imm(I32, 0))
+}
+
+// The codes of the two values of `item`.
+function codesOf(
+  w: Walk,
+  ls: Layouts,
+  r: Ring,
+  item: Value,
+  code: (w: Walk, v: Value) => Opnd,
+): Opnd[] {
+  const no = numberIn(w, item, KIND)
+  return [0, 1].map((j): Opnd => {
+    const out = local(w.b, I32)
+    assign(w.b, out, imm(I32, 0))
+    for kind, k in r.kinds {
+      when(w, holds(w, "eq", no, imm(I32, k)), () => {
+        const v = plain(kind.takes[j], valueIn(w, ls, r, item, k, j))
+        assign(w.b, out, code(w, v))
+      })
+    }
+    return ovOf(out)
+  })
+}
+
+// Whether the two values of `item`, with their codes, are known to be equal. If not, they are from here on.
+function meets(w: Walk, r: Ring, met: Met, item: Value, own: Opnd[]): Opnd {
+  // The two sides are in different buckets.
+  const codes = [own[0], calc(w, "xor", own[1], imm(I32, 0x5bd1e995))]
+  const found = codes.mapIndexed((c, j): i32 => findIn(w, r, met, item, c, j))
+  const count = lasting(w, lengthOf(w, ovOf(met.items)))
+  const isNew = found.map((f) => holds(w, "lt", ovOf(f), imm(I32, 0)))
+  const any = lasting(w, let_(w.b, BOOL, { poOp: "or", poArgs: isNew }))
+  when(w, any, () => {
+    push(w, met.items, item.op)
+    for j in 0 until 2 {
+      const twice = calc(w, "mul", count, imm(I32, 2))
+      const own = calc(w, "add", twice, imm(I32, j))
+      push(w, met.codes, codes[j])
+      push(w, met.next, imm(I32, 0))
+      when(w, isNew[j], () => {
+        assign(w.b, found[j], own)
+        putIn(w, met, own)
+      })
+      push(w, met.up, ovOf(found[j]))
+    }
+    const size = lasting(w, lengthOf(w, ovOf(met.heads)))
+    when(w, holds(w, "lt", size, count), () => {
+      grow(w, met, size)
+    })
+  })
+  const a = topOf(w, met, found[0])
+  const b = topOf(w, met, found[1])
+  const same = holds(w, "eq", a, b)
+  setNumber(w, met.up, a, b)
+  return same
+}
+
+// A variable with the number of value `j` of `item`, whose code is `code`, or -1 where it is not kept.
+function findIn(
+  w: Walk,
+  r: Ring,
+  met: Met,
+  item: Value,
+  code: Opnd,
+  j: i32,
+): i32 {
+  const out = local(w.b, I32)
+  assign(w.b, out, imm(I32, -1))
+  const at = local(w.b, I32)
+  assign(w.b, at, numberAt(w, met.heads, bucketOf(w, met, code)))
+  const goes = () => holds(w, "ne", ovOf(at), imm(I32, 0))
+  loop(w, goes, () => {
+    stepOn(w.b, met.steps, imm(I32, 1))
+    const x = calc(w, "sub", ovOf(at), imm(I32, 1))
+    assign(w.b, at, numberAt(w, met.next, x))
+    const isLike = holds(w, "eq", numberAt(w, met.codes, x), code)
+    const isSide = holds(w, "eq", calc(w, "and", x, imm(I32, 1)), imm(I32, j))
+    when(w, isSide, () => {
+      when(w, isLike, () => {
+        const m = calc(w, "shru", x, imm(I32, 1))
+        const other = itemAt(w, r, ovOf(met.items), m, false)
+        when(w, lasting(w, sameIn(w, r, item, other, j)), () => {
+          assign(w.b, out, x)
+          assign(w.b, at, imm(I32, 0))
+        })
+      })
+    })
+  })
+  return out
+}
+
+function bucketOf(w: Walk, met: Met, code: Opnd): Opnd {
+  const size = lengthOf(w, ovOf(met.heads))
+  return calc(w, "and", code, calc(w, "sub", size, imm(I32, 1)))
+}
+
+// Puts value `x` in its bucket.
+function putIn(w: Walk, met: Met, x: Opnd) {
+  const at = bucketOf(w, met, numberAt(w, met.codes, x))
+  setNumber(w, met.next, x, numberAt(w, met.heads, at))
+  setNumber(w, met.heads, at, calc(w, "add", x, imm(I32, 1)))
+}
+
+// Puts all values in twice as many buckets as `size`. One that has two numbers is known to be equal under both.
+function grow(w: Walk, met: Met, size: Opnd) {
+  assign(w.b, met.heads, newNumbers(w, calc(w, "mul", size, imm(I32, 2))))
+  const x = local(w.b, I32)
+  assign(w.b, x, imm(I32, 0))
+  const most = lasting(w, lengthOf(w, ovOf(met.codes)))
+  const goes = () => holds(w, "lt", ovOf(x), most)
+  loop(w, goes, () => {
+    putIn(w, met, ovOf(x))
+    stepOn(w.b, x, imm(I32, 1))
+  })
+}
+
+// The value that stands for all that are known to be equal to the one in variable `x`. The way there is cut in half.
+function topOf(w: Walk, met: Met, x: i32): Opnd {
+  const goes = () => holds(w, "ne", numberAt(w, met.up, ovOf(x)), ovOf(x))
+  loop(w, goes, () => {
+    const above = numberAt(w, met.up, numberAt(w, met.up, ovOf(x)))
+    setNumber(w, met.up, ovOf(x), above)
+    assign(w.b, x, above)
+  })
+  return ovOf(x)
+}
