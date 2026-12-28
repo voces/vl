@@ -54,6 +54,7 @@ import {
   OptParam,
   P,
   Param,
+  RO_FIELD,
   RO_MARK,
   RecPat,
   SHAPE_FIELD,
@@ -1748,6 +1749,8 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
     const seenStarts: i32[] = []
     while fgoing {
       const fm = tsMark()
+      const ro = atReadonlyField()
+      if ro { advance() }
       const fs0 = peekTok().start
       let fname = ""
       if atFieldName() { fname = advance().text } else { expect("IDENT") }
@@ -1756,6 +1759,7 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
         recFieldSeen(seenNames, seenStarts, fname, fs0)
       }
       if peekKind() == "LPAREN" {
+        if ro { parseErr(RO_METHOD_MSG) }
         if !first { name = name + "," }
         name = name + parseMethodMemberTail(cx, fname, fm)
         first = false
@@ -1768,10 +1772,10 @@ function parseBraceTypeAtom(cx: ParseCx, tm: i32): string {
         continue
       }
       expectFieldColon(fname)
-      ftyName = parseTypeName(cx)
+      ftyName = parseFieldType(cx, ro)
       tsMk(TS_FIELD, fname, fm)
       if !first { name = name + "," }
-      name = name + fname + ":" + ftyName
+      name = name + (if ro { RO_MARK } else { "" }) + fname + ":" + ftyName
       first = false
       if peekKind() == "COMMA" {
         advance()
@@ -2363,6 +2367,23 @@ function bracesAreEmpty(bracePos: i32) {
 function atFieldName(): boolean {
   const k = peekKind()
   return k == "IDENT" || kwFieldKind(k)
+}
+
+const RO_METHOD_MSG = "`readonly` marks a field, and a method is never written: leave it out"
+
+// Whether the cursor is on the `readonly` in front of a field's name, and not on a field of that name.
+function atReadonlyField(): boolean {
+  const next = peek2Kind()
+  return peekKind() == "IDENT"
+    && peekTok().text == "readonly"
+    && (next == "IDENT" || kwFieldKind(next))
+}
+
+// The type of a record type's field, marked where the field is `readonly`.
+function parseFieldType(cx: ParseCx, ro: boolean): string {
+  const name = parseTypeName(cx)
+  if ro { tsWrap(TS_APP, RO_FIELD) }
+  return name
 }
 
 // The keywords that name a field after `{`, `,`, `.` or `?.`: none of them can begin a field
@@ -3741,6 +3762,8 @@ function parseTypeDeclMembers(
   skipNewlines() // a multiline `{` puts the first field on the next line
   let going = peekKind() != "RBRACE"
   while going {
+    const ro = atReadonlyField()
+    if ro { advance() }
     const fp0 = peekTok().start // the field's name token
     let fname = ""
     if atFieldName() { fname = advance().text } else { expect("IDENT") }
@@ -3752,6 +3775,7 @@ function parseTypeDeclMembers(
     // not a field, so it pushes no `FieldDef`: the declaration is minted with the fields it
     // has and the whole body travels as the bound annotation assembled below.
     if peekKind() == "LPAREN" {
+      if ro { parseErr(RO_METHOD_MSG) }
       const mm = tsMark()
       if synth != "" { synth = synth + "," }
       synth = synth + parseMethodMemberTail(cx, fname, mm)
@@ -3770,9 +3794,9 @@ function parseTypeDeclMembers(
     }
     expectFieldColon(fname)
     const typ0 = peekTok().start // the field type's leading token
-    const ftyName = parseTypeName(cx)
+    const ftyName = parseFieldType(cx, ro)
     const froot = tsPop()
-    const ftyIx = mkTypeRef(ftyName, typ0)
+    const ftyIx = mkTypeRef(if ro { RO_FIELD + ftyName } else { ftyName }, typ0)
     setAnnTs(ftyIx, froot)
     fields.push(mkFieldDef(fname, ftyIx, fp0))
     fNames.push(fname)
@@ -3781,7 +3805,7 @@ function parseTypeDeclMembers(
     mRoots.push(froot)
     mIsMethod.push(false)
     if synth != "" { synth = synth + "," }
-    synth = synth + fname + ":" + ftyName
+    synth = synth + (if ro { RO_MARK } else { "" }) + fname + ":" + ftyName
     skipNewlines()               // a field may be followed by a NEWLINE before the `,`/`}`
     if peekKind() == "COMMA" {
       advance()

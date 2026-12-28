@@ -3,7 +3,7 @@
 // every type is known: a value that came out of a slot is compared as what it is, not as what its place
 // says. There is one for each pair of types, and it calls those of the parts.
 
-import { concat, includes, some } from "std:array"
+import { concat, every, includes, some } from "std:array"
 import { MAP_OP_FIND, Opnd, Rhs, ovOf, sIf } from "../ir"
 import {
   KEY_HASH,
@@ -23,7 +23,8 @@ import {
 } from "./code"
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
-import { hasOwnHash, kindOf } from "./fits"
+import { hasOwnHash, kindOf, knownAs } from "./fits"
+import { fieldOf } from "./joins"
 import { inside, lengthOf, readOf } from "./lists"
 import { viewFunction, viewOf } from "./map_views"
 import {
@@ -95,6 +96,7 @@ import {
   mayBeNull,
   newWalk,
   plain,
+  puts,
 } from "./values"
 
 // ── the functions ───────────────────────────────────────────────────────────
@@ -326,8 +328,12 @@ function equalOf(
   const b = openedType(run.ts, bAt)
   const xs = kindsAt(run.ts, ls, a)
   const ys = kindsAt(run.ts, ls, b)
-  const p = if xs.length == 1 && !isParted(run.ts, a) { xs[0] } else { a }
-  const q = if ys.length == 1 && !isParted(run.ts, b) { ys[0] } else { b }
+  // A `readonly` field is read by the type that shows it, where its number is the one that the type says.
+  const isShown = !isParted(run.ts, a)
+    && !isParted(run.ts, b)
+    && (readsApart(run.ts, a, []) || readsApart(run.ts, b, []))
+  const p = if xs.length == 1 && !isParted(run.ts, a) && !isShown { xs[0] } else { a }
+  const q = if ys.length == 1 && !isParted(run.ts, b) && !isShown { ys[0] } else { b }
   const isRecord = xs.concat(ys).some((t) => kindOf(run.ts, t).form == "record")
   const i = if ring == null { newInstance(key, by.home, -1, [p, q], BOOL) } else { deepInstance(ring, key, [p, q], by) }
   const w = newWalk(run, i)
@@ -336,7 +342,7 @@ function equalOf(
   const turn = if ring == null { null } else { enterDeep(w, ring, key, [x.op, y.op], null) }
   if isParted(run.ts, a) || isParted(run.ts, b) {
     give(w, bothAre(w, x, y, how))
-  } else if xs.length == 1 && ys.length == 1 {
+  } else if xs.length == 1 && ys.length == 1 && !isShown {
     // Two places of one type may hold records known to be of different ones.
     if canMeet(w, p, q) {
       // A field that the types don't show may hold numbers of two types, which are never equal.
@@ -347,11 +353,15 @@ function equalOf(
         x,
         y,
         { keys: how.keys, strict: how.strict || isTold, whole: false },
+        null,
         ring,
       )
     } else {
       give(w, imm(BOOL, 0))
     }
+  } else if isShown && [a, b].every((t) => kindOf(run.ts, t).form == "list") {
+    // Each element is read by the list's layout, as the type that the place shows.
+    sameParts(w, ls, x, y, how, null, ring)
   } else {
     const each: Mode = {
       keys: how.keys,
@@ -359,8 +369,18 @@ function equalOf(
       whole: false,
     }
     asEach(w, x, xs, (one) => {
-      const near = ys.filter((t) => canMeet(w, one.ty, t))
-      asEach(w, y, near, (other) => { give(w, bothAre(w, one, other, each)) })
+      // What a shown field is stored as rules nothing out.
+      const near = ys.filter(
+        (t) => if isShown { haveSame(run.ts, one.ty, t) } else { canMeet(w, one.ty, t) },
+      )
+      asEach(w, y, near, (other) => {
+        if isShown {
+          const shown: Shown | null = if kindOf(run.ts, one.ty).form == "record" { { x, y, how } } else { null }
+          sameParts(w, ls, one, other, each, shown, ring)
+        } else {
+          give(w, bothAre(w, one, other, each))
+        }
+      })
       give(w, imm(BOOL, 0))
     })
     give(w, imm(BOOL, 0))
@@ -369,6 +389,28 @@ function equalOf(
   i.code = w.b.code
   i.code.result = BOOL
   return i
+}
+
+// Two records as their places know them, and how their fields are compared that both places show.
+type Shown = { x: Value, y: Value, how: Mode }
+
+// Whether a record that is, or is in, a `t` has a `readonly` field, which may be stored as another type.
+function readsApart(ts: Types, t: i32, seen: i32[]): boolean {
+  const s = shapeOf(ts, t)
+  if seen.includes(s) { return false }
+  seen.push(s)
+  const n = typeAt(ts, structure(ts, s))
+  return n.form == "record" && n.marks.includes(true)
+    || n.kids.some((k) => readsApart(ts, k, seen))
+}
+
+// Whether `a` and `b` are records with the same field names, or neither is a record.
+function haveSame(ts: Types, a: i32, b: i32): boolean {
+  const n = kindOf(ts, a)
+  const m = kindOf(ts, b)
+  return n.form == m.form
+    && n.names.length == m.names.length
+    && n.names.every((f) => m.names.includes(f))
 }
 
 // Gives false unless `o`.
@@ -445,7 +487,32 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     const same_ = let_(w.b, BOOL, { poOp: "eq", poArgs: [x, y] })
     return let_(w.b, BOOL, { poOp: "or", poArgs: [nans, same_] })
   }
+  const p = shownAs(w.ts, a.ty)
+  const q = shownAs(w.ts, b.ty)
+  if p != a.ty || q != b.ty {
+    const x = lasting(w, a.op)
+    const y = lasting(w, b.op)
+    const l = shownIn(w, x, a.ty, p)
+    const r = shownIn(w, y, b.ty, q)
+    return let_(w.b, BOOL, { veL: l, veR: r, veAt: markOf(how) })
+  }
   return let_(w.b, BOOL, { veL: a.op, veR: b.op, veAt: markOf(how) })
+}
+
+// `o`, of type `own`, as a slot of type `at` holds it, which then has the layout of `own` too.
+function shownIn(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
+  if own == at { return o }
+  puts(w, own, at, w.b.node)
+  const out = local(w.b, at)
+  assign(w.b, out, let_(w.b, at, { dvV: o, dvOp: "retag" }))
+  return ovOf(out)
+}
+
+// The type that a value of type `t` is compared at: the one its place knows it at, where that one has a `readonly`
+// field, which the value may store as another type.
+function shownAs(ts: Types, t: i32): i32 {
+  const known = knownAs(ts, t)
+  return if known == t || !readsApart(ts, known, []) { t } else { heldAt(ts, known) }
 }
 
 // Whether `a` and `b` are two number types that code tells apart.
@@ -517,13 +584,14 @@ function eachEntry(w: Walk, m: Value, each: (k: Opnd) => void) {
   closeLoop(w.b, outer, again, out)
 }
 
-// Compares `x` and `y`, each stored as its type says, part by part.
+// Compares `x` and `y`, each stored as its type says, part by part. The fields that both of `shown` have are read there.
 function sameParts(
   w: Walk,
   ls: Layouts,
   x: Value,
   y: Value,
   how: Mode,
+  shown: Shown | null,
   ring: Ring | null,
 ) {
   const n = kindOf(w.ts, x.ty)
@@ -533,10 +601,19 @@ function sameParts(
     for name in n.names {
       const from = w.b.code.stmts.length
       const outer = openBody(w.b)
-      need(
-        w,
-        bothAre(w, readField(w, x, name, -1), readField(w, y, name, -1), how),
-      )
+      if shown != null
+        && fieldOf(w.ts, shown.x.ty, name) >= 0
+        && fieldOf(w.ts, shown.y.ty, name) >= 0 {
+        const a = readField(w, shown.x, name, -1)
+        const one = plain(a.ty, lasting(w, a.op))
+        const b = readField(w, shown.y, name, -1)
+        need(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), shown.how))
+      } else {
+        need(
+          w,
+          bothAre(w, readField(w, x, name, -1), readField(w, y, name, -1), how),
+        )
+      }
       const body = closeBody(w.b, outer)
       const to = if ring != null && asksRing(w, ring, from) { last } else { w.b.at }
       for id in body { to.push(id) }
@@ -639,7 +716,8 @@ function hashOf(
 ): Instance {
   const t = openedType(run.ts, at)
   const xs = kindsAt(run.ts, ls, t)
-  const p = if xs.length == 1 && !isParted(run.ts, t) { xs[0] } else { t }
+  const isShown = !isParted(run.ts, t) && readsApart(run.ts, t, [])
+  const p = if xs.length == 1 && !isParted(run.ts, t) && !isShown { xs[0] } else { t }
   const i = if ring == null { newInstance(key, by.home, -1, [p, I32], I32) } else { deepInstance(ring, key, [p], by) }
   const w = newWalk(run, i)
   const v = plain(p, ovOf(param(w.b, p)))
@@ -647,9 +725,13 @@ function hashOf(
   const turn = if ring == null { null } else { enterDeep(w, ring, key, [v.op], code) }
   if isParted(run.ts, t) {
     give(w, hashed(w, v, code))
+  } else if isShown && kindOf(run.ts, t).form == "list" {
+    give(w, partsHash(w, v, code, null))
   } else {
-    asEach(w, v, xs, (one) => { give(w, partsHash(w, one, code)) })
-    if xs.length > 1 { give(w, imm(I32, 0)) }
+    asEach(w, v, xs, (one) => {
+      give(w, partsHash(w, one, code, if isShown { v } else { null }))
+    })
+    if xs.length > 1 || isShown { give(w, imm(I32, 0)) }
   }
   if ring != null && turn != null { goDeeper(w, ring, turn) }
   i.code = w.b.code
@@ -727,8 +809,9 @@ function inOrder(names: string[]): string[] {
   return out
 }
 
-// What list, record, map or set `v`, stored as its type says, adds to a hash at a place with code `code`.
-function partsHash(w: Walk, v: Value, code: Opnd): Opnd {
+// What list, record, map or set `v`, stored as its type says, adds to a hash at a place with code `code`. The fields that
+// `shown` has, the same value as its place knows it, are read there.
+function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
   const n = kindOf(w.ts, v.ty)
   const h = local(w.b, I32)
   assign(w.b, h, folded(w, code, imm(I32, 0)))
@@ -737,8 +820,9 @@ function partsHash(w: Walk, v: Value, code: Opnd): Opnd {
   }
   if n.form == "record" {
     for name, k in inOrder(n.names) {
+      const from = if shown != null && fieldOf(w.ts, shown.ty, name) >= 0 { shown } else { v }
       const at = lasting(w, folded(w, code, imm(I32, k + 1)))
-      add(hashed(w, readField(w, v, name, -1), at))
+      add(hashed(w, readField(w, from, name, -1), at))
     }
     return ovOf(h)
   }

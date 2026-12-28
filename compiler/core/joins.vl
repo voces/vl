@@ -57,6 +57,7 @@ import {
   holdsExactly,
   holdsHole,
   isNumber,
+  isOtherNumber,
   isRecord,
   knownMembers,
   literalAt,
@@ -64,8 +65,10 @@ import {
   mayFit,
   numeralAlone,
   numeralFits,
+  ownOf,
   plainOf,
   readAt,
+  readsAs,
   stands,
   storageBase,
   tests,
@@ -376,7 +379,11 @@ function splitFresh(ts: Types, t: i32, target: i32): Split {
         if lit >= 0 { yes.push(lit) }
         continue
       }
-      const r = tests(ts, m, x)
+      // What the type of its place leaves open, the record's own may rule out.
+      const isOut = sortOf(ts, m) == "seen"
+        && isRecord(ts, x)
+        && tests(ts, ownOf(ts, m), x) == NEVER_FITS
+      const r = if isOut { NEVER_FITS } else { tests(ts, m, x) }
       sure = sure || r == FITS
       if r == NEVER_FITS { continue }
       const record = isRecord(ts, x) && isRecordArm(ts, m)
@@ -716,9 +723,20 @@ function partOf(ts: Types, t: i32, part: (n: TypeNode) => i32): i32 {
       const known = partOf(ts, n.kids[1], part)
       if known < 0 { return -1 }
       // A record held in a slot may have a field its written type does not say.
-      if own < 0 { out.push(known) }
-      else if n.form == "seen" { out.push(seenPart(ts, own, known)) }
-      else { out.push(shownPart(ts, own, slotOf(ts, known))) }
+      if own < 0 {
+        out.push(known)
+      } else if n.form == "seen" {
+        out.push(seenPart(ts, own, known))
+      } else {
+        const at = slotOf(ts, known)
+        const yes = shownPart(ts, own, at)
+        // A number stored as one of another type is read as the tested one. An element of a list that nothing writes
+        // has no type, and stays so.
+        const isRead = yes == NEVER
+          && isOtherNumber(ts, own, at, [])
+          && readsAs(ts, own, at)
+        out.push(if isRead { known } else { yes })
+      }
       continue
     }
     const p = part(madeKind(ts, m))

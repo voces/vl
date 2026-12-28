@@ -9,6 +9,7 @@ import { startsWith } from "std:str"
 import {
   FieldDef,
   P,
+  RO_FIELD,
   RO_MARK,
   TS_APP,
   TS_ARR,
@@ -364,6 +365,7 @@ function read(ts: Types, at: i32, scope: Scope): i32 {
     )
   }
   if kind == TS_APP {
+    if text == RO_FIELD { return read(ts, kids[0], scope) }
     if text == RO_MARK {
       return readonlyOf(ts, read(ts, kids[0], scope), at, scope)
     }
@@ -391,10 +393,20 @@ function twinsLater(ts: Types, t: i32, at: i32, scope: Scope) {
   })
 }
 
+// Whether the type of a field, spelled at `at`, is that of a `readonly` one (T4.9).
+export function isReadonlyField(at: i32): boolean {
+  return at >= 0 && tsKindAt(at) == TS_APP && tsTextAt(at) == RO_FIELD
+}
+
+// The spelling node of a field's own type, where `at` is what its declaration holds.
+export function fieldType(at: i32): i32 {
+  return if isReadonlyField(at) { tsKidAt(at, 0) } else { at }
+}
+
 // Adds a field to a record type being read; names.vl reports one that it has already.
-function addField(fields: Field[], name: string, ty: i32) {
+function addField(fields: Field[], name: string, ty: i32, readonly_: boolean) {
   if !fields.some((f) => f.name == name) {
-    fields.push({ name, ty, readonly_: false })
+    fields.push({ name, ty, readonly_ })
   }
 }
 
@@ -404,8 +416,9 @@ function objectType(ts: Types, at: i32, scope: Scope): i32 {
     if tsKindAt(f) == TS_METHOD {
       return onlyBound(scope, at, "a type with methods")
     }
-    const ty = placeType(ts, tsKidAt(f, 0), scope)
-    addField(fields, tsTextAt(f), ty)
+    const tree = tsKidAt(f, 0)
+    const ty = placeType(ts, fieldType(tree), scope)
+    addField(fields, tsTextAt(f), ty, isReadonlyField(tree))
   }
   return recordOf(ts, fields)
 }
@@ -633,7 +646,7 @@ export function typeofIn(decl: Decl): i32 {
 // The spelling node of field `f`'s type, or -1.
 export function fieldTree(f: i32): i32 {
   const d = if f < 0 || f >= P.nodes.length { null } else { nodeAt(f) }
-  return if d is FieldDef { annTsOf(d.fdType) } else { -1 }
+  return if d is FieldDef { fieldType(annTsOf(d.fdType)) } else { -1 }
 }
 
 // The spelling node that stands for all of `decl`: its first member or field.
@@ -652,7 +665,7 @@ function bodyType(ts: Types, decl: Decl, scope: Scope): i32 {
     for f in n.tdFields {
       const d = nodeAt(f)
       if d is FieldDef {
-        const tree = annTsOf(d.fdType)
+        const tree = fieldTree(f)
         const ty = if flat { flatFieldType(ts, tree, scope) } else { placeType(ts, tree, scope) }
         if flat && d.fdName == "size" {
           problem(
@@ -663,7 +676,7 @@ function bodyType(ts: Types, decl: Decl, scope: Scope): i32 {
               + ".size`); rename the field",
           )
         }
-        addField(fields, d.fdName, ty)
+        addField(fields, d.fdName, ty, isReadonlyField(annTsOf(d.fdType)))
       }
     }
     if !flat { return recordOf(ts, fields) }

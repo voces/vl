@@ -1,5 +1,5 @@
-// Values that no code reads. A list, a record or an object made of constants for a variable that nothing
-// reads is not made, and any other such value is dropped.
+// Values that no code reads. A variable that nothing reads is given no copy of another one, and no list, record or
+// object made of constants and variables; any other such value is dropped.
 
 import {
   IrFn,
@@ -65,8 +65,8 @@ function eachBody(f: IrFn, visit: (body: i32[]) => void) {
   }
 }
 
-// Takes out each assignment to a variable that nothing reads, and each drop, of a value made of constants,
-// with what makes it.
+// Takes out each assignment to a variable that nothing reads, and each drop, of a value made of constants and
+// variables, with what makes it. The last goes first, so a copy that only a later one read goes too.
 function unmade(f: IrFn) {
   const read = readsOf(f)
   const defs = Map<i32, i32>()
@@ -75,14 +75,21 @@ function unmade(f: IrFn) {
   }
   const gone = Map<i32, boolean>()
   const outs = Map<i32, boolean>()
-  for n, id in f.irNodes {
+  for at in 0 until f.irNodes.length {
+    const id = f.irNodes.length - 1 - at
+    const n = f.irNodes[id]
     const o = if n is SDrop { n.dpV } else if n is SAssign && read[n.asDst] == 0 { n.asSrc } else { null }
     if o == null { continue }
     const all: i32[] = []
-    if !isConstant(f, defs, read, o, all) { continue }
+    if !isIdle(f, defs, read, o, all) { continue }
     gone[id] = true
     if n is SAssign { outs[n.asDst] = true }
     for x in all { gone[x] = true }
+    for x in all.concat([id]) {
+      for y in unitOpnds(f.irNodes[x]) {
+        if y is OVar && y.ov >= 0 { read[y.ov] -= 1 }
+      }
+    }
   }
   if gone.length == 0 { return }
   for n, id in f.irNodes {
@@ -102,8 +109,8 @@ function unmade(f: IrFn) {
   })
 }
 
-// Whether `o` is made of constants alone, by the statements that `all` gets and for nothing else.
-function isConstant(
+// Whether `o` is made of constants and variables alone, by the statements that `all` gets and for nothing else.
+function isIdle(
   f: IrFn,
   defs: Map<i32, i32>,
   read: i32[],
@@ -111,11 +118,12 @@ function isConstant(
   all: i32[],
 ): boolean {
   if !(o is OVar) { return true }
-  const d = if f.irVars[o.ov].vKind == "temp" && read[o.ov] == 1 { defs[o.ov] } else { null }
+  if f.irVars[o.ov].vKind != "temp" { return true }
+  const d = if read[o.ov] == 1 { defs[o.ov] } else { null }
   const n = if d == null { null } else { f.irNodes[d] }
   if d == null || !(n is SLet) || !isMaking(n.lRhs) { return false }
   all.push(d)
-  return irRhsOpnds(n.lRhs).every((x) => isConstant(f, defs, read, x, all))
+  return irRhsOpnds(n.lRhs).every((x) => isIdle(f, defs, read, x, all))
 }
 
 // Whether `r` only makes something of its operands, or gives one as it is.
