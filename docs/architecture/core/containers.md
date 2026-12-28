@@ -293,6 +293,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
+- An empty list that no use can fill once the new value around it is made again, but for two gaps below: that type names
+  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
 - A compare or a hash whose stack grows with the value.
 
@@ -309,8 +311,7 @@ compared, and used as keys, where the answer is known from how they were made.
 - Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the list. If
   a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the stack
-  would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set is refused
-  as not built yet.
+  would grow with keys in keys. No program gets there: a type that holds itself through a key is not built yet.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`). This refusal is of how the
   program stores it.
@@ -332,10 +333,11 @@ compared, and used as keys, where the answer is known from how they were made.
   `m[k] += v` on it, and a key with a `readonly` number that a view reads as another type.
 - The variable of a range is of a literal type only where it goes to a place of one as it is: not through another name,
   in a lambda, or beside another type.
-- A call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length,
-  also one that can't shorten it.
-- `fixedSet` and `readFixed` each look for the statements that make a constant record. Where they differ, the build is
-  refused.
+- A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
+- `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
+- An open part is lost inside a generic type's name (`B<T>`, `L<T> | null`, a generic `new`), and in an element of a list
+  that a place makes again (`w: { n: f32 } = v[0]`). A call's new result with one is not made again at another number.
+- The first place decides all fields of a new value: `next: null` is null alone after it, a `readonly` field stays so.
 - Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
   its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type

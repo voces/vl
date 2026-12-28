@@ -166,7 +166,7 @@ $("$VL" seed --cache-files --compiler "$NATIVE_OUT" 2>/dev/null || true)"
   for c in "$WORK"/*.wasm; do
     [ -f "$c" ] || continue
     for f in $("$VL" seed --cache-files --compiler "$c" 2>/dev/null || true); do
-      printf '%s\n' "$keep" | grep -qxF "$f" || rm -f "$f"
+      grep -qxF "$f" <<< "$keep" || rm -f "$f"
     done
   done
 }
