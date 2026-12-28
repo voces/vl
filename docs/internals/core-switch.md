@@ -200,9 +200,24 @@ in 72 more cases: `node scripts/oracle/oracle.ts cases --write-adoptions`, then 
 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
 (`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
-Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts of today's code: new counts for
-`closure_lift_shape`, `release_*`, `getter_body_shape`, `closure_copies`, `list_walk_hoist`, `rec_sroa` and
-`const_walk_shape`, once someone has read that no optimization is lost.
+Seed size: 12.5 MB.
+
+**`tests/vl-opt`**: 62 of 524 tests fail. Of the chains of 10,000 links 5 trap, as named below. The others hold counts or
+text of the built code:
+
+- *An optimization that is missing, small in each*: the check of a list's index in a loop over a range with a written
+  end (`list_walk_hoist:range_to_len`, `release_bce:range-proven`), two boxes more for a union that an `if` fills
+  (`release_melt:union-*`), one to four records more that a call only reads (`rec_sroa`, `release_escape:record-result`,
+  `release_multivalue:heap-held`, `subtyped`, `fresh-argument`), a `match` with 1,000 arms in a row that gets no jump
+  table (`match_br_table:dense_1000`), a constant or bounded offset of a load (`memarg_const_fold`, `memarg_offset`,
+  five of six), a load widened without a sign (`opt_folds`), a loop in a getter where the contract allows none
+  (`getter_body_shape`), and a function that always traps copied into its callers (`release_leaf`)
+- *Better or only other*, for new numbers: `closure_lift_shape` (it finds the function under another name),
+  `closure_copies`, `const_walk_shape`, `release_inline`, `release_shape`, and `release_multivalue:wide-argument` and
+  `start-closure-split`
+
+The new core has to do the first list again, or the test gets the new number with a line that says so. Together they cost
+little: the 73 benchmarks built with `-O` run in 0.98 of the time.
 
 **Tests of how today's core works**, which name it (`tests/vl/support/harness.vl:TODAY`) or go with it:
 `tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, and `unsupported-lowering` in
@@ -315,7 +330,42 @@ The rest is texts and lists that several of these share.
    or runs: a block with two `const _`, and a refused `print(_)`. `docs/spec/` is owner-locked.
 4. The baselines above.
 
-Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
-tests/vl`,
-`"VL_CORE", value: "old"`), `scripts/both-cores.vl` and `VL_CORE`. Before the delete, what stays has to stop importing
-from it: `compiler/driver.vl:Core` is the seam between the two.
+Undoing it is step 2 alone.
+
+## Deleting today's core
+
+After a few days today's core goes, with `VL_CORE`. It takes out about 324,000 of the 612,700 lines of `compiler/`. A
+compiler built from what stays gave the same answer as the one with both cores on every case of `tests/cases/`
+(2026-12-28).
+
+1. `scripts/unreached.vl` deletes what nothing reaches once these are cut: today's build, the hooks that today's IR
+   builder sets, and a plan of today's emitter that no function of the new core asks for. It takes a second:
+
+   ```sh
+   vl run scripts/unreached.vl -- --write \
+     --cut today_build --cut ir_build:cellDecided --cut emit_plan_union:strInPlaceModeAsked \
+     --cut ir_build_ref:refRepOk --cut ir_build_ref:buildIndex --cut ir_build_ref:buildMember \
+     --cut ir_build_ref:armSiteRead --cut ir_build_ref:openMemberRep --cut ir_build_ref:buildStrBin \
+     --cut ir_build_ref:listCatOf --cut ir_rec_writes:sharedWrite \
+     --with tests/vl/core --with tests/vl/core/linked --with tests/vl/ir_unit --with tests/vl/support
+   ```
+
+   136 files go as a whole and 208,500 lines of 247 others. `--files` and `--parts` list them without a change.
+2. By hand, what the script then prints:
+   - `entry.vl` and `entry_tooling.vl` lose `setCoreNew`. `core_build.vl` ends in `setNewCore()`, with `coreIsNew`
+     answering 1, and loses `isNew` and the import of `today_build`.
+   - `ir_build_ref.vl:irRefInstall` keeps the four `irLower…` hooks and `irBoundsRuleHook`.
+   - `ir_rec_writes.vl:noteFn` counts an `RSharedFieldSet` as any write: `anyTouched = true` and `w.wrAny = true`.
+3. The tests of today's core go: `probe_rollback` in `tests/vl-instruments`, two of `capability_matrix`,
+   `tests/vl/inst_value_keys.test.vl`, `unsupported-lowering` in `diag_code`, and the part that names it in each file of
+   `grep -rlE "TODAY|vlToday|VL_CORE" tests`. `tests/vl/support/ir_unit_reset.vl` loses its call of `setTodaysCore`.
+4. So do the tools that compare the cores or read today's: `scripts/both-cores.vl` with `scripts/both-cores/`,
+   `scripts/new-core-fixpoint.vl`, `scripts/build-new-core.vl`, `scripts/rewrite-cases.vl`, `scripts/lib/core-*.vl` and
+   `scripts/perf/phase-release.vl`, `scripts/lib/todays_core.vl` with its row in `scripts/arch-ratchets.vl`, the rows of
+   `scripts/gate-rows.txt` with `needs:today`, the job `today` of `scripts/ci-needs.sh`, and the calls of `setCoreNew`
+   in `scripts/vl-host/src/main.rs` and `lsp/src/wasmChecker.ts`.
+
+What stays still holds some of today's code: `scripts/unreached.vl -- --holds 40` names the declarations that lead to
+the most of it. `ir_lower.vl:rhs` leads to branches for right-hand sides that only today's IR builder makes, and
+`ir_verify_facts.vl` to facts that only its plans give. An `Rhs` or `IrNode` member that nothing constructs any more
+goes with its branch in `ir_lower.vl`, `ir_verify.vl` and the passes, and then the script finds the next part.
