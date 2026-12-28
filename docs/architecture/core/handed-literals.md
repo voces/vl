@@ -52,8 +52,8 @@ once the program's instances are filled.
   as its first place, so `ap(() => { print(v[0]) })` before `deep(v)` refuses a literal that `deep` takes.
 - A literal that is handed on is not built at a type that needs the name of a function made inside another, or of one
   that shares a variable, where the literal's own type does not have it. A direct call builds it.
-- A literal whose empty list has its function type only from a test can give a module that does not validate, called
-  directly or handed on.
+- A literal with an empty list that one place makes a list of functions, while another place gives its number another
+  type, can give a module that does not validate, called directly or handed on.
 - A place whose own type comes from another literal that is handed on (`[mid(5)]`) counts at the type that this one has
   by itself.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
