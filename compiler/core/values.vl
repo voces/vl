@@ -33,7 +33,17 @@ import {
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
-import { ConstWhy, Tree, aloneType, constAt } from "./consts"
+import {
+  ConstWhy,
+  Tree,
+  aloneType,
+  constAt,
+  exactType,
+  isInFloat,
+  isLongChoice,
+  isPast,
+  isRun,
+} from "./consts"
 import {
   Builder,
   assign,
@@ -492,6 +502,8 @@ export type Walk = {
   matched: { node: i32, b: Binding }[],
   // The choices being walked that are made before the place of the value has a say, as nodes.
   nested: i32[],
+  // The variables that keep what chose a literal, which nothing writes later.
+  chose: Set<i32>,
   // The expression that the one around it only reads or writes a part of.
   passed: i32,
   // The copies of field walks that the walk is in, the innermost last.
@@ -775,6 +787,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     stored: Map(),
     within: Map(),
     nested: [],
+    chose: Set(),
     passed: -1,
     ready: Map(),
     passing: -1,
@@ -1142,6 +1155,14 @@ function numberFrom(ts: Types, t: i32): i32 {
 export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   const ty = unnamed(w.ts, to)
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
+    if isLongChoice(t) {
+      const at = exactType(t)
+      if at < 0 || !isInFloat(t, ty) {
+        fault(w, node, { q: "past", on: ty })
+        return imm(ty, 0)
+      }
+      return floatOf(w, computed(w, t, at, node), at, ty)
+    }
     // A shift of whole numbers by a variable count is itself a whole number.
     const own = aloneType(t)
     if own != I32 || ty != F64 {
@@ -1152,7 +1173,32 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   }
   const c = constAt(t, ty)
   if badConstant(w, c.amiss, node, ty, c.text) { return imm(ty, 0) }
+  if isPast(t, ty) {
+    fault(w, node, { q: "past", on: ty })
+    return imm(ty, 0)
+  }
   return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+}
+
+// Whole number `o` of type `from` as float type `to`, which holds it.
+function floatOf(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
+  const op = if from == I32 { if to == F32 { 0xb2 } else { 0xb7 } } else { if to == F32 { 0xb4 } else { 0xb9 } }
+  return let_(
+    w.b,
+    to,
+    {
+      nxArgs: [o],
+      nxOp: op,
+      nxSel: "op",
+      nxPrim: if from == I32 { "i32" } else { "i64" },
+    },
+  )
+}
+
+// A part of a tree that nothing is wrong with at `ty`.
+function partOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
+  const isOwn = t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64)
+  return if isRun(t) && !isOwn { computed(w, t, ty, node) } else { constOperand(w, t, ty, node) }
 }
 
 // What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
@@ -1180,22 +1226,22 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
       w,
       ty,
       t.at,
-      () => constOperand(w, t.kids[0], ty, node),
-      () => constOperand(w, t.kids[1], ty, node),
+      () => partOperand(w, t.kids[0], ty, node),
+      () => partOperand(w, t.kids[1], ty, node),
     )
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
       primOf(t.op),
-      constOperand(w, t.kids[0], ty, node),
+      partOperand(w, t.kids[0], ty, node),
       ty,
       t.kids[1].at,
       t.kids[1].atTy,
     )
   }
-  const a = constOperand(w, t.kids[0], ty, node)
-  if t.op == "float" { return a }
+  const a = partOperand(w, t.kids[0], ty, node)
+  if t.op == "float" || t.op == "computed" { return a }
   const whole = ty == I32 || ty == I64
   if t.op == "neg" {
     return let_(
@@ -1207,7 +1253,7 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "~" {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
-  const b = constOperand(w, t.kids[1], ty, node)
+  const b = partOperand(w, t.kids[1], ty, node)
   return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 

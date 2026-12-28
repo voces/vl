@@ -147,12 +147,15 @@ import { atWritten } from "./generics"
 import { grantOf, isUnwritable } from "./grants"
 import { OImm, OStr, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import {
+  Tree,
   aloneType,
+  computedTree,
   constAt,
   countTree,
   isRun,
   isZeroAt,
   literalTree,
+  noConstant,
   opTree,
   pickTree,
 } from "./consts"
@@ -1590,8 +1593,12 @@ function noMeeting(w: Walk, op: string, l: Value, r: Value, node: i32): Value {
   return noValue()
 }
 
-// The most constants that one tree chooses from.
-export const WAYS = 16
+// How many constants a calculation with several choices is worked out as, one for each way to combine them. Past that the
+// program computes it.
+const COMBINED = 256
+
+// The most literals that a union is made of by what the program puts together.
+const WAYS = 16
 
 function arithmetic(
   w: Walk,
@@ -1602,14 +1609,15 @@ function arithmetic(
   lAt: i32,
   rAt: i32,
 ): Value {
-  if l.tree != null && r.tree != null && l.tree.ways * r.tree.ways <= WAYS {
-    const t = opTree(
-      op,
-      [
-        l.tree,
-        if l.tree.ways > 1 { repeatable(w, r.tree) } else { r.tree },
-      ],
-    )
+  if l.tree != null
+    && r.tree != null
+    && (isShift(op) || !noConstant(l.tree, r.tree)) {
+    const isMany = l.tree.ways > 1
+      && r.tree.ways > 1
+      && l.tree.ways * r.tree.ways > COMBINED
+    const a = if isMany { computedTree(l.tree) } else { l.tree }
+    const b = if isMany { computedTree(r.tree) } else if a.op == "pick" { repeatable(w, r.tree) } else { r.tree }
+    const t = opTree(op, [a, b])
     return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t, false) }
   }
   if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
@@ -2584,7 +2592,11 @@ function choice(
     to = meetsAt(w, [a.value, b.value], node, others)
     alone = to < 0
   }
-  if alone { return alongside(w, c, a, b, node, others, outer) }
+  if alone {
+    const v = alongside(w, c, a, b, node, others, outer)
+    if v.tree != null { v.tree.noted = node }
+    return v
+  }
   if !loose && others.length == 0 && (!constants || !coded) {
     return chosen(w, c, a, b, node, to, outer)
   }
@@ -2724,6 +2736,29 @@ function unfit(w: Walk, node: i32, to: i32): Value {
   return noValue()
 }
 
+// The choice by `c` between `x` and `y`, what is left of two arms once the code of each has run. What that code
+// chose by is kept in variables that the choice reads after it.
+function eitherTree(
+  w: Walk,
+  c: Opnd,
+  xs: i32[],
+  x: Tree,
+  ys: i32[],
+  y: Tree,
+  outer: i32[],
+): Tree {
+  w.b.at = outer
+  const by = lasting(w, c)
+  if xs.length + ys.length == 0 { return pickTree(by, x, y) }
+  w.b.at = xs
+  const l = repeatable(w, x)
+  w.b.at = ys
+  const r = repeatable(w, y)
+  w.b.at = outer
+  stmt(w.b, sIf(by, xs, ys, -1, false))
+  return pickTree(by, l, r)
+}
+
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -2765,12 +2800,12 @@ function chosen(
   const x = a.value.tree
   const y = b.value.tree
   let both = -1
-  if a.live
-    && b.live
-    && x != null
+  const hasCode = a.body.length + b.body.length > 0
+  // Branches with code need no choice after them where their place is a number.
+  const isApartNow = x != null
     && y != null
-    && a.body.length + b.body.length == 0
-    && x.ways + y.ways <= WAYS {
+    && (noConstant(x, y) || hasCode && isNumber(w, want))
+  if a.live && b.live && x != null && y != null && !isApartNow {
     const alone = want < 0 || w.nested.includes(node)
     const reads = alone && readsApart(x, y)
     const two = isApart(aloneType(x), aloneType(y))
@@ -2781,9 +2816,8 @@ function chosen(
     }
     // A whole number that needs an `i64` and a decimal that meet nothing else stay two types (T3.6).
     if !reads && (want >= 0 || !two) {
-      w.b.at = outer
       return constant(
-        pickTree(lasting(w, c), x, y),
+        eitherTree(w, c, a.body, x, b.body, y, outer),
         a.value.called || b.value.called,
       )
     }
@@ -2874,9 +2908,12 @@ function chosen(
 // their type; or -1.
 function wordFor(ts: Types, v: Value, want: i32): i32 {
   if want < 0 || v.tree == null && v.ty != STR { return -1 }
+  const isRefused = () => deliver(ts, v.ty, want, false).how == "refused"
+  // The type of a long choice is dear, and asked for last.
+  if v.tree != null && v.tree.op == "pick" && !isRefused() { return -1 }
   const own = writtenType(ts, v)
   const isTaken = own >= 0
-    && deliver(ts, v.ty, want, false).how == "refused"
+    && isRefused()
     && deliver(ts, own, want, true).how != "refused"
   return if isTaken { own } else { -1 }
 }
@@ -3058,8 +3095,11 @@ function metType(w: Walk, a: Value, b: Value): i32 {
   if there != NEVER { return there }
   if made != NEVER { return made }
   if a.tree != null && b.tree != null {
-    if isApart(aloneType(a.tree), aloneType(b.tree)) { return NEVER }
-    return if a.tree.float || b.tree.float { F64 } else { I64 }
+    const isFloat = a.tree.float || b.tree.float
+    const l = a.tree
+    const r = b.tree
+    if isApart(aloneType(l), aloneType(r)) { return NEVER }
+    return if isFloat { F64 } else { I64 }
   }
   const m = meeting(w, a, b)
   const c = a.tree ?? b.tree

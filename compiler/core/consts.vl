@@ -31,7 +31,8 @@ import {
   f64LitOverflows,
 } from "../emit_bignum"
 import { Opnd, ovOf } from "../ir"
-import { mapIndexed, some } from "std:array"
+import { mapIndexed, reduce, some } from "std:array"
+import { floor, max, min } from "std:math"
 import { F32, F64, I32, I64, intText } from "./table"
 
 // A literal (`op` "" and its lexeme in `text`) or an operator over trees. `float` says that a leaf
@@ -40,7 +41,10 @@ import { F32, F64, I32, I64, intText } from "./table"
 
 // `op` "pick" is `kids[0]` where boolean `at` is true, else `kids[1]`, and is in no other tree.
 // "float" is a whole tree as the float it equals, and "count" a shift's count, `at` of type `atTy`.
-// `ways` counts the constants a tree chooses from, and `open` says that it holds a count.
+// "computed" is a choice that no operator goes into: the program computes what is made of it.
+
+// `ways` counts the constants a tree chooses from, `open` says that it holds a count or a "computed", and `alone` is what
+// `aloneType` found, or -1. `noted` is the `match` that made it, which has met its ways (`joints.vl:meetsAt`), or -1.
 export type Tree = {
   op: string,
   text: string,
@@ -53,6 +57,8 @@ export type Tree = {
   atTy: i32,
   ways: i32,
   open: boolean,
+  alone: i32,
+  noted: i32,
   kept: Kept | null,
 }
 
@@ -84,6 +90,8 @@ export function literalTree(text: string): Tree {
     atTy: -1,
     ways: 1,
     open: false,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
@@ -107,8 +115,16 @@ export function pickTree(cond: Opnd, a: Tree, b: Tree): Tree {
     atTy: -1,
     ways: x.ways + y.ways,
     open: x.open || y.open,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
+}
+
+// Whether `a` and `b` make no constant together: a shift by a count that isn't known is none (E9.1), nor is what the program
+// computes, and beside a decimal their value is a plain integer.
+export function noConstant(a: Tree, b: Tree): boolean {
+  return a.float != b.float && (if a.float { b.open } else { a.open })
 }
 
 // `t` as one way of a choice that holds a radix literal (`bits`) or needs 64 bits (`wide`).
@@ -141,8 +157,19 @@ export function countTree(count: Opnd, ty: i32): Tree {
     atTy: ty,
     ways: 1,
     open: true,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
+}
+
+// `t` as a part of what the program computes, at the type that the whole of it goes to.
+export function computedTree(t: Tree): Tree {
+  if t.op != "pick" { return t }
+  const r = withParts(t, NOTHING_AT, [t])
+  r.op = "computed"
+  r.open = true
+  return r
 }
 
 // `t` with other parts and another operand of the same types.
@@ -159,9 +186,14 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     atTy: t.atTy,
     ways: t.ways,
     open: t.open,
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
+
+// More ways than this are counted as this many.
+const MOST = 10000
 
 // An operator over a choice is the choice between the operator's values.
 export function opTree(op: string, kids: Tree[]): Tree {
@@ -197,8 +229,10 @@ export function opTree(op: string, kids: Tree[]): Tree {
     long,
     at: NOTHING_AT,
     atTy: -1,
-    ways: 1,
+    ways: kids.reduce((n, k) => min(n * min(k.ways, MOST), MOST), 1),
     open: kids.some((k) => k.open),
+    alone: -1,
+    noted: -1,
     kept: null,
   }
 }
@@ -391,9 +425,19 @@ function binary(t: Tree, a: Cex, width: i32, at: i32): Cex {
 
 // The type a tree has where nothing asks for one.
 export function aloneType(t: Tree): i32 {
+  if t.alone < 0 { t.alone = aloneFresh(t) }
+  return t.alone
+}
+
+function aloneFresh(t: Tree): i32 {
   if t.float { return F64 }
   if t.long { return I64 }
   if isRun(t) {
+    if t.op != "pick" && t.ways > 1 && !t.bits {
+      // What it may be says only that an `i64` holds it. That is no reason to read other bits with a `>>>`.
+      return if !readsSign(t) && (t.wide || leaves(t, I32)) { I64 } else { I32 }
+    }
+    if t.ways > 1 && t.op != "pick" && readsSign(t) { return I32 }
     return if t.kids.some((k) => aloneType(k) == I64) { I64 } else { I32 }
   }
   if t.bits { return if t.wide { I64 } else { I32 } }
@@ -577,6 +621,7 @@ export function radixAt(t: Tree, ty: i32): ConstAt {
 
 // The whole number that float tree `t` is; `run` where it is rounded to its `f64` first.
 export function wholeFloat(t: Tree): ConstAt {
+  if isRun(t) { return IN_CODE }
   const v = exact(t)
   if !cexOk(v) || !cexIntExactAt(v, 53, 1024) && cexIsWhole(v) {
     return IN_CODE
@@ -634,4 +679,200 @@ function floatBits(text: string, neg: boolean, ty: i32): i64 {
     at += 8
   }
   return if neg { bits | ((1 as i64) << (at - 1)) } else { bits }
+}
+
+// ── what the program computes ───────────────────────────────────────────────
+
+// The least and the most that a whole number can be, rounded where they need more than 53 bits.
+type Range = { least: f64, most: f64 }
+
+const LARGE = 9.2e18
+
+function rangeOf(least: f64, most: f64): Range { return { least, most } }
+
+// Whether whole type `ty` holds everything in `r`. Near the end of an `i64` the answer is no.
+function isIn(r: Range, ty: i32): boolean {
+  return if ty == I32 { r.least >= -2147483648 && r.most <= 2147483647 } else { r.least >= -LARGE && r.most <= LARGE }
+}
+
+// Whether `t`, which the program computes from choices of constants, may give what whole type `ty` doesn't hold. A tree with
+// a radix literal wraps instead, as one known here does.
+export function isPast(t: Tree, ty: i32): boolean {
+  if !t.open || t.ways == 1 || t.bits || ty != I32 && ty != I64 { return false }
+  return leaves(t, ty)
+}
+
+// Whether a `>>>` in `t` may read a negative number, so that its result depends on the width.
+function readsSign(t: Tree): boolean {
+  if t.op == ">>>" {
+    const r = rangeAt(t.kids[0], I64)
+    if r == null || r.least < 0 { return true }
+  }
+  return t.kids.some((k) => readsSign(k))
+}
+
+// Whether a radix literal in `t` is no number that `ty` holds, but its bits.
+function holdsPattern(t: Tree, ty: i32): boolean {
+  if isRun(t) { return t.kids.some((k) => holdsPattern(k, ty)) }
+  return t.bits
+    && (ty == I32 && constAt(t, I64).bits != constAt(t, I32).bits
+    || cexLexeme(exact(t)) != cexLexeme(valueOf(t, 64, 64)))
+}
+
+// Whether the program computes `t` from choices of constants, and nothing else.
+export function isLongChoice(t: Tree): boolean {
+  return t.open && t.ways > 1 && !t.float && !holdsCount(t)
+}
+
+// The type at which the program computes `t`, a long choice, without loss, a `>>>` at 32 bits where that matters; or -1
+// where it surely can't.
+export function exactType(t: Tree): i32 {
+  const ty = if readsSign(t) { I32 } else { I64 }
+  return if t.wide && ty == I32 || holdsPattern(t, ty) || leaves(t, ty) { -1 } else { ty }
+}
+
+// The same for the low `bits` of `t`. A `>>>` works at 64 bits for an `i64` and at 32 for a smaller type (E8.4a).
+export function lowType(t: Tree, bits: i32): i32 {
+  const ty = if bits < 64 && holdsUnsigned(t) { I32 } else { I64 }
+  return if t.wide && ty == I32 || holdsPattern(t, ty) || partLeaves(t, ty) { -1 } else { ty }
+}
+
+function holdsUnsigned(t: Tree): boolean {
+  return t.op == ">>>" || t.kids.some((k) => holdsUnsigned(k))
+}
+
+// Whether float type `ty` holds every number that long choice `t` may be.
+export function isInFloat(t: Tree, ty: i32): boolean {
+  const r = rangeAt(t, I64)
+  const most = if ty == F32 { 16777216.0 } else { 9007199254740992.0 }
+  return r != null && r.least >= -most && r.most <= most
+}
+
+function leaves(t: Tree, ty: i32): boolean {
+  if !isRun(t) { return false }
+  if t.op == "pick" { return t.kids.some((k) => leaves(k, ty)) }
+  const r = rangeAt(t, ty)
+  // A `>>>` always gives a number of its type.
+  if r != null && !isIn(r, ty) && t.op != ">>>" { return true }
+  return partLeaves(t, ty)
+}
+
+// Whether a part of `t` is computed wrong at `ty`. The low bits of a sum are right whatever its parts are, so only an
+// operator that reads the high ones needs parts that `ty` holds, and so does what an unknown count has a say in.
+function partLeaves(t: Tree, ty: i32): boolean {
+  if isShiftOp(t.op) && countLeaves(t.kids[1], ty) { return true }
+  const reads = isShiftOp(t.op) && t.op != "<<" || t.op == "/" || t.op == "%"
+  return t.kids.some(
+    (k) => if reads || holdsCount(t) { leaves(k, ty) } else { partLeaves(k, ty) },
+  )
+}
+
+// Whether shift count `t` may be one that `ty` has no bit for.
+function countLeaves(t: Tree, ty: i32): boolean {
+  const r = rangeAt(t, ty)
+  const last = if ty == I32 { 31 } else { 63 }
+  return r != null && (r.least < 0 || r.most > last) || leaves(t, ty)
+}
+
+function holdsCount(t: Tree): boolean {
+  return t.open && (t.op == "count" || t.kids.some((k) => holdsCount(k)))
+}
+
+// What `t` can be at whole type `ty`, or null where a count that isn't known has a say, or a part of it is wrong. Of a
+// choice it is what is known of its ways.
+function rangeAt(t: Tree, ty: i32): Range | null {
+  if !isRun(t) {
+    const c = constAt(t, ty)
+    return if c.amiss != "none" || c.run {
+      null
+    } else {
+      const n = (if ty == I32 { (c.bits as% i32) as i64 } else { c.bits }) as f64
+      rangeOf(n, n)
+    }
+  }
+  if t.kids.length == 0 { return null }
+  const a = rangeAt(t.kids[0], ty)
+  if t.op == "pick" {
+    const b = rangeAt(t.kids[1], ty)
+    return if a == null || b == null { a ?? b } else { rangeOf(min(a.least, b.least), max(a.most, b.most)) }
+  }
+  if a == null { return null }
+  if t.kids.length == 1 {
+    return match t.op {
+      "neg" => rangeOf(-a.most, -a.least)
+      "~" => rangeOf(-a.most - 1, -a.least - 1)
+      _ => a
+    }
+  }
+  const b = rangeAt(t.kids[1], ty)
+  if b == null { return null }
+  return match t.op {
+    "+" => rangeOf(a.least + b.least, a.most + b.most)
+    "-" => rangeOf(a.least - b.most, a.most - b.least)
+    "*" => amongProducts(a, b)
+    "<<" => amongProducts(a, rangeOf(powerOf(b.least), powerOf(b.most)))
+    ">>" => widened(quotients(a, powerOf(b.least), powerOf(b.most)))
+    ">>>" => if a.least >= 0 { rangeOf(0, a.most) } else { unsignedRange(a, b, if ty == I32 { 32 } else { 64 }) }
+    "&" => if a.least >= 0 && b.least >= 0 { rangeOf(0, min(a.most, b.most)) } else if a.least >= 0 { rangeOf(0, a.most) } else if b.least >= 0 { rangeOf(0, b.most) } else { within(a, bitsOver(max(-a.least - 1, -b.least - 1)), b) }
+    "/" => if b.least > 0 { widened(quotients(a, b.least, b.most)) } else { within(a, max(-a.least, a.most), b) }
+    "%" => {
+      const size = min(max(-a.least, a.most), max(-b.least, b.most) - 1)
+      rangeOf(
+        if a.least < 0 { -size } else { 0 },
+        if a.most > 0 { size } else { 0 },
+      )
+    }
+    _ => within(
+      a,
+      bitsOver(max(max(-a.least - 1, a.most), max(-b.least - 1, b.most))),
+      b,
+    )
+  }
+}
+
+// What `>>>` makes of `a`, which may be negative, at `width` bits.
+function unsignedRange(a: Range, count: Range, width: i32): Range {
+  const all = powerOf(width - 1.0)
+  if count.most == 0 { return a }
+  return if count.least > 0 { rangeOf(0, powerOf(width - count.least) - 1) } else { rangeOf(-all, all - 1) }
+}
+
+// `a` divided by a number from `least` to `most`, both above zero.
+function quotients(a: Range, least: f64, most: f64): Range {
+  return rangeOf(
+    a.least / (if a.least < 0 { least } else { most }),
+    a.most / (if a.most < 0 { most } else { least }),
+  )
+}
+
+// The whole numbers around `r`.
+function widened(r: Range): Range {
+  return rangeOf(floor(r.least), floor(r.most) + 1)
+}
+
+function amongProducts(a: Range, b: Range): Range {
+  const w = a.least * b.least
+  const x = a.least * b.most
+  const y = a.most * b.least
+  const z = a.most * b.most
+  return rangeOf(min(min(w, x), min(y, z)), max(max(w, x), max(y, z)))
+}
+
+function powerOf(count: f64): f64 {
+  let n: f64 = 1
+  for i in 0 until 64 {
+    if i < count { n *= 2 }
+  }
+  return n
+}
+
+// The greatest number with as many bits as `n` has.
+function bitsOver(n: f64): f64 {
+  let all: f64 = 1
+  while all <= n { all *= 2 }
+  return all - 1
+}
+
+function within(a: Range, size: f64, b: Range): Range {
+  return rangeOf(if a.least < 0 || b.least < 0 { -size - 1 } else { 0 }, size)
 }
