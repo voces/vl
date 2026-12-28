@@ -229,16 +229,15 @@ and any other key by trying each. Records are equal by their fields, whatever ty
 that its place does not name count. So the type of a slot rules out only what no layout there can equal
 (`overlaps.vl:canBeEqual`). Where the two types that the program compares name other fields in the records at one place,
 those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): such a compare reads both sides at the types of their
-places (`Mode.placed`). A value that a member of both types takes is compared by its fields. Numbers of two types are
-never equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member
-(`tests.vl:pair`). Two members with numbers of two types in the same part are equal only where both are empty lists,
-maps or sets (`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place
-has one, the parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash
-takes. Two maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are
-compared as they are stored. A list or record written out beside a value is made at that value's type before the
-compare. Lists of integers of two widths, as a `u8[]` and an `i32[]`, are compared by value where a union holds both or
-one is written out (`isOneInt`); a number written there that the narrow width does not have is refused
-(`exprs.vl:pastWidth`).
+places (`Mode.placed`). What a member of both types takes is compared by its fields. Numbers of two types are never
+equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
+Two members with numbers of two types in the same part are equal only where both are empty lists, maps or sets
+(`overlaps.vl:clash`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
+parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
+maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
+are stored. A list or record written out beside a value is made at that value's type before the compare. Lists of
+integers of two widths, as a `u8[]` and an `i32[]`, are compared by value where a union holds both or one is written out
+(`isOneInt`); a number written there that the narrow width does not have is refused (`exprs.vl:pastWidth`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
 follow another rule ([T7.3](../../spec/records.md#t7-3)). They read neither the core's boxes nor a map, so for keys that
