@@ -11,7 +11,7 @@ the caller's. A bound of a function value is met by what the module that names t
 the value's name by what the caller has where that module has none.
 
 **Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value of
-its own.
+its own, and a function value that does what another module than the one that names it says.
 
 ## Interface
 
@@ -21,7 +21,7 @@ its own.
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that an expression is declared with | `compiler/core/generics.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
-| the instance of such a function at a written function type | `compiler/core/stands.vl:standingAt` | `stands.vl:stood`, `calls.vl` |
+| whether the types that a place names bring the methods found for their shape | `compiler/core/overloads.vl:metByNames` | `stands.vl:stood` |
 | whether `===` has two objects of one function | `compiler/core/lent.vl:twiceNamed` | `unit.vl` |
 | what was lent for a value | `compiler/core/generics.vl:lentIn` | `calls.vl:methodOf`, and `lentTo`, which lends it on |
 
@@ -48,10 +48,11 @@ its own.
   reads the module back (`Answer.by`), and `generics.vl:metBy` asks it. A function declared inside another is named by its
   own module. Where the module that names it has no such method, a call by name takes that of the caller's module, which is
   where T9.2 looks: `export const k = f` works from a module without the method.
-- The module that declares a type brings its public methods with the type's name (E11.6), and function types of one shape
-  are one type. So places of one shape share an instance, and one that no method in scope serves is made anew with the
-  names that the place is written with (`stands.vl:standingAt`). `deliver.vl` knows no names: it lets such a function
-  pass (`stands.vl:standsByName`), and `stands.vl:stood` refuses it at the place.
+- Function types of one shape are one type, so the instance for a call through one knows no names of types
+  (`stands.vl:standingAt`). Where the naming module has no method for the shape, it takes the public one of the module
+  that declares the function, which often declares the type too (E11.6). A place knows the names: `stands.vl:stood` asks
+  `overloads.vl:metByNames` whether the type it names brings that very method, and refuses the function if not. Whether
+  a function fits a function type has one answer for deliveries, tests and bounds (`Types.knownFits`).
 
 ## Gaps
 
@@ -64,7 +65,9 @@ its own.
   for one, unless that body calls it by name.
 - `===` on functions isn't built in a program where such a function has two objects: where two modules name it, or one
   module does inside an instance to which a method was lent and outside. It would be false for one function (T8.4).
-- Such a function is not built at two places of one shape whose types bring a method each.
+- At a written function type, a method that only the module of the type brings is not found where that is another than
+  the module of the function: the type has to be imported with its method. Where both bring one, the function is not
+  built there.
 - A value handed on to another generic function is refused where the caller lent it a method and the module of that
   function has another that takes it. So is a call where a function made in the body has the method's name.
 - A function with `self` that the calling function declares inside itself doesn't meet a bound.
