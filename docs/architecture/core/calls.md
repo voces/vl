@@ -45,7 +45,8 @@ given what the walk found, and asks the program anew. The callers' walks stand a
 variable or a function that stands at a type, the whole program is walked again with what the walk found
 (`program.vl:restedOn`). The functions that nothing calls are walked after that, by what the mended ones store and call, and
 an instance that no code calls any more is forgotten (`mend.vl:dropped`). A walk that relied on nothing that the program breaks gives the answer. The third walk is told what the second
-found, without the functions that only the first one made; each later one is told both. So a read has one type whatever else
+found, without the functions that only the first one made; each later one is told both. A refused second walk
+is the answer where being told what it found would end the same tests (`stillEnds`). So a read has one type whatever else
 the program holds, and no mistake elsewhere changes it. After `MOST_WALKS` that each broke something, a last walk is given
 nothing (`Run.given` is null): every such call ends every fact in it.
 
@@ -90,7 +91,7 @@ nothing assigns again, where the test looked at no field or element. A mistake a
 - Counts a call: `bumpCall` with the names of its function, `bumpThrough` with a function type, `endHere` for one that
   came in from anywhere.
 - Says what the calls through each type write: `Run.given` for what a walk is given and `Run.found` for what it finds,
-  made by `throughWrites`, compared by `covers`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
+  made by `throughWrites`, compared by `stillEnds`, asked by `mayReach`. `Instance.relies` and `Instance.trusts` have what a
   walk took to hold, and `restedOn` alone says of the finished walk whether it does (`Run.broke`).
 - Asks whether a call since a count may write a part: `callEnds`, for facts, for operands (`stillKnown`) and for loops
   (`turned`).

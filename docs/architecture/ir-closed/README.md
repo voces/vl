@@ -83,12 +83,12 @@ order:
 2. **Optimise**, IR to IR, in a fixed order: inlining of callees whose body holds at most a fixed
    statement budget, from the caller's module or as another module's unfolding (below)
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
-   (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
-   (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
-   (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a remainder of the
-   same variables later in its block (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination
-   (`compiler/ir_dce.vl:irDce`), bounds-check elimination (`compiler/ir_bce.vl:irBce`) and headers read
-   once a loop ([`held-headers`](../held-headers.md)). What may go or move is the per-op [effect class](../effects.md).
+   (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records (`compiler/ir_rec_sroa.vl:irRecSroa`),
+   scalar replacement of string views (`compiler/ir_str_view.vl:irStrViewSplit`), one division for a quotient and a
+   remainder of the same variables later in its block (`compiler/ir_divrem.vl:irDivRem`), dead-code elimination
+   (`compiler/ir_dce.vl:irDce`), bounds-check elimination (`compiler/ir_bce.vl:irBce`), headers read once a loop
+   ([`held-headers`](../held-headers.md)) and, in a unit, a jump table for a chain of tests against 16 or
+   more close constants (`compiler/ir_switch.vl:irSwitches`). What may go or move is the per-op [effect class](../effects.md).
 
    The inliner's budget is a statement count, 16, because a copy is lowered by the same exhaustive
    lowering as the callee, so its cost is its statements; 16 takes the small kernels the pass exists

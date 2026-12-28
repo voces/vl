@@ -1,7 +1,8 @@
 // How the new core's errors name the place that a value goes to, and what to write instead.
 
 import { expect, it } from "std:test"
-import { said } from "../../support/core_program"
+import { compileCore } from "../../../../compiler/core/program"
+import { forgetTexts, said, sourcesOf, use } from "../../support/core_program"
 
 it("names the place that wants a value, and a literal as it is written", () => {
   expect(said("const x: i32 = \"s\"\nprint(x)")).toEqual(
@@ -613,3 +614,63 @@ it(
     )
   },
 )
+
+// What is wrong in `src`, which imports the `reverse` of a small `std:array`.
+function saidReversing(src: string): string {
+  forgetTexts()
+  const texts = [
+    {
+      key: "std:array",
+      src: "export function reverse(self: i32[]) { self.push(1) }",
+      uses: [],
+    },
+    {
+      key: "m",
+      src: "import { reverse } from \"std:array\"\nconst a = [1, 2]\n"
+        + src,
+      uses: [use("reverse", "std:array")],
+    },
+  ]
+  return compileCore(sourcesOf(texts), null, false).wrong
+    .map((w) => w.text)
+    .join("\n")
+}
+
+it(
+  "names the copying twin of a function that changes its list in place",
+  () => {
+    const note = " — `reverse` changes the list in place: `reversed` gives a changed copy"
+    expect(saidReversing("const b = a.reverse()\nprint(b)")).toEqual(
+      "`.reverse(…)` returns no value (`void`), so it cannot initialize `b`"
+        + note,
+    )
+    expect(saidReversing("for x in a.reverse() { print(x) }")).toEqual(
+      "for-in: expected a list, a map or a string, got void" + note,
+    )
+    // It is the function that runs that counts, not its name.
+    expect(
+      saidReversing(
+        "function f() {\n  function reverse(self: i32[]) { self.push(1) }\n  return [a.reverse()]\n}\nprint(f().length)",
+      ),
+    ).toEqual(
+      "return: expected a value, got void",
+    )
+    expect(
+      said("function reverse(a: i32[]) { a.push(1) }\nconst b = reverse([1])"),
+    ).toEqual(
+      "`reverse(…)` returns no value (`void`), so it cannot initialize `b`",
+    )
+  },
+)
+
+it("says where the declaration goes that a stored function needs", () => {
+  expect(
+    said(
+      "type T = { f: (i: i32) => string }\nconst table: T[] = [{ f: (i) => town(i) }]\nfunction town(i: i32): string {\n  names.push(\"c\")\n  return names[i]\n}\nfunction make(): string[] { return [\"a\"] }\nconst names = make()\nprint(table[0].f(0))",
+    ).endsWith(
+      " — a function may be called from where it is stored or passed: declare `names` above that",
+    ),
+  ).toEqual(
+    true,
+  )
+})

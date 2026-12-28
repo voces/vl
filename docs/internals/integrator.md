@@ -69,10 +69,15 @@ The work moves between several Claude accounts during a week. Each account has i
    - `vl run scripts/check-health-caps.vl` passes.
    - Required verdicts are quoted in the PR body and passing (`AGENTS.md`, "Mandatory second-pass reviews"). `PER-ROW` and `UNSOUND` are refusals.
    - Net size: growth in `compiler/` lines, file count, or any file scheduled for deletion is called out in the PR body, and a move is not labeled a deletion.
-   - `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>` (grep for it, never `tail -1`).
-3. Squash-merge `<sha>` in a separate command. When the merge deletes a large batch (more than 500 files), lower the matching ceiling in `scripts/health-caps.json`.
-4. **Revert discipline**: a merge that turns `master` red is reverted, not fixed forward, unless the fix is a verified one-line typo. Do not force catch-up merges on `READY` PRs unless GitHub reports a conflict.
-5. Owner-locked PRs (`AGENTS.md`, "Owner-locked surfaces") wait for the owner's approval on the PR.
+3. Prove up to 6 `READY` PRs with one full run of CI, and read each check for `LAND-OK` or `LANDED` (grep for it, never `tail -1`):
+   - A batch starts when 6 PRs are `READY`, or with those that are once the oldest has waited 2 hours. A risky change, and a fix for a wrong answer, lands alone and at once.
+   - Merge master and the PRs' heads into one branch, push it, and dispatch `ci.yml` on it. A PR that doesn't merge without help merges master itself first.
+   - When the run is green, `vl run scripts/land-batch.vl -- <batch sha> <pr>...` prints `LAND-OK`. When it is red, take out the PR that broke it and run the rest again; where the log doesn't show which one did, split the batch in half and run each half.
+   - After the merges, `vl run scripts/land-batch.vl -- --landed <batch sha>` prints `LANDED` when master's tree is the batch's.
+   - A PR that lands alone takes the `full` label, and `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`.
+4. Squash-merge each `<sha>` in a separate command, in the batch's order. When the merge deletes a large batch (more than 500 files), lower the matching ceiling in `scripts/health-caps.json`.
+5. **Revert discipline**: a merge that turns `master` red is reverted, not fixed forward, unless the fix is a verified one-line typo. Do not force catch-up merges on `READY` PRs unless GitHub reports a conflict.
+6. Owner-locked PRs (`AGENTS.md`, "Owner-locked surfaces") wait for the owner's approval on the PR.
 
 ## Supervisor findings
 

@@ -3,7 +3,36 @@
 The repository holds two cores: today's (`compiler/check_*.vl`, `compiler/emit_*.vl`) and the new one (`compiler/core/`,
 [core/README.md](../architecture/core/README.md)). `VL_CORE=old` or `new` names one for a command. Without it,
 `compiler/core_build.vl:isNew` decides, and it says today's. This page lists what the change of that default needs.
-Its numbers are measured on 2026-12-27.
+Its numbers are measured on 2026-12-28.
+
+## The bar
+
+The change is made when all of these hold:
+
+1. No wrong answer and no crash is known.
+2. Every valid program that is still refused is listed here and judged rare. What ordinary code meets is repaired first,
+   whether a case covers it or not.
+3. Real projects run correctly on a release with the last repairs: a game of 25,000 lines and a planet simulator.
+
+The share of cases that are right is no measure: about 285 of the 360 that should run and aren't right differ on purpose,
+because the spec sides with the new core.
+
+**To repair before the change**, each with a case of its own:
+
+| What | Example |
+|---|---|
+| a list of literal numbers asked for one of them | `ks.includes(1)`, `ks.indexOf(2)` for `const ks: (1 \| 2)[]` |
+| what an assignment showed of a module's variable, in a function below it or a `const` that copies it | `let s: string \| null = null`, `s = "ab"`, `function n() { return s.length }` |
+| `==` of a record or a list with a literal, where a small integer is stored inside | `x == { b: [1, 2] }` for a `u8[]` in `b` |
+| a list begun as `[]` for a map that nothing gives a type | `let g = groups.get(k)`, `if g == null { g = []; groups.set(k, g) }` |
+| a check that doesn't end, or "do not settle" | `h = logged(h)`, where `logged` has a shared variable and a parameter with no written type |
+| a literal through two functions without types, or from a call inside a call | `function a(m) { return set(m) }`, `function b(m) { return a(m) }`, `b("x")` for a `"x" \| "y"` |
+| one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
+| two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
+| 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
+| the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
+
+Every other refusal below is judged rare, for the reason that its list gives.
 
 ## What holds
 
@@ -19,16 +48,17 @@ Its numbers are measured on 2026-12-27.
 
 | Answer of the new core | Programs | What to do |
 |---|---|---|
-| right | 13,358 | |
-| another error than expected, or other words | 608 and 500 | new expected results with the switch; read them for a worse message |
-| refused or not built | 254 and 31 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
+| right | 13,373 | |
+| another error than expected, or other words | 609 and 500 | new expected results with the switch; read them for a worse message |
+| refused or not built | 248 and 29 | known.txt has the rule for 205 right refusals; most of the others are valid programs, listed below by cause |
 | accepted, where today's refuses | 191 | known.txt has the reason of each; the one "to repair" is open |
 | wrong | 83 | all in known.txt; the spec sides with the new core in each |
 | a crash | 1 | no fault to repair first: an example that calls `exit` in the process that runs them all |
 
 `--out FILE` writes a row for each program with its answer and the message.
 
-**Not built**, by what each needs (`tests/cases/`, or the file named):
+**Not built**, by what each needs (`tests/cases/`, or the file named). Rare: most take a union of lists that are stored
+differently, a `typeof` of itself or a test between types of functions:
 
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`
 - storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
@@ -57,18 +87,22 @@ Its numbers are measured on 2026-12-27.
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
 
-**Valid programs refused with "expected …, got …"**, by what has to change (`tests/cases/`):
+**Valid programs refused with "expected …, got …"**, by what has to change (`tests/cases/`). Those that aren't in the
+table above are rare: they take a list that a test narrowed, a new record that reaches its place through a type parameter
+or a list, or a `let` that is read while it can only be null:
 
 - a literal that passes two functions without types, or a call inside the call that takes it:
   `functions/hole-leaf-literal-through-forwarder.vl`, `functions/hole-param-literal-reaches-lambda-literal-union.vl`,
   `inference/literal-handed-through-a-forwarder-at-each-pin.vl`,
-  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`
+  `numerics/number-literal-through-hole-to-f32-parameter.vl`, `generics/destination-binds-literal-type-param.vl`. For the
+  first four, a parameter handed on as it is would go to the first place that the function called puts it in. Not where
+  that may call back, though, or the answer rests on which function is called first, and a kept build on what was built
+  before. Neither the solver's state nor the names in the text tell that in every program (a method found by a value's
+  type, a function that a list holds, a caller in a module above)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`
-- a list, or a union of lists, that a test narrowed: its elements in a `for` loop
-  (`arrays/is-list-arm-for-at-numeric-literal-set.vl`, `unions/list-union-walk-flat-positions.vl`), `values()` of a map
-  (`maps/is-narrower-map-tests-values.vl`), and after a write that fits
+- a list that a test narrowed, after a write that fits and in a copy of one of its rows
   (`soundness/list-element-narrowing-row-copy-runs.vl`, `soundness/list-element-narrowing-survives-harmless-writes.vl`)
 - a copy of a list of functions counts what the other is given:
   `closures/generic-list-slice-copy-own-instances.vl`, `closures/generic-list-sliced-called-at-two-types.vl`
@@ -83,12 +117,17 @@ Any other case that expects a mistake and that the new core runs is right by the
   (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`)
 - a lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`)
-- single ones: a list literal at `i8[] | u8[]` (`lists/list-literal-lands-on-the-storage-member-holding-its-literals.vl`),
-  a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), a string constant that a function
-  returns (`known/D18711`), and an argument that a lambda inside needs as an `i32`
+- a list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]` (no case)
+- a number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
+  base is `i32` (N2.2b). `==` with a variable of the list's own number type is refused, and so are `q[0] += 1` of an
+  `f32[]` and a later store of another number in a `let` that begins with one. Where it runs, `q[0] / 2` divides whole
+  numbers and `q[0] + 2147483647` wraps, as for any `1 | 2` (no case)
+- single ones: a spread of `x ?? []` (`known/D20401`), a map's value begun as `[]` (`known/D18477`), and an argument
+  that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`)
 
-**Valid programs refused with another message**, by what has to change (`tests/cases/`):
+**Valid programs refused with another message**, by what has to change (`tests/cases/`). Those that aren't in the table
+above are rare, single programs with an unusual number, type or bound:
 
 - a list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`
 - a write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`)
@@ -167,7 +206,6 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 **Faults left in the new core**
 
 - `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
-- An integer `match` makes no jump table (`match_br_table`: 1 expected, 0 made).
 - `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
 - Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
   `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
@@ -176,10 +214,19 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   the links is nested too.
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
-- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), as the ratio at four
-  times the size, which today's core keeps under 5: a chain of `let`s that each take the last one's `i64` (15), functions in
-  one table (14), `for` loops over a list in one function (12), a long chain of operators (12), records that a union's arms
-  give (7), nested value `if`s of records (7) and a function handed over again and again (7).
+- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
+  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
+  chain of module constants, which overflows the stack as the chains above do; appends to a field, an element or a
+  map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
+  800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
+  once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
+  a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
+  (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
+- Programs that `vl check` never ends: a variable gets a function that captured a shared variable whose name in the walk
+  has the first one's name in it, so each round makes a longer name (`common_records.vl:commonName`), as
+  `handler = logged(handler)` does where `logged` has a shared variable of its own and a parameter with no written type;
+  some end with "the types do not settle". A limit on rounds or on the length of names refuses valid programs, since a
+  chain of 34 states makes a name in each round too.
 - `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
 
 ## What a JavaScript host sees
@@ -200,11 +247,11 @@ Measured on one machine, both cores in one unoptimized compiler (`scripts/perf/w
 | `vl build`, 343 lines (`games/roguelike`) | 96 ms | 90 ms |
 | `vl check`, `compiler/parser.vl` with its imports | 0.84 s | 1.11 s |
 | `vl build`, the same | 1.07 s | 1.34 s |
-| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.18) |
+| the 73 benchmarks built with `-O`, run | 1 | 0.98 (0.58 to 1.15) |
 | their modules | 320 KB | 305 KB |
 
-The slowest against today's are `strings/char-scan` (1.18), `arith/intdivmod` (1.16) and `recursion/fib` (1.12).
-`strings/keyword-match` allocates 3.9 times as often, `strings/slice-extract` far more often than today's few.
+The slowest against today's are `recursion/fib` (1.15) and `strings/char-scan` (1.12). Their code is today's but for the
+order of functions and of locals, which decides where the machine code lands and what it holds in registers.
 Holding both cores costs every command 12 ms (27 to 40 ms for one line), and makes the compiler 10.1 MB, not 8.1 MB.
 
 ## The build of the compiler
