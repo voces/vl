@@ -111,14 +111,21 @@ import {
   leftBy,
   lentIn,
   lentTo,
-  parameterOf,
-  parametersOf,
   signatureAt,
   throughAt,
   unboundIn,
   unbounded,
   writtenArgs,
 } from "./generics"
+import {
+  handElements,
+  noteBuilt,
+  noteCall,
+  noteLambdas,
+  noteMember,
+  parameterOf,
+  parametersOf,
+} from "./says"
 import { grantOf } from "./grants"
 import { givesAlone } from "./listed_bounds"
 import { grows } from "./growth"
@@ -238,6 +245,7 @@ import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
+  w.says.delete(factAt(w, node))
   const f = nodeAt(n.callFn)
   if f is Member { return methodOf(w, n, f.memObj, f.memProp, node, want) }
   if f is OptMember { return methodOf(w, n, f.omObj, f.omProp, node, want) }
@@ -455,16 +463,15 @@ function methodOf(
     if told != null { told.types[n.callFn] = held.ty }
     const by = throughAt(w, x.ty, name, parameterOf(w, of, x.ty), -1)
     const f = if by == null || funcAt(w.ts, held.ty) != null { null } else { functionOf(w, held.ty) }
-    if f != null {
-      return callTo(w, f, n, null, -1, node, inVariable(w, held), want, by)
-    }
-    return callValueOf(
+    const v = if f != null { callTo(w, f, n, null, -1, node, inVariable(w, held), want, by) } else { callValueOf(
       w,
       n,
       if by == null { held } else { atBound(w, held, by, node) },
       node,
       want,
-    )
+    ) }
+    noteMember(w, node, of, x.ty, name, true)
+    return v
   }
   const keeper = if own == null { sharedNamed(w, name) } else if own.ahead || own.func != null { null } else { own }
   const isOwn = keeper != null && holdsMethod(keeper)
@@ -473,7 +480,7 @@ function methodOf(
     return unbuilt(w, node, "a method that a bound asks for")
   }
   if lent.f != null {
-    return callTo(
+    const v = callTo(
       w,
       lent.f,
       n,
@@ -484,6 +491,8 @@ function methodOf(
       want,
       methodThrough(w, lent.f, x, name, of),
     )
+    noteMember(w, node, of, x.ty, name, false)
+    return v
   }
   if keeper != null && holdsMethod(keeper) {
     twinsMeet(w, x.ty, of)
@@ -525,6 +534,7 @@ function methodOf(
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
+      noteMember(w, node, of, x.ty, name, false)
       const told = heard(w)
       if told != null && own != null && inner != null && fit[0] === inner {
         told.means[n.callFn] = nameTokOf(own.node, own.name)
@@ -536,10 +546,17 @@ function methodOf(
     return if isBare(w, n, name, node) { method(w, x, name, n.callArgs, of, node) } else { noValue() }
   }
   if listNode(w, x.ty) != null && isListCall(name) {
-    return listCall(w, lookedAt(w, x, -1), name, n, node, want)
+    if n.callArgs.length > 0 { handElements(w, of, n.callArgs[0]) }
+    const v = listCall(w, lookedAt(w, x, -1), name, n, node, want)
+    if n.callArgs.length > 0 {
+      noteBuilt(w, node, of, name, n.callArgs[0])
+      w.handed.delete(n.callArgs[0])
+    }
+    return v
   }
   if listNode(w, x.ty) != null && isListMethod(name) {
     mayWrite(w, elementOf(w.ts, x.ty))
+    noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
   }
   if isKeyed(w, x.ty) {
@@ -550,6 +567,7 @@ function methodOf(
       if held < 0 || isSet(w, x.ty) { -1 } else { unionOf(w.ts, [held, NULL]) },
     )
     const at = if name == "get" || name == "has" { node } else { -1 }
+    noteBuilt(w, node, of, name, -1)
     return mapMethod(
       w,
       if at >= 0 || name == "keys" || name == "values" { lookedAt(w, x, at) } else { x },
@@ -937,6 +955,7 @@ function ran(
     vs[0] = first
     marks[0] = w.b.at.length
   }
+  noteLambdas(w, a, own, places, first, firstAt, node)
   for arg, i in own {
     const p = places[i]
     const to = s.params[p]
@@ -999,6 +1018,7 @@ function ran(
     ended.names = []
     return wholeText(w, vs[0], nodes[0])
   }
+  noteCall(w, a, nodes, vs, node)
   return run(
     w,
     a,
@@ -1476,7 +1496,7 @@ function run(
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
   const holes = if within == null { a.sig?.holes } else { null }
-  const parameters = if holes == null { [] } else { parametersOf(w, sig, holes, nodes, vs, node) }
+  const parameters = if holes == null { [] } else { parametersOf(w, a, holes, nodes, vs, node) }
   // The argument types that the call asked an instance with last, by the names that it has for their parts.
   let askedAs: i32[] = []
   // A type that the call gives has no name in the instance, which other calls share. Null where the types

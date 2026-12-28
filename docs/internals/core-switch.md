@@ -24,7 +24,6 @@ because the spec sides with the new core.
 | a literal in a call inside a call, or by its name | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `filled(2, HALF)` for a `const HALF = 0.5` |
 | one of several generic functions in a variable | `generics/type-parameter-slot-reached-*` |
 | two wrong answers | an instance's method looked up in the wrong module; a bound that isn't checked at an open type |
-| 10,000 links of `else if` or `match` overflow the stack | an error that says so is enough; 1,500 links work |
 | the random programs of the oracle that are refused | sort them as here; most say "not built yet" |
 | an empty list at a generic type's name: "expected nothing", or an internal error with a result | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` called in a function with an untyped parameter that gets `{ p: [], n: 1 }`, then a store in `p` |
 
@@ -207,9 +206,10 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 
 - `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
 - `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
-- Chains of 10,000 `else if`s or arms of a `match` overflow the stack (`deep_else_chain`, and 3 tests of
-  `tests/node`, marked by `newCoreLacks` in `tests/node/support/lsp.ts`). Chains of 1,500 links work, 500 for an
-  `if` that gives a value. Each link is a call inside the last one in `record.vl:holdNames`,
+- Chains of 10,000 `else if`s or arms of a `match` overflow V8's stack, so the editor and the playground refuse them
+  with an error that names the chain (`syntax.vl:longestChain`, `tests/node/deep_else_chain.ts`). Chains of 1,500 links
+  work there, 500 for an `if` that gives a value. The `vl` command takes 100,000, but not on its small stack
+  (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
 - The random programs of the oracle: 23 of 600 are refused, most as "not built yet".

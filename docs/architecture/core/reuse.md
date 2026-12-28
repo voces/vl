@@ -23,6 +23,7 @@ declaration and of the types that it reaches (`identity.vl`).
 | Question | Its answer |
 |---|---|
 | `name`, `public` | what a name of a module is: its kind, signature, defaults and constant value |
+| `below` | whether a module that the module rests on has a public name (`tops.vl:hasBelow`) |
 | `call` | what an instance gives. Where that is written, `name` has it already |
 | `guard` | what a test that calls a function says of an argument, with whether null passes the type it tests (`nulls.vl:guardOf`) |
 | `uses` | how an instance uses its parameters and which calls it hands them on to, asked for what is written in the call, and of each instance that this is handed on to |
