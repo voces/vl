@@ -67,8 +67,8 @@ that type and becomes what gave it.
 
 - An empty list that no use can fill once the new value around it is made again: that type names the
   open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
-- An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says where the open parts of a
-  type are.
+- An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says which open parts a type
+  has. Whether a type without their names has a part of no type yet is asked of its shape, see Gaps.
 - A new record, list or map in a result that is made at another type than its function is written with, where a call
   leaves a type parameter open and `generics.vl:writtenBound` gives the written type.
 
@@ -84,6 +84,9 @@ that type and becomes what gave it.
   leaves the type parameter open, such a result has the type that the body gives it and isn't checked against the
   written one, so another number or type in it passes: `mk().n / 2` is 0 for
   `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`.
+- Four places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
+  through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf` and `exprs.vl:severalOf` by
+  `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask `partsOf` before the names are taken off.
 - An open part beside a member of the same form takes nothing of that form: `(T | { a: i32 })[]` refuses `{ b: "x" }`.
 - A nominal type whose type parameter is only beside `null`, `type N<T> = new { v: T | null }`, is refused at `N<string>`
   where a call left `T` open.

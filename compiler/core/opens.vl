@@ -591,10 +591,10 @@ export function apartFrom(x: Opens, t: i32, key: string): i32 {
 }
 
 // `t` with open parts that belong to `h`, which outlives the walk that made them, each under the name it has there.
-// Every function that reads `h` may give them a type.
+// Every function that reads `h` may give them a type. A walk that may say nothing of `h` leaves no part there.
 export function keptBy(x: Opens, h: Instance, t: i32): i32 {
   const names = openIn(x, t)
-  if names.length == 0 { return t }
+  if names.length == 0 || x.i.near && !h.near { return t }
   const own: Opens = {
     ts: x.ts,
     i: h,
@@ -743,8 +743,11 @@ export function namedAs(
 export type Shows = { at: i32, ty: i32 }
 
 // What type `known` of a value of type `own` says of the open part `o` in it: the type of the list, map or set that `o`
-// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have.
-function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 { return saidIn(x, own, known, o, Set()) }
+// is a part of, -1 where it says nothing, or -2 where `o` is in no container that both have. A place that says a type
+// comes before the others.
+function saidOf(x: Opens, own: i32, known: i32, o: OpenType): i32 {
+  return saidIn(x, own, known, o, Set())
+}
 
 // The same past the pairs `seen`: two types that hold themselves come round to one.
 function saidIn(
@@ -757,6 +760,7 @@ function saidIn(
   const here = pairKey(own, known)
   if seen.has(here) || !isOpen(x, own) { return -2 }
   seen.add(here)
+  let best = -2
   for m in membersOf(x.ts, own) {
     const n = kindOf(x.ts, m)
     for k in membersOf(x.ts, known) {
@@ -765,13 +769,19 @@ function saidIn(
       for kid, i in n.kids {
         const at = if n.form == "record" { y.names.indexOf(n.names[i]) } else { i }
         if at < 0 || at >= y.kids.length { continue }
-        const part = x.all[kid]
-        const said = if part == null { saidIn(x, kid, y.kids[at], o, seen) } else if rootOf(x, part) !== o { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
-        if said != -2 { return said }
+        const said = if !x.all.has(kid) { saidIn(x, kid, y.kids[at], o, seen) } else if !isPartOf(x, kid, o) || isPartOf(x, y.kids[at], o) { -2 } else if NONE.includes(y.kids[at]) { -1 } else { k }
+        if said >= 0 { return said }
+        if said > best { best = said }
       }
     }
   }
-  return -2
+  return best
+}
+
+// Whether `t` is open part `o` itself.
+function isPartOf(x: Opens, t: i32, o: OpenType): boolean {
+  const part = x.all[t]
+  return part != null && rootOf(x, part) === o
 }
 
 // Whether a test shows of what type an open part of `t` is, which no use has made it yet.
@@ -1122,7 +1132,7 @@ function leftFor(x: Opens, t: i32, others: i32[]): i32 {
 const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 
 // Open part `name` holds a `t`. What gave it a type before decides whether `t` changes that (the table on
-// docs/architecture/core/containers.md). Two parts that meet are one from then on. A numeral in `t` is a
+// docs/architecture/core/empty-lists.md). Two parts that meet are one from then on. A numeral in `t` is a
 // number written out.
 export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const t = outliving(x, name, of)

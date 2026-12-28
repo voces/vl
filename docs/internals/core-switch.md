@@ -108,6 +108,9 @@ or a list, or a `let` that is read while it can only be null:
 - a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
 - a literal whose place is that of the result of a function it is passed on to, which gives it back:
   `function two(x): f64[] { return id(x) }` with `two([3])`, or that is passed on in a branch or in a new record (no case)
+- a new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
+  and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
+  `gb<T>(v: { p: T[], n: f32 })` (no case)
 - a new record of a parameter without a type, put in a list literal for one call and passed as it is to another, where its
   number takes another type there, with lists that start empty as with filled ones: `many([v])`, then `id(v)` for
   `function id<T>(v: { p: T[], n: f32 })`, with `{ p: [], n: 1 }` (no case)
