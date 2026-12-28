@@ -47,14 +47,19 @@ in commas is a label. As for the linter's questions about strings, the callers t
 since a module's record rests on its whole text.
 
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
-none, or in a `return` of a call that gives none.
+none, or in a `return` of a call that gives none. The first offers a `return`, and `--fix` writes it where the file has
+an error. It is only told (`Told.told`) where a `return` of a value would be refused: in a function whose result is
+written (`ends.vl:findsTail`), and in a lambda at a place whose function type gives nothing. The check that refuses
+the `return` there (`stands.vl:stood`) notes the lambda, and `findings.vl:agreed` reads that. A function that is only
+named at such a place may give a value.
 
 The same walk notes on its instance what those ends would give with a `return` before each (`Instance.owes`, from
 `ends.vl:owedBy`): whether one is a value, and the calls among them that give none. `lost.vl:lostAt` follows the calls
 from the place that wants a value, and answers the functions without their `return` only where all ends would then give
 one. A call through a function type gives what the type says, so the walk marks it where that is nothing
-(`Instance.typed`), and `lostAt` stops there. A function that is handed on where its result doesn't fit counts as a call
-at the type that the place asks for (`stands.vl:lackedAt`, `list_calls.vl:ranAt`), so what is wrong in the function at
+(`Instance.typed`), and `lostAt` stops there. So does it at a call of a variable that also gets such a function, before
+or after (`Walk.mute`, `stands.vl:typedIn`). A function that is handed on where its result doesn't fit counts as a call
+at the type that the place asks for (`stands.vl:noteRefused`, `list_calls.vl:ranAt`), so what is wrong in the function at
 that type is told there too. An error about a value that is `void` ends in a note that names the first of them
 (`advice.vl:noReturnNote`, added by `place_words.vl:wordsAt`), and `--fix` puts a `return` in each.
 
@@ -130,8 +135,9 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   `xs[0] += f(1)`, for an operator that a function declares, where an end lies in a `match` arm that never runs, or
   for a call of a variable that is one of two functions, or that has a written type at another caller of the function.
   Nor is it given for the default of a parameter, and for a function that is handed on out of a field, an `if`,
-  parentheses or a call, or by a parameter that two functions reach.
-  It is wrong for a `let` that holds a function and, before or after, one of a written `=> void` type.
+  parentheses or a call, or by a parameter that two functions without their `return` reach.
+  It is wrong where a function calls a `let` from outside it, or a `const` was given what the `let` held, and the `let`
+  also gets a function of a written `=> void` type.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
 - A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.

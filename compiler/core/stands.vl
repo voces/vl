@@ -8,6 +8,7 @@ import { madeOf } from "./common_records"
 import { bumpThrough } from "./nulls"
 import { step } from "./unions"
 import { aloneType } from "./consts"
+import { plainly } from "./costs"
 import { deliver } from "./deliver"
 import { every, findIndex, mapIndexed, some } from "std:array"
 import { FuncDecl } from "../ast"
@@ -85,6 +86,7 @@ import {
   deliverTo,
   event,
   fault,
+  finds,
   hidesGiven,
   inVariable,
   isGone,
@@ -258,23 +260,15 @@ function partsOf(w: Walk, t: i32): i32[] {
 }
 
 // What of a function of type `from` can't be built yet as one of written type `func`, or "" where that is not
-// what refuses it. Notes at `node`, where it is handed on, what it would run there (`lost.vl`).
-export function lackedAt(w: Walk, from: i32, func: i32, node: i32): string {
+// what refuses it.
+export function lackedAt(w: Walk, from: i32, func: i32): string {
   const f = funcAt(w.ts, func)
-  const via = funcAt(w.ts, from)
-  if node >= 0 && via != null && via.kids[via.kids.length - 1] == VOID {
-    w.typed.push(bare(node))
-  }
   for m in if f == null { [] } else { functionsIn(w.ts, from) } {
     const i = at(w, m, func)
     if i == null { continue }
     for x in i.faults {
       const q = x.asked
       if q.q == "unbuilt" { return q.name }
-    }
-    if node < 0 { continue }
-    for c in i.calls {
-      w.calls.push({ node: bare(node), key: c.key, args: [] })
     }
   }
   const known = knownAs(w.ts, from)
@@ -284,6 +278,44 @@ export function lackedAt(w: Walk, from: i32, func: i32, node: i32): string {
   // A place that knows the functions in it by name takes one of the written type more, from the next round on.
   setsTake(w, func, known)
   return BY_NAME
+}
+
+// Notes at `node`, where function `v` of type `from` is refused as one of type `func`, what it would run there
+// (`lost.vl`).
+export function noteRefused(
+  w: Walk,
+  v: Value,
+  from: i32,
+  func: i32,
+  node: i32,
+) {
+  if funcAt(w.ts, func) == null { return }
+  if saysNothing(w.ts, from) { w.typed.push(bare(node)) }
+  runsHeld(w, v, bare(node))
+  for m in functionsIn(w.ts, from) {
+    const i = at(w, m, func)
+    for c in i?.calls ?? [] {
+      w.calls.push({ node: bare(node), key: c.key, args: [] })
+    }
+  }
+}
+
+// Whether `t` is called through a function type that gives nothing.
+export function saysNothing(ts: Types, t: i32): boolean {
+  const n = funcAt(ts, t)
+  return n != null && n.kids[n.kids.length - 1] == VOID
+}
+
+// Notes that `node` calls or hands on function `f`, for `typedIn` where a variable holds it.
+export function runsHeld(w: Walk, f: Value, node: i32) {
+  if f.read != null { w.held.push({ node, of: f.read.node }) }
+}
+
+// `Instance.typed` of the walk, once it is over: a variable may get a function typed to give nothing behind a call of it.
+export function typedIn(w: Walk): i32[] {
+  return w.typed.concat(
+    w.held.filter((h) => w.mute.has(h.of)).map((h) => h.node),
+  )
 }
 
 // What function value `f` gives when it is called as one of type `func`, or null where it can't be, or where
@@ -375,7 +407,11 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   }
   const lambda = lambdaAt(node)
   // A lambda written where nothing is wanted back says otherwise with a `return` of a value (E13.1).
-  const back = if lambda < 0 || f.kids[f.kids.length - 1] != VOID { -1 } else { givenBack(bodyOf(lambda)) }
+  const isMute = lambda >= 0 && f.kids[f.kids.length - 1] == VOID
+  const back = if isMute { givenBack(bodyOf(lambda)) } else { -1 }
+  if isMute {
+    finds(w, lambda, true, plainly("wants nothing", VOID, lambda, ""))
+  }
   const gives = ownResult(w, i) ?? NEVER
   if back >= 0 && gives != VOID {
     fault(w, back, { q: "expected", to: VOID, from: gives, name: "return" })
