@@ -309,3 +309,4 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is
   refused.
+- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() => n, () => n + 1]`.

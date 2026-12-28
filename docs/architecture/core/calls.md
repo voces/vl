@@ -92,6 +92,8 @@ A fact names its variable by the place in `Answer.around` (`Shown.place`): two v
   (`turned`).
 - Says what a call writes: `Instance.ends`, made by `endsOf` at the end of a walk and read by
   `calls.vl:run`, `solve.vl:rounds` and `reuse.vl:resultText`.
+- Says what a function inside another is handed of what stands around it: `handed_facts.vl:handedFacts`, read by `calls.vl:run`,
+  `closures.vl:newFunction` and `uncalled.vl:walkAlone`.
 
 ## Prevents by construction
 
@@ -124,4 +126,5 @@ between a test and a read.
 - A mistake in a function inside another that nothing calls is not reported.
 - A function inside another that reads a variable outside which is assigned before the test only, or whose name another variable
   that is assigned has, does not know what the test showed. Neither does one whose name is read as a value above its declaration.
-- A function that reads as a value, twice, a function beside it that uses a tested constant of the module stops the compiler.
+- A function inside another that calls or reads a function beside it stops the compiler, where that one uses a constant of
+  the module that a test around both looked at.
