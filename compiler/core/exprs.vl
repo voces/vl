@@ -307,10 +307,15 @@ import {
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
-import { SIDES, TRACKED, bothAre, bothEmpty } from "./equals"
-import { Overlap, clash, overlap } from "./overlaps"
+import { bothAre, sidesOf, valuesOf } from "./equals"
+import {
+  Overlap,
+  clash,
+  haveOtherNames,
+  haveOtherNumbers,
+  overlap,
+} from "./overlaps"
 import { Beside, besideAsIs, besideMade, isWrong } from "./beside"
-import { Mode } from "./glance"
 import { getterOf } from "./overloads"
 import { readGetter } from "./getters"
 import { tested } from "./nonempty"
@@ -1960,6 +1965,8 @@ function equalNow(
   n: BinExpr,
   byValue: boolean,
 ): Value {
+  // Two values of one type are compared by what they hold, whichever members they are.
+  let isPlaced: boolean | null = null
   const e = equalSeveral(
     w,
     l,
@@ -1974,10 +1981,19 @@ function equalNow(
       const b = asOne(w, r_)
       const a = asOne(w, l_)
       const o = overlap(w.ts, a.ty, b.ty, byValue)
+      if haveOtherNames(w.ts, a.ty, b.ty) {
+        const placed = isPlaced ?? haveOtherNames(w.ts, l.ty, r.ty)
+        isPlaced = placed
+        if !placed {
+          const how = valuesOf(n.binTpl == TRACKS)
+          how.strict = haveOtherNumbers(w.ts, a.ty, b.ty)
+          return plain(BOOL, bothAre(w, a, b, how))
+        }
+      }
       if o.how == "apart" { return plain(BOOL, imm(BOOL, 0)) }
       const typed = a.tree == null && b.tree == null
       if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
-      return if o.how == "numbers" && typed { unlike(w, a, b, node, sidesOf(n)) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
+      return if o.how == "numbers" && typed { unlike(w, a, b, node, n.binTpl == TRACKS) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
     },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n, byValue) }
@@ -2011,14 +2027,16 @@ function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
   return if areTold { null } else { [x, y] }
 }
 
-// How the sides of `n` are compared.
-function sidesOf(n: BinExpr): Mode {
-  return if n.binTpl == TRACKS { TRACKED } else { SIDES }
-}
-
 // `a == b`, two members of unions that hold numbers of two types in the same part: they are equal where that part is null
 // or empty in both.
-function unlike(w: Walk, a: Value, b: Value, node: i32, how: Mode): Value {
+function unlike(
+  w: Walk,
+  a: Value,
+  b: Value,
+  node: i32,
+  tracks: boolean,
+): Value {
+  const how = sidesOf(w.ts, a.ty, b.ty, tracks)
   if overlap(w.ts, a.ty, b.ty, true).how == "some" {
     return plain(BOOL, bothAre(w, a, b, how))
   }
@@ -2032,21 +2050,15 @@ function unlike(w: Walk, a: Value, b: Value, node: i32, how: Mode): Value {
   }
   const c = clash(w.ts, a.ty, b.ty, [])
   const areBoth = (f: (t: i32) => boolean) => f(a.ty) && f(b.ty)
+  if c == "never" { return plain(BOOL, imm(BOOL, 0)) }
   if c == "unbuilt"
-    && (areBoth((t) => listNode(w, t) != null)
-      || areBoth((t) => recordNode(w, t) != null)) {
-    // Parts may be empty or null on both sides, and no two numbers of theirs are equal.
-    return plain(
-      BOOL,
-      bothAre(
-        w,
-        a,
-        b,
-        { keys: false, strict: true, whole: false, tracks: how.tracks },
-      ),
-    )
+    && !areBoth((t) => listNode(w, t) != null)
+    && !areBoth((t) => recordNode(w, t) != null) {
+    return unbuilt(w, node, "an equality of these types")
   }
-  return if c == "unbuilt" { unbuilt(w, node, "an equality of these types") } else { plain(BOOL, if c == "empty" { bothEmpty(w, a, b) } else { imm(BOOL, 0) }) }
+  // Parts may be empty or null on both sides, and no two numbers of theirs are equal.
+  how.strict = true
+  return plain(BOOL, bothAre(w, a, b, how))
 }
 
 function isValueless(o: Overlap): boolean {
@@ -2252,7 +2264,7 @@ function partsEqual(
   r: Value,
   node: i32,
   byValue: boolean,
-  how: Mode,
+  tracks: boolean,
 ): Value {
   meets(w, l.ty, r.ty, "place", node)
   const o = overlap(w.ts, l.ty, r.ty, byValue)
@@ -2269,7 +2281,7 @@ function partsEqual(
     return noValue()
   }
   findsDeep(w, l.ty, r.ty, node)
-  const same = bothAre(w, l, r, how)
+  const same = bothAre(w, l, r, sidesOf(w.ts, l.ty, r.ty, tracks))
   return plain(
     BOOL,
     if op == "==" { same } else { let_(w.b, BOOL, { poOp: "not", poArgs: [same] }) },
@@ -2341,7 +2353,7 @@ function equality(
   const b = shapeOf(w.ts, r.ty)
   findsNullBeside(w, op, l, r, node, n)
   if !isNum(a) || !isNum(b) {
-    return partsEqual(w, op, l, r, node, byValue, sidesOf(n))
+    return partsEqual(w, op, l, r, node, byValue, n.binTpl == TRACKS)
   }
   const t = meeting(w, l, r)
   if t == NEVER || l.tree == null && r.tree == null && a != b {
