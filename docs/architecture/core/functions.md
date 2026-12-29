@@ -7,8 +7,7 @@ types are built. A variable, a list, a map or a field holds known functions, or 
 
 **Invariant.** A function has one storage whatever its type says, so a function type changes no layout, and a call never asks
 how the function that it runs is stored. A lambda in an argument is one function in every round: its place, noted once per
-walk of the call, gives its types. A function written into a list, map or record is known to every name that calls out of it,
-or the program is refused.
+walk of the call, gives its types.
 
 ## Interface
 
@@ -29,32 +28,31 @@ A function value is an object that holds the function's number and, after that, 
 (`closures.vl`). A function that captures none is one object, made once, so `===` ([T8.4](../../spec/functions.md#t8-4))
 compares references.
 
-A function declared inside another that uses what is around it is one object per run of its block. Where the function
-around it says its name as a value more than once, in a loop, or in a function inside (`functions.vl:isSaidOften`), the
-name has a variable of its own for the object (`Local.object`). The first read makes the object and the others
-take it (`closures.vl:functionValue`), and a function that says the name captures the variable. The object holds each
-variable at one type, so a function that says the name gets what the object captures at the variable's own type, with what
-a test showed of it beside (`functions.vl:keepsWhole`). The type of the object is known where a function that says the name
-is made (`closures.vl:formObjects`), since a module above may be the first to call that one. A variable that functions
-share is a record known by its name or by its fields alone, and the object keeps the name where a read
-gives it (`closures.vl:asKept`). A lambda makes a new object at each evaluation.
+A function declared inside another that uses what is around it is one object per run of its block. Where the function around
+it says its name as a value more than once, in a loop, or in a function inside (`functions.vl:isSaidOften`), the name has a
+variable of its own for the object (`Local.object`). The first read makes the object and the others take it
+(`closures.vl:functionValue`), and a function that says the name captures the variable. The object holds each variable at one
+type, so a function that says the name gets what the object captures at the variable's own type, with what a test showed of
+it beside (`functions.vl:keepsWhole`). The type of the object is known where a function that says the name is made
+(`closures.vl:formObjects`), since a module above may be the first to call that one. A variable that functions share is a
+record known by its name or by its fields alone, and the object keeps the name where a read gives it (`closures.vl:asKept`).
+A lambda makes a new object at each evaluation.
 
 **A known function.** The type of a function value names the declaration (`known`), so a call of it is a call by name:
 `dispatch.vl` and the number take no part. The function is walked at the types of that call, as a call of a declared function
 is. That is how `map` and `filter` (`list_calls.vl`) and an un-annotated parameter call what they are given.
 
-**A generic function at written type arguments** (`id<i32>`, [T9.1](../../spec/functions.md#t9-1)) is a known function
-whose type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the
-instances that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later
-build knows it only where a module makes it.
+**A generic function at written type arguments** (`id<i32>`, [T9.1](../../spec/functions.md#t9-1)) is a known function whose
+type parameters are bound as those of a function around it are (`generics.vl:atWritten`), so its calls ask for the instances
+that calls with these arguments ask for. Its name ends in the arguments and counts as an inner one: a later build knows it
+only where a module makes it.
 
-**One of several functions.** A place with no type written has the set of functions that it may hold for its type, a
-union of known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set (`exprs.vl:store`), and the
-next round walks each call at the whole set, so a call counts the writes after it. The call (`sets.vl:callOneOf`)
-branches on the number and runs each function at the types of its own arguments, and gives each result at its own type
-(`exprs.vl:choose`). A set at a written type stands there function by function. A `let` that begins with a generic
-function which the program names there takes only generic ones (`Binding.generic`,
-[T9.3](../../spec/functions.md#t9-3)).
+**One of several functions.** A place with no type written has the set of functions that it may hold for its type, a union of
+known functions ([T9.14](../../spec/functions.md#t9-14)). A write adds to the set (`exprs.vl:store`), and the next round
+walks each call at the whole set, so a call counts the writes after it. The call (`sets.vl:callOneOf`) branches on the number
+and runs each function at the types of its own arguments, and gives each result at its own type (`exprs.vl:choose`). A set at
+a written type stands there function by function. A `let` that begins with a generic function which the program names there
+takes only generic ones (`Binding.generic`, [T9.3](../../spec/functions.md#t9-3)).
 
 **A variable whose type is a type parameter** that stands for a generic function ([T9.10](../../spec/functions.md#t9-10))
 holds what is written to it as that function (`closed_params.vl:holdsOther`). Another generic function has to have the same
@@ -203,11 +201,12 @@ for the type that function is written with. Where the two types say that no func
 is, the test is refused. A read of such a field out of one of several records that are stored alike tests the record first
 (`records.vl:storedApart`), since the field doesn't say which arm it goes to.
 
-**Known functions beside a written type.** A variable or list that takes functions of the module and a value of type `F`
-holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to a place of type `F[]`
-as it is, and the place keeps both types. A place whose type is a written function container claims it as the value's own
-only if the value's type names no function (`values.vl:isAt`). Any other value is held there, also where a variable or a new
-list meets one of type `F[]` (`values.vl:heldWithWritten`), so each write through the place is asked of the whole program
+**Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
+out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the
+set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to a place of type `F[]` as it is,
+and the place keeps both types. A place whose type is a written function container claims it as the value's own only if the
+value's type names no function (`values.vl:isAt`). Any other value is held there, also where a variable or a new list meets
+one of type `F[]` (`values.vl:heldWithWritten`), so each write through the place is asked of the whole program
 ([containers](containers.md)). What such a write reaches takes `F` beside its own functions in the next round
 (`export_slots.vl:takeWritten`), whichever module's function writes, or the program is refused. Each of its functions then
 stands at `F` (`values.vl:functionsInside`), and a call compares the number in the object with theirs before it goes to `F`'s
@@ -295,7 +294,8 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which another list, map or record knows by its own functions, or
   that belongs to another module. This is asked by type, so two such lists that never meet count as one.
-- A write through a list out of a field beside one of a written type, `let l = if c { s } else { o.l }`: "no method `.push`".
+- A `.push` through a choice of a written list and one out of a field or a map, `let l = if c { s } else { o.l }`: "no method".
+  Write the variable's type, `const l: F[] = m.get("a") ?? s`.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
