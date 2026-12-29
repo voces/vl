@@ -52,7 +52,8 @@ text says them (`opens.vl:partsOf`). `B` with other arguments in their place is 
 A result written with a type parameter that a call leaves open is of the written type, where that says enough, at the
 names that the walk of the function has for its type parameters (`generics.vl:writtenBound`), also inside a function
 type. A union keeps an open member by its name beside the others (`shapes.vl:unionFresh`, `untyped`): `T | null` has the
-shape of a null until a use says `T`, and is `string | null` after `"a"`. `shapes.vl:allMembers` gives those members
+shape of a null until a use says `T`, and is `string | null` after `"a"`. Compared before that, it is a null
+(`exprs.vl:equal`). `shapes.vl:allMembers` gives those members
 too, and what asks for a value's representation asks its shape. A lambda there takes the type parameter as if it were
 written `(x: T)` (`functions.vl:isOfParameters`). A call through the function type tells it as a value put in a list
 does, by the table above, so `f(1)` and then `f(2.5)` give an `f64`, and `f([])` says that it is a list
@@ -68,19 +69,22 @@ for its result again names only one of the two (`opens.vl:anyResult`), since the
 the caller's uses say what its open type parameter is: neither the body of the function that has the parameter nor the
 walk of a function at the type of a place gives it one where a value goes to a wider place, such as the `T | null` that
 `(x) => x` returns at (`opens.vl:isAround`). A value's `T | null` hears nothing of `T` from a value beside it, such as
-another `return`, nor from a place that a parameter goes to (`Opens.isChoice`, `opens.vl:isOfArgument`). Where only a null came in, a test for null leaves
-no value of `T` (`opens.vl:hasNoValue`), so the code behind it is not reached, as for a `never`. An empty list that
+another `return`, nor from a place that a parameter goes to (`Opens.isChoice`, `opens.vl:isOfArgument`). Where nothing says the `T` of a `T | null` or a
+`T | string`, a test for the rest, `is`, a `match` arm or `!= null`, leaves no value of `T` (`opens.vl:hasNoValue`), so the
+code behind it is not reached, as for a `never`. An empty list that
 goes to a `(T | null)[]` is of that type, since the elements of a list have the type of its place. Where no use says it,
 no value has the type of such a parameter `x`. Nothing calls that function, so it is checked and has no code
 (`values.vl:isUncallable`). Where the result alone names a type parameter, no use can say it and a number type is
-written beside it, as in `{ v: T | null, n: f64 }`, the call is refused unless its place has a type that is known in
+written beside it, as in `{ a: T, n: f64 }[] | { a: string }[]`, the call is refused unless its place has a type that is known in
 full, which compares the numbers (`generics.vl:numbersLeft`). Of what a use gives an open part beside other members of a
 union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
 (`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
-the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What
+the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What a call gives is without it where it
+is a member of a union: `id(null)` for `id<T>(x: T | null): T | null` is a null (`opens.vl:withoutLeft`), and
+one in a field, a list or a function of the result stays open. What
 puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
 first value that would go in such a part and what the place takes without it (`Put.to`), and `stmts.vl:refusePuts` refuses it at the end of the walk.
 So does a call of a function that puts its `x: T` there: `b.add("a")`, where `b` is `box(null)` and `add` pushes into a
@@ -107,16 +111,13 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- `generics.vl:writtenBound` gives no written type for a result with a type parameter only where no use tells it
-  (`opens.vl:toldMembers`: beside other members of a union, `{ some: T | null }` and `{ v: T | f64 }`, or in one of two
-  members of one form, `{ v: T } | { e: E }`), also inside a function type, `(x: T | null) => f64`. Where a call leaves the
-  type parameter open, such a result has the type that the body gives it. Where only the result names the type parameter,
-  the call is refused if a number type is written there, also where the numbers are of it already: `mk()()` for
-  `function mk<T>(): () => { v: T | null, n: f64 }`. Where a parameter names it too, nothing checks the numbers: with
-  `function first<T>(l: T[]): { v: T | null, n: f64 } { return { v: null, n: 1 } }`, `first([]).n / 2` is 0, where today's
-  core gives 0.5, and so is `mk([])(null) / 2` for `mk<T>(l: T[]): (x: T | null) => f64`. The step that removes the check
-  and both gaps: `writtenBound` always gives the written type, since a union keeps its open member
-  (`shapes.vl:unionFresh`).
+- `generics.vl:writtenBound` gives no written type for a result with a type parameter only where no use tells it: in one of
+  two records, lists, maps or functions beside each other, `{ v: T, n: f64 } | { e: E, n: f64 }` (`opens.vl:toldMembers`).
+  Where a call leaves the type parameter open, such a result has the type that the body gives it. Where only the result
+  names the type parameter, the call is refused if a number type is written there; where a parameter names it too, nothing
+  checks the numbers: `ok(1, []).n / 2` is 0 for `ok<T, E>(v: T, e: E[])` and `n: 1` in the body. The step that removes the
+  check and the gap: a place's members are paired with those of the union as `deliver.vl:land` pairs them, also where the
+  place names fewer fields or has two records with the same fields, and `writtenBound` always gives the written type.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.
