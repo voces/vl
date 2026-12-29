@@ -6,6 +6,7 @@
 
 **Invariant.** A place whose functions are made from all that it had, three times one after the other, has from there on the
 one type of its functions, written or else that of their calls, or is refused by name after six.
+What a function of a maker gives one of its callers never has the type of what another caller put in its lists: such a call is refused.
 
 ## Interface
 
@@ -101,6 +102,10 @@ A function that captured a list, map or record goes when a use has given that it
 and the walk that finds the new function in the place runs nothing that gives the type again. So rounds go on until one ends with
 what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`values.vl:noteRises`).
 
+**What one caller's lists hold never reaches another caller as a value.** `takeIn` notes functions of one declaration that captured
+lists of different types and meet in a place (`Run.mixed`, `known_funcs.vl:areApart`). A call there (`sets.vl:isOthers`) is refused
+where two of them give different types, or where it hands over a function, which would be called at both.
+
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
 no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is
 refused after six.
@@ -116,6 +121,7 @@ part a type that leads back to the part itself.
 
 - A walk that goes on because a place's functions are made from its own.
 - An open part whose type holds itself.
+- A result that has the type of what another caller of the maker put in its list.
 
 ## How it is checked
 
@@ -130,12 +136,17 @@ part a type that leads back to the part itself.
 - Refused as types that don't settle, or by name: a function that captured a list, map or record with no written type, where a
   function inside the one that declares both puts it in a variable (`set = () => { f = () => xs.length }`), or where a function
   around the maker has the list and puts something in only through that function.
+- Refused by name: calls of such functions of a maker (`{ xs, first: () => xs[0] }`) whose callers put different types in the list,
+  where the calls give several types or take a function. A place has the functions of all callers, since `takeIn` finds it by the
+  functions that it holds. One takes those of 17 callers at most, and the checking time grows with the cube of their number: 2.5 s
+  for 16 callers that each put another type in.
 - Refused by name, or with "expected nothing", which is not true: such a function that takes the place of another in a field, list
-  or map of its maker (`o.f = () => xs.length`), where callers of the maker give the list several types or one gives it none. Refused as
-  types that don't settle: a function that puts one list in a variable in place of another (`set: () => { m = xs }`), where a
-  caller puts nothing in either.
-- Wrong numbers: `{ xs, add: (v) => { xs.push(v) } }` that one caller uses with fractions and another with whole numbers. `add` has
-  one type, so both lists are `f64[]`.
+  or map of its maker (`o.f = () => xs.length`), or a maker inside another, where callers give the list several types or one gives it
+  none. Refused as types that don't settle: a function that puts one list in a variable in place of another (`set: () => { m = xs }`),
+  where a caller puts nothing in either, and a variable that begins with null and gets an element.
+- Fractions for whole numbers: `{ xs, add: (v) => { xs.push(v) } }` that one caller uses with fractions and another with whole
+  numbers. `add` has one type, so both lists are `f64[]`. A function that is handed over and called for an element
+  (`on: (f) => { ys.push(f()) }`) does the same.
 - A call that a literal is tried at counts as one of the calls, also where the literal is built at another type then. The
   place is refused for calls at two types.
 - A literal is not built at the type of a place that it reaches only through a place whose functions have the type of their
