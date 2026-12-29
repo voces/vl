@@ -24,7 +24,7 @@ in the issue "Integrator log".
 | What | Example |
 |---|---|
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
-| a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, beside a number type, or only where no place tells it (`generics.vl:writtenBound`) | `function mapper<T>(): (x: T) => f64 { return (x) => 1 }`: `mapper()("a") / 2` is 0, not 0.5; and `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5 |
+| a result isn't checked against its written type where a call leaves open a type parameter that a parameter of the function names too, and that the result has only where no use tells it (`generics.vl:writtenBound`) | `function first<T>(l: T[]): { v: T \| null, n: f64 } { return { v: null, n: 1 } }`: `first([]).n / 2` is 0, and 0.5 on today's core |
 
 **For after the change.** All are rare. The two with a `u8[]` need one rule for lists of small integers beside lists that
 began empty.
@@ -101,6 +101,29 @@ differently, a `typeof` of itself or a test between types of functions:
   `m.get(k) ?? []` (no case)
 - a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
   type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
+- a call that leaves open a type parameter which only the result names, beside a number type in one union, or where no
+  use says it: `mk()("a")` for `function mk<T>(): (x: T | f64) => f64`,
+  `mk().n` for `function mk<T>(): { v: T | null, n: f64 }`, and a function with a `T | null` that `mk` gives,
+  `(x: T | null, y: f64) => f64`, which today's core refuses too; `() => { v: T | null, n: f64 }`, which today's core runs
+  (no case). Write `mk<string>()`, or a type at the place
+- numbers of two types through a function without types and a function in a record: `use(r, 1)`, then `use(r, 2.5)`, for
+  `function use(r, x) { return r.f(x) }` and `r = { f: id() }`; `e(1)`, then `e(2.5)`, where `T` is only told through a
+  `T | null` that the function keeps; lists of two number types through one open function,
+  `f([1])`, then `f([2.5])`, as for `l.push([1])`, then `l.push([2.5])`; today's core runs only the second (no case). Write
+  `id<f64>()`
+- a `const` of the module that holds a function which captured one with an open type parameter, called in another function:
+  `const w = wrap(id())` for `function wrap(f) { return (x) => f(x) }`, and `function use() { return w(2) }`, which
+  today's core runs (no case). Write `wrap(id<i32>())`
+- a `const` of the module that holds what a maker gives where nothing ever says the type parameter:
+  `const c = cell(null)` and then only `c.get()`, for `cell<T>(v: T | null)` with a getter and a setter of one variable,
+  which today's core runs (no case). A `c.set("a")` anywhere says it. Write `cell<string>(null)`
+- a function that calls itself with a function wrapped once more, `nest(wrap(f), n - 1)`, which today's core runs (T9.8 in
+  known.txt)
+- a generic function that calls itself with a new record of two functions that both use the record it took,
+  `lift(n - 1, { f: (x) => c.f(x), g: (x) => c.g(x) })`: the check never ends, and today's core runs it (no case). Write
+  `const { f, g } = c`, and then the new record of `f` and `g` with its type
+- two functions for one type parameter, one after the other through a function that gives a function: `mk()(() => 4)(() => 5)`
+  for `function mk<T>(): (x: T) => (y: T) => f64`, which today's core runs (no case)
 - one part of a new result, `mk().r` for `function mk<T>(): { r: T[] | i32[], l: T[] }`, at a `string[] | i32[]`: nothing
   says `T` (no case)
 - a second function put in a list of a record that a function made, after a call that gives one of two such records:

@@ -428,6 +428,8 @@ export type Held = { node: i32, of: i32 }
 // The walk of one function's body, or of a module's top level. `again` says that
 // what the instance keeps between rounds changed on this one.
 export type Walk = {
+  // Whether a function that stands at a place is being called at the types that the place has.
+  placed: boolean,
   // Its number among the walks of the run.
   turn: i32,
   ts: Types,
@@ -642,6 +644,15 @@ export type Plain = {
 
 export type Reached = { first: string, more: Map<string, boolean> | null }
 
+// What one call asked for as its result: the types, the functions that these name, their declarations, and how often a type
+// brought another function of these.
+export type Asks = {
+  types: Set<string>,
+  functions: Set<string>,
+  decls: Set<string>,
+  anew: i32,
+}
+
 export type Run = {
   // Whether a file is asked for. A check walks no function a second time only for how the host has its values.
   emit: boolean,
@@ -770,8 +781,8 @@ export type Run = {
   // The function types that places settled on by what their functions give, each with the declaration of one that captured
   // more than functions (`self_made.vl:noteEnd`).
   ends: Map<string, i32[]>,
-  // By call in the instance that makes it: the instances that it asked for with a type for their result (`calls.vl:asksAt`).
-  asks: Map<string, Set<string>>,
+  // By call in the instance that makes it (`calls.vl:asksOn`).
+  asks: Map<string, Asks>,
   // The types that the function around is asked at, by the name of what it makes (self_made.vl).
   madeFrom: Map<string, i32[]>,
   // The type of each shared record that the last walk to declare its variable made, by its name, and of a type the shared
@@ -853,6 +864,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     ts: run.ts,
     run,
     m: i.home,
+    placed: false,
     b: newBuilder(i.result),
     head: null,
     names: [],
@@ -961,6 +973,9 @@ export function newWalk(run: Run, i: Instance): Walk {
       keeps: false,
       pending: [],
       putsAt: -1,
+      goes: false,
+      isValue: false,
+      isChoice: false,
     },
   }
 }
@@ -1091,10 +1106,18 @@ export function ownType(tree: Tree | null, ty: i32): i32 {
 
 const NO_OPERAND: Opnd = ovOf(-1)
 
+// Whether nothing can call `i`, as a parameter's type is one that no value has. It is checked, and has no code.
+export function isUncallable(ts: Types, i: Instance): boolean {
+  return i.params.some((p) => shapeOf(ts, p) == NOTHING)
+}
+
 // Says that a value can't go to a place that names fewer fields, `types` being those of the two. A function that
 // nothing calls has no code, so a part of an open type there can be anything.
 function moreFields(w: Walk, types: i32[], node: i32) {
-  if types.some((t) => holdsAny(w.ts, t, [UNKNOWN])) { return }
+  if isUncallable(w.ts, w.i)
+    || types.some((t) => holdsAny(w.ts, t, [UNKNOWN])) {
+    return
+  }
   fault(
     w,
     node,
@@ -1825,6 +1848,8 @@ export function factIn(w: Walk, h: Instance, node: i32): i32 {
 
 export const SELF_MADE = "a place that gets functions made from its own again and again, where no one function type fits them all: write its type"
 
+export const ASKS_ON = "a call whose result gets another type each time that its uses are read: write the types of the lists and maps in the function that it calls"
+
 export const CALLED_ELSE = "a call with another type of argument than the other calls, of a function out of a place that gets functions made from its own: write the type of the place"
 
 // What is said of a variable around a function that is given a value of any type: another call may give another type.
@@ -2233,11 +2258,15 @@ function deliveredNow(
   }
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
+    if !slot { meets(w, v.ty, seen.kids[1], "place", node) }
     if !same(w.ts, ownOf(w.ts, v.ty), seen.kids[0]) {
       unbuilt(w, node, ONE_OF)
       return v.op
     }
-    w.run.stood(w, v.ty, seen.kids[1], node, true)
+    // Nothing calls it there while its type is open.
+    if !isOpen(w.opens, seen.kids[1]) {
+      w.run.stood(w, v.ty, seen.kids[1], node, true)
+    }
     return operand(w, v, node)
   }
   if !slot { meets(w, v.ty, to, "place", node) }
@@ -2422,7 +2451,7 @@ function deliveredNow(
     return o
   }
   if nullable
-    && v.ty != NULL
+    && shapeOf(w.ts, v.ty) != NULL
     && !mayBeNull(w.ts, v.ty)
     && !same(w.ts, v.ty, inner) {
     // Two steps, since each changes how it is stored.
