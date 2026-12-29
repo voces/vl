@@ -29,10 +29,12 @@ import {
   Tree,
   castFrom,
   constAt,
+  hasLowWay,
   isLongChoice,
   isPastF32,
   isRun,
   literalTree,
+  lowReading,
   lowType,
   radixAt,
   spelled,
@@ -85,9 +87,11 @@ import {
   mayBeNull,
   noValue,
   numberAt,
+  pickOperand,
   plain,
   puts,
   raisedTo,
+  readOperand,
   unbuilt,
 } from "./values"
 
@@ -315,6 +319,11 @@ function numberCast(
       return if n.asMode == "null" && ways.includes("no") { orNull(w, heldIn(w, all, to), () => give(onlyHeld(all, to)), node) } else { give(all) }
     }
     from = castFrom(all, to.ty)
+    // Each way of a choice is cast by itself, and the program has one type for them all.
+    if all.op == "pick" && from == I64 && to.ty != I64 && hasLowWay(all) {
+      fault(w, node, { q: "two widths" })
+      return noValue()
+    }
     v = plain(from, numberAt(w, v, from, n.asObj))
   }
   if n.asMode == "trap" && (from == F32 || from == F64) && to.bits > 0 {
@@ -364,8 +373,7 @@ function heldIn(w: Walk, t: Tree, to: Target): Opnd {
   if t.op != "pick" {
     return imm(BOOL, if holds(t, to) == "no" { 0 } else { 1 })
   }
-  const way = (i: i32) => heldIn(w, t.kids[i], to)
-  return choice(w, BOOL, t.at, () => way(0), () => way(1))
+  return pickOperand(w, BOOL, t, (k) => heldIn(w, k, to))
 }
 
 // `t` with 0 for each way that `to` doesn't hold.
@@ -379,8 +387,7 @@ function onlyHeld(t: Tree, to: Target): Tree {
 // Constant `t` as a value of `to`, each way of a choice by itself.
 function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
   if t.op == "pick" {
-    const way = (i: i32) => constantTo(w, t.kids[i], to, n, node)
-    return choice(w, to.ty, t.at, () => way(0), () => way(1))
+    return pickOperand(w, to.ty, t, (k) => constantTo(w, k, to, n, node))
   }
   const from = castFrom(t, to.ty)
   const v = constant(t, false)
@@ -426,8 +433,7 @@ function constantTo(w: Walk, t: Tree, to: Target, n: AsExpr, node: i32): Opnd {
 // The low bits of constant `t`, each way of a choice by itself.
 function lowBits(w: Walk, t: Tree, to: Target, node: i32): Opnd {
   if t.op == "pick" {
-    const way = (i: i32) => lowBits(w, t.kids[i], to, node)
-    return choice(w, to.ty, t.at, () => way(0), () => way(1))
+    return pickOperand(w, to.ty, t, (k) => lowBits(w, k, to, node))
   }
   const c = wrappedAt(t, if to.bits == 64 { 64 } else { 32 })
   if c.run && isLongChoice(t) {
@@ -436,7 +442,7 @@ function lowBits(w: Walk, t: Tree, to: Target, node: i32): Opnd {
       fault(w, node, { q: "past", on: I64 })
       return imm(to.ty, 0)
     }
-    return cut(w, numberAt(w, constant(t, false), at, node), at, to)
+    return cut(w, readOperand(w, t, at, node, lowReading(to.bits)), at, to)
   }
   if c.run {
     // A shift by an unknown count works at the size of the cast (E6.2).

@@ -1,11 +1,11 @@
 // `(lo + hi) // 2` divides in Python, and is `(lo + hi)` and a comment here. Told where a number that is used ends its
 // line, and the comment reads as what divides it.
 
-import { BinExpr } from "../ast"
+import { BinExpr, Paren } from "../ast"
 import { OImm } from "../ir"
 import { max } from "std:math"
 import { plainly } from "./costs"
-import { constAt, literalTree } from "./consts"
+import { Tree, constAt, literalTree, opTree } from "./consts"
 import { declaresAround } from "./free_names"
 import { fieldOf } from "./joins"
 import { baseIn } from "./shapes"
@@ -62,7 +62,7 @@ function cutBehind(w: Walk, tok: i32, assigns: boolean): Cut | null {
   return {
     tok,
     text,
-    isNumber: first >= 0 && parts.length == 1,
+    states: if first < 0 { null } else if parts.length == 1 { literalTree(text) } else { opTree(parts[1], [literalTree(parts[0]), literalTree(parts[2])]) },
     reads: false,
     isTold: !isSum && followsLabel(src, at),
   }
@@ -105,21 +105,21 @@ export function seesCut(w: Walk, node: i32, c: Cut, v: Value) {
   if c.isTold { return }
   // `W * H // 4800` tells what the value comes to, `n & MASK // 255` what a constant it ends in does, and in
   // `last = n + end // end` the comment says a name again.
+  const s = c.states
   c.isTold = placeText(node) == c.text
-    || c.isNumber && nodeLastTok(node) == c.tok && comesTo(w, v, c.text)
+    || s != null && nodeLastTok(node) == c.tok && comesTo(w, v, s)
 }
 
-// Notes whether comment `c` cuts off a division of value `v` of `node`.
+// Notes whether comment `c` cuts off a division of value `v` of `node`. One in parentheses needs them only to be divided,
+// so it may be made of constants alone. Else `quotients.vl` lets that off.
 export function findsCut(w: Walk, node: i32, c: Cut, v: Value) {
   const outer = w.cut
   if c.reads && outer != null { outer.reads = true }
   if isGone(v.ty) { return }
-  finds(
-    w,
-    node,
-    c.reads && !c.isTold && isNumber(w, v.ty),
-    plainly("comment-cuts-expression", v.ty, node, "// " + c.text),
-  )
+  const isApart = nodeAt(node) is Paren
+  const said = plainly("comment-cuts-expression", v.ty, node, "// " + c.text)
+  if !isApart { said.count = 1 }
+  finds(w, node, (c.reads || isApart) && !c.isTold && isNumber(w, v.ty), said)
 }
 
 // The same for the dropped value of statement `node`: `n //= 2` divides `n` in Python.
@@ -255,18 +255,16 @@ function followsLabel(src: string, at: i32): boolean {
   return to > 0 && above[to - 1] == ','
 }
 
-// Whether `v` is a constant that comes to the number that literal `text` is.
-function comesTo(w: Walk, v: Value, text: string): boolean {
+// Whether `v` is a constant that comes to the number that `s` is.
+function comesTo(w: Walk, v: Value, s: Tree): boolean {
   const t = v.tree ?? v.read?.starts
   const o = v.op
   if t == null {
     return o is OImm
       && isNumber(w, v.ty)
-      && o.oiBits == constAt(literalTree(text), baseIn(w.ts, v.ty)).bits
+      && o.oiBits == constAt(s, baseIn(w.ts, v.ty)).bits
   }
   const ty = if t.float { F64 } else { I64 }
   const c = constAt(t, ty)
-  return c.amiss == "none"
-    && !c.run
-    && c.bits == constAt(literalTree(text), ty).bits
+  return c.amiss == "none" && !c.run && c.bits == constAt(s, ty).bits
 }

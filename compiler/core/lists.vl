@@ -11,6 +11,7 @@ import {
   putsIn,
   rise,
   withSets,
+  withoutPast,
 } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
@@ -27,9 +28,10 @@ import {
   stmt,
 } from "./code"
 import { Tree, constAt, isRun, withParts } from "./consts"
+import { waysOf } from "./joints"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
 import { elementOf, keyOf } from "./joins"
-import { areOneEach, isGeneric } from "./known_funcs"
+import { areApart, areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
 import {
   blind,
@@ -38,16 +40,18 @@ import {
   membersOf,
   same,
   shapeOf,
-  structure,
+  typeKey,
   unionOf,
 } from "./shapes"
 import {
+  asWritten,
   functionsIn,
   holdsFunc,
   isOneOf,
   kindOf,
   knownAs,
   madeKind,
+  namesMore,
   ownOf,
   widens,
 } from "./fits"
@@ -59,7 +63,6 @@ import {
   NEVER,
   NOTHING,
   TypeNode,
-  Types,
   U16,
   U8,
   UNKNOWN,
@@ -281,25 +284,8 @@ export function intoPart(
   return if w.faults.length > wrong { null } else { o }
 }
 
-// Whether `own` differs from `slot` only in that it names functions beside each function type of `slot`.
-function namesMore(ts: Types, own: i32, slot: i32): boolean {
-  if same(ts, own, slot) { return true }
-  if membersOf(ts, slot).some((m) => isFunction(ts, m)) {
-    return isOneOf(ts, slot, own)
-  }
-  const a = kindOf(ts, own)
-  const b = kindOf(ts, slot)
-  return blind(ts, own) == blind(ts, slot)
-    && a.form == b.form
-    && a.kids.length == b.kids.length
-    && ["list", "map", "record"].includes(a.form)
-    && !b.kids
-    .mapIndexed((k, i) => namesMore(ts, a.kids[i], k))
-    .includes(false)
-}
-
-// Has each set of functions in `own` that a new list, map or record of the module began with take any function of the
-// type that `slot` has there too.
+// Has each set of functions in `own` that a new list, map or record of the module began with take the functions that
+// `slot` has there too, or any of a type.
 export function setsTake(w: Walk, own: i32, slot: i32) {
   takeIn(w, own, slot, Set())
 }
@@ -321,12 +307,23 @@ function takeIn(w: Walk, own: i32, slot: i32, seen: Set<i64>) {
     return
   }
   for o in x.all.values() {
-    if o.by != "functions" || o.ty < 0 { continue }
+    if o.by != "functions" && o.by != "write" || o.ty < 0 { continue }
     const has = membersOf(w.ts, o.ty)
-    if !isFunction(w.ts, has[0]) || types.every((t) => has.includes(t)) {
+    if !has.some((m) => isFunction(w.ts, m))
+      || types.every((t) => has.includes(t)) {
       continue
     }
-    if !same(w.ts, given(x, o.name), own) { continue }
+    // Either may still have functions of an earlier round.
+    if !same(w.ts, withoutPast(x, given(x, o.name)), withoutPast(x, own)) {
+      continue
+    }
+    // A place has the functions of all callers of their maker. `sets.vl` refuses a call that could hand a caller what the
+    // lists of another hold.
+    for f in has.concat(types) { w.run.mixed.add(typeKey(w.ts, f)) }
+    // An instance of the build before has noted none.
+    if has.some((f) => types.some((t) => areApart(w, f, t))) {
+      w.run.byCalls = true
+    }
     const had = o.ty
     for t in types { rise(x, o.name, t, "write") }
     if o.ty != had && o.reader == "walk" && o.owner != ownerOf(w.i) {
@@ -438,8 +435,16 @@ export function partMade(w: Walk, v: Value): i32 {
 // The type of the literal that `v` is, or of what `v` has in it (`Made.exact`), or null.
 export function partExact(w: Walk, v: Value): i32 | null {
   if holdsFunc(w.ts, v.ty) { return null }
-  if v.tree != null || v.made == null { return partMade(w, v) }
-  return exactly(w, v.made).exact
+  if v.tree == null && v.made != null { return exactly(w, v.made).exact }
+  if v.tree == null && v.words >= 0 { return v.words }
+  // A choice between literals is each of them.
+  const ways = if v.tree == null { [] } else { waysOf(v.tree) }
+  let all: i32 | null = NOTHING
+  for k in ways {
+    all = eitherExact(w.ts, all, partMade(w, constant(k, false)))
+    if all == null { break }
+  }
+  return if ways.length < 2 || all == null { partMade(w, v) } else { all }
 }
 
 // Notes that `v` goes into the list or map that is `m`.
@@ -804,9 +809,9 @@ export function elementAt(w: Walk, ty: i32, read: Rhs): Value {
 export function madeElement(w: Walk, list: Value, v: Value): Made | null {
   const m = if list.made == null { null } else { exactly(w, list.made) }
   if m == null || isNum(shapeOf(w.ts, v.ty)) || isGone(v.ty) { return null }
-  const n = typeAt(w.ts, structure(w.ts, m.ty))
+  const n = asWritten(w.ts, m.ty)
   if !isContainer(n) { return null }
-  const x = if m.exact == null { null } else { typeAt(w.ts, structure(w.ts, m.exact)) }
+  const x = if m.exact == null { null } else { asWritten(w.ts, m.exact) }
   const exact = if x == null || x.form != n.form { null } else { x.kids[x.kids.length - 1] }
   return {
     at: [],

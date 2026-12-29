@@ -1,6 +1,6 @@
 // Expressions: each is typed and its code written in one step.
 
-import { saysNothing } from "./stands"
+import { isCalled, isOthersEnd, saysNothing } from "./stands"
 import { EARLY, holdsLate } from "./common_records"
 import { awaitsType, given, isOpen, putsIn, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
@@ -76,6 +76,7 @@ import {
   holdsAny,
   holdsAnyValue,
   holdsFunc,
+  isAllKnown,
   isAny,
   isApart,
   isKnown,
@@ -137,7 +138,7 @@ import {
   optChainLinkSyntaxAt,
 } from "../ast"
 import { findsChain } from "./chains"
-import { findsDeep, findsZero, plainly } from "./costs"
+import { findsDeep, findsEndless, findsZero, plainly } from "./costs"
 import { cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
@@ -153,9 +154,9 @@ import {
   isRun,
   isZeroAt,
   literalTree,
+  needsTwoWidths,
   noConstant,
   opTree,
-  pickTree,
 } from "./consts"
 import { Listener, nameTokOf } from "./hear"
 import {
@@ -207,6 +208,7 @@ import {
   Arm,
   Binding,
   Maybe,
+  ONE_OF,
   Value,
   Walk,
   Way,
@@ -222,6 +224,7 @@ import {
   deliverTo,
   dropped,
   eitherNow,
+  endKey,
   event,
   exactly,
   factAt,
@@ -239,6 +242,7 @@ import {
   held,
   heldAs,
   heldBy,
+  heldWithWritten,
   holdsTwins,
   inVariable,
   isAsked,
@@ -386,6 +390,7 @@ import {
 } from "./build_records"
 import { atBound, callOf } from "./calls"
 import { callOwn, leftFor, operatorOf } from "./operators"
+import { eitherTree } from "./one_choice"
 import { asString, atBase, based } from "./newtypes"
 import { castOf } from "./casts"
 import {
@@ -538,8 +543,26 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function lambda(w: Walk, node: i32, want: i32): Value {
   // What the call says of the place holds in each round, also once the literal around it is made at a type.
   usesTyped(w, node)
-  const a = lambdaHere(w, node, w.sits[node] ?? want)
+  const to = w.sits[node] ?? want
+  if to >= 0 && w.run.ends.length > 0 && goesToOthers(w, node, to) {
+    return unbuilt(w, node, ONE_OF)
+  }
+  const a = lambdaHere(w, node, to)
   return if a == null { noValue() } else { functionValue(w, a, node, null) }
+}
+
+// Whether the lambda at `node` goes to a place that has type `to` by what the same lambda gives for another caller of its
+// maker, and gives numbers of another type by itself.
+function goesToOthers(w: Walk, node: i32, to: i32): boolean {
+  const all = membersOf(w.ts, to).filter(
+    (m) => w.run.ends.has(endKey(w.ts, node, m)),
+  )
+  if all.length == 0 { return false }
+  const outer = openBody(w.b)
+  const a = lambdaHere(w, node, -1)
+  const own = if a == null { NEVER } else { functionValue(w, a, node, null).ty }
+  closeBody(w.b, outer)
+  return !isGone(own) && all.some((m) => isOthersEnd(w, own, m))
 }
 
 // The function inside this one that `node` is or names, where it reads variables around it and takes one value;
@@ -789,7 +812,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       }
     }
   }
-  if b.generic && isConcrete(w, v.ty) {
+  if b.generic && isConcrete(w, v.ty) && !isCalled(w, v.ty) {
     const q: "generic let" | "generic let apart" = if keepsAs(w, b.ty, v.ty) { "generic let" } else { "generic let apart" }
     fault(w, node, { q, on: v.ty, name: b.name })
     return v
@@ -805,14 +828,19 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     raise(w, keeperOf(w, b, b.node), b.node, all)
     return plain(all, o)
   }
+  // One that may be null too takes other functions as well.
+  const addsOne = !b.written
+    && isAllKnown(w.ts, b.ty)
+    && isFunction(w.ts, ownOf(w.ts, v.ty))
   if functionsIn(w.ts, b.ty).length > 0
+    || addsOne
     || !b.written
       && isFunction(w.ts, b.ty)
       && functionsIn(w.ts, v.ty).length > 0
       && deliver(w.ts, v.ty, b.ty, false).how == "refused" {
     // Its type goes on without what a place before said of the function.
     if saysNothing(w, v.ty) { w.mute.add(b.node) }
-    rise(w, b, ownOf(w.ts, v.ty))
+    if rise(w, b, ownOf(w.ts, v.ty)) { return noValue() }
   } else if b.cell != ""
     && w.i.decl >= 0
     && v.made == null
@@ -1306,11 +1334,18 @@ function kept(w: Walk, v: Value): Value {
   return x
 }
 
+// What an operator makes of constants.
+function computedOf(w: Walk, t: Tree, node: i32): Value {
+  if !needsTwoWidths(t) { return constant(t, false) }
+  fault(w, node, { q: "two widths" })
+  return noValue()
+}
+
 // Operator `n` of the number `v`.
 function ofOne(w: Walk, n: Unary, v: Value, node: i32): Value {
   if v.tree != null {
     const t = opTree(if n.unOp == "-" { "neg" } else { "~" }, [v.tree])
-    return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { constant(t, false) }
+    return if n.unOp == "~" && t.float { wrongOperands(w, "~", v, v, node) } else { computedOf(w, t, node) }
   }
   const whole = v.ty == I32 || v.ty == I64
   if n.unOp == "~" && whole {
@@ -1407,6 +1442,7 @@ function binary(w: Walk, n: BinExpr, node: i32, want: i32): Value {
     if areOtherTexts(w, n, node) { return noValue() }
     // Comparing runs no code of the program, so what a test showed of an element stands past it.
     const v = equal(w, op, l, r, node, n)
+    if !isGone(v.ty) { findsEndless(w, l.ty, r.ty, n, node) }
     storedNone(w)
     return v
   }
@@ -1699,7 +1735,7 @@ function arithmetic(
     const a = if isMany { computedTree(l.tree) } else { l.tree }
     const b = if isMany { computedTree(r.tree) } else if a.op == "pick" { repeatable(w, r.tree) } else { r.tree }
     const t = opTree(op, [a, b])
-    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { constant(t, false) }
+    return if isBitwise(op) && t.float { wrongOperands(w, op, l, r, node) } else { computedOf(w, t, node) }
   }
   if isShift(op) { return shift(w, op, l, r, node, lAt, rAt) }
   const p = binPrimOp(op, false)
@@ -2956,29 +2992,6 @@ function unfit(w: Walk, node: i32, to: i32): Value {
   return noValue()
 }
 
-// The choice by `c` between `x` and `y`, what is left of two arms once the code of each has run. What that code
-// chose by is kept in variables that the choice reads after it.
-function eitherTree(
-  w: Walk,
-  c: Opnd,
-  xs: i32[],
-  x: Tree,
-  ys: i32[],
-  y: Tree,
-  outer: i32[],
-): Tree {
-  w.b.at = outer
-  const by = lasting(w, c)
-  if xs.length + ys.length == 0 { return pickTree(by, x, y) }
-  w.b.at = xs
-  const l = repeatable(w, x)
-  w.b.at = ys
-  const r = repeatable(w, y)
-  w.b.at = outer
-  stmt(w.b, sIf(by, xs, ys, -1, false))
-  return pickTree(by, l, r)
-}
-
 // `choice`, whose arms meet at one type.
 function chosen(
   w: Walk,
@@ -3264,6 +3277,13 @@ function isNumber(w: Walk, want: i32): boolean {
   return want >= 0 && isNum(shapeOf(w.ts, want))
 }
 
+// Whether `m` is held in a map of functions that began empty, which is not made again.
+function isKept(w: Walk, m: Made): boolean {
+  return m.lists.some(
+    (l) => l.made.empty && keepsFunctions(w, l.ty) || isKept(w, l.made),
+  )
+}
+
 // The type of a choice whose other arm gives nothing: it is wrong, or its call has no result yet.
 function oneArm(w: Walk, v: Value, want: i32): i32 {
   return if v.tree != null && isNumber(w, want) { want } else { v.ty }
@@ -3323,7 +3343,7 @@ function metType(w: Walk, a: Value, b: Value): i32 {
     && membersOf(w.ts, v.ty).some((m) => listNode(w, m) != null)
   const new_ = (v: Value) => {
     const m = v.made
-    return if m == null || own(v) || keepsFunctions(w, v.ty) { null } else { exactly(w, m) }
+    return if m == null || own(v) || keepsFunctions(w, v.ty) || isKept(w, m) { null } else { exactly(w, m) }
   }
   const x = new_(a)
   const y = new_(b)
@@ -3338,6 +3358,8 @@ function metType(w: Walk, a: Value, b: Value): i32 {
   const there = becomes(w.ts, x, a.ty, b.ty)
   if there != NEVER { return there }
   if made != NEVER { return made }
+  const held = heldWithWritten(w.ts, given(w.opens, a.ty), given(w.opens, b.ty))
+  if held != NEVER { return held }
   if a.tree != null && b.tree != null {
     const isFloat = a.tree.float || b.tree.float
     const l = a.tree

@@ -2,7 +2,7 @@
 // a place asks for it (`stands`), and whether a test for a type can hold of it (`tests`).
 
 import { startsWith } from "std:str"
-import { every, find, includes, some } from "std:array"
+import { every, find, includes, mapIndexed, some } from "std:array"
 import {
   Asking,
   BOOL,
@@ -60,7 +60,7 @@ import {
   toldAlike,
   unionOf,
 } from "./shapes"
-import { heldAt, listOf, newtypeOf, slotType } from "./types"
+import { heldAt, isByCalls, listOf, newtypeOf, slotType } from "./types"
 
 // The places a value of one type can be asked to stand in for another.
 export type Place = "value" // a delivery: a variable, an argument, a result
@@ -130,11 +130,8 @@ function opened(ts: Types, t: i32): i32 {
     at = ts.bodies[at]
   }
   const n = typeAt(ts, at)
-  if isContainer(n) || n.form == "record" { return at }
-  const plain = at == t
-    && n.form != "new"
-    && n.form != "knot"
-    && n.form != "union"
+  if isContainer(n) || n.form == "record" || n.form == "new" { return at }
+  const plain = at == t && n.form != "knot" && n.form != "union"
   // A union whose members are one type is that type.
   return if plain { t } else { structure(ts, t) }
 }
@@ -601,6 +598,12 @@ export function isKnown(ts: Types, t: i32): boolean {
   return sortOf(ts, structure(ts, t)) == "known"
 }
 
+// Whether a `t` is one of the functions that it names, or null.
+export function isAllKnown(ts: Types, t: i32): boolean {
+  const all = membersOf(ts, slotType(ts, ownOf(ts, t))).filter((m) => m != NULL)
+  return all.length > 0 && all.every((m) => isKnown(ts, m))
+}
+
 // How one member stands in for another.
 function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
   if a == b { return YES }
@@ -768,10 +771,17 @@ function containers(
 
 // Whether a call written for type `y` reaches a function of type `x`: each argument converts to
 // its parameter and the result converts back. A parameter the call may leave out is one the
-// function may be called without. A guard on an argument or the result is one on the function.
+// function may be called without. A guard on an argument or the result is one on the function. One of a type that comes from
+// calls takes no other argument.
 function funcs(ts: Types, q: Asking, x: TypeNode, y: TypeNode): i32 {
   const n = y.marks.length
   if x.marks.length < n { return NO }
+  if isByCalls(x)
+    && y.marks
+      .mapIndexed((_m, i) => same(ts, x.kids[i], y.kids[i]))
+      .includes(false) {
+    return NO
+  }
   let r = YES
   for i in 0 until x.marks.length {
     if i >= n {
@@ -1179,27 +1189,73 @@ export function storageBase(t: i32): i32 {
 // Whether a value of type `t` can hold a function anywhere inside it. Two places that can cannot be
 // compared with `==`.
 export function holdsFunc(ts: Types, t: i32): boolean {
-  const s = shapeOf(ts, t)
-  const had = ts.withFuncs[s]
-  if had != null { return had }
-  const done: Set<i32> = Set()
-  const holds = holdsPart(
+  return keptPart(
     ts,
-    s,
-    done,
+    ts.withFuncs,
+    t,
     (n) => n.form == "func" || n.form == "known",
   )
-  ts.withFuncs[s] = holds
-  // Then no part of it does either.
-  if !holds {
-    for d in done { ts.withFuncs[d] = false }
+}
+
+// Whether `own` differs from `slot` only in that it names functions beside each function type of `slot`. With
+// `onlyNames`, it has nothing else there either, such as `null`. That the functions it names go to that type isn't asked: a
+// write of one that doesn't is refused where it is delivered.
+export function namesMore(
+  ts: Types,
+  own: i32,
+  slot: i32,
+  onlyNames: boolean = false,
+): boolean {
+  if same(ts, own, slot) { return true }
+  if membersOf(ts, slot).some(
+      (m) => ["func", "known"].includes(kindOf(ts, m).form),
+    ) {
+    return isOneOf(ts, slot, own)
+      && (!onlyNames
+      || membersOf(ts, own).every(
+      (m) => kindOf(ts, m).form == "known" || isOneOf(ts, m, slot),
+    ))
   }
-  return holds
+  const a = kindOf(ts, own)
+  const b = kindOf(ts, slot)
+  return blind(ts, own) == blind(ts, slot)
+    && a.form == b.form
+    && a.kids.length == b.kids.length
+    && ["list", "map", "record"].includes(a.form)
+    && !b.kids
+    .mapIndexed((k, i) => namesMore(ts, a.kids[i], k, onlyNames))
+    .includes(false)
 }
 
 // Whether a place of type `t` knows a function anywhere inside it by name.
 export function namesFunc(ts: Types, t: i32): boolean {
-  return holdsPart(ts, t, Set(), (n) => n.form == "known")
+  return keptPart(ts, ts.withKnown, t, (n) => n.form == "known")
+}
+
+// Whether a value of type `t` is or holds a function of a type that comes from calls. A type says so itself, so what is
+// kept of one stays right whatever the program calls later.
+export function holdsCalled(ts: Types, t: i32): boolean {
+  return keptPart(ts, ts.withCalled, t, isByCalls)
+}
+
+// `holdsPart`, with the answers of this `test` by shape in `kept`.
+function keptPart(
+  ts: Types,
+  kept: Map<i32, boolean>,
+  t: i32,
+  test: (n: TypeNode) => boolean,
+): boolean {
+  const s = shapeOf(ts, t)
+  const had = kept[s]
+  if had != null { return had }
+  const done: Set<i32> = Set()
+  const holds = holdsPart(ts, s, done, test)
+  kept[s] = holds
+  // Then no part of it does either.
+  if !holds {
+    for d in done { kept[d] = false }
+  }
+  return holds
 }
 
 // The name of `unsaidOf`, which no program can write.

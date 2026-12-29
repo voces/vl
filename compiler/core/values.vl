@@ -37,6 +37,8 @@ import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
 import {
   ConstWhy,
+  EXACT,
+  Reading,
   Tree,
   aloneType,
   constAt,
@@ -45,6 +47,9 @@ import {
   isLongChoice,
   isPast,
   isRun,
+  partAt,
+  readingIn,
+  readingOf,
 } from "./consts"
 import {
   Builder,
@@ -100,6 +105,7 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Remade,
   STR,
   TypeNode,
   Types,
@@ -151,8 +157,9 @@ import {
 } from "./fits"
 import {
   Opens,
+  fill,
   fillNext,
-  filledName,
+  findAnew,
   given,
   isOpen,
   isShown,
@@ -162,6 +169,7 @@ import {
   usedIn,
 } from "./opens"
 import {
+  blind,
   hasPart,
   isBox,
   isNew,
@@ -180,7 +188,15 @@ import {
 } from "./shapes"
 import { split } from "./joins"
 import { Puts, newPuts, putInto } from "./storage"
-import { heldAt, isView, openedType, seenAs, slotType, varies } from "./types"
+import {
+  heldAt,
+  isView,
+  oneFunc,
+  openedType,
+  seenAs,
+  slotType,
+  varies,
+} from "./types"
 import { codeText } from "./around"
 import { Fact, Known, newKnown } from "./known"
 import {
@@ -367,12 +383,12 @@ export type CallWrites = {
   other: boolean,
 }
 
-// A comment `// 2` behind token `tok` that reads as a divisor. `isNumber`: it is a number, and nothing else. `reads`:
+// A comment `// 2` behind token `tok` that reads as a divisor. `states`: the number that it comes to, or null. `reads`:
 // the value before it reads a variable. `isTold`: it says something of that value.
 export type Cut = {
   tok: i32,
   text: string,
-  isNumber: boolean,
+  states: Tree | null,
   reads: boolean,
   isTold: boolean,
 }
@@ -679,6 +695,7 @@ export type Run = {
   // By name: what a function gave an open part of the one around it once that had ended, in the module being walked.
   filled: Map<i32, i32>,
   bases: Map<i32, i32>,
+  remade: Map<i32, Remade>,
   statement: (w: Walk, node: i32) => void,
   expr: (w: Walk, node: i32, want: i32) => Value,
   loopValue: (w: Walk, node: i32, want: i32) => Value,
@@ -710,8 +727,11 @@ export type Run = {
   noteRefused: (w: Walk, v: Value, from: i32, to: i32, node: i32) => void,
   // The types of the slots that a module above may put functions into.
   lent: i32[],
-  // The slots of known functions that this round gave one of a written type, and that type.
+  // The functions, or those of one written type, that something wrote in a slot which holds functions by name and not
+  // these. They count where nothing else has the module walked again.
   wants: { slot: i32, func: i32 }[],
+  // Such slots whose functions have no one type (self_made.vl).
+  endless: Set<i32>,
   // Why a slot for functions that only a module below has takes none of the first type, or null (export_slots.vl).
   refusedBelow: (w: Walk, from: i32, to: i32) => Asked | null,
   // Who hears what the walk of one instance finds, or null.
@@ -744,8 +764,30 @@ export type Run = {
   funcs: Map<string, Answer>,
   // The types, with their names, of what a function value captured, by the content of its type.
   held: Map<string, i32[]>,
+  // The functions, by the content of their types, of the places that took some from another place (`lists.vl:takeIn`), which
+  // may be of another caller of their maker.
+  mixed: Set<string>,
+  // The function types that places settled on by what their functions give, each with the declaration of one that captured
+  // more than functions (`self_made.vl:noteEnd`).
+  ends: Map<string, i32[]>,
+  // By call in the instance that makes it: the instances that it asked for with a type for their result (`calls.vl:asksAt`).
+  asks: Map<string, Set<string>>,
   // The types that the function around is asked at, by the name of what it makes (self_made.vl).
   madeFrom: Map<string, i32[]>,
+  // The type of each shared record that the last walk to declare its variable made, by its name, and of a type the shared
+  // records inside it (known_funcs.vl).
+  commonNow: Map<string, i32>,
+  commonsIn: Map<i32, i32[]>,
+  // By the type of a function value with a parameter of no written type, and by the instance that calls it: the function
+  // types with the parameters of those calls (self_made.vl). `byCalls`: whether a place asked for them, or `mixed` or `ends`
+  // count, which an instance of the build before notes nothing in.
+  calledAt: Map<i32, Map<string, CalledAt>>,
+  byCalls: boolean,
+  // How many types and functions with such calls the run knows as this round of walks begins, whether a place whose
+  // functions have none may wait for the next round, which is so while each round finds more, and whether one does.
+  roundKnew: i32,
+  mayWait: boolean,
+  waited: boolean,
   walks: i32,
   // The modules whose walks made each function, and those of which something asked how a function is made that
   // no walk of a taken instance makes again.
@@ -915,6 +957,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       others: [],
       filled: run.filled,
       bases: run.bases,
+      remade: run.remade,
       keeps: false,
       pending: [],
       putsAt: -1,
@@ -1058,6 +1101,14 @@ function moreFields(w: Walk, types: i32[], node: i32) {
     { q: "unbuilt", name: "a value with more fields than its place says" },
   )
 }
+
+// What names, in `Run.ends`, function type `func` as the end of a place with a function declared at `node`.
+export function endKey(ts: Types, node: i32, func: i32): string {
+  return intText(node) + " " + typeKey(ts, structure(ts, func))
+}
+
+// A function in a place that knows its functions by name, and not this one, or a call there whose functions differ.
+export const ONE_OF = "a variable that holds one of several functions"
 
 // A write of a function through a written type, where other names of the list or record name its functions.
 export const BY_NAME = "a function written through its type where others know the functions by name"
@@ -1290,13 +1341,11 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
     if isLongChoice(t) {
       const at = exactType(t)
-      if at < 0 || !isInFloat(t, ty) {
+      if at < 0 || !isInFloat(t, ty, at) {
         fault(w, node, { q: "past", on: ty })
         return imm(ty, 0)
       }
-      const c = constAt(t, at)
-      if badConstant(w, c.amiss, node, at, c.text) { return imm(ty, 0) }
-      return floatOf(w, computed(w, t, at, node), at, ty)
+      return floatOf(w, readOperand(w, t, at, node, EXACT), at, ty)
     }
     // A shift of whole numbers by a variable count is itself a whole number.
     const own = aloneType(t)
@@ -1312,7 +1361,7 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
     fault(w, node, { q: "past", on: ty })
     return imm(ty, 0)
   }
-  return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+  return if c.run { computed(w, t, ty, node, null) } else { imm(ty, c.bits) }
 }
 
 // Whole number `o` of type `from` as float type `to`, which holds it.
@@ -1330,10 +1379,36 @@ function floatOf(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   )
 }
 
-// A part of a tree that nothing is wrong with at `ty`.
-function partOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
-  const isOwn = t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64)
-  return if isRun(t) && !isOwn { computed(w, t, ty, node) } else { constOperand(w, t, ty, node) }
+// The operand of long choice `t`, computed at whole type `ty` from constants read as `r` says.
+export function readOperand(
+  w: Walk,
+  t: Tree,
+  ty: i32,
+  node: i32,
+  r: Reading,
+): Opnd {
+  const c = partAt(t, ty, r)
+  return if badConstant(w, c.amiss, node, ty, c.text) { imm(ty, 0) } else { computed(w, t, ty, node, r) }
+}
+
+// A part, read as `r` says, of a tree that nothing is wrong with at `ty`.
+function partOperand(
+  w: Walk,
+  t: Tree,
+  ty: i32,
+  node: i32,
+  r: Reading | null,
+): Opnd {
+  if isRun(t) {
+    const isOwn = t.open
+      && !t.float
+      && t.op != "pick"
+      && (ty == F32 || ty == F64)
+    return if isOwn { constOperand(w, t, ty, node) } else { computed(w, t, ty, node, r) }
+  }
+  if r == null { return constOperand(w, t, ty, node) }
+  const c = partAt(t, ty, r)
+  return if c.run { computed(w, t, ty, node, r) } else { imm(ty, c.bits) }
 }
 
 // What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
@@ -1354,28 +1429,53 @@ export function choice(
   return ovOf(out)
 }
 
-// The code for tree `t`, which nothing is wrong with at `ty`.
-function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
-  if t.op == "pick" {
-    return choice(
-      w,
-      ty,
-      t.at,
-      () => partOperand(w, t.kids[0], ty, node),
-      () => partOperand(w, t.kids[1], ty, node),
+// What `give` makes of the way that choice `t` takes, of type `ty`.
+export function pickOperand(
+  w: Walk,
+  ty: i32,
+  t: Tree,
+  give: (k: Tree) => Opnd,
+): Opnd {
+  const by = t.by
+  let cond = t.at
+  if by != null {
+    // A way alone on the left is tested by its own number, which makes a chain a table (`ir_switch.vl`).
+    const isOne = by.next == by.first + 1
+    cond = let_(
+      w.b,
+      BOOL,
+      {
+        poOp: if isOne { "eq" } else { "lt" },
+        poArgs: [t.at, imm(I32, if isOne { by.first } else { by.next })],
+      },
     )
+  }
+  return choice(w, ty, cond, () => give(t.kids[0]), () => give(t.kids[1]))
+}
+
+// The code for tree `t`, which nothing is wrong with at `ty`.
+function computed(
+  w: Walk,
+  t: Tree,
+  ty: i32,
+  node: i32,
+  given: Reading | null,
+): Opnd {
+  const r = readingIn(t, ty, given)
+  if t.op == "pick" {
+    return pickOperand(w, ty, t, (k) => partOperand(w, k, ty, node, r))
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
       primOf(t.op),
-      partOperand(w, t.kids[0], ty, node),
+      partOperand(w, t.kids[0], ty, node, r),
       ty,
       t.kids[1].at,
       t.kids[1].atTy,
     )
   }
-  const a = partOperand(w, t.kids[0], ty, node)
+  const a = partOperand(w, t.kids[0], ty, node, r)
   if t.op == "float" || t.op == "computed" { return a }
   const whole = ty == I32 || ty == I64
   if t.op == "neg" {
@@ -1388,7 +1488,7 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "~" {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
-  const b = partOperand(w, t.kids[1], ty, node)
+  const b = partOperand(w, t.kids[1], ty, node, readingOf(t, 1, r))
   return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 
@@ -1723,7 +1823,9 @@ export function factIn(w: Walk, h: Instance, node: i32): i32 {
   return if startsWith(h.key, COMMON) { node } else { factAt(w, node) }
 }
 
-export const SELF_MADE = "a place that holds functions made from what it held, without end"
+export const SELF_MADE = "a place that gets functions made from its own again and again, where no one function type fits them all: write its type"
+
+export const CALLED_ELSE = "a call with another type of argument than the other calls, of a function out of a place that gets functions made from its own: write the type of the place"
 
 // What is said of a variable around a function that is given a value of any type: another call may give another type.
 export const KEPT_ANY = "a function that keeps what it is given, in a list of functions with no parameter types"
@@ -1857,10 +1959,7 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
   }
   if all.some((x) => holderOf(w, x.at) === w.i) {
     // What open lists took from the type it had is found anew.
-    for _k, o in w.i.opens {
-      o.ty = -1
-      o.by = "view"
-    }
+    findAnew(w.opens)
   }
   return true
 }
@@ -1981,14 +2080,16 @@ export function noteRises(w: Walk) {
   if w.opens.rose { w.again = true }
   for o in w.opens.others {
     const maker = w.run.all.list.find((i) => ownerOf(i) == o.owner)
+    // Its captured list or map has the type from the next round of the module on.
+    const isNews = fill(w.opens, o.name, o.ty, maker)
+    // Another round finds nothing else where this one began with it, or where the type is a part that has none.
     if maker == null || maker.at == SETTLED {
-      // Its captured list or map has the type from the next round of the module on. One that a round before made may be
-      // part of what that is.
-      w.run.filled[filledName(w.opens, o.name)] = o.ty
-      w.run.stale = true
+      if isNews { w.run.stale = true }
     } else {
       // One that is still being walked, and handed the function out as an argument, is walked again.
       w.run.told.add(o.owner)
+      // What calls it may have its result from before.
+      if isNews && maker.asked >= 0 { w.run.stale = true }
     }
   }
   w.opens.others = []
@@ -2133,7 +2234,7 @@ function deliveredNow(
   const seen = typeAt(w.ts, to)
   if seen.form == "seen" && isKnown(w.ts, seen.kids[0]) {
     if !same(w.ts, ownOf(w.ts, v.ty), seen.kids[0]) {
-      unbuilt(w, node, "a variable that holds one of several functions")
+      unbuilt(w, node, ONE_OF)
       return v.op
     }
     w.run.stood(w, v.ty, seen.kids[1], node, true)
@@ -2168,7 +2269,11 @@ function deliveredNow(
       // The functions of a new list or record take these too, from the next round on.
       w.run.lacks(w, from, to)
       if f != null && !w.i.near { w.run.wants.push({ slot: to, func: f }) }
-      unbuilt(w, node, "a variable that holds one of several functions")
+      unbuilt(
+        w,
+        node,
+        if w.run.endless.has(slotType(w.ts, to)) { SELF_MADE } else { ONE_OF },
+      )
       return v.op
     }
     if d.why == "several" && isFunction(w.ts, from) {
@@ -2743,17 +2848,21 @@ export function isLent(w: Walk, t: i32): boolean {
   return w.run.lent.some((l) => same(w.ts, l, ownOf(w.ts, t)))
 }
 
-// Whether a value that is an `at` in its place is stored as a value of type `to` is.
+// Whether a value that is an `at` in its place is stored as a value of type `to` is, and may be written as one. A list
+// that knows its functions by name may not, where `to` isn't a slot's: only what is held there has its writes asked of
+// the whole program (`writes.vl`).
 export function isAt(ts: Types, at: i32, to: i32): boolean {
   if at == to || at == NULL || same(ts, at, to) { return true }
   const places = membersOf(ts, to)
   if places.every((m) => !varies(ts, m) && !isView(ts, m)) { return true }
+  const isSlot = places.some((m) => sortOf(ts, m) == "held")
   for k in membersOf(ts, at) {
     // What is known of it beside its own type is not how it is stored.
     const m = ownOf(ts, k)
     const all = layoutsIn(ts, to)
     if !varies(ts, slotType(ts, m))
       && !isView(ts, m)
+      && (isSlot || !namesFunc(ts, m))
       && layoutsIn(ts, m).every((l) => all.includes(l)) {
       continue
     }
@@ -2771,6 +2880,22 @@ export function isAt(ts: Types, at: i32, to: i32): boolean {
   return true
 }
 
+// The type of a place that holds an `a` and a `b`, lists, maps or records of which just one knows its functions by name: what
+// a slot of the other's type gives. Or `NEVER`.
+export function heldWithWritten(ts: Types, a: i32, b: i32): i32 {
+  const hides = (from: i32, to: i32) => {
+    const own = ownOf(ts, from)
+    return namesFunc(ts, own)
+      && !namesFunc(ts, to)
+      && varies(ts, to)
+      && blind(ts, own) == blind(ts, to)
+      && deliver(ts, from, to, false).how != "refused"
+  }
+  const x = knownAs(ts, a)
+  const y = knownAs(ts, b)
+  return if hides(a, y) { heldAt(ts, y) } else if hides(b, x) { heldAt(ts, x) } else { NEVER }
+}
+
 // The type of a place that holds values of types `a` and `b`, which their places know at one type, or
 // `NEVER`: what a slot of that type gives, where they are stored apart.
 export function oneOf(ts: Types, a: i32, b: i32): i32 {
@@ -2782,7 +2907,9 @@ export function oneOf(ts: Types, a: i32, b: i32): i32 {
       .concat(membersOf(ts, b))
       .map((m) => if isKnown(ts, m) { m } else { slotType(ts, m) })
     const written = all.filter((m) => !isKnown(ts, m))
-    return if written.every((m) => same(ts, m, written[0])) { unionOf(ts, all) } else { NEVER }
+    if written.every((m) => same(ts, m, written[0])) { return unionOf(ts, all) }
+    const one = oneFunc(ts, written)
+    return if one < 0 { NEVER } else { unionOf(ts, all.filter((m) => isKnown(ts, m)).concat([one])) }
   }
   const k = knownAs(ts, a)
   if !varies(ts, k) { return if same(ts, a, b) { a } else { NEVER } }
@@ -2830,6 +2957,9 @@ export function heldBy(w: Walk, raised: i32 | null, first: i32): i32 {
   }
   return oneOf(w.ts, raised, ownOf(w.ts, first))
 }
+
+// The function types, which give nothing, that a walk calls a function at.
+export type CalledAt = { turn: i32, types: i32[] }
 
 // Notes what function or shared variable `name` is made from: what instance `i` is asked at that is in the name. That of a
 // shared variable has the types of the parameters, and a function has those that it captures.

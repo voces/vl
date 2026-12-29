@@ -518,13 +518,17 @@ export function buildProgram(
   const copies = textCopies(reached_, g.texts)
   const all = reached_.concat(copies.made)
   const ts = run.ts
+  const throughs = throughsOf(ts, all)
+  // The file has them in this order: an inliner goes through it from the front and copies what is small,
+  // so a function takes in its callees, and grows, before its callers are asked to take it.
+  const inOrder = calleesFirst(all, throughs)
   const numbers: Map<string, i32> = Map()
   const imports = importsOf(all, g, w.hosts)
   for f in imports { numbers[f.key] = numbers.length }
   let intoText = -1
-  for f in all {
-    if startsWith(f.key, INTO_TEXT) { intoText = numbers.length }
-    numbers[f.key] = numbers.length
+  for key in inOrder {
+    if startsWith(key, INTO_TEXT) { intoText = numbers.length }
+    numbers[key] = numbers.length
   }
   // The host's variables come before the file's own.
   const globals: Map<string, i32> = Map()
@@ -584,7 +588,6 @@ export function buildProgram(
     }
   }
   for key, _a in asks { numbers[key] = numbers.length }
-  const throughs = throughsOf(ts, all)
   if throughs.some((t) => t.twoWays) {
     return {
       why: "not built yet: a function that goes to a function type both at once and through another",
@@ -594,7 +597,6 @@ export function buildProgram(
       side: null,
     }
   }
-  for t in throughs { numbers[t.key] = numbers.length }
   // The functions that a call may branch to, by name, each numbered by its place.
   const slots: Map<string, i32> = Map()
   const slotNames: string[] = []
@@ -631,10 +633,9 @@ export function buildProgram(
   }
   // The host functions' names are the door's own; every other one is an instance's.
   const names = imports.map((f) => f.key)
-  for f in all { names.push(f.key) }
+  for key in inOrder { names.push(key) }
   for key, _p in parts { names.push(key) }
   for key, _a in asks { names.push(key) }
-  for t in throughs { names.push(t.key) }
   const helpers = helpersOf(ts, imports, w.exports)
   for h in helpers {
     shown.push(names.length)
@@ -777,7 +778,7 @@ export function buildProgram(
   for f in all { owns[f.key] = f }
   const branches: Map<string, ThroughCall> = Map()
   for t in throughs { branches[t.key] = t }
-  for key in calleesFirst(all, throughs) {
+  for key in inOrder {
     const f = owns[key]
     const t = branches[key]
     let why = ""
@@ -823,8 +824,8 @@ export function buildProgram(
   }
   workAt(-1)
   const units: KeptUnit[] = []
-  for f in all {
-    const u = made[f.key]
+  for key in inOrder {
+    const u = made[key]
     if u != null { units.push(u) }
   }
   for key, _x in parts {
@@ -835,10 +836,6 @@ export function buildProgram(
     const u = made[key]
     if u != null { units.push(u) }
   }
-  for t in throughs {
-    const u = made[t.key]
-    if u != null { units.push(u) }
-  }
   for h in helpers { units.push(unitHostHelper(h)) }
   const x: Outside = {
     imports,
@@ -847,7 +844,7 @@ export function buildProgram(
     helpers,
     memory: if g.memory || io { memory } else { null },
   }
-  return fileOf(p, w, all, x, unitLinkOpen(k.store), units, sigs)
+  return fileOf(p, w, owns, x, unitLinkOpen(k.store), units, sigs)
 }
 
 // Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
@@ -2570,7 +2567,7 @@ function shownEntry(x: Shown): u8[] {
 function fileOf(
   p: Build,
   w: Walked,
-  all: Instance[],
+  owns: Map<string, Instance>,
   x: Outside,
   l: UnitLink,
   units: KeptUnit[],
@@ -2695,7 +2692,8 @@ function fileOf(
   let at = out.length
   for e in code { at -= e.length }
   for e, i in code {
-    const f = if i < all.length { all[i] } else { null }
+    // The functions that the linker adds stand after those with names.
+    const f = if i < units.length { owns[p.names[x.imports.length + i]] } else { null }
     entries.push(
       {
         index: x.imports.length + i,

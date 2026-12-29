@@ -224,7 +224,7 @@ A warning, an info or a hint is called a finding. Each has a `code`, a name that
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot be `null`, so the answer is always the same |
 | `same-type-members` | warning | a union of two record types with the same fields, which count as one member ([records.md §T4.1](records.md#t4-1)) |
 | `test-cannot-tell` | warning | `x is T` or an arm `T`, where another member of the union is the same type as `T`, so that the test cannot tell them apart ([records.md §T4.1](records.md#t4-1)) |
-| `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which compares every element |
+| `deep-record-compare` | warning | `==` or `!=` between records that hold a list, which compares every element; or between two values whose types allow both to contain themselves, which can stop the program ([expressions.md §E3.1](expressions.md#e3-1)) |
 | `non-home-to-string` | warning | a `toString(self: T)` outside the module that declares `T`, in a file that puts a `T` into a string, where the one of that module is used |
 | `prefer-const` | info | a `let` that is never assigned again |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
@@ -262,6 +262,9 @@ const same = a == b // warns: `==` on `R` compares every element of its list fie
 print(same) // prints true
 ```
 
+- **`deep-record-compare` for values that can contain themselves** goes by their types. It is not reported if
+  one side is `null` or is written out in place, as `{ … }` or `[ … ]`, or in a generic function for a value
+  whose type comes from the caller.
 - **There may be new findings** in later versions. A new one is never an error, so it never makes a
   legal program illegal.
 - **Findings about VL's own sources** (`compiler/`, `std/`) are not listed. They report nothing on
@@ -271,6 +274,9 @@ print(same) // prints true
 > write anywhere, so an error at the test would be far from its cause. `deep-record-compare` is there
 > because a reader may think that `==` asks for the same object ([expressions.md §E3.1](expressions.md#e3-1)),
 > and with a list it can take long.
+
+> Status: partial: `vl check` does not report `deep-record-compare` for values that can contain themselves. The new
+> core does.
 
 ### <a id="d3-1a"></a>**D3.1a** `unused-pure-expression`
 
@@ -428,12 +434,20 @@ print(f(2) + g(2.0)) // prints 40
 where a number that is used ends its line and the comment after it reads as a divisor: a whole number
 from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
 what to write instead: `/ 2` to divide, or the comment in words. A comment that states what the value
-comes to, as in `W * H // 4800`, is not reported.
+comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
+literals and of `const`s that hold such numbers, with or without a written type, unless parentheses surround
+all of it. There the comment often gives a size, as in this table of offsets:
 
-> Status: partial: `vl check` does not report it yet. The new core does, but not where the number is made
-> of constants alone, where a function's comment names a module variable that is not a constant, or in a
-> function without parameter types that nothing calls. It also reports `xs.length // 3` where the comment
-> states the length.
+```vl
+const HEAD: i64 = 16
+const BODY = HEAD + 8 // 40
+const TAIL = BODY + 40 // 8
+```
+
+> Status: partial: `vl check` does not report it yet. The new core does, but not where a function's
+> comment names a module variable that is not a constant, in a function without parameter types that
+> nothing calls, or behind a call on constants alone, as in `align(8, 4) // 16`. It also reports
+> `xs.length // 3` where the comment states the length.
 
 ### <a id="d3-2"></a>**D3.2** Unused on purpose
 
@@ -740,6 +754,7 @@ If it can fail for a reason, the result is a union with an error.
 | an integer `/` or `%` by zero, and `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
+| `==` or `!=` of two values that contain themselves, if it finds no difference | [expressions.md §E3.1](expressions.md#e3-1) |
 | `x!` when `x` is `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 | a check in a std function, such as `Buffer(n)` with more than the memory holds, or `storeBytes` past the end of a buffer | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |
