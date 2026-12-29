@@ -409,3 +409,96 @@ it("keeps the number type of a function that a list of others gets", () => {
     "0.5",
   )
 })
+
+it(
+  "tells a list, map or record of functions what a function handed to another module writes in it",
+  () => {
+    const head = "export type F = (n: i32) => i32\nconst saved: F[] = [(n) => n]\n"
+    const uses = (lib: string, name: string, calls: string) => printsAll(
+      "known-list-written-by-importer",
+      [
+        { key: "lib", src: head + lib, uses: [] },
+        { key: "main", src: calls, uses: [use(name, "lib")] },
+      ],
+    )
+    // What the function has from around it.
+    expect(
+      uses(
+        "function pick<A>(c: boolean, a: A, b: A): A { return if c { a } else { b } }\n"
+          + "export function maker() {\n  const xs = [(n: i32) => n + 1]\n"
+          + "  return { put: (g: F) => { const q = pick(true, xs, saved)\n    q[0] = g }, run: (n: i32) => xs[0](n) }\n}",
+        "maker",
+        "const o = maker()\no.put((n) => n * 100)\nprint(o.run(1))",
+      ),
+    ).toEqual(
+      "100",
+    )
+    expect(
+      uses(
+        "type R = { f: F }\nconst one: R = { f: saved[0] }\nfunction into(q: R, g: F) { q.f = g }\n"
+          + "export function maker() {\n  const x = { f: (n: i32) => n + 1 }\n"
+          + "  return { put: (g: F) => { let q: R = one\n    q = x\n    into(q, g) }, run: (n: i32) => x.f(n) }\n}",
+        "maker",
+        "const o = maker()\no.put((n) => n * 100)\nprint(o.run(1))",
+      ),
+    ).toEqual(
+      "100",
+    )
+    // The same list or record under a written type, or as a field of one.
+    for body in [
+      "const c: R = x\n  return { put: (g: F) => { c.f = g }, run: (n: i32) => x.f(n) }",
+      "const c: { r: R } = { r: x }\n  return { put: (g: F) => { c.r.f = g }, run: (n: i32) => x.f(n) }",
+      "let c: R | null = null\n  c = x\n  return { put: (g: F) => { if c != null { c.f = g } }, run: (n: i32) => x.f(n) }",
+    ] {
+      expect(
+        uses(
+          "type R = { f: F }\nexport function maker() {\n  const x = { f: (n: i32) => n + 1 }\n  "
+            + body
+            + "\n}",
+          "maker",
+          "const o = maker()\no.put((n) => n * 100)\nprint(o.run(1))",
+        ),
+      ).toEqual(
+        "100",
+      )
+    }
+    // A variable of its module.
+    expect(
+      uses(
+        "const xs = [(n: i32) => n + 1]\nlet cur: F[] = saved\ncur = xs\n"
+          + "export const api = { on: (g: F) => { cur.push(g) }, fire: (n: i32) => { let s = 0\n"
+          + "  for h in xs { s += h(n) }\n  return s } }",
+        "api",
+        "api.on((n) => n * 100)\nprint(api.fire(1))",
+      ),
+    ).toEqual(
+      "102",
+    )
+    // A function of a third module that is given the list.
+    expect(
+      printsAll(
+        "known-list-written-by-importer",
+        [
+          {
+            key: "a",
+            src: "export type F = (n: i32) => i32\nexport function add<T>(xs: T[], x: T) { xs.push(x) }",
+            uses: [],
+          },
+          {
+            key: "b",
+            src: "const l = [(n: i32) => n + 1]\nexport const api = { add: add<F>, "
+              + "on: (k: (xs: F[]) => void) => { k(l) }, last: () => l[l.length - 1](3) }",
+            uses: [use("F", "a"), use("add", "a")],
+          },
+          {
+            key: "c",
+            src: "api.on((xs) => { api.add(xs, (n) => n * 100) })\nprint(api.last())",
+            uses: [use("api", "b")],
+          },
+        ],
+      ),
+    ).toEqual(
+      "300",
+    )
+  },
+)
