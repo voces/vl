@@ -23,6 +23,7 @@ import {
   node,
   orderBy,
   pairKey,
+  setBody,
   sortOf,
   sortRank,
   typeAt,
@@ -686,7 +687,7 @@ function rewritten(
     memo[s] = r
     return r
   }
-  ts.bodies[name] = r
+  setBody(ts, name, r)
   return name
 }
 
@@ -778,9 +779,15 @@ function namesIn(ts: Types, of: i32, around: i32[]): string {
 // `t` as another function's instance is asked for with it: a type without names as its shape, and a union
 // of unions as the one that they make.
 export function asGiven(ts: Types, of: i32): i32 {
+  const had = ts.given[of]
+  if had != null { return had }
   const t = settledName(ts, of)
   if namesKey(ts, t) == "" { return shapeOf(ts, t) }
-  return if typeAt(ts, t).form == "union" { unionOf(ts, membersOf(ts, t)) } else { t }
+  if typeAt(ts, t).form != "union" { return t }
+  const all = unionOf(ts, allMembers(ts, t))
+  // A name may stand for another type before its text is read.
+  if typeAt(ts, of).form == "union" { ts.given[of] = all }
+  return all
 }
 
 // `t` with each name that holds itself among its arguments, at the same shape, written once: a recursion
@@ -907,16 +914,56 @@ export function unionOf(ts: Types, members: i32[]): i32 {
 
 function unionFresh(ts: Types, members: i32[]): i32 {
   const want = unionShape(ts, members.map((m) => shapeOf(ts, m)))
-  for m in members {
-    if ts.shapes[m] == want { return m }
+  // A part of no type yet stays in it by its name, so that what gives it a type gives it here.
+  const open: i32[] = []
+  for m in (if ts.hasNothing { members } else { [] }) {
+    const own = if m != NOTHING && shapeOf(ts, m) == NOTHING { [m] } else { untyped(ts, m) }
+    for k in own {
+      if !open.includes(k) { open.push(k) }
+    }
+  }
+  if open.length == 0 || want == NOTHING {
+    for m in members {
+      if ts.shapes[m] == want { return m }
+    }
   }
   const named: i32[] = []
   for m in members { namedMembers(ts, m, named) }
-  const kids = asNamed(ts, shapeMembers(ts, want), named)
+  const kids = asNamed(ts, shapeMembers(ts, want), named).concat(open)
   if kids.length == 1 { return kids[0] }
   const r = node(ts, "union", "", [], [], kids)
   ts.shapes[r] = want
   return r
+}
+
+// What the name `t` stands for as it is written, or `t` itself.
+function withoutName(ts: Types, t: i32): i32 {
+  let at = t
+  while sortOf(ts, at) == "alias" && ts.bodies[at] != at && ts.bodies[at] >= 0 {
+    at = ts.bodies[at]
+  }
+  return at
+}
+
+// Those of `t` that have no type yet, each by its name: the open type parameter of a `T | null`. The list is kept, so no
+// caller may change it.
+export function untyped(ts: Types, t: i32): i32[] {
+  if !ts.hasNothing { return [] }
+  const own = withoutName(ts, t)
+  const n = typeAt(ts, own)
+  if n.form == "held" { return untyped(ts, n.kids[0]) }
+  if n.form != "union" { return [] }
+  const had = ts.untyped[own]
+  if had != null { return had }
+  const open = n.kids.filter((m) => m != NOTHING && shapeOf(ts, m) == NOTHING)
+  ts.untyped[own] = open
+  return open
+}
+
+// The members of `t` as `membersOf` has them, and those that have no type yet.
+export function allMembers(ts: Types, t: i32): i32[] {
+  const open = untyped(ts, t)
+  return if open.length == 0 { membersOf(ts, t) } else { membersOf(ts, t).concat(open) }
 }
 
 // The members of `t` with the names they are written with. The list is kept, so no caller may
@@ -974,7 +1021,9 @@ function asNamed(ts: Types, shapes: i32[], named: i32[]): i32[] {
 function namedMembers(ts: Types, t: i32, out: i32[]) {
   const s = shapeOf(ts, t)
   if sortOf(ts, structure(ts, s)) != "union" {
-    out.push(t)
+    // Beside a part of no type yet, the one member that has a type is it.
+    const own = if untyped(ts, t).length == 0 { null } else { typeAt(ts, withoutName(ts, t)).kids.find((m) => shapeOf(ts, m) == s) }
+    out.push(own ?? t)
     return
   }
   let at = t
