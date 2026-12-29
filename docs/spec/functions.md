@@ -727,7 +727,7 @@ with `never` too.
 
 ```vl
 function G<A>(v: A | i32): A { return v }
-const y: boolean = G(5) // refused: cannot infer type parameter `A`: no argument says what it is
+const y: boolean = G(5) // refused: argument 1: return: expected boolean, got boolean | i32
 ```
 
 **A generic function used as a value.** A generic function that is not called, but goes to a place
@@ -758,7 +758,9 @@ same call through the value is refused too. It is never built at a guessed type.
 > parameter comes from what the program says, never from a guess, and where a function is read from
 > does not change what runs.
 
-> Status: partial: the refusal of two conflicting uses does not name the use that decided the parameter.
+> Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
+> at another type, as `G(5)` alone is for `function G<A>(v: A | i32): A`. The refusal of two conflicting uses
+> does not name the use that decided the parameter.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 
