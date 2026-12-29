@@ -14,10 +14,11 @@ import {
 } from "../ast"
 import { every, mapIndexed, some } from "std:array"
 import { ovOf } from "../ir"
-import { deliver } from "./deliver"
+import { arrive, deliver } from "./deliver"
 import {
   functionsIn,
   holdsAnyValue,
+  holdsFunc,
   isKnown,
   kindOf,
   knownAs,
@@ -31,6 +32,7 @@ import { foundIn, onlyOf, publicsOf } from "./overloads"
 import { Answer, Holes, Module, Signature } from "./record"
 import {
   baseOf,
+  blind,
   hasPart,
   membersOf,
   same,
@@ -49,7 +51,7 @@ import {
   typeAt,
 } from "./table"
 import { functionOf } from "./tops"
-import { Value, Walk, isNum, meets, plain } from "./values"
+import { Value, Walk, isFunction, isNum, meets, plain } from "./values"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { literalOf } from "./unions"
 
@@ -448,6 +450,63 @@ export function typeOf(w: Walk, met: Met[]): i32 {
   if all != null { return all.ty }
   for m in met { meets(w, met[0].v.ty, m.v.ty, "place", -1) }
   return if met.length == 0 { -1 } else { met[0].v.ty }
+}
+
+// What a type parameter stands for where `met` give it functions of the program, type `t`: the written type that one of
+// them has, or that it stood for in the turn before, `had`, if each of the others goes there.
+export function atWrittenType(w: Walk, met: Met[], t: i32, had: i32): i32 {
+  if t < 0 || !holdsFunc(w.ts, t) || !namesFunction(w, t) { return t }
+  const given: i32[] = []
+  let isMany = false
+  for m in met {
+    const u = m.v.ty
+    if m.told || u == VOID || isOpen(w.opens, u) { continue }
+    given.push(u)
+    isMany = isMany || !same(w.ts, u, given[0])
+  }
+  const each = if had < 0 { [] } else { [had] }
+  for u in given {
+    // One of several that is known beside a written type has that type for the others.
+    if isMany && isFunction(w.ts, u) {
+      for m in membersOf(w.ts, u) { each.push(writtenBeside(w, m)) }
+    } else {
+      each.push(u)
+    }
+  }
+  for u in each {
+    if !namesFunction(w, u)
+      && blind(w.ts, u) == blind(w.ts, t)
+      && takesAll(w, u, given) {
+      return u
+    }
+  }
+  return t
+}
+
+// Whether a value of each of the types `given` goes to a place of type `to`.
+function takesAll(w: Walk, to: i32, given: i32[]): boolean {
+  for u in given {
+    if arrive(w.ts, u, to).how == "refused" { return false }
+  }
+  return true
+}
+
+// The written type that `m`, a function known beside one, is seen at, or `m`.
+function writtenBeside(w: Walk, m: i32): i32 {
+  const n = typeAt(w.ts, m)
+  return if n.form == "seen" { n.kids[1] } else { m }
+}
+
+// Whether type `t` names a function of the program, itself or in a part.
+function namesFunction(w: Walk, t: i32): boolean {
+  return hasKnown(w, t, Set())
+}
+
+function hasKnown(w: Walk, t: i32, seen: Set<i32>): boolean {
+  if seen.has(t) { return false }
+  seen.add(t)
+  return isKnown(w.ts, t)
+    || typeAt(w.ts, structure(w.ts, t)).kids.some((k) => hasKnown(w, k, seen))
 }
 
 // Whether a value of type `t` is always a function of the program.
