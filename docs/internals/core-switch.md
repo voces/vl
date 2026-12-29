@@ -331,8 +331,7 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   `core/paths.vl:countsAt` reads each write once for every branch around it); record types that hold one twice (5.4, bar
   4.45); and five that are just over it (field calls of a record parameter, functions under a callback parameter as a copy
   and rewritten, nested `if`s that give records, closures that each write a captured variable). That run skips 60 of the rows. Of those,
-  an earlier one had over the bar: a chain of module constants, which overflows the stack as the chains above do; appends to
-  a field, an element or a map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5);
+  an earlier one had over the bar: a chain of module constants, which overflows the stack as the chains above do;
   `for` loops over a list in one function; and tests that each use a generic. Outside that test, records
   that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types,
   double per level: 5.8 s at 14.

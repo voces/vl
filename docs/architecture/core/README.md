@@ -235,6 +235,11 @@ test shows a record of two types' fields that mostly no value has. A rep is a
 appended to in place where its backing has room. A short one lists its bytes there. The others start as zeros,
 and the start function fills them from one data segment before it runs any module (`text_data.vl:textData`).
 
+**Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
+that this join keeps, with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an
+entry (`growsPart`). The code checks each time that `p` ends where the join last wrote, and copies it where it doesn't,
+so whether two texts name one place decides the cost alone, never the result.
+
 ## One module or the whole program
 
 | A module settles it | Needs every module |
