@@ -288,6 +288,10 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   reads a variable that has no value yet (S3.2). The others are "a call of a value" for a function out of a list that met a list of
   texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
   `const v = if c { [g] } else { one(h) }`), and the next row.
+- A function beside a written type that it doesn't go to: `pick(false, (n: i32) => n + 1, g)` for a `g: (n: i32 | null) => i32`
+  and `pick<T>(c: boolean, a: T, b: T)`. Write the parameter as `n: i32 | null`, or `pick<(n: i32) => i32>(…)`.
+- A `.push` right on a choice of a written list and one of functions known by name out of a field or a map, as in
+  `(m.get("a") ?? s).push(f)`: "no method `.push`". Name it first, with its type: `const l: F[] = m.get("a") ?? s`.
 - A list out of a generic function, handed to a generic function with one more function (3 of the 600):
   `const gs = add(fs, h)` for `add<T>(xs: T[], x: T): T[]` and a `fs` that another `add` gave. It works where `fs` has its type written.
 - Functions composed by a `reduce` whose first one has no written type: `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`.
