@@ -4,7 +4,7 @@
 import { every, find, includes, mapIndexed, some } from "std:array"
 import { join as joinText } from "std:str"
 import { Call } from "../ast"
-import { Tree, aloneType, constAt, isPastI64, isWithin } from "./consts"
+import { Tree, aloneType, constAt, isPastI64 } from "./consts"
 import { deliver } from "./deliver"
 import { join, settle, twinsIn } from "./joins"
 import {
@@ -12,12 +12,10 @@ import {
   asWritten,
   holdsFunc,
   isApart,
-  isHolder,
   isNumeralPast,
   numeralAlone,
   numeralFits,
   ownOf,
-  smallRange,
 } from "./fits"
 import {
   hasPart,
@@ -50,7 +48,7 @@ import {
   sortOf,
   typeAt,
 } from "./table"
-import { Field, HOLDERS, listOf, numeralOf, recordOf, slotType } from "./types"
+import { Field, listOf, numeralOf, recordOf, slotType } from "./types"
 import { nodeAt } from "./tree"
 
 // A list, map or record that only the expression at hand holds. `at` are the literals and calls that made
@@ -67,12 +65,8 @@ export type Made = {
   exact: i32 | null,
   // Whether it is a list or a map that began with nothing in it, or may be one that did.
   empty: boolean,
-  // Whether a variable may hold it, or one of the values that it may be. An element counts as held by its list. No small
-  // integer holds a numeral in one then (`notSmall`).
+  // Whether a variable may hold it, or one of the values that it may be. An element counts as held by its list.
   named: boolean,
-  // Whether a list with a name that began empty is in it, or beside it in the same place: no small integer holds a numeral
-  // there either, since it could take that list along.
-  began: boolean,
 }
 
 // A part of a new list or record that functions share, so that it stays a `ty`. `path` leads there by field
@@ -89,21 +83,11 @@ export function numeralAs(ts: Types, t: Tree, value: string): i32 {
   return numeralOf(
     ts,
     aloneType(t),
-    HOLDERS.filter((h) => holdsConstant(h, t)),
+    constAt(t, F32).amiss == "none",
+    constAt(t, F64).amiss == "none",
     value,
     isPastI64(t),
   )
-}
-
-// Whether a list of type `h` elements holds constant `t`, which has another type alone.
-function holdsConstant(h: i32, t: Tree): boolean {
-  const range = smallRange(h)
-  return if range == null { constAt(t, h).amiss == "none" } else { isWithin(t, range.least, range.most) }
-}
-
-// Whether `a` and `b`, of which one type is made, have a list in them that a small integer would cut.
-function isKept(a: Made, b: Made): boolean {
-  return a.named || b.named || a.began || b.began
 }
 
 // Whether a call gave what `m` says is new.
@@ -131,17 +115,15 @@ export function eitherMade(
   const ty = typeFor(ts, a, b, tied)
   if ty < 0 { return null }
   const parts = if a.parts == null || b.parts == null { null } else { a.parts.concat(b.parts) }
-  const exact = eitherExact(ts, a.exact, b.exact)
   return {
     at: a.at.concat(b.at),
-    ty: if isKept(a, b) { notSmall(ts, ty) } else { ty },
+    ty,
     lists: a.lists.concat(b.lists),
     held: a.held.concat(b.held),
     parts,
-    exact: if exact != null && isKept(a, b) { notSmall(ts, exact) } else { exact },
+    exact: eitherExact(ts, a.exact, b.exact),
     empty: a.empty || b.empty,
     named: a.named || b.named,
-    began: a.began || b.began,
   }
 }
 
@@ -167,7 +149,7 @@ export function eachExact(ts: Types, all: (i32 | null)[]): i32 | null {
 export function addMade(ts: Types, a: Made, b: Made): boolean {
   const ty = typeFor(ts, a, b, false)
   if ty < 0 { return false }
-  a.ty = if isKept(a, b) { notSmall(ts, ty) } else { ty }
+  a.ty = ty
   for k in b.at { a.at.push(k) }
   for l in b.lists { a.lists.push(l) }
   for h in b.held { a.held.push(h) }
@@ -179,10 +161,9 @@ export function addMade(ts: Types, a: Made, b: Made): boolean {
   }
   // `eachExact` joins those of many.
   const exact = eitherExact(ts, a.exact, b.exact)
-  a.exact = if exact == null || shapeMembers(ts, exact).length > MOST { null } else if isKept(a, b) { notSmall(ts, exact) } else { exact }
+  a.exact = if exact == null || shapeMembers(ts, exact).length > MOST { null } else { exact }
   a.empty = a.empty || b.empty
   a.named = a.named || b.named
-  a.began = a.began || b.began
   return true
 }
 
@@ -475,7 +456,8 @@ function eitherNumeral(ts: Types, x: TypeNode, y: TypeNode): i32 {
   return numeralOf(
     ts,
     alone,
-    HOLDERS.filter((t) => isHolder(x, t) && isHolder(y, t)),
+    x.marks[0] && y.marks[0],
+    x.marks[1] && y.marks[1],
     if x.names == y.names && x.names.length > 0 { x.names[0] } else { "" },
     isNumeralPast(x) || isNumeralPast(y),
   )
@@ -623,83 +605,18 @@ export function goesTo(ts: Types, m: Made, have: i32, want: i32): boolean {
   return to >= 0 && !isMixed(ts, m, to, shapeMembers(ts, want))
 }
 
-// `m` once a variable holds it: a list of whole numbers never becomes one of decimals (T2.5), and none at any depth
-// becomes one of small integers, which would cut what is written to it (T1.3).
+// `m` once a variable holds it: a list of whole numbers never becomes one of decimals (T2.5).
 export function namedMade(ts: Types, m: Made): Made {
   return {
     at: m.at,
-    ty: notSmall(ts, ofKind(ts, m.ty)),
+    ty: ofKind(ts, m.ty),
     lists: m.lists,
     held: m.held,
     parts: null,
-    exact: if m.exact == null { null } else { notSmall(ts, exactKind(ts, m.exact)) },
+    exact: if m.exact == null { null } else { exactKind(ts, m.exact) },
     empty: m.empty,
     named: true,
-    began: m.began,
   }
-}
-
-// `m`, which a function had by the name of a parameter and gave back, or null.
-export function passedMade(ts: Types, m: Made | null): Made | null {
-  const own = largeMade(ts, m)
-  // Only what began empty may be told more by its next place.
-  if own != null { own.named = own.named || own.empty }
-  return own
-}
-
-// `m` with no list in it that may become one of small integers.
-export function largeMade(ts: Types, m: Made | null): Made | null {
-  if m == null { return null }
-  return retyped(
-    m,
-    notSmall(ts, m.ty),
-    if m.exact == null { null } else { notSmall(ts, m.exact) },
-  )
-}
-
-// `m` as one of type `ty`, or `exact` by its literals.
-export function retyped(m: Made, ty: i32, exact: i32 | null): Made {
-  return {
-    at: m.at,
-    ty,
-    lists: m.lists,
-    held: m.held,
-    parts: m.parts,
-    exact,
-    empty: m.empty,
-    named: m.named,
-    began: m.began,
-  }
-}
-
-// Whether something made as `t` has a list that may be one of small integers.
-export function maySmall(ts: Types, t: i32): boolean {
-  const n = typeAt(ts, t)
-  if n.form == "list" && sortOf(ts, n.kids[0]) == "numeral" {
-    return notSmall(ts, n.kids[0]) != n.kids[0]
-  }
-  return (isContainer(n) || n.form == "record")
-    && n.kids.some((k) => maySmall(ts, k))
-}
-
-// `t` with no small integer that holds a numeral in it: a list that may be written to elsewhere would cut what goes in.
-export function notSmall(ts: Types, t: i32): i32 {
-  const n = typeAt(ts, t)
-  if n.form == "numeral" {
-    return numeralOf(
-      ts,
-      numeralAlone(n),
-      [F32, F64].filter((h) => isHolder(n, h)),
-      if n.names.length > 0 { n.names[0] } else { "" },
-      isNumeralPast(n),
-    )
-  }
-  if !isContainer(n) && !["record", "union", "held"].includes(n.form) {
-    return t
-  }
-  const kids = n.kids.map((k) => notSmall(ts, k))
-  if kids == n.kids { return t }
-  return if n.form == "union" { unionOf(ts, kids) } else { node(ts, n.form, n.name, n.names, n.marks, kids) }
 }
 
 function ofKind(ts: Types, t: i32): i32 {
@@ -709,7 +626,7 @@ function ofKind(ts: Types, t: i32): i32 {
   const alone = if e.form == "numeral" { numeralAlone(e) } else { shapeOf(ts, n.kids[0]) }
   return listOf(
     ts,
-    if alone == I32 || alone == I64 { numeralOf(ts, alone, [], "") } else { ofKind(ts, n.kids[0]) },
+    if alone == I32 || alone == I64 { numeralOf(ts, alone, false, false, "") } else { ofKind(ts, n.kids[0]) },
     n.marks[0],
   )
 }
@@ -732,7 +649,7 @@ function wholeOf(ts: Types, t: i32): i32 {
   if n.form != "numeral" { return t }
   const own = numeralAlone(n)
   const value = if n.names.length > 0 { n.names[0] } else { "" }
-  return if own == I32 || own == I64 { numeralOf(ts, own, [], value) } else { t }
+  return if own == I32 || own == I64 { numeralOf(ts, own, false, false, value) } else { t }
 }
 
 // Whether a literal in something made as `t` would go to a nominal type in `to` though it isn't written there: one

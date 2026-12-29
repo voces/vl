@@ -27,22 +27,17 @@ import {
 import { LetDecl } from "../ast"
 import { join, startsWith } from "std:str"
 import {
-  isHolder,
   isKnown,
   isNumber,
-  isNumeralPast,
   kindOf,
   knownAs,
   madeKind,
   mayHoldGiven,
-  numeralAlone,
-  smallRange,
 } from "./fits"
 import {
   asGiven,
   baseOf,
   hasPart,
-  holdsSmall,
   isWrittenIn,
   membersOf,
   same,
@@ -58,17 +53,12 @@ import {
   CLOSURE,
   COMMON,
   F64,
-  I16,
-  I32,
   I64,
-  I8,
   NEVER,
   NOTHING,
   NULL,
   Remade,
   Types,
-  U16,
-  U8,
   UNKNOWN,
   VOID,
   bodyOf,
@@ -79,12 +69,10 @@ import {
   typeAt,
 } from "./table"
 import {
-  HOLDERS,
   aliasOf,
   heldAt,
   listOf,
   mapOf,
-  numeralOf,
   recordOf,
   setOf,
   slotType,
@@ -98,8 +86,6 @@ export type Opens = {
   i: Instance,
   all: Map<i32, OpenType>,
   rose: boolean,
-  // Whether a part that other functions know lost the type of a list that it met, for what is written to it.
-  unmet: boolean,
   // The key of the module that may still change its variables, or "", and whether a use here did.
   open: string,
   shared: boolean,
@@ -142,7 +128,6 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     apart: null,
     outside: false,
     isLeft: false,
-    puts: [],
     put: null,
     remade: null,
   }
@@ -373,7 +358,6 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         apart: null,
         outside: false,
         isLeft: false,
-        puts: [],
         put: null,
         remade: null,
       }
@@ -616,7 +600,6 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     i: h,
     all: x.all,
     rose: false,
-    unmet: false,
     open: x.open,
     shared: false,
     itself: false,
@@ -689,7 +672,6 @@ export function toldBy(
     }
     const to = withOpens(x, t, c.from, c.to)
     if o.by == "write" || o.by == "number" { putsIn(x, c.to[k], to, node) }
-    for p in o.puts { keepsPut(x, c.to[k], withOpens(x, p, c.from, c.to)) }
     rise(x, c.to[k], to, o.by)
   }
   return c
@@ -1122,152 +1104,6 @@ function tellIn(
   }
 }
 
-// Whether `o` keeps an `i32` that a small integer would cut: one that was worked out, or that a place gave it.
-function isWhole(x: Opens, o: OpenType): boolean {
-  return wasWorkedOut(x, o)
-    || (o.by == "place" || o.by == "met")
-    && shapeOf(x.ts, given(x, o.name)) == I32
-}
-
-// Whether an `i32` that was worked out was written to `o`.
-function wasWorkedOut(x: Opens, o: OpenType): boolean {
-  return o.puts.some((t) => shapeOf(x.ts, given(x, t)) == I32)
-}
-
-// `t`, where an open part of it holds such an `i32`, at the types that its parts have so far, or -1.
-export function wholeIn(x: Opens, t: i32): i32 {
-  const roots = openIn(x, t).map((name) => {
-    const o = x.all[name]
-    return if o == null { null } else { rootOf(x, o) }
-  })
-  return if roots.some((r) => r != null && isWhole(x, r)) { withPuts(x, t) } else { -1 }
-}
-
-// `t` at the types that its open parts have so far, or that what was written to them has.
-export function withPuts(x: Opens, t: i32): i32 {
-  return rebuilt(x, t, (p) => {
-    const o = x.all[p]
-    if o == null { return p }
-    const r = rootOf(x, o)
-    if r.ty >= 0 || r.puts.length == 0 { return given(x, p) }
-    let own = settled(x.ts, given(x, r.puts[0]))
-    for put in r.puts {
-      const next = settled(x.ts, given(x, put))
-      if deliver(x.ts, own, next, false).how != "refused" { own = next }
-    }
-    return own
-  })
-}
-
-// A `t` is written to a slot of type `slot`. Where that is an open part which has its type only from a list it met,
-// and which would cut or refuse the `t`, it has no type from now on.
-export function keepsPut(x: Opens, slot: i32, t: i32) {
-  for m in membersOf(x.ts, slot) { keepsIn(x, m, t) }
-}
-
-function keepsIn(x: Opens, name: i32, t: i32) {
-  const at = x.all[name]
-  if at == null || at.home == "" || x.putsAt >= 0 { return }
-  const o = rootOf(x, at)
-  const own = o.reader != "module" && o.owner == ownerOf(x.i)
-  if o.home != "" && o.home != x.open && !own || !mayTell(x, o) { return }
-  addPut(x, o, t)
-}
-
-// Whether a list of type `have`, with an open part, can't be a `to` for what is written to it.
-export function cutBy(x: Opens, have: i32, to: i32): boolean {
-  if !isOpen(x, have) || !holdsSmall(x.ts, to) { return false }
-  const putsOf = (p: i32): i32[] => {
-    const o = x.all[p]
-    return if o == null { [] } else { rootOf(x, o).puts }
-  }
-  const most = openIn(x, have).reduce(
-    (n, p) => {
-      const own = putsOf(p).length
-      return if own > n { own } else { n }
-    },
-    0,
-  )
-  for k in 0 until most {
-    const as = rebuilt(x, have, (p) => {
-      const all = putsOf(p)
-      return if k < all.length { given(x, all[k]) } else { NOTHING }
-    })
-    if cuts(x.ts, as, to) { return true }
-  }
-  return false
-}
-
-// The same for `o`, which stands for all it met.
-function addPut(x: Opens, o: OpenType, t: i32) {
-  const n = typeAt(x.ts, t)
-  const put = if n.form == "numeral" && n.names.length > 0 { numeralOf(
-    x.ts,
-    numeralAlone(n),
-    HOLDERS.filter((h) => isHolder(n, h)),
-    "",
-    isNumeralPast(n),
-  ) } else { t }
-  const isCut = o.ty >= 0 && cuts(x.ts, given(x, put), given(x, o.ty))
-  // A place, or a slot of a settled type, has decided: it cuts what is written later, as any such list does (T1.3).
-  if isCut && o.by != "met" { return }
-  if o.puts.includes(put) || put == o.name || NONE.includes(put) { return }
-  if SMALL.every((h) => !cuts(x.ts, put, h)) && n.form == "numeral" { return }
-  o.puts.push(put)
-  if isCut {
-    o.ty = -1
-    o.by = "view"
-    // Only where other functions know the list may what they wrote out rest on it.
-    if o.reader != "module" && o.owner == ownerOf(x.i) {
-      x.i.unmet = -1
-    } else {
-      x.unmet = true
-    }
-    noteRise(x, o)
-  }
-}
-
-const SMALL = [U8, I8, U16, I16]
-
-// Whether a list with elements of type `to` would cut or refuse a number in a `put` where a small integer is.
-function cuts(ts: Types, put: i32, to: i32): boolean {
-  return to >= 0 && holdsSmall(ts, to) && cutsIn(ts, put, to, Set())
-}
-
-// The same past the pairs of types `seen`: a type may hold itself.
-function cutsIn(ts: Types, put: i32, to: i32, seen: Set<i64>): boolean {
-  const pair = pairKey(put, to)
-  if seen.has(pair) { return false }
-  seen.add(pair)
-  const all = membersOf(ts, to)
-  return membersOf(ts, put).some((p) => {
-    const a = kindOf(ts, p)
-    const isNum = a.form == "numeral" || isNumber(shapeOf(ts, p))
-    const like = all.filter((m) => {
-      const b = kindOf(ts, m)
-      const isNumberToo = isNumber(shapeOf(ts, m))
-        || smallRange(shapeOf(ts, m)) != null
-      return if isNum || isNumberToo { isNum && isNumberToo } else { a.form == b.form && a.kids.length == b.kids.length && a.names == b.names }
-    })
-    if like.length == 0 {
-      return p != NULL
-        && !NONE.includes(shapeOf(ts, p))
-        && all.some((m) => smallRange(shapeOf(ts, m)) != null)
-    }
-    return like.every((m) => {
-      const small = shapeOf(ts, m)
-      if isNum {
-        return smallRange(small) != null
-          && small != shapeOf(ts, p)
-          && !(a.form == "numeral" && isHolder(a, small))
-      }
-      return kindOf(ts, m).kids
-        .mapIndexed((k, i) => cutsIn(ts, a.kids[i], k, seen))
-        .includes(true)
-    })
-  })
-}
-
 // Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
 // which one is meant.
 export function toldMembers(ts: Types, parts: i32[]): i32[] {
@@ -1300,8 +1136,7 @@ const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 // number written out.
 export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const t = outliving(x, name, of)
-  // Beside a new list, one of small integers has its type from elsewhere.
-  const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else if how == "number" && holdsSmall(x.ts, given(x, t)) { "met" } else { how }
+  const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
   if x.putsAt >= 0 {
@@ -1356,11 +1191,8 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     part.ty = into.name
     noteRise(x, part)
     if !mayTell(x, into) { return }
-    if was == "functions" && into.by != "place" && into.by != "met" {
-      into.by = was
-    }
+    if was == "functions" && into.by != "place" { into.by = was }
     into.outside = into.outside || part.outside
-    for t in part.puts { addPut(x, into, t) }
     into.apart = into.apart ?? part.apart
     if into.arm < 0 && part.arm != -1 {
       into.arm = part.arm
@@ -1402,9 +1234,6 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     noteRise(x, o)
     return
   }
-  if o.puts.some((p) => cuts(x.ts, given(x, p), to)) { return }
-  // An arm goes to the type that it met another at, too.
-  if by == "place" && !holdsSmall(x.ts, to) { addPut(x, o, t) }
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
   // A write adds one of a written type too.
   const functions = hasKnown(x, to)
@@ -1436,17 +1265,12 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     const takes = (a: i32, b: i32) => deliver(x.ts, a, b, false).how != "refused"
     const number = (a: i32) => isNumber(shapeOf(x.ts, a))
     if o.by == "place"
-      || o.by == "met"
-      || o.by == "slot" && by != "place" && by != "met"
+      || o.by == "slot" && by != "place"
       || by == "zero"
       || by == "view" && o.by != "zero" {
       return
     }
-    if o.by != "zero"
-      && o.by != "view"
-      && by != "place"
-      && by != "met"
-      && by != "slot" {
+    if o.by != "zero" && o.by != "view" && by != "place" && by != "slot" {
       // After null alone, the first value says what else is there.
       if shapeOf(x.ts, has) == NULL && !takes(has, to) {
         gives(x, o, unionOf(x.ts, [kept, NULL]))
@@ -1602,7 +1426,6 @@ export function openText(
     i,
     all,
     rose: false,
-    unmet: false,
     open: "",
     shared: false,
     itself: false,

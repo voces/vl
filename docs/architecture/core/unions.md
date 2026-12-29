@@ -119,8 +119,7 @@ nominal type over one type is made of, and the value stays of the nominal type.
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A list of small integers takes a new
-list whose numbers it holds ([containers.md](containers.md)). A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
+(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
 (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
 fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
 union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
@@ -267,8 +266,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
-- A written record beside one that several members of a union would take is refused as not built yet: `(g() ?? { a: 3, b:
-  [300] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null`, as `{ a: 2, b: [1] }` goes to either.
+- The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
+  null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g()
+  ?? { a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a:
+  2, b: [1] }` goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other
   side's type, so its numbers get that type. `v == x` is refused there.
 - A test is refused where only a nominal type inside a record, a list or a map decides it for some value that the

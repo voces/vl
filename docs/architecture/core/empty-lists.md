@@ -33,13 +33,6 @@ in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type get
 
 A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`).
 
-Meeting a list with a type, as one of two arms, counts as a place, with one exception. A small integer would cut or refuse
-numbers that the list has elsewhere in the program, whatever comes first. So the list remembers the types of what is
-written to it (`OpenType.puts`, `opens.vl:keepsPut`), and never takes a type from a meeting that would cut one of those
-(`opens.vl:cuts`). Where a write comes after the meeting, the type that it gave goes, and with it what lists written out
-took from that (`values.vl:forgetMet`), and the walk begins again. A place with a type does decide: it refuses a list that
-has such a number, and what is written later is cut (T1.3).
-
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
 After null alone, the first other value `T` gives the name `T | null`.
