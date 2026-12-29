@@ -19,7 +19,13 @@ import {
 } from "./record"
 import { LetDecl } from "../ast"
 import { join, startsWith } from "std:str"
-import { isKnown, isNumber, kindOf, mayHoldGiven } from "./fits"
+import {
+  isKnown,
+  isNumber,
+  kindOf,
+  mayHoldGiven,
+  smallRange,
+} from "./fits"
 import {
   asGiven,
   hasPart,
@@ -37,6 +43,7 @@ import {
   CLOSURE,
   COMMON,
   F64,
+  I32,
   I64,
   NEVER,
   NOTHING,
@@ -111,6 +118,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     apart: null,
     outside: false,
     isLeft: false,
+    whole: false,
     put: null,
     remade: null,
   }
@@ -341,6 +349,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         apart: null,
         outside: false,
         isLeft: false,
+        whole: false,
         put: null,
         remade: null,
       }
@@ -994,6 +1003,26 @@ function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   }
 }
 
+// Whether `o` keeps an `i32` that a small integer would cut: one that was worked out, or that a place gave it.
+function isWhole(x: Opens, o: OpenType): boolean {
+  return o.whole || o.by == "place" && shapeOf(x.ts, given(x, o.name)) == I32
+}
+
+// `t`, where an open part of it holds such an `i32`, at the types that its parts have so far, or -1.
+export function wholeIn(x: Opens, t: i32): i32 {
+  const roots = openIn(x, t).map((name) => {
+    const o = x.all[name]
+    return if o == null { null } else { rootOf(x, o) }
+  })
+  if !roots.some((r) => r != null && isWhole(x, r)) { return -1 }
+  return rebuilt(x, t, (p) => {
+    const o = x.all[p]
+    if o == null { return p }
+    const r = rootOf(x, o)
+    return if r.whole && r.ty < 0 { I32 } else { given(x, p) }
+  })
+}
+
 // The types that say nothing of an open part.
 const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 
@@ -1059,6 +1088,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     if !mayTell(x, into) { return }
     if was == "functions" && into.by != "place" { into.by = was }
     into.outside = into.outside || part.outside
+    into.whole = into.whole || part.whole
     into.apart = into.apart ?? part.apart
     if into.arm < 0 && part.arm != -1 {
       into.arm = part.arm
@@ -1100,6 +1130,8 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     noteRise(x, o)
     return
   }
+  if by == "write" && shapeOf(x.ts, to) == I32 { o.whole = true }
+  if isWhole(x, o) && smallRange(shapeOf(x.ts, to)) != null { return }
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
   // A write adds one of a written type too.
   const functions = hasKnown(x, to)

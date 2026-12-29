@@ -121,7 +121,8 @@ one order: typed values, then new lists and records, then constants. A constant 
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
 (`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A numeral says which floats and small integers hold it
 (`types.vl:HOLDERS`), so a written `[1]` beside a `u8[]` is a `u8[]`, and `[300]` stays an `i32[]`. One that two lists
-of small integers hold goes to neither, so new lists wait for the values with a type (`joints.vl:waiting`). No small
+of small integers hold goes to neither, so new lists wait for the
+values with a type (`joints.vl:waiting`), and stay an `i32[]` where one of those is. No small
 integer holds a numeral in what a name, a parameter or another list holds (`made.vl:notSmall`, but see Gaps), as a list of small
 integers would cut what is written to it there. A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
 (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
@@ -263,8 +264,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list
   among several others may depend on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
   `i32[]`, and with the first two exchanged a `u8[]`. The same holds beside an `f32[]`.
-- A list that begins empty and has a name, in a variable, a parameter, a field or a map, is made a `u8[]` where it
-  meets one or goes to a place of one, and what was written to it is cut: `const n = []`, `n.push(big())`, `f() ?? n`.
+- A list that began empty and holds an `i32` in an element of a named list, `const es = [e]`, is refused where a new
+  list around it meets one of `u8[]` and a written one: `if a { [[1]] } else if b { [u()] } else { [es[0]] }`.
 - A written record beside one that several members of a union would take is refused as not built yet: `(g() ?? { a: 3, b:
   [300] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null`, as `{ a: 2, b: [1] }` goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other
