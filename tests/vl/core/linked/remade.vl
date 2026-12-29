@@ -2,7 +2,8 @@
 // (`compiler/core/self_made.vl`), and parts of lists that meet each other.
 
 import { expect, it } from "std:test"
-import { prints, wrong } from "../../support/core_programs"
+import { prints, printsAll, wrong } from "../../support/core_programs"
+import { use } from "../../support/core_program"
 
 const COUNTED = [
   "function counted(f) {",
@@ -199,16 +200,246 @@ it("a shared variable in a function that writes the one which holds it", () => {
   )
 })
 
-it("refuses by name functions that have no one written type", () => {
-  expect(
-    wrong(
-      "function wrap(f) {\n  let n = 0\n  return (x) => {\n    n += 1\n    return f(x)\n  }\n}\nlet h = (x) => x\nh = wrap(h)\nh = wrap(h)\nprint(h(3))",
-    ).split(
-      "; ",
-    )[0],
-  ).toEqual(
-    "not built yet: a place that holds functions made from what it held, without end",
-  )
+it("functions with no written type have the one of their calls", () => {
+  const src = [
+    "function logged(h) { return (x) => h(x) + 1 }",
+    "let h = (x) => x + 1",
+    "for i in 0 until 4 { h = logged(h) }",
+    "h = logged(h)",
+    "print(h(2))",
+    "function use(f: (x: i64) => i64) { return f(5000000000) }",
+    "const r = { in_: { f: (x) => x + 1 } }",
+    "for i in 0 until 4 { r.in_.f = logged(r.in_.f) }",
+    "print(use(r.in_.f))",
+    "let a = (x) => x + 1.5",
+    "let b = (x) => x * 2.0",
+    "for i in 0 until 4 {",
+    "  const t = a",
+    "  a = logged(b)",
+    "  b = t",
+    "}",
+    "print(a(2.5))",
+  ]
+  expect(prints("remade-called", src)).toEqual("8 5000000005 6")
+})
+
+it("refuses by name functions that have no one type", () => {
+  const wrap = "function wrap(f) {\n  let n = 0\n  return (x) => {\n    n += 1\n    return f(x)\n  }\n}\nlet h = (x) => x\nh = wrap(h)\nh = wrap(h)\nh = wrap(h)\n"
+  const said = "not built yet: a place that gets functions made from its own again and again, where no one function type fits them all: write its type"
+  expect(wrong(wrap + "print(h(3))\nprint(h(\"a\"))")).toEqual(said)
+  expect(wrong(wrap)).toEqual(said)
+})
+
+it(
+  "refuses a call at another type than those that a place has its type from",
+  () => {
+    const start = "function logged(h) { return (x) => h(x) }\nlet h = (x) => x / 2\nconst n: i32 = 7\n"
+    const loop = "\nfor i in 0 until 4 { h = logged(h) }\n"
+    const isRefused = (src: string): boolean => {
+      const said = wrong(start + src)
+      return said.includes("a place that gets functions made from its own")
+        && said.includes("write")
+    }
+    expect(isRefused("print(h(1.5))\nh = logged(h)\nprint(h(n))")).toEqual(true)
+    expect(isRefused("print(h(1.5))" + loop + "print(h(n))")).toEqual(true)
+    expect(isRefused("print(h(1.5))" + loop + "print(h(7))")).toEqual(true)
+    expect(isRefused("print(h(n))" + loop + "print(h(1.5))")).toEqual(true)
+    expect(isRefused(loop + "print(h(1.5))\nprint(h(n))")).toEqual(true)
+    expect(isRefused("print(h(1.5))" + loop + "const g = h\nprint(g(n))")).toEqual(
+      true,
+    )
+    expect(
+      isRefused(
+        "print(h(1.5))"
+          + loop
+          + "function ap<T>(f: T, x) { return f(x) }\nprint(ap(h, n))",
+      ),
+    ).toEqual(
+      true,
+    )
+    // A type parameter stands for what the other arguments say, which the function is not called with.
+    expect(
+      wrong(
+        start
+          + "print(h(1.5))"
+          + loop
+          + "function ap<A, B>(f: (x: A) => B, x: A): B { return f(x) }\nprint(ap(h, n))",
+      ),
+    ).toEqual(
+      "argument 1: expected (i32) => f64, got (f64) => f64",
+    )
+  },
+)
+
+it(
+  "a function changes a variable, a field or an element that another reads",
+  () => {
+    const src = [
+      "type F = (x: i64) => i64",
+      "function w(f: F): F { return (x) => f(x) + 1 }",
+      "function v(f) { return (x: i64) => f(x) * 2 }",
+      "function mk() {",
+      "  let h = (x: i64) => x + 1",
+      "  return { use: (g: (f: F) => F) => { h = g(h) }, run: (x: i64) => h(x) }",
+      "}",
+      "const s = mk()",
+      "const t = mk()",
+      "s.use(w)",
+      "s.use(w)",
+      "t.use(v)",
+      "print(s.run(3))",
+      "print(t.run(3))",
+      "function rec() {",
+      "  const s = { h: (x: i64) => x + 1 }",
+      "  const l = [(x: i64) => x + 1]",
+      "  return {",
+      "    use: () => {",
+      "      s.h = v(s.h)",
+      "      l[0] = v(l[0])",
+      "    },",
+      "    run: (x: i64) => s.h(x) + l[0](x),",
+      "  }",
+      "}",
+      "const r = rec()",
+      "for i in 0 until 3 { r.use() }",
+      "print(r.run(3))",
+      "const o = { f: (x: i64) => x + 4, add: () => { o.f = v(o.f) } }",
+      "for i in 0 until 4 { o.add() }",
+      "print(o.f(3))",
+    ]
+    expect(prints("remade-inside", src)).toEqual("6 8 64 112")
+  },
+)
+
+it(
+  "an importer has a function of an imported module wrap what that captured",
+  () => {
+    const lib = [
+      "export type F = (x: i64) => i64",
+      "export function plus(f) { return (x: i64) => f(x) + 1 }",
+      "export function mk() {",
+      "  let h = (x: i64) => x + 1",
+      "  const r = { f: (x: i64) => x + 2 }",
+      "  const l = [(x: i64) => x + 3]",
+      "  return {",
+      "    use: (g: (f: F) => F) => { h = g(h) },",
+      "    up: () => {",
+      "      r.f = plus(r.f)",
+      "      l[0] = plus(l[0])",
+      "    },",
+      "    run: (x: i64) => h(x) * 100 + r.f(x) * 10 + l[0](x),",
+      "  }",
+      "}",
+    ].join(
+      "\n",
+    )
+    const main = [
+      "const s = mk()",
+      "for i in 0 until 3 { s.use((f) => (x) => f(x) + 1) }",
+      "for i in 0 until 3 { s.up() }",
+      "print(s.run(3))",
+    ].join(
+      "\n",
+    )
+    const all = [
+      { key: "lib", src: lib, uses: [] },
+      { key: "main", src: main, uses: [use("mk", "lib")] },
+    ]
+    expect(printsAll("remade-imported", all)).toEqual("789")
+  },
+)
+
+it("a variable that may be null takes functions made from its own", () => {
+  const src = [
+    "function logged(f) { return (x: i32) => f(x) + 1 }",
+    "let g = null",
+    "g = (x: i32) => x * 2",
+    "for i in 0 until 5 {",
+    "  const had = g",
+    "  if had != null { g = logged(had) }",
+    "}",
+    "print(if g == null { 0 } else { g(3) })",
+    "const l = [null, (x: i32) => x + 1]",
+    "for i in 0 until 5 {",
+    "  const had = l[1]",
+    "  if had != null { l[1] = logged(had) }",
+    "}",
+    "const at = l[1]",
+    "print(if at == null { 0 } else { at(3) })",
+  ]
+  expect(prints("remade-null", src)).toEqual("11 9")
+})
+
+it(
+  "a function wraps and returns, and only what comes after calls the result",
+  () => {
+    const src = [
+      "function logged(h) { return (x) => h(x) + 1 }",
+      "function stack(f, n: i32) {",
+      "  let h = f",
+      "  for i in 0 until n { h = logged(h) }",
+      "  return h",
+      "}",
+      "const g = stack((x) => x * 2, 3)",
+      "print(g(1))",
+      "function counted() {",
+      "  let h = (x) => x / 2",
+      "  for i in 0 until 4 { h = logged(h) }",
+      "  return { run: h }",
+      "}",
+      "print(counted().run(3.5))",
+    ]
+    expect(prints("remade-returned", src)).toEqual("5 5.75")
+  },
+)
+
+it(
+  "a type that the program writes converts, beside the same one out of calls",
+  () => {
+    const src = [
+      "function logged(h) { return (x) => h(x) }",
+      "let h = (x) => x / 2",
+      "for i in 0 until 4 { h = logged(h) }",
+      "print(h(2.5))",
+      "type F = (x: f64) => f64",
+      "const c: { f: F } = { f: (s) => s * s }",
+      "print(c.f(3))",
+      "const l: F[] = [h, (x) => x + 1]",
+      "for f in l { print(f(3)) }",
+      "function use(g: (f: F) => f64) { return g(h) }",
+      "print(use((f) => f(5)))",
+      "const g: F = h",
+      "const k = g",
+      "print(k(7))",
+    ]
+    expect(prints("remade-beside", src)).toEqual("1.25 9 1.5 4 2.5 3.5")
+  },
+)
+
+it("a field takes functions of a written type and others in turn", () => {
+  const src = [
+    "type F = (x: i64) => i64",
+    "function w(f: F): F { return (x) => f(x) + 2 }",
+    "function v(f) { return (x: i64) => f(x) * 2 }",
+    "function counted(f: F) {",
+    "  let n = 0",
+    "  return (x: i64) => {",
+    "    n += 1",
+    "    return f(x) + n",
+    "  }",
+    "}",
+    "const r = { f: (x: i64) => x + 1 }",
+    "for i in 0 until 2 {",
+    "  r.f = w(r.f)",
+    "  r.f = v(r.f)",
+    "}",
+    "print(r.f(3))",
+    "const l = [(x: i64) => x + 4]",
+    "for i in 0 until 3 { l[0] = counted(l[0]) }",
+    "print(l[0](3))",
+    "print(l[0](3))",
+  ]
+  expect(prints("remade-mixed", src)).toEqual("28 10 13")
 })
 
 it(
@@ -281,7 +512,7 @@ it("says so of a list whose functions have no one written type", () => {
   const said = wrong(
     "function reset(f) {\n  let n = f(1)\n  return (x: i32 = 5) => {\n    n += 1\n    return n\n  }\n}\nconst l = [(x: i32 = 5) => x]\nfor i in 0 until 3 { l.push(reset(l[i])) }\nprint(l[3](3))",
   )
-  expect(said.includes("a place that holds functions made from what it held")).toEqual(
+  expect(said.includes("a place that gets functions made from its own")).toEqual(
     true,
   )
 })
@@ -418,3 +649,368 @@ it("a function that captures nothing of the place isn't made from it", () => {
   src.push("print(q)")
   expect(prints("remade-ignored", src)).toEqual("7 b")
 })
+
+it("a place waits for calls that a list or a record hands on later", () => {
+  const src = [
+    "function w(f) { return (x) => f(x) + 1 }",
+    "function s(b) {",
+    "  let h = b",
+    "  for i in 0 until 4 { h = w(h) }",
+    "  return h",
+    "}",
+    "const l = [s(s((x) => x))]",
+    "const r = { a: s(s((x) => x)) }",
+    "function f() { return r.a }",
+    "function unused() { return l[0](1) }",
+    "print(l[0](1))",
+    "print(f()(2))",
+  ]
+  expect(prints("remade-later", src)).toEqual("9 10")
+})
+
+it("a place waits for calls in functions that nothing calls", () => {
+  const src = [
+    "function w(f) { return (x) => f(x) + 1 }",
+    "function s(b) {",
+    "  let h = b",
+    "  for i in 0 until 4 { h = w(h) }",
+    "  return h",
+    "}",
+    "function go(k) { return s((x) => x)(1) + k }",
+    "function any<T>(k: T) { return s(s((x) => x))(1) }",
+    "print(s((x) => x)(4))",
+  ]
+  expect(prints("remade-uncalled", src)).toEqual("8")
+})
+
+it("many variables that take functions from each other in a ring", () => {
+  const src: string[] = ["function w(f) { return (x) => f(x) + 1 }"]
+  for k in 0 until 14 { src.push("let a\{k} = (x) => x") }
+  for k in 0 until 14 {
+    src.push("for i in 0 until 4 { a\{k} = w(a\{(k + 1) % 14}) }")
+  }
+  src.push("print(a0(1))")
+  expect(prints("remade-ring", src)).toEqual("2")
+})
+
+it("an object that a function made takes a handler over a list", () => {
+  const make = [
+    "function mk() {",
+    "  const b = []",
+    "  const a = { n: 1, f: () => 1 }",
+    "  a.f = () => {",
+    "    a.n += 1",
+    "    b.push(4)",
+    "    return b.length",
+    "  }",
+    "  return a",
+    "}",
+    "const a = mk()",
+  ]
+  const used = ["print(a.f())", "print(a.f())", "print(a.n)"]
+  const later = ["function go() { return a.f() + a.n }", "print(go())"]
+  const stored = ["const l = [a]", "print(l[0].f())", "print(a.n)"]
+  expect(prints("handler-used", make.concat(used))).toEqual("1 2 3")
+  expect(prints("handler-later", make.concat(later))).toEqual("3")
+  expect(prints("handler-stored", make.concat(stored))).toEqual("1 2")
+  expect(prints("handler-unused", make.concat(["print(5)"]))).toEqual("5")
+  const two = [
+    "function mk() {",
+    "  const b = []",
+    "  const a = { n: 1, f: () => 3, g: () => 2 }",
+    "  a.f = () => {",
+    "    a.n += 1",
+    "    b.push(4)",
+    "    return b.length",
+    "  }",
+    "  const old = a.g",
+    "  a.g = () => b.length + old()",
+    "  return a",
+    "}",
+    "const a = mk()",
+    "print(a.f())",
+    "print(a.g())",
+  ]
+  expect(prints("handler-two", two)).toEqual("1 3")
+})
+
+it("a function puts a container that has no type yet in another one", () => {
+  const src = [
+    "function store() {",
+    "  const log = []",
+    "  const byName = Map()",
+    "  const none = { tags: [] }",
+    "  const a = { add: () => 0, put: () => 0 }",
+    "  a.add = () => {",
+    "    log.push(none)",
+    "    log.push({ tags: [] })",
+    "    return log.length",
+    "  }",
+    "  a.put = () => {",
+    "    byName[byName.length] = none",
+    "    return byName.length",
+    "  }",
+    "  return a",
+    "}",
+    "const a = store()",
+    "print(a.add())",
+    "print(a.put())",
+    "print(a.put())",
+  ]
+  expect(prints("handler-inside", src)).toEqual("2 1 2")
+})
+
+it(
+  "a function that fills several containers runs before its maker ends",
+  () => {
+    const src = [
+      "const r = { f: () => {} }",
+      "function on(f: () => void) { r.f = f }",
+      "function field() {",
+      "  const xs = []",
+      "  const seen = Map()",
+      "  r.f = () => {",
+      "    xs.push({ n: 1 })",
+      "    seen[\"a\"] = 1",
+      "  }",
+      "  r.f()",
+      "  return xs.length + seen.length",
+      "}",
+      "function handed() {",
+      "  const xs = []",
+      "  on(() => { xs.push(1) })",
+      "  r.f()",
+      "  r.f()",
+      "  return xs.length",
+      "}",
+      "function listed(v) {",
+      "  const xs = []",
+      "  const all = []",
+      "  all.push(() => { xs.push(v) })",
+      "  for f in all { f() }",
+      "  return xs[0]",
+      "}",
+      "function mapped() {",
+      "  const a = Map()",
+      "  const xs = []",
+      "  const ys = { t: [] }",
+      "  a[\"f\"] = () => 0",
+      "  a[\"f\"] = () => {",
+      "    xs.push({ n: 1, t: ys })",
+      "    ys.t.push(1)",
+      "    return ys.t.length",
+      "  }",
+      "  return (a[\"f\"] ?? (() => 0))()",
+      "}",
+      "print(field())",
+      "print(handed())",
+      "print(listed(1))",
+      "print(listed(2.5))",
+      "print(mapped())",
+    ]
+    expect(prints("handler-early", src)).toEqual("2 2 1 2.5 1")
+  },
+)
+
+it("each call of a function gives the list that it makes a type", () => {
+  const shared = [
+    "function queue() {",
+    "  const items = []",
+    "  const byName = Map()",
+    "  let size = () => 0",
+    "  size = () => items.length + byName.length",
+    "  return { items, byName, size: () => size() }",
+    "}",
+    "const q = queue()",
+    "q.items.push(1.5)",
+    "q.byName[1] = 2.5",
+    "const r = queue()",
+    "r.items.push(7)",
+    "r.byName[1] = 9",
+    "print(r.items[0] / 2)",
+    "print((r.byName[1] ?? 0) / 2)",
+    "print(q.items[0])",
+    "print(r.size())",
+  ]
+  expect(prints("handler-types", shared)).toEqual("3 4 1.5 2")
+  const early = [
+    "function mk() {",
+    "  const xs = []",
+    "  let f = () => 0",
+    "  f = () => xs.length",
+    "  print(f())",
+    "  return xs",
+    "}",
+    "const a = mk()",
+    "a.push(1)",
+    "const b = mk()",
+    "b.push(\"s\")",
+    "print(a[0])",
+    "print(b[0])",
+  ]
+  expect(prints("handler-types-early", early)).toEqual("0 0 1 s")
+})
+
+it(
+  "a function that copies between two lists keeps to the lists of its own caller",
+  () => {
+    const history = [
+      "function history() {",
+      "  const done = []",
+      "  const undone = []",
+      "  return {",
+      "    done,",
+      "    undone,",
+      "    undo: () => { if done.length > 0 { undone.push(done.pop()!) } },",
+      "    redo: () => { for x in undone { done.push(x) } },",
+      "  }",
+      "}",
+      "const a = history()",
+      "a.done.push(1.5)",
+      "a.undo()",
+      "a.redo()",
+      "print(a.done[0])",
+      "const b = history()",
+      "b.done.push(7)",
+      "b.undo()",
+      "b.redo()",
+      "print(b.done[0] / 2)",
+      "const c = history()",
+      "c.undone.push(\"s\")",
+      "print(c.undone[0])",
+    ]
+    expect(prints("handler-copies", history)).toEqual("1.5 3 s")
+    // Only the first caller has the function copy something.
+    const once = [
+      "function mk() {",
+      "  const xs = []",
+      "  const ys = Map()",
+      "  let move = () => {}",
+      "  move = () => { for x in xs { ys[ys.length] = x } }",
+      "  return { xs, ys, move: () => { move() } }",
+      "}",
+      "const a = mk()",
+      "a.xs.push(1.5)",
+      "a.move()",
+      "const b = mk()",
+      "b.ys[0] = 7",
+      "print((b.ys[0] ?? 0) / 2)",
+      "print(a.ys[0] ?? 0.0)",
+    ]
+    expect(prints("handler-copies-once", once)).toEqual("3 1.5")
+  },
+)
+
+it(
+  "a function that reads a list of its maker gives a caller only what that caller put in",
+  () => {
+    const maker = [
+      "function mk() {",
+      "  const xs = []",
+      "  return { xs, first: () => xs[0], size: () => xs.length }",
+      "}",
+      "const a = mk()",
+      "a.xs.push(7)",
+      "const b = mk()",
+    ]
+    const one = maker.concat(
+      ["b.xs.push(9)", "print(a.first() / 2)", "print(b.first() / 2)"],
+    )
+    expect(prints("handler-reads", one)).toEqual("3 4")
+    // A call that gives several types is refused, and one that gives the same type for all is not.
+    const sizes = maker.concat(["b.xs.push(1.5)", "print(a.size() + b.size())"])
+    expect(prints("handler-reads-size", sizes)).toEqual("2")
+    const several = maker.concat(["b.xs.push(1.5)", "print(a.first() / 2)"])
+    expect(wrong(several.join("\n"))).toEqual(
+      "not built yet: a variable that holds one of several functions",
+    )
+    // Callers that put the same type in are no such callers, whatever the call takes.
+    const alike = [
+      "function mk() {",
+      "  const xs = []",
+      "  return { xs, each: (f) => { for x in xs { f(x) } }, into: (o) => { o.push(xs[0]) }, where: (f) => xs.filter(f) }",
+      "}",
+      "const a = mk()",
+      "a.xs.push(7)",
+      "const b = mk()",
+      "b.xs.push(9)",
+      "a.each((x) => print(x / 2))",
+      "b.each((x) => print(x / 2))",
+      "const o = []",
+      "b.into(o)",
+      "print(o[0] / 2)",
+      "print(a.where((x) => x > 1).length)",
+    ]
+    expect(prints("handler-alike", alike)).toEqual("3 4 4 1")
+    // The rounds end where each asks the maker for a type that names what the last one made.
+    const feeds = [
+      "function mk() {",
+      "  const xs = []",
+      "  const o = { h: () => { for x in xs { x.f() } } }",
+      "  return { xs, o }",
+      "}",
+      "const c = mk()",
+      "c.xs.push({ f: () => print(1) })",
+      "c.o.h()",
+    ]
+    expect(wrong(feeds.join("\n"))).toEqual(
+      "not built yet: a variable that holds one of several functions",
+    )
+    // What a call takes or gives that isn't a plain value would have the types of both callers.
+    const calls: { of: string, put: string[] | null, use: string[] }[] = [
+      { of: "r: () => { return { v: xs[0] } }", use: ["print(a.r().v / 2)"] },
+      {
+        of: "into: (o) => { o.push(xs[0]) }",
+        use: ["const o = []", "a.into(o)", "print(o[0] / 2)"],
+      },
+      {
+        of: "on: (f) => { ys.push(f(xs[0])) }",
+        use: ["a.on((x) => x + 2)", "print(a.ys[0] / 2)"],
+      },
+      {
+        of: "on: (o) => { o.f(xs[0]) }",
+        use: ["const g = []", "a.on({ f: (x) => { g.push(x) } })", "print(g[0] / 2)"],
+      },
+      // Lists that hold functions, or records with one.
+      {
+        of: "r: () => xs[0]()",
+        put: ["() => 7", "() => 1.5"],
+        use: ["print(a.r() / 2)"],
+      },
+      {
+        of: "r: () => xs[0]",
+        put: ["() => 7", "() => 1.5"],
+        use: ["print(a.r()() / 2)"],
+      },
+      {
+        of: "r: () => xs.map((x) => x.v)",
+        put: ["{ f: one, v: 7 }", "{ f: one, v: 1.5 }"],
+        use: ["print(a.r()[0] / 2)"],
+      },
+    ]
+    for c in calls {
+      const put = c.put ?? ["7", "1.5"]
+      const callers = [
+        ["const a = mk()", "a.xs.push(" + put[0] + ")"],
+        ["const b = mk()", "b.xs.push(" + put[1] + ")"],
+      ]
+      for first in [0, 1] {
+        const lines = [
+          "function one() { return 1 }",
+          "function mk() {",
+          "  const xs = []",
+          "  const ys = []",
+          "  return { xs, ys, " + c.of + " }",
+          "}",
+        ]
+          .concat(callers[first])
+          .concat(callers[1 - first])
+          .concat(c.use)
+        const said = wrong(lines.join("\n"))
+        expect(said.includes("a variable that holds one of several functions")).toEqual(
+          true,
+        )
+      }
+    }
+  },
+)

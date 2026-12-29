@@ -1,17 +1,20 @@
 // A value that is one of several functions, which its type names. A call of it branches on the number of
 // the function, and runs each at the types of the call, or calls one of a written type through it; it gives what the results have in common (T9.14).
 
-import { some } from "std:array"
+import { every, includes, some } from "std:array"
 import { ovOf } from "../ir"
 import { assign, functionNumber, let_, local, numberOf } from "./code"
-import { same, typeKey } from "./shapes"
+import { membersOf, same, structure, typeKey } from "./shapes"
 import { functionsIn, isKnown } from "./fits"
-import { BOOL, I32, NEVER, VOID } from "./table"
+import { BOOL, I32, NEVER, NOTHING, UNKNOWN, VOID, typeAt } from "./table"
 import { BinExpr, Ident } from "../ast"
 import { functionOf } from "./tops"
+import { given } from "./opens"
+import { areApart } from "./known_funcs"
 import { Answer, Binding } from "./record"
 import { nodeAt, nodeChildren } from "./tree"
 import {
+  ONE_OF,
   Value,
   Walk,
   bare,
@@ -20,6 +23,7 @@ import {
   isLent,
   noValue,
   plain,
+  unbuilt,
 } from "./values"
 
 // Calls `f`, in a variable, which is one of `all`, with `vs`, each out of the node in `nodes`.
@@ -51,6 +55,7 @@ export function callOneOf(
     node,
     first: if b == null || b.begins < 0 { [] } else { functionsIn(w.ts, b.begins) },
     drops: b == null || b.fixed,
+    gave: [],
   }
   return callFrom(w, c, 0)
 }
@@ -67,6 +72,39 @@ type SetCall = {
   // The functions that its variable began with. `drops`: one of those gives nothing, so no call has a value (T9.15).
   first: i32[],
   drops: boolean,
+  // What the calls of its functions gave until now.
+  gave: Gave[],
+}
+
+const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
+
+type Gave = { func: i32, ty: i32 }
+
+// Whether function `f`, whose call with `args` gives `v`, and that of `g` are of one place and maker, but of two callers whose
+// lists have different types, and the call could hand one what is the other's. Only plain values can't: they are of the
+// same type in both, and nothing is put in them.
+function isOthers(w: Walk, g: Gave, f: i32, v: Value, args: Value[]): boolean {
+  const { mixed } = w.run
+  if !mixed.has(typeKey(w.ts, f))
+    || !mixed.has(typeKey(w.ts, g.func))
+    || !areApart(w, f, g.func) {
+    return false
+  }
+  if args.some((a) => !isPlain(w, a.ty)) { return true }
+  if NONE.includes(g.ty) || NONE.includes(v.ty) { return false }
+  return !isPlain(w, g.ty) || !isPlain(w, v.ty) || !same(w.ts, g.ty, v.ty)
+}
+
+// Whether a value of type `t` is a number, a text, a boolean or null, which holds no other value.
+function isPlain(w: Walk, t: i32): boolean {
+  return membersOf(w.ts, given(w.opens, t)).every((m) => {
+    const n = typeAt(w.ts, structure(w.ts, m))
+    return match n.form {
+      "prim" | "strLit" | "intLit" | "boolLit" | "numeral" => true
+      "held" | "seen" | "proved" => n.kids.every((k) => isPlain(w, k))
+      "list" | "map" | "set" | "record" | "union" | "func" | "known" | "new" | "alias" | "knot" => false
+    }
+  })
 }
 
 // The call `c` of a value that is none of the first `k` functions of its set.
@@ -76,6 +114,10 @@ function callFrom(w: Walk, c: SetCall, k: i32): Value {
     // What a module above put there is of the written type, which is last.
     if !isKnown(w.ts, known.ty) { w.guest = isLent(w, c.f.ty) }
     const v = w.run.call(w, known, c.nodes, c.args, c.node)
+    if c.gave.some((g) => isOthers(w, g, known.ty, v, c.args)) {
+      unbuilt(w, c.node, ONE_OF)
+    }
+    c.gave.push({ func: known.ty, ty: v.ty })
     if v.ty == VOID && w.live && c.first.some((m) => same(w.ts, m, c.all[k])) {
       c.drops = true
     }

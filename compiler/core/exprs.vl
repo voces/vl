@@ -1,6 +1,6 @@
 // Expressions: each is typed and its code written in one step.
 
-import { saysNothing } from "./stands"
+import { isCalled, isOthersEnd, saysNothing } from "./stands"
 import { EARLY, holdsLate } from "./common_records"
 import { awaitsType, given, isOpen, putsIn, underOneName } from "./opens"
 import { findsGiver } from "./redundant"
@@ -76,6 +76,7 @@ import {
   holdsAny,
   holdsAnyValue,
   holdsFunc,
+  isAllKnown,
   isAny,
   isApart,
   isKnown,
@@ -207,6 +208,7 @@ import {
   Arm,
   Binding,
   Maybe,
+  ONE_OF,
   Value,
   Walk,
   Way,
@@ -222,6 +224,7 @@ import {
   deliverTo,
   dropped,
   eitherNow,
+  endKey,
   event,
   exactly,
   factAt,
@@ -539,8 +542,26 @@ export function condition(w: Walk, node: i32, what: string): Opnd {
 function lambda(w: Walk, node: i32, want: i32): Value {
   // What the call says of the place holds in each round, also once the literal around it is made at a type.
   usesTyped(w, node)
-  const a = lambdaHere(w, node, w.sits[node] ?? want)
+  const to = w.sits[node] ?? want
+  if to >= 0 && w.run.ends.length > 0 && goesToOthers(w, node, to) {
+    return unbuilt(w, node, ONE_OF)
+  }
+  const a = lambdaHere(w, node, to)
   return if a == null { noValue() } else { functionValue(w, a, node, null) }
+}
+
+// Whether the lambda at `node` goes to a place that has type `to` by what the same lambda gives for another caller of its
+// maker, and gives numbers of another type by itself.
+function goesToOthers(w: Walk, node: i32, to: i32): boolean {
+  const all = membersOf(w.ts, to).filter(
+    (m) => w.run.ends.has(endKey(w.ts, node, m)),
+  )
+  if all.length == 0 { return false }
+  const outer = openBody(w.b)
+  const a = lambdaHere(w, node, -1)
+  const own = if a == null { NEVER } else { functionValue(w, a, node, null).ty }
+  closeBody(w.b, outer)
+  return !isGone(own) && all.some((m) => isOthersEnd(w, own, m))
 }
 
 // The function inside this one that `node` is or names, where it reads variables around it and takes one value;
@@ -790,7 +811,7 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
       }
     }
   }
-  if b.generic && isConcrete(w, v.ty) {
+  if b.generic && isConcrete(w, v.ty) && !isCalled(w, v.ty) {
     const q: "generic let" | "generic let apart" = if keepsAs(w, b.ty, v.ty) { "generic let" } else { "generic let apart" }
     fault(w, node, { q, on: v.ty, name: b.name })
     return v
@@ -806,14 +827,19 @@ function store(w: Walk, b: Binding, v: Value, node: i32, used: boolean): Value {
     raise(w, keeperOf(w, b, b.node), b.node, all)
     return plain(all, o)
   }
+  // One that may be null too takes other functions as well.
+  const addsOne = !b.written
+    && isAllKnown(w.ts, b.ty)
+    && isFunction(w.ts, ownOf(w.ts, v.ty))
   if functionsIn(w.ts, b.ty).length > 0
+    || addsOne
     || !b.written
       && isFunction(w.ts, b.ty)
       && functionsIn(w.ts, v.ty).length > 0
       && deliver(w.ts, v.ty, b.ty, false).how == "refused" {
     // Its type goes on without what a place before said of the function.
     if saysNothing(w, v.ty) { w.mute.add(b.node) }
-    rise(w, b, ownOf(w.ts, v.ty))
+    if rise(w, b, ownOf(w.ts, v.ty)) { return noValue() }
   } else if b.cell != ""
     && w.i.decl >= 0
     && v.made == null

@@ -1,21 +1,37 @@
 // A place whose functions are made from what it held before, as `h = logged(h)` makes them.
 
-import { concat, includes } from "std:array"
+import { concat, every, find, includes, some } from "std:array"
 import { writtenAs } from "./export_slots"
-import { isKnown } from "./fits"
+import { functionsIn, holdsAnyValue, isAllKnown, isKnown } from "./fits"
+import { split } from "./joins"
 import { membersOf, same, shapeOf, structure, unionOf } from "./shapes"
-import { NOTHING, Remade, Types, UNKNOWN, typeAt } from "./table"
-import { given, newRemade, withoutPast } from "./opens"
-import { Binding } from "./record"
+import {
+  NEVER,
+  NOTHING,
+  NULL,
+  Remade,
+  Types,
+  UNKNOWN,
+  VOID,
+  typeAt,
+} from "./table"
+import { calledFunc, funcOf, oneFunc, slotType } from "./types"
+import { given, isOpen, newRemade, withoutPast } from "./opens"
+import { Binding, Signature } from "./record"
+import { resultAt } from "./stands"
+import { heldBy } from "./known_funcs"
+import { functionOf } from "./tops"
 import {
   Run,
   SELF_MADE,
   Walk,
   canChange,
+  endKey,
   factIn,
   isFunction,
   isGone,
   keeperOf,
+  mayBeNull,
   mayTell,
   oneOf,
   raise,
@@ -30,17 +46,17 @@ const REMADE = 3
 const MOST = 6
 
 // Gives `let` `b` a type that also holds values of type `t` on the next round, if one does. A field of a record
-// under construction (build_records.vl) has no declaration of its own, and stays of its type.
-export function rise(w: Walk, b: Binding, t: i32) {
-  if b.node < 0 { return }
+// under construction (build_records.vl) has no declaration of its own, and stays of its type. Whether `b` is refused.
+export function rise(w: Walk, b: Binding, t: i32): boolean {
+  if b.node < 0 { return false }
   // Two open parts that met are one type.
   const had = given(w.opens, b.ty)
   const all = given(w.opens, t)
-  if had == all { return }
-  const wider = withoutPast(w.opens, oneOf(w.ts, had, all))
+  if had == all { return false }
+  const wider = withoutPast(w.opens, bothOf(w.ts, had, all))
   const h = keeperOf(w, b, b.node)
   if isGone(wider) || wider == had || !canChange(w, h) || !mayTell(w, h) {
-    return
+    return false
   }
   const place = factIn(w, h, b.node)
   const got = h.remade[place] ?? newRemade()
@@ -48,9 +64,21 @@ export function rise(w: Walk, b: Binding, t: i32) {
   const to = closedOver(w, got, had, wider)
   if to == UNKNOWN {
     unbuilt(w, b.node, SELF_MADE)
-    return
+    return true
   }
   raise(w, h, b.node, to)
+  return false
+}
+
+// `oneOf` of `a` and `b`, also where they are functions that may be null too.
+function bothOf(ts: Types, a: i32, b: i32): i32 {
+  const x = if mayBeNull(ts, a) { split(ts, a, NULL).no } else { a }
+  const y = if mayBeNull(ts, b) { split(ts, b, NULL).no } else { b }
+  if x == a && y == b || !isAllKnown(ts, x) || !isFunction(ts, y) {
+    return oneOf(ts, a, b)
+  }
+  const all = oneOf(ts, x, y)
+  return if isGone(all) { all } else { unionOf(ts, [all, NULL]) }
 }
 
 // The type for a place that has functions `had`, and that uses give type `to`: `to`, or one that names no function where
@@ -88,8 +116,11 @@ export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
   if !got.was.has(shapeOf(w.ts, to)) { got.was[shapeOf(w.ts, to)] = got.times }
   // A place that is refused gets the same functions in the next round.
   if times < REMADE && got.times < MOST { return to }
-  const one = oneWritten(w, funcs)
+  const written = oneWritten(w, funcs)
+  // A walk that is `Instance.near` notes no call, so it asks for none and waits for none.
+  const one = if written >= 0 || w.i.near { written } else { oneCalled(w, funcs) }
   if one >= 0 {
+    noteEnd(w, funcs, one)
     const closed = unionOf(
       w.ts,
       all.filter((m) => !funcs.includes(m)).concat([one]),
@@ -97,16 +128,98 @@ export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
     got.was[shapeOf(w.ts, closed)] = got.times
     return closed
   }
-  return if got.times < MOST { to } else { UNKNOWN }
+  if got.times < MOST { return to }
+  const isMet = funcs.some((k) => w.run.calledAt.has(structure(w.ts, k)))
+  if isMet || !w.run.mayWait || had < 0 || w.i.near { return UNKNOWN }
+  // Code after this may call them, once it has what the place holds by now.
+  w.run.waited = true
+  w.run.stale = true
+  return had
 }
 
-// The one written type of those of `funcs` that have one by now, or -1. Each of the others is asked whether it fits once
-// the place has that type.
+// Notes that a place of `funcs` now has type `one`. What the lists, maps, records and shared variables that they captured hold
+// may be of another type for another caller of their maker, and so what the same function gives there.
+function noteEnd(w: Walk, funcs: i32[], one: i32) {
+  for k in funcs {
+    const f = if isKnown(w.ts, k) { functionOf(w, k) } else { null }
+    const held = heldBy(w, k) ?? []
+    if f == null || held.every((t) => functionsIn(w.ts, t).length > 0) {
+      continue
+    }
+    const key = endKey(w.ts, f.node, one)
+    const all = w.run.ends[key] ?? []
+    if !all.includes(k) { all.push(k) }
+    w.run.ends[key] = all
+    // An instance of the build before has noted nothing.
+    w.run.byCalls = true
+  }
+}
+
+// The one type of those of `funcs` that have one by now, written or from calls, or -1. Each of the others is asked whether it
+// fits once the place has that type.
 function oneWritten(w: Walk, funcs: i32[]): i32 {
-  let one = -1
+  const all: i32[] = []
   for k in funcs {
     const f = if isKnown(w.ts, k) { writtenAs(w, k) } else { k }
-    if f < 0 { continue }
+    if f >= 0 { all.push(f) }
+  }
+  return if all.length == 0 { -1 } else { oneFunc(w.ts, all) }
+}
+
+// Notes that `w` calls function `known`, whose signature is `s`, with arguments of the types that `params` begins with. A
+// walk that is `Instance.near` tells the others nothing.
+export function noteCalled(w: Walk, known: i32, s: Signature, params: i32[]) {
+  if w.i.near || s.holes != null || s.rest || s.params.every((p) => p >= 0) {
+    return
+  }
+  const own = params.slice(0, s.params.length)
+  if own.some((p) => isGone(p) || isOpen(w.opens, p) || holdsAnyValue(w.ts, p)) {
+    return
+  }
+  const ty = funcOf(w.ts, own, own.map((_p) => false), VOID)
+  const f = structure(
+    w.ts,
+    [known, slotType(w.ts, known)].find((t) => isKnown(w.ts, t))
+      ?? known,
+  )
+  const all = w.run.calledAt[f] ?? Map()
+  w.run.calledAt[f] = all
+  const had = all[w.i.key]
+  if had == null || had.turn != w.turn {
+    all[w.i.key] = { turn: w.turn, types: [ty] }
+  } else if !had.types.includes(ty) {
+    had.types.push(ty)
+  }
+}
+
+// The one function type of `funcs`, where some have a parameter with no written type: its parameters are those that the
+// program calls each of them with, and its result what each gives there. Or -1.
+function oneCalled(w: Walk, funcs: i32[]): i32 {
+  w.run.byCalls = true
+  // One that captures nothing of its maker's argument may be in other places too, which are called at other types.
+  let met: i32[] = []
+  for k in funcs {
+    const own: i32[] = []
+    for c in (w.run.calledAt[structure(w.ts, k)] ?? Map()).values() {
+      for t in c.types { own.push(t) }
+    }
+    if own.length == 0 { continue }
+    met = if met.length == 0 { own } else { met.filter((t) => own.some((x) => same(w.ts, t, x))) }
+    if met.length == 0 { return -1 }
+  }
+  if met.length == 0 || met.some((t) => !same(w.ts, t, met[0])) { return -1 }
+  const at = met[0]
+  const kids = typeAt(w.ts, structure(w.ts, at)).kids
+  const params = kids.slice(0, kids.length - 1)
+  let one = -1
+  for k in funcs {
+    const own = if isKnown(w.ts, k) { resultAt(w, k, at) } else { -1 }
+    if own < 0 || own == NEVER { return -1 }
+    const f = calledFunc(
+      w.ts,
+      params,
+      if own == VOID { own } else { slotType(w.ts, own) },
+    )
     if one >= 0 && !same(w.ts, one, f) { return -1 }
     one = f
   }
