@@ -52,9 +52,12 @@ import {
   unlisted,
 } from "./listed_bounds"
 import { boundKey, isShared, isWithin, parametersOf, typeNames } from "./says"
+import { isSaid } from "./functions"
 import { isLent, lentHere, methodsAsked } from "./lent"
 import { listNode, readOf } from "./lists"
 import {
+  filledName,
+  given,
   givenAt,
   isOpen,
   isOwnOpen,
@@ -74,6 +77,7 @@ import {
   hasHole,
 } from "./record"
 import {
+  allMembers,
   hasPart,
   isNew,
   membersOf,
@@ -86,6 +90,7 @@ import {
 } from "./shapes"
 import {
   BOOL,
+  I32,
   NEVER,
   NOTHING,
   NULL,
@@ -506,7 +511,7 @@ function givenIn(
 // What a place of type `want` gives type parameter `hole` in the result of `s`, where null is among its
 // arguments `met` and says no type: a type that all of them go to, or NEVER.
 function placeOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
-  return if want < 0 || !met.some((m) => m.v.ty == NULL) { NEVER } else { askedOf(w, s, met, hole, want) }
+  return if want < 0 || !met.some((m) => shapeOf(w.ts, m.v.ty) == NULL) { NEVER } else { askedOf(w, s, met, hole, want) }
 }
 
 // The type that a place of type `want` has where the result of `s` has `hole`, if all of `met` go to it, or NEVER.
@@ -777,7 +782,9 @@ function isBounded(
   for t, k in args {
     const at = fnTpBoundOf(a.node, k)
     // One that is all open is asked once a use says what it is, and one with an open part is asked for the rest now.
-    if at < 0 || membersOf(w.ts, t).some((m) => w.opens.all.has(m)) { continue }
+    if at < 0 || allMembers(w.ts, t).some((m) => w.opens.all.has(m)) {
+      continue
+    }
     const listed = listedIn(own, a.node, k)
     const ask: FieldAsk = if isOpen(w.opens, t) { "open" } else { "all" }
     const lacks: Lack | null = if listed.length > 0 { unlisted(w, t, listed) } else { missingIn(w, boundOf(own, a, h, k, names, node), t, annTsOf(at), false, ask) }
@@ -1430,9 +1437,8 @@ export function resultWith(w: Walk, d: FuncDecl, at: (k: i32) => i32): i32 {
   return to
 }
 
-// The type written for the result of `d`, whose body `w` walks, or -1 where that says too little of a type parameter that is open: in a
-// function type, which the function that the body makes says more of, or only where no place tells what it is, as in
-// `{ some: T | null }`. One beside a number type, as in `T | f64`, is told by the arguments where the function has any.
+// The type written for the result of `d`, whose body `w` walks, or -1 where that says too little of a type parameter that
+// is open: where no place tells what it is, as in `{ some: T | null }`.
 export function writtenBound(w: Walk, d: FuncDecl): i32 {
   const at = d.fnTyParams.map((p) => {
     const t = w.i.types[p] ?? NOTHING
@@ -1441,58 +1447,92 @@ export function writtenBound(w: Walk, d: FuncDecl): i32 {
   const marks = d.fnTyParams
     .map((p) => openMark(w.ts, p))
     .filter((m) => at.includes(m))
-  const u: Uses = {
-    told: Set(),
-    untold: Set(),
-    inFunction: false,
-    besideNumber: false,
-  }
-  usesIn(w.ts, resultWith(w, d, (k) => at[k]), marks, "told", u, Set())
+  const u = usesOf(w.ts, resultWith(w, d, (k) => at[k]), marks)
   const isLoose = marks.some((m) => u.untold.has(m) && !u.told.has(m))
-  return if u.inFunction || isLoose || u.besideNumber && d.fnParams.length > 0 { -1 } else { resultAtNode(w, d.fnRet) }
+  return if isLoose { -1 } else { resultAtNode(w, d.fnRet) }
+}
+
+// Whether only the result of `s` names type parameter `hole`, a number type is written there too, and no use of the result
+// says what `hole` is (`opens.vl:toldMembers`): the numbers then have no written type to go to.
+function isUnheard(ts: Types, s: Signature, hole: i32): boolean {
+  if s.result < 0 || s.params.some((p) => p >= 0 && hasPart(ts, p, [hole])) {
+    return false
+  }
+  const u = usesOf(ts, s.result, [hole])
+  return u.isNumber && u.untold.has(hole) && !u.told.has(hole)
+}
+
+// The first of the type parameters `h` that call `node` of `a`, which has signature `s`, leaves open, as `args` say, where
+// instance `i` that it runs gives numbers which nothing compares with the number type that is written, or "". A place of
+// type `want` compares them, if the written type goes there.
+export function numbersLeft(
+  w: Walk,
+  a: Answer,
+  i: Instance,
+  s: Signature,
+  h: Holes | null,
+  args: i32[],
+  want: i32,
+  node: i32,
+): string {
+  if h == null || !i.open || i.asked >= 0 || i.bound >= 0 { return "" }
+  const isLeft = args.map((t) => isOpen(w.opens, given(w.opens, t)))
+  for name, k in h.names {
+    if !isLeft[k] || !isUnheard(w.ts, s, h.types[k]) { continue }
+    if want < 0 || !isSaid(w, want) { return name }
+    const at = signatureAt(
+      w,
+      a,
+      args.mapIndexed((t, j) => if isLeft[j] { UNKNOWN } else { t }),
+      node,
+    )
+    const goes = at != null
+      && deliver(w.ts, at.result, want, true).how != "refused"
+    return if goes { "" } else { name }
+  }
+  return ""
 }
 
 // Which of some marks in a type a place of that type tells, and what else counts of where they are.
 type Uses = {
   told: Set<i32>,
   untold: Set<i32>,
-  inFunction: boolean,
-  besideNumber: boolean,
+  // Whether a number type is written that a whole number has to be made again for.
+  isNumber: boolean,
 }
 
-// What is around a part of a type: a function type, a member of a union that no use tells (`opens.vl:toldMembers`), or
-// neither.
-type Under = "function" | "untold" | "told"
+// Where `t` has each of `marks`.
+function usesOf(ts: Types, t: i32, marks: i32[]): Uses {
+  const u: Uses = { told: Set(), untold: Set(), isNumber: false }
+  usesIn(ts, t, marks, true, u, Set())
+  return u
+}
 
-// Notes in `u` where `t` has each of `marks`.
+// Notes it in `u`. `isTold` is false inside a member of a union that no use tells (`opens.vl:toldMembers`).
 function usesIn(
   ts: Types,
   t: i32,
   marks: i32[],
-  under: Under,
+  isTold: boolean,
   u: Uses,
   seen: Set<i64>,
 ) {
-  const here = pairKey(
-    t,
-    if under == "function" { 2 } else if under == "untold" { 1 } else { 0 },
-  )
+  const here = pairKey(t, if isTold { 0 } else { 1 })
   if seen.has(here) { return }
   seen.add(here)
   const parts = membersOf(ts, t)
   const told = toldMembers(ts, parts.filter((m) => !marks.includes(m)))
   for m in parts {
     if !marks.includes(m) {
-      const n = madeKind(ts, m)
-      const by: Under = if under == "function" || n.form == "func" { "function" } else if told.includes(m) { under } else { "untold" }
-      for k in n.kids { usesIn(ts, k, marks, by, u, seen) }
-    } else if under == "function" {
-      u.inFunction = true
-    } else if parts.length == 1 && under == "told" {
+      const s = shapeOf(ts, m)
+      if isNumber(s) && s != I32 { u.isNumber = true }
+      for k in madeKind(ts, m).kids {
+        usesIn(ts, k, marks, isTold && told.includes(m), u, seen)
+      }
+    } else if parts.length == 1 && isTold {
       u.told.add(m)
     } else {
       u.untold.add(m)
-      if parts.some((p) => isNumber(shapeOf(ts, p))) { u.besideNumber = true }
     }
   }
 }
@@ -1523,7 +1563,13 @@ export function unboundIn(
   for name in h.names {
     if !w.i.opens.has("of " + placeName(w, node) + " " + name) { continue }
     const o = i.opens["type " + name]
-    if o != null && o.ty >= 0 && !isOpen(w.opens, o.ty) { return name }
+    // What the round before learned of it came from the uses.
+    if o != null
+      && o.ty >= 0
+      && !isOpen(w.opens, o.ty)
+      && !w.opens.filled.has(filledName(w.opens, o.name)) {
+      return name
+    }
   }
   return ""
 }

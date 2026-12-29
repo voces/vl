@@ -12,7 +12,9 @@
 - `compiler/core/opens.vl:partsOf` says where the open parts of a type are, and `withParts` puts others in their place.
 - `compiler/core/opens.vl:toldMembers` says which members of a union a use tells. `opens.vl:tellIn` and
   `generics.vl:writtenBound` read it.
-- `compiler/core/lists.vl:intoPart` puts a value in such a list.
+- `compiler/core/lists.vl:intoPart` puts a value in such a list, and `compiler/core/stands.vl:toldParameter` hands one to
+  a function whose type parameter is open.
+- `compiler/core/generics.vl:numbersLeft` says which call gives numbers that nothing compares with their written type.
 
 ## How it works
 
@@ -48,15 +50,39 @@ unless two of them can't be told apart: those are met one by one, so that the fa
 text says them (`opens.vl:partsOf`). `B` with other arguments in their place is what its declaration says at those
 (`Types.namedWith`), so a type that holds itself stays one name, and a part of a nominal type is found like any other.
 A result written with a type parameter that a call leaves open is of the written type, where that says enough, at the
-names that the walk of the function has for its type parameters (`generics.vl:writtenBound`). Of what a use gives an
-open part beside other members of a union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
+names that the walk of the function has for its type parameters (`generics.vl:writtenBound`), also inside a function
+type. A union keeps an open member by its name beside the others (`shapes.vl:unionFresh`, `untyped`): `T | null` has the
+shape of a null until a use says `T`, and is `string | null` after `"a"`. `shapes.vl:allMembers` gives those members
+too, and what asks for a value's representation asks its shape. A lambda there takes the type parameter as if it were
+written `(x: T)` (`functions.vl:isOfParameters`). A call through the function type tells it as a value put in a list
+does, by the table above, so `f(1)` and then `f(2.5)` give an `f64`, and `f([])` says that it is a list
+(`stands.vl:toldParameter`). What a use says goes to the open part itself, wherever the function's type went: a function
+that captures it keeps it by itself and by the type of its place, as an argument is (`closures.vl:keptType`), and what
+one call says of a part that came in with another call's argument reaches that call's caller in the next round
+(`opens.vl:noteRise`). Several callers of a function without a written result share the names in the type that it gives:
+a call through that function type leaves those as they are and takes its own types (`Walk.placed`, `calls.vl:run`), so
+`b()("a")` says nothing of `b()(2.5)`. A call that may give a function takes names of its own inside another body
+(`calls.vl:mayGiveFunction`). A place that the function goes to tells it too (`opens.vl:tellIn`). A function that is
+handed to another keeps the type of its place beside its own name (`opens.vl:anyOpen`); a caller that asks a function
+for its result again names only one of the two (`opens.vl:anyResult`), since the function may know no more there. Only
+the caller's uses say what its open type parameter is: neither the body of the function that has the parameter nor the
+walk of a function at the type of a place gives it one where a value goes to a wider place, such as the `T | null` that
+`(x) => x` returns at (`opens.vl:isAround`). A value's `T | null` hears nothing of `T` from a value beside it, such as
+another `return`, nor from a place that a parameter goes to (`Opens.isChoice`, `opens.vl:isOfArgument`). Where only a null came in, a test for null leaves
+no value of `T` (`opens.vl:hasNoValue`), so the code behind it is not reached, as for a `never`. An empty list that
+goes to a `(T | null)[]` is of that type, since the elements of a list have the type of its place. Where no use says it,
+no value has the type of such a parameter `x`. Nothing calls that function, so it is checked and has no code
+(`values.vl:isUncallable`). Where the result alone names a type parameter, no use can say it and a number type is
+written beside it, as in `{ v: T | null, n: f64 }`, the call is refused unless its place has a type that is known in
+full, which compares the numbers (`generics.vl:numbersLeft`). Of what a use gives an open part beside other members of a
+union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
 (`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
 the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What
 puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
-first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
+first value that would go in such a part and what the place takes without it (`Put.to`), and `stmts.vl:refusePuts` refuses it at the end of the walk.
 
 What a test of an empty list shows, and what a use under it says, is on [a page of its own](tested-empty.md).
 
@@ -69,7 +95,7 @@ that type and becomes what gave it.
   open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says which open parts a type
   has. Whether a type without their names has a part of no type yet is asked of its shape, see Gaps.
-- A new record, list or map in a result that is made at another type than its function is written with, where a call
+- A new record, list, map or function in a result that is made at another type than its function is written with, where a call
   leaves a type parameter open and `generics.vl:writtenBound` gives the written type.
 
 ## How it is checked
@@ -78,12 +104,40 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- `generics.vl:writtenBound` gives no written type for a result with a type parameter in a function type, only where no
-  place tells it (`opens.vl:toldMembers`: beside other members of a union, `{ some: T | null }`, or in one of two members of
-  one form, `{ v: T } | { e: E }`), or beside a number type where the function has parameters. Where a call
-  leaves the type parameter open, such a result has the type that the body gives it and isn't checked against the
-  written one, so another number or type in it passes: `mk().n / 2` is 0 for
-  `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`.
+- `generics.vl:writtenBound` gives no written type for a result with a type parameter only where no use tells it
+  (`opens.vl:toldMembers`: beside other members of a union, `{ some: T | null }` and `{ v: T | f64 }`, or in one of two
+  members of one form, `{ v: T } | { e: E }`), also inside a function type, `(x: T | null) => f64`. Where a call leaves the
+  type parameter open, such a result has the type that the body gives it. Where only the result names the type parameter,
+  the call is refused if a number type is written there, also where the numbers are of it already: `mk()()` for
+  `function mk<T>(): () => { v: T | null, n: f64 }`. Where a parameter names it too, nothing checks the numbers: with
+  `function first<T>(l: T[]): { v: T | null, n: f64 } { return { v: null, n: 1 } }`, `first([]).n / 2` is 0, where today's
+  core gives 0.5, and so is `mk([])(null) / 2` for `mk<T>(l: T[]): (x: T | null) => f64`. The step that removes the check
+  and both gaps: `writtenBound` always gives the written type, since a union keeps its open member
+  (`shapes.vl:unionFresh`).
+- A type parameter that takes a function has the type of the first one where a function gives another function:
+  `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
+  the type parameter takes the union of the functions, as a list does.
+- Numbers of two types that go through a function without types to one with an open type parameter, held in a record, are
+  refused: `use(r, 1)` and then `use(r, 2.5)` for `function use(r, x) { return r.f(x) }` and `r = { f: id() }`. The step that
+  removes it: the second call raises what the first said, as for `r.f(1)` and `r.f(2.5)`. So are `e(1)` and then `e(2.5)`
+  where `T` is told through a `T | null` that a variable of the function holds.
+- A `const` of the module that holds a function which captured one with an open type parameter is refused where another
+  function calls it: `const w = wrap(id())` for `function wrap(f) { return (x) => f(x) }`, with `w(2)` in a function. The
+  variable has the function by two types, one from before the call told the part. The step that removes it: both are
+  compared at what uses gave the part (`values.vl:deliveredNow`). So is a `const` of the module that holds two functions of
+  one variable, `const c = cell(null)`, where no use anywhere says the `T` of `cell<T>(v: T | null)`.
+- A cell that began with null takes no other such cell, `b.set(cell(null))` for `const b = cell(null)`: the open `T` of
+  the one in it is refused beside its own. The step that removes it: a part that an argument brings in keeps a name of
+  its own where the other has none (`opens.vl:toldBy`).
+- A function that returns its `T | i32` as a `T` is accepted where the call leaves `T` out, `G(5)` for
+  `function G<T>(v: T | i32): T { return v }`, and gives the 5; T9.6 refuses it. With a place of another type it is refused,
+  in other words. The step that removes it: what goes to a `T` out of a `T | i32` tells it the `i32` (`opens.vl:tellIn`).
+- Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
+  to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
+  the part keeps it so. The step that removes it: a call of one is a fault.
+- Two uses of one function that say two types, `c("a")` and `c(1.5)` for `const c = konst(2)` and
+  `konst<A, B>(a: A): (b: B) => A`, are refused, as today's core does
+  (`generics/unbound-type-param-result-uses-disagree.vl`). That is the rule, and no step removes it.
 - Some places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,
   `functions.vl:isSaid` and `stands.vl` by `shapes.vl:hasPart`, which doesn't. The step that removes them: they ask

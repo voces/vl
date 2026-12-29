@@ -137,7 +137,8 @@ through the same bytes (`record.vl:Saved`).
   each build looks for an instance that comes to three of its function at wider and wider types, or to half as
   many as the deepest chain of calls that is allowed. If it took something before that shows, it starts again.
   What a place or a test says of a value (`held`, `seen`, `proved`) adds a level to its type once and never one in
-  each round, so it doesn't count as wider (`growth.vl:bare`).
+  each round, so it doesn't count as wider (`growth.vl:bare`). A function known by itself does: one made around another
+  adds a level each round.
   **Instances are forgotten through `letGo`**, which looks first: a call may have been refused among them. Only
   an editor's question about an edited statement (`editor.vl:withoutTrace`) forgets directly: its build has
   saved its records already.

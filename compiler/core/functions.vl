@@ -30,8 +30,8 @@ import {
   readSelf,
 } from "./common_records"
 import { ovOf } from "../ir"
-import { adopted, given, isOpen, isShown } from "./opens"
-import { holdsHole } from "./fits"
+import { adopted, given, isOpen, isShown, openIn } from "./opens"
+import { asWritten, holdsHole } from "./fits"
 import {
   assignsIn,
   freeIn,
@@ -111,21 +111,27 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
   const b = localFunction(w, "", decl)
   const d = funcAt(decl)
   const f = b.func
-  const place = if d == null { [] } else { placeFor(w, d, want) }
-  if d == null || f == null || place.length == 0 {
-    return calledLocal(w, b, decl)
-  }
+  const func = if d == null { -1 } else { placeFor(w, d, want) }
+  if d == null || f == null || func < 0 { return calledLocal(w, b, decl) }
+  const place = typeAt(w.ts, structure(w.ts, func)).kids
+  const written = asWritten(w.ts, func).kids
   const said = place.map((t) => if isSaid(w, t) { t } else { -1 })
   const last = said.length - 1
   if place[last] == VOID { w.idle.add(decl) }
-  if d.fnRet < 0 && place[last] != VOID {
-    const isKept = place[last] == NOTHING || place[last] == NEVER
-    f.gives = if isKept { place[last] } else { said[last] }
-  }
   f.takes = d.fnParams.mapIndexed((p, k) => {
-    const n = nodeAt(p)
-    return if n is Param && n.parType < 0 && n.parDefault < 0 { said[k] } else { -1 }
+    const isBare = isUntyped(p)
+    return if !isBare { -1 } else if isOfParameters(w, written[k]) { written[k] } else { said[k] }
   })
+  if d.fnRet < 0 && place[last] != VOID {
+    // What it gives says an open part there, once all that it takes has a type.
+    const tells = isOpen(w.opens, written[last])
+      && !d.fnParams
+      .mapIndexed((p, k) => isUntyped(p) && f.takes[k] < 0)
+      .includes(true)
+    const isKept = place[last] == NOTHING || place[last] == NEVER
+    // Past a type parameter alone, what it gives is of the type written there, as what it takes is.
+    f.gives = if isKept && !tells { place[last] } else if !isKept && isOfParameters(w, written[last]) { written[last] } else { said[last] }
+  }
   if f.gives >= 0 { f.key += "=" + typeKey(w.ts, f.gives) }
   if f.takes.some((t) => t >= 0) {
     f.key += "("
@@ -135,6 +141,19 @@ export function lambdaHere(w: Walk, decl: i32, want: i32): Answer | null {
       + ")"
   }
   return calledLocal(w, b, decl)
+}
+
+// Whether parameter `p` of a lambda has neither a type nor a default.
+function isUntyped(p: i32): boolean {
+  const n = nodeAt(p)
+  return n is Param && n.parType < 0 && n.parDefault < 0
+}
+
+// Whether what is open in `t` are type parameters of the functions around, which a call left open: the text of the place
+// says them, as a parameter written with that type would.
+function isOfParameters(w: Walk, t: i32): boolean {
+  const all = w.i.types.values()
+  return isOpen(w.opens, t) && openIn(w.opens, t).every((p) => all.includes(p))
 }
 
 // `says`, what the text says of several values, in the name of a function that it means something to.
@@ -209,14 +228,14 @@ function lambdasIn(w: Walk, node: i32, to: i32, inside: boolean) {
   }
 }
 
-// The parameter types and the result of the one function type in `want` with as many parameters as lambda `d`, or
-// none.
-function placeFor(w: Walk, d: FuncDecl, want: i32): i32[] {
-  if want < 0 { return [] }
-  const found = membersOf(w.ts, want)
-    .map((m) => typeAt(w.ts, structure(w.ts, m)))
-    .filter((n) => n.form == "func" && n.kids.length == d.fnParams.length + 1)
-  return if found.length == 1 { found[0].kids } else { [] }
+// The one function type in `want` with as many parameters as lambda `d`, or -1.
+function placeFor(w: Walk, d: FuncDecl, want: i32): i32 {
+  if want < 0 { return -1 }
+  const found = membersOf(w.ts, want).filter((m) => {
+    const n = typeAt(w.ts, structure(w.ts, m))
+    return n.form == "func" && n.kids.length == d.fnParams.length + 1
+  })
+  return if found.length == 1 { found[0] } else { -1 }
 }
 
 // Whether all of `t`, a part of what a place asks for, is known. Nothing said a part that is `NOTHING` yet.
