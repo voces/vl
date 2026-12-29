@@ -222,7 +222,7 @@ The switch as it would land today is on the branch `claude/project-thread-brp315
 | 2 cases of `tests/cases/` | refusals that only a build gives, named below | `@emit-error`, which the new core's builds may answer too |
 | the four parts of `both-cores --check` | 388 rows of known.txt are right by the new expected results, and 9 cases without an expected error are told apart by today's core | drops those rows and names the 9; the tool goes with today's core |
 | `tests/vl-opt` | counts of today's code, below | new numbers, with what is worse named in the test |
-| self-compile: 748 G fuel, bar 288 G | the new core costs more | a new baseline and ledger line, after the last change of the core |
+| self-compile: 748 G fuel, bar 288 G | the new core costs more, and the source holds both cores | a new baseline of 700 G, with #14343 in, and its ledger line. The live set is 58% of what the heap can hold, and 78% where the build also fills the cache |
 | seed size: 12.5 MB, was 7.7 | both cores | a new baseline; it falls to 7.3 MB with the deletion |
 | 9 rows of the scaling test | growth named below | a bar of 1.25 times the reading, marked as a debt |
 | 4 tests of `tests/vl` | fewer allocations in two of `shared_constants`; a hint, a map of functions, below | the new numbers and words |
