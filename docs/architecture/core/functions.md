@@ -150,13 +150,14 @@ function type `G` by an instance that calls through `F` (`stands.vl:relayed`): `
 stays `f64` at `G`. The call through `G` branches to that instance for each function that stands at `F`, as
 `routes.vl` finds them, by the shortest way. The object keeps its one number, so `===` holds.
 
-**A type parameter from a function.** A call binds one from the types that the function handed over has written, and
-from what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). One
-that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). that several functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter
-`(f: F)` that gives it back), alike but for its functions, and all the others go there: it stands for the first such type
-(`bind.vl:atWrittenType`). A bound on any type parameter of the called function switches that off. A variable
-typed by one that stands for a function ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same
-signature, and holds that one (`generics.vl:isAnother`).
+**A type parameter from a function.** A call binds one from the types that the function handed over has written, and from
+what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). One that gives
+nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). One that several
+functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter `(f: F)` that gives
+it back), alike but for its functions, and all the others go there: it stands for the first such type
+(`bind.vl:atWrittenType`). A bound on any type parameter of the called function switches that off. A variable typed by one
+that stands for a function ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that
+one (`generics.vl:isAnother`).
 
 **A type parameter around a function that a use decides** ([T9.6](../../spec/functions.md#t9-6)), as in
 `mkId()(1.5)` where `mkId<A>()` gives `(x: A) => x`. The argument of such a call is an open part of the instance that
@@ -203,10 +204,10 @@ A read of such a field out of one of several records that are stored alike tests
 (`records.vl:storedApart`), since the field doesn't say which arm it goes to.
 
 **Known functions beside a written type.** A variable or list that takes functions of the module and a value of type `F`
-holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to a place of type
-`F[]` as it is, and the place keeps both types. A place whose type is a written function container claims it as the value's
-own only if the value's type names no function (`values.vl:isAt`). Any other value is held there, also beside one of type
-`F[]` (`values.vl:oneOf`), so each write through the place is asked of the whole program ([containers](containers.md)).
+holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to a place of type `F[]`
+as it is, and the place keeps both types. A place whose type is a written function container claims it as the value's own
+only if the value's type names no function (`values.vl:isAt`). Any other value is held there, also beside one of type `F[]`
+(`values.vl:heldWithWritten`), so each write through the place is asked of the whole program ([containers](containers.md)).
 What such a write reaches takes `F` beside its own functions in the next round (`export_slots.vl:takeWritten`), whichever
 module's function writes, or the program is refused. Each of its functions then stands at `F` (`values.vl:functionsInside`),
 and a call compares the number in the object with theirs before it goes to `F`'s dispatcher (`sets.vl:callOneOf`).
@@ -225,23 +226,21 @@ of any type, so `F` is `(T) => T`, where `T` is a nominal type of its own for ea
 `q.name`, has a fault there, and the slot keeps to its own functions.
 So does one that an exported function uses from around it, which knows its own functions (`export_slots.vl:isCaptured`).
 
-A call of a function that another module put there finds one version of it, whatever is given
-(`stands.vl:callThrough`). The argument goes in a new record with one field, a `T` is a reference to any
-such record, and the result comes out of it at the type that the argument had. So the caller has the same
-object back. The slot's own functions are called by name, at the types of the call.
-Where the written type `(i32) => i32` is, such a function fits as `T` takes the `i32` and gives it back
+A call of a function that another module put there finds one version of it, whatever is given (`stands.vl:callThrough`). The
+argument goes in a new record with one field, a `T` is a reference to any such record, and the result comes out of it at the
+type that the argument had. So the caller has the same object back. The slot's own functions are called by name, at the types
+of the call. Where the written type `(i32) => i32` is, such a function fits as `T` takes the `i32` and gives it back
 (`fits.vl:funcs`), and the same call stands between the two (`stands.vl:relayed`).
 
-Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null
-(`!`, `??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`).
-Inside such a function `q` is a `G`, the type of what one call was given (`fits.vl:givenOf`), stored as a `T` is.
-`stands.vl:standingBody` turns the one into the other. So only a type that names `G` may hold a value of the call, as a
-function that captured one does (`fits.vl:mayHoldGiven`). `F` names only `T`, and `pages[0]` can be stored anywhere.
-A `G` stays in its call, as the next may give another type: no variable, list or map around the function takes one
-(`opens.vl:rise`, `values.vl:raise`), and neither does a type that names `T` (`values.vl:hidesGiven`). A test for a type
-that names `G` is refused too (`tests.vl:untold`), since a record may have a field that another call left there.
-Beside `null` or another type it stays the reference it is (`unions.vl:restored`). A call by name of a lambda in the slot
-opens the `T` of its signature (`calls.vl:atCall`).
+Nothing may depend on what a `T` holds, since the function has no way to tell. `==`, `is`, `match`, a test for null (`!`,
+`??` and `?.` too) and a map's key are refused by name (`tests.vl:ANY_TEST`). Inside such a function `q` is a `G`, the type
+of what one call was given (`fits.vl:givenOf`), stored as a `T` is. `stands.vl:standingBody` turns the one into the other. So
+only a type that names `G` may hold a value of the call, as a function that captured one does (`fits.vl:mayHoldGiven`). `F`
+names only `T`, and `pages[0]` can be stored anywhere. A `G` stays in its call, as the next may give another type: no
+variable, list or map around the function takes one (`opens.vl:rise`, `values.vl:raise`), and neither does a type that names
+`T` (`values.vl:hidesGiven`). A test for a type that names `G` is refused too (`tests.vl:untold`), since a record may have a
+field that another call left there. Beside `null` or another type it stays the reference it is (`unions.vl:restored`). A call
+by name of a lambda in the slot opens the `T` of its signature (`calls.vl:atCall`).
 
 A call through such a slot (`Run.lent`) may run a function that this module never sees, so it counts as one that writes
 anything ([N5.1a](../../spec/narrowing.md#n5-1a), `calls.vl:callValue`), whichever functions the program puts there.
@@ -253,11 +252,10 @@ one list. A default that the call leaves out is filled in as in a call by name, 
 parameter left out is an empty list (`calls.vl:fillsIn`, [E11.3a](../../spec/expressions.md#e11-3a)). A `const` that a lambda begins is such a variable, inside a
 function too (`closures.vl:hasNoName`).
 
-**What a call of a set gives** is the join of the results
-([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives `f64`.
-A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that call
-([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the write
-of the later one is refused (`sets.vl:refuseVoid`).
+**What a call of a set gives** is the join of the results ([T9.14](../../spec/functions.md#t9-14)): `i32` beside `f64` gives
+`f64`. A call of a `let` gives nothing where a function that the `let` began with (`Binding.begins`) gives nothing at that
+call ([T9.15](../../spec/functions.md#t9-15)). Where each of those gives a value and a later one doesn't, the write of the
+later one is refused (`sets.vl:refuseVoid`).
 
 **A function of the host or the machine as a value** is a known function like any other (`closures.vl:isUsable`). One of
 the machine's on numbers, such as `sqrt`, has no written types (`numbers.vl:machineAnswer`): each call works at the types
@@ -282,6 +280,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
   that the check walked.
 - A function of the machine that takes or gives one type by its name and another as a value.
 - A lambda in an argument that is one function in one round and another in the next.
+- A function written through one name of a list, map or record, and called through another that doesn't know of it.
 - A write to a copy: whoever can write a shared variable holds the record, never its value.
 - A value given to one call of a function in an export's list, read by another as its own type (but see Gaps).
 - A `call_ref` that an engine can't inline: a call through a type is a branch to calls by name.
@@ -295,7 +294,8 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 Each of these is refused by name.
 
-- A function that a place of a written type adds to a list which another list, map or record knows by its own functions.
+- A function that a place of a written type adds to a list which another list, map or record knows by its own functions, or
+  that belongs to another module. This is asked by type, so two such lists that never meet count as one.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
