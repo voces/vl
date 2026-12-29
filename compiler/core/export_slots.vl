@@ -1,10 +1,10 @@
 // Functions that a module above may put into what an export holds (M7.1). A list, map or record of functions that
 // an export hands out holds, beside the functions its own module puts there, any function of their written type.
 
-import { every, find, mapIndexed, some } from "std:array"
+import { every, find, includes, mapIndexed, some } from "std:array"
 import { Asked } from "./asked"
 import { Instance, Module, OpenType } from "./record"
-import { given, withPart } from "./opens"
+import { given, isOpen, withPart } from "./opens"
 import {
   anyOf,
   functionsIn,
@@ -13,9 +13,17 @@ import {
   holdsFunc,
   isKnown,
 } from "./fits"
-import { isGeneric } from "./known_funcs"
+import { heldBy, isGeneric } from "./known_funcs"
 import { setsTake } from "./lists"
-import { blind, hasPart, membersOf, same, structure, unionOf } from "./shapes"
+import {
+  blind,
+  hasPart,
+  membersOf,
+  same,
+  structure,
+  typeKey,
+  unionOf,
+} from "./shapes"
 import { lackedAt, resultAt, standsAt } from "./stands"
 import { Layouts, allBroken, valuesOf } from "./storage"
 import { NEVER, VOID, sortOf, typeAt } from "./table"
@@ -43,15 +51,6 @@ export function openSlots(run: Run, m: Module, start: Instance) {
     if !isLent(w, to) { run.lent.push(to) }
     widen(w, all, slot, to)
   }
-  // Another slot of the module takes what is read from one of those.
-  for x in run.wants {
-    widen(
-      w,
-      all,
-      x.slot,
-      unionOf(w.ts, membersOf(w.ts, x.slot).concat([x.func])),
-    )
-  }
 }
 
 // Whether a function that is a value among what `s` met uses a slot of type `slot` from around it. That slot is
@@ -77,13 +76,21 @@ function shownBy(w: Walk, m: Module): Shown {
 }
 
 // Walks the functions that an export of `m` hands out, at the types they are written with, where one captured a list
-// or map that nothing in `m` gives a type: what they put there does, whatever a module above calls.
+// or map that nothing in `m` gives a type, or a variable, list, map or record that holds just the functions that `m` has
+// there: what they put there does, whatever a module above calls.
 export function fillShown(run: Run, m: Module, start: Instance) {
   const isLeft = run.all.list.some(
     (i) => i.home.key == m.key
       && i.opens.values().some((o) => o.ty < 0 && o.reader == "walk"),
   )
-  if !isLeft { return }
+  // Asking what the exports are is told of one that nothing calls, too.
+  const gives = isLeft
+    || run.all.list
+    .concat(m.cells)
+    .some(
+      (i) => i.home.key == m.key && i.result >= 0 && holdsFunc(run.ts, i.result),
+    )
+  if !gives { return }
   const w = newWalk(run, start)
   for t in shownBy(w, m).known {
     const a = functionOf(w, t)
@@ -91,9 +98,32 @@ export function fillShown(run: Run, m: Module, start: Instance) {
     if s == null || s.holes != null || s.rest || s.params.some((p) => p < 0) {
       continue
     }
+    if !isLeft && !(heldBy(w, t) ?? []).some((k) => takesKnown(w, k)) {
+      continue
+    }
     const plain = s.params.map((_p) => false)
     standsAt(w, t, funcOf(w.ts, s.params, plain, VOID))
   }
+}
+
+// Whether a captured value of type `t` is a shared variable, list, map or record with a part, at any depth, that holds
+// functions known by name.
+function takesKnown(w: Walk, t: i32): boolean {
+  const seen: Set<i32> = Set()
+  const todo = [t]
+  while todo.length > 0 {
+    const at = structure(w.ts, given(w.opens, todo.pop()))
+    if seen.has(at) || !holdsFunc(w.ts, at) { continue }
+    seen.add(at)
+    const n = typeAt(w.ts, at)
+    if !["record", "list", "map"].includes(n.form) { continue }
+    for k in n.kids {
+      const part = given(w.opens, k)
+      if membersOf(w.ts, part).some((m) => isKnown(w.ts, m)) { return true }
+      todo.push(part)
+    }
+  }
+  return false
 }
 
 // Lets the lists, maps and records in the variables of a module that began with functions take one of a written type,
@@ -106,7 +136,9 @@ export function takeWritten(
 ) {
   let ls: Layouts | null = null
   const w = newWalk(run, start)
-  if !w.opens.all.values().some((o) => o.by == "functions") { return }
+  if !w.opens.all.values().some((o) => o.ty >= 0 && holdsFunc(run.ts, o.ty)) {
+    return
+  }
   const all = reached()
   for i in all {
     for p in i.writes {
@@ -125,6 +157,47 @@ export function takeWritten(
   }
   // The start's own literals take it in another walk of the module.
   if w.again { run.stale = true }
+}
+
+// Lets the lists, maps and records that hold just the functions of a slot take the others that something wrote there, where
+// nothing else in the walk of the module did.
+export function takeWanted(run: Run, start: Instance) {
+  const w = newWalk(run, start)
+  if isCrowded(w) { return }
+  for x in run.wants {
+    setsTake(w, x.slot, x.func)
+    if !w.opens.endless { continue }
+    w.opens.endless = false
+    const slot = slotType(run.ts, x.slot)
+    // The next round says so where it is written.
+    if !run.endless.has(slot) { run.stale = true }
+    run.endless.add(slot)
+  }
+  if w.again { run.stale = true }
+}
+
+// How many callers of a maker, each with lists of other types, places take functions from. The time to walk what they
+// hold grows with the cube of it.
+const MOST_CALLERS = 16
+
+// Whether the wanted functions of one declaration captured lists, maps or records of more types than that. The places take
+// none of the wanted ones then, and are refused.
+function isCrowded(w: Walk): boolean {
+  const known: Map<i32, Set<string>> = Map()
+  for x in w.run.wants {
+    for f in functionsIn(w.ts, x.func) {
+      const a = functionOf(w, f)
+      const held = heldBy(w, f) ?? []
+      if a == null || held.length == 0 || held.some((t) => isOpen(w.opens, t)) {
+        continue
+      }
+      const all: Set<string> = known[a.node] ?? Set()
+      all.add(typeKey(w.ts, f))
+      known[a.node] = all
+      if all.length > MOST_CALLERS { return true }
+    }
+  }
+  return false
 }
 
 // Has each part of type `slot` in the variables of `all` be a `to` from the next round on.

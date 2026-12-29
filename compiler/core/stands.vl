@@ -10,7 +10,7 @@ import { step } from "./unions"
 import { aloneType } from "./consts"
 import { plainly } from "./costs"
 import { deliver } from "./deliver"
-import { every, findIndex, mapIndexed, some } from "std:array"
+import { every, findIndex, includes, mapIndexed, some } from "std:array"
 import { FuncDecl } from "../ast"
 import { Opnd, ovOf } from "../ir"
 import {
@@ -34,6 +34,7 @@ import {
   funcAt,
   functionsIn,
   givenOf,
+  isAllKnown,
   isSlotAny,
   kindOf,
   knownAs,
@@ -56,6 +57,8 @@ import { THROUGH, isAsIs, passesBy } from "./routes"
 import { isSaid } from "./functions"
 import { metByNames } from "./bind"
 import { isNamedIn } from "./lent"
+import { differInNumbers } from "./overlaps"
+import { mayConvert } from "./known_funcs"
 import { settle } from "./solve"
 import {
   BOOL,
@@ -69,13 +72,15 @@ import {
   pairKey,
   typeAt,
 } from "./table"
-import { funcOf, heldAt, recordOf, slotType } from "./types"
+import { funcOf, heldAt, isByCalls, recordOf, slotType } from "./types"
 import { split } from "./joins"
 import { givenBack } from "./bodies"
 import { functionOf } from "./tops"
 import {
   BY_NAME,
+  CALLED_ELSE,
   KEPT_ANY,
+  ONE_OF,
   Value,
   Walk,
   argumentsAt,
@@ -83,11 +88,13 @@ import {
   asked,
   bare,
   deliverTo,
+  endKey,
   event,
   fault,
   finds,
   hidesGiven,
   inVariable,
+  isFunction,
   isGone,
   isNum,
   lambdaAt,
@@ -210,6 +217,25 @@ function ownResult(w: Walk, i: Instance): i32 | null {
   return null
 }
 
+// Whether function `known` goes to a place that settled on type `func` by what the same function gives for another caller of
+// its maker (`self_made.vl:noteEnd`), and gives numbers of another type or may have put some in its lists. They would
+// convert, though the program writes that type nowhere.
+export function isOthersEnd(w: Walk, known: i32, func: i32): boolean {
+  if w.run.ends.length == 0 { return false }
+  const a = functionOf(w, known)
+  const f = funcAt(w.ts, func)
+  const all = if a == null { null } else { w.run.ends[endKey(w.ts, a.node, func)] }
+  if f == null || all == null { return false }
+  if all.some((k) => mayConvert(w, known, k)) { return true }
+  const last = f.kids.length - 1
+  const gives = resultAt(
+    w,
+    known,
+    funcOf(w.ts, f.kids.slice(0, last), f.marks, VOID),
+  )
+  return gives >= 0 && differInNumbers(w.ts, gives, f.kids[last])
+}
+
 // The one of function types `to` with the parameters that function `own` is written with, and the result it gives
 // where several have those, or -1. A parameter with no written type picks none.
 export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
@@ -261,10 +287,17 @@ function partsOf(w: Walk, t: i32): i32[] {
 // What of a function of type `from` can't be built yet as one of written type `func`, or "" where that is not
 // what refuses it.
 export function lackedAt(w: Walk, from: i32, func: i32): string {
+  const own = ownOf(w.ts, from)
+  if isFunction(w.ts, own) && isAllKnown(w.ts, func) {
+    // The set of functions there may belong to a list, map or record that a function around this one made.
+    if !w.i.near { w.run.wants.push({ slot: func, func: own }) }
+    return ""
+  }
   const f = funcAt(w.ts, func)
   for m in if f == null { [] } else { functionsIn(w.ts, from) } {
     const i = at(w, m, func)
     if i == null { continue }
+    if isOthersEnd(w, m, func) { return ONE_OF }
     for x in i.faults {
       const q = x.asked
       if q.q == "unbuilt" { return q.name }
@@ -394,6 +427,10 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const i = at(w, own, to)
   if i == null { return }
   settle(w.run.solve, i, w.i, w.run.walk)
+  if isOthersEnd(w, own, to) {
+    unbuilt(w, node, ONE_OF)
+    return
+  }
   if isNamedIn(w.ts, own) {
     const a = functionOf(w, own)
     const met = if a == null { "same" } else { metByNames(
@@ -640,6 +677,10 @@ export function callThrough(
   }
   const own = structure(w.ts, ownOf(w.ts, f.ty))
   const params = n.kids.slice(0, last)
+  const isOther = (v: Value, i: i32) => !isGone(v.ty) && !same(w.ts, slotType(w.ts, aloneAt(v)), params[i])
+  if isByCalls(n) && vs.mapIndexed(isOther).includes(true) {
+    return unbuilt(w, node, CALLED_ELSE)
+  }
   // A parameter that takes a value of any type takes one at the type that it has here.
   const any = params.map((p) => isSlotAny(w.ts, p))
   for v, i in vs {
@@ -715,6 +756,13 @@ export function callThrough(
 // The type that `v` has where no place says one.
 export function aloneAt(v: Value): i32 {
   return if v.tree == null { v.ty } else { aloneType(v.tree) }
+}
+
+// Whether a value of type `t` is a function of a type that comes from calls.
+export function isCalled(w: Walk, t: i32): boolean {
+  return membersOf(w.ts, ownOf(w.ts, t)).some(
+    (m) => isByCalls(typeAt(w.ts, structure(w.ts, m))),
+  )
 }
 
 // The record in which a value of type `t` goes where any may.

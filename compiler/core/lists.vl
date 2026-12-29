@@ -11,6 +11,7 @@ import {
   putsIn,
   rise,
   withSets,
+  withoutPast,
 } from "./opens"
 import { deliver } from "./deliver"
 import { BinExpr, Ident, Index } from "../ast"
@@ -30,7 +31,7 @@ import { Tree, constAt, isRun, withParts } from "./consts"
 import { waysOf } from "./joints"
 import { asKnown, bumpElement, stillKnown } from "./nulls"
 import { elementOf, keyOf } from "./joins"
-import { areOneEach, isGeneric } from "./known_funcs"
+import { areApart, areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, isStr } from "./strings"
 import {
   blind,
@@ -39,6 +40,7 @@ import {
   membersOf,
   same,
   shapeOf,
+  typeKey,
   unionOf,
 } from "./shapes"
 import {
@@ -282,8 +284,8 @@ export function intoPart(
   return if w.faults.length > wrong { null } else { o }
 }
 
-// Has each set of functions in `own` that a new list, map or record of the module began with take any function of the
-// type that `slot` has there too.
+// Has each set of functions in `own` that a new list, map or record of the module began with take the functions that
+// `slot` has there too, or any of a type.
 export function setsTake(w: Walk, own: i32, slot: i32) {
   takeIn(w, own, slot, Set())
 }
@@ -305,12 +307,23 @@ function takeIn(w: Walk, own: i32, slot: i32, seen: Set<i64>) {
     return
   }
   for o in x.all.values() {
-    if o.by != "functions" || o.ty < 0 { continue }
+    if o.by != "functions" && o.by != "write" || o.ty < 0 { continue }
     const has = membersOf(w.ts, o.ty)
-    if !isFunction(w.ts, has[0]) || types.every((t) => has.includes(t)) {
+    if !has.some((m) => isFunction(w.ts, m))
+      || types.every((t) => has.includes(t)) {
       continue
     }
-    if !same(w.ts, given(x, o.name), own) { continue }
+    // Either may still have functions of an earlier round.
+    if !same(w.ts, withoutPast(x, given(x, o.name)), withoutPast(x, own)) {
+      continue
+    }
+    // A place has the functions of all callers of their maker. `sets.vl` refuses a call that could hand a caller what the
+    // lists of another hold.
+    for f in has.concat(types) { w.run.mixed.add(typeKey(w.ts, f)) }
+    // An instance of the build before has noted none.
+    if has.some((f) => types.some((t) => areApart(w, f, t))) {
+      w.run.byCalls = true
+    }
     const had = o.ty
     for t in types { rise(x, o.name, t, "write") }
     if o.ty != had && o.reader == "walk" && o.owner != ownerOf(w.i) {

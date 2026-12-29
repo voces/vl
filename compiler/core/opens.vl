@@ -98,6 +98,9 @@ export type Opens = {
   filled: Map<i32, i32>,
   // By its own name, what `filled` calls an open part of an instance that a caller asks for a result type.
   bases: Map<i32, i32>,
+  // By that name too, what functions a part got. It outlives the instance, which a later round of the module makes anew
+  // under the name.
+  remade: Map<i32, Remade>,
   // Whether a use gave a part that outlives this walk what one call gets (`fits.vl:givenOf`).
   keeps: boolean,
   // What the calls in this walk gave of functions whose results may still rise.
@@ -129,20 +132,22 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     outside: false,
     isLeft: false,
     put: null,
-    remade: null,
   }
   x.i.opens[key] = o
   x.all[name] = o
   if x.i.asked >= 0 {
-    x.bases[name] = aliasOf(x.ts, NAMED + unasked(x.ts, x.i) + " " + key, [])
+    const base = aliasOf(x.ts, NAMED + unasked(x.ts, x.i) + " " + key, [])
+    setBody(x.ts, base, NOTHING)
+    x.bases[name] = base
   }
-  if reader == "walk" { fill(x, o) }
+  if reader == "walk" { refill(x, o) }
   return if o.ty < 0 { name } else { given(x, o.ty) }
 }
 
 // Gives `o` the type that an earlier round of the module found for it.
-function fill(x: Opens, o: OpenType) {
-  const to = x.filled[filledName(x, o.name)]
+function refill(x: Opens, o: OpenType) {
+  const has = x.filled[o.name] ?? x.filled[filledName(x, o.name)]
+  const to = if has == null { null } else { asOwn(x, has) }
   // Of two parts that met, each may have been filled with the other.
   if to == null || isPast(x, to) || holds(x, given(x, to), o.name) { return }
   o.ty = to
@@ -157,11 +162,11 @@ export function findAnew(x: Opens) {
     o.by = "view"
   }
   for _k, o in x.i.opens {
-    const had = x.filled[filledName(x, o.name)]
+    const had = x.filled[o.name] ?? x.filled[filledName(x, o.name)]
     if had != null
       && (o.reader == "walk" || typeIsShared(x.i))
       && membersOf(x.ts, had).some((m) => kindOf(x.ts, m).form == "func") {
-      fill(x, o)
+      refill(x, o)
     }
   }
 }
@@ -172,6 +177,92 @@ function unasked(ts: Types, i: Instance): string {
   if i.asked < 0 { return all }
   const n = i.key.length - givenKey(ts, i.asked).length - 1
   return i.key.slice(0, n) + all.slice(i.key.length, all.length)
+}
+
+// What the instance being walked calls `name`, a part by its name in `Opens.filled`.
+function ownName(x: Opens, name: i32): i32 {
+  if x.i.asked < 0 { return name }
+  const base = NAMED + unasked(x.ts, x.i) + " "
+  const n = typeAt(x.ts, name).name
+  if !startsWith(n, base) { return name }
+  const own = aliasOf(
+    x.ts,
+    NAMED + ownerOf(x.i) + " " + n.slice(base.length, n.length),
+    [],
+  )
+  setBody(x.ts, own, NOTHING)
+  return own
+}
+
+// `t` out of `Opens.filled`, with the open parts of the instance being walked by the names that they have here. What the
+// round before gave one that the walk hasn't come to yet is gone.
+function asOwn(x: Opens, t: i32): i32 {
+  const mine = NAMED + ownerOf(x.i) + " "
+  let to = t
+  for name in namesOf(x.ts, t) {
+    const own = ownName(x, name)
+    const n = typeAt(x.ts, own).name
+    if startsWith(n, mine) && !x.i.opens.has(n.slice(mine.length, n.length)) {
+      x.all.delete(own)
+    }
+    if own != name { to = withPart(x, to, name, own) }
+  }
+  return to
+}
+
+// Has open part `name` begin the next round of the module at `t`, which a function of its maker gives it: in every walk of
+// the maker, but in the one walk `maker` alone where the caller gives another part its type. The function may have it
+// from there. Whether that is news.
+export function fill(
+  x: Opens,
+  name: i32,
+  t: i32,
+  maker: Instance | null,
+): boolean {
+  // One of a round before, which a function still knows, is such a walk's too.
+  const isFor = maker == null && filledName(x, name) != name
+    || maker != null
+    && maker.opens
+    .values()
+    .some((o) => o.name != name && isCallers(x, o))
+  const at = if isFor { name } else { filledName(x, name) }
+  const had = x.filled[at]
+  fillAs(x, at, given(x, t))
+  return x.filled[at] != had
+}
+
+// Whether open part `o` has a type in a walk that a caller asks for a result type, and in no other walk.
+function isCallers(x: Opens, o: OpenType): boolean {
+  const base = filledName(x, o.name)
+  return base != o.name
+    && o.ty >= 0
+    && !x.all.has(given(x, o.ty))
+    && !x.filled.has(base)
+    && (!x.all.has(base) || x.all.has(given(x, base)))
+}
+
+// Has what `Opens.filled` calls `at` begin the next round at `to`. The parts in `to` that have no type yet go by the names
+// that they have there. Another such part alone says nothing.
+function fillAs(x: Opens, at: i32, to: i32) {
+  if x.all.has(to) { return }
+  const parts = openIn(x, to)
+  x.filled[at] = withOpens(
+    x,
+    to,
+    parts,
+    parts.map((p) => filledName(x, madeAs(x, p))),
+  )
+}
+
+// The part that `name` stands for, where `keptBy` made it for a variable that has what another walk made.
+function madeAs(x: Opens, name: i32): i32 {
+  const o = x.all[name]
+  if o == null { return name }
+  const all = typeAt(x.ts, name).name
+  const key = all.slice(NAMED.length + o.owner.length + 1, all.length)
+  // That of a type parameter begins with it too, and goes on with a place.
+  if !startsWith(key, KEPT + NAMED) { return name }
+  return madeAs(x, aliasOf(x.ts, key.slice(KEPT.length, key.length), []))
 }
 
 // What `Opens.filled` knows open part `name` by.
@@ -186,6 +277,23 @@ export function givenAt(x: Opens, key: string): i32 {
   return if isOpen(x, t) { -1 } else { t }
 }
 
+// Whether a use gave open part `name`, which a function captured, a type. The function goes by one name in each walk of its
+// maker, whatever result type a caller asks for: in such a walk its own part tells, and elsewhere that of the walk which
+// no caller asks. A type found there is what the walk begins its next round with. One that begins so already gave `name` its
+// type in the round before.
+export function hasType(x: Opens, name: i32): boolean {
+  if filledName(x, name) != name {
+    // A walk makes its functions anew once its caller gives the part a type.
+    fillAs(x, name, given(x, name))
+    if x.filled.has(name) { return true }
+  }
+  const at = ownName(x, filledName(x, name))
+  const to = given(x, at)
+  if !x.all.has(at) || x.all.has(to) { return false }
+  fillAs(x, at, to)
+  return true
+}
+
 export function newRemade(): Remade {
   return { was: Map(), made: Map(), times: 0, rounds: 0, writers: Map() }
 }
@@ -195,15 +303,12 @@ export function newRemade(): Remade {
 export function openFunctions(x: Opens, key: string, t: i32): i32 {
   if !hasKnown(x, t) { return t }
   const had = openAt(x, key, "walk")
-  const own = x.i.opens[key]
-  if own != null && own.remade == null {
-    const got = x.i.remadeOpen[key] ?? newRemade()
-    x.i.remadeOpen[key] = got
-    own.remade = got
-  }
   const o = x.all[had]
   if o == null { return together(x, had, t) }
-  if mayTell(x, o) { o.by = "functions" }
+  if mayTell(x, o) {
+    o.by = "functions"
+    rise(x, had, t, "write")
+  }
   return had
 }
 
@@ -214,9 +319,7 @@ export function openSets(x: Opens, t: i32, key: string): i32 {
   const part = (k: i32) => {
     const inner = openSets(x, n.kids[k], key + "." + intText(k))
     if inner != n.kids[k] || x.all.has(inner) { return inner }
-    const to = openFunctions(x, key + ":" + intText(k), inner)
-    if x.all.has(to) { rise(x, to, inner, "write") }
-    return to
+    return openFunctions(x, key + ":" + intText(k), inner)
   }
   return match n.form {
     "list" => listOf(x.ts, part(0), n.marks[0])
@@ -265,8 +368,7 @@ function isPast(x: Opens, t: i32): boolean {
 // Has the open parts of `t` begin the next round of the module at what uses gave them.
 export function fillNext(x: Opens, t: i32) {
   for name in openIn(x, t) {
-    const to = given(x, name)
-    if to != name { x.filled[filledName(x, name)] = to }
+    if given(x, name) != name { fill(x, name, name, null) }
   }
 }
 
@@ -275,11 +377,9 @@ export function fillInside(x: Opens): boolean {
   let any = false
   for name in x.filled.keys() {
     const t = x.filled[name] ?? name
-    const to = given(x, t)
-    if to != t {
-      x.filled[name] = to
-      any = true
-    }
+    if given(x, t) == t { continue }
+    fillAs(x, name, given(x, t))
+    if x.filled[name] != t { any = true }
   }
   return any
 }
@@ -381,7 +481,6 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         outside: false,
         isLeft: false,
         put: null,
-        remade: null,
       }
     }
   }
@@ -406,6 +505,9 @@ export function isOpen(x: Opens, t: i32): boolean {
 }
 
 const NAMED = "open "
+
+// What the key of a part that `keptBy` made begins with. The name of the part that it stands for comes after it.
+const KEPT = "of "
 
 // Whether `t` is an open part that an instance knows by a name of its own, and not one that any caller may have.
 export function isOwnOpen(x: Opens, t: i32): boolean {
@@ -441,7 +543,7 @@ function namesOf(ts: Types, t: i32): i32[] {
 }
 
 // The open parts of `t`, in the order of its parts.
-function openIn(x: Opens, t: i32): i32[] {
+export function openIn(x: Opens, t: i32): i32[] {
   const out: i32[] = []
   addOpen(x, t, out)
   return out
@@ -540,7 +642,7 @@ function withParts(
     "union" => unionOf(x.ts, kids)
     "held" => heldAt(x.ts, kids[0])
     "seen" | "proved" => kids[0]
-    "func" => node(x.ts, "func", "", [], n.marks, kids)
+    "func" => node(x.ts, "func", n.name, [], n.marks, kids)
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "known" | "knot" => t
     "alias" | "new" => if parts.length == 0 { t } else { x.ts.namedWith(n.name, kids) }
   }
@@ -629,6 +731,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     others: [],
     filled: Map(),
     bases: Map(),
+    remade: x.remade,
     keeps: false,
     pending: [],
     putsAt: -1,
@@ -640,7 +743,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     names.map((name) => {
       const o = x.all[name]
       if o != null && o.owner == ownerOf(h) { return name }
-      const key = "of " + typeAt(x.ts, name).name
+      const key = KEPT + typeAt(x.ts, name).name
       const kept = openAt(own, key, "module")
       leaves(own, key, o?.isLeft ?? false)
       return kept
@@ -759,6 +862,25 @@ export function namedAs(
     names.push(ours[at])
   }
   return withOpens(x, t, theirs, names)
+}
+
+// Gives the open parts of `to`, the result that a call asked an instance with the open parts `opens` for, the types that
+// functions made there gave them: the call asks for those then.
+export function hearsOuts(x: Opens, to: i32, opens: Map<string, OpenType>) {
+  const ours = askedParts(x, to)
+  const outs = ours.mapIndexed((_p, k) => opens["out:" + intText(k)])
+  const from = outs.map(
+    (o) => if o == null { NEVER } else { rootOf(x, o).name },
+  )
+  for o, k in outs {
+    if o == null || !x.all.has(given(x, ours[k])) { continue }
+    const root = rootOf(x, o)
+    if root.ty < 0 { continue }
+    const t = withOpens(x, given(x, root.ty), from, ours)
+    // One with a list in it that the call has no name for says nothing here.
+    if !openIn(x, t).every((p) => ours.includes(p)) { continue }
+    rise(x, ours[k], t, "write")
+  }
 }
 
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
@@ -1264,12 +1386,16 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
     if !functions || all == has || !addsOnlyFunctions(x, has, to) { return }
-    if kindOf(x.ts, has).form == "func"
+    // One of a written type, that may be null too, takes each that fits.
+    if membersOf(x.ts, has).every(
+        (m) => m == NULL || kindOf(x.ts, m).form == "func",
+      )
       && deliver(x.ts, to, has, false).how != "refused" {
       return
     }
-    const got = o.remade ?? newRemade()
-    o.remade = got
+    const place = filledName(x, o.name)
+    const got = x.remade[place] ?? newRemade()
+    x.remade[place] = got
     const ends = x.ts.knownEnds(got, has, all)
     if ends == UNKNOWN {
       x.endless = true
@@ -1455,6 +1581,7 @@ export function openText(
     others: [],
     filled: Map(),
     bases: Map(),
+    remade: Map(),
     keeps: false,
     pending: [],
     putsAt: -1,
