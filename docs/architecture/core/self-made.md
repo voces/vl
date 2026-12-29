@@ -99,7 +99,9 @@ without a type is never what another begins with.
 A function that captured a list, map or record goes when a use has given that its type, in the walk that asks
 (`known_funcs.vl:isPast`). The part begins the next round with the type then: such a function may run before its maker ends,
 and the walk that finds the new function in the place runs nothing that gives the type again. So rounds go on until one ends with
-what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`values.vl:noteRises`).
+what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`values.vl:noteRises`). A
+module may begin as many rounds with something new as four for each part that has a type to begin with or takes functions made
+from its own, and four more. One that needs more is refused as types that don't settle.
 
 **What one caller's lists hold.** `takeIn` notes the functions of a place that took some (`Run.mixed`). Two of one declaration
 are apart where the lists, maps, records or shared variables that they captured hold different types in any way, but for a part that has no type yet
@@ -112,7 +114,9 @@ would convert though the program writes that type nowhere (`stands.vl:isOthersEn
 
 **A call that asks again for what it made.** A function in the result of a maker may have captured a list of records with a
 function in them. Each walk that the call asks for names the place of that function anew, so the next is asked for another
-type. After forty types the call is refused by name (`calls.vl:asksAt`).
+type. A call may ask twenty times for a type with functions that it had not asked for, then it is refused by name (`calls.vl:asksOn`).
+A type with the same functions doesn't count: where each of many lists is filled from the next (`for v in c.x1 { c.x0.push(v) }`),
+the call asks once for each, and that ends.
 
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
 no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is
@@ -157,12 +161,15 @@ part a type that leads back to the part itself.
 - Refused by name: a function that copies from one list of its maker to another, in a record that the maker keeps in a variable
   and gives back in its result (`const o = { n: () => { ys.push(xs[0]) } }`, `return { xs, ys, o }`), also with one caller. It
   runs where the lists have a written type, or where the result names the function itself (`n: o.n`).
+- Slow: each call has a count of its own, so where a maker's result goes through two other makers, a call that asks without end
+  takes minutes to be refused. A maker with 45 lists that one function in its result captured, each filled from the next outside
+  the maker, takes 45 seconds.
 - Refused with "expected i32", which is not true: a function that copies from a list to a map of its maker
   (`put: () => { m["k"] = xs[0] }`), where a caller reads the map with a whole number as the default (`?? 0`) and the list holds
   fractions. It runs with `?? 0.0`.
-- Refused by name: such a function, whatever it does, where a caller puts records or lists that hold a function
-  in the list that it captured.
-- Refused by name, or with "expected nothing", which is not true: such a function that takes the place of another in a field, list
+- Refused by name: a function in the result of a maker that captured one of the maker's lists, whatever it does, where a caller
+  puts records or lists that hold a function in that list.
+- Refused by name, or with "expected nothing", which is not true: a function that captured a list of its maker and takes the place of another in a field, list
   or map of its maker (`o.f = () => xs.length`), or a maker inside another, where callers give the list several types or one gives it
   none. Refused as types that don't settle: a function that puts one list in a variable in place of another (`set: () => { m = xs }`),
   where a caller puts nothing in either, and a variable that begins with null and gets an element.
