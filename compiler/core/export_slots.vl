@@ -4,7 +4,7 @@
 import { every, find, includes, mapIndexed, some } from "std:array"
 import { Asked } from "./asked"
 import { Instance, Module, OpenType } from "./record"
-import { given, withPart } from "./opens"
+import { given, isOpen, withPart } from "./opens"
 import {
   anyOf,
   functionsIn,
@@ -15,7 +15,15 @@ import {
 } from "./fits"
 import { heldBy, isGeneric } from "./known_funcs"
 import { setsTake } from "./lists"
-import { blind, hasPart, membersOf, same, structure, unionOf } from "./shapes"
+import {
+  blind,
+  hasPart,
+  membersOf,
+  same,
+  structure,
+  typeKey,
+  unionOf,
+} from "./shapes"
 import { lackedAt, resultAt, standsAt } from "./stands"
 import { Layouts, brokenBy, valuesOf } from "./storage"
 import { NEVER, VOID, sortOf, typeAt } from "./table"
@@ -156,6 +164,7 @@ export function takeWritten(run: Run, m: Module, start: Instance) {
 // nothing else in the walk of the module did.
 export function takeWanted(run: Run, start: Instance) {
   const w = newWalk(run, start)
+  if isCrowded(w) { return }
   for x in run.wants {
     setsTake(w, x.slot, x.func)
     if !w.opens.endless { continue }
@@ -166,6 +175,30 @@ export function takeWanted(run: Run, start: Instance) {
     run.endless.add(slot)
   }
   if w.again { run.stale = true }
+}
+
+// How many callers of a maker, each with lists of other types, places take functions from. The time to walk what they
+// hold grows with the cube of it.
+const MOST_CALLERS = 16
+
+// Whether the wanted functions of one declaration captured lists, maps or records of more types than that. The places take
+// none of the wanted ones then, and are refused.
+function isCrowded(w: Walk): boolean {
+  const known: Map<i32, Set<string>> = Map()
+  for x in w.run.wants {
+    for f in functionsIn(w.ts, x.func) {
+      const a = functionOf(w, f)
+      const held = heldBy(w, f) ?? []
+      if a == null || held.length == 0 || held.some((t) => isOpen(w.opens, t)) {
+        continue
+      }
+      const all: Set<string> = known[a.node] ?? Set()
+      all.add(typeKey(w.ts, f))
+      known[a.node] = all
+      if all.length > MOST_CALLERS { return true }
+    }
+  }
+  return false
 }
 
 // Has each part of type `slot` in the variables of `all` be a `to` from the next round on.
