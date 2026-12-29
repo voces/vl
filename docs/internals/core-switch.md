@@ -26,7 +26,7 @@ began empty.
 
 | What | Example | What to write |
 |---|---|---|
-| the first to repair: a wrong number in a result of two records with a type parameter each, where only a literal `[]` stands for one. It takes a whole number written into the `f64`, and then a division | `function ok<T, E>(v: T, e: E): { v: T, n: f64 } \| { e: E, n: f64 } { return { v, n: 1 } }`: `ok(1, []).n / 2` is 0; today's core doesn't build it | `n: 1.0`, or a list with a type |
+| the first to repair: a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one. It takes a whole number written into an `f64` of the record, and then a division | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is 0, not 0.5; today's core refuses it | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
@@ -350,8 +350,9 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 - A chain of 16 or more `const` floats that each name the last one twice, `const b = a * 3 - a * 2`, where the build fills the
   cache: the record of such a value is written once for each path to it, so 16 take 1 s, 20 take 20 s. With
   `VL_NO_CACHE=compile` 200 of them take no time.
-- `v as? C` is null, not refused, for a record type `C` that no value of `v` can be, where no type is written for `v`. So is
-  `v is C` false in a function that has a type parameter or a parameter without a type, or in one inside it (N2.2a).
+- `v as? C` is null and `v as! C` stops the program, not refused, for a record type `C` that no value of `v` can be, also where
+  a type is written for `v`. `v is C` is false in a function that has a type parameter or a parameter without a type, or in
+  one inside it (N2.2a).
 - 181 cases that print on today's core and are refused by the spec's rules: the 1,450 lines of output that they checked are
   no longer checked. Write the types that the new core asks for, and they run again.
 - Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
