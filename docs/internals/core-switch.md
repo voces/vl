@@ -18,19 +18,14 @@ The change is made when all of these hold:
 The share of cases that are right is no measure: about 285 of the 360 that should run and aren't right differ on purpose,
 because the spec sides with the new core.
 
-**To repair before the change.** The list is closed: only a wrong answer in ordinary code adds to it. The chapters are
-in the issue "Integrator log".
-
-| What | Example |
-|---|---|
-| a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
-| a result isn't checked against its written type where a call leaves open a type parameter that a parameter of the function names too, and that the result has only where no use tells it (`generics.vl:writtenBound`) | `function first<T>(l: T[]): { v: T \| null, n: f64 } { return { v: null, n: 1 } }`: `first([]).n / 2` is 0, and 0.5 on today's core |
+**To repair before the change.** Nothing is left. The list is closed: only a wrong answer in ordinary code adds to it.
 
 **For after the change.** All are rare. The two with a `u8[]` need one rule for lists of small integers beside lists that
 began empty.
 
 | What | Example | What to write |
 |---|---|---|
+| the first to repair: a wrong number in a result whose written type isn't checked, as a call leaves open a type parameter that a parameter names too (`generics.vl:writtenBound`). It takes a literal `[]` or `null` as all that says `T`, a `T \| null` beside an `f64` in the written result, a whole number written into that `f64`, and then a division | `function first<T>(l: T[]): { v: T \| null, n: f64 } { return { v: null, n: 1 } }`: `first([]).n / 2` is 0, and 0.5 on today's core | `first<string>([])`, a list with a type, or `n: 1.0` |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
