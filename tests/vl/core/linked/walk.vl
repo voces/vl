@@ -6,6 +6,7 @@ import { repeat, replaceAll, startsWith } from "std:str"
 import { toString } from "std:fmt"
 import { min } from "std:math"
 import { P } from "../../../../compiler/ast"
+import { RStrOp, SLet } from "../../../../compiler/ir"
 import { Walked, newRun, walkProgram } from "../../../../compiler/core/module"
 import { Import, Instance } from "../../../../compiler/core/record"
 import { showType } from "../../../../compiler/core/shapes"
@@ -1033,3 +1034,51 @@ it(
     )
   },
 )
+
+// How each join of `body` grows a text in place: its mode (`ir.vl:StrGrow`) and a letter for its buffer.
+function growing(body: string): string {
+  const src = "function f(o: { s: string, t: string | null }, xs: string[], m: Map<string, string>) {\n  let v = \"\"\n  const none = \"\"\n  for i in 0 until 3 {\n"
+    + body
+    + "\n  }\n  return v\n}\nprint(f({ s: \"\", t: null }, [\"\", \"\"], Map()))"
+  const r = walked(src)
+  expect(r.w.faults.map((f) => words(r.ts, f.asked)).join("; ")).toEqual("")
+  const f = r.all.filter((i) => startsWith(i.key, "m#f"))
+  expect(f.length).toEqual(1)
+  const names: string[] = []
+  const out: string[] = []
+  for n in f[0].code.stmts {
+    const x = if n is SLet { n.lRhs } else { null }
+    const g = if x is RStrOp { x.soGrow } else { null }
+    if g == null { continue }
+    if !names.includes(g.sgName) { names.push(g.sgName) }
+    const k = names.indexOf(g.sgName)
+    out.push(toString(g.sgMode) + "abcd".slice(k, k + 1))
+  }
+  return out.join(" ")
+}
+
+it(
+  "grows a text in place where it is stored, in one buffer for each place",
+  () => {
+    expect(growing("o.s += \"a\"\n o.s = o.s + \"b\" + \"c\"")).toEqual("1a 1a")
+    expect(growing("o.s += \"a\"\n xs[1] += \"b\"\n xs[i] += \"b\"")).toEqual(
+      "1a 1b 1c",
+    )
+    expect(growing("m[\"k\"] = (m[\"k\"] ?? \"\") + \"a\"")).toEqual("1a")
+    expect(growing("xs[xs.length - 1] = \"a\" + xs[xs.length - 1]")).toEqual(
+      "2a",
+    )
+    expect(growing("o.s = \"\\{o.s}a\"\n o.s = \"a\\{o.s}\"")).toEqual("1a 2a")
+    expect(growing("o.s = xs[0] + \"a\"")).toEqual("")
+  },
+)
+
+it("goes on without a test only in the text that a variable holds", () => {
+  expect(growing("v += \"a\"\n v += none")).toEqual("3a 3a")
+  // The place holds no text, so the join starts with the variable's.
+  expect(
+    growing("v += \"a\"\n if o.t == null { o.t = (o.t ?? \"\") + v + \"x\" }"),
+  ).toEqual(
+    "3a 1b",
+  )
+})

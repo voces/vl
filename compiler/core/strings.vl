@@ -109,7 +109,8 @@ export function unitAt(w: Walk, s: Opnd, at: Opnd): Opnd {
 }
 
 // `l + r`. A chain is one join of all its parts: `l`'s own is taken back where nothing has
-// written its parts since. The empty text, which a template starts with where a hole comes first, is no part beside another.
+// written its parts since. The empty text is no part in front, where a template with a hole first has it, nor after two
+// others. `s + ""` stays a join of two, so that it can grow `s` in place.
 export function joined(w: Walk, l: Value, r: Value, rAt: i32): Value {
   const b = operand(w, r, rAt)
   const had = l.join
@@ -136,7 +137,7 @@ export function joined(w: Walk, l: Value, r: Value, rAt: i32): Value {
     args.push(own.args[0])
     holes.push(true)
     for v in own.reads { reads.push(v) }
-  } else if args.length == 0 || !isEmpty(b) {
+  } else if args.length < 2 || !isEmpty(b) {
     args.push(b)
     holes.push(false)
     if r.read != null { reads.push(r) }
@@ -211,7 +212,9 @@ export function growsIn(w: Walk, b: Binding, v: Value) {
     (v) => v.read != null && v.read.cell == b.cell && v.read.slot == b.slot && v.op == o,
   ))
   const first = isOwn(j.args[0])
-  if first || isOwn(j.args[j.args.length - 1]) { growsAt(w, j, first) }
+  if first || isOwn(j.args[j.args.length - 1]) {
+    growsAt(w, j, first, b.cell + " " + intText(b.slot))
+  }
 }
 
 // Where `v`, the right side of assignment `n` to a field, an element or an entry, is what `n` writes to with more at one
@@ -221,13 +224,15 @@ export function growsPart(w: Walk, n: BinExpr, v: Value) {
   const j = v.join
   const r = nodeAt(bare(n.binRight))
   if j == null || !(r is BinExpr) || r.binOp != "+" { return }
+  const to = spelledPlace(n.binLeft)
+  if to == "" { return }
   const reads = (at: i32) => {
     const own = inHole(at)
     const x = nodeAt(bare(own))
-    return areAlike(
-      n.binLeft,
+    return spelledPlace(
       if x is BinExpr && x.binOp == "??" { x.binLeft } else { own },
     )
+      == to
   }
   // The leftmost part of the chain is its first, but for the empty text.
   let from = n.binRight
@@ -238,7 +243,7 @@ export function growsPart(w: Walk, n: BinExpr, v: Value) {
     l = nodeAt(bare(from))
   }
   const first = reads(from)
-  if first || reads(r.binRight) { growsAt(w, j, first) }
+  if first || reads(r.binRight) { growsAt(w, j, first, to) }
 }
 
 // What `node` gives the text of where it is a template's hole, else `node`.
@@ -256,30 +261,30 @@ function inHole(node: i32): i32 {
   )
 }
 
-// Whether the texts `a` and `b` are alike, of the kinds that a place is written with.
-function areAlike(a: i32, b: i32): boolean {
-  const x = nodeAt(bare(a))
-  const y = nodeAt(bare(b))
-  if x is Ident { return y is Ident && x.identName == y.identName }
-  if x is NumLit { return y is NumLit && x.numText == y.numText }
-  if x is StrLit { return y is StrLit && x.strText == y.strText }
-  if x is Member {
-    return y is Member && x.memProp == y.memProp && areAlike(x.memObj, y.memObj)
+// The text of the place at `node`, whose index may be a calculation, or "" for one with a part of another kind.
+function spelledPlace(node: i32): string {
+  const n = nodeAt(bare(node))
+  if n is Ident { return n.identName }
+  if n is NumLit { return n.numText }
+  if n is StrLit { return n.strText }
+  if n is Member {
+    const of = spelledPlace(n.memObj)
+    return if of == "" { "" } else { of + "." + n.memProp }
   }
-  if x is Index {
-    return y is Index
-      && areAlike(x.idxIndex, y.idxIndex)
-      && areAlike(x.idxArr, y.idxArr)
-  }
-  return x is BinExpr
-    && y is BinExpr
-    && x.binOp == y.binOp
-    && areAlike(x.binLeft, y.binLeft)
-    && areAlike(x.binRight, y.binRight)
+  const op = if n is Index { "[" } else if n is BinExpr { n.binOp } else { "" }
+  if op == "" { return "" }
+  const a = spelledPlace(
+    if n is Index { n.idxArr } else if n is BinExpr { n.binLeft } else { -1 },
+  )
+  const b = spelledPlace(
+    if n is Index { n.idxIndex } else if n is BinExpr { n.binRight } else { -1 },
+  )
+  return if a == "" || b == "" { "" } else { "(" + a + op + b + ")" }
 }
 
-// Has join `j` write into a buffer of its own, with room behind its first part or before its last.
-function growsAt(w: Walk, j: Join, first: boolean) {
+// Has join `j` write into a buffer with room behind its first part or before its last. All that a function appends to
+// place `to` shares one, or two appends in a turn would each copy what the other wrote.
+function growsAt(w: Walk, j: Join, first: boolean, to: string) {
   const n = w.b.code.stmts[j.node]
   const at = if first { 0 } else { j.args.length - 1 }
   if !(n is SLet) || j.args.length < 2 || j.holes[at] { return }
@@ -291,7 +296,7 @@ function growsAt(w: Walk, j: Join, first: boolean) {
       soAt: -1,
       soHoles: j.holes,
       soGrow: {
-        sgName: w.i.key + " " + intText(j.node),
+        sgName: w.i.key + " " + to,
         sgMode: if first { 1 } else { 2 },
         sgShared: w.loops.length == 0,
       },
