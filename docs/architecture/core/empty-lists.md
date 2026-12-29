@@ -68,7 +68,8 @@ for its result again names only one of the two (`opens.vl:anyResult`), since the
 the caller's uses say what its open type parameter is: neither the body of the function that has the parameter nor the
 walk of a function at the type of a place gives it one where a value goes to a wider place, such as the `T | null` that
 `(x) => x` returns at (`opens.vl:isAround`). A value's `T | null` hears nothing of `T` from a value beside it, such as
-another `return`, nor from a place that a parameter goes to (`Opens.isChoice`, `opens.vl:isOfArgument`). An empty list that
+another `return`, nor from a place that a parameter goes to (`Opens.isChoice`, `opens.vl:isOfArgument`). Where only a null came in, a test for null leaves
+no value of `T` (`opens.vl:hasNoValue`), so the code behind it is not reached, as for a `never`. An empty list that
 goes to a `(T | null)[]` is of that type, since the elements of a list have the type of its place. Where no use says it,
 no value has the type of such a parameter `x`. Nothing calls that function, so it is checked and has no code
 (`values.vl:isUncallable`). Where the result alone names a type parameter, no use can say it and a number type is
@@ -125,7 +126,14 @@ that type and becomes what gave it.
   variable has the function by two types, one from before the call told the part. The step that removes it: both are
   compared at what uses gave the part (`values.vl:deliveredNow`). So is a `const` of the module that holds two functions of
   one variable, `const c = cell(null)`, where no use anywhere says the `T` of `cell<T>(v: T | null)`.
-- Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code; only that every use reaches
+- A cell that began with null takes no other such cell, `b.set(cell(null))` for `const b = cell(null)`: the open `T` of
+  the one in it is refused beside its own. The step that removes it: a part that an argument brings in keeps a name of
+  its own where the other has none (`opens.vl:toldBy`).
+- A function that returns its `T | i32` as a `T` is accepted where the call leaves `T` out, `G(5)` for
+  `function G<T>(v: T | i32): T { return v }`, and gives the 5; T9.6 refuses it. With a place of another type it is refused,
+  in other words. The step that removes it: what goes to a `T` out of a `T | i32` tells it the `i32` (`opens.vl:tellIn`).
+- Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
+  to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
 - Two uses of one function that say two types, `c("a")` and `c(1.5)` for `const c = konst(2)` and
   `konst<A, B>(a: A): (b: B) => A`, are refused, as today's core does

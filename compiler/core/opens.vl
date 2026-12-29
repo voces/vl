@@ -1250,8 +1250,8 @@ function tellIn(
     if decided { return }
     // What is open itself asks for no type.
     const to = if isOpen(x, by_) || isOpen(x, shown.kids[1]) { by_ } else { shown.kids[1] }
-    // A function is called by the type of the place that it came from. The names in its own type are those of the call
-    // that made it, and where that was in another function, other callers of that one share them.
+    // A function is called by the type of the place that it comes from. The names in its own type are those of the call
+    // that makes it, and where that is in another function, other callers of that one share them.
     const isPlaced = kindOf(x.ts, shown.kids[1]).form == "func"
     if !isPlaced || !isOpen(x, shown.kids[1]) || isOurs(x, shown.kids[0]) {
       tellIn(x, shown.kids[0], to, by, inside_, seen)
@@ -1263,7 +1263,7 @@ function tellIn(
   if x.isValue && x.all.has(open) && untyped(x.ts, by_).length > 0 { return }
   if x.all.has(open) {
     // What a list that is written somewhere holds is no write of its elements: the place sees the functions there.
-    const put = if inside_ && by == "write" && kindOf(x.ts, by_).form == "func" { "slot" } else { by }
+    const put = if inside_ && isWrite(by) && kindOf(x.ts, by_).form == "func" { "slot" } else { by }
     rise(x, open, by_, put)
     return
   }
@@ -1333,7 +1333,9 @@ function tellIn(
       }
       x.isValue = isValue
     } else if n.form == "func" && n.kids.length == y.kids.length {
-      for kid, k in n.kids { tellIn(x, kid, y.kids[k], by, true, seen) }
+      // What is written is the function, and nothing that it takes or gives.
+      const inFunction = if by == "write" { "call" } else { by }
+      for kid, k in n.kids { tellIn(x, kid, y.kids[k], inFunction, true, seen) }
     }
   }
 }
@@ -1342,6 +1344,20 @@ function tellIn(
 function isOfArgument(x: Opens, name: i32): boolean {
   const o = x.all[name]
   return o != null && rootOf(x, o).reader == "caller"
+}
+
+// Whether `t` is an open part that came from outside the walk and has no type yet. No value is one here: once a use gives
+// it a type, the function is walked anew.
+export function hasNoValue(x: Opens, t: i32): boolean {
+  const o = x.all[t]
+  return o != null
+    && (o.reader == "caller" || o.owner != ownerOf(x.i))
+    && x.all.has(given(x, t))
+}
+
+// Whether `by` says what a written value is.
+export function isWrite(by: OpenBy): boolean {
+  return by == "write" || by == "call"
 }
 
 // Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
@@ -1483,7 +1499,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const has = if o.ty < 0 { NEVER } else { given(x, o.ty) }
   // A write adds one of a written type too.
   const functions = hasKnown(x, to)
-    || by == "write" && kindOf(x.ts, to).form == "func"
+    || isWrite(by) && kindOf(x.ts, to).form == "func"
   if o.by == "functions" || functions && hasKnown(x, has) {
     // A place of a written type sees the functions there and adds none.
     const all = if has == NEVER { to } else { together(x, has, to) }
@@ -1529,7 +1545,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
         return
       }
       if takes(to, has) {
-        if by == "write" { o.by = by }
+        if by == "write" || by == "call" && o.by != "write" { o.by = by }
         return
       }
       // Whole numbers written out may be floats, however large they are.
@@ -1537,9 +1553,9 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
         && by == "number"
         && given(x, o.ty) == I64
         && to == F64
-      const over = o.by == "number" && by == "write" && number(to)
+      const over = o.by == "number" && isWrite(by) && number(to)
       if !whole && !over && !takes(has, to) { return }
-      if o.by == "write" && by == "number" {
+      if isWrite(o.by) && by == "number" {
         // It raises the type of the numbers put there before it, as it would first.
         if number(has) && number(to) {
           gives(x, o, kept)
