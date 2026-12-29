@@ -15,6 +15,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | what a test leaves of a type on either side | `compiler/core/joins.vl:split` | `is`, `match`, `==`, `??` and the facts of `nulls.vl` |
 | what to look at in the value | `compiler/core/looks.vl:lookOf` | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
+| the type of a place that a test judges by where none is written | `compiler/core/tests.vl:givenAt` | `is`, `match`, `===` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
 | the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
@@ -59,7 +60,10 @@ the type of its place says no (`looks.vl:passesPast`). A record that came with m
 member has may be laid out as another member is, and `Layouts.owns` says which types the program lays out so. A test that no value of the declared
 type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
 place stores a number, a record or a map, and where the tested record has a field that no member declares.
-Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
+For a variable that no
+type is written for, the type that its values give it says so for a tested record (`tests.vl:givenAt`), also in a function inside
+that got it where a test had shown more (`Binding.whole`). Where the type comes from a caller, also in a function inside
+one that has a type parameter or a parameter without a type, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
 A text that can only be one of some fixed texts is told by its length where no other has that length, and else by its hash,
 which a string keeps (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them, where one
 statement sets it, or none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it itself.

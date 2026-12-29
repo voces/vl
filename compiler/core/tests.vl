@@ -106,7 +106,7 @@ import {
   noValue,
   plain,
 } from "./values"
-import { nodeAt } from "./tree"
+import { nodeAt, nodeChildren } from "./tree"
 
 // ── `is` ────────────────────────────────────────────────────────────────────
 
@@ -297,7 +297,8 @@ function differByFunctions(ts: Types, a: i32, b: i32, open: i32[]): boolean {
 // so. Where that rests on what the core makes of a number, a record or a map in a wider place, it is refused.
 export function mayBe(w: Walk, node: i32, t: i32, x: i32, s: Split): boolean {
   const said = placeAt(w, node, t)
-  if said == UNSAID && (s.yes != NEVER && s.legal || !asksFields(w, x)) {
+  if said == UNSAID
+    && (s.yes != NEVER && s.legal || !asksFields(w, x) || isOfShown(w, node)) {
     return true
   }
   const d = if said == UNSAID { givenAt(w, node, t) } else { said }
@@ -317,13 +318,30 @@ export function givenAt(w: Walk, node: i32, own: i32): i32 {
   if t != UNSAID { return t }
   const n = nodeAt(bare(node))
   const b = if n is Ident { variableAt(w, n.identName) } else { null }
-  return if b == null { w.raw[bare(node)] ?? own } else { b.ty }
+  return if b == null { w.raw[bare(node)] ?? own } else { wholeOf(b) }
+}
+
+// The type that its values give variable `b`, also in a function that got it where a test had shown more.
+export function wholeOf(b: Binding): i32 {
+  return if b.whole < 0 { b.ty } else { b.whole }
 }
 
 // Whether a test for an `x` promises fields that the type of the value has to have (N2.2a), whoever says that type. In
-// a function whose calls may give other types, it is false where they don't.
+// a function whose calls may give other types, or one inside it, it is false where they don't.
 export function asksFields(w: Walk, x: i32): boolean {
-  return isRecord(w.ts, x) && !isVaried(w)
+  return membersOf(w.ts, x).some((m) => isRecord(w.ts, m))
+    && !isVaried(w)
+    && !isInVaried(w)
+}
+
+// Whether `node` is a part of a variable of which a test showed more than its type says, so that the type of the part
+// is of that alone.
+export function isOfShown(w: Walk, node: i32): boolean {
+  const n = nodeAt(bare(node))
+  const on = if n is Member { n.memObj } else if n is Index { n.idxArr } else { return false }
+  const o = nodeAt(bare(on))
+  const b = if o is Ident { variableAt(w, o.identName) } else { null }
+  return if b == null { isOfShown(w, on) } else { isShown(w, on) || !same(w.ts, wholeOf(b), b.ty) }
 }
 
 // Whether the kinds of values that `t` and `x` have alone say that none is both.
@@ -471,11 +489,35 @@ export function isVaried(w: Walk): boolean {
   if w.i.types.length > 0 { return true }
   const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
   if !(d is FuncDecl) { return false }
-  for p in d.fnParams {
+  return hasBareParam(d)
+}
+
+// Whether the function that `w` walks is written inside one that `isVaried` for a parameter without a type. The type
+// parameters of one around it are in `Instance.types`.
+function isInVaried(w: Walk): boolean {
+  const home = w.i.home
+  const had = w.run.inVaried[home.key]
+  if had != null { return had.has(w.i.decl) }
+  const all: Set<i32> = Set()
+  w.run.inVaried[home.key] = all
+  addInVaried(all, home.root, false)
+  return all.has(w.i.decl)
+}
+
+function addInVaried(to: Set<i32>, node: i32, varied: boolean) {
+  if node < 0 { return }
+  const n = nodeAt(node)
+  if n is FuncDecl && varied { to.add(node) }
+  const inside = varied || n is FuncDecl && hasBareParam(n)
+  for c in nodeChildren(node) { addInVaried(to, c, inside) }
+}
+
+// Whether function `d` has a parameter without a type.
+function hasBareParam(d: FuncDecl): boolean {
+  return d.fnParams.some((p) => {
     const q = nodeAt(p)
-    if q is Param && q.parType < 0 { return true }
-  }
-  return false
+    return q is Param && q.parType < 0
+  })
 }
 
 // ── literals ────────────────────────────────────────────────────────────────
