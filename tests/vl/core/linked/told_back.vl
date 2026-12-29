@@ -770,6 +770,546 @@ it(
   },
 )
 
+it(
+  "gives a function in a result the type that is written there, where a call leaves its type parameter open",
+  () => {
+    const mapper = "function mapper<T>(): (x: T) => f64 { return (x) => 1 }"
+    const cases = [
+      {
+        is: "0.5 0.5 0.5 0.5 1.5 0.5",
+        src: [
+          mapper,
+          "const m = mapper()",
+          "print(m(\"a\") / 2)",
+          "print([\"a\", \"b\"].map(mapper())[1] / 2)",
+          "function use<U>(u: U): f64 { const f = mapper()\n return f(u) }",
+          "print(use(true) / 2)",
+          "const f: (x: string) => f64 = mapper()",
+          "print(f(\"a\") / 2)",
+          "const unused = mapper()",
+          "function count<T>(): (xs: T[]) => f64 { return (xs) => xs.length }",
+          "print(count()([\"a\", \"b\", \"c\"]) / 2)",
+          "function runs<T>(): (f: () => T) => f64 { return (f) => 1 }",
+          "print(runs()(() => \"b\") / 2)",
+        ],
+      },
+      {
+        is: "0.5 1.5",
+        src: [
+          "function store<T>(): { weight: (x: T) => f64, rate: f64 } { return { weight: (x) => 1, rate: 3 } }",
+          "const s = store()",
+          "print(s.weight(\"a\") / 2)",
+          "print(store().rate / 2)",
+        ],
+      },
+      {
+        is: "0.5 a 8000000000",
+        src: [
+          "function mk<T>(): { in_: { f: (x: T) => f32 }, g: (x: T) => T, h: (x: T) => i64 } {",
+          "  return { in_: { f: (x) => 1 }, g: (x) => x, h: (x) => 2000000000 }",
+          "}",
+          "const v = mk()",
+          "print(v.in_.f(\"a\") / 2)",
+          "print(v.g(\"a\"))",
+          "print(v.h(\"a\") * 4)",
+        ],
+      },
+      {
+        is: "0.5 1.5 2.5",
+        src: [
+          "function maybe<T>(): ((x: T) => f64) | null { return (x) => 1 }",
+          "const m = maybe()",
+          "if m != null { print(m(\"a\") / 2) }",
+          "function many<T>(): ((x: T) => f64)[] { return [(x) => 1, (x) => 3] }",
+          "const l = many()",
+          "print(l[1](\"a\") / 2)",
+          "function curried<T, U>(): (x: T) => (y: U) => f64 { return (x) => (y) => 5 }",
+          "const c = curried()",
+          "const d = c(\"a\")",
+          "print(d(true) / 2)",
+        ],
+      },
+      {
+        is: "a 0.5 1.5 1.5",
+        src: [
+          "type S<T> = { all: T[], add: (x: T) => void, count: () => f64, rate: f64 }",
+          "function mk<T>(): S<T> {",
+          "  const all: T[] = []",
+          "  return { all, add: (x) => { all.push(x) }, count: () => all.length, rate: 3 }",
+          "}",
+          "const s = mk()",
+          "s.add(\"a\")",
+          "print(s.all[0])",
+          "print(s.count() / 2)",
+          "print(s.rate / 2)",
+          "print(mk().rate / 2)",
+        ],
+      },
+    ]
+    for c, k in cases {
+      expect(prints("told-back-function-\{k}", c.src)).toEqual(c.is)
+    }
+    const twice = wrong(
+      mapper
+        + "
+const m = mapper()
+m(\"a\")
+m(3)",
+    )
+    expect(twice.includes("expected string, got 3")).toEqual(true)
+  },
+)
+
+it(
+  "passes a function with an open type parameter on through other functions",
+  () => {
+    expect(
+      prints(
+        "told-back-function-passed",
+        [
+          "function gid<T>(x: T): T { return x }",
+          "function sel<T>(f: (x: T) => T): (x: T) => T { return f }",
+          "function half<T>(f: (x: T) => f64): (x: T) => f64 { return f }",
+          "function mapper<T>(): (x: T) => T { return (x) => x }",
+          "function call<U>(g: () => U): U { return g() }",
+          "function same<U>(g: U): U { return g }",
+          "function a() { return sel(gid) }",
+          "print(a()(4))",
+          "function b() { return sel((x) => x) }",
+          "const c = b()",
+          "print(c(\"c\"))",
+          "print(call(() => mapper())(5))",
+          "print(call(() => mapper())(\"d\"))",
+          "print(same(sel(gid))(6))",
+          "print(same(half((x) => 1))(\"e\") / 2)",
+          "function f() { return { g: half((x) => 3) } }",
+          "print(f().g(true) / 2)",
+          "let l = null",
+          "l = mapper()",
+          "print(l(8))",
+          "function count<A, B>(f: (x: A) => B): i32 { return 9 }",
+          "print(count((x) => x + 1))",
+        ],
+      ),
+    ).toEqual(
+      "4 c 5 d 6 0.5 1.5 8 9",
+    )
+  },
+)
+
+it(
+  "leaves a type parameter to the caller's uses, through another generic function or a `T | null`",
+  () => {
+    expect(
+      prints(
+        "told-back-around",
+        [
+          "function id<T>(): (x: T) => T { return (x) => x }",
+          "function outer<U>(): (x: U) => U { return id<U>() }",
+          "print(outer()(\"a\"))",
+          "print(outer()(2.5))",
+          "function alone<U>(n: i32) { return id<U>() }",
+          "print(alone(1)(\"d\"))",
+          "print(alone(1)(3.5))",
+          "function mapper<T>(): (x: T) => f64 { return (x) => 1 }",
+          "function wrap<U>(): (x: U) => f64 { return mapper<U>() }",
+          "print(wrap()(\"a\") / 2)",
+          "function mk<T>(): { get: (x: T) => T | null, n: f64 } { return { get: (x) => x, n: 1 } }",
+          "const m = mk()",
+          "print(m.get(\"b\") ?? \"n\")",
+          "print(m.n / 2)",
+          "function parser<T>(name: string): { parse: (s: T) => T | f64 } { return { parse: (s) => s } }",
+          "const r = parser(\"p\").parse(\"c\")",
+          "if r is string { print(r) }",
+        ],
+      ),
+    ).toEqual(
+      "a 2.5 d 3.5 0.5 b 0.5 c",
+    )
+  },
+)
+
+it(
+  "gives each caller of a function without a written result its own type for what a call in it leaves open",
+  () => {
+    expect(
+      prints(
+        "told-back-apart",
+        [
+          "function mapper<T>(): (x: T) => T { return (x) => x }",
+          "function b() { return mapper() }",
+          "function c() { return b() }",
+          "print(b()(\"a\"))",
+          "print(b()(2.5))",
+          "print(c()(\"d\"))",
+          "print(c()(1) / 2)",
+          "print([1, 2].map((i) => mapper())[0](\"e\"))",
+          "function pick<T>(): (l: T[]) => T[] { return (l) => l }",
+          "function on<U>() { return pick<U>() }",
+          "print(on()([]).length)",
+          "print(on()([\"f\"])[0])",
+        ],
+      ),
+    ).toEqual(
+      "a 2.5 d 0 e 0 f",
+    )
+  },
+)
+
+it("tells it through functions without types that keep the function", () => {
+  expect(
+    prints(
+      "told-back-kept",
+      [
+        "function identity<T>(): (x: T) => T { return (x) => x }",
+        "function mapper<T>(): (x: T) => f64 { return (x) => 1 }",
+        "function wrap(f) { return (x) => f(x) }",
+        "print(wrap(mapper())(3) / 2)",
+        "print(wrap(identity())(\"a\"))",
+        "print(wrap(wrap(identity()))(2.5))",
+        "function pipe(f, g) { return (x) => g(f(x)) }",
+        "print(pipe(identity(), (x) => x + 1)(3))",
+        "function hold(f) { const o = { f }\n return { go: (x) => o.f(x) } }",
+        "print(hold(identity()).go(7))",
+        "function keep(f) { const l = [f]\n return (x) => l[0](x) }",
+        "print(keep(mapper())(3) / 2)",
+        "function adds(l) { return () => { l.push(3) } }",
+        "const e = []",
+        "adds(e)()",
+        "print(e[0])",
+      ],
+    ),
+  ).toEqual(
+    "0.5 a 2.5 4 7 0.5 3",
+  )
+})
+
+it(
+  "puts a function that keeps an open one in a list or map that starts empty",
+  () => {
+    expect(
+      prints(
+        "told-back-kept-in-lists",
+        [
+          "function identity<T>(): (x: T) => T { return (x) => x }",
+          "function wrap(f) { return (x) => f(x) }",
+          "const fs = []",
+          "fs.push(wrap(identity()))",
+          "fs.push(wrap(identity()))",
+          "for f in fs { print(f(3)) }",
+          "const m = Map()",
+          "m[\"a\"] = wrap(identity())",
+          "m[\"b\"] = wrap(identity())",
+          "for _k, f in m { print(f(\"b\")) }",
+          "const w = wrap(identity())",
+          "const o = { fs: [] }",
+          "o.fs.push(w)",
+          "print(o.fs[0](2.5))",
+          "function run() {",
+          "  const all = []",
+          "  all.push(wrap(identity()))",
+          "  all.push(wrap(identity()))",
+          "  for f in all { print(f(\"c\")) }",
+          "}",
+          "run()",
+        ],
+      ),
+    ).toEqual(
+      "3 3 b b 2.5 c c",
+    )
+  },
+)
+
+it(
+  "tells what a call with a written type argument says to the part of the caller's own argument",
+  () => {
+    expect(
+      prints(
+        "told-back-written-argument",
+        [
+          "function a<U>(k: U) { return { f: (x: U) => x } }",
+          "function b<U>(k: U) {",
+          "  const p = a<U>(k)",
+          "  return (x: U) => p.f(x)",
+          "}",
+          "const l = []",
+          "const v = b(l)",
+          "print(v(l).length)",
+          "l.push(\"d\")",
+          "print(v(l)[0])",
+        ],
+      ),
+    ).toEqual(
+      "0 d",
+    )
+  },
+)
+
+it(
+  "lets a returned setter change a variable of type `T | null` that no use tells",
+  () => {
+    expect(
+      prints(
+        "told-back-cell",
+        [
+          "function cell<T>(v: T | null): { get: () => T | null, set: (x: T | null) => void } {",
+          "  let c: T | null = v",
+          "  return { get: () => c, set: (x) => { c = x } }",
+          "}",
+          "print(cell(null).get() == null)",
+          "const c = cell(null)",
+          "function put() { c.set(\"a\") }",
+          "put()",
+          "print(c.get() ?? \"none\")",
+        ],
+      ),
+    ).toEqual(
+      "true a",
+    )
+  },
+)
+
+it(
+  "ends for a generic function that wraps the function it takes at each step",
+  () => {
+    expect(
+      prints(
+        "told-back-nest",
+        [
+          "function nest<T>(f: (x: T) => T, n: i32): (x: T) => T {",
+          "  return if n == 0 { f } else { nest((x) => f(x), n - 1) }",
+          "}",
+          "print(nest((x: i32) => x + 1, 4)(1))",
+          "function id<T>(): (x: T) => T { return (x) => x }",
+          "print(nest(id(), 3)(\"a\"))",
+        ],
+      ),
+    ).toEqual(
+      "2 a",
+    )
+  },
+)
+
+it("takes an empty list for a list of `T | null` or `T | f64`", () => {
+  expect(
+    prints(
+      "told-back-empty-nullable",
+      [
+        "function compact<T>(l: (T | null)[]): T[] {",
+        "  const out: T[] = []",
+        "  for x in l { if x != null { out.push(x) } }",
+        "  return out",
+        "}",
+        "print(compact([]).length)",
+        "print(compact([1, null]).length)",
+        "function sum<T>(l: (T | f64)[]): i32 { return l.length }",
+        "print(sum([]))",
+        "function count<T>(...xs: (T | null)[]): i32 { return xs.length }",
+        "print(count())",
+        "print(count(\"a\", null))",
+        "function held<T>(o: { l: (T | null)[] }): i32 { return o.l.length }",
+        "const h = { l: [] }",
+        "print(held(h))",
+      ],
+    ),
+  ).toEqual(
+    "0 1 0 0 2 0",
+  )
+})
+
+it("tells the `T` of a `T | null` that a call leaves open", () => {
+  expect(
+    prints(
+      "told-back-nullable",
+      [
+        "function id<T>(): (x: T) => T | null { return (x) => x }",
+        "function named() { return { s: id() } }",
+        "print(named().s(\"a\") ?? \"n\")",
+        "print([1].map((i) => id())[0](2.5) ?? 1.5)",
+        "print([id(), (x) => null][0](\"b\") ?? \"n\")",
+        "print(id()(null) == null)",
+        "function mk<T>(): { set: (x: T | null) => void, all: T[] } {",
+        "  const all: T[] = []",
+        "  return { set: (x) => { if x != null { all.push(x) } }, all }",
+        "}",
+        "const s = mk()",
+        "s.set(null)",
+        "s.set(\"c\")",
+        "print(s.all[0])",
+        "const t = mk()",
+        "t.set(null)",
+        "t.all.push(\"d\")",
+        "print(t.all[0])",
+      ],
+    ),
+  ).toEqual(
+    "a 2.5 b true c d",
+  )
+})
+
+it(
+  "keeps a parameter's `T | null` apart from another value that the function gives",
+  () => {
+    expect(
+      prints(
+        "told-back-two-returns",
+        [
+          "function w<T>(t: T | null, b: boolean) { if b { return t }\n return 5 }",
+          "print(w(null, true) ?? -1)",
+          "function r<T>(t: T | null, b: boolean) { if b { return { x: t } }\n return { x: \"s\" } }",
+          "print(r(null, true).x == null)",
+          "print(r(null, false).x ?? \"n\")",
+          "function only<T>(t: T | null) { return t == null }",
+          "print(only(null))",
+          "function wide<T>(f: () => T | f64): T | f64 { return f() }",
+          "print(wide(() => 5))",
+        ],
+      ),
+    ).toEqual(
+      "-1 true s true 5",
+    )
+  },
+)
+
+it("tells a type parameter by an empty list, or a record with one", () => {
+  expect(
+    prints(
+      "told-back-empty-argument",
+      [
+        "function mk<T>(): (x: T) => f64 { return (x) => 1 }",
+        "const e = []",
+        "print(mk()(e) / 2)",
+        "print(mk()({ name: \"n\", tags: [] }) / 2)",
+        "function id<T>(): (x: T) => T { return (x) => x }",
+        "id()(e).push(\"a\")",
+        "print(e[0])",
+      ],
+    ),
+  ).toEqual(
+    "0.5 0.5 a",
+  )
+})
+
+it("builds a function whose parameter's type nothing says", () => {
+  expect(
+    prints(
+      "told-back-never-called",
+      [
+        "type Q = { q: i32 }",
+        "function a<T>(): { f: (s: T) => T | string, n: f64 } { return { f: (s) => s, n: 1 } }",
+        "print(a().n / 2)",
+        "function b<T>(): { f: (s: T) => T | Q, n: f64 } { return { f: (s) => s, n: 3 } }",
+        "print(b().n / 2)",
+        "function c<T>(k: i32): { f: (s: T) => T | Q, n: f64 } {",
+        "  return { f: (s) => if k == 1 { s } else { { q: 1 } }, n: 5 }",
+        "}",
+        "print(c(1).n / 2)",
+        "function d<T>(): (x: T) => (y: T) => f32 { return (x) => (y) => 5 }",
+        "const e = d()",
+        "print(\"e\")",
+      ],
+    ),
+  ).toEqual(
+    "0.5 1.5 2.5 e",
+  )
+})
+
+it(
+  "raises a type parameter that numbers told through a function, as numbers put in a list do",
+  () => {
+    expect(
+      prints(
+        "told-back-function-raised",
+        [
+          "function id<T>(): (x: T) => T { return (x) => x }",
+          "const a = id()",
+          "print(a(1))",
+          "print(a(2.5))",
+          "const b = id()",
+          "print(b(5000000000))",
+          "print(b(1))",
+          "const c = id()",
+          "const h: f64 = 3.5",
+          "print(c(1))",
+          "print(c(h))",
+          "function use(f, x) { return f(x) }",
+          "const d = id()",
+          "print(use(d, 1) / 2)",
+          "print(use(d, 2.5) / 2)",
+          "function store<T>(): { all: T[], add: (x: T) => void } {",
+          "  const all: T[] = []",
+          "  return { all, add: (x) => { all.push(x) } }",
+          "}",
+          "const s = store()",
+          "s.add(1)",
+          "s.add(4.5)",
+          "print(s.all[0])",
+          "print(s.all[1])",
+        ],
+      ),
+    ).toEqual(
+      "1 2.5 5000000000 1 1 3.5 0.5 1.25 1 4.5",
+    )
+  },
+)
+
+it("gives a number beside a type parameter its written type", () => {
+  expect(
+    prints(
+      "told-back-number-beside",
+      [
+        "function clamp<T>(hi: f64): (x: T) => T | f64 { return (x) => if x is string { 1 } else { x } }",
+        "const r = clamp(3)(\"a\")",
+        "if r is f64 { print(r / 2) }",
+        "function parser<T>(name: string): { parse: (s: T) => T | f64, weight: f64 } {",
+        "  return { parse: (s) => s, weight: 3 }",
+        "}",
+        "print(parser(\"p\").weight / 2)",
+        "function mk<T>(l: T[]): { f: (x: T) => f64, u: T | f64 } { return { f: (x) => 1, u: 1 } }",
+        "print(mk([]).f(\"a\") / 2)",
+      ],
+    ),
+  ).toEqual(
+    "0.5 1.5 0.5",
+  )
+})
+
+it(
+  "refuses a call that leaves open a type parameter beside a number type, where no use of the result says it",
+  () => {
+    const said = "cannot infer type parameter `T`"
+    const f = "function mk<T>(): (x: T | null) => f64 { return (x) => 1 }\n"
+    const r = "function rec<T>(): { v: T | null, n: f64 } { return { v: null, n: 1 } }\n"
+    expect(wrong(f + "print(mk()(\"a\") / 2)").includes(said)).toEqual(true)
+    expect(wrong(r + "print(rec().n / 2)").includes(said)).toEqual(true)
+    expect(
+      wrong(r + "let o = { v: null, n: 5 }\no = rec()\nprint(o.n / 2)") == "",
+    ).toEqual(
+      false,
+    )
+    expect(
+      prints(
+        "told-back-number-given",
+        [
+          f + "print(mk<string>()(\"a\") / 2)",
+          r + "print(rec<string>().n / 2)",
+          "type O<T> = { v: T | null, set: (x: T | null) => void, n: f64 }",
+          "function none<T>(): O<T> { return { v: null, set: (x) => {}, n: 3 } }",
+          "const o: O<string> = none()",
+          "o.set(\"a\")",
+          "print(o.n / 2)",
+          "function back(): O<string>[] { return [none()] }",
+          "print(back()[0].n / 2)",
+          "const p: { v: i32 | null, n: f64 } = rec()",
+          "print(p.n / 2)",
+        ],
+      ),
+    ).toEqual(
+      "0.5 0.5 1.5 1.5 0.5",
+    )
+  },
+)
+
 it("tells the open parts of a generic type that holds itself", () => {
   expect(
     prints(

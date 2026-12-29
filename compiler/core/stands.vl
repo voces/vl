@@ -52,7 +52,7 @@ import {
   structure,
   typeKey,
 } from "./shapes"
-import { given, isOpen } from "./opens"
+import { given, isOpen, isOurs } from "./opens"
 import { THROUGH, isAsIs, passesBy } from "./routes"
 import { isSaid } from "./functions"
 import { metByNames } from "./bind"
@@ -562,7 +562,8 @@ function tellsInside(
       tellsBack(w, m, y, node)
       if a.within == null { continue }
       for p, k in s.params.concat([s.result]) {
-        if p >= 0 && !isOpen(w.opens, y.kids[k]) {
+        // A name that another function's call left there is shared by all who call that one.
+        if p >= 0 && !isOpen(w.opens, y.kids[k]) && isOurs(w.opens, p) {
           meets(w, y.kids[k], p, "place", node)
         }
       }
@@ -640,6 +641,47 @@ function passesOn(w: Walk, own: i32, via: i32, func: i32): boolean {
     || passesBy(w.ts, gives, from.kids[last], to.kids[last])
 }
 
+// The function type that values of type `t` are called through, or null. An open part of it is known by its name.
+export function throughType(w: Walk, t: i32): TypeNode | null {
+  const kind = kindOf(w.ts, t)
+  return if kind.form == "func" && isOpen(w.opens, t) { kind } else { funcAt(w.ts, t) }
+}
+
+// The type at which argument `v`, of `arg`, of a function value goes to a parameter of type `p`. It says what a type
+// parameter around the function is, as a value put in a list says what the list holds. -1 where another function owns
+// that and call `node` can't be built.
+export function toldParameter(
+  w: Walk,
+  v: Value,
+  p: i32,
+  arg: i32,
+  node: i32,
+): i32 {
+  if !isOpen(w.opens, p)
+    || isOpen(w.opens, v.ty) && !isPartOpen(w.ts, given(w.opens, v.ty)) {
+    return p
+  }
+  // One already made for the parameter says no more of it.
+  if v.tree != null || !same(w.ts, v.ty, given(w.opens, p)) {
+    meets(w, v.ty, p, if v.tree == null { "write" } else { "number" }, arg)
+  }
+  const now = given(w.opens, p)
+  // A null goes to a `T | null` whatever `T` is.
+  if isOurs(w.opens, p)
+    || !isOpen(w.opens, now)
+    || deliver(w.ts, v.ty, now, false).how != "refused" {
+    return now
+  }
+  unbuilt(w, node, "a type parameter that a call in another function left open")
+  return -1
+}
+
+// Whether `t` has a part of no type yet inside it. An empty list says that it is a list.
+function isPartOpen(ts: Types, t: i32): boolean {
+  const s = shapeOf(ts, t)
+  return s != NOTHING && hasPart(ts, s, [NOTHING])
+}
+
 // Calls `f`, in a variable, through function type `func` with `vs`, each out of the node in `nodes`, whose
 // code ends at its mark.
 export function callThrough(
@@ -652,10 +694,10 @@ export function callThrough(
   node: i32,
 ): Value {
   const written = typeAt(w.ts, writtenFunc(w.ts, func))
-  const n = if isNamedIn(w.ts, f.ty) && written.form == "func" { written } else { funcAt(w.ts, func) }
+  const n = if isNamedIn(w.ts, f.ty) && written.form == "func" { written } else { throughType(w, func) }
   if n == null { return noValue() }
   const last = n.kids.length - 1
-  const result = n.kids[last]
+  let result = n.kids[last]
   if result == VOID { w.typed.push(node) }
   if n.marks.some((m) => m) {
     return unbuilt(w, node, "a call through a type with an optional parameter")
@@ -681,6 +723,14 @@ export function callThrough(
   if isByCalls(n) && vs.mapIndexed(isOther).includes(true) {
     return unbuilt(w, node, CALLED_ELSE)
   }
+  if w.i.stands == null {
+    for p, k in params {
+      params[k] = toldParameter(w, vs[k], p, nodes[k], node)
+      if params[k] < 0 { return noValue() }
+    }
+    // What it gives says no more of what the arguments just told.
+    result = given(w.opens, result)
+  }
   // A parameter that takes a value of any type takes one at the type that it has here.
   const any = params.map((p) => isSlotAny(w.ts, p))
   for v, i in vs {
@@ -694,7 +744,9 @@ export function callThrough(
     const os = argumentsAt(w, nodes, asked_, types, vs, marks)
     if w.faults.length > wrong { return noValue() }
     const taken = os.mapIndexed((o, i) => inVariable(w, plain(types[i], o)))
+    w.placed = true
     const r = w.run.call(w, plain(own, f.op), nodes, taken, node)
+    w.placed = false
     if r.ty == NEVER { return r }
     if isSlotAny(w.ts, result) {
       // It gives back what it took, at the type that it has here.
@@ -710,11 +762,13 @@ export function callThrough(
       fault(w, node, { q: "expected", to: result, from: r.ty, name: "" })
       return noValue()
     }
+    result = toldParameter(w, r, result, node, node)
+    if result < 0 { return noValue() }
     asked(w, r, result)
     const to = placed(w, r, result)
     return plain(to, deliverTo(w, r, to, node))
   }
-  const slots = slotsOf(w.ts, n)
+  const slots = slotsOf(w.ts, n).map((t) => given(w.opens, t))
   const types = any.mapIndexed(
     (is_, i) => if is_ { slotType(w.ts, aloneAt(vs[i])) } else { slots[i] },
   )

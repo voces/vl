@@ -1972,10 +1972,10 @@ function equal(
     fault(w, node, { q: "disjoint", left: apart[0], right: apart[1], op })
     return noValue()
   }
-  if right.ty == NULL && hasInnerNull(w.ts, left.ty) {
+  if shapeOf(w.ts, right.ty) == NULL && hasInnerNull(w.ts, left.ty) {
     return nullTest(w, op, withInner(w, left, node), node)
   }
-  if left.ty == NULL && hasInnerNull(w.ts, right.ty) {
+  if shapeOf(w.ts, left.ty) == NULL && hasInnerNull(w.ts, right.ty) {
     return nullTest(w, op, withInner(w, right, node), node)
   }
   const lhs = besideConstant(w, left, right)
@@ -2349,11 +2349,12 @@ function findsNullBeside(
   node: i32,
   n: BinExpr,
 ) {
-  if l.ty != NULL && r.ty != NULL { return }
-  const other = if l.ty == NULL { r } else { l }
-  const alone = l.ty == NULL && !(r.ty == NULL && nodeAt(n.binRight) is NullLit)
+  if shapeOf(w.ts, l.ty) != NULL && shapeOf(w.ts, r.ty) != NULL { return }
+  const other = if shapeOf(w.ts, l.ty) == NULL { r } else { l }
+  const alone = shapeOf(w.ts, l.ty) == NULL
+    && !(shapeOf(w.ts, r.ty) == NULL && nodeAt(n.binRight) is NullLit)
   const at = if alone { n.binRight } else { n.binLeft }
-  const nul = if l.ty == NULL { n.binLeft } else { n.binRight }
+  const nul = if shapeOf(w.ts, l.ty) == NULL { n.binLeft } else { n.binRight }
   if !isPut(w, at) { answersNull(w, node, op, at, other.ty) }
   findsNull(
     w,
@@ -2734,7 +2735,7 @@ function isNothing(w: Walk, n: BinExpr, at: i32, node: i32): Value {
   if n.binIdent != 0
     && v.ty != VOID
     && !isGone(v.ty)
-    && v.ty != NULL
+    && shapeOf(w.ts, v.ty) != NULL
     && !hasIdentity(w, v.ty) {
     return noIdentity(w, own.ty, n, node)
   }
@@ -2936,7 +2937,7 @@ export function armAt(w: Walk, v: Value, want: i32, other: i32 = -1): Value {
 // What of place `want` the values `vs` can go to: the place without null where none of them may be null.
 function placeOfArms(w: Walk, want: i32, vs: Value[]): i32 {
   const at = if want < 0 { want } else { slotType(w.ts, want) }
-  const mayBe = (v: Value) => v.ty == NULL || isGone(v.ty) || mayBeNull(w.ts, v.ty)
+  const mayBe = (v: Value) => shapeOf(w.ts, v.ty) == NULL || isGone(v.ty) || mayBeNull(w.ts, v.ty)
   if at < 0 || !mayBeNull(w.ts, at) || vs.some(mayBe) { return want }
   return split(w.ts, at, NULL).no
 }
@@ -3133,10 +3134,10 @@ function chosen(
     && (y != null || b.value.bits)
     && (holdsBits(a.value) || holdsBits(b.value))
   // A choice of several types leaves each arm at its own.
-  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if a.value.ty == NULL { b.value.made } else if b.value.ty == NULL { a.value.made } else if isBox(w.ts, ty) { null } else { eitherNow(w, a.value.made, b.value.made) }
+  v.made = if !a.live { b.value.made } else if !b.live { a.value.made } else if shapeOf(w.ts, a.value.ty) == NULL { b.value.made } else if shapeOf(w.ts, b.value.ty) == NULL { a.value.made } else if isBox(w.ts, ty) { null } else { eitherNow(w, a.value.made, b.value.made) }
   if v.made == null {
     const given = ends.filter(
-      (arm) => arm.value.ty != NULL && arm.value.ty != NEVER,
+      (arm) => shapeOf(w.ts, arm.value.ty) != NULL && arm.value.ty != NEVER,
     )
     const all: Made[] = []
     for arm in given {
@@ -3178,8 +3179,8 @@ function isBesideFloat(ts: Types, word: i32, want: i32, other: i32): boolean {
 // The type of the string literals, or of those and null, that `v` is one of; or -1.
 function wordsOf(ts: Types, v: Value): i32 {
   if v.tree != null || isGone(v.ty) { return -1 }
-  if v.words >= 0 || v.ty == NULL {
-    return if v.ty == NULL { NULL } else { v.words }
+  if v.words >= 0 || shapeOf(ts, v.ty) == NULL {
+    return if shapeOf(ts, v.ty) == NULL { NULL } else { v.words }
   }
   if v.op is OStr && v.ty == STR { return literalOf(ts, v) }
   return if isWords(ts, v.ty) { v.ty } else { -1 }
@@ -3233,7 +3234,12 @@ function addsWord(w: Walk, b: Binding, v: Value) {
 function amongWords(ts: Types, v: Value, other: Value): i32 {
   const own = wordsOf(ts, other)
   const into = split(ts, v.ty, NULL).no
-  if own < 0 || isGone(v.ty) || v.ty == NULL || other.ty == NULL { return -1 }
+  if own < 0
+    || isGone(v.ty)
+    || shapeOf(ts, v.ty) == NULL
+    || shapeOf(ts, other.ty) == NULL {
+    return -1
+  }
   if into == STR || wordsOf(ts, v) < 0 || split(ts, other.ty, NULL).no != STR {
     return -1
   }
@@ -3301,6 +3307,7 @@ export function armType(w: Walk, a: Value, b: Value, node: i32): i32 {
 function metType(w: Walk, a: Value, b: Value): i32 {
   if isGone(a.ty) || isGone(b.ty) { return goneBy([a.ty, b.ty]).ty }
   // A list written out here says no more of an open one than its numbers would.
+  w.opens.isChoice = true
   meets(
     w,
     a.ty,
@@ -3308,6 +3315,7 @@ function metType(w: Walk, a: Value, b: Value): i32 {
     if a.made == null && b.made == null { "place" } else { "number" },
     -1,
   )
+  w.opens.isChoice = false
   // What a test left of a value of a nominal type is one of it still, beside a whole one.
   const name = namedAmong(w, a, b)
   if name >= 0
