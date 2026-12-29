@@ -27,6 +27,7 @@ import {
 import {
   funcAt,
   functionsIn,
+  functionsNamed,
   givenOf,
   holdsFunc,
   isKnown,
@@ -89,6 +90,7 @@ import {
   settledName,
   shapeMembers,
   shapeOf,
+  typeKey,
   unionOf,
   unnamed,
 } from "./shapes"
@@ -186,7 +188,7 @@ import {
   isUsable,
 } from "./closures"
 import {
-  ONE_OF,
+  ASKS_ON,
   OWN,
   Value,
   Walk,
@@ -1679,11 +1681,10 @@ function run(
   // What the uses of a new list or record out of the call made of it, the callee is told: another
   // instance makes it at that type.
   if ty != i.result && !same(w.ts, given(w.opens, ty), i.result) {
-    const asks = asksAt(w, node)
-    // It asks for none any more, so that the rounds end.
-    if asks.length > MOST_ASKS { return unbuilt(w, node, ONE_OF) }
+    if asksOn(w, node, anyOpen(w.opens, ty)) {
+      return unbuilt(w, node, ASKS_ON)
+    }
     i = askAt(i.params, ty) ?? i
-    asks.add(i.key)
     settle(w.run.solve, i, w.i, w.run.walk)
     toldBy(w.opens, types, i.opens, "of " + placeName(w, node), node)
 
@@ -1734,16 +1735,37 @@ function run(
   return v
 }
 
-// For how many types of its result a call may ask. One goes on where a function in the result captured a list of records with a
-// function in them: each walk that the call asks for names the place of that anew.
+// For how many types of its result a call may ask, and how many of these may have another function of a declaration that one
+// before had. A call goes on where a function in the result captured a list of records with a function in them: each walk that
+// the call asks for names the place of that anew.
 const MOST_ASKS = 40
+const MOST_ANEW = 20
 
-// The instances that the call at `node` asked for by now, each with a type for its result.
-function asksAt(w: Walk, node: i32): Set<string> {
+// Whether the call at `node`, which now asks for a result of type `ty`, is taken to go on doing so. It asks for no new one then,
+// so that the rounds end. Only what the type of a function captured names what a walk made, and a program has so many
+// declarations, so a call that goes on passes both limits. One that ends may pass them too, where one function makes all that
+// its lists get. `module.vl:settleModule` has a limit for types that bring no function.
+function asksOn(w: Walk, node: i32, ty: i32): boolean {
   const place = w.i.key + " " + intText(factAt(w, node))
-  const all = w.run.asks[place] ?? Set()
+  const all = w.run.asks[place]
+    ?? { types: Set(), functions: Set(), decls: Set(), anew: 0 }
   w.run.asks[place] = all
-  return all
+  const own = functionsNamed(w.ts, ty).filter(
+    (f) => !all.functions.has(typeKey(w.ts, f)),
+  )
+  // Those whose declaration nothing says count as of one.
+  const decls = own.map((f) => {
+    const a = functionOf(w, f)
+    return if a == null { "" } else { a.home.key + " " + intText(a.node) }
+  })
+  if decls.some((d) => all.decls.has(d)) {
+    if all.anew >= MOST_ANEW && all.types.length > MOST_ASKS { return true }
+    all.anew += 1
+  }
+  all.types.add(typeKey(w.ts, ty))
+  for f in own { all.functions.add(typeKey(w.ts, f)) }
+  for d in decls { all.decls.add(d) }
+  return false
 }
 
 // Whether function `decl` is among those whose calls led to `i`, or `i` is of it.
