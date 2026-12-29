@@ -114,10 +114,10 @@ would convert though the program writes that type nowhere (`stands.vl:isOthersEn
 
 **A call that asks again for what it made.** A function in the result of a maker may have captured a list of records with a
 function in them. Each walk that the call asks for names the place of that function anew, so the next is asked for another
-type. Twenty times a call may ask for a type with another function of a declaration that it
-had asked for, then it is refused by name (`calls.vl:asksOn`). Other types don't count, since a program has only so many
-declarations: where each of many lists is filled from the next (`for v in c.x1 { c.x0.push(v) }`), also with functions made
-from its elements, the call asks once for each, and that ends.
+type. A call that has asked for more than forty types is refused by name once
+twenty of them had another function of a declaration that one before had (`calls.vl:asksOn`). A program has only so many
+declarations, so a call that goes on gets there, and one that asks once for each of many lists, each filled from the next
+(`for v in c.x1 { c.x0.push(v) }`), doesn't.
 
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
 no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is
@@ -156,12 +156,15 @@ part a type that leads back to the part itself.
   types want theirs there (`export_slots.vl:isCrowded`). One such maker has every other place that waits for functions this way
   refused too.
 - Refused by name, or with "the element type of a container that is never written", which is not true: a function of a maker that
-  reads a list of records which hold a function (`{ xs, r: () => xs[0].v }` with `xs.push({ f, v: 7 })`).
+  reads a list of records which hold a function (`{ xs, r: () => xs[0].v }` with `xs.push({ f, v: 7 })`). Where the maker is
+  called in a generic function, "called value is not a function" comes before the refusal too.
 - Refused by name: a function of a maker that copies from one list to another in a field that others replace, where callers put
   different numbers in the first and both have the same type of fraction in the second.
 - Refused by name: a function that copies from one list of its maker to another, in a record that the maker keeps in a variable
   and gives back in its result (`const o = { n: () => { ys.push(xs[0]) } }`, `return { xs, ys, o }`), also with one caller. It
   runs where the lists have a written type, or where the result names the function itself (`n: o.n`).
+- Refused by name: a call of a maker with more than forty lists, each filled while the program goes over the next, with functions
+  that one function makes (`c.x0.push(wrap({ a: 1 }))`) at another type each time. It runs where the lists have a written type.
 - Slow: each call has a count of its own, so where a maker's result goes through two other makers, a call that asks without end
   takes minutes to be refused. A maker with 45 lists that one function in its result captured, each filled from the next outside
   the maker, takes 45 seconds.
