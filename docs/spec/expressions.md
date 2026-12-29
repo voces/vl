@@ -308,9 +308,10 @@ the types of both sides allow such values, VL warns, with a few exceptions (`dee
 
 > Status: partial: `==` is refused on two maps, two sets and some lists of unions. On values that contain
 > themselves it overflows the stack, even for an object and itself, and VL does not warn. The new core follows the
-> rule, with three gaps: a program that never uses the host stops with no message; an object that contains itself
-> also stops beside itself if a wider record with a float is put in a place of its type; and an object that holds a
-> function where its type does not say so may be unequal to itself.
+> rule, with four gaps: a program that never uses the host stops with no message; an object that contains itself
+> also stops beside itself if a wider record with a float is put in a place of its type, or if the types of the
+> two sides differ in more than `readonly`; and an object that holds a function where its type does not say so may
+> be unequal to itself.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 

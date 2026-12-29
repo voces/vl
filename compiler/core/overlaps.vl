@@ -5,6 +5,8 @@ import { every, includes, some } from "std:array"
 import { NO, isAny, kindOf, knownAs, madeKind, stands } from "./fits"
 import { split } from "./joins"
 import {
+  baseIn,
+  isNew,
   literalBase,
   membersOf,
   rootOf,
@@ -255,10 +257,51 @@ export function haveOtherNumbers(ts: Types, a: i32, b: i32): boolean {
   return partsDiffer(ts, a, b, areOtherNumbers, Set())
 }
 
-// Whether one object may be unequal to itself at two places of types `a` and `b`: in some part they differ by one of the
-// two questions that a compare of its parts asks, `nameOthers` and `areOtherNumbers`.
-export function placesDiffer(ts: Types, a: i32, b: i32): boolean {
-  return haveOtherNames(ts, a, b) || haveOtherNumbers(ts, a, b)
+// Whether places of types `a` and `b` surely show any value that both take as the same, so that each part of it is read
+// as one type on both sides: the types differ only in what is `readonly`, and in which literals of a type they name. What
+// this doesn't know is a no. `done` has the pairs asked so far, and one no ends the walk.
+export function showAlike(
+  ts: Types,
+  a: i32,
+  b: i32,
+  done: Set<string>,
+): boolean {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  const key = typeKey(ts, s) + "," + typeKey(ts, t)
+  if s == t || done.has(key) { return true }
+  done.add(key)
+  const base = baseIn(ts, s)
+  if base != NEVER && base == baseIn(ts, t) { return true }
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  if ms.length > 1 || ks.length > 1 {
+    // One holder on each side, beside the same plain types: a value is that one on both sides or on neither.
+    const p = ms.filter((m) => isHolder(ts, m))
+    const q = ks.filter((k) => isHolder(ts, k))
+    return ms.length == ks.length
+      && p.length == 1
+      && q.length == 1
+      && ms.every((m) => m == p[0] || !isNew(ts, m) && ks.includes(m))
+      && showAlike(ts, p[0], q[0], done)
+  }
+  const x = typeAt(ts, structure(ts, s))
+  const y = typeAt(ts, structure(ts, t))
+  if !isHolder(ts, s) || x.form != y.form || x.kids.length != y.kids.length {
+    return false
+  }
+  for k, i in x.kids {
+    const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
+    if j < 0 || !showAlike(ts, k, y.kids[j], done) { return false }
+  }
+  return true
+}
+
+// Whether `t` is a record, list, map or set, and no nominal type.
+function isHolder(ts: Types, t: i32): boolean {
+  return ["record", "list", "map", "set"].includes(
+    typeAt(ts, structure(ts, t)).form,
+  )
 }
 
 // Whether `a` and `b` are two number types that code tells apart.

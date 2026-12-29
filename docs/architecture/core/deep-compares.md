@@ -24,10 +24,10 @@ key is tried against each key of another map, the compare is asked whole (`glanc
 compares the fields that can't hold their own type (`overlaps.vl:holdsItself`), and then the others in their order.
 
 An object and itself are equal without a look inside, also where a function is in it (`equals.vl:isOneWithItself`).
-Not so where a float or a vector may be in it, as a NaN is not equal to itself, unless it is compared as a key. Nor
-where its two places name other fields in a part, or numbers of two types, which makes them unequal whatever they hold
-(`overlaps.vl:placesDiffer`). That asks `nameOthers` and `areOtherNumbers`, as the compare of the parts does, and
-where one says yes the parts decide.
+Not so where a float may be in it, as a NaN is not equal to itself, unless it is compared as a key, nor where a vector
+may be, which is not compared. The types of its two places have to be the same but for what is `readonly` and which
+literals they name (`overlaps.vl:showAlike`), so each part is read as one type on both sides. Any other two types leave
+the answer to the parts: `showAlike` doesn't foretell what those find, and a no can't make an answer wrong.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
@@ -66,6 +66,8 @@ that lowers the answer of each pair of nodes until nothing changes.
   to itself only where the compare gets to the object first and no float may be in it.
 - `a == a` stops at an `a` that contains itself where a slot of its type also takes records with a float among more
   fields: from its links on, its own layout doesn't say whether such a record follows.
+- `a == b` stops at one object that contains itself where the types of `a` and `b` differ in more than `showAlike` allows
+  and no part tells them apart, such as a `next: N | null` seen as `readonly next: N | string | null`.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
