@@ -37,6 +37,8 @@ import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
 import { commonNumber, join, twinText, twinsIn } from "./joins"
 import {
   ConstWhy,
+  EXACT,
+  Reading,
   Tree,
   aloneType,
   constAt,
@@ -45,6 +47,9 @@ import {
   isLongChoice,
   isPast,
   isRun,
+  partAt,
+  readingIn,
+  readingOf,
 } from "./consts"
 import {
   Builder,
@@ -367,12 +372,12 @@ export type CallWrites = {
   other: boolean,
 }
 
-// A comment `// 2` behind token `tok` that reads as a divisor. `isNumber`: it is a number, and nothing else. `reads`:
+// A comment `// 2` behind token `tok` that reads as a divisor. `states`: the number that it comes to, or null. `reads`:
 // the value before it reads a variable. `isTold`: it says something of that value.
 export type Cut = {
   tok: i32,
   text: string,
-  isNumber: boolean,
+  states: Tree | null,
   reads: boolean,
   isTold: boolean,
 }
@@ -1290,13 +1295,11 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
   if t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64) {
     if isLongChoice(t) {
       const at = exactType(t)
-      if at < 0 || !isInFloat(t, ty) {
+      if at < 0 || !isInFloat(t, ty, at) {
         fault(w, node, { q: "past", on: ty })
         return imm(ty, 0)
       }
-      const c = constAt(t, at)
-      if badConstant(w, c.amiss, node, at, c.text) { return imm(ty, 0) }
-      return floatOf(w, computed(w, t, at, node), at, ty)
+      return floatOf(w, readOperand(w, t, at, node, EXACT), at, ty)
     }
     // A shift of whole numbers by a variable count is itself a whole number.
     const own = aloneType(t)
@@ -1312,7 +1315,7 @@ export function constOperand(w: Walk, t: Tree, to: i32, node: i32): Opnd {
     fault(w, node, { q: "past", on: ty })
     return imm(ty, 0)
   }
-  return if c.run { computed(w, t, ty, node) } else { imm(ty, c.bits) }
+  return if c.run { computed(w, t, ty, node, null) } else { imm(ty, c.bits) }
 }
 
 // Whole number `o` of type `from` as float type `to`, which holds it.
@@ -1330,10 +1333,36 @@ function floatOf(w: Walk, o: Opnd, from: i32, to: i32): Opnd {
   )
 }
 
-// A part of a tree that nothing is wrong with at `ty`.
-function partOperand(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
-  const isOwn = t.open && !t.float && t.op != "pick" && (ty == F32 || ty == F64)
-  return if isRun(t) && !isOwn { computed(w, t, ty, node) } else { constOperand(w, t, ty, node) }
+// The operand of long choice `t`, computed at whole type `ty` from constants read as `r` says.
+export function readOperand(
+  w: Walk,
+  t: Tree,
+  ty: i32,
+  node: i32,
+  r: Reading,
+): Opnd {
+  const c = partAt(t, ty, r)
+  return if badConstant(w, c.amiss, node, ty, c.text) { imm(ty, 0) } else { computed(w, t, ty, node, r) }
+}
+
+// A part, read as `r` says, of a tree that nothing is wrong with at `ty`.
+function partOperand(
+  w: Walk,
+  t: Tree,
+  ty: i32,
+  node: i32,
+  r: Reading | null,
+): Opnd {
+  if isRun(t) {
+    const isOwn = t.open
+      && !t.float
+      && t.op != "pick"
+      && (ty == F32 || ty == F64)
+    return if isOwn { constOperand(w, t, ty, node) } else { computed(w, t, ty, node, r) }
+  }
+  if r == null { return constOperand(w, t, ty, node) }
+  const c = partAt(t, ty, r)
+  return if c.run { computed(w, t, ty, node, r) } else { imm(ty, c.bits) }
 }
 
 // What `yes` gives where `cond` is true, else what `no` gives, of type `ty`.
@@ -1354,28 +1383,53 @@ export function choice(
   return ovOf(out)
 }
 
-// The code for tree `t`, which nothing is wrong with at `ty`.
-function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
-  if t.op == "pick" {
-    return choice(
-      w,
-      ty,
-      t.at,
-      () => partOperand(w, t.kids[0], ty, node),
-      () => partOperand(w, t.kids[1], ty, node),
+// What `give` makes of the way that choice `t` takes, of type `ty`.
+export function pickOperand(
+  w: Walk,
+  ty: i32,
+  t: Tree,
+  give: (k: Tree) => Opnd,
+): Opnd {
+  const by = t.by
+  let cond = t.at
+  if by != null {
+    // A way alone on the left is tested by its own number, which makes a chain a table (`ir_switch.vl`).
+    const isOne = by.next == by.first + 1
+    cond = let_(
+      w.b,
+      BOOL,
+      {
+        poOp: if isOne { "eq" } else { "lt" },
+        poArgs: [t.at, imm(I32, if isOne { by.first } else { by.next })],
+      },
     )
+  }
+  return choice(w, ty, cond, () => give(t.kids[0]), () => give(t.kids[1]))
+}
+
+// The code for tree `t`, which nothing is wrong with at `ty`.
+function computed(
+  w: Walk,
+  t: Tree,
+  ty: i32,
+  node: i32,
+  given: Reading | null,
+): Opnd {
+  const r = readingIn(t, ty, given)
+  if t.op == "pick" {
+    return pickOperand(w, ty, t, (k) => partOperand(w, k, ty, node, r))
   }
   if t.kids.length == 2 && t.kids[1].op == "count" {
     return shifted(
       w,
       primOf(t.op),
-      partOperand(w, t.kids[0], ty, node),
+      partOperand(w, t.kids[0], ty, node, r),
       ty,
       t.kids[1].at,
       t.kids[1].atTy,
     )
   }
-  const a = partOperand(w, t.kids[0], ty, node)
+  const a = partOperand(w, t.kids[0], ty, node, r)
   if t.op == "float" || t.op == "computed" { return a }
   const whole = ty == I32 || ty == I64
   if t.op == "neg" {
@@ -1388,7 +1442,7 @@ function computed(w: Walk, t: Tree, ty: i32, node: i32): Opnd {
   if t.op == "~" {
     return let_(w.b, ty, { poOp: "xor", poArgs: [a, imm(ty, -1)] })
   }
-  const b = partOperand(w, t.kids[1], ty, node)
+  const b = partOperand(w, t.kids[1], ty, node, readingOf(t, 1, r))
   return let_(w.b, ty, { poOp: primOf(t.op), poArgs: [a, b] })
 }
 

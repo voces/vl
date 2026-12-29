@@ -26,7 +26,7 @@ import {
 } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { methodsAsked } from "./lent"
-import { listNode, madeElement, readOf } from "./lists"
+import { listNode, madeElement, partExact, readOf } from "./lists"
 import { isOpen } from "./opens"
 import { foundIn, onlyOf, publicsOf } from "./overloads"
 import { Answer, Holes, Module, Signature } from "./record"
@@ -85,6 +85,8 @@ export function metBySaid(
               fixed: false,
               told: false,
               said: i < nodes.length && saysItself(nodes[i]),
+              // For a `T | T[]`, what a list holds needn't be a `T`.
+              exact: if last { null } else { writtenAs(w, vs[i]) },
             },
             hole,
             found,
@@ -94,6 +96,27 @@ export function metBySaid(
     }
     return found
   })
+}
+
+// The type of argument `v` with each number and text that the call writes in it as that literal, or null where a name
+// or a call gives a part of it, or where it chooses between lists or records.
+function writtenAs(w: Walk, v: Value): i32 | null {
+  const m = v.made
+  if v.read != null
+    || m != null && (m.named || m.parts == null || m.parts.length > 0)
+    || m == null && v.tree == null && v.words < 0 {
+    return null
+  }
+  const x = partExact(w, v)
+  return if x != null && choosesParts(w.ts, x) { null } else { x }
+}
+
+// Whether `t`, or a part of it, is one of several types that aren't all literals or null.
+function choosesParts(ts: Types, t: i32): boolean {
+  const ms = membersOf(ts, t)
+  return ms.length > 1
+    && ms.some((m) => typeAt(ts, structure(ts, m)).kids.length > 0)
+    || typeAt(ts, structure(ts, t)).kids.some((k) => choosesParts(ts, k))
 }
 
 // Whether a parameter of type `p` takes a value of type parameter `hole` and something that holds one.
@@ -114,6 +137,8 @@ export type Met = {
   fixed: boolean,
   told: boolean,
   said: boolean,
+  // `writtenAs` of it.
+  exact: i32 | null,
 }
 
 // Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
@@ -239,6 +264,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     w.ts,
     structure(w.ts, if m.made < 0 { NEVER } else { m.made }),
   )
+  const exact = typeAt(w.ts, structure(w.ts, m.exact ?? NEVER))
   // A list with a name has its type, whatever is written in it.
   const named = m.inner || v.read != null
   if n.form == "func" {
@@ -299,6 +325,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         fixed: m.fixed || (named || part < 0) && !n.marks[0],
         told: m.told,
         said: m.said,
+        exact: if exact.form == "list" { exact.kids[0] } else { null },
       },
       hole,
       met,
@@ -319,6 +346,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
             fixed: m.fixed || (named || part < 0) && !n.marks[i],
             told: m.told,
             said: m.said,
+            exact: if exact.form == "record" { fieldOf(w.ts, m.exact ?? NEVER, name) } else { null },
           },
           hole,
           met,
@@ -375,15 +403,20 @@ export function typeOf(w: Walk, met: Met[]): i32 {
   }
   let all: Value | null = null
   const held = met.some((m) => m.inner && !m.told && !isOpen(w.opens, m.v.ty))
-  // What the call writes out goes to the type of what can be written, or nowhere.
-  const isFixed = met.some(
-    (m) => m.fixed && !m.told && !isOpen(w.opens, m.v.ty),
-  )
+  // What the call writes out goes to the type of what can be written where its literals do, a choice being each of its own.
+  const own = met.filter((m) => m.fixed && !m.told && !isOpen(w.opens, m.v.ty))
+  const goes = (m: Met) => {
+    const x = m.exact ?? -1
+    return !m.inner && literalOf(w.ts, m.v) >= 0
+      || !m.fixed
+      && x >= 0
+      && own.some((o) => deliver(w.ts, x, o.v.ty, true).how != "refused")
+  }
   for constants in [false, true] {
     for m in met {
       if held && m.told { continue }
       const v = m.v
-      if isFixed && !m.inner && literalOf(w.ts, v) >= 0 { continue }
+      if own.length > 0 && goes(m) { continue }
       const gives = v.tree != null || m.made >= 0 && !same(w.ts, m.made, v.ty)
       if gives != constants || isOpen(w.opens, v.ty) { continue }
       if all == null {
