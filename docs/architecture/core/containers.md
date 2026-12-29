@@ -257,8 +257,6 @@ compared, and used as keys, where the answer is known from how they were made.
 - The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list
   among several others may depend on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
   `i32[]`, and with the first two exchanged a `u8[]`. The same holds beside an `f32[]`.
-- A list that began empty and holds an `i32` in an element of a named list, `const es = [e]`, is refused where a new
-  list around it meets one of `u8[]` and a written one: `if a { [[1]] } else if b { [u()] } else { [es[0]] }`.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
