@@ -39,7 +39,8 @@ import { F32, F64, I32, I64, intText } from "./table"
 // is spelled as a float, `bits` that one is a radix literal, a shift's count aside, `wide` that one
 // needs 64 bits, or that a choice may, and `long` that an operand is shifted by 32 or more.
 
-// `op` "pick" is `kids[0]` where boolean `at` is true, else `kids[1]`, and is in no other tree.
+// `op` "pick" is `kids[0]` where boolean `at` is true, or where `by` says that number `at` is one of its ways, else
+// `kids[1]`, and is in no other tree.
 // "float" is a whole tree as the float it equals, and "count" a shift's count, `at` of type `atTy`.
 // "computed" is a choice that no operator goes into: the program computes what is made of it.
 
@@ -55,12 +56,17 @@ export type Tree = {
   long: boolean,
   at: Opnd,
   atTy: i32,
+  by: Ways | null,
   ways: i32,
   open: boolean,
   alone: i32,
   noted: i32,
   kept: Kept | null,
 }
+
+// The numbers of a choice's ways, `first` to `last` from the left, where one variable says which one is taken: `next` is the
+// first of `kids[1]`. A way that is itself a choice by something else has one number.
+export type Ways = { first: i32, next: i32, last: i32 }
 
 // What a named tree comes to, since many trees may read it: its values by how they are
 // read, and what is wrong with its parts.
@@ -88,6 +94,7 @@ export function literalTree(text: string): Tree {
     long: false,
     at: NOTHING_AT,
     atTy: -1,
+    by: null,
     ways: 1,
     open: false,
     alone: -1,
@@ -96,7 +103,8 @@ export function literalTree(text: string): Tree {
   }
 }
 
-export function pickTree(cond: Opnd, a: Tree, b: Tree): Tree {
+// `kids[0]` is `a`, taken where `cond` says so, by itself or `by` the number it has.
+export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
   // One way that is a float makes the other one, whole as it is, the float it equals. The width and
   // the reading of radix literals are the whole choice's.
   const bits = a.bits || b.bits
@@ -113,6 +121,7 @@ export function pickTree(cond: Opnd, a: Tree, b: Tree): Tree {
     long: x.long || y.long,
     at: cond,
     atTy: -1,
+    by,
     ways: x.ways + y.ways,
     open: x.open || y.open,
     alone: -1,
@@ -155,6 +164,7 @@ export function countTree(count: Opnd, ty: i32): Tree {
     long: false,
     at: count,
     atTy: ty,
+    by: null,
     ways: 1,
     open: true,
     alone: -1,
@@ -168,6 +178,7 @@ export function computedTree(t: Tree): Tree {
   if t.op != "pick" { return t }
   const r = withParts(t, NOTHING_AT, [t])
   r.op = "computed"
+  r.by = null
   r.open = true
   return r
 }
@@ -184,6 +195,7 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     long: t.long,
     at,
     atTy: t.atTy,
+    by: t.by,
     ways: t.ways,
     open: t.open,
     alone: -1,
@@ -207,7 +219,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
       op,
       kids.mapIndexed((x, j) => if j == i { k.kids[1] } else { x }),
     )
-    return pickTree(k.at, a, b)
+    return pickTree(k.at, k.by, a, b)
   }
   const shift = isShiftOp(op)
   const deciding = if shift { [kids[0]] } else { kids }
@@ -229,6 +241,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
     long,
     at: NOTHING_AT,
     atTy: -1,
+    by: null,
     ways: kids.reduce((n, k) => min(n * min(k.ways, MOST), MOST), 1),
     open: kids.some((k) => k.open),
     alone: -1,
