@@ -205,7 +205,9 @@ call.
 > declared with. If no possible type declares a field, VL knows of no value that has it, so the test would
 > promise a field that `x`'s type does not.
 
-> Status: partial: a cast to a type that shares a member's field names but no value with it is refused as not a member.
+> Status: partial: in a function that has a type parameter or an unannotated parameter, a test that this
+> rule refuses is false instead where no type is written for the variable. A cast to a type that shares a
+> member's field names but no value with it is refused as not a member.
 
 ### <a id="n2-2b"></a>**N2.2b** `is` with a list or map type
 
