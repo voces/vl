@@ -218,9 +218,9 @@ The switch as it would land today is on the branch `claude/project-thread-brp315
 | 2 cases of `tests/cases/` | refusals that only a build gives, named below | `@emit-error`, which the new core's builds may answer too |
 | the four parts of `both-cores --check` | 388 rows of known.txt are right by the new expected results, and 9 cases without an expected error are told apart by today's core | drops those rows and names the 9; the tool goes with today's core |
 | `tests/vl-opt` | counts of today's code, below | new numbers, with what is worse named in the test |
-| self-compile: 748 G fuel, bar 288 G | the new core costs more, and the source holds both cores | a new baseline of 700 G, with #14343 in, and its ledger line. The live set is 58% of what the heap can hold, and 78% where the build also fills the cache |
+| self-compile: 748 G fuel, bar 288 G | the new core costs more, and the source holds both cores | a new baseline of 700 G, with #14343 in, and its ledger line. The live set is 58% of what the heap can hold, and 78% where the build also fills the cache, whose records it takes up only to 64 MB (`core_build.vl:recordGive`) |
 | seed size: 12.5 MB, was 7.7 | both cores | a new baseline; it falls to 7.3 MB with the deletion |
-| 9 rows of the scaling test | growth named below | a bar of 1.25 times the reading, marked as a debt |
+| 16 rows of the scaling test | growth named below | a bar of 1.25 times the reading, marked as a debt |
 | 4 tests of `tests/vl` | fewer allocations in two of `shared_constants`; a hint, a map of functions, below | the new numbers and words |
 | 2 tests of `tests/vl` with an injected fault | the new core's start function calls the program's own code | `scripts/fault-inject.vl` follows the call |
 | `tests/node/oracle_smoke.ts` | the oracle's interpreter knows neither `for field` nor a `let` without a type and a value, which two examples of the spec use | lists them |
@@ -338,17 +338,20 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`. In a holder that the
   same function declares it works.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
-- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
-  over the bar of today's core, and the switch branch sets one of 1.25 times the reading: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15.2, bar 5); a call
-  through a table of 800 functions (7.8, bar 5); 6,000 statements inside each other (5.1, bar 2.5:
+- Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`). 16 rows are over the bar
+  of today's core, and the switch branch sets one of 1.25 times the reading: appends to a field, an element or a map's
+  value in a loop, which copy the text so far each time the program runs (10, bar 2.5; 80,000 of ten characters take 2 s,
+  not 0.02: the first to win back; `s = s + x` of a variable is fast); a chain of `let`s that each take the last one's `i64`, which takes a round for
+  each (15.2, bar 5); a call through a table of 800 functions (7.8, bar 5); 6,000 statements inside each other (5.1, bar 2.5:
   `core/paths.vl:countsAt` reads each write once for every branch around it); record types that hold one twice (5.4, bar
-  4.45); and five that are just over it (field calls of a record parameter, functions under a callback parameter as a copy
-  and rewritten, nested `if`s that give records, closures that each write a captured variable). That run skips 60 of the rows. Of those,
-  an earlier one had over the bar: a chain of module constants, which overflows the stack as the chains above do; appends to
-  a field, an element or a map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5);
-  `for` loops over a list in one function; and tests that each use a generic. Outside that test, records
-  that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types,
-  double per level: 5.8 s at 14.
+  4.45); and eleven that are just over it (field calls of a record parameter, functions under a callback parameter in four
+  forms, nested `if`s that give records in two, closures that each write a captured variable, calls of closures that hold a
+  narrowed one, `for` loops over a list in one function, tests that each use a generic).
+- A chain of 16 or more `const` floats that each name the last one twice, `const b = a * 3 - a * 2`, where the build fills the
+  cache: the record of such a value is written once for each path to it, so 16 take 1 s, 20 take 20 s. With
+  `VL_NO_CACHE=compile` 200 of them take no time.
+- Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
+  types, double per level: 5.8 s at 14.
 - A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
   whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
 - A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
