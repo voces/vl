@@ -90,13 +90,16 @@ round with what it had, and may still have functions of the round before, so par
 **What a round begins with** (`Opens.filled`) has one writer, `opens.vl:fillAs`, and `openAt` reads it. Each walk of a maker for
 a result type that a caller asks for has parts of its own. A part that has no type goes in a type there by the name that it has
 in the walk which no caller asks, also where a variable has a copy of it, so a function that captured it has one name in every
-walk and round. A type that the functions of the maker give a part when it has ended is the same for every caller, and goes
-under that name (`fill`). One that a use in a walk gave goes under the walk's own (`hasType`): another caller may put
-something else in. A part without a type is never what another begins with.
+walk and round. A type that the functions of the maker give a part when it has ended goes under that name (`fill`) only
+where it is the same for every caller. Where the walk that made the function has a part that its caller gives a type, the function
+may have it from there (`ys.push(xs[0])`), so it goes under the walk's own name, as does a type that a use in a walk gave (`hasType`).
+The caller hears of a type that its walk's functions gave the result (`hearsOuts`) and asks for it in the next round. A part
+without a type is never what another begins with.
 
 A function that captured a list, map or record goes when a use has given that its type, in the walk that asks
 (`known_funcs.vl:isPast`). The part begins the next round with the type then: such a function may run before its maker ends,
-and the walk that finds the new function in the place runs nothing that gives the type again.
+and the walk that finds the new function in the place runs nothing that gives the type again. So rounds go on until one ends with
+what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`values.vl:noteRises`).
 
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
 no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is
@@ -124,13 +127,15 @@ part a type that leads back to the part itself.
   a place that has functions already. `Run.wants` is taken where a round of the module ends, not in the walks of such functions
   after it (`module.vl:askStill`). A place there that takes functions made from its own may be said to hold nothing that can be
   called.
-- Refused as types that don't settle: a variable, not a field, to which a function inside the one that declares it gives a
-  function that captured a list, map or record with no written type.
-- Refused by name: a function in a field, list or map that captured a list, map or record which only the caller of its maker
-  puts something in, `return { xs, f: () => o.f() }` and then `q.xs.push(1)`.
-- Refused with a type error that is not true, "expected nothing": a function that fills a list, map or record which came to its
-  maker as an argument or from a function around that, or which has a type for this caller alone, and that goes to a place
-  which has functions already.
+- Refused as types that don't settle, or by name: a function that captured a list, map or record with no written type, where a
+  function inside the one that declares both puts it in a variable (`set = () => { f = () => xs.length }`), or where a function
+  around the maker has the list and puts something in only through that function.
+- Refused by name, or with "expected nothing", which is not true: such a function that takes the place of another in a field, list
+  or map of its maker (`o.f = () => xs.length`), where callers of the maker give the list several types or one gives it none. Refused as
+  types that don't settle: a function that puts one list in a variable in place of another (`set: () => { m = xs }`), where a
+  caller puts nothing in either.
+- Wrong numbers: `{ xs, add: (v) => { xs.push(v) } }` that one caller uses with fractions and another with whole numbers. `add` has
+  one type, so both lists are `f64[]`.
 - A call that a literal is tried at counts as one of the calls, also where the literal is built at another type then. The
   place is refused for calls at two types.
 - A literal is not built at the type of a place that it reaches only through a place whose functions have the type of their
