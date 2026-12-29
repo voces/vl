@@ -73,7 +73,13 @@ export function words(ts: Types, a: Asked): string {
   if a is AskedName { return ofName(a) }
   if a is AskedPlace { return ofPlace(a) }
   if a is AskedType { return ofType(ts, a, showType(ts, a.on)) }
-  if a is AskedPart { return ofPart(a, showType(ts, a.on)) }
+  if a is AskedPart {
+    return ofPart(
+      a,
+      showType(ts, a.on),
+      if isJson(ts, a.on) { ofJson(a.name) } else { "" },
+    )
+  }
   if a is AskedFit {
     return if a.q == "shown" { ofShown(ts, a) } else if a.q == "shown value" { ofUnnamed(ts, a) } else { ofFit(ts, a, showType(ts, a.to), showType(ts, a.from)) }
   }
@@ -316,7 +322,8 @@ function ofType(ts: Types, a: AskedType, on: string): string {
   }
 }
 
-function ofPart(a: AskedPart, on: string): string {
+// `json` is what to write instead where `on` is text read as JSON, or "".
+function ofPart(a: AskedPart, on: string, json: string): string {
   return match a.q {
     "float" => "constant " + a.name + " is a float, so " + on + " cannot hold it"
     "pattern" => radixLitTooWideMsg(a.name, if a.on == I32 { 32 } else { 64 })
@@ -376,7 +383,7 @@ function ofPart(a: AskedPart, on: string): string {
     "extra" => "this object literal sets `" + a.name + "`, which " + on + " does not declare"
     "missing" => "this object literal leaves out `" + a.name + "`, which " + on + " has"
     "member" => "no field '" + a.name + "' on " + on
-    "never is" => "`is` check type '" + a.name + "' can never match a value of type " + on
+    "never is" => "`is` check type '" + a.name + "' can never match a value of type " + on + json
     "no arm" => "`is "
       + a.name
       + "` over "
@@ -385,10 +392,10 @@ function ofPart(a: AskedPart, on: string): string {
       + a.name
       + " is within no arm of "
       + on
-      + " — it has a field no record arm declares, and a test does not widen a record; test a field, or make "
+      + (if json != "" { json } else { " — it has a field no record arm declares, and a test does not widen a record; test a field, or make "
       + a.name
-      + " a member of the operand's type"
-    "never matches" => "match pattern `" + a.name + "` is not a member of " + on
+      + " a member of the operand's type" })
+    "never matches" => "match pattern `" + a.name + "` is not a member of " + on + json
     "callsite type" => "parameter `"
       + a.name
       + "` is `__callsite__`, so its type must be `{ file: string, line: i32, col: i32 }` — got "
@@ -971,6 +978,26 @@ const BIT_OPS = ["&", "|", "^", "<<", ">>", ">>>"]
 
 function isNumber(t: i32): boolean {
   return t == I32 || t == I64 || t == F32 || t == F64
+}
+
+// Whether values of type `t` are text read as JSON (`Json` of std:json): one of its members is a map of values that are
+// null, a boolean, a float, a string, a list of such values or such a map.
+function isJson(ts: Types, t: i32): boolean {
+  return membersOf(ts, t).some((m) => {
+    const n = typeAt(ts, structure(ts, m))
+    if n.form != "map" { return false }
+    const all = membersOf(ts, n.kids[1])
+    const forms = all.map((x) => typeAt(ts, structure(ts, x)).form)
+    return all.length == 6
+      && [NULL, BOOL, F64, STR].every((x) => all.includes(x))
+      && forms.includes("list")
+      && all.some((x) => same(ts, x, m))
+  })
+}
+
+// What to write in place of a test for a `name` on text read as JSON, whose objects are maps.
+function ofJson(name: string): string {
+  return " — read the text with `fromJson<" + name + ">(…)` from \"std:json\""
 }
 
 // Whether `name` is what other languages call a length.
