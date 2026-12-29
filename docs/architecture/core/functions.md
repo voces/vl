@@ -167,6 +167,8 @@ give the part its type, and the next round asks for the maker at that type. A va
 round before takes the new one in its place (`opens.vl:withoutPast`). Only the instance that made the call may give the part
 a type, and a call in the maker's own body of a function that names the part is refused, as nothing outside says what it is.
 A call in a function that is on the way to itself has a nameless part, or each turn would ask for another instance.
+Only a function known by name tells a place anything, so a type that holds none is not walked for it (`fits.vl:namesFunc`,
+whose answer stays with the shape).
 
 **A place whose type gives `never`** ([S8.2](../../spec/statements.md#s8-2)) takes a lambda each path of which ends.
 Where the result of a body is `never`, `stmts.vl:giveBack` refuses a `return` that comes back and `stmts.vl:functionBody` an
