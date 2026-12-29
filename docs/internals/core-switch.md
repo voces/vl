@@ -206,7 +206,8 @@ The switch as it would land today is on the branch `claude/project-thread-brp315
 | `tests/node/oracle_smoke.ts` | the oracle's interpreter knows neither `for field` nor a `let` without a type and a value, which two examples of the spec use | lists them |
 | the typed generator | the 14 refused programs of its baseline pass | an empty baseline |
 
-`probe_rollback` and `capability_matrix`, which ask today's core, name it in the branch and go with it.
+`probe_rollback` and `capability_matrix`, which ask today's core, name it in the branch and go with it. So does the nightly job
+`census`: `scripts/registration-census.vl` counts rows of today's tables, and passes on the branch with nothing to count.
 
 **Expected results that change with the switch.** `vl run scripts/rewrite-cases.vl -- --write` writes those of `tests/cases/`
 anew, in about two minutes, and prints what moved, grouped by message, to be read once for a worse one. It leaves out a wrong
