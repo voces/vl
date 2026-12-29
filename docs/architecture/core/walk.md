@@ -247,6 +247,7 @@ fields, so a function's code depends on all of its callers. That is why nothing 
 kept or taken from the build before at `-O`. A function's type comes from its planned code
 (`unitSig`), never from its signature in the source. The same plan stores a list of small records with their
 fields side by side ([`flat-lists`](../flat-lists.md)); the core's list operations do not change for it.
+The file has each function after those it calls (but for rings and helpers), so one that `wasm-opt` copies is small with its callees in it.
 
 A record that the host may hold is never taken apart. The host sees what the export section names, and
 the plan has to know each of those functions and variables (`umExports`, `umHostGlobals`). `fileOf` writes
