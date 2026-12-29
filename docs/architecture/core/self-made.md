@@ -124,8 +124,10 @@ no wanted function in what other walks read. They may cost a round. In them a pl
 refused after six.
 
 **An imported module** has its types before an importer calls what it hands out. So `export_slots.vl:fillShown` walks the
-functions that it hands out, at the types they are written with, where one captured a place that holds functions known by
-name: `use: (g: (f: F) => F) => { h = g(h) }` gives `h` the type `F` beside them.
+functions made inside others, or at type arguments, that it hands out, at the types they are written with, where it makes a
+list, map or record that holds functions, or a list or map that nothing gives a type: `use: (g: (f: F) => F) => { h = g(h) }`
+gives `h` the type `F` beside them. One of a third module that captured nothing and has no parameter that holds a function is
+left out, so that its edits don't walk this module again.
 
 **Open parts that meet.** Two parts of new lists that uses bring together are one from there on. `opens.vl:gives` never gives a
 part a type that leads back to the part itself.
@@ -156,18 +158,20 @@ part a type that leads back to the part itself.
   types want theirs there (`export_slots.vl:isCrowded`). One such maker has every other place that waits for functions this way
   refused too.
 - Refused by name, or with "the element type of a container that is never written", which is not true: a function of a maker that
-  reads a list of records which hold a function (`{ xs, r: () => xs[0].v }` with `xs.push({ f, v: 7 })`). Where the maker is
-  called in a generic function, "called value is not a function" comes before the refusal too.
+  reads a field of a list's records (`{ xs, r: () => xs[0].v }` with `xs.push({ f, v: 7 })`, or with `xs.push({ v: 7 })` and
+  `xs[0].v / 2`). Where another function gives back what the maker returns (`function m2() { return mk() }`) or is generic,
+  "called value is not a function", which is not true either, comes before the refusal.
 - Refused by name: a function of a maker that copies from one list to another in a field that others replace, where callers put
   different numbers in the first and both have the same type of fraction in the second.
 - Refused by name: a function that copies from one list of its maker to another, in a record that the maker keeps in a variable
   and gives back in its result (`const o = { n: () => { ys.push(xs[0]) } }`, `return { xs, ys, o }`), also with one caller. It
   runs where the lists have a written type, or where the result names the function itself (`n: o.n`).
-- Refused by name: a call of a maker with more than forty lists, each filled while the program goes over the next, with functions
+- Refused by name: a call of a maker with more than 41 lists, each filled while the program goes over the next, with functions
   that one function makes (`c.x0.push(wrap({ a: 1 }))`) at another type each time. It runs where the lists have a written type.
-- Slow: each call has a count of its own, so where a maker's result goes through two other makers, a call that asks without end
-  takes minutes to be refused. A maker with 45 lists that one function in its result captured, each filled from the next outside
-  the maker, takes 45 seconds.
+- Slow: each call has a count of its own, so where another function makes a new record of a maker's result, a call that asks
+  without end takes about nine minutes to be refused, and longer through two. Two calls of a maker whose lists get functions that
+  call each other's take more than a minute. A maker with 45 lists that one function in its result captured, each filled from the
+  next outside the maker, takes 45 seconds, and one with 24 lists and two callers of different types 30 seconds.
 - Refused with "expected i32", which is not true: a function that copies from a list to a map of its maker
   (`put: () => { m["k"] = xs[0] }`), where a caller reads the map with a whole number as the default (`?? 0`) and the list holds
   fractions. It runs with `?? 0.0`.

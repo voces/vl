@@ -99,11 +99,10 @@ differently, a `typeof` of itself or a test between types of functions:
   `m.get(k) ?? []` (no case)
 - a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
   type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
-- a call that leaves open a type parameter which only the result names, beside a number type in one union, or where no
-  use says it: `mk()("a")` for `function mk<T>(): (x: T | f64) => f64`,
-  `mk().n` for `function mk<T>(): { v: T | null, n: f64 }`, and a function with a `T | null` that `mk` gives,
-  `(x: T | null, y: f64) => f64`, which today's core refuses too; `() => { v: T | null, n: f64 }`, which today's core runs
-  (no case). Write `mk<string>()`, or a type at the place
+- a result written as two records, lists or maps, `{ v: T, n: f64 } | { e: E, n: f64 }`, where a call leaves a type parameter
+  open: its numbers aren't compared with the written type, so `ok(1, []).n / 2` is 0 for `ok<T, E>(v: T, e: E[])` and `n: 1` in
+  the body (today's core refuses the call, or gives 0.5 at a place with a type). Where no parameter names the type parameter,
+  the call is refused (no case). Write `n: 1.0`, or the type arguments
 - numbers of two types through a function without types and a function in a record: `use(r, 1)`, then `use(r, 2.5)`, for
   `function use(r, x) { return r.f(x) }` and `r = { f: id() }`; `e(1)`, then `e(2.5)`, where `T` is only told through a
   `T | null` that the function keeps; lists of two number types through one open function,

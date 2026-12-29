@@ -293,13 +293,10 @@ function f(x: i32) {
 f(3)
 ```
 
-**Values that contain themselves**, such as nodes in a ring, can be compared as long as there is a
-difference to find. If `==` finds none, the program stops with an error that names `===` and `deepEqual`
-([std.md §STD3.11](std.md#std3-11)). An object and itself are equal even then, unless it can hold an `f32`
-or `f64`: a NaN is not equal to itself, so an object that holds one isn't either. Nor are they equal if
-the types of the two sides show a part of it as records with other fields, or as numbers of two types
-([E3.1a](#e3-1a)). If the types of both sides allow such values, VL warns, with a few exceptions
-(`deep-record-compare`, [diagnostics.md §D3.1](diagnostics.md#d3-1)).
+Comparing **values that contain themselves**, such as nodes in a ring, can stop the program with an error. Use
+`===` to ask whether two values are the same object, or `deepEqual` ([std.md §STD3.11](std.md#std3-11)) to
+compare their contents. An object equals itself, unless it holds a NaN. VL warns about most of these
+comparisons (`deep-record-compare`, [diagnostics.md §D3.1](diagnostics.md#d3-1)).
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
 > number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an
@@ -307,9 +304,10 @@ the types of the two sides show a part of it as records with other fields, or as
 > it only warns, as an unneeded `??` does.
 
 > Status: partial: on values that contain themselves, a program that never uses the host stops with no message; an
-> object that contains itself also stops beside itself if a wider record with a float is put in a place of its type,
-> or if the types of the two sides differ in more than `readonly`, or in two records of one union; and an object that
-> holds a function where its type does not say so may be unequal to itself.
+> object that contains itself also stops beside itself if it may hold a float, or if the types of the two sides differ
+> in more than `readonly`, or in two records of one union; an object may be unequal to itself if the two sides show it
+> as records with other fields, or if it holds a function where its type does not say so; one list seen with two number
+> types may be equal to itself.
 
 ### <a id="e3-1a"></a>**E3.1a** Which types can be compared
 
