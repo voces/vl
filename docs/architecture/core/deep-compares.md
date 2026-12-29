@@ -26,8 +26,9 @@ compares the fields that can't hold their own type (`overlaps.vl:holdsItself`), 
 An object and itself are equal without a look inside, also where a function is in it (`equals.vl:isOneWithItself`).
 Not so where a float may be in it, as a NaN is not equal to itself, unless it is compared as a key, nor where a vector
 may be, which is not compared. The types of its two places have to be the same but for what is `readonly` and which
-literals they name (`overlaps.vl:showAlike`), so each part is read as one type on both sides. Any other two types leave
-the answer to the parts: `showAlike` doesn't foretell what those find, and a no can't make an answer wrong.
+literals they name, and in a union only one record, list, map or set may differ so, beside members that are the same
+(`overlaps.vl:showAlike`). Then each part is read as one type on both sides. Any other two types leave the answer to
+the parts, as `showAlike` doesn't foretell what those find.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a
@@ -50,6 +51,8 @@ ring's types, as an empty list or a leaf, is never kept.
 
 - A compare or a hash whose stack grows with the value.
 - A `__deep_equal__` that doesn't end, or that starts again for a part of what it compares.
+- An object that is equal to itself where an equal copy isn't, functions aside: only a proof that both sides read each
+  part as one type skips the look inside.
 
 ## How it is checked
 
@@ -63,11 +66,13 @@ that lowers the answer of each pair of nodes until nothing changes.
 - Past `DEEP` calls, a map or set whose keys hold their own type is compared before the fields that wait in the
   list. If a key was changed to contain itself after it was put in, the compare stops, also where such a field differs.
 - A function in a field that the type of a place doesn't name is unequal to itself. An object that holds one is equal
-  to itself only where the compare gets to the object first and no float may be in it.
+  to itself only where the compare gets to the object first, no float may be in it, and the types of the two sides are
+  alike (`showAlike`).
 - `a == a` stops at an `a` that contains itself where a slot of its type also takes records with a float among more
   fields: from its links on, its own layout doesn't say whether such a record follows.
 - `a == b` stops at one object that contains itself where the types of `a` and `b` differ in more than `showAlike` allows
-  and no part tells them apart, such as a `next: N | null` seen as `readonly next: N | string | null`.
+  and no part tells them apart, such as a `next: N | null` seen as `readonly next: N | string | null`, or a union
+  of two records seen as one of two `readonly` ones.
 - A map or set in a key asks for the hash and the compare of its own keys whole, which starts at no depth, so the
   stack would grow with keys in keys. No program gets there: a type that holds itself through a key of a map or set
   is refused as not built yet.
