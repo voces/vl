@@ -189,24 +189,24 @@ the two cores share no words there. These differ in the answer:
 
 ## What a trial run breaks
 
-The switch as it would land today is on the branch `claude/project-thread-brp315-switch`: master 65adaf1c, both cores in
-`entry.vl`, `isNew = true`, the new expected results, the examples of the spec and the counts of `bench-fuel`. A full CI run of it
-(run 52400564443, 2026-12-28) passes 8 of 17 jobs whole, among them the seed, its fixpoint, `tsc`, `vl-seed` and the embedded
-seed. All of the 14,192 cases of the corpus pass but 2. What is still red, by cause:
+The switch as it would land today is on the branch `claude/project-thread-brp315-switch`: both cores in `entry.vl`,
+`isNew = true`, the new expected results, the examples of the spec and the counts and baselines below. A full CI run on master
+72728d71 (run 52500834421, 2026-12-29) passes 8 of 17 jobs whole. What was red there, all repaired in the branch unless it says otherwise:
 
-| Red | Cause | What to do |
+| Red | Cause | What the branch does |
 |---|---|---|
-| 2 cases of `tests/cases/` | faults, named below | a repair, or an expected result for the day |
-| the four parts of `both-cores --check` | 387 rows of known.txt are right by the new expected results, and 14 cases are now read otherwise | drop those rows, `--accept`; the tool goes with today's core |
-| 62 tests of `tests/vl-opt` | counts of today's code, below | new counts, once the list below is judged |
-| self-compile: 1,195 G fuel, bar 288 G | the new core costs more, and 61% more than the 742 G of 2026-12-27 | find what the last merges added, then a new baseline and ledger line |
+| 2 cases of `tests/cases/` | refusals that only a build gives, named below | `@emit-error`, which the new core's builds may answer too |
+| the four parts of `both-cores --check` | 388 rows of known.txt are right by the new expected results, and 9 cases without an expected error are told apart by today's core | drops those rows and names the 9; the tool goes with today's core |
+| `tests/vl-opt` | counts of today's code, below | new numbers, with what is worse named in the test |
+| self-compile: 748 G fuel, bar 288 G | the new core costs more | a new baseline and ledger line, after the last change of the core |
 | seed size: 12.5 MB, was 7.7 | both cores | a new baseline; it falls to 7.3 MB with the deletion |
-| 9 rows of the scaling test | growth named below | a repair or a bar for each |
-| 5 tests | today's core (`probe_rollback`, `capability_matrix`) | they go with it |
-| 5 tests of `tests/vl` | `fnrep_flip_verify` and `program text: hints`, below; two of `shared_constants` allocate less (0 for 2, 14 for 18); `as!` names a line that a new `@hint` moved | the last is done in the branch, the others need a new expected result |
-| `tests/node/oracle_smoke.ts` | the oracle's interpreter knows neither `for field` nor a `let` without a type and a value, which two examples of the spec use | teach it, or list them |
-| the typed generator | 14 refused programs of its baseline pass | `--write-baseline` |
-| `lint-self` | four rewritten cases weren't formatted | `vl fmt -w tests/cases` after the rewrite; done in the branch |
+| 9 rows of the scaling test | growth named below | a bar of 1.25 times the reading, marked as a debt |
+| 4 tests of `tests/vl` | fewer allocations in two of `shared_constants`; a hint, a map of functions, below | the new numbers and words |
+| 2 tests of `tests/vl` with an injected fault | the new core's start function calls the program's own code | `scripts/fault-inject.vl` follows the call |
+| `tests/node/oracle_smoke.ts` | the oracle's interpreter knows neither `for field` nor a `let` without a type and a value, which two examples of the spec use | lists them |
+| the typed generator | the 14 refused programs of its baseline pass | an empty baseline |
+
+`probe_rollback` and `capability_matrix`, which ask today's core, name it in the branch and go with it.
 
 **Expected results that change with the switch.** `vl run scripts/rewrite-cases.vl -- --write` writes those of `tests/cases/`
 anew, in about two minutes, and prints what moved, grouped by message, to be read once for a worse one. It leaves out a wrong
@@ -224,8 +224,8 @@ answer that known.txt doesn't name. On both cores of 2026-12-28 it changes 3,964
 | another output, by known.txt | 67 |
 | `@emit-error` cases that now compile | 18 |
 
-Two are left to do by hand. `memory/export-memory-name-collision.vl` gets an internal compiler error where today's core names the
-export. `sets/union-elements-take-the-list-s-members.vl` passes `vl check` and is refused when it runs, which no directive says.
+Two are written by hand, as both pass `vl check` and are refused by a build. `memory/export-memory-name-collision.vl` gets an
+internal compiler error where today's core names the export, and `sets/union-elements-take-the-list-s-members.vl` is valid.
 
 `tests/vl-oracle/oracle.test.vl` asks two things that only today's core answers, and loses them with the switch: whether the
 oracle's facts of the checker (`adoptions.txt`, `fntys.txt`) are fresh, and which types the editor shows, by the host's
@@ -334,8 +334,6 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
 - `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of `core/tree.vl:readFrom`
   ("rule 2 at node 2: a retag is not of an atom…"). `entry.vl`, which holds the same function, builds.
-- Which module "is exported by …; import it from one of them" names depends on the programs that the same process checked
-  before (`modules/missing-import-*`).
 
 ## What a JavaScript host sees
 
