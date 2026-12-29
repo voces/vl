@@ -124,9 +124,10 @@ no wanted function in what other walks read. They may cost a round. In them a pl
 refused after six.
 
 **An imported module** has its types before an importer calls what it hands out. So `export_slots.vl:fillShown` walks the
-functions that it hands out, at the types they are written with, where it makes a list, map or record that holds functions,
-or a list or map that nothing gives a type: `use: (g: (f: F) => F) => { h = g(h) }` gives `h` the type `F` beside them. One of a third
-module is left out if it captured nothing and has no parameter that holds a function: it can write nothing here.
+functions made inside others, or at type arguments, that it hands out, at the types they are written with, where it makes a
+list, map or record that holds functions, or a list or map that nothing gives a type: `use: (g: (f: F) => F) => { h = g(h) }`
+gives `h` the type `F` beside them. One of a third module that captured nothing and has no parameter that holds a function is
+left out, so that its edits don't walk this module again.
 
 **Open parts that meet.** Two parts of new lists that uses bring together are one from there on. `opens.vl:gives` never gives a
 part a type that leads back to the part itself.

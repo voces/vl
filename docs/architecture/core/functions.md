@@ -293,12 +293,12 @@ Each of these is refused by name.
   that belongs to another module. This is asked by type, so two such lists that never meet count as one.
 - A `.push` through a choice of a written list and one from a field, a map or around the function, `let l = if c { s } else {
   o.l }`: "no method" or "a method of one of several lists". Write the type: `const l: F[] = m.get("a") ?? s`.
-- Such a write by a function that a handed-out one gives, `api()().on(f)`, or with a rest, type or untyped parameter, or in a callback.
+- Such a write by a handed-out function of the top of a module (`{ add }`), one that such a one gives (`api()().on(f)`), in a
+  callback, with a rest, type or untyped parameter, or through a variable of a third module.
 - A variable of a module that is only given such a list, a `let` or where anything writes some `F[]`, has it take `F`. A call
   then gives what `F` says: `a[0](1) + 1` is refused for `i32 | null`, and `a[0](7) / 2` is 3.5 for `f64`.
 - A function put into an export's list whose own functions are written with several types.
-- A function put into an export's list whose own functions have a parameter with no written type, where they read a
-  field of it, compute with it, or give something that holds it, such as `[q]`.
+- The same where they have a parameter with no written type and read a field of it, compute with it, or give `[q]`.
 - A function put into such a list that tests what it is given or keeps it.
 - A function that captured what a call was given, put where the type is `F` or into something around the function, though
   it never gives that back or the place ends with the call: `const r = { f: pages[0] }` and then `r.f = (z) => q`.
