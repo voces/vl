@@ -38,6 +38,14 @@ began empty.
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
+Rarer faults, to repair after the change:
+
+- Two lists of one storage are equal where their places read them as lists of two number types in a union, such as
+  `{ readonly l: readonly i32[] | string }` and `{ readonly l: readonly i64[] | string }` over two `{ l: i32[] }`.
+  [E3.1a](../spec/expressions.md#e3-1a) makes them unequal, as they are if each has its own storage. So with two maps of one
+  storage, seen as `readonly Map<string, { readonly x: i32 | string }>` and the same with `i64`.
+- The compiler stops with a fault of its own at a set or map whose key holds a `v128` that the key's type doesn't name.
+
 What an assignment showed of a module's `let` stays refused in a function below it
 ([N5.3](../spec/narrowing.md#n5-3)): `let s: string | null = null`, `s = "ab"`, `function n() { return s.length }`. A
 variable that is assigned anywhere may be null again when the function runs, and the message names the test to write.
@@ -412,9 +420,11 @@ builds itself in 3:11 minutes to the same bytes, 7.3 MB (2026-12-28).
    `grep -rlE "TODAY|vlToday|VL_CORE" tests`. `tests/vl/support/ir_unit_reset.vl` loses its call of `setTodaysCore`.
 4. So do the tools that compare the cores or read today's: `scripts/both-cores.vl` with `scripts/both-cores/`,
    `scripts/new-core-fixpoint.vl`, `scripts/build-new-core.vl`, `scripts/rewrite-cases.vl`, `scripts/lib/core-*.vl` and
-   `scripts/perf/phase-release.vl`, `scripts/lib/todays_core.vl` with its row in `scripts/arch-ratchets.vl`, the rows of
-   `scripts/gate-rows.txt` with `needs:today`, the job `today` of `scripts/ci-needs.sh`, and the calls of `setCoreNew`
+   `scripts/perf/phase-release.vl`, `scripts/lib/todays_core.vl` with its row in `scripts/arch-ratchets.vl`, the row
+   `late demands` of `scripts/gate-rows.txt`, the job `today` of `scripts/ci-needs.sh`, and the calls of `setCoreNew`
    in `scripts/vl-host/src/main.rs` and `lsp/src/wasmChecker.ts`.
+5. The other rows of `scripts/gate-rows.txt` with `needs:today` stay and lose that mark: `rep-fuzz`, `oracle cases`,
+   `typed generator`, and `vl ir tests`, which then runs for every change of the IR that the new core uses.
 
 What stays still holds some of today's code: `scripts/unreached.vl -- --holds 40` names the declarations that lead to
 the most of it. `ir_lower.vl:rhs` leads to branches for right-hand sides that only today's IR builder makes, and

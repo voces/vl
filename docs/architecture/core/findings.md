@@ -11,7 +11,8 @@
 `unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
-the type it rests on is a caller's choice, but for the questions that the callers there are answer (below).
+the type it rests on is a caller's choice, but for the questions that the callers there are answer and for an equality
+that may have no end (both below).
 
 ## How it works
 
@@ -30,10 +31,20 @@ an unknown type runs an arm that nobody knows, so what stands before it may be w
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints today's from. std's own code is left out.
 
-Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
-written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last
-one is given only where the float may be a quotient. That is read off the code as written, once every
-walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
+Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
+written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
+`as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the
+code as written, once every walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
+
+An equality that may have no end (`costs.vl:findsEndless`) is asked of the members of both sides, once for each `==`: one
+of each has to hold its own type (`overlaps.vl:holdsItself`, which also orders the fields of a compare), and the two have
+to share a value. One walk that says yes is enough, since a caller whose values can't contain themselves makes the code
+no safer, but a caller's choice of type still tells nothing. It has the code of the finding about a list,
+`deep-record-compare`, and stands for that at one place (`findings.vl:agreed`). It goes by the types of the two sides:
+
+- Two containers or records that share only values without such a part, as two empty lists, are told of too.
+- A side that is written out in place is not told of, though a part of it may contain itself. Nor is a ring through a
+  field that the type of a place doesn't name, or a compare inside std, as of `xs.indexOf(x)`.
 
 `comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one

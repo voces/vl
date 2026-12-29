@@ -1,12 +1,24 @@
-// Findings about one expression, whatever flow knows of its operands: a float division by a written
-// zero, and an equality of records that walks a list.
+// Findings about one expression, whatever flow knows of its operands: a float division by a written zero, and an
+// equality that may have no end or that walks a list of a record.
 
-import { NumLit, Unary } from "../ast"
+import {
+  ArrayLit,
+  BinExpr,
+  BoolLit,
+  CharLit,
+  NullLit,
+  NumLit,
+  ObjLit,
+  StrLit,
+  TRACKS,
+  Unary,
+} from "../ast"
 import { Finding, FindingQ } from "./asked"
 import { split } from "./joins"
 import { listNode } from "./lists"
+import { holdsItself, overlap } from "./overlaps"
 import { recordNode } from "./records"
-import { rootOf } from "./shapes"
+import { membersOf, rootOf } from "./shapes"
 import { F32, F64, NULL } from "./table"
 import { Value, Walk, bare, finds, isGone } from "./values"
 import { nodeAt } from "./tree"
@@ -20,6 +32,31 @@ export function findsZero(w: Walk, l: Value, r: Value, at: i32) {
     || l.tree != null && l.tree.float
     || r.tree != null && r.tree.float
   finds(w, at, float, plainly("divide-by-zero", r.ty, at, ""))
+}
+
+// Notes whether equality `n` at `node`, of types `l` and `r`, has two sides of which both may contain themselves and be
+// equal. A side that is written out doesn't count, though a part of it may. One walk where they may is enough, so the
+// others say nothing.
+export function findsEndless(w: Walk, l: i32, r: i32, n: BinExpr, node: i32) {
+  if n.binTpl == TRACKS || [n.binLeft, n.binRight].some(isWritten) { return }
+  const rings = (t: i32) => membersOf(w.ts, t).filter((m) => holdsItself(w.ts, m, (_t) => [], [], Set()))
+  const ls = rings(l)
+  if ls.length == 0 { return }
+  const rs = rings(r)
+  if ls.some((a) => rs.some((b) => overlap(w.ts, a, b).how != "apart")) {
+    finds(w, node, true, plainly("endless compare", l, node, ""))
+  }
+}
+
+function isWritten(at: i32): boolean {
+  const n = nodeAt(bare(at))
+  return n is NullLit
+    || n is ObjLit
+    || n is ArrayLit
+    || n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
 }
 
 // Notes whether an equality at `node` of types `l` and `r` walks a list that a record holds.
