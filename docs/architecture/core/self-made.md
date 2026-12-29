@@ -114,9 +114,10 @@ would convert though the program writes that type nowhere (`stands.vl:isOthersEn
 
 **A call that asks again for what it made.** A function in the result of a maker may have captured a list of records with a
 function in them. Each walk that the call asks for names the place of that function anew, so the next is asked for another
-type. A call may ask twenty times for a type with functions that it had not asked for, then it is refused by name (`calls.vl:asksOn`).
-A type with the same functions doesn't count: where each of many lists is filled from the next (`for v in c.x1 { c.x0.push(v) }`),
-the call asks once for each, and that ends.
+type. Twenty times a call may ask for a type with another function of a declaration that it
+had asked for, then it is refused by name (`calls.vl:asksOn`). Other types don't count, since a program has only so many
+declarations: where each of many lists is filled from the next (`for v in c.x1 { c.x0.push(v) }`), also with functions made
+from its elements, the call asks once for each, and that ends.
 
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
 no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is

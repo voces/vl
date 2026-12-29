@@ -26,8 +26,8 @@ import {
 } from "./opens"
 import {
   funcAt,
-  functionKeys,
   functionsIn,
+  functionsNamed,
   givenOf,
   holdsFunc,
   isKnown,
@@ -90,6 +90,7 @@ import {
   settledName,
   shapeMembers,
   shapeOf,
+  typeKey,
   unionOf,
   unnamed,
 } from "./shapes"
@@ -1734,24 +1735,31 @@ function run(
   return v
 }
 
-// How often the result that a call asks for may bring functions which it had not asked for. One goes on where a function in the
-// result captured a list of records with a function in them: each walk that the call asks for names the place of that anew.
+// How often the result that a call asks for may bring anew a function of a declaration that an earlier one had. A call goes on
+// where a function in the result captured a list of records with a function in them: each walk that the call asks for names the
+// place of that anew.
 const MOST_ASKS = 20
 
 // Whether the call at `node`, which now asks for a result of type `ty`, would go on doing so. It asks for no new one then, so
-// that the rounds end. Only what the type of a function captured names what a walk made, so types of the same functions end.
+// that the rounds end. Only what the type of a function captured names what a walk made, and a program has so many declarations,
+// so no other type goes on; `module.vl:settleModule` has a limit for them too.
 function asksOn(w: Walk, node: i32, ty: i32): boolean {
-  const place = w.i.key + " " + intText(factAt(w, node))
-  const had = w.run.asks[place]
-  const own = functionKeys(w.ts, ty)
-    .values()
-    .filter((f) => !(had?.functions.has(f) ?? false))
+  const own = functionsNamed(w.ts, ty)
   if own.length == 0 { return false }
-  const all = had ?? { functions: Set(), times: 0 }
+  const place = w.i.key + " " + intText(factAt(w, node))
+  const all = w.run.asks[place] ?? { functions: Set(), decls: Set(), times: 0 }
+  const fresh = own.filter((f) => !all.functions.has(typeKey(w.ts, f)))
+  const decls = fresh.map((f) => {
+    const a = functionOf(w, f)
+    return if a == null { "" } else { a.home.key + " " + intText(a.node) }
+  })
+  if decls.some((d) => all.decls.has(d)) {
+    if all.times >= MOST_ASKS { return true }
+    all.times += 1
+  }
+  for f in fresh { all.functions.add(typeKey(w.ts, f)) }
+  for d in decls { all.decls.add(d) }
   w.run.asks[place] = all
-  if all.times >= MOST_ASKS { return true }
-  all.times += 1
-  for f in own { all.functions.add(f) }
   return false
 }
 
