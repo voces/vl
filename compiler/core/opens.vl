@@ -190,13 +190,23 @@ function asOwn(x: Opens, t: i32): i32 {
 
 // Has open part `name` begin the next round of the module at `t`, which a function of its maker gives it: in every walk of
 // the maker, but in the one walk `maker` alone where the caller gives another part its type. The function may have it
-// from there.
-export function fill(x: Opens, name: i32, t: i32, maker: Instance | null) {
-  const isFor = maker != null
+// from there. Whether that is news.
+export function fill(
+  x: Opens,
+  name: i32,
+  t: i32,
+  maker: Instance | null,
+): boolean {
+  // One of a round before, which a function still knows, is such a walk's too.
+  const isFor = maker == null && filledName(x, name) != name
+    || maker != null
     && maker.opens
     .values()
     .some((o) => o.name != name && isCallers(x, o))
-  fillAs(x, if isFor { name } else { filledName(x, name) }, given(x, t))
+  const at = if isFor { name } else { filledName(x, name) }
+  const had = x.filled[at]
+  fillAs(x, at, given(x, t))
+  return x.filled[at] != had
 }
 
 // Whether open part `o` has a type in a walk that a caller asks for a result type, and in no other walk.
@@ -247,8 +257,14 @@ export function givenAt(x: Opens, key: string): i32 {
 
 // Whether a use gave open part `name`, which a function captured, a type. The function goes by one name in each walk of its
 // maker, whatever result type a caller asks for: in such a walk its own part tells, and elsewhere that of the walk which
-// no caller asks. A type found there is what the walk begins its next round with.
+// no caller asks. A type found there is what the walk begins its next round with. One that begins so already gave `name` its
+// type in the round before.
 export function hasType(x: Opens, name: i32): boolean {
+  if filledName(x, name) != name {
+    // A walk makes its functions anew once its caller gives the part a type.
+    fillAs(x, name, given(x, name))
+    if x.filled.has(name) { return true }
+  }
   const at = ownName(x, filledName(x, name))
   const to = given(x, at)
   if !x.all.has(at) || x.all.has(to) { return false }
@@ -824,6 +840,25 @@ export function namedAs(
     names.push(ours[at])
   }
   return withOpens(x, t, theirs, names)
+}
+
+// Gives the open parts of `to`, the result that a call asked an instance with the open parts `opens` for, the types that
+// functions made there gave them: the call asks for those then.
+export function hearsOuts(x: Opens, to: i32, opens: Map<string, OpenType>) {
+  const ours = askedParts(x, to)
+  const outs = ours.mapIndexed((_p, k) => opens["out:" + intText(k)])
+  const from = outs.map(
+    (o) => if o == null { NEVER } else { rootOf(x, o).name },
+  )
+  for o, k in outs {
+    if o == null || !x.all.has(given(x, ours[k])) { continue }
+    const root = rootOf(x, o)
+    if root.ty < 0 { continue }
+    const t = withOpens(x, given(x, root.ty), from, ours)
+    // One with a list in it that the call has no name for says nothing here.
+    if !openIn(x, t).every((p) => ours.includes(p)) { continue }
+    rise(x, ours[k], t, "write")
+  }
 }
 
 // The arm of a test, `at`, that shows value `ty` to be a `needs`.
