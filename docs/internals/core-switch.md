@@ -235,26 +235,34 @@ in 72 more cases: `node scripts/oracle/oracle.ts cases --write-adoptions`, then 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
 (`scripts/bench-fuel.vl -- --write-baseline`). The others are in the table above.
 
-**`tests/vl-opt`**: 62 of 524 tests fail. Of the chains of 10,000 links 5 trap, as named below. The others hold counts or
-text of the built code:
+**`tests/vl-opt`** holds counts and text of the built code. 72 of them differ, and the switch branch gives them the new core's
+numbers. Where that is worse, the test says so, and fails once the compiler does better. These are the optimizations to win
+back, none of which changes what a program prints. With them as they are, the 73 benchmarks built with `-O` run in 0.98 of
+the time; those that work on linear memory by hand, as plumb's do, lose the most:
 
-- *An optimization that is missing, small in each*: the check of a list's index in a loop over a range with a written
-  end (`list_walk_hoist:range_to_len`, `release_bce:range-proven`), two boxes more for a union that an `if` fills
-  (`release_melt:union-*`), one to four records more that a call only reads (`rec_sroa`, `release_escape:record-result`,
-  `release_multivalue:heap-held`, `subtyped`, `fresh-argument`), a `match` with 1,000 arms in a row that gets no jump
-  table (`match_br_table:dense_1000`), a constant or bounded offset of a load (`memarg_const_fold`, `memarg_offset`,
-  five of six), a load widened without a sign (`opt_folds`), a loop in a getter where the contract allows none
-  (`getter_body_shape`), and a function that always traps copied into its callers (`release_leaf`)
-- *Better or only other*, for new numbers: `closure_lift_shape` (it finds the function under another name),
-  `closure_copies`, `const_walk_shape`, `release_inline`, `release_shape`, and `release_multivalue:wide-argument` and
-  `start-closure-split`
+- *Linear memory.* The constant part of an address stays an add and doesn't become the access's offset
+  (`memarg_const_fold`, `memarg_offset`). `--low-memory-unused` does that only below 1 KiB, whatever size it names, and
+  only for an address that is an `i32`, not for `(p + 8) as% i32` of an `i64`. A load that is widened and masked isn't one
+  `i64.load32_u` (`opt_folds`), and two shifts around a mask don't become one (`shift_mask_fold`).
+- *Jump tables.* A `match` that ends a function with a written result type, or that ends one as a statement, gets none:
+  1,000 dense arms are 1,000 compares (`deep_else_chain`). In a loop, a `const` or a function without a written result it
+  gets one.
+- *Allocations.* A `let` that a function inside assigns lives in a cell, also where that function is only called
+  (`closure_lift_shape`). A union that an `if` fills has a box in each arm (`release_melt:union-*`), and a list whose
+  pushes are counted keeps its backing array (`list-wrapper-push-reserved`). One to four records more are built that a call
+  only reads (`release_escape:record-result`, `release_multivalue:heap-held`, `subtyped`, `fresh-argument`).
+- *Loops.* A loop over a range with a written end, `0 to n`, keeps the check of the index
+  (`list_walk_hoist`, `release_bce:range-proven`). One over a constant range stays a loop in a plain build if it calls something
+  (`getter_body_shape`).
+- *Long chains* need the large stack that the `vl` command gives the compiler, as named below.
 
-The new core has to do the first list again, or the test gets the new number with a line that says so. With them as
-they are, the 73 benchmarks built with `-O` run in 0.98 of the time.
+Better are calls of a function out of a known few, which compare and go through no table (`closure_copies`,
+`release_shape:dispatch-table`), walks over a constant list that a call only reads (`const_walk_shape`), lists of records that
+stay flat beside a call (`release_inline`), and eight of the 14 benchmarks of `release_shape` are smaller, four larger.
 
 **Tests of how today's core works**, which name it (`tests/vl/support/harness.vl:TODAY`) or go with it:
-`tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, and `unsupported-lowering` in
-`diag_code`, whose hook the new core lacks.
+`tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, `unsupported-lowering` in
+`diag_code`, whose hook the new core lacks, and a fault of `tests/vl-opt/rec_sroa` that only today's builder reads.
 
 **Hints and warnings.** `scripts/both-cores.vl -- --findings` writes a row for each that differs in a program both cores
 accept, and `scripts/both-cores/findings.txt` has how many may, by code, with the reason. In short:
@@ -275,15 +283,19 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 
 **Faults left in the new core**
 
-- `__load_f64__(p, D + 8)` with a constant `D` is refused: the offset has to be written out (`memarg_offset`).
-- `fnrep_flip_verify`: "not built yet: a function written through its type where others know the functions by name".
+- `__load_f64__(p, D + 8)` with a constant `D` is refused. A constant that is the sum works: `const E = D + 8` (`memarg_offset`).
+- Maps of functions put into a map without a written type, `const ms = Map(); ms["a"] = m1; ms["b"] = m0`: "not built yet: a
+  function written through its type where others know the functions by name". With the type of `ms` written it works, and so do
+  the same with a list (`fnrep_flip_verify`).
 - Chains of 10,000 `else if`s or arms of a `match` overflow V8's stack, so the editor and the playground refuse them
   with an error that names the chain (`syntax.vl:longestChain`, `tests/node/deep_else_chain.ts`). Chains of 1,500 links
   work there, 500 for an `if` that gives a value. The `vl` command takes 100,000, but not on its small stack
   (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
-- The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 8 are refused, two of them rightly: a `new` record
+- A function nested 10,000 levels deep runs out of the compiler's memory, and 4,000 levels take over a minute. 2,000 work
+  (`tests/vl-opt/deep_nesting.test.vl`).
+- The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 9 are refused, two of them rightly: a `new` record
   put into a list of the plain one (T10.2), and a call at the top level of one of several functions of a list where a later one
   reads a variable that has no value yet (S3.2). The others are "a call of a value" for a function out of a list that met a list of
   texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
