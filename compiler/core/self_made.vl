@@ -2,7 +2,7 @@
 
 import { concat, every, find, includes, some } from "std:array"
 import { writtenAs } from "./export_slots"
-import { holdsAnyValue, isAllKnown, isKnown } from "./fits"
+import { functionsIn, holdsAnyValue, isAllKnown, isKnown } from "./fits"
 import { split } from "./joins"
 import { membersOf, same, shapeOf, structure, unionOf } from "./shapes"
 import {
@@ -19,11 +19,14 @@ import { calledFunc, funcOf, oneFunc, slotType } from "./types"
 import { given, isOpen, newRemade, withoutPast } from "./opens"
 import { Binding, Signature } from "./record"
 import { resultAt } from "./stands"
+import { heldBy } from "./known_funcs"
+import { functionOf } from "./tops"
 import {
   Run,
   SELF_MADE,
   Walk,
   canChange,
+  endKey,
   factIn,
   isFunction,
   isGone,
@@ -117,6 +120,7 @@ export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
   // A walk that is `Instance.near` notes no call, so it asks for none and waits for none.
   const one = if written >= 0 || w.i.near { written } else { oneCalled(w, funcs) }
   if one >= 0 {
+    noteEnd(w, funcs, one)
     const closed = unionOf(
       w.ts,
       all.filter((m) => !funcs.includes(m)).concat([one]),
@@ -131,6 +135,24 @@ export function closedOver(w: Walk, got: Remade, had: i32, to: i32): i32 {
   w.run.waited = true
   w.run.stale = true
   return had
+}
+
+// Notes that a place of `funcs` now has type `one`. What the lists, maps, records and shared variables that they captured hold
+// may be of another type for another caller of their maker, and so what the same function gives there.
+function noteEnd(w: Walk, funcs: i32[], one: i32) {
+  for k in funcs {
+    const f = if isKnown(w.ts, k) { functionOf(w, k) } else { null }
+    const held = heldBy(w, k) ?? []
+    if f == null || held.every((t) => functionsIn(w.ts, t).length > 0) {
+      continue
+    }
+    const key = endKey(w.ts, f.node, one)
+    const all = w.run.ends[key] ?? []
+    if !all.includes(k) { all.push(k) }
+    w.run.ends[key] = all
+    // An instance of the build before has noted nothing.
+    w.run.byCalls = true
+  }
 }
 
 // The one type of those of `funcs` that have one by now, written or from calls, or -1. Each of the others is asked whether it

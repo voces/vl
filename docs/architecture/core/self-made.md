@@ -101,10 +101,18 @@ A function that captured a list, map or record goes when a use has given that it
 and the walk that finds the new function in the place runs nothing that gives the type again. So rounds go on until one ends with
 what it began with (`module.vl:settleModule`), and a type that a round began with asks for no other (`values.vl:noteRises`).
 
-**What one caller's lists hold never reaches another caller as a value.** `takeIn` notes functions of one declaration that captured
-lists of different types and meet in a place (`Run.mixed`, `known_funcs.vl:areApart`). A call there may take and give only plain
-values, numbers, texts, booleans and null, of the same type for all (`sets.vl:isOthers`). Any other call is refused by name: what one
-caller put in would reach another's slot through a new record, a list or a function that the call takes.
+**What one caller's lists hold.** `takeIn` notes the functions of a place that took some (`Run.mixed`). Two of one declaration
+are apart where the lists, maps, records or shared variables that they captured hold different types in any way
+(`known_funcs.vl:areApart`): they are of two callers of their maker. A call at a place with two such functions may take and give
+only plain values, numbers, texts, booleans and null, of the same type for all (`sets.vl:isOthers`). Any other call is refused by
+name: what one caller put in would reach another's slot through a new record, a list or a function that the call takes.
+A place that settles on one function type by what its functions give (`Run.ends`) takes no function of the same declaration that
+gives numbers of another type, or whose lists show that it may put such numbers in one (`known_funcs.vl:mayConvert`): they
+would convert though the program writes that type nowhere (`stands.vl:isOthersEnd`).
+
+**A call that asks again for what it made.** A function in the result of a maker may have captured a list of records with a
+function in them. Each walk that the call asks for names the place of that function anew, so the next is asked for another
+type. After twelve such asks the call is refused by name (`calls.vl:feedsItself`).
 
 **Walks that only look for a literal's type** (`Instance.near`, [handed-literals](handed-literals.md)) leave no type, no call and
 no wanted function in what other walks read. They may cost a round. In them a place whose functions have no written type is
@@ -140,7 +148,12 @@ part a type that leads back to the part itself.
   unless the call takes and gives only plain values, the same type for all. That refuses a few programs that read a number of
   another type and print it as it is (`move: () => { ys.push(xs.pop()!) }` with `last: () => ys[ys.length - 1]`). A place has the
   functions of all callers, since `takeIn` finds it by the functions that it holds, and takes none where callers with more than 16
-  types want theirs there (`export_slots.vl:isCrowded`).
+  types want theirs there (`export_slots.vl:isCrowded`). One such maker has every other place that waits for functions this way
+  refused too.
+- Refused by name, or with "the element type of a container that is never written", which is not true: a function of a maker that
+  reads a list of records which hold a function (`{ xs, r: () => xs[0].v }` with `xs.push({ f, v: 7 })`).
+- Refused by name: a function of a maker that copies from one list to another in a field that others replace, where callers put
+  different numbers in the first and both have the same type of fraction in the second.
 - Refused by name, or with "expected nothing", which is not true: such a function that takes the place of another in a field, list
   or map of its maker (`o.f = () => xs.length`), or a maker inside another, where callers give the list several types or one gives it
   none. Refused as types that don't settle: a function that puts one list in a variable in place of another (`set: () => { m = xs }`),
@@ -148,7 +161,9 @@ part a type that leads back to the part itself.
 - Fractions for whole numbers: `{ xs, add: (v) => { xs.push(v) } }` that one caller uses with fractions and another with whole
   numbers. `add` has one type, so both lists are `f64[]`. A function that is handed over and called for an element
   (`on: (f) => { ys.push(f()) }`) does the same, and so do functions that give the list itself or a part of it (`all: () => xs`,
-  `slice`, `values()`): in one order of the callers the numbers are fractions, in the other the second caller is refused.
+  `slice`, `values()`): in one order of the callers the numbers are fractions, in the other the second caller is refused. A
+  variable of the maker that the callers put functions in (`set: (f) => { g = f }`) has the functions of all, so a call of it
+  gives fractions where one of them does, as it does for `let g = () => 7` with `g = () => 1.5` after it.
 - A call that a literal is tried at counts as one of the calls, also where the literal is built at another type then. The
   place is refused for calls at two types.
 - A literal is not built at the type of a place that it reaches only through a place whose functions have the type of their

@@ -57,6 +57,8 @@ import { THROUGH, isAsIs, passesBy } from "./routes"
 import { isSaid } from "./functions"
 import { metByNames } from "./bind"
 import { isNamedIn } from "./lent"
+import { differInNumbers } from "./overlaps"
+import { mayConvert } from "./known_funcs"
 import { settle } from "./solve"
 import {
   BOOL,
@@ -78,6 +80,7 @@ import {
   BY_NAME,
   CALLED_ELSE,
   KEPT_ANY,
+  ONE_OF,
   Value,
   Walk,
   argumentsAt,
@@ -85,6 +88,7 @@ import {
   asked,
   bare,
   deliverTo,
+  endKey,
   event,
   fault,
   finds,
@@ -213,6 +217,25 @@ function ownResult(w: Walk, i: Instance): i32 | null {
   return null
 }
 
+// Whether function `known` goes to a place that settled on type `func` by what the same function gives for another caller of
+// its maker (`self_made.vl:noteEnd`), and gives numbers of another type or may have put some in its lists. They would
+// convert, though the program writes that type nowhere.
+export function isOthersEnd(w: Walk, known: i32, func: i32): boolean {
+  if w.run.ends.length == 0 { return false }
+  const a = functionOf(w, known)
+  const f = funcAt(w.ts, func)
+  const all = if a == null { null } else { w.run.ends[endKey(w.ts, a.node, func)] }
+  if f == null || all == null { return false }
+  if all.some((k) => mayConvert(w, known, k)) { return true }
+  const last = f.kids.length - 1
+  const gives = resultAt(
+    w,
+    known,
+    funcOf(w.ts, f.kids.slice(0, last), f.marks, VOID),
+  )
+  return gives >= 0 && differInNumbers(w.ts, gives, f.kids[last])
+}
+
 // The one of function types `to` with the parameters that function `own` is written with, and the result it gives
 // where several have those, or -1. A parameter with no written type picks none.
 export function pickedBy(w: Walk, own: i32, to: i32[]): i32 {
@@ -274,6 +297,7 @@ export function lackedAt(w: Walk, from: i32, func: i32): string {
   for m in if f == null { [] } else { functionsIn(w.ts, from) } {
     const i = at(w, m, func)
     if i == null { continue }
+    if isOthersEnd(w, m, func) { return ONE_OF }
     for x in i.faults {
       const q = x.asked
       if q.q == "unbuilt" { return q.name }
@@ -403,6 +427,10 @@ export function stood(w: Walk, from: i32, to: i32, node: i32, kept: boolean) {
   const i = at(w, own, to)
   if i == null { return }
   settle(w.run.solve, i, w.i, w.run.walk)
+  if isOthersEnd(w, own, to) {
+    unbuilt(w, node, ONE_OF)
+    return
+  }
   if isNamedIn(w.ts, own) {
     const a = functionOf(w, own)
     const met = if a == null { "same" } else { metByNames(
