@@ -56,6 +56,8 @@ once the program's instances are filled.
   that shares a variable, where the literal's own type does not have it. A direct call builds some of these. It too
   refuses a literal whose only place is a variable, list or field that began with functions made there, while another
   field needs a conversion: `r = v` for `let r = { fs: [() => 1], n: 0.5 as f32 }`.
+- A place whose type still has an open part counts as none, so `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
+  `gb<T>(v: { p: T[], n: f32 })` is refused where nothing says `T`.
 - A place whose own type comes from another literal that is handed on (`[mid(5)]`) counts at the type that this one has
   by itself.
 - A long chain or ring of functions that hand a literal on takes more than linear time.
