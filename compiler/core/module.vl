@@ -102,7 +102,13 @@ import { choices, listsOf } from "./listed_bounds"
 import { refuseOpen } from "./open_values"
 import { letGo, refuseGrowing } from "./growth"
 import { placeFaults, reachedFrom, walkedAt } from "./place"
-import { fillShown, openSlots, refusedBelow, takeWritten } from "./export_slots"
+import {
+  fillShown,
+  openSlots,
+  refusedBelow,
+  takeWanted,
+  takeWritten,
+} from "./export_slots"
 import { closedOver } from "./self_made"
 import { mend } from "./mend"
 import { faceOf, remadeOf, reuse, reuseModule, savedWalks } from "./reuse"
@@ -112,7 +118,7 @@ import { checkShared } from "./overloads"
 import { answerOf, wrongDefaults } from "./tops"
 import { walkStored } from "./uncalled"
 import { listOf } from "./types"
-import { fieldTree, typeOfDecl } from "./annotations"
+import { Decl, fieldTree, newReading, typeOfDecl } from "./annotations"
 import { literalInto, narrowedTo, restored } from "./unions"
 import { writtenPast } from "./grants"
 import { Run, askAmong, funcAt, lambdaAt, newWalk } from "./values"
@@ -183,6 +189,7 @@ export function newRun(
     opens: Map(),
     filled: Map(),
     bases: Map(),
+    remade: Map(),
     statement,
     expr,
     loopValue,
@@ -218,7 +225,18 @@ export function newRun(
     typeTexts: Map(),
     funcs: Map(),
     held: Map(),
+    mixed: Set(),
+    ends: Map(),
+    asks: Map(),
     madeFrom: Map(),
+    commonNow: Map(),
+    commonsIn: Map(),
+    calledAt: Map(),
+    byCalls: false,
+    roundKnew: 0,
+    mayWait: false,
+    waited: false,
+    endless: Set(),
     walks: 0,
     makers: Map(),
     makes: Map(),
@@ -267,6 +285,15 @@ export function newRun(
     answered(count)
     return t
   }
+  ts.namedWith = (key, args) => {
+    const d = declOfKey(run, key)
+    return if d == null { UNKNOWN } else { typeOfDecl(
+      ts,
+      d,
+      args,
+      { names: d.names, vars: Map(), problems: [], reading: newReading() },
+    ) }
+  }
   ts.knownPicks = (known, funcs) => {
     const count = run.all.list.length
     const picked = pickedBy(now(), known, funcs)
@@ -274,6 +301,12 @@ export function newRun(
     return picked
   }
   return run
+}
+
+// The type declaration with key `key`, or null.
+export function declOfKey(run: Run, key: string): Decl | null {
+  const m = run.modules[key.slice(0, key.lastIndexOf("#"))]
+  return m?.names.decls.values().find((d) => d.key == key) ?? null
 }
 
 // Walks the modules of a program, each after those it imports. What gives a variable its type is in
@@ -495,26 +528,41 @@ function settleModule(
   run.walked[m.key] = true
   const commons = run.commons.length
   let rounds = 0
+  let waits = 0
   let fills = 0
   let own: Instance[] = []
+  run.roundKnew = -1
+  // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
+  // functions made from its own takes some until it has the type of those (self_made.vl).
+  const most = () => 4 * (m.cells.length + run.commons.length - commons + run.remade.length) + 4
   while true {
     const filled = filledText(run)
-    run.stale = false
+    beginRound(run, waits < most())
     run.wants = []
     for c in m.cells { again(c) }
     walkInstance(run, start)
     walkAsked(run)
     own = if isStd(m) { [] } else { walkRest(run, m) }
     if fillInside(newWalk(run, start).opens) { run.stale = true }
-    if !run.stale && !isStd(m) { takeWritten(run, m, start) }
+    if !run.stale && !isStd(m) { takeWanted(run, start) }
+    if !run.stale && !isStd(m) {
+      // One that only an earlier round called says nothing of what the lists hold now.
+      takeWritten(
+        run,
+        start,
+        () => reachedFrom(run, [start].concat(m.cells).concat(own)),
+      )
+    }
     if !run.stale && !isStd(m) { openSlots(run, m, start) }
     if !run.stale && !isStd(m) {
       fillShown(run, m, start)
       // What those call is of this module's walk too, and a module above lets go of its own alone.
       walkAsked(run)
+      if !run.stale { takeWanted(run, start) }
     }
-    if !run.stale { break }
-    rounds += 1
+    // A function that captured a part which got a type is past, and the round after makes the one that takes its place.
+    if !run.stale && filledText(run) == filled { break }
+    if run.waited { waits += 1 } else { rounds += 1 }
     if filledText(run) != filled {
       // The start and the variables may know functions that filled a list of another type.
       for i in [start]
@@ -526,15 +574,15 @@ function settleModule(
       fills += 1
       rounds = 0
     }
-    // Each round gives a variable or an open part another type, and none takes more than four.
-    if rounds > 4 * (m.cells.length + run.commons.length - commons) + 4
-      || fills > 4 * run.filled.length + 4 {
+    if rounds > most()
+      || fills > 4 * (run.filled.length + run.remade.length) + 4 {
       start.faults.push(unsettled(start))
       break
     }
     keepAsks(run, m, start, before)
     letGo(run, before)
   }
+  run.mayWait = false
   closeCommons(run)
   lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
@@ -553,6 +601,16 @@ function lentBy(run: Run, start: Instance, lent: i32[]) {
   }
 }
 
+// Begins a round of walks. Where `mayWait` a place may wait in it for calls of its functions (self_made.vl), as long as the
+// round before found something.
+function beginRound(run: Run, mayWait: boolean) {
+  const knows = run.calledAt.length + run.ts.nodes.length
+  run.mayWait = mayWait && knows > run.roundKnew
+  run.roundKnew = knows
+  run.waited = false
+  run.stale = false
+}
+
 // Lets the variables of common_vars.vl made until now keep their types.
 function closeCommons(run: Run) {
   for h in run.commons.values() { h.at = SETTLED }
@@ -564,15 +622,19 @@ function askStill<T>(run: Run, ask: () => T): T {
   const before = run.all.list.length
   const commons = run.commons.length
   let rounds = 0
+  let waits = 0
+  run.roundKnew = -1
+  const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
-    run.stale = false
+    beginRound(run, waits < most())
     const out = ask()
     walkAsked(run)
-    if !run.stale || rounds > 4 * (run.commons.length - commons) + 4 {
+    if !run.stale || rounds > most() {
+      run.mayWait = false
       closeCommons(run)
       return out
     }
-    rounds += 1
+    if run.waited { waits += 1 } else { rounds += 1 }
     letGo(run, before)
   }
 }

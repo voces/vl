@@ -23,18 +23,28 @@ in the issue "Integrator log".
 
 | What | Example |
 |---|---|
-| a literal in a call inside a call, or by its name | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `filled(2, HALF)` for a `const HALF = 0.5` |
-| functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
-| `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
-| an empty list at a generic type's name | `type B<T> = { p: T[], n: f32 }`, `both<T>(v: B<T>): B<T>` |
-| a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
-| a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
-| `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
-| a false warning that a comment cuts off code, where it states a number | `const B = C1 + 0x28 // 8`, with `const C0: i64 = 16` under `C1` |
-| a value given by hundreds of `else if`s takes too long to check | 2,000 links take 12 s |
+| a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, beside a number type, or only where no place tells it (`generics.vl:writtenBound`) | `function mapper<T>(): (x: T) => f64 { return (x) => 1 }`: `mapper()("a") / 2` is 0, not 0.5; and `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5 |
+
+**For after the change.** All are rare. The two with a `u8[]` need one rule for lists of small integers beside lists that
+began empty.
+
+| What | Example | What to write |
+|---|---|---|
+| a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
+| a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
+| a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
+| a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
 
 Every other refusal below is judged rare, for the reason that its list gives.
+
+Rarer faults, to repair after the change:
+
+- Two lists of one storage are equal where their places read them as lists of two number types in a union, such as
+  `{ readonly l: readonly i32[] | string }` and `{ readonly l: readonly i64[] | string }` over two `{ l: i32[] }`.
+  [E3.1a](../spec/expressions.md#e3-1a) makes them unequal, as they are if each has its own storage. So with two maps of one
+  storage, seen as `readonly Map<string, { readonly x: i32 | string }>` and the same with `i64`.
+- The compiler stops with a fault of its own at a set or map whose key holds a `v128` that the key's type doesn't name.
 
 What an assignment showed of a module's `let` stays refused in a function below it
 ([N5.3](../spec/narrowing.md#n5-3)): `let s: string | null = null`, `s = "ab"`, `function n() { return s.length }`. A
@@ -89,8 +99,14 @@ differently, a `typeof` of itself or a test between types of functions:
   (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
   in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
   `m.get(k) ?? []` (no case)
-- no program to win: `arrays/error-u8-storage-only.vl` and `closures/error-generic-unbound-result-to-generic-fn-param.vl`
-  expect an error, and `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
+- a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
+  type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
+- one part of a new result, `mk().r` for `function mk<T>(): { r: T[] | i32[], l: T[] }`, at a `string[] | i32[]`: nothing
+  says `T` (no case)
+- a second function put in a list of a record that a function made, after a call that gives one of two such records:
+  `const v = mk()`, `v.p.push(() => 7)`, then `both(v, null).p.push(() => 8)` for `u ?? v` (no case)
+- no program to win: `arrays/error-u8-storage-only.vl` expects an error, and
+  `run/memory-intrinsic-declared-not-lowered.vl` calls a name of the compiler's own.
 
 **The one "to repair"** is a mistake in a function inside another that nothing calls (N5.3).
 Any other case that expects a mistake and that the new core runs is right by the rule that known.txt names.
@@ -102,6 +118,14 @@ or a list, or a `let` that is read while it can only be null:
 - a literal in a call inside the call that takes it, or by its name: `generics/destination-binds-literal-type-param.vl`
 - a literal whose place is that of the result of a function it is passed on to, which gives it back:
   `function two(x): f64[] { return id(x) }` with `two([3])`, or that is passed on in a branch or in a new record (no case)
+- a new record with an empty list, handed on by a function without types to a generic one, where nothing says the list's type
+  and a number in the record takes another type: `h({ p: [], n: 1 })` for `function h(v) { gb(v) }` with
+  `gb<T>(v: { p: T[], n: f32 })`, which today's core refuses too (no case)
+- a new record of a parameter without a type, put in a list literal for one call and passed as it is to another, where its
+  number takes another type there, with lists that start empty as with filled ones: `many([v])`, then `id(v)` for
+  `function id<T>(v: { p: T[], n: f32 })`, with `{ p: [], n: 1 }` (no case)
+- a write of the first value to a field `T | null` of a new record, where no other use says `T`: `const c = mk()`, `c.v = "a"`
+  for `function mk<T>(): { v: T | null } { return { v: null } }` (no case)
 - a `let` that begins as null reads as null until something is written (N4.1):
   `inference/null-let-read-takes-its-most-recent-write.vl`, `null/if-join-of-let-null-read-before-its-fill.vl`,
   `types/null-hole-fill-after-join-runs.vl`
@@ -165,28 +189,68 @@ the two cores share no words there. These differ in the answer:
 
 ## What a trial run breaks
 
-A full CI run with both cores in `entry.vl` and `isNew = true` (run 52093921582, of commit df007c28): the seed, its fixpoint, `tsc`, `vl-seed`
-and the lint of `compiler/` pass. This is what fails, by cause. Of the
-14,175 cases of the corpus 4,406 fail; the counts are of the first thing that each says.
+The switch as it would land today is on the branch `claude/project-thread-brp315-switch`: master 65adaf1c, both cores in
+`entry.vl`, `isNew = true`, the new expected results, the examples of the spec and the counts of `bench-fuel`. A full CI run of it
+(run 52400564443, 2026-12-28) passes 8 of 17 jobs whole, among them the seed, its fixpoint, `tsc`, `vl-seed` and the embedded
+seed. All of the 14,192 cases of the corpus pass but 2. What is still red, by cause:
 
-**Expected results that change with the switch**
-
-| What | How many | How |
+| Red | Cause | What to do |
 |---|---|---|
-| errors in other words, or at another place | the rest, about 2,000 | the "other words" and "another error" rows above |
-| `@hint`: a "redundant type annotation" that only the new core gives, or that only today's gives | 2,247 and 536 | take the new core's: `both-cores -- --findings` has `--fix` apply each and runs the program again. What it leaves out is under "Hints and warnings" |
-| `@error`: a valid program refused, or an error more | 247 | the "refused or not built" rows above |
-| `@warning`: one that only the new core gives, or in other words | 296 and 84 | take the new core's, by "Hints and warnings" |
-| the oracle's facts of the checker | 437 | `node scripts/oracle/oracle.ts cases --write-adoptions` |
-| a different output | 65 | the "wrong" row above |
-| `@emit-error` cases that now compile | 18 | drop the directive |
-| examples of `docs/spec/` and the guide | 65 | with the spec's change |
+| 2 cases of `tests/cases/` | faults, named below | a repair, or an expected result for the day |
+| the four parts of `both-cores --check` | 387 rows of known.txt are right by the new expected results, and 14 cases are now read otherwise | drop those rows, `--accept`; the tool goes with today's core |
+| 62 tests of `tests/vl-opt` | counts of today's code, below | new counts, once the list below is judged |
+| self-compile: 1,195 G fuel, bar 288 G | the new core costs more, and 61% more than the 742 G of 2026-12-27 | find what the last merges added, then a new baseline and ledger line |
+| seed size: 12.5 MB, was 7.7 | both cores | a new baseline; it falls to 7.3 MB with the deletion |
+| 9 rows of the scaling test | growth named below | a repair or a bar for each |
+| 5 tests | today's core (`probe_rollback`, `capability_matrix`) | they go with it |
+| 5 tests of `tests/vl` | `fnrep_flip_verify` and `program text: hints`, below; two of `shared_constants` allocate less (0 for 2, 14 for 18); `as!` names a line that a new `@hint` moved | the last is done in the branch, the others need a new expected result |
+| `tests/node/oracle_smoke.ts` | the oracle's interpreter knows neither `for field` nor a `let` without a type and a value, which two examples of the spec use | teach it, or list them |
+| the typed generator | 14 refused programs of its baseline pass | `--write-baseline` |
+| `lint-self` | four rewritten cases weren't formatted | `vl fmt -w tests/cases` after the rewrite; done in the branch |
+
+**Expected results that change with the switch.** `vl run scripts/rewrite-cases.vl -- --write` writes those of `tests/cases/`
+anew, in about two minutes, and prints what moved, grouped by message, to be read once for a worse one. It leaves out a wrong
+answer that known.txt doesn't name. On both cores of 2026-12-28 it changes 3,964 cases, which the corpus oracle then passes:
+
+| What | How many |
+|---|---|
+| `@error`: other words, another place, no longer said, or one more | 1,672, 125, 678 and 38 |
+| `@hint`: one that only the new core gives, only today's, or in other words | 2,094, 422 and 135 |
+| `@warning` and `@info`: the same | 370, 79 and 80 |
+| a known defect with another outcome: `runs`, refused, or a wrong answer that known.txt names | 682, 75 and 9 |
+| a mistake that the new core accepts, by the rule in known.txt | 143 |
+| a program that the spec refuses, by known.txt | 139 |
+| a valid program that is refused: its error, under a comment with what it should print | 48 |
+| another output, by known.txt | 67 |
+| `@emit-error` cases that now compile | 18 |
+
+Two are left to do by hand. `memory/export-memory-name-collision.vl` gets an internal compiler error where today's core names the
+export. `sets/union-elements-take-the-list-s-members.vl` passes `vl check` and is refused when it runs, which no directive says.
+
+`tests/vl-oracle/oracle.test.vl` asks two things that only today's core answers, and loses them with the switch: whether the
+oracle's facts of the checker (`adoptions.txt`, `fntys.txt`) are fresh, and which types the editor shows, by the host's
+`$VL_INLAY_PROBE`. Without those facts, and with numbers that join by T3.6, the oracle's interpreter differs from the new core
+in 72 more cases: `node scripts/oracle/oracle.ts cases --write-adoptions`, then `--write-baseline`, and a family for each.
 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
-(`scripts/bench-fuel.vl -- --write-baseline`). Self-compile: 742 G fuel, 1.02 GB live at its peak.
-Seed size: 12.0 MB. Most of the 67 tests that fail in `tests/vl-opt` hold counts of today's code: new counts for
-`closure_lift_shape`, `release_*`, `getter_body_shape`, `closure_copies`, `list_walk_hoist`, `rec_sroa` and
-`const_walk_shape`, once someone has read that no optimization is lost.
+(`scripts/bench-fuel.vl -- --write-baseline`). The others are in the table above.
+
+**`tests/vl-opt`**: 62 of 524 tests fail. Of the chains of 10,000 links 5 trap, as named below. The others hold counts or
+text of the built code:
+
+- *An optimization that is missing, small in each*: the check of a list's index in a loop over a range with a written
+  end (`list_walk_hoist:range_to_len`, `release_bce:range-proven`), two boxes more for a union that an `if` fills
+  (`release_melt:union-*`), one to four records more that a call only reads (`rec_sroa`, `release_escape:record-result`,
+  `release_multivalue:heap-held`, `subtyped`, `fresh-argument`), a `match` with 1,000 arms in a row that gets no jump
+  table (`match_br_table:dense_1000`), a constant or bounded offset of a load (`memarg_const_fold`, `memarg_offset`,
+  five of six), a load widened without a sign (`opt_folds`), a loop in a getter where the contract allows none
+  (`getter_body_shape`), and a function that always traps copied into its callers (`release_leaf`)
+- *Better or only other*, for new numbers: `closure_lift_shape` (it finds the function under another name),
+  `closure_copies`, `const_walk_shape`, `release_inline`, `release_shape`, and `release_multivalue:wide-argument` and
+  `start-closure-split`
+
+The new core has to do the first list again, or the test gets the new number with a line that says so. With them as
+they are, the 73 benchmarks built with `-O` run in 0.98 of the time.
 
 **Tests of how today's core works**, which name it (`tests/vl/support/harness.vl:TODAY`) or go with it:
 `tests/vl-instruments/probe_rollback`, two of `tests/vl-scripts/capability_matrix`, and `unsupported-lowering` in
@@ -219,22 +283,47 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
-- The random programs of the oracle: 23 of 600 are refused, most as "not built yet".
+- The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 8 are refused, two of them rightly: a `new` record
+  put into a list of the plain one (T10.2), and a call at the top level of one of several functions of a list where a later one
+  reads a variable that has no value yet (S3.2). The others are "a call of a value" for a function out of a list that met a list of
+  texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
+  `const v = if c { [g] } else { one(h) }`), and the next row.
+- A function beside a written type that it doesn't go to: `pick(false, (n: i32) => n + 1, g)` for a `g: (n: i32 | null) => i32`
+  and `pick<T>(c: boolean, a: T, b: T)`. Write the parameter as `n: i32 | null`, or `pick<(n: i32) => i32>(…)`.
+- A `.push` right on a choice of a written list and one of functions known by name out of a field or a map, as in
+  `(m.get("a") ?? s).push(f)`: "no method `.push`". Name it first, with its type: `const l: F[] = m.get("a") ?? s`.
+- A list out of a generic function, handed to a generic function with one more function (3 of the 600):
+  `const gs = add(fs, h)` for `add<T>(xs: T[], x: T): T[]` and a `fs` that another `add` gave. It works where `fs` has its type written.
+- Functions composed by a `reduce` whose first one has no written type: `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`.
+  Write that one's type, `const id: (n: i32) => i32 = (n) => n`.
+- A function put into a list or map that begins empty, that it uses, and that a function declares: `const q = []`, then
+  `q.push(() => { print(q.length) })`. Write its type, `const q: (() => void)[] = []`, or a first element.
+- An exported function that keeps its own results in a list and gives a function which uses that list, with no result type
+  written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
+- A function that uses a function's `const b = []`, filled by a `push`, and goes into a record of the module (`a.f = () => b.length`)
+  or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`. In a holder that the
+  same function declares it works.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
-  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15, bar 5); a
-  chain of module constants, which overflows the stack as the chains above do; appends to a field, an element or a
-  map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5); a call through a table of
-  800 functions (10, bar 5); 6,000 statements inside each other (3.2, bar 2.5: `core/paths.vl:countsAt` reads each write
-  once for every branch around it); and three that are just over it (record types that hold one twice, `for` loops over
-  a list in one function, tests that each use a generic). Outside that test, records that hold the one before twice
-  (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types, double per level: 5.8 s at 14.
+  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15.2, bar 5); a call
+  through a table of 800 functions (11.0, bar 5); 6,000 statements inside each other (5.1, bar 2.5:
+  `core/paths.vl:countsAt` reads each write once for every branch around it); record types that hold one twice (5.4, bar
+  4.45); and five that are just over it (field calls of a record parameter, functions under a callback parameter as a copy
+  and rewritten, nested `if`s that give records, closures that each write a captured variable). That run skips 60 of the rows. Of those,
+  an earlier one had over the bar: a chain of module constants, which overflows the stack as the chains above do; appends to
+  a field, an element or a map's value in a loop, which copy the text so far each time the program runs (10, bar 2.5);
+  `for` loops over a list in one function; and tests that each use a generic. Outside that test, records
+  that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without types,
+  double per level: 5.8 s at 14.
 - A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
   whole program finds something else that it rested on, and up to 16 follow each other (`program.vl:compileCore`).
-- A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no one written
-  type, as for a generic `logged` or an untyped `Map()` ([self-made.md](../architecture/core/self-made.md)).
+- A variable or list that gets functions made from what it held (`h = logged(h)`) is refused where they have no written type
+  and the program calls them at several types or never ([self-made.md](../architecture/core/self-made.md)).
 - Accepted, not refused: functions that give each other, where one gives only a part of the value (`return z.l`).
-- `tests/vl-scripts`: `fromCodePoints` missing from what every file may call (M5.3).
+- `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of `core/tree.vl:readFrom`
+  ("rule 2 at node 2: a retag is not of an atom…"). `entry.vl`, which holds the same function, builds.
+- Which module "is exported by …; import it from one of them" names depends on the programs that the same process checked
+  before (`modules/missing-import-*`).
 
 ## What a JavaScript host sees
 
@@ -269,7 +358,12 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 |---|---|---|---|
 | today's core alone | 52 s | 0.91 GB | 192 G |
 | both, built by today's core | 215 s | 1.44 GB | 1,033 G |
-| both, built by the new core | 190 s | 1.02 GB | 742 G |
+| both, built by the new core | | 1.17 GB | 698 G |
+
+The fuel grows with the source: 24% more text in `compiler/core/` costs 22% more. Three walks take the most that isn't
+needed to check or write a function, in G of a build that takes 537: the kinds of the types that hold themselves
+(`self_held.vl:tied`, 33), the types that places get from calls through function types (`mend.vl:mend`, 29), and what a
+call ends of what is known (`through_writes.vl:throughWrites`, 19, with `nulls.vl:endsAt`, 8).
 
 CI fails a build of `entry.vl` that holds more than 1.57 GB. Built by today's core, both cores leave 9% of room for
 more source in `compiler/core/`. So `entry.vl` takes both cores in the days of the switch, not before.
@@ -299,7 +393,44 @@ The rest is texts and lists that several of these share.
    or runs: a block with two `const _`, and a refused `print(_)`. `docs/spec/` is owner-locked.
 4. The baselines above.
 
-Undoing it is step 2 alone. After a few days today's core is deleted, with its tests (`grep -rl "TODAY\|vlToday"
-tests/vl`,
-`"VL_CORE", value: "old"`), `scripts/both-cores.vl` and `VL_CORE`. Before the delete, what stays has to stop importing
-from it: `compiler/driver.vl:Core` is the seam between the two.
+Undoing it is step 2 alone.
+
+## Deleting today's core
+
+After a few days today's core goes, with `VL_CORE`. It takes out about 324,000 of the 612,700 lines of `compiler/`. A
+compiler built from what stays gave the same answer as the one with both cores on every case of `tests/cases/`, and
+builds itself in 3:11 minutes to the same bytes, 7.3 MB (2026-12-28).
+
+1. `scripts/unreached.vl` deletes what nothing reaches once these are cut: today's build, the hooks that today's IR
+   builder sets, and a plan of today's emitter that no function of the new core asks for. It takes a second:
+
+   ```sh
+   vl run scripts/unreached.vl -- --write \
+     --cut today_build --cut ir_build:cellDecided --cut emit_plan_union:strInPlaceModeAsked \
+     --cut ir_build_ref:refRepOk --cut ir_build_ref:buildIndex --cut ir_build_ref:buildMember \
+     --cut ir_build_ref:armSiteRead --cut ir_build_ref:openMemberRep --cut ir_build_ref:buildStrBin \
+     --cut ir_build_ref:listCatOf --cut ir_rec_writes:sharedWrite \
+     --with tests/vl/core --with tests/vl/core/linked --with tests/vl/ir_unit --with tests/vl/support
+   ```
+
+   136 files go as a whole and 208,500 lines of 247 others. `--files` and `--parts` list them without a change.
+2. By hand, what the script then prints:
+   - `entry.vl` and `entry_tooling.vl` lose `setCoreNew`. `core_build.vl` ends in `setNewCore()`, with `coreIsNew`
+     answering 1, and loses `isNew` and the import of `today_build`.
+   - `ir_build_ref.vl:irRefInstall` keeps the four `irLower…` hooks and `irBoundsRuleHook`.
+   - `ir_rec_writes.vl:noteFn` counts an `RSharedFieldSet` as any write: `anyTouched = true` and `w.wrAny = true`.
+3. The tests of today's core go: `probe_rollback` in `tests/vl-instruments`, two of `capability_matrix`,
+   `tests/vl/inst_value_keys.test.vl`, `unsupported-lowering` in `diag_code`, and the part that names it in each file of
+   `grep -rlE "TODAY|vlToday|VL_CORE" tests`. `tests/vl/support/ir_unit_reset.vl` loses its call of `setTodaysCore`.
+4. So do the tools that compare the cores or read today's: `scripts/both-cores.vl` with `scripts/both-cores/`,
+   `scripts/new-core-fixpoint.vl`, `scripts/build-new-core.vl`, `scripts/rewrite-cases.vl`, `scripts/lib/core-*.vl` and
+   `scripts/perf/phase-release.vl`, `scripts/lib/todays_core.vl` with its row in `scripts/arch-ratchets.vl`, the row
+   `late demands` of `scripts/gate-rows.txt`, the job `today` of `scripts/ci-needs.sh`, and the calls of `setCoreNew`
+   in `scripts/vl-host/src/main.rs` and `lsp/src/wasmChecker.ts`.
+5. The other rows of `scripts/gate-rows.txt` with `needs:today` stay and lose that mark: `rep-fuzz`, `oracle cases`,
+   `typed generator`, and `vl ir tests`, which then runs for every change of the IR that the new core uses.
+
+What stays still holds some of today's code: `scripts/unreached.vl -- --holds 40` names the declarations that lead to
+the most of it. `ir_lower.vl:rhs` leads to branches for right-hand sides that only today's IR builder makes, and
+`ir_verify_facts.vl` to facts that only its plans give. An `Rhs` or `IrNode` member that nothing constructs any more
+goes with its branch in `ir_lower.vl`, `ir_verify.vl` and the passes, and then the script finds the next part.

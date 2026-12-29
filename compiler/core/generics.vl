@@ -26,8 +26,10 @@ import {
   funcAt,
   holdsFunc,
   isKnown,
+  isNumber,
   kindOf,
   knownAs,
+  madeKind,
   ownOf,
   widens,
 } from "./fits"
@@ -52,7 +54,14 @@ import {
 import { boundKey, isShared, isWithin, parametersOf, typeNames } from "./says"
 import { isLent, lentHere, methodsAsked } from "./lent"
 import { listNode, readOf } from "./lists"
-import { givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
+import {
+  givenAt,
+  isOpen,
+  isOwnOpen,
+  leaves,
+  openAt,
+  toldMembers,
+} from "./opens"
 import { foundIn, getterOf, onlyOf, publicsOf } from "./overloads"
 import {
   Answer,
@@ -70,14 +79,18 @@ import {
   membersOf,
   rootOf,
   same,
+  shapeOf,
   typeText,
   unionOf,
   unnamed,
 } from "./shapes"
 import {
+  BOOL,
   NEVER,
+  NOTHING,
   NULL,
   TypeNode,
+  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -118,7 +131,7 @@ import {
   unbuilt,
 } from "./values"
 import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
-import { Met, addMet, hasParam, metBySaid, typeOf } from "./bind"
+import { Met, addMet, atWrittenType, hasParam, metBySaid, typeOf } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -314,7 +327,11 @@ export function boundBy(
     return null
   }
   // What the uses of the result said in an earlier round.
-  let said = met.mapIndexed(bound)
+  let said = met
+    .mapIndexed(bound)
+    .mapIndexed(
+      (t, k) => if hasBound { t } else { atWrittenType(w, met[k], t, -1) },
+    )
   let out = said.mapIndexed((t, k) => {
     return if t < 0 { givenAt(w.opens, placeOfHole(k)) } else { t }
   })
@@ -362,7 +379,11 @@ export function boundBy(
       }
     }
     const before = out
-    said = now.mapIndexed(bound)
+    said = now
+      .mapIndexed(bound)
+      .mapIndexed(
+        (t, k) => if hasBound { t } else { atWrittenType(w, now[k], t, before[k]) },
+      )
     out = said.mapIndexed((t, k) => if t >= 0 { t } else { before[k] })
     if out.mapIndexed((t, k) => t == before[k]).every((d) => d) { break }
   }
@@ -1395,10 +1416,97 @@ function innerSignature(w: Walk, d: FuncDecl): Signature | null {
   return holedSignature(asideIn(w, w.m, w.i.types), w.i.name, w.i.decl, d)
 }
 
+// Whether the result of `d`, whose body `w` walks, may be written with a type parameter that is open.
+export function isOpenResult(w: Walk, d: FuncDecl): boolean {
+  return d.fnRet >= 0 && w.i.args.some((a) => isOpen(w.opens, a))
+}
+
+// The type written for the result of `d` where its type parameter `k` is what `at` gives.
+export function resultWith(w: Walk, d: FuncDecl, at: (k: i32) => i32): i32 {
+  const had = d.fnTyParams.map((p) => w.i.types[p] ?? NOTHING)
+  for p, k in d.fnTyParams { w.i.types[p] = at(k) }
+  const to = resultAtNode(w, d.fnRet)
+  for p, k in d.fnTyParams { w.i.types[p] = had[k] }
+  return to
+}
+
+// The type written for the result of `d`, whose body `w` walks, or -1 where that says too little of a type parameter that is open: in a
+// function type, which the function that the body makes says more of, or only where no place tells what it is, as in
+// `{ some: T | null }`. One beside a number type, as in `T | f64`, is told by the arguments where the function has any.
+export function writtenBound(w: Walk, d: FuncDecl): i32 {
+  const at = d.fnTyParams.map((p) => {
+    const t = w.i.types[p] ?? NOTHING
+    return if isOpen(w.opens, t) { openMark(w.ts, p) } else { t }
+  })
+  const marks = d.fnTyParams
+    .map((p) => openMark(w.ts, p))
+    .filter((m) => at.includes(m))
+  const u: Uses = {
+    told: Set(),
+    untold: Set(),
+    inFunction: false,
+    besideNumber: false,
+  }
+  usesIn(w.ts, resultWith(w, d, (k) => at[k]), marks, "told", u, Set())
+  const isLoose = marks.some((m) => u.untold.has(m) && !u.told.has(m))
+  return if u.inFunction || isLoose || u.besideNumber && d.fnParams.length > 0 { -1 } else { resultAtNode(w, d.fnRet) }
+}
+
+// Which of some marks in a type a place of that type tells, and what else counts of where they are.
+type Uses = {
+  told: Set<i32>,
+  untold: Set<i32>,
+  inFunction: boolean,
+  besideNumber: boolean,
+}
+
+// What is around a part of a type: a function type, a member of a union that no use tells (`opens.vl:toldMembers`), or
+// neither.
+type Under = "function" | "untold" | "told"
+
+// Notes in `u` where `t` has each of `marks`.
+function usesIn(
+  ts: Types,
+  t: i32,
+  marks: i32[],
+  under: Under,
+  u: Uses,
+  seen: Set<i64>,
+) {
+  const here = pairKey(
+    t,
+    if under == "function" { 2 } else if under == "untold" { 1 } else { 0 },
+  )
+  if seen.has(here) { return }
+  seen.add(here)
+  const parts = membersOf(ts, t)
+  const told = toldMembers(ts, parts.filter((m) => !marks.includes(m)))
+  for m in parts {
+    if !marks.includes(m) {
+      const n = madeKind(ts, m)
+      const by: Under = if under == "function" || n.form == "func" { "function" } else if told.includes(m) { under } else { "untold" }
+      for k in n.kids { usesIn(ts, k, marks, by, u, seen) }
+    } else if under == "function" {
+      u.inFunction = true
+    } else if parts.length == 1 && under == "told" {
+      u.told.add(m)
+    } else {
+      u.untold.add(m)
+      if parts.some((p) => isNumber(shapeOf(ts, p))) { u.besideNumber = true }
+    }
+  }
+}
+
+// What stands for type parameter `name` where only the rest of a written type counts: a record with a field that no
+// program can name, so no other member of a union takes it.
+function openMark(ts: Types, name: string): i32 {
+  return recordOf(ts, [{ name: "open " + name, ty: BOOL, readonly_: false }])
+}
+
 // The body of function `decl` gives a `t` where its result is written with a type parameter that is open.
 export function meetsResult(w: Walk, decl: i32, t: i32) {
   const d = nodeAt(decl)
-  if d is FuncDecl && d.fnRet >= 0 && w.i.args.some((a) => isOpen(w.opens, a)) {
+  if d is FuncDecl && isOpenResult(w, d) {
     meets(w, t, resultAtNode(w, d.fnRet), "place", d.fnRet)
   }
 }

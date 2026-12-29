@@ -11,7 +11,8 @@
 `unused-pure-expression`.
 
 **Invariant.** A finding is given only where every walk that got to the place says yes, and never where
-the type it rests on is a caller's choice, but for the questions that the callers there are answer (below).
+the type it rests on is a caller's choice, but for the questions that the callers there are answer and for an equality
+that may have no end (both below).
 
 ## How it works
 
@@ -30,21 +31,36 @@ an unknown type runs an arm that nobody knows, so what stands before it may be w
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints today's from. std's own code is left out.
 
-Three findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
-written there, an equality of records that walks a list, and an `as!` of a float to a whole type. The last
-one is given only where the float may be a quotient. That is read off the code as written, once every
-walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
+Four findings are about one expression, whatever flow knows (`costs.vl`): a float division by a zero
+written there, an equality of records that walks a list, one of two values whose types hold a recursive one, and an
+`as!` of a float to a whole type. The last one is given only where the float may be a quotient. That is read off the
+code as written, once every walk is done, by what each name means (`quotients.vl`), in the module that declares it for an imported one.
+
+An equality that may have no end (`costs.vl:findsEndless`) is asked of the members of both sides, once for each `==`: one
+of each has to hold its own type (`overlaps.vl:holdsItself`, which also orders the fields of a compare), and the two have
+to share a value. One walk that says yes is enough, since a caller whose values can't contain themselves makes the code
+no safer, but a caller's choice of type still tells nothing. It has the code of the finding about a list,
+`deep-record-compare`, and stands for that at one place (`findings.vl:agreed`). It goes by the types of the two sides:
+
+- Two containers or records that share only values without such a part, as two empty lists, are told of too.
+- A side that is written out in place is not told of, though a part of it may contain itself. Nor is a ring through a
+  field that the type of a place doesn't name, or a compare inside std, as of `xs.indexOf(x)`.
 
 `comment-cuts-expression` is about the comment behind an expression: `(lo + hi) // 2` divides in Python and is a sum
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
-(`n //= 2`) at its statement. The text behind the `//` has to read as a divisor: a whole number from 2 up, a variable or
-field that holds a number, or a sum in parentheses. Then `Walk.cut` holds the comment while the value is walked, and each
-part says what it knows (`seesCut`): whether it reads a variable, whether it is what the comment names, and what a
-constant at its end comes to. The finding is given where the value is a number that reads a variable, and the comment
-repeats nothing of it, as `W * H // 4800` and `n & MASK // 255` do. The last of several commented lines that end
-in commas is a label. As for the linter's questions about strings, the callers there are answer: with no type known,
-`lo + hi` is no number, and Python's midpoint would never be told. No record goes stale by it,
-since a module's record rests on its whole text.
+(`n //= 2`) at its statement. The text behind the `//` has to read as a divisor: a whole number from 2 up, a variable
+or field that holds a number, or a sum in parentheses. Then `Walk.cut` holds the comment while the value is walked, and
+each part says what it knows (`seesCut`): whether it reads a variable, whether it is what the comment names, and what a
+constant at its end comes to. The finding is given where the value is a number that reads a variable or stands in
+parentheses, and the comment repeats nothing of it, as `W * H // 4800` and `n & MASK // 255` do. Once every walk is
+done, `quotients.vl` drops those behind a number made of constants alone, as in a table of offsets, by what each name
+means: a `const` counts whose value is numbers, other such `const`s and fields of a `const` record that no code
+assigns. A call never does, as what the function reads is not looked at. (`quotients.vl:isConstant`, which the casts
+ask, is about a value known to the compiler, so an `f32`, which rounds, is none there.) `n //= 2` is told whatever `n`
+is, and so is `(WIDTH + GAP) // 2`, which needs its parentheses only to be divided. `findsCut` marks the others with a
+`count` of 1, and only marked ones are dropped. The last of several commented lines that end in commas is a label. As
+for the linter's questions about strings, the callers there are answer: with no type known, `lo + hi` is no number, and
+Python's midpoint would never be told. No record goes stale by it, since a module's record rests on its whole text.
 
 Two are about how a function's body ends (`ends.vl`): in a value that nothing takes, where the function gives
 none, or in a `return` of a call that gives none. The first offers a `return`, and `--fix` writes it where the file has
@@ -154,11 +170,16 @@ explains. It then has `--fix` apply the new core's, and fails on a program that 
   gives nothing for the same type parameter: `use(() => { print(1) }, () => { 3 })` for `use<T>(f: () => T, g: () => T)`.
 - A lambda is only told where an earlier one without its `return` settled a type parameter:
   `g = () => { 4 }` behind `let g = once(() => { 3 })`. It takes a `return` once the first has one.
-- A number made of constants alone is not told: `const c = a // b` for `const a = 7` and `const b = 2`.
+- A number made of constants alone is not told without parentheses around it: `const c = a // b` for `const a = 7` and
+  `const b = 2`. A `let` that nothing assigns again is no constant there, and neither is a `const` that a call gives,
+  as in `const DATA = align(KIND, 8)`: `DATA + 8 // 40` is told. So is a number out of a `const` list, a destructured
+  one, and a field of `const T = S` for a `const` record `S`. A call is not told where its arguments are literals, or
+  constants that begin with one: `align(8, 4) // 16`. A comment is worked out before it is compared with the constant
+  in front of it, so `n * 65536 // 64 * 1024` isn't told, and neither is `n * 120 // 2 * 60`.
 - Numbered arms of a `match` (`2 => c.id // 2`) are told, since no comma ends the line above.
 - `const n = xs.length // 3` is told also where the comment states the length, and so are `now * 60 * 60 // 3600` and
-  `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `SIZE.w * 2 // 160`, since a record
-  holds no constant. A constant worked out from constants with written types counts as a variable, so
+  `(w * 3600) // 3600`, whose last part isn't 3600, `total += w // total`, and `x * SIZE.w // 80`, since the
+  value of a field isn't looked up. A constant worked out from constants with written types counts as a variable, so
   `x * K // 160` is told for `const K = W * 2`.
 - A division that a comment cuts off is not told behind `n + 2 // 2`, whose comment may state the last number, behind
   `i++` and in a hole of a string, in a function with untyped parameters that nothing calls, and where a function names a
