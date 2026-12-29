@@ -1,17 +1,24 @@
-// Which casts of a float to a whole type take what may be a quotient (diagnostics.md D3.1). It is read
-// off the code as written: through arithmetic, the arms of an `if` and variables, never a call.
+// Which findings stand by where a number comes from (diagnostics.md D3.1). It is read off the code as written: a
+// cast of a float to a whole type has to take what may be a quotient, found through arithmetic, the arms of an `if`
+// and variables, never a call. A comment cuts off no division of a number made of constants alone (D3.1f).
 
 import { some } from "std:array"
 import {
+  AsExpr,
   BinExpr,
   Block,
+  CharLit,
+  FieldInit,
   Ident,
   IfStmt,
   LetDecl,
   MatchExpr,
+  Member,
   NumLit,
+  ObjLit,
   P,
   Param,
+  Paren,
   Unary,
   tsTextAt,
 } from "../ast"
@@ -20,7 +27,7 @@ import { Import, Module } from "./record"
 import { bare } from "./values"
 import { annTsWrittenOf, bindInto, nodeAt, nodeChildren } from "./tree"
 
-// What the casts of one program are judged by.
+// What the findings of one program are judged by.
 type Look = {
   modules: Map<string, Module>,
   // The module that has each name, by the name's node.
@@ -29,19 +36,21 @@ type Look = {
   uses: i32[],
   // The values that assignments give each variable, by its declaration's node.
   writes: Map<i32, i32[]>,
+  // The names of the fields that something assigns, of whatever record.
+  fields: Set<string>,
   // The declarations that may hold a quotient.
   may: Map<i32, boolean>,
   // Whether a declaration is a constant, once that is asked.
   fixed: Map<i32, boolean>,
+  // Whether a declaration, or the value of a field, is made of constants alone.
+  steady: Map<i32, boolean>,
 }
 
-// `all` without the casts of a float that is no quotient.
-export function quotientsOnly(
-  all: Said[],
-  modules: Map<string, Module>,
-): Said[] {
+// `all` without the casts of a float that is no quotient, and the comments behind a number made of constants alone.
+export function byOrigin(all: Said[], modules: Map<string, Module>): Said[] {
   const isCast = (s: Said) => s.what.q == "fraction-exact-cast"
-  if !all.some(isCast) { return all }
+  const isCut = (s: Said) => s.what.q == "comment-cuts-expression" && s.what.count == 1
+  if !all.some((s) => isCast(s) || isCut(s)) { return all }
   const uses: i32[] = []
   for _key, m in modules { bindInto(m.root, uses) }
   const l: Look = {
@@ -49,8 +58,10 @@ export function quotientsOnly(
     homes: Map(),
     uses,
     writes: Map(),
+    fields: Set(),
     may: Map(),
     fixed: Map(),
+    steady: Map(),
   }
   // The table of nodes also has trees that are no part of this program.
   for _key, m in modules { settleNames(l, m, m.root) }
@@ -66,7 +77,9 @@ export function quotientsOnly(
       more = true
     }
   }
-  return all.filter((s) => !isCast(s) || divides(l, s.what.of))
+  return all.filter(
+    (s) => if isCut(s) { !isSteady(l, s.node) } else { !isCast(s) || divides(l, s.what.of) },
+  )
 }
 
 // Whether every value that the variable of declaration `d` is given may be a quotient, by what is
@@ -96,6 +109,8 @@ function note(l: Look, at: i32, decls: i32[]) {
     if k >= 0 { note(l, k, decls) }
   }
   if !(n is BinExpr) || n.binOp != "=" { return }
+  const to = nodeAt(bare(n.binLeft))
+  if to is Member { l.fields.add(to.memProp) }
   const d = meant(l, bare(n.binLeft))
   if d < 0 { return }
   const had = l.writes[d]
@@ -185,4 +200,61 @@ function isF32(at: i32): boolean {
 function picks(at: i32): boolean {
   if at < 0 || at >= P.nodes.length { return false }
   return nodeAt(at) is IfStmt || nodeChildren(at).some(picks)
+}
+
+// Whether the number at `at` is made of constants alone. One that a call gives is not: what the function reads is not
+// looked at.
+function isSteady(l: Look, at: i32): boolean {
+  if at < 0 || at >= P.nodes.length { return false }
+  const n = nodeAt(at)
+  if n is Ident {
+    const d = meant(l, at)
+    const v = if d < 0 { null } else { nodeAt(d) }
+    return v is LetDecl && v.letKw == "const" && holdsSteady(l, d, v.letInit)
+  }
+  if n is Member {
+    const v = fieldAt(l, at)
+    return v >= 0 && holdsSteady(l, v, v)
+  }
+  if n is Block && n.blkStmts.length != 1 { return false }
+  const isMade = n is Paren
+    || n is Unary
+    || n is BinExpr
+    || n is AsExpr
+    || n is IfStmt
+    || n is Block
+  return n is NumLit
+    || n is CharLit
+    || isMade && nodeChildren(at).every((k) => isSteady(l, k))
+}
+
+// The same for `value`, which the declaration or field `of` holds, asked once.
+function holdsSteady(l: Look, of: i32, value: i32): boolean {
+  const had = l.steady[of]
+  if had != null { return had }
+  // One that reads itself is none.
+  l.steady[of] = false
+  const steady = isSteady(l, value)
+  l.steady[of] = steady
+  return steady
+}
+
+// The value that field `at` has for good, as a node, or -1: one of a record written out for a `const`, where nothing
+// assigns a field of that name.
+function fieldAt(l: Look, at: i32): i32 {
+  const n = nodeAt(at)
+  if !(n is Member) || l.fields.has(n.memProp) { return -1 }
+  const of = bare(n.memObj)
+  const d = meant(l, of)
+  const v = if d < 0 { null } else { nodeAt(d) }
+  const from = if v is LetDecl && v.letKw == "const" { v.letInit } else { fieldAt(l, of) }
+  const r = if from < 0 { null } else { nodeAt(bare(from)) }
+  if !(r is ObjLit) { return -1 }
+  let out = -1
+  for k in r.objFields {
+    const f = nodeAt(k)
+    if !(f is FieldInit) { return -1 }
+    if f.fiName == n.memProp { out = f.fiValue }
+  }
+  return out
 }
