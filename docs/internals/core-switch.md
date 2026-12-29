@@ -269,7 +269,12 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 |---|---|---|---|
 | today's core alone | 52 s | 0.91 GB | 192 G |
 | both, built by today's core | 215 s | 1.44 GB | 1,033 G |
-| both, built by the new core | 190 s | 1.02 GB | 742 G |
+| both, built by the new core | 190 s | 1.17 GB | 698 G |
+
+The fuel grows with the source: 24% more text in `compiler/core/` costs 22% more. Three walks take the most that isn't
+needed to check or write a function, in G of a build that takes 537: the kinds of the types that hold themselves
+(`self_held.vl:tied`, 33), the types that places get from calls through function types (`mend.vl:mend`, 29), and what a
+call ends of what is known (`through_writes.vl:throughWrites`, 19, with `nulls.vl:endsAt`, 8).
 
 CI fails a build of `entry.vl` that holds more than 1.57 GB. Built by today's core, both cores leave 9% of room for
 more source in `compiler/core/`. So `entry.vl` takes both cores in the days of the switch, not before.
