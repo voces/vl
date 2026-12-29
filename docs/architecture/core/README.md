@@ -2,13 +2,12 @@
 
 [Architecture](../README.md) › `core`
 
-**Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them
-for programs of numbers, strings, functions, and [lists and records](containers.md). [Tests of empty lists](tested-empty.md)
-have a page of their own. Only the tooling compiler
-(`compiler/entry_tooling.vl`, through `compiler/core_build.vl`) holds it, and a check or a compile uses it only
-when `VL_CORE=new` asks for it. `VL_CORE=old` names today's core, and without either the compiler's own
-choice holds (`core_build.vl:isNew`). It answers [what the editor asks](editor.md) too. The driver
-reaches either core through one list of functions (`compiler/driver.vl:Core`).
+**Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them for programs of
+numbers, strings, functions, and [lists and records](containers.md), also [empty ones](empty-lists.md) and [tests of
+them](tested-empty.md). Only the tooling compiler (`compiler/entry_tooling.vl`, through `compiler/core_build.vl`) holds
+it, and a check or a compile uses it only when `VL_CORE=new` asks for it. `VL_CORE=old` names today's core, and without
+either the compiler's own choice holds (`core_build.vl:isNew`). It answers [what the editor asks](editor.md) too. The
+driver reaches either core through one list of functions (`compiler/driver.vl:Core`).
 
 **Invariant.** What a type is, what fits where and what a join gives are functions of the types
 alone; only the table closed after the last module says how a slot is stored. A module's answers
@@ -34,6 +33,7 @@ don't change when another module does.
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
+| `consts.vl` | calculations over numbers written in the source ([numbers.md](numbers.md)) | `compiler/core/consts.vl:computedTree`, `compiler/core/consts.vl:readingOf` |
 | `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
 | `self_held.vl` | a result that holds itself ([walk.md](walk.md)) | `compiler/core/self_held.vl:tied`, `compiler/core/self_held.vl:levelsOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
