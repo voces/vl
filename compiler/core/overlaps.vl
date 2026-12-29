@@ -2,10 +2,13 @@
 // and a map of its keys' type.
 
 import { every, includes, some } from "std:array"
-import { NO, isAny, kindOf, knownAs, stands } from "./fits"
+import { NO, isAny, kindOf, knownAs, madeKind, stands } from "./fits"
 import { split } from "./joins"
 import {
+  baseIn,
+  isNew,
   literalBase,
+  membersOf,
   rootOf,
   shapeMembers,
   shapeOf,
@@ -31,6 +34,7 @@ import {
   V128,
   typeAt,
 } from "./table"
+import { heldAt } from "./types"
 import { isFunction, isNum, mayBeNull } from "./values"
 
 // What `==` finds of two types: values that are equal; no value in common; two number types `a` and `b`; two functions,
@@ -250,17 +254,61 @@ export function haveOtherNames(ts: Types, a: i32, b: i32): boolean {
 
 // Whether `a` and `b` have numbers of two types at one place, which `==` tells apart in a record.
 export function haveOtherNumbers(ts: Types, a: i32, b: i32): boolean {
-  return partsDiffer(
-    ts,
-    a,
-    b,
-    (ts_, s, t) => {
-      const l = literalBase(ts_, rootOf(ts_, s))
-      const r = literalBase(ts_, rootOf(ts_, t))
-      return isNum(l) && isNum(r) && l != r && !areInts(ts_, l, r)
-    },
-    Set(),
+  return partsDiffer(ts, a, b, areOtherNumbers, Set())
+}
+
+// Whether places of types `a` and `b` surely show any value that both take as the same, so that each part of it is read
+// as one type on both sides: the types differ only in what is `readonly`, and in which literals of a type they name. What
+// this doesn't know is a no. `done` has the pairs asked so far, and one no ends the walk.
+export function showAlike(
+  ts: Types,
+  a: i32,
+  b: i32,
+  done: Set<string>,
+): boolean {
+  const s = shapeOf(ts, knownAs(ts, a))
+  const t = shapeOf(ts, knownAs(ts, b))
+  const key = typeKey(ts, s) + "," + typeKey(ts, t)
+  if s == t || done.has(key) { return true }
+  done.add(key)
+  const base = baseIn(ts, s)
+  if base != NEVER && base == baseIn(ts, t) { return true }
+  const ms = shapeMembers(ts, s)
+  const ks = shapeMembers(ts, t)
+  if ms.length > 1 || ks.length > 1 {
+    // One holder on each side, beside the same plain types: a value is that one on both sides or on neither.
+    const p = ms.filter((m) => isHolder(ts, m))
+    const q = ks.filter((k) => isHolder(ts, k))
+    return ms.length == ks.length
+      && p.length == 1
+      && q.length == 1
+      && ms.every((m) => m == p[0] || !isNew(ts, m) && ks.includes(m))
+      && showAlike(ts, p[0], q[0], done)
+  }
+  const x = typeAt(ts, structure(ts, s))
+  const y = typeAt(ts, structure(ts, t))
+  if !isHolder(ts, s) || x.form != y.form || x.kids.length != y.kids.length {
+    return false
+  }
+  for k, i in x.kids {
+    const j = if x.form == "record" { y.names.indexOf(x.names[i]) } else { i }
+    if j < 0 || !showAlike(ts, k, y.kids[j], done) { return false }
+  }
+  return true
+}
+
+// Whether `t` is a record, list, map or set, and no nominal type.
+function isHolder(ts: Types, t: i32): boolean {
+  return ["record", "list", "map", "set"].includes(
+    typeAt(ts, structure(ts, t)).form,
   )
+}
+
+// Whether `a` and `b` are two number types that code tells apart.
+export function areOtherNumbers(ts: Types, a: i32, b: i32): boolean {
+  const s = literalBase(ts, rootOf(ts, a))
+  const t = literalBase(ts, rootOf(ts, b))
+  return s != t && isNum(s) && isNum(t) && !areInts(ts, s, t)
 }
 
 // Whether `differ` holds of the types that `a` and `b` have at one place, whose values can be equal. `done` has the
@@ -380,4 +428,30 @@ export function clash(
 // The type of a `t` that is not null: `t` where it never is, `NEVER` where it always is.
 export function somethingOf(ts: Types, t: i32): i32 {
   return if t == NULL { NEVER } else if mayBeNull(ts, t) { shapeOf(ts, split(ts, t, NULL).no) } else { t }
+}
+
+// Whether a value of type `t` may hold one of its own type, or of another that does. `stored` gives the types that a
+// slot of a type is stored as, or none before they are known. `around` has the types that `t` is a part of, and `done`
+// those with an answer.
+export function holdsItself(
+  ts: Types,
+  t: i32,
+  stored: (t: i32) => i32[],
+  around: i32[],
+  done: Set<i32>,
+): boolean {
+  const s = shapeOf(ts, t)
+  if around.includes(s) { return true }
+  if done.has(s) || s == NOTHING || s == UNKNOWN { return false }
+  around.push(s)
+  const found = membersOf(ts, t)
+    .concat(stored(t))
+    .some(
+      (k) => madeKind(ts, k).kids.some(
+        (x) => holdsItself(ts, heldAt(ts, x), stored, around, done),
+      ),
+    )
+  around.pop()
+  done.add(s)
+  return found
 }

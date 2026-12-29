@@ -303,6 +303,97 @@ it("finds an equality that walks a list where a parameter has no type", () => {
   )
 })
 
+it("finds an equality of two values that may contain themselves", () => {
+  const types = [
+    "type N = { id: i32, next: N | null }",
+    "type T = { kids: T[] }",
+    "type M = { by: Map<string, M> }",
+    "type H = { root: N }",
+    "type L = { xs: i32[] }",
+    "type E = { t: \"a\", l: E } | { t: \"n\", v: i32 }",
+    "type U = N | L",
+  ]
+  const told = (line: string) => found(types.concat([line]))
+  const endless = ["8 deep-record-compare"]
+  for t in ["N", "T", "M", "H", "E", "U", "N[]", "N | null", "N | i32"] {
+    expect(
+      told("export function f(a: \{t}, b: \{t}): boolean { return a == b }"),
+    ).toEqual(
+      endless,
+    )
+  }
+  expect(
+    told("export function f(a: N, b: N): boolean { return a.next != b.next }"),
+  ).toEqual(
+    endless,
+  )
+  for e in [
+    "a.next == null", "a == { id: 1, next: b }", "[a, b] == ([b, a])",
+    "a === b", "a.id == b.id", "__deep_equal__(a, b)",
+  ] {
+    expect(told("export function f(a: N, b: N): boolean { return \{e} }")).toEqual(
+      [],
+    )
+  }
+  expect(
+    found(
+      types.concat(
+        [
+          "function f<V>(a: V, b: V): boolean { return a == b }",
+          "const n: N = { id: 1, next: null }",
+          "print(f(n, n))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    [],
+  )
+  expect(
+    texts(
+      types
+        .concat(["export function f(a: H, b: H): boolean { return a != b }"])
+        .join("\n"),
+    ),
+  ).toEqual(
+    [
+      "`!=` on `H` can stop the program if both values contain themselves, as nodes in a ring do — use `!==` to ask whether they are the same object, or `deepEqual` from `std:compare` to compare their contents",
+    ],
+  )
+})
+
+it(
+  "finds one equality with no end at nominal types, and keeps what is told of a list",
+  () => {
+    const types = [
+      "type L = { xs: i32[] }",
+      "type N = { id: i32, next: N | null }",
+      "type W = new { id: i32, next: W | null }",
+      "type K = new { kids: K[] }",
+      "type A = new { b: B | null }",
+      "type B = { a: A | null }",
+      "type R = { xs: i32[], next: R | null }",
+      "type Box<T> = { xs: i32[], v: T }",
+    ]
+    const told = (lines: string[]) => texts(types.concat(lines).join("\n")).map(
+      (t) => if t.includes("contain themselves") { "endless" } else if t.includes("its list field") { "list" } else { t },
+    )
+    const pair = (a: string, b: string) => told(["export function f(a: \{a}, b: \{b}): boolean { return a == b }"])
+    for t in ["W", "K", "A", "B", "R"] {
+      expect(pair(t, t)).toEqual(["endless"])
+    }
+    // Only a list record is of both types.
+    expect(pair("L | N", "L | B")).toEqual(["list"])
+    const box = "function f<T>(a: Box<T>, b: Box<T>): boolean { return a == b }"
+    const calls = [
+      "const n: N = { id: 1, next: null }",
+      "print(f<N>({ xs: [], v: n }, { xs: [], v: n }))",
+      "print(f<i32>({ xs: [], v: 1 }, { xs: [], v: 1 }))",
+    ]
+    expect(told([box].concat(calls))).toEqual(["list"])
+    expect(told([box, calls[0], calls[2], calls[1]])).toEqual(["list"])
+  },
+)
+
 it(
   "finds a cast of what may be a quotient in the module that a name comes from",
   () => {

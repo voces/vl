@@ -36,6 +36,14 @@ in the issue "Integrator log".
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
+Rarer faults, to repair after the change:
+
+- Two lists of one storage are equal where their places read them as lists of two number types in a union, such as
+  `{ readonly l: readonly i32[] | string }` and `{ readonly l: readonly i64[] | string }` over two `{ l: i32[] }`.
+  [E3.1a](../spec/expressions.md#e3-1a) makes them unequal, as they are if each has its own storage. So with two maps of one
+  storage, seen as `readonly Map<string, { readonly x: i32 | string }>` and the same with `i64`.
+- The compiler stops with a fault of its own at a set or map whose key holds a `v128` that the key's type doesn't name.
+
 What an assignment showed of a module's `let` stays refused in a function below it
 ([N5.3](../spec/narrowing.md#n5-3)): `let s: string | null = null`, `s = "ab"`, `function n() { return s.length }`. A
 variable that is assigned anywhere may be null again when the function runs, and the message names the test to write.
