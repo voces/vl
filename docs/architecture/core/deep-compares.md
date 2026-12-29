@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-deep-compares`
 
-**Status:** implemented, when `VL_CORE=new` asks for it.
+**Status:** implemented.
 
 **Invariant.** `==` and a key's hash give the answer, or the stop, of calls that take the parts one after another, in a
 stack that doesn't grow with the value. `__deep_equal__` gives the same answer and, instead of a stop, one for values

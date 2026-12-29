@@ -1225,13 +1225,13 @@ fn instantiate_compiler(
     let mut g = Guest { store, inst, records: None };
     let core = core_named()?;
     if core == Some(true) && !g.has("setCoreNew") {
-        let why = "$VL_CORE=new needs a compiler built from compiler/entry_tooling.vl, which alone has the new core";
+        let why = "$VL_CORE=new needs a compiler that holds the new core, and this one is older";
         return Err(BadSetting(why.into()).into());
     }
     if let Some(new) = core {
         g.switch("setCoreNew", new as i32, "")?;
     }
-    // A seed that can't tell holds the new core as a choice alone.
+    // A seed that can't tell is an older one, which holds the new core as a choice alone.
     if g.call_if("coreIsNew", ())?.map_or(core == Some(true), |new| new != 0) {
         let records = records::Records::new(compiler_hash(source));
         g.switch("recordsKeep", records.keeps() as i32, "")?;

@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-reuse`
 
-**Status:** implemented for what the [walk](walk.md) compiles, when `VL_CORE=new` asks for it.
+**Status:** implemented for what the [walk](walk.md) compiles.
 
 **Invariant.** A build that takes modules or code from another gives the bytes of a build from nothing, and its
 refusals in the same order.

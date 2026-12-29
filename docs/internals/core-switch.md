@@ -2,7 +2,8 @@
 
 The repository holds two cores: today's (`compiler/check_*.vl`, `compiler/emit_*.vl`) and the new one (`compiler/core/`,
 [core/README.md](../architecture/core/README.md)). `VL_CORE=old` or `new` names one for a command. Without it,
-`compiler/core_build.vl:isNew` decides, and it says today's. This page lists what the change of that default needs.
+`compiler/core_build.vl:isNew` decides, and it says the new one. This page lists what that change needs and what is
+left for after it.
 Its numbers are measured on 2026-12-28.
 
 ## The bar
@@ -253,7 +254,8 @@ oracle's facts of the checker (`adoptions.txt`, `fntys.txt`) are fresh, and whic
 in 72 more cases: `node scripts/oracle/oracle.ts cases --write-adoptions`, then `--write-baseline`, and a family for each.
 
 **Baselines.** `bench-fuel`: 50 rows of 73 benchmarks move past 5%, 28 of them down
-(`scripts/bench-fuel.vl -- --write-baseline`). The others are in the table above.
+(`scripts/bench-fuel.vl -- --write-baseline`). Two get clearly worse: `strings/json-render` makes 2.13 times the allocations,
+and `unions/arm-read-wide` takes 1.46 times the fuel. The others are in the table above.
 
 **`tests/vl-opt`** holds counts and text of the built code. 72 of them differ, and the switch branch gives them the new core's
 numbers. Where that is worse, the test says so, and fails once the compiler does better. These are the optimizations to win
