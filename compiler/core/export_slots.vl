@@ -25,7 +25,7 @@ import {
   unionOf,
 } from "./shapes"
 import { lackedAt, resultAt, standsAt } from "./stands"
-import { Layouts, brokenBy, valuesOf } from "./storage"
+import { Layouts, allBroken, valuesOf } from "./storage"
 import { NEVER, VOID, sortOf, typeAt } from "./table"
 import { answerOf, functionOf } from "./tops"
 import { funcOf, slotType } from "./types"
@@ -126,33 +126,32 @@ function takesKnown(w: Walk, t: i32): boolean {
   return false
 }
 
-// Lets the lists, maps and records in the variables of `m` that began with functions take one of a written type, where
-// `m` writes it through a slot that is given them. The logs of the walk say which those are.
-export function takeWritten(run: Run, m: Module, start: Instance) {
-  const all = [start]
-    .concat(m.cells)
-    .concat(run.all.list.filter((i) => i.home.key == m.key))
+// Lets the lists, maps and records in the variables of a module that began with functions take one of a written type,
+// where its functions and those that they call, which `reached` gives, write it through a slot that is given them. `start`
+// is its top level. The logs of the walks say which those are.
+export function takeWritten(
+  run: Run,
+  start: Instance,
+  reached: () => Instance[],
+) {
   let ls: Layouts | null = null
   const w = newWalk(run, start)
+  if !w.opens.all.values().some((o) => o.ty >= 0 && holdsFunc(run.ts, o.ty)) {
+    return
+  }
+  const all = reached()
   for i in all {
     for p in i.writes {
       if !holdsFunc(run.ts, p.value) { continue }
       const values = ls ?? valuesOf(run.ts, all.map((o) => o.puts))
       ls = values
       const isOwn = sortOf(run.ts, p.to) != "held"
-      const b = brokenBy(
-        run.ts,
-        values,
-        slotType(run.ts, p.to),
-        p.name,
-        p.value,
-        "",
-        isOwn,
-      )
-      if b != null
-        && holdsFunc(run.ts, b.own)
-        && blind(run.ts, b.own) == blind(run.ts, b.slot) {
-        setsTake(w, b.own, b.slot)
+      const to = slotType(run.ts, p.to)
+      for b in allBroken(run.ts, values, to, p.name, p.value, isOwn) {
+        if holdsFunc(run.ts, b.own)
+          && blind(run.ts, b.own) == blind(run.ts, b.slot) {
+          setsTake(w, b.own, b.slot)
+        }
       }
     }
   }
