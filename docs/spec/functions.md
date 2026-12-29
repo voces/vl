@@ -727,7 +727,7 @@ with `never` too.
 
 ```vl
 function G<A>(v: A | i32): A { return v }
-const y: boolean = G(5) // refused: argument 1: return: expected boolean, got boolean | i32
+const y: boolean = G(5) // refused: `y`: expected boolean, got i32
 ```
 
 **A generic function used as a value.** A generic function that is not called, but goes to a place
