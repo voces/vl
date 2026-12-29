@@ -24,7 +24,6 @@ in the issue "Integrator log".
 | What | Example |
 |---|---|
 | a literal in a call inside a call, or by its name | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `filled(2, HALF)` for a `const HALF = 0.5` |
-| functions that meet at a type parameter, as in the random programs of the oracle that are refused | `pick(f, g)` for a `pick<T>(a: T, b: T)` |
 | a function wrapped again and again, through a parameter or with nothing written | `use: (g: (f: F) => F) => { h = g(h) }` |
 | `==` between views of lists and maps that see fewer fields than the elements have | a `{ n: i32, z: string }[]` read as a `readonly { n: i32 }[]` |
 | a result isn't checked against its written type where a call leaves open a type parameter that is in a function type there, beside a number type, or only where no place tells it (`generics.vl:writtenBound`) | `function mk<T>(): { f: (x: T) => T, n: f64 } { return { f: (x) => x, n: 1 } }`: `mk().n / 2` is 0, not 0.5; the same for `(x: T) => f64` given `(x) => 1` |
@@ -273,7 +272,22 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
-- The random programs of the oracle: 21 of 600 are refused, most as "not built yet".
+- The random programs of the oracle (`scripts/oracle/typed-check.sh`): of 600, 8 are refused, two of them rightly: a `new` record
+  put into a list of the plain one (T10.2), and a call at the top level of one of several functions of a list where a later one
+  reads a variable that has no value yet (S3.2). The others are "a call of a value" for a function out of a list that met a list of
+  texts in a choice, a write into a list that is either written out or given by a generic function (`v[0] = f` for
+  `const v = if c { [g] } else { one(h) }`), and the next row.
+- A list out of a generic function, handed to a generic function with one more function (3 of the 600):
+  `const gs = add(fs, h)` for `add<T>(xs: T[], x: T): T[]` and a `fs` that another `add` gave. It works where `fs` has its type written.
+- Functions composed by a `reduce` whose first one has no written type: `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`.
+  Write that one's type, `const id: (n: i32) => i32 = (n) => n`.
+- A function put into a list or map that begins empty, that it uses, and that a function declares: `const q = []`, then
+  `q.push(() => { print(q.length) })`. Write its type, `const q: (() => void)[] = []`, or a first element.
+- An exported function that keeps its own results in a list and gives a function which uses that list, with no result type
+  written: `if n > 0 { kids.push(node(n - 1)) }`, then `return { n, size: () => kids.length }` in `node`.
+- A function that uses a function's `const b = []`, filled by a `push`, and goes into a record of the module (`a.f = () => b.length`)
+  or to a function that keeps it in a list and gives another: the types "do not settle". Write the type of `b`. In a holder that the
+  same function declares it works.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
   over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15.2, bar 5); a call
@@ -329,8 +343,12 @@ The heap has two halves of 2 GB, so what is live can't pass that.
 |---|---|---|---|
 | today's core alone | 52 s | 0.91 GB | 192 G |
 | both, built by today's core | 215 s | 1.44 GB | 1,033 G |
-| both, built by the new core (2026-12-27) | 190 s | 1.02 GB | 742 G |
-| the same on 2026-12-28 | | 1.14 GB | 1,195 G |
+| both, built by the new core | | 1.17 GB | 698 G |
+
+The fuel grows with the source: 24% more text in `compiler/core/` costs 22% more. Three walks take the most that isn't
+needed to check or write a function, in G of a build that takes 537: the kinds of the types that hold themselves
+(`self_held.vl:tied`, 33), the types that places get from calls through function types (`mend.vl:mend`, 29), and what a
+call ends of what is known (`through_writes.vl:throughWrites`, 19, with `nulls.vl:endsAt`, 8).
 
 CI fails a build of `entry.vl` that holds more than 1.57 GB. Built by today's core, both cores leave 9% of room for
 more source in `compiler/core/`. So `entry.vl` takes both cores in the days of the switch, not before.
