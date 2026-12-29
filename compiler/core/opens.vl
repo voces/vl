@@ -123,7 +123,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     setBody(x.ts, base, NOTHING)
     x.bases[name] = base
   }
-  const has = if reader == "walk" { x.filled[filledName(x, name)] } else { null }
+  const has = if reader == "walk" { x.filled[name] ?? x.filled[filledName(x, name)] } else { null }
   const to = if has == null { null } else { asOwn(x, has) }
   // Of two parts that met, each may have been filled with the other.
   if to == null || isPast(x, to) || holds(x, given(x, to), name) { return name }
@@ -140,30 +140,48 @@ function baseOf(ts: Types, i: Instance): string {
   return i.key.slice(0, n) + all.slice(i.key.length, all.length)
 }
 
+// What the instance being walked calls `name`, a part by its name in `Opens.filled`.
+function ownName(x: Opens, name: i32): i32 {
+  if x.i.asked < 0 { return name }
+  const base = NAMED + baseOf(x.ts, x.i) + " "
+  const n = typeAt(x.ts, name).name
+  if !startsWith(n, base) { return name }
+  const own = aliasOf(
+    x.ts,
+    NAMED + ownerOf(x.i) + " " + n.slice(base.length, n.length),
+    [],
+  )
+  setBody(x.ts, own, NOTHING)
+  return own
+}
+
 // `t` out of `Opens.filled`, with the open parts of the instance being walked by the names that they have here. What the
 // round before gave one that the walk hasn't come to yet is gone.
 function asOwn(x: Opens, t: i32): i32 {
-  const base = NAMED + baseOf(x.ts, x.i) + " "
+  const mine = NAMED + ownerOf(x.i) + " "
   let to = t
   for name in namesOf(x.ts, t) {
-    const n = typeAt(x.ts, name).name
-    if !startsWith(n, base) { continue }
-    const key = n.slice(base.length, n.length)
-    const own = aliasOf(x.ts, NAMED + ownerOf(x.i) + " " + key, [])
-    setBody(x.ts, own, NOTHING)
-    if !x.i.opens.has(key) { x.all.delete(own) }
+    const own = ownName(x, name)
+    const n = typeAt(x.ts, own).name
+    if startsWith(n, mine) && !x.i.opens.has(n.slice(mine.length, n.length)) {
+      x.all.delete(own)
+    }
     if own != name { to = withPart(x, to, name, own) }
   }
   return to
 }
 
-// Has open part `name` begin the next round of the module at `t`. The parts in `t` that have no type yet go by the names
-// that they have in `Opens.filled`. Another such part alone says nothing.
+// Has open part `name` begin the next round of the module at `t`, in every walk of its maker.
 export function fill(x: Opens, name: i32, t: i32) {
-  const to = given(x, t)
+  fillAs(x, filledName(x, name), given(x, t))
+}
+
+// Has what `Opens.filled` calls `at` begin the next round at `to`. The parts in `to` that have no type yet go by the names
+// that they have there. Another such part alone says nothing.
+function fillAs(x: Opens, at: i32, to: i32) {
   if x.all.has(to) { return }
   const parts = openIn(x, to)
-  x.filled[filledName(x, name)] = withOpens(
+  x.filled[at] = withOpens(
     x,
     to,
     parts,
@@ -194,12 +212,15 @@ export function givenAt(x: Opens, key: string): i32 {
   return if isOpen(x, t) { -1 } else { t }
 }
 
-// Whether a use gave open part `name` a type. A function that captured the part goes by the same name whether a caller
-// asks its maker for a result type or not, so the part of the one that no caller asks tells too.
+// Whether a use gave open part `name`, which a function captured, a type. The function goes by one name in each walk of its
+// maker, whatever result type a caller asks for: in such a walk its own part tells, and elsewhere that of the walk which
+// no caller asks. A type found there is what the walk begins its next round with.
 export function hasType(x: Opens, name: i32): boolean {
-  return [name, filledName(x, name)].some(
-    (p) => x.all.has(p) && !x.all.has(given(x, p)),
-  )
+  const at = ownName(x, filledName(x, name))
+  const to = given(x, at)
+  if !x.all.has(at) || x.all.has(to) { return false }
+  fillAs(x, at, to)
+  return true
 }
 
 export function newRemade(): Remade {
