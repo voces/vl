@@ -1,0 +1,596 @@
+// What of compiler/ nothing reaches from the host's exports once the modules or declarations named with `--cut` are gone:
+// the list for deleting a part of the compiler.
+// Kind: report
+// Siblings: scripts/dead-exports.vl finds what is dead as the tree stands, by name alone; this one follows the imports
+//
+//     vl run scripts/unreached.vl -- --cut today_build [flags]
+//
+//   --cut M[:NAME]    a module of compiler/, or one declaration of it, as if it weren't there; may be repeated
+//   --with DIR        what the files of DIR, such as tests/vl/core, import of compiler/ is reached too; may be repeated
+//   --files           only the files that go as a whole, one a line, as `git rm` takes them
+//   --parts           for each file that stays, the lines of the declarations that go, and their names
+//   --write           delete those files and declarations and the imports that nothing needs then, and print what still names
+//                     something that is gone, to be changed by hand
+//   --holds N         the N declarations that alone hold the most of what stays, and who names each
+//
+// A declaration is reached when an export of compiler/entry.vl, a reached declaration or the top level of a module
+// with one names it. A name counts where it stands for the module's own declaration or for an import, and in `x.f()` also for
+// any method `f(self)` that isn't in scope. A local variable of that name counts too, so the list leaves out a file rather
+// than name one that is used.
+
+import { programArgs } from "std:args"
+import { extend, sort } from "std:array"
+import { parseI32 } from "std:fmt"
+import { join, split, startsWith, trim } from "std:str"
+import { Utf8Error } from "std:utf8"
+import { die, vlFilesIn } from "./lib/common"
+import { spawn, writeText } from "./lib/corpus"
+import { rawText } from "./lib/directives"
+import { IoError } from "std:fs"
+
+const DIR = "compiler/"
+const ROOT = "entry.vl"
+
+type Decl = {
+  module: i32,
+  name: string,
+  lines: i32,
+  // Its first line, with the comment above it, and the line after its last.
+  from: i32,
+  to: i32,
+  words: string[],
+  // The words behind a `.` that a `(` follows.
+  calls: string[],
+  method: boolean,
+}
+
+type Module = {
+  file: string,
+  lines: i32,
+  // Each import or export list: its first line and the line after its last.
+  lists: i32[][],
+  // Each imported name: the file and the name there.
+  imports: Map<string, string[]>,
+  // Each declaration of its own, by name.
+  own: Map<string, i32>,
+  // Its top-level statements, or -1.
+  start: i32,
+}
+
+const modules: Module[] = []
+const moduleOf = Map()
+const decls: Decl[] = []
+const methods: Map<string, i32[]> = Map()
+
+function isWord(c: i32): boolean {
+  return (c >= 'a' && c <= 'z')
+    || (c >= 'A' && c <= 'Z')
+    || (c >= '0' && c <= '9')
+    || c == '_'
+}
+
+// ── reading ───────────────────────────────────────────────────────────────────────────
+
+// Where the code of `s` at `i` ends: the text's end, or past the brace that closes a string's hole. Adds its words to `d`.
+function code(s: string, from: i32, hole: boolean, d: Decl): i32 {
+  let i = from
+  let depth = 0
+  while i < s.length {
+    const c = s[i]
+    if c == '/' && i + 1 < s.length && s[i + 1] == '/' {
+      while i < s.length && s[i] != '\n' { i = i + 1 }
+    } else if c == '"' {
+      i = text(s, i + 1, d)
+    } else if c == '\'' {
+      i = i + 1
+      if i < s.length && s[i] == '\\' { i = i + 1 }
+      i = i + 1
+      while i < s.length && s[i] != '\'' { i = i + 1 }
+      i = i + 1
+    } else if isWord(c) {
+      const at = i
+      while i < s.length && isWord(s[i]) { i = i + 1 }
+      word(s, at, i, d)
+    } else {
+      if hole && c == '{' { depth = depth + 1 }
+      if hole && c == '}' {
+        if depth == 0 { return i + 1 }
+        depth = depth - 1
+      }
+      i = i + 1
+    }
+  }
+  return i
+}
+
+function text(s: string, from: i32, d: Decl): i32 {
+  let i = from
+  while i < s.length && s[i] != '"' {
+    if s[i] == '\\' && i + 1 < s.length && s[i + 1] == '{' {
+      i = code(s, i + 2, true, d)
+    } else if s[i] == '\\' {
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+  }
+  return i + 1
+}
+
+function word(s: string, at: i32, end: i32, d: Decl) {
+  if s[at] >= '0' && s[at] <= '9' { return }
+  let next = end
+  while next < s.length && s[next] == ' ' { next = next + 1 }
+  const after = if next < s.length { s[next] } else { 0 }
+  const member = at > 0 && s[at - 1] == '.' && !(at > 1 && s[at - 2] == '.')
+  if member {
+    if after == '(' || after == '<' { d.calls.push(s.slice(at, end)) }
+  } else if after != ':' {
+    d.words.push(s.slice(at, end))
+  }
+}
+
+// The names between the braces of an import or export list at `s`, each with what it stands for in `from`.
+function listed(s: string, file: string, out: Map<string, string[]>) {
+  const open = s.indexOf("{")
+  const close = s.indexOf("}")
+  const quote = s.indexOf("\"./", close)
+  const up = s.indexOf("\"../", close)
+  if open < 0 || close < 0 || (quote < 0 && up < 0) { return }
+  const q = if quote >= 0 { quote } else { up }
+  const path = s.slice(q + 1, s.indexOf("\"", q + 1))
+  const base = if up >= 0 && quote < 0 { path.slice(3, path.length) } else { file.slice(0, file.lastIndexOf("/") + 1) + path.slice(2, path.length) }
+  const target = if base.endsWith(".vl") { base } else { base + ".vl" }
+  for l in split(s.slice(open + 1, close), "\n") {
+    const at = l.indexOf("//")
+    for part in split(if at < 0 { l } else { l.slice(0, at) }, ",") {
+      const ws = split(trim(part), " ")
+      if ws[0] == "" { continue }
+      out[ws[ws.length - 1]] = [target, ws[0]]
+    }
+  }
+}
+
+const KINDS = ["function", "const", "let", "type", "extern"]
+
+// Reads `file`: its imports, and a declaration for each that starts at a line's first column.
+function read(file: string) {
+  const src = rawText(DIR + file)
+  const lines = split(src, "\n")
+  const m: Module = {
+    file,
+    lines: lines.length - 1,
+    lists: [],
+    imports: Map(),
+    own: Map(),
+    start: -1,
+  }
+  const at = modules.length
+  modules.push(m)
+  moduleOf[file] = at
+  let i = 0
+  while i < lines.length {
+    const l = lines[i]
+    let end = i + 1
+    while end < lines.length && !starts(lines[end]) { end = end + 1 }
+    const body = join(lines.slice(i, end), "\n")
+    if startsWith(l, "import ") || startsWith(l, "export {") {
+      let last = i + 1
+      while last < end && !lines[last - 1].includes("}") { last = last + 1 }
+      m.lists.push([i, last])
+      listed(join(lines.slice(i, last), "\n"), file, m.imports)
+    } else if starts(l) {
+      let from = i
+      while from > 0 && startsWith(lines[from - 1], "//") { from = from - 1 }
+      let to = end
+      while lines[to - 1] == "" || startsWith(lines[to - 1], "//") {
+        to = to - 1
+      }
+      declare(m, at, l, body, from, to)
+    }
+    i = end
+  }
+}
+
+function starts(l: string): boolean {
+  if l == "" { return false }
+  const c = l[0]
+  return c != ' ' && c != '}' && c != ')' && c != ']' && !startsWith(l, "//")
+}
+
+function declare(
+  m: Module,
+  at: i32,
+  first: string,
+  body: string,
+  from: i32,
+  to: i32,
+) {
+  const ws = split(first, " ")
+  const k = if ws[0] == "export" { 1 } else { 0 }
+  const named = k + 1 < ws.length && KINDS.includes(ws[k])
+  let name = ""
+  if named {
+    let n = 0
+    while n < ws[k + 1].length && isWord(ws[k + 1][n]) { n = n + 1 }
+    name = ws[k + 1].slice(0, n)
+  }
+  const d: Decl = {
+    module: at,
+    name,
+    lines: to - from,
+    from,
+    to,
+    words: [],
+    calls: [],
+    method: named
+      && ws[k] == "function"
+      && (body.includes("(self:") || body.includes("(\n  self:")),
+  }
+  code(body, 0, false, d)
+  if name == "" && m.start >= 0 {
+    const all = decls[m.start]
+    all.lines = all.lines + to - from
+    extend(all.words, d.words)
+    extend(all.calls, d.calls)
+    return
+  }
+  if name == "" { m.start = decls.length } else { m.own[name] = decls.length }
+  if d.method { methods[name] = [...(methods[name] ?? []), decls.length] }
+  decls.push(d)
+}
+
+// ── following ─────────────────────────────────────────────────────────────────────────
+
+// The declaration that `name` stands for in module `m`, through every module that hands it on, or -1.
+function find(m: Module, name: string): i32 {
+  let at = m
+  let n = name
+  for _ in 0 until 8 {
+    const own = at.own[n]
+    if own != null { return own }
+    const far = at.imports[n]
+    if far == null { return -1 }
+    const next = moduleOf[far[0]]
+    if next == null { return -1 }
+    at = modules[next]
+    n = far[1]
+  }
+  return -1
+}
+
+// What each declaration names.
+function named(): i32[][] {
+  return decls.map((d) => {
+    const m = modules[d.module]
+    const out = Set()
+    for w in d.words {
+      const to = find(m, w)
+      if to >= 0 { out.add(to) }
+    }
+    for w in d.calls {
+      const to = find(m, w)
+      if to >= 0 {
+        out.add(to)
+      } else {
+        for f in methods[w] ?? [] { out.add(f) }
+      }
+    }
+    if m.start >= 0 { out.add(m.start) }
+    const all: i32[] = []
+    for t in out { all.push(t) }
+    return all
+  })
+}
+
+// The declarations that a walk from `roots` reaches, each after all that it leads to.
+function reached(names: i32[][], roots: i32[], cut: boolean[]): i32[] {
+  const seen = decls.map((_) => false)
+  const out: i32[] = []
+  const path = []
+  const next = []
+  for r in roots {
+    if seen[r] || cut[r] { continue }
+    seen[r] = true
+    path.push(r)
+    next.push(0)
+    while path.length > 0 {
+      const top = path.length - 1
+      const k = path[top]
+      const n = next[top]
+      if n == names[k].length {
+        out.push(k)
+        path.pop()
+        next.pop()
+        continue
+      }
+      next[top] = n + 1
+      const to = names[k][n]
+      if seen[to] || cut[to] { continue }
+      seen[to] = true
+      path.push(to)
+      next.push(0)
+    }
+  }
+  return out
+}
+
+function label(k: i32): string {
+  const d = decls[k]
+  const file = modules[d.module].file
+  return "\{file.slice(0, file.length - 3)}:\{if d.name == "" { "(top level)" } else { d.name }}"
+}
+
+// Adds what the files of `dir` import from compiler/ to `roots`.
+function rootsOf(dir: string, roots: i32[]) {
+  const all = vlFilesIn(dir)
+  if all is IoError { die("unreached: \{all.msg}", 2) }
+  for f in all {
+    for l in split(rawText(dir + "/" + f), "import {").slice(1) {
+      const close = l.indexOf("}")
+      const from = l.indexOf("\"", close)
+      if close < 0 || from < 0 { continue }
+      const path = l.slice(from + 1, l.indexOf("\"", from + 1))
+      const at = path.lastIndexOf(DIR)
+      if at < 0 { continue }
+      const m = moduleOf[path.slice(at + DIR.length, path.length) + ".vl"]
+      if m == null { continue }
+      for part in split(l.slice(0, close), ",") {
+        const k = find(modules[m], split(trim(part), " ")[0])
+        if k >= 0 { roots.push(k) }
+      }
+    }
+  }
+}
+
+// Prints the `count` declarations without which the most lines would go: each one's own and those of what only it leads
+// to (its subtree among the dominators, by Cooper, Harvey and Kennedy).
+function printHolders(names: i32[][], roots: i32[], order: i32[], count: i32) {
+  const top = decls.length
+  const at: i32[] = decls.map((_) => -1)
+  for i in 0 until order.length { at[order[i]] = i }
+  at.push(order.length)
+  const from: i32[][] = decls.map((_) => [])
+  for k in order {
+    for to in names[k] {
+      if at[to] >= 0 { from[to].push(k) }
+    }
+  }
+  for r in roots {
+    if at[r] >= 0 { from[r].push(top) }
+  }
+  const over: i32[] = at.map((_) => -1)
+  over[top] = top
+  let moved = true
+  while moved {
+    moved = false
+    let i = order.length
+    while i > 0 {
+      i = i - 1
+      const k = order[i]
+      let best = -1
+      for p in from[k] {
+        if over[p] < 0 { continue }
+        if best < 0 {
+          best = p
+          continue
+        }
+        let a = p
+        while a != best {
+          while at[a] < at[best] { a = over[a] }
+          while at[best] < at[a] { best = over[best] }
+        }
+      }
+      if over[k] != best {
+        over[k] = best
+        moved = true
+      }
+    }
+  }
+  const held = decls.map((d) => d.lines)
+  held.push(0)
+  for k in order { held[over[k]] = held[over[k]] + held[k] }
+  const by = [...order]
+  sort(by, (a, b) => held[a] > held[b])
+  for k in by.slice(0, if count < by.length { count } else { by.length }) {
+    const users = from[k].filter((p) => p != top && p != k).map(label)
+    print(
+      "\{held[k]}\t\{label(k)}\t\{join(users.slice(0, if users.length < 4 { users.length } else { 4 }), " ")}",
+    )
+  }
+}
+
+// ── deleting ──────────────────────────────────────────────────────────────────────────
+
+// Writes module `m` without the declarations that don't stay, and without the imports that no word of the others needs.
+function rewrite(m: i32, stays: boolean[], cut: boolean[]) {
+  const mod = modules[m]
+  const lines = split(rawText(DIR + mod.file), "\n")
+  const keep = lines.map((_) => true)
+  const used = Set()
+  for _, k in mod.own {
+    const d = decls[k]
+    if stays[k] {
+      for w in d.words { used.add(w) }
+      for w in d.calls { used.add(w) }
+    } else {
+      for i in d.from until d.to { keep[i] = false }
+      if d.to < lines.length && lines[d.to] == "" { keep[d.to] = false }
+    }
+  }
+  if mod.start >= 0 {
+    for w in decls[mod.start].words { used.add(w) }
+    for w in decls[mod.start].calls { used.add(w) }
+  }
+  for name in used {
+    const to = find(mod, name)
+    if to >= 0 && cut[to] { print("by hand\t\{DIR}\{mod.file}\t\{label(to)}") }
+  }
+  const instead = Map()
+  for l in mod.lists {
+    const given = startsWith(lines[l[0]], "export")
+    const names: Map<string, string[]> = Map()
+    const body = join(lines.slice(l[0], l[1]), "\n")
+    listed(body, mod.file, names)
+    if names.length == 0 { continue }
+    const left: string[] = []
+    for name, far in names {
+      const to = find(mod, name)
+      const wanted = if to < 0 { given || used.has(name) } else { stays[to] && (given || used.has(name)) }
+      if wanted {
+        left.push(if far[1] == name { name } else { "\{far[1]} as \{name}" })
+      }
+    }
+    if left.length == names.length { continue }
+    for i in l[0] until l[1] { keep[i] = false }
+    if left.length > 0 {
+      const from = body.slice(body.lastIndexOf("from "), body.length)
+      const word = if given { "export" } else { "import" }
+      keep[l[0]] = true
+      instead[l[0]] = "\{word} { \{join(left, ", ")} } \{from}"
+    }
+  }
+  const out: string[] = []
+  for i in 0 until lines.length {
+    if keep[i] { out.push(instead[i] ?? lines[i]) }
+  }
+  writeText(DIR + mod.file, join(out, "\n"))
+}
+
+// ── the run ───────────────────────────────────────────────────────────────────────────
+
+function main(args: string[]) {
+  const cuts = []
+  const dirs = []
+  let files = false
+  let parts = false
+  let write = false
+  let holds = 0
+  let i = 0
+  while i < args.length {
+    const a = args[i]
+    match a {
+      "--files" => {
+        files = true
+      }
+      "--parts" => {
+        parts = true
+      }
+      "--write" => {
+        write = true
+      }
+      "--cut" | "--with" | "--holds" => {
+        i = i + 1
+        if i == args.length { die("unreached: \{a} needs a value", 2) }
+        match a {
+          "--cut" => {
+            cuts.push(args[i])
+          }
+          "--with" => {
+            dirs.push(args[i])
+          }
+          _ => {
+            holds = parseI32(args[i]) ?? 0
+          }
+        }
+      }
+      _ => {
+        die("unreached: unknown flag \{a}", 2)
+      }
+    }
+    i = i + 1
+  }
+  const all = vlFilesIn("compiler")
+  if all is IoError { die("unreached: \{all.msg}", 2) }
+  for f in all { read(f) }
+  const cut = decls.map((_) => false)
+  for c in cuts {
+    let hit = false
+    for k in 0 until decls.length {
+      const m = modules[decls[k].module].file
+      if label(k) == c || m == c + ".vl" {
+        cut[k] = true
+        hit = true
+      }
+    }
+    if !hit { die("unreached: compiler/ has no \{c}", 2) }
+  }
+  const root = moduleOf[ROOT]
+  if root == null { die("unreached: no compiler/\{ROOT}", 2) }
+  const roots: i32[] = []
+  for name, _ in modules[root].imports {
+    const k = find(modules[root], name)
+    if k >= 0 { roots.push(k) }
+  }
+  for _, k in modules[root].own { roots.push(k) }
+  for d in dirs { rootsOf(d, roots) }
+  const names = named()
+  const before = reached(names, roots, decls.map((_) => false))
+  const order = reached(names, roots, cut)
+  if holds > 0 {
+    printHolders(names, roots, order, holds)
+    return
+  }
+  const stays = decls.map((_) => false)
+  for k in order { stays[k] = true }
+  const left = modules.map((_) => 0)
+  const gone: string[][] = modules.map((_) => [])
+  const lost = modules.map((_) => 0)
+  const had = modules.map((_) => false)
+  for k in before { had[decls[k].module] = true }
+  for k in 0 until decls.length {
+    const d = decls[k]
+    if stays[k] {
+      left[d.module] = left[d.module] + 1
+    } else {
+      gone[d.module].push(if d.name == "" { "(top level)" } else { d.name })
+      lost[d.module] = lost[d.module] + d.lines
+    }
+  }
+  let whole = 0
+  let wholeLines = 0
+  let some = 0
+  let someLines = 0
+  for m in 0 until modules.length {
+    if !had[m] { continue }
+    if left[m] == 0 {
+      whole = whole + 1
+      wholeLines = wholeLines + modules[m].lines
+      if files {
+        print(DIR + modules[m].file)
+      } else {
+        print("\{modules[m].lines}\tall\t\{DIR}\{modules[m].file}")
+      }
+    } else if lost[m] > 0 {
+      some = some + 1
+      someLines = someLines + lost[m]
+      if parts {
+        print(
+          "\{lost[m]}\tof \{modules[m].lines}\t\{DIR}\{modules[m].file}\t\{join(gone[m], " ")}",
+        )
+      }
+    }
+  }
+  if write {
+    for m in 0 until modules.length {
+      if !had[m] { continue }
+      if left[m] > 0 {
+        rewrite(m, stays, cut)
+      } else {
+        spawn("git", ["rm", "-q", "-f", DIR + modules[m].file])
+      }
+    }
+  }
+  if !files {
+    print(
+      "\n\{whole} files of \{wholeLines} lines go, and \{someLines} lines of \{some} others",
+    )
+  }
+}
+
+const args = programArgs()
+if args is Utf8Error {
+  die("unreached: an argument is not UTF-8: \{args.msg}", 2)
+} else {
+  main(args)
+}

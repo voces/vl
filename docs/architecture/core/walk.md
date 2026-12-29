@@ -85,11 +85,8 @@ from `values.vl:lasting`, which holds it in a variable where it doesn't stay.
 **Order of the start.** `Instance.events` lists what a body declares, reads, writes and calls, in order. Whether a call
 comes too early, and which declaration moves up for it, is [a question of its own](start-order.md).
 
-**Numbers.** A calculation over numbers written in the source has no type until its place asks for one. `consts.vl` keeps
-it as a tree. `opTree` works out each combination of its choices; past 256 the program computes it (`computedTree`), or it is
-refused where the place may not hold it. A shift by an unknown count beside a decimal is no constant: it takes the count
-modulo the size of its place or cast ([E6.2](../../spec/expressions.md#e6-2)), so `(1 << k) as% i32` is 256 for a `k` of 40.
-A `let` that begins as one takes an `i64` where a later use needs it.
+**Numbers.** A calculation over numbers written in the source has no type until its place asks for one, and
+[a page of its own](numbers.md) says how it gets the same number however many choices it has.
 
 **Arguments.** A parameter with no written type takes its argument's. The body has a say only in what is new in the
 call, a number, a list or a record ([T9.5b](../../spec/functions.md#t9-5b)): `Instance.uses` says what it does with each
@@ -102,7 +99,7 @@ argument still goes in.
 **Type parameters.** `compiler/core/generics.vl` holds what they add. In a signature, `T` is a type of its own that
 stands for nothing (`Signature.holes`). `boundBy` finds each one's type from the arguments at a call, or `writtenArgs`
 reads it from `f<A>(…)`, and the instance is made at the types that result, so its body never meets a `T`. One that no
-argument fixes, as in `make<T>(): T[]`, is open like the element of an empty list ([containers](containers.md)), and the
+argument fixes, as in `make<T>(): T[]`, is open like the element of an empty list ([empty-lists](empty-lists.md)), and the
 uses of the result give it a type. Where the types that the arguments give are bound and the place refuses the result at
 them, a parameter that has only new values takes its type from the place (`generics.vl:atPlace`): `const f: f64[] =
 one(2)` with `one<T>(x: T): T[]` binds `f64`, as long as the whole result goes there then. The invariant: a call's own
@@ -284,6 +281,7 @@ function around it once more.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
 - A calculation with choices of literals that wraps because it had a type before its place asked for one.
+- A calculation whose number depends on whether it has few enough choices to be worked out here.
 - A second pass that adds conversions, or solves types again, after checking.
 - Code that changes because an unrelated function was added.
 - A result type that depends on which function of a ring is called first.
@@ -305,7 +303,6 @@ the cache folder and compares that with a build from nothing; `--again` takes al
 
 - `stmts.vl:listLoop`, not `values.vl:lasting`, says whether the list of a `for` stays (a `const` that is no cell).
 - A calculation with a choice whose other branch leaves (`{ return }`) has the choice's own type and may wrap.
-- A long calculation (`computedTree`) is refused where an estimate of its result says too much for its type.
 - An `if` that gives a value, a loop, `&&` and `||` keep the code that a constant test rules out. `-O` drops it.
   Where the build alone knows the constant (`FACTS`), `unit.vl:chosen` picks the arm, of a statement too.
 - Several `extern`s or re-exports of a module that are named `_` are all told at the first.

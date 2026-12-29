@@ -119,12 +119,8 @@ nominal type over one type is made of, and the value stays of the nominal type.
 **Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
 one order: typed values, then new lists and records, then constants. A constant takes the type that
 the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A numeral says which floats and small integers hold it
-(`types.vl:HOLDERS`), so a written `[1]` beside a `u8[]` is a `u8[]`, and `[300]` stays an `i32[]`. One that two lists
-of small integers hold goes to neither, so new lists wait for the
-values with a type (`joints.vl:waiting`), and stay an `i32[]` where one of those is. No small
-integer holds a numeral in what a name, a parameter or another list holds (`made.vl:notSmall`, but see Gaps), as a list of small
-integers would cut what is written to it there. A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
+(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A list of small integers takes a new
+list whose numbers it holds ([containers.md](containers.md)). A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
 (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
 fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
 union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
@@ -144,7 +140,8 @@ the next round on (`exprs.vl:addsWord`); past `WAYS` literals the store is refus
 A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
 nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
 (`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
-literals as the one number that it is alone (`joints.vl:goesAsOne`).
+literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
+for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and
 gives a value of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)).
@@ -174,8 +171,12 @@ judged by what they hold in the end), and the union is refused where such a `new
   operator between them reads the whole too, as in `v.p!.n`. What a loop or a method takes out with no expression of its
   own is asked where it is taken (`lists.vl:checkedAt`, `stmts.vl:eitherAt` and its loop over a map, `unions.vl:ofWays`).
 
-What a list, map or record that the function may write holds is of one type, so a literal beside it goes to that type or is
-refused (`bind.vl:Met.fixed`): `ks.includes(1)` for a `(1 | 2)[]` asks for a `1 | 2`, and `ks.includes(3)` is an error.
+What a list, map or record that the function may write holds is of one type, so what the call writes out beside it goes to
+that type where its literals do, a choice being each of its own (`bind.vl:Met.fixed`, `Met.exact`): `ks.includes(1)` for a
+`(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The result of
+the call, its callbacks and its other arguments then have that type too. A value with a name or a call in it keeps its say, as
+does a choice between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an
+`A[]`. A record or list written out is made by the literals in it (`lists.vl:partExact`).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
@@ -222,6 +223,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
   leaves of one is also of its member's type, and is compared with that.
 - A test that takes a value for one of a nominal type that it has not: the walk that answers by the types also says where
   a look can't (`fits.vl:namesTest`).
+- A variable for each link of a chain of numbers: one has the way taken, and `values.vl:pickOperand` alone reads it.
 
 ## How it is checked
 
@@ -258,14 +260,13 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A choice with `null` in an arm, a chain of `??`, and a loop with many `break`s of numbers keep variables for each link.
+- A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
+  says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)` isn't.
+  Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
 - A record written out whose part is typed as the base of a `new` type is compared as that base where the other side is
   a union: `v == { id: q }` for `v: { id: M } | null` and `q: i64` is true for equal numbers, and refused without the
   null.
-- The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list
-  among several others may depend on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
-  `i32[]`, and with the first two exchanged a `u8[]`. The same holds beside an `f32[]`.
-- A list that began empty and holds an `i32` in an element of a named list, `const es = [e]`, is refused where a new
-  list around it meets one of `u8[]` and a written one: `if a { [[1]] } else if b { [u()] } else { [es[0]] }`.
 - A written record beside one that several members of a union would take is refused as not built yet: `(g() ?? { a: 3, b:
   [300] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null`, as `{ a: 2, b: [1] }` goes to either.
 - A record or list with a name in one that is written out beside `==`, as `x` in `[v] == [x]`, is made at the other

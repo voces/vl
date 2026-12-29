@@ -23,7 +23,6 @@ parts one after another, in a stack that doesn't depend on the value.
 - `compiler/core/beside.vl`: `besideMade` and `besideAsIs` answer what a value is beside another in a `==`.
 - `compiler/core/equals.vl`: `withEquals` adds the functions that a program's compares and its maps' keys call.
 - `compiler/core/map_views.vl`: `viewFunction` reads a `readonly` map or set that is stored as another type's.
-- `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/made.vl`: `madeAt` answers the type a new value can be made at.
 - `compiler/core/fixed_records.vl`: `fixedSet` decides which variables hold a constant record;
   `compiler/core/unit.vl:globalEntry` writes it in the file and `readFixed` has the code read it.
@@ -79,45 +78,14 @@ stores each in one or two bytes, which keep the low bits. A field of a `flat` re
 so what goes into it is cut first (`compiler/core/lists.vl:intoField`). A list literal at a union of such lists is
 the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
-**Lists that start empty.** The element type of `[]` is a name of its own that stands for nothing yet
-(`compiler/core/opens.vl`), and it goes wherever the list goes. A use gives the name a type
-(`compiler/core/opens.vl:rise`), and the function is walked again with it, so every error comes from the last walk
-alone. A type only rises. Two names that meet are one from then on. A call tells its caller what it did with the names
-in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type gets another, what gave each decides:
+A new list beside one of small integers is of its type where that holds each number in it
+([T3.6](../../spec/types.md#t3-6)): `[1]` beside a `u8[]` is a `u8[]`, and `[300]` stays an `i32[]`. Each numeral says
+which floats and small integers hold it (`types.vl:HOLDERS`). One that two lists of small integers hold goes to neither,
+so new lists wait for the values with a type (`joints.vl:waiting`), and stay an `i32[]` where one of those is. No small
+integer holds a numeral in what a name, a parameter or another list holds (`made.vl:notSmall`), since the list would cut
+what is written to it there.
 
-| has its type from | a `readonly` place | a number written out | another value written | a slot of a settled type | a place the whole list goes to |
-|---|---|---|---|---|---|
-| a list of zeros that no use types | changes | changes | changes | changes | changes |
-| a `readonly` place | stays | changes | changes | changes | changes |
-| a number written out | stays | widens, `i64` to `f64` too | widens, or another number type | changes | changes |
-| another value written | stays | widens, a number only | widens | changes | changes |
-| a slot of a settled type | stays | stays | stays | stays | changes |
-| a place the whole list goes to | stays | stays | stays | stays | stays |
-
-A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`). A list that an `i32` was written to
-which is not written out never becomes one of small integers, which would cut it (`OpenType.whole`): a `u8[]` refuses it,
-and beside one it is an `i32[]`.
-
-A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
-
-After null alone, the first other value `T` gives the name `T | null`.
-
-A test shows the elements of such a list at the type that it asks for. The name takes that type where the list goes to a
-place or is written there (`opens.vl:tell`, `lists.vl:intoPart`), and stays open where it is only read.
-
-A list of three or more of the program's functions takes their union at once, which is what meeting them one by one gives,
-unless two of them can't be told apart: those are met one by one, so that the fault names them
-(`compiler/core/build_lists.vl:typeOfAll`).
-
-**A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
-`function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
-(`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
-the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What
-puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
-first value that would go in such a part, and `stmts.vl:refusePuts` refuses it at the end of the walk.
-
-"Widens": to a type that takes the one it has. A written value that fits a type a number gave leaves
-that type and becomes what gave it.
+**Lists that start empty** have [a page of their own](empty-lists.md).
 
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
@@ -271,8 +239,6 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A record type that one module's code tests for and another module's edit makes incomplete.
 - An error that comes or goes with how a type is stored.
 - A new value that one holder has at one type and another holder at a second.
-- An empty list that no use can fill once the new value around it is made again, but for two gaps below: that type names
-  the open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - A number read from a map as another type than the one that it is stored as.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
@@ -288,6 +254,11 @@ compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
+- The arms of a `match` meet two by two, from the last, where they are no numbers. So the type of a new list
+  among several others may depend on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
+  `i32[]`, and with the first two exchanged a `u8[]`. The same holds beside an `f32[]`.
+- A list that began empty and holds an `i32` in an element of a named list, `const es = [e]`, is refused where a new
+  list around it meets one of `u8[]` and a written one: `if a { [[1]] } else if b { [u()] } else { [es[0]] }`.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
@@ -314,11 +285,7 @@ compared, and used as keys, where the answer is known from how they were made.
   in a lambda, or beside another type.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
 - `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
-- An open part is lost inside a generic type's name (`B<T>`, `L<T> | null`, a generic `new`), and in an element of a list
-  that a place makes again (`w: { n: f32 } = v[0]`). A call's new result with one is not made again at another number.
 - The first place decides all fields of a new value: `next: null` is null alone after it, a `readonly` field stays so.
-- Where a list that starts empty is given records with more and fewer fields, and is also passed to a `K[]` parameter,
-  its type can come out as the narrower record, which refuses a later literal with more fields.
 - Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
   that the literal would fit, as for a record that a second name holds and a lambda of the module's code uses.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an `if`, so
