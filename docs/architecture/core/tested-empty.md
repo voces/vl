@@ -1,0 +1,83 @@
+# Tests of empty lists, maps and sets (`core-tested-empty`)
+
+[Architecture](../README.md) › [`core`](README.md) › `core-tested-empty`
+
+**Status:** partial. Lists, maps and sets, also in fields of records. Gaps lists the ways to a container that don't
+count.
+
+**Invariant.** In the arm of a test that shows an empty container to be of a type, every use of it but a look gives it
+that type, for all of the program, unless a use outside every arm decides ([T6.1a](../../spec/records.md#t6-1a)).
+
+## Interface
+
+- `values.vl:goesOn`: the value of an expression is used here, so what a test shows its containers to be is their type.
+- `Walk.looks`: the expression that the code around it only looks at. That code names it before it asks for the value.
+- `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `usesWhole` both ask it.
+- `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
+- `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
+
+## The problem
+
+`if xs is i32[] { xs } else { y }`, where `xs` is `[]` and `y` a `string[]`, joins a list shown to be an `i32[]` with
+one of another type. If the test's answer stays a note on the value, the join gives the open list the type of `y`. The
+next round then finds that `xs` is no `i32[]`, takes the other arm, and the program gets the length of `y`.
+
+## How it works
+
+1. **What a test shows.** A value that passed a test has a type of form `proved` or `seen`: its own, with the open
+   parts, and the tested one. For a record that already has a type, `joins.vl:filledAs` adds the tested type of each
+   field that holds an open container.
+2. **A use.** `exprs.vl:expr` calls `goesOn` for the value of every expression but one named in `Walk.looks` or
+   `Walk.passed`. The default is a use, so a new kind of expression counts without being named anywhere. What a new
+   function captures is no expression, and neither is what a call hands a local function: `functions.vl:takesAlong` says
+   so for both. There a function uses a container that it names whole for more than a look (`free_names.vl:usesWhole`),
+   in the arm that the function is written in, wherever it is called or read. One that takes the container along only for
+   another function uses nothing.
+3. **Looks,** a closed list: the object of `.length`, an index or a method (`Walk.passed`), the list of a `for`, the
+   subject of `is`, `match` and `== null`, a spread and a hole in a text. What a function does with its argument is not
+   asked: passing it is a use, as T6.1a says, and so is the receiver of one of the program's own functions
+   (`calls.vl:callTo`). A built-in method that writes is a use as well, and a new one has to call `goesOn`
+   (`maps.vl:mapMethod`, `list_methods.vl:listMethod`). For `push` the value that goes in decides.
+   The receiver of a std method is a look. Where the method's body only reads it (`bodies.vl:looksIn`), or takes it as a
+   `readonly` list, map or set (`calls.vl:onlyRead`), it gets another container. Else what the call's types meet decides.
+4. **What a look gets.** Another container, as empty, of the tested type or else of what the code asks for (`lookedAt`),
+   whose parts go by the parts they stand for (`opens.vl:apartFrom`). One that holds functions stays the container it
+   is, since what is read of it may be given another function.
+5. **Uses elsewhere come first.** `OpenType.arm` says that only arms decided, and `OpenType.outside` that a use
+   elsewhere does, which drops what the arms gave (`opens.vl:usedOutside`). A write by a key, `m[k] = e` or `m.set(k, e)`,
+   notes itself before `e` is read at the type of the entries (`values.vl:fills`).
+6. **Which part a test is about.** `opens.vl:saidOf` walks the value's type and the tested type side by side. A test of
+   one field of a record says nothing of the others, and neither does a use that meets nothing at a part.
+7. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
+   which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
+
+## Prevents by construction
+
+- An expression in an arm, but for the looks above, that carries an empty container out at a type other than the tested one.
+- A test of one field that is taken for one of another field.
+
+## How it is checked
+
+`tests/vl/core/linked/containers.vl` runs each way out of an arm. Random programs with lists, maps and sets, alone and
+in records, are compared with outputs worked out from the rule.
+
+## Gaps
+
+- Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
+  answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
+  a module's container in a lambda.
+- What a use in a module's lambda gives a container of the module stays, also where a use outside every arm disagrees.
+- A map that passed a test for whole numbers is still made again at `f64` for a place that wants it.
+- Records with an open container in a field follow lists in what is refused: another empty one that joins such a value
+  is of the tested type too, and a record with more fields can't be put in after an arm said fewer.
+- A record written out under a key of a map that is tested for another type elsewhere may be refused as no value of that
+  type.
+- A use outside every arm through a type parameter, as `xs.insert(0, v)`, `xs.fill(v)` or `xs.extend(ys)`, doesn't come
+  before what an arm said, and neither does `m[k] += e`.
+- A write to a list in a field, in a function that is declared outside the arm (`r.v.push(7)`), doesn't come before what
+  the arm said of `r.v`.
+- A function in an arm uses nothing there where it is called above its declaration, or only by another function of the
+  arm, or takes no more than a part or a method of the container (`xs.pop()`, `r.v`).
+- For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
+- A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
+- A container that a std method returns the elements of, as `m.map((v) => v)[0]`, is not of the tested type.

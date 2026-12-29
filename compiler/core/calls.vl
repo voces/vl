@@ -15,6 +15,7 @@ import {
   isOpen,
   isOurs,
   isOwnOpen,
+  isPlainBeside,
   leaves,
   namedAs,
   openSets,
@@ -171,6 +172,7 @@ import {
   holdsMethod,
   keepsWhole,
   passedTo,
+  takesAlong,
 } from "./functions"
 import { isListCall, listCall } from "./list_calls"
 import {
@@ -188,6 +190,7 @@ import {
   alikeBase,
   argumentsAt,
   asNamed,
+  askAmong,
   bare,
   besideNull,
   bindingOf,
@@ -197,6 +200,8 @@ import {
   factAt,
   fault,
   finds,
+  givenBy as parameterGiven,
+  goesOn,
   goneBy,
   handed,
   handedBack,
@@ -238,6 +243,7 @@ import {
 } from "./nulls"
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
+import { lookedAtBy } from "./free_names"
 import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
@@ -251,6 +257,7 @@ export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   hearNear(w, n.callFn)
   if name == TPL_RENDER_LOCAL {
     const arg = n.callArgs[0]
+    w.looks = lookedAtBy(node)
     const v = w.run.expr(w, arg, -1)
     return hole(w, v, arg, (x) => texted(w, x, arg, node, n.callFn))
   }
@@ -774,10 +781,11 @@ export function callTo(
   const ended: Ended = { names: null, by: "" }
   // `expr` takes the value before a dot for one that only a part is read of.
   if first != null { twinsMeet(w, first.ty, firstAt) }
-  const on = if first != null
-    && isOpen(w.opens, first.ty)
-    && isStd(a.home)
-    && askBody(w, a).looksInto { lookedAt(w, first, node) } else { first }
+  let on = first
+  if first != null && isOpen(w.opens, first.ty) {
+    if !isStd(a.home) { goesOn(w, first, firstAt) }
+    else if askBody(w, a).looksInto { on = lookedAt(w, first, node) }
+  }
   const v = ran(w, a, n, on, firstAt, node, from, want, ended, by)
   callEnded(w, ended)
   return v
@@ -1361,9 +1369,10 @@ function run(
   const within = a.within
   if within != null {
     types_ = within.args.concat(args)
-    const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map(
-      (b) => if keepsWhole(w, a, b) { handed(w, b, node) } else { typedAs(w, handedKnown(w, handed(w, b, node), b, node), node) },
-    ) }
+    const more = if from != null { capturedBy(w, from, node) } else { passedTo(a.around).map((b) => {
+      const own = takesAlong(w, a, b, handed(w, b, node), node)
+      return if keepsWhole(w, a, b) { own } else { typedAs(w, handedKnown(w, own, b, node), node) }
+    }) }
     s = withMore(s, more.length)
     for v in more {
       nodes.push(node)
@@ -1553,6 +1562,7 @@ function run(
     )
   }
   const at = chosen(w, ask, s.params, loose, nodes, vs, node)
+  const hands = handedOn(loose, vs)
   if at == null {
     if idle { return goneBy([UNKNOWN]) }
     fault(w, node, { q: "grows", name: a.name })
@@ -1675,7 +1685,7 @@ function run(
     ty = namedAs(w.opens, i.result, ty)
   }
   noteRises(w)
-  w.calls.push({ node, key: i.key, args: nodes })
+  w.calls.push({ node, key: i.key, args: nodes, hands })
   event(w, "call", i.key, node)
   ended.names = i.ends
   ended.by = i.key
@@ -1842,6 +1852,38 @@ function placedArgument(w: Walk, v: Value, p: i32, node: i32): i32 {
     && lambdaStays(w, own, p) { seenAs(w.ts, own, p) } else { placed(w, v, p) }
 }
 
+// By argument, the parameter of the function being walked that it is as it came in, or -1: of those that go to a
+// parameter that is `loose`. Empty where none is.
+function handedOn(loose: boolean[], vs: Value[]): i32[] {
+  const out = vs.mapIndexed((v, k): i32 => {
+    const r = v.read
+    return if r == null || !loose[k] || r.writes != v.writes { -1 } else { parameterGiven(r) }
+  })
+  return if out.every((p) => p < 0) { [] } else { out }
+}
+
+// The first place that `i` puts parameter `p` in, or else the first that a function has which `i` hands it on to, or -1.
+// `seen` has the parameters looked at.
+function firstPlace(w: Walk, i: Instance, p: i32, seen: Set<string>): i32 {
+  const key = intText(p) + " " + i.key
+  if seen.has(key) { return -1 }
+  seen.add(key)
+  noteAsk(w.run.all, w.i, "uses", i.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  if i.uses[p].first >= 0 { return i.uses[p].first }
+  for c in i.calls {
+    for from, k in c.hands {
+      const at = if from == p { w.run.all.byKey[c.key] } else { null }
+      const to = if at == null { -1 } else { firstPlace(w, w.run.all.list[at], k, seen) }
+      if to >= 0 { return to }
+    }
+  }
+  return -1
+}
+
+// What a call runs, or null, at the types `types`, and every instance that the choice looked at.
+type Choice = { i: Instance | null, types: i32[], tried: Instance[] }
+
 // The instance that a call at `vs` runs. A parameter that is `loose` takes its argument's type,
 // except that the body has a say in what is written in the call (T9.5, T9.5a). Null where `ask` gives none.
 function chosen(
@@ -1866,68 +1908,152 @@ function chosen(
         || isLiteralAt(vs[k], nodes[k])),
     )
   }
-  const own = ask(types)
-  if own == null || !told.some((t) => t) { return own }
+  if !told.some((t) => t) { return ask(types) }
+  const near = nearest(w, ask, types, told, nodes, vs, node)
+  const i = near.i
+  if i == null || w.i.near { return i }
+  settle(w.run.solve, i, w.i, w.run.walk)
+  // Nothing that the choice rests on looked further, so the same walks as `near` ones would say the same.
+  if near.tried.every((x) => x.at == SETTLED && !isBent(w, x))
+    && isRight(w, i) {
+    return i
+  }
+  const { leaned } = w.run.ts
+  askAmong(w.run, true)
+  const first = nearest(w, ask, types, told, nodes, vs, node)
+  const from = first.i
+  const places = if from == null || isRight(w, from) { [] } else { told.mapIndexed(
+    (t, k) => if t && from.uses[k].first < 0 { firstPlace(w, from, k, Set()) } else { -1 },
+  ) }
+  askAmong(w.run, false)
+  w.run.ts.leaned = leaned
+  // No type that rests on those walks goes further than the search.
+  const goes = (t: i32, k: i32) => isPlainBeside(w.opens, t, types[k])
+  const at = first.types.mapIndexed(
+    (t, k) => if goes(t, k) { t } else { near.types[k] },
+  )
+  for to, k in places {
+    const ty = if to < 0 { -1 } else { builtAt(w, vs[k], at[k], to) }
+    if ty >= 0 && goes(ty, k) {
+      at[k] = ty
+      w.i.bent = true
+    }
+  }
+  return ask(at)
+}
+
+// The type that argument `v`, new in the call and of type `ty`, is built at for a place of type `to` that doesn't take
+// it, or -1.
+function builtAt(w: Walk, v: Value, ty: i32, to: i32): i32 {
+  if deliver(w.ts, ty, to, false).how != "refused" { return -1 }
+  if v.made != null {
+    const made = madeAt(w.ts, exactly(w, v.made), ty, to)
+    if made >= 0 { return made }
+  }
+  // A literal lands at a union of literals that it is one of.
+  const lit = literalOf(w.ts, v)
+  if lit >= 0
+    && !isNum(unnamed(w.ts, to))
+    && deliver(w.ts, lit, to, false).how != "refused" {
+    return to
+  }
+  return if v.tree != null && constAt(v.tree, to).amiss == "none" { to } else { -1 }
+}
+
+// The choice of `chosen` by what the function called does itself with each parameter that is `told`: those whose
+// argument is new in the call.
+function nearest(
+  w: Walk,
+  ask: (types: i32[]) => Instance | null,
+  given_: i32[],
+  told: boolean[],
+  nodes: i32[],
+  vs: Value[],
+  node: i32,
+): Choice {
+  const types = given_.slice(0, given_.length)
+  const tried: Instance[] = []
+  const at = (types: i32[]): Instance | null => {
+    const i = ask(types)
+    if i != null { tried.push(i) }
+    return i
+  }
+  const done = (i: Instance | null, types: i32[]): Choice => ({ i, types, tried })
+  const own = at(types)
+  if own == null { return done(own, types) }
   noteAsk(w.run.all, w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
   const wide = []
   for t, k in told {
-    const u = own.uses[k]
-    const tree = vs[k].tree
-    const m = vs[k].made
-    if t && m != null && u.first >= 0 {
-      const to = if deliver(w.ts, types[k], u.first, false).how == "refused" { madeAt(w.ts, exactly(w, m), types[k], u.first) } else { -1 }
-      if to >= 0 { types[k] = to }
-    }
     if !t { continue }
-    // A literal lands at a union of literals that it is one of.
-    const lit = if u.first >= 0 { literalOf(w.ts, vs[k]) } else { -1 }
-    if lit >= 0
-      && !isNum(unnamed(w.ts, u.first))
-      && deliver(w.ts, types[k], u.first, false).how == "refused"
-      && deliver(w.ts, lit, u.first, false).how != "refused" {
-      types[k] = u.first
-      continue
-    }
-    if tree == null { continue }
-    if u.first >= 0
-      && deliver(w.ts, types[k], u.first, false).how == "refused"
-      && constAt(tree, u.first).amiss == "none" {
-      types[k] = u.first
-    } else if u.wide
+    const u = own.uses[k]
+    const ty = if u.first < 0 { -1 } else { builtAt(w, vs[k], types[k], u.first) }
+    if ty >= 0 {
+      types[k] = ty
+    } else if vs[k].tree != null
+      && u.wide
       && isWritten(nodes[k])
       && types[k] == I32
       && !w.i.narrow.has(factAt(w, nodes[k])) {
       wide.push(k)
     }
   }
-  if wide.length == 0 { return ask(types) }
+  if wide.length == 0 { return done(at(types), types) }
   // Where a use needs the result as an `i32`, those that make it an `i64` stay `i32`s.
   if w.i.narrow.has(factAt(w, node)) {
-    const result = ask(types)?.result ?? -1
+    const result = at(types)?.result ?? -1
     for k in wide {
       types[k] = I64
-      const one = ask(types)
+      const one = at(types)
       if one == null || !isRight(w, one) || one.result != result {
         types[k] = I32
       }
     }
-    return ask(types)
+    return done(at(types), types)
   }
   // As many of them as the body takes at an `i64`. One that it does not take stays an `i32`.
   const all = types.slice(0, types.length)
   for k in wide { all[k] = I64 }
-  const most = ask(all)
-  if most == null || isRight(w, most) { return most }
+  const most = at(all)
+  if most == null || isRight(w, most) { return done(most, all) }
   for k in wide {
     types[k] = I64
-    const one = if wide.length == 1 { null } else { ask(types) }
+    const one = if wide.length == 1 { null } else { at(types) }
     if one == null || !isRight(w, one) {
       types[k] = I32
       w.i.narrow[factAt(w, nodes[k])] = true
     }
   }
-  return ask(types)
+  return done(at(types), types)
+}
+
+// Whether a call in `i`, which has settled, or in what it calls looked further than the function called for what a literal
+// is built at.
+export function isBent(w: Walk, i: Instance): boolean {
+  noteAsk(w.run.all, w.i, "right", i.home.key, i.key, i)
+  if i.bends != null { return i.bends }
+  const reached = [i]
+  const seen: Set<string> = Set()
+  seen.add(i.key)
+  let k = 0
+  while k < reached.length {
+    const x = reached[k]
+    k += 1
+    if x.home !== w.m { noteAsk(w.run.all, w.i, "right", x.home.key, x.key, x) }
+    if x.bent || x.bends == true {
+      i.bends = true
+      return true
+    }
+    if x.bends == false { continue }
+    for key in x.code.calls.map((c) => c.key).concat(x.code.checks) {
+      const at = w.run.all.byKey[key]
+      if at == null || seen.has(key) { continue }
+      seen.add(key)
+      reached.push(w.run.all.list[at])
+    }
+  }
+  for x in reached { x.bends = false }
+  return false
 }
 
 // Whether nothing is wrong in `i` and in what it calls.

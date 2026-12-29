@@ -5,7 +5,7 @@ import { FuncDecl, TS_UNION, tsKidAt, tsKidN, tsKindAt } from "../ast"
 import { concat, every, includes, indexOf, mapIndexed, some } from "std:array"
 import { join } from "std:str"
 import { unwrapped } from "./annotations"
-import { deliver, memberFor } from "./deliver"
+import { deliver } from "./deliver"
 import { isOpen } from "./opens"
 import { unionAt } from "./kind_forms"
 import { Lack } from "./asked"
@@ -139,15 +139,76 @@ export function functionsAt(
   }
   const within = under.concat([pair])
   return worst(
-    membersOf(ts, knownAs(ts, t))
-      .filter(
-        (m) => holdsFunc(ts, m) && deliver(ts, m, x, false).how != "refused",
+    membersOf(ts, knownAs(ts, t)).map((m): BoundFit => {
+      const fits = goalsOf(w, m, x, by, within).map(
+        (to) => fitOne(w, m, to, by, within),
       )
-      .map((m): BoundFit => {
-        const to = memberFor(ts, m, x)
-        return if funcAt(ts, to) != null { functionAt(w, m, to, by, within) } else { insideAt(w, m, to, by, within) }
-      }),
+      const all = worst(fits)
+      // One that already is one member is made just that, or the others too.
+      return if all != "same" && fits.includes("same") { "asked" } else { all }
+    }),
   )
+}
+
+// The same for a member `m` of a type and one that it goes to.
+function fitOne(
+  w: Walk,
+  m: i32,
+  to: i32,
+  by: BoundCall,
+  under: i64[],
+): BoundFit {
+  return if funcAt(w.ts, to) != null { functionAt(w, m, to, by, under) } else { insideAt(w, m, to, by, under) }
+}
+
+// The members of `x` with functions that a test in the body can find an `m` to be: those that it goes to, but for one that
+// has another type than a function type in `m`, if that leaves any.
+export function goalsOf(
+  w: Walk,
+  m: i32,
+  x: i32,
+  by: BoundCall,
+  under: i64[],
+): i32[] {
+  const ts = w.ts
+  if !holdsFunc(ts, m) { return [] }
+  const goals = membersOf(ts, x).filter(
+    (to) => holdsFunc(ts, to) && deliver(ts, m, to, false).how != "refused",
+  )
+  if goals.length < 2 { return goals }
+  const live = goals.filter((to) => !isOther(w, m, to, by, under))
+  return if live.length > 0 { live } else { goals }
+}
+
+// Whether a function type in `m`, which is what the function there is told apart by, does not say what `to` does.
+function isOther(
+  w: Walk,
+  m: i32,
+  to: i32,
+  by: BoundCall,
+  under: i64[],
+): boolean {
+  const ts = w.ts
+  const pair = pairKey(m, to)
+  if under.includes(pair) || !holdsFunc(ts, m) || !holdsFunc(ts, to) {
+    return false
+  }
+  if funcAt(ts, m) != null {
+    return funcAt(ts, to) != null && functionAt(w, m, to, by, under) != "same"
+  }
+  const x = kindOf(ts, m)
+  const y = kindOf(ts, to)
+  if x.form != y.form || x.form != "record" && !isContainer(x) { return false }
+  const within = under.concat([pair])
+  return y.kids
+    .mapIndexed((kid, i) => {
+      const at = if x.form == "record" { x.names.indexOf(y.names[i]) } else { i }
+      return at >= 0
+        && membersOf(ts, knownAs(ts, x.kids[at])).some(
+        (k) => membersOf(ts, kid).every((r) => isOther(w, k, r, by, within)),
+      )
+    })
+    .some((o) => o)
 }
 
 // Whether a function in a `t` that is made already gives another type than `x` says. `isMethod` is whether `t` is a method
@@ -169,10 +230,10 @@ export function givesOther(
     == "no"
 }
 
-// What keeps `t`, one of the types `list` that a bound accepts, from doing in its functions what they say, or null.
-function unlike(w: Walk, t: i32, list: i32[]): Lack | null {
+// What keeps `t` from doing in its functions what `one` says, which it is of the types `list` that a bound accepts, or null.
+function unlike(w: Walk, t: i32, one: i32, list: i32[]): Lack | null {
   const ty = unionOf(w.ts, list)
-  const fit = functionsAt(w, t, ty, { own: t, node: -1 }, [])
+  const fit = functionsAt(w, t, one, { own: t, node: -1 }, [])
   return if fit == "same" { null } else { { part: if fit == "no" { "gives" } else { "typed" }, name: "", ty } }
 }
 
@@ -332,6 +393,11 @@ function insideAt(
   return worst(all)
 }
 
+// Those of the types `list`, all that a bound accepts, that `t` is.
+export function fitting(w: Walk, t: i32, list: i32[]): i32[] {
+  return list.filter((m) => isOf(w, t, m, []))
+}
+
 // What keeps `t` from being one of the types `list`, all that a bound accepts, or null.
 export function unlisted(w: Walk, t: i32, list: i32[]): Lack | null {
   if t == UNKNOWN || list.some((m) => same(w.ts, m, ownOf(w.ts, t))) {
@@ -342,8 +408,8 @@ export function unlisted(w: Walk, t: i32, list: i32[]): Lack | null {
     const isAny = list.some((m) => staysAs(w, t, m))
     return if isAny { null } else { { part: "none", name: "", ty: t } }
   }
-  const fit = list.filter((m) => isOf(w, t, m, []))
-  if fit.length == 1 { return unlike(w, t, list) }
+  const fit = fitting(w, t, list)
+  if fit.length == 1 { return unlike(w, t, fit[0], list) }
   if fit.length > 1 { return severalLack(w, fit) }
   const ms = membersOf(w.ts, t)
   const isSeveral = ms.length > 1
