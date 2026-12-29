@@ -109,15 +109,14 @@ name, is looked for in the whole of the outermost function: a function beside th
 only gets another name, has its record made there, empty, as for a value that holds its own functions. The function may be
 called by that name and nothing else until the value is there (`Walk.kept`, `common_records.vl:holdsLate`).
 
-**A variable whose value holds functions that use it** (`common_records.vl`), as in
-`const st = { count: 0, inc: () => { st.count += 1 } }`. None of those functions runs before the variable has
-its value (S3.2a), so the walk makes the variable's record first, empty, and each function captures that. The type of
-the record can't be a part of the functions' types, since those are a part of what it holds. A function therefore knows
-the record by a name alone (`values.vl:isByName`), and the record is an object of the kind that functions are, which
-the function casts to its own type. What the variable holds is kept under the name from round to round
-(`stmts.vl:holdsItself`), and open parts in it belong to the name (`opens.vl:keptBy`), as any of the functions may
-give them a type. Only a function that stands in the literal itself, at any depth, may capture the variable early
-(`partsOf`); a call there that reaches the variable is refused.
+**A variable whose value holds functions that use it** (`common_records.vl`), as in `const st = { count: 0, inc: () => {
+st.count += 1 } }`. None of those functions runs before the variable has its value (S3.2a), so the walk makes the variable's
+record first, empty, and each function captures that. The type of the record can't be a part of the functions' types, since
+those are a part of what it holds. A function therefore knows the record by a name alone (`values.vl:isByName`), and the
+record is an object of the kind that functions are, which the function casts to its own type. What the variable holds is kept
+under the name from round to round (`stmts.vl:holdsItself`), and open parts in it belong to the name (`opens.vl:keptBy`), as
+any of the functions may give them a type. Only a function that stands in the literal itself, at any depth, may capture the
+variable early (`partsOf`); a call there that reaches the variable is refused.
 
 A function inside another may have type parameters of its own. Its instance is named by the types of the
 instance that declares it (`Local.within`) and then its own, so its own calls and those from beside it ask for
@@ -159,17 +158,16 @@ it back), alike but for its functions, and all the others go there: it stands fo
 that stands for a function ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same signature, and holds that
 one (`generics.vl:isAnother`).
 
-**A type parameter around a function that a use decides** ([T9.6](../../spec/functions.md#t9-6)), as in
-`mkId()(1.5)` where `mkId<A>()` gives `(x: A) => x`. The argument of such a call is an open part of the instance that
-makes it, by the name that it has there, and not a nameless one that all callers share (`opens.vl:isOwnOpen`,
-`record.vl:argumentKey`). The function in the result has that name in its own types, so each call makes one apart. What
-the function is called with (`calls.vl:run`), and the written type of a place it goes to (`stands.vl:tellsFunctions`),
-give the part its type, and the next round asks for the maker at that type. A variable, field or list that held the function of the
-round before takes the new one in its place (`opens.vl:withoutPast`). Only the instance that made the call may give the part
-a type, and a call in the maker's own body of a function that names the part is refused, as nothing outside says what it is.
-A call in a function that is on the way to itself has a nameless part, or each turn would ask for another instance.
-Only a function known by name tells a place anything, so a type that holds none is not walked for it (`fits.vl:namesFunc`,
-whose answer stays with the shape).
+**A type parameter around a function that a use decides** ([T9.6](../../spec/functions.md#t9-6)), as in `mkId()(1.5)` where
+`mkId<A>()` gives `(x: A) => x`. The argument of such a call is an open part of the instance that makes it, by the name that
+it has there, and not a nameless one that all callers share (`opens.vl:isOwnOpen`, `record.vl:argumentKey`). The function in
+the result has that name in its own types, so each call makes one apart. What the function is called with (`calls.vl:run`),
+and the written type of a place it goes to (`stands.vl:tellsFunctions`), give the part its type, and the next round asks for
+the maker at that type. A variable, field or list that held the function of the round before takes the new one in its place
+(`opens.vl:withoutPast`). Only the instance that made the call may give the part a type, and a call in the maker's own body
+of a function that names the part is refused, as nothing outside says what it is. A call in a function that is on the way to
+itself has a nameless part, or each turn would ask for another instance. Only a function known by name tells a place
+anything, so a type that holds none is not walked for it (`fits.vl:namesFunc`, whose answer stays with the shape).
 
 **A place whose type gives `never`** ([S8.2](../../spec/statements.md#s8-2)) takes a lambda each path of which ends.
 Where the result of a body is `never`, `stmts.vl:giveBack` refuses a `return` that comes back and `stmts.vl:functionBody` an
@@ -178,15 +176,14 @@ end that is reached. A function that has no such result itself is refused where 
 
 **A lambda in an argument whose parameter's type has a type parameter of the call** reads the parts of its place that are
 known. `functions.vl:besideHoles` follows the type down the argument, through new records, lists, blocks and choices, and
-notes the place of each lambda that it meets (`Walk.sits`). Everything else in the argument is walked with no type asked
-of it, since the call binds the type parameter from what that is. The noted place goes before the type that a round gave
-the literal around the lambda, so the lambda is the same function in each round. A record,
-list or choice that may be the type parameter itself, at `T | { f: F }`, notes none, nor does a `T | F` inside one: the
-lambda may be part of the `T`. A lambda that is the whole argument reads the `F` of `T | F`.
-Where a place says all of a lambda's result, the lambda gives that, also where each path through its body ends without a
-value, so one that reaches its end is refused there.
-Where a place's result is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes what the
-lambda gives there (`stands.vl:tellsBack`), once or as a wider number later: one that holds the parameter would grow each round.
+notes the place of each lambda that it meets (`Walk.sits`). Everything else in the argument is walked with no type asked of
+it, since the call binds the type parameter from what that is. The noted place goes before the type that a round gave the
+literal around the lambda, so the lambda is the same function in each round. A record, list or choice that may be the type
+parameter itself, at `T | { f: F }`, notes none, nor does a `T | F` inside one: the lambda may be part of the `T`. A lambda
+that is the whole argument reads the `F` of `T | F`. Where a place says all of a lambda's result, the lambda gives that, also
+where each path through its body ends without a value, so one that reaches its end is refused there. Where a place's result
+is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes what the lambda gives there
+(`stands.vl:tellsBack`), once or as a wider number later: one that holds the parameter would grow each round.
 
 **A union of function types.** Members that only their function types tell apart have the one storage, so each has a numbered
 arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read which box
@@ -208,9 +205,9 @@ and the place keeps both types. A place whose type is a written function contain
 value's type names no function (`values.vl:isAt`). Any other value is held there, also where a variable or a new list meets
 one of type `F[]` (`values.vl:heldWithWritten`), so each write through the place is asked of the whole program
 ([containers](containers.md)). What such a write reaches takes `F` beside its own functions in the next round
-(`export_slots.vl:takeWritten`), whichever module's function writes, or the program is refused. Each of its functions then
-stands at `F` (`values.vl:functionsInside`), and a call compares the number in the object with theirs before it goes to `F`'s
-dispatcher (`sets.vl:callOneOf`).
+(`export_slots.vl:takeWritten`), whichever module's function writes, also one that an export hands out and only a module
+above calls (`fillShown`), or the program is refused. Each of its functions then stands at `F` (`values.vl:functionsInside`),
+and a call compares the number in the object with theirs before it goes to `F`'s dispatcher (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and that can be
 written, holds beside its own functions any of the type `F` they are written with ([M7.1](../../spec/modules.md#m7-1)). Once
@@ -294,8 +291,11 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which another list, map or record knows by its own functions, or
   that belongs to another module. This is asked by type, so two such lists that never meet count as one.
-- A `.push` through a choice of a written list and one out of a field or a map, `let l = if c { s } else { o.l }`: "no method".
-  Write the variable's type, `const l: F[] = m.get("a") ?? s`.
+- A `.push` through a choice of a written list and one from a field, a map or around the function, `let l = if c { s } else {
+  o.l }`: "no method" or "a method of one of several lists". Write the type: `const l: F[] = m.get("a") ?? s`.
+- Such a write by a function that a handed-out one gives, `api()().on(f)`, or with a rest, type or untyped parameter, or in a callback.
+- A variable of a module that is only given such a list, a `let` or where anything writes some `F[]`, has it take `F`. A call
+  then gives what `F` says: `a[0](1) + 1` is refused for `i32 | null`, and `a[0](7) / 2` is 3.5 for `f64`.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
