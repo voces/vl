@@ -30,9 +30,15 @@ in the issue "Integrator log".
 | a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` gives `y` |
 | a wrong number in a long calculation with choices, `if a { 1 } else { 2 }` | nine or more of them in one calculation |
 | a wrong number where a bound names a number or a string type beside a method | `T: i32 & { val(x: f64): f64 }`, `t.val(1)` |
-| `f() ?? [1]` beside a `u8[]` | it is a `u8[]` (T3.6) |
 | a false warning that a comment cuts off code, where it states a number | `const B = C1 + 0x28 // 8`, with `const C0: i64 = 16` under `C1` |
 | a value given by hundreds of `else if`s takes too long to check | 2,000 links take 12 s |
+
+**For after the change.** Both are rare, and need one rule for lists of small integers beside lists that began empty.
+
+| What | Example | What to write |
+|---|---|---|
+| a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
+| a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 
 Every other refusal below is judged rare, for the reason that its list gives.
 
