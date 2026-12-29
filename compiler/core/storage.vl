@@ -68,6 +68,7 @@ import {
   isOneOf,
   isSlotAny,
   mayFit,
+  namesMore,
   plainOf,
   readAt,
   stands,
@@ -599,9 +600,7 @@ function partPuts(ts: Types, p: Put, todo: Put[]) {
 export type Broken = { slot: i32, own: i32, place: Place }
 
 // What a write of a `value` to field `name`, or to an element for "", through a slot written at `x` breaks
-// first, or null: that part of a value there is of another type, or nobody may write it, or a slot still says
-// what a test found. `near` asks only of what that module puts. With `own`, `x` is the value's own type and no
-// slot's: the part takes the write, and only tests are asked of. No type or layout depends on the answer.
+// first, or null. `near` asks only of what that module puts.
 export function brokenBy(
   ts: Types,
   ls: Layouts,
@@ -611,7 +610,26 @@ export function brokenBy(
   near: string = "",
   own: boolean = false,
 ): Broken | null {
-  let least: Held | null = null
+  let least: Broken | null = null
+  for b in allBroken(ts, ls, x, name, value, own) {
+    if near != "" && b.place.module != near { continue }
+    if least == null || before(b.place, least.place) { least = b }
+  }
+  return least
+}
+
+// All that such a write breaks: that part of a value there is of another type, or nobody may write it, or a slot
+// still says what a test found. With `own`, `x` is the value's own type and no slot's: the part takes the write, and
+// only tests are asked of. No type or layout depends on the answer.
+export function allBroken(
+  ts: Types,
+  ls: Layouts,
+  x: i32,
+  name: string,
+  value: i32,
+  own: boolean,
+): Broken[] {
+  const out: Broken[] = []
   for one in opened(ts, x) {
     const to = partsAt(ts, one, name)
     // A map's key keeps the type of the slot.
@@ -621,19 +639,20 @@ export function brokenBy(
     }
     for h in heldIn(ts, ls, one, name) {
       if own && !(h.tested && h.of == one) { continue }
-      if least != null && !before(h.by.place, least.by.place) { break }
-      if near != "" && h.by.place.module != near { continue }
       if h.part >= to.length { continue }
-      const d = deliver(ts, to[h.part].ty, h.ty, false)
+      const written = to[h.part].ty
+      const d = deliver(ts, written, h.ty, false)
       const breaks = if h.tested { d.how == "refused" } else { h.readonly_ || d.how != "asIs" }
-      // What the slot says no more of a value is still right where the value is what the part holds.
+      // What the slot says no more of a value is still right where the value is what the part holds, also where the
+      // part names functions beside those of the written type.
       const right = !h.tested
         && !h.readonly_
-        && isOneOf(ts, to[h.part].ty, h.ty)
-      if (breaks || d.guarded) && !right { least = h }
+        && (isOneOf(ts, written, h.ty)
+        || namesMore(ts, h.ty, slotType(ts, written)))
+      if (breaks || d.guarded) && !right { out.push(h.by) }
     }
   }
-  return least?.by ?? null
+  return out
 }
 
 // What a write of a `value` leaves in a part of type `to`. A known function is still that one there,

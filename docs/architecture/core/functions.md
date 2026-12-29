@@ -152,9 +152,9 @@ stays `f64` at `G`. The call through `G` branches to that instance for each func
 
 **A type parameter from a function.** A call binds one from the types that the function handed over has written, and
 from what it gives at the types bound so far. Of several functions the results are joined (`generics.vl:givenIn`). One
-that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). One
-that several functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter
-`(f: F)` that gives it back) and all the others go there: then it stands for that (`bind.vl:atWrittenType`). A variable
+that gives nothing binds a type parameter to `void` where every function met there gives nothing (`bind.vl:typeOf`). that several functions meet at stands for each of them, unless one of them has a written type (`: F`, or a parameter
+`(f: F)` that gives it back), alike but for its functions, and all the others go there: it stands for the first such type
+(`bind.vl:atWrittenType`). A bound on any type parameter of the called function switches that off. A variable
 typed by one that stands for a function ([T9.10](../../spec/functions.md#t9-10)) takes any function of the same
 signature, and holds that one (`generics.vl:isAnother`).
 
@@ -202,12 +202,14 @@ Where the two types say that no function is of both and the program has one that
 A read of such a field out of one of several records that are stored alike tests the record first
 (`records.vl:storedApart`), since the field doesn't say which arm it goes to.
 
-**Known functions beside a written type.** A variable or list that takes functions of the module and a
-value of type `F` holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to
-a place of type `F[]` as it is. A list of type `F[]` goes the other way too: a new list, map or record whose own functions
-it meets takes `F` beside them (`lists.vl:setsTake`), as in `let xs = [inc]; xs = typed`, and each of those functions
-then stands at `F` (`values.vl:functionsInside`). A call compares the number in the object with that of each known function first and goes to
-`F`'s dispatcher last (`sets.vl:callOneOf`).
+**Known functions beside a written type.** A variable or list that takes functions of the module and a value of type `F`
+holds the set and `F`. All of them are stored as one type (`shapes.vl:tellOne`), so such a list goes to a place of type
+`F[]` as it is, and the place keeps both types. A place whose type is a written function container claims it as the value's
+own only if the value's type names no function (`values.vl:isAt`). Any other value is held there, also beside one of type
+`F[]` (`values.vl:oneOf`), so each write through the place is asked of the whole program ([containers](containers.md)).
+What such a write reaches takes `F` beside its own functions in the next round (`export_slots.vl:takeWritten`), whichever
+module's function writes, or the program is refused. Each of its functions then stands at `F` (`values.vl:functionsInside`),
+and a call compares the number in the object with theirs before it goes to `F`'s dispatcher (`sets.vl:callOneOf`).
 
 **What a module above may put into an export's list.** A list, map or record field that an export hands out, and
 that can be written, holds beside its own functions any of the type `F` they are written with
@@ -293,8 +295,7 @@ that hands one over names both, and changes with neither the numbers nor the oth
 
 Each of these is refused by name.
 
-- A function that a place of a written type adds to a list which other names know by its own functions, where the list went
-  through another list, map or record that says so, or belongs to another module.
+- A function that a place of a written type adds to a list which another list, map or record knows by its own functions.
 - A function put into an export's list whose own functions are written with several types.
 - A function put into an export's list whose own functions have a parameter with no written type, where they read a
   field of it, compute with it, or give something that holds it, such as `[q]`.
