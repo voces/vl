@@ -27,6 +27,7 @@ began empty.
 | What | Example | What to write |
 |---|---|---|
 | the first to repair: a wrong number in a result whose written type isn't checked, as a call leaves open a type parameter that a parameter names too (`generics.vl:writtenBound`). It takes a literal `[]` or `null` as all that says `T`, a `T \| null` beside an `f64` in the written result, a whole number written into that `f64`, and then a division | `function first<T>(l: T[]): { v: T \| null, n: f64 } { return { v: null, n: 1 } }`: `first([]).n / 2` is 0, and 0.5 on today's core | `first<string>([])`, a list with a type, or `n: 1.0` |
+| the same in a result of two records with a type parameter each, where only a literal `[]` stands for one: a whole number written into the `f64`, and then a division | `function ok<T, E>(v: T, e: E): { v: T, n: f64 } \| { e: E, n: f64 } { return { v, n: 1 } }`: `ok(1, []).n / 2` is 0; today's core doesn't build it | `n: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
@@ -117,7 +118,7 @@ differently, a `typeof` of itself or a test between types of functions:
 - a function that calls itself with a function wrapped once more, `nest(wrap(f), n - 1)`, which today's core runs (T9.8 in
   known.txt)
 - a generic function that calls itself with a new record of two functions that both use the record it took,
-  `lift(n - 1, { f: (x) => c.f(x), g: (x) => c.g(x) })`: the check never ends, and today's core runs it (no case). Write
+  `lift(n - 1, { f: (x) => c.f(x), g: (x) => c.g(x) })`, which today's core runs (no case). Write
   `const { f, g } = c`, and then the new record of `f` and `g` with its type
 - two functions for one type parameter, one after the other through a function that gives a function: `mk()(() => 4)(() => 5)`
   for `function mk<T>(): (x: T) => (y: T) => f64`, which today's core runs (no case)
@@ -211,7 +212,8 @@ the two cores share no words there. These differ in the answer:
 
 The switch as it would land today is on the branch `claude/project-thread-brp315-switch`: both cores in `entry.vl`,
 `isNew = true`, the new expected results, the examples of the spec and the counts and baselines below. A full CI run on master
-72728d71 (run 52500834421, 2026-12-29) passes 8 of 17 jobs whole. What was red there, all repaired in the branch unless it says otherwise:
+72728d71 (run 52500834421, 2026-12-29) passes 8 of 17 jobs whole, and one on 992118ea (run 52531813918) 13. What was red in
+the two, all repaired in the branch unless it says otherwise:
 
 | Red | Cause | What the branch does |
 |---|---|---|
@@ -310,8 +312,8 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   function written through its type where others know the functions by name". With the type of `ms` written it works, and so do
   the same with a list (`fnrep_flip_verify`).
 - Chains of 10,000 `else if`s or arms of a `match` overflow V8's stack, so the editor and the playground refuse them
-  with an error that names the chain (`syntax.vl:longestChain`, `tests/node/deep_else_chain.ts`). Chains of 1,500 links
-  work there, 500 for an `if` that gives a value. The `vl` command takes 100,000, but not on its small stack
+  with an error that names the chain (`syntax.vl:longestChain`, `tests/node/deep_else_chain.ts`). Chains of 750 links
+  work there in a compiler built with `-O`, 500 for an `if` that gives a value. The `vl` command takes 100,000, but not on its small stack
   (`VL_SEED_STACK=default`, `tests/vl-opt/deep_else_chain.test.vl`). Each link is a call inside the last one in `record.vl:holdNames`,
   `same_members.vl:under`, `stmts.vl:statementArms`, `matches.vl:armsFrom` and `exprs.vl:ifValue`, and the code of
   the links is nested too.
