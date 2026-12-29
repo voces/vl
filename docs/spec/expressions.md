@@ -296,9 +296,10 @@ f(3)
 **Values that contain themselves**, such as nodes in a ring, can be compared as long as there is a
 difference to find. If `==` finds none, the program stops with an error that names `===` and `deepEqual`
 ([std.md §STD3.11](std.md#std3-11)). An object and itself are equal even then, unless it can hold an `f32`
-or `f64`: a NaN is not equal to itself, so an object that holds one isn't either. If the types of both sides
-allow such values, VL warns, with a few exceptions (`deep-record-compare`, [diagnostics.md
-§D3.1](diagnostics.md#d3-1)).
+or `f64`: a NaN is not equal to itself, so an object that holds one isn't either. Nor are they equal if
+the types of the two sides name other fields, or numbers of two types, in some part ([E3.1a](#e3-1a)). If
+the types of both sides allow such values, VL warns, with a few exceptions (`deep-record-compare`,
+[diagnostics.md §D3.1](diagnostics.md#d3-1)).
 
 > Why: `==` compares values, and the order in which a map was filled is not part of its value. With one
 > number type, `==` is transitive: if `a == b` and `b == c`, then `a == c`. It also agrees with map keys, where an

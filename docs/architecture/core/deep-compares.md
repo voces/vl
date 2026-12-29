@@ -23,9 +23,11 @@ parts before what comes after it. Only an answer that is joined to those of the 
 key is tried against each key of another map, the compare is asked whole (`glance.vl:Mode`). A record first
 compares the fields that can't hold their own type (`overlaps.vl:holdsItself`), and then the others in their order.
 
-An object and itself are equal without a look inside, also where a function is in it. Not so where a float may be in it
-(`equals.vl:holdsFloat`), as a NaN is not equal to itself, unless it is compared as a key. Nor where its two places name
-other fields in a part, which makes the two unequal whatever they hold (`overlaps.vl:haveOtherNames`).
+An object and itself are equal without a look inside, also where a function is in it (`equals.vl:isOneWithItself`).
+Not so where a float or a vector may be in it, as a NaN is not equal to itself, unless it is compared as a key. Nor
+where its two places name other fields in a part, or numbers of two types, which makes them unequal whatever they hold
+(`overlaps.vl:placesDiffer`). That asks `nameOthers` and `areOtherNumbers`, as the compare of the parts does, and
+where one says yes the parts decide.
 
 The walk also holds one pair that it did above against those below it, and moves on to a deeper one each time the
 depth has doubled. Values that are parts of themselves are met again that way, and the program stops, unless a

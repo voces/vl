@@ -73,7 +73,7 @@ import { asPlain, pair } from "./tests"
 import { trackedWalk } from "./tracks"
 import { heldAt, openedType } from "./types"
 import {
-  areInts,
+  areOtherNumbers,
   canBeEqual,
   haveOtherNames,
   haveOtherNumbers,
@@ -81,6 +81,7 @@ import {
   meeting,
   nameOthers,
   overlap,
+  placesDiffer,
   somethingOf,
 } from "./overlaps"
 import { eachWay, inSlotOf, isNull, present, step } from "./unions"
@@ -95,6 +96,7 @@ import {
   NULL,
   STR,
   Types,
+  V128,
   typeAt,
 } from "./table"
 import {
@@ -136,7 +138,7 @@ export function ownKeyAt(ts: Types, ls: Layouts, r: i32): i32 {
     || holdsItself(ts, heldAt(ts, k), (x) => kindsAt(ts, ls, x), [], Set()) { k } else { -1 }
 }
 
-// Whether a value of type `t` may be or hold an `f32` or `f64`. `done` has the types that need no other look.
+// Whether a value of type `t` may be or hold an `f32`, an `f64` or a vector, which may have a NaN in it. `done` has the types that need no other look.
 function holdsFloat(ts: Types, ls: Layouts, t: i32, done: Set<i32>): boolean {
   const s = shapeOf(ts, t)
   if done.has(s) || s == NOTHING { return false }
@@ -147,6 +149,7 @@ function holdsFloat(ts: Types, ls: Layouts, t: i32, done: Set<i32>): boolean {
       const n = shapeOf(ts, k)
       return n == F32
         || n == F64
+        || n == V128
         || kindOf(ts, k).kids.some(
         (x) => holdsFloat(ts, ls, heldAt(ts, x), done),
       )
@@ -359,6 +362,24 @@ function isParted(ts: Types, t: i32): boolean {
   return isBox(ts, t) || mayBeNull(ts, t)
 }
 
+// Whether a slot of type `a` and one of type `b`, compared as `how` says, may hold one object, and it is equal to itself
+// there whatever is in it. A no leaves the answer to its parts, so it is never wrong. A NaN is not equal to itself, and
+// no value is where its two places differ (E3.1a).
+function isOneWithItself(
+  ts: Types,
+  ls: Layouts,
+  a: i32,
+  b: i32,
+  how: Mode,
+): boolean {
+  const ys = kindsAt(ts, ls, b).map((t) => storageOf(ts, ls, t))
+  return !isParted(ts, a)
+    && !isParted(ts, b)
+    && kindsAt(ts, ls, a).some((t) => ys.includes(storageOf(ts, ls, t)))
+    && !placesDiffer(ts, a, b)
+    && (how.keys || ![a, b].some((t) => holdsFloat(ts, ls, t, Set())))
+}
+
 // Function `key`, which compares an `a` with a `b` as `how` says.
 function equalOf(
   run: Run,
@@ -386,15 +407,7 @@ function equalOf(
   const x = plain(p, ovOf(param(w.b, p)))
   const y = plain(q, ovOf(param(w.b, q)))
   const given = if ring == null { null } else { turnOf(w, ring) }
-  // An object is equal to itself, unless a NaN is in it, or its places name other fields (`haveOtherNames`).
-  const mayBeOne = !how.placed
-    && !isParted(run.ts, a)
-    && !isParted(run.ts, b)
-    && xs.some(
-    (s) => ys.some((t) => storageOf(run.ts, ls, s) == storageOf(run.ts, ls, t)),
-  )
-  if mayBeOne
-    && (how.keys || ![a, b].some((t) => holdsFloat(run.ts, ls, t, Set()))) {
+  if isOneWithItself(run.ts, ls, a, b, how) {
     const isOne = let_(
       w.b,
       BOOL,
@@ -560,7 +573,7 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if s == NULL { return imm(BOOL, 1) }
   if s == STR { return compared(w, "==", a.op, b.op).op }
   if s == BOOL || isNum(s) {
-    if how.strict && apart(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
+    if how.strict && areOtherNumbers(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
     const n = shapeOf(w.ts, b.ty)
     const at = if s == BOOL { s } else { meeting(s, n) }
     const both = if s == BOOL || s == n { [a.op, b.op] } else { asOne(w, a.op, s, b.op, n, at) }
@@ -625,13 +638,6 @@ function oneOf(ts: Types, t: i32): i32 {
   return if isParted(ts, t) { t } else { shapeMembers(ts, shapeOf(ts, knownAs(ts, t)))[0] }
 }
 
-// Whether `a` and `b` are two number types that code tells apart.
-function apart(ts: Types, a: i32, b: i32): boolean {
-  const s = literalBase(ts, shapeOf(ts, a))
-  const t = literalBase(ts, shapeOf(ts, b))
-  return s != t && isNum(s) && isNum(t) && !areInts(ts, s, t)
-}
-
 // `bothAre` where one of them may be null, which is equal to null alone.
 function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   const out = local(w.b, BOOL)
@@ -648,7 +654,7 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   if s != NEVER
     && t != NEVER
     && canBeEqual(w.ts, s, t)
-    && !(how.strict && apart(w.ts, s, t)) {
+    && !(how.strict && areOtherNumbers(w.ts, s, t)) {
     assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how))
   }
   const neither = closeBody(w.b, outer)
@@ -783,7 +789,7 @@ function sameParts(
   const p = if shown == null { null } else { shown.x }
   const q = if shown == null { null } else { shown.y }
   const may = if isList { mayBe(w, readOf(w, x.ty), readOf(w, y.ty))
-    && !(how.strict && apart(w.ts, readOf(w, x.ty), readOf(w, y.ty))) } else { mayBe(w, kidOf(w, x, p, 0), kidOf(w, y, q, 0))
+    && !(how.strict && areOtherNumbers(w.ts, readOf(w, x.ty), readOf(w, y.ty))) } else { mayBe(w, kidOf(w, x, p, 0), kidOf(w, y, q, 0))
     && (n.kids.length == 1 || mayBe(w, kidOf(w, x, p, 1), kidOf(w, y, q, 1))) }
   if !may {
     give(w, let_(w.b, BOOL, { poOp: "eq", poArgs: [size(x), imm(I32, 0)] }))
@@ -841,7 +847,7 @@ function keyFrom(
 ): Opnd | null {
   const from = kindOf(w.ts, x.ty).kids[0]
   const to = kindOf(w.ts, y.ty).kids[0]
-  if how.placed || how.strict && apart(w.ts, from, to) { return null }
+  if how.placed || how.strict && areOtherNumbers(w.ts, from, to) { return null }
   if storageOf(w.ts, ls, heldAt(w.ts, from))
     == storageOf(w.ts, ls, heldAt(w.ts, to)) {
     return keyAt(w, x.ty, x.op, k).op
