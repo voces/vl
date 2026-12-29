@@ -171,6 +171,7 @@ import {
   bindTypes,
   isOpenResult,
   meetsResult,
+  numberedIn,
   resultWith,
   unbounded,
   writtenBound,
@@ -227,7 +228,7 @@ import { eachWay, literalOf } from "./unions"
 import { heldAt, slotType } from "./types"
 import { mayBuild } from "./build_records"
 import { turnsAgain } from "./building"
-import { nameOf, others, unsettled } from "./solve"
+import { beginAnew, nameOf, others, unsettled } from "./solve"
 import {
   codePointAt,
   isStr,
@@ -1291,21 +1292,30 @@ function giveNow(w: Walk, v: Value, arg: i32, node: i32) {
   if w.i.small && narrowed(w, v) { return }
   const tree = v.tree
   const made = v.made
+  // Its numbers have the types that are written for them.
+  const d = nodeAt(w.i.decl)
+  const back = (if d is FuncDecl { numberedIn(w, d, v) } else { null }) ?? v
+  if back.ty != v.ty { asked(w, v, back.ty) }
   // What an open part of it became has to fit too, which a delivery takes for nothing yet.
   const outgrown = known != NEVER
-    && isOpen(w.opens, v.ty)
-    && deliver(w.ts, given(w.opens, v.ty), known, true).how
+    && isOpen(w.opens, back.ty)
+    && deliver(w.ts, given(w.opens, back.ty), known, true).how
     == "refused"
   const own = known == NEVER
     || known == VOID
     || v.ty == VOID
     || outgrown
     || !takesConstant(w, known, v)
-    && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, v.ty, known, v.ty == NULL).how == "refused"
+    && (if tree != null && isNum(unnamed(w.ts, known)) { beside(tree, unnamed(w.ts, known)) != unnamed(w.ts, known) } else { deliver(w.ts, back.ty, known, v.ty == NULL).how == "refused"
     && (made == null || !fitsNew(w, made, v.ty, known)) })
-  const ty = if own { v.ty } else { known }
+  const ty = if own { back.ty } else { known }
   w.given.push(
-    { value: v, ty, node: if v.ty == VOID { node } else { arg }, bare: arg < 0 },
+    {
+      value: back,
+      ty,
+      node: if v.ty == VOID { node } else { arg },
+      bare: arg < 0,
+    },
   )
   w.b.node = node
   if ty == VOID {
@@ -2167,6 +2177,15 @@ function endless(faults: Fault[]): Fault[] {
   return if all.length > 0 { all } else { faults }
 }
 
+// Whether `i` is begun anew without numbers at the types written for them, as with those its result didn't close, or
+// something in it is refused. So they never refuse what runs without them.
+function goesUnnumbered(i: Instance): boolean {
+  if !i.numbered { return false }
+  beginAnew(i)
+  i.unnumbered = true
+  return true
+}
+
 // `declared` is what a name of the module says of `i`, whose types are written there.
 function walkRounds(run: Run, i: Instance, declared: Answer | null) {
   let rounds = 0
@@ -2195,6 +2214,11 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     if i.decl < 0 { topLevel(w) }
     else if i.stands != null { standingBody(w, i) }
     else { functionBody(w, i) }
+    if i.numbered && i.unnumbered {
+      beginAnew(i)
+      rounds = 0
+      continue
+    }
     if isUncallable(run.ts, i) {
       while w.b.at.length > 0 { w.b.at.pop() }
       w.b.ended = null
@@ -2222,6 +2246,10 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
         if neverCloses(run.ts, t, i.was)
           || run.ts.nodes[i.result].kids.length > 0 && i.deeper >= most
           || i.tied && roundsIn(ring) > 6 * most {
+          if goesUnnumbered(i) {
+            rounds = 0
+            continue
+          }
           // Each round wraps parts of the result of the one before, or finds another way to close it.
           w.faults.push(faultAt(i.decl, { q: "layers", name: nameOf(i.decl) }))
           i.faults = endless(w.faults)
@@ -2253,6 +2281,10 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
         forgetFed(i)
         continue
       }
+    }
+    if w.faults.length > 0 && goesUnnumbered(i) {
+      rounds = 0
+      continue
     }
     judgeClosings(w)
     for a in apartHere(w.opens) {
@@ -2291,6 +2323,10 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       if n != null && run.all.list[n].wrong { i.wrong = true }
     }
     i.events = w.events
+    return
+  }
+  if goesUnnumbered(i) {
+    walkRounds(run, i, declared)
     return
   }
   i.faults.push(unsettled(i))

@@ -100,10 +100,12 @@ differently, a `typeof` of itself or a test between types of functions:
   `m.get(k) ?? []` (no case)
 - a result written wider than its value, from a call that leaves a type parameter open, has its written type, as with the
   type given: `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test for null (no case)
-- a result written as two records, lists or maps, `{ v: T, n: f64 } | { e: E, n: f64 }`, where a call leaves a type parameter
-  open: its numbers aren't compared with the written type, so `ok(1, []).n / 2` is 0 for `ok<T, E>(v: T, e: E[])` and `n: 1` in
-  the body (today's core refuses the call, or gives 0.5 at a place with a type). Where no parameter names the type parameter,
-  the call is refused (no case). Write `n: 1.0`, or the type arguments
+- a result written as two records with a tag, `Ok<T> | Err<E>`, whose function returns each of them, from a call that leaves
+  `E` open, at a place with a type: `const r: Ok<string> | Err<i32> = succeed("a", [])` is refused, as by today's core (no
+  case). Without a type it runs. In such a result, a function (`f: () => 1` for a `() => f64`) and what is put later into an
+  empty list keep whole numbers, so `/ 2` gives 0, and so does an `n` that one record writes as `f64` and the other as `i32`, or
+  that a function gives which builds a tree by calls of itself (no case). Two such functions that call each other and give `4.0` in one place and `3` in
+  another may be refused, and so is `==` between such a function's result and another's (no case). Write `1.0`, or the type arguments
 - numbers of two types through a function without types and a function in a record: `use(r, 1)`, then `use(r, 2.5)`, for
   `function use(r, x) { return r.f(x) }` and `r = { f: id() }`; `e(1)`, then `e(2.5)`, where `T` is only told through a
   `T | null` that the function keeps; lists of two number types through one open function,
