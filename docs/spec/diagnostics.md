@@ -438,12 +438,20 @@ print(f(2) + g(2.0)) // prints 40
 where a number that is used ends its line and the comment after it reads as a divisor: a whole number
 from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
 what to write instead: `/ 2` to divide, or the comment in words. A comment that states what the value
-comes to, as in `W * H // 4800`, is not reported.
+comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
+literals and of `const`s that hold such numbers, with or without a written type, unless parentheses surround
+all of it. There the comment often gives a size, as in this table of offsets:
 
-> Status: partial: `vl check` does not report it yet. The new core does, but not where the number is made
-> of constants alone, where a function's comment names a module variable that is not a constant, or in a
-> function without parameter types that nothing calls. It also reports `xs.length // 3` where the comment
-> states the length.
+```vl
+const HEAD: i64 = 16
+const BODY = HEAD + 8 // 40
+const TAIL = BODY + 40 // 8
+```
+
+> Status: partial: `vl check` does not report it yet. The new core does, but not where a function's
+> comment names a module variable that is not a constant, in a function without parameter types that
+> nothing calls, or behind a call on constants alone, as in `align(8, 4) // 16`. It also reports
+> `xs.length // 3` where the comment states the length.
 
 ### <a id="d3-2"></a>**D3.2** Unused on purpose
 
