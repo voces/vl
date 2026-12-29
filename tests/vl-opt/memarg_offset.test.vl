@@ -3,8 +3,8 @@
 // A memory intrinsic's offset form (`__load_i64__(p, 16)`) writes its offset into the access's
 // memarg; the constant part of an ordinary address stays an add. tests/cases/intrinsics/memarg-offset-*
 // grade the values, which cannot tell `offset=16` from an `i32.add` of 16, so this reads the
-// disassembly. Also `--low-memory-unused[=<bytes>]`: under that promise a constant below its size
-// (1 KiB for the bare flag) moves to the memarg where the address is an i32. An i64 one that the
+// disassembly. Also `--low-memory-unused[=<bytes>]`: under that promise a constant below 1 KiB moves
+// to the memarg where the address is an i32, also where the promise is larger. An i64 one that the
 // access wraps, `(p + 8) as% i32`, stays an add: a fold there is a finding to record.
 
 import { expect, fail, it, toEqual } from "std:test"
@@ -45,7 +45,7 @@ function buildRun(dir: string, src: string, flags: string[]): Ran {
 
 it("--low-memory-unused folds `p + C` below the promised size", () => {
   const dir = scratchDir("mo-sized")
-  // An i64 and an i32 address for each constant; the last constant is past the promise.
+  // An i64 and an i32 address for each constant; the last constant of each row is past the promise.
   for row in [[1, 16, 1023, 1024], [1, 1023, 1024, 65535, 65536]] {
     let src = ""
     for c in row {
@@ -53,11 +53,10 @@ it("--low-memory-unused folds `p + C` below the promised size", () => {
         + "export function a\{c}(p: i64) { return __load_i32__((p + \{c}) as% i32) }\n"
         + "export function b\{c}(q: i32, v: f64) { __store_f64__(q + \{c}, v) }\n"
     }
-    const past = row[row.length - 1]
-    const wat = funcs(dir, src, ["-O", if past == 1024 { LMU } else { K64 }])
+    const wat = funcs(dir, src, ["-O", if row.length == 4 { LMU } else { K64 }])
     for c in row {
       for op in ["i32.load", "f64.store"] {
-        const want = if c == past || op == "i32.load" { 0 } else { 1 }
+        const want = if c >= 1024 || op == "i32.load" { 0 } else { 1 }
         const n = count(wat, op + " offset=\{c}\n")
         if n != want {
           fail(op + " offset=\{c}: want \{want}, got \{n}:\n" + wat)
