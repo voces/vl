@@ -2,7 +2,7 @@
 // gives, and what is refused where.
 
 import { expect, it } from "std:test"
-import { repeat, startsWith } from "std:str"
+import { repeat, replaceAll, startsWith } from "std:str"
 import { toString } from "std:fmt"
 import { min } from "std:math"
 import { P } from "../../../../compiler/ast"
@@ -503,6 +503,157 @@ it(
       ),
     ).toEqual(
       "this calculation with choices of literals may give a number that i64 does not hold",
+    )
+  },
+)
+
+it(
+  "reads the literals of a long calculation as those of a short one at the same place",
+  () => {
+    const flags: string[] = []
+    for i in 1 until 9 { flags.push("(if k == \{i} { 1 } else { 0 })") }
+    const sum = "(" + flags.join(" + ") + ")"
+    const f = (to: string, one: string, more: string) => "function f(k: i32): " + to + " { return " + one + more + " }\n"
+    const big = "(if k == 0 { (4611686018427387904 + 4611686018427387904) % 1000 } else { 0x2 })"
+    const wrapping = f("i64", big, " + " + sum) + "print(f(0))"
+    // The hex literal in the sum wraps the decimal numbers beside it too.
+    const beside = f(
+      "i64",
+      "(4611686018427387904 + 4611686018427387904) % 1000 + ",
+      sum.replaceAll("{ 1 }", "{ 0x1 }"),
+    )
+      + "print(f(0))"
+    const cast = f(
+      "i32",
+      "((if k == 0 { -1 >>> 0 } else { 5 }) + ",
+      sum + ") as% i32",
+    )
+      + "print(f(0))"
+    expect(
+      [
+        prints("long_wraps", [wrapping]),
+        prints("long_beside", [beside]),
+        prints("long_cast", [cast]),
+      ].join(
+        " ",
+      ),
+    ).toEqual(
+      "-808 -808 -1",
+    )
+    // A `>>>` reads a negative decimal at 32 bits, whatever another branch needs.
+    const none = "function f(k: i32) { return ((if k == 0 { -1 } else { 5000000000 }) >>> 28) + "
+      + sum
+      + " }\nprint(f(0))"
+    const known = f(
+      "f64",
+      "((if k == 0 { -1 >>> 28 } else { 7 }) + ",
+      sum + ") as f64",
+    )
+      + "print(f(0))"
+    expect(
+      [prints("long_none", [none]), prints("long_known", [known])].join(" "),
+    ).toEqual(
+      "15 15",
+    )
+    // A shift count that a branch gives is checked beside a hex literal too.
+    expect(
+      wrong(
+        "function f(k: i32) { return (0x5 + "
+          + sum
+          + ") << (if k == 1 { 33 } else { 1 }) }\nprint(f(0))",
+      ),
+    ).toEqual(
+      "this calculation with choices of literals may give a number that i32 does not hold — compute it as an `i64`, such as `const n: i64 = …`",
+    )
+    // One past the most that an `f64` counts to.
+    expect(
+      wrong(
+        f("f64", "(if k == 0 { 9007199254740992 } else { 0 }) + ", sum)
+          + "print(f(0))",
+      ),
+    ).toEqual(
+      "this calculation with choices of literals may give a number that f64 does not hold",
+    )
+  },
+)
+
+it(
+  "refuses a long calculation with a `>>>` at 32 bits and a number that needs 64",
+  () => {
+    const flags: string[] = []
+    for i in 1 until 9 { flags.push("(if k == \{i} { 1 } else { 0 })") }
+    const sum = "(" + flags.join(" + ") + ")"
+    const why = "this calculation with choices of literals has a `>>>` of a negative number, which works on 32 bits, and a number that needs an `i64` — give the `>>>` a variable with a type to work on, such as `const n: i64 = …`"
+    const low = "((if k == 0 { -1 } else { 0 }) >>> 28) + " + sum
+    const big = low + " + (if k == 1 { 5000000000 } else { 0 })"
+    expect(
+      wrong(
+        "function f(k: i32) { return if k < 2 { "
+          + big
+          + " } else { 2.5 } }\nprint(f(0))",
+      ),
+    ).toEqual(
+      why,
+    )
+    expect(
+      wrong(
+        "function f(k: i32) { return (if k < 2 { "
+          + low
+          + " } else { 5000000000 }) as? i32 }\nprint(f(0))",
+      ),
+    ).toEqual(
+      why,
+    )
+    expect(
+      prints(
+        "long_member",
+        ["function f(k: i32): i64 | string { return " + low + " }\nprint(f(0))"],
+      ),
+    ).toEqual(
+      "68719476735",
+    )
+    // A choice in the choice is asked for its ways too, and a short one is cast by each way.
+    expect(
+      wrong(
+        "function f(k: i32) { return (if k == 2 { 5000000000 } else { if k == 1 { 7 } else { "
+          + low
+          + " } }) as? i32 }\nprint(f(0))",
+      ),
+    ).toEqual(
+      why,
+    )
+    expect(
+      prints(
+        "short_cast",
+        [
+          "function f(k: i32) { return (if k == 0 { -1 >>> (k + 28) } else { 5000000000 }) as i64 }\nprint(f(0))",
+          "const some: f64 = -1 >>> 33\nprint(some)",
+        ],
+      ),
+    ).toEqual(
+      "68719476735 2147483647",
+    )
+    expect(
+      wrong(
+        "function f(k: i32) { return (if k == 0 { -1 >>> (k + 28) } else { 5000000000 }) as? i32 }\nprint(f(0))",
+      ),
+    ).toEqual(
+      why,
+    )
+    // A hex literal is the number that it spells beside a string, and beside both whole types it has no one type.
+    const hex = "(if k == 9 { 1 } else { 0 }) + " + sum + " + 0xFFFFFFFF"
+    expect(
+      prints(
+        "long_hex_member",
+        ["function f(k: i32): f64 | string { return " + hex + " }\nprint(f(0))"],
+      ),
+    ).toEqual(
+      "4294967295",
+    )
+    expect(
+      wrong("function f(k: i32): i32 | i64 { return " + hex + " }\nprint(f(0))"),
+    ).toEqual(
+      "this calculation with choices of literals may give a number that i32 does not hold — compute it as an `i64`, such as `const n: i64 = …`",
     )
   },
 )
