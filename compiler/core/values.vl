@@ -158,6 +158,7 @@ import {
 } from "./fits"
 import {
   Opens,
+  cutBy,
   fillNext,
   filledName,
   given,
@@ -673,6 +674,8 @@ export type Run = {
   // since its last round began.
   open: string,
   stale: boolean,
+  // How many times a list that several functions know lost the type of one that it met, for what is written to it (`opens.vl:keepsPut`).
+  unmet: i32,
   // The instances whose open parts a function inside them gave more, by `ownerOf`, which are walked again.
   told: Set<string>,
   solve: Solve,
@@ -917,6 +920,7 @@ export function newWalk(run: Run, i: Instance): Walk {
       i,
       all: run.opens,
       rose: false,
+      unmet: false,
       open: run.open,
       shared: false,
       itself: false,
@@ -1779,32 +1783,27 @@ function changed(w: Walk, h: Instance) {
 // Whether `v` is a list that began empty and has a name, or has one in it.
 export function beganEmpty(w: Walk, v: Value): boolean {
   const m = v.made
-  if m != null && m.named && m.empty { return true }
+  if m != null && (m.began || m.named && m.empty) { return true }
   return isOpen(w.opens, if m == null { v.ty } else { m.ty })
     && (m == null || m.named || m.parts == null || v.read != null)
 }
 
-// From the next round on, each list written out in what is walked keeps its own numbers (`Instance.keepsWritten`).
-export function keepWritten(w: Walk) {
-  if w.i.keepsWritten != "no" { return }
-  w.i.keepsWritten = "next round"
-  w.again = true
-}
-
-// Begins the first round of `i` that keeps them: what the lists written out took in the rounds before goes, and what others
-// took from them.
-export function keepsNow(ts: Types, i: Instance) {
-  if i.keepsWritten != "next round" { return }
-  i.keepsWritten = "yes"
+// Begins a round of `i`. Where a list has lost the type of one that it met since the last, what the lists written out took from
+// that is found anew too.
+export function forgetMet(run: Run, i: Instance) {
+  if i.unmet == run.unmet { return }
+  i.unmet = run.unmet
   for k in i.raised.keys() {
-    if holdsSmall(ts, i.raised[k] ?? NEVER) { i.raised.delete(k) }
+    if holdsSmall(run.ts, i.raised[k] ?? NEVER) { i.raised.delete(k) }
   }
-  forgetOpens(i)
+  forgetOpens(run.ts, i, true)
 }
 
-// What the open lists of `i` took from the types that others had is found anew.
-function forgetOpens(i: Instance) {
+// What the open lists of `i` took from the types that others had is found anew, but for those of small integers that they met, if
+// `met` is false: only what is written to such a list takes that back.
+function forgetOpens(ts: Types, i: Instance, met: boolean) {
   for _k, o in i.opens {
+    if !met && o.by == "met" && holdsSmall(ts, o.ty) { continue }
     o.ty = -1
     o.by = "view"
   }
@@ -1885,6 +1884,7 @@ export function handedBack(v: Value): Made | null {
     exact: m.exact,
     empty: m.empty,
     named: m.named,
+    began: m.began,
   }
 }
 
@@ -1949,7 +1949,9 @@ function madeAgain(w: Walk, m: Made, have: i32, to: i32): boolean {
     h.raised[x.at] = x.ty
     changed(w, h)
   }
-  if all.some((x) => holderOf(w, x.at) === w.i) { forgetOpens(w.i) }
+  if all.some((x) => holderOf(w, x.at) === w.i) {
+    forgetOpens(w.ts, w.i, false)
+  }
   return true
 }
 
@@ -2005,7 +2007,16 @@ function findMade(
   all: { at: i32, ty: i32 }[],
 ): boolean {
   const t = madeAt(w.ts, wholly(w, m), have, to)
-  if t < 0 || m.empty && keepsFunctions(w, t) { return false }
+  if t < 0 || m.empty && keepsFunctions(w, t) || cutBy(w.opens, m.ty, t) {
+    return false
+  }
+  // What began empty has a type of small integers only by its open part, which may lose it again.
+  if m.empty
+    && m.at.length == 1
+    && isOpen(w.opens, m.ty)
+    && holdsSmall(w.ts, t) {
+    return false
+  }
   for k in m.at {
     // The type that an earlier round gave it stays unless this one takes it too.
     const h = holderOf(w, k)
@@ -2066,6 +2077,10 @@ export function fills(w: Walk, v: Value, node: i32) {
 
 // Asks for another round where a use gave an open part a type.
 export function noteRises(w: Walk) {
+  if w.opens.unmet {
+    w.run.unmet += 1
+    w.opens.unmet = false
+  }
   if w.opens.rose { w.again = true }
   for o in w.opens.others {
     const maker = w.run.all.list.find((i) => ownerOf(i) == o.owner)

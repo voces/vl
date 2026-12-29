@@ -82,10 +82,8 @@ A new list beside one of small integers is of its type where that holds each num
 ([T3.6](../../spec/types.md#t3-6)): `[1]` beside a `u8[]` is a `u8[]`, and `[300]` stays an `i32[]`. Each numeral says
 which floats and small integers hold it (`types.vl:HOLDERS`). One that two lists of small integers hold goes to neither,
 so among elements and `break`s new lists wait for the values with a type (`joints.vl:waiting`), and stay an `i32[]` where
-one of those is. This must never cut what is written to a list that was there before. So no small integer holds a
-numeral in what a name, a parameter or another list holds (`made.vl:notSmall`), and in a function where a list with a
-name that began empty meets one of small integers, the lists written out keep their own type (`Instance.keepsWritten`,
-set by `exprs.vl:metType`): the whole function is walked again without what they took.
+one of those is. A list that was there before keeps its type: no small integer holds a numeral in what a name, a parameter
+or another list holds, or beside a list that began empty (`made.vl:notSmall`, `Made.began`).
 
 **Lists that start empty** have [a page of their own](empty-lists.md).
 
@@ -259,8 +257,9 @@ compared, and used as keys, where the answer is known from how they were made.
 - The arms of a `match` or an `else if` chain, and nested `??`s, meet two by two, from the last. So the type of a new list
   among several others may depend on their order: in `1 => [1], 2 => [300], _ => u()` for `u(): u8[]`, `[1]` is an
   `i32[]`, and with the first two exchanged a `u8[]`.
-- A list with a name that began empty and has nothing in it yet is a `u8[]` from where it meets one
-  ([T6.1a](../../spec/records.md#t6-1a)), so a number that is worked out and written to it later is cut (T1.3).
+- `[[1], u()]` is a `u8[][]`, so an `i32[]` pushed to it is refused, and a list that began empty is a `u8[]` from the push
+  on, which cuts a number worked out and written to it later (T1.3).
+- A list that began empty and has decimals in it is refused beside `break [1]` and `break u()`, or after `...[u(), [1]]`.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
