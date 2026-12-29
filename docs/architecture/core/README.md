@@ -236,10 +236,11 @@ appended to in place where its backing has room. A short one lists its bytes the
 and the start function fills them from one data segment before it runs any module (`text_data.vl:textData`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
-with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`). The
-appends of one function to one place share it. The code checks each time that `p` ends where the buffer was last written,
-and copies it where it doesn't, so whether two texts name one place decides the cost alone, never the result. A variable
-whose every write is a literal or its own append skips that check (`code.vl:ownBuffers`).
+with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).
+The appends of one function to one field, element or entry share it, and each append to a variable has its own. The
+code checks each time that `p` ends where the buffer was last written, and copies it where it doesn't, so whether two
+texts name one place decides the cost alone, never the result. A variable whose every write is a literal or its own
+append skips that check (`code.vl:ownBuffers`).
 
 ## One module or the whole program
 
