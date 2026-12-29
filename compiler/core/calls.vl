@@ -5,17 +5,25 @@ import { nodeOr } from "./around"
 import { askBody } from "./bodies"
 import { callOneOf } from "./sets"
 import { noteCalled } from "./self_made"
-import { aloneAt, callThrough, isCalled, lambdaStays, runsHeld } from "./stands"
+import {
+  aloneAt,
+  callThrough,
+  isCalled,
+  lambdaStays,
+  runsHeld,
+  throughType,
+  toldParameter,
+} from "./stands"
 import { callAtNothing } from "./open_values"
 import { Asked, AskedTakers, PAST_TEST } from "./asked"
 import { Made, madeAt } from "./made"
 import {
   anyOpen,
+  anyResult,
   apartIn,
   given,
   hearsOuts,
   isOpen,
-  isOurs,
   isOwnOpen,
   isPlainBeside,
   leaves,
@@ -115,6 +123,7 @@ import {
   leftBy,
   lentIn,
   lentTo,
+  numbersLeft,
   signatureAt,
   throughAt,
   unboundIn,
@@ -361,7 +370,7 @@ function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
     return goneBy([f.ty])
   }
   const a = functionOf(w, f.ty)
-  const via = funcAt(w.ts, f.ty)
+  const via = throughType(w, f.ty)
   const all = functionsIn(w.ts, f.ty)
   if a == null && via == null && all.length == 0 {
     const form = kindOf(w.ts, f.ty).form
@@ -1429,22 +1438,18 @@ function run(
   // An argument of a function value says what a type parameter around the function is, where nothing did yet. One
   // that stands at a written type hears of it where it goes there.
   if within != null && w.i.stands == null {
+    s = withMore(s, 0)
     for p, k in s.params {
-      if p < 0 || !isOpen(w.opens, p) || isOpen(w.opens, vs[k].ty) { continue }
-      meets(
-        w,
-        vs[k].ty,
-        p,
-        if vs[k].tree == null { "place" } else { "number" },
-        nodes[k],
-      )
-      if !isOurs(w.opens, p) && isOpen(w.opens, given(w.opens, p)) {
-        return unbuilt(
-          w,
-          node,
-          "a type parameter that a call in another function left open",
-        )
-      }
+      if p < 0 { continue }
+      // Through a function type, its place has heard it (`stands.vl:callThrough`). The names in the function's own type
+      // are those of the call that made it, which other calls share.
+      const isOwn = w.placed
+        && isOpen(w.opens, p)
+        && !isOpen(w.opens, vs[k].ty)
+        && deliver(w.ts, vs[k].ty, given(w.opens, p), false).how
+        == "refused"
+      s.params[k] = if isOwn { vs[k].ty } else { toldParameter(w, vs[k], p, nodes[k], node) }
+      if s.params[k] < 0 { return noValue() }
     }
   }
   if isStd(a.home) {
@@ -1534,7 +1539,7 @@ function run(
       own,
       if holes != null { lentTo(w, a, now.args, parameters).concat(now.args) } else { now.args },
       now.s.result,
-      if asked < 0 { -1 } else { anyOpen(w.opens, asked) },
+      if asked < 0 { -1 } else { anyResult(w.opens, asked) },
       small,
       shown,
     )
@@ -1591,7 +1596,8 @@ function run(
   // The instance's open parts are those of `askedAs` (`opens.vl:askedParts`). A written type with none of the call's type
   // parameters has only parts of the function around, which hears of the argument as it goes there.
   const isAsked = vs.mapIndexed(
-    (_v, k) => (holed[k] || s.params[k] < 0) && isOpen(w.opens, askedAs[k]),
+    (_v, k) => (holed[k] || s.params[k] < 0 || args.length > 0 && isGenericAt(w, a, k))
+      && isOpen(w.opens, askedAs[k]),
   )
   const types = vs.mapIndexed(
     (v, k) => if isAsked[k] { askedAs[k] } else { v.ty },
@@ -1613,14 +1619,13 @@ function run(
     marks,
   )
   w.b.node = node
-  // The callee is walked first: the call reads its result and what it writes.
+  // The callee is walked first: the call reads its result and what it writes. What that says of a part which had no type
+  // is news here.
+  const untold = now.args.filter(
+    (t) => isOwnOpen(w.opens, t) && isOpen(w.opens, given(w.opens, t)),
+  )
   settle(w.run.solve, i, w.i, w.run.walk)
-  // What the walk of the callee said of a part that belongs to this one is news here.
-  if now.args.some(
-      (t) => isOwnOpen(w.opens, t) && !isOpen(w.opens, given(w.opens, t)),
-    ) {
-    w.again = true
-  }
+  if untold.some((t) => !isOpen(w.opens, given(w.opens, t))) { w.again = true }
   // A type parameter that only the body binds is no fault where the call reads nothing that has it.
   const isRead = i.open
     || i.asked >= 0
@@ -1630,6 +1635,18 @@ function run(
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
+  // What uses the result may still say it, and then the last round has no fault here.
+  const numbers = numbersLeft(
+    w,
+    a,
+    i,
+    sig,
+    h,
+    now.args.slice(outer, now.args.length),
+    want,
+    node,
+  )
+  if numbers != "" { fault(w, node, { q: "unbound", name: numbers }) }
   for t, k in types {
     if isOpen(w.opens, t) {
       apartIn(w.opens, t, i.opens, k, node, holeName(i, k))
@@ -1778,9 +1795,20 @@ function isAround(i: Instance, decl: i32): boolean {
   return false
 }
 
-// Whether what function `a`, of signature `s`, gives may be a function, or hold one, that is made in its body.
+// Whether the type of parameter `k` of `a` has a type parameter of `a` in it.
+function isGenericAt(w: Walk, a: Answer, k: i32): boolean {
+  const s = a.sig
+  const h = s?.holes
+  return s != null
+    && h != null
+    && k < s.params.length
+    && hasPart(w.ts, s.params[k], h.types)
+}
+
+// Whether what function `a`, of signature `s`, gives may be a function, or hold one, that is made in its body or, where
+// the result is written so, by another function that it calls.
 function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
-  return (s.result < 0 || holdsFunc(w.ts, s.result)) && askBody(w, a).makes
+  return if s.result < 0 { askBody(w, a).makes } else { holdsFunc(w.ts, s.result) }
 }
 
 // The parameter of `s` that alone says what type its result has: both are written as one type, and no other

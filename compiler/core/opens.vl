@@ -33,8 +33,10 @@ import {
   knownAs,
   madeKind,
   mayHoldGiven,
+  ownOf,
 } from "./fits"
 import {
+  allMembers,
   asGiven,
   baseOf,
   hasPart,
@@ -44,6 +46,7 @@ import {
   shapeOf,
   structure,
   unionOf,
+  untyped,
 } from "./shapes"
 import { deliver } from "./deliver"
 import { settled } from "./made"
@@ -74,6 +77,7 @@ import {
   listOf,
   mapOf,
   recordOf,
+  seenAs,
   setOf,
   slotType,
 } from "./types"
@@ -107,6 +111,12 @@ export type Opens = {
   pending: i32[],
   // The node that puts a value in a place whose parts are only told so (`putsIn`), or -1.
   putsAt: i32,
+  // Whether a value goes to a place, which tells the open parts of the value's type.
+  goes: boolean,
+  // Whether what is told is the type of a value, by the place that it goes to or is put in.
+  isValue: boolean,
+  // Whether the two are the types of one value or another. What one may be beside a `T | null` says nothing of `T`.
+  isChoice: boolean,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -282,6 +292,8 @@ export function givenAt(x: Opens, key: string): i32 {
 // no caller asks. A type found there is what the walk begins its next round with. One that begins so already gave `name` its
 // type in the round before.
 export function hasType(x: Opens, name: i32): boolean {
+  // One that came in with an argument begins each round with none, and its function is made at that name again.
+  if x.all[name]?.reader == "caller" { return false }
   if filledName(x, name) != name {
     // A walk makes its functions anew once its caller gives the part a type.
     fillAs(x, name, given(x, name))
@@ -361,8 +373,7 @@ function together(x: Opens, a: i32, b: i32): i32 {
 // Whether `t` names nothing but functions of an earlier round, as `withoutPast` has it.
 function isPast(x: Opens, t: i32): boolean {
   const ms = membersOf(x.ts, t)
-  return ms.length > 0
-    && ms.every((m) => isKnown(x.ts, m) && x.ts.knownIsPast(m))
+  return ms.length > 0 && ms.every((m) => isPastFunction(x, m))
 }
 
 // Has the open parts of `t` begin the next round of the module at what uses gave them.
@@ -390,19 +401,27 @@ export function fillInside(x: Opens): boolean {
 function mayAge(x: Opens, t: i32): boolean {
   const had = x.ts.aging[t]
   if had != null { return had }
-  const may = membersOf(x.ts, t).some(
-    (m) => isKnown(x.ts, m) && isInnerName(typeAt(x.ts, structure(x.ts, m)).name),
-  )
+  const may = membersOf(x.ts, t).some((m) => {
+    const own = ownOf(x.ts, m)
+    return isKnown(x.ts, own)
+      && isInnerName(typeAt(x.ts, structure(x.ts, own)).name)
+  })
   x.ts.aging[t] = may
   return may
+}
+
+// Whether member `m` is a function that `Types.knownIsPast` is true of, also one known by the type of its place too.
+function isPastFunction(x: Opens, m: i32): boolean {
+  const own = ownOf(x.ts, m)
+  return isKnown(x.ts, own) && x.ts.knownIsPast(own)
 }
 
 // `t` without the functions of an earlier round whose type parameter a use has decided since: the same code makes
 // one at that type now.
 export function withoutPast(x: Opens, t: i32): i32 {
   if x.all.length == 0 || !mayAge(x, t) { return t }
-  const ms = membersOf(x.ts, t)
-  const left = ms.filter((m) => !(isKnown(x.ts, m) && x.ts.knownIsPast(m)))
+  const ms = allMembers(x.ts, t)
+  const left = ms.filter((m) => !isPastFunction(x, m))
   return if left.length == 0 || left.length == ms.length { t } else { unionOf(x.ts, left) }
 }
 
@@ -441,15 +460,47 @@ export function anyOpen(x: Opens, t: i32): i32 {
   )
 }
 
+// The same of `t`, the type that a caller asks for in place of the result. A function that the instance makes at another
+// type parameter than before may be known by its place alone there, so it asks for that type; and for the function by
+// itself while its type is open.
+export function anyResult(x: Opens, t: i32): i32 {
+  return withoutKnown(x, anyOpen(x, t))
+}
+
+function withoutKnown(x: Opens, t: i32): i32 {
+  const isPlaced = (p: i32) => {
+    const n = typeAt(x.ts, p)
+    return n.form == "seen" && kindOf(x.ts, n.kids[1]).form == "func"
+  }
+  return withLeaves(
+    x,
+    t,
+    (p) => x.all.has(p)
+      || isPlaced(p)
+      || partsOf(x.ts, p).length == 0
+      || !isOpen(x, p) && ["seen", "proved"].includes(typeAt(x.ts, p).form),
+    (p) => {
+      if !isPlaced(p) { return p }
+      const kids = typeAt(x.ts, p).kids
+      return if isOpen(x, p) { withoutKnown(x, kids[0]) } else { kids[1] }
+    },
+  )
+}
+
 const SLOT = "open slot "
 
 // The open parts of `t`, an argument's type, in the order of the instance that `anyOpen` of it asks. One inside the
 // type of a declared function has no slot and keeps its name.
 function askedParts(x: Opens, t: i32): i32[] {
+  return partsBySlot(x, t, anyOpen(x, t))
+}
+
+// The open parts of `t` in the order of `asked`, which has slots for them.
+function partsBySlot(x: Opens, t: i32, asked: i32): i32[] {
   const names = openIn(x, t)
   if names.length < 2 { return names }
   const slots = names.mapIndexed((_n, k) => slotAt(x, k + 1))
-  return openIn(x, anyOpen(x, t)).map((s) => {
+  return openIn(x, asked).map((s) => {
     const k = slots.indexOf(s)
     return if k < 0 { s } else { names[k] }
   })
@@ -641,7 +692,9 @@ function withParts(
     ) }
     "union" => unionOf(x.ts, kids)
     "held" => heldAt(x.ts, kids[0])
-    "seen" | "proved" => kids[0]
+    // A function is known by the type of its place too.
+    "seen" => if kindOf(x.ts, kids[1]).form == "func" { seenAs(x.ts, kids[0], kids[1]) } else { kids[0] }
+    "proved" => kids[0]
     "func" => node(x.ts, "func", n.name, [], n.marks, kids)
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "known" | "knot" => t
     "alias" | "new" => if parts.length == 0 { t } else { x.ts.namedWith(n.name, kids) }
@@ -735,6 +788,9 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     keeps: false,
     pending: [],
     putsAt: -1,
+    goes: false,
+    isValue: false,
+    isChoice: false,
   }
   return withOpens(
     x,
@@ -849,7 +905,7 @@ export function namedAs(
   opens: Map<string, OpenType>,
 ): i32 {
   const theirs = openIn(x, t)
-  const ours = askedParts(x, to)
+  const ours = partsBySlot(x, to, anyResult(x, to))
   if theirs.length == 0 && ours.length > 0 { return to }
   const outs = ours.mapIndexed((_p, k) => opens["out:" + intText(k)])
   const names: i32[] = []
@@ -867,7 +923,7 @@ export function namedAs(
 // Gives the open parts of `to`, the result that a call asked an instance with the open parts `opens` for, the types that
 // functions made there gave them: the call asks for those then.
 export function hearsOuts(x: Opens, to: i32, opens: Map<string, OpenType>) {
-  const ours = askedParts(x, to)
+  const ours = partsBySlot(x, to, anyResult(x, to))
   const outs = ours.mapIndexed((_p, k) => opens["out:" + intText(k)])
   const from = outs.map(
     (o) => if o == null { NEVER } else { rootOf(x, o).name },
@@ -1072,6 +1128,14 @@ export function putsIn(x: Opens, place: i32, t: i32, node: i32) {
   x.putsAt = node
   tell(x, place, t, "write", false)
   x.putsAt = -1
+  // Beside other members of a union, those are what the place takes.
+  for name in untyped(x.ts, place) {
+    const p = x.all[name]?.put
+    const rest = membersOf(x.ts, place)
+    if p != null && p.at == node && rest.length > 0 {
+      p.to = unionOf(x.ts, rest)
+    }
+  }
 }
 
 // The values that something puts in a part that is `never`, of the open parts that the walk of `i` decides.
@@ -1146,8 +1210,18 @@ function rootOf(x: Opens, o: OpenType): OpenType {
 // A value of type `have` goes to a place of type `want`, or meets one there: each says what the
 // open parts of the other are.
 export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
-  if isOpen(x, have) { tell(x, have, want, by, false) }
-  if isOpen(x, want) { tell(x, want, have, by, false) }
+  if isOpen(x, have) {
+    x.goes = by == "place"
+    x.isValue = by == "place"
+    tell(x, have, want, by, false)
+    x.goes = false
+    x.isValue = false
+  }
+  if isOpen(x, want) {
+    x.isValue = by != "place"
+    tell(x, want, have, by, false)
+    x.isValue = false
+  }
 }
 
 // `inside_`: whether they are the parts of a value that goes to a place, and not a value that is put in one.
@@ -1176,9 +1250,17 @@ function tellIn(
     if decided { return }
     // What is open itself asks for no type.
     const to = if isOpen(x, by_) || isOpen(x, shown.kids[1]) { by_ } else { shown.kids[1] }
-    tellIn(x, shown.kids[0], to, by, inside_, seen)
+    // A function is called by the type of the place that it came from. The names in its own type are those of the call
+    // that made it, and where that was in another function, other callers of that one share them.
+    const isPlaced = kindOf(x.ts, shown.kids[1]).form == "func"
+    if !isPlaced || !isOpen(x, shown.kids[1]) || isOurs(x, shown.kids[0]) {
+      tellIn(x, shown.kids[0], to, by, inside_, seen)
+    }
+    if isPlaced { tellIn(x, shown.kids[1], by_, by, inside_, seen) }
     return
   }
+  // A value goes to a place `T | null` as its `T`, which hears of it from the value.
+  if x.isValue && x.all.has(open) && untyped(x.ts, by_).length > 0 { return }
   if x.all.has(open) {
     // What a list that is written somewhere holds is no write of its elements: the place sees the functions there.
     const put = if inside_ && by == "write" && kindOf(x.ts, by_).form == "func" { "slot" } else { by }
@@ -1189,11 +1271,13 @@ function tellIn(
   const had = seen[here]
   if had != null && (had != "view" || by == "view") { return }
   seen[here] = by
-  const parts = membersOf(x.ts, open)
+  const parts = allMembers(x.ts, open)
   if parts.length > 1 {
     const told = toldMembers(x.ts, parts)
     for m in parts {
       if x.all.has(m) {
+        // What takes a parameter's `T | null` says nothing of the caller's `T`.
+        if x.isChoice || x.isValue && isOfArgument(x, m) { continue }
         const rest = leftFor(x, by_, parts.filter((p) => p != m))
         if rest != NEVER { tellIn(x, m, rest, by, inside_, seen) }
       } else if told.includes(m) {
@@ -1234,6 +1318,9 @@ function tellIn(
         )
       }
     } else if n.form == "list" || n.form == "map" || n.form == "set" {
+      // What holds elements is of the place's own type, also where that is a `T | null`.
+      const isValue = x.isValue
+      x.isValue = false
       for kid, k in n.kids {
         tellIn(
           x,
@@ -1244,8 +1331,17 @@ function tellIn(
           seen,
         )
       }
+      x.isValue = isValue
+    } else if n.form == "func" && n.kids.length == y.kids.length {
+      for kid, k in n.kids { tellIn(x, kid, y.kids[k], by, true, seen) }
     }
   }
+}
+
+// Whether open part `name` came in with an argument.
+function isOfArgument(x: Opens, name: i32): boolean {
+  const o = x.all[name]
+  return o != null && rootOf(x, o).reader == "caller"
 }
 
 // Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
@@ -1258,17 +1354,18 @@ export function toldMembers(ts: Types, parts: i32[]): i32[] {
   })
 }
 
-// What of `t` is of none of `others`, the members of a union beside an open part. A number is of another number type only
-// where it is written out.
+// What of `t` is of none of `others`, the members of a union beside an open part. A number that is put beside a number type
+// is of that type where it fits, and a value's number type is another than the place's.
 function leftFor(x: Opens, t: i32, others: i32[]): i32 {
   const takes = (m: i32, o: i32) => {
+    if shapeOf(x.ts, m) == NOTHING { return false }
     const form = kindOf(x.ts, m).form
-    return if isNumber(shapeOf(x.ts, m)) { same(x.ts, m, o) } else { form != "prim" && form == kindOf(x.ts, o).form
+    return if isNumber(shapeOf(x.ts, m)) { same(x.ts, m, o) || !x.isValue && deliver(x.ts, m, o, true).how != "refused" } else { form != "prim" && form == kindOf(x.ts, o).form
       || deliver(x.ts, m, o, true).how != "refused" }
   }
   return unionOf(
     x.ts,
-    membersOf(x.ts, t).filter((m) => !others.some((o) => takes(m, o))),
+    allMembers(x.ts, t).filter((m) => !others.some((o) => takes(m, o))),
   )
 }
 
@@ -1290,11 +1387,13 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       && at.put == null
       && !isOpen(x, to)
       && !NONE.includes(to) {
-      at.put = { at: x.putsAt, ty: to }
+      at.put = { at: x.putsAt, ty: to, to: NEVER }
     }
     return
   }
   const o = rootOf(x, at)
+  const goes = x.goes || by == "place" && x.i.stands != null
+  if goes && isAround(x, o) { return }
   // Once its module is closed, only the walk that it belongs to gives a part its type.
   const own = o.reader != "module" && o.owner == ownerOf(x.i)
   if o.home != "" && o.home != x.open && !own { return }
@@ -1326,8 +1425,11 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
     // A part of the module outlives the walk that made the other, so it is the one that keeps the type.
     const tells = mayTell(x, other)
     if !mayTell(x, o) && !tells { return }
+    // So does one that a call around this walk asks it with.
     const isKept = !mayTell(x, o)
-      || tells && o.reader == "module" && other.reader != "module"
+      || tells
+      && other.reader != "module"
+      && (o.reader == "module" || !own && other.owner == ownerOf(x.i))
     const part = if isKept { other } else { o }
     const into = if isKept { o } else { other }
     const ty = part.ty
@@ -1453,6 +1555,21 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   noteRise(x, o)
 }
 
+// Whether `o` is a type parameter that a caller left open, in the walk of the function that has it or of one inside that.
+// The caller's uses alone say what it is: where such a value goes to a `T | null`, no more than the null is known there.
+// The walk of a function at the type of a place (`Instance.stands`) decides nothing of its caller's either.
+function isAround(x: Opens, o: OpenType): boolean {
+  return o.home != ""
+    && o.owner != ownerOf(x.i)
+    && (x.i.stands != null
+    || x.i.types
+    .values()
+    .some((t) => {
+      const p = x.all[t]
+      return p != null && rootOf(x, p) === o
+    }))
+}
+
 // Notes that part `o` has `t` out of what a function gives whose result may still rise.
 function noteFed(x: Opens, o: OpenType, t: i32) {
   if o.reader == "walk" && x.pending.some((p) => touches(x.ts, t, p)) {
@@ -1552,7 +1669,10 @@ function noteRise(x: Opens, o: OpenType) {
     "module" => {
       x.shared = true
     }
-    "caller" => {}
+    "caller" => {
+      // The call that made that instance is told in the next round.
+      if o.owner != ownerOf(x.i) { x.rose = true }
+    }
   }
 }
 
@@ -1585,6 +1705,9 @@ export function openText(
     keeps: false,
     pending: [],
     putsAt: -1,
+    goes: false,
+    isValue: false,
+    isChoice: false,
   }
   const met: i32[] = []
   let s = ""
