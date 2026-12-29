@@ -317,8 +317,8 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
   same function declares it works.
 - `program text: hints`: a refusal doesn't say that a literal made the type `f64[]`.
 - Programs whose cost grows too fast in the scaling test (`tests/vl-scaling/scaling_shape.test.vl`), where the ratio is
-  over the bar: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15.2, bar 5); a call
-  through a table of 800 functions (11.0, bar 5); 6,000 statements inside each other (5.1, bar 2.5:
+  over the bar of today's core, and the switch branch sets one of 1.25 times the reading: a chain of `let`s that each take the last one's `i64`, which takes a round for each (15.2, bar 5); a call
+  through a table of 800 functions (7.8, bar 5); 6,000 statements inside each other (5.1, bar 2.5:
   `core/paths.vl:countsAt` reads each write once for every branch around it); record types that hold one twice (5.4, bar
   4.45); and five that are just over it (field calls of a record parameter, functions under a callback parameter as a copy
   and rewritten, nested `if`s that give records, closures that each write a captured variable). That run skips 60 of the rows. Of those,
