@@ -31,9 +31,9 @@ in its arguments (`compiler/core/opens.vl:toldBy`). Where a name with a type get
 | a slot of a settled type | stays | stays | stays | stays | changes |
 | a place the whole list goes to | stays | stays | stays | stays | stays |
 
-A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`). A list that an `i32` was written to
-which is not written out never becomes one of small integers, which would cut it (`OpenType.whole`): a `u8[]` refuses it,
-and beside one it is an `i32[]`.
+A slot counts only where it would refuse the list as it is (`lists.vl:intoSlot`). A list that has an
+`i32` in it which was worked out doesn't become one of small integers after that, which would cut it (`OpenType.whole`): a
+`u8[]` refuses it, and beside one it is an `i32[]`.
 
 A list of zeros that no use gives a type (`compiler/core/floor.vl`) is an `i32[]` until any of these does.
 
