@@ -67,11 +67,13 @@ import { intLit, openedType } from "./types"
 import {
   ANY_TEST,
   UNSAID,
+  asksFields,
   constantNamed,
   constantSaid,
   declaredAt,
   functionsTest,
   isCallers,
+  isOfShown,
   isPerCall,
   isVaried,
   literalAt,
@@ -82,6 +84,7 @@ import {
   textsOf,
   untold,
   valueless,
+  wholeOf,
   writtenOf,
   writtenType,
 } from "./tests"
@@ -139,6 +142,8 @@ type Subject = {
   from: i32,
   left: i32,
   declared: i32,
+  // The type that its values give it, whatever is known of it, or `UNSAID` for a part of what a test showed.
+  given: i32,
   seen: i32[],
   began: boolean,
 }
@@ -228,7 +233,8 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
   }
   const own = literalOf(w.ts, v)
   const t = if own < 0 || typeNode(w.ts, own).form == "numeral" { v.ty } else { own }
-  const none = !isPerCall(w, node) && !mayBe(w, n.isObj, t, x)
+  const s = split(w.ts, t, x)
+  const none = !isPerCall(w, node) && !mayBe(w, n.isObj, t, x, s)
   const hidden = none && nearlyIs(w.ts, t, x)
   if hidden && !isRecord(w.ts, x) && !isFunction(w.ts, x) {
     return unbuilt(w, node, "a test between two function types")
@@ -237,17 +243,12 @@ export function isTest(w: Walk, n: IsExpr, node: i32): Value {
     fault(
       w,
       node,
-      {
-        q: if split(w.ts, t, x).legal { "never is" } else { "no arm" },
-        on: t,
-        name: n.isVariant,
-      },
+      { q: if s.legal { "never is" } else { "no arm" }, on: t, name: n.isVariant },
     )
     return noValue()
   }
   const why = untold(w.ts, t, x)
   if why != "" { return unbuilt(w, node, why) }
-  const s = split(w.ts, t, x)
   const d = declaredAt(w, n.isObj)
   findsTest(
     w,
@@ -328,7 +329,12 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
       unbuilt(w, n.matchScrut, ANY_TEST)
       return
     }
-    if !hasPatterns(w, n.matchScrut, if said < 0 { own.ty } else { said }, own) {
+    if !hasPatterns(
+        w,
+        n.matchScrut,
+        if said < 0 { wholeOf(own) } else { said },
+        own,
+      ) {
       return
     }
     build(
@@ -337,6 +343,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         from: if known < 0 { own.ty } else { known },
         left: if known < 0 { own.ty } else { known },
         declared: said,
+        given: wholeOf(own),
         seen: [],
         began: beganAs(w, name),
       },
@@ -370,6 +377,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         left: v.ty,
         // A part has the type that its place says, whatever a test before showed.
         declared: if declaredAt(w, n.matchScrut) == -1 { unionOf(w.ts, [v.ty, raw]) } else { UNSAID },
+        given: if isOfShown(w, n.matchScrut) { UNSAID } else { unionOf(w.ts, [v.ty, raw]) },
         seen: [],
         began: beganAs(w, name),
       },
@@ -519,7 +527,11 @@ function patternType(w: Walk, p: i32, s: Subject): i32 {
       // One that a test ruled out never fits, which is a finding (S7.4a).
       || (!s.began || misread)
       && isNoMember(w.ts, s.left, x)
-      && isNoMember(w.ts, from, x)) {
+      && isNoMember(w.ts, from, x))
+    || s.declared == UNSAID
+      && s.given != UNSAID
+      && asksFields(w, x)
+      && !mayPass(w.ts, s.given, x) {
     fault(w, p, { q: "never matches", on: from, name: label })
     return NEVER
   }
@@ -656,6 +668,7 @@ function armsFrom(
         from: s.from,
         left: a.no,
         declared: s.declared,
+        given: s.given,
         seen: s.seen,
         began: s.began,
       },
@@ -777,6 +790,7 @@ function runFrom(
           from: s.from,
           left: a.no,
           declared: s.declared,
+          given: s.given,
           seen: s.seen,
           began: s.began,
         },

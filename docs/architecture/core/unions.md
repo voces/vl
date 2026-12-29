@@ -24,47 +24,47 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 
 ## How it works
 
-**How a member is told.** Where storage tells the members of a type apart, a value says by its heap type which
-one it is (`compiler/core/boxes.vl`). A record or a text is stored as itself, on the type it has everywhere.
-Any other member is in a box whose heap type is that member's own, named by the content of its layout
-(`unit.vl:memberKey`) and not by its place in a union. So a value goes from a union to a wider one as it is, two
-modules agree without asking each other, and a test is one compare of types. The boxes of lists, maps and
-functions extend one type, at which code reads a member that may be on several. A record that only function types
-tell from another member is in such a box too, one for each ([functions](functions.md)), and a record beside them that
-fields tell is in none, though it may be laid out as one of those is (`unions.vl:take`). A union whose members storage does not tell apart, as
-`{ k: "a" } | { k: "b" }`, is stored as one of them is, with no box, and a union of texts is a text.
+**How a member is told.** Where storage tells the members of a type apart, a value says by its heap type which one it is
+(`compiler/core/boxes.vl`). A record or a text is stored as itself, on the type it has everywhere. Any other member is in a
+box whose heap type is that member's own, named by the content of its layout (`unit.vl:memberKey`) and not by its place in a
+union. So a value goes from a union to a wider one as it is, two modules agree without asking each other, and a test is one
+compare of types. The boxes of lists, maps and functions extend one type, at which code reads a member that may be on
+several. A record that only function types tell from another member is in such a box too, one for each
+([functions](functions.md)), and a record beside them that fields tell is in none, though it may be laid out as one of those
+is (`unions.vl:take`). A union whose members storage does not tell apart, as `{ k: "a" } | { k: "b" }`, is stored as one of
+them is, with no box, and a union of texts is a text.
 
 **Its text.** A string's hole asks for the `toString` of the value's own type (`overloads.vl:rendererOf`), and a type
 is that one by its declared name. A union of records loses its name in a place, where each member may be a record
 of more fields, so a hole refuses one that came out of a place and has the members of a union with a `toString`.
 
-**From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a
-box, out of one, or from one member's form to another's. A place written at several types holds
-what the type says, with the layouts that its slots were given. A record is no step from one union to another
-(`unions.vl:isKeptAsIs`). A record that fits
-several members stored alike goes to the one that each function in it picks by itself (`unions.vl:closest`,
-[T3.1](../../spec/types.md#t3-1)). A test accepts each of those layouts as the
-member (`boxes.vl:heapsAt`), and a list read through a `readonly` view is in the box of its own layout.
+**From one type to another.** `unions.vl:restored` writes every step between two stored forms: into a box, out of one, or
+from one member's form to another's. A place written at several types holds what the type says, with the layouts that its
+slots were given. A record is no step from one union to another (`unions.vl:isKeptAsIs`). A record that fits several members
+stored alike goes to the one that each function in it picks by itself (`unions.vl:closest`,
+[T3.1](../../spec/types.md#t3-1)). A test accepts each of those layouts as the member (`boxes.vl:heapsAt`), and a list read
+through a `readonly` view is in the box of its own layout.
 
-**A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it
-does not, and each member is on one side at least: a record whose place gives its functions another type than `target` is
-on the second, whatever its own functions fit. A value that an earlier test showed more of stays on the first side of
-a test for the type it had before. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the
-heap type, the slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits
-several members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and
-told apart only by the functions in them are asked as one type, whose parts have the types of all of them
-(`looks.vl:together`): each part is then told by its function's number. In a numbered arm the functions are of
-that member's types, so its type answers. A test is refused by name where a function of the program would pass and
-the type of its place says no (`looks.vl:passesPast`). A record that came with more fields than its
-member has may be laid out as another member is, and `Layouts.owns` says which types the program lays out so. A test that no value of the declared
-type passes is false, with a warning ([findings](findings.md)). It is refused where that rests on how a wider
-place stores a number, a record or a map, and where the tested record has a field that no member declares.
-Where the type comes from a caller, the arm is skipped. A list that nothing gave an element type yet passes each test for a list.
-A text that can only be one of some fixed texts is told by its length where no other has that length, and else by its hash,
-which a string keeps (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them, where one
-statement sets it, or none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it itself.
-Where a text that is asked for shares its hash with another, each test reads the length, and the few units where texts
-of that length differ.
+**A test.** `split(ts, t, target)` gives what is left of `t` where a test for `target` holds and where it does not, and each
+member is on one side at least: a record whose place gives its functions another type than `target` is on the second,
+whatever its own functions fit. A value that an earlier test showed more of stays on the first side of a test for the type
+it had before. Where one side is empty the test has its answer. Otherwise `lookOf` says what to look at: the heap type, the
+slot's layout, a literal, a field, each element of a list, or each entry of a map. `is` on a record that fits several
+members holds for each ([N2.2](../../spec/narrowing.md#n2-2)). Records that are laid out alike and told apart only by the
+functions in them are asked as one type, whose parts have the types of all of them (`looks.vl:together`): each part is then
+told by its function's number. In a numbered arm the functions are of that member's types, so its type answers. A test is
+refused by name where a function of the program would pass and the type of its place says no (`looks.vl:passesPast`). A
+record that came with more fields than its member has may be laid out as another member is, and `Layouts.owns` says which
+types the program lays out so. A test that no value of the declared type passes is false, with a warning
+([findings](findings.md)). It is refused where that rests on how a wider place stores a number, a record or a map, and where
+the tested record has a field that no member declares. Where no type is written for a variable, a test for a record goes by
+the type that its values give it (`tests.vl:givenAt`), whatever tests show (`Binding.whole`). Where the type comes from a
+caller, also one of a function around, the arm is skipped. A list that nothing gave an element type yet passes each test for
+a list. A text that can only be one of some fixed texts is told by its length where no other has that length, and else by
+its hash, which a string keeps (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them,
+where one statement sets it, or none sets a parameter (`text_keys.vl:textKeys`). Any other test, as of a field, reads it
+itself. Where a text that is asked for shares its hash with another, each test reads the length, and the few units where
+texts of that length differ.
 
 **Lists and maps of several types.** Several types of list in one value are read, counted and walked at each
 type in turn where a box tells them apart, and as one `readonly` list of all their elements' types where storage
