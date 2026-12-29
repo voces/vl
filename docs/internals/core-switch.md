@@ -350,6 +350,10 @@ accept, and `scripts/both-cores/findings.txt` has how many may, by code, with th
 - A chain of 16 or more `const` floats that each name the last one twice, `const b = a * 3 - a * 2`, where the build fills the
   cache: the record of such a value is written once for each path to it, so 16 take 1 s, 20 take 20 s. With
   `VL_NO_CACHE=compile` 200 of them take no time.
+- `v as? C` is null, not refused, for a record type `C` that no value of `v` can be, where no type is written for `v`. So is
+  `v is C` false in a function that has a type parameter or a parameter without a type, or in one inside it (N2.2a).
+- 181 cases that print on today's core and are refused by the spec's rules: the 1,450 lines of output that they checked are
+  no longer checked. Write the types that the new core asks for, and they run again.
 - Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without
   types, double per level: 5.8 s at 14.
 - A build of the compiler with one mistake in its source takes over 9 minutes, where one without takes 3: each walk of the
