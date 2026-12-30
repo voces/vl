@@ -17,10 +17,12 @@ import {
   UNREACHED,
   assign,
   binary,
+  closeBody,
   end,
   endsLeaving,
   imm,
   joinVar,
+  openBody,
   stmt,
 } from "./code"
 import { findsPattern, findsTest, findsTwin } from "./dead_tests"
@@ -41,6 +43,7 @@ import {
 import { looksIn } from "./looked"
 import {
   isBox,
+  leftOut,
   literalBase,
   membersOf,
   rootOf,
@@ -63,6 +66,7 @@ import {
   typeAt as typeNode,
 } from "./table"
 import { constAt } from "./consts"
+import { fallsOut } from "./paths"
 import { intLit, openedType } from "./types"
 import {
   ANY_TEST,
@@ -133,6 +137,7 @@ export type StatementArms = (
   no: Fact[],
   then: () => void,
   other: () => void,
+  otherFalls: () => boolean,
 ) => void
 
 // What a `match` tests: the variable that holds it, the type it has there, what the arms so far left,
@@ -290,7 +295,7 @@ function hasPatterns(w: Walk, node: i32, t: i32, b: Binding | null): boolean {
   // A type of its own has the patterns of the type under it.
   const shapes = membersOf(w.ts, t).map((m) => rootOf(w.ts, m))
   const isWhole = (m: i32) => [I32, I64, STR, BOOL, NULL].includes(literalBase(w.ts, m))
-  const open = shapes.length > 1
+  const open = shapes.length + leftOut(w.ts, openedType(w.ts, t)).length > 1
     && !shapes.every((m) => typeNode(w.ts, m).form == "func")
   if open || shapes.some((m) => isWhole(m) || holdsSeveral(w.ts, m, [])) {
     return true
@@ -387,11 +392,20 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
 }
 
 // What the patterns of an arm ask together: whether one holds, the type of the value where one does, and where none.
-type Asked = { is_: Opnd, yes: i32, no: i32, shown: Fact[], after: Fact[] }
+// `byOpen` says that `no` is NEVER only since a call left the type of the part open.
+type Asked = {
+  is_: Opnd,
+  yes: i32,
+  no: i32,
+  byOpen: boolean,
+  shown: Fact[],
+  after: Fact[],
+}
 
 function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   let is_: Opnd = imm(BOOL, 0)
   let left = s.left
+  let byOpen = false
   // No arm before this one ran on the way here.
   sawTest(w, bare(n.matchScrut), left)
   const yes: i32[] = []
@@ -400,8 +414,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   let shown: Fact[] = []
   let after: Fact[] = []
   // The tests stand apart, for an arm that takes all that is left needs none.
-  const outer = w.b.at
-  w.b.at = []
+  const outer = openBody(w.b)
   for j in n.matchArmStart[k] until n.matchArmStart[k] + n.matchArmCount[k] {
     const p = n.matchPats[j]
     const x = patternType(w, p, s)
@@ -432,6 +445,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     }
     yes.push(parts.yes)
     left = rest
+    byOpen = rest != parts.no
     const at: Fact[] = []
     showSplit(w, n.matchScrut, x, true, at)
     after = []
@@ -440,8 +454,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     know(w, after)
   }
   forget(w, mark)
-  const tests = w.b.at
-  w.b.at = outer
+  const tests = closeBody(w.b, outer)
   if left != NEVER {
     for x in tests { w.b.at.push(x) }
   }
@@ -449,6 +462,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     is_,
     yes: if yes.length == 0 { NEVER } else { unionOf(w.ts, yes) },
     no: left,
+    byOpen,
     shown,
     after,
   }
@@ -664,7 +678,7 @@ function armsFrom(
   const x = bodyValue(w, n, k, s, a, want, how)
   w.unset = unset
   const mark = w.known.facts.length
-  know(w, factsOf(w, s, a.no, a.after))
+  know(w, factsOf(w, s, a.no, a.byOpen, a.after))
   const y = how.given(
     w,
     node,
@@ -711,11 +725,10 @@ function bodyValue(
   how: ValueArms,
 ): Arm {
   const mark = w.known.facts.length
-  know(w, factsOf(w, s, a.yes, a.shown))
+  know(w, factsOf(w, s, a.yes, false, a.shown))
   const binds = n.matchBinds[n.matchArmStart[k]]
   // The names that the pattern takes of the value's fields stand around the body.
-  const outer = w.b.at
-  w.b.at = []
+  const outer = openBody(w.b)
   let arm: Arm = {
     body: [],
     value: noValue(),
@@ -729,13 +742,19 @@ function bodyValue(
     arm = how.of(w, n.matchBodies[k], want)
     arm.body = taken.concat(arm.body)
   })
-  w.b.at = outer
+  closeBody(w.b, outer)
   forget(w, mark)
   return arm
 }
 
-// The value is a `ty`, and `more`, what that says of the record it is a field of.
-function factsOf(w: Walk, s: Subject, ty: i32, more: Fact[]): Fact[] {
+// The value is a `ty`, and `more`, what that says of the record it is a field of. `byOpen` is as in `Asked`.
+function factsOf(
+  w: Walk,
+  s: Subject,
+  ty: i32,
+  byOpen: boolean,
+  more: Fact[],
+): Fact[] {
   const looked = looksIn(w.ts, ty)
   const own: Fact = {
     slot: s.b.slot,
@@ -748,6 +767,7 @@ function factsOf(w: Walk, s: Subject, ty: i32, more: Fact[]): Fact[] {
     wrote: false,
     rests: mayRest(w, s.b, looked, ty),
     byKnown: false,
+    byOpen: byOpen && ty == NEVER,
     by: -1,
     own: false,
     hops: 0,
@@ -788,8 +808,8 @@ function runFrom(
   arms(
     w,
     a.is_,
-    factsOf(w, s, a.yes, a.shown),
-    factsOf(w, s, a.no, a.after),
+    factsOf(w, s, a.yes, false, a.shown),
+    factsOf(w, s, a.no, a.byOpen, a.after),
     () => { scoped(w, run) },
     () => {
       runFrom(
@@ -809,5 +829,6 @@ function runFrom(
         arms,
       )
     },
+    () => n.matchBodies.slice(k + 1, n.matchBodies.length).some((b) => fallsOut(b)),
   )
 }

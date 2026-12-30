@@ -39,6 +39,7 @@ import {
   asGiven,
   baseOf,
   hasPart,
+  isVacant,
   isWrittenIn,
   membersOf,
   same,
@@ -47,7 +48,8 @@ import {
   unionOf,
   untyped,
 } from "./shapes"
-import { deliver } from "./deliver"
+import { deliver, mayGo } from "./deliver"
+import { withLeft } from "./joins"
 import { settled } from "./made"
 import { isInnerName } from "./bytes_io"
 import { touches } from "./self_held"
@@ -140,6 +142,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     apart: null,
     outside: false,
     isLeft: false,
+    tested: if reader == "caller" && x.i.arms { "anew" } else { "no" },
   }
   x.i.opens[key] = o
   x.all[name] = o
@@ -169,6 +172,7 @@ export function findAnew(x: Opens) {
   for _k, o in x.i.opens {
     o.ty = -1
     o.by = "view"
+    if o.tested == "done" { o.tested = "anew" }
   }
   for _k, o in x.i.opens {
     const had = x.filled[o.name] ?? x.filled[filledName(x, o.name)]
@@ -531,6 +535,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         apart: null,
         outside: false,
         isLeft: false,
+        tested: "no",
       }
     }
   }
@@ -832,6 +837,7 @@ export function toldBy(
     for name, k in askedParts(x, t) {
       const o = opens["in " + intText(i) + ":" + intText(k)]
       if o == null { continue }
+      skipsToo(x, o, name)
       const root = rootOf(x, o)
       const met = c.from.indexOf(root.name)
       if met >= 0 {
@@ -876,12 +882,15 @@ export function resultAt(
 ): i32 {
   const names = openIn(x, t)
   if names.length == 0 { return t }
-  const to = names.mapIndexed((name, k) => {
+  // Counted without the arguments' parts: those have a type in a later round, and the others keep their keys.
+  let own_ = -1
+  const to = names.map((name) => {
     const o = x.all[name]
     const root = if o == null { null } else { rootOf(x, o) }
     const met = c.from.indexOf(root?.name ?? name)
     if met >= 0 { return c.to[met] }
-    const own = key + ":" + intText(k)
+    own_ += 1
+    const own = key + ":" + intText(own_)
     const part = openAt(x, own, "walk")
     leaves(
       x,
@@ -1213,6 +1222,27 @@ export function meetOpens(x: Opens, have: i32, want: i32, by: OpenBy) {
   }
 }
 
+// Tells each member of `by` that goes to a place of type `parts`, among them records `alike` of which there is no value yet,
+// to the first of those that takes it: nothing says which one is meant, so any other use of that one decides instead.
+function tellsFirst(
+  x: Opens,
+  alike: i32[],
+  parts: i32[],
+  by: i32,
+  inside_: boolean,
+  seen: Map<i64, OpenBy>,
+) {
+  if alike.length == 0 { return }
+  const others = parts.filter((m) => !alike.includes(m))
+  for p in allMembers(x.ts, by) {
+    if isOpen(x, p) || others.some((m) => mayGo(x.ts, p, given(x, m))) {
+      continue
+    }
+    const first = alike.find((m) => mayGo(x.ts, p, given(x, m)))
+    if first != null { tellIn(x, first, p, "zero", inside_, seen) }
+  }
+}
+
 // `inside_`: whether they are the parts of a value that goes to a place, and not a value that is put in one.
 function tell(x: Opens, open: i32, by_: i32, by: OpenBy, inside_: boolean) {
   tellIn(x, open, by_, by, inside_, Map())
@@ -1263,16 +1293,23 @@ function tellIn(
   const parts = allMembers(x.ts, open)
   if parts.length > 1 {
     const told = toldMembers(x.ts, parts)
+    const alike: i32[] = []
     for m in parts {
       if x.all.has(m) {
         // What takes a parameter's `T | null` says nothing of the caller's `T`.
         if x.isChoice || x.isValue && isOfArgument(x, m) { continue }
         const rest = leftFor(x, by_, parts.filter((p) => p != m))
         if rest != NEVER { tellIn(x, m, rest, by, inside_, seen) }
-      } else if told.includes(m) {
+      } else if told.includes(m)
+        || ["proved", "seen"].includes(typeAt(x.ts, m).form) {
         tellIn(x, m, by_, by, inside_, seen)
+      } else {
+        const p = pairedWith(x, m, parts, by_)
+        if p >= 0 { tellIn(x, m, p, by, inside_, seen) }
+        else if isVacant(x.ts, m) { alike.push(m) }
       }
     }
+    if !x.goes { tellsFirst(x, alike, parts, by_, inside_, seen) }
     return
   }
   const n = kindOf(x.ts, open)
@@ -1286,12 +1323,12 @@ function tellIn(
     tellIn(x, baseOf(x.ts, knownAs(x.ts, open)), to, by, inside_, seen)
     return
   }
-  const ms = membersOf(x.ts, by_).filter(
+  const ms = allMembers(x.ts, by_).filter(
     (m) => madeKind(x.ts, m).form == n.form,
   )
   // Several containers beside each other say nothing of which one this is.
   if n.form != "record" && ms.length > 1 { return }
-  for m in ms {
+  for m in (if ms.length > 1 { ms.filter((p) => mayMeet(x, open, p)) } else { ms }) {
     const y = madeKind(x.ts, m)
     if n.form == "record" {
       for name, k in n.names {
@@ -1333,20 +1370,73 @@ function isOfArgument(x: Opens, name: i32): boolean {
   return o != null && rootOf(x, o).reader == "caller"
 }
 
-// Whether `t` is an open part of no type yet that came from outside the walk, or that is a member of `from`, a type that a
-// test takes apart. No value is one here: once a use gives it a type, the function is walked anew.
+// Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk or is a
+// member of `from`, a type that a test takes apart. No value is one here: once a use gives it a type, the function is walked
+// anew.
 export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
+  if !x.all.has(t) { return isVacant(x.ts, t) && !walksArm(x, t) }
   const o = x.all[t]
   return o != null
     && (o.reader == "caller"
     || o.owner != ownerOf(x.i)
     || from >= 0 && untyped(x.ts, from).includes(t))
     && x.all.has(given(x, t))
+    && !walksArm(x, t)
+}
+
+// Whether this round walks the arm of a test that a value of type `t` passes, whose open parts have no type where the walk
+// comes to the test. If not, the parts of this walk note that it skips the arm.
+export function walksArm(x: Opens, t: i32): boolean {
+  let walks = false
+  for name in openIn(x, t) {
+    const o = x.all[name]
+    if o == null || o.reader == "walk" && o.owner != ownerOf(x.i) { continue }
+    if o.tested == "no" { o.tested = "skips" }
+    walks = walks || o.tested == "anew"
+  }
+  return walks
+}
+
+// Notes that part `name` is one whose arms a function skipped, which it handed `o` from.
+function skipsToo(x: Opens, o: OpenType, name: i32) {
+  const here = x.all[name]
+  if o.tested == "skips" && here != null && here.tested == "no" {
+    here.tested = "skips"
+  }
+}
+
+// Whether this round has a function that is called with `types` walk the arms too that it skips at them.
+export function walksArms(x: Opens, types: i32[]): boolean {
+  return types.some(
+    (t) => openIn(x, t).some((name) => x.all[name]?.tested == "anew"),
+  )
+}
+
+// Whether a round has to walk arms that this one skipped, or that it walked at types not settled yet.
+export function walksSkipped(x: Opens): boolean {
+  let again = false
+  let finds = false
+  for _k, o in x.i.opens {
+    // The caller asks for a walk of its own.
+    if o.reader == "caller" { continue }
+    // The walks that come after this one tell a variable that they share.
+    const waits = o.reader == "module" && isOpen(x, given(x, o.name))
+    if o.tested == "anew" && !waits {
+      o.tested = "done"
+      again = true
+    }
+    if o.tested != "skips" || isOpen(x, given(x, o.name)) { continue }
+    o.tested = "anew"
+    again = true
+    finds = true
+  }
+  if finds { findAnew(x) }
+  return again
 }
 
 // Those of `parts`, the members of a union, that a use says something of: of several containers of one form, nothing says
 // which one is meant.
-export function toldMembers(ts: Types, parts: i32[]): i32[] {
+function toldMembers(ts: Types, parts: i32[]): i32[] {
   const forms = parts.map((m) => kindOf(ts, m).form)
   return parts.filter((m) => {
     const form = kindOf(ts, m).form
@@ -1369,6 +1459,25 @@ function leftFor(x: Opens, t: i32, others: i32[]): i32 {
   )
 }
 
+// The member of `by` that `m`, one of the members `parts` of a union, goes to, or comes from where `by` is a value: the only
+// one that it may be (`mayMeet`), or -1. A value that another of `parts` takes says nothing of `m`, and of several places
+// one that another of them is doesn't count.
+function pairedWith(x: Opens, m: i32, parts: i32[], by: i32): i32 {
+  const all = allMembers(x.ts, by).filter((p) => mayMeet(x, m, p))
+  if x.goes && all.length == 1 { return all[0] }
+  const others = parts.filter((o) => o != m)
+  const own = all.filter(
+    (p) => !others.some((o) => if x.goes { same(x.ts, o, p) } else { mayMeet(x, o, p) }),
+  )
+  return if own.length == 1 { own[0] } else { -1 }
+}
+
+// Whether the open type `m` and `p`, which tells it, may be the types of one value: `m` that of a value which goes to a
+// place `p`, or else either of the two that of the place.
+function mayMeet(x: Opens, m: i32, p: i32): boolean {
+  return mayGo(x.ts, m, p) || !x.goes && mayGo(x.ts, p, m)
+}
+
 // The types that say nothing of an open part.
 const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 
@@ -1377,7 +1486,7 @@ const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 // number written out.
 export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   const t = outliving(x, name, of)
-  const by: OpenBy = if how != "view" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
+  const by: OpenBy = if how != "view" && how != "zero" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
   const o = rootOf(x, at)
@@ -1499,7 +1608,16 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
   if o.ty >= 0 {
     if isOpen(x, o.ty) || isOpen(x, to) {
       meetOpens(x, o.ty, asSets(x, slotType(x.ts, t)), by)
-      if shapeOf(x.ts, given(x, o.ty)) == shapeOf(x.ts, given(x, to)) { return }
+    }
+    if same(x.ts, given(x, o.ty), given(x, to)) {
+      // What one of them leaves open stays beside the other.
+      const all = withLeft(x.ts, o.ty, [kept])
+      if all != o.ty {
+        gives(x, o, all)
+        noteRise(x, o)
+        return
+      }
+      if isOpen(x, o.ty) || isOpen(x, to) { return }
     }
     const takes = (a: i32, b: i32) => deliver(x.ts, a, b, false).how != "refused"
     const number = (a: i32) => isNumber(shapeOf(x.ts, a))
@@ -1538,7 +1656,7 @@ export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
       }
     }
   }
-  gives(x, o, kept)
+  gives(x, o, if o.ty < 0 { kept } else { withLeft(x.ts, kept, [o.ty]) })
   o.by = by
   noteFed(x, o, to)
   noteRise(x, o)
@@ -1705,6 +1823,7 @@ export function openText(
     s = s
       + intText(at)
       + r.by
+      + (if o.tested == "skips" { "t" } else { "" })
       + (if r.outside { "o" } else if r.arm != -1 { "a" } else { "" })
     const a = r.apart
     if a != null && !r.outside {

@@ -4,6 +4,7 @@
 // (`irReadTotal`), is copied into a new local before the loop, and the reads, stores and lengths inside
 // name that local. The local is held as its header's fields (`irStrViews`). It runs last, on every unit:
 // `irBce` and the loop copier have marked and placed the accesses by then.
+import { Module, Writer } from "./gen_state"
 import {
   IrFn,
   IrNode,
@@ -51,7 +52,7 @@ type LoopWrites = {
 
 // Holds the headers of `f`'s loops, right after `irBce`, whose list keys and uses `d` it reads;
 // `noValue` is the rep of a statement with no value.
-export function irHoldHeaders(f: IrFn, d: IrDu, noValue: i32) {
+export function irHoldHeaders(gen: Module, f: IrFn, d: IrDu, noValue: i32) {
   let loops = false
   for n in f.irNodes {
     if n is SLoop {
@@ -78,7 +79,7 @@ export function irHoldHeaders(f: IrFn, d: IrDu, noValue: i32) {
     const ats: i32[] = []
     for id, i in b {
       if under[id] > 0 && opensLoop(f, id) {
-        holdLoop(f, d, nv, id, noValue, under, adds)
+        holdLoop(gen, f, d, nv, id, noValue, under, adds)
         while ats.length < adds.length { ats.push(i) }
       }
       irPushBodies(f, id, bodies, pos)
@@ -95,7 +96,6 @@ function countUnder(d: IrDu, under: i32[], id: i32, by: i32) {
     under[t] = under[t] + by
     t = irDuParent(d, t)
   }
-  return 0
 }
 
 // Puts statement `adds[k]` before what stands at `ats[k]` of `b`, in order.
@@ -128,6 +128,7 @@ function opensLoop(f: IrFn, id: i32): boolean {
 // Holds what loop `id` may, writing the copies before it into `out` and keeping `under`. `nv`: how many variables
 // `f` has that are not held copies.
 function holdLoop(
+  gen: Module,
   f: IrFn,
   d: IrDu,
   nv: i32,
@@ -145,7 +146,7 @@ function holdLoop(
   }
   const at: i32[] = []
   if safe { accesses(f, id, at, w) }
-  if at.length == 0 { return 0 }
+  if at.length == 0 { return }
   const held: Held[] = []
   // The receivers first: one is held only where some access of it is an index.
   for a in at {
@@ -168,7 +169,7 @@ function holdLoop(
     const h = heldAt(held, heldKey(f, d, nv, id, o, w))
     if h == null || !h.hdIndexed { continue }
     if h.hdVar < 0 { h.hdVar = holdBefore(f, d, id, h.hdV, noValue, out) }
-    readHeld(f, a, h.hdVar)
+    readHeld(gen.wr, f, a, h.hdVar)
     countUnder(d, under, a, -1)
     if f.irVars[o.ov].vKind != "temp" && irNamedIn(f, d, o.ov, id) == null {
       continue
@@ -177,9 +178,8 @@ function holdLoop(
     moved[o.ov] = m
     if m == irDuUses(d, o.ov).length { gone[irDuDefs(d, o.ov)[0]] = true }
   }
-  if gone.length == 0 { return 0 }
+  if gone.length == 0 { return }
   dropReads(f, d, id, gone)
-  return 0
 }
 
 // Whether local `v` names a list nothing else reaches while loop `id` runs, so a push onto it moves no
@@ -392,7 +392,7 @@ function readBefore(f: IrFn, d: IrDu, id: i32, v: i32, out: i32[]): i32 {
 }
 
 // Makes access `at` read its receiver from local `h`.
-function readHeld(f: IrFn, at: i32, h: i32) {
+function readHeld(wr: Writer, f: IrFn, at: i32, h: i32) {
   const n = f.irNodes[at]
   const r = if n is SLet { n.lRhs } else { null }
   if n is SListSet {
@@ -406,9 +406,8 @@ function readHeld(f: IrFn, at: i32, h: i32) {
   } else if r is RStrOp {
     r.soArgs[0] = ovOf(h)
   } else {
-    return emitFail("emitProgram: a held header's access has no receiver")
+    return emitFail(wr, "emitProgram: a held header's access has no receiver")
   }
-  return 0
 }
 
 // Takes the reads at the nodes `gone` out of loop `id`, and the reads only they used.

@@ -91,9 +91,10 @@ source ─► lexer ─► parser ─► node arena ─► core walk ───�
 - **State lives from the phase that produces it to the last phase that reads it.** A phase
   keeps it in one value that its functions take, and a new value for the next program ends it: the
   driver's in `driver.vl:modReset` and `buildReset`, the syntax in `ast.vl:parserReset`, the core's in
-  `core_build.vl:build`. What a later compile may reuse is a cache keyed by the text it came from, or a
+  `core_build.vl:build`, the module being built in the `Module` that `ir_unit.vl:unitsOpen` gives. What a later compile may reuse is a cache keyed by the text it came from, or a
   counter, and its declaration says that it lasts. What only the walk reads is let go before code is
-  made (`record.vl:dropWalks`).
+  made (`record.vl:dropWalks`). Two of these values are module variables: `ast.vl:P`, since a node goes by its
+  index alone, and `driver.vl:driver`, since a host's calls carry no handle and only the functions a host can call read it.
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 

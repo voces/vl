@@ -75,7 +75,7 @@ is narrowed to, where the destination holds a member under another tag; delivere
    included, takes the value-key layout: a struct whose keys backing
    is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
    `keys()` copies the backing with no conversion. A `null` key marks nothing: an index slot
-   holds an entry number, and a dead entry is one whose `live` is 0, tested before its key.
+   holds an entry number, and a dead entry is one whose `live` flag is 0, tested before its key.
    `compiler/ir_eq.vl:keyCompares` says which reps can be keys without functions of their own:
    any other one is an error, never a fallback. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. The map stores the key as
@@ -87,9 +87,9 @@ is narrowed to, where the destination holds a member under another tag; delivere
    entry and the resize. A `delete`, `clear`, find, `keys()` and `values()` each have one producer
    per flavor-blind shape, `compiler/ir_helper.vl:irMapOpFnCode`, one helper per (`MAP_OP_*`, map
    row): delete writes the probe, the tombstone, the cleared references and the size; clear resets
-   in place; find answers the key's entry from the shared probe body (`probeStr`, `probeI32`, `probeVal`),
-   written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
-   bodies; keys and values copy the live entries. Each is an out-of-line call
+   in place; find answers the key's entry from the shared probe body (`search`),
+   written inline, and every `has` takes its answer there; each probe helper
+   (`mapProbeFnCode`) ends with the same `search` and answers the slot; keys and values copy the live entries. Each is an out-of-line call
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
    A helper is one function per (op, row), named by that pair, so every module that needs the pair
    reaches the same function. A helper with one reference in the linked program is inlined
@@ -114,9 +114,14 @@ is narrowed to, where the destination holds a member under another tag; delivere
    that reorders entries on rehash is admissible.
 3. **The delete family is whole-program.** `mapDeleteNote` records each `.delete(...)` call by its
    property name, and `mapDeleteMerge` sets `gMapDeletes` when any module has one. Only then do
-   maps carry a `live` array, a per-entry sequence and a next-sequence counter, compact on insert
+   maps have flags of live entries, a sequence per entry and a next-sequence counter, compact on insert
    (`irMapCompactFnCode`), and skip dead entries during a walk. A program with no `.delete` call
-   gets maps with none of this.
+   gets maps with none of this. A map's two arrays stay empty until they say something: its first delete
+   makes the flags, and its first compaction writes out the sequences, which run in a row up to the next
+   one until then (`ir_helper.vl:rowSeq`). Beside the store,
+   delete, `clear` and compaction helpers, only `isLive`, `irMapSeqFnCode` and `irMapResyncFnCode` of that file
+   read them. A compaction runs only once a delete has made the flags, and a resync without sequences follows
+   a `clear`.
 4. **Walk semantics.** A walk reads its holder's backing and length fields each step: a list is its
    own wrapper, a map is its struct (its keys or values backing, and `count`). A map walk keeps a
    cursor into the entries and re-reads the count each step, so an entry inserted in the body is visited. With the delete family on, the walk skips a
@@ -136,8 +141,8 @@ is narrowed to, where the destination holds a member under another tag; delivere
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
-  the runtime helpers in `compiler/ir_helper.vl` (the probes `probeStr`, `probeI32` and `probeVal`, the small-mode scan
-  `scanBegin`, the resize, store, operation, compaction, resync, grow and copy helpers).
+  the runtime helpers in `compiler/ir_helper.vl` (`search`, which ends every probe and find and holds small mode's scan;
+  the store, operation, resync, grow and copy helpers; resize and compaction, which place an entry where `search` looks).
 
 A list, map or set read as another type is [`core`](../core/README.md)'s: [containers](../core/containers.md) and
 [declared types](../core/declared.md) say which are read in place and which are refused.
@@ -151,6 +156,7 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
 - `compiler/gen_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
 - `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
+- `compiler/ir_helper.vl:irMapLiveFnCode`, `irMapSeqFnCode`: whether an entry is live, and its sequence.
 
 ## How it is checked
 
@@ -180,9 +186,11 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A map or set tagged as a union member other than the one
+call site: one operation helper per shape answers each. A store or `delete` that takes a key for absent where
+a read finds it, or the reverse: one `search` ends every probe and find. A map or set tagged as a union member other than the one
 its type selects, or by the order the members are written. A helper called for another shape, or
-refused, because a map type was laid out after its row was numbered. A map read's value that differs by
+refused, because a map type was laid out after its row was numbered. An entry read as dead or without a
+sequence because its map has not made that array yet: the helpers answer for both. A map read's value that differs by
 optimisation level or call site: one find and one entry read answer each. A list access that traps
 without its index because its lowering has a check of its own.
 

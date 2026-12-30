@@ -36,8 +36,8 @@ import {
 } from "./emit_bytes"
 import {
   HELP_IDX_FAIL,
+  Module,
   SYNTH_EMPTY_BACKING,
-  fc,
   gHelpsOnAsk,
   gOptimized,
   gSynthArg,
@@ -78,28 +78,29 @@ export function idxFailFn(): i32 {
 }
 
 // Writes the helper's functype, two `i32`s: a plain build's answers 0.
-export function idxFailFuncType() {
+export function idxFailFuncType(gen: Module) {
   wBytes(
+    gen.wr,
     if gOptimized == 0 { [0x60, 2, 0x7f, 0x7f, 1, 0x7f] } else { [0x60, 2, 0x7f, 0x7f, 0] },
   )
 }
 
 // The helper's code entry.
-export function idxFailCode(): u8[] {
+export function idxFailCode(gen: Module): u8[] {
   const body: u8[] = []
   const entry: u8[] = []
-  const prev = wTarget(body)
-  wULEB(0)
-  fbLocalGet(0)
-  fbGlobalSet(idxFailAt)
-  fbLocalGet(1)
-  fbGlobalSet(idxFailAt + 1)
-  if gOptimized == 0 { fbI32Const(0) }
-  fbEnd()
-  wTarget(entry)
-  wULEB(body.length)
-  wBytes(body)
-  wTarget(prev)
+  const prev = wTarget(gen.wr, body)
+  wULEB(gen.wr, 0)
+  fbLocalGet(gen.wr, 0)
+  fbGlobalSet(gen.wr, idxFailAt)
+  fbLocalGet(gen.wr, 1)
+  fbGlobalSet(gen.wr, idxFailAt + 1)
+  if gOptimized == 0 { fbI32Const(gen.wr, 0) }
+  fbEnd(gen.wr)
+  wTarget(gen.wr, entry)
+  wULEB(gen.wr, body.length)
+  wBytes(gen.wr, body)
+  wTarget(gen.wr, prev)
   return entry
 }
 
@@ -115,12 +116,12 @@ export function idxFailMint() {
 }
 
 // Writes synthetic global `i` when it is one of the pair.
-export function idxFailGlobalDecl(i: i32): boolean {
+export function idxFailGlobalDecl(gen: Module, i: i32): boolean {
   if gSynthKind[i] != SYNTH_IDX_FAIL { return false }
-  wValI32()
-  wU8(GLOBAL_MUT)
-  fbI32Const(-1)
-  fbEnd()
+  wValI32(gen.wr)
+  wU8(gen.wr, GLOBAL_MUT)
+  fbI32Const(gen.wr, -1)
+  fbEnd(gen.wr)
   return true
 }
 
@@ -128,40 +129,45 @@ export function idxFailGlobalDecl(i: i32): boolean {
 // index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
 // a failing one traps (`emitListIdxTrapOf`) instead of reading the zero-init slack `.push` leaves
 // past `len`, and an access the IR proved in bounds (`irBce`) writes none. A list whose backing this module never typed keeps the older `select` to -1.
-export function emitListIdxGuard(wrapSlot: i32, lTy: i32, proven: boolean) {
-  const back = listBackOfWrap(lTy)
-  const ix = listIdxStash(wrapSlot)
+export function emitListIdxGuard(
+  gen: Module,
+  wrapSlot: i32,
+  lTy: i32,
+  proven: boolean,
+) {
+  const back = listBackOfWrap(gen, lTy)
+  const ix = listIdxStash(gen.wr, wrapSlot)
   if back >= 0 && proven {
-    fbLocalSet(wrapSlot)
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 0) // field 0: backing
-    fbLocalGet(ix)
+    fbLocalSet(gen.wr, wrapSlot)
+    fbLocalGet(gen.wr, wrapSlot)
+    fbStructGet(gen.wr, lTy, 0) // field 0: backing
+    fbLocalGet(gen.wr, ix)
     return
   }
   if back >= 0 {
-    fbLocalSet(wrapSlot)
-    fbLocalGet(ix)
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 1) // field 1: len
-    fbI32Bin(79) // 0x4f i32.ge_u
-    fbIf(64)
-    emitListIdxTrapOf(back, wrapSlot, lTy, ix, -1)
-    fbEnd()
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 0) // field 0: backing
-    fbLocalGet(ix)
+    fbLocalSet(gen.wr, wrapSlot)
+    fbLocalGet(gen.wr, ix)
+    fbLocalGet(gen.wr, wrapSlot)
+    fbStructGet(gen.wr, lTy, 1) // field 1: len
+    fbI32Bin(gen.wr, 79) // 0x4f i32.ge_u
+    fbIf(gen.wr, 64)
+    emitListIdxTrapOf(gen, back, wrapSlot, lTy, ix, -1)
+    fbEnd(gen.wr)
+    fbLocalGet(gen.wr, wrapSlot)
+    fbStructGet(gen.wr, lTy, 0) // field 0: backing
+    fbLocalGet(gen.wr, ix)
     return
   }
-  fbLocalSet(wrapSlot) // 0x21 local.set — stash the wrapper ref
-  fbLocalGet(wrapSlot)
-  fbStructGet(lTy, 0)  // field 0: backing
-  fbLocalGet(ix)
-  fbI32Const(-1)       // the out-of-range replacement index
-  fbLocalGet(ix)
-  fbLocalGet(wrapSlot)
-  fbStructGet(lTy, 1)  // field 1: len
-  fbI32Bin(73)         // 0x49 i32.lt_u
-  fbSelect()           // → i if in-bounds else -1
+  fbLocalSet(gen.wr, wrapSlot) // 0x21 local.set — stash the wrapper ref
+  fbLocalGet(gen.wr, wrapSlot)
+  fbStructGet(gen.wr, lTy, 0)  // field 0: backing
+  fbLocalGet(gen.wr, ix)
+  fbI32Const(gen.wr, -1)       // the out-of-range replacement index
+  fbLocalGet(gen.wr, ix)
+  fbLocalGet(gen.wr, wrapSlot)
+  fbStructGet(gen.wr, lTy, 1)  // field 1: len
+  fbI32Bin(gen.wr, 73)         // 0x49 i32.lt_u
+  fbSelect(gen.wr)             // → i if in-bounds else -1
 }
 
 // A guard's failing arm: `__index_fail__` takes the index (`ix`) and the length (`lenSlot`, else the
@@ -169,6 +175,7 @@ export function emitListIdxGuard(wrapSlot: i32, lTy: i32, proven: boolean) {
 // engine's bounds trap on the module's empty array of `back`, at the 0 the helper answers; `-O`
 // has `unreachable` alone, so binaryen can share one trap block.
 export function emitListIdxTrapOf(
+  gen: Module,
   back: i32,
   wrapSlot: i32,
   lTy: i32,
@@ -177,95 +184,95 @@ export function emitListIdxTrapOf(
 ) {
   if idxFailFn() < 0 {
     return emitFail(
+      gen.wr,
       "a list access may fail in a module that reserved no `__index_fail__`",
     )
   }
   const g = if gOptimized == 0 { synthGlobalIdx(SYNTH_EMPTY_BACKING, back) } else { -1 }
-  if g >= 0 { fbGlobalGet(g) }
-  fbLocalGet(ix)
+  if g >= 0 { fbGlobalGet(gen.wr, g) }
+  fbLocalGet(gen.wr, ix)
   if lenSlot >= 0 {
-    fbLocalGet(lenSlot)
+    fbLocalGet(gen.wr, lenSlot)
   } else {
-    fbLocalGet(wrapSlot)
-    fbStructGet(lTy, 1)
+    fbLocalGet(gen.wr, wrapSlot)
+    fbStructGet(gen.wr, lTy, 1)
   }
-  fbCall(idxFailHelper)
-  if g >= 0 { arrayGetRaw(back) }
-  return fbUnreachable()
+  fbCall(gen.wr, idxFailHelper)
+  if g >= 0 { arrayGetRaw(gen, back) }
+  return fbUnreachable(gen.wr)
 }
 
 // Checks byte `ix` of a string against the string's length, then leaves [backing, offset],
 // `offset` being `start + ix`. The header is in locals `hdr` (backing, start, len), or in the one
 // local `hs` when `hdr` is []. The backing outlives a view of it, so the check is the view's own.
-function emitStrIdxGuard(hdr: i32[], hs: i32, ix: i32) {
-  fbLocalGet(ix)
-  pushStrLen(hdr, hs)
-  fbI32Bin(79) // 0x4f i32.ge_u
-  fbIf(64)
-  strIdxTrap(hdr, hs, ix)
-  fbEnd()
-  pushStrBacking(hdr, hs)
+function emitStrIdxGuard(gen: Module, hdr: i32[], hs: i32, ix: i32) {
+  fbLocalGet(gen.wr, ix)
+  pushStrLen(gen, hdr, hs)
+  fbI32Bin(gen.wr, 79) // 0x4f i32.ge_u
+  fbIf(gen.wr, 64)
+  strIdxTrap(gen, hdr, hs, ix)
+  fbEnd(gen.wr)
+  pushStrBacking(gen, hdr, hs)
   if hdr.length == 3 {
-    fbLocalGet(hdr[1])
+    fbLocalGet(gen.wr, hdr[1])
   } else {
-    fbLocalGet(hs)
-    fbStrStart()
+    fbLocalGet(gen.wr, hs)
+    fbStrStart(gen)
   }
-  fbLocalGet(ix)
-  return fbI32Bin(106) // 0x6a i32.add
+  fbLocalGet(gen.wr, ix)
+  return fbI32Bin(gen.wr, 106) // 0x6a i32.add
 }
 
 // `emitStrIdxGuard`'s failing arm.
-function strIdxTrap(hdr: i32[], hs: i32, ix: i32) {
+function strIdxTrap(gen: Module, hdr: i32[], hs: i32, ix: i32) {
   if idxFailFn() < 0 {
     return emitFail(
+      gen.wr,
       "a string access may fail in a module that reserved no `__index_fail__`",
     )
   }
-  if gOptimized == 0 { pushStrBacking(hdr, hs) }
-  fbLocalGet(ix)
-  pushStrLen(hdr, hs)
-  fbCall(idxFailHelper)
+  if gOptimized == 0 { pushStrBacking(gen, hdr, hs) }
+  fbLocalGet(gen.wr, ix)
+  pushStrLen(gen, hdr, hs)
+  fbCall(gen.wr, idxFailHelper)
   if gOptimized == 0 {
-    fbI32Const(-1)
-    fbI32Bin(114) // 0x72 i32.or, over the 0 the helper answers
-    fbArrayGet(sBackTy())
+    fbI32Const(gen.wr, -1)
+    fbI32Bin(gen.wr, 114) // 0x72 i32.or, over the 0 the helper answers
+    fbArrayGet(gen, sBackTy())
   }
-  return fbUnreachable()
+  return fbUnreachable(gen.wr)
 }
 
-function pushStrBacking(hdr: i32[], hs: i32) {
-  if hdr.length == 3 { return fbLocalGet(hdr[0]) }
-  fbLocalGet(hs)
-  return fbStrBack()
+function pushStrBacking(gen: Module, hdr: i32[], hs: i32) {
+  if hdr.length == 3 { return fbLocalGet(gen.wr, hdr[0]) }
+  fbLocalGet(gen.wr, hs)
+  return fbStrBack(gen)
 }
 
-function pushStrLen(hdr: i32[], hs: i32) {
-  if hdr.length == 3 { return fbLocalGet(hdr[2]) }
-  fbLocalGet(hs)
-  return fbStrLen()
+function pushStrLen(gen: Module, hdr: i32[], hs: i32) {
+  if hdr.length == 3 { return fbLocalGet(gen.wr, hdr[2]) }
+  fbLocalGet(gen.wr, hs)
+  return fbStrLen(gen)
 }
 
 // The half after the operands of a string `s[i]`: the check, over a header held in locals `hdr`
 // (a held string's or a split view's) or, with [], the receiver's; then the byte.
-export function rawStrGetTail(hdr: i32[]): i32 {
-  const hs = if hdr.length == 3 { -1 } else { strHdrSlot() }
-  const ix = listIdxStash(hs)
-  if hs >= 0 { fbLocalSet(hs) }
-  emitStrIdxGuard(hdr, hs, ix)
-  fbArrayGet(sBackTy())
-  return 0
+export function rawStrGetTail(gen: Module, hdr: i32[]) {
+  const hs = if hdr.length == 3 { -1 } else { strHdrSlot(gen.wr) }
+  const ix = listIdxStash(gen.wr, hs)
+  if hs >= 0 { fbLocalSet(gen.wr, hs) }
+  emitStrIdxGuard(gen, hdr, hs, ix)
+  fbArrayGet(gen, sBackTy())
 }
 
 // After `s.cpAt(i)`'s receiver and offset: the receiver stashed, its checked decode at the offset,
 // and the code point, under its width in bytes (`__utf8_dec__`) where `step` holds.
-export function strCpAtTail(step: boolean): i32 {
-  const hs = stashStrRecvIdx()
-  emitStrIdxGuard([], hs, fc.frame.base)
-  pushStrHdrEnd(hs)
-  fbCall(helpUtf8DecFn())
-  if step { return 0 }
-  fbI32Const(16777215) // 0x00ffffff: drop the width, keep the code point
-  fbI32Bin(113)        // 0x71 i32.and
-  return 0
+export function strCpAtTail(gen: Module, step: boolean) {
+  const hs = stashStrRecvIdx(gen.wr)
+  emitStrIdxGuard(gen, [], hs, gen.wr.fc.frame.base)
+  pushStrHdrEnd(gen, hs)
+  fbCall(gen.wr, helpUtf8DecFn())
+  if step { return }
+  fbI32Const(gen.wr, 16777215) // 0x00ffffff: drop the width, keep the code point
+  fbI32Bin(gen.wr, 113)        // 0x71 i32.and
 }

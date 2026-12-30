@@ -6,7 +6,7 @@ import {
   fbSelect,
   njConvert,
 } from "./emit_bytes"
-import { gEmitNames, gEmitSrcMap } from "./gen_state"
+import { Writer, gEmitNames, gEmitSrcMap } from "./gen_state"
 import { ALLOC_LIT_CHUNK, NEW_FIXED_MAX } from "./gen_state"
 
 // `gen_ops.vl` — small decisions and instruction runs the writers of a module share, none of which
@@ -41,42 +41,43 @@ export function idxRowsOn(): boolean { return idxSpanOn() }
 // `lenL`, leaving the clamped value on the stack — JS slice semantics: a negative
 // index counts from the end (`len + idx`, floored at 0), a non-negative index is capped
 // at `len` (`idx < 0 ? max(len+idx, 0) : min(idx, len)`), built from `select`.
-export function emitClampIdx(idxL: i32, lenL: i32) {
+export function emitClampIdx(wr: Writer, idxL: i32, lenL: i32) {
   // negCase = max(len+idx, 0) = select( len+idx, 0, (len+idx) > 0 )
-  fbLocalGet(lenL)
-  fbLocalGet(idxL)
-  fbI32Bin(106) // i32.add → (len+idx)  [the `a` value]
-  fbI32Const(0) // i32.const 0          [the `b` value]
-  fbLocalGet(lenL)
-  fbLocalGet(idxL)
-  fbI32Bin(106) // i32.add → (len+idx)
-  fbI32Const(0) // i32.const 0
-  fbI32Bin(74)  // 0x4a i32.gt_s → (len+idx) > 0   [cond]
-  fbSelect()    // → negCase on stack
+  fbLocalGet(wr, lenL)
+  fbLocalGet(wr, idxL)
+  fbI32Bin(wr, 106) // i32.add → (len+idx)  [the `a` value]
+  fbI32Const(wr, 0) // i32.const 0          [the `b` value]
+  fbLocalGet(wr, lenL)
+  fbLocalGet(wr, idxL)
+  fbI32Bin(wr, 106) // i32.add → (len+idx)
+  fbI32Const(wr, 0) // i32.const 0
+  fbI32Bin(wr, 74)  // 0x4a i32.gt_s → (len+idx) > 0   [cond]
+  fbSelect(wr)      // → negCase on stack
   // nonNegCase = min(idx, len) = select( idx, len, idx < len )
-  fbLocalGet(idxL) // a = idx
-  fbLocalGet(lenL) // b = len
-  fbLocalGet(idxL)
-  fbLocalGet(lenL)
-  fbI32Bin(72)     // 0x48 i32.lt_s → idx < len   [cond]
-  fbSelect()       // → nonNegCase on stack
+  fbLocalGet(wr, idxL) // a = idx
+  fbLocalGet(wr, lenL) // b = len
+  fbLocalGet(wr, idxL)
+  fbLocalGet(wr, lenL)
+  fbI32Bin(wr, 72)     // 0x48 i32.lt_s → idx < len   [cond]
+  fbSelect(wr)         // → nonNegCase on stack
   // result = select( negCase, nonNegCase, idx < 0 )
   // Stack currently: [negCase, nonNegCase]; push cond then select.
-  fbLocalGet(idxL)
-  fbI32Const(0) // i32.const 0
-  fbI32Bin(72)  // 0x48 i32.lt_s → idx < 0
-  fbSelect()    // → clamped value
+  fbLocalGet(wr, idxL)
+  fbI32Const(wr, 0) // i32.const 0
+  fbI32Bin(wr, 72)  // 0x48 i32.lt_s → idx < 0
+  fbSelect(wr)      // → clamped value
 }
 
 // The one instruction that widens a value of kind `src` to kind `dst` (1 i32, 3 i64, 4 f64, 5 f32),
-// `njConvert`'s, which numbers `i32` 0: none for the same kind. Returns 0, or -1 for a pair that
-// narrows, since a delivery only widens.
-export function emitNumOpOf(src: i32, dst: i32): i32 {
-  if src == dst { return 0 }
+// `njConvert`'s, which numbers `i32` 0: none for the same kind, and none for a pair
+// that narrows, since a delivery only widens.
+export function emitNumOpOf(wr: Writer, src: i32, dst: i32) {
+  if src == dst { return }
   if dst <= 1 || src == 4 {
     return emitFail(
+      wr,
       "emitProgram: a numeric delivery records a pair no widening converts",
     )
   }
-  return njConvert(if src == 1 { 0 } else { src }, dst)
+  return njConvert(wr, if src == 1 { 0 } else { src }, dst)
 }

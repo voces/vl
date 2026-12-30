@@ -2,8 +2,7 @@
 // (docs/architecture/ir-unit.md). It mints reps and heap types, hands over each function as an
 // `IrFn` built from them, and gets back its code entry and the shared helpers the code calls. What a
 // producer imports is this file, `ir.vl`, `rep_node.vl` and `ir_rep_store.vl`.
-import { emitErr } from "./gen_refusal"
-import { genStateLeft } from "./gen_state"
+import { Module, writerNew } from "./gen_state"
 import { testFault } from "./test_fault"
 import { irVerifyFault } from "./ir_verify_fault"
 import { repNever, rtClear } from "./rep_table"
@@ -109,7 +108,6 @@ import {
   aTy,
   ba8Ty,
   bl8Ty,
-  emitFailed,
   fmtScratchLen,
   gHelpsOnAsk,
   gImports,
@@ -117,7 +115,9 @@ import {
   gMapSetFnBase,
   gOptimized,
   gSynthBase,
+  helpMapLiveFn,
   helpMapResyncFn,
+  helpMapSeqFn,
   ia64Ty,
   lTy,
   mAllocKind,
@@ -213,10 +213,9 @@ export function unitModuleWhy(): string { return uWhy }
 // What a unit's code reads beside its `IrFn` is in the store's key, has a name that `unitLink` looks up in
 // each module, or is fixed; each line that sets some says which. The page lists what is set elsewhere.
 
-// Starts module `m`: every rep and heap type of an earlier one is gone. Shared helpers take the
-// function indexes after its own.
-export function unitsOpen(m: UnitModule) {
-  genStateLeft() // fixed: a checked program's state is gone
+// Starts module `m`, and gives what its functions are written with: every rep and heap type of an
+// earlier one is gone. Shared helpers take the function indexes after its own.
+export function unitsOpen(m: UnitModule): Module {
   genOpen() // fixed: as at the start of any compile
   rtClear() // fixed: no rep is minted
   trapFlushReset() // fixed: a unit has no import for a trap's reason
@@ -257,6 +256,7 @@ export function unitsOpen(m: UnitModule) {
   tplIntoGive(m.umIntText) // name: `i`
   trapFlushGive(m.umFuncs.indexOf(TRAP_FLUSH)) // name: a shared helper's alone
   gImports = if prints > 0 { 4 } else { 0 } // name: a print's, which the module must import
+  return { wr: writerNew(!m.umOptimized) } // key: `peepholes`; fixed: the rest
 }
 
 // The index of a new heap type called `name`, its entry still to come (`unitTypeSet`). Two types of one
@@ -290,16 +290,16 @@ export function unitSig(f: IrFn): UnitSig {
 }
 
 // Writes the function type `s`.
-function putSig(s: UnitSig) {
-  wFuncTypeTag()
+function putSig(gen: Module, s: UnitSig) {
+  wFuncTypeTag(gen.wr)
   for reps in [s.sgParams, s.sgResults] {
-    wULEB(reps.length)
+    wULEB(gen.wr, reps.length)
     for r in reps {
       const vt = repValtype(r)
       if vt.length == 0 {
-        emitFail("a function type names a rep with no storage")
+        emitFail(gen.wr, "a function type names a rep with no storage")
       }
-      wBytes(vt)
+      wBytes(gen.wr, vt)
     }
   }
 }
@@ -353,14 +353,14 @@ export function typeForm(c: WasmCursor, over: i32[]): i32 {
 }
 
 // Whether a reference to heap type `a` is one to `b`: the same, one that `a` extends, or an abstract one.
-export function heapIsA(a: i32, b: i32): boolean {
+export function heapIsA(gen: Module, a: i32, b: i32): boolean {
   if a < 0 || a == b { return heapUnder(a, b) }
-  const entry = unitTypeEntry(a)
+  const entry = unitTypeEntry(gen, a)
   const over: i32[] = []
   const form = typeForm(wcNew(entry, 0, entry.length), over)
   // `struct` (-21), `array` (-22) or `func` (-16).
   const top = if form == 0x5f { -21 } else if form == 0x5e { -22 } else { -16 }
-  return heapUnder(top, b) || over.some((x) => heapIsA(x, b))
+  return heapUnder(top, b) || over.some((x) => heapIsA(gen, x, b))
 }
 
 // The heap type a value of rep `r` is a reference to, or -1.
@@ -380,30 +380,28 @@ export function unitNew(name: string, ret: i32): IrFn {
 // The function type and code entry of the shared helper of row `row` (`gTailFnRows`), or null where it
 // can't be written.
 export type UnitHelper = { uhSig: u8[], uhCode: u8[] }
-export function unitHelper(row: i32): UnitHelper | null {
+export function unitHelper(gen: Module, row: i32): UnitHelper | null {
   const h: UnitHelper = { uhSig: [], uhCode: [] }
-  const done = if row < TAIL_HELP { irMapSetFnCode(h.uhCode, row) } else { tailHelpFnCode(h.uhCode, row - TAIL_HELP) }
-  if emitFailed {
-    emitFailed = false
-    emitErr = ""
+  const done = if row < TAIL_HELP { irMapSetFnCode(gen, h.uhCode, row) } else { tailHelpFnCode(gen, h.uhCode, row - TAIL_HELP) }
+  if gen.wr.why != "" {
+    gen.wr.why = ""
     return null
   }
-  const prev = wTarget(h.uhSig)
-  if row < TAIL_HELP || !tailHelpFuncType(row - TAIL_HELP) {
-    if done != null { putSig(unitSig(done)) }
+  const prev = wTarget(gen.wr, h.uhSig)
+  if row < TAIL_HELP || !tailHelpFuncType(gen, row - TAIL_HELP) {
+    if done != null { putSig(gen, unitSig(done)) }
   }
-  wTarget(prev)
+  wTarget(gen.wr, prev)
   return h
 }
 
 // The code entry of host helper `name`, through which a host makes and reads strings and `u8[]`s, or
 // none where it can't be written.
-export function unitHostCode(name: string): u8[] {
+export function unitHostCode(gen: Module, name: string): u8[] {
   const out: u8[] = []
-  hostHelperCode(name, out)
-  if !emitFailed { return out }
-  emitFailed = false
-  emitErr = ""
+  hostHelperCode(gen, name, out)
+  if gen.wr.why == "" { return out }
+  gen.wr.why = ""
   return []
 }
 
@@ -413,26 +411,34 @@ export function unitMapResync(): i32 {
   return if gMapDeletes { helpMapResyncFn() } else { -1 }
 }
 
+// The same of whether an entry is live (`irMapLiveFnCode`), and of its sequence (`irMapSeqFnCode`).
+export function unitMapLive(): i32 {
+  return if gMapDeletes { helpMapLiveFn() } else { -1 }
+}
+export function unitMapSeq(): i32 {
+  return if gMapDeletes { helpMapSeqFn() } else { -1 }
+}
+
 // The global section entry of the global that code asked for as the module's `i`th (`gSynthKind`).
-export function unitGlobalEntry(i: i32): u8[] {
+export function unitGlobalEntry(gen: Module, i: i32): u8[] {
   const out: u8[] = []
-  const prev = wTarget(out)
-  if !synthRuntimeDecl(i) {
-    emitFail("a unit asked for a global only a checked program has")
+  const prev = wTarget(gen.wr, out)
+  if !synthRuntimeDecl(gen, i) {
+    emitFail(gen.wr, "a unit asked for a global only a checked program has")
   }
-  wTarget(prev)
+  wTarget(gen.wr, prev)
   return out
 }
 
 // The type section entry of heap type `ix`.
-export function unitTypeEntry(ix: i32): u8[] {
+export function unitTypeEntry(gen: Module, ix: i32): u8[] {
   const out: u8[] = []
   tsEmitted = ix
-  const prev = wTarget(out)
-  if !tsRuntimeEntry(mAllocKind[ix], mAllocSlot[ix]) {
-    emitFail("emitProgram: a unit has no heap type of this kind")
+  const prev = wTarget(gen.wr, out)
+  if !tsRuntimeEntry(gen, mAllocKind[ix], mAllocSlot[ix]) {
+    emitFail(gen.wr, "emitProgram: a unit has no heap type of this kind")
   }
-  wTarget(prev)
+  wTarget(gen.wr, prev)
   return out
 }
 
@@ -452,7 +458,7 @@ function rawCallNotBare(i: i32): string {
 
 // Why the lowering can't write operation `r` of `f`, its result at rep `dst` (-1 for none), with no
 // syntax tree and no checker types, or "".
-function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
+function rhsNotBare(gen: Module, f: IrFn, r: Rhs, dst: i32): string {
   return match r {
     RCall => if r.caWb.length > 0 { "hands over captures, which no unit can" } else { "" }
     RAtomic |
@@ -473,10 +479,10 @@ function rhsNotBare(f: IrFn, r: Rhs, dst: i32): string {
     RPrint => printNotBare(f, r)
     RStrOp => strNotBare(r)
     RMapNew => if repMapSlot(dst) < 0 { "makes a map whose shape is not set" } else { "" }
-    RMapOp => mapNotBare(f, r.mpShape, r.mpArgs, 0, [dst], "i32")
-    RMapEntryRead => entryNotBare(f, r, dst)
-    RMapHelperOp => mapHelpNotBare(f, r, dst)
-    RMapSet => mapNotBare(f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32")
+    RMapOp => mapNotBare(gen, f, r.mpShape, r.mpArgs, 0, [dst], "i32")
+    RMapEntryRead => entryNotBare(gen, f, r, dst)
+    RMapHelperOp => mapHelpNotBare(gen, f, r, dst)
+    RMapSet => mapNotBare(gen, f, r.msShape, [r.msLoc, r.msKey, r.msVal], 2, [], "i32")
     RValEq => "compares values, which its producer's own functions do"
     RMakeList => if r.mlIter && r.mlElems.some((e) => e is OVar) { "shares a list of values it works out" } else { "" }
     RListCopy => if r.lcAt < 0 { "is a copy loop's own check" } else { "" }
@@ -522,6 +528,7 @@ function newNotBare(r: RListNew, dst: i32): string {
 // `rhsNotBare` for an operation on map `a[0]`, whose rep is the one of shape `shape`, with its key
 // and then its value after it, `more` of them, and each rep in `num` the plain `prim`.
 function mapNotBare(
+  gen: Module,
   f: IrFn,
   shape: i32,
   a: Opnd[],
@@ -545,7 +552,7 @@ function mapNotBare(
     return "has a value of another rep than its map's"
   }
   const t = repMapAt(shape)
-  const held = (r: i32, at: i32) => at == -1 || heapIsA(refHeapOf(r), at)
+  const held = (r: i32, at: i32) => at == -1 || heapIsA(gen, refHeapOf(r), at)
   if more > 1
     && t != null
     && !(held(n.rmKey, t.keyNull) && held(n.rmVal, t.valNull)) {
@@ -555,8 +562,14 @@ function mapNotBare(
 }
 
 // `rhsNotBare` for the value read at an entry.
-function entryNotBare(f: IrFn, r: RMapEntryRead, dst: i32): string {
+function entryNotBare(
+  gen: Module,
+  f: IrFn,
+  r: RMapEntryRead,
+  dst: i32,
+): string {
   const why = mapNotBare(
+    gen,
     f,
     r.meShape,
     [r.meLoc],
@@ -572,7 +585,12 @@ function entryNotBare(f: IrFn, r: RMapEntryRead, dst: i32): string {
 }
 
 // `rhsNotBare` for an operation of the map's helpers.
-function mapHelpNotBare(f: IrFn, r: RMapHelperOp, dst: i32): string {
+function mapHelpNotBare(
+  gen: Module,
+  f: IrFn,
+  r: RMapHelperOp,
+  dst: i32,
+): string {
   const op = r.hoOp
   if op == MAP_OP_DELETE && !gMapDeletes {
     return "deletes in a module that says it never does"
@@ -585,6 +603,7 @@ function mapHelpNotBare(f: IrFn, r: RMapHelperOp, dst: i32): string {
   // No one has to read whether there is an entry.
   const num = if keyed && dst >= 0 { [dst] } else { [] }
   const why = mapNotBare(
+    gen,
     f,
     r.hoShape,
     r.hoArgs,
@@ -668,10 +687,10 @@ function strNotBare(r: RStrOp): string {
 }
 
 // `rhsNotBare` for a statement.
-function nodeNotBare(f: IrFn, n: IrNode): string {
+function nodeNotBare(gen: Module, f: IrFn, n: IrNode): string {
   return match n {
-    SLet => rhsNotBare(f, n.lRhs, irOpndRep(f, { ov: n.lDst }))
-    SEffect => rhsNotBare(f, n.efRhs, -1)
+    SLet => rhsNotBare(gen, f, n.lRhs, irOpndRep(f, { ov: n.lDst }))
+    SEffect => rhsNotBare(gen, f, n.efRhs, -1)
     SRawOp => if n.srOp == "call" { rawCallNotBare(n.srImm) } else { "" }
     SIntSwitch => "is an operation no unit can use"
     SAssign | SBlock | SBoundsCheck | SBr | SDrop | SGlobalSet | SIf | SListSet | SLoop | SReturn | SSetField | STrap => ""
@@ -738,7 +757,7 @@ function loopsOf(f: IrFn): i32[] {
 
 // Writes `f`'s loops, copies the offered functions it calls and runs the passes, once; answers why it
 // is broken, or "".
-export function unitReady(f: IrFn): string {
+export function unitReady(gen: Module, f: IrFn): string {
   if f.irUnitIn != unitSession { return "it was built for another module" }
   if uWhy != "" || f.irReady { return uWhy }
   for v, i in f.irVars {
@@ -749,7 +768,7 @@ export function unitReady(f: IrFn): string {
     return "it hands back captures, which no unit can"
   }
   for n, i in f.irNodes {
-    const why = nodeNotBare(f, n)
+    const why = nodeNotBare(gen, f, n)
     if why != "" { return "node " + i32ToStr(i) + " " + why }
   }
   const d = irDuOf(f)
@@ -780,16 +799,16 @@ export function unitReady(f: IrFn): string {
   const none = repNever()
   irUnitLoops(f, none)
   irConstLists(f)
-  irInlineCalls(f)
-  irUnitPasses(f, none)
+  irInlineCalls(gen, f)
+  irUnitPasses(gen, f, none)
   f.irReady = true
   return ""
 }
 
 // Takes `f` through the passes, the verifier and the lowering.
-export function unitCode(f: IrFn): UnitCode {
+export function unitCode(gen: Module, f: IrFn): UnitCode {
   const out: UnitCode = {
-    ucWhy: unitReady(f),
+    ucWhy: unitReady(gen, f),
     ucCode: [],
     ucRefs: [],
     ucRows: [],
@@ -801,12 +820,11 @@ export function unitCode(f: IrFn): UnitCode {
   const wrong = testFault("verify-move")
   if wrong > 0 { irVerifyFault(f, wrong) }
   const v = irVerify(f)
-  out.ucWhy = if v.vfRule == 0 { irLowerThunk(f, out.ucCode, out.ucRows) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
+  out.ucWhy = if v.vfRule == 0 { irLowerThunk(gen, f, out.ucCode, out.ucRows) } else { "rule " + i32ToStr(v.vfRule) + " at node " + i32ToStr(v.vfNode) + ": " + v.vfMsg }
   if was != null { irUnshare(f, was) }
   // A writer that misses something only a whole program reserves says so here.
-  if emitFailed && out.ucWhy == "" { out.ucWhy = emitErr }
-  emitFailed = false
-  emitErr = ""
+  if out.ucWhy == "" { out.ucWhy = gen.wr.why }
+  gen.wr.why = ""
   if out.ucWhy != "" { return out }
   if !wasmRefsOf(out.ucCode, out.ucRefs) { out.ucWhy = "unreadable code" }
   return out
