@@ -64,9 +64,10 @@ A callee with a loop is copied only where it is passed a record, since the loop 
 fields is left of it (`compiler/ir_rec_sroa.vl`), and a call that takes it keeps it in memory. So a callee that only
 reads and stores the fields of a parameter (`irHoldsParams`) may hold 64 statements where the calls that would copy it are
 all that keeps a record of the caller there (`irMeltingCalls`), and one function takes in at most 256 such statements
-(`INL_MELT_TOTAL`): a record whose calls hold more than is left keeps its allocation and its calls. Every build does this, `-O` included, because `wasm-opt`
-inlines by size alone and leaves such a record in memory. Under `-O` the inliner copies only those calls and the small
-callees that are passed a record, counted in the same total, and leaves the others to `wasm-opt`.
+(`INL_MELT_TOTAL`), small callees not counted. Past that, the larger callees stay calls and the record is allocated.
+Every build does this, `-O` included, because `wasm-opt` inlines by size alone and leaves such a record in memory. Under
+`-O` the inliner copies only those calls and, until the total is used up, other small callees that are passed a record,
+and leaves the rest to `wasm-opt`.
 
 **Early returns.** A callee may return before its end where each `return` ends its body or an arm of an `if` that does
 (`compiler/ir_copy.vl:irTailReturns`): what follows the `if` becomes its other arm, and each value goes to one local.
@@ -76,7 +77,8 @@ A copied right side is one whose lowering reads only its operands and its own fi
 earlier value waits for its reader only where the callee is lets, sets of its own locals and a last `return`: each let is
 written where it is read, a set first writes every value held before it, and a value that the lowering cannot take in
 that order waits in a local ([`stackify`](stackify.md)), so neither a trap nor an effect moves past another. Before a
-copy made for a record, each value that waits past it is put in a local first (`unhold`).
+copy made for a record, each temp that waits past it turns into a local first (`unhold`), and its readers stay as they
+are.
 
 ## How it is checked
 
@@ -88,8 +90,8 @@ copy made for a record, each value that waits past it is put in a local first (`
 
 ## Gaps
 
-- A record whose calls hold more than `INL_MELT_TOTAL` statements together keeps its allocation, also under `-O`. So does
-  one passed to a helper that returns from inside a loop.
+- A record whose larger callees hold more than `INL_MELT_TOTAL` statements together keeps its allocation, also under `-O`. So
+  does one passed to a helper that returns from inside a loop.
 - A trap in a copied helper names the line of the call, and the helper has no line in the trace.
 - A loop over a range with a written end, `0 to n`, keeps the check of the index.
 - A constant part of an address stays an add and doesn't become the access's offset.

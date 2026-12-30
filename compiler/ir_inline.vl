@@ -61,7 +61,6 @@ import {
   STrap,
   StrOp,
   irNodeNew,
-  irNodeWith,
   irOpndRep,
   irOutVarOf,
   irPushBodies,
@@ -98,7 +97,7 @@ const IL_GEN = -2
 // allocation, and each read and store of a field becomes one of a local.
 const INL_BUDGET_MELT = 64
 
-// The most statements one function takes in for its records, all its calls together: four of the largest.
+// The most statements one function takes in for its records, small callees not counted: four of the largest.
 const INL_MELT_TOTAL = 256
 
 // The function `irInlineCalls` is rewriting, with its def-use, taken at its first general copy,
@@ -110,6 +109,8 @@ type Caller = {
   crOuts: Map<i32, boolean> | null,
   crMelts: Set<i32>,
   crLeft: i32,
+  // The calls of a record that didn't fit `crLeft`, which `pays` leaves alone.
+  crStays: Set<i32>,
   crLabels: Labels | null,
 }
 
@@ -345,6 +346,7 @@ export function irInlineCalls(gen: Module, f: IrFn): i32 {
     crOuts: null,
     crMelts: Set(),
     crLeft: INL_MELT_TOTAL,
+    crStays: Set(),
     crLabels: null,
   }
   cr.crMelts = meltsIn(gen, cr)
@@ -399,11 +401,14 @@ function meltsIn(gen: Module, cr: Caller): Set<i32> {
     let cost = 0
     for id in calls {
       const c = stmtCall(f.irNodes[id])
-      if c != null && !paid.has(id) {
-        cost += gen.leaves[c.caCallee]?.lfCost ?? 0
-      }
+      const l = if c == null { null } else { gen.leaves[c.caCallee] }
+      // A small callee is copied whatever the total, as a plain build does.
+      if l != null && !l.lfSmall && !paid.has(id) { cost += l.lfCost }
     }
-    if cost > cr.crLeft { return false }
+    if cost > cr.crLeft {
+      for id in calls { cr.crStays.add(id) }
+      return false
+    }
     cr.crLeft -= cost
     for id in calls { paid.add(id) }
     return true
@@ -487,7 +492,7 @@ function inlineBody(
     const melts = cr.crMelts.has(b[i])
     const called = stmtCall(f.irNodes[b[i]])
     // Under `-O` `wasm-opt` weighs every call that takes no record.
-    const c = if melts || !isOpt(gen) || pays(gen, cr, called) { called } else { null }
+    const c = if melts || !isOpt(gen) || (!cr.crStays.has(b[i]) && pays(gen, cr, called)) { called } else { null }
     const general = c != null && gen.leaves[c.caCallee]?.lfRoot == IL_GEN
     if c != null && !general && gen.leaves.has(c.caCallee) {
       if bd == null { bd = bodyOf(cr, b) }
@@ -497,7 +502,7 @@ function inlineBody(
       if bd != null
         && (melts || (gen.leaves[c.caCallee]?.lfSmall ?? false))
         && (melts || letsCallee(gen, c.caCallee) || !heldAcross(f, bd, i)) {
-        if melts && !letsCallee(gen, c.caCallee) { unhold(gen, f, bd, i) }
+        if melts && !letsCallee(gen, c.caCallee) { unhold(f, bd, i) }
         if genAt(gen, f, bd, i) { n = n + 1 }
       }
     }
@@ -1056,7 +1061,7 @@ function genAt(gen: Module, f: IrFn, bd: IlBody, i: i32): boolean {
 
 // Puts each temp that a read after `b[i]` still waits for in a local, so that nothing is held across the
 // statements a copy puts there.
-function unhold(gen: Module, f: IrFn, bd: IlBody, i: i32) {
+function unhold(f: IrFn, bd: IlBody, i: i32) {
   if !heldAcross(f, bd, i) { return }
   const du = bd.ibIn.crDu ?? irDuOf(f)
   const at: Map<i32, i32> = Map()
@@ -1065,33 +1070,20 @@ function unhold(gen: Module, f: IrFn, bd: IlBody, i: i32) {
     const n = f.irNodes[bd.ibB[j]]
     if !(n is SLet) { continue }
     const t = n.lDst
-    const us = irDuUses(du, t)
-    const past = us.some((u) => {
+    const past = irDuUses(du, t).some((u) => {
       let top = u
       while top >= 0 && !at.has(top) { top = irDuParent(du, top) }
       return top < 0 || (at[top] ?? i) > i
     })
     if !past { continue }
+    // `t` turns into the local, so its readers stand as they are, whatever kind they have.
     const made = irVarNew(f, f.irVars[t].vRep, "temp", -1)
-    const l = ovOf(irVarNew(f, f.irVars[t].vRep, "local", -1))
+    f.irVars[t].vKind = "local"
     f.irNodes[bd.ibB[j]] = { lDst: made, lRhs: n.lRhs }
-    const set: IrNode = { asDst: l.ov, asSrc: ovOf(made) }
+    const set: IrNode = { asDst: t, asSrc: ovOf(made) }
     const next = [irNodeNew(f, set, REP_NEVER)]
     for x in bd.ibBefore[j + 1] ?? [] { next.push(x) }
     bd.ibBefore[j + 1] = next
-    for u in us {
-      const to = irNodeWith(
-        f.irNodes[u],
-        { omAt: (o) => if o is OVar && o.ov == t { l } else { o } },
-      )
-      if to == null {
-        return emitFail(
-          gen.wr,
-          "inline: a waiting value has a reader no pass rebuilds",
-        )
-      }
-      f.irNodes[u] = to
-    }
   }
   bd.ibIn.crDu = null
   bd.ibIn.crOuts = null
