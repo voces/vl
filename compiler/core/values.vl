@@ -469,6 +469,8 @@ export type Walk = {
   b: Builder,
   // The function whose written types it reads, or null.
   head: Head | null,
+  // The `let`s whose uses decide the width of their number, by `Binding.width`.
+  begun: Map<i32, Binding>,
   names: Binding[],
   // Where the binding that each name means now stands in `names`, or -1.
   latest: Map<string, i32>,
@@ -924,6 +926,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     placed: false,
     b: newBuilder(i.result),
     head: null,
+    begun: Map(),
     names: [],
     latest: Map(),
     bySlot: Map(),
@@ -1068,6 +1071,13 @@ export function readOf(w: Walk, b: Binding, node: i32): Value {
       // One declared with no value is null until its first write, which each read comes after.
       op = w.run.narrowed(w, op, whole, b.ty)
     }
+  }
+  if op is OVar && b.width >= 0 {
+    w.begun[b.width] = b
+    w.b.begun[op.ov] = [b.width]
+  } else if op is OVar && w.b.begun.length > 0 {
+    // What a use of a copy with a name says is of the copy (T2.5).
+    w.b.begun.delete(op.ov)
   }
   return {
     ty: b.ty,
@@ -1696,7 +1706,6 @@ export function givenBy(b: Binding): i32 {
 export function asked(w: Walk, v: Value, at: i32) {
   const to = unnamed(w.ts, at)
   const r = v.read
-  widen(w, r, at)
   if r != null && r.written && isNum(unnamed(w.ts, r.ty)) {
     const all = shapeMembers(w.ts, to)
     if all.some(isNum) && !all.includes(unnamed(w.ts, r.ty)) {
@@ -2320,6 +2329,7 @@ function deliveredNow(
   text: i32,
 ): Opnd {
   if v.open >= 0 { meets(w, v.open, to, "place", node) }
+  goesTo(w, v.op, to)
   // Whichever arm runs, its value goes there.
   for x in v.ways ?? [] {
     const at = beginAside(w.b)
@@ -2385,7 +2395,6 @@ function deliveredNow(
     }
   }
   const from = v.ty
-  widen(w, v.read, to)
   const d = arrive(w.ts, from, to)
   if d.how == "refused" {
     if maySuit(w.ts, from, to) { return v.op }
@@ -3189,6 +3198,12 @@ export function raiseNumber(w: Walk, h: Instance, node: i32, to: i32) {
   const now = h.raised[node]
   const isNullable = now != null && now != to && mayBeNull(w.ts, now)
   raise(w, h, node, if isNullable { unionOf(w.ts, [to, NULL]) } else { to })
+}
+
+// Tells each variable whose number `o` may be, however it came there, that it goes to a place of type `at`.
+function goesTo(w: Walk, o: Opnd, at: i32) {
+  if w.b.begun.length == 0 || !(o is OVar) { return }
+  for k in w.b.begun[o.ov] ?? [] { widen(w, w.begun[k], at) }
 }
 
 // Gives the variable `r` that a use at type `at` reads, if any, another number type of its own kind on the next round,

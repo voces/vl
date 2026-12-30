@@ -28,13 +28,18 @@ decimal is no constant: it takes the count modulo the size of its place or cast
 
 **A `let` that a number begins.** Its type can change to the other one of its kind
 ([T2.5](../../spec/types.md#t2-5)). `values.vl:widen` alone asks for that, from the type of the place that the variable
-goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes. `delivered` asks
-it of each value that is stored, and `asked` of an arm whose choice has a type of its own before it goes to the place.
-A copy of a value (`lists.vl:named`) still says which variable it was read from.
+goes to: where the place takes an `i64` and no `i32`, or an `f32` and no `f64`, whatever else it takes.
+
+Which variables a place gets a number from is read from the code and not from the text. `Builder.begun` says of each
+variable of the code which numbers it may hold: `values.vl:readOf` notes the read, and `code.vl:copied` every copy of
+it into the variable of a choice, a box or a stored operand. So `values.vl:goesTo`, which `deliveredNow` asks of each
+value that goes to a place, hears of each branch, whatever joins them. A read of a copy that has a name ends there: the
+uses of the copy are its own.
 
 ## Prevents by construction
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
+- A `let` that keeps its width because a branch or a box stands between it and the place.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
 - A `>>>` whose width depends on whether there are few enough choices to be worked out here.
 
@@ -43,10 +48,15 @@ A copy of a value (`lists.vl:named`) still says which variable it was read from.
 `tests/cases/numerics/long-choice-reads-its-literals-as-a-short-one.vl` and `tests/vl/core/linked/walk.vl` put long and short
 forms of the same calculations side by side.
 `tests/cases/unions/number-begun-by-a-literal-goes-to-a-place-of-several-types.vl` and
-`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place.
+`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice.vl` overflow an `i32` in each place, and
+`tests/cases/inference/number-begun-by-a-literal-goes-through-a-choice-to-a-generic-call.vl` where the place is known only
+once the call is.
 
 ## Gaps
 
+- A `let` that nothing writes later and that only a function inside its own one gives to an `i64` stays an `i32`: `x * 2`
+  is -2 for `let x = 2147483647` and `const h = (): i64 => x`. The one inside gets the value and tells nobody where it
+  goes. It would have to say so where it is made, and also that it needs an `i32`, as `l[x]` does.
 - A long calculation has one type at an `i32 | i64`, where each number of a short one goes to the type that holds it, so
   `is i32` may answer in another way. One with a shift by an unknown count in it is an `i32` where a short one may be an
   `i64`, and is then refused; a place of several types takes it as what it is alone, and refuses a short one.
