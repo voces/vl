@@ -9,7 +9,7 @@ type, and a method in scope that is called on a value of a type parameter whose 
 ([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
 
 **Class prevented.** A body that reads a function's result, or passes it an argument, at the function's own type where the
-bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is 0.
+bound names another: `() => 1` at `<T: () => f64>`, whose result would be read as an `i32`, so that `t() / 2` is refused.
 
 ## Interface
 
@@ -99,7 +99,7 @@ bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is
   is taken.
 - Not refused: a value whose function has no written result and gives an `i32`, at a union of one record whose function of that name gives an `f64`
   and another where it gives an `i32`: a test finds it to be the first too, and the call gives the `i32`.
-- Not refused: `(x) => x / 2` written in the call for a field that is `((x: f64) => f64) | null` in one record of a union and
+- Not refused: `(x) => x * 2` written in the call for a field that is `((x: f64) => f64) | null` in one record of a union and
   `((x: i32) => i32) | null` in another. It becomes one of them.
 - Not refused: an argument in the body that `T` wouldn't take, as `t.g(7)` there.
 - Refused: a type parameter that only the bound of another names, as `B` in `<A, B, F: (x: A) => B>(a: A, g: F)`.
