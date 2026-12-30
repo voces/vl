@@ -2894,78 +2894,17 @@ fn finish_program_profile() {
     }
 }
 
-/// The last value of field `key` in `record`.
-fn record_field<'a>(record: &'a str, key: &str) -> Option<&'a str> {
-    record.lines().rev().filter_map(|l| l.split_once(' ')).find(|(k, _)| *k == key).map(|(_, v)| v)
-}
-
-/// Arms a compile by its parsed command line (`record`, a `<key> <value>` line per field) and the
-/// environment: `vl run` and `vl build` through `arm_build`, and a `vl check --codegen` whose
-/// module they reuse with an empty record. The host reads only flags and numbers, which hold none
-/// of the record's escapes.
-fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
-    let has = |key| record_field(record, key).is_some();
-    let num = |key| record_field(record, key).and_then(|v| v.parse::<i32>().ok());
-    arm_check(g)?;
-    // The third column is `Guest::switch`'s `flag`.
-    for (name, on, flag) in [
-        ("setEmitNames", has("names") || has("source-map"), ""),
-        ("setOptimized", has("opt"), ""),
-        ("setImportMemory", has("import-memory"), "--import-memory"),
-    ] {
-        if on {
-            g.switch(name, 1, flag)?;
-        }
-    }
-    // An `-O` build strips `vl-src` before binaryen, so the seed need not build it.
-    if has("names") && has("opt") && !has("source-map") {
-        g.switch("setEmitSrcMap", 0, "")?;
-    }
-    if let Some(pages) = num("shared") {
-        if g.switch("setSharedMemory", pages, "--shared-memory")? != 0 {
-            bail!("the compiler refused a shared memory of {pages} pages");
-        }
-    }
-    let (initial, max) = (num("initial"), num("max"));
-    if initial.is_some() || max.is_some() {
-        let (initial, max) = (initial.unwrap_or(1), max.unwrap_or(0));
-        if g.switch("setMemoryPages", (initial, max), "--initial-memory / --max-memory")? != 0 {
-            bail!("the compiler refused a memory of {initial} initial and {max} max pages");
-        }
-    }
-    if let Some((base, limit)) = num("heap-base").zip(num("heap-limit")) {
-        if g.switch("setHeapWindow", (base, limit), "--heap-base / --heap-limit")? != 0 {
-            bail!("the compiler refused the heap window [{base:#x}, {limit:#x})");
-        }
-    }
-    if let Some(bytes) = num("low-memory") {
-        // binaryen folds under the bare flag's promise by itself; a sized one is the seed's alone.
-        let flag = if bytes == LOW_MEMORY_BINARYEN { "" } else { "--low-memory-unused=<bytes>" };
-        if g.switch("setLowMemoryUnused", bytes, flag)? != 0 {
-            bail!("the compiler refused --low-memory-unused={bytes}");
-        }
-    }
-    Ok(())
-}
-
-/// `arm_compile` for a module that is kept, by an instance that compiles once.
-fn arm_build(g: &mut Guest, record: &str) -> Result<()> {
-    arm_compile(g, record)?;
-    // Optional: a refresh's first rung compiles with the previous seed.
-    if knob_on("VL_NO_HOST_IMPORTS") {
-        g.switch("setNoHostImports", 1, "")?;
-    }
-    g.switch("setOneShot", 1, "")?;
-    Ok(())
-}
-
-/// Arms what every compiler instance reads, a compile's or a check's: `$VL_TEST_FAULT`'s test-only
-/// faults, whose spec goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
-fn arm_check(g: &mut Guest) -> Result<()> {
+/// Arms a fresh compiler instance with what only the environment says: `$VL_TEST_FAULT`'s test-only
+/// faults, whose spec goes over a byte at a time, then 0 (`compiler/test_fault.vl`), and
+/// `$VL_NO_HOST_IMPORTS` for a build. The seed sets what the command line asks for.
+fn arm_instance(g: &mut Guest, build: bool) -> Result<()> {
     if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
         for b in spec.bytes().filter(|b| *b != 0).chain([0]) {
             g.switch("testFaultByte", i32::from(b), "")?;
         }
+    }
+    if build && knob_on("VL_NO_HOST_IMPORTS") {
+        g.switch("setNoHostImports", 1, "")?;
     }
     Ok(())
 }
@@ -4896,9 +4835,6 @@ fn binaryen_tool(tool: &str, env_override: &str) -> Option<String> {
     std::env::var(env_override).ok()
 }
 
-/// The low region binaryen's own `--low-memory-unused` assumes, fixed in binaryen 130.
-const LOW_MEMORY_BINARYEN: i32 = 1024;
-
 /// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`) that come from the
 /// environment; the seed adds those of the build's own flags and its run's engine.
 fn opt_pipe_options() -> Result<i32> {
@@ -5872,15 +5808,10 @@ fn stage_check_worker(
     argv: &[String],
     roots: &[(String, i32)],
     pick: usize,
-    codegen: bool,
 ) -> Result<()> {
     g.stage_argv(argv.iter().map(String::as_str))?;
     g.stage_vl_root_and_cwd()?;
-    if codegen {
-        arm_compile(g, "")?;
-    } else {
-        arm_check(g)?;
-    }
+    arm_instance(g, false)?;
     g.call("cliCheckPoolStage", (2, pick as i32))?;
     for (path, from_dir) in roots {
         g.send("cliResult", path)?;
@@ -5934,7 +5865,6 @@ fn check_roots_pooled(
     argv: &[String],
     roots: &[(String, i32)],
     workers: usize,
-    codegen: bool,
     fault: Option<&str>,
 ) -> Vec<CheckedRoot> {
     type Worker = Option<(Guest, Option<std::path::PathBuf>)>;
@@ -5944,7 +5874,7 @@ fn check_roots_pooled(
             return check_worker_root(engine, g, fault, keep.as_deref());
         }
         let (g, keep) = worker.insert((instantiate_compiler(engine, module, source)?, None));
-        stage_check_worker(g, argv, roots, i, codegen)?;
+        stage_check_worker(g, argv, roots, i)?;
         *keep = keep_modules_dir(g)?;
         check_worker_root(engine, g, fault, keep.as_deref())
     };
@@ -6015,7 +5945,7 @@ const CMD_SPAWN: i32 = 22;
 const CMD_WRITE_BYTES: i32 = 23;
 const CMD_SCRATCH: i32 = 24;
 const CMD_COMPILED: i32 = 25;
-/// `vl run`: arm the compile of `-e` or stdin, which reads no entry file, with record `cliCmdData`.
+/// `vl run`: the compile of `-e` or stdin, which reads no entry file, starts; `cliCmdPath` is its length.
 const CMD_ARM: i32 = 26;
 /// `vl run`: run `buildBytes` (or, under a `cliCmdPath`, the entry as read) as `cliCmdData` says
 /// (`RunReq`). The session ends after it; the program runs once the compiler is dropped.
@@ -6604,15 +6534,19 @@ fn pump_session(
              (`scripts/refresh-compiler.sh`) or pass a newer `--compiler`"
         );
     }
+    // A seed with this export leaves its build flags to the host. It serves a refresh's first
+    // build and a plain run, whose names the host asks for, and no command that gives such a flag.
+    if build && g.has("setMemoryPages") {
+        let armed = ["-O", "--names", "--source-map", "--import-memory", "--shared-memory", "--initial-memory", "--max-memory", "--heap-"];
+        if args.iter().take_while(|a| *a != "--").any(|a| armed.iter().any(|f| a.starts_with(f))) {
+            bail!("this compiler seed predates this `vl` and would ignore a build flag given here — refresh it (`scripts/refresh-compiler.sh`)");
+        }
+        g.switch("setEmitNames", i32::from(cmd == "run"), "")?;
+    }
     g.stage_argv(args.iter().map(String::as_str).chain([color_arg]))?;
     g.stage_vl_root_and_cwd()?;
     let keep_dir = keep_modules_dir(&mut g)?;
-    // A `--codegen` check arms its instance as `vl run` arms a compile, so its verdict is run's.
-    if cmd == "check" && args.iter().any(|a| a == "--codegen") {
-        arm_compile(&mut g, "")?;
-    } else if !build {
-        arm_check(&mut g)?;
-    }
+    arm_instance(&mut g, build)?;
     if compile_pool_allowed() {
         g.switch("cliTestPoolStage", 1, "")?;
         g.switch("cliCheckPoolStage", (1, -1), "")?;
@@ -6674,12 +6608,9 @@ fn pump_session(
                 } else {
                     read_module_key(&path)
                 };
-                // A build's entry read carries its parsed command line, which arms the compile.
                 if !entry_read {
                     entry_read = true;
                     note_compile_collector(data.as_ref().map_or(0, String::len));
-                    let record = g.text("cliCmdData")?;
-                    arm_build(&mut g, &record)?;
                 }
                 g.reply_read(&path, data.as_deref(), args)?;
             }
@@ -6859,7 +6790,7 @@ fn pump_session(
                     let argv = [args, &[color_arg.to_string()]].concat();
                     let module = &compiler_module;
                     check_roots_pooled(
-                        &engine, module, compiler, &argv, &queue, workers, codegen, fault,
+                        &engine, module, compiler, &argv, &queue, workers, fault,
                     )
                 };
                 for outcome in outcomes {
@@ -7019,8 +6950,6 @@ fn pump_session(
                 entry_read = true;
                 *COMPILING.lock().unwrap() = Some("source.vl".to_string());
                 note_compile_collector(g.text("cliCmdPath")?.parse().unwrap_or(0));
-                let record = g.text("cliCmdData")?;
-                arm_build(&mut g, &record)?;
             }
             CMD_RUN_BATCH => {
                 // The cases are cached one by one.
