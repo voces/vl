@@ -17,6 +17,7 @@ calls a type parameter whose bound lists nothing has no type, so every arm is re
 | the arm or branch that the instance takes, with the names it binds | `compiler/core/kinds.vl:armFor`, `branchFor` | `matches.vl`, `exprs.vl`, `stmts.vl` |
 | code in which those names mean their types | `compiler/core/kinds.vl:within` | the same, and `walks.vl` |
 | whether nothing calls the function, and a walk of each of its arms | `Instance.alone`, set by `compiler/core/module.vl:walkUnknown`; `idle.vl:isIdle`, `eachArm`, `eachValue` | `matches.vl`, `exprs.vl`, `stmts.vl`, `walks.vl` |
+| whether a pattern with `infer` is one of the forms that may have it | `compiler/core/kinds.vl:namesParts` | `kind_forms.vl:pattern`, `kinds.vl:fits` |
 | what is wrong with the form alone | `compiler/core/kind_forms.vl:formFaults` | `names.vl`, once for a module |
 | the union that a bound writes or names, also through other names and modules | `compiler/core/kind_forms.vl:unionAt` | `kind_forms.vl`, `listed_bounds.vl` |
 | the types that a bound lists | `compiler/core/listed_bounds.vl:listedIn`, `listsOf` | `generics.vl`, `module.vl` |
@@ -92,6 +93,8 @@ write through a value of a type parameter that its function looks at is refused 
 ## Prevents by construction
 
 - Two arms that disagree about which is taken: only `armFor` and `branchFor` choose, and where neither can, no arm is.
+- A pattern of a form that may not have `infer`, refused by the check and still bound by an instance: both ask
+  `namesParts`.
 - A body that is right only for the types that calls happen to give: every listed type is walked.
 - A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
   alone reads one list of the type names in force: parameters, `infer` names and walk names (`kind_forms.vl:Binder`).
@@ -105,6 +108,9 @@ refusal.
 
 ## Gaps
 
+- `Map<infer Map, V>` is refused: `binds` reads the whole pattern again, where the new name hides `Map`.
+- A declared type named `Map` or `Set` isn't seen in a pattern with `infer`, which goes by the name's text.
+- `((infer U) | null)` is refused for its outer parentheses.
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - An arm of a called function that no call takes is not read.
 - In a function that nothing calls, what an arm gives is not checked where a name, an operator, a `break`, a list with

@@ -147,7 +147,7 @@ type Subject = {
   declared: i32,
   // The type that its values give it, whatever is known of it, or `UNSAID` for a part of what a test showed.
   given: i32,
-  seen: i32[],
+  seen: Map<i32, boolean>,
   began: boolean,
 }
 
@@ -347,7 +347,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         left: if known < 0 { own.ty } else { known },
         declared: said,
         given: wholeOf(own),
-        seen: [],
+        seen: Map(),
         began: beganAs(w, name),
       },
     )
@@ -381,7 +381,7 @@ function over(w: Walk, n: MatchExpr, node: i32, build: (s: Subject) => void) {
         // A part has the type that its place says, whatever a test before showed.
         declared: if declaredAt(w, n.matchScrut) == -1 { unionOf(w.ts, [v.ty, raw]) } else { UNSAID },
         given: if isOfShown(w, n.matchScrut) { UNSAID } else { unionOf(w.ts, [v.ty, raw]) },
-        seen: [],
+        seen: Map(),
         began: beganAs(w, name),
       },
     )
@@ -418,7 +418,7 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
     const p = n.matchPats[j]
     const x = patternType(w, p, s)
     if x == NEVER { continue }
-    pattern(w, n, p, s, left, x)
+    pattern(w, n, k, p, s, left, x)
     if left == NEVER { continue }
     if x == ANY {
       yes.push(left)
@@ -468,13 +468,22 @@ function askArm(w: Walk, n: MatchExpr, k: i32, s: Subject): Asked {
   }
 }
 
-// Notes what is to find in pattern `p`, which takes the values of `x`, where the ones before it left `left`.
-function pattern(w: Walk, n: MatchExpr, p: i32, s: Subject, left: i32, x: i32) {
+// Notes what is to find in pattern `p` of arm `k`, which takes the values of `x`, where the ones before it left `left`.
+function pattern(
+  w: Walk,
+  n: MatchExpr,
+  k: i32,
+  p: i32,
+  s: Subject,
+  left: i32,
+  x: i32,
+) {
   if isGone(s.from) { return }
   const takes = (t: i32) => t != NEVER && (x == ANY || split(w.ts, t, x).yes != NEVER)
-  const again = x != ANY && s.seen.includes(shapeOf(w.ts, x))
-  findsPattern(w, n, p, s.from, x, takes(s.from), !again && takes(left))
-  if x != ANY && literalBase(w.ts, x) != x { s.seen.push(shapeOf(w.ts, x)) }
+  const again = x != ANY && s.seen.has(shapeOf(w.ts, x))
+  const lone = n.matchArmCount[k] == 1
+  findsPattern(w, p, lone, s.from, x, takes(s.from), !again && takes(left))
+  if x != ANY && literalBase(w.ts, x) != x { s.seen[shapeOf(w.ts, x)] = true }
   const q = nodeAt(p)
   if q is IsExpr { findsTwin(w, p, q.isVariant, s.b.ty) }
 }
@@ -697,10 +706,12 @@ function armsFrom(
 
 // Reports what is wrong with the patterns from the `k`th arm on, which no value reaches.
 function checkRest(w: Walk, n: MatchExpr, k: i32, s: Subject) {
-  if k >= n.matchBodies.length { return }
-  for i in n.matchArmStart[k] until n.matchPats.length {
-    const x = patternType(w, n.matchPats[i], s)
-    if x != NEVER { pattern(w, n, n.matchPats[i], s, NEVER, x) }
+  for arm in k until n.matchBodies.length {
+    const from = n.matchArmStart[arm]
+    for p in n.matchPats.slice(from, from + n.matchArmCount[arm]) {
+      const x = patternType(w, p, s)
+      if x != NEVER { pattern(w, n, arm, p, s, NEVER, x) }
+    }
   }
 }
 

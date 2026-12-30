@@ -36,7 +36,7 @@ import {
   mendText,
   swallowed,
 } from "./mend"
-import { midSegs, modIdReset } from "./modid"
+import { midSegs } from "./modid"
 import { Boundary } from "./emit_dts"
 import { HOME_SPECS } from "./std_receivers"
 import { piBeginFn, piCloseFn, piOpenFn } from "./parse_image_hook"
@@ -88,7 +88,6 @@ import {
   tokStreamLen,
   tokStreamPack,
   tokText,
-  tplRenderNamesSet,
 } from "./ast"
 import {
   srcmapEntryName,
@@ -108,8 +107,8 @@ import {
   wTarget,
   wULEB,
 } from "./emit_bytes"
-import { emitErr, emitErrAt, emitErrCursorAt } from "./gen_refusal"
-import { W, globalStmts } from "./gen_state"
+import { emitErr, emitErrAt } from "./gen_refusal"
+import { W } from "./gen_state"
 
 import { extCollect } from "./extents"
 import {
@@ -374,7 +373,6 @@ function entryToksReplay(src: string): boolean {
 // of its source, so a later pass over the same bytes takes the array back instead of
 // re-lexing. Both sides need an empty `P.toks`.
 export function vcLoadToksEntry(src: string): i32 {
-  entryTree = null
   const empty = tokStreamLen() == 0
   if empty && entryToksReplay(src) { return tokStreamLen() }
   const diagBefore = P.diags.length
@@ -385,25 +383,11 @@ export function vcLoadToksEntry(src: string): i32 {
   }
   return tokStreamLen()
 }
-// The entry parse: `P.nodes` and its parallel columns ARE the bank. `epoch` is `arenaEpochNow()`
-// as the parser left it, and a fresh parse and every in-place arena rewrite bump it, so a replay
-// sees only the banked tree with rows appended past its lengths. Every token load drops the bank.
-type EntryTree = {
-  src: string,
-  root: i32,
-  epoch: i32,
-  refWrites: i32,
-  n: i32,
-  pads: i32[],
-}
-export let entryTree: EntryTree | null = null
-
 // Parse-side state every entry that re-parses clears first. `NeverCalls` is
 // per-parse; a stale row would answer for the previous program's nodes.
 function parseStateReset(): i32 {
   parseTablesReset()
   vcDiagMsgBufI = -1
-  tplRenderNamesSet("", "")
   modResolveDiagN = 0
   return 0
 }
@@ -565,7 +549,6 @@ export function buildReset() {
   paramDefaultTablesReset()
   ropeReset(W)
   emitErr = ""
-  globalStmts = []
   nodePruneReset()
   errorsReset()
 }
@@ -1747,14 +1730,9 @@ function emitErrTokIx(): i32 {
   if t < 0 || t != P.pos - 1 { return t }
   // A node minted after parsing holds the parser's final cursor until it adopts an anchor; that
   // token names the end of the last module, so its source node answers, else its leading
-  // child's, and only then the cursor at the failure.
+  // child's.
   const m = mintedAnchorTok(emitErrAt, 8)
-  if m >= 0 { return m }
-  if emitErrCursorAt != emitErrAt {
-    const c = declAnchorTokIx(emitErrCursorAt)
-    if c >= 0 { return c }
-  }
-  return t
+  return if m >= 0 { m } else { t }
 }
 
 // The token a node minted after parsing stands for: its own anchor when it took one, else its
@@ -2099,7 +2077,6 @@ export function modReset(): i32 {
     mends = kept
   }
   mendAgain = false
-  modIdReset()
   modKeysAbsolute = false
   modKeys = []
   modKeyIx = Map()
@@ -2246,7 +2223,6 @@ function modScanCached(m: i32, key: string, src: string): i32 {
 // cache dropped, such a module is scanned again. A module whose lex left diagnostics is lexed again,
 // which raises them, and so is one whose tokens leave out bodies, unless the reader is to `skim` it.
 function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
-  entryTree = null
   const skip = if m < depSkip.length { depSkip[m] } else { [] }
   let file = modCacheLookup(modKeys[m], modSrcs[m])
   if file == null && skip.length > 0 { file = modScan(modKeys[m], modSrcs[m]) }
@@ -2952,9 +2928,6 @@ function homeSureMask(toks: Tok[]): i32 {
   return out
 }
 
-// Whether this merge left out a module a held re-export names (`modReach`).
-export let modHeld = false
-
 // `file` may need `key` with no name imported: an edge no source line writes.
 function modInjectEdge(file: ModFile, key: string, line: i32) {
   file.imports.push(
@@ -3223,7 +3196,6 @@ let modReach: boolean[] = []
 
 function modReachSet() {
   depWritten = modReachBy(false)
-  modHeld = false
   modReach = if homeOn { modReachBy(true) } else { depWritten }
 }
 
@@ -3315,7 +3287,6 @@ function modVisit(m: i32, depth: i32): i32 {
       } else {
         const d = modIndexOfKey(key)
         if d >= 0 && !modReach[d] {
-          modHeld = homeOn
         } else if d < 0 || modFound[d] == 0 {
           modDiagSpan(
             m,

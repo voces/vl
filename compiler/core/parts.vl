@@ -14,6 +14,9 @@ import {
   sIf,
 } from "../ir"
 import { unitNew } from "../ir_unit"
+import { ownOf } from "./fits"
+import { membersOf, rootOf, structure } from "./shapes"
+import { TypeNode, Types, typeAt } from "./table"
 
 // What a function does with field `name` of a record, or with an element of a list.
 export type PartOp = "read"
@@ -23,6 +26,22 @@ export type PartOp = "read"
   | "size"
   | "append"
   | "cut"
+
+// The names of the fields of record type `t`, as `gfIx` and `sfIx` count them.
+export function fieldNames(ts: Types, t: i32): TypeNode {
+  // The members of a union that are read as one are stored alike, each with the same names.
+  const o = membersOf(ts, ownOf(ts, t))[0]
+  const n = typeAt(ts, o)
+  return typeAt(
+    ts,
+    structure(ts, rootOf(ts, if n.form == "held" { n.kids[0] } else { o })),
+  )
+}
+
+// The name of part `at` of a value of type `n`, "" for an element.
+export function nameIn(n: TypeNode, at: i32): string {
+  return if n.names.length == 0 { "" } else { n.names[at] }
+}
 
 // One layout: its rep and heap type, where the field is in it, the rep of the field or an element
 // there, that rep's heap type or -1, the numbers it is converted between, or [] where it is not, its
@@ -50,12 +69,12 @@ export type Plain = { none: i32, int: i32, bool: i32 }
 export type Making = { f: IrFn, at: i32[], plain: Plain }
 
 export function stmt(m: Making, n: IrNode) {
-  m.at.push(irNodeNew(m.f, n, -1, m.plain.bool, -1))
+  m.at.push(irNodeNew(m.f, n, m.plain.bool))
 }
 
 export function let_(m: Making, rep: i32, r: Rhs): Opnd {
-  const t = irVarNew(m.f, rep, -1, "temp", -1)
-  m.at.push(irNodeNew(m.f, { lDst: t, lRhs: r }, -1, rep, -1))
+  const t = irVarNew(m.f, rep, "temp", -1)
+  m.at.push(irNodeNew(m.f, { lDst: t, lRhs: r }, rep))
   return ovOf(t)
 }
 
@@ -66,7 +85,7 @@ export function raw(m: Making, op: RawOp, rep: i32, heap: i32, o: Opnd): Opnd {
 export function param(m: Making, rep: i32): Opnd {
   const at = m.f.irParams.length
   m.f.irParams.push(at)
-  return ovOf(irVarNew(m.f, rep, -1, "param", at))
+  return ovOf(irVarNew(m.f, rep, "param", at))
 }
 
 // A part of rep `w.part`, as the function gives it, at rep `to`, or null where no value of this layout comes there.
@@ -132,7 +151,7 @@ export function partFunction(
   const ix = if op == "at" || op == "setAt" || op == "cut" { param(m, plain.int) } else { v }
   const to = if op == "write" || op == "setAt" || op == "append" { param(m, part) } else { v }
   // A field is read into one variable, so that a caller can hold a copy of the function.
-  const field = if op == "read" { irVarNew(f, part, -1, "local", -1) } else { -1 }
+  const field = if op == "read" { irVarNew(f, part, "local", -1) } else { -1 }
   const back = (o: Opnd) => { stmt(m, { rtHas: true, rtV: o }) }
   const body = m.at
   for w, i in ways {
@@ -149,23 +168,12 @@ export function partFunction(
     let own = raw(m, "ref.cast", w.rep, w.heap, v)
     if op != "read" && op != "write" && op != "size" {
       // These take the list in a variable.
-      const o = irVarNew(f, w.rep, -1, "local", -1)
+      const o = irVarNew(f, w.rep, "local", -1)
       stmt(m, { asDst: o, asSrc: own })
       own = ovOf(o)
     }
     if op == "read" {
-      const x = let_(
-        m,
-        w.part,
-        {
-          gfV: own,
-          gfIx: w.at,
-          gfAt: -1,
-          gfStored: false,
-          gfStr: false,
-          gfShared: false,
-        },
-      )
+      const x = let_(m, w.part, { gfV: own, gfIx: w.at })
       const o = given(m, w, part, x, stored, cross)
       if o == null { never() } else { stmt(m, { asDst: field, asSrc: o }) }
     } else if op == "at" {
@@ -173,34 +181,26 @@ export function partFunction(
       const x = let_(
         m,
         w.part,
-        {
-          lgV: own,
-          lgIx: ix,
-          lgAt: -1,
-          lgStored: false,
-          lgAgain: false,
-          lgProven: false,
-          lgSlots: -1,
-        },
+        { lgV: own, lgIx: ix, lgProven: false, lgSlots: -1 },
       )
       const o = given(m, w, part, x, stored, cross)
       if o == null { never() } else { back(o) }
     } else if op == "size" {
-      back(let_(m, plain.int, { llV: own, llAt: -1 }))
+      back(let_(m, plain.int, { llV: own }))
     } else if op == "cut" {
-      stmt(m, { efRhs: { lkV: own, lkN: ix, lkRow: -1 } })
+      stmt(m, { efRhs: { lkV: own, lkN: ix } })
       stmt(m, { rtHas: false, rtV: v })
     } else {
       const x = taken(m, w, part, to, stored, cross)
       if x == null {
         stmt(m, { tpWhy: 0 })
       } else if op == "append" {
-        back(let_(m, plain.int, { lpV: own, lpX: x, lpRow: -1, lpAt: -1 }))
+        back(let_(m, plain.int, { lpV: own, lpX: x }))
       } else if op == "write" {
         stmt(m, { sfV: own, sfIx: w.at, sfSrc: x })
         stmt(m, { rtHas: false, rtV: v })
       } else {
-        const y = irVarNew(f, w.part, -1, "local", -1)
+        const y = irVarNew(f, w.part, "local", -1)
         stmt(m, { asDst: y, asSrc: x })
         stmt(m, { bcV: own, bcIx: ix })
         stmt(m, { lsV: own, lsIx: ix, lsSrc: ovOf(y), lsProven: false })

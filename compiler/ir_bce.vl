@@ -48,6 +48,8 @@ import { IrDu, irDuDefKinds, irDuDefs, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
 import { i32ToStr } from "./ast"
 import { i32ListHas } from "./listutil"
+import { RList } from "./rep_node"
+import { repNodeAt, repPrim } from "./rep_table"
 
 // One fact over list variable `bfList`: `bfIx + k` lies in `[0, len)` for every `k` in
 // `[0, bfMinus]`, the slack; or, as a length fact (`bfLen`), variable `bfIx` holds at most the
@@ -72,12 +74,13 @@ function globalKey(sym: i32): i32 {
 // A fact and the time it is learned at, on the clock of `BceKnown`.
 type BceNoted = { bnFact: BceFact, bnAt: i32 }
 
-// What is known where the scan is. A fact goes by its index variable, and holds while no write of that or of its list
-// comes later (`bkEnded`, by variable or key, and `bkNone` for a write of anything). `bkLog` has what
-// to put back at the end of a body: a fact's variable (`blWas` -1 for none before), an end or a `bkNone`. `bkLast` is
-// the time of the last fact learned: where `bkNone` is later, no fact holds.
+// What is known where the scan is. A fact goes by its index variable and holds while no write of that or of its list comes
+// later (`bkEnded`, by variable or key; `bkNone`, a write of anything). `bkLog` has what to put back at the end of a body.
+// `bkLast` is the time of the newest fact or name: where `bkNone` is later, none holds. `bkNames` has the list that a
+// local is set to, as its key, so that what is known of one is known of the other until either is written.
 type BceKnown = {
   bkBy: Map<i32, BceNoted[]>,
+  bkNames: Map<i32, BceName[]>,
   bkEnded: Map<i32, i32>,
   bkNone: i32,
   bkLast: i32,
@@ -85,7 +88,13 @@ type BceKnown = {
   bkLog: BceUndo[],
 }
 
-type BceUndo = { blKind: "fact" | "end" | "none", blKey: i32, blWas: i32 }
+type BceUndo = {
+  blKind: "fact" | "name" | "end" | "none",
+  blKey: i32,
+  blWas: i32,
+}
+
+type BceName = { baKey: i32, baAt: i32 }
 
 // A body being scanned: the next statement is at `btAt`. It starts from what the body around it knows, or from
 // nothing (`btAlone`), with `btFacts`. `btMark` is the log's length at its start, -1 before. The writes of
@@ -99,12 +108,21 @@ type BceTask = {
   btAfter: i32,
 }
 
+function hasCheck(f: IrFn): boolean {
+  for n in f.irNodes {
+    if n is SBoundsCheck { return true }
+  }
+  return false
+}
+
 // Marks the access after every provable list check of `f`; answers how many. The open bodies are on a
 // stack of their own, so nesting depth costs no call stack.
 export function irBce(f: IrFn, d: IrDu): i32 {
   irKeyReset(f)
+  if !hasCheck(f) { return 0 }
   const w: BceKnown = {
     bkBy: Map(),
+    bkNames: Map(),
     bkEnded: Map(),
     bkNone: -1,
     bkLast: -1,
@@ -164,7 +182,43 @@ function queueBody(
   return 0
 }
 
+// Learns `x`, and the same of the list that its own names.
 function learn(w: BceKnown, x: BceFact) {
+  learnOne(w, x)
+  const k = namedKey(w, x.bfList)
+  if k != x.bfList { learnOne(w, factOn(x, k)) }
+  return 0
+}
+
+function factOn(x: BceFact, k: i32): BceFact {
+  return { bfList: k, bfIx: x.bfIx, bfLen: x.bfLen, bfMinus: x.bfMinus }
+}
+
+// The key of the list that the local with list key `k` is set to, where no write of either comes later; else `k`.
+function namedKey(w: BceKnown, k: i32): i32 {
+  const all = w.bkNames[k]
+  const n = if all == null || all.length == 0 { null } else { all[all.length - 1] }
+  if n == null || n.baAt <= later(w.bkNone, keyEnded(w, k)) { return k }
+  return if n.baAt > keyEnded(w, n.baKey) { n.baKey } else { k }
+}
+
+// Notes the list that assignment `a` sets its local to. A path through that local names another list from then on.
+function noteName(f: IrFn, d: IrDu, w: BceKnown, a: SAssign) {
+  const n = repNodeAt(f.irVars[a.asDst].vRep)
+  if !(n is RList) && repPrim(f.irVars[a.asDst].vRep) != "str" { return 0 }
+  const own = irListKey(f, d, a.asSrc, -1)
+  const k = if own < 0 { -1 } else { namedKey(w, own) }
+  if k < 0 || i32ListHas(enders(k), a.asDst) { return 0 }
+  w.bkClock = w.bkClock + 1
+  w.bkLast = w.bkClock
+  const one: BceName = { baKey: k, baAt: w.bkClock }
+  const had = w.bkNames[a.asDst]
+  if had == null { w.bkNames[a.asDst] = [one] } else { had.push(one) }
+  w.bkLog.push({ blKind: "name", blKey: a.asDst, blWas: -1 })
+  return 0
+}
+
+function learnOne(w: BceKnown, x: BceFact) {
   w.bkClock = w.bkClock + 1
   w.bkLast = w.bkClock
   const one: BceNoted = { bnFact: x, bnAt: w.bkClock }
@@ -198,6 +252,9 @@ function putBack(w: BceKnown, mark: i32) {
       w.bkEnded[u.blKey] = u.blWas
     } else if u.blKind == "none" {
       w.bkNone = u.blWas
+    } else if u.blKind == "name" {
+      const all = w.bkNames[u.blKey]
+      if all != null { all.pop() }
     } else {
       const all = w.bkBy[u.blKey]
       if all != null { all.pop() }
@@ -246,7 +303,8 @@ function scanNext(
   if node is SBoundsCheck {
     const fa = factOf(f, d, node.bcV, node.bcIx)
     if fa == null { return 0 }
-    if holds(w, fa) || slackProves(f, d, w, fa) {
+    if isKnown(f, d, w, fa)
+      || isKnown(f, d, w, factOn(fa, namedKey(w, fa.bfList))) {
       return if t.btAt < b.length && markAccess(f, d, b[t.btAt], fa) { 1 } else { 0 }
     }
     learn(w, fa)
@@ -269,6 +327,7 @@ function scanNext(
     }
   } else if node is SAssign {
     endWrites(f, w, id)
+    noteName(f, d, w, node)
     const lf = lenFactOf(f, d, node, w)
     if lf != null { learn(w, lf) }
   } else {
@@ -333,31 +392,45 @@ function markAccess(f: IrFn, d: IrDu, id: i32, fa: BceFact): boolean {
 }
 
 function sameFact(f: IrFn, d: IrDu, v: Opnd, ix: Opnd, fa: BceFact): boolean {
-  return irListKey(f, d, v) == fa.bfList && ix is OVar && ix.ov == fa.bfIx
+  return irListKey(f, d, v, -1) == fa.bfList && ix is OVar && ix.ov == fa.bfIx
 }
 
 // The fact a check of list `v` at index `ix` stands for, when the list has a key and the index
 // is a variable.
 function factOf(f: IrFn, d: IrDu, v: Opnd, ix: Opnd): BceFact | null {
-  const k = irListKey(f, d, v)
+  const k = irListKey(f, d, v, -1)
   if k < 0 || !(ix is OVar) || ix.ov < 0 { return null }
   return { bfList: k, bfIx: ix.ov, bfLen: false, bfMinus: 0 }
 }
 
 // The key of list operand `o`: a local or parameter's variable, or the interned path of a field
 // read `base.field…` off one (a shared field, which another record can write, has none); -1 for
-// any other list.
-export function irListKey(f: IrFn, d: IrDu, o: Opnd): i32 {
+// any other list. In loop `loop` (-1 for none) a local that only names a value there has that value's key (`irNamedIn`).
+export function irListKey(f: IrFn, d: IrDu, o: Opnd, loop: i32): i32 {
   if !(o is OVar) || o.ov < 0 { return -1 }
-  if f.irVars[o.ov].vKind != "temp" { return o.ov }
+  if f.irVars[o.ov].vKind != "temp" {
+    const of = irNamedIn(f, d, o.ov, loop)
+    return if of == null { o.ov } else { irListKey(f, d, of, loop) }
+  }
   const r = rhsOfTemp(f, d, o)
   if r is RGlobalGet {
     return intern("g" + i32ToStr(r.ggSym), globalKey(r.ggSym))
   }
-  if !(r is RGetField) || r.gfShared { return -1 }
-  const base = irListKey(f, d, r.gfV)
+  if !(r is RGetField) { return -1 }
+  const base = irListKey(f, d, r.gfV, loop)
   if base < 0 { return -1 }
   return intern(i32ToStr(base) + "." + i32ToStr(r.gfIx), rootOf(base))
+}
+
+// What local `v` names in loop `loop`: the operand of its one write, which each turn runs before every read of `v`; or
+// null. Where the loop writes nothing that operand reads, the two are one value in the whole loop.
+export function irNamedIn(f: IrFn, d: IrDu, v: i32, loop: i32): OVar | null {
+  if loop < 0 || !(f.irHeld[v] ?? false) { return null }
+  const defs = irDuDefs(d, v)
+  if defs.length != 1 || !inside(d, defs[0], loop) { return null }
+  const n = f.irNodes[defs[0]]
+  const o = if n is SAssign { n.asSrc } else { null }
+  return if o is OVar && o.ov >= 0 { o } else { null }
 }
 
 // The key of list path `path` read off root `root`, interned on first sight.
@@ -379,6 +452,10 @@ function rootOf(k: i32): i32 {
 
 // Whether list key `k` is a path rather than a variable.
 function isPath(k: i32): boolean { return k >= bceVars }
+
+function isKnown(f: IrFn, d: IrDu, w: BceKnown, fa: BceFact): boolean {
+  return holds(w, fa) || slackProves(f, d, w, fa)
+}
 
 function holds(w: BceKnown, fa: BceFact): boolean {
   for x in factsOf(w, fa.bfIx) {
@@ -402,7 +479,7 @@ function lenFactOf(f: IrFn, d: IrDu, a: SAssign, w: BceKnown): BceFact | null {
     r = rhsOfTemp(f, d, src)
   }
   if r is RListLen {
-    const xs = irListKey(f, d, r.llV)
+    const xs = irListKey(f, d, r.llV, -1)
     if xs < 0 { return null }
     return { bfList: xs, bfIx: a.asDst, bfLen: true, bfMinus: minus }
   }
@@ -636,7 +713,7 @@ function headFacts(
   // `i < len(xs)`, the length read again at each test.
   const len = rhsOfTemp(f, d, c.poArgs[1])
   if len is RListLen {
-    const xs = irListKey(f, d, len.llV)
+    const xs = irListKey(f, d, len.llV, -1)
     if c.poOp == "lt" && xs >= 0 && keyNotWrittenIn(f, d, xs, id) {
       out.push({ bfList: xs, bfIx: iv, bfLen: false, bfMinus: 0 })
     }
@@ -732,7 +809,7 @@ function fillFacts(
     }
     const r = if node is SEffect { node.efRhs } else if node is SLet { node.lRhs } else { null }
     if r is RListPush && r.lpV is OVar {
-      const xs = irListKey(f, d, r.lpV)
+      const xs = irListKey(f, d, r.lpV, -1)
       if xs >= 0 && !i32ListHas(lists, xs) { lists.push(xs) }
     }
     k = k + 1
