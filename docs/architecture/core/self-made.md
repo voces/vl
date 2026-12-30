@@ -197,11 +197,11 @@ part a type that leads back to the part itself.
   Such a place that also meets a function of a written type, with calls at two types, is among them.
 - Refused, with a text that shows both types alike: such a function in a value of a generic type with a name,
   `const z: Box<F> = box(h)`.
-- Refused by name: such places in an imported module, whether an importer calls them or not, unless the module calls them itself or
-  the functions that they hold have written types (`{ up: () => { h = w(h) }, run: (x: i32) => h(x) }`). A module has its
-  types before an importer calls it, and a written parameter of the function that calls the place is not enough.
-- Refused by name: such a place beside a function that the program writes types for, in one list or as two arguments of one
-  type parameter (`pick(h, (x: i32) => x)`, `reduce`). Two functions that no loop made are refused in a list of records too.
+- Refused by name: such places in an imported module, whether an importer calls them or not, unless the module calls
+  them itself or a written type says what they are called with (`run: (x: i32) => h(x)`): a module has its types
+  before an importer calls it.
+- Refused by name: such a place beside a function that the program writes types for, as in `reduce`. Two functions
+  that no loop made are refused in a list of records too.
 - Refused by name: a function in a loop, one that wraps itself twice at a time, or one of six or more variables that take
   functions from each other in a ring and are captured, that holds sixteen of its own declaration
   before the count of its place is three.

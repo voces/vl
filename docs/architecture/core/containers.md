@@ -271,9 +271,6 @@ compared, and used as keys, where the answer is known from how they were made.
 
 ## Gaps
 
-- A list that began empty takes no type from the place of a result that a second argument has a say in, as in
-  `pick(e, 1)` for `pick<T>(xs: readonly T[], d: T): T[]`, or of one that is a `T[] | null`, though it does where the parameter is a `T[]`.
-- A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
@@ -291,23 +288,12 @@ compared, and used as keys, where the answer is known from how they were made.
   in its field. A read of `b` stops the compiler, and a write to such a container that only one type takes is refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
-- Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
-  one base, or of a nominal type and its base, count as equal. So do those in the records and containers of a union.
-- `==` can say false where `has` says true: `w == q` for `w: A[] | B[] | C[]`, an `A[]`, and `q: A[] | B[]`, a `B[]`
-  with the same record, where `type A = { n: i32 }`, `type B = { n: i32, z: string }` and `type C = { q: i32 }`. No
-  member of `q` takes a `C[]`, and `exprs.vl:equalNow` then reads every pair of members by the names of its places.
-- `{ a: readonly f64[] }` over an `i32[]` and one over an `f64[]` of the same numbers are unequal.
-- A record that fits two members of a union is compared as one, so a `C[]` and a `(C | N)[]` of one record may differ.
-- A map that begins empty and goes to a place `Map<string, V | null>` takes no null beside a value, so null and 2 are
-  refused: a union of a part that is still open with null keeps only null.
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:
   i32[] = r` for `r = none(null)`. A write through its own name is still refused.
 - Such a list also takes a value in a generic function that it is given to, as `insert`, through a function that a call
   returned, and by the name of a choice or a list that it is in.
 - An empty `[]` as the argument leaves a type parameter open and not `never`: `g([])` for `g<A>(v: A[]): A[]` takes the
   type of the first value put in.
-- Slots are told apart by their type's shape, so a write in one list counts for the records of every list of that shape
-  that the module or its imports fill.
 - A read of a field of a slot with several layouts costs a test per layout, and a write a call as well.
 - Refused: a map whose keys are records with lists of two number types in one field (`{ a: i32[] } | { a: f64[] }`),
   `m[k] += v` on it, and a key with a `readonly` number that a view reads as another type.
@@ -316,12 +302,8 @@ compared, and used as keys, where the answer is known from how they were made.
 - A call not known to be calm (`compiler/ir_effect.vl:irIsCalm`) ends what is known of a list's length in any case.
 - `fixedSet` and `readFixed` each look for what makes a constant record. Where they differ, the build is refused.
 - The first place decides all fields of a new value: `next: null` is null alone after it, a `readonly` field stays so.
-- Each step a new value can take carries `Made` by its own code. A step that drops it refuses the value at a wider type
-  that the literal would fit, as for a record that a second name holds and a lambda of the module's code uses.
 - `made.vl` (`eitherType`, `settled`, `ofKind`, `withRest`) and `opens.vl:tell` ask for each form of type by an `if`, so
   a new form is not found missing by the compiler.
-- An object literal in an arm of an `if` that is an argument is refused where it sets a field that the parameter's type
-  does not have. As the argument itself, it is accepted.
 - A write that would break a record names the first place that puts one of that type in a slot, an import's before others.
 - `function f(p) { return p.length.nosuch }` is accepted while nothing calls it: no type is known for `p.length`.
 - `v == { k: s, x: 1 }` for `{ k: "a", x: i64 } | { k: "b", x: f64 }` is refused as not built.
