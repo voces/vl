@@ -80,7 +80,7 @@ full, which compares the numbers (`generics.vl:numbersLeft`). Of what a use give
 union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 
 **A type parameter that a call leaves out** ([T9.6](../../spec/functions.md#t9-6)), as `none(null)` does for
-`function none<T>(t: T | null): T[]`, takes its type from later uses like any other open part, but for a null alone
+`function none<T>(t: T | null): T[]`, takes its type from later uses like any other open part
 (`opens.vl:rise`), and is `never` where none says it. Its mark, `OpenType.isLeft`, is set by `generics.vl:isLeftOut` where
 an argument goes whole to a member of the union that is not the type parameter's, and nothing else says a type. What a
 call gives is without it where it is a member of a union: `id(null)` for `id<T>(x: T | null): T | null` is a null

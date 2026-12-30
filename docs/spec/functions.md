@@ -163,26 +163,27 @@ const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, g
 ```
 
 Where no function type is written, a function that is already in the variable, field, list or map counts as
-one, if all its parameters have types:
+one, if all its parameters have types and any other function there takes as many:
 
 ```vl
 const steps = [(s: string) => s]
 steps.push(() => "done")
 print(steps[1]("a")) // prints done
-print(steps[1] is () => string) // prints false
 ```
 
-As the last line shows, the lambda has the parameters that it leaves out. Anywhere else, such as in a branch
-of an `if` or for a parameter without a type, a lambda must take every parameter:
+A lambda has the parameters that it leaves out, so `steps[1] is () => string` is false here.
+
+Anywhere else, a lambda must take every parameter. Examples are an argument for a parameter without a type,
+and one branch of an `if` whose other branch gives the typed function:
 
 ```vl
 function run(f) { return f(1) }
 print(run(() => 3)) // refused: argument 1: wrong number of arguments: expected 0, got 1
 ```
 
-> Status: partial: a lambda must still take every parameter in a list literal whose type is not written, if a
-> function already there has an optional, default or rest parameter or takes another number of parameters, and
-> if it is put there through a parameter, or in a field, list or map of the function around this one.
+> Status: partial: a lambda must still take every parameter in a list literal whose type is not written, beside
+> a function with an optional, default or rest parameter, where the list, map or record came through a parameter
+> or from a call, and, inside a function, in a field, list or map of the function around it.
 
 **A union of function types.** A function used where such a union is expected takes one of its
 members ([types.md §T3.1a](types.md#t3-1a)).
@@ -911,31 +912,10 @@ const k: (x: f64) => f64 = sel(gid)
 print(k(1.5)) // prints 1.5
 ```
 
-**Adding `null` later.** Where another member of a union accepted the argument, a later `null` alone does not
-decide the type. If the list should hold `null`, write its type:
+**When it is `never`**, it disappears from a union in the result's type: `A | null` becomes `null`.
 
-```vl
-function listOf<A>(v: A | null): A[] {
-  return if v == null { [] } else { [v] }
-}
-const names = listOf(null)
-names.push(null) // refused: push: expected nothing, got null
-```
-
-```vl
-function listOf<A>(v: A | null): A[] {
-  return if v == null { [] } else { [v] }
-}
-const names: (string | null)[] = listOf(null)
-names.push(null)
-print(names.length) // prints 1
-```
-
-**When it is `never`**, a union member that becomes `never` disappears from the result's type: `A | null` becomes
-`null`.
-
-**The body must fit the type that was decided.** Below, the place decides that `A` is `boolean`, and `G` would
-return the `i32`:
+**The body must fit the type that was decided.** Below, the type of `y` decides that `A` is `boolean`, but
+`G` would return the `i32`. The same holds when `A` is `never`.
 
 ```vl
 function G<A>(v: A | i32): A { return v }
@@ -974,8 +954,8 @@ print(fs[0](1.5)) // prints 1.5
 print(fs[0]("a")) // prints a
 ```
 
-> Why: Using the first argument's type would make the order of the parameters matter. A `null` goes to the
-> `null` of `A | null`, so it is no evidence that `A` holds `null` too. A type parameter comes from what the program says, never from a guess, and where a function is read from
+> Why: Using the first argument's type would make the order of the parameters matter. A type
+> parameter comes from what the program says, never from a guess, and where a function is read from
 > does not change what runs.
 
 > Status: partial: a call that leaves a type parameter open is accepted where nothing expects its result
@@ -1892,8 +1872,8 @@ only what the program passes:
   added to a string.
 - `(a, b) => a * b` does not fit `(a, b) => a + b`, because strings can be added but not multiplied.
 - `(_) => "x"` fits `(q: string) => q`, and so does `() => "x"`, because `q` has a type ([T8.3](#t8-3)).
-  `() => "x"` does not fit `(q) => q`. It does if the export writes the list's type, as in
-  `export const pages: ((q: string) => string)[] = [(q) => q]`.
+  `() => 1` does not fit `(q) => 1`, because that `q` has none. It does if the export writes the list's type, as in
+  `export const pages: ((q: string) => i32)[] = [(q) => 1]`.
 
 ```vl
 // file: lib.vl

@@ -309,10 +309,10 @@ Each of these is refused by name.
   the storage of a `G`, it is yes, and a read of the field can trap.
 - `void` as a written type argument, `call<void>(f)`: it is bound only where a function gives nothing.
 - Accepted, not refused: `const z: "x" = k` inside a function, for a `const k: string = "x"` of the module. A function reads such a `const` as its literal, since it has no variable there that could keep what a test showed.
-- Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its
-  body gives what a call that never comes back gives, `const h = () => panic("x")`.
+- Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, or one
-  that leaves out parameters and is given by a lambda for `f: (x: T) => (y: i32) => R`, as `(x) => () => x`, or is put in a list or field of the function around, `() => { fs.push(() => 1) }`, or in a list literal beside a function: `[(s: string) => s, () => "a"]`.
+  that leaves out parameters and is given by a lambda for `f: (x: T) => (y: i32) => R`, as `(x) => () => x`.
+- A lambda that leaves out parameters in a list or field of the function around, `() => { fs.push(() => 1) }`, whose functions the inner one isn't told, or beside a function in a list literal, `[(s: string) => s, () => "a"]`. The step that removes it: the place of each says what `knownCount` reads.
 - `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
 - The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
   all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
