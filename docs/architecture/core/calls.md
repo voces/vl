@@ -62,9 +62,10 @@ walk again. What the first leaves is written before `mend` changes a function. S
 
 A function that is walked again alone for a shared variable that changed ([functions.md](functions.md)) leaves behind
 the instances that only its walk before asked for. The module lets go of them once its walks are over, before anything
-reads what its instances give or store (`module.vl:dropLeft`). While they are there they can end a call as one whose
-types grow, so a program that is refused after such a walk (`Module.begun`) is asked once more with those modules walked
-as wholes (`Run.byModule`, `program.vl:compileCore`), and that answer counts.
+reads what its instances give or store (`module.vl:dropLeft`). Whatever is walked after that has the whole module walked
+again instead (`Run.begins`). While they are there they can end a call as one whose types grow, so a program that is
+refused after such a walk (`Module.begun`) is asked once more with those modules walked as wholes (`Run.byModule`,
+`program.vl:compileCore`), and that answer counts.
 
 **A test that looked at fields** (`u is A`, told by `k: "a"`) stands on trust over a call whose type the walk is given as
 writing such a field (`Fact.rests`, `mayRest`). The instance notes the type at the read (`Instance.trusts`), and every assignment to a field

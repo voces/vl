@@ -84,9 +84,9 @@ something writes, lives in a record of one field, which all that share it hold. 
 one. Its type is named after the declaration and the types that the function around it is called at, and is kept outside
 any one instance (`Run.commons`). When it grows, each function that read it is walked again from nothing
 (`values.vl:changed`). Where others may have what it said before and won't ask again, the whole module is: its walk is
-over, its ring read its result, or it handed on an open part (`Run.fed`). What it asked for before stays among the
-instances ([calls.md](calls.md)). A call that may write the variable ends what a test showed of it (`nulls.vl`). One
-declared with no value holds null there until its first write, and every read is checked to come after one
+over, its ring read its result, or it handed on an open part (`Run.fed`). The module lets go of what only the walk
+before asked for ([calls.md](calls.md)). A call that may write the variable ends what a test showed of it (`nulls.vl`).
+One declared with no value holds null there until its first write, and every read is checked to come after one
 (`common_vars.vl:commonLate`, `values.vl:commonType`). A loop's variable is another at each turn, in such a record only
 where the body writes it once a function that uses it is made, and a range goes on from what the record holds when the
 turn ends (`stmts.vl:ofTurn`). A variable that nothing writes once a lambda which uses it is made (`isDoneBefore`) is
