@@ -52,5 +52,6 @@ field gets its value alone: a `p` that only gets whole records may be captured b
 
 ## Gaps
 
-- `finish` of a record of the module that a function uses is refused as not built.
-- A record type declared with `new` gets no fields one by one.
+- A field set by a function that uses a record of the module still being built is refused by name.
+- A record type declared with `new` gets no fields one by one, and the message says that the variable is "used
+  before it is assigned".
