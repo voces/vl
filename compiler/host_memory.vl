@@ -4,69 +4,65 @@
 
 import { wTarget, wU8, wULEB } from "./emit_bytes"
 
-// Memory-import opt-in, off by default so every golden keeps its bytes. When `1`, a
-// memory-using module IMPORTS `env.memory` instead of defining and exporting one — the shape
-// separately compiled units need to share one address space (`vl build --import-memory`,
-// `docs/cli.md`).
-export let gImportMemory = 0
+// What the host set, which holds for every compile after.
+const host = {
+  // Memory-import opt-in, off by default so every golden keeps its bytes. When set, a memory-using
+  // module IMPORTS `env.memory` instead of defining and exporting one — the shape separately
+  // compiled units need to share one address space (`vl build --import-memory`, `docs/cli.md`).
+  given: false,
+  // Shared-memory opt-in: 0 (the default) keeps limits flag 0x00, min 1, no max. A positive page
+  // count declares the memory SHARED (flag 0x03) with that max, imported or defined alike
+  // (`vl build --shared-memory=<pages>`, `docs/cli.md`).
+  shared: 0,
+  // The memory's initial page count and, unshared, its declared max (0: none), both imported or
+  // defined alike (`vl build --initial-memory=` / `--max-memory=`).
+  initial: 1,
+  max: 0,
+  // The heap window `[base, limit)`: the only linear memory `std:buffer` hands out. The default
+  // limit is the largest 8-aligned i32 (just under 2 GiB). Only the host changes them
+  // (`setHeapWindow`, `vl build --heap-base=/--heap-limit=`).
+  base: 1024,
+  limit: 2147483640,
+}
 
-// Shared-memory opt-in: 0 (the default) keeps limits flag 0x00, min 1, no max. A positive page
-// count declares the memory SHARED (flag 0x03) with that max, imported or defined alike
-// (`vl build --shared-memory=<pages>`, `docs/cli.md`).
-export let gSharedMemPages = 0
-
-// The memory's initial page count (default 1) and, unshared, its declared max (0: none), both
-// imported or defined alike (`vl build --initial-memory=` / `--max-memory=`).
-export let gInitialMemPages = 1
-export let gMaxMemPages = 0
-
-// The heap window `[gHeapBase, gHeapLimit)`: the only linear memory `std:buffer` hands out,
-// carried by two immutable globals that exist only when `gHeapUsed` (a read of either).
-// Defaults: base 1024, and the largest 8-aligned i32 as the limit (just under 2 GiB).
-// Only the host changes them (`setHeapWindow`, `vl build --heap-base=/--heap-limit=`).
-export let gHeapBase = 1024
-export let gHeapLimit = 2147483640
-
-// Host opt-in for importing the linear memory (see `gImportMemory`). Like `setEmitNames`
+// Host opt-in for importing the linear memory (`host.given`). Like `setEmitNames`
 // the driver never calls it, so the default emit is unchanged. Any nonzero `on` enables.
 export function setImportMemory(on: i32) {
-  if on != 0 { gImportMemory = 1 } else { gImportMemory = 0 }
+  host.given = on != 0
   return 0
 }
 
 // Whether the host gives a module that needs a memory one of its own.
-export function memGiven(): boolean { return gImportMemory != 0 }
+export function memGiven(): boolean { return host.given }
 
-// Host opt-in for a shared linear memory with a max of `pages` (see `gSharedMemPages`); the
+// Host opt-in for a shared linear memory with a max of `pages` (`host.shared`); the
 // driver never calls it. Refuses (-1, unchanged) outside [1, 65536], the i32 memory's page range.
 export function setSharedMemory(pages: i32) {
   if pages < 1 || pages > 65536 { return -1 }
-  gSharedMemPages = pages
+  host.shared = pages
   return 0
 }
 
-// Host opt-in for the memory's initial size and unshared max, in pages (see `gInitialMemPages`);
+// Host opt-in for the memory's initial size and unshared max, in pages (`host.initial`);
 // `max` 0 declares none. Refuses (-1, unchanged) an initial outside [1, 65536], a max below it or
 // past 65536, or an initial past a `--shared-memory` max already set.
 export function setMemoryPages(initial: i32, max: i32) {
   if initial < 1 || initial > 65536 { return -1 }
   if max != 0 && (max < initial || max > 65536) { return -1 }
-  if gSharedMemPages > 0 && (initial > gSharedMemPages || max != 0) {
-    return -1
-  }
-  gInitialMemPages = initial
-  gMaxMemPages = max
+  if host.shared > 0 && (initial > host.shared || max != 0) { return -1 }
+  host.initial = initial
+  host.max = max
   return 0
 }
 
-// Host opt-in for a `std:buffer` heap window (see `gHeapBase`); the driver never calls it.
+// Host opt-in for a `std:buffer` heap window (`host.base`); the driver never calls it.
 // Refuses (-1, window unchanged) unless both ends are positive multiples of 8 and the limit is
 // at least the base: a base of 0 would make `base == 0` a real `Buf`.
 export function setHeapWindow(base: i32, limit: i32) {
   if base <= 0 || (base & 7) != 0 { return -1 }
   if limit < base || (limit & 7) != 0 { return -1 }
-  gHeapBase = base
-  gHeapLimit = limit
+  host.base = base
+  host.limit = limit
   return 0
 }
 
@@ -84,11 +80,11 @@ export type MemFacts = {
 // The facts of this build, for a module that uses the IO window where `io` is true.
 export function memFactsOf(io: boolean): MemFacts {
   return {
-    mfBase: gHeapBase,
-    mfLimit: gHeapLimit,
-    mfInitial: gInitialMemPages,
-    mfMax: gMaxMemPages,
-    mfShared: gSharedMemPages,
+    mfBase: host.base,
+    mfLimit: host.limit,
+    mfInitial: host.initial,
+    mfMax: host.max,
+    mfShared: host.shared,
     mfIo: io,
   }
 }
