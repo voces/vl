@@ -185,7 +185,7 @@ interface Var { name: string; ty: Ty; mut: boolean }
 // never called where a loop or a closure could be walking that list.
 // `num`: a hole function whose one type variable stands for i32, f64 or string, the types `+`
 // takes; it has no declared spelling.
-// `bare`: the parameters an erasure left unannotated (proposal `gen-erase`); their arguments type
+// `bare`: the parameters an erasure left unannotated (docs/architecture/oracle.md); their arguments type
 // themselves, as a hole function's do.
 interface TopFn { name: string; vars: string[]; ps: Ty[]; r: Ty; hole: boolean; pushy: boolean; num?: Ty[]; bare?: boolean[] }
 const NUM: Ty[] = [I32, F64, STR];
@@ -226,7 +226,7 @@ const KEYS = ["k0", "k1"];
 
 export class Gen {
   r: Rng;
-  // One erasure stream per class (`gen-erase`): a class's decisions draw only from its own, so a new
+  // One erasure stream per class (docs/architecture/oracle.md): a class's decisions draw only from its own, so a new
   // class moves neither the structure nor another class's decisions.
   private ers = new Map<string, Rng>();
   private seed: number;

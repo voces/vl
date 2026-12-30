@@ -64,8 +64,6 @@ compiler in a worker losing another root's record.
 
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
   instance (`compiler/cli.vl:cliTestCompileNow`) with no pool. Both go when every test file is a `vl run` session.
-- `inlay_probe` parses its own arguments and stages its compile from the host (`stage_program`);
-  both go when that probe is a pump command.
 - `pump_session` finds a check's `--codegen` by spelling and arms its compile; it goes when the seed
   arms that check with `CMD_ARM`.
 - `cli_pump` ignores `--compiler` for `vl std`, a help screen and an unknown command, by a list of its

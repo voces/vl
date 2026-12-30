@@ -41,7 +41,8 @@ The LSP, playground, and case suite compile multiple programs on one instance:
 
 Capability-matrix templates (`scripts/capability-probes/matrix/*.matrix.vl`) grade one capability across all delivery positions:
 
-- **CI**: `scripts/capability-matrix-shard.vl` splits templates into 8 hash shards, and nightly grades all 8.
+- **CI**: `scripts/capability-matrix-shard.vl` splits templates into 8 hash shards, and nightly grades all 8. Pull requests and batches grade none.
+- **Before a very large change**: a change as large as a new core or a new code generator merges only after all 8 shards pass on its head, run locally with `vl run scripts/capability-matrix-shard.vl -- --shard K/8` (about 55 minutes of machine time, 14 on 4 cores).
 - **Holdouts**: every non-`RUNS`, non-`OWED` cell (`<template>/<position>.<face>`) is held. A template's `@@REFUSES@@` section holds the cells it refuses at check or emit; `scripts/capability-probes/matrix-holdouts.jsonl` holds the rest, with a `row: D<id>` for a clause-1 cell or a refusal tracked as a defect. A shard fails on:
   - an unheld red cell;
   - a held cell that is no longer red (delete the holdout so the list only shrinks);

@@ -36,17 +36,11 @@ and read everywhere a value is built, moved or declared.
 
 ## Interface
 
+- **The closed set:** `compiler/rep_node.vl:RepNode`, each node made once by `compiler/rep_table.vl:repMint`.
 - **Producers** (write the fact): `compiler/core/storage.vl:storageOf` (how the core stores a type) and
   `compiler/core/unit.vl:minted` (its rep, with its heap type).
 - **Readers** (consume it): `compiler/ir_rep_store.vl:repValtype` (a value's valtype), its
   `repSlotValtype` (that of a slot that may be null) and `compiler/ir_verify.vl:irVerify` (the checks).
-
-## Entry points
-
-- `compiler/rep_node.vl:RepNode`: the closed set of reps.
-- `compiler/rep_table.vl:repMint`: hash-conses a rep node.
-- `compiler/ir_rep_store.vl:repValtype`: how a value of a rep is declared.
-- `compiler/ir_verify.vl:irVerify`: checks reps and their agreement on every unit.
 
 ## How it is checked
 
@@ -62,12 +56,10 @@ module or a silent re-read on the way. A classifier answering a read's
 kind differently from the storage it reads: a string or a number routed at the other's valtype.
 A cell's declared type, its null and its field storage naming different heaps for one kind.
 
-## Status
+## Gaps
 
-Partial. The rep tree is the one producer for the IR, and one function turns a rep into a valtype. Code written
-without IR spells its own types: the helpers of flat lists (`compiler/ir_flat_help.vl:flatHelpType`) and of a failed
-index (`compiler/ir_index_trap.vl:idxFailFuncType`), the types a host calls with
-(`compiler/core/unit.vl:helperSig`), and the headers of lists and maps (`compiler/core/unit.vl:mintedList`,
-`compiler/gen_helpers.vl:tsMapStructBody`). Each goes when its code is built as IR or its header has a rep.
-The open defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: rep$" tests/cases/known`.
+Code written without IR spells its own types: the helpers of flat lists
+(`compiler/ir_flat_help.vl:flatHelpType`) and of a failed index (`compiler/ir_index_trap.vl:idxFailFuncType`), the
+types a host calls with (`compiler/core/unit.vl:helperSig`), and the headers of lists and maps
+(`compiler/core/unit.vl:mintedList`, `compiler/gen_helpers.vl:tsMapStructBody`). Each goes when its code is built as
+IR or its header has a rep.
