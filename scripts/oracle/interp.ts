@@ -723,10 +723,15 @@ function radixValue(l: Lit): bigint {
 // T2.3a: the radix constant `l` read beside several number types, or none, as the decimal of its value.
 // With `hasI64` a leaf wider than 32 bits, or one negated, is the `i64` with its bits.
 function radixDecimal(l: Lit, hasI64 = true): Lit {
-  const x = hasI64 && (l.lone || l.negLone) && l.radix === 64 ? wrap64(l.i!) : radixValue(l);
+  const x = hasI64 && isWideLeaf(l) ? wrap64(l.i!) : radixValue(l);
   const d = new Lit(x, null, 0);
   d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
   return d;
+}
+
+// Whether `l` is a radix literal of more than 32 bits, or one negated.
+function isWideLeaf(l: Lit): boolean {
+  return (l.lone || l.negLone) && l.radix === 64;
 }
 
 // T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
@@ -1961,7 +1966,9 @@ export class Interp {
     const has = (k: string) => arms.some((a) => a.k === "name" && a.name === k);
     // A radix constant is read as a delivery there reads it (T2.3).
     if (v.radix && ["i32", "i64", "f32", "f64"].filter(has).length > 1) {
+      const bits = has("i64") && isWideLeaf(v);
       v = radixDecimal(v, has("i64"));
+      if (bits) return toKind(v, "i64");
       if (!litHolds(v, has("i64") ? "i64" : "i32")) return has("f64") ? toKind(v, "f64") : has("f32") ? toKind(v, "f32") : v;
     }
     if (has("i32") && litHolds(v, "i32")) return toKind(v, "i32");
@@ -2381,6 +2388,7 @@ export class Interp {
       try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
       if (new Set(names.filter((n) => ["i32", "i64", "f32", "f64"].includes(n))).size > 1) {
         const d = radixDecimal(v, names.includes("i64")), x = d.i!;
+        if (names.includes("i64") && isWideLeaf(v)) return toKind(d, "i64");
         // A value no `i64` holds lands on a float member, as a decimal one does (T3.1).
         const floats = names.includes("f64") || names.includes("f32");
         if (x !== wrap64(x) && !floats) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);

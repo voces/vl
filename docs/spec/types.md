@@ -308,6 +308,8 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 
 ### <a id="t2-3a"></a>**T2.3a** Hexadecimal numbers where a union is expected
 
+The number types in the union say how a hexadecimal, binary or octal number is read.
+
 **With one number type in the union**, the number is read for that type ([T2.3](#t2-3)):
 
 ```vl
@@ -345,7 +347,7 @@ const h: i64 | f64 = 0x8000000000000000 + 0
 print(h) // prints 9223372036854776000
 ```
 
-**A number that no member can hold** is refused, whichever way it is read:
+**A number that no member can hold** is refused, whichever way it is read. With `==`, it equals nothing.
 
 ```vl
 const f: i32 | f32 = 0xFFFFFFFF // refused: constant 0xFFFFFFFF fits no member of i32 | f32 — write 0xFFFFFFFF as i32 for its bit pattern
@@ -355,7 +357,8 @@ const f: i32 | f32 = 0xFFFFFFFF // refused: constant 0xFFFFFFFF fits no member o
 const k: i32 | null = 0x1FFFFFFFF // refused: 0x1FFFFFFFF does not fit a 32-bit destination
 ```
 
-**With `==`**, a number is read for the declared type of the value on the other side:
+**With `==`**, a number is read for the type that the other side has at that point. After `if x is i32`,
+that is `i32`.
 
 ```vl
 function same(x: i32 | f64) { print(x == 0xFFFFFFFF) }
@@ -363,10 +366,11 @@ same(4294967295) // prints true
 same(-1) // prints false
 ```
 
-Arithmetic, `<` and the like work with the type that the value of a union has at the moment
-([E3.3](expressions.md#e3-3)). Beside an `i32` the number is therefore read as an `i32`.
+Arithmetic ([E2.2](expressions.md#e2-2)) and `<` ([E3.3](expressions.md#e3-3)) work with the one number type that
+the value of a union has when they run. Beside an `i32` the number is therefore read as an `i32`.
 
-A number that meets values with a type follows [T3.6](#t3-6) first:
+**In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), a value with a type beside the
+number decides first:
 
 ```vl
 const n: i32 = 1
@@ -375,10 +379,10 @@ print(xs[1]) // prints -1
 ```
 
 > Why: With one number type, the bits can only be meant for that one. With several, no type is the
-> obvious one, so the digits decide. More than 32 bits beside an `i64` are read as its bits, so that the
-> smallest `i64` can be written in hexadecimal.
+> obvious one, so the digits decide. More than 32 bits beside an `i64` are almost always a 64-bit pattern,
+> such as `0x9E3779B97F4A7C15`. As digits it would be refused or become a float.
 
-> Status: partial: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }` has the `i32` -1, a list or record literal beside `==` reads the number without the other side's type, and a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`.
+> Status: partial: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, and a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 
@@ -1005,7 +1009,7 @@ show(true, 3, 1.5, 7)
 - **A literal** takes the type of a typed value beside it if it fits. Otherwise it has its default type
   ([T2.1](#t2-1), [T2.2](#t2-2)) and joins as a typed number.
 - **A hexadecimal number beside a float** is the number that its digits spell, so `[0xFFFFFFFF, 2.5]` starts
-  with 4294967295.
+  with 4294967295. If an `i64` is there too, the exception in [T2.3a](#t2-3a) applies.
 - **A function's result** counts as typed, even if the function returns a literal.
 - **A value that is already a union of numbers** keeps its members, since someone chose them. A number
   beside it takes the member its own type picks ([T3.1a](#t3-1a)).
@@ -1087,7 +1091,7 @@ Arithmetic on such a union is in [expressions.md](expressions.md).
 > `(a + b) / 2` does. With one rule for every form, rewriting `??` as an `if` never changes what a
 > program prints.
 
-> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for. A hexadecimal number that the `f32` beside it cannot hold is refused after `return` or `break`. Where a type is asked for and a join and the join inside it hold only literals, each literal takes its own member, so `const v: i32 | f64 = if c { 1 } else if d { 2 } else { 2.5 }` can be an `i32`.
+> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for. A hexadecimal number that the `f32` beside it cannot hold is refused after `return` or `break`. In a list with a type asked for, a literal beside a typed value and a float literal takes the typed value's type, so `[n, 2.5, 7]` as an `(i32 | f64)[]` has an `i32` 7 for an `i32` `n`. Where a type is asked for and a join and the join inside it hold only literals, each literal takes its own member, so `const v: i32 | f64 = if c { 1 } else if d { 2 } else { 2.5 }` can be an `i32`.
 
 ### <a id="t3-7"></a>**T3.7** Operators on literal types
 
