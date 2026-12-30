@@ -44,18 +44,13 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
    references has the wrapper and backing that its producer noted for the rep
    (`compiler/ir_rep_store.vl`).
 3. A `push` at capacity calls the row's grow helper (`irListGrowFnCode`), which replaces the
-   backing behind the same header with a larger one and copies the live prefix. A list built by a
-   counted run of unconditional pushes is allocated at its final count up front, yet each push still
-   tests its count against the reserve and grows past it: the count comes from an AST walk, and a
-   wrong walk should cost a growth, not a wrong list.
+   backing behind the same header with a larger one and copies the live prefix.
 4. A walk re-reads the length each step, so a write in the body is seen. Every element access is
    bounds-checked (verifier rule 8) unless a pass proves it in range. A copy loop's block copy
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run. A failing check first stores its index and
    the length of the list or string through `__index_fail__`, and a check emitted in a module that reserved no
-   helper is refused. A view getter stores them too, or nothing in a module that indexes no list,
-   where only a walk calls it, with an index in range. The hosts read the
-   two exported globals after the trap ([D6.5](../../spec/diagnostics.md#d6-5)).
+   helper is refused. The hosts read the two exported globals after the trap ([D6.5](../../spec/diagnostics.md#d6-5)).
 5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    an unwritten list, set or map narrowed to another type is a fresh empty
@@ -133,28 +128,17 @@ union boxes gives the entry's box, whatever member the read is narrowed to.
 
 - **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
   `compiler/ir_unit_map.vl:unitMapType` (the map structs), `compiler/gen_state.vl:lTy` (a
-  scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
-  `compiler/core/unit.vl:buildProgram` (`umMapDeletes`, the delete family switch), `compiler/ir_unit_map.vl:unitMap` (a map rep's
+  scalar list wrapper), `compiler/ir_helper.vl` (every runtime helper),
+  `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
+  `compiler/core/unit.vl:buildProgram` (`umMapDeletes`, the delete family switch),
+  `compiler/ir_unit_map.vl:unitMap` (a map rep's
   shape).
-- `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
-  SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
   the runtime helpers in `compiler/ir_helper.vl` (`search`, which ends every probe and find and holds small mode's scan;
   the store, operation, resync, grow and copy helpers; resize and compaction, which place an entry where `search` looks).
 
 A list, map or set read as another type is [`core`](../core/README.md)'s: [containers](../core/containers.md) and
 [declared types](../core/declared.md) say which are read in place and which are refused.
-
-## Entry points
-
-- `compiler/ir_unit_map.vl:unitMapType`: a map's struct, one for each key and pair of lists.
-- `compiler/gen_helpers.vl:tsMapStructBody`: the map struct's one layout.
-- `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
-- `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
-- `compiler/gen_state.vl:mapDeletes`: whether the program has the delete family.
-- `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
-- `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
-- `compiler/ir_helper.vl:irMapLiveFnCode`, `irMapSeqFnCode`: whether an entry is live, and its sequence.
 
 ## How it is checked
 
@@ -172,27 +156,16 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
 - The `value-key-grid` named set (`tests/cases/distilled/`): each T7.3 key
   constructor at each map position; and
   `tests/cases/maps/value-key-*.vl`.
-- Not checked mechanically yet: that every cursor-invalidating operation switches the resync on.
 
 ## Prevents by construction
 
-Two names for one list or map seeing different contents or comparing unequal by `===`, a map walk visiting entries in an order
-other than insertion order, and a map operation reading a struct other than the one its operand
-was built at because a reader with no rule for the operand fell through to a real shape. A map's
-entry count or capacity disagreeing between the map and a list it holds: it holds none. A map key
-compared or hashed by a relation other than `==`'s key mode, and two equal key types holding
-different structs. A map entry stored differently by optimisation level or shape, such as a
-tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
-shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each. A store or `delete` that takes a key for absent where
-a read finds it, or the reverse: one `search` ends every probe and find. A map or set tagged as a union member other than the one
-its type selects, or by the order the members are written. A helper called for another shape, or
-refused, because a map type was laid out after its row was numbered. An entry read as dead or without a
-sequence because its map has not made that array yet: the helpers answer for both. A map read's value that differs by
-optimisation level or call site: one find and one entry read answer each. A list access that traps
-without its index because its lowering has a check of its own.
+- Two names for one list or map that see different contents, or compare unequal by `===`.
+- A map walk in an order other than insertion order.
+- A map operation that reads another struct than the one its operand was built at.
+- A map's count or capacity that disagrees with a list it holds: it holds none.
+- A key compared or hashed by another relation than `==`'s key mode.
+- An entry stored, found or copied differently by optimisation level or call site, or a `delete` that takes a key
+  for absent where a read finds it: one helper for each shape and operation, and one `search` behind them all.
+- A list access that traps without its index because its lowering has a check of its own.
 
-## Status
-
-Partial. The layouts hold for every collection. What the core refuses of lists and maps read as other types is
-in [containers](../core/containers.md#gaps).
+What the core refuses of lists and maps read as other types is in [containers](../core/containers.md#gaps).
