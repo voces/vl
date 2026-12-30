@@ -51,6 +51,7 @@ import { kindOf } from "./fits"
 import { methodsAsked } from "./lent"
 import { namedParts } from "./kinds"
 import { given, isOpen } from "./opens"
+import { testedTo } from "./nulls"
 import { meaningsOf } from "./overloads"
 import { Answer, Holes } from "./record"
 import { hasPart, membersOf, same, unionOf } from "./shapes"
@@ -65,6 +66,7 @@ import {
   nodeAt,
   nodeChildren,
 } from "./tree"
+import { hasBareParam, isInVaried } from "./tests"
 import { Field, listOf, newtypeOf, recordOf, slotType } from "./types"
 import {
   Binding,
@@ -98,9 +100,11 @@ export function unsaid(w: Walk): i32 { return sign(w, "?") }
 
 export function ownMark(w: Walk): i32 { return sign(w, "-") }
 
-// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound.
+// Whether what the text says matters in the instance that `w` walks: a type parameter of it has a bound, or a plain `as`
+// in it asks what it hands back.
 export function isSaying(w: Walk): boolean {
-  return typeNames(w).list.some((p) => p.bounded)
+  const own = typeNames(w)
+  return own.casts || own.list.some((p) => p.bounded)
 }
 
 // The marks of a value of which the text says nothing and of one of each type parameter.
@@ -123,9 +127,14 @@ function isUnclear(w: Walk, t: i32): boolean {
 export function typeNames(w: Walk): TypeNames {
   const had = w.typeNames
   if had != null { return had }
-  const out: TypeNames = { list: [], firsts: Map() }
+  const texts = textsOf(w)
+  const out: TypeNames = {
+    list: [],
+    firsts: Map(),
+    casts: texts.casting.has(w.i.decl),
+  }
   w.typeNames = out
-  for f in textsOf(w).around[w.i.decl] ?? [] {
+  for f in texts.around[w.i.decl] ?? [] {
     const d = nodeAt(f)
     if !(d is FuncDecl) { continue }
     out.firsts[f] = out.list.length
@@ -157,9 +166,10 @@ function textsOf(w: Walk): TypeTexts {
   const home = w.i.home
   const had = w.run.typeTexts[home.key]
   if had != null { return had }
-  const out: TypeTexts = { texts: Map(), around: Map() }
+  const out: TypeTexts = { texts: Map(), around: Map(), casting: Set() }
   w.run.typeTexts[home.key] = out
-  addNames(out, home.root, [], [])
+  // -1 for what the module itself runs.
+  if addNames(out, home.root, [], [], false) { out.casting.add(-1) }
   return out
 }
 
@@ -169,8 +179,15 @@ type Named = { name: string, decl: i32, k: i32 }
 
 // Adds what is at or inside `node`, which the functions `around` are around and where `names` mean something, both from
 // the outermost in.
-function addNames(to: TypeTexts, node: i32, around: i32[], names: Named[]) {
-  if node < 0 { return }
+// `varied`: one around it has a type parameter or a parameter without a type. Gives whether a plain `as` is in such a one.
+function addNames(
+  to: TypeTexts,
+  node: i32,
+  around: i32[],
+  names: Named[],
+  varied: boolean,
+): boolean {
+  if node < 0 { return false }
   const n = nodeAt(node)
   let own = around
   let inside = names
@@ -195,15 +212,22 @@ function addNames(to: TypeTexts, node: i32, around: i32[], names: Named[]) {
     }
   }
   const taken = namedParts(node)
+  const isVaried = varied
+    || n is FuncDecl && (n.fnTyParams.length > 0 || hasBareParam(n))
+  let casts = varied && n is AsExpr && n.asMode == "prop"
   for c in nodeChildren(node) {
     const more = taken.find((x) => x.at == c)?.names ?? []
-    addNames(
+    const has = addNames(
       to,
       c,
       own,
       inside.concat(more.map((name) => ({ name, decl: -1, k: 0 }))),
+      isVaried,
     )
+    casts = casts || has
   }
+  if casts && n is FuncDecl { to.casting.add(node) }
+  return casts
 }
 
 // Adds the names in the type text `at` that mean a type parameter there, which the innermost of `names` says.
@@ -1188,4 +1212,97 @@ export function alsoSays(w: Walk, b: Binding, says: i32) {
   b.declared = both
   w.i.varies[factAt(w, b.node)] = both
   w.again = true
+}
+
+// What a plain `as` hands back that finds the value of `node`, of type `t`, to be something else (E8.2, E8.6): the value
+// itself where the text gives it a union, else null, and "unclear" where a type argument may be the union, and a test, an
+// assignment or a value of which the text says nothing leaves open whether it is.
+export function handsBack(
+  w: Walk,
+  node: i32,
+  t: i32,
+): "value" | "null" | "unclear" {
+  const isSeveral = membersOf(w.ts, t).length > 1 || mayBeNull(w.ts, t)
+  const now = if isSeveral { "value" } else { "null" }
+  const d = if w.i.decl < 0 { null } else { nodeAt(w.i.decl) }
+  if !(d is FuncDecl) { return now }
+  const says = saidOf(w, node)
+  const all = membersOf(w.ts, says)
+  if !all.some((m) => hasMark(w, m)) { return now }
+  const hasBare = hasBareParam(d)
+  if typeNames(w).list.length == 0
+    && !(d.fnName != "" && hasBare)
+    && !isInVaried(w) {
+    // A lambda that a variable without a type begins with has its types from its calls (T9.5).
+    const isLoose = isSeveral
+      && hasBare
+      && getsLambda(w.i.home.root, w.i.decl, false)
+    return if isLoose && mayComeOf(w, t) { "unclear" } else { now }
+  }
+  // Each type of the text, as this call has it.
+  const args = all.map(
+    (m) => typeNames(w).list.find((p) => same(w.ts, p.hole, m))?.arg ?? m,
+  )
+  const isKnown = (a: i32) => a >= 0 && !isOpen(w.opens, a) && !hasMark(w, a)
+  const isLess = args.some((a) => isKnown(a) && !isWithin(w, a, t))
+  const isTested = isShownIn(w, node) || all.length > 1 && isLess
+  // A parameter without a type is as one of a type parameter (T9.5), but for a lambda, whose place may give it one.
+  const isBare = d.fnName != "" && isBareParam(w, node)
+  if !isTested && (isBare || !same(w.ts, says, unsaid(w))) {
+    return if all.length > 1 { "value" } else { "null" }
+  }
+  if isSeveral { return if mayComeOf(w, t) { "unclear" } else { "value" } }
+  // One type may be what a test left of two that this call makes the same.
+  return if args.filter((a) => isWithin(w, t, a)).length > 1 { "unclear" } else { "null" }
+}
+
+// Whether what is at or inside `node` gives lambda `decl` to a variable without a type or to a caller. `gets`: `node` does.
+function getsLambda(node: i32, decl: i32, gets: boolean): boolean {
+  if node == decl { return gets }
+  if node < 0 { return false }
+  const n = nodeAt(node)
+  const has = if n is LetDecl { n.letType < 0 } else if n is FuncDecl { n.fnRet < 0 } else { !(n is Call || n is BinExpr) && gets }
+  return nodeChildren(node).some((c) => getsLambda(c, decl, has))
+}
+
+// Whether expression `node` reads a parameter without a type of the function that `w` walks.
+function isBareParam(w: Walk, node: i32): boolean {
+  const n = nodeAt(bare(node))
+  const d = nodeAt(w.i.decl)
+  const b = if n is Ident { bindingOf(w, n.identName) } else { null }
+  if b == null || b.node < 0 || !(d is FuncDecl) { return false }
+  const p = nodeAt(b.node)
+  return p is Param && p.parType < 0 && d.fnParams.includes(b.node)
+}
+
+// Whether a test or an assignment showed something of what `node` reads, or of what has it.
+function isShownIn(w: Walk, node: i32): boolean {
+  const step = stepOf(node)
+  return testedTo(w, node) || step != null && isShownIn(w, step.from)
+}
+
+// Whether a value of type `t` may be of a type that the call gave, as far as the walk sees that.
+function mayComeOf(w: Walk, t: i32): boolean {
+  const d = nodeAt(w.i.decl)
+  const isBare = (k: i32) => {
+    const p = if d is FuncDecl && k < d.fnParams.length { nodeAt(d.fnParams[k]) } else { null }
+    return p is Param && p.parType < 0
+  }
+  const bares = w.i.params.mapIndexed(
+    (p, k) => if isBare(k) { p } else { NEVER },
+  )
+  return isInVaried(w)
+    || [...bares, ...typeNames(w).list.map((p) => p.arg)].some(
+    (a) => a < 0 || hasWithin(w, t, a, []),
+  )
+}
+
+// Whether `t` is within `u` or a part of it. `seen` are the types met on the way.
+function hasWithin(w: Walk, t: i32, u: i32, seen: i32[]): boolean {
+  if seen.includes(u) { return false }
+  seen.push(u)
+  return isWithin(w, slotType(w.ts, t), slotType(w.ts, u))
+    || membersOf(w.ts, u).some(
+    (m) => kindOf(w.ts, m).kids.some((k) => hasWithin(w, t, k, seen)),
+  )
 }

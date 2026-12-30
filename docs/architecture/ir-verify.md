@@ -31,7 +31,8 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
 - **Deliveries** (`compiler/ir_verify.vl:deliverCheck`): one rule admits each op of an `RDeliver` for
   the pair of its operand's rep and its destination's.
 - **Definitions before uses**, by structured scoping. `compiler/ir_defuse.vl:irDuOf`
-  answers which statements write a variable.
+  answers which statements write a variable. Every operand that `compiler/ir.vl:irNodeOpnds` lists
+  is checked before its node's own rules.
 - **Control and joins.** A branch targets an enclosing label; every value reaching a label, and
   every arm of a valued `if` or switch, has the label's rep.
 - **Calls and globals.** Arguments match the callee's parameter reps and the destination its
