@@ -110,27 +110,32 @@ A call then behaves as if a small wrapper converted the arguments and the result
 still the same function ([T8.4](#t8-4)). A function sees later changes to the variables it captures,
 as `get` does above.
 
-**A lambda may leave parameters out.** A lambda written where a function type is expected may leave out
-parameters at the end that it does not use. It is as if they were written as `_`
-([S2.7](statements.md#s2-7)).
+**A lambda may leave parameters out.** A lambda written in place may leave out parameters at the end, as
+if they were written `_`. After `??`, the left side gives the function type.
 
 ```vl
 print(["a", "b"].map(() => 0).length) // prints 2
-type Visit = (node: i32, depth: i32) => i32
-const visit: Visit = (node) => node * 2
-print(visit(4, 1)) // prints 8
+type Done = (name: string, size: i32) => void
+function run(done: Done | null) {
+  const call = done ?? (() => print("no callback"))
+  call("a", 1)
+}
+run(null) // prints no callback
+run((name) => print(name)) // prints a
 ```
 
-The lambda may also stand in parentheses, in a branch of an `if` or `match`, or in a list or record
-written there. After `??`, the type of the left side is expected. Where a call works out a type `T`, a
-lambda that may itself be the `T` must write every parameter, as in `id((_) => 0)`.
-
-A named function, or a variable that holds a lambda, must take every parameter. To use one that takes
-fewer, write a lambda that calls it, such as `() => zero()`:
+A named function, or a lambda already in a variable, must take every parameter:
 
 ```vl
 function zero(): i32 { return 0 }
-const visit: (node: i32) => i32 = zero // refused: `visit`: expected (i32) => i32, got () => i32
+const f: (a: i32) => i32 = zero // refused: `f`: expected (i32) => i32, got () => i32
+```
+
+Write `() => zero()` instead. A lambda passed for a type parameter must take every parameter too:
+
+```vl
+function id<T>(x: T): T { return x }
+const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
 ```
 
 **A union of function types.** A function used where such a union is expected takes one of its
@@ -189,9 +194,8 @@ const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
 print(u is (x: i32) => i32) // prints true
 ```
 
-At a union, a lambda leaves parameters out only if its own number of parameters fits no member. The
-members with more must then all have the same number. If they do not, write every parameter with its
-type, as in `(_: i32) => 1`.
+A lambda leaves parameters out only if no member takes as many as it has. If the members with more
+don't all have the same number, it is refused:
 
 ```vl
 const u: (() => i32) | ((a: i32) => i32) = () => 1
@@ -200,7 +204,7 @@ print(u is () => i32) // prints true
 
 ```vl
 type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)
-const k: F = () => 1 // refused: this function fits more than one member of the union
+const f: F = () => 1 // refused: this function fits more than one member of the union
 ```
 
 **Branches that give different functions.** The branches of an `if`, a `match` or a block, or a
