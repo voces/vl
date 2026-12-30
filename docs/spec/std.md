@@ -940,9 +940,12 @@ const ring = toJson(ann)
 if ring is JsonError { print(ring.kind) } // prints depth
 ```
 
-**What it takes:** every type that `fromJson` reads ([STD3.10](#std3-10)), and other unions of strings,
-numbers, booleans and `null` with at most one list, map or record among them. Any other type is refused at
-the call:
+**What it takes:**
+- every type that `fromJson` reads ([STD3.10](#std3-10));
+- any union of strings, numbers, booleans and `null` with one list, map or record type, or with `Json`;
+- a `flat` record with small integers.
+
+Any other type is refused at the call:
 
 ```vl
 import { toJson } from "std:json"
@@ -952,19 +955,32 @@ const s: Shape = { r: 1.0 }
 const t = toJson(s) // refused: `toJson` writes strings, numbers
 ```
 
+A literal with an empty list or map, or with different ones, can say that it is a `Json`:
+
+```vl
+import { Json, JsonError, toJson } from "std:json"
+
+const t = toJson<Json>(["a", [1, 2], ["x"], []])
+if t is JsonError { print(t.msg) } else { print(t) } // prints ["a",[1,2],["x"],[]]
+```
+
 - **A record** has the members that its type names, in the order of a field walk
-  ([functions.md §T9.12](functions.md#t9-12)). A field that is `null` is written as `null`.
+  ([functions.md §T9.12](functions.md#t9-12)). A field that only the value has is left out. A field that is
+  `null` is written as `null`.
+- **A string** that is not valid UTF-8 has U+FFFD in place of each bad character.
 - **A map** has its entries in the order of the map.
 - **An `i64`** is written with all its digits. Some readers, such as JavaScript's, round a number past
   `2^53`.
 - **An `f64` or `f32`** has the fewest digits that tell it from every other number of its type, and `-0.0` is `-0`.
+- **A union** has nothing in the text that tells its member. So for a `T | E`, test for the error first, or it is
+  written like any record.
 - **An error** has the `kind` `"nonfinite"` for a NaN or an infinity, and `"depth"` for lists, maps and records
   nested more than 128 deep, such as a value that contains itself. `path` leads to the value, and `at` is 0.
 
-If `fromJson` reads the text as the type of `x`, it gives a value with the same content.
+If `fromJson` reads the text as the type of `x`, it gives a value with the same content, unless a string is not valid UTF-8.
 
-> Why: Records with the same fields in another order are one type, so the text cannot follow the order in
-> which a type is written. A `null` field is written because a missing member and a `null` one are different
+> Why: Except for `flat` ones, records with the same fields in another order are one type, so the text cannot follow
+> the order in which a type is written. A `null` field is written because a missing member and a `null` one are different
 > texts. JSON has no way to refer to a value again, so a value that contains itself has no text.
 
 ### <a id="std3-11"></a>**STD3.11** Comparing values that contain themselves
