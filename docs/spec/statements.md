@@ -251,8 +251,26 @@ for i in [1, 2] {
 print(out[0].x + out[0].y) // prints 220
 ```
 
-- You can assign a `readonly` field too ([records.md §T4.9](records.md#t4-9)). You no longer can
-  once `r` may have been read, passed, returned, stored or used in a lambda.
+- You can assign a `readonly` field too ([records.md §T4.9](records.md#t4-9)), until VL sees that
+  every field is assigned. From then on other code may hold the record. It is enough that VL sees it on one
+  path, as in one branch of an `if` or in an earlier round of a loop:
+
+```vl
+type P = { x: i32, readonly y: i32 }
+const out: P[] = []
+let p: P
+for i in [1, 2] {
+  p.x = i
+  p.y = i // refused: `y` is read-only in P, and every field of `p` may have its value already
+  out.push(p)
+}
+```
+
+To make a new record each time, declare `p` inside the loop.
+
+In the loop under **`finish r`** above, VL never sees that every field is assigned, so each round can assign a
+`readonly` field. If only one field has no value yet before such a loop, keep the `readonly` one in a
+variable of its own, and assign it after the loop.
 
 **At the top level**, a function may read such a record if it runs only after every field is assigned
 ([S3.2](#s3-2)). A function that assigns a field of one is refused for now.
@@ -271,9 +289,6 @@ j.run = () => 1
 > ([expressions.md §E8](expressions.md#e8)) and this is not one yet. A field may be assigned twice, because
 > VL cannot see in a loop that it is assigned once. If a repeated key is an error, the decoder must keep
 > track of it.
-
-> Status: partial: once every field is assigned, a `readonly` field cannot be assigned again, even if `r` has not
-> been read. In a loop it can, even if `r` was stored in an earlier round.
 
 ### <a id="s2-4"></a>**S2.4** A variable that starts as a number literal
 
