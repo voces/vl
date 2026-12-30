@@ -2355,7 +2355,8 @@ print(op(3, 4)) // prints 12
 **A generic function has no single type**, so `typeof` of one is refused. A function or lambda with an
 unannotated parameter is generic too ([T9.5](#t9-5)). `typeof` is also refused for:
 - a variable or a field that holds a generic function ([T9.3](#t9-3));
-- a variable or a field that holds a record or list with a generic function anywhere inside it.
+- a variable or a field that holds a record, list or map with a generic function anywhere inside it. What a
+  function there returns does not count.
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -2367,6 +2368,16 @@ const h: typeof g = id // refused: `typeof g`: `g` holds a generic function, so 
 function id<T>(x: T): T { return x }
 const r = { f: id }
 let h: typeof r.f = id // refused: `typeof r.f`: `r.f` holds a generic function
+```
+
+If the same variable, field, list or map also holds a function that is not generic, the generic one does not
+stop `typeof`, which gives the type in [T9.14a](#t9-14a):
+
+```vl
+function id<T>(x: T): T { return x }
+const fs = [id, (a: i32) => a]
+const gs: typeof fs = fs
+print(gs[0](3)) // prints 3
 ```
 
 Add type arguments to choose one type, as in a call ([T9.1](#t9-1)). They are refused after anything
@@ -2400,8 +2411,9 @@ print(first("s")) // prints s
 > arguments.
 
 > Status: partial: `typeof` of a parameter with no annotation is refused in the function's own signature.
-> `typeof` of a record or list with a generic function inside it is accepted, except as the type of a
-> parameter or a result, where it is refused as "not built yet".
+> `typeof` of a record, list or map that holds a function, and whose own type is not written, is refused as "not
+> built yet" as the type of a parameter or a result. Elsewhere, a place with such a type also takes a function
+> of another type, and only a later use of it is refused.
 
 ### <a id="t11-4"></a>**T11.4** `typeof` does not affect the type it copies
 

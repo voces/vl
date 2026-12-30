@@ -44,7 +44,6 @@ the owner, who may change the rule instead.
 | [T9.11g](../spec/functions.md#t9-11g), types that grow several times before a branch ends them | `f<i32>(1)` for `function f<T>(n: i32): i32 { return match T { i32[][][][] => 4, _ => f<T[]>(n) } }` | takes it | refused as growing without end, with a message that says so. With `i32[][][]` it works |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
 | [T9.15](../spec/functions.md#t9-15), a `let` passed to an unannotated parameter that is called | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f) { f(1) }` | prints a | refused: cannot assign to `f` |
-| [T11.3](../spec/functions.md#t11-3), `typeof` of a record or list with a generic function inside | `const o = { f: (x) => x }`, `const p: typeof o = o` | refused | takes it. As a parameter's or a result's type: "not built yet: a value of this type" |
 
 ## Valid programs that are not built
 
@@ -65,9 +64,12 @@ the owner, who may change the rule instead.
   internal error.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
-- A method whose `self` is a union with a type parameter inside a member ([E11.6](../spec/expressions.md#e11-6)): `"hello".slice(1, 3)`
-  beside `function slice<T>(self: T[] | null, a: i32): i32` is refused, not left to the string. `overloads.vl:admits`
-  reads a union with an open part as every kind. With `self: T[]` or `self: i32[] | null` it works.
+- A method of the module that declares union `U`, on what a test leaves of a `U | null` or a `U | C`, or on a `U` in the
+  second record of a chain that a function gives (`type L<T> = { v: T, next: L<T> | null }`), or that only a written
+  function type names (`const f: () => U = …`, `f().show()`), or where `U<T>` is its own argument, `U<U<i32>>`, and no
+  member has it
+  ([E11.4](../spec/expressions.md#e11-4)): `if x != null { x.show() }` for `x: U | null` finds only a `show` in scope,
+  since a union in another has no name there. With `const y: U = x` before it, or `import { show }`, it works.
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
 - Storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
   as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
@@ -195,9 +197,11 @@ With another message:
 - A `readonly` field of a record that is built field by field (S2.3a) can't be assigned again once every field is assigned:
   `p.y = 2`, `p.x = 1`, `p.x = 3` for a `readonly x`. In a loop it can after the record was stored: `p.x = i`, `p.y = i`,
   `out.push(p)` writes the `readonly y` of the record in `out` in the second round.
-- Passing, returning or storing a function counts as running it only where its type is written or where it is called (S3.2a):
-  `const holder = [get]` is accepted above the variable that `get` reads. With a written type,
-  `const o: { n: i32, go: () => i32 } = { n: 3, go: f }` is refused for an `f` that reads `o.n`.
+- `typeof` of a record, list or map that holds a function, and whose own type isn't written (T11.3), as the type of a parameter or a result:
+  `function k(o: typeof o1)` for `const o1 = { f: (a: i32) => a }` is "not built yet: a value of this type". Elsewhere such a
+  type takes a function of another type: `const l = [(a: i32) => a]`, `const k: typeof l = [(a: boolean) => a]`.
+- In a block or function, storing or passing a function counts as running it also where no function type is written (S3.2a):
+  `const c = { g: () => later }`, `const later = [1].length`, `print(c.g())` is refused there.
 - A module's function that calls one from another module is judged by what that one does in the program (N5.1a, M7.1): after a
   test of a `let` that an exported function writes, `run(g)` keeps the test if the program's `g` is harmless. So does a direct `g()` after an `is` test of a record. A `let` that only a
   function no other module can call writes loses its test, though it could keep it.

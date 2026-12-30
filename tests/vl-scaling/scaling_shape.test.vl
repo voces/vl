@@ -1322,6 +1322,97 @@ axis(
   (d: string): string[] => twoFiles(d, genUnions(2400, 1), genUnions(2400, 20)),
 )
 
+// A chain of `is` tests over a union of `n` types, each the text `member` with its number for `#`. Every test leaves one
+// member fewer, so the work is the square of `n`, and must not be its cube.
+function genTypeTests(
+  n: i32,
+  member: string,
+  union: string,
+  read: string,
+  given: string,
+): string {
+  const types: string[] = []
+  const names: string[] = []
+  const tests: string[] = []
+  for i in 0 until n {
+    types.push("type K\{i} = " + join(split(member, "#"), "\{i}"))
+    names.push("K\{i}")
+    tests.push(
+      "  if u is K\{i} { return " + join(split(read, "#"), "\{i}") + " }",
+    )
+  }
+  return join(
+    [
+      ...types,
+      "type U = " + join(names, " | "),
+      "function f(u: " + union + "): i32 {",
+      ...tests,
+      "  return 0",
+      "}",
+      "print(f(" + given + "))",
+    ],
+    "\n",
+  )
+    + "\n"
+}
+axis(
+  "tests over a union of records",
+  17.5,
+  "Each test asks again what the arms of the box hold (`boxedAt`, compiler/core/looks.vl), or `waysWithin` (compiler/core/unions.vl) searches all ways for each.",
+  (d) => {
+    const made = (n: i32) => genTypeTests(n, "{ v#: i32 }", "U", "u.v#", "{ v0: 1 }")
+    return twoFiles(d, made(120), made(30))
+  },
+)
+axis(
+  "tests over a union of records told apart by a text",
+  15.4,
+  "The fields that all members share are found by joining them two at a time (`sharedBy`, compiler/core/unions.vl).",
+  (d) => {
+    const made = (n: i32) => genTypeTests(n, "{ k: \"a#\", v: i32 }", "U", "u.v", "{ k: \"a0\", v: 1 }")
+    return twoFiles(d, made(120), made(30))
+  },
+)
+axis(
+  "tests over a union of records whose first literal is the same",
+  15.6,
+  "The members that a record may be are looked up by a field that doesn't tell them apart (`tellingField`, compiler/core/literal_flow.vl).",
+  (d) => {
+    const made = (n: i32) => genTypeTests(
+      n,
+      "{ api: 1, k: \"a#\", v#: i32 }",
+      "U",
+      "u.v#",
+      "{ api: 1, k: \"a0\", v0: 1 }",
+    )
+    return twoFiles(d, made(120), made(30))
+  },
+)
+axis(
+  "tests over a written union with null",
+  15.1,
+  "Each reading of the written type compares its members two by two (`twinsIn`, compiler/core/joins.vl), or each step does (`nearIn`, compiler/core/literal_flow.vl).",
+  (d) => {
+    const made = (n: i32) => genTypeTests(
+      n,
+      "{ k: \"a#\", v#: i32 }",
+      "U | null",
+      "u.v#",
+      "{ k: \"a0\", v0: 1 }",
+    )
+    return twoFiles(d, made(120), made(30))
+  },
+)
+axis(
+  "tests over a union of lists",
+  19.1,
+  "The storage of a type is worked out at each step (`storageOf`, compiler/core/storage.vl), or the union of a value's lists is (`containersAt`, compiler/core/literal_flow.vl).",
+  (d) => {
+    const made = (n: i32) => genTypeTests(n, "{ v#: i32 }[]", "U", "u.length", "[{ v0: 1 }]")
+    return twoFiles(d, made(120), made(30))
+  },
+)
+
 // The pair: the start function orders each top-level node, and a moved write keyed by a
 // list scan made the module-scope arm quadratic (0.96 s at 8,000, 3.82 s at 16,000).
 axis(
@@ -1443,6 +1534,51 @@ axis(
   5.0,
   "A float, i64 or string classifier (`globalReadAsk`, compiler/emit_classify.vl) is re-walking a named global's initializer per mention.",
   (d: string): string[] => twoFiles(d, genConstChain(200), genConstChain(50)),
+)
+
+// The pair: 200 functions and one with a variable that a lambda gives its type, against the same with the type written.
+function genSharedLet(written: boolean): string {
+  const o = ["function run(f: () => void) { f() }"]
+  for i in 0 until 200 {
+    o.push(
+      "function f\{i}(a: i32): i32 { return if a > \{i} { a * 3 + \{i} } else { a - 1 } }",
+    )
+    o.push("print(f\{i}(\{i}))")
+  }
+  o.push(
+    "function shares(n: i32) {",
+    (if written { "  let x: i32 | null = null" } else { "  let x = null" }),
+    "  run(() => { x = n })",
+    "  print(x ?? 0)",
+    "}",
+    "shares(1)",
+  )
+  return join(o, "\n") + "\n"
+}
+
+axis(
+  "a lambda gives a variable its type",
+  1.06,
+  "One shared variable has the whole module walked again (`changed`, compiler/core/values.vl), not the function around it.",
+  (d: string): string[] => twoFiles(d, genSharedLet(false), genSharedLet(true)),
+)
+
+// Lambdas inside one another, each with a variable that the innermost gives its type. Fuel reads 8.1: a kept
+// build writes the captures of each. Walks that double with each lambda read above 60.
+function genSharedNest(depth: i32): string {
+  const o = ["function run(f: () => void) { f() }", "function top(n: i32) {"]
+  for i in 0 until depth { o.push("let x\{i} = null", "run(() => {") }
+  for i in 0 until depth { o.push("x\{i} = n + \{i}") }
+  for i in depth - 1 to 0 step -1 { o.push("})", "print(x\{i} ?? -1)") }
+  o.push("}", "top(1)")
+  return join(o, "\n") + "\n"
+}
+
+axis(
+  "lambdas inside one another that share variables",
+  10.0,
+  "A lambda that nothing asks for any more is walked again for what is inside it (`isOutdated`, compiler/core/known_funcs.vl).",
+  (d: string): string[] => twoFiles(d, genSharedNest(12), genSharedNest(6)),
 )
 
 // The pair: a 40-deep chain of named records read back through `id<L40>(v) as! L40`, a
@@ -2552,6 +2688,25 @@ axis(
   22.2,
   "A call re-validates its callee's inherited constraints.",
   (d: string): string[] => twoFiles(d, genGenericChain(60, false), genGenericChain(15, false)),
+)
+
+// The growth pair: a value in 200 records against 50, each made by a generic call around the one
+// before, so linear reads 4 and quadratic 16. Fuel reads 8.1, and 28 where each call looks at every
+// level again, so the bar is 1.25x the first.
+function genWrappedValues(depth: i32): string {
+  const o = [
+    "function box<T>(x: T): { v: T } { return { v: x } }", "const b0 = box(1)",
+  ]
+  for i in 1 until depth { o.push("const b\{i} = box(b\{i - 1})") }
+  o.push("print(b0.v)")
+  return join(o, "\n") + "\n"
+}
+
+axis(
+  "types nested by generic calls",
+  10.2,
+  "A question about a type goes through all its parts at each call (`metTwins`, compiler/core/values.vl).",
+  (d: string): string[] => twoFiles(d, genWrappedValues(200), genWrappedValues(50)),
 )
 
 // The growth pair: a caller-first generic chain whose every body also hands `[x]` to a
