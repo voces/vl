@@ -45,7 +45,7 @@ import { F32, F64, I32, I64, intText } from "./table"
 // "computed" is a choice that no operator goes into: the program computes what is made of it.
 
 // `ways` counts the constants a tree chooses from, `open` says that it holds a count or a "computed", and `alone` is what
-// `aloneType` found, or -1. `noted` is the `match` that made it, which has met its ways (`joints.vl:meetsAt`), or -1.
+// `aloneType` found, or -1. `chosen` says that a constant comes from a choice whose other ways all leave. `noted` is the `match` that made it, which has met its ways (`joints.vl:meetsAt`), or -1.
 export type Tree = {
   op: string,
   text: string,
@@ -59,6 +59,7 @@ export type Tree = {
   by: Ways | null,
   ways: i32,
   open: boolean,
+  chosen: boolean,
   alone: i32,
   noted: i32,
   // What `reuse.vl:treeText` told it by, or "".
@@ -99,6 +100,7 @@ export function literalTree(text: string): Tree {
     by: null,
     ways: 1,
     open: false,
+    chosen: false,
     alone: -1,
     noted: -1,
     said: "",
@@ -113,7 +115,7 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
   const bits = a.bits || b.bits
   const wide = a.wide || b.wide
   const x = readAs(if b.float { floated(a) } else { a }, bits, wide)
-  const y = if a === b { x } else { readAs(if a.float { floated(b) } else { b }, bits, wide) }
+  const y = readAs(if a.float { floated(b) } else { b }, bits, wide)
   return {
     op: "pick",
     text: "",
@@ -125,8 +127,9 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
     at: cond,
     atTy: -1,
     by,
-    ways: if x === y { x.ways } else { x.ways + y.ways },
+    ways: x.ways + y.ways,
     open: x.open || y.open,
+    chosen: false,
     alone: -1,
     noted: -1,
     said: "",
@@ -134,10 +137,13 @@ export function pickTree(cond: Opnd, by: Ways | null, a: Tree, b: Tree): Tree {
   }
 }
 
-// `t` as what a choice gives whose other ways all leave: a choice with one way, both kids, so that a `const` of it is no
-// constant (E9.1a). `yes` is true.
-export function onlyTree(yes: Opnd, t: Tree): Tree {
-  return if isRun(t) { t } else { pickTree(yes, null, t, t) }
+// `t` as what a choice gives whose other ways all leave: a calculation takes it as `t`, and what holds, casts or counts to
+// it as a choice (E9.1a).
+export function chosenTree(t: Tree): Tree {
+  if t.chosen { return t }
+  const x = withParts(t, t.at, t.kids)
+  x.chosen = true
+  return x
 }
 
 // Whether `a` and `b` make no constant together: a shift by a count that isn't known is none (E9.1), nor is what the program
@@ -177,6 +183,7 @@ export function countTree(count: Opnd, ty: i32): Tree {
     by: null,
     ways: 1,
     open: true,
+    chosen: false,
     alone: -1,
     noted: -1,
     said: "",
@@ -209,6 +216,7 @@ export function withParts(t: Tree, at: Opnd, kids: Tree[]): Tree {
     by: t.by,
     ways: t.ways,
     open: t.open,
+    chosen: t.chosen,
     alone: -1,
     noted: -1,
     said: "",
@@ -227,10 +235,10 @@ export function opTree(op: string, kids: Tree[]): Tree {
       op,
       kids.mapIndexed((x, j) => if j == i { k.kids[0] } else { x }),
     )
-    const b = if k.kids[0] === k.kids[1] { a } else { opTree(
+    const b = opTree(
       op,
       kids.mapIndexed((x, j) => if j == i { k.kids[1] } else { x }),
-    ) }
+    )
     return pickTree(k.at, k.by, a, b)
   }
   const shift = isShiftOp(op)
@@ -256,6 +264,7 @@ export function opTree(op: string, kids: Tree[]): Tree {
     by: null,
     ways: kids.reduce((n, k) => min(n * min(k.ways, MOST), MOST), 1),
     open: kids.some((k) => k.open),
+    chosen: kids.some((k) => k.chosen),
     alone: -1,
     noted: -1,
     said: "",
@@ -327,6 +336,9 @@ function patternTree(t: Tree, at: i32): Tree {
 
 // Whether a tree's value is known only when the program runs.
 export function isRun(t: Tree): boolean { return t.open || t.op == "pick" }
+
+// Whether `t` is a constant that a name for it is too (E9.1). What a choice gives is none, however many ways it has.
+export function isFixed(t: Tree): boolean { return !isRun(t) && !t.chosen }
 
 // What a tree is at a type: `bits` as the IR holds them, or `run` where the value is not known or
 // no exact number, such as an infinity, and code computes it. `text` spells the value for a message.
