@@ -108,7 +108,9 @@ import { givenBy, givenValues } from "./machine"
 import { floorSigOf } from "./machine_sigs"
 import { hole, isWholeText, wholeText } from "./std_calls"
 import {
+  besideFound,
   byTypeName,
+  heldPast,
   homeOf,
   meaningsOf,
   publicsOf,
@@ -125,6 +127,8 @@ import {
   lentIn,
   lentTo,
   numbersLeft,
+  selfAt,
+  selfWith,
   signatureAt,
   throughAt,
   unboundIn,
@@ -528,6 +532,20 @@ function methodOf(
     return v
   }
   if keeper != null && holdsMethod(keeper) {
+    const f = asKnown(w, readOf(w, keeper, n.callFn), n.callFn)
+    const selfIn = (one: i32) => {
+      const takes = funcAt(w.ts, one)
+      if takes == null { return selfAt(w, functionOf(w, one), x.ty) }
+      return if takes.kids.length > 1 { membersOf(w.ts, takes.kids[0]) } else { null }
+    }
+    // A lambda without a type takes what the variable's others say.
+    const each = functionsIn(w.ts, f.ty)
+    const written = each.filter((one) => selfIn(one) != null)
+    for one in if written.length > 0 { written } else { each } {
+      if missesField(w, () => selfIn(one), x.ty, name, n.callFn) {
+        return noValue()
+      }
+    }
     twinsMeet(w, x.ty, of)
     w.ready[of] = x
     const v = callValueOf(
@@ -538,7 +556,7 @@ function methodOf(
         callArgNames: ["", ...n.callArgNames],
         pos: n.pos,
       },
-      asKnown(w, readOf(w, keeper, n.callFn), n.callFn),
+      f,
       node,
       want,
     )
@@ -564,6 +582,16 @@ function methodOf(
       return noValue()
     }
     if fit.length == 1 {
+      const beside = if found === all { null } else { besideFound(w, w.m, x.ty, name, fit[0]) }
+      if beside != null {
+        fault(w, n.callFn, takers("several take", name, x.ty, [fit[0], beside]))
+        return noValue()
+      }
+      // Of one with type parameters, `run` asks once the call has bound them.
+      if fit[0].sig?.holes == null
+        && missesField(w, () => selfAt(w, fit[0], x.ty), x.ty, name, n.callFn) {
+        return noValue()
+      }
       const on = if whole.length > 0 { asNamed(w, x) } else { x }
       const by = methodThrough(w, fit[0], x, name, of)
       const v = callTo(w, fit[0], n, on, of, node, null, want, by)
@@ -635,6 +663,20 @@ function methodOf(
   return noValue()
 }
 
+// Reports at `node` that some members of `t` hold method `name` in a field, which a function with `self` would miss, and
+// says whether they do.
+function missesField(
+  w: Walk,
+  self: () => i32[] | null,
+  t: i32,
+  name: string,
+  node: i32,
+): boolean {
+  const takes = heldPast(w, t, name, self)
+  if takes.length > 0 { fault(w, node, { q: "field too", name, on: t, takes }) }
+  return takes.length > 0
+}
+
 // How a body calls function `a` as method `name` of `x`, the value of `of`.
 function methodThrough(
   w: Walk,
@@ -669,7 +711,7 @@ export function atBound(w: Walk, v: Value, by: Through, node: i32): Value {
 }
 
 // Question `q` of method `name` on a value of type `on`, which the functions `all` are about.
-function takers(
+export function takers(
   q: "no method" | "several take",
   name: string,
   on: i32,
@@ -768,8 +810,16 @@ function placesOf(
 }
 
 // The name that call `n` is written with.
-function spelled(n: Call): string {
-  const f = if n.callFn < 0 || n.callFn >= P.nodes.length { null } else { nodeAt(n.callFn) }
+function spelled(n: Call): string { return calledName(n.callFn) }
+
+// The value that a method call is on, whose callee is written at `callee`, or -1.
+function receiverOf(callee: i32): i32 {
+  const f = if callee < 0 || callee >= P.nodes.length { null } else { nodeAt(callee) }
+  return if f is Member { f.memObj } else if f is OptMember { f.omObj } else { -1 }
+}
+
+function calledName(callee: i32): string {
+  const f = if callee < 0 || callee >= P.nodes.length { null } else { nodeAt(callee) }
   return if f is Ident { f.identName } else if f is Member { f.memProp } else if f is OptMember { f.omProp } else { "" }
 }
 
@@ -1761,17 +1811,21 @@ function run(
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
-  // What uses the result may still say it, and then the last round has no fault here.
-  const numbers = numbersLeft(
-    w,
-    a,
-    i,
-    sig,
-    h,
-    now.args.slice(outer, now.args.length),
-    want,
-    node,
-  )
+  // What uses the result may still say what a type parameter is, and then the last round has no fault here.
+  const bound_ = now.args.slice(outer, now.args.length)
+  // As `methodOf` asks for a function without type parameters.
+  if a.sig?.holes != null
+    && nodes.length > 0
+    && nodes[0] == receiverOf(callee) {
+    missesField(
+      w,
+      () => selfWith(w, a, bound_),
+      vs[0].ty,
+      calledName(callee),
+      callee,
+    )
+  }
+  const numbers = numbersLeft(w, a, i, sig, h, bound_, want, node)
   if numbers != "" { fault(w, node, { q: "unbound", name: numbers }) }
   for t, k in types {
     if isOpen(w.opens, t) {
