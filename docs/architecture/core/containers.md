@@ -255,7 +255,7 @@ compared, and used as keys, where the answer is known from how they were made.
 ## Gaps
 
 - A list that began empty takes no type from the place of a result that a second argument has a say in, as in
-  `pick(e, 1)` for `pick<T>(xs: readonly T[], d: T): T[]`, though it does where the parameter is a `T[]`.
+  `pick(e, 1)` for `pick<T>(xs: readonly T[], d: T): T[]`, or of one that is a `T[] | null`, though it does where the parameter is a `T[]`.
 - A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
 - A new list, map or set written out where one of several types stored as one takes it, as `xs.push(["a"])` or
   `xs.push(...["a"])` past a test of `string[][] | K[][]` or `string[] | K[]`, is made at one of the types and refused.
