@@ -199,6 +199,32 @@ export function isInside(m: Module, name: string): boolean {
   return name.includes("/") && !m.tops.has(name)
 }
 
+// The calls of a walk whose places may say something of their arguments (`reach.vl`), but those that `Instance.reaches`
+// has: where the place refuses what the call gives, where something is wrong in the call, and the rest.
+export type Places = {
+  refused: i32[],
+  broken: i32[],
+  rest: PlaceOfCall[],
+}
+
+// The place, of type `want`, of the call at `node`, whose function has the result `result` with type parameters `holes`,
+// by where `Instance.reaches` has it.
+export type PlaceOfCall = {
+  at: i32,
+  node: i32,
+  result: i32,
+  holes: i32[],
+  want: i32,
+}
+
+export function noPlaces(): Places {
+  return { refused: [], broken: [], rest: [] }
+}
+
+// Those of an instance that isn't walked yet. Both are replaced, never written to.
+const NO_PLACES: Places = noPlaces()
+const NO_REACHES: Set<i32> = Set()
+
 export type Instance = {
   key: string,
   // The name that its module finds it by, with a "/" for a function inside another (`isInside`).
@@ -305,6 +331,10 @@ export type Instance = {
   // The whole numbers that calls give, or leave to a default, and that stay `i32`s in the same way: by the call, the
   // parameter and what is called (`calls.vl:nearest`).
   shorts: Set<string>,
+  // The calls whose arguments take what the place of the call says of them (`reach.vl`), by node.
+  reaches: Set<i32>,
+  // Those of the last round of its walk.
+  places: Places,
   // By the node of a list that starts empty, or by where one came in: what its uses made of it.
   opens: Map<string, OpenType>,
   asks: Map<string, Ask>,
@@ -778,6 +808,8 @@ export type Instances = {
   twins: Map<i32, Twins>,
   walked: i32,
   asks: Map<string, Ask>,
+  // `Instance.reaches` by the key of the instance, for those walked after it is let go of.
+  reaches: Map<string, Set<i32>>,
   // How many instances the run has let go of.
   lost: i32,
   // Whether the walks only ask what a function would do at types nothing is known of (open_values.vl): nothing that
@@ -794,6 +826,7 @@ export type Twins = { all: Instance[] }
 export function noInstances(): Instances {
   const all = instancesOf(false)
   const near = instancesOf(true)
+  near.reaches = all.reaches
   all.others = near
   near.others = all
   return all
@@ -806,6 +839,7 @@ function instancesOf(near: boolean): Instances {
     twins: Map(),
     walked: 0,
     asks: Map(),
+    reaches: Map(),
     lost: 0,
     probes: false,
     near,
@@ -908,6 +942,8 @@ export function dropWalks(all: Instances) {
     i.joins = none.joins
     i.narrow = none.narrow
     i.shorts = none.shorts
+    i.reaches = none.reaches
+    i.places = none.places
     i.raised = none.raised
     i.copies = none.copies
   }
@@ -1097,6 +1133,8 @@ export function newInstance(
     joins: Map(),
     narrow: Map(),
     shorts: Set(),
+    reaches: NO_REACHES,
+    places: NO_PLACES,
     opens: Map(),
     asks: Map(),
     events: [],
@@ -1156,13 +1194,14 @@ export function instanceOf(
   for t in args { key = key + "<" + argumentKey(ts, t) }
   if small { key = key + "i32" }
   if alone { key = key + "alone" }
-  if all.near { key = key + "near" }
   const known = shown ?? []
   for s in known { key = key + shownKey(ts, s) }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
   if all.probes && params.concat(args).some((t) => hasPart(ts, t, [UNKNOWN])) {
     key = key + "?"
   }
+  const reaches = all.reaches[key]
+  if all.near { key = key + "near" }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
   const to = if asked >= 0 { asked } else { result }
@@ -1176,6 +1215,7 @@ export function instanceOf(
   f.shown = known
   f.args = args
   f.asked = asked
+  if reaches != null { f.reaches = reaches }
   addInstance(all, f)
   return f
 }

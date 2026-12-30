@@ -12,15 +12,9 @@ import {
   optOutSet,
   optRoundTrip,
   optRungArgv,
-  optRungChunks,
 } from "./opt_scan"
-import {
-  optChunk,
-  optChunkClear,
-  optChunkMoves,
-  optChunkSet,
-} from "./opt_chunk"
-import { optEscapeChoose, optEscapeRestore } from "./opt_escape"
+import { Chunked, optChunk } from "./opt_chunk"
+import { Renamed, optEscapeChoose, optEscapeRestore } from "./opt_escape"
 
 // Requests, with `optOut` holding what each carries. The host answers VALIDATE (whether the
 // module it carries validates) and WASM_OPT (1 with the result staged); every other request is answered 0.
@@ -56,48 +50,69 @@ const P_CHUNK_CHECKED = 7
 const P_ARGV = 8
 const P_END = 9
 
-let pc = P_END
-let rung = 1
-let lowMemory = 0
-let opts = 0
-let cur: u8[] = []
-let argvOut: u8[] = []
-// The chunk step's module and its moves, until the module validates.
-let stepOut: u8[] = []
-let stepMoves: u8[] = []
+// One chain of steps, across the requests it makes.
+type Chain = {
+  // The step it runs next.
+  pc: i32,
+  rung: i32,
+  lowMemory: i32,
+  opts: i32,
+  cur: u8[],
+  argvOut: u8[],
+  // The escape step's names, until `wasm-opt` has run.
+  renamed: Renamed | null,
+  // The chunk step's module and what it did, until the module validates.
+  stepOut: u8[],
+  chunked: Chunked | null,
+  // The chunks of the module in `cur`.
+  chunkFns: i32[],
+  // The requests not yet handed over, oldest first.
+  asks: Ask[],
+  qHead: i32,
+}
+type Ask = { code: i32, data: u8[] }
 
-// The requests not yet handed over, oldest first.
-let qCode: i32[] = []
-let qData: u8[][] = []
-let qHead = 0
+function newChain(rung: i32, lowMemory: i32, opts: i32, cur: u8[]): Chain {
+  return {
+    pc: P_END,
+    rung,
+    lowMemory,
+    opts,
+    cur,
+    argvOut: [],
+    renamed: null,
+    stepOut: [],
+    chunked: null,
+    chunkFns: [],
+    asks: [],
+    qHead: 0,
+  }
+}
+
+// The chain that waits for the host's answer.
+let running = newChain(1, 0, 0, [])
 
 // Starts the chain on the staged module. `rung` is 1 for `-O` and 3 for `-O3`, `low` the
 // `--low-memory-unused` bytes (0 for none) and `options` the `O_*` bits. Answers the first
 // request.
 export function optPipeStart(r: i32, low: i32, options: i32): i32 {
-  rung = r
-  lowMemory = low
-  opts = options
-  cur = optInBytes()
-  argvOut = []
-  qCode = []
-  qData = []
-  qHead = 0
-  if roundTrip(cur, "the emitted module") {
-    pc = P_ESCAPE
-    advance(0)
+  const c = newChain(r, low, options, optInBytes())
+  running = c
+  if roundTrip(c, c.cur, "the emitted module") {
+    c.pc = P_ESCAPE
+    advance(c, 0)
   }
-  return next()
+  return next(c)
 }
 
 // The answer to the last request (see `RQ_*`); answers the next one.
 export function optPipeResume(answer: i32): i32 {
-  if qHead < qCode.length { return next() }
-  qCode = []
-  qData = []
-  qHead = 0
-  advance(answer)
-  return next()
+  const c = running
+  if c.qHead < c.asks.length { return next(c) }
+  c.asks = []
+  c.qHead = 0
+  advance(c, answer)
+  return next(c)
 }
 
 // `optPipeStart` and `optPipeResume` over module or answer bytes `b`, for a driver in the seed.
@@ -113,171 +128,158 @@ export function optPipeResumeOf(answer: i32, b: u8[]): i32 {
 
 // The `wasm-opt` argv of the last WASM_OPT or DONE, one `\n`-terminated argument each.
 export function optPipeArgv(): i32 {
-  optOutSet(argvOut)
+  optOutSet(running.argvOut)
   return 0
 }
 
-function next(): i32 {
-  if qHead >= qCode.length {
+function next(c: Chain): i32 {
+  if c.qHead >= c.asks.length {
     optOutSet([])
     return RQ_ERROR
   }
-  const code = qCode[qHead]
-  optOutSet(qData[qHead])
-  qHead = qHead + 1
-  return code
+  const a = c.asks[c.qHead]
+  optOutSet(a.data)
+  c.qHead = c.qHead + 1
+  return a.code
 }
 
-function ask(code: i32, data: u8[]) {
-  qCode.push(code)
-  qData.push(data)
+function ask(c: Chain, code: i32, data: u8[]) { c.asks.push({ code, data }) }
+
+function on(c: Chain, bit: i32): boolean { return (c.opts & bit) != 0 }
+
+function flagText(c: Chain, out: u8[]) {
+  putText(out, if c.rung == 3 { "-O3" } else { "-O" })
 }
 
-function on(bit: i32): boolean { return (opts & bit) != 0 }
-
-function flagText(out: u8[]) {
-  putText(out, if rung == 3 { "-O3" } else { "-O" })
-}
-
-function fail(msg: u8[]) {
-  ask(RQ_ERROR, msg)
-  pc = P_END
+function fail(c: Chain, msg: u8[]) {
+  ask(c, RQ_ERROR, msg)
+  c.pc = P_END
 }
 
 // Runs steps from `pc` until one waits for an answer or the chain ends.
-function advance(answer: i32) {
+function advance(c: Chain, answer: i32) {
   let a = answer
   let waiting = false
-  while !waiting && pc != P_END {
-    waiting = runStep(a)
+  while !waiting && c.pc != P_END {
+    waiting = runStep(c, a)
     a = 0
   }
 }
 
 // One step; true when it left a request that needs an answer, or ended the chain.
-function runStep(a: i32): boolean {
-  if pc == P_ESCAPE { return escape() }
-  if pc == P_ESCAPE_RESTORE { return escapeRestore() }
-  if pc == P_CHUNK { return chunk() }
-  if pc == P_CHUNK_CHECKED { return chunkChecked(a) }
-  if pc == P_ARGV { return argv() }
+function runStep(c: Chain, a: i32): boolean {
+  if c.pc == P_ESCAPE { return escape(c) }
+  if c.pc == P_ESCAPE_RESTORE { return escapeRestore(c) }
+  if c.pc == P_CHUNK { return chunk(c) }
+  if c.pc == P_CHUNK_CHECKED { return chunkChecked(c, a) }
+  if c.pc == P_ARGV { return argv(c) }
   const msg: u8[] = []
   putText(msg, "the compiler's -O pipeline reached an unknown step")
-  fail(msg)
+  fail(c, msg)
   return true
 }
 
 // The escape step: the chosen callees named apart, one `wasm-opt` run inlining them.
-function escape(): boolean {
-  optInSet(cur)
-  if optEscapeChoose() != 1 {
-    pc = P_CHUNK
+function escape(c: Chain): boolean {
+  optInSet(c.cur)
+  c.renamed = optEscapeChoose()
+  if c.renamed == null {
+    c.pc = P_CHUNK
     return false
   }
-  argvOut = []
+  c.argvOut = []
   for p in ESCAPE_INLINE_PASSES {
-    putText(argvOut, p)
-    argvOut.push(10)
+    putText(c.argvOut, p)
+    c.argvOut.push(10)
   }
-  ask(RQ_WASM_OPT, optOutBytes())
-  pc = P_ESCAPE_RESTORE
+  ask(c, RQ_WASM_OPT, optOutBytes())
+  c.pc = P_ESCAPE_RESTORE
   return true
 }
 
 // Every function's name back, on the module `wasm-opt` wrote (staged by the host).
-function escapeRestore(): boolean {
+function escapeRestore(c: Chain): boolean {
   const stepped = optInBytes()
-  const rc = optEscapeRestore()
+  const rc = optEscapeRestore(c.renamed!)
   if rc != 1 {
     const msg: u8[] = []
-    flagText(msg)
+    flagText(c, msg)
     if rc == 0 {
       putText(
         msg,
         ": the escape step's module lost the function names it was given",
       )
-    } else if rc == -1 {
-      putText(msg, ": the escape step wrote a module it cannot read")
     } else {
-      putText(msg, ": the compiler's optEscapeRestore answered ")
-      if rc < 0 {
-        msg.push(45)
-        putDec(msg, 0 - rc)
-      } else {
-        putDec(msg, rc)
-      }
+      putText(msg, ": the escape step wrote a module it cannot read")
     }
-    fail(msg)
+    fail(c, msg)
     return true
   }
   const restored = optOutBytes()
-  if on(O_MAP) && codeStart(stepped) != codeStart(restored) {
+  if on(c, O_MAP) && codeStart(stepped) != codeStart(restored) {
     const msg: u8[] = []
-    flagText(msg)
+    flagText(c, msg)
     putText(
       msg,
       ": restoring the escape step's names moved the code its source map describes",
     )
-    fail(msg)
+    fail(c, msg)
     return true
   }
-  cur = restored
-  if on(O_DUMP_ESCAPE) { ask(RQ_DUMP_ESCAPE, cur) }
-  pc = P_CHUNK
+  c.cur = restored
+  if on(c, O_DUMP_ESCAPE) { ask(c, RQ_DUMP_ESCAPE, c.cur) }
+  c.pc = P_CHUNK
   return false
 }
 
 // The loop-chunk step (docs/architecture/loop-chunk.md), after every step that
 // renames, twins or inlines a function; skipped for the host's own wasmtime run.
-function chunk(): boolean {
-  optRungChunks(false, [])
-  pc = P_ARGV
-  if on(O_ENGINE_WASMTIME) || on(O_NO_CHUNK) { return false }
-  optInSet(cur)
-  if optChunk() != 1 { return false }
-  stepOut = optOutBytes()
-  optChunkMoves()
-  stepMoves = optOutBytes()
-  ask(RQ_VALIDATE, stepOut)
-  pc = P_CHUNK_CHECKED
+function chunk(c: Chain): boolean {
+  c.pc = P_ARGV
+  if on(c, O_ENGINE_WASMTIME) || on(c, O_NO_CHUNK) { return false }
+  optInSet(c.cur)
+  c.chunked = optChunk()
+  if c.chunked == null { return false }
+  c.stepOut = optOutBytes()
+  ask(c, RQ_VALIDATE, c.stepOut)
+  c.pc = P_CHUNK_CHECKED
   return true
 }
 
 // A chunked module that does not validate is dropped, and the chain goes on with its input.
-function chunkChecked(valid: i32): boolean {
-  pc = P_ARGV
-  if valid == 1 {
-    cur = stepOut
-    if on(O_MAP) { ask(RQ_MOVES, stepMoves) }
-    optRungChunks(true, optChunkSet())
-  } else {
-    optChunkClear()
+function chunkChecked(c: Chain, valid: i32): boolean {
+  c.pc = P_ARGV
+  const did = c.chunked
+  if valid == 1 && did != null {
+    c.cur = c.stepOut
+    c.chunkFns = did.fns
+    if on(c, O_MAP) { ask(c, RQ_MOVES, did.moves) }
   }
   return false
 }
 
 // The rung's argv over the module the chain ends with, which DONE carries.
-function argv(): boolean {
-  if !roundTrip(cur, "the rung's input") { return true }
-  optInSet(cur)
-  const names = if on(O_NAMES) { 1 } else { 0 }
-  if optRungArgv(rung, names, lowMemory) != 1 {
+function argv(c: Chain): boolean {
+  if !roundTrip(c, c.cur, "the rung's input") { return true }
+  optInSet(c.cur)
+  const names = if on(c, O_NAMES) { 1 } else { 0 }
+  if optRungArgv(c.rung, names, c.lowMemory, c.chunkFns) != 1 {
     const msg: u8[] = []
     putText(msg, "the compiler's optRungArgv refused the rung ")
-    flagText(msg)
-    fail(msg)
+    flagText(c, msg)
+    fail(c, msg)
     return true
   }
-  argvOut = optOutBytes()
-  ask(RQ_DONE, cur)
-  pc = P_END
+  c.argvOut = optOutBytes()
+  ask(c, RQ_DONE, c.cur)
+  c.pc = P_END
   return true
 }
 
 // `$VL_OPT_ROUNDTRIP`: the module writer must write `b` back unchanged, or the chain fails
 // naming `what`; its fault flips a bit of the answer first. False when it failed.
-function roundTrip(b: u8[], what: string): boolean {
-  if !on(O_ROUNDTRIP) { return true }
+function roundTrip(c: Chain, b: u8[], what: string): boolean {
+  if !on(c, O_ROUNDTRIP) { return true }
   optInSet(b)
   if optRoundTrip() != 1 {
     const msg: u8[] = []
@@ -286,11 +288,11 @@ function roundTrip(b: u8[], what: string): boolean {
       "$VL_OPT_ROUNDTRIP: the compiler's module writer does not decode ",
     )
     putText(msg, what)
-    fail(msg)
+    fail(c, msg)
     return false
   }
   const out = optOutBytes()
-  const flip = on(O_ROUNDTRIP_FAULT) && out.length > 0
+  const flip = on(c, O_ROUNDTRIP_FAULT) && out.length > 0
   const last = out.length - 1
   let at = 0
   while at < out.length && at < b.length {
@@ -308,7 +310,7 @@ function roundTrip(b: u8[], what: string): boolean {
   putDec(msg, out.length)
   putText(msg, " out, the first difference at offset ")
   putDec(msg, at)
-  fail(msg)
+  fail(c, msg)
   return false
 }
 

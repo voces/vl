@@ -27,7 +27,7 @@ module, and none is kept.
    (`repReserve`) and filled later (`repSet`), which fails where the content already has an id. Its
    content names its own id, so the producer keeps one reservation per such type.
 3. `unitType` and `unitTypeSet` add a heap type, under a name of the same kind. `repStoreNote` says which heap type a rep is held
-   on and, for a list, its backing array type. Each reader that would go from a rep through its
+   on and, for a list, its backing array type; a string's is noted too, on `runtimeType("string")`. Each reader that would go from a rep through its
    checker type to a heap asks this table first; it is empty in every other compile.
 4. `unitNew` makes an empty `IrFn`; the producer adds variables and nodes. A temp is read or dropped once, and the temps waiting to be read are read in
    the order they were made. It is read in the loop that makes it, not in one inside or around that. A unit
@@ -192,7 +192,7 @@ the key: who keeps units beyond one process names the compiler
 
 Copies need no row. For each listed callee offered by then, the key holds that callee's
 own key, which stands for its body, its storage and what it copied in turn. It is read off the `IrFn` the
-inliner would copy (`IrFn.irUnder`). A unit that calls a function another store offered is
+inliner would copy (`IrFn.irUnder`), and the storage under it is one part, however many ways lead to it. A unit that calls a function another store offered is
 neither kept, made nor offered. The producer links a module through the store that answered for its units:
 `unitLinkRest` looks for changed notes in that one alone.
 

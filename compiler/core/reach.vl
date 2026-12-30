@@ -1,0 +1,159 @@
+// What the place of a call says of its arguments (T9.6b). They bind the type parameters by themselves first. Where the
+// place refuses what the call gives once every type of the module stands, the module is walked again with the call
+// noted: its arguments are walked at the types that the place gives those type parameters, so that a call, a lambda or a
+// list written there is made for that type.
+
+import { isTaken, placeSays, signatureAt } from "./generics"
+import { reachedFrom } from "./place"
+import { Answer, Instance, PlaceOfCall, Signature } from "./record"
+import { NEVER } from "./table"
+import { Run, Value, Walk, factAt, newWalk } from "./values"
+
+// Signature `s` of `a` with each type parameter that the place of the call at `node`, of type `want`, gives a type at that
+// type, and the others as they are; null where the arguments are to bind them alone.
+export function reached(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  node: i32,
+  want: i32,
+): Signature | null {
+  const h = s.holes
+  if want < 0
+    || h == null
+    || s.result < 0
+    || !w.i.reaches.has(factAt(w, node)) {
+    return null
+  }
+  return signatureAt(
+    w,
+    a,
+    h.types.map((hole) => {
+      const t = placeSays(w, s.result, hole, want)
+      return if t < 0 { hole } else { t }
+    }),
+    node,
+  )
+}
+
+// How many calls of this walk take something of their place in the next.
+export function toldIn(w: Walk): i32 {
+  return w.places.refused.length + w.places.broken.length
+}
+
+// Notes that the call at `node`, of a function with signature `s`, is to hand its arguments what its place of type `want`
+// says, if that refuses `v`, what the call gives. The walk had `wrong` faults before the call, and `told` calls noted: a
+// fault in it that isn't of one noted since may come from what its arguments don't know.
+export function reaches(
+  w: Walk,
+  s: Signature,
+  v: Value,
+  wrong: i32,
+  told: i32,
+  node: i32,
+  want: i32,
+) {
+  const h = s.holes
+  if want < 0
+    || h == null
+    || s.result < 0
+    || !w.live
+    || w.i.reaches.has(factAt(w, node)) {
+    return
+  }
+  const place: PlaceOfCall = {
+    at: factAt(w, node),
+    node,
+    result: s.result,
+    holes: h.types,
+    want,
+  }
+  const isWrong = v.ty == NEVER || w.faults.length > wrong
+  if !isWrong && (v.ty == want || isTaken(w, v, want)) {
+    w.places.rest.push(place)
+  } else if saysAny(w, place) {
+    if !isWrong { w.places.refused.push(factAt(w, node)) }
+    else if toldIn(w) == told { w.places.broken.push(factAt(w, node)) }
+  }
+}
+
+// Whether the place of a call gives one of its type parameters a type.
+function saysAny(w: Walk, p: PlaceOfCall): boolean {
+  return p.holes.some((hole) => placeSays(w, p.result, hole, p.want) >= 0)
+}
+
+// Notes that the `map` call at `node` is to hand its lambda what its place says: the place refuses `v`, an element.
+export function refusedAt(w: Walk, v: Value, node: i32) {
+  const at = factAt(w, node)
+  if w.i.reaches.has(at) { return }
+  if v.ty == NEVER {
+    w.places.broken.push(at)
+  } else {
+    w.places.refused.push(at)
+  }
+}
+
+// Whether a call in `all`, the instances that the program reaches, doesn't take what its place says yet, and is to: a walk
+// of them from here on has it do so. Asked once all their types stand, since what a call gives may be refused only
+// because one of them isn't known yet. Where no place refuses anything, a call that has or runs something wrong is
+// next, if this `mayGuess`: `isRight` says which, and of two such the one that the other runs.
+export function reachesMore(
+  run: Run,
+  all: Instance[],
+  mayGuess: boolean,
+  isRight: (w: Walk, i: Instance) => boolean,
+): "no" | "refused" | "guessed" {
+  if all.every((i) => i.faults.length == 0) { return "no" }
+  let isRefused = false
+  for i in all {
+    if i.places.refused.length == 0 { continue }
+    isRefused = true
+    tell(run, i, i.places.refused)
+  }
+  if isRefused { return "refused" }
+  if !mayGuess { return "no" }
+  const wrong: Wrong[] = []
+  for i in all { wrong.push(...wrongIn(run, i, isRight)) }
+  const keys: Set<string> = Set()
+  for x in wrong { keys.add(x.i.key) }
+  const inner = wrong.filter((x) => {
+    return !reachedFrom(run, x.runs).some((i) => keys.has(i.key))
+  })
+  // Those of a ring each run the others.
+  for x in if inner.length > 0 { inner } else { wrong } {
+    tell(run, x.i, [x.at])
+  }
+  return if wrong.length > 0 { "guessed" } else { "no" }
+}
+
+// A call of `i`, by where `Instance.reaches` has it, with something wrong in it or in `runs`, what it calls.
+type Wrong = { i: Instance, at: i32, runs: Instance[] }
+
+function wrongIn(
+  run: Run,
+  i: Instance,
+  isRight: (w: Walk, i: Instance) => boolean,
+): Wrong[] {
+  const out: Wrong[] = []
+  for at in i.places.broken { out.push({ i, at, runs: [] }) }
+  const w = newWalk(run, i)
+  for p in i.places.rest {
+    if i.reaches.has(p.at) || !saysAny(w, p) { continue }
+    const runs: Instance[] = []
+    for c in i.calls {
+      const k = run.all.byKey[c.key]
+      if c.node == p.node && k != null { runs.push(run.all.list[k]) }
+    }
+    if runs.some((x) => !isRight(w, x)) { out.push({ i, at: p.at, runs }) }
+  }
+  return out
+}
+
+// Has the calls `more` of `i` take what their places say.
+function tell(run: Run, i: Instance, more: i32[]) {
+  const all: Set<i32> = Set()
+  for at in i.reaches { all.add(at) }
+  for at in more { all.add(at) }
+  i.reaches = all
+  run.all.reaches[i.key] = all
+}

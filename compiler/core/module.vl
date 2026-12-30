@@ -89,7 +89,8 @@ import { armType, choose, expr, innerAt } from "./exprs"
 import { judgeGetters } from "./contract"
 import { idleOperators } from "./operators"
 import { isShown } from "./overloads"
-import { callAgain, callValue } from "./calls"
+import { callAgain, callValue, isRight } from "./calls"
+import { reachesMore } from "./reach"
 import { missed, statement, stmts, walkInstance } from "./stmts"
 import { isMethod } from "./functions"
 import { loopValue } from "./loop_values"
@@ -351,7 +352,14 @@ export function walkProgram(
         .map((x) => x.start ?? startOf(x))
         .concat(asked)
         .concat(own)
-      exports = askStill(run, () => exportsOf(run, m, from))
+      const last: Export[][] = []
+      askStill(run, m, () => {
+        last.push(exportsOf(run, m, from))
+        const all: Instance[] = []
+        for x in last[last.length - 1] { all.push(...heldIn(x.code)) }
+        return all
+      })
+      exports = last[last.length - 1]
       for x in exports {
         if x.code != null { given.push(x.code) }
       }
@@ -543,6 +551,7 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
+  const tells: Tells = { refused: 0, guessed: 0 }
   let own: Instance[] = []
   run.roundKnew = -1
   // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
@@ -567,8 +576,9 @@ function settleModule(
     if !run.stale && !isStd(m) { takeWanted(run, start) }
     if !run.stale && !isStd(m) { takeWritten(run, start, () => reached([])) }
     if !run.stale && !isStd(m) { openSlots(run, m, start) }
+    let shown: Instance[] = []
     if !run.stale && !isStd(m) {
-      const shown = fillShown(run, m, start)
+      shown = fillShown(run, m, start)
       // What those call is of this module's walk too, and a module above lets go of its own alone.
       walkAsked(run)
       if !run.stale { takeWanted(run, start) }
@@ -577,17 +587,29 @@ function settleModule(
       }
     }
     // A function that captured a part which got a type is past, and the round after makes the one that takes its place.
-    if !run.stale && filledText(run) == filled { break }
+    const isFilled = filledText(run) == filled
+    const tellsMore = !run.stale
+      && isFilled
+      && tellsIn(
+      run,
+      tells,
+      () => reached(shown),
+      [start].concat(m.cells),
+      before,
+    )
+    if !run.stale && isFilled && !tellsMore { break }
     if run.waited { waits += 1 } else { rounds += 1 }
-    if filledText(run) != filled {
-      // The start and the variables may know functions that filled a list of another type.
+    if !isFilled || tellsMore {
+      // The start and the variables may know functions that filled a list of another type, or what a call gave before
+      // its place said more.
       for i in [start]
         .concat(m.cells)
         .concat(run.commons.values().slice(commons, run.commons.length)) {
         i.raised = Map()
         i.opens = Map()
+        if tellsMore { i.shorts = Set() }
       }
-      fills += 1
+      if !tellsMore { fills += 1 }
       rounds = 0
     }
     if rounds > most()
@@ -603,6 +625,14 @@ function settleModule(
   lentBy(run, start, run.lent.slice(lent, run.lent.length))
   return own
 }
+
+// How often a module is walked again for calls that take more of their places: one for each level of calls in calls that a
+// place refuses, and one for each of those that only have or run something wrong, as all above a mistake do.
+const MOST_TELLS = 100
+const MOST_GUESSES = 10
+
+// The walks of each kind so far.
+type Tells = { refused: i32, guessed: i32 }
 
 // In `Instance.stores` of a module's start, the types of the slots there that take functions of a module above.
 const LENT_SLOT = "(lent slot)"
@@ -637,20 +667,66 @@ function closeCommons(run: Run) {
   for h in run.commons.values() { h.at = SETTLED }
 }
 
-// What `ask` gives, which asks for functions once no module is open: it is run again until the variables of
+// `i`, if there is one.
+function heldIn(i: Instance | null): Instance[] {
+  return if i == null { [] } else { [i] }
+}
+
+// Whether `reachesMore` tells a call in one of `reached` more, counted in `tells`. Only those that this round made are
+// asked: the ones in `own`, and those after the first `count`.
+function tellsIn(
+  run: Run,
+  tells: Tells,
+  reached: () => Instance[],
+  own: Instance[],
+  count: i32,
+): boolean {
+  if tells.refused >= MOST_TELLS { return false }
+  const made: Set<string> = Set()
+  let isWrong = false
+  for i in own.concat(run.all.list.slice(count, run.all.list.length)) {
+    made.add(i.key)
+    if i.faults.length > 0 { isWrong = true }
+  }
+  if !isWrong { return false }
+  const more = reachesMore(
+    run,
+    reached().filter((i) => made.has(i.key)),
+    tells.guessed < MOST_GUESSES,
+    isRight,
+  )
+  if more == "refused" { tells.refused += 1 }
+  if more == "guessed" { tells.guessed += 1 }
+  return more != "no"
+}
+
+// What `ask` gives, functions of `m` asked for once no module is open: it is run again until the variables of
 // common_vars.vl in them keep their types.
-function askStill<T>(run: Run, ask: () => T): T {
+function askStill(run: Run, m: Module, ask: () => Instance[]): Instance[] {
   const before = run.all.list.length
   const commons = run.commons.length
   let rounds = 0
   let waits = 0
+  const tells: Tells = { refused: 0, guessed: 0 }
   run.roundKnew = -1
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
     beginRound(run, waits < most())
     const out = ask()
     walkAsked(run)
-    if !run.stale || rounds > most() {
+    const tellsMore = !run.stale
+      && tellsIn(
+      run,
+      tells,
+      () => reachedFrom(run, out),
+      [],
+      before,
+    )
+    if tellsMore {
+      rounds = 0
+      keepMade(run, m, before)
+    }
+    if !run.stale && !tellsMore || rounds > most() {
       run.mayWait = false
       closeCommons(run)
       return out
@@ -663,17 +739,23 @@ function askStill<T>(run: Run, ask: () => T): T {
 // Notes for `m` what its top level, its variables and its functions since the first `count` instances
 // asked of other modules: the types that this round gave the variables rest on it.
 function keepAsks(run: Run, m: Module, start: Instance, count: i32) {
-  const keep = (i: Instance) => {
-    for key, q in i.asks {
-      if m.thrown[key] == null { m.thrown[key] = q }
-    }
-  }
-  keep(start)
+  keepOf(m, start)
   start.asks = Map()
   for c in m.cells {
-    keep(c)
+    keepOf(m, c)
     c.asks = Map()
   }
+  keepMade(run, m, count)
+}
+
+function keepOf(m: Module, i: Instance) {
+  for key, q in i.asks {
+    if m.thrown[key] == null { m.thrown[key] = q }
+  }
+}
+
+// `keepAsks` of the functions of `m` alone.
+function keepMade(run: Run, m: Module, count: i32) {
   for i in run.all.list.slice(count, run.all.list.length) {
     keepAsksOf(run, m, i)
   }
@@ -683,9 +765,7 @@ function keepAsks(run: Run, m: Module, start: Instance, count: i32) {
 function keepAsksOf(run: Run, m: Module, i: Instance) {
   const isOwn = i.home.key == m.key
   if !isOwn && !isGuest(run.ts, i, m.key) { return }
-  for key, q in i.asks {
-    if m.thrown[key] == null { m.thrown[key] = q }
-  }
+  keepOf(m, i)
   if isOwn { return }
   m.gone[i.key] = true
   m.below[i.home.key] = true
@@ -1040,8 +1120,9 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
         out.push(
           askStill(
             run,
-            () => walkedAt(run, m, node, declaredName(nodeAt(node)), params, args),
-          ),
+            m,
+            () => [walkedAt(run, m, node, declaredName(nodeAt(node)), params, args)],
+          )[0],
         )
       }
       const isAll = !lists
@@ -1050,7 +1131,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
       if isAll { return }
     }
     if hasBound(node) {
-      const i = askStill(run, () => at(UNKNOWN))
+      const i = askStill(run, m, () => [at(UNKNOWN)])[0]
       for f in i.faults {
         const q = f.asked
         // A part of what the bound names has its type at every call.
@@ -1074,12 +1155,23 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
     const args = d.fnTyParams.map((_n) => UNKNOWN)
     const i = askStill(
       run,
-      () => walkedAt(run, m, node, d.fnName, params, args, true),
-    )
+      m,
+      () => [walkedAt(run, m, node, d.fnName, params, args, true)],
+    )[0]
     out.push(i)
     noteCalled(run, inner, [i])
   })
-  walkStored(run, m, own, isCalled, (ask) => askStill(run, ask), out)
+  walkStored(
+    run,
+    m,
+    own,
+    isCalled,
+    (ask) => {
+      const all = askStill(run, m, () => heldIn(ask()))
+      return if all.length > 0 { all[0] } else { null }
+    },
+    out,
+  )
   return out
 }
 

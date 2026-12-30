@@ -75,41 +75,35 @@ const INL_BUDGET = 16
 // The same for a callee that builds a record of numbers (`recMaker`): a cross product's 23.
 const INL_BUDGET_REC = 26
 
-// `ilRoot`'s mark for a callee the general rule claimed: it has no single ending node.
+// `lfRoot`'s mark for a callee the general rule claimed: it has no single ending node.
 const IL_GEN = -2
 
-// The leaves claimed so far, by `fnStmts` slot, each read only, with the node ending each, and
-// how many there are.
-let ilLeaf: Map<i32, IrFn> = Map()
-let ilRoot: Map<i32, i32> = Map()
-let ilReads: Map<i32, i32[]> = Map()
-let ilCount = 0
+// A function whose calls may become copies of it: the node ending it, and for one with such a node
+// what it reads, each once.
+type Leaf = { lfFn: IrFn, lfRoot: i32, lfReads: i32[] }
+
+// The leaves claimed so far in this compile, by `fnStmts` slot.
+let leaves: Map<i32, Leaf> = Map()
 
 // Forgets every leaf, at a compile's start.
-export function irInlineReset() {
-  ilLeaf = Map()
-  ilRoot = Map()
-  ilReads = Map()
-  ilCount = 0
-}
+export function irInlineReset() { leaves = Map() }
 
-// Forgets the caches `irInlineCalls` keeps for the function it is inlining into.
-export function irInlineFnCacheReset() {
-  ilDu = null
-  ilOutsOn = false
-  ilOuts = Map()
+// The function `irInlineCalls` is rewriting, with its def-use, taken at its first general copy,
+// and its out-variables, taken at the first `freeRead` that asks.
+type Caller = {
+  crFn: IrFn,
+  crDu: IrDu | null,
+  crOuts: Map<i32, boolean> | null,
 }
 
 // Whether functions may be copied: in a build no `-O` follows, which has no binaryen pass to inline a leaf.
 function inlineOn(): boolean { return gOptimized == 0 }
 
 // The function a caller of `pos` may hold a copy of, or null.
-export function irLeafAt(pos: i32): IrFn | null {
-  return if (ilRoot[pos] ?? -1) == -1 { null } else { ilLeaf[pos] ?? null }
-}
+export function irLeafAt(pos: i32): IrFn | null { return leaves[pos]?.lfFn }
 
 // Takes back the offer at `pos`.
-export function irLeafForget(pos: i32) { ilRoot[pos] = -1 }
+export function irLeafForget(pos: i32) { leaves.delete(pos) }
 
 // Keeps function `f`, which calls name `pos` (its `fnStmts` slot, or a unit's function index), when
 // a caller finished after it may hold a copy; answers whether.
@@ -119,14 +113,13 @@ export function irLeafNote(pos: i32, f: IrFn): boolean {
   const r = leafRoot(f)
   // The checker refuses a source local that may be read before it is assigned.
   if r < 0 && (genCost(f) < 0 || !setFirst(f)) { return false }
-  ilLeaf[pos] = f
-  ilRoot[pos] = if r < 0 { IL_GEN } else { r }
-  if r >= 0 {
-    const reads: i32[] = []
-    leafReads(f, r, reads)
-    ilReads[pos] = reads
+  const reads: i32[] = []
+  if r >= 0 { leafReads(f, r, reads) }
+  leaves[pos] = {
+    lfFn: f,
+    lfRoot: if r < 0 { IL_GEN } else { r },
+    lfReads: reads,
   }
-  ilCount = ilCount + 1
   return true
 }
 
@@ -311,8 +304,8 @@ type IlCopy = {
 
 // Replaces each direct call of a leaf in `f` by a copy of the leaf; answers how many.
 export function irInlineCalls(f: IrFn): i32 {
-  if ilCount == 0 { return 0 }
-  irInlineFnCacheReset()
+  if leaves.length == 0 { return 0 }
+  const cr: Caller = { crFn: f, crDu: null, crOuts: null }
   let n = 0
   const bodies: i32[][] = [f.irBody]
   // Whether the general rule may copy into each body: no value an arm yields, at any depth.
@@ -321,7 +314,7 @@ export function irInlineCalls(f: IrFn): i32 {
   const moves: SpanMoves = { opens: Map(), closes: Map() }
   let k = 0
   while k < bodies.length {
-    n = n + inlineBody(f, bodies[k], open[k], moves)
+    n = n + inlineBody(cr, bodies[k], open[k], moves)
     for id in bodies[k] {
       irPushBodies(f, id, bodies, pos)
       while open.length < bodies.length {
@@ -333,9 +326,6 @@ export function irInlineCalls(f: IrFn): i32 {
   respan(f, moves)
   return n
 }
-
-// The def-use of the function `irInlineCalls` is rewriting, taken at its first general copy.
-let ilDu: IrDu | null = null
 
 // Whether the bodies node `n` holds are statement bodies: a loop's, a block's, a walk's, or a
 // statement `if`'s arms, never an arm whose last value is the node's value.
@@ -353,6 +343,7 @@ function stmtCall(n: IrNode): RCall | null {
 // One body being rewritten: its statements as they stood, the index of each temp's let among
 // them, and the copies to insert before each index (`b.length` for the end).
 type IlBody = {
+  ibIn: Caller,
   ibB: i32[],
   ibDef: Map<i32, i32>,
   ibBefore: Map<i32, i32[]>,
@@ -362,14 +353,16 @@ type IlBody = {
   ibHeldOn: boolean,
 }
 
-// The body record of `b` of `f`, its lets indexed once.
-function bodyOf(f: IrFn, b: i32[]): IlBody {
+// The body record of `b` of `cr`'s function, its lets indexed once.
+function bodyOf(cr: Caller, b: i32[]): IlBody {
+  const f = cr.crFn
   const d: Map<i32, i32> = Map()
   for x, j in b {
     const n = f.irNodes[x]
     if n is SLet { d[n.lDst] = j }
   }
   return {
+    ibIn: cr,
     ibB: b,
     ibDef: d,
     ibBefore: Map(),
@@ -379,21 +372,27 @@ function bodyOf(f: IrFn, b: i32[]): IlBody {
   }
 }
 
-// Copies the leaf calls of body `b` of `f` in place; answers how many. `open`: the general rule
-// may copy here. `moves` takes what stands in place of each call.
-function inlineBody(f: IrFn, b: i32[], open: boolean, moves: SpanMoves): i32 {
+// Copies the leaf calls of body `b` of `cr`'s function in place; answers how many. `open`: the
+// general rule may copy here. `moves` takes what stands in place of each call.
+function inlineBody(
+  cr: Caller,
+  b: i32[],
+  open: boolean,
+  moves: SpanMoves,
+): i32 {
+  const f = cr.crFn
   // The body is indexed at its first call of a leaf, and never when it holds none.
   let bd: IlBody | null = null
   let n = 0
   let i = 0
   while i < b.length {
     const c = stmtCall(f.irNodes[b[i]])
-    const gen = c != null && (ilRoot[c.caCallee] ?? -1) == IL_GEN
-    if c != null && !gen && ilLeaf.has(c.caCallee) {
-      if bd == null { bd = bodyOf(f, b) }
+    const gen = c != null && leaves[c.caCallee]?.lfRoot == IL_GEN
+    if c != null && !gen && leaves.has(c.caCallee) {
+      if bd == null { bd = bodyOf(cr, b) }
       if bd != null && inlineAt(f, bd, i) { n = n + 1 }
     } else if open && c != null && gen {
-      if bd == null { bd = bodyOf(f, b) }
+      if bd == null { bd = bodyOf(cr, b) }
       if bd != null
         && (letsCallee(c.caCallee) || !heldAcross(f, bd, i))
         && genAt(f, bd, i) {
@@ -454,8 +453,8 @@ function respan(f: IrFn, m: SpanMoves) {
 // set first writes every value held before it (`stageLeadOf`), and a value the stack cannot give in
 // that order waits in a local (`irLRetry`).
 function letsCallee(pos: i32): boolean {
-  const g = ilLeaf[pos] ?? null
-  return g != null && letsOnly(g)
+  const g = leaves[pos]
+  return g != null && letsOnly(g.lfFn)
 }
 
 function letsOnly(f: IrFn): boolean {
@@ -506,11 +505,12 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   const cn = f.irNodes[callId]
   const c = stmtCall(cn)
   if c == null { return false }
-  const g = ilLeaf[c.caCallee] ?? null
-  if g == null { return false }
+  const leaf = leaves[c.caCallee]
+  if leaf == null { return false }
+  const g = leaf.lfFn
   if c.caNever || c.caWb.length > 0 { return false }
   if c.caArgs.length != g.irParams.length { return false }
-  const root = ilRoot[c.caCallee] ?? -1
+  const root = leaf.lfRoot
   if root < 0 { return false }
   const gEnd = g.irNodes[root]
   // A let of the call takes the leaf's returned value at its own temp's rep; a call statement
@@ -535,7 +535,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
   if !leafOrdered(g, root) { return copyUnordered(f, bd, i, cp, c) }
   // The leaf's reads in lowering order: each argument temp anchors the copies after it, which
   // keeps the caller's pending temps in the order they are read.
-  const reads = ilReads[c.caCallee] ?? []
+  const reads = leaf.lfReads
   let last = -1
   // The arguments read so far that are variables: a copy goes after the last statement that writes one.
   let vars: i32[] = []
@@ -623,7 +623,7 @@ function lastWrite(f: IrFn, bd: IlBody, vars: i32[], from: i32, i: i32): i32 {
 // Rewrites call node `callId` of `f` to the end of the leaf `cp` copies, as `inlineAt` does.
 function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   const g = cp.icF
-  const root = ilRoot[callee] ?? -1
+  const root = leaves[callee]?.lfRoot ?? -1
   const cn = f.irNodes[callId]
   // The end takes the call's own node, so its spans and tail marks keep pointing at it.
   const endRhs = copyRhs(cp, leafRhs(g, root))
@@ -650,10 +650,10 @@ function copyUnordered(
 ): boolean {
   const g = cp.icF
   for a in c.caArgs {
-    if !freeRead(f, a) { return false }
+    if !freeRead(bd.ibIn, a) { return false }
   }
   const list = bd.ibBefore[i] ?? []
-  for v in ilReads[c.caCallee] ?? [] {
+  for v in leaves[c.caCallee]?.lfReads ?? [] {
     if g.irVars[v].vKind != "param" {
       const d = leafDef(g, v)
       const r = copyRhs(cp, leafRhs(g, d))
@@ -834,8 +834,9 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   const cn = f.irNodes[callId]
   const c = stmtCall(cn)
   if c == null { return false }
-  const g = if (ilRoot[c.caCallee] ?? -1) == IL_GEN { ilLeaf[c.caCallee] ?? null } else { null }
-  if g == null { return false }
+  const leaf = leaves[c.caCallee]
+  if leaf == null || leaf.lfRoot != IL_GEN { return false }
+  const g = leaf.lfFn
   if c.caNever || c.caWb.length > 0 { return false }
   if c.caArgs.length != g.irParams.length { return false }
   const gb = g.irBody
@@ -870,7 +871,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
   for pv, p in g.irParams {
     const a = c.caArgs[p]
     if irOpndRep(f, a) != g.irVars[pv].vRep { return false }
-    if !(assigned[pv] ?? false) && freeRead(f, a) {
+    if !(assigned[pv] ?? false) && freeRead(bd.ibIn, a) {
       cp.cpVar[pv] = a
     } else {
       const l = irVarNew(f, g.irVars[pv].vRep, "local", -1)
@@ -935,13 +936,8 @@ function heldIndex(f: IrFn, bd: IlBody) {
     opens.push(0)
     closes.push(0)
   }
-  if ilDu == null { ilDu = irDuOf(f) }
-  const du = ilDu
-  if du == null {
-    // No def-use: every position may hold a value.
-    while bd.ibHeld.length < n { bd.ibHeld.push(true) }
-    return
-  }
+  const du = bd.ibIn.crDu ?? irDuOf(f)
+  bd.ibIn.crDu = du
   const at: Map<i32, i32> = Map()
   let j = 0
   while j < n {
@@ -979,27 +975,29 @@ function heldIndex(f: IrFn, bd: IlBody) {
 
 // Whether caller operand `a` of `f` reads the same value however often a copy reads it: an
 // immediate, a string, or a parameter or local.
-function freeRead(f: IrFn, a: Opnd): boolean {
+function freeRead(cr: Caller, a: Opnd): boolean {
+  const f = cr.crFn
   if a is OVar {
     if a.ov < 0 || a.ov >= f.irVars.length || f.irVars[a.ov].vKind == "temp" {
       return false
     }
     // A statement's out-variable is its value on the stack, read once like a temp.
-    if !ilOutsOn {
-      ilOutsOn = true
-      for n in f.irNodes {
-        const o = irOutVarOf(n)
-        if o >= 0 { ilOuts[o] = true }
-      }
-    }
-    return !(ilOuts[a.ov] ?? false)
+    const outs = cr.crOuts ?? outsOf(f)
+    cr.crOuts = outs
+    return !outs.has(a.ov)
   }
   return true
 }
 
-// The out-variables of the function `freeRead` last indexed.
-let ilOutsOn = false
-let ilOuts: Map<i32, boolean> = Map()
+// The out-variables of `f`'s statements.
+function outsOf(f: IrFn): Map<i32, boolean> {
+  const outs: Map<i32, boolean> = Map()
+  for n in f.irNodes {
+    const o = irOutVarOf(n)
+    if o >= 0 { outs[o] = true }
+  }
+  return outs
+}
 
 // Whether every field read among statements `b` of `g` finds its row once copied, marking in
 // `spill` each parameter whose argument's variable has no row of its own.

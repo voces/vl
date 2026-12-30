@@ -111,7 +111,7 @@ test("parse-replay: a slice of the compiler's own graph checks the same after a 
     entry: `import { lintReset } from "./lint"
 import { warnRows } from "./check_findings"
 import { parseReplaySet } from "./parse_bank"
-import { fmtSetSource } from "./format"
+import { formatProgram } from "./format"
 import { optPipeStart } from "./opt_pipe"
 print(warnRows().length)
 `,
