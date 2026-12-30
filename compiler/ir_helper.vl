@@ -306,15 +306,23 @@ function loopDo(self: Build, label: i32, f: () => void) {
   self.loopIn(label, self.close())
 }
 
-// The next free local, of rep `rep`, holding `v`.
-function keep(self: Build, v: Opnd): OVar {
-  const x = self.local(
-    irOpndRep(self.fn, v),
-    self.fn.irParams.length + self.locals,
-  )
+// The next free local, of rep `rep`. A helper takes all its locals so, or gives each its slot (`local`), never both.
+function fresh(self: Build, rep: i32): OVar {
   self.locals += 1
+  return self.local(rep, self.fn.irParams.length + self.locals - 1)
+}
+
+// A fresh local that holds `v`.
+function keep(self: Build, v: Opnd): OVar {
+  const x = self.fresh(irOpndRep(self.fn, v))
   self.set(x, v)
   return x
+}
+
+// `keyNumLocalsAt` for a helper with fresh locals.
+function keepKeyNums(self: Build, e: i32) {
+  const n = self.fn.irParams.length
+  self.locals = self.keyNumLocalsAt(e, n + self.locals) - n
 }
 
 // `v` must be a variable or an immediate: a temp would be defined outside the arm.
@@ -1562,9 +1570,8 @@ type Search = {
   hash: Opnd,
 }
 
-// Returns `at` when live entry `ev` of `m` holds its key.
-function returnIfHit(self: Build, m: Search, ev: OVar, at: () => Opnd) {
-  const hit = () => self.ret(at())
+// Does `hit` when live entry `ev` of `m` holds its key.
+function whenHit(self: Build, m: Search, ev: OVar, hit: () => void) {
   self.whenDo(self.liveAt(m.lv, ev), () => {
     if m.kind == MAP_KEY_STR {
       // The stored key's memo gates the compare: the set that stores a key hashes it first.
@@ -1600,10 +1607,10 @@ function search(self: Build, m: Search, find: boolean) {
     const i = self.keep(i32(0))
     self.loopDo(0, () => {
       self.exitIf(self.test("ge", i, m.count), 0)
-      self.returnIfHit(
+      self.whenHit(
         m,
         i,
-        () => if find { self.add(i, i32(1)) } else { self.sub(i32(-2), i) },
+        () => self.ret(if find { self.add(i, i32(1)) } else { self.sub(i32(-2), i) }),
       )
       self.set(i, self.add(i, i32(1)))
     })
@@ -1616,18 +1623,16 @@ function search(self: Build, m: Search, find: boolean) {
     if text { self.op(I32(), "and", tag, mask) } else { self.slotOf(tag, mask) },
   )
   const slot = self.keep(start)
+  const ent = self.fresh(I32())
+  const found = () => self.jump(0)
   self.loopDo(0, () => {
-    const ent = self.keep(
-      self.aget(
-        aTy(),
-        m.ix,
-        if text { slot } else { self.pairEnt(slot) },
-      ),
+    self.set(
+      ent,
+      self.aget(aTy(), m.ix, if text { slot } else { self.pairEnt(slot) }),
     )
-    self.returnIf(self.eqz(ent), if find { ent } else { slot })
-    const at = () => if find { ent } else { slot }
+    self.exitIf(self.eqz(ent), 0)
     if text {
-      self.returnIfHit(m, self.keep(self.sub(ent, i32(1))), at)
+      self.whenHit(m, self.keep(self.sub(ent, i32(1))), found)
     } else {
       // A deleted pair (entry -1) is never a hit.
       self.whenDo(
@@ -1636,14 +1641,12 @@ function search(self: Build, m: Search, find: boolean) {
           self.whenDo(
             if gMapDeletes { self.test("gt", ent, i32(0)) } else { null },
             () => {
-              if m.kind < MAP_KEY_VAL { return self.ret(at()) }
-              const same = self.keyValSameAt(
-                m.kind - MAP_KEY_VAL,
-                m.kb,
-                self.sub(ent, i32(1)),
-                m.key,
+              if m.kind < MAP_KEY_VAL { return found() }
+              const at = self.sub(ent, i32(1))
+              self.whenDo(
+                self.keyValSameAt(m.kind - MAP_KEY_VAL, m.kb, at, m.key),
+                found,
               )
-              self.whenDo(same, () => self.ret(at()))
             },
           )
         },
@@ -1652,7 +1655,7 @@ function search(self: Build, m: Search, find: boolean) {
     self.set(slot, self.op(I32(), "and", self.add(slot, i32(1)), mask))
     self.whenDo(self.test("eq", slot, start), () => self.put({ tpWhy: 0 }))
   })
-  self.put({ tpWhy: 0 })
+  self.ret(if find { ent } else { slot })
 }
 
 // `__map_probe__(h, index, count, live, keys, key)` for string keys of hash `h`, and `(index, key, keys, count, live)`
@@ -1673,9 +1676,12 @@ export function mapProbeFnCode(out: u8[], kind: i32): IrFn | null {
     kb = hb.param(arr(back, false))
     key = hb.param(str())
   }
-  if vi >= 0 { hb.locals = hb.keyNumLocalsAt(repKeyAt(vi), 5) - 5 }
+  if vi >= 0 { hb.keepKeyNums(repKeyAt(vi)) }
   hb.search({ ix, kb, count, lv, back, kind, key, hash }, false)
-  return hb.finish("__map_probe__", out)
+  return hb.finish(
+    if text { "__map_probe__" } else if vi >= 0 { "__map_probe_val__" } else { "__map_probe_i32__" },
+    out,
+  )
 }
 
 // An i64 key variable's pair tag, as `fbMapTagOfI64` computes it.
@@ -1999,9 +2005,7 @@ function mapFindFnCode(out: u8[], t: MapCompactTys): IrFn | null {
   const m = hb.param(arr(t.mapTy, false))
   const key = hb.param(mapSetKeyRep(t.keyKind))
   const kind = t.keyKind
-  if kind >= MAP_KEY_VAL {
-    hb.locals = hb.keyNumLocalsAt(repKeyAt(kind - MAP_KEY_VAL), 2) - 2
-  }
+  if kind >= MAP_KEY_VAL { hb.keepKeyNums(repKeyAt(kind - MAP_KEY_VAL)) }
   hb.search(
     {
       hash: if kind == MAP_KEY_STR { hb.keep(hb.strKeyHash(key)) } else { i32(0) },

@@ -88,8 +88,8 @@ is narrowed to, where the destination holds a member under another tag; delivere
    per flavor-blind shape, `compiler/ir_helper.vl:irMapOpFnCode`, one helper per (`MAP_OP_*`, map
    row): delete writes the probe, the tombstone, the cleared references and the size; clear resets
    in place; find answers the key's entry from the shared probe body (`search`),
-   written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
-   bodies; keys and values copy the live entries. Each is an out-of-line call
+   written inline, and every `has` takes its answer there; each probe helper
+   (`mapProbeFnCode`) ends with the same `search` and answers the slot; keys and values copy the live entries. Each is an out-of-line call
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
    A helper is one function per (op, row), named by that pair, so every module that needs the pair
    reaches the same function. A helper with one reference in the linked program is inlined
@@ -141,7 +141,8 @@ is narrowed to, where the destination holds a member under another tag; delivere
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
 - **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
-  the runtime helpers in `compiler/ir_helper.vl` (`search`, which every probe and find ends with, small mode's scan in it, the resize, store, operation, compaction, resync, grow and copy helpers).
+  the runtime helpers in `compiler/ir_helper.vl` (`search`, which ends every
+  probe and find and holds small mode's scan; the resize, store, operation, compaction, resync, grow and copy helpers).
 
 A list, map or set read as another type is [`core`](../core/README.md)'s: [containers](../core/containers.md) and
 [declared types](../core/declared.md) say which are read in place and which are refused.
