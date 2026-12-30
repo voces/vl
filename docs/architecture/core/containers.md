@@ -232,6 +232,14 @@ own type, `compiler/core/maps.vl:hasEach` asks by each type that the key may hav
 gives false. A number of a wider type is one of the set's where converting it to the set's own loses nothing
 (`compiler/core/casts.vl:exactly`). Nothing writes through a `readonly` slot, so only reads need this.
 
+**Containers in a slot of a union.** A list, map or set put there is logged at the members of its own layout alone
+(`storage.vl:pairsFresh`), since a test keeps a container's own type (`types.vl:provedAs`). So where the slot's type has
+no nominal type, a write to a container that is itself a member finds one layout. Where a nominal type is anywhere in it
+(`fits.vl:holdsName`), or no member has the container's layout, the container is logged at every member that it may pass
+as: a test of what holds a nominal type doesn't see the name. A read past a test of a record, list or map gives a part at the type
+that the test showed, so the slot is told the layout of each container that the part's type has. That is no put, and no
+write is judged by it (`storage.vl:readAs`).
+
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
 
@@ -265,6 +273,13 @@ compared, and used as keys, where the answer is known from how they were made.
 - A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
   stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
   made at one of the types and refused.
+- `has`, `add` and `delete` on one of several sets of records are refused as not built.
+- A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
+  `B`. A read of it can then trap, and a write put in what `N` does not hold.
+- An index into a map of a nominal type stops the compiler. A write to or `delete` on `Map<string, C> | Map<string, C |
+  null>` out of a slot is refused as not built where `C` has a nominal type.
+- A record that holds one of two containers, as `({ b: i32[] } | { b: (i32 | null)[] })[]` or a list of either, is given the layouts of both
+  in its field. A read of `b` stops the compiler, and a write to such a container that only one type takes is refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - A list whose type a call left out goes to a place with a written list type, which may then put values in it: `const s:

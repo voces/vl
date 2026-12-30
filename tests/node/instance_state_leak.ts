@@ -5,7 +5,6 @@
 // whose first module the emitter refuses. The invariant names no particular
 // state: a program compiles to the same bytes after any other program as on a fresh instance.
 // Every fresh module is run on V8 once; a shared-instance module with equal bytes needs no run.
-// The audit of the emitter's module-scope state is docs/internals/emitter-module-state.md.
 //
 // Run: node --test tests/node/instance_state_leak.ts
 import { readFileSync } from "node:fs";

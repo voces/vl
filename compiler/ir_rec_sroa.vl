@@ -3,8 +3,13 @@
 // is held in a local of its own and the record is not built. A use this module does not prove
 // local escapes the whole alias class; the statements it replaces become drops `irDce` deletes.
 // A record written more than once is split where no field of it is stored (`splitWebs`).
-import { repIsScalar, repSubWord } from "./rep_table"
-import { oiOf, ovOf } from "./ir"
+import {
+  Reps,
+  repIsScalar,
+  repNodeAt,
+  repNodeKids,
+  repSubWord,
+} from "./rep_table"
 import {
   IrFn,
   IrNode,
@@ -35,6 +40,8 @@ import {
   irOutVarOf,
   irPushBodies,
   irVarNew,
+  oiOf,
+  ovOf,
 } from "./ir"
 import {
   IrDu,
@@ -44,7 +51,6 @@ import {
   irDuSetFirst,
   irDuUses,
 } from "./ir_defuse"
-import { repNodeAt, repNodeKids } from "./rep_table"
 import {
   RBox,
   RLayouts,
@@ -160,7 +166,7 @@ function recTree(
   if mk >= 0 {
     const at = tree.length
     tree.push({ rnMk: mk, rnCls: [], rnChild: [] })
-    const kids = repNodeKids(f.irVars[root].vRep)
+    const kids = repNodeKids(f.reps, f.irVars[root].vRep)
     const nested: i32[][] = []
     for _k in kids { nested.push([]) }
     const cls = aliasClass(no, f, d, root, extra, parent, hidden, kids, nested)
@@ -171,7 +177,7 @@ function recTree(
     const r = lit.lRhs
     if !(r is RMakeRec) { return -1 }
     for kid, k in kids {
-      if heldInLocal(kid) {
+      if heldInLocal(f.reps, kid) {
         tree[at].rnChild.push(-1)
       } else {
         const o = r.mrFields[k]
@@ -239,12 +245,12 @@ function recordRoot(no: Refused, f: IrFn, d: IrDu, v: i32): i32 {
   if !(dn is SLet) || dn.lDst != v { return -1 }
   const r = dn.lRhs
   if !(r is RMakeRec) { return -1 }
-  const rn = repNodeAt(f.irVars[v].vRep)
+  const rn = repNodeAt(f.reps, f.irVars[v].vRep)
   if !(rn is RRecord) {
     why(no, "no record")
     return -1
   }
-  const kids = repNodeKids(f.irVars[v].vRep)
+  const kids = repNodeKids(f.reps, f.irVars[v].vRep)
   if kids.length == 0 || kids.length != r.mrFields.length {
     why(no, "fields unlike its row")
     return -1
@@ -254,9 +260,9 @@ function recordRoot(no: Refused, f: IrFn, d: IrDu, v: i32): i32 {
       why(no, "a field not at its own rep")
       return -1
     }
-    if !heldInLocal(kid) {
+    if !heldInLocal(f.reps, kid) {
       const o = r.mrFields[k]
-      const kn = repNodeAt(kid)
+      const kn = repNodeAt(f.reps, kid)
       if !(kn is RRecord) || !(o is OVar) || fillsField(f, d, o.ov) != id {
         why(no, "a record field not a literal it alone holds")
         return -1
@@ -347,7 +353,7 @@ function nestedRead(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
   if !(n is SLet) { return false }
   const r = n.lRhs
   if (!(r is RGetField) || !isVar(r.gfV, m)) { return false }
-  if r.gfIx < 0 || r.gfIx >= kids.length || heldInLocal(kids[r.gfIx]) {
+  if r.gfIx < 0 || r.gfIx >= kids.length || heldInLocal(f.reps, kids[r.gfIx]) {
     return false
   }
   const t = n.lDst
@@ -364,7 +370,7 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
     if !isVar(n.sfV, m) || isVar(n.sfSrc, m) { return false }
     return n.sfIx >= 0
       && n.sfIx < kids.length
-      && heldInLocal(kids[n.sfIx])
+      && heldInLocal(f.reps, kids[n.sfIx])
       && irOpndRep(f, n.sfSrc) == kids[n.sfIx]
   }
   if n is SDrop { return isVar(n.dpV, m) }
@@ -372,7 +378,7 @@ function fieldUse(f: IrFn, n: IrNode, m: i32, kids: i32[]): boolean {
   const r = n.lRhs
   if !(r is RGetField) { return false }
   if !isVar(r.gfV, m) { return false }
-  if r.gfIx < 0 || r.gfIx >= kids.length || !heldInLocal(kids[r.gfIx]) {
+  if r.gfIx < 0 || r.gfIx >= kids.length || !heldInLocal(f.reps, kids[r.gfIx]) {
     return false
   }
   return n.lDst >= 0
@@ -418,7 +424,7 @@ function fieldsSettable(
       if hidden[o.ov] ?? false { return false }
       if f.irVars[o.ov].vKind == "temp" {
         const rep = f.irVars[o.ov].vRep
-        if heldInLocal(rep) && !repIsScalar(rep) { return false }
+        if heldInLocal(f.reps, rep) && !repIsScalar(rep) { return false }
         const ds = irDuDefs(d, o.ov)
         if (
           irDuUses(d, o.ov).length != 1
@@ -448,7 +454,7 @@ function splitTree(
   const locals: i32[][] = []
   let any = -1
   for t in tree {
-    const kids = repNodeKids(f.irVars[t.rnCls[0]].vRep)
+    const kids = repNodeKids(f.reps, f.irVars[t.rnCls[0]].vRep)
     const ls: i32[] = []
     for kid, k in kids {
       if t.rnChild[k] < 0 {
@@ -596,8 +602,8 @@ function moveSpanEnds(f: IrFn, mk: i32, last: i32) {
 
 // Whether a field of rep `r` is held in a local of its own: any rep but a record, which splits as
 // a nested literal, and a sub-word slot, which a `struct.set` truncates.
-export function heldInLocal(r: i32): boolean {
-  const n = repNodeAt(r)
+export function heldInLocal(reps: Reps, r: i32): boolean {
+  const n = repNodeAt(reps, r)
   if n == null || repSubWord(r) { return false }
   return match n {
     RPrim => n.rpK != "null" && n.rpK != "v128"
@@ -645,7 +651,7 @@ function splitWebs(
     owns[m] = o == m
     const ls = web[o] ?? []
     if ls.length == 0 {
-      for k in repNodeKids(f.irVars[m].vRep) {
+      for k in repNodeKids(f.reps, f.irVars[m].vRep) {
         ls.push(irVarNew(f, k, "local", -1))
       }
     }
@@ -773,8 +779,8 @@ function copiedVar(n: IrNode): i32 {
 // a copy or a field read.
 function webVar(f: IrFn, d: IrDu, v: i32, hidden: Map<i32, boolean>): boolean {
   if f.irVars[v].vKind == "param" || (hidden[v] ?? false) { return false }
-  if !(repNodeAt(f.irVars[v].vRep) is RRecord) { return false }
-  const kids = repNodeKids(f.irVars[v].vRep)
+  if !(repNodeAt(f.reps, f.irVars[v].vRep) is RRecord) { return false }
+  const kids = repNodeKids(f.reps, f.irVars[v].vRep)
   for k in kids {
     if !repIsScalar(k) { return false }
   }
