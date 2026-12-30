@@ -381,6 +381,8 @@ const FITS_TWO = "the value fits more than one record that the type lists"
 
 // A union. A record is written once no other one fits too: a reader could not tell which it was.
 function writeUnion<T>(r: Rend, x: T, depth: i32): boolean {
+  // No text is shorter than nothing: this is only for the compiler, whatever members `T` has.
+  if r.n < 0 { allApart<T, null, string, i32>() }
   let records = 0
   for member M in T {
     match M {
@@ -405,24 +407,26 @@ function writeUnion<T>(r: Rend, x: T, depth: i32): boolean {
 // Refuses a union with two members that one text could be read as. It has work only for the compiler,
 // so it is called where no program comes, or where a text fits no member.
 function allApart<T, Null, Str, Int>() {
-  for member M in T {
-    for member N in T {
-      match M {
-        record => match N {
-          record => if M !is N { needs<M, N, Null, Str, Int>() } else if N !is M { needs<N, M, Null, Str, Int>() } else {}
-          Map<string, infer _V> => twoAlike<M>()
-          _ => {}
-        }
-        Map<string, infer _V> => match N {
-          Map<string, infer _W> => if M !is N { twoAlike<M>() } else {}
-          _ => {}
-        }
-        (infer _E)[] => match N {
-          (infer _F)[] => if M !is N { twoAlike<M>() } else {}
-          _ => {}
-        }
+  for member M in T { apartFrom<M, T, Null, Str, Int, Str | Int>() }
+}
+
+function apartFrom<M, T, Null, Str, Int, Lit>() {
+  for member N in T {
+    match M {
+      record => match N {
+        record => if M !is N { needs<M, N, Null, Str, Int, Lit>() } else if N !is M { needs<N, M, Null, Str, Int, Lit>() } else {}
+        Map<string, infer _V> => twoAlike<M>()
         _ => {}
       }
+      Map<string, infer _V> => match N {
+        Map<string, infer _W> => if M !is N { twoAlike<M>() } else {}
+        _ => {}
+      }
+      (infer _E)[] => match N {
+        (infer _F)[] => if M !is N { twoAlike<M>() } else {}
+        _ => {}
+      }
+      _ => {}
     }
   }
 }
@@ -431,33 +435,46 @@ function twoAlike<M>() {
   match M { _ => refuse "JSON can't tell two members of this union apart: it can have one list, and one map or else records" }
 }
 
-// Refuses unless `A` has a field that no text of a `B` needs to have and an `A` always has, or a literal
-// where `B` has another. `Null`, `Str` and `Int` are `null`, `string` and `i32`.
-function needs<A, B, Null, Str, Int>() {
+// Refuses unless `A` has a literal where `B` has another, or a field that `B` needs not have.
+// `Null`, `Str` and `Int` are `null`, `string` and `i32`, and `Lit` is the last two.
+function needs<A, B, Null, Str, Int, Lit>() {
+  for field f: F in A {
+    if F !is Lit {}
+    else if Str is F {}
+    else if Int is F {}
+    else {
+      const n = f.name
+      for field g: G in B {
+        if G is Lit {
+          const m = g.name
+          const k: typeof n = n
+          @alike {
+            if k is typeof m {
+              if F is G { break @alike }
+              else if G is F { break @alike }
+              else if F is union {
+                if G is union { break @alike } else {}
+              } else {}
+              return
+            }
+          }
+        } else {}
+      }
+    }
+  }
+  needsField<A, B, Null>()
+}
+
+// Refuses unless `A` has a field that can't be null and that `B` lacks.
+function needsField<A, B, Null>() {
   for field f: F in A {
     const n = f.name
     @next {
       if Null is F { break @next } else {}
-      for field g: G in B {
+      for field g: _G in B {
         const m = g.name
         const k: typeof n = n
-        if k is typeof m {
-          if F !is Str {
-            if F !is Int { break @next } else {}
-          } else {}
-          if G !is Str {
-            if G !is Int { break @next } else {}
-          } else {}
-          if Str is F { break @next }
-          else if Str is G { break @next }
-          else if Int is F { break @next }
-          else if Int is G { break @next }
-          else if F is G { break @next }
-          else if G is F { break @next }
-          else if F is union {
-            if G is union { break @next } else {}
-          } else {}
-        }
+        if k is typeof m { break @next }
       }
       return
     }
@@ -483,11 +500,7 @@ function write<T>(r: Rend, x: T, depth: i32): boolean {
     (infer E)[] => writeList<E>(r, x, depth)
     Map<string, infer V> => writeMap<V>(r, x, depth)
     record => writeRecord<T>(r, x, depth)
-    union => {
-      // No render is shorter than nothing: this is only for the compiler, whatever members `T` has.
-      if r.n < 0 { allApart<T, null, string, i32>() }
-      writeUnion<T>(r, x, depth)
-    }
+    union => writeUnion<T>(r, x, depth)
     _ => refuse "`toJson` writes strings, numbers, booleans, `null`, literals, lists, maps with string keys, records, `Json` and unions of these; for a literal of mixed lists, write `toJson<Json>(…)`"
   }
 }
@@ -1756,18 +1769,22 @@ function readUnion<T>(p: Scan, depth: i32): T | null {
 // Refuses a union with two number types, since a text such as `1` fits both. `Int` is `i32`.
 function oneNumber<T, Int>() {
   for member M in T {
-    for member N in T {
-      match M {
-        i32 | i64 | f64 | f32 => match N {
-          i32 | i64 | f64 | f32 => if M !is N {
-            if M !is Int { twoNumbers<M>() }
-            else if N !is Int { twoNumbers<M>() }
-            else {}
-          } else {}
-          _ => {}
-        }
-        _ => {}
-      }
+    match M {
+      i32 | i64 | f64 | f32 => noOther<M, T, Int>()
+      _ => {}
+    }
+  }
+}
+
+function noOther<M, T, Int>() {
+  for member N in T {
+    match N {
+      i32 | i64 | f64 | f32 => if M !is N {
+        if M !is Int { twoNumbers<M>() }
+        else if N !is Int { twoNumbers<M>() }
+        else {}
+      } else {}
+      _ => {}
     }
   }
 }
