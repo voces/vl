@@ -22,9 +22,8 @@ A rule moves from unowned to owned in the change that states it on its mechanism
 
 ## <a id="to-propose"></a>To propose
 
-Mechanisms that unowned rules need and that have no page yet, each with the invariant it would
-hold. Each becomes a proposal under [`proposals/`](proposals/README.md), and its row leaves this
-list in the same change.
+Mechanisms that unowned rules need and that have no page yet, each with the invariant it would hold. Each becomes a
+proposal under [`proposals/`](proposals/README.md), and its row leaves this list in the same change.
 
 | id | invariant |
 |---|---|
