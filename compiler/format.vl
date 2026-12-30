@@ -1,3 +1,4 @@
+import { join } from "std:str"
 import { pushCps } from "./strutil"
 import { demangleSpelling } from "./tyname"
 
@@ -128,7 +129,7 @@ import {
   trimWsStart,
   unwrapOuterParen,
 } from "./fmt_util"
-import { i32ListHas, strLess } from "./listutil"
+import { i32ListHas, sortStable, strLess } from "./listutil"
 
 // A trailing comment is anchored to the token it follows: whatever prints the line ending
 // with that token takes it, by the token's end offset (`trailerAt`), never by line.
@@ -721,7 +722,7 @@ function fmtImport(pr: Printer, kw: i32, c: ModClause) {
   // one-per-line block reads alphabetically and duplicate/stale imports are easy to spot.
   // Case-sensitive ASCII: capitalised types/singletons (`P`, `T`, `Tok`) sort before
   // lowercase functions. An `a as b` item sorts by its full text (i.e. the source name `a`).
-  fmtSortNames(items)
+  sortStable(items, strLess)
   const head = tokText(kw) + " "
   const tail = " from " + tokText(c.pathAt)
   return head
@@ -737,21 +738,6 @@ function importHasComment(pr: Printer, start: i32, stop: i32) {
     if pr.comments[i].start >= start { return true }
   }
   return false
-}
-
-// In-place insertion sort of import-name items by `strLess` (lists are short).
-function fmtSortNames(items: string[]) {
-  let i = 1
-  while i < items.length {
-    const key = items[i]
-    let j = i - 1
-    while j >= 0 && strLess(key, items[j]) {
-      items[j + 1] = items[j]
-      j = j - 1
-    }
-    items[j + 1] = key
-    i = i + 1
-  }
 }
 
 // The last pending comment that sits on the line directly above `startLine` and is its own
@@ -1018,31 +1004,8 @@ function emitExternAt(pr: Printer, k: i32, prevLine: i32, forceBlank: boolean) {
   return tokLine(e)
 }
 
-// Concatenate all of `outBuf` into one exactly-sized code-point buffer,
-// materialized once — O(n) total allocation (see `joinLinesRange` for why the
-// single buffer beats both the O(n²) running accumulator and the O(n log n)
-// divide-and-conquer concat, especially under wasmtime's libcall `array.copy`).
-function joinOut(pr: Printer) {
-  if pr.outBuf.length == 0 { return "" }
-  if pr.outBuf.length == 1 { return pr.outBuf[0] }
-  let total = 0
-  let i = 0
-  while i < pr.outBuf.length {
-    total = total + pr.outBuf[i].length
-    i = i + 1
-  }
-  // A growing code-point buffer: `total` sums `.length`s, which are byte counts, while
-  // `fromCodePoints` takes code points, so an exact-fit `__array_new__` would be sized in
-  // the wrong unit. `.push`'s 2x growth bounds the copying at 2N, and the O(n²) `s = s + p`
-  // accumulator is what both forms avoid.
-  const buf: i32[] = []
-  i = 0
-  while i < pr.outBuf.length {
-    pushCps(buf, pr.outBuf[i])
-    i = i + 1
-  }
-  return fromCodePoints(buf)
-}
+// `outBuf` as one string.
+function joinOut(pr: Printer) { return join(pr.outBuf, "") }
 
 // ── statements ────────────────────────────────────────────────────────────────
 
@@ -1931,7 +1894,7 @@ function statementInline(pr: Printer, ix: i32, indent: i32) {
   if n is Block { return sliceFallback(pr, ix) }
   // An `if` here is an expression body (`() => if …`): it takes the expression printer, whose
   // multi-line form keeps every arm's statements apart.
-  if n is IfStmt { return ifExpr(pr, ix, n, indent) }
+  if n is IfStmt { return ifExpr(pr, ix, indent) }
   return exportPrefix(ix) + expr(pr, ix, indent, 0)
 }
 
@@ -1983,8 +1946,12 @@ function exprRender(pr: Printer, ix: i32, indent: i32, column: i32) {
   }
   if n is IsExpr { return isExpr(pr, ix, n, indent, column) }
   if n is AsExpr { return asExpr(pr, ix, n, indent, column) }
-  if n is Member { return memberAccess(pr, ix, n, indent, column) }
-  if n is OptMember { return optMemberAccess(pr, ix, n, indent, column) }
+  if n is Member {
+    return memberAccess(pr, ix, n.memObj, "." + n.memProp, indent, column)
+  }
+  if n is OptMember {
+    return memberAccess(pr, ix, n.omObj, omDotStr(n) + n.omProp, indent, column)
+  }
   if n is Index { return indexAccess(pr, ix, n, indent, column) }
   if n is Call { return callExpr(pr, ix, n, indent, column) }
   if n is ObjLit { return objectLiteral(pr, ix, n, indent, column) }
@@ -1994,8 +1961,8 @@ function exprRender(pr: Printer, ix: i32, indent: i32, column: i32) {
   if n is Spread { return "..." + expr(pr, n.spdArg, indent, column + 3) }
   if n is Paren { return parenExpr(pr, ix, n, indent, column) }
   if n is FuncDecl { return functionExpr(pr, ix, n, indent, column) }
-  if n is IfStmt { return ifExpr(pr, ix, n, indent) }
-  if n is Block { return blockExpr(pr, ix, n, indent) }
+  if n is IfStmt { return ifExpr(pr, ix, indent) }
+  if n is Block { return blockExpr(pr, ix, indent) }
   if n is MatchExpr { return matchExprFmt(pr, ix, n, indent, column) }
   if n is ShapeForm { return shapeFormFmt(pr, ix, n, indent, column) }
   if n is WhileStmt || n is ForRange || forViewOf(ix) != null {
@@ -2166,7 +2133,6 @@ function matchExprFmt(
 ) {
   const scrut = expr(pr, n.matchScrut, indent, 0)
   const pad = indentStr(indent + 1)
-  const closePad = indentStr(indent)
   // One line per arm, joined once — a running `out = out + line` accumulator here is
   // O(arms²) allocation under the non-freeing GC. Or-pattern lists stay a plain
   // accumulator: an arm holds a handful of patterns.
@@ -2209,7 +2175,7 @@ function matchExprFmt(
   }
   // A comment after the last arm belongs inside the `match`, for the same reason.
   pushLines(out, takeLeadingComments(pr, indent + 1, closeAt(ix)))
-  out.push(closePad + "}")
+  out.push(indentStr(indent) + "}")
   return joinLines(out)
 }
 
@@ -2381,17 +2347,6 @@ function commentInOperatorGaps(pr: Printer, ix: i32) {
     || commentInOperatorGaps(pr, v.bvRight)
 }
 
-// Emit possibly-multiline `text` with only its first line indented (continuation
-// lines already carry their absolute indentation — the `emitMultiline` contract).
-function emitFirstIndented(pr: Printer, indent: i32, text: string) {
-  const lines = splitLines(text)
-  for line, i in lines {
-    let pre = ""
-    if i == 0 { pre = indentStr(indent) }
-    pr.outBuf.push(pre + line + "\n")
-  }
-}
-
 // Emit each top-level `&&`/`||` operand of a wrapped condition on its own line at
 // `indent`, every line but the first led by its operator; a `-` link is written `- x`, so it
 // continues (L4.3). A non-chain condition is emitted as a single (possibly wrapped) operand.
@@ -2404,11 +2359,11 @@ function emitCondOperands(pr: Printer, ix: i32, indent: i32) {
     for x, i in txt {
       let head = ""
       if i > 0 { head = ops[i] + " " }
-      emitFirstIndented(pr, indent, head + x)
+      emitMultiline(pr, head + x, indent)
     }
     return
   }
-  emitFirstIndented(pr, indent, expr(pr, ix, indent, indent * 2))
+  emitExpressionStatement(pr, ix, indent)
 }
 
 // Emit `<prefix><cond><suffix>` as a head line, breaking the condition at its operators when
@@ -2777,28 +2732,18 @@ function chainLayout(pr: Printer, ix: i32, indent: i32, column: i32) {
   return chainBroken(pr, headIx, kinds, nodes, linkStart, indent, column)
 }
 
+// The read of `name`, spelled with its `.` or `?.`, on the expression `obj`.
 function memberAccess(
   pr: Printer,
   ix: i32,
-  node: Member,
+  obj: i32,
+  name: string,
   indent: i32,
   column: i32,
 ) {
   const laid = chainLayout(pr, ix, indent, column)
   if laid.length > 0 { return laid }
-  return expr(pr, node.memObj, indent, column) + "." + node.memProp
-}
-
-function optMemberAccess(
-  pr: Printer,
-  ix: i32,
-  node: OptMember,
-  indent: i32,
-  column: i32,
-) {
-  const laid = chainLayout(pr, ix, indent, column)
-  if laid.length > 0 { return laid }
-  return expr(pr, node.omObj, indent, column) + omDotStr(node) + node.omProp
+  return expr(pr, obj, indent, column) + name
 }
 
 function indexAccess(
@@ -3223,27 +3168,7 @@ function functionExpr(
         return one
       }
     }
-    if bn is Block {
-      const saved = pr.outBuf
-      pr.outBuf = []
-      emitStatements(pr, bn.blkStmts, indent + 1)
-      // Flush the comments after the body's last statement (still inside the
-      // swapped buffer) so they stay within the lambda's `}` — the same
-      // trailing-comment flush `emitBlockBody` does for statement blocks.
-      emitLeadingComments(pr, indent + 1, closeAt(body))
-      const inner = joinOut(pr)
-      pr.outBuf = saved
-      // An empty body with no comment in it stays `() => {}`, as an empty statement body does.
-      if rstripNl(inner) == "" { return header + " => {}" }
-      // Rejoin the body once — a running `result = result + line` accumulator here is
-      // O(lines²) allocation under the non-freeing GC.
-      const out: string[] = []
-      out.push(header + " => {")
-      const lines = splitLines(rstripNl(inner))
-      for line in lines { out.push(line) }
-      out.push(indentStr(indent) + "}")
-      return joinLines(out)
-    }
+    if bn is Block { return header + " => " + bracedText(pr, body, indent) }
   }
   return header + " => " + bareBodyInline(pr, body, indent)
 }
@@ -3262,46 +3187,64 @@ function arrowHeader(pr: Printer, node: FuncDecl, indent: i32, reserved: i32) {
   return wrapList(pr, "(", params, ")", 0, reserved + dispWidth(ret)) + ret
 }
 
-function ifExpr(pr: Printer, ix: i32, node: IfStmt, indent: i32) {
-  // An `if` as an expression value: single-line braced-inline `if c { a } else { b }` when
-  // every branch is a simple expression and no comment lives inside the expression — a
-  // comment cannot ride the inline form, so it stays anchored by falling through to the
-  // verbatim slice.
-  const hasCmt = commentInCharSpan(pr, nodePos(ix), nodeEndOf(ix))
-  if !hasCmt && ifChainIsSimple(ix) {
-    // An `else if` chain is rendered along its spine.
-    const cond = expr(pr, node.ifCond, indent, 0)
-    const parts: string[] = [
-      "if "
-        + cond
-        + " "
-        + armInline(pr, node.ifThen, indent),
-    ]
-    let nxt = node.ifElse
-    while nxt >= 0 {
-      const at = nxt
-      nxt = -1
-      const e = nodeAt(at)
-      if e is IfStmt {
-        const ec = expr(pr, e.ifCond, indent, 0)
-        parts.push(" else if " + ec + " " + armInline(pr, e.ifThen, indent))
-        nxt = e.ifElse
-      } else {
-        parts.push(" else " + armInline(pr, at, indent))
-      }
+// An `if` as an expression value. A comment inside it cannot ride a rendered form, so it is then
+// its source slice.
+function ifExpr(pr: Printer, ix: i32, indent: i32) {
+  if !commentInCharSpan(pr, nodePos(ix), nodeEndOf(ix)) {
+    let text = ""
+    if ifChainIsSimple(ix) {
+      text = ifChainText(pr, ix, indent, "inline")
     }
-    return concatParts(parts)
-  }
-  // A multi-line arm cannot ride the whitespace-collapsing slice: it would join its
-  // statements onto one line. Render every arm as a block instead.
-  if !hasCmt && !writtenOnOneLine(pr, ix, ix) {
-    return ifExprBlocks(pr, node, indent)
-  }
-  if !hasCmt && ifArmHoldsRun(ix) {
-    const runs = ifExprRuns(pr, node, indent)
-    if runs != "" { return runs }
+    // A multi-line arm cannot ride the whitespace-collapsing slice: it would join its
+    // statements onto one line. Render every arm as a block instead.
+    else if !writtenOnOneLine(pr, ix, ix) {
+      text = ifChainText(pr, ix, indent, "block")
+    }
+    // Two statements an arm holds on one line get their separator (lexical.md L4.1).
+    else if ifArmHoldsRun(ix) {
+      text = ifChainText(pr, ix, indent, "run")
+    }
+    if text != "" { return text }
   }
   return sliceFallback(pr, ix)
+}
+
+// How an arm of an `if` expression is written: one simple expression, several lines, or a run of
+// statements on one line.
+type ArmForm = "inline" | "block" | "run"
+
+function armText(pr: Printer, ix: i32, indent: i32, form: ArmForm): string {
+  return match form {
+    "inline" => armInline(pr, ix, indent)
+    "block" => armBlock(pr, ix, indent)
+    "run" => inlineBlockBody(pr, ix, indent)
+  }
+}
+
+// The `if` chain at `ix`, along its spine, or "" when an arm cannot take `form`. It holds no
+// comment, so the arms can be written before the conditions.
+function ifChainText(pr: Printer, ix: i32, indent: i32, form: ArmForm): string {
+  const parts: string[] = []
+  let at = ix
+  while at >= 0 {
+    const n = nodeAt(at)
+    const arm = armText(
+      pr,
+      if n is IfStmt { n.ifThen } else { at },
+      indent,
+      form,
+    )
+    if arm == "" { return "" }
+    if at != ix { parts.push(" else ") }
+    if n is IfStmt {
+      parts.push("if " + expr(pr, n.ifCond, indent, 0) + " ")
+      at = n.ifElse
+    } else {
+      at = -1
+    }
+    parts.push(arm)
+  }
+  return join(parts, "")
 }
 
 // Whether some arm of the `if` chain at `ix` holds two or more statements, the arms a one-line
@@ -3326,33 +3269,6 @@ function blockStmtCount(ix: i32): i32 {
   return 0
 }
 
-// A one-line `if` expression whose arms are `;` runs, each arm printed by `inlineBlockBody`, so
-// two statements an arm holds get their separator (lexical.md L4.1). "" when an arm cannot inline.
-function ifExprRuns(pr: Printer, node: IfStmt, indent: i32): string {
-  const first = inlineBlockBody(pr, node.ifThen, indent)
-  if first == "" { return "" }
-  const parts: string[] = [
-    "if " + expr(pr, node.ifCond, indent, 0) + " " + first,
-  ]
-  let nxt = node.ifElse
-  while nxt >= 0 {
-    const at = nxt
-    nxt = -1
-    const e = nodeAt(at)
-    if e is IfStmt {
-      const arm = inlineBlockBody(pr, e.ifThen, indent)
-      if arm == "" { return "" }
-      parts.push(" else if " + expr(pr, e.ifCond, indent, 0) + " " + arm)
-      nxt = e.ifElse
-    } else {
-      const arm = inlineBlockBody(pr, at, indent)
-      if arm == "" { return "" }
-      parts.push(" else " + arm)
-    }
-  }
-  return concatParts(parts)
-}
-
 // One simple `if`-expression arm on one line: `{ expr }`, or an object arm as the object.
 function armInline(pr: Printer, blockIx: i32, indent: i32): string {
   const ao = armObjectText(pr, blockIx, indent)
@@ -3373,80 +3289,27 @@ function ifChainIsSimple(ix: i32): boolean {
   return false
 }
 
-// An `if` expression with each arm rendered as a multi-line block, `else if` included.
-function ifExprBlocks(pr: Printer, node: IfStmt, indent: i32): string {
-  // An `else if` chain is rendered along its spine.
-  const parts: string[] = [
-    "if "
-      + expr(pr, node.ifCond, indent, 0)
-      + " "
-      + armBlock(pr, node.ifThen, indent),
-  ]
-  let nxt = node.ifElse
-  while nxt >= 0 {
-    const at = nxt
-    nxt = -1
-    const e = nodeAt(at)
-    if e is IfStmt {
-      const ec = expr(pr, e.ifCond, indent, 0)
-      parts.push(" else if " + ec + " " + armBlock(pr, e.ifThen, indent))
-      nxt = e.ifElse
-    } else {
-      parts.push(" else " + armBlock(pr, at, indent))
-    }
-  }
-  return concatParts(parts)
-}
-
-// The concatenation of `parts`, merged pairwise so a long list costs O(total · log n) rather
-// than appending one piece at a time, which recopies the growing prefix for every piece.
-function concatParts(parts: string[]): string {
-  if parts.length == 0 { return "" }
-  let cur = parts
-  while cur.length > 1 {
-    const next: string[] = []
-    let i = 0
-    while i + 1 < cur.length {
-      next.push(cur[i] + cur[i + 1])
-      i = i + 2
-    }
-    if i < cur.length { next.push(cur[i]) }
-    cur = next
-  }
-  return cur[0]
-}
-
 // One `if`-expression arm as a block; a non-block arm (none is parsed) keeps its slice.
 function armBlock(pr: Printer, ix: i32, indent: i32) {
   const n = nodeAt(ix)
-  if n is Block { return blockExpr(pr, ix, n, indent) }
-  return sliceFallback(pr, ix)
+  return if n is Block { blockExpr(pr, ix, indent) } else { sliceFallback(pr, ix) }
 }
 
-function blockExpr(pr: Printer, ix: i32, node: Block, indent: i32) {
+function blockExpr(pr: Printer, ix: i32, indent: i32) {
   const ao = armObjectText(pr, ix, indent)
-  if ao != "" { return ao }
+  return if ao != "" { ao } else { bracedText(pr, ix, indent) }
+}
+
+// The block at `ix` over several lines, or `{}` when it holds neither a statement nor a
+// comment.
+function bracedText(pr: Printer, ix: i32, indent: i32): string {
   const saved = pr.outBuf
   pr.outBuf = []
-  emitStatements(pr, node.blkStmts, indent + 1)
-  // Flush the comments after the block's last statement (still inside the
-  // swapped buffer) so they stay within the closing `}` — the same
-  // trailing-comment flush `emitBlockBody` does for statement blocks.
-  emitLeadingComments(pr, indent + 1, closeAt(ix))
-  const inner = joinOut(pr)
+  emitBlockBody(pr, ix, indent)
+  const inner = rstripNl(joinOut(pr))
   pr.outBuf = saved
-  // An empty body is `{}`, the spelling every other empty block in the language keeps
-  // (`inlineBlockBody`); the general path below renders the absent body as its own blank line.
-  // A body holding only comments is NOT empty: `inner` carries them and takes that path.
-  if node.blkStmts.length == 0 && rstripNl(inner).length == 0 { return "{}" }
-  // Rejoin the body once — a running `result = result + line` accumulator here is
-  // O(lines²) allocation under the non-freeing GC.
-  const out: string[] = []
-  out.push("{")
-  const lines = splitLines(rstripNl(inner))
-  for line in lines { out.push(line) }
-  out.push(indentStr(indent) + "}")
-  return joinLines(out)
+  if inner == "" { return "{}" }
+  return "{\n" + inner + "\n" + indentStr(indent) + "}"
 }
 
 // ── list wrapping (calls / arrays / objects / params) ─────────────────────────
@@ -3464,21 +3327,11 @@ function oneLineList(
   // Sum the one-line width first — no string allocation. When it cannot fit `width`,
   // skip straight to the wrapped form without materializing `oneLine`. `dispWidth` is
   // O(text) but still cheaper than the concatenation it guards, and it is a width:
-  // `.length` counts an em dash as three columns. A running `s = s + item` is O(n²).
+  // `.length` counts an em dash as three columns.
   let oneLineLen = dispWidth(open) + dispWidth(close) + (items.length - 1) * 2
   for item in items { oneLineLen = oneLineLen + dispWidth(item) }
   if column + oneLineLen > pr.width { return "" }
-  const buf: i32[] = []
-  pushCps(buf, open)
-  for x, ii in items {
-    if ii > 0 {
-      buf.push(',')
-      buf.push(' ')
-    }
-    pushCps(buf, x)
-  }
-  pushCps(buf, close)
-  const oneLine = fromCodePoints(buf)
+  const oneLine = open + join(items, ", ") + close
   if hasNewline(oneLine) { return "" }
   return oneLine
 }
@@ -3659,18 +3512,13 @@ function wrapList(
   const oneLine = oneLineList(pr, open, items, close, column)
   if oneLine.length > 0 { return oneLine }
   const pad = indentStr(indent + 1)
-  const closePad = indentStr(indent)
-  const openTok = rstrip(open)
-  const closeTok = trimWsStart(close)
-  const bodyBuf: i32[] = []
-  for item in items {
-    pushCps(bodyBuf, pad)
-    pushCps(bodyBuf, item)
-    bodyBuf.push(',')
-    bodyBuf.push('\n')
-  }
-  const body = fromCodePoints(bodyBuf)
-  return openTok + "\n" + body + closePad + closeTok
+  return rstrip(open)
+    + "\n"
+    + pad
+    + join(items, ",\n" + pad)
+    + ",\n"
+    + indentStr(indent)
+    + trimWsStart(close)
 }
 
 // Render `open item, item, … close` as a TABLE: exactly `perRow` items per continuation
