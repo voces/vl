@@ -145,8 +145,9 @@ Built: the representation, all three lowerings and split views.
 String identity for equality, measured by a census of every `__str_eq__` call in the self-compile
 (64.9M calls) and the benches. Of the self-compile's calls, 26.4%
 are identical references, 52.3% differ in length, 6.8% are equal but not identical and 14.6% are
-equal-length and unequal. None of the candidates below is built. They are about any two strings; a build
-compares a hash with a constant only where a text can be one of a few fixed ones ([core-unions](core/unions.md)):
+equal-length and unequal. None of the candidates below is built. They are about any two strings. A text whose type
+allows only literals is compared by reference ([core](core/README.md)), and one that a test asks for a few fixed
+texts by its length or hash ([core-unions](core/unions.md)):
 
 - *A cached-hash test* before the byte walk (both hashes set and different answers 0) was built
   and measured. 93% of the equal-length unequal calls take it, yet it saves only 0.04% of the
@@ -155,7 +156,7 @@ compares a hash with a constant only where a text can be one of a few fixed ones
   (`word-freq` +4.5%, `set-ops` +3.2%, `map-string` +2.7%) and `str-eq` 2.0%.
 - *Canonicalising* a string to the pooled literal it just matched reaches 4.3% of calls (a later
   compare of the same string with the same literal).
-- *Atoms* (pooled literals compared by identity alone) reach 2.1% (two unequal literals of one
+- *Atoms* (pooled literals compared by identity alone, whatever their type) reach 2.1% (two unequal literals of one
   length).
 - *A static table of the program's literals*, probed on a string's first compare, reaches the 7.5M
   literal-against-runtime compares, of which 2.4M are against a string equal to no literal.
