@@ -1028,8 +1028,9 @@ function f(c: boolean, a: i64, b: f64): f64 {
 
 Arithmetic on such a union is in [expressions.md](expressions.md).
 
-> Why: With an `i32` `a` and an `f64` `b`, `(if c { a } else { b }) / 2` should divide as `(a + b) / 2` does. With one rule for every form,
-> rewriting `??` as an `if` never changes what a program prints.
+> Why: With an `i32` `a` and an `f64` `b`, `(if c { a } else { b }) / 2` should divide as
+> `(a + b) / 2` does. With one rule for every form, rewriting `??` as an `if` never changes what a
+> program prints.
 
 > Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for.
 

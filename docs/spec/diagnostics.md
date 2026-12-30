@@ -443,7 +443,7 @@ print(f(2) + g(2.0)) // prints 40
 `//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning is reported
 where a number that is used ends its line and the comment after it reads as a divisor: a whole number
 from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
-what to write instead: `~/ 2` to divide an integer, `/ 2` to divide a float, or the comment in words.
+what to write instead: `~/ 2` between two integers, `/ 2` where one side is a float, or the comment in words.
 A comment that states what the value comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
 literals and of `const`s that hold such numbers, with or without a written type, unless parentheses surround
 all of it. There the comment often gives a size, as in this table of offsets:

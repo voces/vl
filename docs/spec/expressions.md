@@ -158,7 +158,8 @@ numbers of one type ([E3.1](#e3-1)).
 ### <a id="e2-3"></a>**E2.3** Integer arithmetic
 
 `+`, `-` and `*` wrap when the result does not fit. `~/` and `%` stop the program when you divide by
-zero. `~/` also stops it when you divide the smallest value of the type by -1. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
+zero. `~/` also stops it when you divide the smallest value of the type by -1. `%` of the same two
+values is 0 ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a ~/ b }
@@ -168,9 +169,9 @@ print(rem(-2147483648, -1)) // prints 0
 print(div(-2147483648, -1)) // traps: integer overflow
 ```
 
-**`/` divides floats, and `~/` divides integers** and drops the fraction. An integer beside a float is
-converted first, so `n / 2.0` is a float division. `/` between two integers is refused, and so is `~/`
-with a float.
+**`/` divides floats, and `~/` divides integers** and drops the fraction. An `i32` beside an
+`f64` is converted first, so `n / 2.0` is a float division ([E2.2](#e2-2)). `/` between two integers is
+refused, and so is `~/` with a float.
 
 ```vl
 const n = 7
@@ -183,7 +184,8 @@ print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop th
 This also holds for two whole numbers written out, wherever they stand: `const half: f64 = 1 / 2` is
 refused, and `1.0 / 2` is 0.5.
 
-In a function without types, or a generic one, each call decides:
+In a function without types, or a generic one, each call decides ([functions.md §T9.5](functions.md#t9-5)).
+A bound that lists types is checked for each of them ([functions.md §T9.13](functions.md#t9-13)).
 
 ```vl
 function half(x) { return x / 2 }
@@ -191,8 +193,9 @@ print(half(3.0)) // prints 1.5
 print(half(3)) // refused: argument 1: `/` does not divide two integers
 ```
 
-> Why: Languages disagree on what `7 / 2` is, and a wrong guess gives a wrong number without an error.
-> The smallest value divided by -1 stops the program because that result does not fit.
+> Why: One reader takes `7 / 2` for 3 and another for 3.5, and a wrong guess gives a wrong number
+> without an error. The smallest value divided by -1 stops the program because that result does not
+> fit.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
