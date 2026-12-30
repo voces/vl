@@ -123,9 +123,10 @@ union as the member whose fields and literals are the only ones to take it, or t
 fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
 takes it (`made.vl:madeAt`). At a place of several number types, `joints.vl:armValue` reads each radix constant of a join
-by all typed numbers in it and in the joins around it (`Instance.typedIn`). At one, or with no typed number, the place
-reads it. The left side of `??` has no place, and a list in a spread counts as its place's type. A constant goes to a
-union with several nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
+by all typed numbers in it and in the joins around it (`Instance.typedIn`). At one, or with no typed number, `readAlone`
+reads it as the place would. The left side of `??` has no place, and a list in a spread counts as its place's type. A
+constant goes to a union with several nominal members that take it as the one made of its own type, else by
+`deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
