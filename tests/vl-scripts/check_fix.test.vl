@@ -748,3 +748,50 @@ fixCase(
   ],
   "import { base } from \"./lib\"\nfunction get(x: i32): i32 {\n  x + base\n}\nprint(get(1))\n",
 )
+
+it("`--fix` says which files with errors it was not asked to write", () => {
+  const dir = scratchDir("cf-unnamed")
+  writeOrFail(dir + "/lib.vl", "export function three(): i32 { 3 }\n")
+  writeOrFail(
+    dir + "/main.vl",
+    "import { three } from \"./lib\"\nprint(three())\n",
+  )
+  const want = "/lib.vl has errors too: name it or the folder to fix"
+  const one = fix(dir + "/main.vl")
+  if !one.err.includes(want) { fail("want the note, got:\n" + one.err) }
+  if check(dir + "/main.vl").err.includes("has errors too") {
+    fail("the note is for `--fix` alone")
+  }
+  const all = fix(dir)
+  if all.code != 0 || all.err.includes("has errors too") {
+    fail("over the folder, want a clean run, got:\n" + all.err)
+  }
+})
+
+it("a missing import goes above the first statement", () => {
+  const dir = scratchDir("cf-late-import")
+  writeOrFail(dir + "/one.vl", "export function one() { return 1 }\n")
+  writeOrFail(dir + "/two.vl", "export function two() { return 2 }\n")
+  const rest = "print(1)\nimport { one } from \"./one\"\nprint(one() + two())\n"
+  writeOrFail(dir + "/main.vl", rest)
+  fix(dir + "/main.vl")
+  const want = "import { two } from \"./two\"\n" + rest
+  const after = readOr(dir + "/main.vl", "<absent>")
+  if after != want { fail("want\n" + want + "\ngot\n" + after) }
+})
+
+it("a missing import goes after a re-export, whose module runs first", () => {
+  const dir = scratchDir("cf-reexport-import")
+  for n in ["one", "two", "log"] {
+    writeOrFail(dir + "/\{n}.vl", "export function \{n}() { return 1 }\n")
+  }
+  const head = "export { one } from \"./one\"\nimport { log } from \"./log\"\n"
+  const rest = "print(log() + two())\n"
+  writeOrFail(dir + "/main.vl", head + rest)
+  const r = fix(dir + "/main.vl")
+  const want = head + "import { two } from \"./two\"\n" + rest
+  const after = readOr(dir + "/main.vl", "<absent>")
+  if r.code != 0 || after != want {
+    fail("want\n" + want + "\ngot\n" + after + r.err)
+  }
+})

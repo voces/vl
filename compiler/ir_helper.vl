@@ -24,7 +24,6 @@ import {
   repStoreHeap,
 } from "./ir_rep_store"
 import { decodeStr, strToCps } from "./strutil"
-import { mkStr } from "./ast"
 import { irOpndRep } from "./ir"
 import { __f64bits__ as f64bits } from "vl:intrinsics"
 import { gTrapFlushIdx } from "./trap_flush"
@@ -37,7 +36,6 @@ import {
   MAP_OP_FIND,
   MAP_OP_KEYS,
   MAP_OP_VALS,
-  OStr,
   OVar,
   Opnd,
   PrimOp,
@@ -49,14 +47,11 @@ import {
   irVarNew,
   sIf,
 } from "./ir"
-import { sFieldIndex } from "./emit_struct_order"
 import { irLowerHelper, valtypeOf } from "./ir_lower"
-import { UA_READ_EITHER, injectRecArm, tagOfTy, unionArmOf } from "./ir_union"
+import { UA_READ_EITHER, unionArmOf } from "./ir_union"
 import { irVerify } from "./ir_verify"
 import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
-  armSelfAtHeap,
-  boxArmSubTags,
   emitFail,
   mapKeysBackTyOfKey,
   mapKeysWrapTyOfKey,
@@ -64,10 +59,6 @@ import {
   mvValElemHeapOf,
   mvValsBackOf,
   mvValsWrapOf,
-  vidHeapHasSub,
-  vidHeapIdIs,
-  vidHeapIs,
-  vidHeapStatic,
   wFuncTypeTag,
   wU8,
   wULEB,
@@ -75,28 +66,19 @@ import {
   wValRef,
 } from "./emit_bytes"
 import {
-  boxTagOfTy,
   mapShapeKeyKind,
   nullBoxTag,
   repNodeOfTy,
   repRecordFieldNames,
   vbHeapIdxOfKind,
 } from "./emit_rep"
-import { repNodeAt, repRawOf, repTyOf } from "./rep_table"
-import { RClosure, RMap, RNullable, RRaw, RRecord } from "./rep_node"
+import { repNodeAt, repRawOf } from "./rep_table"
+import { RNullable, RRaw } from "./rep_node"
 import { mkArrayTy } from "./check_types"
-import { quoteLex } from "./emit_base"
 import { cpsToUtf8 } from "./strutil"
-import { internAtom, litAtomMark, litAtomTextOf } from "./emit_lit_atoms"
+import { litAtomMark, litAtomTextOf } from "./emit_lit_atoms"
 import {
   EqRecCand,
-  IS_ALWAYS,
-  IS_NEVER,
-  IS_NULL,
-  IS_PART,
-  IS_TEST,
-  IsClass,
-  IsPart,
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
@@ -106,20 +88,6 @@ import {
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
-  convAdmitsNull,
-  convAlike,
-  convArm,
-  convArmOfBoxed,
-  convHeap,
-  convListBox,
-  convNiche,
-  convNonNull,
-  convNumOp,
-  convRecFits,
-  convRow,
-  convSyncFn,
-  convViewMk,
-  convViewPair,
   eqArmKind,
   eqArmTags,
   eqAtomStrPair,
@@ -129,7 +97,6 @@ import {
   eqParamHeap,
   eqRecCands,
   eqRecField,
-  eqRecRow,
   eqRecSlot,
   eqRepBackIdx,
   eqRepClaimed,
@@ -147,62 +114,21 @@ import {
   eqUnionArms,
   eqUnionPairClaimed,
   eqUnionSide,
-  gConvArm,
-  gConvL,
-  gConvList,
-  gConvR,
-  gConvTexts,
-  gConvView,
   gEqRepKey,
   gEqRepL,
   gEqRepMem,
   gEqRepR,
-  gIsMode,
-  gIsMs,
-  gIsRep,
-  gIsTs,
   gKeyHelpArg,
   gKeyHelpOp,
-  helpConvFn,
   helpEqAtomStrFn,
   helpEqRepFnMode,
-  helpIsFn,
   helpKeyFn,
-  isBoxed,
-  isClassesOf,
-  isContentPlan,
-  isInnerRep,
-  isLitImm,
-  isLitText,
-  isMapHeap,
-  isMapShape,
-  isOneClass,
-  isPartPlan,
-  isPartsOf,
   keyOwnFn,
-  listRepHeaps,
   mapProbeFnOf,
   mapResizeFnOf,
 } from "./ir_eq"
-import {
-  helpBoxArmFn,
-  helpBoxPayloadFn,
-  mvClassIsScalar,
-  mvValClassOf,
-  rvViewTy,
-  sFieldCount,
-  sFieldNames,
-  sFieldStart,
-  uTags,
-  uVarTyIx,
-  variantHeap,
-} from "./emit_state"
-import {
-  gHelpRvSync,
-  gHelpViewRoot,
-  gHelpsOnAsk,
-  mvValKindAt,
-} from "./gen_state"
+import { helpBoxPayloadFn, mvClassIsScalar, mvValClassOf } from "./emit_state"
+import { gHelpViewRoot, gHelpsOnAsk, mvValKindAt } from "./gen_state"
 import {
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
@@ -228,7 +154,6 @@ import {
 } from "./gen_state"
 import { AS_FAIL_FRACTION, AS_FAIL_RANGE } from "./srcmap"
 import { mValKeyBackOf, mapStrNullKey, valKeyRefHeap } from "./ir_val_key"
-import { elabFnSetIsPassing } from "./emit_elab"
 import { mapKeyIsStr } from "./rep_table"
 import { MAP_KEY_VAL, mapValKeyTyOf } from "./rep_table"
 
@@ -3066,219 +2991,6 @@ function eqReadRep(e: i32): i32 {
   return if k >= 0 { numRep(k) } else { eqParamRep(e) }
 }
 
-// `$is`'s functype for row `row` (`helpIsFn`): the value as its rep is read, and an i32 0/1 result.
-export function irIsFuncType(row: i32) {
-  wFuncTypeTag()
-  wULEB(1)
-  wParamValtype(isReadRep(gIsRep[row], gIsMs[row]))
-  wULEB(1)
-  wValI32()
-  return 0
-}
-
-// The rep a type test reads a value of members `ms` at rep `r` at: a map as its struct, a function, which holds
-// nothing to test, as an `anyref`, else as `$eq` reads it.
-function isReadRep(r: i32, ms: i32[]): i32 {
-  const n = repNodeAt(isInnerRep(r))
-  if n is RMap && !isBoxed(r) { return arr(isMapHeap(ms), true) }
-  return if n is RClosure { arr(-18, true) } else { eqReadRep(r) }
-}
-
-function isReadAt(rd: EqRead, e: i32, ms: i32[]): Opnd {
-  if rd.erField == EQ_READ_SELF { return rd.erV }
-  if rd.erField >= 0 {
-    return field(rd.erV, rd.erHeap, rd.erField, isReadRep(e, ms))
-  }
-  return raw(isReadRep(e, ms), "array.get", rd.erHeap, [rd.erV, rd.erAt], 0)
-}
-
-// `$is` for row `row`: 1 when the value belongs to one of the row's tested members, by the plan
-// (`isClassesOf`): a class whose members are all covered passes on its tag, one whose content
-// decides is tested by it, and any other fails.
-export function irIsFnCode(out: u8[], row: i32): i32 {
-  const r = gIsRep[row]
-  const ts = gIsTs[row]
-  begin(I32())
-  const v = param(isReadRep(r, gIsMs[row]))
-  const boxed = isBoxed(r)
-  const classes = isClassesOf(gIsMs[row], r, ts, gIsMode[row])
-  isSlots = 1
-  const t = if boxed { isLocal(I32()) } else { ovOf(-1) }
-  if boxed { set(t, field(v, uBoxIdx, 0, I32())) }
-  for c in classes {
-    if c.icAns < 0 { return -1 }
-    if c.icAns == IS_NEVER { continue }
-    const held = isClassHeld(c, r, v, t)
-    open()
-    if c.icAns == IS_ALWAYS {
-      ret(i32(1))
-    } else if c.icTs.length == 1 && !isScalarRead(c.icRep) {
-      // The one tested member decides the class, so a part that does not belong ends the test.
-      let p = v
-      if boxed {
-        const x = isPayload(v, r, c)
-        const at = if x is OVar { x.ov } else { -1 }
-        p = isLocal(
-          if at >= 0 && at < hf.irVars.length { hf.irVars[at].vRep } else { -1 },
-        )
-        set(p, x)
-      }
-      if isContentBody(c, p) < 0 { return -1 }
-      ret(i32(1))
-    } else {
-      for x in c.icTs {
-        if isContentPlan(c.icMs, c.icRep, x) != IS_NEVER {
-          const p = if boxed { isPayload(v, r, c) } else { v }
-          returnIf(isContentTest(c.icMs, c.icRep, x, p), i32(1))
-        }
-      }
-    }
-    const b = close()
-    if held == null { putAll(b) } else { when(held, b) }
-  }
-  ret(i32(0))
-  return finish("$is", out)
-}
-
-// The next free local of the `$is` being written.
-let isSlots = 1
-
-function isLocal(rep: i32): OVar {
-  isSlots = isSlots + 1
-  return local(rep, isSlots - 1)
-}
-
-// Whether value `v` of rep `r`, its box tag `t`, is held in class `c`; null where it always is.
-function isClassHeld(c: IsClass, r: i32, v: Opnd, t: Opnd): Opnd | null {
-  if isBoxed(r) { return test("eq", t, i32(c.icTag)) }
-  const s = eqRepNullSentinel(r)
-  if !(repNodeAt(r) is RNullable) { return null }
-  const nul = if s != 0 { test("eq", v, i32(s)) } else { isNull(v) }
-  return if c.icTag == IS_NULL { nul } else { eqz(nul) }
-}
-
-// The payload of box `v` of rep `r`, whose tag is class `c`'s.
-function isPayload(v: Opnd, r: i32, c: IsClass): Opnd {
-  const x = c.icRep
-  const rec = repNodeAt(x) is RRecord
-  if !rec && !(repNodeAt(x) is RMap) { return eqArmPayload(1, v, r, x) }
-  const h = if rec { recHeapOf(x) } else { isMapHeap(c.icMs) }
-  if rec && vidHeapStatic(h) {
-    return raw(arr(h, false), "ref.cast", h, [v], 0)
-  }
-  // A record whose heap carries its tag is its own box, or a wider record in `$uBoxP`.
-  if rec && vidHeapIs(h) {
-    const o = raw(arr(-18, true), "call", -1, [v], helpBoxPayloadFn())
-    return raw(arr(h, false), "ref.cast", h, [o], 0)
-  }
-  const p = field(
-    raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
-    uBoxPIdx,
-    1,
-    arr(-18, true),
-  )
-  return raw(arr(h, false), "ref.cast", h, [p], 0)
-}
-
-// Whether a value of rep `r` is tested by comparing it as a number, boolean, atom or function id.
-function isScalarRead(r: i32): boolean { return eqRepNumKind(r) >= 0 }
-
-// Whether value `v` of class members `ms` at rep `r` belongs to one member `t`, a bool: a scalar
-// compared in place, else the pair's own `$is`.
-function isContentTest(ms: i32[], r: i32, t: i32, v: Opnd): Opnd {
-  const lit = if isScalarRead(r) { isLitImm(r, t) } else { null }
-  if lit != null { return test("eq", v, oiOf(numRep(eqRepNumKind(r)), lit)) }
-  if isScalarRead(r) {
-    let c = i32(0)
-    for id in elabFnSetIsPassing(ms[0], t) {
-      c = op(BOOL(), "or", c, test("eq", v, i32(id)))
-    }
-    return c
-  }
-  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, r, [t], IS_PART)))
-}
-
-// Leaves the helper with 0 unless `rd`, a value's part `q`, belongs to one of its tested members.
-function isNeed(q: IsPart, rd: EqRead): i32 {
-  const p = isPartPlan(q)
-  if p != IS_TEST { return p }
-  const v = isReadAt(rd, q.ipRep, q.ipMs)
-  returnIf(eqz(isValueTest(q.ipMs, q.ipRep, q.ipTs, v)), i32(0))
-  return p
-}
-
-// Whether value `v` of members `ms` at rep `e` belongs to one of `ts`, whose plan is a test: one
-// null, tag or scalar compare in place, else a call.
-function isValueTest(ms: i32[], e: i32, ts: i32[], v: Opnd): Opnd {
-  const c = isOneClass(ms, e, ts, IS_PART)
-  if c != null && c.icAns == IS_ALWAYS {
-    const t = if isBoxed(e) { field(v, uBoxIdx, 0, I32()) } else { v }
-    return isClassHeld(c, e, v, t) ?? i32(1)
-  }
-  if c != null { return isContentTest(c.icMs, c.icRep, c.icTs[0], v) }
-  return truthy(raw(I32(), "call", -1, [v], helpIsFn(ms, e, ts, IS_PART)))
-}
-
-// The body of class `c`'s content test against its one tested member, over value `v` with no box:
-// it leaves the helper with 0 on the first part that does not belong.
-function isContentBody(c: IsClass, v: OVar): i32 {
-  const r = c.icRep
-  const t = c.icTs[0]
-  const n = repNodeAt(r)
-  const text = isLitText(t)
-  if text != null { return isStrBody(v, text) }
-  if n is RRecord {
-    const row = eqRecRow(r)
-    if row < 0 {
-      return emitFail("internal: a type test's record is stored at no row")
-    }
-    for p in isPartsOf(c.icMs, r, t) {
-      const at = sFieldIndex(row, p.ipName)
-      const rd: EqRead = { erV: v, erHeap: recHeapOf(r), erAt: v, erField: at }
-      if isNeed(p, rd) < 0 { return -1 }
-    }
-    return 0
-  }
-  const count = isLocal(I32())
-  const i = isLocal(I32())
-  const ps = isPartsOf(c.icMs, r, t)
-  if ps.length == 0 { return 0 }
-  const map = n is RMap
-  const h = if map { isMapHeap(c.icMs) } else { eqRepWrapIdx(r) }
-  const bk = if map { mvValsBackOf(isMapShape(c.icMs)) } else { eqRepBackIdx(r) }
-  const xs = isLocal(arr(bk, true))
-  set(count, field(v, h, if map { MF_COUNT } else { 1 }, I32()))
-  set(xs, field(v, h, if map { MF_VALS } else { 0 }, arr(bk, true)))
-  set(i, i32(0))
-  open()
-  exitIf(test("ge", i, count), 0)
-  const live = if map && gMapDeletes { truthy(aget(aTy(), field(v, h, MF_LIVE, arr(aTy(), true)), i)) } else { null }
-  if live != null { open() }
-  const rd: EqRead = { erV: xs, erHeap: bk, erAt: i, erField: -1 }
-  const p = isNeed(ps[0], rd)
-  if live != null { when(live, close()) }
-  set(i, add(i, i32(1)))
-  loopIn(0, close())
-  return p
-}
-
-// `isContentBody` of a string `v` against string literal `text`: its length, then its bytes.
-function isStrBody(v: OVar, text: string): i32 {
-  const bytes = cpsToUtf8(decodeStr(strToCps(quoteLex(text))))
-  const bk = isLocal(back())
-  const at = isLocal(I32())
-  const s = raw(str(), "ref.as_non_null", -1, [v], 0)
-  returnIf(test("ne", strLen(s), i32(bytes.length)), i32(0))
-  set(bk, strBack(raw(str(), "ref.as_non_null", -1, [v], 0)))
-  set(at, strStart(raw(str(), "ref.as_non_null", -1, [v], 0)))
-  let j = 0
-  while j < bytes.length {
-    returnIf(test("ne", byteAt(bk, plus(at, j)), i32(bytes[j])), i32(0))
-    j = j + 1
-  }
-  return 0
-}
-
 // `$eq` of an atom id `a` and a string `b`, the atom first where `atomFirst` ([E3.1]: an atom
 // compares as its member string): 1 when `b` holds the bytes of the text interned as `a`
 // (`litAtomTextOf`), one arm per interned id.
@@ -3966,332 +3678,4 @@ function mapValKeyElemRep(code: i32): i32 {
   const k = mapValKeyTyOf(code)
   if k < 0 { return repKeyAt(code - MAP_KEY_VAL) }
   return eqRepElem(eqRepList(repNodeOfTy(mkArrayTy(k))))
-}
-
-// ── `$conv` ─────────────────────────────────────────────────────────────
-// The rep a helper holds a value of rep `r` at: a number at its own, a reference raw at its heap,
-// nullable where `nul`, and `null` as the bottom reference.
-function convHeld(r: i32, nul: boolean): i32 {
-  const k = eqRepNumKind(r)
-  if k == 6 { return arr(-15, true) }
-  return if k >= 0 { numRep(k) } else { arr(convHeap(r), nul) }
-}
-
-// `$conv`'s functype for row `row` (`helpConvFn`): the source, nullable, and the value at the
-// destination's rep.
-export function irConvFuncType(row: i32) {
-  wFuncTypeTag()
-  wULEB(1)
-  wParamValtype(convHeld(gConvL[row], true))
-  wULEB(1)
-  wParamValtype(convHeld(gConvR[row], convNiche(gConvR[row])))
-  return 0
-}
-
-// The conversion being written: whether its lists are views, the texts its atoms decode among, and
-// the variant its records land in or -1, and the member of box rep `cvTo` a list lands in or -1.
-let cvView = false
-let cvTexts: string[] = []
-let cvArm = -1
-let cvList = -1
-let cvTo = -1
-
-// The next local of the helper being built, at rep `r`.
-function nextLocal(r: i32): OVar {
-  let n = hf.irParams.length
-  for v in hf.irVars {
-    if v.vKind == "local" && v.vSlot >= 0 { n = n + 1 }
-  }
-  return local(r, n)
-}
-
-// `$conv` for row `row`: a fresh value at the destination's rep holding the source's value, or a
-// view of it for a list so delivered. A record is built field by field and a list element by
-// element, each by its own rep pair (`convAt`).
-export function irConvFnCode(out: u8[], row: i32): i32 {
-  if row < 0 || row >= gConvL.length {
-    return emitFail("emitProgram: helper $conv: no rep pair row")
-  }
-  const s = gConvL[row]
-  const d = gConvR[row]
-  cvView = gConvView[row]
-  cvTexts = gConvTexts[row]
-  cvArm = gConvArm[row]
-  cvList = gConvList[row]
-  cvTo = convNonNull(convListBox(d))
-  const rr = convHeld(d, convNiche(d))
-  begin(rr)
-  const x = param(convHeld(s, true))
-  const from = convNonNull(s)
-  const to = convNonNull(d)
-  if from != s && convAdmitsNull(d) {
-    const k = eqRepNumKind(s)
-    const c = if k >= 0 { test("eq", x, i32(eqRepNullSentinel(s))) } else { isNull(x) }
-    open()
-    ret(convTo(convNull(d), rr))
-    when(c, close())
-  }
-  if isBoxed(from) { convBox(x, from, d, rr) }
-  else if isBoxed(to) { ret(convTo(convBoxed(selfRead(x), from, to), rr)) }
-  else if eqRepList(from) == from { ret(convList(x, from, to, rr)) }
-  else { ret(convRec(x, from, to, rr)) }
-  return finish("$conv", out)
-}
-
-function selfRead(x: OVar): EqRead {
-  return { erV: x, erHeap: -1, erAt: x, erField: EQ_READ_SELF }
-}
-
-// Reference `v` held at rep `rr`, a supertype of its own.
-function convTo(v: Opnd, rr: i32): Opnd {
-  if !(v is OVar) || irOpndRep(hf, v) == rr { return v }
-  return raw(rr, "ref.cast", uBoxIdx, [v], 0)
-}
-
-// The null of rep `d`, a union box or a nullable.
-function convNull(d: i32): Opnd {
-  if isBoxed(d) {
-    const none = raw(arr(-15, true), "ref.null", -15, [], 0)
-    return boxOf(i32(nullBoxTag()), none)
-  }
-  if eqRepNumKind(d) == 6 { return raw(arr(-15, true), "ref.null", -15, [], 0) }
-  if eqRepNumKind(d) >= 0 { return i32(eqRepNullSentinel(d)) }
-  return raw(arr(convHeap(d), true), "ref.null", convHeap(d), [], 0)
-}
-
-// Payload `v`, no record, boxed under tag `tag`.
-function boxOf(tag: Opnd, v: Opnd): Opnd {
-  return raw(arr(uBoxPIdx, false), "struct.new", uBoxPIdx, [tag, v], 0)
-}
-
-// The value `rd` names, of rep `s`, as rep `d` stores it.
-function convAt(rd: EqRead, s: i32, d: i32): Opnd {
-  const h = convHeld(d, convNiche(d))
-  const ks = eqRepNumKind(s)
-  const kd = eqRepNumKind(d)
-  // A `null` destination's one value is written unread.
-  if kd == 6 || ks == 6 { return convNull(d) }
-  if convAlike(s, d) || convRecFits(s, d) { return convRead(rd, s) }
-  if ks >= 0 && kd >= 0 {
-    return instr(h, convNumOp(ks, kd), [convRead(rd, s)])
-  }
-  if ks == 2 && eqRepIsStr(d) { return convText(rd, s) }
-  if isBoxed(d) && !isBoxed(s) && convNonNull(s) == s {
-    return convBoxed(rd, s, d)
-  }
-  const fn = if cvView && eqRepList(s) == s { convViewMk(s, convNonNull(d)) } else { -1 }
-  return raw(
-    h,
-    "call",
-    -1,
-    [convRead(rd, s)],
-    if fn >= 0 { fn } else { helpConvFn(
-      s,
-      d,
-      cvView,
-      cvTexts,
-      if isBoxed(d) { cvArm } else { -1 },
-      if convNonNull(d) == cvTo { cvList } else { -1 },
-    ) },
-  )
-}
-
-// The value `rd` names, held at its own rep `s`.
-function convRead(rd: EqRead, s: i32): Opnd {
-  if rd.erField == EQ_READ_SELF { return rd.erV }
-  const r = convHeld(s, true)
-  if rd.erField >= 0 { return field(rd.erV, rd.erHeap, rd.erField, r) }
-  return raw(r, "array.get", rd.erHeap, [rd.erV, rd.erAt], 0)
-}
-
-// The atom `rd` names as its string among the row's texts.
-function convText(rd: EqRead, s: i32): Opnd {
-  const o = nextLocal(arr(sTy(), true))
-  const a = nextLocal(I32())
-  set(a, convRead(rd, s))
-  let i = cvTexts.length - 1
-  set(o, raw(arr(sTy(), true), "ref.null", sTy(), [], 0))
-  while i >= 0 {
-    const c = test("eq", a, i32(internAtom(quoteLex(cvTexts[i]))))
-    open()
-    set(o, cvStr(cvTexts[i]))
-    when(c, close())
-    i = i - 1
-  }
-  return o
-}
-
-// The type of the member of box rep `d` the row's op names for a list of rep `s`, or -1.
-function convListTo(s: i32, d: i32): i32 {
-  return if eqRepList(s) == s && convNonNull(d) == cvTo { cvList } else { -1 }
-}
-
-// The value `rd` names, of rep `s` and never null, boxed under the member of union `d` it lands in
-// (`convArm`).
-function convBoxed(rd: EqRead, s: i32, d: i32): Opnd {
-  const to = convListTo(s, d)
-  const m = if to >= 0 { repNodeOfTy(to) } else if cvArm >= 0 { repNodeOfTy(uVarTyIx[cvArm]) } else { convArm(s, d, cvView) }
-  const k = eqRepNumKind(m)
-  const v = convAt(rd, s, m)
-  if eqRepRec(m) == m {
-    const vi = if cvArm >= 0 { cvArm } else { injectRecArm(m, repTyOf(m), repTyOf(d), -1, -1) }
-    // A record some row of which subtypes the arm may carry another arm's id.
-    if !vidHeapHasSub(variantHeap(vi)) && armSelfAtHeap(vi, convHeap(s)) {
-      return raw(
-        arr(convHeap(m), false),
-        "ref.as_non_null",
-        convHeap(m),
-        [v],
-        0,
-      )
-    }
-    const rr = arr(uBoxIdx, false)
-    const tag = i32(if vi >= 0 && vi < uTags.length { uTags[vi] } else { -1 })
-    // Another arm's id on the record is that arm's row it extends, not the arm it lands in.
-    const subs = boxArmSubTags(vi)
-    let strays = false
-    for t in subs { strays = strays || vidHeapIdIs(convHeap(s), t) }
-    if subs.length > 0 && !strays {
-      return raw(rr, "call", -1, [tag, v], helpBoxArmFn(vi))
-    }
-    return raw(rr, "struct.new", uBoxIdx, [tag, v], 0)
-  }
-  const tags = if to >= 0 { [tagOfTy(to)] } else { eqArmTags(d, m, -1) }
-  if tags.length == 0 {
-    emitFail("emitProgram: helper $conv: a box member has no arm")
-    return v
-  }
-  if k < 0 { return boxOf(i32(tags[0]), v) }
-  const vb = vbHeapIdxOfKind(boxTagOfTy(repTyOf(m)))
-  const tag = i32(tags[0])
-  const own = vidHeapIs(vb)
-  const b = raw(
-    arr(vb, false),
-    "struct.new",
-    vb,
-    if own { [tag, v] } else { [v] },
-    0,
-  )
-  return if own { b } else { boxOf(tag, b) }
-}
-
-// Returns union box `x` of rep `s` at rep `d`, held at `rr`: each member another storage holds
-// there is converted under its tag, and a box any other member rides is returned as it stands.
-// Where no member is as it stands, the last is not tested.
-function convBox(x: OVar, s: i32, d: i32, rr: i32) {
-  const t = nextLocal(I32())
-  set(t, field(x, uBoxIdx, 0, I32()))
-  const arms: i32[] = []
-  let same = false
-  for a in eqUnionArms(s) {
-    const null0 = eqRepNumKind(a) == 6
-    if isBoxed(d)
-      && convListTo(a, d) < 0
-      && (null0 || convAlike(a, convArmOfBoxed(a, d, cvView))) {
-      same = true
-    } else if !null0 || convAdmitsNull(d) {
-      arms.push(a)
-    }
-  }
-  let i = 0
-  while i < arms.length {
-    const a = arms[i]
-    const c = if !same && i == arms.length - 1 { null } else { eqArmHolds(1, x, t, s, a) }
-    open()
-    if eqRepNumKind(a) == 6 {
-      ret(convTo(convNull(d), rr))
-    } else {
-      const p = nextLocal(convHeld(a, false))
-      set(p, eqArmPayload(1, x, s, a))
-      ret(convTo(convAt(selfRead(p), a, d), rr))
-    }
-    const b = close()
-    if c == null {
-      for n in b { hb[hb.length - 1].push(n) }
-    } else {
-      when(c, b)
-    }
-    i = i + 1
-  }
-  if same || arms.length == 0 {
-    ret(raw(rr, "ref.as_non_null", uBoxIdx, [x], 0))
-  }
-  return 0
-}
-
-// Record `x` of rep `s` built at rep `d`'s row, held at `rr`, each field read by name.
-function convRec(x: OVar, s: i32, d: i32, rr: i32): Opnd {
-  const from = convRow(s)
-  const to = convRow(d)
-  if to < 0 || to >= sFieldCount.length || to >= sFieldStart.length {
-    emitFail("emitProgram: helper $conv: a record rep has no row")
-    return x
-  }
-  const h = convHeap(s)
-  const fs: Opnd[] = []
-  let i = 0
-  while i < sFieldCount[to] {
-    const nm = sFieldNames[sFieldStart[to] + i]
-    const rd: EqRead = {
-      erV: x,
-      erHeap: h,
-      erAt: x,
-      erField: sFieldIndex(from, nm),
-    }
-    fs.push(convAt(rd, eqRecField(s, nm), eqRecField(d, nm)))
-    i = i + 1
-  }
-  return raw(rr, "struct.new", convHeap(d), fs, 0)
-}
-
-// List `x` of rep `s` at list rep `d`, held at `rr`: a view of it, or a fresh list of its elements,
-// each converted, a view's snapshot refreshed first.
-function convList(x: OVar, s: i32, d: i32, rr: i32): Opnd {
-  const ls = listRepHeaps(s)
-  const ld = listRepHeaps(d)
-  if cvView {
-    const mk = convViewMk(s, d)
-    if mk >= 0 { return raw(rr, "call", -1, [x], mk) }
-    const none = raw(arr(ld[1], false), "array.new_default", ld[1], [i32(0)], 0)
-    const src = raw(arr(ls[0], false), "ref.as_non_null", ls[0], [x], 0)
-    const vt = rvViewTy[convViewPair(s, d)]
-    const v = raw(
-      arr(vt, false),
-      "struct.new",
-      vt,
-      [none, i32(0), i32(0), src],
-      0,
-    )
-    return raw(rr, "call", -1, [v], gHelpRvSync)
-  }
-  const n = nextLocal(I32())
-  const i = nextLocal(I32())
-  const a = nextLocal(arr(ls[1], true))
-  const b = nextLocal(arr(ld[1], true))
-  const sync = convSyncFn(s)
-  if sync >= 0 {
-    put({ asDst: x.ov, asSrc: raw(arr(ls[0], true), "call", -1, [x], sync) })
-  }
-  set(n, field(x, ls[0], 1, I32()))
-  set(a, field(x, ls[0], 0, arr(ls[1], true)))
-  set(b, raw(arr(ld[1], true), "array.new_default", ld[1], [n], 0))
-  open()
-  exitIf(test("ge", i, n), 0)
-  const rd: EqRead = { erV: a, erHeap: ls[1], erAt: i, erField: -1 }
-  const e = eqRepElem(s)
-  eff("array.set", ld[1], [b, i, convAt(rd, e, eqRepElem(d))], 0)
-  set(i, add(i, i32(1)))
-  loopIn(0, close())
-  const full = raw(arr(ld[1], false), "ref.as_non_null", ld[1], [b], 0)
-  return raw(rr, "struct.new", ld[0], [full, n, n], 0)
-}
-
-// String constant `t`, held raw.
-function cvStr(t: string): Opnd {
-  const o: OStr = {
-    osAt: mkStr(quoteLex(t), -1),
-    osRep: arr(sTy(), true),
-    osText: "",
-  }
-  return o
 }

@@ -4918,16 +4918,16 @@ fn opt_pipe_options() -> Result<i32> {
 
 /// The argv the seed is given for `args`, with what only the host knows ahead of the caller's own:
 /// the colour and terminal facts, then in `--build-host=`, one per line, the `-O` chain's variables
-/// for a build or run (a run's `--root` and whether stdin is a terminal too), the resolved seed's
+/// for a build or run (a run's `--root`, whether stdin is a terminal and `tests` too), the resolved seed's
 /// path for `seed` ("" when it is embedded), or [`std_facts`]. A bare `vl`, a help screen and an
 /// unknown command go to the seed's `args` entry, with no such facts. The commands that ask the
 /// host as they go (`fmt`, `check`, `test`, `type`, `addr2line`) take their argv as it is.
-fn host_argv(args: &[String], compiler: Option<String>) -> Result<Vec<String>> {
+fn host_argv(args: &[String], compiler: Option<String>, tests: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
     let cmd = args.first().map_or("", String::as_str);
     let facts = match cmd {
         "fmt" | "check" | "test" | "type" | "addr2line" => return Ok(args.to_vec()),
-        "build" | "run" => Some(build_facts(cmd == "run")?),
+        "build" | "run" => Some(build_facts(cmd == "run", tests)?),
         // Not the native form a compile may take: these bytes go to V8, which its inlining would
         // overflow (`native_seed_for`).
         "seed" => Some(vec![match resolve_compiler_with_origin(compiler).0 {
@@ -4954,7 +4954,8 @@ fn host_argv(args: &[String], compiler: Option<String>) -> Result<Vec<String>> {
     Ok(v)
 }
 
-fn build_facts(run: bool) -> Result<Vec<String>> {
+/// The facts `buildBegin` reads by position; `tests` when the run's source is a test file.
+fn build_facts(run: bool, tests: bool) -> Result<Vec<String>> {
     use std::io::IsTerminal;
     let mut host = vec![
         opt_pipe_options()?.to_string(),
@@ -4970,6 +4971,7 @@ fn build_facts(run: bool) -> Result<Vec<String>> {
     if run {
         host.push(root_flag().to_string());
         host.push(u8::from(std::io::stdin().is_terminal()).to_string());
+        host.push(u8::from(tests).to_string());
     }
     Ok(host)
 }
@@ -5072,25 +5074,36 @@ fn prebuilt(f: &str, raw: std::io::Result<Vec<u8>>) -> Result<Vec<u8>> {
 /// How many `vl run --batch` cases compile before their programs run: what bounds the modules held.
 const BATCH_CHUNK: usize = 64;
 
-/// The module of one `vl run --batch` case, or its `.err`: the `vl run` session of `args`, up to
-/// its `CMD_RUN`, on the batch's loaded `seed`.
+/// The module of one `vl run --batch` case, or its `.err` (`case_module`).
 fn batch_case(
     args: &[String],
     seed: &(Engine, Module),
     compiler: &CompilerSource,
     fault: Option<&str>,
 ) -> std::result::Result<Vec<u8>, String> {
-    let (_, sink, _) =
-        session_result("run-case", args, compiler, "--color=never", fault, Some(seed))
-            .map_err(|e| format!("{e:?}\n"))?;
+    let (_, module) =
+        case_module(args, seed, compiler, fault).map_err(|e| format!("{e:?}\n"))?;
+    module
+}
+
+/// The exit code and the module of the `vl run` session of `args`, up to its `CMD_RUN`, on the
+/// loaded `seed`; what it printed when it made none. The outer error is the compiler failing.
+fn case_module(
+    args: &[String],
+    seed: &(Engine, Module),
+    compiler: &CompilerSource,
+    fault: Option<&str>,
+) -> Result<(i32, std::result::Result<Vec<u8>, String>)> {
+    let (code, sink, _) =
+        session_result("run-case", args, compiler, "--color=never", fault, Some(seed))?;
     if let Some(req) = sink.run {
-        return Ok(req.bytes);
+        return Ok((code, Ok(req.bytes)));
     }
     let lines = sink.capture.iter().flatten().filter_map(|e| match e {
         Event::Err(l) => Some(l.as_str()),
         _ => None,
     });
-    Err(lines.collect::<Vec<_>>().join("\n") + "\n")
+    Ok((code, Err(lines.collect::<Vec<_>>().join("\n") + "\n")))
 }
 
 /// `vl run --batch`, as its session's `CMD_RUN_BATCH` asked: each case is a `vl run` session of
@@ -5113,7 +5126,7 @@ fn serve_batch(
         bail!("vl run --batch: `--case-timeout` needs the copying compile collector ($VL_COMPILE_GC)");
     }
     let flags: Vec<String> = flags.split('\n').map(str::to_string).collect();
-    let mut argv = host_argv(&[&["run".to_string()][..], &flags].concat(), None)?;
+    let mut argv = host_argv(&[&["run".to_string()][..], &flags].concat(), None, false)?;
     argv[1] = "--color-stderr=never".to_string();
     let cases: Vec<(&str, &str)> = cases.chunks_exact(2).map(|c| (c[0], c[1])).collect();
     // `--case-timeout` is wall time, so a timed case compiles alone.
@@ -5732,6 +5745,24 @@ fn compile_test_file(
     )
 }
 
+/// `compile_test_file` under build flags: the module of a `vl run` session of the file, told that
+/// the source is a test file. `flags` are the session's, one per line, the resolved colour last.
+fn build_test_file(
+    seed: &(Engine, Module),
+    source: &CompilerSource,
+    fault: Option<&str>,
+    path: &str,
+    flags: &str,
+) -> Result<std::result::Result<Vec<u8>, String>> {
+    let (flags, color) = flags.rsplit_once("--color=").unwrap_or((flags, "never"));
+    let argv = ["run"].into_iter().chain(flags.lines()).chain([path]).map(str::to_string);
+    let mut argv = host_argv(&argv.collect::<Vec<_>>(), None, true)?;
+    argv[1] = format!("--color-stderr={color}");
+    let (code, module) = case_module(&argv, seed, source, fault)?;
+    let bug = if code == EXIT_COMPILER_BUG { "\0" } else { "" };
+    Ok(module.map_err(|text| format!("{bug}{}", text.trim_end())))
+}
+
 /// `compile_test_file` on the fresh compiler `g`, in compile-one mode (`cliTestPoolStage(2)`).
 fn compile_test_file_cold(
     mut g: Guest,
@@ -6119,7 +6150,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     let compiler = compiler_flag(&args[..dash]);
     // As the bytes given: a program is told of one that is not UTF-8 (`programArgs`).
     let after_dash = std::env::args_os().skip(dash + 2).map(|a| a.into_encoded_bytes()).collect();
-    let args = &host_argv(args, compiler.clone())?[..];
+    let args = &host_argv(args, compiler.clone(), false)?[..];
     let cmd = args[0].as_str();
     // `vl std`, help and an unknown command take no `--compiler`, and the seed refuses it there.
     let compiler = resolve_compiler(compiler.filter(|_| !matches!(cmd, "std" | "args")));
@@ -6741,7 +6772,11 @@ fn pump_session(
                 // which the later phases attribute by. The first compiler failure fails the run.
                 let queue = std::mem::take(&mut test_queue);
                 let jobs = g.call("cliTestJobsWanted", ())?;
-                let workers = pool_workers(jobs, queue.len(), TEST_COMPILE_BUDGET);
+                let workers = if compile_pool_allowed() {
+                    pool_workers(jobs, queue.len(), TEST_COMPILE_BUDGET)
+                } else {
+                    1
+                };
                 // The worker's flags, the colour the seed resolved last.
                 let resolved = g.text("cliCmdData")?;
                 let last = resolved.rsplit('\n').next().unwrap_or_default();
@@ -6754,8 +6789,11 @@ fn pump_session(
                     && testers > 1
                     && queue.iter().all(|p| std::path::Path::new(p).is_file());
                 let on = gc_engine(run_collector()?, gc_heap_initial(TEST_GC_HEAP_INITIAL)?)?;
-                let compile =
-                    |i: usize| compile_test_file(&engine, &compiler_module, compiler, &queue[i], flags);
+                let seed = (engine.clone(), compiler_module.clone());
+                let compile = |i: usize| match flags.strip_prefix("run\n") {
+                    Some(flags) => build_test_file(&seed, compiler, fault, &queue[i], flags),
+                    None => compile_test_file(&engine, &compiler_module, compiler, &queue[i], flags),
+                };
                 let outcomes: Vec<_> = if ahead {
                     compile_then_test(queue.len(), workers, testers, compile, |i, built| match built {
                         Ok(Ok(bytes)) => Some(test_file(&on, &queue[i], bytes)),
