@@ -55,8 +55,6 @@ import {
   SReturn,
   SSetField,
   STrap,
-} from "../ir"
-import {
   irGlobalNote,
   irGlobalRepOf,
   irNodeNew,
@@ -69,11 +67,7 @@ import {
 import {
   RuntimeType,
   UnitSig,
-  repMint,
-  repReserve,
-  repSet,
   runtimeType,
-  unitModule,
   unitNew,
   unitSig,
   unitType,
@@ -111,7 +105,15 @@ import {
   RepNode,
 } from "../rep_node"
 import { KEY_OP_HASH_NUM, helpKeyFn } from "../ir_eq"
-import { repNodeAt } from "../rep_table"
+import {
+  REP_NEVER,
+  REP_U8,
+  Reps,
+  repMint,
+  repNodeAt,
+  repReserve,
+  repSet,
+} from "../rep_table"
 import {
   repMapSlot,
   repSlotValtype,
@@ -185,24 +187,30 @@ import {
   numberedIn,
   unbuiltIn,
 } from "./looks"
-import { KEY_HASH } from "./code"
-import { addReads, hasReads } from "./map_steps"
-import { readArgs, viewOf } from "./map_views"
-import { CodeEntry, noteStretches, stretchesOf } from "./places"
-import { heldAt, listOf, slotType } from "./types"
 import {
   ALIKE,
   COMPARES,
   Callee,
   Code,
   Global,
+  KEY_HASH,
   TRAP_END,
   isFunctionObject,
 } from "./code"
+import { addReads, hasReads } from "./map_steps"
+import { readArgs, viewOf } from "./map_views"
+import { CodeEntry, noteStretches, stretchesOf } from "./places"
+import { heldAt, listOf, slotType } from "./types"
 import { constAt } from "./consts"
 import { INTO_TEXT } from "./std_calls"
 import { TextData, putFills, textData } from "./text_data"
-import { Module, helpNumFailFn } from "../gen_state"
+import {
+  HELP_INT_FAIL,
+  HELP_NUM_FAIL,
+  Module,
+  UnitModule,
+  helpFn,
+} from "../gen_state"
 import { TRAP_FLUSH } from "../trap_flush"
 import { smallRange } from "./lists"
 import { Host, Instance } from "./record"
@@ -788,7 +796,7 @@ export function buildProgram(
   for key, a in asks {
     const why = add(key, null, () => {
       const l = lookAt(p, a)
-      const f = lookFunction(boxing(p), key, a.t, l)
+      const f = lookFunction(gen, boxing(p), key, a.t, l)
       addMapReads(p, f)
       for v in f.irVars { p.kin[v.vRep] = true }
       return f
@@ -799,7 +807,7 @@ export function buildProgram(
   }
   for key, x in lookups ?? Map() {
     const why = add(key, null, () => {
-      const f = textFunction(boxing(p), key, x.at, literalsAt(ts, x.to))
+      const f = textFunction(gen, boxing(p), key, x.at, literalsAt(ts, x.to))
       for v in f.irVars { p.kin[v.vRep] = true }
       return f
     })
@@ -930,7 +938,7 @@ function factsOf(m: MemFacts): Map<string, i64> {
 function repOf(p: Build, t: i32): i32 {
   const none = t == VOID || t == NEVER
   const r = p.reps[t]
-    ?? (if none { repMint({ nvNever: true }) } else { minted(p, storageOf(p.ts, p.layouts, t)) })
+    ?? (if none { REP_NEVER } else { minted(p, storageOf(p.ts, p.layouts, t)) })
   p.reps[t] = r
   if !none { p.uses[shapeOf(p.ts, t)] = r }
   return r
@@ -973,10 +981,13 @@ function writeTypes(p: Build) {
     entry.push(if x.isArray { 0x5e } else { 0x5f })
     if !x.isArray { putUleb(entry, x.parts.length) }
     for r in x.parts {
-      pushAll(entry, if x.isArray { repSlotValtype(r) } else { repValtype(r) })
+      pushAll(
+        entry,
+        if x.isArray { repSlotValtype(p.gen.reps, r) } else { repValtype(p.gen.reps, r) },
+      )
       entry.push(1)
     }
-    unitTypeSet(x.heap, entry)
+    unitTypeSet(p.gen, x.heap, entry)
   }
   for m in p.maps {
     if unitMap(p.gen, m.own, m.keys, m.vals, m.fns) < 0 {
@@ -997,7 +1008,7 @@ function made(p: Build, r: i32, n: RepNode): i32 {
     RNullable => mintedNullable(p, r, n)
     RPrim => mintedPrim(p, r, n)
     RNoValue | RRaw | RUnsup => {
-      const own = repMint(n)
+      const own = repMint(p.gen.reps, n)
       p.minted[r] = own
       own
     }
@@ -1006,18 +1017,20 @@ function made(p: Build, r: i32, n: RepNode): i32 {
 
 function mintedPrim(p: Build, r: i32, n: RPrim): i32 {
   // Null alone is a number that nothing reads.
-  const own = if n.rpK == "null" { minted(p, storageOf(p.ts, p.layouts, I32)) } else { repMint(n) }
+  const own = if n.rpK == "null" { minted(p, storageOf(p.ts, p.layouts, I32)) } else { repMint(p.gen.reps, n) }
   p.minted[r] = own
-  if n.rpK == "str" { repStoreNote(own, runtimeType("string"), -1) }
+  if n.rpK == "str" {
+    repStoreNote(p.gen.reps, own, runtimeType(p.gen, "string"), -1)
+  }
   return own
 }
 
 // A rep for storage `r` whose values are on heap type `heap`. It is known before its parts are, since
 // a type can be part of itself.
 function opened(p: Build, r: i32, heap: i32, back: i32): i32 {
-  const own = repReserve()
+  const own = repReserve(p.gen.reps)
   p.minted[r] = own
-  repStoreNote(own, heap, back)
+  repStoreNote(p.gen.reps, own, heap, back)
   return own
 }
 
@@ -1038,8 +1051,9 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
     const own = opened(
       p,
       r,
-      runtimeType(if text { "string[]" } else { "i32[]" }),
+      runtimeType(p.gen, if text { "string[]" } else { "i32[]" }),
       runtimeType(
+        p.gen,
         if text { "string[] strings" } else { "i32[] numbers" },
       ),
     )
@@ -1063,14 +1077,14 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
       2 => "u16[] bytes"
       _ => "i16[] bytes"
     }
-    const own = opened(p, r, runtimeType(name), runtimeType(back))
+    const own = opened(p, r, runtimeType(p.gen, name), runtimeType(p.gen, back))
     // A boolean takes one byte, and a list of them is on the type of a `u8[]`.
-    const elem = if isBool { repMint({ rpK: "u8", rpPacked: 0 }) } else { minted(p, n.rlsElem) }
+    const elem = if isBool { REP_U8 } else { minted(p, n.rlsElem) }
     return filled(p, r, own, { rlsElem: elem })
   }
   const key = typeKey(p.ts, repType(p.layouts, r))
-  const back = unitType(key + " elements")
-  const list = unitType(key)
+  const back = unitType(p.gen, key + " elements")
+  const list = unitType(p.gen, key)
   const own = opened(p, r, list, back)
   const elem = minted(p, n.rlsElem)
   p.kids[own] = [elem]
@@ -1080,15 +1094,15 @@ function mintedList(p: Build, r: i32, n: RList): i32 {
   const parts: u8[] = [0x5f, 3, 0x64]
   putSleb(parts, back)
   for x in [1, 0x7f, 1, 0x7f, 1] { parts.push(x) }
-  unitTypeSet(list, parts)
+  unitTypeSet(p.gen, list, parts)
   return filled(p, r, own, { rlsElem: elem })
 }
 
 // Gives `own`, the rep of storage `r`, its content. Two storages can have one content, as those of `i32[]` and of
 // a list that nothing is put in: they are one rep, the first.
 function filled(p: Build, r: i32, own: i32, n: RepNode): i32 {
-  if repSet(own, n) { return own }
-  const first = repMint(n)
+  if repSet(p.gen.reps, own, n) { return own }
+  const first = repMint(p.gen.reps, n)
   p.minted[r] = first
   return first
 }
@@ -1097,10 +1111,13 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
   const t = repType(p.layouts, r)
   const key = typeKey(p.ts, t)
   // What a function captured is in an object that is also every function's.
-  const over = if startsWith(typeAt(p.ts, t).name, CLOSURE) { repStoreHeap(minted(p, storageOf(p.ts, p.layouts, functionObject(p.ts)))) } else { -1 }
-  const heap = unitType(key)
+  const over = if startsWith(typeAt(p.ts, t).name, CLOSURE) { repStoreHeap(
+    p.gen.reps,
+    minted(p, storageOf(p.ts, p.layouts, functionObject(p.ts))),
+  ) } else { -1 }
+  const heap = unitType(p.gen, key)
   const own = opened(p, r, heap, -1)
-  if over >= 0 { repStoreOver(heap, over) }
+  if over >= 0 { repStoreOver(p.gen.reps, heap, over) }
   const fields = n.rrFields.map((f) => minted(p, f))
   p.kids[own] = fields
   const open = same(p.ts, t, functionObject(p.ts))
@@ -1112,14 +1129,19 @@ function mintedRecord(p: Build, r: i32, n: RRecord): i32 {
 // The list that a map's keys or values that are booleans are in. The map has them as numbers, as the
 // runtime reads them, and `keys()` and `values()` give a `boolean[]`.
 function boolWords(p: Build): i32 {
-  const own = repMint({ rlsElem: repOf(p, BOOL) })
-  repStoreNote(own, runtimeType("u8[]"), runtimeType("i32[] numbers"))
+  const own = repMint(p.gen.reps, { rlsElem: repOf(p, BOOL) })
+  repStoreNote(
+    p.gen.reps,
+    own,
+    runtimeType(p.gen, "u8[]"),
+    runtimeType(p.gen, "i32[] numbers"),
+  )
   return own
 }
 
 // A map or a set. A part that nothing is ever put at is a number.
 function mintedMap(p: Build, r: i32): i32 {
-  const own = repReserve()
+  const own = repReserve(p.gen.reps)
   p.minted[r] = own
   const n = typeAt(p.ts, structure(p.ts, repType(p.layouts, r)))
   const kids: i32[] = []
@@ -1140,7 +1162,7 @@ function mintedMap(p: Build, r: i32): i32 {
   p.kids[own] = kids
   p.keyLists[own] = lists[0]
   const all: RepNode = {
-    rmVal: if set { repMint({ nvNever: false }) } else { kids[1] },
+    rmVal: if set { REP_NEVER } else { kids[1] },
     rmKey: kids[0],
   }
   const at = filled(p, r, own, all)
@@ -1168,10 +1190,10 @@ function boxOf(p: Build, key: string, holds: BoxKind): i32 {
   const had = p.boxes[name]
   if had != null { return had }
   const over = if holds == "ref" && key != REF_BOX { boxOf(p, REF_BOX, "ref") } else { -1 }
-  const heap = unitType(name)
+  const heap = unitType(p.gen, name)
   p.boxes[name] = heap
-  unitTypeSet(heap, boxEntry(holds, over))
-  if over >= 0 { repStoreOver(heap, over) }
+  unitTypeSet(p.gen, heap, boxEntry(holds, over))
+  if over >= 0 { repStoreOver(p.gen.reps, heap, over) }
   return heap
 }
 
@@ -1280,10 +1302,15 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
   // One that its own value holds is made with that.
   const had = p.minted[r]
   if had != null { return had }
-  if repStoreHeap(inner) != -1 {
-    const own = repMint({ rnInner: inner })
+  if repStoreHeap(p.gen.reps, inner) != -1 {
+    const own = repMint(p.gen.reps, { rnInner: inner })
     p.minted[r] = own
-    repStoreNote(own, repStoreHeap(inner), repStoreBack(inner))
+    repStoreNote(
+      p.gen.reps,
+      own,
+      repStoreHeap(p.gen.reps, inner),
+      repStoreBack(p.gen.reps, inner),
+    )
     p.nullable[own] = -1
     if p.several.has(inner) { p.structs[own] = true }
     const kids = p.kids[inner]
@@ -1291,16 +1318,19 @@ function mintedNullable(p: Build, r: i32, n: RNullable): i32 {
     return own
   }
   const key = "null or " + typeKey(p.ts, repType(p.layouts, n.rnInner))
-  const heap = unitType(key)
-  const box = repReserve()
-  repStoreNote(box, heap, -1)
+  const heap = unitType(p.gen, key)
+  const box = repReserve(p.gen.reps)
+  repStoreNote(p.gen.reps, box, heap, -1)
   p.later.push({ heap, parts: [inner], isArray: false, over: -1, open: false })
   const node: RepNode = { rrFields: [inner], rrHeapKey: BOX_KEY }
   const own = repMint(
-    { rnInner: if repSet(box, node) { box } else { repMint(node) } },
+    p.gen.reps,
+    {
+      rnInner: if repSet(p.gen.reps, box, node) { box } else { repMint(p.gen.reps, node) },
+    },
   )
   p.minted[r] = own
-  repStoreNote(own, heap, -1)
+  repStoreNote(p.gen.reps, own, heap, -1)
   p.nullable[own] = heap
   return own
 }
@@ -1316,7 +1346,12 @@ function restored(p: Build, c: Code, o: Opnd, to: i32): Rhs {
   const a = repOf(p, from)
   const b = repOf(p, to)
   if a != b && shapeOf(p.ts, from) == NULL {
-    return { rwOp: "ref.null", rwHeap: repStoreHeap(b), rwArgs: [], rwImm: 0 }
+    return {
+      rwOp: "ref.null",
+      rwHeap: repStoreHeap(p.gen.reps, b),
+      rwArgs: [],
+      rwImm: 0,
+    }
   }
   return slid(p, opndOf(p, o), a, b)
 }
@@ -1337,7 +1372,7 @@ function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
   if p.nullable.has(a) && !p.nullable.has(b) {
     return {
       rwOp: "ref.as_non_null",
-      rwHeap: repStoreHeap(b),
+      rwHeap: repStoreHeap(p.gen.reps, b),
       rwArgs: [x],
       rwImm: 0,
     }
@@ -1349,19 +1384,19 @@ function slid(p: Build, x: Opnd, a: i32, b: i32): Rhs {
 // union whose records are read alike. Else null.
 function castTo(p: Build, x: Opnd, a: i32, b: i32): RRawOp | null {
   const inner = (r: i32) => {
-    const n = repNodeAt(r)
+    const n = repNodeAt(p.gen.reps, r)
     return if n is RNullable { n.rnInner } else { r }
   }
   const to = inner(b)
   if !p.several.has(inner(a))
     || p.several.has(to)
-    || !(repNodeAt(to) is RRecord) {
+    || !(repNodeAt(p.gen.reps, to) is RRecord) {
     return null
   }
   const takesNull = p.nullable.has(a) && p.nullable.has(b)
   return {
     rwOp: "ref.cast",
-    rwHeap: repStoreHeap(to),
+    rwHeap: repStoreHeap(p.gen.reps, to),
     rwArgs: [x],
     rwImm: if takesNull { 1 } else { 0 },
   }
@@ -1380,6 +1415,7 @@ function partKey(ts: Types, t: i32, name: string, op: PartOp): string {
 function throughOf(p: Build, t: ThroughCall, digest: string): IrFn {
   p.places = " " + digest
   return dispatchFunction(
+    p.gen.reps,
     t.key,
     {
       params: t.call.params.map((q) => repOf(p, q)),
@@ -1463,10 +1499,10 @@ function partOf(p: Build, key: string, x: Part): IrFn {
       ways.push(
         {
           rep,
-          heap: repStoreHeap(rep),
+          heap: repStoreHeap(p.gen.reps, rep),
           at,
           part: its,
-          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(its) },
+          partHeap: if repAt(p.layouts, has) is RPrim { -1 } else { repStoreHeap(p.gen.reps, its) },
           widen: widening(repAt(p.layouts, has), to),
           barred: has != stored && isBarred(p, has, x.field),
           // A record that shows fewer fields than it has is on another heap type, as no list or map is.
@@ -1477,6 +1513,7 @@ function partOf(p: Build, key: string, x: Part): IrFn {
     }
   }
   const f = partFunction(
+    p.gen.reps,
     key,
     x.partOp,
     repOf(p, x.rec),
@@ -1484,7 +1521,7 @@ function partOf(p: Build, key: string, x: Part): IrFn {
     ways,
     { none: repOf(p, VOID), int: repOf(p, I32), bool: repOf(p, BOOL) },
     stored,
-    (m, o, from, to_) => crossed(boxes, m, o, from, to_),
+    (m, o, from, to_) => crossed(p.gen, boxes, m, o, from, to_),
   )
   for v in f.irVars { p.kin[v.vRep] = true }
   return f
@@ -1557,7 +1594,7 @@ function usesMap(p: Build): boolean {
 // The IR of `f`, made afresh: the passes write in it, and the record stays as the walk left it.
 function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
   const c = i.code
-  const f = unitNew(i.key, repOf(p, c.result))
+  const f = unitNew(p.gen.reps, i.key, repOf(p, c.result))
   for v in c.vars {
     // A variable for a value that never comes is never read.
     irVarNew(
@@ -1633,7 +1670,7 @@ function irOf(p: Build, i: Instance, fit: Fitted | null): IrFn {
   if p.unions || p.looks.length > 0 || hasSlots(c) {
     const s = newSteps(f)
     const vars = f.irVars.length
-    addBoxes(boxing(p), s, c)
+    addBoxes(p.gen, boxing(p), s, c)
     for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
     placeSteps(s)
   }
@@ -1658,7 +1695,7 @@ function addMapReads(p: Build, f: IrFn) {
     keysOf: (m: i32) => p.keyLists[m] ?? -1,
   }
   const vars = f.irVars.length
-  addReads(s, f.irNodes.length, reps, p.deletes)
+  addReads(p.gen, s, f.irNodes.length, reps, p.deletes)
   for v in f.irVars.slice(vars) { p.kin[v.vRep] = true }
   placeSteps(s)
 }
@@ -1832,7 +1869,7 @@ function addSteps(p: Build, f: IrFn) {
     const at = (o: Opnd, rep: i32) => {
       if !p.several.has(rep)
         && !p.structs.has(rep)
-        && !(repNodeAt(rep) is RBox) {
+        && !(repNodeAt(f.reps, rep) is RBox) {
         const cast = if o is OVar && o.ov >= 0 { castTo(p, o, f.irVars[o.ov].vRep, rep) } else { null }
         return if cast == null { o } else { atRep(s, o, rep, id, cast) }
       }
@@ -1912,14 +1949,14 @@ function stepsIn(
     }
     RDeliver => {
       const o = r.dvV
-      const n = repNodeAt(own)
+      const n = repNodeAt(f.reps, own)
       const from = if o is OVar { f.irVars[o.ov].vRep } else { -1 }
       // What may be null has one of several layouts, and the value is of one of them.
       if n is RNullable
         && from >= 0
         && p.several.has(n.rnInner)
         && !p.nullable.has(from)
-        && repNodeAt(from) is RRecord {
+        && repNodeAt(f.reps, from) is RRecord {
         r.dvV = at(o, n.rnInner)
       }
     }
@@ -1994,7 +2031,10 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
         srOp: n.srOp,
         srHeap: n.srHeap,
         srArgs: n.srArgs.map((o) => opndOf(p, o)),
-        srImm: helpNumFailFn(n.srImm != 0),
+        srImm: helpFn(
+          p.gen,
+          if n.srImm != 0 { HELP_NUM_FAIL } else { HELP_INT_FAIL },
+        ),
       }
     }
     SDrop => {
@@ -2102,7 +2142,7 @@ function keyCall(p: Build, f: IrFn, c: Code, r: RRawOp): Rhs {
   if isKeyLeaf(r.rwImm) {
     const kind = numKindOf(r.rwImm)
     if kind < 0 { return operation("hash", args) }
-    const at = helpKeyFn(KEY_OP_HASH_NUM, kind)
+    const at = helpKeyFn(p.gen, KEY_OP_HASH_NUM, kind)
     return { rwOp: "call", rwHeap: -1, rwArgs: args, rwImm: at }
   }
   const ts = typesOf(c, r.rwArgs)
@@ -2161,7 +2201,7 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
     const rep = repOf(p, g.ty)
     return {
       ggSym: globalOf(p, g),
-      ggNonNull: !isMachine(rep)
+      ggNonNull: !isMachine(f.reps, rep)
         && shapeOf(p.ts, g.ty) != NULL
         && !p.nullable.has(rep),
       ggNn: -1,
@@ -2192,7 +2232,7 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
   // The walk names a layout by a type that has it.
   if w is RRawOp && (w.rwOp == "ref.test" || w.rwOp == "ref.cast") {
     const rep = repOf(p, w.rwHeap)
-    w.rwHeap = repStoreHeap(rep)
+    w.rwHeap = repStoreHeap(f.reps, rep)
   }
   if w is RCall { w.caCallee = numberOf(p, c.calls[w.caCallee].key) }
   if w is RPrint {
@@ -2212,7 +2252,7 @@ function rhsOf(p: Build, f: IrFn, c: Code, r: Rhs): Rhs {
 function shapeAt(p: Build, c: Code, o: Opnd): i32 {
   if !(o is OVar) { return -1 }
   if isSeveral(p, c, o) { p.missing = "a map of several types" }
-  const slot = repMapSlot(repOf(p, c.vars[o.ov].ty))
+  const slot = repMapSlot(p.gen.reps, repOf(p, c.vars[o.ov].ty))
   if slot < 0 { p.missing = "a map read as another type" }
   return slot
 }
@@ -2246,20 +2286,20 @@ function putType(p: Build, l: UnitLink, out: u8[], t: i32) {
 }
 
 // Whether a value of rep `r` is a number of the machine's, and no reference.
-function isMachine(r: i32): boolean {
-  const n = repNodeAt(r)
+function isMachine(reps: Reps, r: i32): boolean {
+  const n = repNodeAt(reps, r)
   return n is RPrim && n.rpK != "str"
 }
 
 function putRep(p: Build, l: UnitLink, out: u8[], r: i32) {
-  const vt = repValtype(r)
+  const vt = repValtype(p.gen.reps, r)
   if vt.length == 0 {
     p.missing = "a parameter or a result of this type"
     return
   }
   out.push(vt[0])
   if vt.length == 1 { return }
-  const heap = repStoreHeap(r)
+  const heap = repStoreHeap(p.gen.reps, r)
   putSleb(out, if heap < 0 { heap } else { unitLinkAt(l, heap) })
 }
 
@@ -2301,7 +2341,7 @@ function fixedSyms(p: Build): Set<i32> {
 // Whether the file's entry can make `x`: each part is on the rep that its place has.
 function canFix(p: Build, x: Fixed): boolean {
   const r = repOf(p, x.ty)
-  const n = repNodeAt(r)
+  const n = repNodeAt(p.gen.reps, r)
   const kids = if n is RList && x.list { [n.rlsElem] } else if n is RRecord && !x.list { n.rrFields } else { [] }
   if p.nullable.has(r) || p.several.has(r) || p.structs.has(r) { return false }
   if kids.length != (if x.list { 1 } else { x.parts.length }) { return false }
@@ -2314,7 +2354,7 @@ function canFix(p: Build, x: Fixed): boolean {
       continue
     }
     const has = if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { NEVER }
-    const k = repNodeAt(at)
+    const k = repNodeAt(p.gen.reps, at)
     if repOf(p, has) != at || p.nullable.has(at) || !(k is RPrim) {
       return false
     }
@@ -2349,11 +2389,11 @@ function putFixed(p: Build, l: UnitLink, out: u8[], x: Fixed) {
     }
   }
   if x.list {
-    putGc(out, 8, unitLinkAt(l, repStoreBack(r)))
+    putGc(out, 8, unitLinkAt(l, repStoreBack(p.gen.reps, r)))
     putUleb(out, x.parts.length)
     for _k in 0 until 2 { putInt(out, x.parts.length) }
   }
-  putGc(out, 0, unitLinkAt(l, repStoreHeap(r)))
+  putGc(out, 0, unitLinkAt(l, repStoreHeap(p.gen.reps, r)))
 }
 
 function putInt(out: u8[], k: i32) {
@@ -2389,7 +2429,7 @@ function globalEntry(p: Build, l: UnitLink, g: Global): u8[] {
     own.push(n as% u8)
     own.push(0xfb)
     own.push(0)
-    putUleb(own, unitLinkAt(l, repStoreHeap(repOf(p, t))))
+    putUleb(own, unitLinkAt(l, repStoreHeap(p.gen.reps, repOf(p, t))))
   } else if kind == 0x64 || kind == 0x63 {
     own[0] = 0x63
     const heap = own.slice(1, own.length)
@@ -2548,8 +2588,7 @@ type Shown = { name: string, kind: i32, at: i32 }
 
 // Whether `x` is among what `unitsOpen` got: a record that the host may hold is never taken apart. The
 // code generator's own globals hold none.
-function isTold(x: Shown): boolean {
-  const m = unitModule()
+function isTold(m: UnitModule, x: Shown): boolean {
   return match x.kind {
     0 => m.umExports.includes(x.at)
     3 => x.at >= m.umGlobals.length || m.umHostGlobals.includes(x.at)
@@ -2687,7 +2726,7 @@ function fileOf(
     }
   }
   for s in shown {
-    if !isTold(s) {
+    if !isTold(p.gen.unit, s) {
       return {
         why: "`-O` was not told that the host sees `" + s.name + "`",
         bytes: [],

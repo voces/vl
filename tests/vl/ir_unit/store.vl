@@ -16,11 +16,13 @@ import {
   elem,
   empty,
   field,
+  gen,
   grow,
   k,
   len,
   let_,
   local,
+  opened,
   own,
   param,
   pooled,
@@ -41,11 +43,7 @@ import {
   walked,
   widen,
 } from "../support/ir_unit_build"
-import {
-  setEmitNames,
-  setEmitSrcMap,
-  setLowMemoryUnused,
-} from "../../../compiler/gen_state"
+import { UnitModule } from "../../../compiler/gen_state"
 import {
   IrFn,
   MAP_OP_CLEAR,
@@ -59,17 +57,11 @@ import {
 import { unitMap, unitMapType } from "../../../compiler/ir_unit_map"
 import {
   PRINTS,
-  UnitModule,
   heapIsA,
-  repMint,
-  repReserve,
-  repSet,
   runtimeType,
   unitCode,
-  unitSession,
   unitType,
   unitTypeSet,
-  unitsOpen,
 } from "../../../compiler/ir_unit"
 import {
   KeptUnit,
@@ -93,10 +85,17 @@ import {
   repStoreHeap,
   repStoreNote,
 } from "../../../compiler/ir_rep_store"
-import { Module, writerNew } from "../../../compiler/gen_state"
-
-// The module that the test builds, which `unitsOpen` makes.
-let gen: Module = { wr: writerNew(true) }
+import {
+  REP_BOOL,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  REP_NEVER,
+  REP_STR,
+  repMint,
+  repReserve,
+  repSet,
+} from "../../../compiler/rep_table"
 
 // ── a program, as far as one function can tell ──
 
@@ -126,10 +125,6 @@ type Program = {
   calm: boolean,
   // How many of the host's prints it imports.
   prints: i32,
-  // Whether the host asks for function names, and for source positions.
-  names: boolean,
-  // Whether the host promises that low memory is unused.
-  low: boolean,
   // What no function names: heap types, functions and globals before this one's, the order all types
   // are made in, and the order of the functions.
   others: i32,
@@ -237,15 +232,12 @@ function index(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
 function open(w: Program) {
   const two = if w.order % 2 == 0 { DIGITS } else { [DIGITS[1], DIGITS[0]] }
   const funcs = [...PRINTS.slice(0, w.prints), ...two, "halt"]
-  setEmitNames(if w.names { 1 } else { 0 })
-  setEmitSrcMap(if w.names { 1 } else { 0 })
-  setLowMemoryUnused(if w.low { 1024 } else { 0 })
   const globals: string[] = []
   for i in 0 until w.others {
     funcs.push("other\{i}")
     globals.push("other\{i}")
   }
-  gen = unitsOpen(
+  opened(
     {
       umImports: given(w) + w.others + 6,
       umFuncs: [
@@ -265,29 +257,29 @@ function open(w: Program) {
     },
   )
   for i in 0 until w.others {
-    unitTypeSet(unitType("other\{i}"), bytes("80 0 95 0"))
+    unitTypeSet(gen, unitType(gen, "other\{i}"), bytes("80 0 95 0"))
   }
   if w.order % 2 == 1 {
-    repMint({ rpK: "f64", rpPacked: 0 })
-    repMint({ rpK: "i64", rpPacked: 0 })
+    repReserve(gen.reps)
+    repReserve(gen.reps)
   }
   scalars()
-  const i = repMint({ rpK: "i32", rpPacked: 0 })
-  const l = repMint({ rpK: "i64", rpPacked: 0 })
-  const b = repMint({ rpK: "bool", rpPacked: 0 })
-  const s = repMint({ rpK: "str", rpPacked: 0 })
+  const i = REP_I32
+  const l = REP_I64
+  const b = REP_BOOL
+  const s = REP_STR
   const record = (fields: i32[], n: i32) => {
     return { rrFields: fields, rrHeapKey: n + w.others * 100 }
   }
   const list = (name: string, of: i32, elem: string) => {
-    const r = repMint({ rlsElem: of })
+    const r = repMint(gen.reps, { rlsElem: of })
     const back = own(name + " back", r, "80 0 94 \{elem} 1")
     const at = own(name, r, "80 0 95 3 100 \{index(back)} 1 127 1 127 1")
-    repStoreNote(r, at, back)
+    repStoreNote(gen.reps, r, at, back)
     return r
   }
   const lists = () => {
-    const p = repMint(record([i, i], 1))
+    const p = repMint(gen.reps, record([i, i], 1))
     const pTy = own("P", p, "80 0 95 2 127 1 127 1")
     const n = if w.wide { l } else { i }
     R = {
@@ -296,53 +288,59 @@ function open(w: Program) {
       s,
       l,
       n,
-      d: repMint({ rpK: "f64", rpPacked: 0 }),
+      d: REP_F64,
       p,
       ps: list("P[]", p, "99 \{index(pTy)}"),
       flat: list("i32[]", i, "127"),
     }
-    Q.t = repMint(record([i, R.flat], 2))
+    Q.t = repMint(gen.reps, record([i, R.flat], 2))
     const at = own(
       "T",
       Q.t,
-      "80 0 95 2 127 1 99 \{index(repStoreHeap(R.flat))} 1",
+      "80 0 95 2 127 1 99 \{index(repStoreHeap(gen.reps, R.flat))} 1",
     )
     Q.u = Q.t
     if w.twin {
-      const other = repMint({ rlsElem: b })
-      repStoreNote(other, repStoreHeap(R.flat), repStoreBack(R.flat))
-      Q.u = repMint(record([i, other], 2))
-      repStoreNote(Q.u, at, -1)
+      const other = repMint(gen.reps, { rlsElem: b })
+      repStoreNote(
+        gen.reps,
+        other,
+        repStoreHeap(gen.reps, R.flat),
+        repStoreBack(gen.reps, R.flat),
+      )
+      Q.u = repMint(gen.reps, record([i, other], 2))
+      repStoreNote(gen.reps, Q.u, at, -1)
     }
   }
   const nullable = () => {
-    const o = repMint(record([if w.bools { b } else { i }], 3))
+    const o = repMint(gen.reps, record([if w.bools { b } else { i }], 3))
     const at = own("O", o, "80 0 95 1 127 1")
-    Q.o = repMint({ rnInner: o })
-    repStoreNote(Q.o, at, -1)
+    Q.o = repMint(gen.reps, { rnInner: o })
+    repStoreNote(gen.reps, Q.o, at, -1)
   }
   const cycle = () => {
     // The one made first differs.
-    const first = repReserve()
-    const second = repReserve()
+    const first = repReserve(gen.reps)
+    const second = repReserve(gen.reps)
     const flip = w.order % 2 == 1
     Q.node = if flip { second } else { first }
     Q.m = if flip { first } else { second }
-    Q.nodeN = repMint({ rnInner: Q.node })
-    Q.mN = repMint({ rnInner: Q.m })
-    const a = unitType(if flip { "M" } else { "Node" })
-    const c = unitType(if flip { "Node" } else { "M" })
+    Q.nodeN = repMint(gen.reps, { rnInner: Q.node })
+    Q.mN = repMint(gen.reps, { rnInner: Q.m })
+    const a = unitType(gen, if flip { "M" } else { "Node" })
+    const c = unitType(gen, if flip { "Node" } else { "M" })
     const node = if flip { c } else { a }
     const m = if flip { a } else { c }
-    repSet(Q.node, record([i, Q.mN], 4))
-    repSet(Q.m, record([if w.deep { l } else { i }, Q.nodeN], 5))
-    unitTypeSet(node, bytes("80 0 95 2 127 1 99 \{index(m)} 1"))
+    repSet(gen.reps, Q.node, record([i, Q.mN], 4))
+    repSet(gen.reps, Q.m, record([if w.deep { l } else { i }, Q.nodeN], 5))
+    unitTypeSet(gen, node, bytes("80 0 95 2 127 1 99 \{index(m)} 1"))
     unitTypeSet(
+      gen,
       m,
       bytes("80 0 95 2 \{if w.deep { 126 } else { 127 }} 1 99 \{index(node)} 1"),
     )
-    for r in [Q.node, Q.nodeN] { repStoreNote(r, node, -1) }
-    for r in [Q.m, Q.mN] { repStoreNote(r, m, -1) }
+    for r in [Q.node, Q.nodeN] { repStoreNote(gen.reps, r, node, -1) }
+    for r in [Q.m, Q.mN] { repStoreNote(gen.reps, r, m, -1) }
   }
   const all = [lists, nullable, cycle]
   for at in 0 until 3 { all[(at * (1 + w.order % 2) + w.order) % 3]() }
@@ -351,18 +349,28 @@ function open(w: Program) {
 
 // Maps over one pair of lists, read at two types and made in either order.
 function views(w: Program) {
-  const base = unitType("Base")
-  unitTypeSet(base, bytes("80 0 95 1 127 1"))
-  const sub = unitType("Sub")
-  unitTypeSet(sub, bytes("80 1 \{index(base)} 95 2 127 1 127 1"))
-  const back = unitType("Sub[] back")
-  unitTypeSet(back, bytes("80 0 94 99 \{index(sub)} 1"))
-  const wrap = unitType("Sub[]")
-  unitTypeSet(wrap, bytes("80 0 95 3 100 \{index(back)} 1 127 1 127 1"))
-  const strs = repMint({ rlsElem: R.s })
-  repStoreNote(strs, runtimeType("string[]"), runtimeType("string[] strings"))
-  const ints = repMint({ rlsElem: R.i })
-  repStoreNote(ints, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+  const base = unitType(gen, "Base")
+  unitTypeSet(gen, base, bytes("80 0 95 1 127 1"))
+  const sub = unitType(gen, "Sub")
+  unitTypeSet(gen, sub, bytes("80 1 \{index(base)} 95 2 127 1 127 1"))
+  const back = unitType(gen, "Sub[] back")
+  unitTypeSet(gen, back, bytes("80 0 94 99 \{index(sub)} 1"))
+  const wrap = unitType(gen, "Sub[]")
+  unitTypeSet(gen, wrap, bytes("80 0 95 3 100 \{index(back)} 1 127 1 127 1"))
+  const strs = repMint(gen.reps, { rlsElem: R.s })
+  repStoreNote(
+    gen.reps,
+    strs,
+    runtimeType(gen, "string[]"),
+    runtimeType(gen, "string[] strings"),
+  )
+  const ints = repMint(gen.reps, { rlsElem: R.i })
+  repStoreNote(
+    gen.reps,
+    ints,
+    runtimeType(gen, "i32[]"),
+    runtimeType(gen, "i32[] numbers"),
+  )
   const none: View = {
     v: -1,
     vN: -1,
@@ -376,17 +384,20 @@ function views(w: Program) {
   for turn in 0 until 2 {
     const i = (turn + w.order) % 2
     const v = repMint(
+      gen.reps,
       {
         rrFields: if i == 0 { [R.i] } else { [R.i, R.i] },
         rrHeapKey: 6 + i + w.others * 100,
       },
     )
-    const vN = repMint({ rnInner: v })
-    for x in [v, vN] { repStoreNote(x, if i == 0 { base } else { sub }, -1) }
-    const list = repMint({ rlsElem: v })
-    repStoreNote(list, wrap, back)
-    const to = repMint({ rmVal: v, rmKey: R.i })
-    const from = repMint({ rmVal: R.s, rmKey: v })
+    const vN = repMint(gen.reps, { rnInner: v })
+    for x in [v, vN] {
+      repStoreNote(gen.reps, x, if i == 0 { base } else { sub }, -1)
+    }
+    const list = repMint(gen.reps, { rlsElem: v })
+    repStoreNote(gen.reps, list, wrap, back)
+    const to = repMint(gen.reps, { rmVal: v, rmKey: R.i })
+    const from = repMint(gen.reps, { rmVal: R.s, rmKey: v })
     const one = () => unitMap(gen, to, ints, list)
     const two = () => unitMap(gen, from, list, strs)
     const late = w.order > 2
@@ -419,8 +430,6 @@ let W: Program = {
   halts: false,
   calm: false,
   prints: 0,
-  names: false,
-  low: false,
   others: 0,
   order: 0,
 }
@@ -487,7 +496,7 @@ function total(e: Ex, x: Opnd, y: Opnd): Opnd {
 
 // The field of an `O | null`, read through its heap type.
 function behindNull(x: Opnd): Opnd {
-  const at = repStoreHeap(Q.o)
+  const at = repStoreHeap(gen.reps, Q.o)
   const v = local(Q.o)
   set(v, raw(Q.o, "ref.null", at, []))
   const of = if W.bools { R.b } else { R.i }
@@ -511,12 +520,12 @@ function copied(x: Opnd): Opnd {
 function around(x: Opnd): Opnd {
   const of = if W.deep { R.l } else { R.i }
   const number = wider(of, x)
-  const none = raw(Q.nodeN, "ref.null", repStoreHeap(Q.node), [])
+  const none = raw(Q.nodeN, "ref.null", repStoreHeap(gen.reps, Q.node), [])
   const m = rec(Q.m, number, none)
   const node = local(Q.node)
   set(node, rec(Q.node, k(1), retag(Q.mN, m)))
   const held = field(Q.mN, ovOf(node), 1)
-  const got = raw(Q.m, "ref.as_non_null", repStoreHeap(Q.m), [held])
+  const got = raw(Q.m, "ref.as_non_null", repStoreHeap(gen.reps, Q.m), [held])
   const more = prim(R.b, "gt", field(of, got, 0), wider(of, k(3)))
   return pick(more, () => k(1), () => x)
 }
@@ -568,7 +577,7 @@ function mapped(e: Ex, x: Opnd): Opnd {
   const own = local(at.v)
   set(
     own,
-    if e.n == 1 { raw(at.v, "struct.new", repStoreHeap(at.v), [x]) } else { rec(at.v, x, k(e.n)) },
+    if e.n == 1 { raw(at.v, "struct.new", repStoreHeap(gen.reps, at.v), [x]) } else { rec(at.v, x, k(e.n)) },
   )
   if e.n != 1 {
     stmt(
@@ -586,7 +595,7 @@ function mapped(e: Ex, x: Opnd): Opnd {
     )
   }
   const got = local(at.vN)
-  set(got, raw(at.vN, "ref.null", repStoreHeap(at.vN), []))
+  set(got, raw(at.vN, "ref.null", repStoreHeap(gen.reps, at.vN), []))
   const entry = local(R.i)
   set(
     entry,
@@ -637,7 +646,7 @@ function mapped(e: Ex, x: Opnd): Opnd {
       },
     )
   }
-  const heap = repStoreHeap(at.v)
+  const heap = repStoreHeap(gen.reps, at.v)
   const none = raw(R.b, "ref.is_null", heap, [ovOf(got)])
   return add(
     there,
@@ -679,7 +688,7 @@ function counted(e: Ex, x: Opnd): Opnd {
 
 // `x`, after `if x > n { halt(x) }`.
 function stopped(e: Ex, x: Opnd): Opnd {
-  const none = repMint({ nvNever: true })
+  const none = REP_NEVER
   const halt = callOf(none, W.prints + 2, [R.i], [x])
   if halt is RCall { halt.caNever = W.halts }
   const more = prim(R.b, "gt", x, k(e.n))
@@ -884,7 +893,7 @@ function needs(e: Ex): UnitNeeds {
       {
         ulName: "halt",
         ulParams: [R.i],
-        ulRet: repMint({ nvNever: true }),
+        ulRet: REP_NEVER,
         ulNever: W.halts,
         ulCalm: false,
       },
@@ -944,8 +953,6 @@ function changed(w: Program, e: Ex, what: i32): Program {
     halts: w.halts != flips(HALTS, "stop"),
     calm: w.calm != flips(CALM, "call"),
     prints: printsFor(e),
-    names: rnd(2) == 0,
-    low: rnd(2) == 0,
     others: rnd(80),
     order: rnd(6),
   }
@@ -1014,8 +1021,6 @@ it("uses kept code exactly where a fresh build gives the same", () => {
       halts: rnd(2) == 0,
       calm: rnd(2) == 0,
       prints: printsFor(e),
-      names: rnd(2) == 0,
-      low: rnd(2) == 0,
       others: rnd(80),
       order: rnd(6),
     }
@@ -1085,8 +1090,6 @@ function basic(prints: i32, role: i32): Program {
     halts: false,
     calm: false,
     prints,
-    names: false,
-    low: false,
     others: 0,
     order: 0,
   }
@@ -1137,7 +1140,7 @@ it("refuses to store in a map what its lists can't hold", () => {
   }
   const one = () => {
     const v = local(wide.v)
-    set(v, raw(wide.v, "struct.new", repStoreHeap(wide.v), [k(1)]))
+    set(v, raw(wide.v, "struct.new", repStoreHeap(gen.reps, wide.v), [k(1)]))
     return v
   }
   expect(
@@ -1169,27 +1172,32 @@ it("refuses to store in a map what its lists can't hold", () => {
     "node 4 stores what its map's lists can't hold",
   )
   // A `Base[]`'s elements are no `Sub`s.
-  const bases = repMint({ rlsElem: V[1].v })
+  const bases = repMint(gen.reps, { rlsElem: V[1].v })
   const back = own(
     "Base[] back",
     bases,
-    "80 0 94 99 \{index(repStoreHeap(wide.v))} 1",
+    "80 0 94 99 \{index(repStoreHeap(gen.reps, wide.v))} 1",
   )
-  repStoreNote(bases, runtimeType("i32[]"), back)
-  const m = repMint({ rmVal: V[1].v, rmKey: R.i })
-  const ints = repMint({ rlsElem: R.i })
+  repStoreNote(gen.reps, bases, runtimeType(gen, "i32[]"), back)
+  const m = repMint(gen.reps, { rmVal: V[1].v, rmKey: R.i })
+  const ints = repMint(gen.reps, { rlsElem: R.i })
   expect(unitMap(gen, m, ints, bases)).toEqual(-1)
   // A map writes its lists' arrays.
-  const longs = repMint({ rlsElem: R.l })
+  const longs = repMint(gen.reps, { rlsElem: R.l })
   const made = (last: i32): i32 => {
     const at = own("longs \{last}", longs, "80 0 94 126 \{last}")
-    repStoreNote(longs, runtimeType("i32[]"), at)
-    return unitMap(gen, repMint({ rmVal: R.l, rmKey: R.i }), ints, longs)
+    repStoreNote(gen.reps, longs, runtimeType(gen, "i32[]"), at)
+    return unitMap(
+      gen,
+      repMint(gen.reps, { rmVal: R.l, rmKey: R.i }),
+      ints,
+      longs,
+    )
   }
   expect(made(0)).toEqual(-1)
   expect(made(1) >= 0).toBeTrue()
   // A shape is set by `unitMap` alone.
-  const later = repMint({ rmVal: wide.v, rmKey: wide.v })
+  const later = repMint(gen.reps, { rmVal: wide.v, rmKey: wide.v })
   expect(unitMapType(gen, later, V[0].list, V[0].list) >= 0).toBeTrue()
   expect(
     put(() => {
@@ -1203,34 +1211,39 @@ it("refuses to store in a map what its lists can't hold", () => {
 
 it("holds a map's values as its lists do, whichever map is first", () => {
   for first in 0 until 2 {
-    gen = unitsOpen(bare(["f"]))
+    opened(bare(["f"]))
     scalars()
-    const num = repMint({ rpK: "i32", rpPacked: 0 })
-    const flag = repMint({ rpK: "bool", rpPacked: 0 })
+    const num = REP_I32
+    const flag = REP_BOOL
     const on = (e: i32) => {
-      const list = repMint({ rlsElem: e })
-      repStoreNote(list, runtimeType("i32[]"), runtimeType("i32[] numbers"))
+      const list = repMint(gen.reps, { rlsElem: e })
+      repStoreNote(
+        gen.reps,
+        list,
+        runtimeType(gen, "i32[]"),
+        runtimeType(gen, "i32[] numbers"),
+      )
       return list
     }
     const ints = on(num)
-    const map = (e: i32) => unitMap(gen, repMint({ rmVal: e, rmKey: num }), ints, on(e))
+    const map = (e: i32) => unitMap(gen, repMint(gen.reps, { rmVal: e, rmKey: num }), ints, on(e))
     const pair = if first == 0 { [num, flag] } else { [flag, num] }
     // What an `i32` list can't be read as makes no map, and leaves none behind.
-    const maybe = repMint({ rnInner: flag })
-    const long = repMint({ rpK: "i64", rpPacked: 0 })
+    const maybe = repMint(gen.reps, { rnInner: flag })
+    const long = REP_I64
     for e in [maybe, long] { expect(map(e)).toEqual(-1) }
     const at = map(pair[0])
     expect(at >= 0).toBeTrue()
     expect(map(pair[1])).toEqual(at)
-    expect(repMapVal(at)).toEqual(num)
+    expect(repMapVal(gen.reps, at)).toEqual(num)
   }
 })
 
 it("knows what a heap type is a kind of", () => {
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   const make = (name: string, entry: string) => {
-    const t = unitType(name)
-    unitTypeSet(t, bytes(entry))
+    const t = unitType(gen, name)
+    unitTypeSet(gen, t, bytes(entry))
     return t
   }
   const base = make("base", "80 0 95 1 127 1")
@@ -1270,7 +1283,7 @@ function across(
   build: (wide: boolean) => UnitNeeds,
   hide: (n: UnitNeeds) => void,
 ): string {
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   scalars()
   const store = unitStoreNew()
   const n = build(false)
@@ -1278,7 +1291,7 @@ function across(
   expect(old.kuWhy).toEqual("")
   hide(n)
   const blind = unitKey(gen, store, n)
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   scalars()
   const m = build(true)
   const found = unitKept(gen, store, "f", m)
@@ -1289,8 +1302,8 @@ function across(
   expect(unitKey(gen, store, m)).toEqual(blind)
   return if found == null { "new" } else { "stale" }
 }
-function i32s(): i32 { return repMint({ rpK: "i32", rpPacked: 0 }) }
-function i64s(): i32 { return repMint({ rpK: "i64", rpPacked: 0 }) }
+function i32s(): i32 { return REP_I32 }
+function i64s(): i32 { return REP_I64 }
 // Needs of `f(x: i32)` returning rep `ret`, with storage `rows`.
 function plain(ret: i32, rows: i32[], more: (n: UnitNeeds) => void): UnitNeeds {
   const n: UnitNeeds = {
@@ -1349,15 +1362,15 @@ it("sees a change that no variable holds", () => {
       across(
         (wide) => {
           const t = if wide { i64s() } else { i32s() }
-          const p = repMint({ rrFields: [t], rrHeapKey: 1 })
+          const p = repMint(gen.reps, { rrFields: [t], rrHeapKey: 1 })
           const at = own("P", p, "80 0 95 1 \{if wide { 126 } else { 127 }} 1")
-          const r = if raws { repMint({ rwHeap: at, rwNull: true }) } else { repMint({ rnInner: p }) }
-          repStoreNote(r, at, -1)
-          start("f", repMint({ rpK: "bool", rpPacked: 0 }))
+          const r = if raws { repMint(gen.reps, { rwHeap: at, rwNull: true }) } else { repMint(gen.reps, { rnInner: p }) }
+          repStoreNote(gen.reps, r, at, -1)
+          start("f", REP_BOOL)
           param(i32s())
           const v = local(r)
           set(v, raw(r, "ref.null", at, []))
-          const b = repMint({ rpK: "bool", rpPacked: 0 })
+          const b = REP_BOOL
           const w = local(t)
           set(w, raw(t, "struct.get", at, [ovOf(v)]))
           ret(prim(b, "eq", ovOf(w), ovOf(w)))
@@ -1373,12 +1386,12 @@ it("sees a change that no variable holds", () => {
   expect(
     across(
       (wide) => {
-        const b = repMint({ rpK: "bool", rpPacked: 0 })
+        const b = REP_BOOL
         const t = if wide { i32s() } else { b }
-        const p = repMint({ rrFields: [t], rrHeapKey: 1 })
+        const p = repMint(gen.reps, { rrFields: [t], rrHeapKey: 1 })
         const at = own("P", p, "80 0 95 1 127 1")
-        const r = repMint({ rnInner: p })
-        repStoreNote(r, at, -1)
+        const r = repMint(gen.reps, { rnInner: p })
+        repStoreNote(gen.reps, r, at, -1)
         start("f", i32s())
         param(i32s())
         const v = local(r)
@@ -1402,12 +1415,12 @@ it("sees a change that no variable holds", () => {
   let listed = true
   const called = (wide: boolean) => {
     const t = if wide { i64s() } else { i32s() }
-    const own = unitType("sig")
-    unitTypeSet(own, bytes("95 1 \{if wide { 126 } else { 127 }} 0"))
+    const own = unitType(gen, "sig")
+    unitTypeSet(gen, own, bytes("95 1 \{if wide { 126 } else { 127 }} 0"))
     start("f", i32s())
     param(i32s())
-    const env = repMint({ rwHeap: -21, rwNull: true })
-    const b = repMint({ rpK: "bool", rpPacked: 0 })
+    const env = repMint(gen.reps, { rwHeap: -21, rwNull: true })
+    const b = REP_BOOL
     const x = local(t)
     set(x, oiOf(t, 3))
     const fits = raw(b, "ref.test", own, [raw(env, "ref.null", -21, [])])
@@ -1417,7 +1430,7 @@ it("sees a change that no variable holds", () => {
   }
   expect(across(called, (n) => { n.unTypes = [] })).toEqual("new")
   listed = false
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   scalars()
   const n = called(false)
   expect(unitMake(gen, unitStoreNew(), done(), n).kuWhy).toEqual(
@@ -1428,7 +1441,7 @@ it("sees a change that no variable holds", () => {
 it("refuses what the needs can't answer for", () => {
   // A number at a storage the needs don't list, outside a right-hand side, and a raw call.
   const why = (build: () => void) => {
-    gen = unitsOpen(bare(["f", "g"]))
+    opened(bare(["f", "g"]))
     scalars()
     start("f", i32s())
     param(i32s())
@@ -1447,21 +1460,21 @@ it("refuses what the needs can't answer for", () => {
 })
 
 it("writes a key for a type that holds itself on no heap type", () => {
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   scalars()
-  const own = repReserve()
-  repSet(own, { rbArms: [own, i32s()] })
+  const own = repReserve(gen.reps)
+  repSet(gen.reps, own, { rbArms: [own, i32s()] })
   start("f", i32s())
   param(i32s())
   const n = plain(i32s(), [own], (_n) => {})
   // The same type made after others, which its number then counts.
   const store = unitStoreNew()
   const first = unitKey(gen, store, n)
-  gen = unitsOpen(bare(["f"]))
-  repMint({ rpK: "f64", rpPacked: 0 })
-  const again = repReserve()
+  opened(bare(["f"]))
+  repReserve(gen.reps)
+  const again = repReserve(gen.reps)
   scalars()
-  repSet(again, { rbArms: [again, i32s()] })
+  repSet(gen.reps, again, { rbArms: [again, i32s()] })
   expect(unitKey(gen, store, plain(i32s(), [again], (_n) => {}))).toEqual(first)
 })
 
@@ -1470,17 +1483,22 @@ it(
   () => {
     // `rings` says what each of three holds. They are filled from the first or from the last on.
     const key = (rings: i32[][], flip: boolean): string => {
-      gen = unitsOpen(bare(["f"]))
+      opened(bare(["f"]))
       scalars()
-      const ats = [repReserve(), repReserve(), repReserve()]
+      const ats = [
+        repReserve(gen.reps),
+        repReserve(gen.reps),
+        repReserve(gen.reps),
+      ]
       const at = (k: i32) => ats[if flip { 2 - k } else { k }]
       for turn in 0 until 3 {
         const k = if flip { 2 - turn } else { turn }
         repSet(
+          gen.reps,
           at(k),
           { rbArms: rings[k].map((x) => if x < 0 { i32s() } else { at(x) }) },
         )
-        repStoreNote(at(k), -21, -1)
+        repStoreNote(gen.reps, at(k), -21, -1)
       }
       return unitKey(gen, unitStoreNew(), plain(i32s(), [at(0)], (_n) => {}))
     }
@@ -1497,7 +1515,7 @@ it(
 )
 
 it("refuses code in another function's place", () => {
-  gen = unitsOpen(bare(["f", "g"]))
+  opened(bare(["f", "g"]))
   scalars()
   start("f", i32s())
   param(i32s())
@@ -1508,30 +1526,57 @@ it("refuses code in another function's place", () => {
   unitLink(l, u)
   expect(l.ukWhy).toEqual("the module has no function f at index 1")
   // A module that breaks after its link has started.
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   const late = unitLinkOpen(gen, unitStoreNew())
-  unitType("T")
-  unitType("T")
-  u.kuIn = unitSession
+  unitType(gen, "T")
+  unitType(gen, "T")
+  u.kuIn = gen.mark
   unitLink(late, u)
   unitLinkRest(late)
   expect(late.ukWhy).toEqual("two heap types are named T")
   // Code kept from an earlier module, which nobody asked this one about.
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   const old = unitLinkOpen(gen, unitStoreNew())
   unitLink(old, u)
   expect(old.ukWhy).toEqual("the module has no answer for the kept code of f")
-  gen = unitsOpen(bare(["f", "g"]))
-  u.kuIn = unitSession
+  opened(bare(["f", "g"]))
+  u.kuIn = gen.mark
   const short = unitLinkOpen(gen, unitStoreNew())
   unitLink(short, u)
   unitLinkRest(short)
   expect(short.ukWhy).toEqual("the module has no code for function 1")
 })
 
+it("tells two modules of one description apart", () => {
+  const m = bare(["f"])
+  const store = unitStoreNew()
+  const keyOf = (field: i32, entry: string) => {
+    opened(m)
+    const r = repMint(gen.reps, { rrFields: [field], rrHeapKey: 1 })
+    repStoreNote(gen.reps, r, own("P", r, entry), -1)
+    return unitKey(
+      gen,
+      store,
+      {
+        unDigest: "f",
+        unMapDeletes: false,
+        unParams: [r],
+        unRet: REP_I32,
+        unStorage: [],
+        unGlobals: [],
+        unTypes: [],
+        unCallees: [],
+      },
+    )
+  }
+  const narrow = keyOf(REP_I32, "80 0 95 1 127 1")
+  expect(keyOf(REP_I64, "80 0 95 1 126 1") == narrow).toBeFalse()
+  expect(keyOf(REP_I32, "80 0 95 1 127 1") == narrow).toBeTrue()
+})
+
 it("stops a module where two things have one name", () => {
   const twice = (funcs: string[], globals: string[], slots: string[]) => {
-    gen = unitsOpen(
+    opened(
       {
         umImports: 0,
         umFuncs: funcs,
@@ -1555,8 +1600,8 @@ it("stops a module where two things have one name", () => {
     "two functions, globals or table slots are named a",
   )
   expect(twice(["f"], [], [])).toEqual("")
-  unitType("T")
-  unitType("T")
+  unitType(gen, "T")
+  unitType(gen, "T")
   expect(unitLinkOpen(gen, unitStoreNew()).ukWhy).toEqual(
     "two heap types are named T",
   )
@@ -1566,7 +1611,7 @@ it("says what a module lacks that kept code names", () => {
   W = PLAIN
   open(W)
   const u = unitMake(gen, unitStoreNew(), made(CALL), needs(CALL))
-  gen = unitsOpen(bare(["f"]))
+  opened(bare(["f"]))
   const l = unitLinkOpen(gen, unitStoreNew())
   unitLink(l, u)
   expect(l.ukWhy.slice(0, 17)).toEqual("the module has no")
@@ -1589,7 +1634,7 @@ it("stops a module whose prints are not in their place", () => {
   const why = (funcs: string[], imports: i32) => {
     const m = bare(funcs)
     m.umImports = imports
-    gen = unitsOpen(m)
+    opened(m)
     return unitLinkOpen(gen, unitStoreNew()).ukWhy
   }
   expect(why([...PRINTS, "f"], 7)).toEqual("")
