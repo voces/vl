@@ -2,6 +2,8 @@
 // instance compiled before, its code, helpers and heap types are the same. `ir_unit_reset.test.vl` runs it
 // as a program, because a test file that holds the whole compiler runs out of memory.
 
+import { gen, opened } from "./ir_unit_build"
+import {} from "../../../compiler/core_build"
 import {
   compileSrc,
   modCommitStr,
@@ -22,12 +24,15 @@ import {
   ovOf,
 } from "../../../compiler/ir"
 import {
-  repMint,
   runtimeType,
   unitCode,
+  unitMapLive,
+  unitMapResync,
+  unitMapSeq,
   unitNew,
+  unitType,
+  unitTypeSet,
 } from "../../../compiler/ir_unit"
-import { unitType, unitTypeSet, unitsOpen } from "../../../compiler/ir_unit"
 import {
   UnitNeeds,
   UnitStorage,
@@ -38,18 +43,16 @@ import {
   unitOffer,
   unitStoreNew,
 } from "../../../compiler/ir_unit_store"
-import {} from "../../../compiler/core_build"
-import {
-  unitMapLive,
-  unitMapResync,
-  unitMapSeq,
-} from "../../../compiler/ir_unit"
 import { unitMap } from "../../../compiler/ir_unit_map"
 import { repStoreHeap, repStoreNote } from "../../../compiler/ir_rep_store"
-import { Module, writerNew } from "../../../compiler/gen_state"
-
-// The module that the test builds, which `unitsOpen` makes.
-let gen: Module = { wr: writerNew(true) }
+import {
+  REP_BOOL,
+  REP_F64,
+  REP_I32,
+  REP_I64,
+  REP_STR,
+  repMint,
+} from "../../../compiler/rep_table"
 
 function compile(src: string): i32 {
   srcReset()
@@ -59,9 +62,9 @@ function compile(src: string): i32 {
 
 // Heap type `name` of `entry`'s bytes, with rep `r` held on it and `back` its backing where it is a list.
 function held(name: string, r: i32, back: i32, entry: i32[]): i32 {
-  const t = unitType(name)
-  unitTypeSet(t, entry.map((x) => x as% u8))
-  repStoreNote(r, t, back)
+  const t = unitType(gen, name)
+  unitTypeSet(gen, t, entry.map((x) => x as% u8))
+  repStoreNote(gen.reps, r, t, back)
   return t
 }
 
@@ -69,7 +72,7 @@ function held(name: string, r: i32, back: i32, entry: i32[]): i32 {
 // reads it, keeps the list by a number in a map, compares it, takes a remainder, grows a string by a
 // literal and an integer, reads a byte of it, and joins two strings and takes the length.
 function unit(): string {
-  gen = unitsOpen(
+  opened(
     {
       umImports: 1,
       umFuncs: ["digits", "join"],
@@ -83,16 +86,16 @@ function unit(): string {
       umCells: [],
     },
   )
-  const i = repMint({ rpK: "i32", rpPacked: 0 })
-  const s = repMint({ rpK: "str", rpPacked: 0 })
-  const d = repMint({ rpK: "f64", rpPacked: 0 })
-  const rec = repMint({ rrFields: [i], rrHeapKey: 1 })
+  const i = REP_I32
+  const s = REP_STR
+  const d = REP_F64
+  const rec = repMint(gen.reps, { rrFields: [i], rrHeapKey: 1 })
   held("rec", rec, -1, [0x50, 0, 0x5f, 1, 0x7f, 1])
-  repStoreNote(s, runtimeType("string"), -1)
-  const ds = repMint({ rlsElem: d })
+  repStoreNote(gen.reps, s, runtimeType(gen, "string"), -1)
+  const ds = repMint(gen.reps, { rlsElem: d })
   const back = held("back", ds, -1, [0x50, 0, 0x5e, 0x7c, 1])
   held("ds", ds, back, [0x50, 0, 0x5f, 3, 0x64, back, 1, 0x7f, 1, 0x7f, 1])
-  const f = unitNew("join", i)
+  const f = unitNew(gen.reps, "join", i)
   f.irParams = [
     irVarNew(f, s, "param", 0),
     irVarNew(f, s, "param", 1),
@@ -113,12 +116,12 @@ function unit(): string {
     { dpV: put(d, { lgV: ovOf(l), lgIx: zero, lgProven: false, lgSlots: -1 }) },
   )
   // A map from its element to the list itself.
-  const lists = repMint({ rlsElem: ds })
+  const lists = repMint(gen.reps, { rlsElem: ds })
   const backs = held(
     "lists",
     lists,
     -1,
-    [0x50, 0, 0x5e, 0x63, repStoreHeap(ds), 1],
+    [0x50, 0, 0x5e, 0x63, repStoreHeap(gen.reps, ds), 1],
   )
   held(
     "lists2",
@@ -126,7 +129,7 @@ function unit(): string {
     backs,
     [0x50, 0, 0x5f, 3, 0x64, backs, 1, 0x7f, 1, 0x7f, 1],
   )
-  const mr = repMint({ rmVal: ds, rmKey: d })
+  const mr = repMint(gen.reps, { rmVal: ds, rmKey: d })
   const shape = unitMap(gen, mr, ds, lists)
   const m = irVarNew(f, mr, "local", 4)
   run({ asDst: m, asSrc: put(mr, { mnEmpty: true }) })
@@ -134,15 +137,15 @@ function unit(): string {
     { efRhs: { msLoc: ovOf(m), msShape: shape, msKey: ovOf(2), msVal: ovOf(l) } },
   )
   const gone: Opnd[] = [ovOf(m), ovOf(2)]
-  const bool = repMint({ rpK: "bool", rpPacked: 0 })
+  const bool = REP_BOOL
   run(
     {
       dpV: put(bool, { hoOp: MAP_OP_DELETE, hoShape: shape, hoArgs: gone, hoHit: false }),
     },
   )
-  unitMapLive()
-  unitMapResync()
-  unitMapSeq()
+  unitMapLive(gen)
+  unitMapResync(gen)
+  unitMapSeq(gen)
   const three = oiOf(d, 4613937818241073152 as i64)
   run({ dpV: put(d, { poOp: "rem", poArgs: [ovOf(2), three] }) })
   const lit: Opnd = { osRep: s, osText: "n=" }
@@ -154,7 +157,7 @@ function unit(): string {
         s,
         {
           soOp: "site",
-          soArgs: [ovOf(0), lit, oiOf(repMint({ rpK: "i64", rpPacked: 0 }), 7)],
+          soArgs: [ovOf(0), lit, oiOf(REP_I64, 7)],
           soHoles: [false, false, true],
           soGrow: { sgName: "w", sgMode: 1, sgShared: true },
         },
@@ -198,7 +201,7 @@ function unit(): string {
   const n = put(i, { llV: j })
   run({ rtHas: true, rtV: n })
   const storage: UnitStorage[] = []
-  for x, at in [i, s, d, rec, ds, lists, mr, bool, repMint({ rpK: "i64", rpPacked: 0 })] {
+  for x, at in [i, s, d, rec, ds, lists, mr, bool, REP_I64] {
     storage.push({ usType: "\{at}", usRep: x })
   }
   const link = unitLinkOpen(gen, unitStoreNew())
@@ -231,7 +234,7 @@ function unit(): string {
 
 // The indexes in a module's one function, which calls function 1, and whether 1 is offered first.
 function caller(offer: boolean): string {
-  gen = unitsOpen(
+  opened(
     {
       umImports: 0,
       umFuncs: ["few", "bump"],
@@ -245,9 +248,9 @@ function caller(offer: boolean): string {
       umCells: [],
     },
   )
-  const i = repMint({ rpK: "i32", rpPacked: 0 })
+  const i = REP_I32
   const make = (name: string, x: Rhs) => {
-    const f = unitNew(name, i)
+    const f = unitNew(gen.reps, name, i)
     f.irParams = [irVarNew(f, i, "param", 0)]
     const t = irVarNew(f, i, "temp", -1)
     f.irBody = [
