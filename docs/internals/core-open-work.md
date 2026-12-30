@@ -181,6 +181,8 @@ With another message:
 - An `is` test that can't be true after one that was, where the first is asked of a variable that began with a field:
   `if v is B { print(v is S) }` for `const v = w.f`, `w = { f: if c { str } else { bo } }`, functions of a `string` and a
   `boolean`. Where the choice is in `v` itself it is false.
+- A whole number past an `i32` in an inner branch where only a float takes it: `const v: i32 | f64 = if c { n } else if d { 4294967295 } else { 1 }`
+  says "expected i32 | f64, got i64" and not which number. `4294967295.0`, or a `match` with the three arms, works.
 - A list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`.
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
