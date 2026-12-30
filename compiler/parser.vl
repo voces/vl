@@ -60,6 +60,7 @@ import {
   SHAPE_FINISH,
   SHAPE_INFER,
   SHAPE_MATCH,
+  SHAPE_MEMBERS,
   SHAPE_REC,
   SHAPE_REFUSE,
   SHAPE_TEST,
@@ -5482,7 +5483,8 @@ function bodyEndAt(i: i32): boolean {
 // inclusive `to`, exit `v < to`. A range binds one name, so a second has no companion.
 function parseFor(cx: ParseCx, label: string) {
   const p0 = peekTok().start // the `for` keyword
-  if atFieldWalk(P.pos) { return parseFieldWalk(cx, label, p0) }
+  if atFieldWalk(P.pos) { return parseWalk(cx, label, p0, SHAPE_WALK) }
+  if atMemberWalk(P.pos) { return parseWalk(cx, label, p0, SHAPE_MEMBERS) }
   advance()                  // "for"
   const h = peekKind()
   if h == "LPAREN"
@@ -5662,6 +5664,16 @@ function atFieldWalk(i: i32): boolean {
     && kindAt(i + 3) == "COLON"
 }
 
+// Whether token `i` opens a member walk, `for member M …` (functions.md T9.12a): `member` is a keyword
+// only before another name, so `for member in xs` stays an ordinary loop.
+function atMemberWalk(i: i32): boolean {
+  return kindAt(i) == "FOR"
+    && kindAt(i + 1) == "IDENT"
+    && tokText(i + 1) == "member"
+    && kindAt(i + 2) == "IDENT"
+    && tokText(i + 2) != "in"
+}
+
 // Whether the walk head at token `i` (`atFieldWalk`) ends in the `:` of a walk-built record,
 // `{ for field f: F in T: e }`, rather than a statement's body.
 function walkHeadIsRecord(i: i32): boolean {
@@ -5671,8 +5683,8 @@ function walkHeadIsRecord(i: i32): boolean {
     && kindAt(i + 7) == "COLON"
 }
 
-// A field walk's head `for field f: F in T`, the cursor on `for`: the variable, the field type
-// `F`, and the walked type `T` with its `Ident`.
+// A walk's head, `for field f: F in T` or `for member F in T`, the cursor on `for`: the variable, or
+// "" for a member walk, the type name `F`, and the walked type `T` with its `Ident`.
 type WalkHead = {
   wv: string,
   wty: string,
@@ -5680,11 +5692,14 @@ type WalkHead = {
   wsubjIx: i32,
 }
 
-function parseWalkHead(): WalkHead {
+function parseWalkHead(kind: i32): WalkHead {
   advance() // "for"
-  advance() // "field"
-  const v = advance().text
-  advance() // ":"
+  advance() // "field" or "member"
+  let v = ""
+  if kind != SHAPE_MEMBERS {
+    v = advance().text
+    advance() // ":"
+  }
   let ty = ""
   if peekKind() == "IDENT" { ty = advance().text } else { expect("IDENT") }
   if peekKind() == "IDENT" && peekTok().text == "in" {
@@ -5705,23 +5720,27 @@ function parseWalkHead(): WalkHead {
   return { wv: v, wty: ty, wsubj: subj, wsubjIx: subjIx }
 }
 
-// `for field f: F in T { … }`: a `SHAPE_WALK` form over the walked type's name.
-function parseFieldWalk(cx: ParseCx, label: string, p0: i32): i32 {
-  if label != "" { parseErr("a field walk takes no label") }
-  const h = parseWalkHead()
+// `for field f: F in T { … }` or `for member M in T { … }`: a form of `kind` over the walked type's name.
+function parseWalk(cx: ParseCx, label: string, p0: i32, kind: i32): i32 {
+  if label != "" {
+    parseErr(
+      if kind == SHAPE_WALK { "a field walk takes no label" } else { "a member walk takes no label" },
+    )
+  }
+  const h = parseWalkHead(kind)
   cx.shapeScope.push(h.wty)
   const body = parseBracedBody(
     cx,
     "a `for` body requires braces: `for v in … { … }`",
   )
   cx.shapeScope.pop()
-  const w = mkShapeForm(SHAPE_WALK, h.wsubjIx, body, h.wv, h.wty, p0)
-  return shapeRowAdd(w, SHAPE_WALK, h.wty, h.wsubj)
+  const w = mkShapeForm(kind, h.wsubjIx, body, h.wv, h.wty, p0)
+  return shapeRowAdd(w, kind, h.wty, h.wsubj)
 }
 
 // `{ for field f: F in T: e }`, the cursor on `for`: a `SHAPE_REC` form whose body is `e`.
 function parseWalkRecord(cx: ParseCx, p0: i32): i32 {
-  const h = parseWalkHead()
+  const h = parseWalkHead(SHAPE_REC)
   expect("COLON")
   skipNewlines()
   cx.shapeScope.push(h.wty)

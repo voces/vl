@@ -82,7 +82,6 @@ const seed = ENABLED ? new WebAssembly.Module(readFileSync(COMPILER) as BufferSo
 // an imported program's `--names` section) is derived from that key.
 const jsBuild = async (path: string, key: string, v: Variant): Promise<{ emitted: Uint8Array; out: Uint8Array }> => {
   const inst = instanceOf(seed!);
-  if (v.lowMemory) (inst.setLowMemoryUnused as (n: number) => number)(v.lowMemory);
   const checker = createWasmChecker(() => inst);
   checker.setOptimized(true);
   checker.setEmitNames(v.names === true);
