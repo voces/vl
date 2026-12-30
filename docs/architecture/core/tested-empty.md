@@ -51,8 +51,9 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 7. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
    which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
 8. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
-   nothing decided. It passes a test for an `N` with any argument there, as an open list does, and none for another
-   declaration or another decided argument (`fits.vl:isUndecidedOf`). In the arm it is an `N` with the tested argument.
+   nothing decided. It passes a test for an `N` with another argument there where what it is made of passes, as an alias
+   in place of `new` would, and none for another declaration or another decided argument (`fits.vl:isUndecidedOf`). In
+   the arm it is of the tested type, also as a field of a record (`joins.vl:filledAs`).
 
 ## Prevents by construction
 
@@ -87,6 +88,11 @@ in records, are compared with outputs worked out from the rule.
 - A function in an arm uses nothing there where it is called above its declaration, or only by another function of the
   arm, or takes no more than a part or a method of the container (`xs.pop()`, `r.v`).
 - One open part that a single test shows at two types, `P<i32, string>` for a `P<A, A>`, takes that of the first use.
+  With `new` types too.
+- A type parameter that a function in the record takes, `{ f: (x: T) => i32 }`, fits no test while nothing says it.
+- Refused, though they are right: after `if u is { a: N<i32> }`, `u.a.v.push(3)` where `u` is one of two records and the
+  list in it is open, and in a function whose parameter has no type, `b.g().push(3)` after `if b is N<i32>` for
+  `type N<T> = new { g: () => T[] }`. The first is refused for a plain type too.
 - A test of one field says nothing of another whose type names the same type parameter: `if b.kids is R<i32>[] { b.v }`.
 - For a std function that only reads, `xs.includes(3)` is a look and `includes(xs, 3)` a use.
 - A pattern counts as a use of the whole record, also where it takes other fields: `const { n } = r`.
