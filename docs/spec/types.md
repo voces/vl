@@ -1047,6 +1047,17 @@ function pick(c: boolean, d: boolean, a: f64) {
 pick(true, true, 0.5)
 ```
 
+The exception is where a type is asked for and all the numbers are literals, in the inner joins too. Each then takes
+its own member, as in one join:
+
+```vl
+function pick(c: boolean, d: boolean) {
+  const v: i32 | f64 = if c { 1 } else if d { 2 } else { 2.5 }
+  print(v is i32) // prints true
+}
+pick(false, true)
+```
+
 **A union of numbers where one number type is asked for** is accepted only if every member converts
 exactly:
 
@@ -1063,7 +1074,7 @@ Arithmetic on such a union is in [expressions.md](expressions.md).
 > `(a + b) / 2` does. With one rule for every form, rewriting `??` as an `if` never changes what a
 > program prints.
 
-> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for. Where a type is asked for and a join and the join inside it hold only literals, each literal takes its own member, so `const v: i32 | f64 = if c { 1 } else if d { 2 } else { 2.5 }` can be an `i32`.
+> Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for.
 
 ### <a id="t3-7"></a>**T3.7** Operators on literal types
 

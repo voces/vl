@@ -1011,9 +1011,8 @@ animals.push({ a: "dog" }) // refused: this writes a value of type Animal to an 
 
 ### <a id="t6-2a"></a>**T6.2a** A list literal takes the type it is needed at
 
-An unannotated variable that holds only list literals, and whose list nothing else holds, takes the
-type it is used at, as a record does ([T4.5](#t4-5)). It has that type everywhere, before and after
-that use.
+An unannotated variable that holds only list literals takes the type it is used at, as a record does
+([T4.5](#t4-5)). It has that type everywhere, before and after that use.
 
 ```vl
 const xs = [1, 2]
@@ -1021,6 +1020,21 @@ const ys: i64[] = xs
 ys.push(5000000000)
 print(ys.length) // prints 3
 ```
+
+**Other unannotated variables, fields and elements can hold the same list.** They all get that type. The use
+can be of any variable that got the list by name, such as `b` below:
+
+```vl
+const a = [1]
+const b = a
+const r = { list: a }
+const c: i64[] = b
+c.push(5000000000)
+print(a[1]) // prints 5000000000
+print(r.list[1]) // prints 5000000000
+```
+
+A field is not such a variable, so `const d: i64[] = r.list` is refused.
 
 - **For a list of numbers, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
   become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)). A list of records can
@@ -1051,10 +1065,11 @@ const v: readonly f64[] | readonly i64[] = xs
 print(v is readonly i64[]) // prints true
 ```
 
-> Why: A variable that holds only a literal works as if you had written the literal where you use it. If a
+> Why: A variable that holds only a literal works as if you had written the literal where you use it. Everything
+> that holds the list has one type for it, so nothing can store a value that another reader does not expect. If a
 > list could take another member than its elements, the two would disagree about which member they are.
 
-> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. A list that another unannotated variable, list, map, set or field also holds still takes the type, and they all have it.
+> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. An `i32[]` literal can become an `f64[]` where a lambda uses the variable.
 
 ### <a id="t6-3"></a>**T6.3** No tuples
 
