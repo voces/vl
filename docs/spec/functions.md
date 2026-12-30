@@ -1547,8 +1547,9 @@ walk, tests against the type `P` has in that call ([narrowing.md §N2.7](narrowi
 - Where the test holds, `x` is a `P`. Where it fails, `x` keeps its type.
 - A value does not fit a `new` type unless it already has that type ([T10.2](#t10-2)).
 - If every value of `x` fits in that call, or none does, the answer is a constant.
-- `P` can also be `typeof v`, where `v` is a variable of the function and has no written type. Each call gives `v`
-  its type, so a test that never holds in one call is `false` there, with no error or warning.
+- In a function with type parameters, `P` can also be `typeof v`, where `v` is a variable of the function and has no
+  written type. Each call gives `v` its type, so a test that never holds in one call is `false` there, with no error
+  or warning.
 - In a branch for `(infer U) | null`, a value of type `T` that is not `null` is a `U`.
 
 ```vl
@@ -1558,6 +1559,14 @@ function g<T>(x: f64): T | null {
   return null
 }
 print(g<Meters>(1.0) == null) // prints true
+```
+
+```vl
+function same<A, B>(a: A, b: B): boolean {
+  const m = b
+  return a is typeof m
+}
+print(same("a", 2)) // prints false
 ```
 
 ```vl

@@ -870,12 +870,12 @@ if p is JsonError { print("\{p.path}: \{p.msg}") }
 Any other `T` is refused at the call: a `new` type, a small integer, a `Set` or a function, also as a part of `T`.
 
 **Unions.** The text decides which member it is. So a union can have only one number type, one list type, and
-either one map type or any number of record types. A literal counts as its type, so `1 | f64` has two number
-types. `Json` counts as an `f64`, a list and a map.
+either one map type or any number of record types. A literal counts as its type: `1` is an `i32`, so `1 | f64` has
+two number types. `Json` counts as an `f64`, a `Json[]` and a `Map<string, Json>`, and the same type twice counts once.
 
 For any two records, one of these must hold, or the union is refused at the call:
 - **A literal tells them apart.** Both have a field of the same name whose type is a literal or a union of
-  literals. The two have no value in common, and at least one of them is a single literal.
+  literals, without `null`. The two have no value in common, and at least one of them is a single literal.
 - **Each has a field of its own**, which the other lacks and which can't be `null`.
 
 ```vl
@@ -901,8 +901,9 @@ const r = fromJson<Person | Company>("{\"name\": \"Ann\"}") // refused: JSON can
 ```
 
 An object is read as the one record whose literals it matches and whose needed members it has. The types of the
-other fields do not count, and a member that is `null` counts as missing. An object that fits no record, or more
-than one, is a `"mismatch"`:
+other fields do not count, and a member that is `null` counts as missing. An object that fits more than one record
+is a `"mismatch"`. So is one that fits none, unless there is exactly one record whose literals it matches and which
+only lacks members: then the error is `"missing"`.
 
 ```vl
 import { JsonError, fromJson } from "std:json"
@@ -949,12 +950,16 @@ order:
   walk ([functions.md §T9.12](functions.md#t9-12)).
 
 For a union of records, both first choose the record, so an error in that choice comes before one inside a field.
+`fromJson` can choose by the first literal field in the text, and `fromJsonValue` looks at all of them, so the `path`
+can differ if two literal fields disagree.
 
 > Why: JSON numbers have no type, and programs write the same count as `8080`, `8080.0` or `8.08e3`. A missing
 > member is `null` as in a record literal ([records.md §T4.4](records.md#t4-4)). An extra one is refused there but
 > dropped here, because whoever wrote the text may have a newer version of the type. The price is that a
 > misspelled optional member goes unnoticed, unless you pass `strict: true`. If a text fits several records of a
 > union, reading it as the first would lose the fields of the others.
+
+> Status: partial: a whole-number literal that does not fit an `i32` does not tell two records apart.
 
 ### <a id="std3-10a"></a>**STD3.10a** Writing a value as JSON
 

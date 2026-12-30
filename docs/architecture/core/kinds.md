@@ -54,8 +54,9 @@ So a missing arm, or an operator that one of the types lacks, is a mistake of th
 `_`.
 
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
-it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e). So is one for `typeof v`, where `v`
-is a variable of the function whose type nobody writes. A variable of a module has one type in every call.
+it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e). So is one for `typeof v` in a
+function with type parameters, where `v` is a variable of the function that has no written type, or one that names a
+type parameter. That it never varies is not asked. A variable of a module has one type in every call.
 
 **A function that chooses by a type, as a value,** needs that type from its place (T9.11g). The type of a value names
 the functions that it may be, so the type of a variable or a result says what it keeps, however the function got
