@@ -60,6 +60,14 @@ with `f64`, are refused, because the conversion could lose information; write th
 mean. Nothing narrows implicitly: `x as! i32` goes the other way and fails if the value does
 not fit (see [Casts](#casts) below).
 
+For a program written with `/` between integers, a script writes `~/` wherever the compiler refuses the `/`. It changes the
+files in place, and lists what you have to decide yourself. It doesn't find a `/` in a function that nothing calls:
+
+```sh
+curl -LO https://raw.githubusercontent.com/voces/vl/master/scripts/migrate-division.vl
+vl run migrate-division.vl -- src/
+```
+
 ### Integer overflow wraps
 
 `+`, `-` and `*` on `i32` or `i64` wrap on overflow: the result is the low 32 (or 64) bits of the

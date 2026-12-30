@@ -1,12 +1,6 @@
+import { RBox } from "./rep_node"
 import { repScalar } from "./rep_table"
 import {
-  cloHoleRetag,
-  collRetag,
-  listRetagHole,
-  repNullRefFits,
-} from "./ir_reps"
-import {
-  repBoolNiche,
   repIsNoValue,
   repIsScalar,
   repPackedRow,
@@ -14,12 +8,11 @@ import {
   repSubWord,
   repWhat,
 } from "./rep_table"
-import { ovOf, rhsOwn } from "./ir"
+import { rhsOwn } from "./ir"
 import { repStoreHeap, repStoreOverOf } from "./ir_rep_store"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
 // 1-7: closed reps, rep agreement, definitions before uses, control, calls and switch coverage.
-// Rule 10 keeps each reference operand of a raw op (`RRawOp`, `SRawOp`) at its op's heap type, and
-// each `push` the leading operand of the next raw effect, in push order. It
+// Rule 10 keeps each reference operand of a raw op (`RRawOp`, `SRawOp`) at its op's heap type. It
 // answers the first rule a function breaks, with the node; it never reports through the
 // emitter's failure channel. Bounds (rule 8) arrive with the list nodes'
 // builder, and trap order (rule 9) with the first pass that moves a check.
@@ -88,14 +81,8 @@ import {
   irGlobalRepOf,
   irSigOf,
 } from "./ir"
+import { repNodeAt, repNodeKids } from "./rep_table"
 import {
-  nodeIsBoxShaped,
-  repIsBoxShaped,
-  repNodeAt,
-  repNodeKids,
-} from "./rep_table"
-import {
-  RClosure,
   RList,
   RMap,
   RNullable,
@@ -117,13 +104,6 @@ import { i32ToStr } from "./ast"
 // (-1 for a variable or the header), with the reason.
 export type IrVerdict = { vfRule: i32, vfNode: i32, vfMsg: string }
 
-// Whether `src` is an i32 niche (a sentinel's or an atom's, discipline 2 or 3) and `dst` its own
-// inner rep: the same i32 past its null, which a test of that null guards.
-function nicheNarrowRetag(src: i32, dst: i32): boolean {
-  const n = repNodeAt(src)
-  return n is RNullable && (n.rnDisc == 2 || n.rnDisc == 3) && n.rnInner == dst
-}
-
 let vf = irFnNew("")
 let vfRule = 0
 let vfAt = -1
@@ -131,9 +111,6 @@ let vfMsg = ""
 let vfDefined: boolean[] = []
 // The temps defined in the open bodies, in order, so a body's exit undoes its own.
 let vfDefLog: i32[] = []
-// The `push` temps not yet consumed, in push order, and which temps are such pushes.
-let vfPushed: i32[] = []
-let vfPushes: Map<i32, boolean> = Map()
 let vfLabels: i32[] = []
 let vfLabelOut: i32[] = []
 let vfBool = -1
@@ -190,13 +167,6 @@ function mapOperandOk(loc: Opnd, at: i32): boolean {
 function use(o: Opnd, at: i32) {
   match o {
     OVar => {
-      if vfPushes[o.ov] ?? false {
-        return fail(
-          10,
-          at,
-          "a push read anywhere but as its store's leading operand",
-        )
-      }
       if o.ov < 0 || o.ov >= vf.irVars.length {
         return fail(
           4,
@@ -246,15 +216,10 @@ function primSig(r: RPrimOp, dst: i32, at: i32) {
     )
   }
   const ar = opRep(a[0])
-  // eq/ne compares the i32 cells of a bool and a `boolean | null` niche; the null sentinel 2
-  // equals only null.
-  const niche = !unary
-    && (r.poOp == "eq" || r.poOp == "ne")
-    && nicheBoolPair(ar, opRep(a[1]))
-  if !unary && opRep(a[1]) != ar && !niche {
+  if !unary && opRep(a[1]) != ar {
     return fail(2, at, r.poOp + "'s operands differ in rep")
   }
-  const k = if niche { "bool" } else { repWhat(ar) }
+  const k = repWhat(ar)
   const op = r.poOp
   const kindOk = match op {
     "add" | "sub" | "mul" | "div" | "rem" | "lt" | "le" | "gt" | "ge" | "neg" => isNum(k)
@@ -273,15 +238,6 @@ function primSig(r: RPrimOp, dst: i32, at: i32) {
     return fail(2, at, r.poOp + "'s result is not its destination's rep")
   }
   return 0
-}
-
-// Whether reps `x` and `y` are each `boolean` or its `boolean | null` niche, one of them a niche.
-function nicheBoolPair(x: i32, y: i32): boolean {
-  const xn = repBoolNiche(x)
-  const yn = repBoolNiche(y)
-  return (xn || repPrim(x) == "bool")
-    && (yn || repPrim(y) == "bool")
-    && (xn || yn)
 }
 
 // Rules 2 and 6 for a call of callee `fnPos` with `args` into a destination of rep `dst`
@@ -329,11 +285,11 @@ function kidAt(r: i32, i: i32): i32 {
 }
 
 // The one relation a move obeys (rule 2): a value of rep `src` stands where rep `dst` is asked when
-// they are one rep, the bottom ref meets a nullable reference, or `dst` is a ref niche over `src`.
+// they are one rep or `dst` is `src` or null.
 function moveFits(src: i32, dst: i32): boolean {
-  if src == dst || repNullRefFits(src, dst) { return true }
+  if src == dst { return true }
   const n = repNodeAt(dst)
-  return n is RNullable && n.rnDisc == 1 && n.rnInner == src
+  return n is RNullable && n.rnInner == src
 }
 
 // The rep right-hand side `r` leaves, fixed by its operands, which its
@@ -558,7 +514,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       const en = repNodeAt(kidAt(l, 0))
       const recovered = en is RNullable && en.rnInner == dst
       // A box element may read unboxed at the member its place narrows to.
-      const unboxed = nodeIsBoxShaped(en)
+      const unboxed = en is RBox
       if (
         l != vfStr
         && dst >= 0
@@ -617,17 +573,10 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if opRep(r.elIx) != vfI32 || !(r.elIx is OImm) && !readTwiceOk(r.elIx) {
         return fail(2, at, "an element's index is an i32 read again")
       }
-      // A packed element is the i32 it is read as; a union's box read at a union is that box.
+      // A packed element is the i32 it is read as.
       const vr = if boolByte(el, dst) { dst } else if repSubWord(el) { vfI32 } else { el }
-      const dn = repNodeAt(dst)
-      const boxes = repIsBoxShaped(dst) && repIsBoxShaped(vr)
-      const nul = r.elNul && dn is RNullable && dn.rnInner == vr
-      if dst >= 0 && dst != vr && !boxes && !nul {
-        return fail(
-          2,
-          at,
-          "an element read yields its list's element, or that element's nullable",
-        )
+      if dst >= 0 && dst != vr {
+        return fail(2, at, "an element read yields its list's element")
       }
       0
     }
@@ -711,20 +660,12 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if opRep(r.meEntry) != vfI32 {
         return fail(2, at, "a map entry is an i32")
       }
-      if r.meFrom != 1 && (r.meFrom != 0 || r.meNul) {
-        return fail(2, at, "a map entry that may be missing is counted from 1")
+      if r.meFrom != 1 && r.meFrom != 0 {
+        return fail(2, at, "a map entry is counted from 0 or 1")
       }
-      // A union's box read at a union is that box: box tags are global.
       const vr = mapValOf(opRep(r.meLoc))
-      const dn = repNodeAt(dst)
-      const boxes = repIsBoxShaped(dst) && repIsBoxShaped(vr)
-      const nul = r.meNul && dn is RNullable && dn.rnInner == vr
-      if dst >= 0 && dst != vr && !boxes && !nul {
-        return fail(
-          2,
-          at,
-          "a map entry read yields its map's value, or that value's nullable",
-        )
+      if dst >= 0 && dst != vr {
+        return fail(2, at, "a map entry read yields its map's value")
       }
       0
     }
@@ -831,9 +772,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
   return 0
 }
 
-// A variable operand naming no variable, for a missing leading operand.
-function i32Opnd(): Opnd { return ovOf(-1) }
-
 // Whether rep `r` is a raw reference whose heap type no table tracks (heap -1).
 function untracked(r: i32): boolean {
   const n = repNodeAt(r)
@@ -869,8 +807,6 @@ function rawRhs(r: RRawOp, dst: i32, at: i32) {
       && (repNodeAt(dst) is RRaw || repNodeAt(dst) is RNullable)
     "call" => true
     "test" => n == 1 && opRep(a[0]) == vfI32 && dst == vfBool
-    "load" => n == 1 && opRep(a[0]) == vfI32 && dst == vfI32
-    "push" => n == 1 && !(a[0] is OStr) && dst == opRep(a[0])
     "ref.test" => n == 1 && rawAt(opRep(a[0]), -1) && dst == vfBool
     "select" => n == 3
       && opRep(a[2]) == vfBool
@@ -892,21 +828,6 @@ function rawRhs(r: RRawOp, dst: i32, at: i32) {
 
 // Rule 10 for a raw effect: `array.copy`'s source is at heap `srImm`.
 function rawEff(e: SRawOp, at: i32) {
-  // Every outstanding push is this effect's leading operands, in push order.
-  let k = 0
-  while k < vfPushed.length {
-    const p = if k < e.srArgs.length { e.srArgs[k] } else { i32Opnd() }
-    if !(p is OVar) || p.ov != vfPushed[k] {
-      return fail(
-        10,
-        at,
-        "a push is not its store's leading operand, in push order",
-      )
-    }
-    vfPushes[p.ov] = false
-    k = k + 1
-  }
-  vfPushed = []
   uses(e.srArgs, at)
   const a = e.srArgs
   const n = a.length
@@ -1049,11 +970,6 @@ function stmt(id: i32, prev: i32) {
       const rr = rhsResultRep(n.lRhs)
       if rr >= 0 && !moveFits(rr, vf.irVars[d].vRep) {
         return fail(2, id, "a result rep is not its destination's")
-      }
-      const r = n.lRhs
-      if r is RRawOp && r.rwOp == "push" {
-        vfPushed.push(d)
-        vfPushes[d] = true
       }
       if vf.irVars[d].vKind == "temp" {
         if vfDefined[d] {
@@ -1325,7 +1241,7 @@ function deliverCheck(r: RDeliver, dst: i32, at: i32) {
 // Why op `o` does not take a value of rep `src` to rep `dst`, or "".
 function deliverWhy(o: DeliverOp, src: i32, dst: i32): string {
   return match o {
-    "retag" => if retagFits(src, dst) { "" } else { "a retag is not of a value into its own nullable niche or past its null, the bottom ref into a nullable reference, a box as another, or a list, map, record or closure as one held on its heap" }
+    "retag" => if retagFits(src, dst) { "" } else { "a retag is not between a value and the same one held on its heap type" }
     // A boolean widens as the i32 0 or 1 it holds.
     DWiden => if (if repPrim(src) == "bool" { 1 } else { numKindOf(src) }) == o.dwSrc
       && numKindOf(dst) == o.dwDst
@@ -1356,21 +1272,12 @@ function storedRetagFits(src: i32, dst: i32): boolean {
   return !nul
 }
 
-// Whether a value of rep `src` is one of rep `dst` with nothing written. Union boxes share one
-// wasm type, and no rep tells whose tags a box holds, so one box passes as any other.
+// Whether a value of rep `src` is one of rep `dst` with nothing written.
 function retagFits(src: i32, dst: i32): boolean {
   if repStoreHeap(src) != -1 && repStoreHeap(dst) != -1 {
     return storedRetagFits(src, dst)
   }
-  const d = repNodeAt(dst)
-  return repIsBoxShaped(src) && repIsBoxShaped(dst)
-    || src == dst
-    || collRetag(src, dst)
-    || listRetagHole(vf, src, dst)
-    || cloHoleRetagAlike(src, dst)
-    || repNullRefFits(src, dst)
-    || d is RNullable && nicheRetag(d.rnDisc, d.rnInner) && d.rnInner == src
-    || nicheNarrowRetag(src, dst)
+  return src == dst
 }
 
 // A SIMD op's operands and result at the prims of its row.
@@ -1406,34 +1313,30 @@ export function irVerify(f: IrFn): IrVerdict {
   vfStr = repScalar("str")
   vfDefined = []
   vfDefLog = []
-  vfPushed = []
-  vfPushes = Map()
   let i = 0
   while i < f.irVars.length {
     const v = f.irVars[i]
     vfDefined.push(false)
-    // A variable is raw, a scalar, a unit's at a closed rep, or a closure. One whose heap is not tracked is a temp, on the stack between its read
-    // and its one use.
-    if !(repNodeAt(v.vRep) is RClosure) {
-      if !rawAt(v.vRep, -1)
-        && repPrim(v.vRep) == null
-        && !(f.irUnit && closedRep(v.vRep)) {
-        fail(
-          10,
-          -1,
-          "v"
-            + i32ToStr(i)
-            + "'s rep is "
-            + repWhat(v.vRep)
-            + ", not one a variable can have",
-        )
-      } else if untracked(v.vRep) && v.vKind != "temp" {
-        fail(
-          10,
-          -1,
-          "v" + i32ToStr(i) + " holds an untracked raw value outside a temp",
-        )
-      }
+    // A variable is raw, a scalar, or a unit's at a closed rep. One whose heap is not tracked is a temp, on the
+    // stack between its read and its one use.
+    if !rawAt(v.vRep, -1)
+      && repPrim(v.vRep) == null
+      && !(f.irUnit && closedRep(v.vRep)) {
+      fail(
+        10,
+        -1,
+        "v"
+          + i32ToStr(i)
+          + "'s rep is "
+          + repWhat(v.vRep)
+          + ", not one a variable can have",
+      )
+    } else if untracked(v.vRep) && v.vKind != "temp" {
+      fail(
+        10,
+        -1,
+        "v" + i32ToStr(i) + " holds an untracked raw value outside a temp",
+      )
     }
     i = i + 1
   }
@@ -1454,38 +1357,12 @@ export function irVerify(f: IrFn): IrVerdict {
     const b = irBoundsRuleHook(f)
     if b != "" { fail(8, -1, b) }
   }
-  if vfRule == 0 && vfPushed.length > 0 {
-    fail(10, -1, "a push no store consumes")
-  }
   // Rule 5 at the end: a function with a result leaves its body on every path.
   if (!repIsNoValue(f.irRetRep) && !irBodyLeaves(f, f.irBody)) {
     fail(5, -1, "a valued function falls off its end")
   }
   const v: IrVerdict = { vfRule: vfRule, vfNode: vfAt, vfMsg: vfMsg }
   return v
-}
-
-// Whether a nullable of discipline `disc` over rep `inner` is a niche that holds its inner value
-// unchanged: a `K | null` atom (3), a `boolean | null` (2, its null the sentinel 2), or a nullable
-// ref (1) over a string, record, list, map or closure.
-function nicheRetag(disc: i32, inner: i32): boolean {
-  if disc == 3 { return true }
-  if disc == 2 { return repPrim(inner) == "bool" }
-  if disc != 1 { return false }
-  const p = repPrim(inner)
-  if p != null { return p == "str" }
-  const n = repNodeAt(inner)
-  return n is RRecord || n is RList || n is RMap || n is RClosure
-}
-
-// Whether rep `a` is rep `b` apart only in closure openness (`cloHoleRetag`), and, for two
-// records, whose fields also lower alike over the noted heaps (`repsLowerAlike`), as one heap
-// alone does not show for a field whose rep disagrees with its storage.
-function cloHoleRetagAlike(a: i32, b: i32): boolean {
-  if !cloHoleRetag(vf, a, b) { return false }
-  const x = repNodeAt(a)
-  const y = repNodeAt(b)
-  return !(x is RRecord) || !(y is RRecord)
 }
 
 // Whether numeric intrinsic `r` has an operand not at its width, or is an integer select (`abs`

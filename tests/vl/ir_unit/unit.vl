@@ -207,23 +207,23 @@ function open(pad: i32): Reps {
   const i = repMint({ rpK: "i32", rpPacked: 0 })
   const s = repMint({ rpK: "str", rpPacked: 0 })
   repStoreNote(s, runtimeType("string"), -1)
-  const sN = repMint({ rnInner: s, rnDisc: 1 })
+  const sN = repMint({ rnInner: s })
   repStoreNote(sN, runtimeType("string"), -1)
   // `{ a: i32, b: i32 }`, and a list of them.
-  const pair = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 1 })
+  const pair = repMint({ rrFields: [i, i], rrHeapKey: 1 })
   const pairTy = own("pair", pair, "80 0 95 2 127 1 127 1")
   const pairs = repMint({ rlsElem: pair })
   const back = own("pairs back", pairs, "80 0 94 99 \{pairTy} 1")
   const wrap = own("pairs", pairs, "80 0 95 3 100 \{back} 1 127 1 127 1")
   repStoreNote(pairs, wrap, back)
-  const pairsN = repMint({ rnInner: pairs, rnDisc: 1 })
+  const pairsN = repMint({ rnInner: pairs })
   if pad != 3 { repStoreNote(pairsN, wrap, -1) }
-  const pairN = repMint({ rnInner: pair, rnDisc: 1 })
+  const pairN = repMint({ rnInner: pair })
   repStoreNote(pairN, pairTy, -1)
   // `{ v: i32, next: itself | null }`, whose rep is asked for before its fields are known.
   const node = repReserve()
-  const nodeN = repMint({ rnInner: node, rnDisc: 1 })
-  const fields = { rrFields: [i, nodeN], rrVariant: false, rrHeapKey: 2 }
+  const nodeN = repMint({ rnInner: node })
+  const fields = { rrFields: [i, nodeN], rrHeapKey: 2 }
   expect(repSet(node, fields)).toBeTrue()
   expect(repSet(repReserve(), fields)).toBeFalse()
   const nodeTy = unitType("node")
@@ -232,9 +232,10 @@ function open(pad: i32): Reps {
   repStoreNote(nodeN, nodeTy, -1)
   const either = repMint({ rbArms: [pair, node] })
   repStoreNote(either, -18, -1) // `anyref`
-  const fn = repMint({ rcParams: [i], rcRet: i, rcVoid: false })
-  repStoreNote(fn, runtimeType("closure"), -1)
   const env = repMint({ rwHeap: -21, rwNull: true })
+  // A function value: its environment, its place in the table and a number.
+  const fn = repMint({ rrFields: [env, i, i], rrHeapKey: 9 })
+  own("fn", fn, "80 0 95 3 99 107 0 127 0 127 0")
   // A function in the table takes its environment first.
   const sigTy = own("sig", env, "96 2 99 107 127 1 127")
   repStoreNote(env, -1, -1)
@@ -267,7 +268,7 @@ function open(pad: i32): Reps {
   // What no function uses: records stored as `pair` is, a list and a map of them, and a set that is on
   // the lists of `seen`.
   if pad == 3 {
-    const like = repMint({ rrFields: [i, i], rrVariant: false, rrHeapKey: 7 })
+    const like = repMint({ rrFields: [i, i], rrHeapKey: 7 })
     repStoreNote(like, pairTy, -1)
     const likes = repMint({ rlsElem: like })
     repStoreNote(likes, wrap, back)
@@ -283,7 +284,7 @@ function open(pad: i32): Reps {
   }
   // A list of itself.
   const ownList = repReserve()
-  const ownN = repMint({ rnInner: ownList, rnDisc: 1 })
+  const ownN = repMint({ rnInner: ownList })
   expect(repSet(ownList, { rlsElem: ownN })).toBeTrue()
   const ownBack = unitType("own back")
   const ownWrap = unitType("own")
@@ -394,13 +395,7 @@ function mapPut(m: Shape, v: i32, key: Opnd, x: Opnd) {
 function mapAt(m: Shape, v: i32, e: i32): Opnd {
   return let_(
     m.val,
-    {
-      meLoc: ovOf(v),
-      meEntry: ovOf(e),
-      meFrom: 1,
-      meShape: m.shape,
-      meNul: false,
-    },
+    { meLoc: ovOf(v), meEntry: ovOf(e), meFrom: 1, meShape: m.shape },
   )
 }
 // Adds to `sum` what `use` makes of the value at `key`, or nothing where there is none.
@@ -509,9 +504,13 @@ function newOf(r: i32, n: Opnd, x: Opnd[]): Opnd {
 }
 // Whether place `i` lies outside list `v`.
 function outside(v: i32, i: i32): Opnd { return prim(R.b, "le", len(v), k(i)) }
-// The element of `v` at `ix`, or null; cut off with those after it.
-function take(r: i32, v: i32, ix: Opnd): Opnd {
-  return let_(r, { elV: ovOf(v), elIx: ix, elNul: true, elTake: true })
+// Element `i` of `v`, whose rep `of` is, or null where there is none; cut off with those after it.
+function take(r: i32, of: i32, v: i32, i: i32): Opnd {
+  const got = local(r)
+  set(got, raw(r, "ref.null", repStoreHeap(r), []))
+  const cut = () => set(got, retag(r, let_(of, { elV: ovOf(v), elIx: k(i), elTake: true })))
+  stmt(sIf(outside(v, i), [], body(cut), -1, false))
+  return ovOf(got)
 }
 
 // The bits of 0.5, 3.0 and 10.0.
@@ -609,12 +608,12 @@ function build(name: string): IrFn {
     const g = local(R.fn)
     const env = raw(R.env, "ref.null", -21, [])
     const slot = let_(R.i, { rlVal: 1, rlSlot: true })
-    set(g, raw(R.fn, "struct.new", runtimeType("closure"), [env, slot, k(5)]))
+    set(g, raw(R.fn, "struct.new", repStoreHeap(R.fn), [env, slot, k(5)]))
     const held = let_(
       R.i,
       {
         rwOp: "struct.get",
-        rwHeap: runtimeType("closure"),
+        rwHeap: repStoreHeap(R.fn),
         rwArgs: [ovOf(g)],
         rwImm: 1,
       },
@@ -841,7 +840,7 @@ function build(name: string): IrFn {
     first("n=0,n=1,", 10)
     first("n=0,n=1,n=2,", 100)
     first("n=1", 1000)
-    print_(2, str(R.s, "concat", [ovOf(t), ovOf(s)]))
+    print_(str(R.s, "concat", [ovOf(t), ovOf(s)]))
     ret(ovOf(sum))
   } else if name == "numbers" {
     // Ten times the parameter and a half `%` 3; a hundred times the smaller of 7 and the size of the
@@ -1018,14 +1017,11 @@ function build(name: string): IrFn {
     // The last of a list of one, then of none.
     const ps = local(R.pairs)
     const last = local(R.pairN)
-    const at = local(R.i)
     set(ps, list(R.pairs, [rec(R.pair, k(4), k(5))]))
-    set(at, prim(R.i, "sub", len(ps), k(1)))
-    set(last, take(R.pairN, ps, ovOf(at)))
+    set(last, take(R.pairN, R.pair, ps, 0))
     const one = raw(R.pair, "ref.as_non_null", R.pairTy, [ovOf(last)])
     set(sum, add(ovOf(sum), prim(R.i, "mul", field(R.i, one, 0), k(10000000))))
-    set(at, prim(R.i, "sub", len(ps), k(1)))
-    set(last, take(R.pairN, ps, ovOf(at)))
+    set(last, take(R.pairN, R.pair, ps, 0))
     score(sum, 100000000, raw(R.b, "ref.is_null", R.pairTy, [ovOf(last)]))
     // Small integers repeated keep their low bits, and a list that holds null starts out as nulls.
     const small = local(R.i8s)
@@ -1034,7 +1030,7 @@ function build(name: string): IrFn {
     const holes = local(R.own)
     const hole = local(R.ownN)
     set(holes, newOf(R.own, k(2), []))
-    set(hole, take(R.ownN, holes, k(1)))
+    set(hole, take(R.ownN, R.ownN, holes, 1))
     score(
       sum,
       400000000,
@@ -1045,7 +1041,7 @@ function build(name: string): IrFn {
     const words = local(R.strs)
     const word = local(R.sN)
     set(words, list(R.strs, [text("a"), text("bc")]))
-    set(word, take(R.sN, words, k(1)))
+    set(word, take(R.sN, R.s, words, 1))
     const said = raw(
       R.s,
       "ref.as_non_null",
@@ -1063,26 +1059,18 @@ function build(name: string): IrFn {
     set(ps, list(R.pairs, [rec(R.pair, k(4), k(5))]))
     ret(field(R.i, elem(R.pair, ps, N), 1))
   } else if name == "says" {
-    print_(0, N)
-    print_(1, prim(R.b, "gt", N, k(5)))
-    print_(2, text("h\u{e9} \"x\""))
-    print_(
-      3,
-      prim(R.l, "mul", widen(R.l, 1, 3, N), oiOf(R.l, 10000000000 as i64)),
-    )
-    print_(4, prim(R.d, "add", widen(R.d, 1, 4, N), oiOf(R.d, F64_HALF)))
-    print_(6, k(0))
+    print_(text("h\u{e9} \"x\""))
     const l = local(R.bytes)
     const hi: Opnd[] = [k(104), k(105), k(33)]
     set(l, let_(R.bytes, { mlElems: hi, mlIter: false }))
-    print_(2, str(R.s, "frombytes", [ovOf(l), k(0), k(2)]))
+    print_(str(R.s, "frombytes", [ovOf(l), k(0), k(2)]))
     // An empty slice at the start of `u`, grown at its end at a place of the same name, leaves `u`.
     const u = local(R.s)
     set(u, grow("u", true, true, [text("de"), text("abc")], []))
     set(u, grow("u", true, true, [text("<"), ovOf(u)], []))
     const none = str(R.s, "slice", [ovOf(u), k(0), k(0)])
     stmt({ dpV: grow("u", false, true, [none, text("XY")], []) })
-    print_(2, ovOf(u))
+    print_(ovOf(u))
     // A million calls deep, which only tail calls are.
     const deep = prim(R.i, "mul", N, k(100000))
     stmt({ efRhs: call(R.none, "down", [R.i], [deep]) })
@@ -1361,8 +1349,8 @@ it("runs functions built by hand", () => {
       "lists 0 1090\ntexts 2 1131\nchain 0 45\neither 3 7\nvalued 0 2380\n"
         + "  <<<<<<<<<<|n=0,n=1,n=2,n=3,n=4,n=5,n=6,n=7,n=8,n=9,\n"
         + "joins -1 111\nnumbers 1005 1715\nfails 0 of 0 10 of 5\n"
-        + "  0\n  false\n  hé \"x\"\n  0\n  0.5\n  null\n  hi\n  <deabc\n"
-        + "  10\n  true\n  hé \"x\"\n  100000000000\n  10.5\n  null\n  hi\n  <deabc\n"
+        + "  hé \"x\"\n  hi\n  <deabc\n"
+        + "  hé \"x\"\n  hi\n  <deabc\n"
         + "says 0 10\nsmall 4408 4408\n"
         + "maps 0 \{if DEL { 90572 } else { 110572 }}\nkeyed 140000150 140003658\n"
         + "cuts 1592004118 1592104138\nstrays 5 10 of 1\n"
@@ -1639,7 +1627,7 @@ it("says why a function is broken", () => {
   )
   expect(
     why(() => {
-      print_(3, k(1))
+      print_(k(1))
       return k(1)
     }),
   ).toEqual(
@@ -1665,30 +1653,18 @@ it("says why a function is broken", () => {
   expect(op(() => R.seen, MAP_OP_VALS, 0, () => R.ints)).toEqual(
     "node 2 answers no such list",
   )
-  // A list is named by its storage, and null read only where the result can be null.
+  // A list is named by its storage.
   const lists = (x: () => Rhs, r: () => i32) => why(() => {
     stmt({ dpV: let_(r(), x()) })
     return k(1)
   })
   const of = (r: i32): Opnd => ovOf(local(r))
-  const nulls = (r: () => i32) => lists((): Rhs => { elV: of(R.pairs), elIx: N, elNul: true, elTake: false }, r)
-  expect(nulls(() => R.pairN)).toEqual("")
-  // A null kept as a reference to another type.
-  const odd = () => {
-    const n = repMint({ rnInner: R.pair, rnDisc: 1 })
-    repStoreNote(n, R.nodeTy, -1)
-    return n
-  }
-  expect(nulls(odd)).toEqual("node 0 reads null where its result holds none")
   const dropped = (r: () => Rhs) => why(() => {
     stmt({ efRhs: r() })
     return k(1)
   })
   expect(dropped((): Rhs => { lnLen: N, lnFill: [N], lnOpen: false })).toEqual(
     "node 0 makes a list no one takes",
-  )
-  expect(nulls(() => R.pair)).toEqual(
-    "node 0 reads null where its result holds none",
   )
   expect(
     lists((): Rhs => { lnLen: N, lnFill: [], lnOpen: false }, () => R.pairs),
@@ -1714,30 +1690,20 @@ it("says why a function is broken", () => {
   })
   expect(helped(MAP_OP_KEYS)).toEqual("node 2 is an operation no map has")
   expect(helped(99)).toEqual("node 2 is an operation no map has")
-  // The value of an entry that may be missing is one that can be null.
-  const missing = (r: () => i32) => why(() => {
+  // The value of an entry is of its map's rep.
+  const valueAt = (r: () => i32) => why(() => {
     const at: Rhs = {
       meLoc: ovOf(mapNew(R.byPair)),
       meEntry: N,
       meFrom: 1,
       meShape: R.byPair.shape,
-      meNul: true,
     }
     stmt({ dpV: let_(r(), at) })
     return k(1)
   })
   const notHeld = "node 2 reads a value of another rep than its map's"
-  expect(missing(() => R.sN)).toEqual("")
-  expect(missing(() => R.s)).toEqual(notHeld)
-  expect(
-    missing(() => {
-      const n = repMint({ rnInner: R.s, rnDisc: 1 })
-      repStoreNote(n, R.pairTy, -1)
-      return n
-    }),
-  ).toEqual(
-    notHeld,
-  )
+  expect(valueAt(() => R.s)).toEqual("")
+  expect(valueAt(() => R.sN)).toEqual(notHeld)
   const put = why(() => {
     mapPut(R.byName, mapNew(R.byName), text("a"), text("b"))
     return k(1)
@@ -1835,4 +1801,62 @@ it("says for each setting of a module how kept code answers for it", () => {
     said = said + 1
   }
   expect(said > 15).toBeTrue()
+})
+
+// Whether `code` holds the bytes that `part` lists.
+function has(code: u8[], part: string): boolean {
+  return (" " + code.map((b) => "\{b}").join(" ") + " ").includes(
+    " " + part + " ",
+  )
+}
+
+it("casts a value that may be null, and cuts a number down", () => {
+  DEL = false
+  R = open(0)
+  const cast = (imm: i32) => {
+    fn("broken")
+    const from = raw(R.pairN, "ref.null", R.pairTy, [])
+    const to = let_(
+      R.pairN,
+      {
+        rwOp: "ref.cast",
+        rwHeap: R.pairTy,
+        rwArgs: [from],
+        rwImm: imm,
+      },
+    )
+    ret(
+      let_(
+        R.i,
+        {
+          rwOp: "select",
+          rwHeap: -1,
+          rwArgs: [k(1), k(0), raw(R.b, "ref.is_null", R.pairTy, [to])],
+          rwImm: 0,
+        },
+      ),
+    )
+    return unitCode(done()).ucCode
+  }
+  // `ref.cast null` lets the null through, and `ref.cast` traps on it.
+  expect(has(cast(1), "251 23")).toBeTrue()
+  expect(has(cast(0), "251 22")).toBeTrue()
+  // Kind 1 is `i32`, 3 `i64`, 4 `f64` and 5 `f32`.
+  const down = (r: i32, src: i32, dst: i32, code: i32) => {
+    fn("broken")
+    const from = widen(
+      if src == 3 { R.l } else if src == 4 { R.d } else { repMint({ rpK: "f32", rpPacked: 0 }) },
+      1,
+      src,
+      N,
+    )
+    stmt({ dpV: widen(r, src, dst, from) })
+    ret(N)
+    return has(unitCode(done()).ucCode, "\{code}")
+  }
+  expect(down(R.i, 3, 1, 167)).toBeTrue()
+  expect(down(R.i, 4, 1, 170)).toBeTrue()
+  expect(down(R.i, 5, 1, 168)).toBeTrue()
+  expect(down(R.l, 5, 3, 174)).toBeTrue()
+  expect(down(R.l, 4, 3, 176)).toBeTrue()
 })

@@ -152,40 +152,43 @@ each module's top level in order. `compiler/core/abi.vl:abiOf` writes how each e
 host makes and reads them with. The memory is there only where the code touches it.
 `compiler/core/boundary.vl:boundaryOf` gives `vl build --dts` what it declares: the file's imports, exports and memory.
 
-**Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it
-stands, and any other value needs a cast (`casts.vl:renamed`), which gives the same value under the other name: the
-slots of the type it is cast to are given what it holds, so a write through either name is asked of both.
-`compiler/core/newtypes.vl:atBase` runs an operator at the base and gives an
-`N` back where the result has the base's type; two nominal types don't meet in one. `lists.vl:madeAs`
-opens an `N` for a literal of a list, a map or a record.
-Operators, getters and `flat` layouts have [their own page](declared.md).
+**Nominal types.** A value of `type N = new B` is stored as a `B`. A literal goes to an `N` as it stands, and any other
+value needs a cast (`casts.vl:renamed`), which gives the same value under the other name: the slots of the type it is
+cast to are given what it holds, so a write through either name is asked of both. `compiler/core/newtypes.vl:atBase`
+runs an operator at the base and gives an `N` back where the result has the base's type; two nominal types don't meet in
+one. `lists.vl:madeAs` opens an `N` for a literal of a list, a map or a record. Operators, getters and `flat` layouts
+have [their own page](declared.md).
 
-**What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists,
-strings and traps; `numbers.vl:numberOp` builds those on numbers from the table of `compiler/check_intrinsics.vl`. A name in
-neither is undeclared. A cast that can fail (`casts.vl:checked`) tests first that its type holds the
-number: a float by the type's bounds, and by cutting off its fraction unless it was just rounded; a
-whole number by its low bits. Where the type doesn't hold it, one function of the file prints the
-cast's place, the number and why, and the program traps. The report is a call so that a small
-function around a cast stays small enough to be copied into its callers. A whole number in a string is a hole of the join around it
-(`strings.vl:wholeHole`), which writes its digits in place with std's own function. So is a call of `std:fmt`'s
-`toString` on one (`std_calls.vl:isWholeText`), and no string is made for its digits.
+**What std is written with.** `floor.vl:floorCall` builds the calls of `vl:intrinsics` that work on lists, strings and
+traps; `numbers.vl:numberOp` builds those on numbers from the table of `compiler/check_intrinsics.vl`. A name in neither
+is undeclared. A cast that can fail (`casts.vl:checked`) tests first that its type holds the number: a float by the
+type's bounds, and by cutting off its fraction unless it was just rounded; a whole number by its low bits. Where the
+type doesn't hold it, one function of the file prints the cast's place, the number and why, and the program traps. The
+report is a call so that a small function around a cast stays small enough to be copied into its callers. A whole number
+in a string is a hole of the join around it (`strings.vl:wholeHole`), which writes its digits in place with std's own
+function. So is a call of `std:fmt`'s `toString` on one (`std_calls.vl:isWholeText`), and no string is made for its
+digits.
 
-**One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its
-own functions and those it imports, whose first parameters are of kinds that share no value
-([M5.1a](../../spec/modules.md#m5-1a)). The parser names each of several in one module `name@Self`, and
-`Module.shared` lists them under the plain name. An import brings those of them that are public
-([M1.1](../../spec/modules.md#m1-1)).
+**One name for several functions.** `overloads.vl:meaningsOf` lists what a name means in a module: its own functions and
+those it imports, whose first parameters are of kinds that share no value ([M5.1a](../../spec/modules.md#m5-1a)). The
+parser names each of several in one module `name@Self`, and `Module.shared` lists them under the plain name. An import
+brings those of them that are public ([M1.1](../../spec/modules.md#m1-1)).
 
 A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
-(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
-`show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. Next it asks
-the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in
-for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
-receiver to go by and is refused.
+(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
+`show(self: R)` on a record with the fields of both, the call is refused. So is one on a union whose members, each asked
+alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across modules), or some of which hold the
+method in a field and fit no member of `self` with it (`overloads.vl:heldPast`). A member that `self` writes out isn't
+asked across modules: the function is written for it. A type parameter in `self` is what the call binds; alone it writes
+no member, and where nothing binds it (T9.6), it fits none (`generics.vl:selfWith`). Next a call asks the module that
+declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in for its kind, then std's
+module for that kind (`overloads.vl:homeOf`). A plain call has no receiver to go by and is refused. Operators are found
+the same way, and so is what meets a bound, which asks another module only where one has none, never where it has
+several (`overloads.vl:Found`), and binds nothing by the bound's own parameters.
 
-**A type's name goes with it.** The same types under other names can find other methods, so the declared
-names in a call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose
-parameter has no written type, or a type parameter, then finds what the call's own types bring
+**A type's name goes with it.** The same types under other names can find other methods, so the declared names in a
+call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose parameter has no
+written type, or a type parameter, then finds what the call's own types bring
 ([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
 
 **Functions as values.** Lambdas, functions inside others and function types are on
@@ -279,6 +282,7 @@ function around it once more.
 
 - A loop's bound read from a place that its body has given to another value.
 - A body checked at one type and compiled at another.
+- A call on a union that runs another function than one on its member, but where `self` writes that member out.
 - A call refused for what it puts around a new value, at a place that takes the value alone, but for the cases above.
 - A `let` whose type depends on whether its first value stands in the declaration or below it.
 - A calculation with choices of literals that wraps because it had a type before its place asked for one.

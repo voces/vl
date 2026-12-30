@@ -7,6 +7,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 | What | Example | What to write |
 |---|---|---|
+| a wrong number in a small integer field that a walk builds: `{ for field f: F in T: e }` doesn't keep its low 8 or 16 bits (T1.3), nor refuse a literal too large for it. The write `r.[f] = e` does | `function f<T>(x: T): T { return { for field g: F in T: x.[g] + 200 } }` for a `flat type V = { b: u8, a: i32 }` with `b: 100`: `b` is 300, not 44 | `r.[g] = x.[g] + 200` on a `let r: T` |
 | a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is refused, though `ms` is an `f64` | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
@@ -32,27 +33,31 @@ is the rule, and the message names the test to write.
 
 ## Where the core differs from the spec on functions
 
-Each has a `Status:` line at its rule in [functions.md](../spec/functions.md), T9.11e at T9.11g. The first four and the last
-four wait for the owner, who may change the rule instead.
+Each has a `Status:` line at its rule in [functions.md](../spec/functions.md). The last waits for
+the owner, who may change the rule instead.
 
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
-| [T9.5b](../spec/functions.md#t9-5b), an assignment to a nullable place | `k([5])` for `let s: f64[] \| null = null` and `function k(xs) { s = xs; return xs[0] / 2 }` | doesn't count: refused | 2.5 |
+| [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
+| [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |
 | [T9.6](../spec/functions.md#t9-6), an argument that says nothing | `const r = l([])`, `r.push("a")` for `function l<A>(v: A[]): A[] { return v }` | `A` is `never`: refused | the expected type decides, or for `[]` a later use. For `function m<A>(v: A \| null): A[] { return [] }` it refuses `m(null).push("a")` |
-| [T9.11e](../spec/functions.md#t9-11e), an operator under `_` | `f(1)` for `function f<T>(x: T): i32 { return match T { i32[] => 0, _ => x + 1 } }` | refused | 2 |
-| [T9.11g](../spec/functions.md#t9-11g), a call at a type with the same parts | `f(Map<string, i32>(), 1)` for a `match` arm `Map<infer K, infer V> => if n == 0 { 3 } else { f(Map<V, K>(), n - 1) }` | refused | 3 |
-| [T9.11g](../spec/functions.md#t9-11g), a `T[]` passed to another shape function | `g(1)` for `d([x])` in the `_` arm of `g<T>(x: T)`, where `d` has an arm `(infer E)[] => 1` | refused | 1 |
+| [T9.11g](../spec/functions.md#t9-11g), types that grow several times before a branch ends them | `f<i32>(1)` for `function f<T>(n: i32): i32 { return match T { i32[][][][] => 4, _ => f<T[]>(n) } }` | takes it | refused as growing without end, with a message that says so. With `i32[][][]` it works |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
-| [T9.11f](../spec/functions.md#t9-11f), a written type in a map pattern that names an `infer` of an arm around the `match` | `match T { (infer E)[] => match U { Map<string, E> => "in", _ => "out" }, _ => "o" }` | refused | takes it, and chooses the right arm |
-| [T9.13](../spec/functions.md#t9-13), a type parameter with another bound, passed on | `f(x)` in `g<U: i32 \| f64>(x: U)` for `f<T: i32 \| f64 \| string>(x: T)` | refused | takes it |
-| [T9.15](../spec/functions.md#t9-15), a use of a `let` where a function type is expected | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f: (n: i32) => void) { f(1) }` | `m = a` is refused | prints a. For an `f: (n: i32) => i32` it refuses `t(m)`, not `m = a` |
+| [T9.15](../spec/functions.md#t9-15), a `let` passed to an unannotated parameter that is called | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f) { f(1) }` | prints a | refused: cannot assign to `f` |
 | [T11.3](../spec/functions.md#t11-3), `typeof` of a record or list with a generic function inside | `const o = { f: (x) => x }`, `const p: typeof o = o` | refused | takes it. As a parameter's or a result's type: "not built yet: a value of this type" |
 
 ## Valid programs that are not built
 
+- A method whose `self` has the field at a type parameter, on a union with such a member, where the type comes from
+  outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])` and `function f(v: P | M)
+  { const xs = []; v.name(xs); return xs }`, a use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T`
+  that only a bound's own parameters, or the type expected of the result, would say. `v.name<i64>(xs)` works.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
+- A method whose `self` is a union with a type parameter inside a member ([E11.6](../spec/expressions.md#e11-6)): `"hello".slice(1, 3)`
+  beside `function slice<T>(self: T[] | null, a: i32): i32` is refused, not left to the string. `overloads.vl:admits`
+  reads a union with an open part as every kind. With `self: T[]` or `self: i32[] | null` it works.
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
 - Storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
   as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
@@ -234,18 +239,19 @@ compiler does better. None of these changes what a program prints.
 
 ## Code that nothing needs
 
-`compiler/check_*.vl` and `compiler/emit_*.vl` hold tables, reset and read, that nothing fills. `vl run
-scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The tables of
-`emit_state.vl` and `gen_state.vl` for struct, variant and list rows and for value boxes are most of it.
+Nothing fills `depWhole`, `depSkip` and `modImpRows` of `driver.vl`, the pruned bodies, moved declarations and
+copied nodes of `symbols.vl` (`astPruned`, `declMoved`, `nodeSrcAt`), and `jwGenTokStart` of `check_findings.vl`. What
+reads them can go. `vl run scripts/unreached.vl -- --holds 40` names the declarations that lead to the most code.
 
 ## Where the core differs from the spec on types and records
 
-Each has a `Status:` line at its rule. The first and the last wait for the owner, who may change the rule instead.
+Each has a `Status:` line at its rule. The first waits for the owner, who may change the rule instead.
 
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
-| [T3.6](../spec/types.md#t3-6), a join of literals inside a join | `const v: i32 \| f64 = if c { 1 } else if d { 2 } else { 2.5 }` | the inner join is an `f64`, so every branch is | the 1 and the 2 are `i32` |
 | [T4.5b](../spec/records.md#t4-5b), a field read in a function at the top of a module | `const g = () => r.f + 1` for `const r = { f: 7 }`, after `show(r)` for `function show(j: { f: i32 \| null })` | reads as `i32` | "not built yet: a field at the type that its record's literal gave it, in another function or list". Inside a function it works |
 | [T4.10](../spec/records.md#t4-10), two new records with a different string in one field | `const r = if c { { k: "a", v: 1 } } else { { k: "b", v: "s" } }`, then `if r.k == "a" { print(r.v + 2) }` | a union, so `r.v` is an `i32` | one `{k: string, v: string \| i32}`: refused. So with a `const a = "a"` as the field, and with fields of the types `1` and `2`. With `k: "a"` and `k: "b"` as annotated parameters it works |
 | [T4.10](../spec/records.md#t4-10), a new record with more fields than the other | `const xs = [{ a: 1 }, { a: 1, b: 2 }]`, `xs[1] is { a: i32, b: i32 }` | a union, so the test may be made | an `{a: i32}`: the test is refused |
-| [T6.2a](../spec/records.md#t6-2a), a list literal that two names hold | `const xs = [1]`, `const ys = xs`, `const zs: i64[] = ys` | refused, something else holds the list | takes it, and `xs` is an `i64[]` too |
+| [T3.6](../spec/types.md#t3-6), a join of literals inside a join | `const v: i32 \| f64 = if c { 1 } else if d { 2 } else { 2.5 }` | the inner join is an `f64`, so every branch is | the 1 and the 2 are `i32`. Not where the inner join is on the left of `??`, a number is hexadecimal, or the type lists the literals, as `1 \| 2 \| f64`: there it follows the rule |
+| [T6.2a](../spec/records.md#t6-2a), a list literal used at an `f64[]` | `const xs = [1]`, `const f = () => xs`, `const ys: f64[] = xs` | refused, as without the lambda | takes it, and `xs` is an `f64[]` |
+| [T6.2a](../spec/records.md#t6-2a), an element that holds a list literal, used at an `i64[]` | `const a = [1]`, `const m = [a]`, `const c: i64[] = m[0]` | refused, as for a field `r.list` | takes it, and all have an `i64[]` |

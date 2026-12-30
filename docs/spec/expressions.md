@@ -1638,8 +1638,17 @@ print(f("hello"))    // prints 1
 map, set, `boolean`, function, and each record or `new` type ([modules.md §M5.1a](modules.md#m5-1a)).
 
 - A function takes the call if `self` and `x` share a kind. A union has the kinds of its members.
-- A function takes values of every kind if its `self` has no annotation, or a type that overlaps with
-  every kind, such as a type parameter or a type that may be `null`.
+- A function takes values of every kind if its `self` has no annotation, or is a type parameter, such as `T` or
+  `T | null`.
+- A `self` that is a record type without a name takes only records.
+- `null` is no kind of its own. So a `self: i32[] | null` takes lists, and leaves a string to its own methods.
+  Whether two functions can share a name follows a stricter rule ([M5.1a](modules.md#m5-1a)).
+
+```vl
+function slice(self: i32[] | null, a: i32): i32 { return a + 100 }
+print("hello".slice(1, 3)) // prints el
+print([1, 2].slice(1)) // prints 101
+```
 
 **The function must then fit.** If its exact type or its number of parameters does not, the call is
 refused. VL does not go on to the built-in method:
@@ -1697,9 +1706,8 @@ are that the first `pop()` of a list that is not empty gives an element ([narrow
 > decides and never the function's body, so editing the body, or deleting `<T>`, never changes which
 > function is called ([functions.md §T9.5](functions.md#t9-5)).
 
-> Status: partial: a built-in method does not satisfy a bound. A function whose `self` may be `null` takes
-> only values of the kinds of its other members, and one whose `self` is a record type without a name takes
-> only records.
+> Status: partial: a built-in method does not satisfy a bound. A `self` that is a union with a type
+> parameter inside a member, such as `T[] | null`, takes values of every kind and not only lists.
 
 ### <a id="e11-7"></a>**E11.7** Methods that can never be called
 
