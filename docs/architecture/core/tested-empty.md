@@ -6,7 +6,8 @@
 count.
 
 **Invariant.** In the arm of a test that shows an empty container to be of a type, every use of it but a look gives it
-that type, for all of the program, unless a use outside every arm decides ([T6.1a](../../spec/records.md#t6-1a)).
+that type, for all of the program, unless a use outside every arm decides ([T6.1a](../../spec/records.md#t6-1a)). A
+test whose arm has no use decides nothing.
 
 ## Interface
 
@@ -14,6 +15,7 @@ that type, for all of the program, unless a use outside every arm decides ([T6.1
 - `Walk.looks`: the expression that the code around it only looks at. That code names it before it asks for the value.
 - `free_names.vl:lookedAtBy`: the expression that a node only looks at. The walk and `usesWhole` both ask it.
 - `opens.vl:usedIn`: notes a use, with the arm that it stands in or as one outside every arm.
+- `opens.vl:untold`: what a test on one of two paths leaves known where they meet.
 - `build_lists.vl:lookedAt`: another container, as empty, for code that only looks into one.
 
 ## The problem
@@ -48,9 +50,12 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    notes itself before `e` is read at the type of the entries (`values.vl:fills`).
 6. **Which part a test is about.** `opens.vl:saidOf` walks the value's type and the tested type side by side. A test of
    one field of a record says nothing of the others, and neither does a use that meets nothing at a part.
-7. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
+7. **Past the arm.** Where two paths meet, what a test on one of them showed stays, as far as both know it, but for the
+   open parts: each is open again (`opens.vl:untold`). So an arm without a use says nothing to the tests after it, and a
+   field beside the container that both paths tested is still of the tested type.
+8. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
    which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
-8. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
+9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. It passes a test for an `N` with another argument there if all that it is made of passes
    (`fits.vl:isUndecidedOf`), and in the arm it is of the tested type, also as a field of a record
    (`joins.vl:filledAs`). It passes none for another declaration or another decided argument. An argument that is in the
@@ -61,6 +66,10 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
 
 - An expression in an arm, but for the looks above, that carries an empty container out at a type other than the tested one.
 - A test of one field that is taken for one of another field.
+- A test without a use that decides a type for the code past its arm.
+- An argument whose open parts go by what the body of the function does and not by the written type of the parameter
+  (`calls.vl:run`). What may be a type parameter itself, as in `{ v: X }` and `X | string[]`, says nothing
+  (`opens.vl:saidByText`).
 - A test and its arm that disagree about an undecided nominal type: both ask `isUndecidedOf`.
 
 ## How it is checked
@@ -70,9 +79,30 @@ in records, are compared with outputs worked out from the rule.
 
 ## Gaps
 
-- In a union, an arm that uses nothing gives the type too: after `if b is N<boolean> { print("x") }` for a `b` of type
-  `N<T> | null`, or of a plain `{ v: T[] } | null`, it is an `N<boolean>`. The step that removes it: the arms meet past
-  the test with the open part, not with what the test showed.
+- In a union of two records an arm that only looks gives the type too: after `if b is N<boolean> { print(b.v.length) }`
+  for a `b` of type `N<T> | { z: string }`, it is an `N<boolean>`, since a value of the other record may have a `v` of its
+  own and the read joins the two (`unions.vl:viewed`). The step that removes it: the open one of the two is read as
+  another container, as empty (`lookedAt`).
+- For a union in a field, `r.w` of type `{ v: T[], n: i32 } | { v: string[], z: string } | null`, a test that a record
+  with an open list and one without may both pass shows nothing. Past
+  `if r is { w: { v: i32[], n: i32 } } { } else if r is { w: { v: string[], z: string } } { } else { return }`, where
+  each arm names a field of its own record, `r.w` may be null, since an `{ v: T[], n: i32 }` may have a `z` too. Where
+  two paths meet, a test that a member without an open part may pass still says a type, also of the open one
+  (`opens.vl:stillOpen`). The step that removes both: a test takes each member of the union by itself.
+- In a type that holds itself, what two different tests showed stays for the outermost record only: past `if r is A` on
+  one path and `if r is B` on the other, for `kids: A[]` and `kids: B[]`, `r.kids[0].n` may be null again. The step that
+  removes it: `opens.vl:stillOpen` gives a type that holds itself.
+- A later test of the list alone forgets what two arms before it both showed of its elements: past
+  `if r is { l: { v: i32[], n: i32 }[] } { } else if r is { l: { n: i32 }[] } { } else { return }` and then
+  `if r is { l: { v: string[] }[] } { }`, `r.l[0].n` may be null again. The step that removes it: `joins.vl:filledAs`
+  goes into the elements of a container.
+- A type parameter alone in a field tells an argument nothing, though the call says what it stands for: after `g(c, [1])`
+  for `g<X>(x: { w: X }, z: X)` and `const c = { w: [] }`, `c is { w: string[] }`. In a list, `{ w: X }[]`, it does. The
+  step that removes it: the open part is told once the call has bound `X`, unless its own list is what bound it.
+- The bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing. The step that removes it: what
+  `saidByText` gives for a bounded parameter is its bound.
+- An arm whose use makes an earlier test false may no longer be reached itself: `if b is N<i32> { } else { b = null }`
+  and then `if b is N<string> { b.v.push("s") }` leaves a null. An arm further on that needs an `N<i32>` isn't refused.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
   `N<i32 | null>` in a list, a field or a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). The step that removes it: the shape of a nominal type
   keeps the open members of its arguments.
