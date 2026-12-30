@@ -506,7 +506,7 @@ export function boundBy(
     const all = if hasBound { asBounds(w, a, h, s, args, vs, names, node) } else { args }
     for t in all { twinsMeet(w, t, node) }
     const bound = atBounds(w, a, h, all, names, node)
-    return if bound == null || !allNear(w, h, s, vs, close, bound, nodes, node) { null } else { bound }
+    return if bound == null || !goesNear(w, h, vs, close, bound, nodes, node) { null } else { bound }
   }
   if !hasBound || !w.i.reaches.has(factAt(w, node)) { return ends(out) }
   // A place says nothing of a type parameter whose bound its type doesn't meet.
@@ -517,12 +517,11 @@ export function boundBy(
   return ends(alone.mapIndexed((t, k) => if t < 0 { out[k] } else { t }))
 }
 
-// Whether each argument of `vs` has its parts `close` at the closest members of its parameter's union, where the type
-// parameters have the types `args`.
-function allNear(
+// Whether the parts `close` of each argument of `vs` pass the test for one of their closest members, where the type
+// parameters have the types `args`. Where one doesn't, the body would take it for another member, so the call is refused.
+function goesNear(
   w: Walk,
   h: Holes,
-  s: Signature,
   vs: Value[],
   close: Near[][],
   args: i32[],
@@ -537,51 +536,20 @@ function allNear(
     }
     return out
   })
-  for of, i in close {
-    if of.length > 0
-      && !goesNear(
-        w,
-        vs[i],
-        of,
-        atArgs(w, h, s.params[i], args),
-        (t) => atArgs(w, h, t, least),
-        if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node },
-      ) {
-      return false
-    }
-  }
-  return true
-}
-
-// Whether the parts `of` argument `v` at `node` pass the test for their closest members, whose type parameters `at`
-// gives their types. `to` is the parameter's type. Where one doesn't, the body would take it for another member, so the
-// call is refused.
-function goesNear(
-  w: Walk,
-  v: Value,
-  of: Near[],
-  to: i32,
-  at: (t: i32) => i32,
-  node: i32,
-): boolean {
-  // What is new is made again at the parameter's type as a whole where that refuses it.
-  const again = deliver(w.ts, v.ty, to, false).how == "refused"
-  for x in of {
-    const all = unionOf(w.ts, x.at.map(at))
-    const one = if again { x.made } else { x.from }
-    // A part whose type isn't known is right with every member.
-    const goes = isOpen(w.opens, x.from)
-      || holdsAny(w.ts, x.from, [UNKNOWN])
-      || x.at.some((h) => tests(w.ts, one, at(h)) == FITS)
-      || again
-      && x.exact >= 0
-      && x.at.some(
-      (h) => deliver(w.ts, x.exact, at(h), true).how != "refused",
-    )
-      || x.from == slotType(w.ts, v.ty) && remade(w, v, all)
-    if !goes {
-      fault(w, node, { q: "expected", to: all, from: x.from, name: "" })
-      return false
+  for v, i in vs {
+    for x in close[i] {
+      const at = x.at.map((m) => atArgs(w, h, m, least))
+      const all = unionOf(w.ts, at)
+      // A part whose type isn't known is right with every member, and what is new is made at one.
+      const goes = isOpen(w.opens, x.from)
+        || holdsAny(w.ts, x.from, [UNKNOWN])
+        || at.some((m) => tests(w.ts, x.from, m) == FITS)
+        || x.from == slotType(w.ts, v.ty) && remade(w, v, all)
+      if !goes {
+        const where = if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }
+        fault(w, where, { q: "expected", to: all, from: x.from, name: "" })
+        return false
+      }
     }
   }
   return true

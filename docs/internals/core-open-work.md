@@ -53,12 +53,12 @@ the owner, who may change the rule instead.
   use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T` that only a bound's own parameters, or the type
   expected of the result, would say. `v.name<i64>(xs)` works.
 - A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
-  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A part that the call writes out is made
-  at the wider type, but not one inside a `readonly` list, or a number with a declared type in a nested record. Also
-  refused, not taken as a `P`: a record that has the fields of `D<T>` and fits it at no type, as `{ v: i32, a: i32, b:
-  string }` for `D<T> = { v: i32, a: T, b: T }`, or a `D<string>` where `T: i32 | f64`. Nor is one taken at a type that
-  only the call's own type argument allows: `{ v: i32, t: i32 | null }` runs, and for `D<T>` with `t: T[]` a `{ v: i32,
-  t: i32[] | null }` needs `f<i32>(x)`.
+  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A record that is the argument itself is
+  made at the wider type. One inside a list or another record is not, nor does it keep its texts: `f([{ v: 1, k: "c", t:
+  2 }])` for `(P | C<T>)[]` with `k: "c"` in `C<T>` needs `f<i32>(…)`. Also refused, not taken as a `P`: a record that
+  has the fields of `D<T>` and fits it at no type, as `{ v: i32, a: i32, b: string }` for `D<T> = { v: i32, a: T, b: T
+  }`, or a `D<string>` where `T: i32 | f64`. Nor is one taken at a type that only the call's own type argument allows:
+  `{ v: i32, t: i32 | null }` runs, and for `D<T>` with `t: T[]` a `{ v: i32, t: i32[] | null }` needs `f<i32>(x)`.
 - A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`
   for `x: P | L`, `L = { v: i32, t: string[] }`, given a `{ v: i32, t: string[] | null }`. The compiler stops with an
   internal error.
