@@ -124,11 +124,12 @@ Err<E>[] }`, has no value either while its `E` is open.
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
-(`deliver.vl:mayGo`), and has the same fields if one there has. A new record finds its member the same way: the one
-whose fields take what is written, and where there is none, the one that would once its open parts have their types
-(`records.vl:onlyOne`). It is of the type that its fields say, which no other record beside it changes. A value that
-another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing of `E` from its `T`. Where several
-are left, a value that a place takes tells the first that can hold it, and any other use of that one decides instead
+(`deliver.vl:mayGo`), and has the same fields if one there has. A new record whose fields fit such a place as they are
+written says the part by its own type. One with a number that has to be made wider, `{ error: "x", ms: 3 }` for an
+`f64`, first finds the member that would take it once its open parts have their types (`records.vl:onlyOne`), and is of
+the type that its fields say then. A value that another member takes says nothing of this one, so `{ v: T } | { v: E }`
+hears nothing of `E` from its `T`; one with other fields counts there only at types that it has. Where several are left,
+a value that a place takes tells the first that can hold it, and any other use of that one decides instead
 (`opens.vl:tellsFirst`). So does a call at such a place (`generics.vl:askedOf`). A record that a test found to be of a
 type is stored as one of that type (`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
 
@@ -207,6 +208,12 @@ that type and becomes what gave it.
 - A lambda in a `return` is refused where the written result has two records of one form with another between them,
   `() => A<T> | B<E> | A<E>`, and a call leaves `E` open. The step that removes it: a union has its open members in one
   order, wherever it was made.
+- Two members of three that say the same but for their open parts, `{ v: { d: E } } | { v: { d: G } } | { v: T }`, both
+  take a stored `{ v: { d: 2.5 } }`. It says the first in reach, and a later use that says that one something else is
+  refused. The step that removes it: the store waits for the uses that tell the two apart.
+- A list that starts empty and first gets a value that a test narrowed, `if r.t == "b" { l.push(r) }`, holds that member
+  alone, and `l.push(r)` after it is refused, as for a written type. The step that removes it: such a list takes the
+  type that the variable has.
 - `==` of two results whose like fields hold numbers of two types, `S(2.5) == F(4)` for `{ v: T } | { v: E }`, is refused
   where a call left one open. The step that removes it: the comparison pairs the members as a store does.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
