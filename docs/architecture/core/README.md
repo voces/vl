@@ -319,7 +319,6 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
 - Two records that differ only in the type of a function field have one layout, so the look that
   `checked` asks for can't tell a hidden `f: F` from a hidden `f: G`. The code for it has to ask
   whether the function's number stands at the type, or the closed logs have to refuse the delivery.
-- `tests` and `split` don't ask `inPlace`, so a test of a container can pass where the delivery is refused.
 - Two members of a union that differ only by a `readonly` mark share one arm, and so do a nominal
   type and a type stored as its base is: a `{f: G, x: i32}[]` is read as a
   `readonly ({x: i32} | N)[]` where `N` is a nominal type over that record.

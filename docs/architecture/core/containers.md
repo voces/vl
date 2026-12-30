@@ -7,8 +7,7 @@ writes, walks, `==`, `===` and the methods of each. Every other operation is ref
 
 **Invariant.** Every element or field that a program puts a value in is logged with the value's type: a value by
 `intoSlot`, and a list copied whole by one write of its element type. The walk never sees how anything is stored, and
-no refusal but one under Gaps depends on it. `==` and a key's hash give the answer, or the stop, of calls that take the
-parts one after another, in a stack that doesn't depend on the value.
+no refusal but one under Gaps depends on it.
 
 ## Interface
 
@@ -84,8 +83,6 @@ so what goes into it is cut first (`compiler/core/lists.vl:intoField`), or as it
 until the record is made (`build_records.vl:asKept`). A list literal at a union of such lists is
 the one that holds each number written in it, and is refused where none or several do (`build_lists.vl:smallIn`).
 
-**Lists that start empty** have [a page of their own](empty-lists.md).
-
 **Literals at a wider type.** A new value takes the type of the first place that refuses it, everywhere that
 holds it, or the program is refused: it is never made at a type that one of its holders does not have. A value
 that only the expression at hand holds carries `Made` (`compiler/core/made.vl`): the literals, `Map()`s and
@@ -120,7 +117,7 @@ A variable that functions share is made at a wider type by a use of its own name
 (`Made.held`), and is never made at a type which that value does not have. A `const` with no type that begins as another
 name's value is made again by way of that name (`compiler/core/stmts.vl:cellBody`), so both hold it at one type.
 
-**Tests of an empty container** give it a type in their arm: [tested-empty.md](tested-empty.md).
+**Containers that start empty** have [a page of their own](empty-lists.md), and so have [tests of them](tested-empty.md).
 
 **An empty container that goes to a place with open parts,** as `const m = Map()` after `m["a"] = 1` in a call of
 `f<V>(m: Map<string, V>)`. The place's own parts have no type before the next round either, so this round asks nothing
@@ -192,8 +189,7 @@ those are unequal ([E3.1a](../../spec/expressions.md#e3-1a)): such a compare rea
 places (`Mode.placed`). What a member of both types takes is compared by its fields. Numbers of two types are never
 equal there (`glance.vl:Mode`), nor in a part of several types, which is compared member by member (`tests.vl:pair`).
 Two members with numbers of two types in the same part are equal only where that part is null or empty in both
-(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Where a place has one, the
-parts of both maps are read at the types of their places (`equals.vl:seenAt`), and so are those that a hash takes. Two
+(`equals.vl:bothAre`). A [`readonly` field](readonly.md) is compared as its place names it. Two
 maps that are stored alike, or that hold numbers of one type at most (`equals.vl:haveOneNumber`), are compared as they
 are stored. A value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
 walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two

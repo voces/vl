@@ -36,7 +36,9 @@ A copy of a value (`lists.vl:named`) still says which variable it was read from.
 
 - A `let` whose width depends on what else its place takes, or on the names in other functions.
 - A constant read one way by the estimate of a result and another by the code: both take the one `Reading`.
-- A `>>>` whose width depends on whether there are few enough choices to be worked out here.
+- A calculation whose number, or the width of whose `>>>`, depends on whether it has few enough choices to be worked
+  out here.
+- One with choices of literals that wraps because it had a type before its place asked for one.
 
 ## How it is checked
 

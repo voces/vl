@@ -282,7 +282,6 @@ that hands one over names both, and changes with neither the numbers nor the oth
 ## How it is checked
 
 `tests/vl/core/linked/function_instances.vl` compiles programs and compares what they print, or their refusal.
-The corpus oracle (`tests/vl-oracle/`) runs every program of `tests/cases/`.
 
 ## Gaps
 
