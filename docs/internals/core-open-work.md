@@ -54,9 +54,12 @@ the owner, who may change the rule instead.
   that only a bound's own parameters, or the type expected of the result, would say. `v.name<i64>(xs)` works.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
-- A method whose `self` is a union with a type parameter inside a member ([E11.6](../spec/expressions.md#e11-6)): `"hello".slice(1, 3)`
-  beside `function slice<T>(self: T[] | null, a: i32): i32` is refused, not left to the string. `overloads.vl:admits`
-  reads a union with an open part as every kind. With `self: T[]` or `self: i32[] | null` it works.
+- A method of the module that declares union `U`, on what a test leaves of a `U | null` or a `U | C`, or on a `U` in the
+  second record of a chain that a function gives (`type L<T> = { v: T, next: L<T> | null }`), or that only a written
+  function type names (`const f: () => U = …`, `f().show()`), or where `U<T>` is its own argument, `U<U<i32>>`, and no
+  member has it
+  ([E11.4](../spec/expressions.md#e11-4)): `if x != null { x.show() }` for `x: U | null` finds only a `show` in scope,
+  since a union in another has no name there. With `const y: U = x` before it, or `import { show }`, it works.
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
 - Storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
   as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
