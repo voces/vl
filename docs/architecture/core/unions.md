@@ -92,8 +92,8 @@ where it may be several, by the fields that each is known to have (`unions.vl:vi
 beside what the test showed (`types.vl:provedAs`), and a `readonly` one stays so. Such a read asks nothing again: a record
 is stored as itself in every union, so it is the same reference at the new type (`unions.vl:isSameIn`). A part of a nominal
 type that passed as what it is made of reads as the test says it, and not as the nominal type (`joins.vl:passedPart`); a
-test for a literal leaves it nominal. Where paths meet past the arm, a test that every value passes showed nothing, and the
-part is of its own type again (`joins.vl:pastTest`, `paths.vl:pastArm`), but where the other arm leaves. A
+test for a literal leaves it nominal. Past the arm of a test that every value passes, what was known before the test holds
+again (`paths.vl:pastFact`), but where the other arm leaves: then the test is a guard. A
 tested record goes to a place of the type the test found where its own type takes no more in the fields both name; else it
 is only read there, since who holds it by its own type may write to it (`deliver.vl:agrees`). What a test found in its
 fields or elements ends at a call and at a write to an element, or to a field of that name whose value does not pass the
@@ -219,7 +219,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - A part of a nominal type that passes a test at what it is made of and is then read as `never`: the read and the meeting
-  of records both ask `joins.vl:passedPart`.
+  of records both ask `joins.vl:passedPart`. One that is read so past the arm: `paths.vl:knowBeside` looks at the fork.
 - Two unions with different numbers for one member: the number comes from the layout alone.
 - A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
