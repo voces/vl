@@ -34,7 +34,7 @@ import {
   Unary,
 } from "../ast"
 import { OImm, OStr, OVar, Opnd, PrimOp, binPrimOp, ovOf, sIf } from "../ir"
-import { commonNumber, join, twinText, twinsIn } from "./joins"
+import { commonNumber, fieldOf, join, twinText, twinsIn } from "./joins"
 import {
   ConstWhy,
   EXACT,
@@ -561,6 +561,8 @@ export type Walk = {
   alone: Map<i32, boolean>,
   // The calls that made what they gave (`Instance.isMaker`), as `Made.at` names them.
   makers: Map<i32, boolean>,
+  // By record literal, as `Made.at` names it, and field: the `Value.wide` of what the field began with.
+  wides: Map<i32, Map<string, i32>>,
   // The type that each part read at a node has where no test is counted.
   raw: Map<i32, i32>,
   // By a call that is a test: the argument that its function tests, or -1, whether the result is true where
@@ -942,6 +944,7 @@ export function newWalk(run: Run, i: Instance): Walk {
     wroteLog: [],
     alone: Map(),
     makers: Map(),
+    wides: Map(),
     raw: Map(),
     guards: Map(),
     gotten: Map(),
@@ -1721,6 +1724,32 @@ export function narrowed(w: Walk, v: Value): boolean {
   return true
 }
 
+// The `Value.wide` of what field `name` began with in the record that `m` made, or -1.
+export function wideIn(w: Walk, m: Made | null, name: string): i32 {
+  for k in m?.at ?? [] {
+    const at = w.wides[k]?.get(name) ?? -1
+    if at >= 0 { return at }
+  }
+  return -1
+}
+
+// Whether new record `v` is refused at type `to` for a field that began with such a literal, which the next round leaves
+// an `i32`.
+function narrowedIn(w: Walk, v: Value, to: i32): boolean {
+  if v.made == null || w.wides.length == 0 { return false }
+  const n = typeAt(w.ts, structure(w.ts, v.ty))
+  for name, k in n.names {
+    const at = fieldOf(w.ts, to, name)
+    if at < 0 || deliver(w.ts, n.kids[k], at, false).how != "refused" {
+      continue
+    }
+    const x = plain(n.kids[k], v.op)
+    x.wide = wideIn(w, v.made, name)
+    if narrowed(w, x) { return true }
+  }
+  return false
+}
+
 // Whether `b` lives apart from the code's own variables, so that other code can write it at a call.
 export function isApart(b: Binding): boolean {
   return b.cell != "" || b.common >= 0
@@ -2316,7 +2345,9 @@ function deliveredNow(
       fault(w, node, { q: "several fit", on: to })
       return v.op
     }
-    if narrowed(w, v) || remade(w, v, to) { return v.op }
+    if narrowed(w, v) || narrowedIn(w, v, to) || remade(w, v, to) {
+      return v.op
+    }
     const lacks = w.run.lacks(w, from, to)
     if lacks != "" {
       unbuilt(w, node, lacks)

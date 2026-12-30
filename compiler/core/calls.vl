@@ -73,6 +73,7 @@ import {
   NEW,
   SETTLED,
   Signature,
+  Use,
   argumentKey,
   hasHole,
   instanceOf,
@@ -233,6 +234,7 @@ import {
   mayBeNull,
   meets,
   nameFor,
+  narrowed,
   noValue,
   noteRises,
   nothing,
@@ -1687,6 +1689,15 @@ function run(
       && deliver(w.ts, vs[k].ty, p, false).how == "refused"
     return if isRemade { askedAs[k] } else { p }
   })
+  // One whose type parameter another argument refuses at an `i64` is an `i32` from the next round on (T9.5a).
+  const apart = vs
+    .mapIndexed(
+      (v, k) => holed[k] && v.wide < 0 && !isTaken(w, v, now.s.params[k]),
+    )
+    .includes(true)
+  for v, k in vs {
+    if apart && holed[k] && narrowed(w, v) { return noValue() }
+  }
   const os = argumentsAt(
     w,
     nodes,
@@ -1834,6 +1845,10 @@ function run(
     if p == I64 && loose[k] && first_.s.params[k] != I64 && vs[k].ty == I32 {
       v.wide = factAt(w, node)
     }
+  }
+  // What it gives may be such an argument.
+  if v.wide < 0 && ty == I64 {
+    v.wide = vs.find((x) => x.wide >= 0 && x.ty == I64)?.wide ?? -1
   }
   v.made = made
   return v
@@ -2018,23 +2033,48 @@ function handedOn(loose: boolean[], vs: Value[]): i32[] {
   return if out.every((p) => p < 0) { [] } else { out }
 }
 
-// The first place that `i` puts parameter `p` in, or else the first that a function has which `i` hands it on to, or -1.
-// `seen` has the parameters looked at.
-function firstPlace(w: Walk, i: Instance, p: i32, seen: Set<string>): i32 {
+// What `i` does with parameter `p` where that is what is looked for, or else the first function that `i` hands it on to
+// and that does so with it, or null. `seen` has the parameters looked at.
+function useOf(
+  w: Walk,
+  i: Instance,
+  p: i32,
+  seen: Set<string>,
+  isIt: (u: Use) => boolean,
+): Use | null {
   const key = intText(p) + " " + i.key
-  if seen.has(key) { return -1 }
+  if seen.has(key) { return null }
   seen.add(key)
   noteAsk(w.run.all, w.i, "uses", i.home.key, i.key, i)
   settle(w.run.solve, i, w.i, w.run.walk)
-  if i.uses[p].first >= 0 { return i.uses[p].first }
+  if isIt(i.uses[p]) { return i.uses[p] }
   for c in i.calls {
     for from, k in c.hands {
       const at = if from == p { w.run.all.byKey[c.key] } else { null }
-      const to = if at == null { -1 } else { firstPlace(w, w.run.all.list[at], k, seen) }
-      if to >= 0 { return to }
+      const u = if at == null { null } else { useOf(w, w.run.all.list[at], k, seen, isIt) }
+      if u != null { return u }
     }
   }
-  return -1
+  return null
+}
+
+// By argument of a call of `i` at `types`: whether it is a number written there, among those `told`, that `i` takes as an
+// `i32` and hands on to a function that puts it in an `i64`.
+function widerOn(
+  w: Walk,
+  i: Instance,
+  types: i32[],
+  told: boolean[],
+  nodes: i32[],
+  left: (LeftOut | null)[],
+): boolean[] {
+  return told.mapIndexed(
+    (t, k) => t
+      && types[k] == I32
+      && !i.uses[k].wide
+      && literalKind(textAt(nodes, left, k)) == "number"
+      && useOf(w, i, k, Set(), (u) => u.wide) != null,
+  )
 }
 
 // What a call runs, or null, at the types `types`, and every instance that the choice looked at.
@@ -2066,22 +2106,32 @@ function chosen(
     )
   }
   if !told.some((t) => t) { return ask(types) }
-  const near = nearest(w, ask, types, told, nodes, left, vs, node)
+  const near = nearest(w, ask, types, told, [], nodes, left, vs, node)
   const i = near.i
   if i == null || w.i.near { return i }
   settle(w.run.solve, i, w.i, w.run.walk)
+  // The call at `at`, with those of `wider` as `i64`s that what it runs takes so. `as_` is what it runs without them.
+  const widened = (at: i32[], wider: boolean[], as_: Instance | null): Instance | null => {
+    if !wider.some((x) => x) { return as_ ?? ask(at) }
+    const c = nearest(w, ask, at, wider, wider, nodes, left, vs, node)
+    if at.mapIndexed((t, k) => t != c.types[k]).includes(true) {
+      w.i.bent = true
+    }
+    return c.i
+  }
   // Nothing that the choice rests on looked further, so the same walks as `near` ones would say the same.
   if near.tried.every((x) => x.at == SETTLED && !isBent(w, x))
     && isRight(w, i) {
-    return i
+    return widened(near.types, widerOn(w, i, near.types, told, nodes, left), i)
   }
   const { leaned } = w.run.ts
   askAmong(w.run, true)
-  const first = nearest(w, ask, types, told, nodes, left, vs, node)
+  const first = nearest(w, ask, types, told, [], nodes, left, vs, node)
   const from = first.i
   const places = if from == null || isRight(w, from) { [] } else { told.mapIndexed(
-    (t, k) => if t && from.uses[k].first < 0 { firstPlace(w, from, k, Set()) } else { -1 },
+    (t, k) => if t && from.uses[k].first < 0 { useOf(w, from, k, Set(), (u) => u.first >= 0)?.first ?? -1 } else { -1 },
   ) }
+  const wider = if from == null { [] } else { widerOn(w, from, first.types, told, nodes, left) }
   askAmong(w.run, false)
   w.run.ts.leaned = leaned
   // No type that rests on those walks goes further than the search.
@@ -2096,7 +2146,7 @@ function chosen(
       w.i.bent = true
     }
   }
-  return ask(at)
+  return widened(at, wider.mapIndexed((x, k) => x && at[k] == I32), null)
 }
 
 // The type that argument `v`, new in the call and of type `ty`, is built at for a place of type `to` that doesn't take
@@ -2118,12 +2168,13 @@ function builtAt(w: Walk, v: Value, ty: i32, to: i32): i32 {
 }
 
 // The choice of `chosen` by what the function called does itself with each parameter that is `told`: those whose
-// argument is new in the call.
+// argument is new in the call. Those of `wider` go to an `i64` further on.
 function nearest(
   w: Walk,
   ask: (types: i32[]) => Instance | null,
   given_: i32[],
   told: boolean[],
+  wider: boolean[],
   nodes: i32[],
   left: (LeftOut | null)[],
   vs: Value[],
@@ -2152,7 +2203,7 @@ function nearest(
     if ty >= 0 {
       types[k] = ty
     } else if vs[k].tree != null
-      && u.wide
+      && (u.wide || (wider.get(k) ?? false))
       && literalKind(textAt(nodes, left, k)) == "number"
       && types[k] == I32
       && !w.i.shorts.has(noteOf(k)) {

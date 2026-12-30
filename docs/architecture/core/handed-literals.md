@@ -5,7 +5,8 @@
 **Status:** partial. What is refused though a rule allows it is listed under Gaps.
 
 **Invariant.** The type of a literal that a function hands on to others is that of the first place that they put it in
-([T9.5b](../../spec/functions.md#t9-5b)), and rests on the text of the program alone.
+([T9.5b](../../spec/functions.md#t9-5b)), a whole number is an `i64` where one of them needs that and none refuses it
+([T9.5a](../../spec/functions.md#t9-5a)). Both rest on the text of the program alone.
 
 **Class prevented.** A literal handed on at a type that depends on which call, module or build reached the function first,
 but for what Gaps says of variables that functions share and of calls through a function type.
@@ -14,16 +15,23 @@ but for what Gaps says of variables that functions share and of calls through a 
 
 | Asks | Of | Read by |
 |---|---|---|
-| which parameter an argument is, as it came in | `Called.hands` (`compiler/core/calls.vl:handedOn`) | `calls.vl:firstPlace`, `reuse.vl:usesText`, `solve.vl:saysOf` |
-| the first place of a parameter, there or further down | `compiler/core/calls.vl:firstPlace` | `calls.vl:chosen` |
+| which parameter an argument is, as it came in | `Called.hands` (`compiler/core/calls.vl:handedOn`) | `calls.vl:useOf`, `reuse.vl:usesText`, `solve.vl:saysOf` |
+| what a function, or one further down, does with a parameter: its first place, or an `i64` | `compiler/core/calls.vl:useOf` | `calls.vl:chosen`, `calls.vl:widerOn` |
 | the instances that calls ask for from here on | `compiler/core/values.vl:askAmong` | `calls.vl:chosen`, `stmts.vl:walkInstance`, `module.vl:newRun`, `reuse.vl:answerNow` |
 
 ## How it works
 
 Where a function only hands a parameter on as it came in (`Called.hands`), the first place of the functions that it
-hands it to counts, in the order of its calls (`calls.vl:firstPlace`). That is looked up only for a call that is wrong
-otherwise, and never in the walks that the answer goes into, or it would rest on itself and on where a ring of calls was
-entered.
+hands it to counts, in the order of its calls (`calls.vl:useOf`). That is looked up only for a call that is wrong
+otherwise. A whole number written in a call is an `i32` that the call may take, so for one that is handed on, the call
+asks whether any of those functions puts it in an `i64` (`calls.vl:widerOn`). It is then tried at an `i64` as one that
+the function called puts there itself (`calls.vl:nearest`). Neither is looked up in the walks that the answer goes into,
+or it would rest on itself and on where a ring of calls was entered.
+
+A use of the result that needs an `i32` keeps the number one: `Value.wide` names the call that took it as an `i64`, and
+the place that refuses the value notes that call for the next round (`values.vl:narrowed`). What is worked out from the
+value, read from the field that it began (`values.vl:wideIn`) or given by a call that it is an argument of names the call
+too.
 
 The search goes through **near** instances (`Instance.near`): the same functions walked with calls that look no further
 than the function called, and that ask for near ones only (`Instances.near`). They stand in a list of their own, which

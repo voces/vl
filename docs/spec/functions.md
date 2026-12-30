@@ -652,11 +652,12 @@ When a hexadecimal, octal or binary literal becomes an `i64` it is read as one, 
 4294967295.
 
 **What asks for an `i64`.** The function assigns, passes or returns the parameter where `i64` or
-`i64 | null` is declared. It may do so directly or through an unannotated variable. Two things do not
-ask for one:
-- Arithmetic on the parameter, as in `const b: i64 = x + 1` or `t += x`.
-- Passing the parameter to another unannotated parameter, whatever that function does with it. Below,
-  `next` alone would make its literal an `i64`, but `outer` does not:
+`i64 | null` is declared. It may do so directly or through an unannotated variable. Arithmetic on the
+parameter, as in `const b: i64 = x + 1` or `t += x`, does not ask for one.
+
+**Through several functions.** The function may also pass the parameter to another unannotated
+parameter. If that function asks for an `i64`, or passes it on to one that does, the literal is an
+`i64` in all of them.
 
 ```vl
 function next(x) {
@@ -664,8 +665,7 @@ function next(x) {
   return x + 1
 }
 function outer(x) { return next(x) }
-print(next(2147483647)) // prints 2147483648
-print(outer(2147483647)) // prints -2147483648
+print(outer(2147483647)) // prints 2147483648
 ```
 
 **What keeps it an `i32`.** One use that would refuse an `i64` is enough, even if another use asks for
@@ -677,7 +677,7 @@ an `i64`:
 Such a use counts in more places than one that asks for an `i64`. It can be:
 - in the function itself;
 - in a function that the parameter is passed to;
-- where the result of the call goes, even through a variable or another function's result.
+- where the result of the call goes, even through a variable, a field or another function's result.
 
 ```vl
 function at(x) {
@@ -695,15 +695,26 @@ print(r) // prints -2147483648
 
 A type test does not keep it an `i32`, so `x is i32` is false for a literal that became an `i64`.
 
-**Calling a function that is itself a parameter.** In `function run(k) { return k(1) }`, the literal
-`1` stays an `i32`, because `run` does not know which function `k` is.
+**Calling a function that is itself a parameter.** The function that the call passes decides, as if it
+were called by its name.
+
+```vl
+function next(x) {
+  const b: i64 = x
+  return x + 1
+}
+function run(k) { return k(2147483647) }
+print(run(next)) // prints 2147483648
+print(run((x) => x + 1)) // prints -2147483648
+```
 
 > Why: A literal has no width of its own, so it takes the one the body asks for, and arithmetic on it
 > does not wrap at 32 bits. It stays a whole number either way, so `x ~/ 2` still works. An
 > `i32` use wins, so no call is refused for a width that its literal does not show.
 
-> Status: partial: literals whose types must agree with each other may all stay `i32`s. In a call of a
-> function that is itself a parameter, the literal becomes an `i64` if the function passed asks for one.
+> Status: partial: literals whose types must agree with each other may all stay `i32`s. The literal is an
+> `i64`, and the use that needs an `i32` is refused, where the result gets there through a list, an `if`, a
+> later assignment to a variable, or a variable of the module that a function names too.
 
 ### <a id="t9-5b"></a>**T9.5b** Other literal arguments take the type the body needs
 
@@ -795,9 +806,8 @@ turn("hearts") // prints hearts
 > start.
 
 > Status: partial: at a place that is not a plain number type, only a name with a type annotation
-> keeps its own type; any other argument takes the place's. A literal passed on to a function that
-> is itself a parameter keeps its own type, and so does a number passed on through another function.
-> An assignment to a nullable variable, field or element counts as a place.
+> keeps its own type; any other argument takes the place's. An assignment to a nullable variable,
+> field or element counts as a place.
 
 ### <a id="t9-6"></a>**T9.6** How a call finds its type arguments
 

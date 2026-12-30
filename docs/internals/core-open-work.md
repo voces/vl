@@ -32,12 +32,11 @@ is the rule, and the message names the test to write.
 
 ## Where the core differs from the spec on functions
 
-Each has a `Status:` line at its rule in [functions.md](../spec/functions.md), T9.11e at T9.11g. The first four and the last
+Each has a `Status:` line at its rule in [functions.md](../spec/functions.md), T9.11e at T9.11g. The first three and the last
 four wait for the owner, who may change the rule instead.
 
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
-| [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), an assignment to a nullable place | `k([5])` for `let s: f64[] \| null = null` and `function k(xs) { s = xs; return xs[0] / 2 }` | doesn't count: refused | 2.5 |
 | [T9.6](../spec/functions.md#t9-6), an argument that says nothing | `const r = l([])`, `r.push("a")` for `function l<A>(v: A[]): A[] { return v }` | `A` is `never`: refused | the expected type decides, or for `[]` a later use. For `function m<A>(v: A \| null): A[] { return [] }` it refuses `m(null).push("a")` |
 | [T9.11e](../spec/functions.md#t9-11e), an operator under `_` | `f(1)` for `function f<T>(x: T): i32 { return match T { i32[] => 0, _ => x + 1 } }` | refused | 2 |
@@ -48,6 +47,12 @@ four wait for the owner, who may change the rule instead.
 | [T9.13](../spec/functions.md#t9-13), a type parameter with another bound, passed on | `f(x)` in `g<U: i32 \| f64>(x: U)` for `f<T: i32 \| f64 \| string>(x: T)` | refused | takes it |
 | [T9.15](../spec/functions.md#t9-15), a use of a `let` where a function type is expected | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f: (n: i32) => void) { f(1) }` | `m = a` is refused | prints a. For an `f: (n: i32) => i32` it refuses `t(m)`, not `m = a` |
 | [T11.3](../spec/functions.md#t11-3), `typeof` of a record or list with a generic function inside | `const o = { f: (x) => x }`, `const p: typeof o = o` | refused | takes it. As a parameter's or a result's type: "not built yet: a value of this type" |
+
+A valid program is refused where a whole number became an `i64` in a call ([T9.5a](../spec/functions.md#t9-5a)) and the
+result gets to an `i32` in one of these ways, with `next(5)` for the call and `s: i32`: `const xs = [next(5)]` and
+`const ys: i32[] = xs`; `let t = 0`, `t = next(5)` or `t += next(5)`, and `s = t`; `const r = if c { next(5) } else { 1 }`
+and `s = r`; `const r = next(5)` in a module with a function that names an `r`, and `s = r`. Writing `const r: i32 = next(5)`
+avoids each.
 
 ## Valid programs that are not built
 
