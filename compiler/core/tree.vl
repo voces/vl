@@ -55,51 +55,62 @@ export type Readers = {
   // The text of the module that a token is of.
   source: (at: i32) => string,
 }
-let readers: Readers = {
-  node: (_at) => {},
-  tok: (_at) => {},
-  all: (_nodes) => {},
-  source: (_at) => "",
+
+type Nodes = { node: i32, nodeEnd: i32 }
+
+// How the bodies left out of the parse are read, which lasts as long as the tree.
+type Reading = {
+  readers: Readers,
+  // The rest is for `watchBodies`, under which functions are walked: the modules whose bodies may be read,
+  // or null for any, innermost last.
+  isWatched: boolean,
+  homes: (Nodes | null)[],
+  // By node of `marked`, whether it is in the body of a function.
+  inBody: boolean[],
+  marked: Node[],
+}
+const reading: Reading = {
+  readers: {
+    node: (_at) => {},
+    tok: (_at) => {},
+    all: (_nodes) => {},
+    source: (_at) => "",
+  },
+  isWatched: false,
+  homes: [],
+  inBody: [],
+  marked: [],
 }
 
 // `r` parses the bodies of the module that a node or a token is of.
-export function readWith(r: Readers) { readers = r }
+export function readWith(r: Readers) { reading.readers = r }
 
 // Reads the bodies of the modules that `nodes` are of, for one who goes on to look at each.
-export function readAll(nodes: i32[]) { readers.all(nodes) }
+export function readAll(nodes: i32[]) { reading.readers.all(nodes) }
 
 // The text of the module that token `at` is of.
-export function sourceOf(at: i32): string { return readers.source(at) }
+export function sourceOf(at: i32): string { return reading.readers.source(at) }
 
 // Has the module that node `at` is of parsed whole.
-export function readWhole(at: i32) { readers.node(at) }
-
-// Where functions are being walked under `watchBodies`: the module whose bodies may be read, or null for any.
-type Nodes = { node: i32, nodeEnd: i32 }
-let isWatched = false
-// The nodes of the module whose function bodies may be read, or null for any, innermost last.
-const homes: (Nodes | null)[] = []
-// By node of `marked`, whether it is in the body of a function.
-let inBody: boolean[] = []
-let marked: Node[] = []
+export function readWhole(at: i32) { reading.readers.node(at) }
 
 // Has the compiler trap where a walk reads the body of a function of another module, which leaves a stale record
 // unless a question of the walk says what it read (`record.vl:About`). For tests, since it takes time.
-export function watchBodies() { isWatched = true }
+export function watchBodies() { reading.isWatched = true }
 
 // Lets only the bodies of the module with the nodes `of` be read until `readBack`, or all for null. A walk may read
 // its own module's, and what answers a question those of the module it is about.
-export function readFrom(of: Nodes | null) { homes.push(of) }
+export function readFrom(of: Nodes | null) { reading.homes.push(of) }
 
-export function readBack() { homes.pop() }
+export function readBack() { reading.homes.pop() }
 
 function open(at: i32) {
-  if isWatched { watched(at) }
-  if nodeUnread(at) { readers.node(at) }
+  if reading.isWatched { watched(at) }
+  if nodeUnread(at) { reading.readers.node(at) }
 }
 
 function watched(at: i32) {
-  const home = if homes.length == 0 { null } else { homes[homes.length - 1] }
+  const home = if reading.homes.length == 0 { null } else { reading.homes[reading.homes.length - 1] }
   if home != null
     && at >= 0
     && (at < home.node || at >= home.nodeEnd)
@@ -110,32 +121,35 @@ function watched(at: i32) {
 
 function isInBody(at: i32): boolean {
   if nodeUnread(at) {
-    readers.node(at)
-    marked = []
+    reading.readers.node(at)
+    reading.marked = []
   }
-  if marked !== P.nodes || inBody.length > marked.length {
-    marked = P.nodes
-    inBody = []
+  if reading.marked !== P.nodes
+    || reading.inBody.length > reading.marked.length {
+    reading.marked = P.nodes
+    reading.inBody = []
   }
-  const from = inBody.length
-  while inBody.length < marked.length { inBody.push(false) }
-  for k in from until marked.length {
-    const n = marked[k]
+  const from = reading.inBody.length
+  while reading.inBody.length < reading.marked.length {
+    reading.inBody.push(false)
+  }
+  for k in from until reading.marked.length {
+    const n = reading.marked[k]
     if n is FuncDecl { mark(n.fnBody) }
   }
-  return inBody[at]
+  return reading.inBody[at]
 }
 
 // The declaration of a function inside another is no part of the body: what knows such a function rests on the
 // whole file of its module (`Module.rests`).
 function mark(at: i32) {
-  if at < 0 || inBody[at] || marked[at] is FuncDecl { return }
-  inBody[at] = true
+  if at < 0 || reading.inBody[at] || reading.marked[at] is FuncDecl { return }
+  reading.inBody[at] = true
   for k in nodeChildrenHeld(at) { mark(k) }
 }
 
 function openTok(at: i32) {
-  if at >= 0 && tokStartHeld(at) < 0 { readers.tok(at) }
+  if at >= 0 && tokStartHeld(at) < 0 { reading.readers.tok(at) }
 }
 
 export function nodeAt(at: i32): Node {

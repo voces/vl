@@ -163,7 +163,7 @@ type Lexer = {
   // The `keywordKind` of the string `lexText` or `lexIdText` last returned. Each interned
   // slot keeps its spelling's kind, so a repeated spelling is classified once.
   textKind: TokKind,
-  // Whether an intern slot already views `src`, whose bytes `gPinned` then counts.
+  // Whether an intern slot already views `src`, whose bytes `Interns.pinned` then counts.
   pinned: boolean,
   // An interpolated literal is context-sensitive: the `}` that ends a hole is spelled like the
   // one that closes a block. The open `{` count against the depth each open hole started at
@@ -174,20 +174,34 @@ type Lexer = {
   tplStop: i32,
 }
 
-// The short-lexeme intern table (`lexText`): open addressing, a power-of-two size, a slot
-// empty while its value is "". `gInUsed` counts the filled slots.
-let gInKey: i32[] = []
-let gInVal: string[] = []
-let gInKind: TokKind[] = []
-let gInUsed = 0
-// One-byte lexemes by byte value, in front of the short table; "" until first seen.
-let gOneVal: string[] = []
-// The long-identifier intern table (`lexIdText`): open addressing, a power-of-two size,
-// keyed by the lexeme's bytes, a slot empty while its value is "".
-let gIdHash: i32[] = []
-let gIdVal: string[] = []
-let gIdKind: TokKind[] = []
-let gIdUsed = 0
+// A spelling with its hash and its `keywordKind`.
+type Interned = { hash: i32, text: string, kind: TokKind }
+
+// The texts of short lexemes and of identifiers, so that equal names, also in different modules
+// of one compile, share one string and a comparison of two occurrences short-circuits on
+// identity. `slots` is open addressing by hash, of a power-of-two size; `used` counts the filled ones.
+// `ones` has the one-byte lexemes by byte value, "" until first seen. A slot is a view into the
+// source that first spelled it, and `pinned` counts the bytes these keep alive.
+type Interns = {
+  slots: (Interned | null)[],
+  used: i32,
+  ones: string[],
+  pinned: i32,
+}
+
+function newInterns(): Interns {
+  return {
+    slots: __array_new__(256, null),
+    used: 0,
+    ones: __array_new__(256, ""),
+    pinned: 0,
+  }
+}
+
+// They outlive one `tokenize` and are emptied once they would keep more than `LEX_PIN_LIMIT` bytes of
+// source alive: an editor's instance re-lexing one file per keystroke stays bounded.
+let interns = newInterns()
+const LEX_PIN_LIMIT = 33554432
 
 // ---- character classes (char literals) -----------------------------------
 
@@ -565,132 +579,52 @@ function mkTokText(
   }
 }
 
-// The lexeme `lx.src[a, b)`. One of at most four bytes is interned for the life of the
-// tables, so every occurrence of `(`, a newline or a short name shares one string.
-// A longer lexeme is a fresh slice.
+// The lexeme `lx.src[a, b)`: one of at most four bytes is interned, a longer one is a fresh slice.
 function lexText(lx: Lexer, a: i32, b: i32): string {
   const n = b - a
   lx.textKind = "IDENT"
   if n == 1 {
-    const one = gOneVal[lx.src[a]]
+    const one = interns.ones[lx.src[a]]
     if one.length > 0 { return one }
   }
   if n < 1 || n > 4 { return lx.src.slice(a, b) }
   let key = 0
   for i in a until b { key = (key << 8) | lx.src[i] }
-  const mask = gInVal.length - 1
-  let h = hashMix(key) & mask
-  if h < 0 || h >= gInKey.length { return lx.src.slice(a, b) }
-  while gInVal[h].length > 0 {
-    if gInKey[h] == key && gInVal[h].length == n {
-      lx.textKind = gInKind[h]
-      return gInVal[h]
-    }
-    h = (h + 1) & mask
-  }
-  const s = lx.src.slice(a, b)
-  const kind = keywordKind(s)
-  if (gInUsed + 1) * 2 > gInVal.length {
-    lexShortGrow()
-    lexShortPlace(key, s, kind)
-  } else {
-    gInKey[h] = key
-    gInVal[h] = s
-    gInKind[h] = kind
-    gInUsed = gInUsed + 1
-  }
-  if n == 1 { gOneVal[lx.src[a]] = s }
-  lexPinSource(lx)
-  lx.textKind = kind
-  return s
+  const text = lexInterned(lx, a, b, hashMix(key))
+  if n == 1 { interns.ones[lx.src[a]] = text }
+  return text
 }
 
-// Store the short lexeme `s`, packed as `key`, in the first empty slot of its run.
-function lexShortPlace(key: i32, s: string, kind: TokKind) {
-  const mask = gInVal.length - 1
-  let h = hashMix(key) & mask
-  if h < 0 || h >= gInKey.length { return }
-  while gInVal[h].length > 0 { h = (h + 1) & mask }
-  gInKey[h] = key
-  gInVal[h] = s
-  gInKind[h] = kind
-  gInUsed = gInUsed + 1
-}
-
-function lexShortSized(cap: i32) {
-  const keys: i32[] = []
-  const vals: string[] = []
-  const kinds: TokKind[] = []
-  while keys.length < cap {
-    keys.push(0)
-    vals.push("")
-    kinds.push("IDENT")
-  }
-  gInKey = keys
-  gInVal = vals
-  gInKind = kinds
-  gInUsed = 0
-}
-
-// Doubles the short-lexeme table, re-placing every filled slot by its key.
-function lexShortGrow() {
-  const oldKey = gInKey
-  const oldVal = gInVal
-  const oldKind = gInKind
-  lexShortSized(oldVal.length * 2)
-  for x, i in oldVal {
-    if x.length > 0 { lexShortPlace(oldKey[i], x, oldKind[i]) }
-  }
-}
-
-// The intern tables outlive one `tokenize`, so equal names in different modules of one
-// compile share a string too. A slot is a view into the source that first spelled it,
-// so the tables are emptied once the sources they keep alive pass `LEX_PIN_LIMIT` bytes:
-// an editor's instance re-lexing one file per keystroke stays bounded.
-const LEX_PIN_LIMIT = 33554432
-let gPinned = 0
-
-function lexInternReset(srcLen: i32) {
-  if gInVal.length > 0 && gPinned + srcLen <= LEX_PIN_LIMIT { return }
-  lexShortSized(256)
-  lexIdTableSized(64)
-  const ones: string[] = []
-  while ones.length < 256 { ones.push("") }
-  gOneVal = ones
-  gPinned = 0
-}
-
-// Records that a slot now views `lx.src`, counting its bytes once per `tokenize`.
-function lexPinSource(lx: Lexer) {
-  if lx.pinned { return }
-  lx.pinned = true
-  gPinned = gPinned + lx.src.length
-}
-
-// The identifier `lx.src[a, b)`, one string per spelling for the life of the tables, so
-// every later comparison of two occurrences short-circuits on identity instead of walking
-// bytes. A lexeme of four bytes or fewer goes through `lexText`'s table. `run` is the
-// lexeme's hash as `skipIdRun` returned it. Sets `lx.textKind` to the spelling's kind.
+// The identifier `lx.src[a, b)`. `run` is the lexeme's hash as `skipIdRun` returned it.
 function lexIdText(lx: Lexer, a: i32, b: i32, run: i32): string {
+  if b - a <= 4 { return lexText(lx, a, b) }
+  return lexInterned(lx, a, b, run ^ (run >>> 15))
+}
+
+// The one string for `lx.src[a, b)`, which hashes to `hash`. Sets `lx.textKind` to its kind.
+function lexInterned(lx: Lexer, a: i32, b: i32, hash: i32): string {
   const n = b - a
-  if n <= 4 { return lexText(lx, a, b) }
-  const h = run ^ (run >>> 15)
-  const mask = gIdVal.length - 1
-  let s = h & mask
-  while gIdVal[s].length > 0 {
-    if gIdHash[s] == h
-      && gIdVal[s].length == n
-      && lexIdSame(lx, gIdVal[s], a, n) {
-      lx.textKind = gIdKind[s]
-      return gIdVal[s]
+  const slots = interns.slots
+  const mask = slots.length - 1
+  let s = hash & mask
+  let at = slots[s]
+  while at != null {
+    if at.hash == hash && at.text.length == n && lexIdSame(lx, at.text, a, n) {
+      lx.textKind = at.kind
+      return at.text
     }
     s = (s + 1) & mask
+    at = slots[s]
   }
   const text = lx.src.slice(a, b)
   const kind = keywordKind(text)
-  if (gIdUsed + 1) * 2 > gIdVal.length { lexIdGrow() }
-  lexIdPlace(h, text, kind)
-  lexPinSource(lx)
+  slots[s] = { hash, text, kind }
+  interns.used = interns.used + 1
+  if interns.used * 2 > slots.length { lexInternGrow() }
+  if !lx.pinned {
+    lx.pinned = true
+    interns.pinned = interns.pinned + lx.src.length
+  }
   lx.textKind = kind
   return text
 }
@@ -704,41 +638,18 @@ function lexIdSame(lx: Lexer, t: string, a: i32, n: i32): boolean {
   return true
 }
 
-// Store `text`, which hashes to `h`, in the first empty slot of its run.
-function lexIdPlace(h: i32, text: string, kind: TokKind) {
-  const mask = gIdVal.length - 1
-  let s = h & mask
-  while gIdVal[s].length > 0 { s = (s + 1) & mask }
-  gIdHash[s] = h
-  gIdVal[s] = text
-  gIdKind[s] = kind
-  gIdUsed = gIdUsed + 1
-}
-
-function lexIdTableSized(cap: i32) {
-  const hs: i32[] = []
-  const vals: string[] = []
-  const kinds: TokKind[] = []
-  while hs.length < cap {
-    hs.push(0)
-    vals.push("")
-    kinds.push("IDENT")
+// Doubles the table, placing every spelling again.
+function lexInternGrow() {
+  const mask = interns.slots.length * 2 - 1
+  const slots: (Interned | null)[] = __array_new__(mask + 1, null)
+  for x in interns.slots {
+    if x != null {
+      let s = x.hash & mask
+      while slots[s] != null { s = (s + 1) & mask }
+      slots[s] = x
+    }
   }
-  gIdHash = hs
-  gIdVal = vals
-  gIdKind = kinds
-  gIdUsed = 0
-}
-
-// Doubles the identifier table, re-placing every filled slot by its stored hash.
-function lexIdGrow() {
-  const oldHash = gIdHash
-  const oldVal = gIdVal
-  const oldKind = gIdKind
-  lexIdTableSized(oldVal.length * 2)
-  for x, i in oldVal {
-    if x.length > 0 { lexIdPlace(oldHash[i], x, oldKind[i]) }
-  }
+  interns.slots = slots
 }
 
 // Scan the digit run of a base-prefixed integer (`0x`/`0b`/`0o`), the prefix already
@@ -1269,7 +1180,7 @@ const unreadTok: Tok = { kind: "NEWLINE", text: "", start: -1, line: 1, col: 0 }
 // Whitespace is skipped, NEWLINE is a real token, and comments go to `lx.comments`.
 export function tokenize(source: string, left: Gap[] | null = null): LexResult {
   const gaps = left ?? []
-  lexInternReset(source.length)
+  if interns.pinned + source.length > LEX_PIN_LIMIT { interns = newInterns() }
   let gap = 0
   const lx: Lexer = {
     src: source,
