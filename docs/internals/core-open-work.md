@@ -8,7 +8,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | What | Example | What to write |
 |---|---|---|
 | a wrong number in a small integer field that a walk builds: `{ for field f: F in T: e }` doesn't keep its low 8 or 16 bits (T1.3), nor refuse a literal too large for it. The write `r.[f] = e` does | `function f<T>(x: T): T { return { for field g: F in T: x.[g] + 200 } }` for a `flat type V = { b: u8, a: i32 }` with `b: 100`: `b` is 300, not 44 | `r.[g] = x.[g] + 200` on a `let r: T` |
-| a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is refused, though `ms` is an `f64` | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
@@ -79,9 +78,8 @@ the owner, who may change the rule instead.
 - Single ones: a test that only a `new` type inside the value decides (`known/D18926`), a type member with its own
   `toString` in a string (`known/D19786`), a record that keeps its literal's type in a map
   (`maps/map-binding-keeps-own-type-when-read-so.vl`), an assignment used as a value that gives a function
-  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), a list in a record that nothing was put
-  in, handed to a type parameter (`known/D18432`), and an untyped map in an exported generic function that returns
-  `m.get(k) ?? []`.
+  (`closures/nested-generic-written-into-capture-cell-at-two-instances.vl`), and an untyped map in an exported generic
+  function that returns `m.get(k) ?? []`.
 - A result written wider than its value, from a call that leaves a type parameter open, has its written type:
   `function mk<T>(): T[] | null { return [] }`, then `mk().push("a")`, needs a test.
 - A second function put in a list of a record that a function made, after a call that gives one of two such records:
@@ -125,6 +123,8 @@ With "expected …, got …":
 
 With another message:
 
+- A whole number past an `i32` in an inner branch where only a float takes it: `const v: i32 | f64 = if c { n } else if d { 4294967295 } else { 1 }`
+  says "expected i32 | f64, got i64" and not which number. `4294967295.0`, or a `match` with the three arms, works.
 - A list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`.
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
@@ -262,9 +262,10 @@ Each has a `Status:` line at its rule. The first waits for the owner, who may ch
 | [T4.10](../spec/records.md#t4-10), two new records with a different string in one field | `const r = if c { { k: "a", v: 1 } } else { { k: "b", v: "s" } }`, then `if r.k == "a" { print(r.v + 2) }` | a union, so `r.v` is an `i32` | one `{k: string, v: string \| i32}`: refused. So with a `const a = "a"` as the field, and with fields of the types `1` and `2`. With `k: "a"` and `k: "b"` as annotated parameters it works |
 | [T4.10](../spec/records.md#t4-10), a new record with more fields than the other | `const xs = [{ a: 1 }, { a: 1, b: 2 }]`, `xs[1] is { a: i32, b: i32 }` | a union, so the test may be made | an `{a: i32}`: the test is refused |
 | [T2.3a](../spec/types.md#t2-3a), a hexadecimal number in a record at a union of records | `const v: { x: i32 } \| { x: f64 } = { x: 0xFFFFFFFF }` | the field takes what `i32 \| f64` would, 4294967295 | an `i32`, -1. A list or record literal beside `==` has the same gap: `[x] == [0xFFFFFFFF]` is false for a `1 \| 4294967295` that has it. A direct call `toString(0xFFFFFFFF)` gives "-1". In `(if c { 0xFFFFFFFF } else { null }) ?? x` for an `f64` `x` it is an `i32` too: the left side is walked with no place. For an `x: i32 \| f32`, `[x] == [0xFFFFFFFF]` is refused, and false in decimal |
-| [T3.6](../spec/types.md#t3-6), a hexadecimal number that the `f32` beside it cannot hold, after `return` or `break` | `if c { return 0xFFFFFFFF }`, `return x` for an `f32` `x` | an `i64`, as in decimal | refused: it fits no member of `i32 \| f32`. So it is in an `if`, `match` or `??` at a plain `f64`. In an `if` with a `null` arm too, it is the `i32` -1 |
+| [T3.6](../spec/types.md#t3-6), a hexadecimal number that the `f32` beside it cannot hold, after `return` or `break` | `if c { return 0xFFFFFFFF }`, `return x` for an `f32` `x` | an `i64`, as in decimal | refused: it fits no member of `i32 \| f32`. So it is in an `if`, `match` or `??` at a plain `f64`, where the message names an `i32 \| f32` that nobody wrote |
+| [T3.6](../spec/types.md#t3-6), a hexadecimal number beside a branch that returns | `const v: i64 = if c { return } else { 0xFFFFFFFF }` | 4294967295 | -1, also at a plain `f64` |
+| [T3.6](../spec/types.md#t3-6), a new list whose literals have no common type | `const xs = [0x8000000000000000, 2.5]` | an `(i64 \| f64)[]` | "not built yet: a list of several types" |
 | [T3.6](../spec/types.md#t3-6), a join of literals inside a join | `const v: i32 \| f64 = if c { 1 } else if d { 2 } else { 2.5 }` | the inner join is an `f64`, so every branch is | the 1 and the 2 are `i32`. Not where the inner join is on the left of `??`, or the type lists the literals, as `1 \| 2 \| f64`: there it follows the rule. |
-| [T3.6](../spec/types.md#t3-6), a whole number past an `i32` in an inner join, where only a float takes it | `const v: i32 \| f64 = if c { n } else if d { 4294967295 } else { 1 }` | the inner join is an `i64`, so refused | refused, also with `0xFFFFFFFF`, and "expected i32 \| f64, got i64" doesn't say which number. A `match` with the three arms takes it, and so does `4294967295.0` |
 | [T3.6](../spec/types.md#t3-6), a literal in a list beside a typed value and a float literal | `const xs: (i32 \| f64)[] = [n, 2.5, 7]` for an `i32` `n` | 7 is an `f64` | an `i32`, the type of `n` |
 | [T6.2a](../spec/records.md#t6-2a), a list literal used at an `f64[]` | `const xs = [1]`, `const f = () => xs`, `const ys: f64[] = xs` | refused, as without the lambda | takes it, and `xs` is an `f64[]` |
 | [T6.2a](../spec/records.md#t6-2a), an element that holds a list literal, used at an `i64[]` | `const a = [1]`, `const m = [a]`, `const c: i64[] = m[0]` | refused, as for a field `r.list` | takes it, and all have an `i64[]` |

@@ -4,10 +4,12 @@
 import { find, includes, some } from "std:array"
 import { TypeNode, Types, intText, node, setBody, typeAt } from "./table"
 import {
+  allMembers,
   argumentOf,
   baseOf,
   hasOpenPart,
   isNew,
+  leftOut,
   membersOf,
   namesKey,
   rootOf,
@@ -16,6 +18,7 @@ import {
   slotUnion,
   structure,
   unionOf,
+  untyped,
 } from "./shapes"
 
 // A slot remembers the type it is written at, not which value came in: the record a value is stays
@@ -245,8 +248,8 @@ function heldFresh(ts: Types, t: i32): i32 {
   if n.form == "held" || slotUnion(ts, t) >= 0 { return t }
   if n.form == "union" { return unionOf(ts, n.kids.map((m) => heldAt(ts, m))) }
   const s = structure(ts, t)
-  if ts.nodes[s].form == "union" {
-    const ms = membersOf(ts, t)
+  if ts.nodes[s].form == "union" || untyped(ts, t).length > 0 {
+    const ms = allMembers(ts, t)
     return if ms.some((m) => varies(ts, m)) { heldBy(ts, t, unionOf(ts, ms.map((m) => heldAt(ts, m)))) } else { t }
   }
   return if varies(ts, t) { node(ts, "held", "", [], [], [t]) } else { t }
@@ -327,12 +330,24 @@ export function opened(ts: Types, t: i32): i32[] {
 export function openedType(ts: Types, t: i32): i32 {
   const had = ts.opened[t]
   if had != null { return had }
-  const out = if membersOf(ts, t).some((m) => isWide(ts, slotType(ts, m))) { unionOf(ts, opened(ts, t)) } else { t }
+  const out = if membersOf(ts, t).some((m) => isWide(ts, slotType(ts, m))) { unionOf(ts, opened(ts, t).concat(openedAside(ts, t))) } else { t }
   ts.opened[t] = out
   return out
 }
 
-// Whether `t` is a nominal type made of a union.
+// The members of `t` that no value can be yet, with those of what a nominal type is made of.
+function openedAside(ts: Types, t: i32): i32[] {
+  const out = [...untyped(ts, t)]
+  for m in shapeMembers(ts, t) {
+    const own = slotType(ts, m)
+    if isWide(ts, own) { out.push(...openedAside(ts, baseOf(ts, own))) }
+  }
+  return out
+}
+
+// Whether `t` is a nominal type made of a union, also of one with a single member that a value can be yet.
 function isWide(ts: Types, t: i32): boolean {
-  return isNew(ts, t) && shapeMembers(ts, rootOf(ts, t)).length > 1
+  return isNew(ts, t)
+    && (shapeMembers(ts, rootOf(ts, t)).length > 1
+    || leftOut(ts, baseOf(ts, t)).length > 0)
 }

@@ -26,7 +26,7 @@ import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
 import { answersEqual, findsApart } from "./dead_tests"
-import { deliver } from "./deliver"
+import { deliver, mayGo } from "./deliver"
 import {
   NEVER_FITS,
   hasFuncSpot,
@@ -52,6 +52,8 @@ import {
   isReadonlyList,
   isSeveral,
   isStoredIn,
+  isVacant,
+  leftOut,
   literalBase,
   membersOf,
   nameless,
@@ -70,7 +72,6 @@ import {
   F32,
   F64,
   NEVER,
-  NOTHING,
   NULL,
   STR,
   Sort,
@@ -119,7 +120,7 @@ import { nodeAt, nodeChildren } from "./tree"
 export function testOf(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
   const s = split(w.ts, t, x)
   if s.yes == NEVER { return imm(BOOL, 0) }
-  if s.no == NEVER || shapeOf(w.ts, s.no) == NOTHING { return imm(BOOL, 1) }
+  if s.no == NEVER || isVacant(w.ts, s.no) { return imm(BOOL, 1) }
   if s.at != t && shapeOf(w.ts, s.at) != shapeOf(w.ts, t) {
     return testOf(w, o, s.at, x)
   }
@@ -398,6 +399,7 @@ function valuesOf(form: Sort): string {
 export function mayPass(ts: Types, t: i32, x: i32): boolean {
   const s = splitKnown(ts, t, x)
   return s.yes != NEVER && s.legal
+    || leftOut(ts, t).some((m) => (mayGo(ts, m, x) || mayGo(ts, x, m)))
 }
 
 function splitKnown(ts: Types, t: i32, x: i32): Split {
@@ -642,23 +644,14 @@ export function unfolded(w: Walk, v: Value): Value {
   return out
 }
 
-// Constant `v` as `==` reads it beside the value of `node`, which has type `t` there: as a place of its number types
-// does (T2.3a). Where a test left it a literal, the type is the one that the literal is of.
-export function readBeside(w: Walk, v: Value, node: i32, t: i32): Value {
-  if v.tree == null || !v.tree.bits || isGone(t) { return v }
-  let to = t
-  if numberTypes(w.ts, t).length == 0 {
-    const d = declaredAt(w, node)
-    const whole = if d >= 0 { d } else { w.raw[bare(node)] ?? t }
-    const isLeft = numberTypes(w.ts, whole).length > 0
-    if isLeft {
-      to = unionOf(
-        w.ts,
-        membersOf(w.ts, t).map((m) => literalBase(w.ts, shapeOf(w.ts, m))),
-      )
-    }
-  }
-  return readFor(w.ts, v, to) ?? v
+// The type that a variable takes from `v` (N2.3).
+export function typeTaken(v: Value): i32 {
+  return if v.typed >= 0 { v.typed } else { v.ty }
+}
+
+// Constant `v` as `==` reads it beside a value of type `t`: as a place of its number types does (T2.3a).
+export function readBeside(w: Walk, v: Value, t: i32): Value {
+  return if v.tree == null || !v.tree.bits || isGone(t) { v } else { readFor(w.ts, v, t) ?? v }
 }
 
 // The number type of the one member of `t` that constant `v` would be put in as (E3.1), or -1.
