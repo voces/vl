@@ -3906,10 +3906,15 @@ export class Interp {
       if (!def) continue;
       if (def === "param") return null;
       const home = tyDefHome.get(def) ?? e;
+      // A name for another declared type is that type (T10.1).
+      const names = (n: string): boolean => {
+        const d = n === tn ? null : home.types.get(n);
+        return n === tn || !!d && d !== "param" && !d.nominal && d.ty.k === "name" && d.ty.name !== n && names(d.ty.name);
+      };
       const fs = (home.fns.get("toString") ?? []).filter((f) => {
         const p = f.decl.params;
         return p.length === 1 && p[0].name === "self" && f.decl.tparams.length === 0 &&
-          p[0].ty?.k === "name" && p[0].ty.name === tn;
+          p[0].ty?.k === "name" && names(p[0].ty.name);
       });
       return fs.length === 1 ? fs[0] : null;
     }
