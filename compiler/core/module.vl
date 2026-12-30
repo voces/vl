@@ -17,7 +17,7 @@ import {
   stood,
   tellsFunctions,
 } from "./stands"
-import { isPast } from "./known_funcs"
+import { isOutdated, isPast } from "./known_funcs"
 import { bodyIn } from "./bodies"
 import { testOf } from "./tests"
 import { reservedSpellingRefusal } from "../check_intrinsics"
@@ -103,7 +103,7 @@ import { selfAt, signatureAt } from "./generics"
 import { choices, listsOf } from "./listed_bounds"
 import { refuseOpen } from "./open_values"
 import { letGo, refuseGrowing } from "./growth"
-import { placeFaults, reachedFrom, walkedAt } from "./place"
+import { placeFaults, reached, reachedFrom, walkedAt } from "./place"
 import {
   fillShown,
   openSlots,
@@ -112,7 +112,7 @@ import {
   takeWritten,
 } from "./export_slots"
 import { closedOver } from "./self_made"
-import { mend } from "./mend"
+import { forgetWalks, mend } from "./mend"
 import { faceOf, remadeOf, reuse, reuseModule, savedWalks } from "./reuse"
 import { pack } from "./saved_code"
 import { isGuest } from "./saved"
@@ -157,6 +157,7 @@ export function newRun(
   emit: boolean = true,
   entryIsStd: boolean = false,
   given: Foreknown | null = null,
+  byModule: boolean = false,
 ): Run {
   const all = noInstances()
   const run: Run = {
@@ -179,6 +180,14 @@ export function newRun(
     open: "",
     stale: false,
     told: Set(),
+    byModule,
+    begins: false,
+    anew: Set(),
+    fed: Set(),
+    readers: Map(),
+    outdated: Set(),
+    isOutdated,
+    retold: Map(),
     given,
     found: null,
     broke: false,
@@ -489,6 +498,7 @@ function keptOf(
     if !run.stale {
       const old = if run.before == null { null } else { run.before.modules[m.key] }
       m.calm = old != null && old.calm
+      m.begun = old != null && old.begun
       if old != null {
         m.thrown = old.thrown
         m.below = old.below
@@ -520,6 +530,7 @@ function settleModule(
 ): Instance[] {
   if isStd(m) && !runs(m) { return [] }
   run.open = m.key
+  m.begun = false
   run.filled = Map()
   run.bases = Map()
   m.start = start
@@ -555,10 +566,15 @@ function settleModule(
     const filled = filledText(run)
     beginRound(run, waits < most())
     run.wants = []
+    run.begins = !run.byModule
     for c in m.cells { again(c) }
     walkInstance(run, start)
     walkAsked(run)
     own = if isStd(m) { [] } else { walkRest(run, m) }
+    run.begins = false
+    if m.begun && !run.stale {
+      dropLeft(run, m, [start].concat(m.cells).concat(own), before)
+    }
     if fillInside(newWalk(run, start).opens) { run.stale = true }
     if !run.stale && !isStd(m) { takeWanted(run, start) }
     if !run.stale && !isStd(m) { takeWritten(run, start, () => reached([])) }
@@ -642,6 +658,11 @@ function beginRound(run: Run, mayWait: boolean) {
   run.roundKnew = knows
   run.waited = false
   run.stale = false
+  run.anew = Set()
+  run.fed = Set()
+  run.readers = Map()
+  run.outdated = Set()
+  run.retold = Map()
 }
 
 // Lets the variables of common_vars.vl made until now keep their types.
@@ -738,16 +759,33 @@ function keepOf(m: Module, i: Instance) {
 
 // `keepAsks` of the functions of `m` alone.
 function keepMade(run: Run, m: Module, count: i32) {
-  for k in count until run.all.list.length {
-    const i = run.all.list[k]
-    if i.home.key == m.key {
-      keepOf(m, i)
-    } else if isGuest(run.ts, i, m.key) {
-      keepOf(m, i)
-      m.gone[i.key] = true
-      m.below[i.home.key] = true
-    }
+  for i in run.all.list.slice(count, run.all.list.length) {
+    keepAsksOf(run, m, i)
   }
+}
+
+// The same for one instance `i`, which the module lets go of.
+function keepAsksOf(run: Run, m: Module, i: Instance) {
+  const isOwn = i.home.key == m.key
+  if !isOwn && !isGuest(run.ts, i, m.key) { return }
+  keepOf(m, i)
+  if isOwn { return }
+  m.gone[i.key] = true
+  m.below[i.home.key] = true
+}
+
+// Lets go of the instances after the first `count` that nothing in the walk of `m` asks for, which begins at `from`:
+// only dropped walks of functions (`stmts.vl:walkRounds`) asked for them.
+function dropLeft(run: Run, m: Module, from: Instance[], count: i32) {
+  const live: Set<string> = Set()
+  for i in reachedFrom(run, reached(run, from)) { live.add(i.key) }
+  const gone: Set<string> = Set()
+  for i in run.all.list.slice(count, run.all.list.length) {
+    if live.has(i.key) { continue }
+    gone.add(i.key)
+    keepAsksOf(run, m, i)
+  }
+  if gone.length > 0 { forgetWalks(run, gone) }
 }
 
 // Closes `m`: its variables keep their types, and every instance made of it after the first
