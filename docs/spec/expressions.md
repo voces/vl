@@ -184,8 +184,9 @@ print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop th
 
 - **Only the two sides count**, not the place that the result goes to. `const half: f64 = 1 / 2` is
   refused, though a float is asked for. Write `1.0 / 2`.
-- **`/=` and `~/=`** follow the same rule. For an integer `n`, `n /= 2` is refused and `n ~/= 2` works.
-  To keep the fraction, `n` itself must be a float, as in `let n = 7.0`.
+- **`/=` and `~/=`** put the result back into the left side. An integer `n` cannot hold a fraction, so
+  `n /= 2` and `n /= 2.0` are both refused, and `n ~/= 2` works. To keep the fraction, make `n` a float,
+  as in `let n = 7.0`.
 - **In a function without types, or with a plain `<T>`**, each call decides ([functions.md §T9.5](functions.md#t9-5)):
 
 ```vl
@@ -657,8 +658,8 @@ print(b) // prints 5
 ### <a id="e7-2"></a>**E7.2** `+=` and the others
 
 `x op= e` means `x = x op (e)`. The forms are `+=`, `-=`, `*=`, `/=`, `~/=`, `%=`, `&=`, `|=`, `^=`, `<<=`,
-`>>=` and `>>>=`, and each accepts what its operator accepts. For `/=` that means a float on the left
-([E2.3](#e2-3)). There is no `&&=`, `||=` or `??=`.
+`>>=` and `>>>=`, and each accepts what its operator accepts. An integer on the left of `/=` is
+refused, because it cannot hold the result ([E2.3](#e2-3)). There is no `&&=`, `||=` or `??=`.
 
 The left side is evaluated only once, before `e`:
 
