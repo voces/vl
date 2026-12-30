@@ -110,9 +110,215 @@ import { i32ListAt, strListHas } from "./listutil"
 import { hexVal } from "./strutil"
 import { annNameOf } from "./parser"
 
-// The declaration that each `Ident` of the linted parse names, by node.
-let lintDecl: i32[] = []
-function lintDeclOf(ix: i32): i32 { return i32ListAt(lintDecl, ix) }
+// What the check of the linted module says, by anchor byte offset. A map answers what every
+// check of the site did.
+export type LintSites = {
+  // The `+` links: 1 when the left operand is a string, else 0.
+  plus: Map<i32, i32>,
+  // The index reads: 1 when the receiver is a `string`, 2 when it is a map without `null`.
+  strIdx: Map<i32, i32>,
+  // The reads under a discarded operator statement: 1 when the read is an unbranded scalar.
+  scalar: Map<i32, i32>,
+}
+
+// What one `lint` knows and has found.
+type LintRun = {
+  source: string,
+  // Null when the caller has no check of this text: the rules then judge by the syntax alone.
+  sites: LintSites | null,
+  found: LintRow[],
+  // The declaration that each `Ident` names, by node.
+  decl: i32[],
+  // The children the two whole-program walks (`bindScan`, `lintWalk`) are visiting, pushed
+  // rather than allocated per node: a walk reads its own slots from its base, and a nested
+  // visit only appends.
+  kids: i32[],
+  // 1 at every node already accounted for: a chain's inner links, once its root has been
+  // judged, and every node of an interpolated string. Grown on demand.
+  piSeen: i32[],
+  // 1 at every name `upeAstMark` found visibly scalar, and at every index read whose receiver
+  // is visibly a string.
+  upeAstIdx: i32[],
+  bacAstIdx: i32[],
+  vecFnRet: i32,
+  vecInFn: boolean,
+  // Array literals in a returned position: the tail of a function body or a `return`.
+  vecRetLit: Map<i32, i32>,
+  // Per `Ident` node: 1 the array of a constant-index read, 2 the array of an index write.
+  vecIdxUse: Map<i32, i32>,
+  // Tracked bindings, by `declNodes` id: the element type, constant reads, any other use.
+  vecIds: i32[],
+  vecTy: Map<i32, string>,
+  vecReads: Map<i32, i32>,
+  vecOther: Map<i32, i32>,
+  // A parameter node's `declNodes` id, and the literal arguments waiting on one.
+  vecParamId: Map<i32, i32>,
+  vecArgLits: i32[],
+  vecArgParams: i32[],
+  vecArgTys: string[],
+  // The module function being scanned (-1 in a lambda or outside any), the returned literals
+  // queued against one, each call of one with its node, and the call contexts seen.
+  vecFnDecl: i32,
+  vecRetLits: i32[],
+  vecRetFns: i32[],
+  vecRetTys: string[],
+  vecCallIxs: i32[],
+  vecCallFns: i32[],
+  // Per `Call` node: 1 read at a constant index, else the `declNodes` id of the local it binds
+  // plus 2. A function named anywhere but as a callee is in `vecFnEscapes`.
+  vecCallCtx: Map<i32, i32>,
+  vecCalleeIx: Map<i32, i32>,
+  vecFnEscapes: Map<i32, i32>,
+  // The function whose self-calls `uncondRecursionVisit` looks for. The analysis never
+  // re-enters that visitor, so nothing restores these.
+  urcName: string,
+  urcDecl: i32,
+  // Every name the scan meets gets a dense per-module id, so the scope chain and the name
+  // sets are array reads; `lnFlags` holds one bit per set a name belongs to.
+  lnIds: Map<string, i32>,
+  lnFlags: i32[],
+  // Per name id: the innermost scope entry, the module function's name token, its declaration.
+  lnHead: i32[],
+  lnModFnTok: i32[],
+  lnModFnDecl: i32[],
+  // The functions in scope where the scan is.
+  lnFns: string[],
+  // Did the file use a bracket at all — a read `x[i]`, a write `x[i] = v`? An index
+  // operator has no callable name, so the reference-name set structurally cannot
+  // see it referenced: its only use spelling is the bracket, which resolves by the
+  // receiver's type, and lint runs on the parse tree with no types.
+  sawIndexRead: boolean,
+  sawIndexWrite: boolean,
+  // Per declaration: whether an occurrence uses it, and whether one assigns it.
+  declUsed: i32[],
+  declWritten: i32[],
+  // Per declaration: some occurrence READ it (not a write or a mutator receiver), and some
+  // occurrence is anything other than the object of a `.f` access (`unused-field`).
+  declRead: i32[],
+  declEscaped: i32[],
+  // The lexical scope stack: parallel (name id, declNodes-index) entries; `-1` marks
+  // a shadowing-only entry (a loop variable). Innermost binding = highest index.
+  visNames: i32[],
+  visIds: i32[],
+  // The per-name chain through that stack: `lnHead[id]` is the innermost entry's index
+  // and `visPrev[i]` the next-outer entry sharing entry `i`'s name, -1 at each end. Pushes
+  // and pops are LIFO, so the head is the innermost — a resolution is one read, not a walk
+  // as deep as the module has bindings (B6a, `docs/internals/perf-opportunities-2026-09.md`).
+  visPrev: i32[],
+  // The name token that declares each entry (-1 when the source holds none).
+  visToks: i32[],
+  // 1 when the entry belongs to a chain `shadowedLocal` reported, so a deeper binding of
+  // the same name joins that chain instead of reporting again.
+  visShadowed: i32[],
+  // The stack depth at which the innermost enclosing function's entries begin, or -1
+  // outside any function. An entry at or above it belongs to that function.
+  visFnMark: i32,
+  // The body of the innermost enclosing function, or -1 outside any.
+  visFnBody: i32,
+  // The names a type pattern in this file may mean: its top-level types and its import locals.
+  tyCapable: Map<string, boolean>,
+  // Its top-level literal unions: a scrutinee annotated with one is matched on values.
+  litUnions: Map<string, boolean>,
+  // Declarations to consider, registered by `bindPush` in scan order. Parallel arrays:
+  // the declaring node index, a kind (0 = variable, 1 = parameter, 2 = import local),
+  // the declared name, and the name token (kind 2 only; -1 elsewhere). No de-dup needed
+  // — one node per declaration, with one entry per name for an `ImportDecl`.
+  declNodes: i32[],
+  // The declaration id of each declaring node, and the occurrences above the `let` they name,
+  // marked once the scan has met every declaration (`lateReadsMark`).
+  declIdOfNode: Map<i32, i32>,
+  lateReads: i32[],
+  lateWrites: i32[],
+  declKinds: i32[],
+  declNames: string[],
+  declToks: i32[],
+  // The Ident nodes in write position, the Member nodes on an assignment's left, the Member
+  // nodes that are a call's callee, and the Ident nodes that are a `.f` access's object.
+  nuSink: Map<i32, boolean>,
+  nuLhs: Map<i32, boolean>,
+  nuCallee: Map<i32, boolean>,
+  nuMemObj: Map<i32, boolean>,
+  // The property names some `.f` / `?.f` reads, and the module's own function and import names.
+  nuRead: Map<string, boolean>,
+  nuUserFns: Map<string, boolean>,
+  // A `==` / `!=` between two non-literals compares a record's fields without naming them.
+  nuEqSeen: boolean,
+}
+
+function newLintRun(source: string, sites: LintSites | null): LintRun {
+  return {
+    source,
+    sites,
+    found: [],
+    decl: [],
+    kids: [],
+    piSeen: [],
+    upeAstIdx: [],
+    bacAstIdx: [],
+    vecFnRet: -1,
+    vecInFn: false,
+    vecRetLit: Map(),
+    vecIdxUse: Map(),
+    vecIds: [],
+    vecTy: Map(),
+    vecReads: Map(),
+    vecOther: Map(),
+    vecParamId: Map(),
+    vecArgLits: [],
+    vecArgParams: [],
+    vecArgTys: [],
+    vecFnDecl: -1,
+    vecRetLits: [],
+    vecRetFns: [],
+    vecRetTys: [],
+    vecCallIxs: [],
+    vecCallFns: [],
+    vecCallCtx: Map(),
+    vecCalleeIx: Map(),
+    vecFnEscapes: Map(),
+    urcName: "",
+    urcDecl: -1,
+    lnIds: Map(),
+    lnFlags: [],
+    lnHead: [],
+    lnModFnTok: [],
+    lnFns: [],
+    lnModFnDecl: [],
+    sawIndexRead: false,
+    sawIndexWrite: false,
+    declUsed: [],
+    declWritten: [],
+    declRead: [],
+    declEscaped: [],
+    visNames: [],
+    visIds: [],
+    visPrev: [],
+    visToks: [],
+    visShadowed: [],
+    visFnMark: -1,
+    visFnBody: -1,
+    tyCapable: Map(),
+    litUnions: Map(),
+    declNodes: [],
+    declIdOfNode: Map(),
+    lateReads: [],
+    lateWrites: [],
+    declKinds: [],
+    declNames: [],
+    declToks: [],
+    nuSink: Map(),
+    nuLhs: Map(),
+    nuCallee: Map(),
+    nuMemObj: Map(),
+    nuRead: Map(),
+    nuUserFns: Map(),
+    nuEqSeen: false,
+  }
+}
+
+function lintDeclOf(run: LintRun, ix: i32): i32 {
+  return i32ListAt(run.decl, ix)
+}
 
 // One finding, as a build keeps it: `level` is its severity.
 export type LintRow = {
@@ -126,34 +332,18 @@ export type LintRow = {
 
 // ── diagnostic sink ──────────────────────────────────────────────────────────
 
-// Parallel arrays, mirroring the native checker's `E.diags` shape but kept as module
-// globals. Each entry is one diagnostic: its code, human message, severity, and a
-// one-line source span `[col, end)` — the anchor token's column and the column after
-// it, unless the rule named a wider subject.
-let lintCodes: string[] = []
-let lintMsgs: string[] = []
-let lintSevs: string[] = []
-let lintLines: i32[] = []
-let lintCols: i32[] = []
-let lintEnds: i32[] = []
+// What the last `lint` found, for its caller to read.
+let lastFound: LintRow[] = []
 
-export function lintReset() {
-  lintCodes = []
-  lintMsgs = []
-  lintSevs = []
-  lintLines = []
-  lintCols = []
-  lintEnds = []
-  return 0
-}
+export function lintReset() { lastFound = [] }
 
-export function lintCount() { return lintCodes.length }
-export function lintCodeAt(i: i32) { return lintCodes[i] }
-export function lintMsgAt(i: i32) { return lintMsgs[i] }
-export function lintSevAt(i: i32) { return lintSevs[i] }
-export function lintLineAt(i: i32) { return lintLines[i] }
-export function lintColAt(i: i32) { return lintCols[i] }
-export function lintEndAt(i: i32) { return lintEnds[i] }
+export function lintCount() { return lastFound.length }
+export function lintCodeAt(i: i32) { return lastFound[i].code }
+export function lintMsgAt(i: i32) { return lastFound[i].text }
+export function lintSevAt(i: i32) { return lastFound[i].level }
+export function lintLineAt(i: i32) { return lastFound[i].line }
+export function lintColAt(i: i32) { return lastFound[i].col }
+export function lintEndAt(i: i32) { return lastFound[i].end }
 
 // The anchor token of arena node `ix` — its last consumed token, since the AST has no
 // full span — or -1 when the index names no token. The three readers below take that
@@ -174,24 +364,29 @@ function lintTokCol(tk: i32) {
 function lintTokWidth(tk: i32) {
   if tk < 0 { return 1 }
   const t = tokText(tk)
-  let i = 0
-  while i < t.length {
+  for i in 0 until t.length {
     if t[i] == '\n' { return i }
-    i = i + 1
   }
   return t.length
 }
 
 // Append one diagnostic spanning arena node `at`'s anchor token. The arena carries no
 // full span, so the anchor's lexeme is the widest honest subject available here.
-function lintEmit(code: string, msg: string, sev: string, at: i32) {
-  lintEmitAtTok(code, msg, sev, lintAnchorTok(at))
+function lintEmit(
+  run: LintRun,
+  code: string,
+  msg: string,
+  sev: string,
+  at: i32,
+) {
+  lintEmitAtTok(run, code, msg, sev, lintAnchorTok(at))
 }
 
 // Append one diagnostic spanning `[co, endCo)` on the 1-based line `ln`. The base
 // emitter: every other one lands here. An `endCo` at or before `co` normalises to the
 // one-column anchor, so a caller with no span to give need not compute one.
 function lintEmitAtSpan(
+  run: LintRun,
   code: string,
   msg: string,
   sev: string,
@@ -199,25 +394,33 @@ function lintEmitAtSpan(
   co: i32,
   endCo: i32,
 ) {
-  lintCodes.push(code)
-  // A binding the merge renamed apart (`print$m0`) is named by its source spelling.
-  lintMsgs.push(demangleSpelling(msg))
-  lintSevs.push(sev)
-  lintLines.push(ln)
-  lintCols.push(co)
-  let e = endCo
-  if e < co + 1 { e = co + 1 }
-  lintEnds.push(e)
+  run.found.push(
+    {
+      code,
+      // A binding the merge renamed apart (`print$m0`) is named by its source spelling.
+      text: demangleSpelling(msg),
+      level: sev,
+      line: ln,
+      col: co,
+      end: if endCo < co + 1 { co + 1 } else { endCo },
+    },
+  )
   return 0
 }
 
 // Append one diagnostic spanning token index `tk`, for a rule whose subject is one
 // token — a declaration's name, or the `let` keyword the prefer-const fix rewrites.
-function lintEmitAtTok(code: string, msg: string, sev: string, tk: i32) {
+function lintEmitAtTok(
+  run: LintRun,
+  code: string,
+  msg: string,
+  sev: string,
+  tk: i32,
+) {
   let t = tk
   if t >= tokStreamLen() { t = -1 }
   const co = lintTokCol(t)
-  lintEmitAtSpan(code, msg, sev, lintTokLine(t), co, co + lintTokWidth(t))
+  lintEmitAtSpan(run, code, msg, sev, lintTokLine(t), co, co + lintTokWidth(t))
 }
 
 // True when `name` is the language's "intentionally unused" marker (leading `_`).
@@ -228,43 +431,36 @@ function startsUnderscore(name: string) {
 
 // ── lint entrypoint ──────────────────────────────────────────────────────────
 // Run all AST-derivable rules over the parsed program rooted at `progRoot` (a
-// `Program` arena index). Appends to the diagnostic sink and returns the diagnostic
-// count. Never traps: every arena access is bounds-checked or guarded by `is`.
-export function lint(progRoot: i32) {
+// `Program` arena index) of `source`, with what the types say of it (`sites`), and returns
+// the finding count. Never traps: every arena access is bounds-checked or guarded by `is`.
+export function lint(progRoot: i32, source: string, sites: LintSites | null) {
   lintReset()
   if progRoot < 0 || progRoot >= P.nodes.length { return 0 }
-  lintDecl = []
-  bindInto(progRoot, lintDecl)
+  const run = newLintRun(source, sites)
+  bindInto(progRoot, run.decl)
   const root = nodeAt(progRoot)
   if root is Program {
     const stmts = root.progStmts
     // Rule order: the binding and reference scan first, since the binding rules and
     // unused-function share it. Display order is position-sorted downstream, so the
     // emit sequence here only breaks same-position ties.
-    collectBindingsAndRefs(progRoot)
-    unusedBindings()
-    unusedImports()
-    duplicateImports(stmts)
-    unusedFunctions(stmts)
-    unusedContainers()
-    unusedFields(stmts)
-    preferConst()
-    vecReportScanned()
+    collectBindingsAndRefs(run, progRoot)
+    unusedBindings(run)
+    unusedImports(run)
+    duplicateImports(run, stmts)
+    unusedFunctions(run, stmts)
+    unusedContainers(run)
+    unusedFields(run, stmts)
+    preferConst(run)
+    vecReportScanned(run)
     // One walk offers every node to every structural rule; the regroup restores
     // the rule-major emit sequence a same-position tie reads.
-    const walkMark = lintCodes.length
-    piSeen = []
-    lintKids = []
-    lintWalk(progRoot)
-    lintRegroupWalkPhase(walkMark)
-    // The typed links describe one module's text; a caller that does not hand them in
-    // again is judged as having none, never as having the previous module's.
-    lintSetPlusLinks(Map(), false)
-    lintSetStrIndexes(Map(), false)
-    lintSetScalarReads(Map(), false)
-    txSource = ""
+    const walkMark = run.found.length
+    lintWalk(run, progRoot)
+    lintRegroupWalkPhase(run, walkMark)
   }
-  return lintCodes.length
+  lastFound = run.found
+  return run.found.length
 }
 
 // ── union-let-no-melt ────────────────────────────────────────────────────────
@@ -278,7 +474,7 @@ export function lint(progRoot: i32) {
 // exclusions that keep what remains really boxing: `T | null` is a niche, an
 // all-literal union interns as an i32 atom, and a `|` nested in `[]` / `()` / `{}`
 // belongs to an element or field. An alias hiding a literal union is over-reported.
-function unionLetNoMeltVisit(ix: i32) {
+function unionLetNoMeltVisit(run: LintRun, ix: i32) {
   const n = nodeAt(ix)
   let body = -1
   if n is WhileStmt {
@@ -289,26 +485,25 @@ function unionLetNoMeltVisit(ix: i32) {
     body = n.fiBody
   }
   if body < 0 { return 0 }
-  reportUnionLetsIn(body, body)
+  reportUnionLetsIn(run, body, body)
   return 0
 }
 
 // Report every qualifying `let` directly in this loop body's statement list. Nested
 // loops are reached by the walker's own visit of them, so this does not recurse in.
-function reportUnionLetsIn(blockIx: i32, loopBody: i32) {
+function reportUnionLetsIn(run: LintRun, blockIx: i32, loopBody: i32) {
   if blockIx < 0 || blockIx >= P.nodes.length { return 0 }
   const b = nodeAt(blockIx)
   if b is Block {
     const st = b.blkStmts
-    let i = 0
-    while i < st.length {
-      const sIx = st[i]
+    for sIx in st {
       const s = nodeAt(sIx)
       if s is LetDecl {
         if s.letKw == "let" {
           if boxUnionAnnotation(s.letType) {
             if nameReassignedIn(loopBody, s.letName) {
               lintEmit(
+                run,
                 "union-let-no-melt",
                 "`"
                   + s.letName
@@ -322,7 +517,6 @@ function reportUnionLetsIn(blockIx: i32, loopBody: i32) {
           }
         }
       }
-      i = i + 1
     }
   }
   return 0
@@ -378,15 +572,15 @@ function nameReassignedIn(ix: i32, name: string) {
 
 // Whether the paired check knows read `ix`, an index or an `as!` of one, to be of a map that never
 // holds `null`. In any other, only the guard tells a stored `null` from a missing key.
-function hgrNeverNull(ix: i32): boolean {
+function hgrNeverNull(run: LintRun, ix: i32): boolean {
   const n = nodeAt(ix)
   const tk = nodeTokOf(if n is AsExpr { unwrapParen(n.asObj) } else { ix })
-  return tk >= 0 && (bacStrIdx[tokStart(tk)] ?? 0) == 2
+  return tk >= 0 && run.sites?.strIdx[tokStart(tk)] == 2
 }
 
 // Conservative: a plain-name receiver and a plain-name-or-literal key only, and it
 // declines when the guard body assigns to either or calls a mutating method on it.
-function hasGuardRereadVisit(ix: i32) {
+function hasGuardRereadVisit(run: LintRun, ix: i32) {
   const s = nodeAt(ix)
   if s is IfStmt {
     const recv = guardProbeRecv(s.ifCond)
@@ -406,8 +600,9 @@ function hasGuardRereadVisit(ix: i32) {
     // told the guard is the redundant half, since `as!` asserts presence on its own.
     const bang = blockRereadsAsBang(s.ifThen, rn, key)
     if bang >= 0 {
-      if !hgrNeverNull(bang) { return 0 }
+      if !hgrNeverNull(run, bang) { return 0 }
       lintEmit(
+        run,
         "map-has-guard-reread",
         "`"
           + rn
@@ -420,8 +615,9 @@ function hasGuardRereadVisit(ix: i32) {
       return 0
     }
     const hit = blockRereads(s.ifThen, rn, key)
-    if hit >= 0 && hgrNeverNull(hit) {
+    if hit >= 0 && hgrNeverNull(run, hit) {
       lintEmit(
+        run,
         "map-has-guard-reread",
         "`"
           + rn
@@ -696,16 +892,16 @@ function blockRereads(ix: i32, recvName: string, key: i32) {
 // `(e)` over pure, an array or struct literal of pure parts, and an operator tree whose
 // leaves are literals or reads of plain scalars (`upeScalarOperand`). The scalar bound is
 // soundness: VL has operator overloading, and dispatch needs a non-scalar operand.
-function unusedPureExprVisit(ix: i32) {
+function unusedPureExprVisit(run: LintRun, ix: i32) {
   const n = nodeAt(ix)
-  if n is Block { reportUnusedPureIn(n.blkStmts) }
-  else if n is Program { reportUnusedPureIn(n.progStmts) }
+  if n is Block { reportUnusedPureIn(run, n.blkStmts) }
+  else if n is Program { reportUnusedPureIn(run, n.progStmts) }
   return 0
 }
 
 // Report every trivially-pure non-final statement of one statement list. `i + 1 <
 // length` is the whole final-statement exemption: the last entry is never examined.
-function reportUnusedPureIn(stmts: i32[]) {
+function reportUnusedPureIn(run: LintRun, stmts: i32[]) {
   let i = 0
   while i + 1 < stmts.length {
     // The statement before a `break v` is that break's value, not a discarded one.
@@ -719,15 +915,15 @@ function reportUnusedPureIn(stmts: i32[]) {
     // A line led by `-` is reported whatever its operands: the claim is only that its value
     // is discarded, which holds of every operator statement before the last.
     const minus = i > 0 && upeLeadsWithMinus(st)
-    if !isBrkVal && (minus || upeIsPure(st) || upeScalarOperand(st)) {
+    if !isBrkVal && (minus || upeIsPure(st) || upeScalarOperand(run, st)) {
       let msg = "This expression has no effect: it is not the final statement of its block, so its value is discarded"
       if minus {
         msg = upeMinusStmtMsg
         if upeEndsInExpr(stmts[i - 1]) { msg = upeMinusMsg }
       }
-      upeReport(st, msg)
+      upeReport(run, st, msg)
     }
-    if !isBrkVal { reportUnusedPureTails(st) }
+    if !isBrkVal { reportUnusedPureTails(run, st) }
     i = i + 1
   }
   return 0
@@ -735,7 +931,7 @@ function reportUnusedPureIn(stmts: i32[]) {
 
 // Report the pure final statement of each block discarded statement `st` holds: the arms of an
 // `if`, and the body of a block or loop, are discarded with it, as are their own final blocks.
-function reportUnusedPureTails(st: i32) {
+function reportUnusedPureTails(run: LintRun, st: i32) {
   const todo: i32[] = [st]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -751,8 +947,8 @@ function reportUnusedPureTails(st: i32) {
       todo.push(n.fiBody)
     } else if n is Block && n.blkStmts.length > 0 {
       const tl = n.blkStmts[n.blkStmts.length - 1]
-      if upeIsPure(tl) || upeScalarOperand(tl) {
-        upeReport(tl, upeTailMsg)
+      if upeIsPure(tl) || upeScalarOperand(run, tl) {
+        upeReport(run, tl, upeTailMsg)
       } else {
         todo.push(tl)
       }
@@ -765,12 +961,13 @@ function reportUnusedPureTails(st: i32) {
 const upeTailMsg = "This expression has no effect: it ends a block whose value is discarded, so its value is discarded too"
 
 // Emit `unused-pure-expression` with `msg` over statement `st`'s first line.
-function upeReport(st: i32, msg: string) {
+function upeReport(run: LintRun, st: i32, msg: string) {
   const first = nodeStartTok(st)
   if first < 0 {
-    lintEmit("unused-pure-expression", msg, "warning", st)
+    lintEmit(run, "unused-pure-expression", msg, "warning", st)
   } else {
     lintEmitAtSpan(
+      run,
       "unused-pure-expression",
       msg,
       "warning",
@@ -821,42 +1018,29 @@ function upeLeadsWithMinus(ix: i32): boolean {
   return tokLine(first - 1) < tokLine(first)
 }
 
-// The reads under a discarded operator statement the check typed, by anchor byte offset: 1
-// when the read checked as an unbranded scalar on every check of it. Unknown unless the
-// caller paired this lint with its check; `upeAstIdx` then marks the names visibly scalar.
-let upeScalarBank: Map<i32, i32> = Map()
-let upeScalarKnown = false
-let upeAstIdx: i32[] = []
-
-export function lintSetScalarReads(sites: Map<i32, i32>, known: boolean) {
-  upeScalarBank = sites
-  upeScalarKnown = known
-  return 0
-}
-
 // Mark each name read under operator statement `ix` whose binding is visibly a plain scalar.
 // Run from the scope scan just before the statement, so a name resolves as it reads there.
-function upeAstMark(ix: i32, depth: i32) {
+function upeAstMark(run: LintRun, ix: i32, depth: i32) {
   if ix < 0 || ix >= P.nodes.length || depth > 64 { return 0 }
   const e = nodeAt(ix)
-  if e is Paren { return upeAstMark(e.parInner, depth + 1) }
-  if e is Unary { return upeAstMark(e.unArg, depth + 1) }
+  if e is Paren { return upeAstMark(run, e.parInner, depth + 1) }
+  if e is Unary { return upeAstMark(run, e.unArg, depth + 1) }
   if e is BinExpr {
     if e.binOp == "=" || e.binTpl == 1 { return 0 }
-    upeAstMark(e.binLeft, depth + 1)
-    return upeAstMark(e.binRight, depth + 1)
+    upeAstMark(run, e.binLeft, depth + 1)
+    return upeAstMark(run, e.binRight, depth + 1)
   }
-  return upeAstMarkName(ix)
+  return upeAstMarkName(run, ix)
 }
 
 // The leaf arm of `upeAstMark`: a name read is marked when its binding is a plain scalar;
 // every other leaf is left for the check's types.
-function upeAstMarkName(ix: i32) {
+function upeAstMarkName(run: LintRun, ix: i32) {
   const e = nodeAt(ix)
   if e is Ident {
-    if upeDeclScalar(lintNameDecl(ix, e.identName)) {
-      while upeAstIdx.length <= ix { upeAstIdx.push(0) }
-      upeAstIdx[ix] = 1
+    if upeDeclScalar(lintNameDecl(run, ix, e.identName)) {
+      while run.upeAstIdx.length <= ix { run.upeAstIdx.push(0) }
+      run.upeAstIdx[ix] = 1
     }
   }
   return 0
@@ -904,25 +1088,23 @@ function upeAnnScalar(t: i32): boolean {
 
 // Whether read `ix` is a plain scalar: a name `upeAstMark` marked, or a name or field read
 // the paired check typed as one.
-function upeScalarLeaf(ix: i32): boolean {
-  if ix < upeAstIdx.length && upeAstIdx[ix] == 1 { return true }
-  if !upeScalarKnown { return false }
+function upeScalarLeaf(run: LintRun, ix: i32): boolean {
+  if ix < run.upeAstIdx.length && run.upeAstIdx[ix] == 1 { return true }
   const tk = nodeLastTok(ix)
-  if tk < 0 { return false }
-  return (upeScalarBank[tokStart(tk)] ?? 0) == 1
+  return tk >= 0 && run.sites?.scalar[tokStart(tk)] == 1
 }
 
 // The operator sub-language over plain scalars: a literal, a scalar read, `(e)`, unary `-` /
 // `!` / `~`, or a whitelisted binary other than a division or `%` over a read. No overload can take
 // an operator whose operands are scalars, so the whole tree is pure.
-function upeScalarOperand(ix: i32): boolean {
+function upeScalarOperand(run: LintRun, ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(ix)
-  if e is Ident || e is Member { return upeScalarLeaf(ix) }
-  if e is Paren { return upeScalarOperand(e.parInner) }
+  if e is Ident || e is Member { return upeScalarLeaf(run, ix) }
+  if e is Paren { return upeScalarOperand(run, e.parInner) }
   if e is Unary {
     if e.unOp == "-" || e.unOp == "!" || e.unOp == "~" {
-      return upeScalarOperand(e.unArg)
+      return upeScalarOperand(run, e.unArg)
     }
     return false
   }
@@ -932,7 +1114,7 @@ function upeScalarOperand(ix: i32): boolean {
     if e.binOp == "/" || e.binOp == "~/" || e.binOp == "%" {
       return upeLitOperand(ix)
     }
-    return upeScalarOperand(e.binLeft) && upeScalarOperand(e.binRight)
+    return upeScalarOperand(run, e.binLeft) && upeScalarOperand(run, e.binRight)
   }
   // A literal leaf, or nothing this sub-language admits.
   return upeLitOperand(ix)
@@ -1008,10 +1190,8 @@ function upeIsPure(ix: i32) {
   if e is Ident { return true }
   if e is Paren { return upeIsPure(e.parInner) }
   if e is ArrayLit {
-    let i = 0
-    while i < e.arrElems.length {
-      if !upeIsPure(e.arrElems[i]) { return false }
-      i = i + 1
+    for x in e.arrElems {
+      if !upeIsPure(x) { return false }
     }
     return true
   }
@@ -1061,70 +1241,65 @@ const lintRankCount = 14
 // Offer `ix` to the structural rules that can fire on its kind. Each visitor still opens
 // with its own `is` test; this only skips the ones whose test would fail. A new rule is
 // added under every kind its test accepts. Output order is `lintRankOfCode`'s, not this.
-function lintVisitAll(ix: i32) {
+function lintVisitAll(run: LintRun, ix: i32) {
   const n = nodeAt(ix)
   if n is BinExpr {
-    preferInterpVisit(ix)
-    byteAsCpVisit(ix)
+    preferInterpVisit(run, ix)
+    byteAsCpVisit(run, ix)
   } else if n is Call {
-    byteAsCpVisit(ix)
+    byteAsCpVisit(run, ix)
   } else if n is Block {
-    unreachableVisit(ix)
-    unusedPureExprVisit(ix)
-    preferFilledVisit(ix)
+    unreachableVisit(run, ix)
+    unusedPureExprVisit(run, ix)
+    preferFilledVisit(run, ix)
   } else if n is IfStmt {
-    constantBranchVisit(ix)
-    hasGuardRereadVisit(ix)
+    constantBranchVisit(run, ix)
+    hasGuardRereadVisit(run, ix)
   } else if n is WhileStmt {
-    constantBranchVisit(ix)
-    unionLetNoMeltVisit(ix)
+    constantBranchVisit(run, ix)
+    unionLetNoMeltVisit(run, ix)
   } else if n is ForRange {
-    unionLetNoMeltVisit(ix)
-    rangeLenBoundVisit(ix)
+    unionLetNoMeltVisit(run, ix)
+    rangeLenBoundVisit(run, ix)
   } else if n is ForIn {
-    unionLetNoMeltVisit(ix)
+    unionLetNoMeltVisit(run, ix)
   } else if n is FuncDecl {
-    uncondRecursionVisit(ix)
+    uncondRecursionVisit(run, ix)
   } else if n is Program {
-    unusedPureExprVisit(ix)
-    preferFilledVisit(ix)
+    unusedPureExprVisit(run, ix)
+    preferFilledVisit(run, ix)
   }
   return 0
 }
 
-// The children the two whole-program walks (`bindScan`, `lintWalk`) are visiting, pushed
-// rather than allocated per node: a walk reads its own slots from its base, and a nested
-// visit only appends. Reset when each walk starts.
-let lintKids: i32[] = []
-
 // Visit `ix`, then recurse into its children (pre-order: a rule sees a node before any
 // of its descendants). `-1` child slots (absent) and any out-of-range index are skipped
 // by the bounds check, so the walk never traps.
-function lintWalk(ix: i32) {
+function lintWalk(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
-  return lintWalkIn(ix)
+  return lintWalkIn(run, ix)
 }
 
-function lintWalkIn(ix: i32) {
-  lintVisitAll(ix)
-  if !(nodeAt(ix) is IfStmt) { return lintWalkKids(ix) }
+function lintWalkIn(run: LintRun, ix: i32) {
+  lintVisitAll(run, ix)
+  if !(nodeAt(ix) is IfStmt) { return lintWalkKids(run, ix) }
   // An `else if` chain is walked along its spine, so its depth costs no stack.
   let cur = ix
   while cur >= 0 {
-    if cur != ix { lintVisitAll(cur) }
-    lintWalkKids(cur)
+    if cur != ix { lintVisitAll(run, cur) }
+    lintWalkKids(run, cur)
     cur = elseIfLink(cur)
   }
   return 0
 }
 
 // `lintWalk` over each spine child of `ix`.
-function lintWalkKids(ix: i32) {
-  const base = lintKids.length
-  const k = nodeSpineChildrenPush(ix, lintKids)
+function lintWalkKids(run: LintRun, ix: i32) {
+  const base = run.kids.length
+  const k = nodeSpineChildrenPush(ix, run.kids)
   let i = 0
   while i < k {
-    lintWalk(lintKids[base + i])
+    lintWalk(run, run.kids[base + i])
     i = i + 1
   }
   return 0
@@ -1152,47 +1327,16 @@ function lintRankOfCode(code: string) {
 // stably — each rule's findings keep the pre-order the walk produced, and every column
 // moves with its row, the span's end included. This order is what breaks a
 // same-position tie downstream; `tests/vl/check_module_lint.test.vl` pins one such tie.
-function lintRegroupWalkPhase(mark: i32) {
-  const n = lintCodes.length
-  if mark < 0 || n - mark < 2 { return 0 }
-  const rank: i32[] = []
-  let i = mark
-  while i < n {
-    rank.push(lintRankOfCode(lintCodes[i]))
-    i = i + 1
-  }
-  const codes: string[] = []
-  const msgs: string[] = []
-  const sevs: string[] = []
-  const lines: i32[] = []
-  const cols: i32[] = []
-  const ends: i32[] = []
-  let r = 0
-  while r <= lintRankCount {
-    let j = 0
-    while j < rank.length {
-      if rank[j] == r {
-        const at = mark + j
-        codes.push(lintCodes[at])
-        msgs.push(lintMsgs[at])
-        sevs.push(lintSevs[at])
-        lines.push(lintLines[at])
-        cols.push(lintCols[at])
-        ends.push(lintEnds[at])
+function lintRegroupWalkPhase(run: LintRun, mark: i32) {
+  const walked = run.found.slice(mark, run.found.length)
+  let at = mark
+  for r in 0 to lintRankCount {
+    for x in walked {
+      if lintRankOfCode(x.code) == r {
+        run.found[at] = x
+        at = at + 1
       }
-      j = j + 1
     }
-    r = r + 1
-  }
-  let k = 0
-  while k < codes.length {
-    lintCodes[mark + k] = codes[k]
-    lintMsgs[mark + k] = msgs[k]
-    lintSevs[mark + k] = sevs[k]
-    lintLines[mark + k] = lines[k]
-    lintCols[mark + k] = cols[k]
-    lintEnds[mark + k] = ends[k]
-    k = k + 1
   }
   return 0
 }
@@ -1207,10 +1351,10 @@ function lintRegroupWalkPhase(mark: i32) {
 // VL desugars an `else if` chain into a nested `IfStmt` in the `ifElse` slot, so each
 // `IfStmt` examines its own single condition and a chained `else if false` is reached
 // by the ordinary recursion.
-function constantBranchVisit(ix: i32) {
+function constantBranchVisit(run: LintRun, ix: i32) {
   const s = nodeAt(ix)
-  if s is IfStmt { reportConstantIf(s) }
-  else if s is WhileStmt { reportConstantWhile(s) }
+  if s is IfStmt { reportConstantIf(run, s) }
+  else if s is WhileStmt { reportConstantWhile(run, s) }
   return 0
 }
 
@@ -1227,11 +1371,12 @@ function literalBool(ix: i32) {
   return -1
 }
 
-function reportConstantIf(node: IfStmt) {
+function reportConstantIf(run: LintRun, node: IfStmt) {
   const lit = literalBool(node.ifCond)
   if lit == 0 {
     // `if false { … }`: the then-branch is dead.
     lintEmit(
+      run,
       "constant-condition",
       "This branch is never taken: its condition is always `false`",
       "warning",
@@ -1241,6 +1386,7 @@ function reportConstantIf(node: IfStmt) {
     // `if true { … } else { … }`: the else arm is dead.
     if node.ifElse >= 0 {
       lintEmit(
+        run,
         "constant-condition",
         "This branch is never taken: a preceding condition is always `true`",
         "warning",
@@ -1251,9 +1397,10 @@ function reportConstantIf(node: IfStmt) {
   return 0
 }
 
-function reportConstantWhile(node: WhileStmt) {
+function reportConstantWhile(run: LintRun, node: WhileStmt) {
   if literalBool(node.whileCond) != 0 { return 0 }
   lintEmit(
+    run,
     "constant-condition",
     "This loop body never runs: its condition is always `false`",
     "warning",
@@ -1268,13 +1415,13 @@ function reportConstantWhile(node: WhileStmt) {
 // the last index, where `xs[xs.length]` traps. `until` gives the half-open `[lo, xs.length)`,
 // and `for x in xs` needs no index. Only a direct `.length`/`.count` bound fires; a
 // `to xs.length - 1` is already the correction, and an `until` range is the fix.
-function rangeLenBoundVisit(ix: i32) {
+function rangeLenBoundVisit(run: LintRun, ix: i32) {
   const s = nodeAt(ix)
-  if s is ForRange { reportRangeLenBound(s) }
+  if s is ForRange { reportRangeLenBound(run, s) }
   return 0
 }
 
-function reportRangeLenBound(node: ForRange) {
+function reportRangeLenBound(run: LintRun, node: ForRange) {
   if node.frExcl { return 0 }
   const to = node.frTo
   if to < 0 || to >= P.nodes.length { return 0 }
@@ -1282,6 +1429,7 @@ function reportRangeLenBound(node: ForRange) {
   if tn is Member {
     if tn.memProp == "length" || tn.memProp == "count" {
       lintEmit(
+        run,
         "range-inclusive-length",
         "an inclusive `to` range up to `."
           + tn.memProp
@@ -1302,7 +1450,7 @@ function reportRangeLenBound(node: ForRange) {
 // where the rewrite is the same program: no annotation (`filled` infers the element type), an
 // integer-literal count (`filled` traps below 0), and `v` no `null` (a later write would widen
 // it). A hint.
-function preferFilledVisit(ix: i32) {
+function preferFilledVisit(run: LintRun, ix: i32) {
   const n = nodeAt(ix)
   const stmts = if n is Block { n.blkStmts } else if n is Program { n.progStmts } else { [] }
   let i = 0
@@ -1312,6 +1460,7 @@ function preferFilledVisit(ix: i32) {
       const first = nodeStartTok(stmts[i + 1])
       if first >= 0 {
         lintEmitAtSpan(
+          run,
           "prefer-filled",
           "this loop fills `"
             + name
@@ -1386,22 +1535,12 @@ function pmIntText(t: string): boolean {
 const piMinLiterals = 3
 const piPreviewMax = 60
 
-// The `+` links the check typed for this module, by anchor byte offset: 1 when the left
-// operand checked as a string on every check of it, 0 otherwise. `piLinksKnown` is false unless the
-// caller paired this lint with its own check, and then only a chain opening with a literal is judged —
-// a `string` left operand takes the built-in concat, so that chain is concatenation throughout.
-let piLinks: Map<i32, i32> = Map()
-let piLinksKnown = false
-
-export function lintSetPlusLinks(links: Map<i32, i32>, known: boolean) {
-  piLinks = links
-  piLinksKnown = known
-  return 0
-}
-
-// Whether every link in `links` concatenates strings, the chain's leftmost operand `head`.
-function piChainIsConcat(links: i32[], head: i32) {
-  if !piLinksKnown {
+// Whether every link in `links` concatenates strings, the chain's leftmost operand `head`. Without
+// the check's types only a chain opening with a literal is judged: a `string` left operand takes
+// the built-in concat, so that chain is concatenation throughout.
+function piChainIsConcat(run: LintRun, links: i32[], head: i32) {
+  const typed = run.sites
+  if typed == null {
     if piStrLitText(head).length > 0 { return true }
     const h = nodeAt(head)
     if h is BinExpr { return h.binTpl == 1 }
@@ -1411,40 +1550,32 @@ function piChainIsConcat(links: i32[], head: i32) {
   while i < links.length {
     const tk = nodeLastTok(links[i])
     if tk < 0 { return false }
-    const v = piLinks[tokStart(tk)] ?? 0
+    const v = typed.plus[tokStart(tk)] ?? 0
     if v != 1 { return false }
     i = i + 1
   }
   return true
 }
 
-// 1 at every node already accounted for: a chain's inner links, once its root has been
-// judged, and every node of an interpolated string. Grown on demand, reset per run.
-let piSeen: i32[] = []
-
-function piMark(ix: i32) {
+function piMark(run: LintRun, ix: i32) {
   if ix < 0 { return 0 }
-  while piSeen.length <= ix { piSeen.push(0) }
-  piSeen[ix] = 1
+  while run.piSeen.length <= ix { run.piSeen.push(0) }
+  run.piSeen[ix] = 1
   return 0
 }
 
-function piIsSeen(ix: i32) {
-  return ix >= 0 && ix < piSeen.length && piSeen[ix] == 1
+function piIsSeen(run: LintRun, ix: i32) {
+  return ix >= 0 && ix < run.piSeen.length && run.piSeen[ix] == 1
 }
 
 // Mark `ix` and its whole subtree seen — an interpolated string and its holes.
-function piMarkTree(ix: i32) {
+function piMarkTree(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   let cur = ix
   while cur >= 0 {
-    piMark(cur)
+    piMark(run, cur)
     const kids = nodeSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      piMarkTree(kids[i])
-      i = i + 1
-    }
+    for kid in kids { piMarkTree(run, kid) }
     cur = elseIfLink(cur)
   }
   return 0
@@ -1458,12 +1589,12 @@ function piIsLink(ix: i32) {
   return false
 }
 
-function preferInterpVisit(ix: i32) {
-  if piIsSeen(ix) { return 0 }
+function preferInterpVisit(run: LintRun, ix: i32) {
+  if piIsSeen(run, ix) { return 0 }
   const n = nodeAt(ix)
   if n is BinExpr {
     if n.binTpl == 1 {
-      piMarkTree(ix)
+      piMarkTree(run, ix)
       return 0
     }
   }
@@ -1474,7 +1605,7 @@ function preferInterpVisit(ix: i32) {
   const links: i32[] = []
   let cur = ix
   while piIsLink(cur) {
-    piMark(cur)
+    piMark(run, cur)
     links.push(cur)
     const b = nodeAt(cur)
     if b is BinExpr {
@@ -1486,22 +1617,21 @@ function preferInterpVisit(ix: i32) {
   }
   rev.push(cur)
   let lits = 0
-  let i = 0
-  while i < rev.length {
-    if piStrLitText(rev[i]).length > 0 { lits = lits + 1 }
-    i = i + 1
+  for x in rev {
+    if piStrLitText(x).length > 0 { lits = lits + 1 }
   }
   if lits < piMinLiterals { return 0 }
-  if cur < 0 || !piChainIsConcat(links, cur) { return 0 }
+  if cur < 0 || !piChainIsConcat(run, links, cur) { return 0 }
   const first = nodeStartTok(ix)
   if first < 0 { return 0 }
   const end = nodeSpanEndTok(ix)
-  const shown = piPreview(rev)
+  const shown = piPreview(run, rev)
   let fix = "an interpolated string `\"text \\{expr} more\"` reads better"
   if shown.length > 0 {
     fix = "an interpolated string reads better: `" + shown + "`"
   }
   lintEmitAtSpan(
+    run,
     "prefer-interpolation",
     "this string is built from "
       + i32ToStr(rev.length)
@@ -1529,7 +1659,7 @@ function piStrLitText(ix: i32) {
 
 // The interpolated spelling of the operands `rev` (right to left), or "" when it would
 // be longer than `piPreviewMax` or an operand's source is not one line of this module.
-function piPreview(rev: i32[]) {
+function piPreview(run: LintRun, rev: i32[]) {
   let body = ""
   let i = rev.length - 1
   while i >= 0 {
@@ -1537,7 +1667,7 @@ function piPreview(rev: i32[]) {
     if lit.length > 0 {
       body = body + lit.slice(1, lit.length - 1)
     } else {
-      const src = piOperandSource(rev[i])
+      const src = piOperandSource(run, rev[i])
       if src.length == 0 { return "" }
       body = body + "\\{" + src + "}"
     }
@@ -1550,7 +1680,7 @@ function piPreview(rev: i32[]) {
 // Operand `ix`'s source text when it sits on one line of the module text the driver set,
 // else "". The slice must open with its own first token, or the offsets are another
 // module's and the answer is "".
-function piOperandSource(ix: i32) {
+function piOperandSource(run: LintRun, ix: i32) {
   const a = nodeStartTok(ix)
   const b = nodeLastTok(ix)
   if a < 0 || b < 0 || b < a { return "" }
@@ -1559,8 +1689,8 @@ function piOperandSource(ix: i32) {
   if tokLine(ta) != tokLine(tb) { return "" }
   const lo = tokStart(ta)
   const hi = tokStart(tb) + tokText(tb).length
-  if lo < 0 || hi > txSource.length || hi <= lo { return "" }
-  const out = txSource.slice(lo, hi)
+  if lo < 0 || hi > run.source.length || hi <= lo { return "" }
+  const out = run.source.slice(lo, hi)
   if out.slice(0, tokText(ta).length) != tokText(ta) { return "" }
   return out
 }
@@ -1568,12 +1698,12 @@ function piOperandSource(ix: i32) {
 // ── 4i. another language's hole in a string (dollar-brace-hole) ───────────────
 
 // `"${n}"` is text and `"\{n}"` the value. A text with any other `$` is a shell's or a template's.
-function dollarHoleVisit(ix: i32) {
+function dollarHoleVisit(run: LintRun, ix: i32) {
   const tk = lintAnchorTok(ix)
   if tk < 0 { return 0 }
   const s = tokText(tk)
   for i in 1 until s.length {
-    if s[i - 1] == '$' && s[i] != '$' && dollarHoleEnd(s, i, false) < 0 {
+    if s[i - 1] == '$' && s[i] != '$' && dollarHoleEnd(run, s, i, false) < 0 {
       return 0
     }
   }
@@ -1585,7 +1715,7 @@ function dollarHoleVisit(ix: i32) {
       bol = i
     }
     if s[i - 1] == '$' && s[i] != '$' {
-      const end = dollarHoleEnd(s, i, true)
+      const end = dollarHoleEnd(run, s, i, true)
       const hole = s.slice(i, end)
       const msg = "`$"
         + hole
@@ -1593,7 +1723,15 @@ function dollarHoleVisit(ix: i32) {
         + hole
         + "`"
       const co = i - 1 - bol
-      lintEmitAtSpan("dollar-brace-hole", msg, "warning", ln, co, end - bol)
+      lintEmitAtSpan(
+        run,
+        "dollar-brace-hole",
+        msg,
+        "warning",
+        ln,
+        co,
+        end - bol,
+      )
     }
   }
   return 0
@@ -1604,7 +1742,7 @@ const DOLLAR_SHAPES = "n.n n+n n-n n*n n/n -n n[n] n() n(n) (n)".split(" ")
 
 // The offset past the `}` of the hole whose `{` is at `at` in the literal `s`, or -1 when it is
 // not an expression over names in scope. `mark` counts those names as used and read.
-function dollarHoleEnd(s: string, at: i32, mark: boolean): i32 {
+function dollarHoleEnd(run: LintRun, s: string, at: i32, mark: boolean): i32 {
   if s[at] != '{' { return -1 }
   let i = at + 1
   let named = false
@@ -1615,15 +1753,15 @@ function dollarHoleEnd(s: string, at: i32, mark: boolean): i32 {
     const word = s.slice(i, e)
     shape = shape + (if e > i { "n" } else { s.slice(i, i + 1) })
     if mark && e > i {
-      refNamesAdd(word)
-      bindMark(word, 0)
-      nuRead[word] = true
-      nuNoteIdent(-1, visIdOf(lnFind(word)))
+      refNamesAdd(run, word)
+      bindMark(run, word, 0)
+      run.nuRead[word] = true
+      nuNoteIdent(run, -1, visIdOf(run, lnFind(run, word)))
     } else if lintIsBareName(word) && s[i - 1] != '.' {
-      const v = lnHead[lnId(word)]
-      const called = s[e] == '(' && (v >= 0 || strListHas(lnFns, word))
-      const d = if v < 0 { -1 } else { visIds[v] }
-      named = called || v >= 0 && (d < 0 || declKinds[d] != 2)
+      const v = run.lnHead[lnId(run, word)]
+      const called = s[e] == '(' && (v >= 0 || strListHas(run.lnFns, word))
+      const d = if v < 0 { -1 } else { run.visIds[v] }
+      named = called || v >= 0 && (d < 0 || run.declKinds[d] != 2)
       if !named { return -1 }
     }
     i = if e > i { e } else { i + 1 }
@@ -1646,76 +1784,63 @@ function dollarHoleEnd(s: string, at: i32, mark: boolean): i32 {
 // module named `cp` or `codePoint`, or a comparison with a non-ASCII character literal.
 const bacMsg = "`s[i]` is a byte, not a character; use `for cp in s` or `codePoints(s)[i]`"
 
-// The index reads the check typed, by anchor byte offset: 1 when the receiver checked as a
-// `string` on every check of it, 2 when as a map without `null`. Unknown unless the caller paired this lint with its check;
-// then `bacAstIdx` stands in, marking the reads whose receiver is visibly a string.
-let bacStrIdx: Map<i32, i32> = Map()
-let bacStrIdxKnown = false
-let bacAstIdx: i32[] = []
-
-export function lintSetStrIndexes(sites: Map<i32, i32>, known: boolean) {
-  bacStrIdx = sites
-  bacStrIdxKnown = known
-  return 0
-}
-
-function bacMark(ix: i32) {
+function bacMark(run: LintRun, ix: i32) {
   if ix < 0 { return 0 }
-  while bacAstIdx.length <= ix { bacAstIdx.push(0) }
-  bacAstIdx[ix] = 1
+  while run.bacAstIdx.length <= ix { run.bacAstIdx.push(0) }
+  run.bacAstIdx[ix] = 1
   return 0
 }
 
 // Whether expression `ix` is visibly a `string` without a checker: a literal, a template, a
 // name declared `string` or initialised from one, or a `.slice` of one. Run from the scope
 // scan, so a name resolves to the binding visible at the read.
-function bacAstStr(ix: i32, depth: i32): boolean {
+function bacAstStr(run: LintRun, ix: i32, depth: i32): boolean {
   if ix < 0 || ix >= P.nodes.length || depth > 8 { return false }
   const e = nodeAt(ix)
   if e is StrLit { return true }
-  if e is Paren { return bacAstStr(e.parInner, depth + 1) }
+  if e is Paren { return bacAstStr(run, e.parInner, depth + 1) }
   if e is BinExpr { return e.binTpl == 1 }
-  return bacSliceStr(ix, depth)
+  return bacSliceStr(run, ix, depth)
 }
 
 // The `.slice(…)` arm of `bacAstStr`; every other kind is a name or not a string.
-function bacSliceStr(ix: i32, depth: i32): boolean {
+function bacSliceStr(run: LintRun, ix: i32, depth: i32): boolean {
   const e = nodeAt(ix)
   if e is Call {
     if e.callFn < 0 || e.callFn >= P.nodes.length { return false }
     const f = nodeAt(e.callFn)
     if f is Member {
-      return f.memProp == "slice" && bacAstStr(f.memObj, depth + 1)
+      return f.memProp == "slice" && bacAstStr(run, f.memObj, depth + 1)
     }
     return false
   }
-  return bacNameStr(ix, depth)
+  return bacNameStr(run, ix, depth)
 }
 
 // The name arm of `bacAstStr`: the binding the name resolves to, read by `bacDeclStr`.
-function bacNameStr(ix: i32, depth: i32): boolean {
+function bacNameStr(run: LintRun, ix: i32, depth: i32): boolean {
   const e = nodeAt(ix)
   if e is Ident {
-    const d = lintNameDecl(ix, e.identName)
+    const d = lintNameDecl(run, ix, e.identName)
     if d < 0 || d >= P.nodes.length { return false }
-    return bacDeclStr(d, depth)
+    return bacDeclStr(run, d, depth)
   }
   return false
 }
 
 // Whether declaration `d` binds a string: a parameter by its annotation, else `bacLetStr`.
-function bacDeclStr(d: i32, depth: i32): boolean {
+function bacDeclStr(run: LintRun, d: i32, depth: i32): boolean {
   const dn = nodeAt(d)
   if dn is Param { return bacAnnIsStr(dn.parType) }
-  return bacLetStr(d, depth)
+  return bacLetStr(run, d, depth)
 }
 
 // Whether `let`/`const` `d` binds a string, by its annotation or else its initialiser.
-function bacLetStr(d: i32, depth: i32): boolean {
+function bacLetStr(run: LintRun, d: i32, depth: i32): boolean {
   const dn = nodeAt(d)
   if dn is LetDecl {
     if dn.letType >= 0 { return bacAnnIsStr(dn.letType) }
-    return bacAstStr(dn.letInit, depth + 1)
+    return bacAstStr(run, dn.letInit, depth + 1)
   }
   return false
 }
@@ -1729,13 +1854,13 @@ function bacAnnIsStr(t: i32): boolean {
 }
 
 // Whether index read `ix` is a string's byte, by the check's types when the caller paired them.
-function bacIsStrIndex(ix: i32): boolean {
-  if bacStrIdxKnown {
+function bacIsStrIndex(run: LintRun, ix: i32): boolean {
+  const typed = run.sites
+  if typed != null {
     const tk = nodeLastTok(ix)
-    if tk < 0 { return false }
-    return (bacStrIdx[tokStart(tk)] ?? 0) == 1
+    return tk >= 0 && typed.strIdx[tokStart(tk)] == 1
   }
-  return ix >= 0 && ix < bacAstIdx.length && bacAstIdx[ix] == 1
+  return ix >= 0 && ix < run.bacAstIdx.length && run.bacAstIdx[ix] == 1
 }
 
 // Whether `ix` is a character literal naming a code point above U+007F, written as the
@@ -1770,7 +1895,7 @@ function bacCpParam(nm: string): boolean {
   return nm == "cp" || nm == "codePoint" || nm == "codepoint"
 }
 
-function byteAsCpVisit(ix: i32) {
+function byteAsCpVisit(run: LintRun, ix: i32) {
   const n = nodeAt(ix)
   if n is Call {
     if n.callFn < 0 || n.callFn >= P.nodes.length { return 0 }
@@ -1783,10 +1908,10 @@ function byteAsCpVisit(ix: i32) {
       shift = 1
     }
     if name == "fromCodePoint" && shift == 0 {
-      if n.callArgs.length == 1 { bacReport(n.callArgs[0]) }
+      if n.callArgs.length == 1 { bacReport(run, n.callArgs[0]) }
       return 0
     }
-    bacCpArgs(n, name, shift)
+    bacCpArgs(run, n, name, shift)
   } else if n is BinExpr {
     const op = n.binOp
     const cmp = op == "=="
@@ -1796,37 +1921,33 @@ function byteAsCpVisit(ix: i32) {
       || op == ">"
       || op == ">="
     if !cmp { return 0 }
-    if bacNonAsciiChar(unwrapParen(n.binRight)) { bacReport(n.binLeft) }
-    if bacNonAsciiChar(unwrapParen(n.binLeft)) { bacReport(n.binRight) }
+    if bacNonAsciiChar(unwrapParen(n.binRight)) { bacReport(run, n.binLeft) }
+    if bacNonAsciiChar(unwrapParen(n.binLeft)) { bacReport(run, n.binRight) }
   }
   return 0
 }
 
 // Report each argument of call `n` to this module's function `name` that lands on a
 // code-point parameter; `shift` is 1 for a method call, whose receiver is parameter 0.
-function bacCpArgs(n: Call, name: string, shift: i32) {
-  const d = lintModFnDeclOf(name)
+function bacCpArgs(run: LintRun, n: Call, name: string, shift: i32) {
+  const d = lintModFnDeclOf(run, name)
   if d < 0 || d >= P.nodes.length { return 0 }
   const fd = nodeAt(d)
   if fd is FuncDecl {
-    let a = 0
-    while a < n.callArgs.length {
+    for x, a in n.callArgs {
       let named = ""
       if a < n.callArgNames.length { named = n.callArgNames[a] }
       if named != "" {
-        if bacCpParam(named) { bacReport(n.callArgs[a]) }
+        if bacCpParam(named) { bacReport(run, x) }
       } else if a + shift < fd.fnParams.length {
         const pix = fd.fnParams[a + shift]
         if pix >= 0 && pix < P.nodes.length {
           const pn = nodeAt(pix)
           if pn is Param {
-            if pn.parRest == 0 && bacCpParam(pn.parName) {
-              bacReport(n.callArgs[a])
-            }
+            if pn.parRest == 0 && bacCpParam(pn.parName) { bacReport(run, x) }
           }
         }
       }
-      a = a + 1
     }
   }
   return 0
@@ -1834,7 +1955,7 @@ function bacCpArgs(n: Call, name: string, shift: i32) {
 
 // Report `ix0` when, under parentheses and `as` conversions, it is a string's byte. The
 // span is the whole `s[i]`.
-function bacReport(ix0: i32) {
+function bacReport(run: LintRun, ix0: i32) {
   let ix = unwrapParen(ix0)
   let more = true
   while more && ix >= 0 && ix < P.nodes.length {
@@ -1846,10 +1967,11 @@ function bacReport(ix0: i32) {
     }
   }
   if ix < 0 || ix >= P.nodes.length { return 0 }
-  if !(nodeAt(ix) is Index) || !bacIsStrIndex(ix) { return 0 }
+  if !(nodeAt(ix) is Index) || !bacIsStrIndex(run, ix) { return 0 }
   const first = nodeStartTok(ix)
   if first < 0 { return 0 }
   lintEmitAtSpan(
+    run,
     "byte-as-code-point",
     bacMsg,
     "warning",
@@ -1866,60 +1988,6 @@ function bacReport(ix0: i32) {
 // record `{ x, y, z }` is scalarised. Three positions qualify: returned, passed to an
 // `f64[]`/`f32[]` parameter the callee reads only as `p[0]`…, or bound to a local read only
 // that way. Syntactic and scope-resolved, so it runs inside `bindScan`.
-let vecFnRet = -1
-let vecInFn = false
-// Array literals in a returned position: the tail of a function body or a `return`.
-let vecRetLit: Map<i32, i32> = Map()
-// Per `Ident` node: 1 the array of a constant-index read, 2 the array of an index write.
-let vecIdxUse: Map<i32, i32> = Map()
-// Tracked bindings, by `declNodes` id: the element type, constant reads, any other use.
-let vecIds: i32[] = []
-let vecTy: Map<i32, string> = Map()
-let vecReads: Map<i32, i32> = Map()
-let vecOther: Map<i32, i32> = Map()
-// A parameter node's `declNodes` id, and the literal arguments waiting on one.
-let vecParamId: Map<i32, i32> = Map()
-let vecArgLits: i32[] = []
-let vecArgParams: i32[] = []
-let vecArgTys: string[] = []
-// The module function being scanned (-1 in a lambda or outside any), the returned literals
-// queued against one, each call of one with its node, and the call contexts seen.
-let vecFnDecl = -1
-let vecRetLits: i32[] = []
-let vecRetFns: i32[] = []
-let vecRetTys: string[] = []
-let vecCallIxs: i32[] = []
-let vecCallFns: i32[] = []
-// Per `Call` node: 1 read at a constant index, else the `declNodes` id of the local it binds
-// plus 2. A function named anywhere but as a callee is in `vecFnEscapes`.
-let vecCallCtx: Map<i32, i32> = Map()
-let vecCalleeIx: Map<i32, i32> = Map()
-let vecFnEscapes: Map<i32, i32> = Map()
-
-function vecReset() {
-  vecFnRet = -1
-  vecInFn = false
-  vecRetLit = Map()
-  vecIdxUse = Map()
-  vecIds = []
-  vecTy = Map()
-  vecReads = Map()
-  vecOther = Map()
-  vecParamId = Map()
-  vecArgLits = []
-  vecArgParams = []
-  vecArgTys = []
-  vecFnDecl = -1
-  vecRetLits = []
-  vecRetFns = []
-  vecRetTys = []
-  vecCallIxs = []
-  vecCallFns = []
-  vecCallCtx = Map()
-  vecCalleeIx = Map()
-  vecFnEscapes = Map()
-  return 0
-}
 
 // The element type of a `f64[]` / `f32[]` spelling, or "".
 function vecListElem(name: string): string {
@@ -1937,11 +2005,8 @@ function vecLitElems(ix: i32): i32[] {
   if e is ArrayLit {
     const els = e.arrElems
     if els.length < 2 || els.length > 4 { return none }
-    let i = 0
-    while i < els.length {
-      const el = els[i]
+    for el in els {
       if el < 0 || el >= P.nodes.length || nodeAt(el) is Spread { return none }
-      i = i + 1
     }
     return els
   }
@@ -1957,13 +2022,10 @@ function lintNumLexIsFloat(t: string): boolean {
       return false
     }
   }
-  let i = 0
-  while i < t.length {
-    const ch = t[i]
+  for ch in t {
     if ch == '.' || ch == 'e' || ch == 'E' || ch == 'f' || ch == 'd' {
       return true
     }
-    i = i + 1
   }
   return false
 }
@@ -1971,17 +2033,17 @@ function lintNumLexIsFloat(t: string): boolean {
 // The float type expression `ix` visibly has: "f64" or "f32" by an annotation, `as` or a
 // module function's return type, "lit" for a float literal (it adapts), or "" when this
 // pass cannot tell. Names resolve through the scope stack as it stands.
-function vecFloatOf(ix: i32, depth: i32): string {
+function vecFloatOf(run: LintRun, ix: i32, depth: i32): string {
   if ix < 0 || ix >= P.nodes.length || depth > 8 { return "" }
   const e = nodeAt(ix)
   return match e {
     NumLit => if lintNumLexIsFloat(e.numText) { "lit" } else { "" }
-    Paren => vecFloatOf(e.parInner, depth + 1)
-    Unary => if e.unOp == "-" { vecFloatOf(e.unArg, depth + 1) } else { "" }
-    Ident => vecFloatOfName(ix, e.identName, depth)
+    Paren => vecFloatOf(run, e.parInner, depth + 1)
+    Unary => if e.unOp == "-" { vecFloatOf(run, e.unArg, depth + 1) } else { "" }
+    Ident => vecFloatOfName(run, ix, e.identName, depth)
     AsExpr => vecFloatName(e.asTy)
-    Call => vecFloatName(annNameOf(vecModFnRet(e.callFn)))
-    BinExpr => vecFloatOfArith(e, depth)
+    Call => vecFloatName(annNameOf(vecModFnRet(run, e.callFn)))
+    BinExpr => vecFloatOfArith(run, e, depth)
     StrLit | CharLit | BoolLit | NullLit | Member | OptMember | Index => ""
     ArrayLit | ObjLit | FieldInit | Spread | IsExpr | MatchExpr | ErrExpr | LoopVar | ShapeForm => ""
     FuncDecl | IfStmt | WhileStmt | ForRange | ForIn | Block | Program => ""
@@ -1998,22 +2060,27 @@ function vecFloatName(name: string): string {
 
 // The float type of a name read: its parameter's or binding's annotation, else the
 // initialiser of an un-annotated binding.
-function vecFloatOfName(ix: i32, name: string, depth: i32): string {
-  const d = lintNameDecl(ix, name)
+function vecFloatOfName(
+  run: LintRun,
+  ix: i32,
+  name: string,
+  depth: i32,
+): string {
+  const d = lintNameDecl(run, ix, name)
   if d < 0 || d >= P.nodes.length { return "" }
   const ann = bindAnnAt(d)
   if ann >= 0 { return vecFloatName(annNameOf(ann)) }
-  return vecFloatOf(letInitAt(d), depth + 1)
+  return vecFloatOf(run, letInitAt(d), depth + 1)
 }
 
 // The float type of `a op b` for `+ - * /`: both operands floats, or one a float and the
 // other an integer literal, which adapts to it.
-function vecFloatOfArith(e: BinExpr, depth: i32): string {
+function vecFloatOfArith(run: LintRun, e: BinExpr, depth: i32): string {
   const op = e.binOp
   if op != "+" && op != "-" && op != "*" && op != "/" { return "" }
   if e.binTpl != 0 { return "" }
-  const l = vecFloatOf(e.binLeft, depth + 1)
-  const r = vecFloatOf(e.binRight, depth + 1)
+  const l = vecFloatOf(run, e.binLeft, depth + 1)
+  const r = vecFloatOf(run, e.binRight, depth + 1)
   if l != "" && r != "" { return vecFloatJoin(l, r) }
   if l != "" && vecIsIntLit(e.binRight) { return l }
   if r != "" && vecIsIntLit(e.binLeft) { return r }
@@ -2036,8 +2103,8 @@ function vecIsIntLit(ix: i32): boolean {
 }
 
 // The return-type annotation of the module function a bare-name callee `fnIx` names, or -1.
-function vecModFnRet(fnIx: i32): i32 {
-  const d = vecModFnOf(fnIx, 0)
+function vecModFnRet(run: LintRun, fnIx: i32): i32 {
+  const d = vecModFnOf(run, fnIx, 0)
   if d < 0 || d >= P.nodes.length { return -1 }
   const fd = nodeAt(d)
   if fd is FuncDecl { return fd.fnRet }
@@ -2046,7 +2113,7 @@ function vecModFnRet(fnIx: i32): i32 {
 
 // The declaration of the module function callee `fnIx` names, or -1, also when a binding
 // in scope hides the name. `shift` 1 also takes a method-call callee `x.f`.
-function vecModFnOf(fnIx: i32, shift: i32): i32 {
+function vecModFnOf(run: LintRun, fnIx: i32, shift: i32): i32 {
   if fnIx < 0 || fnIx >= P.nodes.length { return -1 }
   const f = nodeAt(fnIx)
   let name = ""
@@ -2055,19 +2122,21 @@ function vecModFnOf(fnIx: i32, shift: i32): i32 {
     if f is Member { name = f.memProp }
   }
   if name == "" { return -1 }
-  const nid = lnFind(name)
-  if nid < 0 || lnModFnDecl[nid] < 0 || lintBindDeclId(nid) >= 0 { return -1 }
-  return lnModFnDecl[nid]
+  const nid = lnFind(run, name)
+  if nid < 0 || run.lnModFnDecl[nid] < 0 || lintBindDeclId(run, nid) >= 0 {
+    return -1
+  }
+  return run.lnModFnDecl[nid]
 }
 
 // The element type list literal `ix` visibly has when every element is a float, else "".
-function vecLitFloatTy(ix: i32): string {
+function vecLitFloatTy(run: LintRun, ix: i32): string {
   const els = vecLitElems(ix)
   if els.length == 0 { return "" }
   let ty = "lit"
   let i = 0
   while i < els.length {
-    const t = vecFloatOf(els[i], 0)
+    const t = vecFloatOf(run, els[i], 0)
     if t == "" { return "" }
     ty = vecFloatJoin(ty, t)
     i = i + 1
@@ -2079,12 +2148,14 @@ function vecLitFloatTy(ix: i32): string {
 // Enter function `n` at node `ix` for this rule: its return annotation, whether it is a
 // module function, and its body's tail marked as returned. Answers the annotation
 // `vecLeaveFn` restores.
-function vecEnterFn(n: FuncDecl, ix: i32): i32 {
-  const saved = vecFnRet
-  vecFnRet = n.fnRet
-  vecFnDecl = -1
-  if n.fnName != "" && lintModFnDeclOf(n.fnName) == ix { vecFnDecl = ix }
-  vecInFn = true
+function vecEnterFn(run: LintRun, n: FuncDecl, ix: i32): i32 {
+  const saved = run.vecFnRet
+  run.vecFnRet = n.fnRet
+  run.vecFnDecl = -1
+  if n.fnName != "" && lintModFnDeclOf(run, n.fnName) == ix {
+    run.vecFnDecl = ix
+  }
+  run.vecInFn = true
   let tail = n.fnBody
   if tail >= 0 && tail < P.nodes.length {
     const b = nodeAt(tail)
@@ -2093,84 +2164,89 @@ function vecEnterFn(n: FuncDecl, ix: i32): i32 {
       if b.blkStmts.length > 0 { tail = b.blkStmts[b.blkStmts.length - 1] }
     }
   }
-  vecRetLit[unwrapParen(tail)] = 1
+  run.vecRetLit[unwrapParen(tail)] = 1
   return saved
 }
 
-function vecLeaveFn(saved: i32, wasInFn: boolean, declSaved: i32) {
-  vecFnRet = saved
-  vecFnDecl = declSaved
-  vecInFn = wasInFn
+function vecLeaveFn(
+  run: LintRun,
+  saved: i32,
+  wasInFn: boolean,
+  declSaved: i32,
+) {
+  run.vecFnRet = saved
+  run.vecFnDecl = declSaved
+  run.vecInFn = wasInFn
   return 0
 }
 
 // Track parameter `pix` (`declNodes` id `id`) when it is an `f64[]` / `f32[]`.
-function vecTrackParam(pix: i32, id: i32) {
+function vecTrackParam(run: LintRun, pix: i32, id: i32) {
   const pn = nodeAt(pix)
   if pn is Param {
     if pn.parRest != 0 { return 0 }
     const ty = vecListElem(annNameOf(pn.parType))
     if ty == "" { return 0 }
-    vecParamId[pix] = id
-    vecTrack(id, ty)
+    run.vecParamId[pix] = id
+    vecTrack(run, id, ty)
   }
   return 0
 }
 
 // Track binding `id` with element type `ty`, a local and a parameter alike.
-function vecTrack(id: i32, ty: string) {
-  vecIds.push(id)
-  vecTy[id] = ty
-  vecReads[id] = 0
-  vecOther[id] = 0
+function vecTrack(run: LintRun, id: i32, ty: string) {
+  run.vecIds.push(id)
+  run.vecTy[id] = ty
+  run.vecReads[id] = 0
+  run.vecOther[id] = 0
   return 0
 }
 
 // The element type a function-local `let`/`const` at `ix` binds a vector-shaped literal
 // at, or "". Called before the binding is pushed, so its initialiser resolves as written.
-function vecLetCandidate(ix: i32): string {
-  if !vecInFn { return "" }
+function vecLetCandidate(run: LintRun, ix: i32): string {
+  if !run.vecInFn { return "" }
   const n = nodeAt(ix)
   if n is LetDecl {
     const init = unwrapParen(n.letInit)
     if vecLitElems(init).length == 0 { return "" }
     if n.letType >= 0 { return vecListElem(annNameOf(n.letType)) }
-    return vecLitFloatTy(init)
+    return vecLitFloatTy(run, init)
   }
   return ""
 }
 
 // Classify one `Ident` occurrence of declaration `id`: a constant-index read, or any other use.
-function vecNoteUse(ix: i32, id: i32) {
-  if id < 0 || !vecTy.has(id) { return 0 }
-  if (vecIdxUse[ix] ?? 0) == 1 {
-    vecReads[id] = (vecReads[id] ?? 0) + 1
+function vecNoteUse(run: LintRun, ix: i32, id: i32) {
+  if id < 0 || !run.vecTy.has(id) { return 0 }
+  if (run.vecIdxUse[ix] ?? 0) == 1 {
+    run.vecReads[id] = (run.vecReads[id] ?? 0) + 1
   } else {
-    vecOther[id] = 1
+    run.vecOther[id] = 1
   }
   return 0
 }
 
 // Mark the array of index read `n` when the index is an integer literal. An index write
 // marks it first, since its `BinExpr` is visited before the target, so the write wins.
-function vecNoteIndex(n: Index) {
+function vecNoteIndex(run: LintRun, n: Index) {
   const arr = unwrapParen(n.idxArr)
   if arr < 0 || arr >= P.nodes.length { return 0 }
   if nodeAt(arr) is Call {
-    if vecIsIntLit(n.idxIndex) { vecCallCtx[arr] = 1 }
+    if vecIsIntLit(n.idxIndex) { run.vecCallCtx[arr] = 1 }
     return 0
   }
   if !(nodeAt(arr) is Ident) { return 0 }
-  if vecIdxUse.has(arr) { return 0 }
-  if vecIsIntLit(n.idxIndex) { vecIdxUse[arr] = 1 }
+  if run.vecIdxUse.has(arr) { return 0 }
+  if vecIsIntLit(n.idxIndex) { run.vecIdxUse[arr] = 1 }
   return 0
 }
 
-function vecNoteIndexWrite(lhsIx: i32) {
+function vecNoteIndexWrite(run: LintRun, lhsIx: i32) {
   const lhs = nodeAt(lhsIx)
   if lhs is Index {
     const arr = unwrapParen(lhs.idxArr)
-    if arr >= 0 { vecIdxUse[arr] = 2 }
+    if arr >= 0 { run.vecIdxUse[arr] = 2 }
   }
   return 0
 }
@@ -2178,59 +2254,63 @@ function vecNoteIndexWrite(lhsIx: i32) {
 // A list literal in a returned position of a module function: queued when the function's
 // return annotation is `f64[]`/`f32[]`, or it has none and every element is visibly a
 // float. Whether every caller reads the result as a vector is known once the scan is done.
-function vecCheckReturned(ix: i32) {
-  if vecFnDecl < 0 || !vecRetLit.has(ix) || vecLitElems(ix).length == 0 {
+function vecCheckReturned(run: LintRun, ix: i32) {
+  if run.vecFnDecl < 0
+    || !run.vecRetLit.has(ix)
+    || vecLitElems(ix).length == 0 {
     return 0
   }
   let ty = ""
-  if vecFnRet >= 0 {
-    ty = vecListElem(annNameOf(vecFnRet))
+  if run.vecFnRet >= 0 {
+    ty = vecListElem(annNameOf(run.vecFnRet))
   } else {
-    ty = vecLitFloatTy(ix)
+    ty = vecLitFloatTy(run, ix)
   }
   if ty != "" {
-    vecRetLits.push(ix)
-    vecRetFns.push(vecFnDecl)
-    vecRetTys.push(ty)
+    run.vecRetLits.push(ix)
+    run.vecRetFns.push(run.vecFnDecl)
+    run.vecRetTys.push(ty)
   }
   return 0
 }
 
 // A `let`/`const` at `ix` (`declNodes` id `id`) bound to a call of a module function: the
 // call's context is that local, tracked so its reads are classified.
-function vecNoteCallLet(ix: i32, id: i32) {
+function vecNoteCallLet(run: LintRun, ix: i32, id: i32) {
   const n = nodeAt(ix)
   if n is LetDecl {
     const init = unwrapParen(n.letInit)
     if init < 0 || init >= P.nodes.length || !(nodeAt(init) is Call) {
       return 0
     }
-    if vecCallCtx.has(init) { return 0 }
-    vecCallCtx[init] = id + 2
-    if !vecTy.has(id) { vecTrack(id, "") }
+    if run.vecCallCtx.has(init) { return 0 }
+    run.vecCallCtx[init] = id + 2
+    if !run.vecTy.has(id) { vecTrack(run, id, "") }
   }
   return 0
 }
 
 // A module function's name read anywhere but as a callee lets its result go unseen.
-function vecNoteFnRef(ix: i32, nid: i32) {
-  const d = lnModFnDecl[nid]
-  if d < 0 || vecCalleeIx.has(ix) || lintBindDeclId(nid) >= 0 { return 0 }
-  vecFnEscapes[d] = 1
+function vecNoteFnRef(run: LintRun, ix: i32, nid: i32) {
+  const d = run.lnModFnDecl[nid]
+  if d < 0 || run.vecCalleeIx.has(ix) || lintBindDeclId(run, nid) >= 0 {
+    return 0
+  }
+  run.vecFnEscapes[d] = 1
   return 0
 }
 
 // Whether every caller of module function `d` reads its result only at constant indexes,
 // directly or through a local read that way. Needs one caller, and a function not exported.
-function vecCallersReadAsVector(d: i32): boolean {
-  if vecFnEscapes.has(d) || declIsExported(d) { return false }
+function vecCallersReadAsVector(run: LintRun, d: i32): boolean {
+  if run.vecFnEscapes.has(d) || declIsExported(d) { return false }
   let seen = 0
   let i = 0
-  while i < vecCallIxs.length {
-    if vecCallFns[i] == d {
-      const ctx = vecCallCtx[vecCallIxs[i]] ?? 0
+  while i < run.vecCallIxs.length {
+    if run.vecCallFns[i] == d {
+      const ctx = run.vecCallCtx[run.vecCallIxs[i]] ?? 0
       if ctx == 0 { return false }
-      if ctx >= 2 && !vecOnlyConstReads(ctx - 2) { return false }
+      if ctx >= 2 && !vecOnlyConstReads(run, ctx - 2) { return false }
       seen = seen + 1
     }
     i = i + 1
@@ -2239,10 +2319,10 @@ function vecCallersReadAsVector(d: i32): boolean {
 }
 
 // Whether every literal queued as returned by `d` has `n` elements.
-function vecRetLengthsAgree(d: i32, n: i32): boolean {
+function vecRetLengthsAgree(run: LintRun, d: i32, n: i32): boolean {
   let i = 0
-  while i < vecRetLits.length {
-    if vecRetFns[i] == d && vecLitElems(vecRetLits[i]).length != n {
+  while i < run.vecRetLits.length {
+    if run.vecRetFns[i] == d && vecLitElems(run.vecRetLits[i]).length != n {
       return false
     }
     i = i + 1
@@ -2252,31 +2332,29 @@ function vecRetLengthsAgree(d: i32, n: i32): boolean {
 
 // Queue each list-literal argument of call `n` whose parameter is a tracked `f64[]` or
 // `f32[]`; whether the callee reads it as a vector is known once the scan is done.
-function vecNoteCall(n: Call, ix: i32) {
+function vecNoteCall(run: LintRun, n: Call, ix: i32) {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return 0 }
-  const d = vecModFnOf(n.callFn, 1)
+  const d = vecModFnOf(run, n.callFn, 1)
   if d < 0 { return 0 }
   // Only a callee naming an unshadowed module function is ever asked about.
-  if nodeAt(n.callFn) is Ident { vecCalleeIx[n.callFn] = 1 }
+  if nodeAt(n.callFn) is Ident { run.vecCalleeIx[n.callFn] = 1 }
   if d >= P.nodes.length { return 0 }
-  vecCallIxs.push(ix)
-  vecCallFns.push(d)
+  run.vecCallIxs.push(ix)
+  run.vecCallFns.push(d)
   const fd = nodeAt(d)
   if fd is FuncDecl {
     let shift = 0
     if nodeAt(n.callFn) is Member { shift = 1 }
-    let a = 0
-    while a < n.callArgs.length {
-      const lit = unwrapParen(n.callArgs[a])
+    for x, a in n.callArgs {
+      const lit = unwrapParen(x)
       let named = ""
       if a < n.callArgNames.length { named = n.callArgNames[a] }
       const pix = vecParamAt(fd, a + shift, named)
       if pix >= 0 && vecLitElems(lit).length > 0 {
-        vecArgLits.push(lit)
-        vecArgParams.push(pix)
-        vecArgTys.push(vecListElem(annNameOf(vecParamType(pix))))
+        run.vecArgLits.push(lit)
+        run.vecArgParams.push(pix)
+        run.vecArgTys.push(vecListElem(annNameOf(vecParamType(pix))))
       }
-      a = a + 1
     }
   }
   return 0
@@ -2285,9 +2363,7 @@ function vecNoteCall(n: Call, ix: i32) {
 // The parameter node of `fd` an argument lands on: by `named` when it carries a name,
 // else at position `at`; -1 when there is none.
 function vecParamAt(fd: FuncDecl, at: i32, named: string): i32 {
-  let p = 0
-  while p < fd.fnParams.length {
-    const pix = fd.fnParams[p]
+  for pix, p in fd.fnParams {
     if pix >= 0 && pix < P.nodes.length {
       const pn = nodeAt(pix)
       if pn is Param {
@@ -2295,7 +2371,6 @@ function vecParamAt(fd: FuncDecl, at: i32, named: string): i32 {
         if named == "" && p == at { return pix }
       }
     }
-    p = p + 1
   }
   return -1
 }
@@ -2307,41 +2382,43 @@ function vecParamType(pix: i32): i32 {
 }
 
 // Whether tracked binding `id` is read, and read only at constant indexes.
-function vecOnlyConstReads(id: i32): boolean {
-  return (vecReads[id] ?? 0) > 0 && (vecOther[id] ?? 1) == 0
+function vecOnlyConstReads(run: LintRun, id: i32): boolean {
+  return (run.vecReads[id] ?? 0) > 0 && (run.vecOther[id] ?? 1) == 0
 }
 
 // After the scan: report each tracked local, each queued argument whose parameter the
 // callee reads only as a vector, and each returned literal whose callers all do.
-function vecReportScanned() {
+function vecReportScanned(run: LintRun) {
   let r = 0
-  while r < vecRetLits.length {
-    const d = vecRetFns[r]
-    const n = vecLitElems(vecRetLits[r]).length
-    if vecRetLengthsAgree(d, n) && vecCallersReadAsVector(d) {
+  while r < run.vecRetLits.length {
+    const d = run.vecRetFns[r]
+    const n = vecLitElems(run.vecRetLits[r]).length
+    if vecRetLengthsAgree(run, d, n) && vecCallersReadAsVector(run, d) {
       vecReport(
-        vecRetLits[r],
-        vecRetTys[r],
+        run,
+        run.vecRetLits[r],
+        run.vecRetTys[r],
         "is returned to callers that read it only at fixed indexes",
       )
     }
     r = r + 1
   }
   let k = 0
-  while k < vecIds.length {
-    const id = vecIds[k]
+  while k < run.vecIds.length {
+    const id = run.vecIds[k]
     if (
       id >= 0
-      && id < declNodes.length
-      && declKinds[id] == 0
-      && (vecTy[id] ?? "") != ""
-      && vecOnlyConstReads(id)
+      && id < run.declNodes.length
+      && run.declKinds[id] == 0
+      && (run.vecTy[id] ?? "") != ""
+      && vecOnlyConstReads(run, id)
     ) {
-      const dn = nodeAt(declNodes[id])
+      const dn = nodeAt(run.declNodes[id])
       if dn is LetDecl {
         vecReport(
+          run,
           unwrapParen(dn.letInit),
-          vecTy[id] ?? "f64",
+          run.vecTy[id] ?? "f64",
           "is only read at fixed indexes",
         )
       }
@@ -2349,12 +2426,13 @@ function vecReportScanned() {
     k = k + 1
   }
   let i = 0
-  while i < vecArgLits.length {
-    const id = vecParamId[vecArgParams[i]] ?? -1
-    if id >= 0 && vecArgTys[i] != "" && vecOnlyConstReads(id) {
+  while i < run.vecArgLits.length {
+    const id = run.vecParamId[run.vecArgParams[i]] ?? -1
+    if id >= 0 && run.vecArgTys[i] != "" && vecOnlyConstReads(run, id) {
       vecReport(
-        vecArgLits[i],
-        vecArgTys[i],
+        run,
+        run.vecArgLits[i],
+        run.vecArgTys[i],
         "goes to a parameter read only at fixed indexes",
       )
     }
@@ -2364,7 +2442,7 @@ function vecReportScanned() {
 }
 
 // Report list literal `ix` (2 to 4 elements of `ty`), spanning its first line.
-function vecReport(ix: i32, ty: string, how: string) {
+function vecReport(run: LintRun, ix: i32, ty: string, how: string) {
   const n = vecLitElems(ix).length
   const first = nodeStartTok(ix)
   if first < 0 || n == 0 { return 0 }
@@ -2372,6 +2450,7 @@ function vecReport(ix: i32, ty: string, how: string) {
   if n == 3 { fields = "{ x, y, z }" }
   if n == 4 { fields = "{ x, y, z, w }" }
   lintEmitAtSpan(
+    run,
     "float-list-as-vector",
     "this "
       + i32ToStr(n)
@@ -2395,15 +2474,15 @@ function vecReport(ix: i32, ty: string, how: string) {
 // `(x >> k) & mask`, where `mask` keeps exactly the `w - k` low bits of a `w`-bit `x`, is
 // `x >>> k`: the mask clears precisely the copies of the sign bit `>>` shifted in. Fires
 // only when that is exact: `x` visibly `i32` or `i64`, `k` and `mask` literals.
-function shiftMaskVisit(n: BinExpr) {
+function shiftMaskVisit(run: LintRun, n: BinExpr) {
   if n.binOp != "&" || n.binTpl != 0 { return 0 }
-  if shiftMaskTry(n.binLeft, n.binRight) { return 0 }
-  shiftMaskTry(n.binRight, n.binLeft)
+  if shiftMaskTry(run, n.binLeft, n.binRight) { return 0 }
+  shiftMaskTry(run, n.binRight, n.binLeft)
   return 0
 }
 
 // Report when `shIx` is `x >> k` and `maskIx` the literal that makes the pair `x >>> k`.
-function shiftMaskTry(shIx: i32, maskIx: i32): boolean {
+function shiftMaskTry(run: LintRun, shIx: i32, maskIx: i32): boolean {
   const s = unwrapParen(shIx)
   if s < 0 || s >= P.nodes.length { return false }
   const sh = nodeAt(s)
@@ -2412,17 +2491,18 @@ function shiftMaskTry(shIx: i32, maskIx: i32): boolean {
     const kv = lintIntLitValue(sh.binRight)
     if kv < 1 || kv > 63 { return false }
     const k = kv as% i32
-    const w = intWidthOf(sh.binLeft, 0)
+    const w = intWidthOf(run, sh.binLeft, 0)
     if (w != 32 && w != 64) || k >= w { return false }
     const want = ((1 as i64) << (w - k)) - 1
     if lintIntLitValue(maskIx) != want { return false }
     const first = nodeStartTok(shIx)
     const end = nodeSpanEndTok(maskIx)
     if first < 0 || end < 0 { return false }
-    let x = piOperandSource(sh.binLeft)
+    let x = piOperandSource(run, sh.binLeft)
     if x == "" { x = "x" }
     const kTxt = i32ToStr(k)
     lintEmitAtSpan(
+      run,
       "shift-mask-is-logical-shift",
       "masking `"
         + x
@@ -2484,17 +2564,17 @@ function lintIntLitValue(ix: i32): i64 {
 
 // The integer width expression `ix` visibly has: 32 or 64 by an annotation, `as` or a
 // module function's return type, -1 for an integer literal (it adapts), 0 when unknown.
-function intWidthOf(ix: i32, depth: i32): i32 {
+function intWidthOf(run: LintRun, ix: i32, depth: i32): i32 {
   if ix < 0 || ix >= P.nodes.length || depth > 8 { return 0 }
   const e = nodeAt(ix)
   return match e {
     NumLit => if lintNumLexIsFloat(e.numText) { 0 } else { -1 }
-    Paren => intWidthOf(e.parInner, depth + 1)
-    Unary => if e.unOp == "-" || e.unOp == "~" { intWidthOf(e.unArg, depth + 1) } else { 0 }
-    Ident => intWidthOfName(ix, e.identName, depth)
+    Paren => intWidthOf(run, e.parInner, depth + 1)
+    Unary => if e.unOp == "-" || e.unOp == "~" { intWidthOf(run, e.unArg, depth + 1) } else { 0 }
+    Ident => intWidthOfName(run, ix, e.identName, depth)
     AsExpr => intWidthName(e.asTy)
-    Call => intWidthName(annNameOf(vecModFnRet(e.callFn)))
-    BinExpr => intWidthOfArith(e, depth)
+    Call => intWidthName(annNameOf(vecModFnRet(run, e.callFn)))
+    BinExpr => intWidthOfArith(run, e, depth)
     StrLit | CharLit | BoolLit | NullLit | Member | OptMember | Index => 0
     ArrayLit | ObjLit | FieldInit | Spread | IsExpr | MatchExpr | ErrExpr | LoopVar | ShapeForm => 0
     FuncDecl | IfStmt | WhileStmt | ForRange | ForIn | Block | Program => 0
@@ -2513,23 +2593,23 @@ function intWidthName(name: string): i32 {
 
 // A name read's width: its annotation, else the initialiser of an un-annotated binding.
 // A binding of a bare literal is unknown, since the literal takes its type from later uses.
-function intWidthOfName(ix: i32, name: string, depth: i32): i32 {
-  const d = lintNameDecl(ix, name)
+function intWidthOfName(run: LintRun, ix: i32, name: string, depth: i32): i32 {
+  const d = lintNameDecl(run, ix, name)
   if d < 0 || d >= P.nodes.length { return 0 }
   const ann = bindAnnAt(d)
   if ann >= 0 { return intWidthName(annNameOf(ann)) }
-  const w = intWidthOf(letInitAt(d), depth + 1)
+  const w = intWidthOf(run, letInitAt(d), depth + 1)
   if w < 0 { return 0 }
   return w
 }
 
 // The width of an integer operator expression: a shift takes its left operand's, the
 // others need both operands to agree, a literal adapting to the other side.
-function intWidthOfArith(e: BinExpr, depth: i32): i32 {
+function intWidthOfArith(run: LintRun, e: BinExpr, depth: i32): i32 {
   const op = e.binOp
   if e.binTpl != 0 { return 0 }
   if op == "<<" || op == ">>" || op == ">>>" {
-    return intWidthOf(e.binLeft, depth + 1)
+    return intWidthOf(run, e.binLeft, depth + 1)
   }
   const arith = op == "+"
     || op == "-"
@@ -2538,8 +2618,8 @@ function intWidthOfArith(e: BinExpr, depth: i32): i32 {
     || op == "~/"
     || op == "%"
   if !arith && op != "&" && op != "|" && op != "^" { return 0 }
-  const l = intWidthOf(e.binLeft, depth + 1)
-  const r = intWidthOf(e.binRight, depth + 1)
+  const l = intWidthOf(run, e.binLeft, depth + 1)
+  const r = intWidthOf(run, e.binRight, depth + 1)
   if l == 0 || r == 0 { return 0 }
   if l < 0 { return r }
   if r < 0 || r == l { return l }
@@ -2552,7 +2632,7 @@ function intWidthOfArith(e: BinExpr, depth: i32): i32 {
 // shared walker reaches every block — nested, `if` branches, loop bodies, blocks in
 // expression position, function bodies — and still recurses into an already-dead
 // tail, so unreachable code nested deeper is reported too.
-function unreachableVisit(ix: i32) {
+function unreachableVisit(run: LintRun, ix: i32) {
   const s = nodeAt(ix)
   if s is Block {
     const st = s.blkStmts
@@ -2564,6 +2644,7 @@ function unreachableVisit(ix: i32) {
     }
     if dead >= 0 {
       lintEmit(
+        run,
         "unreachable-code",
         "Unreachable code: this can never execute",
         "warning",
@@ -2588,19 +2669,13 @@ function unreachableVisit(ix: i32) {
 const URC_EXIT = 1 // some path RETURNS from the function without a self-call
 const URC_FALL = 2 // some path REACHES THE NEXT statement without a self-call
 
-// The name the current analysis treats as the self-call. Set per `FuncDecl` by
-// `uncondRecursionVisit`; the analysis below never re-enters the visitor, so a
-// plain assignment (no save/restore) is the whole discipline it needs.
-let urcName = ""
-let urcDecl = -1
-
-function uncondRecursionVisit(ix: i32) {
+function uncondRecursionVisit(run: LintRun, ix: i32) {
   const s = nodeAt(ix)
   if s is FuncDecl {
     if s.fnName.length == 0 || s.fnBody < 0 { return 0 }
-    urcName = s.fnName
-    urcDecl = ix
-    if urcStmtFlags(s.fnBody) == 0 {
+    run.urcName = s.fnName
+    run.urcDecl = ix
+    if urcStmtFlags(run, s.fnBody) == 0 {
       // Falling off the end of the body is a return (the block's implicit value), so
       // `0` — neither a clean exit nor a clean fall-through — means every path recurses.
       const msg = "This function always recurses: every path through `"
@@ -2609,6 +2684,7 @@ function uncondRecursionVisit(ix: i32) {
       // Anchor at the declaration's name token: the node's own anchor is its closing
       // `}`, which points at the wrong line.
       lintEmitAtTok(
+        run,
         "unconditional-recursion",
         msg,
         "warning",
@@ -2623,75 +2699,73 @@ function uncondRecursionVisit(ix: i32) {
 // form the parser produces — plain `f(…)`, UFCS `x.m(…)`, an operator — is a `Call`
 // with an `Ident` callee, so one name test covers them all; a callee that resolves to
 // another declaration, such as a nested function shadowing the name, is not a self-call.
-function urcIsSelfCallee(ix: i32) {
+function urcIsSelfCallee(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
   const c = nodeAt(ix)
-  if !(c is Ident) || c.identName != urcName { return false }
-  const d = lintDeclOf(ix)
-  return d < 0 || d == urcDecl
+  if !(c is Ident) || c.identName != run.urcName { return false }
+  const d = lintDeclOf(run, ix)
+  return d < 0 || d == run.urcDecl
 }
 
 // True when SOME evaluation path of expression `ix` performs no self-call.
 // Absent slots (`-1`) and unknown leaves are clean — the conservative direction,
 // since only "no clean path anywhere" fires the rule.
-function urcExprClean(ix: i32) {
+function urcExprClean(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return true }
   const e = nodeAt(ix)
   if e is Call {
-    if urcIsSelfCallee(e.callFn) { return false }
-    if !urcExprClean(e.callFn) { return false }
+    if urcIsSelfCallee(run, e.callFn) { return false }
+    if !urcExprClean(run, e.callFn) { return false }
     let i = 0
     while i < e.callArgs.length {
-      if !urcExprClean(e.callArgs[i]) { return false }
+      if !urcExprClean(run, e.callArgs[i]) { return false }
       i = i + 1
     }
     return true
   } else if e is BinExpr {
-    if !urcExprClean(e.binLeft) { return false }
+    if !urcExprClean(run, e.binLeft) { return false }
     // `&&` / `||` / `??` may never evaluate their right operand, so a self-call
     // there is a path the short circuit skips.
     if e.binOp == "&&" || e.binOp == "||" || e.binOp == "??" { return true }
-    return urcExprClean(e.binRight)
+    return urcExprClean(run, e.binRight)
   } else if e is Unary {
-    return urcExprClean(e.unArg)
+    return urcExprClean(run, e.unArg)
   } else if e is Paren {
-    return urcExprClean(e.parInner)
+    return urcExprClean(run, e.parInner)
   } else if e is Member {
-    return urcExprClean(e.memObj)
+    return urcExprClean(run, e.memObj)
   } else if e is OptMember {
-    return urcExprClean(e.omObj)
+    return urcExprClean(run, e.omObj)
   } else if e is Index {
-    if !urcExprClean(e.idxArr) { return false }
-    return urcExprClean(e.idxIndex)
+    if !urcExprClean(run, e.idxArr) { return false }
+    return urcExprClean(run, e.idxIndex)
   } else if e is ArrayLit {
-    let i = 0
-    while i < e.arrElems.length {
-      if !urcExprClean(e.arrElems[i]) { return false }
-      i = i + 1
+    for x in e.arrElems {
+      if !urcExprClean(run, x) { return false }
     }
     return true
   } else if e is ObjLit {
     let i = 0
     while i < e.objFields.length {
-      if !urcExprClean(e.objFields[i]) { return false }
+      if !urcExprClean(run, e.objFields[i]) { return false }
       i = i + 1
     }
     return true
   } else if e is FieldInit {
-    return urcExprClean(e.fiValue)
+    return urcExprClean(run, e.fiValue)
   } else if e is IsExpr {
-    return urcExprClean(e.isObj)
+    return urcExprClean(run, e.isObj)
   } else if e is AsExpr {
-    return urcExprClean(e.asObj)
+    return urcExprClean(run, e.asObj)
   } else if e is Block {
     // VL's block-valued forms reach expression position; their clean paths are the
     // statement analysis's. The delegation is one-way by construction — the three kinds
     // below are handled explicitly in `urcStmtFlags` — so the two cannot spin.
-    return urcStmtFlags(ix) != 0
+    return urcStmtFlags(run, ix) != 0
   } else if e is IfStmt {
-    return urcStmtFlags(ix) != 0
+    return urcStmtFlags(run, ix) != 0
   } else if e is MatchExpr {
-    return urcStmtFlags(ix) != 0
+    return urcStmtFlags(run, ix) != 0
   }
   // Every leaf (a literal, an identifier, a type node, a recovery node) is
   // clean: it performs no call at all.
@@ -2701,18 +2775,18 @@ function urcExprClean(ix: i32) {
 // The clean-path flags of statement `ix` (`URC_EXIT` | `URC_FALL`, see above).
 // `0` is the firing condition: every path through the statement performs a
 // self-call, or leaves via `break`/`continue` — which is not a function exit.
-function urcStmtFlags(ix: i32) {
+function urcStmtFlags(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return URC_FALL }
   const s = nodeAt(ix)
   if s is RetStmt {
-    if urcExprClean(s.retArg) { return URC_EXIT }
+    if urcExprClean(run, s.retArg) { return URC_EXIT }
     return 0
   } else if s is BreakStmt {
     return 0
   } else if s is ContinueStmt {
     return 0
   } else if s is Block {
-    return urcBlockFlags(s.blkStmts)
+    return urcBlockFlags(run, s.blkStmts)
   } else if s is IfStmt {
     // An `else if` chain is walked along its spine, so its depth costs no stack.
     let acc = 0
@@ -2721,52 +2795,48 @@ function urcStmtFlags(ix: i32) {
       const c = nodeAt(cur)
       cur = -1
       if c is IfStmt {
-        if !urcExprClean(c.ifCond) { return acc }
-        acc = acc | urcStmtFlags(c.ifThen)
+        if !urcExprClean(run, c.ifCond) { return acc }
+        acc = acc | urcStmtFlags(run, c.ifThen)
         // A missing `else` IS a clean fall-through: the condition being false skips
         // the arm entirely. This is what spares the `if n == 0 { return 0 }` guard.
         if c.ifElse < 0 { return acc | URC_FALL }
         if nodeAt(c.ifElse) is IfStmt {
           cur = c.ifElse
         } else {
-          return acc | urcStmtFlags(c.ifElse)
+          return acc | urcStmtFlags(run, c.ifElse)
         }
       }
     }
     return acc
   } else if s is WhileStmt {
-    if !urcExprClean(s.whileCond) { return 0 }
+    if !urcExprClean(run, s.whileCond) { return 0 }
     // A loop body may run zero times, so the loop always falls through cleanly;
     // a `return` inside it contributes its own clean exit.
-    return URC_FALL | (urcStmtFlags(s.whileBody) & URC_EXIT)
+    return URC_FALL | (urcStmtFlags(run, s.whileBody) & URC_EXIT)
   } else if s is ForRange {
-    if !urcExprClean(s.frFrom) { return 0 }
-    if !urcExprClean(s.frTo) { return 0 }
-    if !urcExprClean(s.frStep) { return 0 }
-    return URC_FALL | (urcStmtFlags(s.frBody) & URC_EXIT)
+    if !urcExprClean(run, s.frFrom) { return 0 }
+    if !urcExprClean(run, s.frTo) { return 0 }
+    if !urcExprClean(run, s.frStep) { return 0 }
+    return URC_FALL | (urcStmtFlags(run, s.frBody) & URC_EXIT)
   } else if s is ForIn {
-    if !urcExprClean(s.fiIter) { return 0 }
-    return URC_FALL | (urcStmtFlags(s.fiBody) & URC_EXIT)
+    if !urcExprClean(run, s.fiIter) { return 0 }
+    return URC_FALL | (urcStmtFlags(run, s.fiBody) & URC_EXIT)
   } else if s is LetDecl {
-    if urcExprClean(s.letInit) { return URC_FALL }
+    if urcExprClean(run, s.letInit) { return URC_FALL }
     return 0
   } else if s is FuncDecl {
     // A nested declaration executes nothing where it stands, and its body runs
     // only when IT is called — never descend into it.
     return URC_FALL
   } else if s is MatchExpr {
-    if !urcExprClean(s.matchScrut) { return 0 }
+    if !urcExprClean(run, s.matchScrut) { return 0 }
     if s.matchBodies.length == 0 { return URC_FALL }
     let f = 0
-    let i = 0
-    while i < s.matchBodies.length {
-      f = f | urcStmtFlags(s.matchBodies[i])
-      i = i + 1
-    }
+    for x in s.matchBodies { f = f | urcStmtFlags(run, x) }
     return f
   }
   // Everything else in statement position is an expression statement.
-  if urcExprClean(ix) { return URC_FALL }
+  if urcExprClean(run, ix) { return URC_FALL }
   return 0
 }
 
@@ -2774,14 +2844,12 @@ function urcStmtFlags(ix: i32) {
 // stops at the first one with no clean fall-through: nothing after it is reached
 // on a clean path. Clean exits found before that point still count, and reaching
 // the end of the list is itself a clean fall-through.
-function urcBlockFlags(stmts: i32[]) {
+function urcBlockFlags(run: LintRun, stmts: i32[]) {
   let exits = 0
-  let i = 0
-  while i < stmts.length {
-    const f = urcStmtFlags(stmts[i])
+  for st in stmts {
+    const f = urcStmtFlags(run, st)
     exits = exits | (f & URC_EXIT)
     if (f & URC_FALL) == 0 { return exits }
-    i = i + 1
   }
   return exits | URC_FALL
 }
@@ -2796,16 +2864,6 @@ function urcBlockFlags(stmts: i32[]) {
 // Exemptions: an `export`ed function is public surface and never flagged; a
 // `_`-prefixed name is the intentionally-unused marker and downgrades to a `hint`.
 
-// Every name the scan meets gets a dense per-module id, so the scope chain and the name
-// sets below are array reads; `lnFlags` holds one bit per set a name belongs to.
-let lnIds: Map<string, i32> = Map()
-let lnFlags: i32[] = []
-// Per name id: the innermost scope entry, the module function's name token, its declaration.
-let lnHead: i32[] = []
-let lnModFnTok: i32[] = []
-// The functions in scope where the scan is.
-let lnFns: string[] = []
-let lnModFnDecl: i32[] = []
 const LN_REF = 1
 const LN_GETTER = 2
 const LN_PROP = 4
@@ -2814,78 +2872,64 @@ const LN_BUILTIN = 16
 // A type a union, an `is` or a `match` arm discriminates on, by its fields (`unused-field`).
 const LN_SHAPE = 32
 
-// Empty the ids, then mint the builtins' so `shadowed-function` reads a bit for them.
-function lnReset() {
-  lnIds = Map()
-  lnFlags = []
-  lnHead = []
-  lnModFnTok = []
-  lnModFnDecl = []
-  let i = 0
-  while i < LINT_BUILTIN_FNS.length {
-    lnMark(lnId(LINT_BUILTIN_FNS[i]), LN_BUILTIN)
-    i = i + 1
-  }
+// Mint the builtins' ids so `shadowed-function` reads a bit for them.
+function lnMarkBuiltins(run: LintRun) {
+  for x in LINT_BUILTIN_FNS { lnMark(run, lnId(run, x), LN_BUILTIN) }
   return 0
 }
 
 // The id of `name`, minted on first sight.
-function lnId(name: string): i32 {
-  const hit = lnIds[name]
+function lnId(run: LintRun, name: string): i32 {
+  const hit = run.lnIds[name]
   if hit != null { return hit }
-  const id = lnFlags.length
-  lnIds[name] = id
-  lnFlags.push(0)
-  lnHead.push(-1)
-  lnModFnTok.push(-1)
-  lnModFnDecl.push(-1)
+  const id = run.lnFlags.length
+  run.lnIds[name] = id
+  run.lnFlags.push(0)
+  run.lnHead.push(-1)
+  run.lnModFnTok.push(-1)
+  run.lnModFnDecl.push(-1)
   return id
 }
 
 // The id of `name`, or -1 when the scan never met it.
-function lnFind(name: string) { return lnIds[name] ?? -1 }
+function lnFind(run: LintRun, name: string) { return run.lnIds[name] ?? -1 }
 
-function lnHas(name: string, bit: i32) {
-  const id = lnFind(name)
-  return id >= 0 && (lnFlags[id] & bit) != 0
+function lnHas(run: LintRun, name: string, bit: i32) {
+  const id = lnFind(run, name)
+  return id >= 0 && (run.lnFlags[id] & bit) != 0
 }
 
-function lnMark(id: i32, bit: i32) {
-  lnFlags[id] = lnFlags[id] | bit
+function lnMark(run: LintRun, id: i32, bit: i32) {
+  run.lnFlags[id] = run.lnFlags[id] | bit
   return 0
 }
 
 // The declaration of module function `name`, or -1.
-function lintModFnDeclOf(name: string) {
-  const id = lnFind(name)
+function lintModFnDeclOf(run: LintRun, name: string) {
+  const id = lnFind(run, name)
   if id < 0 { return -1 }
-  return lnModFnDecl[id]
+  return run.lnModFnDecl[id]
 }
 
 // Record module function `nid`'s name token `tok` (kept when -1) and declaration `ix`.
-function lnNoteModFn(nid: i32, tok: i32, ix: i32) {
-  if tok >= 0 { lnModFnTok[nid] = tok }
-  lnModFnDecl[nid] = ix
+function lnNoteModFn(run: LintRun, nid: i32, tok: i32, ix: i32) {
+  if tok >= 0 { run.lnModFnTok[nid] = tok }
+  run.lnModFnDecl[nid] = ix
   return 0
 }
 
 // Whether the file references `name`. A property read `.p` sets `p`'s getter bit, so `.p`
 // is referenced when `p` is read as a property or the name `.p` is itself recorded.
-function refNamesHas(name: string) {
-  if lnHas(name, LN_REF) { return true }
+function refNamesHas(run: LintRun, name: string) {
+  if lnHas(run, name, LN_REF) { return true }
   return name.length > 0
     && name[0] == '.'
-    && lnHas(name.slice(1, name.length), LN_GETTER)
+    && lnHas(run, name.slice(1, name.length), LN_GETTER)
 }
 
-// Did the file use a bracket at all — a read `x[i]`, a write `x[i] = v`? An index
-// operator has no callable name, so the reference-name set above structurally cannot
-// see it referenced: its only use spelling is the bracket, which resolves by the
-// receiver's type, and lint runs on the parse tree with no types.
-let lintSawIndexRead = false
-let lintSawIndexWrite = false
-
-function refNamesAdd(name: string) { lnMark(lnId(name), LN_REF) }
+function refNamesAdd(run: LintRun, name: string) {
+  lnMark(run, lnId(run, name), LN_REF)
+}
 
 // ── import-use side channels (unused-import) ─────────────────────────────────
 
@@ -2893,20 +2937,28 @@ function refNamesAdd(name: string) { lnMark(lnId(name), LN_REF) }
 // member-call whose property is a string on the `Member` and names the function
 // regardless of shadowing, and a type position, since type names are never value
 // `Ident`s. `unusedImports` consults both sets alongside the binding-keyed `declUsed`.
-function propNamesHas(name: string) { return lnHas(name, LN_PROP) }
+function propNamesHas(run: LintRun, name: string) {
+  return lnHas(run, name, LN_PROP)
+}
 
-function propNamesAdd(name: string) { lnMark(lnId(name), LN_PROP) }
+function propNamesAdd(run: LintRun, name: string) {
+  lnMark(run, lnId(run, name), LN_PROP)
+}
 
-function typeNamesHas(name: string) { return lnHas(name, LN_TYPE) }
+function typeNamesHas(run: LintRun, name: string) {
+  return lnHas(run, name, LN_TYPE)
+}
 
 // Add every maximal identifier RUN of a (possibly compound) type-annotation
 // name to the type-name set: `Box<Point>` → Box, Point; `i32[]` → i32;
 // `Map<string, Tok>` → string, Tok; `A | B` → A, B. Segment-wise because the
 // parser folds compound annotations into a single synthetic name string.
-function typeNamesAddSegments(name: string) { nameSegmentsMark(name, LN_TYPE) }
+function typeNamesAddSegments(run: LintRun, name: string) {
+  nameSegmentsMark(run, name, LN_TYPE)
+}
 
 // Mark every maximal identifier run of `name` with name-map bit `bit`.
-function nameSegmentsMark(name: string, bit: i32) {
+function nameSegmentsMark(run: LintRun, name: string, bit: i32) {
   let start = 0
   let i = 0
   while i <= name.length {
@@ -2919,7 +2971,7 @@ function nameSegmentsMark(name: string, bit: i32) {
       if c == '_' { isIdent = true }
     }
     if !isIdent {
-      if i > start { lnMark(lnId(name.slice(start, i)), bit) }
+      if i > start { lnMark(run, lnId(run, name.slice(start, i)), bit) }
       start = i + 1
     }
     i = i + 1
@@ -2931,24 +2983,22 @@ function nameSegmentsMark(name: string, bit: i32) {
 // names have no value scope here — so a flat pass over `P.nodes` covers every
 // annotation slot, including the ones the scope-aware `bindScan` skips, plus `is`
 // guards and union variant lists.
-function collectTypeNameRefs() {
+function collectTypeNameRefs(run: LintRun) {
   let i = 0
   while i < P.nodes.length {
     const n = nodeAt(i)
     if n is TypeRef {
-      typeNamesAddSegments(n.tyName)
-      if nuHasBar(n.tyName) { nameSegmentsMark(n.tyName, LN_SHAPE) }
+      typeNamesAddSegments(run, n.tyName)
+      if nuHasBar(n.tyName) { nameSegmentsMark(run, n.tyName, LN_SHAPE) }
     } else if n is IsExpr {
-      typeNamesAddSegments(n.isVariant)
-      nameSegmentsMark(n.isVariant, LN_SHAPE)
+      typeNamesAddSegments(run, n.isVariant)
+      nameSegmentsMark(run, n.isVariant, LN_SHAPE)
     } else if n is AsExpr {
-      typeNamesAddSegments(n.asTy)
+      typeNamesAddSegments(run, n.asTy)
     } else if n is UnionDecl {
-      let v = 0
-      while v < n.udVariants.length {
-        typeNamesAddSegments(n.udVariants[v])
-        nameSegmentsMark(n.udVariants[v], LN_SHAPE)
-        v = v + 1
+      for x in n.udVariants {
+        typeNamesAddSegments(run, x)
+        nameSegmentsMark(run, x, LN_SHAPE)
       }
     }
     i = i + 1
@@ -2967,43 +3017,16 @@ function collectTypeNameRefs() {
 // `let`s hoist for resolution; a block-local binds from its own statement onward, so
 // `let x = x + 1` reads the outer `x`; a loop variable shadows without being a
 // reported binding; and a function name is not a scope entry at all.
-let declUsed: i32[] = []
-let declWritten: i32[] = []
-// Per declaration: some occurrence READ it (not a write or a mutator receiver), and some
-// occurrence is anything other than the object of a `.f` access (`unused-field`).
-let declRead: i32[] = []
-let declEscaped: i32[] = []
-
-// The lexical scope stack: parallel (name id, declNodes-index) entries; `-1` marks
-// a shadowing-only entry (a loop variable). Innermost binding = highest index.
-let visNames: i32[] = []
-let visIds: i32[] = []
-
-// The per-name chain through that stack: `lnHead[id]` is the innermost entry's index
-// and `visPrev[i]` the next-outer entry sharing entry `i`'s name, -1 at each end. Pushes
-// and pops are LIFO, so the head is the innermost — a resolution is one read, not a walk
-// as deep as the module has bindings (B6a, `docs/internals/perf-opportunities-2026-09.md`).
-let visPrev: i32[] = []
-// The name token that declares each entry (-1 when the source holds none).
-let visToks: i32[] = []
-// 1 when the entry belongs to a chain `shadowedLocal` reported, so a deeper binding of
-// the same name joins that chain instead of reporting again.
-let visShadowed: i32[] = []
-// The stack depth at which the innermost enclosing function's entries begin, or -1
-// outside any function. An entry at or above it belongs to that function.
-let visFnMark = -1
-// The body of the innermost enclosing function, or -1 outside any.
-let visFnBody = -1
 
 // Push one scope entry: `id` is its `declNodes` index, or -1 for a shadowing-only
 // entry. The single writer of the stack and its chain, so the two cannot disagree.
-function visPushId(nid: i32, id: i32, tok: i32) {
-  visPrev.push(lnHead[nid])
-  lnHead[nid] = visNames.length
-  visNames.push(nid)
-  visIds.push(id)
-  visToks.push(tok)
-  visShadowed.push(0)
+function visPushId(run: LintRun, nid: i32, id: i32, tok: i32) {
+  run.visPrev.push(run.lnHead[nid])
+  run.lnHead[nid] = run.visNames.length
+  run.visNames.push(nid)
+  run.visIds.push(id)
+  run.visToks.push(tok)
+  run.visShadowed.push(0)
   return 0
 }
 
@@ -3011,65 +3034,74 @@ function visPushId(nid: i32, id: i32, tok: i32) {
 // local) and push it onto the scope stack. `tok` is the binding's name token when the
 // node cannot provide it — an `ImportDecl` declares several names, so kind 2 passes
 // its per-name token while kinds 0 and 1 pass -1 and read `declNameTokOf`.
-function bindPush(name: string, ix: i32, kind: i32, tok: i32) {
-  bindPushId(lnId(name), name, ix, kind, tok)
+function bindPush(run: LintRun, name: string, ix: i32, kind: i32, tok: i32) {
+  bindPushId(run, lnId(run, name), name, ix, kind, tok)
 }
 
 // `bindPush` for a name already interned as `nid`.
-function bindPushId(nid: i32, name: string, ix: i32, kind: i32, tok: i32) {
-  declIdOfNode[ix] = declNodes.length
-  declNodes.push(ix)
-  declKinds.push(kind)
-  declNames.push(name)
-  declToks.push(tok)
-  declUsed.push(0)
-  declWritten.push(0)
-  declRead.push(0)
-  declEscaped.push(0)
+function bindPushId(
+  run: LintRun,
+  nid: i32,
+  name: string,
+  ix: i32,
+  kind: i32,
+  tok: i32,
+) {
+  run.declIdOfNode[ix] = run.declNodes.length
+  run.declNodes.push(ix)
+  run.declKinds.push(kind)
+  run.declNames.push(name)
+  run.declToks.push(tok)
+  run.declUsed.push(0)
+  run.declWritten.push(0)
+  run.declRead.push(0)
+  run.declEscaped.push(0)
   let at = tok
   if at < 0 { at = declNameTokOf(ix) }
-  visPushId(nid, declNodes.length - 1, at)
+  visPushId(run, nid, run.declNodes.length - 1, at)
   return 0
 }
 
 // Pop scope entries down to `mark` (a `visNames.length` captured at scope entry),
 // relinking each popped name's head to the entry it shadowed.
-function bindTrim(mark: i32) {
-  while visNames.length > mark {
-    const top = visNames.length - 1
-    lnHead[visNames[top]] = visPrev[top]
-    visNames.pop()
-    visIds.pop()
-    visPrev.pop()
-    visToks.pop()
-    visShadowed.pop()
+function bindTrim(run: LintRun, mark: i32) {
+  while run.visNames.length > mark {
+    const top = run.visNames.length - 1
+    run.lnHead[run.visNames[top]] = run.visPrev[top]
+    run.visNames.pop()
+    run.visIds.pop()
+    run.visPrev.pop()
+    run.visToks.pop()
+    run.visShadowed.pop()
   }
   return 0
 }
 
 // The `declNodes` index of the innermost visible binding of the name with id `nid`, or -1.
-function visIdOf(nid: i32): i32 {
-  const i = if nid >= 0 { lnHead[nid] } else { -1 }
-  return if i >= 0 { visIds[i] } else { -1 }
+function visIdOf(run: LintRun, nid: i32): i32 {
+  const i = if nid >= 0 { run.lnHead[nid] } else { -1 }
+  return if i >= 0 { run.visIds[i] } else { -1 }
 }
 
 // Resolve `name` to its innermost visible binding; `flag` 0 marks it USED,
 // 1 marks it WRITTEN. A shadowing-only entry (`visIds` -1, a loop variable)
 // stops resolution — the name is that entry's, not an outer binding's.
-function bindMark(name: string, flag: i32) { bindMarkId(lnFind(name), flag) }
+function bindMark(run: LintRun, name: string, flag: i32) {
+  bindMarkId(run, lnFind(run, name), flag)
+}
 
 // `bindMark` for the name with id `nid` (-1 for a name the scan never met).
-function bindMarkId(nid: i32, flag: i32) {
-  const id = visIdOf(nid)
+function bindMarkId(run: LintRun, nid: i32, flag: i32) {
+  const id = visIdOf(run, nid)
   if id >= 0 {
-    if flag == 0 { declUsed[id] = 1 } else { declWritten[id] = 1 }
+    if flag == 0 { run.declUsed[id] = 1 } else { run.declWritten[id] = 1 }
   }
   return 0
 }
 
 // `x === null` / `x !== null`: a null test, which `==` spells. Read off the operator token, not
 // the op, since a checked tree has already rewritten the test to `==` (`checkBinExprNodeReal`).
-function identityNullTestVisit(n: BinExpr) {
+function identityNullTestVisit(run: LintRun, n: BinExpr) {
   const ln = nodeAt(unwrapParen(n.binLeft)) is NullLit
   const rn = nodeAt(unwrapParen(n.binRight)) is NullLit
   if !ln && !rn { return 0 }
@@ -3078,6 +3110,7 @@ function identityNullTestVisit(n: BinExpr) {
   const op = tokText(lastL + 1)
   if op != "===" && op != "!==" { return 0 }
   lintEmitAtTok(
+    run,
     "identity-null-test",
     "`"
       + op
@@ -3096,7 +3129,7 @@ function identityNullTestVisit(n: BinExpr) {
 // `twice(3)`, a minted callee the parse bank may since have dropped) still reads the receiver
 // its own tokens name, `r . f ( … )`: the binding and its field are marked read. Any
 // other token shape marks nothing.
-function repointedReceiverRead(call: i32) {
+function repointedReceiverRead(run: LintRun, call: i32) {
   let t = nodeTokOf(call)
   if t < 3 || t >= tokStreamLen() || tokText(t) != ")" { return 0 }
   let depth = 0
@@ -3110,48 +3143,50 @@ function repointedReceiverRead(call: i32) {
   if t < 3 || tokKind(t - 1) != "IDENT" || tokText(t - 2) != "." { return 0 }
   if tokKind(t - 3) != "IDENT" { return 0 }
   // As a `x.m(…)` callee reads them: the receiver read and passed on, the property read.
-  const nid = lnFind(tokText(t - 3))
-  bindMarkId(nid, 0)
-  nuRead[tokText(t - 1)] = true
-  return nuNoteIdent(-1, visIdOf(nid))
+  const nid = lnFind(run, tokText(t - 3))
+  bindMarkId(run, nid, 0)
+  run.nuRead[tokText(t - 1)] = true
+  return nuNoteIdent(run, -1, visIdOf(run, nid))
 }
 
 // Whether `Ident` `ix` of name `nid` stands above the `let` it names, in a function that runs
 // later: the scope stack has no entry for that `let` yet, though it may have an outer one.
-function readsLater(ix: i32, nid: i32) {
-  const d = lintDeclOf(ix)
-  return d >= 0 && lintBindDeclId(nid) != d && nodeAt(d) is LetDecl
+function readsLater(run: LintRun, ix: i32, nid: i32) {
+  const d = lintDeclOf(run, ix)
+  return d >= 0 && lintBindDeclId(run, nid) != d && nodeAt(d) is LetDecl
 }
 
 // Marks what each occurrence `readsLater` held back does to the declaration it names.
-function lateReadsMark() {
-  for ix in lateReads { identUse(ix, declIdOfNode[lintDeclOf(ix)] ?? -1) }
-  for ix in lateWrites {
-    const id = declIdOfNode[lintDeclOf(ix)] ?? -1
-    if id >= 0 { declWritten[id] = 1 }
+function lateReadsMark(run: LintRun) {
+  for ix in run.lateReads {
+    identUse(run, ix, run.declIdOfNode[lintDeclOf(run, ix)] ?? -1)
+  }
+  for ix in run.lateWrites {
+    const id = run.declIdOfNode[lintDeclOf(run, ix)] ?? -1
+    if id >= 0 { run.declWritten[id] = 1 }
   }
   return 0
 }
 
 // Marks declaration `id` for its occurrence at `ix`.
-function identUse(ix: i32, id: i32) {
+function identUse(run: LintRun, ix: i32, id: i32) {
   if id < 0 { return 0 }
-  declUsed[id] = 1
-  vecNoteUse(ix, id)
-  return nuNoteIdent(ix, id)
+  run.declUsed[id] = 1
+  vecNoteUse(run, ix, id)
+  return nuNoteIdent(run, ix, id)
 }
 
 // Marks each `typeof` operand's binding used and read, and its field steps read (spec D3.5): the
 // declaration the binder resolved its root name to, and the name itself for a function or an
 // import.
-function typeofReadsMark() {
+function typeofReadsMark(run: LintRun) {
   const ops = typeofOperandsAll()
   for op in ops {
     let r = op
     while r >= 0 && r < P.nodes.length && nodeAt(r) is Member {
       const m = nodeAt(r)
       if m is Member {
-        nuRead[m.memProp] = true
+        run.nuRead[m.memProp] = true
         r = m.memObj
       } else {
         r = -1
@@ -3160,18 +3195,18 @@ function typeofReadsMark() {
     if r < 0 || r >= P.nodes.length { continue }
     const rn = nodeAt(r)
     if rn is Ident {
-      refNamesAdd(rn.identName)
+      refNamesAdd(run, rn.identName)
       // The name as written: the merge may have renamed the node to its module's spelling.
       const tk = nodeTokOf(r)
       const written = if tk >= 0 && tk < tokStreamLen() { tokText(tk) } else { rn.identName }
-      typeNamesAddSegments(written)
-      refNamesAdd(written)
-      bindMark(written, 0)
-      const d = lintDeclOf(r)
-      const id = if d >= 0 { declIdOfNode[d] ?? -1 } else { -1 }
+      typeNamesAddSegments(run, written)
+      refNamesAdd(run, written)
+      bindMark(run, written, 0)
+      const d = lintDeclOf(run, r)
+      const id = if d >= 0 { run.declIdOfNode[d] ?? -1 } else { -1 }
       if id >= 0 {
-        declUsed[id] = 1
-        declRead[id] = 1
+        run.declUsed[id] = 1
+        run.declRead[id] = 1
       }
     }
   }
@@ -3181,71 +3216,71 @@ function typeofReadsMark() {
 // Record the node-local names — the callee `Ident` of a `Call`, any bare `Ident` value
 // reference, and operator-method dispatch — into the name map, and resolve `Ident`
 // occurrences to their binding.
-function nameVisit(ix: i32) {
+function nameVisit(run: LintRun, ix: i32) {
   const n = nodeAt(ix)
   if n is Call {
     // Record an `Ident` callee's name and a `Member` callee's property name: the
     // native parser does not desugar at parse time, so `x.m(…)` stays
     // `Call { callFn: Member(x, "m") }` and the property is the UFCS method name the
     // call dispatches to.
-    if n.callFn >= P.nodes.length { repointedReceiverRead(ix) }
+    if n.callFn >= P.nodes.length { repointedReceiverRead(run, ix) }
     if n.callFn >= 0 && n.callFn < P.nodes.length {
       const fn = nodeAt(n.callFn)
       if fn is Ident {
-        refNamesAdd(fn.identName)
-        if fn.pos < 0 { repointedReceiverRead(ix) }
+        refNamesAdd(run, fn.identName)
+        if fn.pos < 0 { repointedReceiverRead(run, ix) }
       } else if fn is Member {
-        nuNoteCallee(n.callFn, fn)
-        refNamesAdd(fn.memProp)
+        nuNoteCallee(run, n.callFn, fn)
+        refNamesAdd(run, fn.memProp)
         // A UFCS property reads the binding its spelling names by lexical scope, as an
         // identifier does; the import-use side channel records it too.
-        propNamesAdd(fn.memProp)
-        bindMark(fn.memProp, 0)
+        propNamesAdd(run, fn.memProp)
+        bindMark(run, fn.memProp, 0)
       } else if fn is OptMember {
         // `p?.m(…)` dispatches to the same function `p.m(…)` does, so the property
         // names it here too or the declaration reads as unused.
-        nuCallee[n.callFn] = true
-        refNamesAdd(fn.omProp)
-        propNamesAdd(fn.omProp)
-        bindMark(fn.omProp, 0)
+        run.nuCallee[n.callFn] = true
+        refNamesAdd(run, fn.omProp)
+        propNamesAdd(run, fn.omProp)
+        bindMark(run, fn.omProp, 0)
       }
     }
-    vecNoteCall(n, ix)
+    vecNoteCall(run, n, ix)
   } else if n is StrLit {
-    dollarHoleVisit(ix)
+    dollarHoleVisit(run, ix)
   } else if n is Ident {
     // Every occurrence counts as a use, an assignment LHS included, which keeps a
     // write-only binding off the unused-variable list.
-    const nid = lnId(n.identName)
-    lnMark(nid, LN_REF)
-    vecNoteFnRef(ix, nid)
-    if readsLater(ix, nid) {
-      lateReads.push(ix)
+    const nid = lnId(run, n.identName)
+    lnMark(run, nid, LN_REF)
+    vecNoteFnRef(run, ix, nid)
+    if readsLater(run, ix, nid) {
+      run.lateReads.push(ix)
     } else {
-      identUse(ix, visIdOf(nid))
+      identUse(run, ix, visIdOf(run, nid))
     }
   } else if n is Unary {
     // The name is recorded although there is no unary operator dispatch: `n.unOp` is
     // `"-"`, `"!"`, `"p+"` or `"p-"`, none of which can name a declaration this linter
     // tracks, and an arity-2 `function -(self, other)` is named by the `BinExpr` arm
     // below, which is the arm that dispatches.
-    refNamesAdd(n.unOp)
+    refNamesAdd(run, n.unOp)
   } else if n is MatchExpr {
-    matchPatNamesVisit(n)
+    matchPatNamesVisit(run, n)
   } else if n is Index {
-    lintSawIndexRead = true
-    if bacAstStr(n.idxArr, 0) { bacMark(ix) }
-    vecNoteIndex(n)
+    run.sawIndexRead = true
+    if bacAstStr(run, n.idxArr, 0) { bacMark(run, ix) }
+    vecNoteIndex(run, n)
   } else if n is Member {
     // A property read may be a getter's use, recorded as `.p` (`refNamesHas`).
-    lnMark(lnId(n.memProp), LN_GETTER)
-    nuNoteMember(ix, n.memObj, n.memProp)
+    lnMark(run, lnId(run, n.memProp), LN_GETTER)
+    nuNoteMember(run, ix, n.memObj, n.memProp)
   } else if n is OptMember {
-    lnMark(lnId(n.omProp), LN_GETTER)
-    nuNoteMember(ix, n.omObj, n.omProp)
+    lnMark(run, lnId(run, n.omProp), LN_GETTER)
+    nuNoteMember(run, ix, n.omObj, n.omProp)
   } else if n is ShapeForm && n.shKind == SHAPE_FIELD {
     // A field walk's `x.[f]` (functions.md T9.12) reads every field of the records it walks.
-    nuEqSeen = true
+    run.nuEqSeen = true
   } else if n is BinExpr {
     // An assignment `x = e` (the parser desugars `x += e` / `x++` to this shape)
     // whose LHS is a bare name marks that BINDING written — prefer-const
@@ -3255,33 +3290,33 @@ function nameVisit(ix: i32) {
       if lhsIx >= 0 && lhsIx < P.nodes.length {
         const lhs = nodeAt(lhsIx)
         if lhs is Ident {
-          if readsLater(lhsIx, lnFind(lhs.identName)) {
-            lateWrites.push(lhsIx)
+          if readsLater(run, lhsIx, lnFind(run, lhs.identName)) {
+            run.lateWrites.push(lhsIx)
           } else {
-            bindMark(lhs.identName, 1)
+            bindMark(run, lhs.identName, 1)
           }
-          nuSink[lhsIx] = true
+          run.nuSink[lhsIx] = true
         }
         if lhs is Index {
-          lintSawIndexWrite = true
-          vecNoteIndexWrite(lhsIx)
-          nuSink[unwrapParen(lhs.idxArr)] = true
+          run.sawIndexWrite = true
+          vecNoteIndexWrite(run, lhsIx)
+          run.nuSink[unwrapParen(lhs.idxArr)] = true
         }
-        if lhs is Member { nuLhs[lhsIx] = true }
+        if lhs is Member { run.nuLhs[lhsIx] = true }
       }
     } else {
-      if n.binOp == "==" || n.binOp == "!=" { nuNoteEquality(n) }
-      identityNullTestVisit(n)
-      shiftMaskVisit(n)
+      if n.binOp == "==" || n.binOp == "!=" { nuNoteEquality(run, n) }
+      identityNullTestVisit(run, n)
+      shiftMaskVisit(run, n)
       // An operator (`a + b` → `function +(self, b)`) dispatches by operator
       // name; the TS reference walk records it as a `FunctionCall` callee.
       // Assignment `=` is not a method call, so it is excluded above.
-      refNamesAdd(n.binOp)
+      refNamesAdd(run, n.binOp)
     }
   } else if n is RetStmt {
-    vecRetLit[unwrapParen(n.retArg)] = 1
+    run.vecRetLit[unwrapParen(n.retArg)] = 1
   } else if n is ArrayLit {
-    vecCheckReturned(ix)
+    vecCheckReturned(run, ix)
   }
   return 0
 }
@@ -3289,76 +3324,62 @@ function nameVisit(ix: i32) {
 // A bare-name arm pattern marks the binding it names used only where the checker reads it as a
 // `const` arm: the binding is a literal-valued `const`, and the name is no type this file
 // could mean, or the `match` is visibly over values (a literal arm, or an integer scrutinee).
-function matchPatNamesVisit(n: MatchExpr) {
-  let i = 0
-  while i < n.matchPats.length {
-    const pix = n.matchPats[i]
+function matchPatNamesVisit(run: LintRun, n: MatchExpr) {
+  for pix in n.matchPats {
     if pix >= 0 && pix < P.nodes.length {
       const p = nodeAt(pix)
       if p is IsExpr {
         const nm = p.isVariant
-        if lintIsBareName(nm) && lintBindIsLitConst(pix, nm) {
-          if !lintTyCapable.has(nm) || matchLooksValued(n) {
-            if readsLater(pix, lnFind(nm)) {
-              lateReads.push(pix)
+        if lintIsBareName(nm) && lintBindIsLitConst(run, pix, nm) {
+          if !run.tyCapable.has(nm) || matchLooksValued(run, n) {
+            if readsLater(run, pix, lnFind(run, nm)) {
+              run.lateReads.push(pix)
             } else {
-              bindMark(nm, 0)
+              bindMark(run, nm, 0)
             }
           }
         }
       }
     }
-    i = i + 1
   }
   return 0
 }
 
-// The names a type pattern in this file may mean: its top-level types and its import locals.
-let lintTyCapable: Map<string, boolean> = Map()
-// Its top-level literal unions: a scrutinee annotated with one is matched on values.
-let lintLitUnions: Map<string, boolean> = Map()
-
-function lintTyCapableCollect(root: i32) {
-  lintTyCapable = Map()
-  lintLitUnions = Map()
+function lintTyCapableCollect(run: LintRun, root: i32) {
   if root < 0 || root >= P.nodes.length { return 0 }
   const r = nodeAt(root)
   if r is Program {
-    let i = 0
-    while i < r.progStmts.length {
-      lintTyCapableNote(r.progStmts[i])
-      i = i + 1
-    }
+    for x in r.progStmts { lintTyCapableNote(run, x) }
   }
   return 0
 }
 
 // `lintTyCapableCollect` for one top-level statement; a slot the checker emptied is skipped.
-function lintTyCapableNote(ix: i32) {
+function lintTyCapableNote(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const st = nodeAt(ix)
-  if st is TypeDecl { lintTyCapable[st.tdName] = true }
-  lintUnionNote(ix)
-  return lintImportNote(ix)
+  if st is TypeDecl { run.tyCapable[st.tdName] = true }
+  lintUnionNote(run, ix)
+  return lintImportNote(run, ix)
 }
 
 // A top-level union's name, and whether it is a literal union.
-function lintUnionNote(ix: i32) {
+function lintUnionNote(run: LintRun, ix: i32) {
   const st = nodeAt(ix)
   if st is UnionDecl {
-    lintTyCapable[st.udName] = true
-    if lintHasLitVariant(st.udVariants) { lintLitUnions[st.udName] = true }
+    run.tyCapable[st.udName] = true
+    if lintHasLitVariant(st.udVariants) { run.litUnions[st.udName] = true }
   }
   return 0
 }
 
 // An import's locals, any of which may name a type.
-function lintImportNote(ix: i32) {
+function lintImportNote(run: LintRun, ix: i32) {
   const st = nodeAt(ix)
   if st is ImportDecl {
     let q = 0
     while q < st.impLocals.length {
-      lintTyCapable[st.impLocals[q]] = true
+      run.tyCapable[st.impLocals[q]] = true
       q = q + 1
     }
   }
@@ -3377,40 +3398,40 @@ function lintHasLitVariant(vs: string[]) {
 
 // The declaration name `ix`, spelled `name`, means: the `let` the binder gives it, which may
 // stand below it, else the innermost visible binding's, or -1.
-function lintNameDecl(ix: i32, name: string) {
-  const d = lintDeclOf(ix)
+function lintNameDecl(run: LintRun, ix: i32, name: string) {
+  const d = lintDeclOf(run, ix)
   if d >= 0 && nodeAt(d) is LetDecl { return d }
-  return lintBindDeclId(lnFind(name))
+  return lintBindDeclId(run, lnFind(run, name))
 }
 
 // The declaration of the innermost visible binding of the name with id `nid`, or -1.
-function lintBindDeclId(nid: i32) {
-  const id = visIdOf(nid)
-  return if id >= 0 { declNodes[id] } else { -1 }
+function lintBindDeclId(run: LintRun, nid: i32) {
+  const id = visIdOf(run, nid)
+  return if id >= 0 { run.declNodes[id] } else { -1 }
 }
 
 // Whether `name`'s innermost binding is a `const` whose initializer is a number, `-` over one,
 // a string, or a copy of a numeric one — the constants a `match` arm takes.
-function lintBindIsLitConst(ix: i32, name: string) {
-  const d = lintNameDecl(ix, name)
+function lintBindIsLitConst(run: LintRun, ix: i32, name: string) {
+  const d = lintNameDecl(run, ix, name)
   if d < 0 || d >= P.nodes.length { return false }
   const dn = nodeAt(d)
   if dn is LetDecl {
     if dn.letKw != "const" { return false }
     const init = unwrapParen(dn.letInit)
     if lintIsLitInit(init) { return true }
-    return dn.letType < 0 && lintIsNumCopy(init, 0)
+    return dn.letType < 0 && lintIsNumCopy(run, init, 0)
   }
   return false
 }
 
 // Whether `ix` is the bare name of an un-annotated `const` holding a number, written there or
 // copied by name in turn: such a copy holds that number.
-function lintIsNumCopy(ix: i32, depth: i32): boolean {
+function lintIsNumCopy(run: LintRun, ix: i32, depth: i32): boolean {
   if ix < 0 || ix >= P.nodes.length || depth > 8 { return false }
   const e = nodeAt(ix)
   if e is Ident {
-    const d = lintNameDecl(ix, e.identName)
+    const d = lintNameDecl(run, ix, e.identName)
     if d < 0 || d >= P.nodes.length { return false }
     const dn = nodeAt(d)
     if dn is LetDecl {
@@ -3422,7 +3443,7 @@ function lintIsNumCopy(ix: i32, depth: i32): boolean {
       if init >= 0 && init < P.nodes.length && lintIsNegNum(init) {
         return true
       }
-      return lintIsNumCopy(init, depth + 1)
+      return lintIsNumCopy(run, init, depth + 1)
     }
   }
   return false
@@ -3449,37 +3470,34 @@ function lintIsNegNum(ix: i32) {
 
 // Whether match `n` is visibly over values: a literal arm, or a scrutinee bound with `i32`,
 // `i64` or a literal union of this file.
-function matchLooksValued(n: MatchExpr) {
-  let i = 0
-  while i < n.matchPats.length {
-    const pix = n.matchPats[i]
+function matchLooksValued(run: LintRun, n: MatchExpr) {
+  for pix in n.matchPats {
     if pix >= 0 && pix < P.nodes.length {
       if lintIsLitInit(pix) { return true }
     }
-    i = i + 1
   }
-  return lintScrutIsInt(n.matchScrut)
+  return lintScrutIsInt(run, n.matchScrut)
 }
 
 // Whether scrutinee `ix` is a name bound with an `i32`, `i64` or literal-union annotation.
-function lintScrutIsInt(ix: i32) {
+function lintScrutIsInt(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(ix)
   if e is Ident {
-    const d = lintNameDecl(ix, e.identName)
+    const d = lintNameDecl(run, ix, e.identName)
     if d < 0 || d >= P.nodes.length { return false }
-    return lintAnnIsInt(bindAnnAt(d))
+    return lintAnnIsInt(run, bindAnnAt(d))
   }
   return false
 }
 
 // Whether annotation node `t` spells `i32`, `i64` or one of this file's literal unions.
-function lintAnnIsInt(t: i32) {
+function lintAnnIsInt(run: LintRun, t: i32) {
   if t < 0 || t >= P.nodes.length { return false }
   const tn = nodeAt(t)
   if tn is TypeRef {
     const nm = tn.tyName
-    return nm == "i32" || nm == "i64" || lintLitUnions.has(nm)
+    return nm == "i32" || nm == "i64" || run.litUnions.has(nm)
   }
   return false
 }
@@ -3487,13 +3505,10 @@ function lintAnnIsInt(t: i32) {
 // Whether `s` is one identifier: letters, digits and `_`, not starting with a digit.
 function lintIsBareName(s: string) {
   if s.length == 0 { return false }
-  let i = 0
-  while i < s.length {
-    const c = s[i]
+  for c, i in s {
     let ok = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
     if i > 0 && c >= '0' && c <= '9' { ok = true }
     if !ok { return false }
-    i = i + 1
   }
   return true
 }
@@ -3501,15 +3516,16 @@ function lintIsBareName(s: string) {
 // shadowed-local: warns when binding `name` (token `tok`) hides one of the same function,
 // and returns 1 when it joins a reported chain. Skips module names, an outer function's or
 // lambda's bindings, and `_`, which names nothing.
-function shadowedLocal(name: string, nid: i32, tok: i32): i32 {
-  if name == "_" || visFnMark < 0 || tok < 0 { return 0 }
-  if nid < 0 || nid >= lnHead.length { return 0 }
-  const i = lnHead[nid]
-  if i < 0 || i < visFnMark { return 0 }
-  const outer = visToks[i]
+function shadowedLocal(run: LintRun, name: string, nid: i32, tok: i32): i32 {
+  if name == "_" || run.visFnMark < 0 || tok < 0 { return 0 }
+  if nid < 0 || nid >= run.lnHead.length { return 0 }
+  const i = run.lnHead[nid]
+  if i < 0 || i < run.visFnMark { return 0 }
+  const outer = run.visToks[i]
   if outer < 0 { return 0 }
-  if visShadowed[i] == 1 { return 1 }
+  if run.visShadowed[i] == 1 { return 1 }
   lintEmitAtTok(
+    run,
     "shadowed-local",
     "`"
       + name
@@ -3535,7 +3551,13 @@ const LINT_BUILTIN_FNS = [
 
 // Whether the subtree at `root` holds a call of the bare name `name` whose callee token
 // comes before token `before`, and names something other than declaration `decl`.
-function lintCallsNameBefore(root: i32, name: string, before: i32, decl: i32) {
+function lintCallsNameBefore(
+  run: LintRun,
+  root: i32,
+  name: string,
+  before: i32,
+  decl: i32,
+) {
   const work = [root]
   while work.length > 0 {
     const ix = work.pop() ?? -1
@@ -3547,7 +3569,7 @@ function lintCallsNameBefore(root: i32, name: string, before: i32, decl: i32) {
           const cn = nodeAt(cf)
           const ct = nodeTokOf(cf)
           if cn is Ident {
-            const own = lintDeclOf(cf) == decl
+            const own = lintDeclOf(run, cf) == decl
             if cn.identName == name && ct >= 0 && ct < before && !own {
               return true
             }
@@ -3564,13 +3586,21 @@ function lintCallsNameBefore(root: i32, name: string, before: i32, decl: i32) {
 // of the module or a builtin that the same function calls above it, since the calls on either
 // side of the binding then mean different things. A name that already shadows one of
 // the same function is `shadowed-local`'s.
-function shadowedFunction(name: string, nid: i32, tok: i32, ix: i32) {
-  if visFnMark < 0 || tok < 0 || nid < 0 || nid >= lnHead.length { return 0 }
-  if lnHead[nid] >= visFnMark { return 0 }
+function shadowedFunction(
+  run: LintRun,
+  name: string,
+  nid: i32,
+  tok: i32,
+  ix: i32,
+) {
+  if run.visFnMark < 0 || tok < 0 || nid < 0 || nid >= run.lnHead.length {
+    return 0
+  }
+  if run.lnHead[nid] >= run.visFnMark { return 0 }
   // Only a module function or a builtin can be shadowed, so the body walk runs for no other name.
-  const ft = lnModFnTok[nid]
-  if ft < 0 && (lnFlags[nid] & LN_BUILTIN) == 0 { return 0 }
-  if !lintCallsNameBefore(visFnBody, name, tok, ix) { return 0 }
+  const ft = run.lnModFnTok[nid]
+  if ft < 0 && (run.lnFlags[nid] & LN_BUILTIN) == 0 { return 0 }
+  if !lintCallsNameBefore(run, run.visFnBody, name, tok, ix) { return 0 }
   let what = ""
   if ft >= 0 {
     what = "the function `"
@@ -3583,6 +3613,7 @@ function shadowedFunction(name: string, nid: i32, tok: i32, ix: i32) {
     what = "the builtin `" + name + "`"
   }
   lintEmitAtTok(
+    run,
     "shadowed-function",
     "`"
       + name
@@ -3598,168 +3629,158 @@ function shadowedFunction(name: string, nid: i32, tok: i32, ix: i32) {
 // Scan the initializer (and inert type slot) of the `LetDecl` at `six` without binding
 // its name — the `Program` arm hoists top-level bindings up front, and the sequential
 // arms bind after the initializer, so `let x = x` reads the outer `x`.
-function bindScanLetInit(six: i32) {
+function bindScanLetInit(run: LintRun, six: i32) {
   const s = nodeAt(six)
-  if s is LetDecl { bindScan(s.letInit) }
+  if s is LetDecl { bindScan(run, s.letInit) }
   return 0
 }
 
 // The scope-aware traversal. Statements execute in order, so scope-introducing
 // nodes get explicit arms; everything else records its node-local names
 // (`nameVisit`) and recurses through the shared `nodeChildren`.
-function bindScan(ix: i32) {
+function bindScan(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
   if n is Program {
     // Hoist top-level `let`s and import locals: bind them all first, so a use inside a
     // function declared above the global still resolves to it, then scan statements. An
     // `ImportDecl` registers one kind-2 binding per local, each with its own name token.
-    const mark = visNames.length
-    let h = 0
-    while h < n.progStmts.length {
-      const six = n.progStmts[h]
+    const mark = run.visNames.length
+    for six in n.progStmts {
       if six >= 0 && six < P.nodes.length {
         const s = nodeAt(six)
         if s is LetDecl {
-          bindPush(s.letName, six, 0, -1)
+          bindPush(run, s.letName, six, 0, -1)
         } else if s is FuncDecl {
           const ft = declNameTokOf(six)
-          lnNoteModFn(lnId(s.fnName), ft, six)
-          lnFns.push(s.fnName)
+          lnNoteModFn(run, lnId(run, s.fnName), ft, six)
+          run.lnFns.push(s.fnName)
         } else if s is ImportDecl {
           let q = 0
           while q < s.impLocals.length {
             let qTok = -1
             if q < s.impNameToks.length { qTok = s.impNameToks[q] }
-            bindPush(s.impLocals[q], six, 2, qTok)
+            bindPush(run, s.impLocals[q], six, 2, qTok)
             q = q + 1
           }
         }
       }
-      h = h + 1
     }
-    let i = 0
-    while i < n.progStmts.length {
-      const six = n.progStmts[i]
+    for six, i in n.progStmts {
       if six >= 0 && six < P.nodes.length {
-        if i + 1 < n.progStmts.length { upeAstMark(six, 0) }
+        if i + 1 < n.progStmts.length { upeAstMark(run, six, 0) }
         const s = nodeAt(six)
-        if s is LetDecl { bindScanLetInit(six) } else { bindScan(six) }
+        if s is LetDecl {
+          bindScanLetInit(run, six)
+        } else {
+          bindScan(run, six)
+        }
       }
-      i = i + 1
     }
-    bindTrim(mark)
+    bindTrim(run, mark)
   } else if n is Block {
     // A block scope: bindings a `LetDecl` statement pushes stay visible for the
     // rest of the block and pop at its end.
-    const mark = visNames.length
-    const fns = lnFns.length
-    let i = 0
-    while i < n.blkStmts.length {
-      if i + 1 < n.blkStmts.length { upeAstMark(n.blkStmts[i], 0) }
-      bindScan(n.blkStmts[i])
-      i = i + 1
+    const mark = run.visNames.length
+    const fns = run.lnFns.length
+    for x, i in n.blkStmts {
+      if i + 1 < n.blkStmts.length { upeAstMark(run, x, 0) }
+      bindScan(run, x)
     }
-    bindTrim(mark)
-    while lnFns.length > fns { lnFns.pop() }
+    bindTrim(run, mark)
+    while run.lnFns.length > fns { run.lnFns.pop() }
   } else if n is LetDecl {
     // Initializer first (reads the OUTER binding on a same-name init), then the
     // binding — visible until the enclosing scope's trim.
-    bindScanLetInit(ix)
-    const vecTyOf = vecLetCandidate(ix)
-    const nid = lnId(n.letName)
+    bindScanLetInit(run, ix)
+    const vecTyOf = vecLetCandidate(run, ix)
+    const nid = lnId(run, n.letName)
     const nTok = declNameTokOf(ix)
-    shadowedFunction(n.letName, nid, nTok, ix)
-    const shadowed = shadowedLocal(n.letName, nid, nTok)
-    bindPushId(nid, n.letName, ix, 0, -1)
-    visShadowed[visNames.length - 1] = shadowed
-    if vecTyOf != "" { vecTrack(declNodes.length - 1, vecTyOf) }
-    if vecInFn { vecNoteCallLet(ix, declNodes.length - 1) }
+    shadowedFunction(run, n.letName, nid, nTok, ix)
+    const shadowed = shadowedLocal(run, n.letName, nid, nTok)
+    bindPushId(run, nid, n.letName, ix, 0, -1)
+    run.visShadowed[run.visNames.length - 1] = shadowed
+    if vecTyOf != "" { vecTrack(run, run.declNodes.length - 1, vecTyOf) }
+    if run.vecInFn { vecNoteCallLet(run, ix, run.declNodes.length - 1) }
   } else if n is FuncDecl {
-    lnFns.push(n.fnName)
+    run.lnFns.push(n.fnName)
     // A function scope: parameter defaults, then parameters, then the body. The defaults
     // are scanned before the parameters bind, because a default's names resolve at the
     // declaration in the enclosing scope — scanning them after would attribute
     // `function f(K: i32, b: i32 = K)`'s use to the parameter, which the checker refuses.
-    const mark = visNames.length
-    const fnMarkSaved = visFnMark
-    const fnBodySaved = visFnBody
-    visFnMark = mark
-    visFnBody = n.fnBody
-    const vecWasInFn = vecInFn
-    const vecDeclSaved = vecFnDecl
-    const vecRetSaved = vecEnterFn(n, ix)
-    let pd = 0
-    while pd < n.fnParams.length {
-      const dix = n.fnParams[pd]
+    const mark = run.visNames.length
+    const fnMarkSaved = run.visFnMark
+    const fnBodySaved = run.visFnBody
+    run.visFnMark = mark
+    run.visFnBody = n.fnBody
+    const vecWasInFn = run.vecInFn
+    const vecDeclSaved = run.vecFnDecl
+    const vecRetSaved = vecEnterFn(run, n, ix)
+    for dix in n.fnParams {
       if dix >= 0 && dix < P.nodes.length {
         const dn = nodeAt(dix)
         if dn is Param {
-          if dn.parDefault >= 0 { bindScan(dn.parDefault) }
+          if dn.parDefault >= 0 { bindScan(run, dn.parDefault) }
         }
       }
-      pd = pd + 1
     }
-    let p = 0
-    while p < n.fnParams.length {
-      const pix = n.fnParams[p]
+    for pix in n.fnParams {
       if pix >= 0 && pix < P.nodes.length {
         const pn = nodeAt(pix)
         if pn is Param {
-          const pid = lnId(pn.parName)
-          shadowedFunction(pn.parName, pid, declNameTokOf(pix), pix)
-          bindPushId(pid, pn.parName, pix, 1, -1)
-          vecTrackParam(pix, declNodes.length - 1)
+          const pid = lnId(run, pn.parName)
+          shadowedFunction(run, pn.parName, pid, declNameTokOf(pix), pix)
+          bindPushId(run, pid, pn.parName, pix, 1, -1)
+          vecTrackParam(run, pix, run.declNodes.length - 1)
         }
       }
-      p = p + 1
     }
-    bindScan(n.fnBody)
-    bindTrim(mark)
-    visFnMark = fnMarkSaved
-    visFnBody = fnBodySaved
-    vecLeaveFn(vecRetSaved, vecWasInFn, vecDeclSaved)
+    bindScan(run, n.fnBody)
+    bindTrim(run, mark)
+    run.visFnMark = fnMarkSaved
+    run.visFnBody = fnBodySaved
+    vecLeaveFn(run, vecRetSaved, vecWasInFn, vecDeclSaved)
   } else if n is ForRange {
-    bindScan(n.frFrom)
-    bindScan(n.frTo)
-    bindScan(n.frStep)
-    const mark = visNames.length
+    bindScan(run, n.frFrom)
+    bindScan(run, n.frTo)
+    bindScan(run, n.frStep)
+    const mark = run.visNames.length
     const vTok = declNameTokOf(ix)
-    const vid = lnId(n.frVar)
-    shadowedFunction(n.frVar, vid, vTok, ix)
-    const shadowed = shadowedLocal(n.frVar, vid, vTok)
-    visPushId(vid, -1, vTok)
-    visShadowed[visNames.length - 1] = shadowed
-    bindScan(n.frBody)
-    bindTrim(mark)
+    const vid = lnId(run, n.frVar)
+    shadowedFunction(run, n.frVar, vid, vTok, ix)
+    const shadowed = shadowedLocal(run, n.frVar, vid, vTok)
+    visPushId(run, vid, -1, vTok)
+    run.visShadowed[run.visNames.length - 1] = shadowed
+    bindScan(run, n.frBody)
+    bindTrim(run, mark)
   } else if n is ForIn {
-    bindScan(n.fiIter)
-    const mark = visNames.length
+    bindScan(run, n.fiIter)
+    const mark = run.visNames.length
     const vTok = declNameTokOf(ix)
-    const vid = lnId(n.fiVar)
-    shadowedFunction(n.fiVar, vid, vTok, ix)
-    const shadowed = shadowedLocal(n.fiVar, vid, vTok)
-    visPushId(vid, -1, vTok)
-    visShadowed[visNames.length - 1] = shadowed
+    const vid = lnId(run, n.fiVar)
+    shadowedFunction(run, n.fiVar, vid, vTok, ix)
+    const shadowed = shadowedLocal(run, n.fiVar, vid, vTok)
+    visPushId(run, vid, -1, vTok)
+    run.visShadowed[run.visNames.length - 1] = shadowed
     if n.fiVar2 != "" {
       let v2Tok = -1
       if vTok >= 0 { v2Tok = vTok + 2 }
-      const v2id = lnId(n.fiVar2)
-      shadowedFunction(n.fiVar2, v2id, v2Tok, ix)
-      const shadowed2 = shadowedLocal(n.fiVar2, v2id, v2Tok)
-      visPushId(v2id, -1, v2Tok)
-      visShadowed[visNames.length - 1] = shadowed2
+      const v2id = lnId(run, n.fiVar2)
+      shadowedFunction(run, n.fiVar2, v2id, v2Tok, ix)
+      const shadowed2 = shadowedLocal(run, n.fiVar2, v2id, v2Tok)
+      visPushId(run, v2id, -1, v2Tok)
+      run.visShadowed[run.visNames.length - 1] = shadowed2
     }
-    bindScan(n.fiBody)
-    bindTrim(mark)
+    bindScan(run, n.fiBody)
+    bindTrim(run, mark)
   } else {
-    nameVisit(ix)
-    if !(n is IfStmt) { return bindScanKids(ix) }
+    nameVisit(run, ix)
+    if !(n is IfStmt) { return bindScanKids(run, ix) }
     // An `else if` chain is walked along its spine, so its depth costs no stack.
     let cur = ix
     while cur >= 0 {
-      if cur != ix { nameVisit(cur) }
-      bindScanKids(cur)
+      if cur != ix { nameVisit(run, cur) }
+      bindScanKids(run, cur)
       cur = elseIfLink(cur)
     }
   }
@@ -3767,48 +3788,25 @@ function bindScan(ix: i32) {
 }
 
 // `bindScan` over each spine child of `ix`.
-function bindScanKids(ix: i32) {
-  const base = lintKids.length
-  const k = nodeSpineChildrenPush(ix, lintKids)
+function bindScanKids(run: LintRun, ix: i32) {
+  const base = run.kids.length
+  const k = nodeSpineChildrenPush(ix, run.kids)
   let i = 0
   while i < k {
-    bindScan(lintKids[base + i])
+    bindScan(run, run.kids[base + i])
     i = i + 1
   }
   return 0
 }
 
-function collectBindingsAndRefs(progRoot: i32) {
-  lnReset()
-  lintSawIndexRead = false
-  lintSawIndexWrite = false
-  declNodes = []
-  declIdOfNode = Map()
-  lateReads = []
-  lateWrites = []
-  declKinds = []
-  declNames = []
-  declToks = []
-  declUsed = []
-  declWritten = []
-  declRead = []
-  declEscaped = []
-  nuReset(progRoot)
-  lnFns = []
-  visNames = []
-  visIds = []
-  visPrev = []
-  visToks = []
-  visShadowed = []
-  bacAstIdx = []
-  upeAstIdx = []
-  vecReset()
-  lintKids = []
-  lintTyCapableCollect(progRoot)
-  bindScan(progRoot)
-  lateReadsMark()
-  typeofReadsMark()
-  collectTypeNameRefs()
+function collectBindingsAndRefs(run: LintRun, progRoot: i32) {
+  lnMarkBuiltins(run)
+  nuNoteUserFns(run, progRoot)
+  lintTyCapableCollect(run, progRoot)
+  bindScan(run, progRoot)
+  lateReadsMark(run)
+  typeofReadsMark(run)
+  collectTypeNameRefs(run)
   return 0
 }
 
@@ -3824,20 +3822,6 @@ function declIsExported(ix: i32) { return declHasExportKw(ix) }
 // the AST: `declUsed[i]` iff some `Ident` occurrence resolved to declaration `i`, and
 // `declWritten[i]` iff such an occurrence is an assignment LHS. Function names stay
 // name-keyed, and a use the scan cannot resolve to a scope entry marks no binding.
-
-// Declarations to consider, registered by `bindPush` in scan order. Parallel arrays:
-// the declaring node index, a kind (0 = variable, 1 = parameter, 2 = import local),
-// the declared name, and the name token (kind 2 only; -1 elsewhere). No de-dup needed
-// — one node per declaration, with one entry per name for an `ImportDecl`.
-let declNodes: i32[] = []
-// The declaration id of each declaring node, and the occurrences above the `let` they name,
-// marked once the scan has met every declaration (`lateReadsMark`).
-let declIdOfNode: Map<i32, i32> = Map()
-let lateReads: i32[] = []
-let lateWrites: i32[] = []
-let declKinds: i32[] = []
-let declNames: string[] = []
-let declToks: i32[] = []
 
 // The declared NAME of a `let`/`const` (kind 0) or parameter (kind 1) node.
 function declNameOf(ix: i32, kind: i32): string {
@@ -3865,11 +3849,11 @@ function declMinted(ix: i32, kind: i32): boolean {
   return kind == 0 && declNameTokOf(ix) < 0
 }
 
-function unusedBindings() {
+function unusedBindings(run: LintRun) {
   let i = 0
-  while i < declNodes.length {
-    const ix = declNodes[i]
-    const kind = declKinds[i]
+  while i < run.declNodes.length {
+    const ix = run.declNodes[i]
+    const kind = run.declKinds[i]
     if kind == 2 {
       // Import locals are the unused-import rule's (its own code, message, and
       // use channels) — never "unused variable"s.
@@ -3878,7 +3862,7 @@ function unusedBindings() {
     }
     const name = declNameOf(ix, kind)
     // A binding some occurrence resolved to (read OR written) is used — not dead.
-    if declUsed[i] == 0 && !declMinted(ix, kind) {
+    if run.declUsed[i] == 0 && !declMinted(ix, kind) {
       // An exported top-level binding is public surface (the native parser drops
       // the `export` keyword; recovered from the token stream). An `extern let` is an
       // import declaration, which is no more dead unused than an `extern function` is.
@@ -3890,6 +3874,7 @@ function unusedBindings() {
         // `self` makes the function a method, a getter or an operator, used or not.
         if !startsUnderscore(name) && !(kind == 1 && name == "self") {
           lintEmitAtTok(
+            run,
             "unused-variable",
             "Unused "
               + noun
@@ -3915,18 +3900,19 @@ function unusedBindings() {
 // A name bound by two imports reports once, at the last of them: binding-keyed
 // tracking gives every use to the innermost binding, and two import bindings of one
 // local name are the same declaration in any program that compiles.
-function unusedImports() {
+function unusedImports(run: LintRun) {
   let i = 0
-  while i < declNodes.length {
-    if declKinds[i] == 2 && declUsed[i] == 0 {
-      const name = declNames[i]
-      if !importNameReboundLater(i, name) {
-        if !propNamesHas(name) && !typeNamesHas(name) {
+  while i < run.declNodes.length {
+    if run.declKinds[i] == 2 && run.declUsed[i] == 0 {
+      const name = run.declNames[i]
+      if !importNameReboundLater(run, i, name) {
+        if !propNamesHas(run, name) && !typeNamesHas(run, name) {
           lintEmitAtTok(
+            run,
             "unused-import",
             "Unused import `" + name + "` (remove it)",
             "warning",
-            declToks[i],
+            run.declToks[i],
           )
         }
       }
@@ -3938,10 +3924,10 @@ function unusedImports() {
 
 // True when a later import binding (kind 2) binds `name` too — the entry at `i` is
 // shadowed by an identically-named import further down the module.
-function importNameReboundLater(i: i32, name: string) {
+function importNameReboundLater(run: LintRun, i: i32, name: string) {
   let k = i + 1
-  while k < declNodes.length {
-    if declKinds[k] == 2 && declNames[k] == name { return true }
+  while k < run.declNodes.length {
+    if run.declKinds[k] == 2 && run.declNames[k] == name { return true }
     k = k + 1
   }
   return false
@@ -3956,30 +3942,24 @@ function importNameReboundLater(i: i32, name: string) {
 // and not a lint. And the specifier text, not the resolved target: a lint
 // reports what the author wrote, so a name reached through a re-export is one name
 // two ways, not a repeat.
-function duplicateImports(stmts: i32[]) {
+function duplicateImports(run: LintRun, stmts: i32[]) {
   const seenPath: string[] = []
   const seenName: string[] = []
   const seenLocal: string[] = []
-  let i = 0
-  while i < stmts.length {
-    const ix = stmts[i]
+  for ix in stmts {
     if ix >= 0 && ix < P.nodes.length {
       const s = nodeAt(ix)
       if s is ImportDecl {
-        let q = 0
-        while q < s.impLocals.length {
-          const local = s.impLocals[q]
+        for local, q in s.impLocals {
           // `impNames` is parallel to `impLocals` (the parser pushes both per
           // item); read it defensively anyway — every other table read here is.
           let nm = local
           if q < s.impNames.length { nm = s.impNames[q] }
           let dup = false
-          let k = 0
-          while k < seenPath.length {
-            if seenPath[k] == s.impPath {
+          for x, k in seenPath {
+            if x == s.impPath {
               if seenName[k] == nm && seenLocal[k] == local { dup = true }
             }
-            k = k + 1
           }
           if dup {
             // A repeat is NOT recorded, so a third copy still matches the first
@@ -3987,6 +3967,7 @@ function duplicateImports(stmts: i32[]) {
             let tk = -1
             if q < s.impNameToks.length { tk = s.impNameToks[q] }
             lintEmitAtTok(
+              run,
               "duplicate-import",
               "Duplicate import `"
                 + local
@@ -4001,11 +3982,9 @@ function duplicateImports(stmts: i32[]) {
             seenName.push(nm)
             seenLocal.push(local)
           }
-          q = q + 1
         }
       }
     }
-    i = i + 1
   }
   return 0
 }
@@ -4021,11 +4000,11 @@ function letHasNoInit(ix: i32): boolean {
 // immutable `const`. Skips `const` declarations, `_`-prefixed names, and an unused
 // binding, which the more specific unused-variable rule owns. Emitted as `info` at
 // the `let` keyword — the token the fix rewrites, just before the name token.
-function preferConst() {
+function preferConst(run: LintRun) {
   let i = 0
-  while i < declNodes.length {
-    const ix = declNodes[i]
-    const kind = declKinds[i]
+  while i < run.declNodes.length {
+    const ix = run.declNodes[i]
+    const kind = run.declKinds[i]
     if kind == 0 {
       const name = declNameOf(ix, kind)
       // Skip exported bindings: an exported `let` is public surface another module may
@@ -4045,10 +4024,11 @@ function preferConst() {
         // variables (statements.md S2.6): no one name can become `const` on its own.
 
         // Used (else unused-variable owns it) and never written.
-        if declUsed[i] != 0 && declWritten[i] == 0 {
+        if run.declUsed[i] != 0 && run.declWritten[i] == 0 {
           const nameTok = declNameTokOf(ix)
           const kwTok = nameTok - 1
           lintEmitAtTok(
+            run,
             "prefer-const",
             "`" + name + "` is never reassigned; use `const` instead of `let`",
             "info",
@@ -4093,10 +4073,8 @@ function lintDeclaresUnion(si: i32, nm: string): boolean {
   return false
 }
 
-function unusedFunctions(stmts: i32[]) {
-  let i = 0
-  while i < stmts.length {
-    const ix = stmts[i]
+function unusedFunctions(run: LintRun, stmts: i32[]) {
+  for ix in stmts {
     if ix >= 0 && ix < P.nodes.length {
       const s = nodeAt(ix)
       // A nameless `FuncDecl` is an arrow lambda at statement position, an
@@ -4110,27 +4088,27 @@ function unusedFunctions(stmts: i32[]) {
         let opUsed = false
         const opk = opDeclOpOf(s.fnName)
         if opk == OP_INDEX_GET {
-          opUsed = lintSawIndexRead
+          opUsed = run.sawIndexRead
         } else if opk == OP_INDEX_SET {
-          opUsed = lintSawIndexWrite
+          opUsed = run.sawIndexWrite
         } else if opk != "" {
           // A receiver-keyed binary operator (`<@Ord`) is used through its SYMBOL at each
           // `a op b` site, never through the minted name — so `refNamesHas` of the decl name
           // would falsely flag it. It is used if any site recorded the operator symbol.
-          opUsed = refNamesHas(opk)
+          opUsed = refNamesHas(run, opk)
         }
         // A getter is used through a property read, never through its minted name; the walk
         // cannot tell which receiver a `.p` read has, so any read of `.p` spares it.
         const gProp = getDeclPropOf(s.fnName)
-        if gProp != "" { opUsed = refNamesHas("." + gProp) }
+        if gProp != "" { opUsed = refNamesHas(run, "." + gProp) }
         // A receiver overload minted `f@A` is used through its plain name, and the walk
         // cannot tell which receiver a `.f(…)` has, so any use of `f` spares every candidate.
         const ovPlain = ovDeclPlain(s.fnName)
-        if ovPlain != s.fnName { opUsed = refNamesHas(ovPlain) }
+        if ovPlain != s.fnName { opUsed = refNamesHas(run, ovPlain) }
         // A type's home renderer is used by every interpolation hole over that type.
         if lintRendersOwnType(s, stmts) { opUsed = true }
         if (
-          !refNamesHas(s.fnName)
+          !refNamesHas(run, s.fnName)
           && !declIsExported(ix)
           && !opUsed
           && !startsUnderscore(s.fnName)
@@ -4153,14 +4131,13 @@ function unusedFunctions(stmts: i32[]) {
           // token is stamped.
           const nameTok = declNameTokOf(ix)
           if nameTok >= 0 {
-            lintEmitAtTok("unused-function", msg, sev, nameTok)
+            lintEmitAtTok(run, "unused-function", msg, sev, nameTok)
           } else {
-            lintEmit("unused-function", msg, sev, ix)
+            lintEmit(run, "unused-function", msg, sev, ix)
           }
         }
       }
     }
-    i = i + 1
   }
   return 0
 }
@@ -4172,18 +4149,6 @@ function unusedFunctions(stmts: i32[]) {
 // assignment, an index write, or the receiver of a mutator `nuIsMutator` names. A field is a
 // record field no `.f` or `?.f` in the module reads; matching by name alone keeps it a floor.
 
-// The Ident nodes in write position, the Member nodes on an assignment's left, the Member
-// nodes that are a call's callee, and the Ident nodes that are a `.f` access's object.
-let nuSink: Map<i32, boolean> = Map()
-let nuLhs: Map<i32, boolean> = Map()
-let nuCallee: Map<i32, boolean> = Map()
-let nuMemObj: Map<i32, boolean> = Map()
-// The property names some `.f` / `?.f` reads, and the module's own function and import names.
-let nuRead: Map<string, boolean> = Map()
-let nuUserFns: Map<string, boolean> = Map()
-// A `==` / `!=` between two non-literals compares a record's fields without naming them.
-let nuEqSeen = false
-
 function nuIsMutator(m: string) {
   return m == "push"
     || m == "set"
@@ -4192,38 +4157,24 @@ function nuIsMutator(m: string) {
     || m == "clear"
 }
 
-function nuReset(root: i32) {
-  nuSink = Map()
-  nuLhs = Map()
-  nuCallee = Map()
-  nuMemObj = Map()
-  nuRead = Map()
-  nuUserFns = Map()
-  nuEqSeen = false
+function nuNoteUserFns(run: LintRun, root: i32) {
   if root < 0 || root >= P.nodes.length { return 0 }
   const r = nodeAt(root)
   if r is Program {
-    let i = 0
-    while i < r.progStmts.length {
-      const six = r.progStmts[i]
+    for six in r.progStmts {
       if six >= 0 && six < P.nodes.length {
         const st = nodeAt(six)
         match st {
           FuncDecl => {
-            nuUserFns[st.fnName] = true
+            run.nuUserFns[st.fnName] = true
           }
           ImportDecl => {
-            let q = 0
-            while q < st.impLocals.length {
-              nuUserFns[st.impLocals[q]] = true
-              q = q + 1
-            }
+            for x in st.impLocals { run.nuUserFns[x] = true }
           }
           // Every other kind binds no callable name.
           NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | LetDecl | Param | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | Spread | LoopVar | ShapeForm => {}
         }
       }
-      i = i + 1
     }
   }
   return 0
@@ -4231,17 +4182,17 @@ function nuReset(root: i32) {
 
 // A `x.m(…)` callee: `x` passes to `m`, so it escapes, and is only written when `m` is a
 // builtin mutator this module does not redefine.
-function nuNoteCallee(calleeIx: i32, fn: Member) {
-  nuCallee[calleeIx] = true
-  if nuIsMutator(fn.memProp) && !nuUserFns.has(fn.memProp) {
-    nuSink[unwrapParen(fn.memObj)] = true
+function nuNoteCallee(run: LintRun, calleeIx: i32, fn: Member) {
+  run.nuCallee[calleeIx] = true
+  if nuIsMutator(fn.memProp) && !run.nuUserFns.has(fn.memProp) {
+    run.nuSink[unwrapParen(fn.memObj)] = true
   }
   return 0
 }
 
-function nuNoteMember(ix: i32, obj: i32, prop: string) {
-  if !nuLhs.has(ix) { nuRead[prop] = true }
-  if !nuCallee.has(ix) { nuMemObj[unwrapParen(obj)] = true }
+function nuNoteMember(run: LintRun, ix: i32, obj: i32, prop: string) {
+  if !run.nuLhs.has(ix) { run.nuRead[prop] = true }
+  if !run.nuCallee.has(ix) { run.nuMemObj[unwrapParen(obj)] = true }
   return 0
 }
 
@@ -4266,21 +4217,21 @@ function nuIsLiteral(ix: i32) {
     || n is NullLit
 }
 
-function nuNoteEquality(n: BinExpr) {
-  if !nuIsLiteral(n.binLeft) && !nuIsLiteral(n.binRight) { nuEqSeen = true }
+function nuNoteEquality(run: LintRun, n: BinExpr) {
+  if !nuIsLiteral(n.binLeft) && !nuIsLiteral(n.binRight) { run.nuEqSeen = true }
   return 0
 }
 
 // An `Ident` occurrence of declaration `id` at node `ix`.
-function nuNoteIdent(ix: i32, id: i32) {
+function nuNoteIdent(run: LintRun, ix: i32, id: i32) {
   if id < 0 { return 0 }
-  if !nuSink.has(ix) { declRead[id] = 1 }
-  if !nuMemObj.has(ix) { declEscaped[id] = 1 }
+  if !run.nuSink.has(ix) { run.declRead[id] = 1 }
+  if !run.nuMemObj.has(ix) { run.declEscaped[id] = 1 }
   return 0
 }
 
 // Whether node `ix` builds an empty-or-not list, a `Map()` or a `Set()`.
-function nuIsContainerInit(ix: i32) {
+function nuIsContainerInit(run: LintRun, ix: i32) {
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length { return false }
   const n = nodeAt(u)
@@ -4293,7 +4244,7 @@ function nuIsContainerInit(ix: i32) {
       const fn = nodeAt(n.callFn)
       if fn is Ident {
         const nm = fn.identName
-        return (nm == "Map" || nm == "Set") && !nuUserFns.has(nm)
+        return (nm == "Map" || nm == "Set") && !run.nuUserFns.has(nm)
       }
     }
     // Every other kind builds no container.
@@ -4303,9 +4254,9 @@ function nuIsContainerInit(ix: i32) {
 }
 
 // The `let`/`const` at declaration `i` the author wrote, outside any export or extern.
-function nuPlainLocal(i: i32) {
-  const ix = declNodes[i]
-  return declKinds[i] == 0
+function nuPlainLocal(run: LintRun, i: i32) {
+  const ix = run.declNodes[i]
+  return run.declKinds[i] == 0
     && !declMinted(ix, 0)
     && !startsUnderscore(declNameOf(ix, 0))
     && !declIsExported(ix)
@@ -4314,18 +4265,19 @@ function nuPlainLocal(i: i32) {
 
 // unused-container: a container that is written but never read. A binding with no
 // occurrence at all is unused-variable's.
-function unusedContainers() {
+function unusedContainers(run: LintRun) {
   let i = 0
-  while i < declNodes.length {
-    if declUsed[i] != 0 && declRead[i] == 0 && nuPlainLocal(i) {
-      const n = nodeAt(declNodes[i])
+  while i < run.declNodes.length {
+    if run.declUsed[i] != 0 && run.declRead[i] == 0 && nuPlainLocal(run, i) {
+      const n = nodeAt(run.declNodes[i])
       if n is LetDecl {
-        if nuIsContainerInit(n.letInit) {
+        if nuIsContainerInit(run, n.letInit) {
           lintEmitAtTok(
+            run,
             "unused-container",
             "Container `" + n.letName + "` is written but never read (remove it)",
             "warning",
-            declNameTokOf(declNodes[i]),
+            declNameTokOf(run.declNodes[i]),
           )
         }
       }
@@ -4339,7 +4291,7 @@ function unusedContainers() {
 // a local that is only ever the object of a `.f` access, that nothing reads. A module
 // with an export or a non-literal equality spares its declared types, and a type a union
 // or an `is` discriminates on is read by its shape.
-function unusedFields(stmts: i32[]) {
+function unusedFields(run: LintRun, stmts: i32[]) {
   let exports = false
   let i = 0
   while i < stmts.length {
@@ -4349,7 +4301,7 @@ function unusedFields(stmts: i32[]) {
     i = i + 1
   }
   i = 0
-  while i < stmts.length && !exports && !nuEqSeen {
+  while i < stmts.length && !exports && !run.nuEqSeen {
     const ix = stmts[i]
     if ix >= 0 && ix < P.nodes.length {
       const s = nodeAt(ix)
@@ -4357,25 +4309,25 @@ function unusedFields(stmts: i32[]) {
       if s is TypeDecl {
         // A `flat` type's fields are its layout, which `T.size` reads without naming one.
         if (
-          typeNamesHas(s.tdName)
-          && !lnHas(s.tdName, LN_SHAPE)
+          typeNamesHas(run, s.tdName)
+          && !lnHas(run, s.tdName, LN_SHAPE)
           && s.tdFlat == 0
         ) {
-          nuReportFields(s.tdName, s.tdFields)
+          nuReportFields(run, s.tdName, s.tdFields)
         }
       }
     }
     i = i + 1
   }
   i = 0
-  while i < declNodes.length {
-    if declUsed[i] != 0 && declEscaped[i] == 0 && nuPlainLocal(i) {
-      const n = nodeAt(declNodes[i])
+  while i < run.declNodes.length {
+    if run.declUsed[i] != 0 && run.declEscaped[i] == 0 && nuPlainLocal(run, i) {
+      const n = nodeAt(run.declNodes[i])
       if n is LetDecl {
         const init = unwrapParen(n.letInit)
         if n.letType < 0 && init >= 0 && init < P.nodes.length {
           const o = nodeAt(init)
-          if o is ObjLit { nuReportFields(n.letName, o.objFields) }
+          if o is ObjLit { nuReportFields(run, n.letName, o.objFields) }
         }
       }
     }
@@ -4397,28 +4349,19 @@ function nuFieldNameTok(fix: i32, name: string) {
 }
 
 // Reports each of `fields`, a type's declared fields or a literal's, that nothing reads.
-function nuReportFields(owner: string, fields: i32[]) {
+function nuReportFields(run: LintRun, owner: string, fields: i32[]) {
   for fix in fields {
     if fix < 0 || fix >= P.nodes.length { continue }
     const f = nodeAt(fix)
     const name = if f is FieldDef { f.fdName } else if f is FieldInit { f.fiName } else { "" }
-    if name == "" || nuRead.has(name) || startsUnderscore(name) { continue }
+    if name == "" || run.nuRead.has(name) || startsUnderscore(name) { continue }
     lintEmitAtTok(
+      run,
       "unused-field",
       "Field `" + owner + "." + name + "` is never read (remove it)",
       "warning",
       nuFieldNameTok(fix, name),
     )
   }
-  return 0
-}
-
-// ── source & path staging ────────────────────────────────────────────────────
-
-// The module source, handed in by the driver before `lint(root)`, consumed by
-// `prefer-interpolation` for `+`-chain formatting.
-let txSource = ""
-export function lintSetSource(src: string) {
-  txSource = src
   return 0
 }
