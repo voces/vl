@@ -1,6 +1,6 @@
 # Worker procedure
 
-A worker owns one chapter: one work order from [`cleanup-master-plan.md`](cleanup-master-plan.md), on the files and functions its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
+A worker owns one chapter: one work order, on the files and functions its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
 
 ## Chapter lifecycle
 
