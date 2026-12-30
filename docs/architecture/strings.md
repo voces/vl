@@ -95,37 +95,25 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 ## Interface
 
 - **Producers** (write the fact): `compiler/gen_state.vl:sTy` and `compiler/gen_state.vl:sBackTy`
-  mint the representation; `compiler/ir_build.vl:strChainPartAt` decides which chain parts are
-  rendered in place (`RStrOp.soHoles`, by `compiler/tpl_hole.vl:tplIntHoleArg`); `compiler/emit_sections.vl:collectStrPool` builds literals;
-  `compiler/emit_plan_union.vl:strAccScan` and `compiler/emit_plan_union.vl:strAccScanStart` decide which
-  bindings accumulate in place; `compiler/ir_str_view.vl:irStrViewSplit` decides which views are
-  held in locals, admitting a view any of whose reads `strViewReads` names.
+  mint the representation; `compiler/core/strings.vl` writes a chain, a template, an append and a slice as `RStrOp`;
+  `compiler/core/text_data.vl:textData` places the literals; `compiler/ir_str_view.vl:irStrViewSplit` decides which
+  views are held in locals, admitting a view any of whose reads `strViewReads` names.
 - **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
-  `compiler/emit_str_parts.vl:strSiteCatTail`, `compiler/ir_lower_ref.vl:accAppendTail` (each
-  through `strPartsPop`), the reach passes that keep the renderer
-  (`compiler/emit_reach_first.vl:reachFirstCompute`, `compiler/reach_key.vl:dfeScan`) and the
-  shared helpers in `compiler/ir_helper.vl`
-  (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`, `irStrConcatFnCode`,
-  `irStrIndexOfFnCode`, `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a
-  string goes through. `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals;
-  each read `strViewReads` names reads through it, the legacy slice tail through
-  `compiler/ir_str_view_bytes.vl:strScrField`. It also decides the fused case — a slice temp read
-  once at such a consumer, whose dominance is `takeUse`'s single use rather than the pass's proof.
-  Any other read of a split view takes its header cache (`compiler/ir_str_view_bytes.vl:strViewLazy`).
+  `compiler/emit_str_parts.vl:strSiteCatTail`, `compiler/ir_lower_ref.vl:accAppendTail` (each through `strPartsPop`)
+  and the shared helpers in `compiler/ir_helper.vl` (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`,
+  `irStrConcatFnCode`, `irStrIndexOfFnCode`, `irStrBytesFnCode`). `compiler/ir_lower.vl:irLViewOf` is the one reader of
+  a header in locals. Any other read of a split view takes its header cache
+  (`compiler/ir_str_view_bytes.vl:strViewLazy`).
 
 ## Entry points
 
 - `compiler/gen_state.vl:sTy`: the string header heap type, minting the string trio on first ask.
 - `compiler/ir_helper.vl:irStrHashFnCode`: the memoised hash that every string-keyed map reads, and
-  each test of a text for one of a few in the new core. `strHashOf` gives the same when the program is built.
+  each test of a text for one of a few. `strHashOf` gives the same when the program is built.
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
 - `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search from a start, `__str_index_of__`, that `std:str`'s `indexOf` calls.
-- `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
 - `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
 - `compiler/emit_str_parts.vl:strPartsPop`: a chain's parts popped, its integer parts rendered.
-- `compiler/tpl_hole.vl:tplIntHoleArg`: whether a part is an integer `toString` rendered in place. Every reference to `toString` spells its merged name, so a callee spelled otherwise is answered without a declaration lookup.
-- `compiler/emit_plan_union.vl:strAccScan`: the per-function accumulator proof.
-- `compiler/emit_plan_union.vl:strAccScanStart`: the same proof for a module-level accumulator.
 - `compiler/emit_str_parts.vl:strSiteCatTail`: the run-time-checked append for every other place.
 - `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
 - `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
@@ -152,13 +140,7 @@ value read takes the one header its definition's first such read builds.
 
 ## Status and gaps
 
-Built: the representation, all three lowerings and split views hold today.
-
-- A boolean or float part, a method-spelled `i.toString()`, and an integer part in a generic
-  body still build `toString`'s string: a cost gap, not a wrong value. A generic body's part is
-  left out because `tplIntHoleArg` reads the template's type, not the type at the instance.
-- The renderer is kept by the reach recognising an integer part (`tplIntHoleArg`), not by a
-  demand the check records.
+Built: the representation, all three lowerings and split views.
 
 - A read `strViewReads` does not name takes a split view's header, built once a definition; a
   view no read takes as fields keeps its header. A cost gap, not a wrong value.
@@ -171,7 +153,7 @@ Built: the representation, all three lowerings and split views hold today.
 String identity for equality, measured by a census of every `__str_eq__` call in the self-compile
 (64.9M calls) and the benches. Of the self-compile's calls, 26.4%
 are identical references, 52.3% differ in length, 6.8% are equal but not identical and 14.6% are
-equal-length and unequal. None of the candidates below is built. They are about any two strings; the new core
+equal-length and unequal. None of the candidates below is built. They are about any two strings; a build
 compares a hash with a constant only where a text can be one of a few fixed ones ([core-unions](core/unions.md)):
 
 - *A cached-hash test* before the byte walk (both hashes set and different answers 0) was built

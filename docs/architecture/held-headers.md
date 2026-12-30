@@ -17,7 +17,7 @@ reading.
 
 A header held across a change. `compiler/ir_bce.vl:irWritesOnly` answers for the loop, from its IR:
 false for a call of a function not known to be calm (`compiler/ir_effect.vl:irIsCalm`: it writes nothing
-but its own variables, and calls only calm functions), a pop, and any right side the effect class ([`effects`](effects.md)) says may
+but its own variables, and calls only calm functions), a pop, and any right side the effect class (`compiler/ir_effect.vl`) says may
 write a list or run a function; else every variable, global and field the loop writes. The proof
 of an index in bounds reads the same answer, so the two cannot differ. A push passes only onto a list
 that nothing but its own variable reaches (`unshared`): that list is not held, and the others are.
@@ -31,7 +31,7 @@ loop sets it, and a path from its global is not held.
 
 ## Relation to other pages
 
-- [`ir-closed`](ir-closed/README.md): the last pass over a unit, after the loop copier has written its
+- [`ir-loops`](ir-loops.md): the last pass over a unit, after the loop copier has written its
   copies and `irBce` has marked its accesses. Built functions and units take it alike.
 - [`strings`](strings.md): a held string is a split view whose definition is the whole string.
 

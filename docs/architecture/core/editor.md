@@ -2,8 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › the editor
 
-**Status:** partial. Unless `VL_CORE=old` asks for today's core, the editor's
-server takes all that it asks of a checked program from the core. What it still lacks is listed
+**Status:** partial. The editor's server takes all that it asks of a checked program from the core. What it still lacks is listed
 [below](#not-answered-yet).
 
 ## In the core
@@ -88,8 +87,7 @@ the calls give it. A type that the core builds no value of yet is read from the 
 
 `compiler/core_ask.vl` holds the exported questions: `coreHoverAt`, `coreDefAt`, `coreMembersAt`, `coreNamesAt`,
 `coreTypesAt`, `coreExportsAt`, `coreDueAt`, `coreCallAt`, `coreUsesAt` and `coreHintsAt`. Each answers with one text of rows, which the host reads through `coreTextAt`.
-`lsp/src/wasmChecker.ts` puts them behind the queries that the server's features ask of today's checker, so
-the features are the same for both.
+`lsp/src/wasmChecker.ts` puts them behind the queries that the server's features ask.
 
 - **The program that was checked last is kept** (`compiler/core_build.vl:coreProgram`), also one with
   mistakes in it. A build keeps nothing.
@@ -113,18 +111,16 @@ the features are the same for both.
 - **Checks, builds and lints run one after another** (`wasmChecker.ts:inTurn`). A question about a place is not in that
   queue: a check that loses the instance to one before its walk stages its file again. Each check keeps the modules it
   read (`checkGraph`), and an edit of one of them checks the file again. A check that stopped without a chain keeps none.
-- **A line that is half typed is closed by the server** (`closeLineAt`), as for today's checker. A file with a
+- **A line that is half typed is closed by the server** (`closeLineAt`). A file with a
   mistake elsewhere is read with the damaged declaration closed or left out (`compiler/mend.vl`).
 - **All of std stands beside the program**, as modules that are `aside`: a completion offers their functions, and
-  nothing of them is walked, reported or built. Today's checker is given an import of each instead,
-  which would make the text differ from the checked one in more than a statement.
+  nothing of them is walked, reported or built.
 - **What reads one text alone** (tokens, lint, format, folding) runs on a second instance of the compiler, so
   that the checked program stays where it is.
 
 ## Not answered yet
 
-A test of `tests/node` that asks for one of these, or for a gap that [core-switch.md](../../internals/core-switch.md)
-lists, is marked `newCoreLacks`.
+The faults known beside these are in [core-open-work.md](../../internals/core-open-work.md).
 
 | Question | What it needs |
 |---|---|

@@ -4,9 +4,8 @@
 
 **Status:** partial. `compiler/core/` decides types and storage, and [its walk](walk.md) reads them for programs of
 numbers, strings, functions, and [lists and records](containers.md), also [empty ones](empty-lists.md) and [tests of
-them](tested-empty.md). Every compiler holds it (`compiler/core_build.vl`), and it is what a check or a compile uses.
-`VL_CORE=old` names today's core (`core_build.vl:isNew`). It answers [what the editor asks](editor.md) too. The driver
-reaches either core through one list of functions (`compiler/driver.vl:Core`).
+them](tested-empty.md). A check and a compile use it through `compiler/core_build.vl`, and it answers
+[what the editor asks](editor.md) too. The driver reaches it through one list of functions (`compiler/driver.vl:Core`).
 
 **Invariant.** What a type is, what fits where and what a join gives are functions of the types
 alone; only the table closed after the last module says how a slot is stored. A module's answers
@@ -228,7 +227,7 @@ leaves a value known as. `layoutsOf` closes the logs of all modules: what a slot
 slot its values are read into is given too, and a record brings the slots inside it. A slot is given a
 record's layout only where the program makes a record with those fields (`program.vl:madeBy`), since a
 test shows a record of two types' fields that mostly no value has. A rep is a
-`RepNode`, the vocabulary of today's IR ([`rep`](../rep/README.md)).
+`RepNode`, the vocabulary of the [IR](../ir-unit.md) ([`rep`](../rep/README.md)).
 
 **Fixed texts.** A text of the program is one global, a string with a backing of its own size, since a string is
 appended to in place where its backing has room. A short one lists its bytes there. The others start as zeros,
@@ -255,16 +254,9 @@ and the start function fills them from one data segment before it runs any modul
 
 ## How it is checked
 
-- `scripts/both-cores.vl` runs every program of the repository on the core and grades it by what the
-  program declares. The gate rows `both cores`, one for each quarter of them, hold
-  `scripts/both-cores/right.txt`.
-- `scripts/new-core-fixpoint.vl` has the core build the compiler with both cores, and that compiler build
-  itself: the two are the same bytes. With `--programs` it builds every program with that compiler and with the one
-  that today's core builds, and compares words and bytes. The gate row `new core builds itself` has that
-  compiler build `compiler/entry.vl` on today's core (`--entry`), to the bytes that today's compiler writes.
-- `scripts/lib/todays_core.vl` lists the files that leave with today's core. `scripts/arch-ratchets.vl`
-  counts the names that every other file of the compiler imports from them, the code generator's
-  apart, and neither number may rise.
+- The corpus oracle (`tests/vl-oracle/`) runs every program of `tests/cases/` and grades it by what the program declares.
+- `scripts/other-builds.vl` builds programs a second time, with `-O` and from the cache folder, and compares what they do.
+- `scripts/refresh-compiler.sh --prove-fixpoint` has the compiler build itself to the same bytes.
 - `tests/vl/core/` has a test for each rule, with the spec's own examples.
 - A test that compiles a program links nearly the whole compiler, which takes minutes, so those tests are
   modules of two files and share their builds: `tests/vl/core/linked_values.test.vl` for values and their types,
@@ -287,8 +279,10 @@ and the start function fills them from one data segment before it runs any modul
 
 ## Gaps
 
+Programs that are refused, faults and slow code are listed in [core-open-work.md](../../internals/core-open-work.md).
+
 - The [walk](walk.md) takes one module, so `brokenBy` is asked of the whole program's logs at once.
-- `storedApart` refuses the shared records that today's emitter stores in two ways, which
+- `storedApart` refuses the shared records that a program stores in two ways, which
   [T4.5a](../../spec/records.md#t4-5a) allows.
 - The sets of arms a join of large recursive families meets are finite, but nothing bounds their
   number closely.
@@ -318,8 +312,7 @@ and the start function fills them from one data segment before it runs any modul
   since every answer is kept, those about unions that hold the function too.
 - To compile, a callback given to std's `some` or `every` costs about five times a `for` loop with a
   test, one given to `map` or `filter` about three times, and `includes` about twice.
-- `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`, which today's compiler refuses in
-  its own source. They go when it no longer compiles this folder.
+- `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`.
 - The types can't tell a literal from a value that existed before. In a literal for a union of
   records, a field that no choice takes as a value counts as a literal. A field can also land at a
   type that takes it `guarded` where another takes it whole.

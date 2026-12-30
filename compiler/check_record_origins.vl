@@ -4,20 +4,11 @@
 // index bases a value's tail passes through. The checker's record adoption and widening walks
 // ask these; nothing here reads a type or the checker's tables.
 // This module imports `./ast`, `./check_scopes`, `./check_write_scan` and `./listutil`.
-import { sparseGet } from "./sparse_table"
-import { cwIxCovers } from "./check_write_scan"
 import {
-  ArrayLit,
-  BinExpr,
-  Block,
   Call,
   FuncDecl,
   Ident,
-  IfStmt,
-  Index,
   LetDecl,
-  MatchExpr,
-  Member,
   P,
   Param,
   TypeRef,
@@ -27,24 +18,6 @@ import {
   tsMentionsAnyName,
 } from "./ast"
 import { identBoundFnDeclOf } from "./check_scopes"
-import {
-  CW_OCC_USE,
-  CW_UP_ARG,
-  CW_UP_ASG_RHS,
-  CW_UP_ELEM,
-  CW_UP_FIELD,
-  CW_UP_LETINIT,
-  CW_UP_SPREAD,
-  cwIxBuild,
-  cwIxKind,
-  cwIxNode,
-  cwIxUp,
-  cwIxUpAux,
-  cwIxUpKind,
-  cwOccNext,
-  cwOccWalkUse,
-  cwPeelValue,
-} from "./check_write_scan"
 import { strListHas } from "./listutil"
 import { identDeclOf } from "./symbols"
 
@@ -124,226 +97,9 @@ export function recSolePinArg(x: i32): i32 {
   return -1
 }
 
-// The list literal argument of generic call `x` whose result is one of its elements: the callee
-// returns a type parameter `T` that only one parameter names, annotated `T[]`, and the call writes
-// no type arguments. -1 otherwise.
-export function recElemPinLit(x: i32): i32 {
-  if x < 0 || x >= P.nodes.length || callHasTyArgs(x) { return -1 }
-  const c = nodeAt(x)
-  if !(c is Call) || c.callFn < 0 || !(nodeAt(c.callFn) is Ident) { return -1 }
-  const fd = identBoundFnDeclOf(c.callFn)
-  const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
-  if !(f is FuncDecl) || f.fnRet < 0 || f.fnParams.length != c.callArgs.length {
-    return -1
-  }
-  const rt = nodeAt(f.fnRet)
-  if !(rt is TypeRef) || !strListHas(f.fnTyParams, rt.tyName) { return -1 }
-  let at = -1
-  let i = 0
-  while i < f.fnParams.length {
-    const pn = nodeAt(f.fnParams[i])
-    if (
-      pn is Param
-      && pn.parType >= 0
-      && tsMentionsAnyName(annTsOf(pn.parType), [rt.tyName])
-    ) {
-      const pt = nodeAt(pn.parType)
-      if at >= 0 || !(pt is TypeRef) || pt.tyName != rt.tyName + "[]" {
-        return -1
-      }
-      at = i
-    }
-    i = i + 1
-  }
-  const a = if at >= 0 { cwPeelValue(c.callArgs[at]) } else { -1 }
-  return if a >= 0 && a < P.nodes.length && nodeAt(a) is ArrayLit { a } else { -1 }
-}
-
-// The argument whose values a generic call hands back in the same shape: the call writes no type
-// arguments, and exactly one parameter names a type parameter, spelled as the declared result.
-// Every value of a type parameter in the result is then one of that argument's. -1 otherwise.
-export function recShapePassArg(x: i32): i32 {
-  if x < 0 || x >= P.nodes.length || callHasTyArgs(x) { return -1 }
-  const c = nodeAt(x)
-  if c is Call && c.callFn >= 0 {
-    const cn = nodeAt(c.callFn)
-    if cn is Ident {
-      const fd = identBoundFnDeclOf(c.callFn)
-      if fd < 0 || fd >= P.nodes.length { return -1 }
-      const f = nodeAt(fd)
-      if f is FuncDecl && f.fnTyParams.length > 0 && f.fnRet >= 0 {
-        const rt = nodeAt(f.fnRet)
-        if rt is TypeRef {
-          let at = -1
-          let i = 0
-          while i < f.fnParams.length {
-            const pn = nodeAt(f.fnParams[i])
-            if pn is Param {
-              if (
-                pn.parType >= 0
-                && tsMentionsAnyName(annTsOf(pn.parType), f.fnTyParams)
-              ) {
-                const pt = nodeAt(pn.parType)
-                if at >= 0 || pn.parRest != 0 { return -1 }
-                if pt is TypeRef {
-                  if pt.tyName != rt.tyName { return -1 }
-                } else {
-                  return -1
-                }
-                at = i
-              }
-            }
-            i = i + 1
-          }
-          if at >= 0 && at < c.callArgs.length { return c.callArgs[at] }
-        }
-      }
-    }
-  }
-  return -1
-}
-
 // The `let`/`const` declaration the read `x` names, or -1 when it names any other binding.
 export function recBindDeclOf(x: i32): i32 {
   const d = identDeclOf(x)
   if d < 0 || d >= P.nodes.length || !(nodeAt(d) is LetDecl) { return -1 }
   return d
-}
-
-// Is `u` an argument to a parameter that takes its type from the argument: an un-annotated one,
-// or one of a generic function? Such a parameter is specialised at the value's own row.
-export function recOwnIsPin(u: i32): boolean {
-  if u < 0 || !cwIxCovers(u) || cwIxUpKind[u] != CW_UP_ARG { return false }
-  const cn = nodeAt(cwIxUp[u])
-  if cn is Call && cn.callFn >= 0 {
-    const f = nodeAt(cn.callFn)
-    if f is Ident {
-      const fd = identBoundFnDeclOf(cn.callFn)
-      if fd < 0 { return true }
-      const fn = nodeAt(fd)
-      if fn is FuncDecl {
-        if fn.fnTyParams.length > 0 { return true }
-        return recNumParamAt(cwIxUp[u], sparseGet(cwIxUpAux, u)) >= 0
-      }
-    }
-  }
-  return false
-}
-
-// The un-annotated parameter at position `pos` of the function the call `c` names, or -1.
-function recNumParamAt(c: i32, pos: i32): i32 {
-  const cn = nodeAt(c)
-  if cn is Call && cn.callFn >= 0 {
-    const f = nodeAt(cn.callFn)
-    if f is Ident {
-      const fd = identBoundFnDeclOf(cn.callFn)
-      if fd < 0 { return -1 }
-      const fn = nodeAt(fd)
-      if fn is FuncDecl {
-        if pos < 0 || pos >= fn.fnParams.length { return -1 }
-        const pn = nodeAt(fn.fnParams[pos])
-        if pn is Param {
-          if pn.parType < 0 { return fn.fnParams[pos] }
-        }
-      }
-    }
-  }
-  return -1
-}
-
-// Whether call `c` is a bare `Map()` constructor, which builds a fresh map.
-export function recMapCtorCall(c: Call): boolean {
-  if c.callArgs.length != 0 || c.callFn < 0 { return false }
-  const f = nodeAt(c.callFn)
-  return f is Ident && f.identName == "Map"
-}
-
-// How a refusal names the kept declaration `d`.
-export function recKeptWhat(d: i32): string {
-  const n = nodeAt(d)
-  if n is LetDecl {
-    const v = if n.letInit >= 0 { cwPeelValue(n.letInit) } else { -1 }
-    const vn = if v >= 0 { nodeAt(v) } else { nodeAt(d) }
-    let what = "only literals,"
-    if vn is Call {
-      what = if recMapCtorCall(vn) { "a fresh map," } else { "a call's fresh record," }
-    }
-    if vn is Member {
-      what = "a field of a record built wider than its own type,"
-    }
-    return "`" + n.letName + "`, which holds " + what
-  }
-  return "this value"
-}
-
-// The container an element read `x` reads from, or -1 when `x` is no element read.
-export function recIndexBase(x: i32): i32 {
-  const n = nodeAt(x)
-  if n is Index { return n.idxArr }
-  return -1
-}
-
-// The two operands of `x` when it is a `??`, else none.
-export function recCoalesceOperands(x: i32): i32[] {
-  const n = nodeAt(x)
-  if n is BinExpr {
-    if n.binOp == "??" { return [n.binLeft, n.binRight] }
-  }
-  return []
-}
-
-// Is the returned value `lf` a binding that is also handed to another place (an argument, a
-// store, a list or object literal, another binding), so another handle shares it?
-export function recLeafEscapes(lf: i32): boolean {
-  const p = cwPeelValue(lf)
-  if p < 0 || p >= P.nodes.length { return false }
-  const e = nodeAt(p)
-  if e is Ident {
-    // The rows resolving to this binding only, not those that resolve to no frame.
-    const ow = cwOccWalkUse(p)
-    ow.u = -1
-    while cwOccNext(ow) {
-      const r = ow.row
-      const u = cwIxNode[r]
-      if cwIxKind[r] == CW_OCC_USE && u != p && cwIxCovers(u) {
-        const k = cwIxUpKind[u]
-        if (
-          k == CW_UP_ARG
-          || k == CW_UP_ASG_RHS
-          || k == CW_UP_ELEM
-          || k == CW_UP_FIELD
-          || k == CW_UP_LETINIT
-          || k == CW_UP_SPREAD
-        ) {
-          return true
-        }
-      }
-    }
-  }
-  return false
-}
-
-// Is `x` a value `if`, `match` or block?
-export function recIsJoin(x: i32): boolean {
-  const n = nodeAt(x)
-  return n is IfStmt || n is MatchExpr || n is Block
-}
-
-// Is `at` an argument of a generic function or a method, whose parameter the call pins?
-export function recAtPinnedArg(at: i32): boolean {
-  cwIxBuild()
-  if at < 0 || !cwIxCovers(at) || cwIxUpKind[at] != CW_UP_ARG { return false }
-  const cn = nodeAt(cwIxUp[at])
-  if cn is Call {
-    if cn.callFn < 0 { return true }
-    const f = nodeAt(cn.callFn)
-    if f is Ident {
-      const fd = identBoundFnDeclOf(cn.callFn)
-      if fd < 0 { return true }
-      const fn = nodeAt(fd)
-      if fn is FuncDecl { return fn.fnTyParams.length > 0 }
-    }
-    return true
-  }
-  return false
 }

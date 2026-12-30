@@ -1,30 +1,8 @@
-import { udMemberTySet } from "./check_canon_raw"
 // Hidden aliases for inline literal unions, the variant-member registration of inline
 // and inferred unions, and the recorded join types the emitter reads back.
 // Does not import the checker.
-import {
-  BinExpr,
-  IfStmt,
-  Program,
-  UnionDecl,
-  exprJoinsArms,
-  i32ToStr,
-  mkUnionDecl,
-  nodeAt,
-} from "./ast"
-import { litUnionArmValueUnionRetName } from "./check_ret_names"
-import {
-  canonUnionKeyAtomOfTy,
-  valueRowKind,
-  valueRowListKind,
-  valueUnionFromAtomKinds,
-} from "./check_ty_rep"
-import {
-  homogLitUnionBase,
-  isStringTy,
-  nonNullTy,
-  tyIsListUnion,
-} from "./tyquery"
+import { UnionDecl, i32ToStr, nodeAt } from "./ast"
+import { canonUnionKeyAtomOfTy } from "./check_ty_rep"
 import {
   TyArray,
   TyErr,
@@ -39,17 +17,13 @@ import {
   TyVar,
   addTy,
   cStructPush,
-  cStructTyIxSet,
   cTyIxSetHas,
   cUnionNames,
   cUnionTyIxSet,
   cUnionTyIxs,
   cUserTypes,
   cUserTypesVer,
-  cVariantMemberTyIxSet,
-  cVariantMemberTyIxs,
   inlineLitUnionPrefix,
-  litBaseTy,
   mixedLitRunAliasOf,
   nwBaseTyIxs,
   nwDeclNames,
@@ -57,23 +31,9 @@ import {
   nwTyIxs,
   structNameOfTy,
   tyAt,
-  tyElemOf,
-  tyHasHole,
   tyIsLitUnion,
-  tyIsMapJoinUnion,
-  tyIsStructBearingUnion,
-  tyLitMemberTexts,
-  tyLitMemberTys,
   unionAliasDeclNameOfTy,
 } from "./check_types"
-
-// The struct-bearing union types an inline join (a `??` or a value `if`) produced, in order and
-// once each: no declaration spells them, so without a row here an arm has no tag in any box.
-export let inferJoinTys: i32[] = []
-export let inferJoinTySet: boolean[] = []
-// Every type a join (an if-expression, `??`) is recorded at, for the emitter's value-union boxes.
-export let inferIfJoinTys: i32[] = []
-export let inferIfJoinTySet: boolean[] = []
 
 // The annotation route's candidate variant members, held until `annCommitVariantMembers` runs at
 // the end of checking — `annRegisterVariantMembers` records why the decision cannot be made at
@@ -113,38 +73,6 @@ export function annRegisterVariantMembers(ms: i32[]) {
   return 0
 }
 
-// The INFERRED route's half of the registration above: a mixed union the program only ever
-// JOINS is minted in `uVariants` by the emitter and spelled in no annotation, so its struct
-// members reached the arena rung as plain structs while the name ladder read them as arms.
-// Arity-aware, as the declaration route is: a one-member union is its member.
-export function inferRegisterVariantMembers(ty: i32) {
-  const u = nonNullTy(ty)
-  if u < 0 { return 0 }
-  const t = tyAt(u)
-  if t is TyUnion {
-    if t.uMembers.length >= 2 { annRegisterVariantMembers(t.uMembers) }
-  }
-  return 0
-}
-
-// Commits the annotation route's candidates into `cVariantMemberTyIxs`, once at the end of
-// `checkProgramNode` — the filter needs the whole program, since only a declared struct is
-// at issue (`cStructTyIxs`, the set `collectS` refuses a row to) and a forward-referenced
-// `type` fills its entry only after the annotation naming it resolves.
-export function annCommitVariantMembers() {
-  let i = 0
-  while i < annPendingVariantTyIxs.length {
-    const m = annPendingVariantTyIxs[i]
-    if cTyIxSetHas(cStructTyIxSet, m) {
-      if !cTyIxSetHas(cVariantMemberTyIxSet, m) {
-        cTyIxSetAdd(cVariantMemberTyIxs, cVariantMemberTyIxSet, m)
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 // Registers an inline string-literal union as a hidden alias, so it takes the interned-atom
 // rep at every position exactly as `type K = "a" | "b"` does. The name starts with `#`,
 // which no identifier can, and `tyToStr` renders it back as its member set.
@@ -164,41 +92,6 @@ export function registerInlineLitUnion(ix: i32) {
 // would carry it to the emitter's union tables.
 export let luHiddenTyIxs: i32[] = []
 export let luSynthDone = false
-
-// Appends one `UnionDecl` per hidden alias to the program's statements, ahead of canon, so
-// every emitter pass that walks declarations sees `#luN` exactly as it sees a written alias.
-export function synthInlineLitUnionDecls(rootIx: i32) {
-  luSynthDone = true
-  const root = nodeAt(rootIx)
-  if root is Program {
-    let i = 0
-    while i < luHiddenTyIxs.length {
-      const ix = luHiddenTyIxs[i]
-      const texts = tyLitMemberTexts(ix)
-      const tys = tyLitMemberTys(ix)
-      const vs: string[] = []
-      let k = 0
-      while k < texts.length {
-        vs.push("\"" + texts[k] + "\"")
-        k = k + 1
-      }
-      const nm = unionAliasDeclNameOfTy(ix)
-      if nm != "" {
-        const d = mkUnionDecl(nm, vs, 0, 0)
-        root.progStmts.push(d)
-        cFillStmtIx[nm] = d
-        // The members are spelled from their types, so the types are banked beside them.
-        let j = 0
-        while j < tys.length {
-          udMemberTySet(d, j, tys[j])
-          j = j + 1
-        }
-      }
-      i = i + 1
-    }
-  }
-  return 0
-}
 
 // True if `name` is declared `type N = new …`, a generic `N<T>` by its head.
 export function isNewtypeName(name: string) {
@@ -331,165 +224,6 @@ export function canonUnionKeyTextOfTy(ty: i32): string {
   return ""
 }
 
-// The value-union verdict of `canonUnionKeyTextOfTy(ty)`'s spelling, decided arm for arm over the
-// kinds its atoms would read as: a literal at its base, a regrouped literal run or declared alias no
-// atom. 1 or 0; -1 where the key has no text; -2 where a member's kind is not the arena's to tell.
-// A change to `canonUnionKeyTextOfTy` changes this.
-export function keyTextValueUnionVerdict(ty: i32): i32 {
-  const kinds: i32[] = []
-  const r = keyTextKinds(ty, kinds)
-  if r < 0 { return r }
-  return if valueUnionFromAtomKinds(kinds) { 1 } else { 0 }
-}
-
-// `canonUnionKeyTextOfTy`'s walk, pushing each atom's kind to `out`: 0, or its decline code.
-function keyTextKinds(ty: i32, out: i32[]): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  match t {
-    TyUnion => {
-      const ms = t.uMembers
-      if ms.length == 0 { return -1 }
-      if ms.length == 1 {
-        const mt = tyAt(ms[0])
-        if mt is TyNullable {
-          const mark = out.length
-          let r = keyTextKinds(mt.nInner, out)
-          if r == -1 {
-            while out.length > mark { out.pop() }
-            r = keyAtomKindInto(mt.nInner, out)
-          }
-          if r != -1 {
-            if r < 0 { return r }
-            out.push(6)
-            return 0
-          }
-          while out.length > mark { out.pop() }
-        }
-      }
-      const rgAlias = mixedLitRunAliasOf(ms)
-      if rgAlias == "" && declLitUnionAliasMembersOfTy(ty) != "" {
-        out.push(-1)
-        return 0
-      }
-      let rgDone = false
-      let i = 0
-      while i < ms.length {
-        const mt = tyAt(ms[i])
-        if rgAlias != "" && mt is TyLit {
-          if !rgDone {
-            rgDone = true
-            out.push(-1)
-          }
-        } else {
-          const r = keyAtomKindInto(ms[i], out)
-          if r < 0 { return r }
-        }
-        i = i + 1
-      }
-      return 0
-    }
-    TyNullable => {
-      const mark = out.length
-      let r = keyTextKinds(t.nInner, out)
-      if r == -1 {
-        while out.length > mark { out.pop() }
-        r = keyAtomKindInto(t.nInner, out)
-      }
-      if r < 0 { return r }
-      out.push(6)
-      return 0
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-  }
-  return -1
-}
-
-// The kinds `canonUnionKeyAtomOfTy(m)`'s spelling splits into, pushed to `out`: a literal or a
-// literal union at its base, a declared union alias no atom, any other union its members, a nullable
-// its inner then `null`. 0, -1 for no atom text, -2 where the arena declines.
-function keyAtomKindInto(m: i32, out: i32[]): i32 {
-  if m < 0 { return -1 }
-  const t = tyAt(m)
-  match t {
-    TyLit => {
-      out.push(valueRowKind(litBaseTy(t)))
-      return 0
-    }
-    TyUnion => {
-      if unionAliasDeclNameOfTy(m) != "" {
-        out.push(-1)
-        return 0
-      }
-      const hb = homogLitUnionBase(m)
-      if hb >= 0 {
-        out.push(valueRowKind(hb))
-        return 0
-      }
-      for x in t.uMembers {
-        const r = keyAtomKindInto(x, out)
-        if r < 0 { return r }
-      }
-      return 0
-    }
-    TyNullable => {
-      const r = keyAtomKindInto(t.nInner, out)
-      if r < 0 { return r }
-      out.push(6)
-      return 0
-    }
-    TyVar | TyNeg | TyErr => {
-      out.push(-1)
-      return 0
-    }
-    TyArray => {
-      // A list of a literal union spells as its base's list (a string one rides `i32[]`); a list the
-      // arena's list ladder does not place (`i32[][]`) is no atom, as its spelling is not.
-      const hb = homogLitUnionBase(tyElemOf(t))
-      let k = valueRowKind(m)
-      if hb >= 0 { k = if isStringTy(hb) { 7 } else { valueRowListKind(hb) } }
-      out.push(if k == -2 { -1 } else { k })
-      return 0
-    }
-    TyPrim | TyFunc | TyObj | TyMap => {
-      const k = valueRowKind(m)
-      if k == -2 { return -2 }
-      out.push(k)
-      return 0
-    }
-  }
-}
-
-// Records the type of join node `ix` (`exprJoinsArms`) when it is a struct-bearing union, a list
-// union, or carries a literal-union arm, and registers its struct members as arms, as the binding
-// route does.
-export function noteInferJoin(ix: i32, t: i32) {
-  if t < 0 { return 0 }
-  const n = nodeAt(ix)
-  const ifJoin = n is IfStmt || (n is BinExpr && n.binOp == "??")
-  if ifJoin && !cTyIxSetHas(inferIfJoinTySet, t) {
-    cTyIxSetAdd(inferIfJoinTys, inferIfJoinTySet, t)
-  }
-  if !exprJoinsArms(n) { return 0 }
-  if cTyIxSetHas(inferJoinTySet, t) { return 0 }
-  if (
-    !tyIsStructBearingUnion(t)
-    && !tyIsListUnion(t)
-    && !tyIsMapJoinUnion(t, !(n is BinExpr))
-    && litUnionArmValueUnionRetName(t) == ""
-  ) {
-    return 0
-  }
-  if tyHasHole(t) { return 0 }
-  inferRegisterVariantMembers(t)
-  return cTyIxSetAdd(inferJoinTys, inferJoinTySet, t)
-}
-export function inferJoinCount() { return inferJoinTys.length }
-export function inferJoinTyAt(i: i32) { return inferJoinTys[i] }
-// How many if-expression join types are recorded, and the `i`th.
-export function inferIfJoinCount() { return inferIfJoinTys.length }
-export function inferIfJoinTyAt(i: i32) { return inferIfJoinTys[i] }
-
 // Appends `v` to `xs` and marks it present in `xs`'s parallel dense flag array. A negative
 // `v` is appended but not flagged — it is not an arena index, and `cTyIxSetHas` refuses one
 // on the way in, so there is nowhere to record it.
@@ -502,17 +236,4 @@ export function cTyIxSetAdd(xs: i32[], flags: boolean[], v: i32) {
     flags[v] = true
   }
   return 0
-}
-
-// Clears this module's tables (called from `initChecker`).
-export function inlineLitUnionReset() {
-  inferJoinTys = []
-  inferJoinTySet = []
-  inferIfJoinTys = []
-  inferIfJoinTySet = []
-  annPendingVariantTyIxs = []
-  annPendingVariantTyIxSet = []
-  luHiddenTyIxs = []
-  luSynthDone = false
-  return cFillStmtIx = Map()
 }

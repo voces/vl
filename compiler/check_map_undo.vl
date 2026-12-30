@@ -4,7 +4,7 @@
 // Rows outlive a rollback that does not name their family, so an enclosing probe that does still
 // finds them. Imports only the sparse table whose rows it logs.
 
-import { SparseTable, sparseSet } from "./sparse_table"
+import { SparseTable } from "./sparse_table"
 
 let undoDepth = 0
 
@@ -19,21 +19,6 @@ let undoOldS: Map<i32, string> = Map()
 // The old array of each array-valued map's row, by row: a copy, since a map's arrays are replaced
 // whole or grown in place.
 let undoOldA: Map<i32, i32[]> = Map()
-// Whether an instance's re-check is live: the node-bank families log only then, since only the
-// elaboration's re-check rolls them back.
-let undoNodeBanks = false
-export function undoNodeBanksSet(on: boolean) {
-  undoNodeBanks = on
-  return 0
-}
-
-// Clears the re-check flag for the next program (the checker's per-compile reset). Not part of
-// `undoReset`, which the outermost probe close runs and which would clear it mid re-check.
-export function undoNodeBanksReset() {
-  undoNodeBanks = false
-  return 0
-}
-
 // The logged maps' ids.
 export const UM_DJOIN_RELAYED = 3
 export const UM_LP_VAL_TY = 6
@@ -73,68 +58,6 @@ function undoNote(id: i32, key: i32, had: boolean, old: i32) {
   return 0
 }
 
-// Sets `m[key] = v`, logging the old entry under `id` while a probe is open.
-export function undoSetI32(id: i32, m: Map<i32, i32>, key: i32, v: i32) {
-  if undoDepth > 0 { undoNote(id, key, m.has(key), m[key] ?? 0) }
-  m.set(key, v)
-  return 0
-}
-
-export function undoSetBool(
-  id: i32,
-  m: Map<i32, boolean>,
-  key: i32,
-  v: boolean,
-) {
-  if undoDepth > 0 {
-    let old = 0
-    if m[key] ?? false { old = 1 }
-    undoNote(id, key, m.has(key), old)
-  }
-  m.set(key, v)
-  return 0
-}
-
-// Sets `col[ix] = v` in a per-node column, growing it with -1, logging the old entry under `id`
-// while a probe is open; a grown slot's old entry is -1.
-export function undoSetCol(id: i32, col: i32[], ix: i32, v: i32) {
-  if ix < 0 { return 0 }
-  if undoDepth > 0 {
-    let old = -1
-    if ix < col.length { old = col[ix] }
-    undoNote(id, ix, true, old)
-  }
-  while col.length <= ix { col.push(-1) }
-  col[ix] = v
-  return 0
-}
-
-function undoLogArr(id: i32, m: Map<i32, i32[]>, key: i32) {
-  const old = m.get(key)
-  undoNote(id, key, old != null, 0)
-  if old != null {
-    const copy: i32[] = []
-    for x in old { copy.push(x) }
-    undoOldA.set(undoMap.length - 1, copy)
-  }
-  return 0
-}
-
-// Sets `m[key] = v` for an array-valued map, logging the old array under `id` while a probe is open.
-export function undoSetArrMap(id: i32, m: Map<i32, i32[]>, key: i32, v: i32[]) {
-  if undoDepth > 0 { undoLogArr(id, m, key) }
-  m.set(key, v)
-  return 0
-}
-
-// Deletes `key` from an array-valued map, logging the old array while a probe is open.
-export function undoDelArrMap(id: i32, m: Map<i32, i32[]>, key: i32) {
-  if !m.has(key) { return 0 }
-  if undoDepth > 0 { undoLogArr(id, m, key) }
-  m.delete(key)
-  return 0
-}
-
 // Puts back every array-valued entry `id` logged since row `from`: its old array, or no entry.
 export function undoReplayArrMap(from: i32, id: i32, m: Map<i32, i32[]>) {
   if from >= undoMap.length { return 0 }
@@ -148,21 +71,6 @@ export function undoReplayArrMap(from: i32, id: i32, m: Map<i32, i32[]>) {
   return 0
 }
 
-// `undoSetCol` / `undoSetI32` / `undoSetBool` for a node-bank family: logged only while an
-// instance's re-check is live.
-export function undoSetNodeCol(id: i32, col: i32[], ix: i32, v: i32) {
-  if undoNodeBanks { return undoSetCol(id, col, ix, v) }
-  if ix < 0 { return 0 }
-  while col.length <= ix { col.push(-1) }
-  col[ix] = v
-  return 0
-}
-// `undoSetNodeCol` for a sparse table: its rows are an i32 map, so a re-check logs them as one.
-export function undoSetNodeSparse(id: i32, t: SparseTable, ix: i32, v: i32) {
-  if ix < 0 { return 0 }
-  if undoNodeBanks { return undoSetI32(id, t.rows, ix, v) }
-  return sparseSet(t, ix, v)
-}
 // `undoReplayColBelow` for a sparse table.
 export function undoReplaySparseBelow(
   from: i32,
@@ -173,39 +81,6 @@ export function undoReplaySparseBelow(
   t.rows = undoReplayI32Below(from, id, t.rows, bound)
   return 0
 }
-export function undoSetNodeI32(id: i32, m: Map<i32, i32>, key: i32, v: i32) {
-  if undoNodeBanks { return undoSetI32(id, m, key, v) }
-  m.set(key, v)
-  return 0
-}
-export function undoSetNodeBool(
-  id: i32,
-  m: Map<i32, boolean>,
-  key: i32,
-  v: boolean,
-) {
-  if undoNodeBanks { return undoSetBool(id, m, key, v) }
-  m.set(key, v)
-  return 0
-}
-
-// Sets `m[ix] = v` in a string table keyed by node, logging the old entry under `id` while a
-// probe is open. An absent key reads "", and writing "" removes it.
-export function undoSetStrMap(
-  id: i32,
-  m: Map<i32, string>,
-  ix: i32,
-  v: string,
-) {
-  if ix < 0 { return 0 }
-  if undoDepth > 0 && undoNodeBanks {
-    undoOldS.set(undoMap.length, m[ix] ?? "")
-    undoNote(id, ix, m.has(ix), -1)
-  }
-  if v == "" { m.delete(ix) } else { m[ix] = v }
-  return 0
-}
-
 // Puts back every write to column `col` logged under `id` since row `from`.
 export function undoReplayCol(from: i32, id: i32, col: i32[]) {
   return undoReplayColBelow(from, id, col, col.length)

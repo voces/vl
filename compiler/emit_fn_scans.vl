@@ -1,5 +1,4 @@
 import { tyFnPosition, tyIdentityMixesArms } from "./check_identity"
-import { isBlockBody } from "./block_body"
 import { ifJoinsAtRecord } from "./emit_plan_coerce"
 import { ifRefJoinOf } from "./emit_plan_if_join"
 import { nodeTyInOf } from "./emit_ty_canon"
@@ -8,59 +7,8 @@ import { nodeTyInOf } from "./emit_ty_canon"
 // push/pop and atom-widening bits, string, equality, map and list ops, and which union arm
 // a closure call reaches.
 
-import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  callIsNever,
-  nodeAt,
-} from "./ast"
-import { inferRetTyIxOf } from "./check_infer_ret"
-import {
-  nodeEqCmpKind,
-  nodeTyHasTyVar,
-  nodeTyIsLitUnionAlias,
-  nodeTyIsNulLitUnion,
-  nodeTyIxOf,
-} from "./check_node_tys"
-import { inferRetFnKey } from "./check_side_rows"
+import { BinExpr, Call, Ident, NullLit, nodeAt } from "./ast"
+import { nodeEqCmpKind, nodeTyHasTyVar } from "./check_node_tys"
 import {
   EqCmpKind,
   EqCore,
@@ -68,13 +16,11 @@ import {
   xrepListPair,
 } from "./check_ty_relate"
 import { tyPrimNameOf } from "./check_types"
-import { nulCloFlag, unwrapParen } from "./emit_base"
-import { fnStmtsPosOf, nodeTyAt } from "./emit_capture_frames"
+import { unwrapParen } from "./emit_base"
+import { nodeTyAt } from "./emit_capture_frames"
 import {
   capturedKindOf,
   catListKindOfExpr,
-  catSameKind,
-  catWidenSide,
   exprIsClosure,
   exprIsLitAtom,
   exprNulClosure,
@@ -83,56 +29,28 @@ import {
   exprNullableRefArray,
   exprNullableRefNiche,
   exprNullableString,
-  exprStrOperand,
   exprString,
   exprVariantIndex,
   fnIndexOfNode,
   globalCellKind,
   globalLetOfRead,
-  letBindIsAtom,
   listOpRepOf,
   refListSlotOfExpr,
-  stmtIsTailValue,
   structIndexOfExpr,
 } from "./emit_classify"
 import { LR_I32, LR_REF, LR_STR } from "./emit_eq_rows"
-import { globalLetOfDeclRead } from "./emit_local_slots"
 import {
   isNulScalarListKind,
-  memberCallYieldsValue,
   nulScalarListBuildKind,
-  retValueExitCount,
   vtKindOfType,
 } from "./emit_nullable_rets"
 import { paramTypeNodeOfRead } from "./emit_query"
-import { ifTailIsValue } from "./emit_plan_if_tail"
 import { rlSlotIsKindList } from "./emit_ref_list_kinds"
-import { boxTagOfPrim, rlElemKindAt, valueBoxOfTy } from "./emit_rep"
-import { RLK_I32_LIST, fRetKind, rlElemTyIx, variantRowOf } from "./emit_state"
+import { boxTagOfPrim, rlElemKindAt } from "./emit_rep"
+import { RLK_I32_LIST, rlElemTyIx, variantRowOf } from "./emit_state"
 import { LBK_REF, sHeapIdx } from "./gen_state"
 import { declaredKind } from "./emit_struct_order"
-import { isUNameAB, msMemberTysOfSet } from "./emit_union_registry"
-import { tyIsFnArmUnion, tyIsListUnion, tyStepRet } from "./tyquery"
-
-// True if `initIx` is a literal-union atom read in a global initializer — an `Ident`
-// referencing another module global whose declared type is a literal union, or a call
-// returning a litunion alias. Gates the start function's `string`-global widening and its
-// scratch-frame reservation.
-export function globalInitIsLitAtom(initIx: i32) {
-  if initIx < 0 { return false }
-  const e = nodeAt(unwrapParen(initIx))
-  if e is Ident {
-    const gli = globalLetOfDeclRead(unwrapParen(initIx))
-    if gli >= 0 {
-      // A `K | null` niche global widens too, its `-1` to `null`.
-      if letBindIsAtom(gli, -1) { return true }
-    }
-  }
-  // A call returning a litunion alias is the other atom form a module-global initializer can
-  // take: the start function's own coercion widens it through `exprIsLitAtom`'s `Call` arm, so
-  // the scan has to claim it too or the frame is not there.
-  return exprIsLitAtom(initIx, -1)
-}
+import { msMemberTysOfSet } from "./emit_union_registry"
 
 // True if `binIx` is `==`/`!=` whose operands are strings (string value-equality).
 export function exprIsStrEq(binIx: i32, fnIx: i32) {
@@ -145,21 +63,6 @@ export function exprIsStrEq(binIx: i32, fnIx: i32) {
       if nodeAt(unwrapParen(e.binLeft)) is NullLit { return false }
       if nodeAt(unwrapParen(e.binRight)) is NullLit { return false }
       return exprString(e.binLeft, fnIx) || exprString(e.binRight, fnIx)
-    }
-  }
-  return false
-}
-
-// True if `binIx` is an ordering comparison whose operands are text — a lexicographic compare
-// (`emitStrLessCore`), not the numeric `i32.lt_s` path. Both operands must be text. "Text" is
-// wider than "string ref": a litunion whose type is a registered alias reps as the interned
-// atom, and comparing two ids follows interning order rather than member text.
-export function exprIsStrOrder(binIx: i32, fnIx: i32) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    const op = e.binOp
-    if op == "<" || op == ">" || op == "<=" || op == ">=" {
-      return exprStrOperand(e.binLeft, fnIx) && exprStrOperand(e.binRight, fnIx)
     }
   }
   return false
@@ -235,25 +138,6 @@ function listOpKindOf(exprIx: i32, fnIx: i32): EqCore {
   }
   if lr.lrRep == LR_I32 { return "i32list" }
   return "none"
-}
-
-// The concat rep of a list `+` `BinExpr`, or -1. Two operands of one rep and slot answer that
-// rep; ref lists at different slots have different heap types, so `array.copy` between them
-// would not validate. Otherwise one operand that widens into the other's rep
-// (`catWidenSideOfBin`) answers the wider operand's kind.
-export function catListKindOfBin(binIx: i32, fnIx: i32) {
-  const e = nodeAt(binIx)
-  if e is BinExpr {
-    if e.binOp != "+" { return -1 }
-    const lk = catListKindOfExpr(e.binLeft, fnIx)
-    const rk = catListKindOfExpr(e.binRight, fnIx)
-    const k = catSameKind(e, lk, rk, fnIx)
-    if k >= 0 { return k }
-    const side = catWidenSide(e, lk, rk, fnIx)
-    if side == 2 { return lk }
-    if side == 1 { return rk }
-  }
-  return -1
 }
 
 // Whether the `==` / `!=` `e` compares two lists the checker admitted as stored apart
@@ -449,146 +333,6 @@ export function callSpillsFcpArg(ix: i32): boolean {
   if ai < 0 { return false }
   const a = nodeAt(ai)
   return !(a is Ident)
-}
-
-// True if `stmtIx` ends an arm of a valued join: a tail value, or a `never` call, whose
-// `unreachable` satisfies any destination. `stmtIsTailValue` alone declines the call,
-// because it also decides whether a function yields a value at all.
-export function tailIsValueOrNever(stmtIx: i32, fnIx: i32) {
-  return stmtIsTailValue(stmtIx, fnIx) || callIsNever(unwrapParen(stmtIx))
-}
-
-// True if `stmtIx` is usable as an if-expression arm value: a plain tail value, a member call
-// the checker typed non-void (`s.slice(a, b)`), or a nested if-expression. Kept apart
-// from `stmtIsTailValue`, whose lambda-return walk reads the last statement of ANY block and
-// must keep a non-tail `if c { xs.pop() }` a statement.
-export function ifArmIsValue(stmtIx: i32, fnIx: i32) {
-  if tailIsValueOrNever(stmtIx, fnIx) { return true }
-  if memberCallYieldsValue(stmtIx) { return true }
-  const s = nodeAt(stmtIx)
-  if s is IfStmt { return ifTailIsValue(stmtIx, fnIx) }
-  return false
-}
-
-// True if the function's top-level body block at `blockIx` ends in an instruction the
-// wasm validator treats as making the fallthrough unreachable — an explicit `return` or a
-// bare tail value. Otherwise control falls through to `end` with an empty stack, so an
-// explicit `unreachable` pads it — sound because the typechecker proved that path dead.
-export function bodyEndsInReturn(blockIx: i32, fnIx: i32) {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const stmts = b.blkStmts
-    const n = stmts.length
-    if n == 0 { return false }
-    const last = stmts[n - 1]
-    const s = nodeAt(last)
-    if s is RetStmt { return true }
-    // A block body's last statement is no return.
-    if isBlockBody(blockIx) { return false }
-    return stmtIsTailValue(last, fnIx)
-  }
-  return false
-}
-
-// How many value-producing exits the statement at `stmtIx` contributes, counting an
-// explicit `return` and a tail value the same way `emitFuncBody`/`emitStmtTail` do.
-// Recurses into structured statements, never a nested `FuncDecl`. A prediction only, used
-// to size the return-sink's local reservation — it may over- or under-count harmlessly.
-function retExitCount(stmtIx: i32, fnIx: i32) {
-  if stmtIx < 0 { return 0 }
-  const s = nodeAt(stmtIx)
-  match s {
-    FuncDecl => {
-      return 0
-    }
-    RetStmt => {
-      return retValueExitCount(s.retArg, fnIx)
-    }
-    Block => {
-      const stmts = s.blkStmts
-      let n = 0
-      let i = 0
-      while i < stmts.length {
-        const isLast = i == stmts.length - 1
-        if isLast && stmtIsTailValue(stmts[i], fnIx) {
-          n = n + retValueExitCount(stmts[i], fnIx)
-        } else {
-          n = n + retExitCount(stmts[i], fnIx)
-        }
-        i = i + 1
-      }
-      return n
-    }
-    IfStmt => {
-      // An `else if` chain is walked along its spine, so its depth costs no stack.
-      let total = 0
-      let cur = stmtIx
-      while cur >= 0 {
-        const c = nodeAt(cur)
-        cur = -1
-        if c is IfStmt {
-          total = total + retExitCount(c.ifThen, fnIx)
-          if c.ifElse >= 0 && nodeAt(c.ifElse) is IfStmt {
-            cur = c.ifElse
-          } else {
-            total = total + retExitCount(c.ifElse, fnIx)
-          }
-        }
-      }
-      return total
-    }
-    WhileStmt => {
-      return retExitCount(s.whileBody, fnIx)
-    }
-    ForRange => {
-      return retExitCount(s.frBody, fnIx)
-    }
-    ForIn => {
-      return retExitCount(s.fiBody, fnIx)
-    }
-    // Any other statement contributes no value exit.
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | BreakStmt | ContinueStmt | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return 0
-}
-
-// True when function `fnIx` should reserve the union-box return-sink frame: its result
-// rep is the shared union box and it has at least two value-producing exits (a single-exit
-// function already has the one construction site the sink would build). The box test must
-// agree with `emitReturnValue`'s own `retUNm` ladder, or the frame is reserved for nothing.
-export function fnUnionRetSinkOk(fnIx: i32) {
-  const fn = nodeAt(fnIx)
-  if fn is FuncDecl {
-    let isBox = false
-    if vtKindOfType(fn.fnRet) == "union" {
-      if (
-        !nodeTyIsLitUnionAlias(fn.fnRet)
-        && !nodeTyIsNulLitUnion(fn.fnRet)
-        && nulCloFlag(fn.fnRet) != 1
-      ) {
-        isBox = true
-      }
-    }
-    if fn.fnRet < 0 {
-      const irk = inferRetFnKey(fnIx, fn.fnName)
-      if (
-        valueBoxOfTy(inferRetTyIxOf(irk))
-        || isUNameAB(15, inferRetTyIxOf(irk))
-      ) {
-        isBox = true
-      }
-      // A recorded union box joining lists of different storage, or with a function arm.
-      const p = fnStmtsPosOf(fnIx)
-      const it = inferRetTyIxOf(irk)
-      const jt = if it >= 0 { it } else { tyStepRet(nodeTyIxOf(fnIx)) }
-      if p >= 0 && p < fRetKind.length && fRetKind[p] == "union" {
-        if tyIsListUnion(jt) || tyIsFnArmUnion(jt) { isBox = true }
-      }
-    }
-    if !isBox { return false }
-    return retExitCount(fn.fnBody, fnIx) >= 2
-  }
-  return false
 }
 
 // True when `name` is a capture of `fnIx` whose env field holds the value-union box. Asked

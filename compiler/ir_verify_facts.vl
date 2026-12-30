@@ -1,6 +1,5 @@
 // The facts the IR verifier checks a function against that only legacy's planners know, noted on
 // the function by node before it is verified, so `ir_verify.vl` asks legacy nothing.
-import { u8ListEq } from "./listutil"
 import {
   IrFn,
   IrNode,
@@ -24,9 +23,8 @@ import {
   irSigOf,
 } from "./ir"
 import { Call, Index, IsExpr, Member, nodeAt, unwrapParen } from "./ast"
-import { tyLitMemberTexts } from "./check_types"
 import { tagSetMembersOfTy } from "./arrow_compose"
-import { irTyOpen, irUntypedClosure } from "./ir_verify"
+import { irTyOpen } from "./ir_verify"
 import {
   repKindOf,
   repNodeAt,
@@ -36,10 +34,6 @@ import {
 } from "./rep_table"
 import { RClosure, RList, RNullable } from "./rep_node"
 import {
-  AtomStrPlan,
-  atomFloorWhy,
-  atomRecordRaw,
-  atomRecordTexts,
   closureHeld,
   exprIsNulNone,
   placeNicheAtomKind,
@@ -52,9 +46,6 @@ import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import { nodeTyAt } from "./emit_capture_frames"
 import { NULL_OWN_BOX, NULL_OWN_NONE } from "./gen_state"
-import { instTyOrSelf } from "./emit_plan_coerce"
-import { nulAtomWidenTexts } from "./emit_lit_atoms"
-import { litAtomWidenTexts } from "./emit_value_sites"
 import { litArmsReadsOf, readMayBeNulUnit } from "./emit_plan_union"
 
 // Notes each node's fact only legacy's planner knows; the valtypes of each rep pair the verifier
@@ -190,13 +181,6 @@ function noteRecOpenKids(f: IrFn, r: RMakeRec, tys: i32[], d: i32) {
   return 0
 }
 
-// Whether a variable of type `ty` at rep `rep` is open (rule 1): a type whose every open part is
-// a function held at a rep no instance changes is not (`tyOpenHeldAsIds`).
-export function irTyHeldOpen(ty: i32, rep: i32): boolean {
-  if irUntypedClosure(ty, rep) { return false }
-  return irTyOpen(ty) && !tyOpenHeldAsIds(ty, rep, [])
-}
-
 // The valtype bytes legacy's `fbValtype` writes a value of rep `r` at: a held closure's, or a
 // ref-element list's at its wrapper; none for any other rep. Writes nothing to the live writer.
 export function refRepValtype(r: i32): u8[] { return refRepValtypeAt(r, -1) }
@@ -234,73 +218,6 @@ export function refRepValtypeAt(r: i32, ty: i32): u8[] {
 export function rlSlotKeyed(r: i32, ty: i32): i32 {
   const s = if ty >= 0 { rlSlotOfTyOrTwin(tyRefArrElemOf(ty)) } else { -1 }
   return if s >= 0 && s < rlWrapIdx.length { s } else { rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(r))) }
-}
-
-// Whether a value of rep `src` stands where rep `dst` is asked: both write the same valtype
-// (`refRepValtype`).
-export function repStoresAs(dst: i32, src: i32): boolean {
-  const a = refRepValtype(dst)
-  return a.length > 0 && u8ListEq(a, refRepValtype(src))
-}
-
-// Whether a list of closures at rep `src`, whose rep writes no valtype (a hole's element), is the
-// closure list at `dst` that writes one: legacy keys such a list at its consumer's wrapper.
-export function cloListUndeclaredTakes(src: i32, dst: i32): boolean {
-  const a = repNodeAt(src)
-  const d = repNodeAt(dst)
-  if !(a is RList) || !(d is RList) { return false }
-  return repNodeAt(a.rlsElem) is RClosure
-    && repNodeAt(d.rlsElem) is RClosure
-    && refRepValtype(src).length == 0
-    && refRepValtype(dst).length > 0
-}
-
-// Whether a destination of open type `ty` at rep `rep` takes a value of rep `v` as it stands,
-// stored alike (`repStoresAs`).
-export function openRepTakes(ty: i32, rep: i32, v: i32): boolean {
-  return irTyOpen(ty) && repStoresAs(rep, v)
-}
-
-// Whether open type `ty`'s rep `rep` has no valtype legacy writes (`refRepValtype`) and `v` has
-// one. Permissive alone: a caller ties `v` to a legacy declaration of the storage it reads.
-export function undeclaredRepTakes(ty: i32, rep: i32, v: i32): boolean {
-  return irTyOpen(ty)
-    && refRepValtype(rep).length == 0
-    && refRepValtype(v).length > 0
-}
-
-export function atomRecordAt(ix: i32, fnIx: i32): i32 {
-  return instTyOrSelf(atomRecordRaw(ix), fnIx)
-}
-
-export function atomStrPlanOf(
-  atomIx: i32,
-  fnIx: i32,
-  held: boolean,
-): AtomStrPlan {
-  const nulTexts = nulAtomWidenTexts(atomIx, fnIx)
-  const siteNul = nulTexts.length > 0
-  const site = if siteNul { nulTexts } else { litAtomWidenTexts(atomIx, fnIx) }
-  const r = atomRecordAt(atomIx, fnIx)
-  const why = atomFloorWhy(site, siteNul, r, held)
-  if why == "" {
-    const rec = atomRecordTexts(r)
-    return {
-      apTexts: rec.apTexts,
-      apNul: rec.apNul,
-      apWhy: "",
-      apSite: site,
-      apSiteNul: siteNul,
-    }
-  }
-  const texts = if !siteNul && site.length == 0 { tyLitMemberTexts(r) } else { site }
-  return {
-    apTexts: texts,
-    apNul: siteNul,
-    apWhy: why,
-    apSite: site,
-    apSiteNul: siteNul,
-  }
 }
 
 // Whether `ix` is a null-unit place read.

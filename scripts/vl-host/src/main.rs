@@ -751,13 +751,6 @@ fn run_collector() -> Result<Collector> {
     }
 }
 
-/// A guest string of `len` elements, each a UTF-8 byte read by `at`. A guest string is bytes that are
-/// usually UTF-8, so a malformed run reads as U+FFFD.
-fn read_guest_str(len: i32, mut at: impl FnMut(i32) -> Result<i32>) -> Result<String> {
-    let bytes: Result<Vec<u8>> = (0..len).map(|j| at(j).map(|b| b as u8)).collect();
-    Ok(String::from_utf8_lossy(&bytes?).into_owned())
-}
-
 /// Where the compiler seed comes from: a path, or the copy a release build carries.
 #[derive(Clone)]
 enum CompilerSource {
@@ -1223,16 +1216,8 @@ fn instantiate_compiler(
     let budget = heap_size("VL_COMPILE_GC_BUDGET", COMPILE_HEAP_BUDGET)?;
     store.set_gc_heap_budget(u32::try_from(budget).unwrap_or(u32::MAX));
     let mut g = Guest { store, inst, records: None };
-    let core = core_named()?;
-    if core == Some(true) && !g.has("setCoreNew") {
-        let why = "$VL_CORE=new needs a compiler that holds the new core, and this one is older";
-        return Err(BadSetting(why.into()).into());
-    }
-    if let Some(new) = core {
-        g.switch("setCoreNew", new as i32, "")?;
-    }
-    // A seed that can't tell is an older one, which holds the new core as a choice alone.
-    if g.call_if("coreIsNew", ())?.map_or(core == Some(true), |new| new != 0) {
+    // A seed that can't tell is an older one, which leaves no records unless asked to.
+    if g.call_if("coreIsNew", ())?.is_some_and(|new| new != 0) {
         let records = records::Records::new(compiler_hash(source));
         g.switch("recordsKeep", records.keeps() as i32, "")?;
         g.records = Some(records);
@@ -1933,7 +1918,7 @@ fn read_once(path: &std::path::Path) -> Option<Vec<u8>> {
 struct Guest {
     store: Store<()>,
     inst: Instance,
-    /// Set where the new core compiles.
+    /// Set where the core compiles.
     records: Option<records::Records>,
 }
 
@@ -2056,11 +2041,6 @@ impl Guest {
         let bytes: Result<Vec<u8>> =
             (0..n).map(|j| at.call(&mut self.store, (i, j)).map(|b| b as u8)).collect();
         Ok(String::from_utf8_lossy(&bytes?).into_owned())
-    }
-
-    /// Every row of string table `name`, `count()` of them; `None` when the seed lacks it.
-    fn rows(&mut self, count: &str, name: &str) -> Option<Vec<String>> {
-        (0..self.call(count, ()).ok()?).map(|i| self.row(name, i).ok()).collect()
     }
 
     /// Replaces the compiler's argv with `args`.
@@ -2336,49 +2316,9 @@ fn write_seed_memo(path: &str, read: &SeedRead, key: &str) -> Option<[u8; 32]> {
     write_atomic(std::path::Path::new(&format!("{path}.key")), line.as_bytes());
     Some(sha)
 }
-/// Stages `source` (as `source_path`) for a `checkSrcSym` call. The entry goes through `src`
-/// first, where the seed's own module gate reads it; a program the gate arms is committed module
-/// by module, each key the compiler still asks for in turn, until the graph closes. A missing file
-/// commits 0, and the compiler reports the unresolvable import.
-fn stage_program(g: &mut Guest, source: &str, source_path: &str) -> Result<()> {
-    let source_path = &forward_slashes(source_path);
-    g.stage_vl_root_and_cwd()?;
-    g.commit("checkEntryPath", source_path)?;
-    g.call("srcReset", ())?;
-    g.send("src", source)?;
-    if g.call("srcNeedsModules", ())? == 0 {
-        return Ok(());
-    }
-    g.call("modReset", ())?;
-    let mut keys = vec![source_path.clone()];
-    while !keys.is_empty() {
-        for key in keys {
-            let entry = key == *source_path;
-            let src = if entry { Some(source.to_string()) } else { read_module_key(&key) };
-            g.stage_module_root(&key)?;
-            g.send("modKey", &key)?;
-            if let Some(s) = &src {
-                g.send("modSrc", s)?;
-            }
-            g.call("modCommit", i32::from(src.is_some()))?;
-        }
-        let n = g.call("modPendingCount", ())?;
-        keys = (0..n).map(|i| g.row("modPending", i)).collect::<Result<_>>()?;
-    }
-    Ok(())
-}
-
 fn malformed_cached_result() -> ! {
     eprintln!("vl: compile cache: a malformed cached result");
     std::process::exit(compile_cache::EXIT_CACHE_MISMATCH);
-}
-
-/// `sentence` with the heap types it elides named (`heap_names::explain`), asking the
-/// compiler instance that emitted `bytes` for each type's VL name.
-fn name_heap_types(bytes: &[u8], sentence: &str, g: &mut Guest) -> Option<String> {
-    heap_names::explain(bytes, sentence, &mut |idx| {
-        g.row("emitTypeLabel", idx as i32).unwrap_or_default()
-    })
 }
 
 /// `err`, or, when it is the engine refusing the module `bytes` that the compile `g` wrote for
@@ -2391,7 +2331,7 @@ fn locate_invalid_module(err: Error, mut g: Guest, entry: &str, bytes: &[u8]) ->
     }
     INVALID_MODULE.store(true, Ordering::Relaxed);
     let report = invalid_out(&mut g, "invalidSentenceOut", &text, ()).and_then(|sentence| {
-        let named = name_heap_types(bytes, &sentence, &mut g).unwrap_or_default();
+        let named = heap_names::explain(bytes, &sentence).unwrap_or_default();
         invalid_out(&mut g, "invalidReportOut", &format!("{text}\0{named}\0{entry}\0"), ())
     });
     Error::msg(report.unwrap_or_else(|_| {
@@ -2407,13 +2347,6 @@ fn invalid_out<P: WasmParams>(g: &mut Guest, export: &str, arg: &str, args: P) -
     g.call(export, args)?;
     g.text("invalidOut")
 }
-
-/// The vl bug of a compile that wrote a module beside an IR claim refusal, rendered by the seed;
-/// `None` when it recorded none.
-fn invalid_claims(g: &mut Guest) -> Option<String> {
-    invalid_out(g, "invalidClaimsOut", "", 2).ok().filter(|s| !s.is_empty())
-}
-
 
 // ── the sampling guest profiler ──
 // `$VL_PROFILE_GUEST=<out.json>` writes a Firefox-profiler JSON of the compiler seed: `seed_engine`
@@ -2974,14 +2907,11 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
     let has = |key| record_field(record, key).is_some();
     let num = |key| record_field(record, key).and_then(|v| v.parse::<i32>().ok());
     arm_check(g)?;
-    let require = std::env::var("VL_IR_REQUIRE_CLAIM").is_ok_and(|v| !v.is_empty() && v != "0");
     // The third column is `Guest::switch`'s `flag`.
     for (name, on, flag) in [
         ("setEmitNames", has("names") || has("source-map"), ""),
         ("setOptimized", has("opt"), ""),
         ("setImportMemory", has("import-memory"), "--import-memory"),
-        ("setTestEmitRefusal", has("test-emit-refusal"), "--test-emit-refusal"),
-        ("setRequireClaim", require, "$VL_IR_REQUIRE_CLAIM"),
     ] {
         if on {
             g.switch(name, 1, flag)?;
@@ -2990,9 +2920,6 @@ fn arm_compile(g: &mut Guest, record: &str) -> Result<()> {
     // An `-O` build strips `vl-src` before binaryen, so the seed need not build it.
     if has("names") && has("opt") && !has("source-map") {
         g.switch("setEmitSrcMap", 0, "")?;
-    }
-    if let Ok(k) = std::env::var("VL_TEST_CLAIM_REFUSAL") {
-        g.switch("setTestClaimRefusal", k.parse().unwrap_or(0), "")?;
     }
     if let Some(pages) = num("shared") {
         if g.switch("setSharedMemory", pages, "--shared-memory")? != 0 {
@@ -3032,23 +2959,9 @@ fn arm_build(g: &mut Guest, record: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether `$VL_CORE` names the core in `compiler/core/` or today's; `None` leaves the choice to the seed.
-fn core_named() -> Result<Option<bool>> {
-    match std::env::var("VL_CORE").ok().as_deref() {
-        None | Some("") => Ok(None),
-        Some("new") => Ok(Some(true)),
-        Some("old") => Ok(Some(false)),
-        Some(other) => Err(BadSetting(format!("unknown $VL_CORE `{other}` (new | old)")).into()),
-    }
-}
-
-/// Arms what every compiler instance reads, a compile's or a check's: the
-/// classifier census and `$VL_TEST_FAULT`'s test-only faults, whose spec
-/// goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
+/// Arms what every compiler instance reads, a compile's or a check's: `$VL_TEST_FAULT`'s test-only
+/// faults, whose spec goes over a byte at a time, then 0 (`compiler/test_fault.vl`).
 fn arm_check(g: &mut Guest) -> Result<()> {
-    if knob_on("VL_CLS_CENSUS") {
-        g.switch("setClsCensus", 1, "")?;
-    }
     if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
         for b in spec.bytes().filter(|b| *b != 0).chain([0]) {
             g.switch("testFaultByte", i32::from(b), "")?;
@@ -3057,65 +2970,9 @@ fn arm_check(g: &mut Guest) -> Result<()> {
     Ok(())
 }
 
-/// Whether `$VL_IR_SHADOW` asks for the IR's per-function rows (any value but empty or `0`).
-fn ir_shadow_on() -> bool {
-    std::env::var("VL_IR_SHADOW").is_ok_and(|v| !v.is_empty() && v != "0")
-}
-
 /// Whether the measuring knob `name` is set to `1`.
 fn knob_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == "1")
-}
-
-/// Whether the compile that just ran on `g` took an IR claim: a `claimed …` row per claimed unit.
-fn claims_taken(g: &mut Guest) -> bool {
-    let n = g.call("irShadowRowCount", ()).unwrap_or(0);
-    (0..n).any(|i| g.row("irShadowRow", i).is_ok_and(|r| r.starts_with("claimed")))
-}
-
-/// Print `[<tag>] <path>: <row>` to stderr for each row, in one write.
-fn print_rows<S: AsRef<str>>(tag: &str, path: &str, rows: impl IntoIterator<Item = S>) {
-    let text: String =
-        rows.into_iter().map(|r| format!("[{tag}] {path}: {}\n", r.as_ref())).collect();
-    eprint!("{text}");
-}
-
-/// Print the per-compile guest reports the knobs ask for, to stderr, in this order. A seed
-/// without a report's exports prints nothing for it.
-/// - `$VL_LATE_DEMANDS=1`: `[late] <path>: <n>`, then `demand <name>` per key the elaboration
-///   minted after `elabRun` returned.
-/// - `$VL_CHECK_COST=1`: the checker's cost rows (full check passes by cause, type arena rows).
-/// - `$VL_TOUCH_SET=1`: per top-level function, the module globals it or its callees touch.
-/// - `$VL_CLS_CENSUS=1`: the classifier phase census, `<fn>\t<site>\t<phase>\t<n>` per row.
-/// - `$VL_IR_SHADOW`: the IR shadow's rows as `<n>\t<row>`.
-fn report_compile(g: &mut Guest, path: &str) {
-    if knob_on("VL_LATE_DEMANDS") {
-        if let Some(rows) = g.rows("elabLateCount", "elabLate") {
-            let head = rows.len().to_string();
-            let rows = rows.iter().map(|r| format!("demand {r}"));
-            print_rows("late", path, std::iter::once(head).chain(rows));
-        }
-    }
-    if knob_on("VL_CHECK_COST") {
-        print_rows("check-cost", path, g.rows("checkStatsCount", "checkStats").unwrap_or_default());
-    }
-    if knob_on("VL_TOUCH_SET") {
-        if let Ok(n) = g.call("touchDumpBuild", ()) {
-            let bytes: Vec<u8> =
-                (0..n).map(|j| g.call("touchDumpAt", j).unwrap_or(63) as u8).collect();
-            print_rows("touch", path, String::from_utf8_lossy(&bytes).lines());
-        }
-    }
-    if knob_on("VL_CLS_CENSUS") {
-        print_rows("cls", path, g.rows("clsCensusCount", "clsCensus").unwrap_or_default());
-    }
-    if ir_shadow_on() {
-        let rows = g.rows("irShadowRowCount", "irShadowRow").unwrap_or_default();
-        let numbered = (0..).zip(rows).map(|(i, r)| {
-            format!("{}\t{r}", g.call("irShadowRowN", i).unwrap_or(0))
-        });
-        print_rows("ir", path, numbered);
-    }
 }
 
 /// The shortest round-tripping decimal for `v` in `{:e}` layout, as ECMA-262 `Number::toString`
@@ -5952,8 +5809,7 @@ fn keep_module(dir: &std::path::Path, path: &str, bytes: &[u8]) -> Result<()> {
         .map_err(|e| Error::from(e).context(format!("writing {}", out.display())))
 }
 
-/// Judge the module `vl check --codegen` emitted for the current file. A claim refusal recorded
-/// beside it is the bug `vl build` refuses.
+/// Judge the module `vl check --codegen` emitted for the current file.
 fn validate_checked(
     engine: &Engine,
     g: &mut Guest,
@@ -5961,15 +5817,11 @@ fn validate_checked(
     keep_dir: Option<&std::path::Path>,
 ) -> Result<()> {
     let path = g.text("cliCmdPath")?;
-    report_compile(g, &path);
     let mut bytes = g.bytes("rbyte")?;
     if let Some(f) = fault {
         inject_fault(f, &mut bytes)?;
     }
-    let verdict = match invalid_claims(g) {
-        Some(bug) => Err(bug),
-        None => engine_verdict(engine, &bytes, g),
-    };
+    let verdict = engine_verdict(engine, &bytes);
     if let (Ok(()), Some(dir)) = (&verdict, keep_dir) {
         keep_module(dir, &path, &bytes)?;
     }
@@ -6271,9 +6123,6 @@ fn cli_pump(args: &[String]) -> Result<()> {
     let cmd = args[0].as_str();
     // `vl std`, help and an unknown command take no `--compiler`, and the seed refuses it there.
     let compiler = resolve_compiler(compiler.filter(|_| !matches!(cmd, "std" | "args")));
-    if cmd == "check" && knob_on("VL_INLAY_PROBE") {
-        return from_compiler(inlay_probe(args, &compiler));
-    }
     let fault = fault_injection()?;
     // The seed cannot ask whether stdout is a terminal, so the resolved `auto` rides in as a
     // trailing `--color=`; it checks and applies a caller's own.
@@ -7051,7 +6900,7 @@ fn pump_session(
                 match g.text("cliCmdData")?.as_str() {
                     "engine" => {
                         let bytes = g.bytes("buildBytes")?;
-                        let verdict = engine_verdict(&engine, &bytes, &mut g);
+                        let verdict = engine_verdict(&engine, &bytes);
                         g.commit_verdict(verdict)?;
                         continue;
                     }
@@ -7102,18 +6951,16 @@ fn pump_session(
             }
             CMD_COMPILED => {
                 let compiled = g.text("cliCmdData")?.parse::<i32>().unwrap_or(0) == 0;
-                let path = g.text("cliCmdPath")?;
                 report_guest_fuel(&g.store);
                 report_guest_alloc(resident0);
-                report_compile(&mut g, &path);
                 if gc_stats_on() {
                     compile_end_live(&mut g.store);
                 }
                 let mut bytes = if compiled { g.bytes("rbyte")? } else { Vec::new() };
                 // A module the engine refuses is the compiler's bug, located while the emitter's
                 // spans still describe it.
-                let verdict = if compiled && claims_taken(&mut g) {
-                    engine_verdict(&engine, &bytes, &mut g)
+                let verdict = if compiled {
+                    engine_verdict(&engine, &bytes)
                 } else {
                     Ok(())
                 };
@@ -7184,11 +7031,10 @@ fn pump_session(
 fn engine_verdict(
     engine: &Engine,
     bytes: &[u8],
-    g: &mut Guest,
 ) -> std::result::Result<(), String> {
     by_module_size(bytes.len(), || Module::validate(engine, bytes)).map_err(|e| {
         let text = format!("{e}");
-        name_heap_types(bytes, &text, g).unwrap_or(text)
+        heap_names::explain(bytes, &text).unwrap_or(text)
     })
 }
 
@@ -7479,52 +7325,4 @@ fn real_main() -> Result<()> {
             forms.flatten().unwrap_or_else(|| cli_pump(args.get(1..).unwrap_or_default()))
         }
     }
-}
-
-/// `$VL_INLAY_PROBE=1 vl check --batch <file>...`: instead of diagnostics, one JSON line per file
-/// with the editor's view of it, read as `lsp/src/wasmChecker.ts` reads it on one instance: the
-/// symbol check's rc, how many `assignable` questions it asked about a negative type (-1 on a seed
-/// without `asgNegCount`), and the type of each inlay hint in the file's own module. A test
-/// instrument (the corpus oracle's hint check); it takes only file paths and `--compiler`.
-fn inlay_probe(args: &[String], compiler: &CompilerSource) -> Result<()> {
-    use std::io::Write;
-    let mut files: Vec<&str> = Vec::new();
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--batch" => {}
-            "--compiler" => i += 1,
-            a if a.starts_with('-') => bail!("$VL_INLAY_PROBE: `vl check {a}` is not supported"),
-            a => files.push(a),
-        }
-        i += 1;
-    }
-    let mut g = load_compiler(&copying_seed_engine()?, compiler)?.0;
-    g.stage_vl_root_and_cwd()?;
-    let mut out = std::io::stdout().lock();
-    for path in files {
-        let source = std::fs::read_to_string(path)
-            .map_err(|e| Error::from(e).context(format!("reading {path}")))?;
-        // The module table outlives a check, and a single-source staging does not reset it.
-        g.call("modReset", ())?;
-        stage_program(&mut g, &source, path)?;
-        let rc = g.call("checkSrcSym", ())?;
-        let negs = g.call_if("asgNegCount", ())?.unwrap_or(-1);
-        let mut types = Vec::new();
-        for h in 0..g.call("inlayScan", ())? {
-            let len = g.call("inlayTypeLen", h)?;
-            if g.call("inlayModuleAt", h)? == 0 && len > 0 {
-                let at = g.func("inlayTypeCharAt")?;
-                let ty = read_guest_str(len, |j| at.call(&mut g.store, (h, j)))?;
-                types.push(js_engine::json_str(&ty));
-            }
-        }
-        writeln!(
-            out,
-            "{{\"file\":{},\"rc\":{rc},\"neg\":{negs},\"types\":[{}]}}",
-            js_engine::json_str(path),
-            types.join(",")
-        )?;
-    }
-    Ok(())
 }

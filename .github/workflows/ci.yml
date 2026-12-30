@@ -121,7 +121,6 @@ jobs:
       rustc: ${{ steps.keys.outputs.rustc }}
       cost: ${{ steps.ir.outputs.cost }}
       corpus: ${{ steps.ir.outputs.corpus }}
-      today: ${{ steps.ir.outputs.today }}
       core: ${{ steps.ir.outputs.core }}
       reused: ${{ steps.reuse.outputs.reused }}
       l2: ${{ steps.ir.outputs.l2 }}
@@ -165,7 +164,7 @@ jobs:
         id: ir
         run: |
           case "${{ github.event_name }}" in pull_request|workflow_dispatch) changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha || 'origin/master' }}...${{ github.event.pull_request.head.sha || 'HEAD' }}" || true) ;; esac
-          for j in l2 engine cost corpus today core; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
+          for j in l2 engine cost corpus core; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
       - name: Record the tested tree
         if: github.event_name == 'pull_request'
         run: echo "::notice title=tested-tree::$(git rev-parse 'HEAD^{tree}') rustc=${{ steps.keys.outputs.rustc }}"
@@ -253,15 +252,6 @@ jobs:
       - name: Warm reused seed fuel sidecars
         if: steps.reuse.outputs.reused == 'true' && steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true'
         run: bash scripts/warm-seed.sh --fuel-only --stash build/fuel-sidecars
-      - id: tooling
-        if: steps.verdict.outputs.heavy == 'true' && inputs.fast != true && steps.tier.outputs.tier == 'full' && steps.ir.outputs.core == 'true'
-        uses: actions/cache@v5
-        with:
-          path: build/both-cores
-          key: vl-tooling-${{ steps.keys.outputs.seed }}
-      - name: Build the compiler with both cores
-        if: steps.tooling.outcome == 'success' && steps.tooling.outputs.cache-hit != 'true'
-        run: scripts/vl-host/target/release/vl run scripts/both-cores.vl --compiler build/vl-compiler.wasm -- --tooling
       - name: Trim seed cache
         if: steps.verdict.outputs.heavy == 'true'
         run: ./scripts/seed-cache-trim.sh
@@ -287,17 +277,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.today == 'true'
+        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.l2 == 'true'
         with:
           ref: ${{ inputs.sha }}
       - uses: ./.github/actions/setup-vl
-        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.today == 'true'
+        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.l2 == 'true'
         with:
           bin_key: ${{ needs.seed.outputs.bin_key }}
           seed_key: ${{ needs.seed.outputs.seed_key }}
           warm: none
       - name: Plain fixpoint check
-        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.today == 'true'
+        if: needs.seed.outputs.reused != 'true' && needs.seed.outputs.l2 == 'true'
         run: |
           fix="$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)"
           scripts/vl-host/target/release/vl build compiler/entry.vl -o "$RUNNER_TEMP/self.wasm" --compiler "$fix"
@@ -311,7 +301,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON((inputs.fast || needs.seed.outputs.tier == 'fast') && '["suites","scripts","ratchets"]' || needs.seed.outputs.today != 'true' && '["suites","opt","scripts","oracle","ratchets"]' || '["suites","opt","instruments","scripts","oracle","ratchets"]') }}
+        part: ${{ fromJSON((inputs.fast || needs.seed.outputs.tier == 'fast') && '["suites","scripts","ratchets"]' || '["suites","opt","scripts","oracle","ratchets"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -326,12 +316,11 @@ jobs:
           warm: fuel
           binaryen: "true"
           wasm_tools: "true"
-          tooling: ${{ inputs.fast != true && needs.seed.outputs.tier == 'full' && needs.seed.outputs.core == 'true' }}
       - name: Gate rows (${{ matrix.part }})
         run: scripts/gate.sh --ci "${{ matrix.part }}"
         env:
           GATE_TIER: ${{ inputs.fast && 'proof' || needs.seed.outputs.tier }}
-          GATE_UNREACHED: ${{ needs.seed.outputs.today != 'true' && 'today' || '' }} ${{ needs.seed.outputs.core != 'true' && 'core' || '' }}
+          GATE_UNREACHED: ${{ needs.seed.outputs.core != 'true' && 'core' || '' }}
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
           RATCHET_BASE: ${{ github.event_name != 'pull_request' && 'HEAD^1' || '' }}
 

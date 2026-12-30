@@ -69,24 +69,6 @@ older. Each binary also carries the seed precompiled for its target's baseline C
 run starts in well under a second instead of compiling the compiler. How a release binary finds its std and seed is in
 [`cli.md`](cli.md#where-vl-finds-std-and-its-compiler-seed).
 
-## Trying the new core
-
-The `vl-latest` release also carries `vl-new-core.wasm`: the same day's compiler with the new core
-([architecture/core/README.md](architecture/core/README.md)) as its default. A downloaded `vl` takes it in place of the
-compiler inside it:
-
-```sh
-curl -fsSLO https://github.com/voces/vl/releases/download/vl-latest/vl-new-core.wasm
-export VL_COMPILER_WASM="$PWD/vl-new-core.wasm"
-vl run main.vl
-```
-
-Take `vl` and this file from the same day's release, because `vl` holds the std that the compiler reads. The first
-command compiles the compiler, which takes 10 to 20 seconds, and later ones start at once. `VL_CORE=old` before a
-command gives today's core, to compare. The new core still refuses some valid programs and has known faults
-([core-switch.md](internals/core-switch.md)). `vl run scripts/build-new-core.vl -- <out.wasm>` builds the file from a
-checkout.
-
 ## binaryen
 
 `vl build -O`, `-O3` and `--wat` call binaryen (`wasm-opt` / `wasm-dis`); see
@@ -146,7 +128,7 @@ Everything above runs natively on Windows, with Git for Windows supplying the sh
 
 | Path | Contents |
 |---|---|
-| [`compiler/`](../compiler) | The self-hosted compiler: `lexer.vl`, `parser.vl`, `typecheck.vl`, `wasmEmit.vl` and more. |
+| [`compiler/`](../compiler) | The self-hosted compiler: `lexer.vl`, `parser.vl`, `core/` (the types), `wasmEmit.vl` and more. |
 | [`scripts/vl-host/`](../scripts/vl-host) | The Rust `vl` host (wasmtime embedding). |
 | [`scripts/`](../scripts) | Bootstrap, fixpoint and gate scripts (`fetch-seed.sh`, `refresh-compiler.sh`, `native-fixpoint.vl`, `gate.sh`). |
 | [`std/`](../std) | The VL standard library (`std:` modules, such as `std:fmt`). |

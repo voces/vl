@@ -41,7 +41,7 @@ field gets its value alone: a `p` that only gets whole records may be captured b
 
 ## How it is checked
 
-`tests/vl/core/linked/building.vl`, and the programs `tests/cases/variables/rec-cons-*.vl` on both cores.
+`tests/vl/core/linked/building.vl`, and the programs `tests/cases/variables/rec-cons-*.vl`.
 
 ## Gaps
 

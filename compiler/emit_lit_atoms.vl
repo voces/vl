@@ -3,54 +3,30 @@
 
 import { Ident, LetDecl, nodeAt } from "./ast"
 import { nodeArrayElemIsNullUnit, nolLitTakenOther } from "./check_bind_rows"
-import { anyLitUnionUsed } from "./check_leaf_steps"
 import {
-  nodeArrayElemIsNulBool,
   nodeArrayElemIsNulStr,
   nodeArrayElemTyIx,
   nodeTyIxOf,
 } from "./check_node_tys"
 import { tyIsNullUnit } from "./check_ty_rep"
-import { T, TyObj, tyAt, tyIsLitUnion, tyIsOneStrLit } from "./check_types"
+import { T, TyObj, tyAt } from "./check_types"
 import { variantFieldPackedRow, variantFieldSlotTable } from "./emit_atom_kinds"
-import { tyIsStrLitSetList, unwrapParen } from "./emit_base"
+import { unwrapParen } from "./emit_base"
 import { emitFail } from "./emit_bytes"
 import { nodeTyAt } from "./emit_capture_frames"
-import { refListElemOf } from "./emit_rep"
 import { paramTypeNodeOfRead } from "./emit_query"
 import {
   uFieldMapShape,
   uFieldTgtStructIdx,
   variantFieldRefSlot,
 } from "./emit_shape_rows"
-import { cloNameSigKeyTy, sigKeyOfTy } from "./emit_sig_tokens"
-import {
-  FC_CLOSURE,
-  FC_I32,
-  FC_I32_LIST,
-  FC_MAP,
-  FC_NUL_CLOSURE,
-  FC_NUL_LIT_UNION,
-  FC_NUL_MAP,
-  FC_NUL_REF_LIST,
-  FC_REF_LIST,
-  FC_STRUCT,
-  FC_UNION,
-  armFieldNames,
-  sFieldCloSig,
-  sFieldStart,
-  startStmts,
-  uFieldStart,
-  uVarTyIx,
-} from "./emit_state"
+import { armFieldNames, uFieldStart, uVarTyIx } from "./emit_state"
 import { bindingDeclInScope } from "./emit_struct_order"
 import { nodeTyInOf, tyIsNulPrim } from "./emit_ty_canon"
 import {
   tyAdmitsNull,
   tyHasTyVar,
-  tyMapValOf,
   tyNulLitUnionMemberTexts,
-  tyPeelNul,
   tyStepElem,
 } from "./tyquery"
 
@@ -58,44 +34,17 @@ import {
 // A literal-union value is an interned i32 id: each distinct member string gets one id,
 // interned lazily by its raw `StrLit` text. The literal members come from the checker; the
 // emit-side `udVariants` are widened to `"string"` and must not be used.
-let litAtomId: Map<string, i32> = Map()
+const litAtomId: Map<string, i32> = Map()
 
 // The interned texts in id order, so a relocation row can name an atom by its text.
-let litAtomTexts: string[] = []
+const litAtomTexts: string[] = []
 // Set once the atom-string `$eq` reads every id: a new atom after it would lack its arm.
-let litAtomClosed = false
+const litAtomClosed = false
 
 // Whether the module uses any literal-union type (named or inline). Set once per program by
 // a single `P.nodes` scan; every per-node litunion detector early-outs on it, so a program
 // with no literal unions pays none of the per-node atom-detection cost.
 export let gLitUnionUsed: i32 = 0
-
-export function resetLitAtoms() {
-  litAtomId = Map()
-  litAtomTexts = []
-  litAtomClosed = false
-  gLitUnionUsed = 0
-  if anyLitUnionUsed() { gLitUnionUsed = 1 }
-  // `startStmts` is filled by `collectFns`, so on a compiler instance that emits several
-  // programs the collect passes ahead of it still observe the previous program's node
-  // indices, and dereferencing one into the re-minted arena traps. Emptied here, ahead of
-  // every pass, so a query issued before `collectFns` reads an empty table and declines.
-  startStmts = []
-  sidResetStartBlockLet()
-  return 0
-}
-
-export function sidResetStartBlockLet() {
-  sblVal = []
-  sblStamp = []
-  sblSortedCand = []
-  sblSortedOwner = []
-  sblSortedPos = []
-  sblSortedSkip = []
-  sblSortStart = []
-  sblSortCount = []
-  return 0
-}
 
 export function internAtom(text: string) {
   // One probe, not two: a `.has` guard does not narrow a later `m[k]` read
@@ -113,19 +62,8 @@ export function internAtom(text: string) {
   return id
 }
 
-// Closes the interner where the atom-string `$eq` is rewritten; a later new atom fails emit.
-export function litAtomsClose() { litAtomClosed = true }
-
 // How many atoms are interned: a mark `litAtomRollback` returns the table to.
 export function litAtomMark(): i32 { return litAtomTexts.length }
-
-// Forgets every atom interned since mark `m`, so the next text asked for takes the id it would have
-// taken then (a claim that falls back leaves legacy's numbering as legacy alone writes it).
-// The map keeps its stale entries, which `internAtom` checks: a map that deletes lowers dearer.
-export function litAtomRollback(m: i32) {
-  if litAtomTexts.length > m { litAtomTexts = litAtomTexts.slice(0, m) }
-  return 0
-}
 
 // The text interned as atom `id`, or "" for an id no literal minted.
 export function litAtomTextOf(id: i32): string {
@@ -143,12 +81,6 @@ export function declFallbackDepthCap() { return 32 }
 export function arrElemIsNulStrAt(arrIx: i32, fnIx: i32): boolean {
   if nodeArrayElemIsNulStr(arrIx) { return true }
   return tyIsNulPrim(arrElemInstTy(arrIx, fnIx), "string")
-}
-
-// Whether the list at `arrIx` holds `boolean | null` as instance `fnIx` sees it.
-export function arrElemIsNulBoolAt(arrIx: i32, fnIx: i32): boolean {
-  if nodeArrayElemIsNulBool(arrIx) { return true }
-  return tyIsNulPrim(arrElemInstTy(arrIx, fnIx), "boolean")
 }
 
 // Whether the list at `arrIx` holds the `null` unit type as instance `fnIx` sees it. Its writes
@@ -198,105 +130,6 @@ function arrElemInstTyAt(arrIx: i32, fnIx: i32, depth: i32): i32 {
 // to `string | null` must map `-1` to null, not to a member.
 export function nulAtomWidenTexts(ix: i32, fnIx: i32): string[] {
   return tyNulLitUnionMemberTexts(nodeTyAt(ix, fnIx))
-}
-
-// The arena row of shape row `tyIx`'s field named `fnm`, looked up by name. The loop that
-// records these walks a filtered field list, so a positional index into `objFieldTypes`
-// would not be sound.
-export function shapeFieldRowOf(tyIx: i32, fnm: string) {
-  if tyIx < 0 { return -1 }
-  const t = tyAt(tyIx)
-  if t is TyObj {
-    const fns = t.objFieldNames
-    const fts = t.objFieldTypes
-    let i = 0
-    while i < fns.length {
-      if fns[i] == fnm {
-        if i < fts.length { return fts[i] }
-        return -1
-      }
-      i = i + 1
-    }
-  }
-  return -1
-}
-
-// Whether a field of code `code` and type `fty` has an element at all: a union, record, ref-list,
-// map or `| null` literal-union code always; an i32 code only as a literal set (an atom or atom
-// list). The element-type hint is keyed on this, not on a recorded name.
-export function fieldCodeHasElemRow(code: i32, fty: i32): boolean {
-  if code == FC_I32 {
-    return fty >= 0 && (tyIsLitUnion(fty) || tyIsOneStrLit(fty))
-  }
-  if code == FC_I32_LIST { return tyIsStrLitSetList(fty) }
-  return code == FC_UNION
-    || code == FC_STRUCT
-    || code == FC_REF_LIST
-    || code == FC_NUL_REF_LIST
-    || code == FC_MAP
-    || code == FC_NUL_MAP
-    || code == FC_NUL_LIT_UNION
-}
-
-// The arm-for-arm twin of `shapeFieldElemName`, projecting the field's row per code: 16/0/4
-// the field type is the recorded name's type, 15 the `| null`-stripped nested target, 5/28
-// the ref-array element (28 stripped first), 19/29 the map's value (29 stripped first). Code
-// 30 declines: its name carries the shape grammar's own separators, which `repElemId` cannot parse.
-export function shapeFieldElemRow(fty: i32, code: i32) {
-  if fty < 0 { return -1 }
-  if code == FC_UNION { return fty }
-  if code == FC_I32 { return fty }
-  if code == FC_I32_LIST { return fty }
-  if code == FC_STRUCT { return tyPeelNul(fty) }
-  if code == FC_NUL_LIT_UNION { return -1 }
-  if code == FC_REF_LIST { return refListElemOf(fty) }
-  if code == FC_NUL_REF_LIST { return refListElemOf(tyPeelNul(fty)) }
-  if code == FC_MAP { return tyMapValOf(fty) }
-  if code == FC_NUL_MAP { return tyMapValOf(tyPeelNul(fty)) }
-  return -1
-}
-
-// The `sFieldCloSig` column's one producer: the `$fnsig` key a closure field (code 14) or a
-// nullable-closure field (code 22) of arena type `fty` (-1 when unknown) records, "" for every
-// other code. `cloNameSigKeyTy` answers "" for a type it cannot key, and "" is read as
-// "unknown", never as "no signature", by the one consumer. The spelling is not read.
-export function fieldCloSigOf(code: i32, fty: i32) {
-  if code != FC_CLOSURE && code != FC_NUL_CLOSURE { return "" }
-  return cloNameSigKeyTy(fty)
-}
-
-// The same column from the arena instead of a spelling: `sigKeyOfTy` is `annSigKeyTy`'s
-// type-taking twin, agreeing by construction, so a row recorded through either provenance
-// keys the same signature. The recorder holding a `FieldDef` node has no rendered field
-// text, and re-introducing one to feed this column would be the render coming back.
-export function fieldCloSigOfTy(code: i32, tyIx: i32) {
-  if code != FC_CLOSURE && code != FC_NUL_CLOSURE { return "" }
-  return sigKeyOfTy(tyIx)
-}
-
-// Could row `si`'s field `fi` and a query field of code `code` and type `fty` be the same closure
-// field? "" on either side is unknown, not "no signature", so an unknown answers true and
-// the pair keeps whatever behaviour it had before the column existed. Only two signatures
-// that both resolve and disagree split.
-export function sFieldCloSigCompat(
-  si: i32,
-  fi: i32,
-  code: i32,
-  fty: i32,
-): boolean {
-  const want = fieldCloSigOf(code, fty)
-  if want == "" { return true }
-  const have = sFieldCloSigAt(si, fi)
-  if have == "" { return true }
-  return have == want
-}
-
-// The `$fnsig` key recorded for row `si`'s field `fi` (`sFieldCloSig`), "" when the row
-// predates the column's fill or the field is not a closure.
-function sFieldCloSigAt(si: i32, fi: i32) {
-  const at = sFieldStart[si] + fi
-  if at < 0 || at >= sFieldCloSig.length { return "" }
-  return sFieldCloSig[at]
 }
 
 // Whether variant `vi`'s field `fj` may be left out of a literal: its type admits `null`,

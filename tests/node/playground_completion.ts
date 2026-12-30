@@ -20,7 +20,6 @@ import { test } from "node:test";
 import { type CompletionItem, completion, initLsp } from "../../playground/src/lspAdapter.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { checkerOf } from "./support/seed.ts";
-import { byCore } from "./support/lsp.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -135,7 +134,7 @@ test("completion: a union offers the fields every member has, a narrowed one its
   init();
   const cs = await at(`${HEAD}  print(r.|>)\n}\n`);
   assertEquals(fields(cs), ["at", "kind"], "shared fields");
-  assertEquals(find(cs, "at")?.labelDetail, byCore(": i32 | string", ": string | i32"));
+  assertEquals(find(cs, "at")?.labelDetail, ": string | i32");
   const arm = await at(`${HEAD}  match r.kind {\n    "a" => {}\n    "b" => { print(r.|>) }\n  }\n}\n`);
   assertEquals(fields(arm), ["at", "b", "kind"], "in its arm");
 });

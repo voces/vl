@@ -21,7 +21,7 @@
 //   node --test tests/node/lsp_ufcs_import.ts
 
 import { test } from "node:test";
-import { file, seedChecker, byCore } from "./support/lsp.ts";
+import { file, seedChecker } from "./support/lsp.ts";
 import { SEED_SKIP } from "./support/vl.ts";
 import {
   importInsertionEdit,
@@ -500,7 +500,7 @@ test("seed: the quick-fix appears on the ufcs-not-imported diagnostic and applyi
   }
   assert(
     JSON.stringify(d1230.data) ===
-      JSON.stringify({ member: ["area"], modules: ["./ext"], ...byCore({ recv: ["Box"] }, {}) }),
+      JSON.stringify({ member: ["area"], modules: ["./ext"] }),
     `the payload decodes to all its fields; got ${JSON.stringify(d1230.data)}`,
   );
   const name = ufcsMissingImportAt(src, d1230);
@@ -653,13 +653,13 @@ test("seed: an un-imported std method on a list names its module with no import 
     throw new Error(`expected the ufcs-not-imported diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
   }
   assert(
-    d.message.startsWith(byCore("'encodeBase64' is not imported", "no method '.encodeBase64' on u8[]")) &&
+    d.message.startsWith("no method '.encodeBase64' on u8[]") &&
       d.message.includes('add `import { encodeBase64 } from "std:base64"`'),
     `message; got ${JSON.stringify(d.message)}`,
   );
   assert(
     JSON.stringify(d.data) ===
-      JSON.stringify({ member: ["encodeBase64"], modules: ["std:base64"], ...byCore({ recv: ["u8[]"] }, {}) }),
+      JSON.stringify({ member: ["encodeBase64"], modules: ["std:base64"] }),
     `payload; got ${JSON.stringify(d.data)}`,
   );
   const name = ufcsMissingImportAt(src, d);

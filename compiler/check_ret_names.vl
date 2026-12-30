@@ -9,7 +9,6 @@ import {
   emitNameLitUnionVerdict,
   isValueUnionName,
   litScalarBoxLeaves,
-  litUnionArrayElemOf,
   retAtomsCheap,
   tyIsValueUnion,
 } from "./check_ty_rep"
@@ -27,24 +26,12 @@ import {
   TyUnion,
   TyVar,
   litUnionAliasNameOfTy,
-  nhInnerOpen,
-  oneStrLitSpelling,
-  primNameStr,
-  tyArrayElemIx,
   tyAt,
-  tyElemOf,
-  tyElemOpen,
-  tyEmitNameNonEmpty,
   tyHasLitLeaf,
-  tyIsEmitRepresentable,
-  tyIsLitUnion,
   tyIsPrimNamed,
   tyNameAtoms,
-  tyObjHasMapField,
-  tyPrimNameOf,
   tyToEmitName,
   tyToStructStr,
-  tyUnionHasLitUnionArrayMember,
 } from "./check_types"
 
 // The top-level atom count of the name the last inferred-return name producer returned — the
@@ -55,90 +42,10 @@ export let inferRetNameAtoms = 1
 
 // ── the rung column ──────────────────────────────────────────────────────────
 
-// Which producer answered for a recorded inferred-return row. The cascade is a run of
-// short-circuiting producers and the one that answers non-empty is the decision, so the producer
-// records it rather than every consumer re-deriving it from the name. The fall-through is not a
-// producer and takes `IR_RUNG_NONE`; its three admitted shapes carry their own `IR_REC_*` codes.
-export const IR_RUNG_NONE = 0 // the `recordable` fall-through — determines nothing
-export const IR_RUNG_SFB = 28 // `structFieldBoxRetName`, the cascade's initializer
-
-// Rungs 1..27 are the `if unm == ""` producers in source order; 28 and 29 are out of band — 28 is
-// the cascade's initializer, not an `if unm == ""` rung at all, and 29 is a second leg of rung 8's
-// producer. A new cascade producer takes the next in-band number by renaming, never by
-// renumbering: the predicate below is a positional claim about which rungs 6 and 7 are.
-export const IR_RUNG_STRUCT_MAP_FIELD = 1
-export const IR_RUNG_STRUCT_PLAIN = 2
-export const IR_RUNG_VALUE_UNION = 3
-export const IR_RUNG_LITUNION_ARR_VU = 4
-export const IR_RUNG_STRUCT_UNION = 5
-export const IR_RUNG_NULLABLE = 6
-export const IR_RUNG_NUL_LITUNION = 7
-const IR_RUNG_NUL_ELEM_LIST = 8
-
-// `nulElemListRetName` is two producers in one body, and this is the second. Its numeric leg
-// (`(f64|null)[]` and friends) renders a value-union box claimed by `synthRetAnnots`' arm 4; its
-// niche legs (`(boolean|null)[]`, `(string|null)[]`, `(K|null)[]`) render shapes that arm's
-// predicate rejects, so they reach no arm and stay unpinned. The split lets each leg say which.
-const IR_RUNG_NUL_ELEM_LIST_NICHE = 29
-
-// `nulListRetName`, out of band (30) because it is not a cascade position at all: it is
-// reached only by the named-function loop (`elaborateInferRets`), never by the lambda cascade, so
-// an in-band number would assert a position it does not occupy. The named loop asks it after
-// `nullableRetName` declines, and the two never both answer, one claiming the i32-backed inners.
-export const IR_RUNG_NUL_LIST_RET = 30
-export const IR_RUNG_NUL_STRUCT_ELEM_LIST = 9
-export const IR_RUNG_NUL_MAP_ELEM_LIST = 10
-export const IR_RUNG_NUL_LIST_ELEM_LIST = 11
-export const IR_RUNG_ELEM_VU_LIST = 12
-export const IR_RUNG_ELEM_VARIANT_BOX_LIST = 13
-export const IR_RUNG_ELEM_MAP_UNION_LIST = 14
-export const IR_RUNG_ELEM_REFARM_VU_LIST = 15
-export const IR_RUNG_NESTED_ELEM_UNION_LIST = 16
-export const IR_RUNG_STRUCT_FIELD_BOX_ELEM_LIST = 17
-export const IR_RUNG_STRUCT_ELEM_LIST = 18
-export const IR_RUNG_NUL_CLOSURE_ELEM_LIST = 19
-export const IR_RUNG_CLO_ARM_VU = 20
-export const IR_RUNG_MAP_UNION = 21
-export const IR_RUNG_REFARM_UNION = 22
-export const IR_RUNG_VARIANT_BOX = 23
-export const IR_RUNG_NESTED_LEAF_LIST = 24
-export const IR_RUNG_MAP_ELEM_LIST = 25
-export const IR_RUNG_LITUNION_ELEM_LIST = 26
-export const IR_RUNG_LITUNION_ALIAS = 27
-
 // ── the fall-through's three gates ───────────────────────────────────────────
 
-// Not producers, which is why they are not rungs: `recordable` admits three unrelated shapes
-// through one `||`, and these name which gate admitted the row. The three admitted sets are
-// pairwise disjoint on every input, so the `||` order is not load-bearing — widen a gate and
-// disjointness has to be re-argued rather than assumed.
-export const IR_REC_CLASSIFIABLE = 40 // `isClassifiableRetName` — NOT "scalar": it admits `i32[]`/`string[]` too
-export const IR_REC_OBJ_SHAPE = 41 // `isObjShapeName`
-export const IR_REC_SCALAR_LIST = 42 // `isScalarListRetName`
-
-// The `null` type, which is not a nullable of anything: a function whose every returned
-// value is a bare `null` types `TyPrim:null`, so no other producer here answers.
-export const IR_REC_NULL_ONLY = 43
 // The producer that answered the last cascade; a rung identifies the producer, not the cascade
 // (the named-function loop or a lambda's) it is reached through.
-
-export let inferRetNameRung = IR_RUNG_NONE
-
-// Record the rung that answered. Applied to the result so the cascade stays short-circuiting —
-// the producers have side effects (several register unions) and must not be called eagerly.
-export function irRung(rung: i32, nm: string): string {
-  if nm != "" { inferRetNameRung = rung }
-  return nm
-}
-
-// `irAtoms` for a producer that reports its own rung — used where one function body is really two
-// producers and the cascade's single `irRung` wrap cannot tell them apart. The cascade must not
-// also wrap such a producer, or its code would overwrite the leg's.
-function irAtomsRung(nm: string, atoms: i32, rung: i32): string {
-  inferRetNameAtoms = atoms
-  inferRetNameRung = rung
-  return nm
-}
 
 export function irAtoms(nm: string, atoms: i32): string {
   inferRetNameAtoms = atoms
@@ -173,143 +80,6 @@ function collectRetAtoms(er: i32, out: string[]) {
     out.push(tyToStructStr(er))
   }
   return 0
-}
-
-// The canonical emitter name for an inferred return `er` if it is a bare struct whose every
-// field is emit-nameable and at least one field is a union or nullable (a boxed/niche field
-// slot), else "". A closure-result body literal self-infers the plain field shape, so
-// `synthRetAnnots` pins `fnRet` to this canonical name, matching the annotated form (the struct-field dual of `valueUnionRetName`/`mapUnionRetName`).
-export function structFieldBoxRetName(er: i32) {
-  const memo: Map<i32, boolean> = Map()
-  if !sfbHasBox(er, memo) { return "" }
-  return irRendered(tyToEmitName(er))
-}
-
-// Whether `structFieldBoxRetName(er)` answers non-empty, deciding each arena node once per
-// call through `memo`, so a record nesting one record twice per level is not walked per path.
-function sfbHasBox(er: i32, memo: Map<i32, boolean>): boolean {
-  if er < 0 { return false }
-  const seen = memo[er]
-  if seen != null { return seen }
-  memo[er] = false
-  const r = sfbHasBoxArm(er, memo)
-  memo[er] = r
-  return r
-}
-
-// One node of `sfbHasBox`: a record with a boxed union or nullable field slot, its own or a
-// nested record's, whose every union member is lowerable as that slot.
-function sfbHasBoxArm(er: i32, memo: Map<i32, boolean>): boolean {
-  const t = tyAt(er)
-  if !(t is TyObj) { return false }
-  let hasBox = false
-  let i = 0
-  while i < t.objFieldTypes.length {
-    if t.objFieldTypes[i] < 0 { return false }
-    const ft = tyAt(t.objFieldTypes[i])
-    if ft is TyUnion {
-      // Every member must be a scalar / string-literal / object (a boxable value or
-      // struct-mixed union). A closure / map / list / nullable member is not lowerable as a
-      // boxed struct-field slot — the annotated form itself rejects those, so pinning would
-      // turn a working shape into a new loud reject. Declines the whole struct then.
-      let m = 0
-      let uClo = 0
-      let uObj = 0
-      while m < ft.uMembers.length {
-        const mt = tyAt(ft.uMembers[m])
-        if mt is TyObj { uObj = uObj + 1 }
-        if !(mt is TyPrim) && !(mt is TyLit) && !(mt is TyObj) {
-          // A litunion-alias member kept nested in the arena (`K0 | boolean`): rides the box
-          // as the i32 atom / string ref, `tyToEmitName` renders the alias, and the annotated
-          // spelling lowers — admitted. Without this the whole struct declined and the
-          // closure-field lambda recorded the spaced self render instead of the canonical pin.
-          if mt is TyFunc {
-            // One closure member beside a struct sibling (`(() => i64) | {w: i32}`): rides the
-            // box anyref as the kind-11 ref atom, and the annotated spelling lowers. A
-            // second closure member is declined conservatively — discriminable in principle
-            // (each tags its own interned signature slot), but untested on this naming path.
-            uClo = uClo + 1
-            if uClo > 1 { return false }
-          } else if mt is TyMap {
-            // A map member (`Map<string, {a, f, z}> | i32`): rides the box tagged by
-            // `mapSlotTag` (the map-union rep), and the annotated spelling of such a
-            // field lowers fully. Requires the canonical render to succeed first (the
-            // `vbUnionMemberName` map-admission twin), or the struct declines instead of mis-pinning.
-            if !tyIsEmitRepresentable(ft.uMembers[m]) { return false }
-          } else if !tyIsLitUnion(ft.uMembers[m]) {
-            return false
-          }
-        }
-        m = m + 1
-      }
-      if uClo > 0 && uObj == 0 { return false }
-      hasBox = true
-    } else if ft is TyNullable {
-      // A nullable struct field (`{f: f64 | null}`, `{f: S | null}`) — a niche slot the
-      // annotated form already lowers. Recorded as box-bearing (so the pin fires) when the
-      // inner is a prim/literal/object; an unlowerable inner (closure/map/list) declines the
-      // whole struct as before, so the lambda takes the proven annotated-form path.
-      if nhInnerOpen(ft.nInner) { return false }
-      const nin = tyAt(ft.nInner)
-      if !(nin is TyPrim) && !(nin is TyLit) && !(nin is TyObj) {
-        // A nullable struct-element-list field (`{f: {f: string}[] | null}` — the code-28
-        // nul-ref-list slot the annotated form already lowers): admitted so the lambda pins to
-        // the canonical render, rather than keeping the `?`-spelled shape no pin arm matches.
-        // Other inners (closure/map/scalar-backed lists) keep the decline, since their nullable field slots are not all lowerable.
-        let nulListOk = false
-        if nin is TyArray {
-          if !tyElemOpen(nin) {
-            const nel = tyAt(tyElemOf(nin))
-            if nel is TyObj { nulListOk = true }
-          }
-        }
-        if !nulListOk { return false }
-      }
-      hasBox = true
-    } else if ft is TyObj {
-      // A nested struct field (`{f: {f: i32 | string}}`): the boxed slot may sit one level
-      // down, so this recurses to fire the pin for a lambda whose nested literal field adopted
-      // a union-field shape. A nested shape with no box contributes nothing — its false is a
-      // plain no-box, not a decline, since its own unlowerable unions still fail loudly elsewhere.
-      if sfbNestedHasBox(t.objFieldTypes[i], memo) { hasBox = true }
-    }
-    i = i + 1
-  }
-  return hasBox
-}
-
-// A nested record field contributes a box when it has one and renders non-empty; a render
-// that meets a cycle is asked of the renderer itself.
-function sfbNestedHasBox(ft: i32, memo: Map<i32, boolean>): boolean {
-  if !sfbHasBox(ft, memo) { return false }
-  const ne = tyEmitNameNonEmpty(ft)
-  if ne < 0 { return tyToEmitName(ft) != "" }
-  return ne == 1
-}
-
-// The canonical emitter name for an inferred return `er` if it is a bare struct carrying a
-// map field anywhere in its (recursively nested-struct) field tree, else "". A map-carrying
-// struct a lambda body literal builds has no field-set anchor for its nested literals, so
-// `synthRetAnnots` pins `fnRet` to this name, matching the annotated form's own threading.
-export function structMapFieldRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if !(t is TyObj) { return "" }
-  if !tyObjHasMapField(er) { return "" }
-  return irRendered(tyToEmitName(er))
-}
-
-// The canonical emitter name for an inferred return `er` if it is a list whose element is a
-// `structFieldBoxRetName` struct (a struct with a boxed union/nullable field slot), else "".
-// A closure-result array literal of such structs self-infers the plain element shape, so
-// `synthRetAnnots` pins `fnRet` to this name, matching the annotated form's boxed-field elements.
-export function structFieldBoxElemListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if !(t is TyArray) { return "" }
-  if tyElemOpen(t) { return "" }
-  if structFieldBoxRetName(tyElemOf(t)) == "" { return "" }
-  return irRendered(tyToEmitName(er))
 }
 
 // The emitter-format union name (`i32|string`, `i32|null`) for an inferred return type `er`
@@ -350,207 +120,6 @@ export function litUnionArmValueUnionRetName(er: i32) {
   if litScalarBoxLeaves(er) && verdict == 1 { return irRendered(nm) }
   if verdict != 2 { return "" }
   return irRendered(nm)
-}
-
-// The emitter-format union name (`K0[]|i64`) for an inferred return `er` that is a value
-// union with a litunion-array member and a scalar sibling. `valueUnionRetName` declines
-// because rendering the array member flattens its litunion element, but `K0[]` is a value
-// atom and boxes like `i32[] | i64`, so this renders each member with `tyToEmitName` instead.
-export function litUnionArrayValueUnionRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if !(t is TyUnion) { return "" }
-  const members = t.uMembers
-  if members.length < 2 { return "" }
-  // No litunion-array member, no name to build: decline from the arena before the per-member
-  // `tyToEmitName` render. The loop below still recomputes `hasLitArr` as the actual verdict.
-  if !tyUnionHasLitUnionArrayMember(er) { return "" }
-  let hasLitArr = false
-  let name = ""
-  // A member's render can be wider than one atom (`tyToEmitName`'s nullable arm spells
-  // `X|null`), so the join width is the sum of member widths, not the member count.
-  let psum = 0
-  let i = 0
-  while i < members.length {
-    const mn = tyToEmitName(members[i])
-    const mw = tyNameAtoms
-    if mn == "" { return "" }
-    if litUnionArrayElemOf(mn) != "" { hasLitArr = true }
-    if i > 0 { name = name + "|" }
-    name = name + mn
-    psum = psum + mw
-    i = i + 1
-  }
-  if !hasLitArr { return "" }
-  if isValueUnionName(name) { return irAtoms(name, psum) }
-  return ""
-}
-
-// The emitter-format name of an inferred nullable-list return `er`: a `TyNullable`
-// whose inner is an array of any element type. Rendered non-spaced so `nullablePartOf`
-// recognizes it. A separate producer from `nullableRetName`'s i32-backed arm — that one also
-// serves the lambda pin and must match the value-call token; this one serves only the named-fn pin.
-export function nulListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyNullable {
-    if t.nInner < 0 || t.nInner >= T.tys.length { return "" }
-    const it = tyAt(t.nInner)
-    if it is TyArray {
-      const lnm = tyToEmitName(t.nInner)
-      // The array's separators sit inside its element render; `null` adds one atom.
-      if lnm != "" { return irAtoms(lnm + "|null", tyNameAtoms + 1) }
-    }
-  }
-  return ""
-}
-
-// The emitter-format name of an inferred nullable-litunion return `er` (`() => K0 | null`):
-// niched as the i32 atom with `-1` = null, so `synthRetAnnots` routes an anonymous lambda
-// through the same rep the annotated form lowers. Renders the litunion by its alias, or one
-// quoted literal's one-member set by its literal. "" for any non-nullable-litunion.
-export function nulLitUnionRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyNullable {
-    const alias = litUnionAliasNameOfTy(t.nInner)
-    // An alias identifier plus the `null` arm — two atoms.
-    if alias != "" { return irAtoms(alias + "|null", 2) }
-    const one = oneStrLitSpelling(t.nInner)
-    if one != "" { return irAtoms(one + "|null", 2) }
-  }
-  return ""
-}
-
-// The emitter-format name of an inferred element-nullable list return `er` — `(f64|null)[]`
-// etc: a `TyArray` whose element is a nullable numeric scalar. Elements are value-union
-// `{tag, payload}` boxes, the same rep the annotated return uses, so `synthRetAnnots` can pin
-// a lambda to it. "" unless `er` is such an array (a struct/string/boolean element differs).
-export function nulElemListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    // The hole declines here (`tyArrayElemIx`): an un-annotated lambda returning a bare `[]`
-    // reached this ladder with element index `-1`, an out-of-bounds `array.get`.
-    const ei = tyArrayElemIx(er)
-    if ei < 0 { return "" }
-    const et = tyAt(ei)
-    if et is TyNullable {
-      // The inner's primitive name is read off the arena (`tyPrimNameOf`) rather than a
-      // `tyToStr` render — the decision here is structural, the name only spells the payload.
-      const inner = tyPrimNameOf(et.nInner)
-      if inner == "f64" || inner == "i32" || inner == "i64" || inner == "f32" {
-        // The box leg — a value union, claimed by `synthRetAnnots`'s arm 4.
-        return irAtomsRung(
-          "(" + primNameStr(inner) + "|null)[]",
-          1,
-          IR_RUNG_NUL_ELEM_LIST,
-        )
-      }
-      // The niche leaves — `(boolean|null)[]`, `(string|null)[]`, `(K|null)[]` — each ride an
-      // existing non-box list rep the annotated return already lowers.
-      if inner == "boolean" || inner == "string" {
-        // A niche leg: arm 4's `nameIsNulBool`/`nameIsNulString` guards reject these and no
-        // later arm claims them, so they are recorded and left unpinned.
-        return irAtomsRung(
-          "(" + primNameStr(inner) + "|null)[]",
-          1,
-          IR_RUNG_NUL_ELEM_LIST_NICHE,
-        )
-      }
-      const alias = litUnionAliasNameOfTy(et.nInner)
-      if alias != "" {
-        // The third leg, and a niche for the same reason (`nameIsNulLitUnion`).
-        return irAtomsRung(
-          "(" + alias + "|null)[]",
-          1,
-          IR_RUNG_NUL_ELEM_LIST_NICHE,
-        )
-      }
-    }
-  }
-  return ""
-}
-
-// The emitter-format name of a litunion-alias-element list return `er` — `K0[]`: the adoption
-// gate for a member-literal-bodied lambda. `synthRetAnnots` pins the lambda's `fnRet` to it so
-// the body literal builds the i32 atom list instead of self-classifying a string list into the
-// i32-list functype result (invalid wasm). An alias-less inline litunion element declines.
-export function litUnionElemListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    if tyElemOpen(t) { return "" }
-    if tyIsLitUnion(tyElemOf(t)) {
-      const an = litUnionAliasNameOfTy(tyElemOf(t))
-      if an != "" { return irAtoms(an + "[]", 1) }
-    }
-  }
-  return ""
-}
-
-// The emitter-format name of a nullable-map-element list return `er` —
-// `(Map<string, boolean> | null)[]`: elements are the kind-3 map struct made nullable, the
-// same rep the annotated named-function-value spelling already lowers, so `synthRetAnnots`
-// can pin a lambda to it. The nullable-map sibling of `nulStructElemListRetName`. "" otherwise.
-export function nulMapElemListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    if tyElemOpen(t) { return "" }
-    const et = tyAt(tyElemOf(t))
-    if et is TyNullable {
-      if et.nInner < 0 || et.nInner >= T.tys.length { return "" }
-      const it = tyAt(et.nInner)
-      if it is TyMap { return irRendered(tyToEmitName(er)) }
-    }
-  }
-  return ""
-}
-
-// The emitter-format name of a map-element list return `er` — `Map<string, f32>[]`: elements
-// are a string-keyed map, the same kind-3 ref-list rep the annotated form lowers, so
-// `synthRetAnnots` can pin a lambda's `fnRet` to it. A map value the emitter cannot lower
-// keeps rejecting loudly on the annotated path itself. "" otherwise.
-export function mapElemListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    if tyElemOpen(t) { return "" }
-    const et = tyAt(tyElemOf(t))
-    if et is TyMap { return irRendered(tyToEmitName(er)) }
-  }
-  return ""
-}
-
-// The emitter-format name of an inferred element-value-union list return `er` —
-// `(i64|boolean)[]`: elements are value-union `{tag, payload}` boxes, the same rep the
-// annotated form lowers, so `synthRetAnnots` can pin a lambda to it. The value-union sibling
-// of `nulElemListRetName` (which owns the `(scalar|null)[]` niche). "" otherwise.
-export function elemValueUnionListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    // `tyIsValueUnion` is the structural dual of `isValueUnionName` over the joined atom
-    // render, decided from the arena before anything is rendered.
-    if tyIsValueUnion(tyElemOf(t)) { return irRendered(tyToEmitName(er)) }
-  }
-  return ""
-}
-
-// The emitter-format name of an inferred element-map-union list return `er` —
-// `(Map<string, string> | f64)[]`: elements are `mapUnionRetName`'s `{tag, payload}` boxes,
-// the same rep the annotated form lowers. The map-union sibling of
-// `elemVariantBoxListRetName` (which declines map members). "" otherwise.
-export function elemMapUnionListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    if tyElemOpen(t) { return "" }
-    const en = mapUnionRetName(tyElemOf(t))
-    if en != "" { return irAtoms("(" + en + ")[]", 1) }
-  }
-  return ""
 }
 
 // The emitter-format name of a closure-arm value union return `er` (`(()=>string)|i64`): a
@@ -616,41 +185,6 @@ export function cloArmValueUnionRetName(er: i32) {
   return ""
 }
 
-// The emitter-format name of an inferred nested-list return `er` with a scalar/string leaf —
-// `i64[][]`, `string[][]`, or deeper. `synthRetAnnots` pins a lambda's `fnRet` to this so the
-// body literal builds under the return-position seed instead of self-classifying an i32
-// default. An `i32[][]`/`boolean[][]` leaf is excluded (already agrees with no pin needed).
-export function nestedLeafListRetName(er: i32) {
-  if er < 0 { return "" }
-  const t = tyAt(er)
-  if t is TyArray {
-    if tyElemOpen(t) { return "" }
-    const et = tyAt(tyElemOf(t))
-    if et is TyArray {
-      if tyElemOpen(et) { return "" }
-      const lt = tyAt(tyElemOf(et))
-      match lt {
-        TyPrim => {
-          const pn = lt.primName
-          if pn == "i64" || pn == "f64" || pn == "f32" || pn == "string" {
-            return irRendered(tyToEmitName(er))
-          }
-          return ""
-        }
-        TyArray => {
-          // Deeper nesting: the leaf decides — recurse on the inner array.
-          if nestedLeafListRetName(tyElemOf(t)) != "" {
-            return irRendered(tyToEmitName(er))
-          }
-        }
-        // any other leaf is not a nested scalar list
-        TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
-      }
-    }
-  }
-  return ""
-}
-
 // The emitter-format name of an inferred map-member union return `er` (`{[string]:f32}|{w:i32}`):
 // a union with at least one map member and every member a map, object or scalar/string prim.
 // Rendered in the emitter's map-first vocabulary (`nameIsMap`) so `synthRetAnnots` can pin a
@@ -694,6 +228,3 @@ export function mapUnionRetName(er: i32) {
   }
   return ""
 }
-
-// Clears the last producer's rung before a cascade runs, so a cascade nobody answers reads none.
-export function irRungClear() { return inferRetNameRung = IR_RUNG_NONE }

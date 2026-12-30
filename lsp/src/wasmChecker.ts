@@ -12,7 +12,7 @@
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { decodeDiagData } from "../../compiler/diagnostics.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
-import { engineRefusal, invalidClaimedModule, invalidHeadline, softNote, softRefusals } from "./claimFallback.ts";
+import { engineRefusal, invalidHeadline } from "./invalidModule.ts";
 import { TOKEN_KINDS, type Token } from "./tokens.ts";
 import { retokenized } from "./retokenize.ts";
 import { columnMap, lineStarts } from "./utf16Columns.ts";
@@ -29,45 +29,26 @@ export type Exports = Record<string, (...args: number[]) => number>;
  */
 export const REQUIRED_EXPORTS: readonly string[] = (
   "builtinKindAt builtinNameCharAt builtinNameLen builtinScan builtinTypeCharAt builtinTypeLen " +
-  "checkEntryPathCommit checkEntryPathPush checkSrc checkSrcSym " +
-  "compileSrc constAt constCharAt defAt diagCodeByte diagCodeLen diagCol diagCount diagDataByte " +
-  "diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt diagMsgLen diagOrderKey " +
-  "docAt docCharAt dueAt dueCharAt emitFnSpanAt " +
-  "emitFnSpanCol emitFnSpanKindOf emitFnSpanLine emitFnSpanModule emitFnSpanNameAt " +
-  "emitFnSpanNameLen expCount expDeclColAt expDeclLineAt expKwColAt expKwLineAt expModAt " +
-  "expNameCharAt expNameLen extentEndColAt extentEndLineAt extentHdrColAt extentHdrLineAt " +
-  "extentKindAt extentNameCharAt extentNameLen extentParentAt extentScan extentStartColAt " +
-  "extentStartLineAt findingSevByte findingSevLen fmtByteAt formatSrc hoverTypeStrAt " +
-  "hoverTypeStrCharAt impCount impKeyCharAt impKeyLen impLocalCharAt impLocalLen impModAt " +
-  "impNameCharAt impNameLen inlayColAt inlayKindAt inlayLineAt inlayModuleAt inlayScan " +
-  "inlayTypeCharAt inlayTypeLen irShadowRowAt irShadowRowCount irShadowRowLen lexClassAt " +
-  "lexColAt lexLenAt lexLineAt lexScan lexValueByte lexValueLen lintCodeByte lintCodeLen lintCol lintEnd lintLine " +
-  "lintMsgByte lintMsgLen lintSevByte lintSevLen " +
-  "lintSrc memberColAt memberCount memberIsGetterAt memberIsMethodAt memberLenAt memberLineAt " +
-  "memberScanAt memberScanDocCharAt memberScanDocLen memberScanIsFn memberScanIsGetter " +
-  "memberScanNameCharAt memberScanNameLen memberScanTypeCharAt memberScanTypeLen " +
-  "mendBroken modCommit modCommitCached modKeyAtCharAt modKeyAtLen " +
-  "modKeyCount modKeyPush modPendingAt modPendingCount modPendingLen modReset modRootCommit " +
-  "modRootDirPush modRootKeyPush modSrcPush rbyteAt rbyteLen rcoalCodeByte rcoalCodeLen " +
-  "rcoalColAt rcoalCount rcoalEndAt rcoalLineAt rcoalModuleAt rcoalMsgByte rcoalMsgLen " +
-  "reExpCount reExpDeclColAt reExpDeclLineAt reExpKeyCharAt reExpKeyLen reExpKwColAt " +
-  "reExpKwLineAt reExpModAt reExpNameCharAt reExpNameLen refAt refsCountAt resolveFromPush " +
-  "resolveKeyAt resolveRun resolveSpecPush scopeAt scopeConstCharAt scopeConstLen " +
-  "scopeDocCharAt scopeDocLen scopeKindAt scopeNameCharAt scopeNameLen scopeTypeCharAt " +
-  "scopeTypeLen setEmitNames setLazyCheck setOptimized setTestEmitRefusal setTestUnsupported " +
-  "sigAt sigParamDefaultCharAt sigParamDefaultLen sigParamNameCharAt sigParamNameLen " +
-  "sigParamTypeCharAt sigParamTypeLen sigRetCharAt sigRetLen srcNeedsModules srcPush srcReset " +
-  "symBindingId symCount symIsDecl symOccModuleAt symSpanEndCol symSpanEndLine symSpanStartCol " +
-  "symSpanStartLine tokBindKindAt tokCount tokSpanEndCol tokSpanStartCol tokSpanStartLine " +
-  "typeScan typeScanDetailCharAt typeScanDetailLen " +
-  "typeScanDocCharAt typeScanDocLen typeScanNameCharAt typeScanNameLen ufcsScanAt " +
-  "ufcsScanDetailCharAt ufcsScanDetailLen ufcsScanDocCharAt ufcsScanDocLen ufcsScanExportedAt " +
-  "ufcsScanModuleAt ufcsScanNameCharAt ufcsScanNameLen vlRootCommit vlRootPush"
-).split(" ");
-
-/** Those that it calls beside them where the new core answers (`compiler/core_ask.vl`). */
-export const CORE_EXPORTS: readonly string[] = (
-  "coreCallAt coreDefAt coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreIsNew coreMembersAt coreNamesAt coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt setChainsOnly setCoreNew"
+  "checkEntryPathCommit checkEntryPathPush checkSrc checkSrcSym compileSrc coreCallAt coreDefAt " +
+  "coreDueAt coreEdit coreExportsAt coreHintsAt coreHoverAt coreMembersAt coreNamesAt " +
+  "coreSpliceBegin coreSpliceEnd coreTextAt coreTypesAt coreUsesAt diagCodeByte diagCodeLen diagCol " +
+  "diagCount diagDataByte diagDataLen diagEndCol diagEndLine diagLine diagModule diagMsgAt " +
+  "diagMsgLen diagOrderKey emitFnSpanAt emitFnSpanCol emitFnSpanKindOf emitFnSpanLine " +
+  "emitFnSpanModule emitFnSpanNameAt emitFnSpanNameLen expCount expDeclColAt expDeclLineAt " +
+  "expKwColAt expKwLineAt expModAt expNameCharAt expNameLen extentEndColAt extentEndLineAt " +
+  "extentHdrColAt extentHdrLineAt extentKindAt extentNameCharAt extentNameLen extentParentAt " +
+  "extentScan extentStartColAt extentStartLineAt findingSevByte findingSevLen fmtByteAt formatSrc " +
+  "impCount impKeyCharAt impKeyLen impLocalCharAt impLocalLen impModAt impNameCharAt impNameLen " +
+  "lexClassAt lexColAt lexLenAt lexLineAt lexScan " +
+  "lexValueByte lexValueLen lintCodeByte lintCodeLen lintCol lintEnd lintLine lintMsgByte " +
+  "lintMsgLen lintSevByte lintSevLen lintSrc mendBroken modCommit modCommitCached modKeyAtCharAt " +
+  "modKeyAtLen modKeyCount modKeyPush modPendingAt modPendingCount modPendingLen modReset " +
+  "modRootCommit modRootDirPush modRootKeyPush modSrcPush rbyteAt rbyteLen rcoalCodeByte " +
+  "rcoalCodeLen rcoalColAt rcoalCount rcoalEndAt rcoalLineAt rcoalModuleAt rcoalMsgByte rcoalMsgLen " +
+  "reExpCount reExpDeclColAt reExpDeclLineAt reExpKeyCharAt reExpKeyLen reExpKwColAt reExpKwLineAt " +
+  "reExpModAt reExpNameCharAt reExpNameLen resolveFromPush resolveKeyAt resolveRun resolveSpecPush " +
+  "setChainsOnly setEmitNames setLazyCheck setOptimized " +
+  "srcNeedsModules srcPush srcReset vlRootCommit vlRootPush"
 ).split(" ");
 
 /** An LSP source span (0-based line, 0-based UTF-16 character — the LSP convention). */
@@ -351,14 +332,6 @@ const moduleKey = (exp: Exports, m: number): string => rowText(exp, "modKeyAt", 
 /** The module keys the instance holds, entry first; none for a single-source check. */
 const graphOf = (exp: Exports): string[] => count(exp.modKeyCount()).map((m) => moduleKey(exp, m));
 
-/** A one-line seed span (1-based line, byte columns) as a 0-based UTF-16 start and length. */
-const spanOf = (source: string, line: number, col: number, endCol: number) => {
-  const cols = columnMap(source);
-  const at = lspLineOf(line);
-  const char = cols.toUtf16(at, col);
-  return { line: at, char, length: cols.toUtf16(at, endCol) - char };
-};
-
 /** A seed span in `text` (1-based lines, byte columns) as an LSP range; line 0 gives the origin. */
 const seedRange = (
   text: string | undefined,
@@ -381,41 +354,26 @@ const asSeverity = (s: string): VLDiagnostic["severity"] =>
   s === "error" || s === "info" || s === "hint" ? s : "warning";
 
 /**
- * Has `made` answer with the core that `named` names (`new` or `old`, as `$VL_CORE` in every `vl` command),
- * or with its own choice without one, and says whether that is the new core. A seed that lacks the new one
- * is refused for it.
- */
-export const nameCore = (made: Exports, named: string | undefined): boolean => {
-  if (named && named !== "new" && named !== "old") throw new Error(`unknown $VL_CORE \`${named}\` (new | old)`);
-  if (named === "new" && made.setCoreNew === undefined) {
-    throw new Error("VL_CORE=new needs a seed that holds the new core");
-  }
-  if (named) made.setCoreNew?.(named === "new" ? 1 : 0);
-  return made.coreIsNew === undefined ? named === "new" : made.coreIsNew() === 1;
-};
-
-/**
  * A checker over a seed instantiator, called per query so a reloaded seed is picked up. Its argument
  * is the last instance that threw: a trap or an overflowed stack stops the compiler halfway, and its
  * tables answer wrongly from then on, so the instantiator gives another in its place. `wrapReader`
  * resolves `std:`; `resolveVlRoot` and `resolveModuleRoot` stage the checkout and module roots the
  * CLI would.
  *
- * `beside` is given where the new core answers (`VL_CORE=new`): a second instance of the same seed, for
- * the passes over one text alone, so that they leave the checked program where it is. `besideKeys` are the
- * modules that it holds beside each program.
+ * `beside` is a second instance of the same seed, for the passes over one text alone, so that they leave
+ * the checked program where it is; without it the serving one takes them. `besideKeys` are the modules
+ * that it holds beside each program.
  */
 export const createWasmChecker = (
   instantiateSeed: (broken?: Exports) => Exports | undefined,
   wrapReader?: (read: ModuleReader) => ModuleReader,
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
-  testUnsupported = false,
   beside?: () => Exports | undefined,
   besideKeys: () => string[] = () => [],
 ) => {
   // An editor reads every std declaration (completion, hover), so each instance checks std whole:
-  // the lazy dependency check is a CLI cost cut (docs/architecture/proposals/lazy-check.md).
+  // the lazy dependency check is a CLI cost cut.
   let lazyOffFor: Exports | undefined;
   let serving: Exports | undefined;
   let broken: Exports | undefined;
@@ -468,7 +426,7 @@ export const createWasmChecker = (
   const pushSource = (exp: Exports, source: string): void => {
     const was = held.get(exp);
     if (was === source) return;
-    const edit = beside !== undefined && was !== undefined && source.length >= FILE ? editBetween(was, source) : undefined;
+    const edit = was !== undefined && source.length >= FILE ? editBetween(was, source) : undefined;
     if (edit === undefined) {
       exp.srcReset();
       pushString(exp.srcPush, source);
@@ -488,9 +446,6 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<void> => {
-    if (testUnsupported) {
-      exp.setTestUnsupported(1);
-    }
     exp.modReset();
     // Re-staged every call (cheap, and memoized in `vlRootFor` itself).
     const root = resolveVlRoot?.(entryKey);
@@ -503,8 +458,8 @@ export const createWasmChecker = (
     // The module-arming gate is the seed's own (`srcNeedsModules`, compiler/cli_util.vl's
     // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST.
     pushSource(exp, source);
-    // The new core offers the functions of all of std after a dot, so it holds them beside the program.
-    const extra = beside === undefined ? [] : besideKeys();
+    // The functions of all of std are offered after a dot, so they are held beside the program.
+    const extra = besideKeys();
     if (extra.length > 0 || exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper.
       const readModule = wrapReader ? wrapReader(read) : read;
@@ -665,13 +620,13 @@ export const createWasmChecker = (
     }
     if (!whole) return;
     s.checked = true;
-    if (beside !== undefined) checkedLast = s;
+    checkedLast = s;
   };
 
-  // The staging of the program that the new core checked last.
+  // The staging of the program that was checked last.
   let checkedLast: Staged | undefined;
   /**
-   * Where the new core answers: 1 when `source` differs from the text it checked last in at most one
+   * 1 when `source` differs from the text checked last in at most one
    * statement, which it then reads alone; -1 when that one doesn't parse, and only the rest of the file
    * answers. Else 0: the text owes a check.
    */
@@ -693,9 +648,6 @@ export const createWasmChecker = (
     return exp.coreEdit();
   };
 
-
-
-
   // The host-seed ABI generation. It matches the Rust host's `HOST_ABI` and the seed's
   // `hostAbi()`; all three change together.
   const LSP_ABI = 2;
@@ -714,7 +666,7 @@ export const createWasmChecker = (
     } else if (exp.hostAbi() !== LSP_ABI) {
       gateReason = `speaks host ABI ${exp.hostAbi()}`;
     } else {
-      const missing = [...REQUIRED_EXPORTS, ...(beside === undefined ? [] : CORE_EXPORTS)].filter((n) => typeof exp[n] !== "function");
+      const missing = REQUIRED_EXPORTS.filter((n) => typeof exp[n] !== "function");
       gateReason = missing.length === 0
         ? undefined
         : `lacks ${missing.length} export(s) this extension calls (${missing.slice(0, 3).join(", ")})`;
@@ -754,56 +706,10 @@ export const createWasmChecker = (
   const seedCol = (source: string, line: number, character: number): number =>
     columnMap(source).toByte(line, character);
 
-  // Occurrence `occ` as a 0-based LSP range, its columns in the occurrence's own module.
-  const occRange = (exp: Exports, occ: number, entry: string): WasmRange => {
-    const cols = columnMap(moduleText(exp, entry, exp.symOccModuleAt(occ)));
-    const pos = (line: number, col: number) => ({ line, character: cols.toUtf16(line, col) });
-    return {
-      start: pos(lspLineOf(exp.symSpanStartLine(occ)), exp.symSpanStartCol(occ)),
-      end: pos(lspLineOf(exp.symSpanEndLine(occ)), exp.symSpanEndCol(occ)),
-    };
-  };
-
-  /** A query over the checked graph of `source` as the entry at `entryKey`; `none` without a usable seed. */
-  const fileQuery = <T>(none: () => T, ask: (exp: Exports, source: string, entryKey: string) => T) =>
-  async (source: string, entryKey: string, read: ModuleReader): Promise<T> => {
-    const exp = usable();
-    if (exp === undefined) return none();
-    await ensurePrepared(exp, source, entryKey, read);
-    return ask(exp, source, entryKey);
-  };
-
-  /** A {@link fileQuery} at a 0-based position, which `ask` gets as the seed's 1-based line and byte column. */
-  const atQuery = <T>(
-    none: () => T,
-    ask: (exp: Exports, line: number, col: number, source: string, entryKey: string) => T,
-  ) =>
-  async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-  ): Promise<T> => {
-    const exp = usable();
-    if (exp === undefined) return none();
-    await ensurePrepared(exp, source, entryKey, read);
-    return ask(exp, line + 1, seedCol(source, line, character), source, entryKey);
-  };
-
-  const nothing = () => undefined;
-
-  /** The query of an export pair `<name>At(line, col)`, `<name>CharAt(j)` answering one string. */
-  const textQuery = (name: string) =>
-    atQuery<string | undefined>(nothing, (exp, line, col) => {
-      const len = exp[`${name}At`](line, col);
-      return len <= 0 ? undefined : readString(len, (j) => exp[`${name}CharAt`](j));
-    });
-
   const FIELD = "\u001f", ROW = "\u001e";
   type CoreRows = { rows: string[][]; exp: Exports; source: string; entryKey: string };
   /**
-   * What the new core answers to `ask` about `source` (`compiler/core_ask.vl`): rows, each an array of its
+   * What the compiler answers to `ask` about `source` (`compiler/core_ask.vl`): rows, each an array of its
    * fields. Another question may put its own text in place while this one waits, which `coreEdit` tells.
    */
   const askCore = async (
@@ -849,7 +755,7 @@ export const createWasmChecker = (
   const coreNames = coreRows("coreNamesAt");
   const coreTypes = coreRows("coreTypesAt"), coreCall = coreRows("coreCallAt", true);
 
-  /** What rows of `s`, `v`, `r`, `0`, `1` and `x` say (`check_query.vl:symDueRowsAt`), undefined for none. */
+  /** What rows of `s`, `v`, `r`, `0`, `1` and `x` say (`core_ask.vl:coreDueAt`), undefined for none. */
   const expectedOf = (rows: string[][]): WasmExpected | undefined => {
     const none = (): WasmExpected => ({ strings: [], others: [], records: [] });
     const all = none();
@@ -958,14 +864,17 @@ export const createWasmChecker = (
     ({ line: start.line, char: start.character, length: end.character - start.character });
   const BIND_KINDS = ["variable", "parameter", "function"];
 
-  /** The queries that the new core answers in place of today's checker. */
+  /** The queries about a checked file. */
   const coreQueries = {
+    /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
     occurrencesAt: async (...at: At): Promise<WasmOccurrence[]> =>
       usesOf(await coreSame(...at)).map(({ range, isDecl }) => ({ range, isDecl })).sort((a, b) =>
         a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character),
+    /** Every name in `source` the checker knows, with the declaration it is bound to unless builtin. */
     bindingsAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmBinding[]> =>
       (await allUses(source, entryKey, read)).filter((u) => !isMember(u))
         .map(({ range, isDecl, decl }) => ({ range, isDecl, decl })),
+    /** The entry's names that are a record field's name too, in a literal or a pattern: `{ a }`. */
     shorthandsAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmRange[]> =>
       (await allUses(source, entryKey, read)).filter((u) => u.short).map((u) => u.range),
     tokensAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmToken[]> =>
@@ -975,6 +884,7 @@ export const createWasmChecker = (
       (await allUses(source, entryKey, read)).filter((u) => !BIND_KINDS.includes(u.stands))
         .map((u) => ({ ...spotOf(u), isMethod: u.stands === "method", isGetter: u.stands === "getter" })),
     inlayHintsAt: allHints,
+    /** The declaration of the binding at the cursor, with its module. */
     definitionSiteAt: async (...at: At): Promise<WasmDefinitionSite | undefined> => {
       const { rows: [row], exp, source, entryKey } = await coreDef(...at);
       if (row === undefined) return undefined;
@@ -983,18 +893,26 @@ export const createWasmChecker = (
       const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
       return { key, range, exportedName: row[3], declLine: line, declCol: range.start.character };
     },
+    /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
     hoverTypeAt: async (...at: At): Promise<string | undefined> => (await coreHover(...at)).rows[0]?.[0] || undefined,
+    /** The `///` block directly above the declaration the name under the cursor resolves to (D9.11). */
     docAt: async (...at: At): Promise<string | undefined> => (await coreHover(...at)).rows[0]?.[1] || undefined,
+    /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
     constAt: async (...at: At): Promise<WasmExactConstAt | undefined> => {
       const [type, , role, fields] = (await coreHover(...at)).rows[0] ?? [];
       const value = fields === undefined ? undefined : parseExactConst(fields);
       if (value === undefined || (role !== "decl" && role !== "use")) return undefined;
       return { ...value, role, type: role === "use" ? type : "" };
     },
+    /** The parameter table of the callable whose name is at the cursor (D9.10). A UFCS call drops its `self` row. */
     signatureAt: async (...at: At): Promise<WasmSignature | undefined> => {
       const [gives, ...params] = (await coreCall(...at)).rows;
       return gives && { params: params.map(([name, type, dflt]) => ({ name, type, dflt })), ret: gives[0] };
     },
+    /**
+     * What is expected of the value or `match` whose own token starts at the position, or of argument `arg` of the
+     * function named there: undefined when nothing is, null when the source did not parse.
+     */
     expectedAt: async (
       source: string,
       entryKey: string,
@@ -1007,6 +925,7 @@ export const createWasmChecker = (
       const ask = (exp: Exports) => exp.coreDueAt(line + 1, seedCol(source, line, character), arg);
       return expectedOf((await askCore(source, entryKey, read, ask, true)).rows);
     },
+    /** What module `key`, held beside the program, exports. */
     exportsAt: async (source: string, entryKey: string, read: ModuleReader, key: string): Promise<WasmScopeBinding[]> =>
       bindingsOf((await askCore(source, entryKey, read, (exp) => exp.coreExportsAt(graphOf(exp).indexOf(key)))).rows),
     typeNamesAt: async (source: string, entryKey: string, read: ModuleReader): Promise<WasmTypeName[]> =>
@@ -1029,49 +948,7 @@ export const createWasmChecker = (
     },
   };
 
-  /** The declaration of the binding at the cursor, with its module, as resolved at that site. */
-  const definitionSiteAt = atQuery<WasmDefinitionSite | undefined>(nothing, (exp, line, col, source, entryKey) => {
-    const occ = exp.defAt(line, col);
-    if (occ < 0) return undefined;
-    const m = exp.symOccModuleAt(occ);
-    const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
-    const range = occRange(exp, occ, source);
-    const declLine = (moduleText(exp, source, m) ?? "").split(/\r\n|\r|\n/)[range.start.line] ?? "";
-    const name = declLine.slice(range.start.character, range.end.character);
-    return { key, range, exportedName: name, declLine: exp.symSpanStartLine(occ), declCol: range.start.character };
-  });
-
-  /**
-   * What is expected of the value or `match` whose own token starts at the position, or of
-   * argument `arg` of the function named there: undefined when nothing is, null when the source did
-   * not parse. The rows are `symDueRowsAt`'s.
-   */
-  const expectedAt = async (
-    source: string,
-    entryKey: string,
-    read: ModuleReader,
-    line: number,
-    character: number,
-    arg = -1,
-  ): Promise<WasmExpected | undefined | null> => {
-    const query = atQuery(() => "", (exp, l, c) => readString(exp.dueAt(l, c, arg), (j) => exp.dueCharAt(j)));
-    const text = await query(source, entryKey, read, line, character);
-    if (text.startsWith("u")) return null;
-    return expectedOf(text.split("\n").slice(0, -1).map((r) => r.split("\t")));
-  };
-
-  /** Every occurrence of the binding at the cursor, each marked when it is the declaration. */
-  const occurrencesAt = atQuery<WasmOccurrence[]>(() => [], (exp, line, col, source) =>
-    count(exp.refsCountAt(line, col))
-      .map((k) => exp.refAt(line, col, k))
-      .filter((occ) => occ >= 0)
-      .map((occ) => ({ range: occRange(exp, occ, source), isDecl: (exp.symIsDecl(occ) & 1) === 1 })));
-
-  /** `query`, or the new core's in its place. */
-  const chosen = <K extends keyof typeof coreQueries, Q>(name: K, query: Q) =>
-    beside === undefined ? query : coreQueries[name];
-
-  /** The spans of {@link occurrencesAt}, without the declaration when `includeDeclaration` is false. */
+  /** The spans of `occurrencesAt`, without the declaration when `includeDeclaration` is false. */
   const referencesAt = async (
     source: string,
     entryKey: string,
@@ -1080,35 +957,9 @@ export const createWasmChecker = (
     character: number,
     includeDeclaration: boolean,
   ): Promise<WasmRange[]> =>
-    (await chosen("occurrencesAt", occurrencesAt)(source, entryKey, read, line, character))
+    (await coreQueries.occurrencesAt(source, entryKey, read, line, character))
       .filter((o) => includeDeclaration || !o.isDecl)
       .map((o) => o.range);
-
-  /** Every name in `source` the checker knows, with the declaration it is bound to unless builtin. */
-  const bindingsAt = fileQuery<WasmBinding[]>(() => [], (exp, source, entryKey) => {
-    const rows = count(exp.symCount());
-    const declRow = new Map<number, number>();
-    for (const i of rows) {
-      const binding = exp.symBindingId(i);
-      if (binding >= 0 && (exp.symIsDecl(i) & 1) === 1 && !declRow.has(binding)) declRow.set(binding, i);
-    }
-    const sites = new Map<number, WasmBinding["decl"]>();
-    const siteOf = (occ: number): WasmBinding["decl"] => {
-      const m = exp.symOccModuleAt(occ);
-      const key = m <= 0 || m >= exp.modKeyCount() ? entryKey : moduleKey(exp, m);
-      const site = sites.get(occ) ?? { key, ...occRange(exp, occ, source).start };
-      sites.set(occ, site);
-      return site;
-    };
-    return rows.filter((i) => exp.symOccModuleAt(i) === 0 && exp.tokBindKindAt(i) >= 0).map((i) => {
-      const decl = declRow.get(exp.symBindingId(i));
-      return {
-        range: occRange(exp, i, source),
-        isDecl: (exp.symIsDecl(i) & 1) === 1,
-        decl: decl === undefined ? undefined : siteOf(decl),
-      };
-    });
-  });
 
   /** The occurrences in `source` of the export `target`; none when it does not reach the declaring module. */
   const referencesInEntry = async (
@@ -1117,131 +968,9 @@ export const createWasmChecker = (
     read: ModuleReader,
     target: WasmExportTarget,
   ): Promise<WasmOccurrence[]> =>
-    (await chosen("bindingsAt", bindingsAt)(source, entryKey, read)).filter(({ decl }) =>
+    (await coreQueries.bindingsAt(source, entryKey, read)).filter(({ decl }) =>
       decl?.key === target.key && decl.line === target.declLine - 1 && decl.character === target.declCol
     ).map(({ range, isDecl }) => ({ range, isDecl }));
-
-  /** The exact constant under the cursor and, at a use, its type there. Undefined off one. */
-  const constAt = async (
-    ...at: Parameters<typeof constText>
-  ): Promise<WasmExactConstAt | undefined> => {
-    const [role, type, ...fields] = (await constText(...at) ?? "").split("\n");
-    if (role !== "decl" && role !== "use") return undefined;
-    const value = parseExactConst(fields.join("\n"));
-    return value === undefined ? undefined : { ...value, role, type };
-  };
-  const constText = textQuery("const");
-
-  /**
-   * The parameter table of the callable whose name is at the cursor (D9.10), or undefined. A UFCS
-   * call drops its `self` row, so argument N is `params[N]` in both spellings.
-   */
-  const signatureAt = atQuery<WasmSignature | undefined>(nothing, (exp, line, col) => {
-    // -1 is "nothing callable here"; 0 is a zero-parameter signature.
-    const n = exp.sigAt(line, col);
-    if (n < 0) return undefined;
-    return {
-      params: count(n).map((i) => ({
-        name: rowText(exp, "sigParamName", i),
-        type: rowText(exp, "sigParamType", i),
-        dflt: rowText(exp, "sigParamDefault", i),
-      })),
-      ret: readString(exp.sigRetLen(), (j) => exp.sigRetCharAt(j)),
-    };
-  });
-
-  /** The entry's names that are a record field's name too, in a literal or a pattern: `{ a }`. */
-  const shorthandsAt = fileQuery<WasmRange[]>(() => [], (exp, source) =>
-    count(exp.symCount())
-      .filter((i) => exp.symOccModuleAt(i) === 0 && (exp.symIsDecl(i) & 2) !== 0)
-      .map((i) => occRange(exp, i, source)));
-
-  /** Every identifier of the entry with a known binding kind. */
-  const tokensAt = fileQuery<WasmToken[]>(() => [], (exp, source) =>
-    count(exp.tokCount())
-      // The table spans every committed module; module 0 is this document.
-      .filter((i) => exp.symOccModuleAt(i) === 0 && exp.tokBindKindAt(i) >= 0)
-      .map((i) => ({
-        ...spanOf(source, exp.tokSpanStartLine(i), exp.tokSpanStartCol(i), exp.tokSpanEndCol(i)),
-        bindKind: exp.tokBindKindAt(i),
-        isDecl: (exp.symIsDecl(i) & 1) === 1,
-      }))
-      .filter((t) => t.length > 0));
-
-  /** Every member-access property name, classified by its type. */
-  const memberTokensAt = fileQuery<WasmMemberToken[]>(() => [], (exp, source) =>
-    count(exp.memberCount())
-      .map((i) => ({
-        ...spanOf(source, exp.memberLineAt(i), exp.memberColAt(i), exp.memberColAt(i) + exp.memberLenAt(i)),
-        isMethod: exp.memberIsMethodAt(i) === 1,
-        isGetter: exp.memberIsGetterAt(i) === 1,
-      }))
-      .filter((t) => t.length > 0));
-
-  /** The user bindings visible at the cursor; builtins, imports and types are not included. */
-  const scopeAt = atQuery<WasmScopeBinding[]>(() => [], (exp, line, col) =>
-    count(exp.scopeAt(line, col)).map((i) => {
-      const exact = parseExactConst(rowText(exp, "scopeConst", i));
-      return {
-        name: rowText(exp, "scopeName", i),
-        kind: exp.scopeKindAt(i),
-        type: rowText(exp, "scopeType", i),
-        doc: rowText(exp, "scopeDoc", i) || undefined,
-        ...(exact ? { exact } : {}),
-      };
-    }));
-
-  /** The `type` names offerable anywhere in the file. */
-  const typeNamesAt = fileQuery<WasmTypeName[]>(() => [], (exp) =>
-    count(exp.typeScan()).map((i) => ({
-      name: rowText(exp, "typeScanName", i),
-      detail: rowText(exp, "typeScanDetail", i),
-      doc: rowText(exp, "typeScanDoc", i) || undefined,
-    })));
-
-  /**
-   * The fields or `string` methods of the receiver at the cursor. The caller strips the trailing
-   * `.` (the parser is not error-tolerant there) and points at the receiver name.
-   */
-  const memberCompletionsAt = atQuery<WasmMemberCompletion[]>(() => [], (exp, line, col) =>
-    count(exp.memberScanAt(line, col)).map((i) => ({
-      name: rowText(exp, "memberScanName", i),
-      detail: rowText(exp, "memberScanType", i),
-      isMethod: exp.memberScanIsFn(i) === 1,
-      isGetter: exp.memberScanIsGetter(i) === 1,
-      doc: rowText(exp, "memberScanDoc", i) || undefined,
-    })));
-
-  /**
-   * The `self`-functions the receiver at the cursor dispatches to, from every module of the graph,
-   * imported or not. Takes the source `ufcsProbeSource` writes.
-   */
-  const ufcsCandidatesAt = atQuery<WasmUfcsCandidate[]>(() => [], (exp, line, col) => {
-    const rows = count(exp.ufcsScanAt(line, col));
-    const keyOf = graphOf(exp);
-    return rows
-      // Another module's function must be exported, or the import written for it is refused.
-      .filter((i) => exp.ufcsScanModuleAt(i) === 0 || exp.ufcsScanExportedAt(i) === 1)
-      .map((i) => ({
-        name: rowText(exp, "ufcsScanName", i),
-        detail: rowText(exp, "ufcsScanDetail", i),
-        moduleKey: keyOf[exp.ufcsScanModuleAt(i)] ?? "",
-        doc: rowText(exp, "ufcsScanDoc", i) || undefined,
-      }));
-  });
-
-  /** The inferred type at each unannotated declaration; the caller filters annotated ones and the range. */
-  const inlayHintsAt = fileQuery<WasmInlayCandidate[]>(() => [], (exp, source) => {
-    const cols = columnMap(source);
-    return count(exp.inlayScan())
-      .filter((i) => exp.inlayModuleAt(i) === 0 && exp.inlayTypeLen(i) > 0)
-      .map((i) => ({
-        kind: exp.inlayKindAt(i),
-        line: exp.inlayLineAt(i),
-        col: cols.toUtf16(lspLineOf(exp.inlayLineAt(i)), exp.inlayColAt(i)),
-        type: rowText(exp, "inlayType", i),
-      }));
-  });
 
   // One row of the export table (`exp`) or the re-export table (`reExp`), its columns in `text`.
   const exportRow = (exp: Exports, table: "exp" | "reExp", i: number, text: string | undefined): WasmModuleExport => {
@@ -1285,7 +1014,7 @@ export const createWasmChecker = (
   const moduleSurface = (source: string, entryKey: string): WasmModuleSurface => {
     const exp = alone();
     if (exp === undefined) return { exports: [], imports: [] };
-    if (beside !== undefined) stageRoot(exp, entryKey);
+    stageRoot(exp, entryKey);
     // Commit the entry alone so `modScan` fills its tables; no dependency fetch is needed. The
     // one-module table is not a reusable staging.
     if (staged?.exp === exp) staged = undefined;
@@ -1435,7 +1164,7 @@ export const createWasmChecker = (
     entryKey: string,
     read: ModuleReader,
   ): Promise<VLDiagnostic[] | undefined> => {
-    if (beside === undefined || !ranOutOfStack(err)) return undefined;
+    if (!ranOutOfStack(err)) return undefined;
     if (toldOver !== undefined && toldOver.err === err) {
       checkedGraph = toldOver.graph;
       return toldOver.diags;
@@ -1484,16 +1213,6 @@ export const createWasmChecker = (
     usable()?.setEmitNames(on ? 1 : 0);
   };
 
-  /**
-   * Test only: refuse `__vl_test_emit_refusal__` / `__vl_test_emit_refusal_decl__` at emit
-   * in the next `compile` (`vl check --test-emit-refusal`).
-   */
-  const setTestEmitRefusal = (on: boolean): void => {
-    const exp = usable();
-    if (exp === undefined && on) throw new Error("setTestEmitRefusal: no usable seed");
-    exp?.setTestEmitRefusal(on ? 1 : 0);
-  };
-
   /** Compile the next `compile` for `-O`; its bytes go on to `optimizeModule` (`compiler/optHost.ts`). */
   const setOptimized = (on: boolean): void => {
     usable()?.setOptimized(on ? 1 : 0);
@@ -1530,23 +1249,10 @@ export const createWasmChecker = (
     }
     staging.checked = false; // the emit path leaves no symbol tables behind
     const diagnostics = readDiags(exp, source);
-    // A claim that recorded a refusal declined, so the compile refused: the note names the claim.
-    const soft = softRefusals(exp);
-    const top = { line: 0, character: 0 };
-    const notice = (message: string, severity: VLDiagnostic["severity"]): VLDiagnostic =>
-      ({ message, severity, range: { start: top, end: top }, source: "vl" });
-    if (status !== 0) {
-      const notes = soft.map(([name, msg]) => notice(softNote(name, msg), "info"));
-      return { bytes: undefined, diagnostics: [...diagnostics, ...notes] };
-    }
+    if (status !== 0) return { bytes: undefined, diagnostics };
     const bytes = moduleBytes(exp);
-    // A recorded refusal beside a module, or a module the engine refuses, is the compiler's bug.
-    if (soft.length > 0) {
-      const [name, msg] = soft[0];
-      const bug = `inside \`${name}\`: ${msg}: an IR claim refused, yet the compile wrote a module (a bug in vl)`;
-      return { bytes: undefined, diagnostics: [...diagnostics, notice(bug, "error")] };
-    }
-    if (!invalidClaimedModule(exp, bytes)) return { bytes, diagnostics };
+    // A module the engine refuses is the compiler's bug.
+    if (WebAssembly.validate(bytes as Uint8Array<ArrayBuffer>)) return { bytes, diagnostics };
     const where = invalidHeadline(exp, engineRefusal(bytes), entryKey);
     const at = where.line !== undefined && where.file === entryKey
       ? { line: where.line - 1, character: where.col ?? 0 }
@@ -1636,7 +1342,7 @@ export const createWasmChecker = (
   /** Whether `source` lexes and parses. */
   const parses = (source: string): boolean => (stageText(source, true)?.lintSrc() ?? 0) >= 0;
 
-  /** The same for a text that the next questions are about, which the new core may read a part of. */
+  /** The same for a text that the next questions are about, of which only a part may be read. */
   const reads = async (source: string, entryKey: string, read: ModuleReader): Promise<boolean> => {
     const exp = usable();
     const near = exp === undefined ? 0 : await editOf(exp, source, entryKey, read);
@@ -1807,31 +1513,13 @@ export const createWasmChecker = (
     check: inTurn(check),
     compile: inTurn(compile),
     setEmitNames,
-    setTestEmitRefusal,
     setOptimized,
-    definitionSiteAt,
-    occurrencesAt,
+    ...coreQueries,
     referencesAt,
     referencesInEntry,
-    bindingsAt,
-    /** The hover type under the cursor (a binding's, a member's, else a type name's), as `vl type` prints it. */
-    hoverTypeAt: textQuery("hoverTypeStr"),
-    constAt,
-    signatureAt,
-    /** The `///` block directly above the declaration the name under the cursor resolves to (D9.11). */
-    docAt: textQuery("doc"),
-    expectedAt,
-    tokensAt,
-    memberTokensAt,
-    shorthandsAt,
     tokens,
     declExtentsAt,
     builtinCompletions,
-    inlayHintsAt,
-    scopeAt,
-    typeNamesAt,
-    memberCompletionsAt,
-    ufcsCandidatesAt,
     moduleSurface,
     exportNamed,
     resolveSpecifier,
@@ -1839,17 +1527,12 @@ export const createWasmChecker = (
     lint,
     parses,
     reads,
-    /** Whether the new core answers. */
-    asksCore: () => beside !== undefined,
-    /** What module `key`, held beside the program, exports: the new core's alone to answer. */
-    exportsAt: coreQueries.exportsAt,
     lintInGraph: inTurn(lintInGraph),
     bumpReaderGeneration,
     graphCheckCount,
     stagingCounts,
     lastGraph,
     checkGraph,
-    ...(beside === undefined ? {} : coreQueries),
   };
   return Object.fromEntries(
     Object.entries(queries).map(([name, query]) => [name, guarded(query as (...args: unknown[]) => unknown)]),
@@ -1858,26 +1541,20 @@ export const createWasmChecker = (
 
 export type WasmChecker = ReturnType<typeof createWasmChecker>;
 
-/** A checker over one instance from `make`, and over a second one where the new core answers. */
+/** A checker over one instance from `make`, and a second one for the passes over one text. */
 export const checkerOver = (
   make: () => Exports,
-  named?: string,
   wrapReader?: (read: ModuleReader) => ModuleReader,
   besideKeys?: () => string[],
 ): WasmChecker => {
   const serving = make();
   let second: Exports | undefined;
-  const beside = () => {
-    if (second === undefined) nameCore(second = make(), named);
-    return second;
-  };
   return createWasmChecker(
     () => serving,
     wrapReader,
     undefined,
     undefined,
-    false,
-    nameCore(serving, named) ? beside : undefined,
+    () => second ??= make(),
     besideKeys,
   );
 };

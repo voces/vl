@@ -23,7 +23,6 @@ import {
 } from "../../playground/src/sandbox.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { checkerOf, instanceOf } from "./support/seed.ts";
-import { byCore } from "./support/lsp.ts";
 
 const module = SEED_SKIP
   ? undefined
@@ -126,7 +125,7 @@ test("playground worker: an `as!` failure prints its reason, then traps", {
     "diagnostics",
   );
   same(frames(r.trapReport), [
-    `at main.vl:1:${byCore(27, 34)}  in \`f\``,
+    `at main.vl:1:${34}  in \`f\``,
     "at main.vl:3:1  in `__start__`",
   ], "frames");
   same(

@@ -1,4 +1,4 @@
-// What the new core keeps of each module between builds, as files under `<cache dir>/records`: the
+// What the core keeps of each module between builds, as files under `<cache dir>/records`: the
 // walk of a module's text, what that text alone settles, and the generated code of its functions. The
 // compiler says what the bytes mean and whether they still stand (`compiler/core/saved.vl`). A file's name
 // is a digest of the compiler, the module's path and, but for code, its text; a file that is not whole
