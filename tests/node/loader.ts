@@ -148,6 +148,25 @@ export function same(f: (x: i32) => i32): i32 { return f(1) }
   await refused("a literal-union token for boolean | null", () => x.isNull(x.pick(true)), "export `isNull` argument 0");
 });
 
+test("loader: a literal text goes back in, and one that raw JavaScript made equals the program's own", { skip: SKIP }, async () => {
+  const { exports: x, instance } = await load(build(`
+type K = "a" | "b"
+export function first(): K { return "a" }
+export function isB(k: K): boolean { return k == "b" }
+export function flip(k: K): K { return if k == "b" { "a" } else { "b" } }
+export function word(s: string): string { return s }
+`));
+  const b = x.flip(x.first());
+  assertEq([x.isB(b), x.isB(x.flip(b))], [true, false], "what the module handed out");
+  const raw = instance.exports as Record<string, (...a: unknown[]) => unknown>;
+  const text = (c: number) => {
+    const bytes = raw.__vl_u8_new__(1);
+    raw.__vl_u8_set__(bytes, 0, c);
+    return raw.__vl_str_of_u8__(bytes);
+  };
+  assertEq([raw.isB(text(98)), raw.isB(text(97))], [1, 0], "a text of its own");
+});
+
 test("loader: externs are checked, defaulted and run after the instance exists", { skip: SKIP }, async () => {
   const src = `
 import { Buffer, Buf } from "std:buffer"

@@ -29,7 +29,7 @@ import {
   irVarNew,
   ovOf,
 } from "./ir"
-import { irKeyWritten, irListKey, irWritesOnly } from "./ir_bce"
+import { irKeyWritten, irListKey, irNamedIn, irWritesOnly } from "./ir_bce"
 import { IrDu, irDuDefs, irDuParent, irDuUses } from "./ir_defuse"
 import { irReadTotal } from "./ir_effect"
 import { emitFail } from "./emit_bytes"
@@ -170,10 +170,12 @@ function holdLoop(
     if !(o is OVar) || o.ov >= nv { continue }
     const h = heldAt(held, heldKey(f, d, nv, id, o, w))
     if h == null || !h.hdIndexed { continue }
-    if h.hdVar < 0 { h.hdVar = holdBefore(f, d, h.hdV, noValue, out) }
+    if h.hdVar < 0 { h.hdVar = holdBefore(f, d, id, h.hdV, noValue, out) }
     readHeld(f, a, h.hdVar)
     countUnder(d, under, a, -1)
-    if f.irVars[o.ov].vKind != "temp" { continue }
+    if f.irVars[o.ov].vKind != "temp" && irNamedIn(f, d, o.ov, id) == null {
+      continue
+    }
     const m = (moved[o.ov] ?? 0) + 1
     moved[o.ov] = m
     if m == irDuUses(d, o.ov).length { gone[irDuDefs(d, o.ov)[0]] = true }
@@ -320,16 +322,23 @@ function heldKey(
     if listRepHeaps(iv.vRep).length != 2 { return -1 }
   }
   if !readsBefore(f, d, o.ov, id) { return -1 }
-  const k = irListKey(f, d, o)
+  const k = irListKey(f, d, o, id)
   return if k < 0 || irKeyWritten(k, w.lwKeys) { -1 } else { k }
 }
 
 // Whether what `v` reads may be read before loop `id` though the loop might not read it: a variable set
 // by then, or a temp that reads a path to one or to a global, each step inside the loop and total
-// (`irReadTotal`). Only a unit may read a variable or a global that nothing set.
+// (`irReadTotal`), or a local that names one of these there (`irNamedIn`). Only a unit may read a variable or a
+// global that nothing set.
 function readsBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
   let at = v
-  while f.irVars[at].vKind == "temp" {
+  while true {
+    const named = irNamedIn(f, d, at, id)
+    if named != null {
+      at = named.ov
+      continue
+    }
+    if f.irVars[at].vKind != "temp" { break }
     const defs = irDuDefs(d, at)
     if defs.length != 1 || defs[0] < 0 { return false }
     let p = irDuParent(d, defs[0])
@@ -346,19 +355,28 @@ function readsBefore(f: IrFn, d: IrDu, v: i32, id: i32): boolean {
   return f.irVars[at].vKind == "param" || setBefore(f, d, at, id)
 }
 
-// Writes into `out` a new local holding what `o` reads, its path read again there; answers the local.
-function holdBefore(f: IrFn, d: IrDu, o: Opnd, noValue: i32, out: i32[]): i32 {
+// Writes into `out`, before loop `id`, a new local holding what `o` reads, its path read again there; answers the local.
+function holdBefore(
+  f: IrFn,
+  d: IrDu,
+  id: i32,
+  o: Opnd,
+  noValue: i32,
+  out: i32[],
+): i32 {
   const v = if o is OVar { o.ov } else { -1 }
   const iv = f.irVars[v]
-  const src = readBefore(f, d, v, out)
+  const src = readBefore(f, d, id, v, out)
   const h = irVarNew(f, iv.vRep, "local", -1)
   f.irStrViews[h] = true
   out.push(irNodeNew(f, { asDst: h, asSrc: ovOf(src) }, noValue))
   return h
 }
 
-// Variable `v`, or a new temp reading temp `v`'s path, written into `out`.
-function readBefore(f: IrFn, d: IrDu, v: i32, out: i32[]): i32 {
+// Variable `v`, or a new temp reading temp `v`'s path, written into `out`; for a local of loop `id`, of what it names.
+function readBefore(f: IrFn, d: IrDu, id: i32, v: i32, out: i32[]): i32 {
+  const named = irNamedIn(f, d, v, id)
+  if named != null { return readBefore(f, d, id, named.ov, out) }
   if f.irVars[v].vKind != "temp" { return v }
   const at = irDuDefs(d, v)[0]
   const n = f.irNodes[at]
@@ -367,7 +385,7 @@ function readBefore(f: IrFn, d: IrDu, v: i32, out: i32[]): i32 {
   if r is RGetField {
     const o = r.gfV
     r = {
-      gfV: if o is OVar { ovOf(readBefore(f, d, o.ov, out)) } else { o },
+      gfV: if o is OVar { ovOf(readBefore(f, d, id, o.ov, out)) } else { o },
       gfIx: r.gfIx,
     }
   }
@@ -402,15 +420,10 @@ function dropReads(f: IrFn, d: IrDu, id: i32, gone: Map<i32, boolean>) {
     let at = k
     while true {
       const n = f.irNodes[at]
-      if !(n is SLet) { break }
-      const r = n.lRhs
-      if !(r is RGetField) { break }
-      const o = r.gfV
-      if (
-        !(o is OVar)
-        || f.irVars[o.ov].vKind != "temp"
-        || irDuUses(d, o.ov).length != 1
-      ) {
+      const r = if n is SLet { n.lRhs } else { null }
+      const o = if n is SAssign { n.asSrc } else if r is RGetField { r.gfV } else { null }
+      if !(o is OVar) || o.ov < 0 || irDuUses(d, o.ov).length != 1 { break }
+      if f.irVars[o.ov].vKind != "temp" && irNamedIn(f, d, o.ov, id) == null {
         break
       }
       at = irDuDefs(d, o.ov)[0]
