@@ -28,10 +28,8 @@ carrying the operation, the receiver node (which fixes the shape's row) and its 
 the one call site of the helper for its (op, row). A map read's probe is the shape's find, and
 its value is read only by `RMapEntryRead`: the find's entry (1-based, 0 a miss) into a local, then
 the value at that entry or the read's miss. The read takes the receiver again, so a receiver no
-slot holds is first held in a local, below the key by the lead rule. A read of a map whose values
-are union boxes, delivered into a union, is the entry's box (`mapGetAt`), whatever member the
-read is narrowed to, retagged by `unionRetagged` from the map's value union, never the type the read
-is narrowed to, where the destination holds a member under another tag; delivered anywhere else it is that member, unboxed.
+slot holds is first held in a local, below the key by the lead rule. A read of a map whose values are
+union boxes gives the entry's box, whatever member the read is narrowed to.
 
 **Lists.**
 
@@ -172,7 +170,7 @@ A list, map or set read as another type is [`core`](../core/README.md)'s: [conta
   check before every element access (`compiler/ir_verify_bounds.vl`).
 - `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
 - The `value-key-grid` named set (`tests/cases/distilled/`): each T7.3 key
-  constructor at each map position, the checker's admission against the emitter's claim; and
+  constructor at each map position; and
   `tests/cases/maps/value-key-*.vl`.
 - Not checked mechanically yet: that every cursor-invalidating operation switches the resync on.
 

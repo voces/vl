@@ -186,7 +186,7 @@ and a one-liner expanded, or a `;` run split, only because a comment followed it
   anchor (`trailerAt`) beyond the cursor's position.
 - Property 5 is checked only by the pinned fixtures; nothing sweeps the width rule.
 - A statement with no span of its own (a synthesized one) takes its own-line comments by the
-  offset its source line starts at (`lineStartOffset`), not by an anchor token; the step that
+  offset its source line starts at, not by an anchor token; the step that
   removes it gives such a statement the span of the token it was synthesized from.
 - A block arm of a `match` (`1 => { n = 2; 5 }`) renders through the block-expression printer,
   which expands it even when the `match` was written on one line; the block-expression printer
