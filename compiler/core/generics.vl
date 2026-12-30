@@ -23,12 +23,15 @@ import { constAt } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
+  FITS,
   funcAt,
+  holdsAny,
   holdsFunc,
   isKnown,
   kindOf,
   knownAs,
   ownOf,
+  tests,
   widens,
 } from "./fits"
 import { fieldOf, join } from "./joins"
@@ -61,6 +64,7 @@ import {
   isOwnOpen,
   leaves,
   openAt,
+  openIn,
   withPart,
 } from "./opens"
 import { Found, foundIn, getterOf, isOne, onlyOf, publicsOf } from "./overloads"
@@ -130,11 +134,21 @@ import {
   newWalk,
   placeName,
   plain,
+  remade,
   twinsMeet,
   unbuilt,
 } from "./values"
 import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
-import { Met, addMet, atWrittenType, hasParam, metBySaid, typeOf } from "./bind"
+import {
+  Met,
+  Near,
+  addMet,
+  atWrittenType,
+  hasParam,
+  metBySaid,
+  typeOf,
+  typesFrom,
+} from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -189,7 +203,13 @@ export function selfAt(w: Walk, a: Answer | null, t: i32): i32[] | null {
   const vs = s.params.mapIndexed(
     (_p, i) => plain(if i == 0 { t } else { NEVER }, ovOf(-1)),
   )
-  return selfWith(w, a, metBySaid(w, h, s, vs, []).map((met) => typeOf(w, met)))
+  return selfWith(
+    w,
+    a,
+    metBySaid(w, h, s, vs, [], vs.map((_v) => [])).map(
+      (met) => typeOf(w, met),
+    ),
+  )
 }
 
 // Whether `t` and `u` each name one function, not the same, and the two have one signature with every type
@@ -325,7 +345,8 @@ export function boundBy(
 ): i32[] | null {
   // Whether the result has none of type parameter `k` in it: as it is written, or else as `hidden` says.
   const unseen = (k: i32) => if s.result < 0 { hidden != null && hidden[k] } else { !hasPart(w.ts, s.result, [h.types[k]]) }
-  const met = metBySaid(w, h, s, vs, nodes)
+  const near: Near[][] = vs.map((_v) => [])
+  const met = metBySaid(w, h, s, vs, nodes, near)
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
   const hasBound = h.names
@@ -382,25 +403,40 @@ export function boundBy(
       funcs.push(i)
     }
   }
+  let close = near
   let turns = 0
   while funcs.length > 0 && turns < MOST_TURNS {
     turns += 1
-    const at = signatureAt(
-      w,
-      a,
-      out.map((t) => if t < 0 { UNKNOWN } else { t }),
-      node,
-    )
+    const types = out.map((t) => if t < 0 { UNKNOWN } else { t })
+    const at = signatureAt(w, a, types, node)
     if at == null { return null }
     const now = met.map((found) => found.slice(0, found.length))
     const left: i32[] = []
     for hole, k in h.types {
       if out[k] < 0 { left.push(hole) }
     }
+    close = near.map((of) => of.slice(0, of.length))
     for i in funcs {
-      const n = s.params[i]
-      for g in givenIn(w, n, at.params[i], vs[i].ty, left, node, []) {
+      const given = givenIn(
+        w,
+        s.params[i],
+        at.params[i],
+        vs[i].ty,
+        left,
+        node,
+        [],
+      )
+      const own = given.length
+      for x in near[i] {
+        for m in x.at {
+          given.push(
+            ...givenIn(w, m, atArgs(w, h, m, types), x.from, left, node, []),
+          )
+        }
+      }
+      for g, j in given {
         for hole, k in h.types {
+          const had = now[k].length
           addMet(
             w,
             g.at,
@@ -414,7 +450,12 @@ export function boundBy(
             },
             hole,
             now[k],
+            close[i],
           )
+          // What it gives itself may be nothing, but not what that has in it.
+          if j >= own && g.v.ty != VOID {
+            now[k] = now[k].slice(0, had).concat(typesFrom(now[k], had))
+          }
         }
       }
     }
@@ -450,6 +491,7 @@ export function boundBy(
         },
         h.types[k],
         found,
+        [],
       )
       if found.length > 0 { return typeOf(w, found) }
     }
@@ -464,7 +506,8 @@ export function boundBy(
   const ends = (args: i32[]): i32[] | null => {
     const all = if hasBound { asBounds(w, a, h, s, args, vs, names, node) } else { args }
     for t in all { twinsMeet(w, t, node) }
-    return atBounds(w, a, h, all, names, node)
+    const bound = atBounds(w, a, h, all, names, node)
+    return if bound == null || !goesNear(w, h, vs, close, bound, nodes, node) { null } else { bound }
   }
   if !hasBound || !w.i.reaches.has(factAt(w, node)) { return ends(out) }
   // A place says nothing of a type parameter whose bound its type doesn't meet.
@@ -473,6 +516,51 @@ export function boundBy(
   if placed != null { return placed }
   while w.faults.length > wrong { w.faults.pop() }
   return ends(alone.mapIndexed((t, k) => if t < 0 { out[k] } else { t }))
+}
+
+// Whether the parts `close` of each argument of `vs` pass the test for one of their closest members, where the type
+// parameters have the types `args`. Where one doesn't, the body would take it for another member, so the call is refused.
+function goesNear(
+  w: Walk,
+  h: Holes,
+  vs: Value[],
+  close: Near[][],
+  args: i32[],
+  nodes: i32[],
+  node: i32,
+): boolean {
+  // What nothing says is of no value yet, and a part that would have said it does not pass the test at that.
+  const least = args.map((t) => {
+    let out = t
+    for open in openIn(w.opens, t) {
+      out = withPart(w.opens, out, open, NOTHING)
+    }
+    return out
+  })
+  for v, i in vs {
+    for x in close[i] {
+      const at = x.at.map((m) => atArgs(w, h, m, least))
+      const all = unionOf(w.ts, at)
+      // A part whose type isn't known is right with every member, and what is new is made at one.
+      const goes = isOpen(w.opens, x.from)
+        || holdsAny(w.ts, x.from, [UNKNOWN])
+        || at.some((m) => tests(w.ts, x.from, m) == FITS)
+        || x.from == slotType(w.ts, v.ty) && remade(w, v, all)
+      if !goes {
+        const where = if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }
+        fault(w, where, { q: "expected", to: all, from: x.from, name: "" })
+        return false
+      }
+    }
+  }
+  return true
+}
+
+// `t` with the types `args` in the place of the type parameters `h`.
+function atArgs(w: Walk, h: Holes, t: i32, args: i32[]): i32 {
+  let out = t
+  for hole, k in h.types { out = withPart(w.opens, out, hole, args[k]) }
+  return out
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -588,6 +676,7 @@ function placeHas(w: Walk, result: i32, hole: i32, want: i32): i32[] {
       },
       hole,
       asked,
+      [],
     )
   }
   return asked.map((m) => m.v.ty)
@@ -1538,6 +1627,7 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
           },
           h.types[k],
           met,
+          [],
         )
       }
     }
