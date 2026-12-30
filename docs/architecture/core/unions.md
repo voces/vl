@@ -124,8 +124,7 @@ fields, or with those alone (`records.vl:onlyOne`). One that would mix the field
 first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
 takes it (`made.vl:madeAt`). At a place, `joints.vl:armValue` reads each radix constant of a join by all typed numbers in
 it and in the joins around it (`Instance.typedIn`), but for the left side of `??`, which has no place. A constant goes to
-a union with several nominal members that take it as the one made of its own type, else of the first of `i32`, `i64`,
-`f64`, `f32` (`deliver.vl:landNew`).
+a union with several nominal members that take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
