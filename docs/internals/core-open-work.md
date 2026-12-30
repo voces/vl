@@ -154,16 +154,12 @@ With another message:
 - A write counts for elements it can't be: a `pop` of a list of another type (`soundness/callback-and-unrelated-container-keep-narrowing.vl`).
 - A `const` with no written type that copies a module's variable which an assignment or a test showed not to be null, in a
   function (the last part of `globals/narrowed-read-initialiser.vl`). `const kept: string = s` works.
-- A `const` out of a record that a function's result went into, asked twice (E3.1a): `if v == "b" { if v == "a" { … } }` for
-  `const w = { f: mk() }`, `const v = w.f` and `function mk(): "a" | "b"` is "cannot compare". With `const v = mk()` it works.
 - A list out of a list literal that a `readonly` list of unions views, in a program where a function reads one of the two:
   `x[0].push(9)` for `const x = [[1, 2]]`, `const v: readonly (readonly f64[] | string)[] = x` and `() => x.length` is "no
   method '.push'". With `x: i32[][]` it works.
 - A getter in a lambda whose place says its parameter's type: `xs.filter((v) => v.x > 0.5)` for `xs: F32x4[]`. `(v: F32x4)` works.
-- An element of a list, told by a field with a literal (N2.4): `if xs[0].k == "a" { xs[0].w }` for `xs: S[]` and
-  `type S = { k: "a", w: i32 } | { k: "b", s: string }`. `const x = xs[0]` works.
-- The value of a map after a test for null, once a call was made that can't write the map: `m["k"].pop()`, `m["k"].add(2)` on a
-  `Set`, or a function that reads a field of a `F32x4` in it. The next `m["k"].length` "may be `null` again".
+- An entry or an element after a test, past a `pop` of a list of the same kind that isn't its own: `m["k"].length` after
+  `m["k"].pop()` for `m: Map<string, i32[][]>`, or past a call of a function that takes an element out of any list.
 - A write in a loop that no turn brings back to its top: `types/null-hole-loop-write-not-carried.vl`.
 - A number: a constant calculation that passes 64 bits on the way (`((3000000000 * (-1)) >>> 47) << 61`), an `f32` that meets
   `1e40` (`known/D18742`), a decimal `const` in a hexadecimal calculation (`known/D19986`, T2.3b), a choice with a number past

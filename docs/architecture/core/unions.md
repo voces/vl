@@ -58,7 +58,7 @@ more fields than its member has may be laid out as another member is, and `Layou
 out so. A test that no value of the declared type passes is false, with a warning ([findings](findings.md)). It is refused
 where that rests on how a wider place stores a number, a record or a map, and where the tested record has a field that no
 member declares. Where no type is written for a variable, a test for a record goes by the type that its values give it
-(`tests.vl:givenAt`), whatever tests show (`Binding.whole`). Where the type comes from a caller, also one of a function
+(`tests.vl:givenAt`, for a part by its variable's, `wholeIn`), whatever tests show (`Binding.whole`). Where the type comes from a caller, also one of a function
 around, the arm is skipped. A list that nothing gave an element type yet passes each test for a list. In a loose program
 ([core](README.md)) one of some fixed texts is told by its length if no other has it, else by its hash, which a string keeps
 (`boxes.vl:areTold`). The tests of a variable read the hash once, before the first of them, where one statement sets it, or

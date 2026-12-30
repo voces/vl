@@ -23,7 +23,7 @@ whether there is a value and the value. One that goes to a call, a field, a list
 variables or a result keeps its object, and so does every variable that takes its value.
 
 A test against `null` or a type shows what a variable is (`shownBy`), through `!`, `&&` and `||`; a test of a
-field also shows which types of a union the record that has it can be (`showSplit`). The fact holds
+field also shows which types of a union the record that has it can be (`showSplit`), an element or an entry too (`typeOf`). The fact holds
 in the arm that the test guards. After an `if`, a variable is known as what both arms know of it
 (`knowBoth`), or as what the one arm that comes out knows; an `if` that gives a value joins its
 arms the same way (`exprs.vl:ifValue`). It names the variable
@@ -247,7 +247,7 @@ what the function knows, but for the facts that a call can end, each of which is
   on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.
 - Counts writes into lists and maps: `Builder.changes` by `code.vl:changing`, taken into the count
   of "[at]" by `taken` wherever the count is read or a fact is stamped. `storedAt` counts a store at a
-  written key of a list under the key's own name, and `storedKey` one of a map and a `delete` there, which says no value. A step of the walk over a map only reads, and
+  written key of a list under the key's own name, and `storedKey` one of a map. A `pop`, a `clear` or a map's `delete` is one row that says any value of the container's own element type, and null for a map (`tookOut`), so it ends what is known of the places that such a container may be around (`landing`), and a set's writes end nothing (`addedOne`). A step of the walk over a map only reads, and
   `changing` says so. The code of `==` and `!=` runs nothing of the program, so it is left out of the count
   (`storedSoFar`, `storedNone`).
 - Logs every end: `Walk.log`, a row by `ahead`, `mayWrite` and `bumpCall`, with what a write put
@@ -303,7 +303,7 @@ print, or their refusal.
   list or a function.
 - A store at an index in the text of a loop, a push of a spread and a store in a function that is called end what a test showed of the elements, also where the value fits.
 - A refusal past a store that fits, at an index in a loop, of a record, or into a map beside a tested list, is said as the program's.
-- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a set's method, or an unrelated delete or copy in a loop or a called function.
+- A null put at a key of a list or a map of another type (`n["a"] = null`) widens the part, and the refusal is said as the program's. So is one past a method or a copy of elements with parts, a `pop` from a list of lists beside a tested list, or an unrelated delete or copy in a loop or a called function.
 - A store or a copy of records or lists ends what a test showed of the elements, also where they pass: the row names the member of the declared type that holds them.
 - A refusal is named as the core's for any mistake at the read or the expression around it, also one
   that the test's fact would not have put right (`const s: string = xs[0]`).
@@ -315,7 +315,7 @@ print, or their refusal.
   variable needs that variable's count of writes in the fact. A store at a
   written key ends or widens what is known at that key in every list and map that can hold the value, at any depth
   (`xs[0][1]` ends at `ys[0] = zs`). A store that takes more than one
-  statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
+  statement ends what is known of every element, and so does a call of a function that takes one out of any list. A map's `set` starts no fact of what it stored.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
   writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and
