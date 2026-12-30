@@ -58,7 +58,11 @@ type of the place's elements (`list_calls.vl:listCall`).
 
 - A module is walked again at most 100 times for refused calls (`module.vl:MOST_TELLS`), and 10 times for calls that only
   run something wrong. Each round tells those that run no other such call, so a call that runs more such calls, one in
-  the other, is refused as its arguments alone decide. With a mistake below them, correct calls may then be refused too.
+  the other, is refused as its arguments alone decide.
+- A mistake in a function has the calls that run it take what their places say, so a correct one may be refused beside it
+  until the mistake is gone. Those rounds make the check of such a program up to five times as long.
+- Where calls that run something wrong run each other in a ring, all of them take what their places say, also one that is
+  right by its arguments: it may then be refused, or make its arguments at another type.
 - Where the place takes the type that the arguments give, a variable or a literal that is an argument by itself keeps its
   type, though the call is refused at it: `half(7)` at an `f64` for `function half<T>(x: T): T { return x / 2 }`, and
   `two(k, (_) => null)` at an `i32 | null` for `function two<T>(a: T, f: (x: T) => T): T`.
