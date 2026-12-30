@@ -4,6 +4,7 @@ import { E, errorTokens, errorsReset } from "./type_errors"
 import { TypeRow } from "./type_rows"
 import { findingSeverity } from "./finding_sev"
 import {
+  CpAcc,
   cpAccEmpty,
   cpAccLoad,
   cpAccNew,
@@ -165,19 +166,232 @@ import { fmtKeepAt, formatProgram } from "./format"
 import { fmtDrift } from "./format_drift"
 import { i32ListEq, i32ListHas, strListHas, strMapListPush } from "./listutil"
 
-const vcAcc = cpAccNew()
-// The in-module source channel, set when a VL caller already holds the source string
-// — as opposed to the host channel below, which arrives one element at a time. Exactly
-// one of the two is used per compile, so `vcSource` chooses between them on whether
-// `vcAcc` holds anything rather than carrying a second flag to keep in step.
-let vcSrcStr = ""
+// What stays from one call of a host to the next: its calls carry no handle, so `driver` is the one
+// place that remembers it. Exported functions read it, all others take their part.
+type Driver = {
+  // The source of a single-source compile: `staged` as a host hands it over piece by piece, or `stagedStr`
+  // where a VL caller holds it whole.
+  staged: CpAcc,
+  stagedStr: string,
+  // The key and the source of the next module (`modCommit`).
+  keyAcc: CpAcc,
+  srcAcc: CpAcc,
+  // Paths on their way in: the checkout, the working directory, a file and its root, the entry.
+  rootAcc: CpAcc,
+  cwdAcc: CpAcc,
+  ofAcc: CpAcc,
+  dirAcc: CpAcc,
+  entryAcc: CpAcc,
+  // The core that the host's entry sets before the first program.
+  core: Core | null,
+  // Whether the emitter shapes the module for the optimizer (`setOptimized`).
+  optShape: boolean,
+  // Whether the check that comes next is the only one, whose sources nothing reads again.
+  checksOnce: boolean,
+  // Set by a host that compiles once per instance and then drops it (`setOneShot`). The cache is
+  // then released once the parse has replayed it, out of the heap the check and emit passes run in.
+  oneShot: i32,
+  paths: Paths,
+  graph: Graph,
+  // One file per module key: a source change replaces it, so an editor re-committing one file
+  // keeps one entry.
+  cache: Map<string, ModFile>,
+  entry: EntryToks | null,
+  // By module key, what an editor's checks read of the last text `mendBroken` found damaged. Only an
+  // editor host asks, so every other caller checks what the user wrote; and a check of such a text
+  // ends with its mistakes, so none is built or fixed.
+  mends: Map<string, Mend>,
+  // Whether the next staging goes on from here: what another module led to holds for no later one.
+  mendAgain: boolean,
+  load: Load,
+  bank: Bank,
+  // What the last lint of a graph found, each with its module.
+  linted: { mod: i32, row: LintRow }[],
+  // What the last `formatSrc` wrote.
+  formatted: string,
+  lexed: Lexeme[],
+  // The value `lexValueLen` read last, as UTF-8.
+  lexValue: i32[],
+  // A specifier and its importer (`resolveRun`), and the key they gave.
+  specAcc: CpAcc,
+  fromAcc: CpAcc,
+  resolved: string,
+}
+const driver = driverNew()
+
+function driverNew(): Driver {
+  return {
+    staged: cpAccNew(),
+    stagedStr: "",
+    keyAcc: cpAccNew(),
+    srcAcc: cpAccNew(),
+    rootAcc: cpAccNew(),
+    cwdAcc: cpAccNew(),
+    ofAcc: cpAccNew(),
+    dirAcc: cpAccNew(),
+    entryAcc: cpAccNew(),
+    core: null,
+    optShape: false,
+    checksOnce: false,
+    oneShot: 0,
+    paths: {
+      checkout: "",
+      cwd: "",
+      roots: Map(),
+      entry: { path: "", open: false },
+      absolute: false,
+    },
+    graph: graphNew(),
+    cache: Map(),
+    entry: null,
+    mends: Map(),
+    mendAgain: false,
+    load: {
+      rows: [],
+      skims: [],
+      dropped: false,
+      raised: [],
+      importErrors: 0,
+      saidAt: -1,
+      saidText: "",
+    },
+    bank: { gen: 0, of: -1, armed: false, sites: [], modules: [] },
+    linted: [],
+    formatted: "",
+    lexed: [],
+    lexValue: [],
+    specAcc: cpAccNew(),
+    fromAcc: cpAccNew(),
+    resolved: "",
+  }
+}
+
+// Where this process and its files are, for keys and specifiers.
+type Paths = {
+  // The VL checkout `std:` resolves from, the tree that `std_source()` (scripts/vl-host/src/main.rs)
+  // picks. "" on a distribution binary, where no entry path counts as std's (`checkOriginKeyOf`).
+  checkout: string,
+  // The working directory, which a relative path is joined to. "" where a host stages none.
+  cwd: string,
+  // Each module's project root, as the host found it from the module's own path, by `modAbsKey`; ""
+  // when no ancestor holds one. A file's root does not depend on the graph it is read into.
+  roots: Map<string, string>,
+  // The file being checked, as written, and whether others may call its exports. A compile with no
+  // imports has no module table, so only this says which file it is in.
+  entry: { path: string, open: boolean },
+  // Whether the graph's keys are absolute: its entry is committed under an absolute path.
+  absolute: boolean,
+}
+
+// A module of the graph. `src` is "" and `found` false where the host could not read it.
+type ModRow = {
+  key: string,
+  src: string,
+  found: boolean,
+  // Of the walk that orders the graph: 0 unvisited, 1 loading (a back-edge is a cycle), 2 done.
+  visit: i32,
+  // Whether this merge holds it, and whether the program doesn't reach it.
+  held: boolean,
+  aside: boolean,
+}
+
+function modRowNew(key: string, src: string, found: boolean): ModRow {
+  return { key, src, found, visit: 0, held: false, aside: false }
+}
+
+// The modules a host committed since `modReset`, the entry first; none for a single-source compile.
+type Graph = {
+  modules: ModRow[],
+  // Key -> its FIRST row in `modules`; a key is an absolute path, so a scan's compares grow
+  // with the path's length as well as the table's.
+  keyIx: Map<string, i32>,
+  imports: ImportRow[],
+  exports: ExportRow[],
+  reExports: ReExportRow[],
+  // The modules each name is exported from by `exports`, and each public name's `reExports` rows,
+  // ascending: indexes over the two tables' rows `[0, *Read)`, extended on each read.
+  ownBy: Map<string, i32[]>,
+  reBy: Map<string, ReExportRow[]>,
+  ownRead: i32,
+  reRead: i32,
+  // Resolved keys imported by committed modules that are neither committed nor marked missing: what
+  // the host's fetch loop reads next. Then how many `imports` rows it covers, and every key
+  // among them.
+  pending: string[],
+  pendScanned: i32,
+  pendSeen: Map<string, i32>,
+  // Whether home edges count.
+  homeOn: boolean,
+  // The modules, each after those it imports, and the resolution errors.
+  order: i32[],
+  diags: ModDiag[],
+}
+
+function graphNew(): Graph {
+  return {
+    modules: [],
+    keyIx: Map(),
+    imports: [],
+    exports: [],
+    reExports: [],
+    ownBy: Map(),
+    reBy: Map(),
+    ownRead: 0,
+    reRead: 0,
+    pending: [],
+    pendScanned: 0,
+    pendSeen: Map(),
+    homeOn: false,
+    order: [],
+    diags: [],
+  }
+}
+
+// What the last parse of a program left.
+type Load = {
+  // By module, in load order: its index in the graph, and its first token and syntax node.
+  rows: { mod: i32, tok: i32, node: i32 }[],
+  skims: Skim[],
+  // Whether it dropped tokens in any module, kept past the lint's own parse. The check's findings
+  // then carry no fix, and it records no symbols: neither saw all the user wrote.
+  dropped: boolean,
+  // The `P.diags` indices that the mistakes of mended texts took, ascending.
+  raised: i32[],
+  // How many of `P.diags`' leading entries ordering the graph produced. That runs before a token is
+  // loaded, so they are always a prefix, which `diagStage` calls `import` rather than `parse`.
+  importErrors: i32,
+  // The last message `diagMsgAt` rendered and its index: a host reads it one byte per call.
+  saidAt: i32,
+  saidText: string,
+}
+
+// What the last check's types answered the linter. Only a lint paired with that check reads it
+// (`lintUseCheck`): `gen` numbers the checks and `of` is the one that filled it.
+type Bank = {
+  gen: i32,
+  of: i32,
+  armed: boolean,
+  // The answers that `reportSite` noted.
+  sites: PlSite[],
+  modules: PlMod[],
+}
+type PlSite = { table: PlTable, node: i32, answer: i32 }
+// Of one module: its text and its answers, the answers as text ("" where no check says them), and what
+// a build before found there, if the text and the answers are the same.
+type PlMod = {
+  src: string,
+  sites: LintSites,
+  text: string,
+  known: LintRow[] | null,
+}
+
 export function srcReset(): i32 {
-  cpAccReset(vcAcc)
-  vcSrcStr = ""
+  cpAccReset(driver.staged)
+  driver.stagedStr = ""
   return 0
 }
 export function srcPush(c: i32): i32 {
-  cpAccPush(vcAcc, c)
+  cpAccPush(driver.staged, c)
   return 0
 }
 // Stages a source string directly, with no per-element round trip. A byte producer
@@ -185,8 +399,8 @@ export function srcPush(c: i32): i32 {
 // every non-ASCII character before the lexer sees it — `'é'` would lex as two
 // characters. A string handed over as a string has no unit to get wrong.
 export function srcSetStr(s: string) {
-  cpAccReset(vcAcc)
-  vcSrcStr = s
+  cpAccReset(driver.staged)
+  driver.stagedStr = s
 }
 // ── the host-seed ABI stamp ───────────────────────────────────────────────────
 // The number a `vl` binary checks before it trusts this seed, compared with `==`. A
@@ -199,31 +413,17 @@ export function hostAbi(): i32 { return 2 }
 // with N/16384, the host writing a chunk into linear memory before `cpAccLoad` copies
 // it out — WasmGC has no memory→GC-array copy, so only the call boundary is bought.
 export function srcLoad(count: i32): i32 {
-  cpAccLoad(vcAcc, count)
+  cpAccLoad(driver.staged, count)
   return 0
 }
 // The staged source of a single-source compile.
-export function vcSource(): string {
-  if cpAccEmpty(vcAcc) { return vcSrcStr }
-  return cpAccString(vcAcc)
-}
-// How many of `P.diags`' LEADING entries the module order/validate phase produced
-// (an unresolvable specifier, an import cycle). `modCompile` runs that phase before a
-// token is loaded and returns straight after, so its findings are always a prefix —
-// which is what lets `diagStage` call them `import` rather than `parse`.
-let modResolveDiagN = 0
+export function vcSource(): string { return stagedText(driver) }
 
-// ── H3 module-table state (globals precede their first textual use; the module
-// SUBSYSTEM itself — exports, scan, order — lives at the bottom of
-// this file) ──────────────────────────────────────────────────────────────────
-export let modKeys: string[] = [] // resolved module keys, [0] = the entry
-export let modSrcs: string[] = [] // module sources ("" when missing)
-let modFound: i32[] = []          // 1 = read ok, 0 = host could not read the key
-const modKeyAcc = cpAccNew()      // accumulators for the NEXT commit
-const modSrcAcc = cpAccNew()
-// Key -> its FIRST row in `modKeys`; a key is an absolute path, so a scan's compares grow
-// with the path's length as well as the table's.
-export let modKeyIx: Map<string, i32> = Map()
+function stagedText(drv: Driver): string {
+  if cpAccEmpty(drv.staged) { return drv.stagedStr }
+  return cpAccString(drv.staged)
+}
+
 // One name a module imports, or one with empty names for a clause that lists none; the token scan
 // records them. `mod` is the importing module's table index and `key` the resolved module, "" when
 // the specifier is not supported. `line`/`col` place the imported name (1-based line, 0-based col)
@@ -242,7 +442,6 @@ export type ImportRow = {
   specEnd: i32,
   specKind: i32,
 }
-export let imps: ImportRow[] = []
 // `ImportRow.specKind`: what stood where the specifier belongs. Only `SPEC_STRING` resolves.
 const SPEC_STRING = 0
 // A char literal (`'std:fs'`); `spec` carries its raw lexeme for `importSpecCharMsg`.
@@ -260,7 +459,6 @@ type ExportRow = {
   kwLine: i32,
   kwCol: i32,
 }
-export let exps: ExportRow[] = []
 // One name of an `export { a, b as c } from "spec"`: the public name, the local binding its import
 // row created, and the resolved module it comes from. The name is recorded as an import too, so
 // the symbol is pulled and the dependency edge exists.
@@ -274,38 +472,9 @@ type ReExportRow = {
   kwLine: i32,
   kwCol: i32,
 }
-export let reExps: ReExportRow[] = []
-// The modules each name is exported from by `exps` row, and each public name's `reExps` rows,
-// ascending: indexes over the two tables' rows `[0, *Read)`, extended on each read and dropped by
-// `modReset`.
-let expOwnBy: Map<string, i32[]> = Map()
-let expReRowsBy: Map<string, ReExportRow[]> = Map()
-let expOwnRead = 0
-let expReRead = 0
-// Resolved keys imported by committed modules that are neither committed nor
-// marked missing — what the host fetch loop reads next. Recomputed per commit.
-let modPending: string[] = []
-
-// How many `imps` rows `modRecomputePending` has read, and every key among them.
-let modPendScanned = 0
-
-let modPendSeen: Map<string, i32> = Map()
 
 // A module-resolution error, at `[col, endCol)` on `line` of module `mod`.
 type ModDiag = { text: string, line: i32, col: i32, endCol: i32, mod: i32 }
-// DFS state: 0 unvisited, 1 loading (a back-edge is a cycle), 2 done; `modOrder`
-// collects table indices dependency-first; `modDiags` the resolution errors.
-let modState: i32[] = []
-export let modOrder: i32[] = []
-let modDiags: ModDiag[] = []
-// Per-module token-load ranges, recorded as each module's tokens append to the
-// shared `P.toks` during `modCompile`: `modLoadStart[o]` is the first token index
-// of the o-th loaded module, `modLoadMod[o]` its TABLE index. `modOfTok` maps an
-// occurrence's token back to its owning module — cross-file find-references.
-export let modLoadStart: i32[] = []
-export let modLoadMod: i32[] = []
-// The first syntax node of each.
-let modLoadNode: i32[] = []
 // ── per-instance module scan/token cache ──────────────────────────────────────
 // What one lex of a module's source gives: its import and export rows, and the tokens and `///`
 // rows a parse needs, kept so an unchanged module is not lexed again. `toks` is the lexer's own
@@ -322,29 +491,20 @@ type ModFile = {
   known: Outline | null,
   homes: HomeCalls,
 }
-// One file per module key: a source change replaces it, so an editor re-committing one file
-// keeps one entry.
-export let modCache: Map<string, ModFile> = Map()
-// Set by a host that compiles once per instance and then drops it (`setOneShot`). Such an
-// instance never looks a module up again, so the cache is released once the parse has
-// replayed it, which keeps it out of the heap the check and emit passes run in.
-export let modOneShot = 0
 // The cached file for (key, src), or null.
-export function modCacheLookup(key: string, src: string): ModFile | null {
-  const file = modCache[key]
+function modCacheLookup(drv: Driver, key: string, src: string): ModFile | null {
+  const file = drv.cache[key]
   if file != null && file.src == src { return file }
   return null
 }
 
 // The entry source and its lexed stream: `P.toks` itself, never a second copy. `n` is the length
-// the lexer left; only a diagnostic-free lex banks, so a replay owes none. Module mode drops the
-// bank rather than hold a stream alive that nothing can read.
+// the lexer left; only a diagnostic-free lex banks, so a replay owes none.
 type EntryToks = { src: string, toks: Tok[], n: i32, docs: DocLine[] }
-export let entryToks: EntryToks | null = null
 // Puts the banked stream back when it is `src`'s. The pop drops the deep-`is`
 // stage's generated tail, the one thing appended after a bank.
-function entryToksReplay(src: string): boolean {
-  const b = entryToks
+function entryToksReplay(drv: Driver, src: string): boolean {
+  const b = drv.entry
   if b == null || b.src != src { return false }
   P.toks = b.toks
   while tokStreamLen() > b.n { P.toks.pop() }
@@ -355,75 +515,63 @@ function entryToksReplay(src: string): boolean {
 // `vcLoadToks` for the entry source, through the bank above: `tokenize` is a pure function
 // of its source, so a later pass over the same bytes takes the array back instead of
 // re-lexing. Both sides need an empty `P.toks`.
-export function vcLoadToksEntry(src: string): i32 {
+function vcLoadToksEntry(drv: Driver, src: string): i32 {
   const empty = tokStreamLen() == 0
-  if empty && entryToksReplay(src) { return tokStreamLen() }
+  if empty && entryToksReplay(drv, src) { return tokStreamLen() }
   const diagBefore = P.diags.length
-  entryToks = null
+  drv.entry = null
   vcLoadToks(src)
   if empty && P.diags.length == diagBefore {
-    entryToks = { src, toks: P.toks, n: tokStreamLen(), docs: docLinesOf(0) }
+    drv.entry = { src, toks: P.toks, n: tokStreamLen(), docs: docLinesOf(0) }
   }
   return tokStreamLen()
 }
 // Parse-side state every entry that re-parses clears first. `NeverCalls` is
 // per-parse; a stale row would answer for the previous program's nodes.
-function parseStateReset() {
+function parseStateReset(load: Load) {
   parseTablesReset()
-  vcDiagMsgBufI = -1
-  modResolveDiagN = 0
+  load.saidAt = -1
+  load.importErrors = 0
 }
 
-// Whether the parse of the last check dropped tokens in any module, kept past the lint's own parse.
-// Its findings then carry no fix, and it records no symbols: neither saw all the user wrote.
-let checkDropped = false
+export function checkedPartTree(): boolean { return driver.load.dropped }
 
-export function checkedPartTree(): boolean { return checkDropped }
-
-export function noteDropped() {
-  checkDropped = dgDropped() || mendRaised.length > 0
+function noteDropped(load: Load) {
+  load.dropped = dgDropped() || load.raised.length > 0
 }
 
 // ── the editor's text of a file that does not parse ─────────────────────────────
-// By module key, what an editor's checks read of the last text `mendBroken` found damaged. Only an
-// editor host asks, so every other caller checks what the user wrote; and a check of such a text
-// ends with its mistakes, so none is built or fixed.
-let mends: Map<string, Mend> = Map()
-// Whether the next staging goes on from here: what another module led to holds for no later one.
-let mendAgain = false
-// The `P.diags` indices those texts' own mistakes took in this check, ascending.
-export let mendRaised: i32[] = []
 
 // The text the module `key`, written as `src`, is checked as.
-function mended(key: string, src: string): string {
-  const mend = mends[key]
+function mended(drv: Driver, key: string, src: string): string {
+  const mend = drv.mends[key]
   if mend == null { return src }
   if mend.src == src { return mend.text }
-  mends.delete(key)
+  drv.mends.delete(key)
   return src
 }
 
 // The staged source, as an editor's check of it alone reads it.
-export function vcMended(): string { return mended("", vcSource()) }
+export function vcMended(): string { return mended(driver, "", vcSource()) }
 
 // What module `m` of this check is read as, where that is mended or can not be.
-function mendOf(m: i32): Mend | null {
-  return mends[if modKeys.length == 0 { "" } else { modKeys[if m < 0 { 0 } else { m }] }]
+function mendOf(drv: Driver, m: i32): Mend | null {
+  return drv.mends[if drv.graph.modules.length == 0 { "" } else { drv.graph.modules[if m < 0 { 0 } else { m }].key }]
 }
 
 // The written text of module `m`.
-function mendSrcOf(m: i32): string {
-  const mend = mendOf(m)
+function mendSrcOf(drv: Driver, m: i32): string {
+  const mend = mendOf(drv, m)
   if mend != null { return mend.src }
-  return if modKeys.length == 0 { vcSource() } else { modSrcs[if m < 0 { 0 } else { m }] }
+  return if drv.graph.modules.length == 0 { stagedText(drv) } else { drv.graph.modules[if m < 0 { 0 } else { m }].src }
 }
 
 // Raises what is set aside of module `m`, just parsed.
-export function mendRaise(m: i32) {
-  const mend = mendOf(m)
+function mendRaise(drv: Driver, m: i32) {
+  const mend = mendOf(drv, m)
   if mend == null { return }
   for d in mend.diags {
-    mendRaised.push(P.diags.length)
+    drv.load.raised.push(P.diags.length)
     dgMarkLossless(P.diags.length)
     diagAtSpot(d.msg, d.line, d.col, d.endCol, m)
   }
@@ -438,13 +586,14 @@ export function mendBroken(): i32 {
   const ends = vcParseBlocked() || dgDropped()
   // The module a bracket left open took later statements of.
   const end = dgAtEnd()
-  const endMod = if end < 0 || modKeys.length == 0 { 0 } else { srcmapModOfTok(end) }
-  const left = if end >= 0 && swallowed(mendSrcOf(endMod), tokLine(end)) { endMod } else { -1 }
+  const endMod = if end < 0 || driver.graph.modules.length == 0 { 0 } else { srcmapModOfTok(end) }
+  const left = if end >= 0 && swallowed(mendSrcOf(driver, endMod), tokLine(end)) { endMod } else { -1 }
   const stops: Map<i32, MendDiag[]> = Map()
   for i in 0 until P.diags.length {
     const m = diagModule(i)
-    const was = mendOf(m)
-    if !i32ListHas(mendRaised, i) && (was == null || was.text != was.src) {
+    const was = mendOf(driver, m)
+    if !i32ListHas(driver.load.raised, i)
+      && (was == null || was.text != was.src) {
       const at = stops[m] ?? []
       if !dgIsLossless(i) && diagLine(i) > 0 {
         const d = mendDiagOf(i)
@@ -455,12 +604,15 @@ export function mendBroken(): i32 {
     }
   }
   if stops.length == 0 { return 0 }
-  parseStateReset()
+  parseStateReset(driver.load)
   const made: Map<string, Mend> = Map()
   for m, at in stops {
-    const was = mendOf(m)
-    const key = if modKeys.length == 0 { "" } else { modKeys[if m < 0 { 0 } else { m }] }
-    const mend = mendText(if was == null { mendSrcOf(m) } else { was.text }, at)
+    const was = mendOf(driver, m)
+    const key = if driver.graph.modules.length == 0 { "" } else { driver.graph.modules[if m < 0 { 0 } else { m }].key }
+    const mend = mendText(
+      if was == null { mendSrcOf(driver, m) } else { was.text },
+      at,
+    )
     if was != null {
       // What a closed string or bracket then led to follows from the mistake it had.
       const more = mend.diags.filter((d) => !inPiece(d.line, was.diags))
@@ -477,13 +629,13 @@ export function mendBroken(): i32 {
   for _, mend in made {
     if !mend.sound { parsed = false }
   }
-  for m in 0 until modKeys.length {
-    const key = modKeys[m]
+  for m in 0 until driver.graph.modules.length {
+    const key = driver.graph.modules[m].key
     if parsed
       && made[key] == null
-      && mends[key] == null
+      && driver.mends[key] == null
       && key.slice(0, 4) != "std:" {
-      const mend = mendText(modSrcs[m], [])
+      const mend = mendText(driver.graph.modules[m].src, [])
       if !mend.sound { made[key] = mend }
     }
   }
@@ -491,26 +643,26 @@ export function mendBroken(): i32 {
     if !mend.sound { parsed = false }
   }
   for key, mend in made {
-    if parsed || !mend.sound { mends[key] = mend }
+    if parsed || !mend.sound { driver.mends[key] = mend }
   }
-  mendAgain = true
+  driver.mendAgain = true
   return 1
 }
 
 // Whether a type error on the 1-based `line`, ending at token `tok`, may only follow from a mistake.
-function mendFollows(line: i32, tok: i32): boolean {
-  const m = if modKeys.length == 0 || tok < 0 { 0 } else { srcmapModOfTok(tok) }
+function mendFollows(drv: Driver, line: i32, tok: i32): boolean {
+  const m = if drv.graph.modules.length == 0 || tok < 0 { 0 } else { srcmapModOfTok(tok) }
   for i in 0 until P.diags.length {
     if diagLine(i) == line && diagModule(i) == m { return true }
   }
-  if mendRaised.length == 0 { return false }
+  if drv.load.raised.length == 0 { return false }
   const lost: string[] = []
-  for _, mend in mends {
+  for _, mend in drv.mends {
     for name in mend.lost { lost.push(name) }
   }
-  const mend = mendOf(m)
+  const mend = mendOf(drv, m)
   return mayFollow(
-    mendSrcOf(m),
+    mendSrcOf(drv, m),
     line,
     if mend == null { [] } else { mend.diags },
     lost,
@@ -519,24 +671,21 @@ function mendFollows(line: i32, tok: i32): boolean {
 
 // Renders the declaration being compiled, for the host to print above a trap: 1 when one is known.
 export function trapSiteBuild(): i32 {
-  return trapSiteRender(core().after.place())
+  return trapSiteRender(core(driver).after.place())
 }
 
 // What a check or compile empties before it starts, whichever core runs it.
-export function buildReset() {
-  checkDropped = false
-  mendRaised = []
-  parseStateReset()
+function buildReset(load: Load) {
+  load.dropped = false
+  load.raised = []
+  parseStateReset(load)
   ropeReset(W)
   emitErr = ""
   errorsReset()
 }
 
-// Whether the emitter shapes the module for the optimizer: the host's opt-in for a build `-O` or
-// `-O3` optimises next. Any nonzero `on` enables it, `0` disables it.
-let optShape = false
 export function setOptimized(on: i32): i32 {
-  optShape = on != 0
+  driver.optShape = on != 0
   return 0
 }
 
@@ -569,15 +718,14 @@ type AfterCore = {
   bodyTok: (i: i32) => i32,
   bodyName: (i: i32) => string,
 }
-let chosen: Core | null = null
-export function setCore(c: Core) { chosen = c }
+export function setCore(c: Core) { driver.core = c }
 // The host's entry sets one before the first program.
-function core(): Core { return chosen ?? __trap__() }
-export function checkedTypeRows(): TypeRow[] { return core().typeRows() }
+function core(drv: Driver): Core { return drv.core ?? __trap__() }
+export function checkedTypeRows(): TypeRow[] { return core(driver).typeRows() }
 
 // What the file that the last compile wrote has at its host's side.
 export function builtBoundary(): Boundary {
-  return core().boundary() ?? __trap__()
+  return core(driver).boundary() ?? __trap__()
 }
 
 // A parsed module: its `Program`, and by the module that declares it each name it imports or exports.
@@ -618,39 +766,36 @@ function parsedHostVars(root: i32): ExternGlobalDecl[] {
   return out
 }
 
-// Whether the check that comes next is the only one, whose sources nothing reads again.
-let checksOnce = false
-
-export function setChecksOnce(on: boolean) { checksOnce = on }
+export function setChecksOnce(on: boolean) { driver.checksOnce = on }
 
 // Holds the program's tokens as columns and drops the sources' own, where nothing is compiled after it, unless
 // a function body is still to be parsed (`readBodies`). For a build whose modules are all parsed.
 export function packParsed() {
-  if modOneShot == 0 && !checksOnce
+  if driver.oneShot == 0 && !driver.checksOnce
     || parseReplayProbed()
-    || modKeys.length == 0 {
+    || driver.graph.modules.length == 0 {
     return
   }
-  for s in skims {
+  for s in driver.load.skims {
     if s.known != null { return }
   }
-  modCache = Map()
+  driver.cache = Map()
   tokStreamPack()
 }
 
 // The program's modules, each after those it imports: none where the graph is wrong, which leaves its
 // diagnostics. With `whole`, those of std that the host staged beside the program too, as `aside`.
 export function parsedModules(whole: boolean): ParsedModule[] {
-  skims = []
+  driver.load.skims = []
   mimpClear()
-  if modKeys.length == 0 {
+  if driver.graph.modules.length == 0 {
     const node = P.nodes.length
     const tok = tokStreamLen()
     const text = vcMended()
-    vcLoadToksEntry(text)
+    vcLoadToksEntry(driver, text)
     const root = parseProgram()
-    mendRaise(0)
-    noteDropped()
+    mendRaise(driver, 0)
+    noteDropped(driver.load)
     const own = modExportNamesOf(text) ?? []
     return [
       {
@@ -668,61 +813,67 @@ export function parsedModules(whole: boolean): ParsedModule[] {
       },
     ]
   }
-  homeOn = true
-  for r in imps {
-    if !impWritten(r) && modIndexOfKey(r.key) < 0 { homeOn = false }
+  driver.graph.homeOn = true
+  for r in driver.graph.imports {
+    if !impWritten(r) && modIndexOfKey(driver.graph, r.key) < 0 {
+      driver.graph.homeOn = false
+    }
   }
-  if modOrderGraph(whole) != 0 { return [] }
-  const roots = modParseAll(!whole)
-  noteDropped()
+  if modOrderGraph(driver, whole) != 0 { return [] }
+  const roots = modParseAll(driver, !whole)
+  noteDropped(driver.load)
   const out: ParsedModule[] = []
   const named = (local: string, d: i32, name: string): Declared => {
     // An operator is declared under a quoted name.
     if local[0] == '"' {
       const op = local.slice(1, local.length - 1)
-      return { local: op, key: modKeys[d], name: op }
+      return { local: op, key: driver.graph.modules[d].key, name: op }
     }
-    const from = modExportOrigin(d, name)
-    return { local, key: modKeys[from.oMod], name: from.oName }
+    const from = modExportOrigin(driver.graph, d, name)
+    return { local, key: driver.graph.modules[from.oMod].key, name: from.oName }
   }
   // By module, what it imports and what it exports.
-  const takes: Declared[][] = modKeys.map((_k) => [])
-  const gives: Declared[][] = modKeys.map((_k) => [])
-  const taken = modKeys.map((_k) => false)
-  for m in modOrder { taken[m] = modKeys[m] != INTR_KEY }
-  for r in imps {
+  const takes: Declared[][] = driver.graph.modules.map((_k) => [])
+  const gives: Declared[][] = driver.graph.modules.map((_k) => [])
+  const taken = driver.graph.modules.map((_k) => false)
+  for m in driver.graph.order {
+    taken[m] = driver.graph.modules[m].key != INTR_KEY
+  }
+  for r in driver.graph.imports {
     if taken[r.mod] && r.name != "" && impWritten(r) {
-      takes[r.mod].push(named(r.local, modIndexOfKey(r.key), r.name))
+      takes[r.mod].push(
+        named(r.local, modIndexOfKey(driver.graph, r.key), r.name),
+      )
     }
   }
-  for x in exps {
+  for x in driver.graph.exports {
     if taken[x.mod] { gives[x.mod].push(named(x.name, x.mod, x.name)) }
   }
-  for x in reExps {
+  for x in driver.graph.reExports {
     if taken[x.mod] { gives[x.mod].push(named(x.name, x.mod, x.name)) }
   }
   for root, o in roots {
-    const m = modOrder[o]
+    const m = driver.graph.order[o]
     if !taken[m] { continue }
     const last = o + 1 == roots.length
     out.push(
       {
-        key: modKeys[m],
+        key: driver.graph.modules[m].key,
         root,
-        src: modSrcs[m],
+        src: driver.graph.modules[m].src,
         span: {
-          node: modLoadNode[o],
-          nodeEnd: if last { P.nodes.length } else { modLoadNode[o + 1] },
-          tok: modLoadStart[o],
-          tokEnd: if last { tokStreamLen() } else { modLoadStart[o + 1] },
+          node: driver.load.rows[o].node,
+          nodeEnd: if last { P.nodes.length } else { driver.load.rows[o + 1].node },
+          tok: driver.load.rows[o].tok,
+          tokEnd: if last { tokStreamLen() } else { driver.load.rows[o + 1].tok },
         },
-        dep: modIsDep(m),
+        dep: modIsDep(driver, m),
         imports: takes[m],
         exports: gives[m],
         hosts: parsedHosts(m),
         hostVars: parsedHostVars(root),
-        aside: modAside[m],
-        outline: if whole { null } else { skims[o].made },
+        aside: driver.graph.modules[m].aside,
+        outline: if whole { null } else { driver.load.skims[o].made },
       },
     )
   }
@@ -770,7 +921,7 @@ export function reportSite(node: i32, code: string) {
     "site strIdx" | "site present" => "strIdx"
     _ => "scalar"
   }
-  plSites.push(
+  driver.bank.sites.push(
     { table, node, answer: if code == "site present" { 2 } else { 1 } },
   )
 }
@@ -807,12 +958,12 @@ export function reportWrong(
 }
 
 // 0 = ok; 1 = lex/parse error; 2 = type error; 3 = emit error.
-export function compileSrc(): i32 { return buildBy(true, false) }
+export function compileSrc(): i32 { return buildBy(driver, true, false) }
 
-function buildBy(emit: boolean, asks: boolean): i32 {
-  plusLinksClear()
-  buildReset()
-  return core().build(emit, optShape, asks)
+function buildBy(drv: Driver, emit: boolean, asks: boolean): i32 {
+  plusLinksClear(drv.bank)
+  buildReset(drv.load)
+  return core(drv).build(emit, drv.optShape, asks)
 }
 
 export function rbyteLen(): i32 { return W.len }
@@ -855,97 +1006,74 @@ export function rbyteStore(off: i32, count: i32): i32 {
 // Skipping emit makes `check` faster on large inputs and avoids rejecting a type-
 // valid program the emitter cannot yet lower — an emit-coverage gap is not a check
 // failure. Shares the diagnostic stores (`diagLen`/`diagAt`) with `compileSrc`.
-export function checkSrc(): i32 { return buildBy(false, false) }
-
-// ── the typed sites the last check banked, for the lint ─────────────────────────
-// Per module and byte offset: `+` left operands that checked as a string, index receivers that did
-// or that checked as a map without null (2), and reads under a discarded operator statement that
-// checked as a plain scalar. Only a lint paired with that check reads them (`lintUseCheck`).
-let plSrcs: string[] = []
-let plLinks: Map<i32, i32>[] = []
-let plStrIdx: Map<i32, i32>[] = []
-let plScalar: Map<i32, i32>[] = []
-// The answers that `reportSite` noted.
-let plSites: { table: PlTable, node: i32, answer: i32 }[] = []
-let plGen = 0
-let plBankGen = -1
-let plArmed = false
+export function checkSrc(): i32 { return buildBy(driver, false, false) }
 
 // Retire the bank: every check entry calls this before it parses, so a check that stops
 // early leaves nothing a later lint could mistake for its own.
-export function plusLinksClear() {
-  plGen = plGen + 1
-  plSites = []
-  plSrcs = []
-  plLinks = []
-  plStrIdx = []
-  plScalar = []
+function plusLinksClear(bank: Bank) {
+  bank.gen = bank.gen + 1
+  bank.sites = []
+  bank.modules = []
 }
 
 // The generation of the most recent check, for a caller to hand back to `lintUseCheck`.
-export function checkGen(): i32 { return plGen }
+export function checkGen(): i32 { return driver.bank.gen }
 
 // Let the next `lintSrc`/`lintGraph` read the bank, when `gen` names the check that filled
 // it and no check has started since. The caller asserts the lint is of that check's program.
 export function lintUseCheck(gen: i32): i32 {
-  plArmed = gen == plGen && plBankGen == plGen
+  driver.bank.armed = gen == driver.bank.gen
+    && driver.bank.of == driver.bank.gen
   return 0
 }
 
 // Keeps for the lint what the types of the program just checked answered: `rows`, and what `reportSite`
 // noted.
 export function plusLinksBank(rows: PlRow[]) {
-  plSrcs = []
-  plLinks = []
-  plStrIdx = []
-  plScalar = []
-  plBankGen = plGen
-  if modKeys.length == 0 {
-    plSrcs.push(vcSource())
-  } else {
-    let m = 0
-    while m < modSrcs.length {
-      plSrcs.push(modSrcs[m])
-      m = m + 1
-    }
-  }
-  plSitesKnown()
-  let k = 0
-  while k < plSrcs.length {
-    const e: Map<i32, i32> = Map()
-    plLinks.push(e)
-    const x: Map<i32, i32> = Map()
-    plStrIdx.push(x)
-    const c: Map<i32, i32> = Map()
-    plScalar.push(c)
-    k = k + 1
-  }
-  plBankSites(plLinks, "plus", rows)
-  plBankSites(plStrIdx, "strIdx", rows)
-  plBankSites(plScalar, "scalar", rows)
+  driver.bank.of = driver.bank.gen
+  const srcs = if driver.graph.modules.length == 0 { [vcSource()] } else { driver.graph.modules.map((m) => m.src) }
+  driver.bank.modules = srcs.map(
+    (src): PlMod => ({
+      src,
+      sites: { plus: Map(), strIdx: Map(), scalar: Map() },
+      text: "",
+      known: null,
+    }),
+  )
+  plSitesKnown(driver)
+  plBankSites(driver.bank, "plus", rows)
+  plBankSites(driver.bank, "strIdx", rows)
+  plBankSites(driver.bank, "scalar", rows)
 }
 
-// What the linter asks the types: `plLinks`, `plStrIdx` and `plScalar`.
+// What the linter asks the types: the tables of `LintSites`.
 type PlTable = "plus" | "strIdx" | "scalar"
 
 // An answer of the types to the linter's question of `table`, at token `tok`.
 export type PlRow = { table: PlTable, tok: i32, answer: i32 }
 
-// Fold the answers of `rows` to `table` into `banks`, one map per module: a site reads what
+// Fold the answers of `rows` to `table` into the table of each module: a site reads what
 // every check of it answered, and 0 where they differ.
-function plBankSites(banks: Map<i32, i32>[], table: PlTable, rows: PlRow[]) {
+function plBankSites(bank: Bank, table: PlTable, rows: PlRow[]) {
+  const banks = bank.modules.map(
+    (m) => match table {
+      "plus" => m.sites.plus
+      "strIdx" => m.sites.strIdx
+      "scalar" => m.sites.scalar
+    },
+  )
   for x in rows {
     if x.table == table && x.tok >= 0 && x.tok < tokStreamLen() {
       const m = modOfTok(x.tok)
       if m >= 0 && m < banks.length {
-        const bank = banks[m]
+        const to = banks[m]
         const off = tokStart(x.tok)
-        const was = bank[off] ?? x.answer
-        bank[off] = if was == x.answer { x.answer } else { 0 }
+        const was = to[off] ?? x.answer
+        to[off] = if was == x.answer { x.answer } else { 0 }
       }
     }
   }
-  for x in plSites {
+  for x in bank.sites {
     const tk = if x.table == table { nodeTokOf(x.node) } else { -1 }
     const m = if tk < 0 { -1 } else { modOfTok(tk) }
     if m >= 0 && m < banks.length { banks[m][tokStart(tk)] = x.answer }
@@ -953,110 +1081,85 @@ function plBankSites(banks: Map<i32, i32>[], table: PlTable, rows: PlRow[]) {
 }
 
 // What the banked check says of module `m`, when the bank covers `src`.
-function lintSitesFor(m: i32, src: string): LintSites | null {
-  const ok = plArmed && m >= 0 && m < plSrcs.length && m < plLinks.length
-  if ok && m < plStrIdx.length && m < plScalar.length && plSrcs[m] == src {
-    return { plus: plLinks[m], strIdx: plStrIdx[m], scalar: plScalar[m] }
-  }
-  return null
+function lintSitesFor(bank: Bank, m: i32, src: string): LintSites | null {
+  const ok = bank.armed
+    && m >= 0
+    && m < bank.modules.length
+    && bank.modules[m].src == src
+  return if ok { bank.modules[m].sites } else { null }
 }
 
-// The VL checkout this process resolves `std:` from — the same tree `std_source()`
-// (scripts/vl-host/src/main.rs) picks, so a worktree pinned by `$VL_STD` scopes to
-// itself. Staged once, at startup; "" on a distribution binary (embedded std has no
-// directory), where no entry path counts as std's (`checkOriginKeyOf`).
-const vrAcc = cpAccNew()
 export function vlRootPush(c: i32): i32 {
-  cpAccPush(vrAcc, c)
+  cpAccPush(driver.rootAcc, c)
   return 0
 }
 export function vlRootCommit(): i32 {
-  vlCheckoutRoot = cpAccTake(vrAcc)
+  driver.paths.checkout = cpAccTake(driver.rootAcc)
   return 0
 }
-let vlCheckoutRoot = ""
 
-// This process's current working directory, staged once at startup like `vlCheckoutRoot`
-// — what a relative CLI argument resolves against, so `checkOriginKeyOf` judges
-// it by where it actually is rather than trusting its spelling. "" on a caller (a test
-// harness, an older seed) that never stages it.
-const cwAcc = cpAccNew()
 export function cwdPush(c: i32): i32 {
-  cpAccPush(cwAcc, c)
+  cpAccPush(driver.cwdAcc, c)
   return 0
 }
 export function cwdCommit(): i32 {
-  vlCwd = cpAccTake(cwAcc)
+  driver.paths.cwd = cpAccTake(driver.cwdAcc)
   return 0
 }
-export let vlCwd = ""
 
-// Each module's project root, as the host found it from the module's own path (the nearest
-// ancestor holding `deno.json`, `package.json` or `.git`), keyed by `modAbsKey` of the path the
-// host read. "" when no ancestor holds one. `modIdKeyOf` hashes the path relative to it.
-// Kept across `modReset`: a file's root does not depend on the graph it is read into.
-const mrKeyAcc = cpAccNew()
-const mrDirAcc = cpAccNew()
-const modRootOfKey: Map<string, string> = Map()
 export function modRootKeyPush(c: i32): i32 {
-  cpAccPush(mrKeyAcc, c)
+  cpAccPush(driver.ofAcc, c)
   return 0
 }
 export function modRootKeyLoad(count: i32): i32 {
-  cpAccLoad(mrKeyAcc, count)
+  cpAccLoad(driver.ofAcc, count)
   return 0
 }
 export function modRootDirPush(c: i32): i32 {
-  cpAccPush(mrDirAcc, c)
+  cpAccPush(driver.dirAcc, c)
   return 0
 }
 export function modRootDirLoad(count: i32): i32 {
-  cpAccLoad(mrDirAcc, count)
+  cpAccLoad(driver.dirAcc, count)
   return 0
 }
 export function modRootCommit(): i32 {
-  const key = modAbsKey(cpAccTake(mrKeyAcc))
-  modRootOfKey[key] = cpAccTake(mrDirAcc)
+  const key = modAbsKey(driver.paths, cpAccTake(driver.ofAcc))
+  driver.paths.roots[key] = cpAccTake(driver.dirAcc)
   return 0
 }
 
-// The file being checked, RAW (not relativized) — a bare compile with no imports never
-// populates `modKeys`, so this is the only way `checkMemSharedOrigin` learns
-// which file it is in. `cli.vl` stages it before each check; the LSP beside
-// `vlRootPush`. Committed on every check, so a stale value cannot outlive its file.
-const cepAcc = cpAccNew()
 export function checkEntryPathPush(c: i32): i32 {
-  cpAccPush(cepAcc, c)
+  cpAccPush(driver.entryAcc, c)
   return 0
 }
 export function checkEntryPathCommit(): i32 {
-  return checkEntryPathSet(cpAccTake(cepAcc), false)
+  return checkEntryPathSet(cpAccTake(driver.entryAcc), false)
 }
 // The VL-to-VL twin of the push/commit pair above — `cli.vl` already holds a real
 // `string`, so it sets it directly rather than re-encoding through the accumulator.
 export function checkEntryPathSet(p: string, open: boolean): i32 {
-  checkEntry.path = p
-  checkEntry.open = open
+  driver.paths.entry.path = p
+  driver.paths.entry.open = open
   return srcmapSetKeys([p])
 }
-export const checkEntry = { path: "", open: false }
 // Whose exports others may call: a std module's, and those of a file that a folder's check found.
 export function entryKind(): "std" | "open" | "program" {
-  return if entryIsStdModule() { "std" } else if checkEntry.open { "open" } else { "program" }
+  return if entryIsStdModule(driver) { "std" } else if driver.paths.entry.open { "open" } else { "program" }
 }
 
 // `rawKey` as `checkMemSharedOrigin` wants it: relative to the staged checkout root,
 // a relative key joined with the staged cwd and normalized rather than trusted by spelling,
 // so a folder merely named `std/` outside the real checkout does not pass; "" outside it.
-export function checkOriginKeyOf(rawKey: string): string {
+function checkOriginKeyOf(paths: Paths, rawKey: string): string {
   if rawKey.length == 0 { return rawKey }
   let abs = rawKey
   if !modSpecAbsolute(rawKey) {
-    if vlCwd.length == 0 { return "" }
-    abs = modNormalize(vlCwd + "/" + rawKey)
+    if paths.cwd.length == 0 { return "" }
+    abs = modNormalize(paths.cwd + "/" + rawKey)
   }
-  if vlCheckoutRoot.length == 0 { return "" }
-  const p = vlCheckoutRoot + "/"
+  if paths.checkout.length == 0 { return "" }
+  const p = paths.checkout + "/"
   if abs.length <= p.length || abs.slice(0, p.length) != p { return "" }
   return abs.slice(p.length, abs.length)
 }
@@ -1066,14 +1169,14 @@ export function checkOriginKeyOf(rawKey: string): string {
 // no typecheck, matching the standalone lint harness. Returns the finding count,
 // or -1 on a lex/parse error; the host reads each via `lintCount`/`lintSev*`/`lintMsg*`.
 export function lintSrc(): i32 {
-  const n = lintSrcRun()
-  plArmed = false
+  const n = lintSrcRun(driver)
+  driver.bank.armed = false
   return n
 }
 
-function lintSrcRun(): i32 {
-  parseStateReset()
-  vcLoadToksEntry(vcSource())
+function lintSrcRun(drv: Driver): i32 {
+  parseStateReset(drv.load)
+  vcLoadToksEntry(drv, stagedText(drv))
   const root = parseProgram()
   // A lossless-recovered AST is the one the user wrote, so lint's findings over it
   // are as real as any other file's; only a lossy parse still returns -1. The parse
@@ -1087,7 +1190,7 @@ function lintSrcRun(): i32 {
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
   markNeverCallsByDecl()
-  return lint(root, vcSource(), lintSitesFor(0, vcSource()))
+  return lint(root, stagedText(drv), lintSitesFor(drv.bank, 0, stagedText(drv)))
 }
 
 export function lintSevLen(i: i32): i32 { return lintSevAt(i).length }
@@ -1106,86 +1209,62 @@ export function lintCol(i: i32): i32 { return lintColAt(i) }
 export function lintEnd(i: i32): i32 { return lintEndAt(i) }
 
 // ── module-graph lint (per-module, with file attribution) ─────────────────────
-// Runs the lint pass over every resolved module of the graph, not just the entry,
-// so a finding is reported against its own file — each module on a fresh arena of its
-// own. Resets `P.toks`/`nodeToks`, so error-tier anchors must be read first.
-let lgCodes: string[] = []
-let lgMsgs: string[] = []
-let lgSevs: string[] = []
-let lgLines: i32[] = []
-let lgCols: i32[] = []
-let lgEnds: i32[] = []
-let lgMods: i32[] = []
 
-// Copy the lint sink (one module's `lint(root)` run) into the graph accumulators
+// Copy the lint sink (one module's `lint(root)` run) into `Driver.linted`
 // under module index `m`.
-function lgCopySink(m: i32) {
-  let i = 0
-  while i < lintCount() {
-    lgCodes.push(lintCodeAt(i))
-    lgMsgs.push(lintMsgAt(i))
-    lgSevs.push(lintSevAt(i))
-    lgLines.push(lintLineAt(i))
-    lgCols.push(lintColAt(i))
-    lgEnds.push(lintEndAt(i))
-    lgMods.push(m)
-    i = i + 1
+function lgCopySink(drv: Driver, m: i32) {
+  for i in 0 until lintCount() {
+    drv.linted.push(
+      {
+        mod: m,
+        row: {
+          code: lintCodeAt(i),
+          text: lintMsgAt(i),
+          level: lintSevAt(i),
+          line: lintLineAt(i),
+          col: lintColAt(i),
+          end: lintEndAt(i),
+        },
+      },
+    )
   }
 }
 
-// Every module of the graph, each against its own file.
+// Runs the lint pass over every resolved module of the graph, not just the entry,
+// so a finding is reported against its own file — each module on a fresh arena of its
+// own. Resets `P.toks`/`nodeToks`, so error-tier anchors must be read first.
 export function lintGraph(): i32 {
-  lgOther = true
-  const n = lintGraphOf(true, true)
-  lgOther = false
-  return n
+  return lintGraphRun(driver, { rel: true, std: true, other: true })
 }
 
 // `lintGraph` over the entry and only the imports the CLI's scope names: a relative one when
 // `rel`, a `std:` one when `std`, and one under any other scheme prefix never. A module left
 // out is not linted at all, so it carries no finding; its errors come from the check.
 export function lintGraphOf(rel: boolean, std: boolean): i32 {
-  lgRel = rel
-  lgStd = std
-  const n = lintGraphRun()
-  plArmed = false
-  lgRel = true
-  lgStd = true
-  return n
-}
-let lgRel = true
-let lgStd = true
-let lgOther = false
-
-// Whether `lintGraphRun` lints module `m`: the entry always, an import by its scheme.
-function lgWants(m: i32): boolean {
-  if m <= 0 || m >= modKeys.length { return true }
-  const scheme = modKeyScheme(modKeys[m])
-  if scheme == "" { return lgRel }
-  if scheme == "std" { return lgStd }
-  return lgOther
+  return lintGraphRun(driver, { rel, std, other: false })
 }
 
-// By module, where the types answered the linter's questions, as text ("" where no check of it says), and
-// what a build before found there, if the text and the answers are the same.
-let plTexts: string[] = []
-let plKnown: (LintRow[] | null)[] = []
+// The imports that a lint of the graph takes: relative ones, `std:` ones, those under any other scheme.
+type LintScope = { rel: boolean, std: boolean, other: boolean }
 
-// Settles `plKnown`, and leaves in `plSites` those of the modules that are linted.
-function plSitesKnown() {
-  plTexts = []
-  plKnown = []
-  if skims.length == 0 { return }
+// Whether a lint of `scope` takes module `m`: the entry always, an import by its scheme.
+function lgWants(graph: Graph, scope: LintScope, m: i32): boolean {
+  if m <= 0 || m >= graph.modules.length { return true }
+  const scheme = modKeyScheme(graph.modules[m].key)
+  if scheme == "" { return scope.rel }
+  if scheme == "std" { return scope.std }
+  return scope.other
+}
+
+// Settles the `known` of each module, and leaves in `Bank.sites` those of the modules that are linted.
+function plSitesKnown(drv: Driver) {
+  if drv.load.skims.length == 0 { return }
   const nums: i32[][] = []
-  for _ in modKeys {
-    nums.push([])
-    plTexts.push("")
-    plKnown.push(null)
-  }
+  for _ in drv.graph.modules { nums.push([]) }
   const homes: i32[] = []
-  for x in plSites {
-    const o = skimOf(x.node)
-    const m = if o < 0 { -1 } else { modLoadMod[o] }
+  for x in drv.bank.sites {
+    const o = skimOf(drv.load, x.node)
+    const m = if o < 0 { -1 } else { drv.load.rows[o].mod }
     homes.push(m)
     if m < 0 { continue }
     const table = match x.table {
@@ -1193,7 +1272,7 @@ function plSitesKnown() {
       "strIdx" => if x.answer == 2 { 3 } else { 1 }
       "scalar" => 2
     }
-    const k = (x.node - skims[o].open[0]) * 4 + table
+    const k = (x.node - drv.load.skims[o].open[0]) * 4 + table
     // A walk comes to most of them in the order of the text.
     const at = nums[m]
     at.push(k)
@@ -1204,133 +1283,142 @@ function plSitesKnown() {
     }
     at[i] = k
   }
-  for m in modLoadMod {
+  for x in drv.load.rows {
+    const m = x.mod
     let text = "at"
     let last = -1
     for k in nums[m] {
       if k != last { text = text + " " + i32ToStr(k) }
       last = k
     }
-    plTexts[m] = text
-    plKnown[m] = core().lintHad(modKeys[m], text)
+    drv.bank.modules[m].text = text
+    drv.bank.modules[m].known = core(drv).lintHad(
+      drv.graph.modules[m].key,
+      text,
+    )
   }
-  const left: { table: PlTable, node: i32, answer: i32 }[] = []
-  for x, i in plSites {
-    if homes[i] < 0 || plKnown[homes[i]] == null {
-      readBodies(x.node)
+  const left: PlSite[] = []
+  for x, i in drv.bank.sites {
+    if homes[i] < 0 || drv.bank.modules[homes[i]].known == null {
+      readBodiesOf(drv, skimOf(drv.load, x.node))
       left.push(x)
     }
   }
-  plSites = left
+  drv.bank.sites = left
 }
 
-// The text of `plTexts` for module `m`, where the linter works on what the last check read.
-function lintSitesOf(m: i32): string {
-  return if plArmed && m < plTexts.length && m < plSrcs.length && plSrcs[m] == modSrcs[m] { plTexts[m] } else { "" }
+// The `PlMod.text` of module `m`, where the linter works on what the last check read.
+function lintSitesOf(drv: Driver, m: i32): string {
+  return if drv.bank.armed
+    && m < drv.bank.modules.length
+    && drv.bank.modules[m].src == drv.graph.modules[m].src { drv.bank.modules[m].text } else { "" }
 }
 
 // Takes what is known of module `m` for a list of its findings, if anything is.
-function lgTakeKnown(m: i32, sites: string): boolean {
+function lgTakeKnown(drv: Driver, m: i32, sites: string): boolean {
   if sites == "" { return false }
-  const rows = plKnown[m]
+  const rows = drv.bank.modules[m].known
   if rows == null { return false }
-  for r in rows {
-    lgCodes.push(r.code)
-    lgMsgs.push(r.text)
-    lgSevs.push(r.level)
-    lgLines.push(r.line)
-    lgCols.push(r.col)
-    lgEnds.push(r.end)
-    lgMods.push(m)
-  }
+  for row in rows { drv.linted.push({ mod: m, row }) }
   return true
 }
 
 // Notes the findings from the `from`th on as those of module `m`.
-function lgKeep(m: i32, sites: string, from: i32) {
+function lgKeep(drv: Driver, m: i32, sites: string, from: i32) {
   if sites == "" { return }
-  const rows: LintRow[] = []
-  for i in from until lgCodes.length {
-    rows.push(
-      {
-        code: lgCodes[i],
-        text: lgMsgs[i],
-        level: lgSevs[i],
-        line: lgLines[i],
-        col: lgCols[i],
-        end: lgEnds[i],
-      },
-    )
-  }
-  core().lintKeep(modKeys[m], sites, rows)
+  const rows = drv.linted.slice(from, drv.linted.length).map((x) => x.row)
+  core(drv).lintKeep(drv.graph.modules[m].key, sites, rows)
 }
 
-function lintGraphRun(): i32 {
-  lgCodes = []
-  lgMsgs = []
-  lgSevs = []
-  lgLines = []
-  lgCols = []
-  lgEnds = []
-  lgMods = []
-  if modKeys.length == 0 {
+function lintGraphRun(drv: Driver, scope: LintScope): i32 {
+  const n = lintGraphOver(drv, scope)
+  drv.bank.armed = false
+  return n
+}
+
+function lintGraphOver(drv: Driver, scope: LintScope): i32 {
+  drv.linted = []
+  if drv.graph.modules.length == 0 {
     // No graph: the single-source path (module 0 = the entry, like `lintSrc`).
-    if lintSrc() < 0 { return 0 }
-    lgCopySink(0)
-    return lgCodes.length
+    if lintSrcRun(drv) < 0 { return 0 }
+    lgCopySink(drv, 0)
+    return drv.linted.length
   }
   // What the check left of its parse goes with the first arena.
-  skims = []
+  drv.load.skims = []
   let m = 0
-  while m < modKeys.length {
-    if modFound[m] != 0 && lgWants(m) {
+  while m < drv.graph.modules.length {
+    if drv.graph.modules[m].found && lgWants(drv.graph, scope, m) {
       // Each module lints a fresh arena, so the reset is per iteration. The check banked
       // each clean module parse before it touched the tree, so that copy is replayed.
-      parseStateReset()
-      const sites = lintSitesOf(m)
-      if lgTakeKnown(m, sites) {
+      parseStateReset(drv.load)
+      const sites = lintSitesOf(drv, m)
+      if lgTakeKnown(drv, m, sites) {
         m = m + 1
         continue
       }
-      const count = lgCodes.length
-      const pbo = parseBankOpen(modOneShot)
-      vcLoadToksMod(m)
-      let root = parseBankServe(modKeys[m], modSrcs[m], pbo, true)
+      const count = drv.linted.length
+      const pbo = parseBankOpen(drv.oneShot)
+      vcLoadToksMod(drv, m)
+      let root = parseBankServe(
+        drv.graph.modules[m].key,
+        drv.graph.modules[m].src,
+        pbo,
+        true,
+      )
       if root < 0 { root = parseProgram() }
       // Same rule as `lintSrc`: a clean parse OR an all-lossless recovery.
       if !vcParseBlocked() && !dgDropped() {
         markNeverCallsByDecl()
-        lint(root, modSrcs[m], lintSitesFor(m, modSrcs[m]))
-        lgCopySink(m)
-        lgKeep(m, sites, count)
+        lint(
+          root,
+          drv.graph.modules[m].src,
+          lintSitesFor(drv.bank, m, drv.graph.modules[m].src),
+        )
+        lgCopySink(drv, m)
+        lgKeep(drv, m, sites, count)
       }
     }
     m = m + 1
   }
-  return lgCodes.length
+  return drv.linted.length
 }
 
 // Per-finding accessors (the `lint*` idiom, plus the owning module's index).
-export function lintGraphCount(): i32 { return lgCodes.length }
-export function lintGraphModule(i: i32): i32 { return lgMods[i] }
-export function lintGraphLine(i: i32): i32 { return lgLines[i] }
-export function lintGraphCol(i: i32): i32 { return lgCols[i] }
-export function lintGraphEnd(i: i32): i32 { return lgEnds[i] }
-export function lintGraphMsgLen(i: i32): i32 { return lgMsgs[i].length }
-export function lintGraphMsgByte(i: i32, j: i32): i32 { return lgMsgs[i][j] }
-export function lintGraphCodeLen(i: i32): i32 { return lgCodes[i].length }
-export function lintGraphCodeByte(i: i32, j: i32): i32 { return lgCodes[i][j] }
+export function lintGraphCount(): i32 { return driver.linted.length }
+export function lintGraphModule(i: i32): i32 { return driver.linted[i].mod }
+export function lintGraphLine(i: i32): i32 { return driver.linted[i].row.line }
+export function lintGraphCol(i: i32): i32 { return driver.linted[i].row.col }
+export function lintGraphEnd(i: i32): i32 { return driver.linted[i].row.end }
+export function lintGraphMsgLen(i: i32): i32 {
+  return driver.linted[i].row.text.length
+}
+export function lintGraphMsgByte(i: i32, j: i32): i32 {
+  return driver.linted[i].row.text[j]
+}
+export function lintGraphCodeLen(i: i32): i32 {
+  return driver.linted[i].row.code.length
+}
+export function lintGraphCodeByte(i: i32, j: i32): i32 {
+  return driver.linted[i].row.code[j]
+}
 // String reads for same-assembly consumers (the CLI): the code/sev/msg values.
-export function lintGraphCodeAt(i: i32): string { return lgCodes[i] }
-export function lintGraphSevAt(i: i32): string { return lgSevs[i] }
-export function lintGraphMsgAt(i: i32): string { return lgMsgs[i] }
+export function lintGraphCodeAt(i: i32): string {
+  return driver.linted[i].row.code
+}
+export function lintGraphSevAt(i: i32): string {
+  return driver.linted[i].row.level
+}
+export function lintGraphMsgAt(i: i32): string {
+  return driver.linted[i].row.text
+}
 
 // ── format tier ────────────────────────────────────────────────────────────────
-// Runs the AST-driven formatter (`compiler/format.vl`) and exposes its canonical
-// output, re-parsing it as a round-trip safety gate. Returns the formatted length;
+// Runs the AST-driven formatter (`compiler/format.vl`) and keeps its canonical output
+// (`formattedText`), re-parsing it as a round-trip safety gate. Returns the formatted length;
 // -1 when the input does not parse, -2 when the output does not re-parse (a formatter bug).
-export let vcFmtOut = ""
-export function formatSrc(): i32 { return formatText(vcSource()) }
+export function formattedText(): string { return driver.formatted }
+export function formatSrc(): i32 { return formatText(driver, vcSource()) }
 
 // `src` with a `;` between each two statements that miss one, the second starting at `at`.
 function withSeparators(src: string, at: i32[]): string {
@@ -1348,8 +1436,8 @@ function withSeparators(src: string, at: i32[]): string {
   return parts.join(";")
 }
 
-function formatText(src: string): i32 {
-  parseStateReset()
+function formatText(drv: Driver, src: string): i32 {
+  parseStateReset(drv.load)
   // Lexed once, for the parser and for the formatter, which places the comments.
   const r = tokenize(src)
   let i = 0
@@ -1357,9 +1445,7 @@ function formatText(src: string): i32 {
     P.toks.push(r.tokens[i])
     i = i + 1
   }
-  for lexed in r.diags {
-    diagAtSpot(lexed.msg, lexed.line, lexed.col, lexed.endCol, 0)
-  }
+  for d in r.diags { diagAtSpot(d.msg, d.line, d.col, d.endCol, 0) }
   if P.diags.length > 0 { return -1 }
   const parsed = parseProgramFaithful()
   // Not `vcParseBlocked`: `vl fmt -w` writes the recovered AST back, which would re-spell the
@@ -1370,7 +1456,7 @@ function formatText(src: string): i32 {
     return -1
   }
   if parsed.sepAt.length > 0 {
-    return formatText(withSeparators(src, parsed.sepAt))
+    return formatText(drv, withSeparators(src, parsed.sepAt))
   }
   const kept: i32[] = []
   let done = formatProgram(parsed.root, src, r.comments, kept)
@@ -1380,26 +1466,26 @@ function formatText(src: string): i32 {
     done = formatProgram(parsed.root, src, r.comments, kept)
     drift = fmtDrift(src, r, done)
   }
-  vcFmtOut = done.text
+  drv.formatted = done.text
   if drift >= 0 { return -2 }
   // ── round-trip safety gate ──────────────────────────────────────────────────
   // Re-parses the output: a printer bug's unparseable text is a loud -2, never data loss
   // through `fmt -w`. An output equal to the input needs no re-parse, unless the input holds an
   // import no printer hoisted (the file stays unformatted).
-  if vcFmtOut == src {
+  if drv.formatted == src {
     if parsed.lateImports > 0 { return -1 }
-    return vcFmtOut.length
+    return drv.formatted.length
   }
   // A joined line can also parse as something else, which gives a different count of nodes.
   const nodes = P.nodes.length
-  parseStateReset()
-  vcLoadToks(vcFmtOut)
+  parseStateReset(drv.load)
+  vcLoadToks(drv.formatted)
   if P.diags.length == 0 { parseProgram() }
   if P.diags.length > 0 || P.nodes.length != nodes { return -2 }
-  return vcFmtOut.length
+  return drv.formatted.length
 }
-export function fmtLen(): i32 { return vcFmtOut.length }
-export function fmtByteAt(j: i32): i32 { return vcFmtOut[j] }
+export function fmtLen(): i32 { return driver.formatted.length }
+export function fmtByteAt(j: i32): i32 { return driver.formatted[j] }
 
 // ── LSP symbol query: a symbol-aware check ────────────────────────────────────
 // Identical to `checkSrc` but with the symbol table on, so the query accessors
@@ -1407,27 +1493,31 @@ export function fmtByteAt(j: i32): i32 { return vcFmtOut[j] }
 // go-to-def/find-refs/hover path; every other consumer forces the table off.
 export function checkSrcSym(): i32 {
   // An editor asks, about one file of a project.
-  checkEntry.open = true
-  const rc = buildBy(false, true)
+  driver.paths.entry.open = true
+  const rc = buildBy(driver, false, true)
   // An error that may only follow from a mistake already raised is not raised beside it.
   if P.diags.length > 0 {
-    E.diags = E.diags.filter((d) => !mendFollows(d.tline, d.tendTok))
+    E.diags = E.diags.filter((d) => !mendFollows(driver, d.tline, d.tendTok))
   }
   return rc
 }
 
 // Cross-file find-references: the module (table index) occurrence `i` belongs to.
 // A module's tokens occupy a contiguous range of the merged `P.toks`, recorded as
-// `modLoadStart`/`modLoadMod`; maps the occurrence's anchor token into that range.
+// `Load.rows`; maps the occurrence's anchor token into that range.
 // Single-file mode (no module load) is always 0.
-export function modKeyAt(m: i32): string { return modKeys[m] ?? "" }
-export function modOfTok(tok: i32): i32 { return srcmapModOfTok(tok) }
+export function modKeyAt(m: i32): string {
+  return driver.graph.modules[m]?.key ?? ""
+}
+function modOfTok(tok: i32): i32 { return srcmapModOfTok(tok) }
 
 // Whether the entry being checked is a std module: by its graph key, else by the entry path
 // relativized against the checkout root.
-export function entryIsStdModule(): boolean {
-  if modKeys.length > 0 && modKeyIsStd(modKeys[0]) { return true }
-  const rel = checkOriginKeyOf(checkEntry.path)
+function entryIsStdModule(drv: Driver): boolean {
+  if drv.graph.modules.length > 0 && modKeyIsStd(drv.graph.modules[0].key) {
+    return true
+  }
+  const rel = checkOriginKeyOf(drv.paths, drv.paths.entry.path)
   return rel.length >= 4 && rel.slice(0, 4) == "std/"
 }
 
@@ -1480,10 +1570,7 @@ export function findingSevByte(i: i32, j: i32): i32 {
 // Needs no typecheck: `lexScan()` tokenizes the staged source and records each token's class
 // and position. The host paints classes 0 to 5 and reads the rest for structure (folding,
 // import statements, the call around a cursor, test names).
-let lexCls: i32[] = []
-let lexLine: i32[] = []
-let lexCol: i32[] = []
-let lexText: string[] = []
+type Lexeme = { class: i32, line: i32, col: i32, text: string }
 
 // The class of token `t`: 0 keyword, 1 operator, 2 number, 3 `true`/`false`/`null`, 5 template
 // part, 6 name, 7 string, 8 other punctuation; -1 for a char literal, a newline and the end.
@@ -1519,52 +1606,41 @@ function lexClassOf(t: Tok): i32 {
   return 1
 }
 
-function lexPush(cls: i32, line: i32, col: i32, text: string) {
-  lexCls.push(cls)
-  lexLine.push(line)
-  lexCol.push(col)
-  lexText.push(text)
-}
-
 export function lexScan(): i32 {
-  lexCls = []
-  lexLine = []
-  lexCol = []
-  lexText = []
+  driver.lexed = []
   const r = tokenize(vcSource())
   for t in r.tokens {
     const c = lexClassOf(t)
-    if c >= 0 { lexPush(c, t.line, t.col, t.text) }
+    if c >= 0 {
+      driver.lexed.push({ class: c, line: t.line, col: t.col, text: t.text })
+    }
   }
   // Retained comments, each lexeme from its `//` or `///` to the end of the line.
-  for cm in r.comments { lexPush(4, cm.line, cm.col, cm.text) }
-  return lexCls.length
+  for cm in r.comments {
+    driver.lexed.push({ class: 4, line: cm.line, col: cm.col, text: cm.text })
+  }
+  return driver.lexed.length
 }
 // ── LSP declaration and block extents: the nested outline and body folding ────
 // Parse only — no typecheck, no module resolution — because the editor asks on every
 // keystroke and a file that does not check must still outline. A parse error is not a
 // failure: `parseProgram` recovers, and the rows that closed are the answer.
 export function extentScan(): i32 {
-  parseStateReset()
-  vcLoadToksEntry(vcSource())
+  parseStateReset(driver.load)
+  vcLoadToksEntry(driver, vcSource())
   return extCollect(parseProgram())
 }
 
-export function lexClassAt(i: i32): i32 { return lexCls[i] }
-export function lexLineAt(i: i32): i32 { return lexLine[i] }
-export function lexColAt(i: i32): i32 { return lexCol[i] }
-export function lexLenAt(i: i32): i32 { return lexText[i].length }
+export function lexClassAt(i: i32): i32 { return driver.lexed[i].class }
+export function lexLineAt(i: i32): i32 { return driver.lexed[i].line }
+export function lexColAt(i: i32): i32 { return driver.lexed[i].col }
+export function lexLenAt(i: i32): i32 { return driver.lexed[i].text.length }
 // The value string token `i` denotes, its escapes resolved.
-let lexValue: i32[] = []
 export function lexValueLen(i: i32): i32 {
-  lexValue = cpsToUtf8(decodeStr(strToCps(lexText[i])))
-  return lexValue.length
+  driver.lexValue = cpsToUtf8(decodeStr(strToCps(driver.lexed[i].text)))
+  return driver.lexValue.length
 }
-export function lexValueByte(j: i32): i32 { return lexValue[j] }
-
-// The last message `diagMsgAt(i, j)` rendered and its index: a host reads it one byte per call.
-let vcDiagMsgBufI = -1
-let vcDiagMsgBuf = ""
+export function lexValueByte(j: i32): i32 { return driver.lexValue[j] }
 
 // The closing note line payload `data` renders after its message (its `note` field, in the
 // encoding `diagDataField` documents), or ""; rendered last, after every appended sentence.
@@ -1616,22 +1692,26 @@ export function diagCount(): i32 {
 // the four the return-code ladder and the module phase distinguish.
 export function diagStage(i: i32): string {
   if i < P.diags.length {
-    if i < modResolveDiagN { return "import" }
+    if i < driver.load.importErrors { return "import" }
     return "parse"
   }
   const j = i - P.diags.length
   if j < E.diags.length { return "type" }
   return "emit"
 }
-function vcDiagMsgMemo(i: i32): string {
-  if vcDiagMsgBufI != i {
-    vcDiagMsgBuf = vcDiagMsg(i)
-    vcDiagMsgBufI = i
+function vcDiagMsgMemo(load: Load, i: i32): string {
+  if load.saidAt != i {
+    load.saidText = vcDiagMsg(i)
+    load.saidAt = i
   }
-  return vcDiagMsgBuf
+  return load.saidText
 }
-export function diagMsgLen(i: i32): i32 { return vcDiagMsgMemo(i).length }
-export function diagMsgAt(i: i32, j: i32): i32 { return vcDiagMsgMemo(i)[j] }
+export function diagMsgLen(i: i32): i32 {
+  return vcDiagMsgMemo(driver.load, i).length
+}
+export function diagMsgAt(i: i32, j: i32): i32 {
+  return vcDiagMsgMemo(driver.load, i)[j]
+}
 export function diagLine(i: i32): i32 {
   if i < P.diags.length {
     // A tokenless diag (lex / module-resolution) carries its own position.
@@ -1695,77 +1775,79 @@ function mintedAnchorTok(ix: i32, depth: i32): i32 {
 // the declaring-name token over `nodeToks`' closing-brace anchor for a `FuncDecl`,
 // since the name is where an editor jumps. It is the one speller shared by the
 // refusal channel and the validate diagnostic's function spans, so they cannot drift.
-export function declAnchorTokIx(nodeIx: i32): i32 {
+function declAnchorTokIx(nodeIx: i32): i32 {
   if nodeIx < 0 { return -1 }
   const nm = declNameTokOf(nodeIx)
   if nm >= 0 && nm < tokStreamLen() { return nm }
   return nodeLastTok(nodeIx)
 }
 
-// A min-tree over the tokens' start offsets, built by `emitSrcSection` for its own rows and
-// dropped after. Node 1 is the root, node `k` has children `2k` and `2k + 1`, and leaf
-// `satSize + t` holds `P.toks[t].start`; the padding leaves hold the largest i32.
-let satMin: i32[] = []
-let satSize = 0
-let satLive = false
+// A min-tree over the tokens' start offsets. Node 1 is the root, node `k` has children `2k` and
+// `2k + 1`, and leaf `size + t` holds the start of token `t`; the padding leaves hold the largest i32.
+type Starts = { min: i32[], size: i32 }
 
-export function satBuild() {
+function startsNew(): Starts {
   const n = tokStreamLen()
   let sz = 1
   while sz < n { sz = sz * 2 }
-  satMin = []
+  const min: i32[] = []
   let k = 0
   while k < 2 * sz {
-    satMin.push(2147483647)
+    min.push(2147483647)
     k = k + 1
   }
   k = 0
   while k < n {
-    satMin[sz + k] = tokStart(k)
+    min[sz + k] = tokStart(k)
     k = k + 1
   }
   k = sz - 1
   while k >= 1 {
-    const l = satMin[2 * k]
-    const r = satMin[2 * k + 1]
-    if l < r { satMin[k] = l } else { satMin[k] = r }
+    const l = min[2 * k]
+    const r = min[2 * k + 1]
+    if l < r { min[k] = l } else { min[k] = r }
     k = k - 1
   }
-  satSize = sz
-  satLive = true
-}
-
-export function satDrop() {
-  satMin = []
-  satSize = 0
-  satLive = false
+  return { min, size: sz }
 }
 
 // The largest token index `t <= last` in node `node`'s span `[nl, nr]` whose start is at or
 // before `at`, or -1 when none is.
-function satFind(node: i32, nl: i32, nr: i32, last: i32, at: i32): i32 {
-  if node < 1 || node >= satMin.length { return -1 }
-  if nl > last || satMin[node] > at { return -1 }
+function satFind(
+  min: i32[],
+  node: i32,
+  nl: i32,
+  nr: i32,
+  last: i32,
+  at: i32,
+): i32 {
+  if node < 1 || node >= min.length { return -1 }
+  if nl > last || min[node] > at { return -1 }
   if nl == nr { return nl }
   const mid = nl + (nr - nl) ~/ 2
-  const right = satFind(2 * node + 1, mid + 1, nr, last, at)
+  const right = satFind(min, 2 * node + 1, mid + 1, nr, last, at)
   if right >= 0 { return right }
-  return satFind(2 * node, nl, mid, last, at)
+  return satFind(min, 2 * node, nl, mid, last, at)
 }
 
 // The token a module-scope statement's diagnostic anchors at: its declaring name, else its
 // first token rather than `nodeToks`' closing one — the first, walking back from the last, that
-// starts at or before the node. `emitSrcSection` asks this of every statement, so there
-// `satFind` answers it instead of a walk as long as the statement.
+// starts at or before the node.
 export function stmtAnchorTokIx(nodeIx: i32): i32 {
+  return anchorTokIn(nodeIx, null)
+}
+
+// The same, answered by `starts` where a caller asks it of every statement, instead of a walk as
+// long as the statement.
+function anchorTokIn(nodeIx: i32, starts: Starts | null): i32 {
   const nm = declNameTokOf(nodeIx)
   if nm >= 0 && nm < tokStreamLen() { return nm }
   const last = nodeLastTok(nodeIx)
   if last < 0 { return -1 }
   const at = nodePos(nodeIx)
   if at < 0 { return last }
-  if satLive && satSize >= tokStreamLen() {
-    const found = satFind(1, 0, satSize - 1, last, at)
+  if starts != null {
+    const found = satFind(starts.min, 1, 0, starts.size - 1, last, at)
     if found >= 0 && tokStart(found) == at { return found }
     return last
   }
@@ -1783,18 +1865,20 @@ export function stmtAnchorTokIx(nodeIx: i32): i32 {
 // body at row `i` is: 0 a user function, 1 a module-scope statement or global initializer, 2 an export
 // wrapper, 3 a shared runtime helper, 4 the start function outside any statement, 5 a statement and
 // 6 an element read inside a body, -1 for no row. Worded by `emitFnSpanWhere`.
-export function emitFnSpanAt(off: i32): i32 { return core().after.body(off) }
+export function emitFnSpanAt(off: i32): i32 {
+  return core(driver).after.body(off)
+}
 export function emitFnSpanKindOf(i: i32): i32 {
-  return core().after.bodyKind(i)
+  return core(driver).after.bodyKind(i)
 }
 export function emitFnSpanLine(i: i32): i32 {
-  return spanTokLine(core().after.bodyTok(i))
+  return spanTokLine(core(driver).after.bodyTok(i))
 }
 export function emitFnSpanCol(i: i32): i32 {
-  return spanTokCol(core().after.bodyTok(i))
+  return spanTokCol(core(driver).after.bodyTok(i))
 }
 export function emitFnSpanModule(i: i32): i32 {
-  return spanTokModule(core().after.bodyTok(i))
+  return spanTokModule(core(driver).after.bodyTok(i))
 }
 
 // The line, column and module of anchor token `t`, 0 for no anchor (-1).
@@ -1813,13 +1897,12 @@ function spanTokModule(t: i32): i32 {
 
 // The same section for rows built from syntax nodes, each placed as a statement is.
 export function emitSrcNodes(from: i32[], to: i32[], nodes: i32[]) {
-  satBuild()
-  emitSrcRows(from, to, nodes.map((n) => stmtAnchorTokIx(n)))
-  satDrop()
+  const starts = startsNew()
+  emitSrcRows(from, to, nodes.map((n) => anchorTokIn(n, starts)))
 }
 
 // Writes the section for rows of the module's bytes `from[i]` until `to[i]`, built at token `toks[i]`.
-export function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
+function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
   if from.length == 0 { return }
   // The file table, in module order, through the one speller the name section's own suffix
   // uses — so the two cannot spell a file two ways.
@@ -1869,28 +1952,30 @@ export function emitSrcRows(from: i32[], to: i32[], toks: i32[]) {
 // the body at row `i` — "" when no row owns the offset. `entry` names the program a merged
 // graph's top-level body belongs to (`vl build` and `vl run`); "" keeps it the module's.
 export function emitFnSpanWhere(i: i32, entry: string): string {
-  const k = core().after.bodyKind(i)
+  const k = core(driver).after.bodyKind(i)
   if k < 0 { return "" }
   if k == 4 && entry != "" { return " inside the top-level code of " + entry }
   if k == 1 || k == 4 { return " inside the module's top-level code" }
   if k == 2 {
-    return " inside the export wrapper for `" + emitFnSpanShown(i) + "`"
+    return " inside the export wrapper for `" + emitFnSpanShown(driver, i) + "`"
   }
   if k == 3 {
-    return " inside the shared runtime helper `" + emitFnSpanShown(i) + "`"
+    return " inside the shared runtime helper `"
+      + emitFnSpanShown(driver, i)
+      + "`"
   }
-  return " inside `" + emitFnSpanShown(i) + "`"
+  return " inside `" + emitFnSpanShown(driver, i) + "`"
 }
 
 // `emitFnSpanName` as the source spells it: a module merge's `$m1` suffix is not.
-export function emitFnSpanShown(i: i32): string {
-  return demangleSpelling(core().after.bodyName(i))
+function emitFnSpanShown(drv: Driver, i: i32): string {
+  return demangleSpelling(core(drv).after.bodyName(i))
 }
 export function emitFnSpanNameLen(i: i32): i32 {
-  return emitFnSpanShown(i).length
+  return emitFnSpanShown(driver, i).length
 }
 export function emitFnSpanNameAt(i: i32, j: i32): i32 {
-  const s = emitFnSpanShown(i)
+  const s = emitFnSpanShown(driver, i)
   if j >= 0 && j < s.length { return s[j] }
   return 0
 }
@@ -1969,7 +2054,9 @@ export function unbracedBodies(): BodySpan[] {
 // diagnostic carries one.
 export function vcDiagCode(i: i32): string {
   const j = i - P.diags.length
-  if j >= 0 && j < E.diags.length && !checkDropped { return E.diags[j].tcode }
+  if j >= 0 && j < E.diags.length && !driver.load.dropped {
+    return E.diags[j].tcode
+  }
   return ""
 }
 export function diagCodeLen(i: i32): i32 { return vcDiagCode(i).length }
@@ -1982,7 +2069,7 @@ export function diagCodeByte(i: i32, j: i32): i32 { return vcDiagCode(i)[j] }
 export function vcDiagData(i: i32): string {
   if i < P.diags.length { return "" }
   const j = i - P.diags.length
-  if j < E.diags.length && !checkDropped { return E.diags[j].tdata }
+  if j < E.diags.length && !driver.load.dropped { return E.diags[j].tdata }
   return ""
 }
 export function diagDataLen(i: i32): i32 { return vcDiagData(i).length }
@@ -1993,45 +2080,29 @@ export function diagDataByte(i: i32, j: i32): i32 { return vcDiagData(i)[j] }
 // loop: commits the entry, asks `modPendingCount` which resolved keys are still
 // needed, and repeats until the graph closes. An empty table resolves nothing natively.
 export function modReset(): i32 {
-  if !mendAgain && mends.length > 0 {
+  if !driver.mendAgain && driver.mends.length > 0 {
     const kept: Map<string, Mend> = Map()
-    for key, mend in mends {
+    for key, mend in driver.mends {
       if !mend.sound { kept[key] = mend }
     }
-    mends = kept
+    driver.mends = kept
   }
-  mendAgain = false
-  modKeysAbsolute = false
-  modKeys = []
-  modKeyIx = Map()
-  modSrcs = []
-  modFound = []
-  cpAccReset(modKeyAcc)
-  cpAccReset(modSrcAcc)
-  imps = []
-  exps = []
-  reExps = []
-  expOwnBy = Map()
-  expReRowsBy = Map()
-  expOwnRead = 0
-  expReRead = 0
-  modPending = []
-  modPendScanned = 0
-  modPendSeen = Map()
-  // Clears the token-load ranges too: a subsequent single-file check must not
-  // inherit a prior graph's ranges, or `symOccModuleAt` would mis-attribute its
-  // occurrences. The leaf holds the same ranges and is cleared with them.
-  modLoadStart = []
-  modLoadMod = []
+  driver.mendAgain = false
+  driver.paths.absolute = false
+  driver.graph = graphNew()
+  cpAccReset(driver.keyAcc)
+  cpAccReset(driver.srcAcc)
+  // A single-file check must not read the ranges of the graph before it.
+  driver.load.rows = []
   srcmapReset()
   return 0
 }
 export function modKeyPush(c: i32): i32 {
-  cpAccPush(modKeyAcc, c)
+  cpAccPush(driver.keyAcc, c)
   return 0
 }
 export function modSrcPush(c: i32): i32 {
-  cpAccPush(modSrcAcc, c)
+  cpAccPush(driver.srcAcc, c)
   return 0
 }
 // The `modKey`/`modSrc` twins of `srcLoad` — same protocol and staging window.
@@ -2039,19 +2110,19 @@ export function modSrcPush(c: i32): i32 {
 // during a self-compile); `modKeyLoad` carries only module keys. Both channels
 // need the batched form, or the un-converted one keeps paying per code point silently.
 export function modKeyLoad(count: i32): i32 {
-  cpAccLoad(modKeyAcc, count)
+  cpAccLoad(driver.keyAcc, count)
   return 0
 }
 export function modSrcLoad(count: i32): i32 {
-  cpAccLoad(modSrcAcc, count)
+  cpAccLoad(driver.srcAcc, count)
   return 0
 }
 // Register the accumulated (key, source) pair. `found = 0` marks "the host could
 // not read this key" so the unresolvable diagnostic fires instead of an infinite
 // re-request. A found module is token-scanned immediately (imports + exports).
 export function modCommit(found: i32): i32 {
-  const key = cpAccTake(modKeyAcc)
-  const src = cpAccTake(modSrcAcc)
+  const key = cpAccTake(driver.keyAcc)
+  const src = cpAccTake(driver.srcAcc)
   return modCommitStr(key, src, found)
 }
 // The direct entry point, for a caller that already holds the strings —
@@ -2059,31 +2130,37 @@ export function modCommit(found: i32): i32 {
 // directly rather than pushing it element by element into the accumulators, which
 // would double-encode non-ASCII text; those remain only for the genuine host channel.
 export function modCommitStr(rawKey: string, written: string, found: i32): i32 {
-  if modKeys.length == 0 { modKeysAbsolute = modSpecAbsolute(rawKey) }
-  const key = modPathKey(rawKey)
-  if modKeyIx[key] == null { modKeyIx[key] = modKeys.length }
-  const alone = mends[""]
-  if modKeys.length == 0 && mends[key] == null && alone != null {
-    mends[key] = alone
+  if driver.graph.modules.length == 0 {
+    driver.paths.absolute = modSpecAbsolute(rawKey)
   }
-  const src = mended(key, written)
-  modKeys.push(key)
-  modSrcs.push(src)
-  modFound.push(found)
-  if found != 0 { modScanCached(modKeys.length - 1, key, src) }
+  const key = modPathKey(driver.paths, rawKey)
+  if driver.graph.keyIx[key] == null {
+    driver.graph.keyIx[key] = driver.graph.modules.length
+  }
+  const alone = driver.mends[""]
+  if driver.graph.modules.length == 0
+    && !driver.mends.has(key)
+    && alone != null {
+    driver.mends.set(key, alone)
+  }
+  const src = mended(driver, key, written)
+  driver.graph.modules.push(modRowNew(key, src, found != 0))
+  if found != 0 {
+    modScanCached(driver, driver.graph.modules.length - 1, key, src)
+  }
   if src != written {
     // The cache answers for the written text (`modCommitCached`). A declaration set aside is still
     // exported: its importers read an unknown.
-    modCache.delete(key)
-    const m = modKeys.length - 1
-    for r in modScan(key, written).exports {
-      if !modDeclExports(m, r.name) {
+    driver.cache.delete(key)
+    const m = driver.graph.modules.length - 1
+    for r in modScan(driver, key, written).exports {
+      if !modDeclExports(driver.graph, m, r.name) {
         r.mod = m
-        exps.push(r)
+        driver.graph.exports.push(r)
       }
     }
   }
-  modRecomputePending()
+  modRecomputePending(driver.graph)
   return 0
 }
 // Commits the accumulated key from the cache's own copy of its source, so an unchanged
@@ -2091,33 +2168,28 @@ export function modCommitStr(rawKey: string, written: string, found: i32): i32 {
 // and a disagreement is a miss. Returns 1 when the cache served it; 0 leaves the key
 // staged, so a miss is finished by `modSrcPush` + `modCommit`.
 export function modCommitCached(srcBytes: i32): i32 {
-  const key = cpAccString(modKeyAcc)
-  const file = modCache[modPathKey(key)]
+  const key = cpAccString(driver.keyAcc)
+  const file = driver.cache[modPathKey(driver.paths, key)]
   if file == null || file.src.length != srcBytes { return 0 }
-  cpAccReset(modKeyAcc)
-  cpAccReset(modSrcAcc)
+  cpAccReset(driver.keyAcc)
+  cpAccReset(driver.srcAcc)
   modCommitStr(key, file.src, 1)
   return 1
 }
-// Whether a compile on this instance may leave unreached std bodies unchecked (lazy-check.md); an
-// editor host turns it off, since its queries read every std declaration. Returns 0.
-export let lazyCheckOn = true
-export function setLazyCheck(on: i32): i32 {
-  lazyCheckOn = on != 0
-  return 0
-}
+// Does nothing. Editor hosts call it (`lsp/src/wasmChecker.ts`). Returns 0.
+export function setLazyCheck(_on: i32): i32 { return 0 }
 // Declares that this instance compiles one program and is then dropped, so nothing kept
 // for a later compile on it is worth its memory. A host that reuses an instance (an editor,
 // a batch harness sharing one) never calls it. Returns 0.
 export function setOneShot(on: i32): i32 {
-  modOneShot = on
+  driver.oneShot = on
   return 0
 }
 // The cache's size, for the test that grades it: 0 = files, 1 = banked tokens.
 export function modCacheStat(which: i32): i32 {
-  if which == 0 { return modCache.length }
+  if which == 0 { return driver.cache.length }
   let n = 0
-  for _, file in modCache {
+  for _, file in driver.cache {
     const toks = file.toks
     if toks != null { n = n + toks.length }
   }
@@ -2125,32 +2197,38 @@ export function modCacheStat(which: i32): i32 {
 }
 // Records module `m`'s imports and exports, from the cached scan when there is one. The rows are
 // shared with the cache and carry the table index, so a key committed twice is scanned twice.
-function modScanCached(m: i32, key: string, src: string) {
-  const kept = if modKeyIx[key] == m { modCacheLookup(key, src) } else { null }
-  const file = kept ?? modScan(key, src)
-  modCache[key] = file
+function modScanCached(drv: Driver, m: i32, key: string, src: string) {
+  const kept = if drv.graph.keyIx[key] == m { modCacheLookup(drv, key, src) } else { null }
+  const file = kept ?? modScan(drv, key, src)
+  drv.cache[key] = file
   for r in file.imports {
     r.mod = m
-    imps.push(r)
+    drv.graph.imports.push(r)
   }
   for r in file.exports {
     r.mod = m
-    exps.push(r)
+    drv.graph.exports.push(r)
   }
   for r in file.reExports {
     r.mod = m
-    reExps.push(r)
+    drv.graph.reExports.push(r)
   }
 }
 // `vcLoadToks` for module `m` through the cache. A module whose lex left diagnostics is lexed again,
 // which raises them, and so is one whose tokens leave out bodies, unless the reader is to `skim` it.
-function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
-  const file = modCacheLookup(modKeys[m], modSrcs[m])
+function vcLoadToksMod(drv: Driver, m: i32, skim: boolean = false): i32 {
+  const file = modCacheLookup(
+    drv,
+    drv.graph.modules[m].key,
+    drv.graph.modules[m].src,
+  )
   let cached = if file != null { file.toks } else { null }
-  if file == null || cached == null { return vcLoadToks(modSrcs[m], m) }
+  if file == null || cached == null {
+    return vcLoadToks(drv.graph.modules[m].src, m)
+  }
   let docs = file.docs
   if !skim && file.known != null {
-    const r = tokenize(modSrcs[m])
+    const r = tokenize(drv.graph.modules[m].src)
     cached = r.tokens
     docs = docLinesIn(r.comments)
   }
@@ -2158,69 +2236,113 @@ function vcLoadToksMod(m: i32, skim: boolean = false): i32 {
   docLinesSet(m, docs)
   return tokStreamLen()
 }
-export function modPendingCount(): i32 { return modPending.length }
-export function modPendingLen(i: i32): i32 { return modPending[i].length }
-export function modPendingAt(i: i32, j: i32): i32 { return modPending[i][j] }
+export function modPendingCount(): i32 { return driver.graph.pending.length }
+export function modPendingLen(i: i32): i32 {
+  return driver.graph.pending[i].length
+}
+export function modPendingAt(i: i32, j: i32): i32 {
+  return driver.graph.pending[i][j]
+}
 // The whole key as a STRING. The per-element pair above is the HOST's ABI (its reader
 // collects bytes); an in-module caller wants the string itself, and reassembling it from
 // elements is the §Builders double-encode since Stage 2c made those elements bytes.
-export function modPendingKeyAt(i: i32): string { return modPending[i] }
+export function modPendingKeyAt(i: i32): string {
+  return driver.graph.pending[i]
+}
 
 // Cross-file symbols: the import/export surface the module scan already built
 // (`imp*`/`exp*`), exposed as accessors. After committing the graph, the host reads
 // each import specifier's local alias, exported name, and resolved key, and each
 // module's exports with position. Disk crawl and dedup stay host-side.
-export function impCount(): i32 { return imps.length }
-export function impModAt(i: i32): i32 { return imps[i].mod }
-export function impLocalLen(i: i32): i32 { return imps[i].local.length }
-export function impLocalCharAt(i: i32, j: i32): i32 { return imps[i].local[j] }
-export function impNameLen(i: i32): i32 { return imps[i].name.length }
-export function impNameCharAt(i: i32, j: i32): i32 { return imps[i].name[j] }
-export function impKeyLen(i: i32): i32 { return imps[i].key.length }
-export function impKeyCharAt(i: i32, j: i32): i32 { return imps[i].key[j] }
+export function impCount(): i32 { return driver.graph.imports.length }
+export function impModAt(i: i32): i32 { return driver.graph.imports[i].mod }
+export function impLocalLen(i: i32): i32 {
+  return driver.graph.imports[i].local.length
+}
+export function impLocalCharAt(i: i32, j: i32): i32 {
+  return driver.graph.imports[i].local[j]
+}
+export function impNameLen(i: i32): i32 {
+  return driver.graph.imports[i].name.length
+}
+export function impNameCharAt(i: i32, j: i32): i32 {
+  return driver.graph.imports[i].name[j]
+}
+export function impKeyLen(i: i32): i32 {
+  return driver.graph.imports[i].key.length
+}
+export function impKeyCharAt(i: i32, j: i32): i32 {
+  return driver.graph.imports[i].key[j]
+}
 
-export function expCount(): i32 { return exps.length }
-export function expModAt(i: i32): i32 { return exps[i].mod }
-export function expNameLen(i: i32): i32 { return exps[i].name.length }
-export function expNameCharAt(i: i32, j: i32): i32 { return exps[i].name[j] }
-export function expDeclLineAt(i: i32): i32 { return exps[i].line }
-export function expDeclColAt(i: i32): i32 { return exps[i].col }
-export function expKwLineAt(i: i32): i32 { return exps[i].kwLine }
-export function expKwColAt(i: i32): i32 { return exps[i].kwCol }
+export function expCount(): i32 { return driver.graph.exports.length }
+export function expModAt(i: i32): i32 { return driver.graph.exports[i].mod }
+export function expNameLen(i: i32): i32 {
+  return driver.graph.exports[i].name.length
+}
+export function expNameCharAt(i: i32, j: i32): i32 {
+  return driver.graph.exports[i].name[j]
+}
+export function expDeclLineAt(i: i32): i32 {
+  return driver.graph.exports[i].line
+}
+export function expDeclColAt(i: i32): i32 { return driver.graph.exports[i].col }
+export function expKwLineAt(i: i32): i32 {
+  return driver.graph.exports[i].kwLine
+}
+export function expKwColAt(i: i32): i32 { return driver.graph.exports[i].kwCol }
 
 // The `exp*` twins for a re-export. A second table rather than rows folded into
-// `exps`, because a row there also means "declared with the keyword here" — the
+// `exports`, because a row there also means "declared with the keyword here" — the
 // emitter's alias pass and the UFCS candidate registry both read it that way, and
 // `reExpKey*` is the origin a reader needs to tell the two apart.
-export function reExpCount(): i32 { return reExps.length }
-export function reExpModAt(i: i32): i32 { return reExps[i].mod }
-export function reExpNameLen(i: i32): i32 { return reExps[i].name.length }
-export function reExpNameCharAt(i: i32, j: i32): i32 {
-  return reExps[i].name[j]
+export function reExpCount(): i32 { return driver.graph.reExports.length }
+export function reExpModAt(i: i32): i32 { return driver.graph.reExports[i].mod }
+export function reExpNameLen(i: i32): i32 {
+  return driver.graph.reExports[i].name.length
 }
-export function reExpDeclLineAt(i: i32): i32 { return reExps[i].line }
-export function reExpDeclColAt(i: i32): i32 { return reExps[i].col }
-export function reExpKwLineAt(i: i32): i32 { return reExps[i].kwLine }
-export function reExpKwColAt(i: i32): i32 { return reExps[i].kwCol }
-export function reExpKeyLen(i: i32): i32 { return reExps[i].key.length }
-export function reExpKeyCharAt(i: i32, j: i32): i32 { return reExps[i].key[j] }
+export function reExpNameCharAt(i: i32, j: i32): i32 {
+  return driver.graph.reExports[i].name[j]
+}
+export function reExpDeclLineAt(i: i32): i32 {
+  return driver.graph.reExports[i].line
+}
+export function reExpDeclColAt(i: i32): i32 {
+  return driver.graph.reExports[i].col
+}
+export function reExpKwLineAt(i: i32): i32 {
+  return driver.graph.reExports[i].kwLine
+}
+export function reExpKwColAt(i: i32): i32 {
+  return driver.graph.reExports[i].kwCol
+}
+export function reExpKeyLen(i: i32): i32 {
+  return driver.graph.reExports[i].key.length
+}
+export function reExpKeyCharAt(i: i32, j: i32): i32 {
+  return driver.graph.reExports[i].key[j]
+}
 
 // The committed modules' KEYS, by table index — lets the host map an import's
 // resolved key to the module that owns a matching export (`ImportRow.key` ↔ `ExportRow.mod`).
-export function modKeyCount(): i32 { return modKeys.length }
-export function modKeyAtLen(m: i32): i32 { return modKeys[m].length }
-export function modKeyAtCharAt(m: i32, j: i32): i32 { return modKeys[m][j] }
+export function modKeyCount(): i32 { return driver.graph.modules.length }
+export function modKeyAtLen(m: i32): i32 {
+  return driver.graph.modules[m].key.length
+}
+export function modKeyAtCharAt(m: i32, j: i32): i32 {
+  return driver.graph.modules[m].key[j]
+}
 // Module `m`'s key and source, and the single-source compile's path: what a
 // diagnostic renderer quotes after a compile (`diagReportBuild`).
-export function modKeyOf(m: i32): string { return modKeys[m] }
-export function modSrcOf(m: i32): string { return modSrcs[m] }
+export function modKeyOf(m: i32): string { return driver.graph.modules[m].key }
+export function modSrcOf(m: i32): string { return driver.graph.modules[m].src }
 
 // The text of the module that token `at` is of.
 export function textOfTok(at: i32): string {
   const m = modOfTok(at)
-  return if modKeys.length == 0 || m < 0 { vcSource() } else { modSrcs[m] }
+  return if driver.graph.modules.length == 0 || m < 0 { vcSource() } else { driver.graph.modules[m].src }
 }
-export function entryPathText(): string { return checkEntry.path }
+export function entryPathText(): string { return driver.paths.entry.path }
 
 // The table index of the module that owns diagnostic `i` (via `modOfTok`), or 0
 // (the entry) when the anchor is positionless. Mirrors `diagLine`/`diagEndCol`'s
@@ -2260,7 +2382,7 @@ function modSpecBackslashed(spec: string): boolean {
 }
 
 // Whether `spec` is an absolute path: a leading separator, or a drive letter and separator.
-export function modSpecAbsolute(spec: string): boolean {
+function modSpecAbsolute(spec: string): boolean {
   if spec.length > 0 && (spec[0] == '/' || spec[0] == '\\') { return true }
   return spec.length > 2
     && spec[1] == ':'
@@ -2294,7 +2416,7 @@ function modIsRelative(spec: string): boolean {
 // A `std:` specifier: `std:` + a [a-z0-9_]+(/[a-z0-9_]+)* module name. The
 // specifier IS the module key (returned verbatim by `modResolveSpecifier`);
 // the HOST maps it to bytes ($VL_STD / the exe-relative std/ dir).
-export function modIsStdSpec(spec: string): boolean {
+function modIsStdSpec(spec: string): boolean {
   if !modKeyIsStd(spec) { return false }
   let segLen = 0
   for i in 4 until spec.length {
@@ -2329,12 +2451,12 @@ export function modKeyScheme(key: string): string {
   return ""
 }
 // A module key in the `std:` scheme (a verbatim std specifier).
-export function modKeyIsStd(key: string): boolean {
+function modKeyIsStd(key: string): boolean {
   if key.length < 4 { return false }
   return key[0] == 's' && key[1] == 't' && key[2] == 'd' && key[3] == ':'
 }
 // The directory portion of a `/`-separated key (no trailing slash), "" if none.
-export function modDirOf(key: string): string {
+function modDirOf(key: string): string {
   let slash = -1
   for i in 0 until key.length {
     if key[i] == '/' { slash = i }
@@ -2347,7 +2469,7 @@ export function modDirOf(key: string): string {
 // Normalize a `/`-separated path, collapsing `.` and `..` segments. A leading
 // `/` (absolute key) is preserved; leading `..` that escape the root are kept
 // (the key stays distinct and the reader simply won't find it).
-export function modNormalize(path: string): string {
+function modNormalize(path: string): string {
   let absolute = false
   if path.length > 0 {
     if path[0] == '/' { absolute = true }
@@ -2399,28 +2521,26 @@ export function modNormalize(path: string): string {
 // The normalised absolute path of the file at `path`, joined to the staged working directory: the
 // file's identity, the same whatever this graph's key form. A `std:` or `vl:` key is verbatim, and a
 // host that stages no working directory gets the normalised spelling.
-function modAbsKey(path: string): string {
+function modAbsKey(paths: Paths, path: string): string {
   if path.length == 0 || modKeyIsStd(path) || path == INTR_KEY { return path }
   const n = modNormalize(path)
-  if vlCwd.length == 0 || modSpecAbsolute(n) { return n }
-  return modNormalize(modNormalize(vlCwd) + "/" + n)
+  if paths.cwd.length == 0 || modSpecAbsolute(n) { return n }
+  return modNormalize(modNormalize(paths.cwd) + "/" + n)
 }
 // The one key of the file at `path` in this graph, so every spelling of a file is one module:
-// `modAbsKey` when the entry is absolute (`modKeysAbsolute`), else relative to the staged working
+// `modAbsKey` when the entry is absolute (`Paths.absolute`), else relative to the staged working
 // directory, with `..` to leave it. Diagnostic labels keep the form the entry is named in.
-function modPathKey(path: string): string {
-  const abs = modAbsKey(path)
+function modPathKey(paths: Paths, path: string): string {
+  const abs = modAbsKey(paths, path)
   if abs.length == 0
     || modKeyIsStd(abs)
     || abs == INTR_KEY
-    || vlCwd.length == 0 {
+    || paths.cwd.length == 0 {
     return abs
   }
-  if modKeysAbsolute { return abs }
-  return modRelFrom(modNormalize(vlCwd), abs)
+  if paths.absolute { return abs }
+  return modRelFrom(modNormalize(paths.cwd), abs)
 }
-// Whether this graph's keys are absolute: its entry is committed under an absolute path.
-let modKeysAbsolute = false
 // `abs` relative to directory `dir`, both normalised and absolute: the segments past their common
 // prefix, each of `dir`'s left climbed with `..`; `abs` itself when they share no first segment.
 function modRelFrom(dir: string, abs: string): string {
@@ -2443,7 +2563,7 @@ function modRelFrom(dir: string, abs: string): string {
 }
 // The reserved module of the numeric intrinsics: it has no source, the compiler commits it, and
 // it exports each intrinsic as `__name__`, which binds an importer to the ambient intrinsic itself.
-export const INTR_KEY = "vl:intrinsics"
+const INTR_KEY = "vl:intrinsics"
 
 // The ambient intrinsic `vl:intrinsics` exports as `name` (`sqrt` for `__sqrt__`), or "".
 export function intrOfExport(name: string): string {
@@ -2459,11 +2579,11 @@ export function intrOfExport(name: string): string {
 // The key a module's stable id hashes: a `std:` key as written, else the normalised path
 // relative to the module's staged project root, or absolute when it has none. A host that
 // stages no root gets the path relative to the staged working directory.
-export function modIdKeyOf(key: string): string {
+function modIdKeyOf(paths: Paths, key: string): string {
   if modKeyIsStd(key) || key == INTR_KEY { return key }
-  const abs = modAbsKey(key)
-  const root = modRootOfKey[abs]
-  let p = vlCwd
+  const abs = modAbsKey(paths, key)
+  const root = paths.roots[abs]
+  let p = paths.cwd
   if root != null { p = root }
   if p.length == 0 { return abs }
   if p[p.length - 1] != '/' { p = p + "/" }
@@ -2513,39 +2633,46 @@ function modUnknownSpecMsg(spec: string): string {
 
 // The editor's channel to the resolver: a specifier and its importer pushed, `resolveRun` resolves
 // them as an import does (`modResolveSpecifier`), and `resolveKeyAt` reads the key back.
-const rsSpecAcc = cpAccNew()
-const rsFromAcc = cpAccNew()
-let rsKey = ""
 export function resolveSpecPush(c: i32): i32 {
-  cpAccPush(rsSpecAcc, c)
+  cpAccPush(driver.specAcc, c)
   return 0
 }
 export function resolveFromPush(c: i32): i32 {
-  cpAccPush(rsFromAcc, c)
+  cpAccPush(driver.fromAcc, c)
   return 0
 }
 // Resolves the pushed specifier from the pushed importer; the key's length, 0 when refused.
 export function resolveRun(): i32 {
-  rsKey = modResolveSpecifier(cpAccTake(rsSpecAcc), cpAccTake(rsFromAcc))
-  return rsKey.length
+  driver.resolved = modResolveSpecifier(
+    driver.paths,
+    cpAccTake(driver.specAcc),
+    cpAccTake(driver.fromAcc),
+  )
+  return driver.resolved.length
 }
-export function resolveKeyAt(j: i32): i32 { return rsKey[j] }
+export function resolveKeyAt(j: i32): i32 { return driver.resolved[j] }
 
 // A specifier resolved: its module key, or "" with `why`, the refusal the diagnostic renders.
 type ModRes = { key: string, why: string }
 
 // The key `spec` written in the module at `fromKey` names, or "" for a refused one.
-function modResolveSpecifier(spec: string, fromKey: string): string {
-  return modResolve(spec, fromKey).key
+function modResolveSpecifier(
+  paths: Paths,
+  spec: string,
+  fromKey: string,
+): string {
+  return modResolve(paths, spec, fromKey).key
 }
 
 // Resolves `spec` written in the module at `fromKey` (modules.md M3.3): a well-formed `std:`
 // specifier and `vl:intrinsics` are their own keys, a relative or `root:` path is keyed by
 // `modPathKey`, and every other spelling is refused here, with the sentence that says why.
-function modResolve(spec: string, fromKey: string): ModRes {
+function modResolve(paths: Paths, spec: string, fromKey: string): ModRes {
   if modIsStdSpec(spec) || spec == INTR_KEY { return { key: spec, why: "" } }
   const head = "Unsupported import specifier \"" + spec + "\" — "
-  if modKeyScheme(spec) == "root" { return modResolveRoot(spec, fromKey, head) }
+  if modKeyScheme(spec) == "root" {
+    return modResolveRoot(paths, spec, fromKey, head)
+  }
   if modKeyIsStd(fromKey) && modIsRelative(spec) {
     return {
       key: "",
@@ -2554,7 +2681,7 @@ function modResolve(spec: string, fromKey: string): ModRes {
     }
   }
   if modSpecAbsolute(spec) {
-    return { key: "", why: head + modAbsoluteFix(spec, fromKey) }
+    return { key: "", why: head + modAbsoluteFix(paths, spec, fromKey) }
   }
   if modSpecBackslashed(spec) && !modKeyIsStd(spec) {
     return {
@@ -2569,17 +2696,22 @@ function modResolve(spec: string, fromKey: string): ModRes {
   const base = modDirOf(fromKey)
   let joined = spec
   if base != "" { joined = base + "/" + spec }
-  return { key: modPathKey(joined) + ".vl", why: "" }
+  return { key: modPathKey(paths, joined) + ".vl", why: "" }
 }
 
 // The root of the module at `fromKey` (modules.md M3.7), "" when it has none, or null when this
 // host stages no root for it.
-function modRootOf(fromKey: string): string | null {
-  return modRootOfKey[modAbsKey(fromKey)]
+function modRootOf(paths: Paths, fromKey: string): string | null {
+  return paths.roots[modAbsKey(paths, fromKey)]
 }
 
 // A `root:` specifier: names separated by `/`, joined to the importer's root.
-function modResolveRoot(spec: string, fromKey: string, head: string): ModRes {
+function modResolveRoot(
+  paths: Paths,
+  spec: string,
+  fromKey: string,
+  head: string,
+): ModRes {
   const path = spec.slice(5, spec.length)
   if modKeyIsStd(fromKey) {
     return {
@@ -2605,7 +2737,7 @@ function modResolveRoot(spec: string, fromKey: string, head: string): ModRes {
       }
     }
   }
-  const root = modRootOf(fromKey)
+  const root = modRootOf(paths, fromKey)
   if root == null {
     return {
       key: "",
@@ -2618,18 +2750,18 @@ function modResolveRoot(spec: string, fromKey: string, head: string): ModRes {
       key: "",
       why: head
         + "this module has no root: no `vl.json` or `.git` is in "
-        + modDirOf(modAbsKey(fromKey))
+        + modDirOf(modAbsKey(paths, fromKey))
         + " or above it, or it was read from `-e` or standard input; pass `--root=<dir>`, or for a file add an empty `vl.json` at the project's top",
     }
   }
-  return { key: modPathKey(root + "/" + path) + ".vl", why: "" }
+  return { key: modPathKey(paths, root + "/" + path) + ".vl", why: "" }
 }
 
 // What an absolute specifier should be written as: `root:` and its path when the file is inside
 // the importer's root, else a path relative to the importer.
-function modAbsoluteFix(spec: string, fromKey: string): string {
+function modAbsoluteFix(paths: Paths, spec: string, fromKey: string): string {
   const base = "an absolute path is not an import specifier; write the path relative to this file (`./`, `../`)"
-  const root = modRootOf(fromKey) ?? ""
+  const root = modRootOf(paths, fromKey) ?? ""
   if root == "" || modSpecBackslashed(spec) { return base }
   const abs = modNormalize(spec)
   const p = if root[root.length - 1] == '/' { root } else { root + "/" }
@@ -2703,8 +2835,8 @@ export function modExportNamesOf(src: string): string[] | null {
   return out
 }
 
-function modScan(key: string, src: string): ModFile {
-  const known = core().outline(key, src)
+function modScan(drv: Driver, key: string, src: string): ModFile {
+  const known = core(drv).outline(key, src)
   const r = tokenize(src, if known == null { null } else { known.gaps })
   const toks = r.tokens
   const clean = r.diags.length == 0
@@ -2744,11 +2876,11 @@ function modScan(key: string, src: string): ModFile {
       depth = depth - 1
       i = i + 1
     } else if k == "IMPORT" && depth == 0 {
-      i = modScanClause(file, toks, i)
+      i = modScanClause(drv.paths, file, toks, i)
     } else if k == "EXPORT" && depth == 0 {
       const at = modExportDeclName(toks, i)
       if i + 1 < toks.length && toks[i + 1].kind == "LBRACE" {
-        i = modScanClause(file, toks, i)
+        i = modScanClause(drv.paths, file, toks, i)
       } else {
         if at >= 0 && toks[at].kind == "LBRACE" {
           modExportPattern(file, toks, at, toks[i].line, toks[i].col)
@@ -2793,12 +2925,11 @@ function modScan(key: string, src: string): ModFile {
 // The specifier line an injected home edge carries, which no source line has: the second when the
 // call spelled can only be a home method, by what its module declares.
 const HOME_EDGE_LINE = -7
-export const HOME_SURE_LINE = -8
+const HOME_SURE_LINE = -8
 // Whether import row `r` stands in the source.
-export function impWritten(r: ImportRow): boolean {
+function impWritten(r: ImportRow): boolean {
   return r.specLine > HOME_EDGE_LINE
 }
-export let homeOn = false
 
 // The home modules the calls `.f(` in `toks` very likely use, bit `k` for `HOME_SPECS[k]`: `f` names
 // no function or field declared here. A guess at which compile to run first: a wrong one costs a second.
@@ -2879,7 +3010,7 @@ function modExportPattern(
 // `modScan`'s arm for an `import` or an `export { … }` whose keyword is `toks[kw]`: one import row
 // per name, or one with empty names for a clause that lists none. A re-exported name is also
 // recorded under its public name. Returns the token index past the clause.
-function modScanClause(file: ModFile, toks: Tok[], kw: i32): i32 {
+function modScanClause(paths: Paths, file: ModFile, toks: Tok[], kw: i32): i32 {
   const c = readModClause(toks, kw)
   const reExport = toks[kw].kind == "EXPORT"
   const at = toks[if c.pathAt >= 0 { c.pathAt } else { kw }]
@@ -2890,7 +3021,7 @@ function modScanClause(file: ModFile, toks: Tok[], kw: i32): i32 {
   } else {
     SPEC_STRING
   }
-  const key = if spec == SPEC_STRING { modResolveSpecifier(c.path, file.key) } else { "" }
+  const key = if spec == SPEC_STRING { modResolveSpecifier(paths, c.path, file.key) } else { "" }
   const rows = if c.names.length == 0 && !reExport { [kw] } else { c.names }
   for row, n in rows {
     const named = row != kw
@@ -2932,66 +3063,72 @@ function modScanClause(file: ModFile, toks: Tok[], kw: i32): i32 {
 // A template binds absolutely: `` `n=${x}` `` means the same thing in every file
 // regardless of what it imports, so the renderer is named here and never looked
 // up in the user's scope (a string literal's meaning must not depend on imports).
-export const TPL_RENDER_MODULE = "std:fmt"
+const TPL_RENDER_MODULE = "std:fmt"
 
-export function modIndexOfKey(key: string): i32 { return modKeyIx[key] ?? -1 }
-// Keeps `modPending` as the unresolved import keys in first-import order. Both tables only
+function modIndexOfKey(graph: Graph, key: string): i32 {
+  return graph.keyIx[key] ?? -1
+}
+// Keeps `Graph.pending` as the unresolved import keys in first-import order. Both tables only
 // grow until `modReset`, so only the imports since the last call are read, and a key once
 // resolved leaves the list for good.
-function modRecomputePending() {
-  while modPendScanned < imps.length {
-    const k = imps[modPendScanned].key
-    if k != "" && modPendSeen[k] == null {
-      modPendSeen[k] = 1
-      if k == INTR_KEY && modIndexOfKey(k) < 0 {
+function modRecomputePending(graph: Graph) {
+  while graph.pendScanned < graph.imports.length {
+    const k = graph.imports[graph.pendScanned].key
+    if k != "" && graph.pendSeen[k] == null {
+      graph.pendSeen[k] = 1
+      if k == INTR_KEY && modIndexOfKey(graph, k) < 0 {
         // No host reads it: the compiler commits it, sourceless.
-        modKeyIx[k] = modKeys.length
-        modKeys.push(k)
-        modSrcs.push("")
-        modFound.push(1)
+        graph.keyIx[k] = graph.modules.length
+        graph.modules.push(modRowNew(k, "", true))
       }
-      if modIndexOfKey(k) < 0 { modPending.push(k) }
+      if modIndexOfKey(graph, k) < 0 { graph.pending.push(k) }
     }
-    modPendScanned = modPendScanned + 1
+    graph.pendScanned = graph.pendScanned + 1
   }
   const left: string[] = []
-  for k in modPending {
-    if modIndexOfKey(k) < 0 { left.push(k) }
+  for k in graph.pending {
+    if modIndexOfKey(graph, k) < 0 { left.push(k) }
   }
-  modPending = left
+  graph.pending = left
 }
 
 // ── module pipeline (load, order, validate) ─────────────────────────────────
 // DFS state lives at the top of this file: 0 unvisited, 1 loading (a back-edge
 // is a cycle), 2 done. Records one module-resolution diagnostic, deduped on
 // (module, message): the same missing module imported by two files is two findings.
-function modDiag(m: i32, line: i32, col: i32, msg: string): i32 {
-  return modDiagSpan(m, line, col, col, msg)
+function modDiag(graph: Graph, m: i32, line: i32, col: i32, msg: string): i32 {
+  return modDiagSpan(graph, m, line, col, col, msg)
 }
 // `modDiag` with a SPAN — `[col, endCol)` on `line`, for a report whose subject is
 // a whole lexeme the reader has to see (the specifier token). These diagnostics
 // are tokenless, so the span cannot be derived downstream; `endCol == col` is the
 // point rendering every other module report keeps.
 function modDiagSpan(
+  graph: Graph,
   m: i32,
   line: i32,
   col: i32,
   endCol: i32,
   msg: string,
 ): i32 {
-  for d in modDiags {
+  for d in graph.diags {
     if d.mod == m && d.text == msg { return 0 }
   }
-  modDiags.push({ text: msg, line, col, endCol, mod: m })
+  graph.diags.push({ text: msg, line, col, endCol, mod: m })
   return 0
 }
 // The refusal for `export { name }` / `export { name as pub }` with no `from`. An export
 // list only re-exports, so when `m` imports `name` the message spells the re-export of
 // that same binding; otherwise it points at the declaration-site `export` keyword.
-function modExportListNoFromMsg(m: i32, name: string, pub: string): string {
+function modExportListNoFromMsg(
+  graph: Graph,
+  m: i32,
+  name: string,
+  pub: string,
+): string {
   let head = "`export { " + name + " }`"
   if pub != name { head = "`export { " + name + " as " + pub + " }`" }
-  for r in imps {
+  for r in graph.imports {
     if (
       r.mod == m
       && r.local == name
@@ -3014,58 +3151,62 @@ function modExportListNoFromMsg(m: i32, name: string, pub: string): string {
     + "` from this module, write `export` on its declaration"
 }
 // Whether `name` is part of module `m`'s public surface — the union of two tables:
-// `exps` for a plain `export` declaration, `reExps` for a re-export. Kept
-// separate rather than merged, since an `exps` row also means "declared with the
+// `exports` for a plain `export` declaration, `reExports` for a re-export. Kept
+// separate rather than merged, since an `exports` row also means "declared with the
 // keyword here" for go-to-definition. Visibility is the union, provenance is not.
-export function modExportsHas(m: i32, name: string): boolean {
+function modExportsHas(graph: Graph, m: i32, name: string): boolean {
   // A re-export publishes its PUBLIC name (the `as` alias, else the
   // source name), so `export { a as b } from "dep"` surfaces `b` and NOT `a`.
-  if modDeclExports(m, name) { return true }
-  for r in expReRowsOf(name) {
+  if modDeclExports(graph, m, name) { return true }
+  for r in expReRowsOf(graph, name) {
     if r.mod == m { return true }
   }
   return false
 }
-// Whether module `m` declares `name` with the `export` keyword (an `exps` row).
-export function modDeclExports(m: i32, name: string) {
-  if m >= 0 && m < modKeys.length && modKeys[m] == INTR_KEY {
+// Whether module `m` declares `name` with the `export` keyword (an `exports` row).
+function modDeclExports(graph: Graph, m: i32, name: string) {
+  if m >= 0 && m < graph.modules.length && graph.modules[m].key == INTR_KEY {
     return intrOfExport(name) != ""
   }
-  while expOwnRead < exps.length {
-    strMapListPush(expOwnBy, exps[expOwnRead].name, exps[expOwnRead].mod)
-    expOwnRead = expOwnRead + 1
+  while graph.ownRead < graph.exports.length {
+    strMapListPush(
+      graph.ownBy,
+      graph.exports[graph.ownRead].name,
+      graph.exports[graph.ownRead].mod,
+    )
+    graph.ownRead = graph.ownRead + 1
   }
-  return i32ListHas(expOwnBy[name] ?? [], m)
+  return i32ListHas(graph.ownBy[name] ?? [], m)
 }
-// The `reExps` rows publishing `name`, in order, with `expReRowsBy` brought up to every row.
-function expReRowsOf(name: string): ReExportRow[] {
-  while expReRead < reExps.length {
-    const x = reExps[expReRead]
-    const rows = expReRowsBy[x.name] ?? []
-    if rows.length == 0 { expReRowsBy[x.name] = rows }
+// The `reExports` rows publishing `name`, in order, with `reBy` brought up to every row.
+function expReRowsOf(graph: Graph, name: string): ReExportRow[] {
+  while graph.reRead < graph.reExports.length {
+    const x = graph.reExports[graph.reRead]
+    const rows = graph.reBy[x.name] ?? []
+    if rows.length == 0 { graph.reBy[x.name] = rows }
     rows.push(x)
-    expReRead = expReRead + 1
+    graph.reRead = graph.reRead + 1
   }
-  return expReRowsBy[name] ?? []
+  return graph.reBy[name] ?? []
 }
 // `vl check --std-exports`: after a check of a graph that loads std's modules, one line per
 // value std declares for export (`exp <spec> <name>`, source order, `__` names left out),
 // then one per receiver row (`recv <name> <spec> <self> <tparams> <min> <max>`, declared
 // rows then renaming re-exports), tab-separated, modules in key order.
-export function stdExportsText(): string { return core().stdExports() }
+export function stdExportsText(): string { return core(driver).stdExports() }
 
 type ModOrigin = { oMod: i32, oName: string }
-export function modExportOrigin(m: i32, name: string): ModOrigin {
+function modExportOrigin(graph: Graph, m: i32, name: string): ModOrigin {
   let cm = m
   let cn = name
   for hops in 0 until MOD_DEPTH_MAX {
     let nextMod = -1
     let nextName = ""
-    for x in expReRowsOf(cn) {
+    for x in expReRowsOf(graph, cn) {
       if nextMod < 0 && x.mod == cm {
-        for r in imps {
+        for r in graph.imports {
           if r.mod == cm && r.local == x.local && r.name != "" {
-            nextMod = modIndexOfKey(r.key)
+            nextMod = modIndexOfKey(graph, r.key)
             nextName = r.name
             if nextMod >= 0 { break }
           }
@@ -3078,31 +3219,29 @@ export function modExportOrigin(m: i32, name: string): ModOrigin {
   }
   return { oMod: cm, oName: cn }
 }
-// The modules the program reaches by what it writes, home edges left out.
-export let depWritten: boolean[] = []
-// Those this merge holds: `depWritten`, and what home edges add. A module only home edges reach
-// lends its own methods alone: one it re-exports (`std:array`'s `join`) has a home edge of its own
-// to its declaring module wherever it is spelled, so the re-export reaches no further module.
-let modReach: boolean[] = []
 
-function modReachSet() {
-  depWritten = modReachBy(false)
-  modReach = if homeOn { modReachBy(true) } else { depWritten }
+// By module, whether this merge holds it: the program reaches it by what it writes, or by home edges.
+// A module only home edges reach lends its own methods alone: one it re-exports (`std:array`'s `join`)
+// has a home edge of its own to its declaring module wherever it is spelled, so the re-export reaches
+// no further module.
+function modReached(drv: Driver): boolean[] {
+  const written = modReachBy(drv, null)
+  return if drv.graph.homeOn { modReachBy(drv, written) } else { written }
 }
 
-// Per module, whether the entry reaches it over the written imports, or with `home` over the home
-// edges too.
-function modReachBy(home: boolean): boolean[] {
-  const all = entryIsStdModule()
+// Per module, whether the entry reaches it over the written imports, or where those reach `written`,
+// over the home edges too.
+function modReachBy(drv: Driver, written: boolean[] | null): boolean[] {
+  const all = entryIsStdModule(drv)
   const out: boolean[] = []
   const edges: i32[][] = []
-  for _ in modKeys {
+  for _ in drv.graph.modules {
     out.push(false)
     edges.push([])
   }
-  for r in imps {
-    const d = modIndexOfKey(r.key)
-    const on = if home { all || depWritten[r.mod] || !impReExports(r) } else { impWritten(r) }
+  for r in drv.graph.imports {
+    const d = modIndexOfKey(drv.graph, r.key)
+    const on = if written == null { impWritten(r) } else { all || written[r.mod] || !impReExports(drv.graph, r) }
     if d >= 0 && on { edges[r.mod].push(d) }
   }
   const work = [0]
@@ -3117,9 +3256,9 @@ function modReachBy(home: boolean): boolean[] {
 }
 
 // Whether import row `r` is one name of an `export { … } from` list whose module is a std home.
-function impReExports(r: ImportRow): boolean {
+function impReExports(graph: Graph, r: ImportRow): boolean {
   if !strListHas(HOME_SPECS, r.key) { return false }
-  for x in reExps {
+  for x in graph.reExports {
     if x.mod == r.mod && x.key == r.key && x.local == r.local { return true }
   }
   return false
@@ -3130,9 +3269,9 @@ function impReExports(r: ImportRow): boolean {
 // The DFS recurses once per import-chain link, so an adversarially deep chain is
 // capped with a real diagnostic instead of overflowing the wasm call stack.
 const MOD_DEPTH_MAX = 256
-function modVisit(m: i32, depth: i32): i32 {
-  modState[m] = 1
-  for r in imps {
+function modVisit(drv: Driver, m: i32, depth: i32): i32 {
+  drv.graph.modules[m].visit = 1
+  for r in drv.graph.imports {
     if r.mod == m {
       const spec = r.spec
       const key = r.key
@@ -3143,6 +3282,7 @@ function modVisit(m: i32, depth: i32): i32 {
           // A CHAR literal where the specifier belongs — the parser's sentence,
           // shared (`importSpecCharMsg`), because the two scanners must agree.
           modDiagSpan(
+            drv.graph,
             m,
             r.specLine,
             r.specCol,
@@ -3151,14 +3291,16 @@ function modVisit(m: i32, depth: i32): i32 {
           )
         } else if r.specKind == SPEC_NO_FROM {
           modDiagSpan(
+            drv.graph,
             m,
             r.line,
             r.col,
             r.col + r.name.length,
-            modExportListNoFromMsg(m, r.name, r.local),
+            modExportListNoFromMsg(drv.graph, m, r.name, r.local),
           )
         } else if r.specKind == SPEC_ABSENT {
           modDiagSpan(
+            drv.graph,
             m,
             r.specLine,
             r.specCol,
@@ -3168,18 +3310,20 @@ function modVisit(m: i32, depth: i32): i32 {
         } else {
           // The resolver decided the refusal; this renders it at the specifier.
           modDiagSpan(
+            drv.graph,
             m,
             r.specLine,
             r.specCol,
             r.specEnd,
-            modResolve(spec, modKeys[m]).why,
+            modResolve(drv.paths, spec, drv.graph.modules[m].key).why,
           )
         }
       } else {
-        const d = modIndexOfKey(key)
-        if d >= 0 && !modReach[d] {
-        } else if d < 0 || modFound[d] == 0 {
+        const d = modIndexOfKey(drv.graph, key)
+        if d >= 0 && !drv.graph.modules[d].held {
+        } else if d < 0 || !drv.graph.modules[d].found {
           modDiagSpan(
+            drv.graph,
             m,
             r.specLine,
             r.specCol,
@@ -3191,8 +3335,9 @@ function modVisit(m: i32, depth: i32): i32 {
               + "\")"
               + (if key.includes(".vl.vl") { " — an import leaves out the `.vl`" } else { stdRemovedNote(spec) }),
           )
-        } else if modState[d] == 1 {
+        } else if drv.graph.modules[d].visit == 1 {
           modDiagSpan(
+            drv.graph,
             m,
             r.specLine,
             r.specCol,
@@ -3204,9 +3349,10 @@ function modVisit(m: i32, depth: i32): i32 {
               + "\") — move what both files use into a third",
           )
         } else {
-          if modState[d] == 0 {
+          if drv.graph.modules[d].visit == 0 {
             if depth >= MOD_DEPTH_MAX {
               modDiagSpan(
+                drv.graph,
                 m,
                 r.specLine,
                 r.specCol,
@@ -3220,13 +3366,14 @@ function modVisit(m: i32, depth: i32): i32 {
                   + "\")",
               )
             } else {
-              modVisit(d, depth + 1)
+              modVisit(drv, d, depth + 1)
             }
           }
           if r.name != "" {
-            if !modExportsHas(d, r.name) {
+            if !modExportsHas(drv.graph, d, r.name) {
               // A name-shaped problem anchors at the imported NAME token.
               modDiag(
+                drv.graph,
                 m,
                 r.line,
                 r.col,
@@ -3243,8 +3390,8 @@ function modVisit(m: i32, depth: i32): i32 {
       }
     }
   }
-  modState[m] = 2
-  modOrder.push(m)
+  drv.graph.modules[m].visit = 2
+  drv.graph.order.push(m)
   return 0
 }
 // The tail of the not-exported refusal for `name` imported by module `m` from module `d`
@@ -3278,17 +3425,17 @@ function modNotExportedNote(
 // Fills the missing-import index for this graph, once, before any diagnostic can ask it.
 // A re-export under a new name joins as an export. Under the name its declaration has, that is
 // indexed already, and the re-export is the answer only where its module is imported already.
-function modMissingImportIndex() {
+function modMissingImportIndex(graph: Graph) {
   // The written imports only: an injected home edge is no import a hint can tell the author to edit.
   // Copies: a cached row takes its module's new index when the next graph is staged.
-  const written = imps.filter(impWritten)
+  const written = graph.imports.filter(impWritten)
   mimpBegin(
-    modKeys,
+    graph.modules.map((m) => m.key),
     written.map((r) => ({ mod: r.mod, key: r.key, spec: r.spec })),
   )
-  for x in exps { mimpAddExport(x.name, x.mod, -1) }
-  for x in reExps {
-    const from = modExportOrigin(x.mod, x.name)
+  for x in graph.exports { mimpAddExport(x.name, x.mod, -1) }
+  for x in graph.reExports {
+    const from = modExportOrigin(graph, x.mod, x.name)
     const same = from.oMod != x.mod && from.oName == x.name
     mimpAddExport(x.name, x.mod, if same { from.oMod } else { -1 })
   }
@@ -3306,91 +3453,95 @@ function modBuiltinImportNote(name: string): string {
     + "` is a builtin and needs no import; remove it from this list"
 }
 
-// Per module, whether the program doesn't reach it.
-let modAside: boolean[] = []
-
-// `modCompile`'s step 1: orders and validates the graph by a DFS from the entry (table index 0), with
+// Orders and validates the graph by a DFS from the entry (table index 0), with
 // `whole` one from each other std module before it. Returns 1 when that left resolution diagnostics,
 // banked tokenless, and 0 otherwise.
-export function modOrderGraph(whole: boolean = false): i32 {
-  modState = []
-  modOrder = []
-  modDiags = []
-  let s = 0
-  while s < modKeys.length {
-    modState.push(0)
-    s = s + 1
+function modOrderGraph(drv: Driver, whole: boolean = false): i32 {
+  drv.graph.order = []
+  drv.graph.diags = []
+  modMissingImportIndex(drv.graph)
+  const reached = modReached(drv)
+  for m, i in drv.graph.modules {
+    m.visit = 0
+    m.aside = !reached[i]
+    m.held = whole || reached[i]
   }
-  modMissingImportIndex()
-  modReachSet()
-  modAside = []
-  for m in modReach { modAside.push(!m) }
   if whole {
-    modReach = []
-    for _ in modKeys { modReach.push(true) }
-    for m in 1 until modKeys.length {
-      if modState[m] == 0 && modKeyIsStd(modKeys[m]) { modVisit(m, 0) }
+    for m, i in drv.graph.modules {
+      if i > 0 && m.visit == 0 && modKeyIsStd(m.key) { modVisit(drv, i, 0) }
     }
   }
-  modVisit(0, 0)
-  if modDiags.length > 0 {
+  modVisit(drv, 0, 0)
+  if drv.graph.diags.length > 0 {
     // No tokens are loaded yet, so each carries its own position.
-    for d in modDiags { diagAtSpot(d.text, d.line, d.col, d.endCol, d.mod) }
-    modResolveDiagN = modDiags.length
+    for d in drv.graph.diags {
+      diagAtSpot(d.text, d.line, d.col, d.endCol, d.mod)
+    }
+    drv.load.importErrors = drv.graph.diags.length
     return 1
   }
   return 0
 }
 
-// `modCompile`'s step 2: parses each module dependency-first into the SHARED arena, past a failure too, so
+// Parses each module dependency-first into the SHARED arena, past a failure too, so
 // one run reports every file's syntax errors. Each `parseProgram` starts at its own module's first token.
-// Returns the roots in `modOrder`'s order. With `skim`, what is known of a text stands for the function
+// Returns the roots in `Graph.order`'s order. With `skim`, what is known of a text stands for the function
 // bodies of its module until `readBodies` parses them.
-export function modParseAll(skim: boolean = false): i32[] {
+function modParseAll(drv: Driver, skim: boolean = false): i32[] {
   const roots: i32[] = []
-  skims = []
-  modLoadStart = []
-  modLoadMod = []
-  modLoadNode = []
+  drv.load.skims = []
+  drv.load.rows = []
   // The same ranges, in the leaf both `modOfTok` and the emitter's name section read.
   srcmapReset()
-  srcmapSetKeys(modKeys)
+  srcmapSetKeys(drv.graph.modules.map((m) => m.key))
   // The doc table is cleared here, not in `vcLoadToks`: that clear keys on an empty
   // `P.toks`, and a module served from the cache never calls it, so the previous program's
   // rows would answer this one's queries.
   docLinesReset()
   parseImageBegin()
-  for m in modOrder {
+  for m in drv.graph.order {
     const piSpan = parseImageOpen()
     P.pos = tokStreamLen()
     // Record where this module's tokens begin so an occurrence's token maps back
     // to its module (`modOfTok`) for cross-file find-references.
-    modLoadStart.push(tokStreamLen())
-    modLoadMod.push(m)
-    modLoadNode.push(P.nodes.length)
+    drv.load.rows.push({ mod: m, tok: tokStreamLen(), node: P.nodes.length })
     srcmapPush(tokStreamLen(), m)
     // The module every `extern function` this parse declares belongs to — its declaration is
     // banked outside the arena, so it cannot carry a token the merge could read it off later.
     externSetMod(m)
-    const pbo = parseBankOpen(modOneShot)
+    const pbo = parseBankOpen(drv.oneShot)
     if skim {
-      roots.push(modSkim(m))
-      mendRaise(m)
+      roots.push(modSkim(drv, m))
+      mendRaise(drv, m)
       continue
     }
-    vcLoadToksMod(m)
+    vcLoadToksMod(drv, m)
     // A module's image carries the parse flags it set itself; the earlier modules' merge back after.
     const flagsBefore = parseFlagsTake()
     // An unchanged module replays its banked parse instead of parsing again (`parse_bank.vl`).
-    let root = parseBankServe(modKeys[m], modSrcs[m], pbo, false)
+    let root = parseBankServe(
+      drv.graph.modules[m].key,
+      drv.graph.modules[m].src,
+      pbo,
+      false,
+    )
     if root < 0 {
       root = parseProgram()
-      parseBankKeep(modKeys[m], modSrcs[m], pbo, root)
+      parseBankKeep(
+        drv.graph.modules[m].key,
+        drv.graph.modules[m].src,
+        pbo,
+        root,
+      )
     }
     roots.push(root)
-    parseImageClose(piSpan, modIdKeyOf(modKeys[m]), root)
+    parseImageClose(
+      piSpan,
+      modIdKeyOf(drv.paths, drv.graph.modules[m].key),
+      root,
+    )
     parseFlagsMerge(flagsBefore)
-    mendRaise(m)
+    mendRaise(drv, m)
   }
   return roots
 }
@@ -3404,7 +3555,6 @@ type Skim = {
   // Whether `readBodiesFrom` is to parse it.
   wanted: boolean,
 }
-let skims: Skim[] = []
 
 // The lengths past `open` that `Outline.sizes` has.
 function sizesFrom(open: i32[]): i32[] {
@@ -3418,13 +3568,17 @@ function sizesFrom(open: i32[]): i32[] {
 }
 
 // Parses module `m` without the bodies it is known to have, or whole, and answers its root.
-function modSkim(m: i32): i32 {
+function modSkim(drv: Driver, m: i32): i32 {
   const open = pbSideOpen()
   const flags = parseFlagsTake()
-  const file = modCacheLookup(modKeys[m], modSrcs[m])
+  const file = modCacheLookup(
+    drv,
+    drv.graph.modules[m].key,
+    drv.graph.modules[m].src,
+  )
   const known = if file == null || file.toks == null { null } else { file.known }
   if known != null {
-    vcLoadToksMod(m, true)
+    vcLoadToksMod(drv, m, true)
     const root = parseProgram(
       false,
       {
@@ -3438,7 +3592,7 @@ function modSkim(m: i32): i32 {
     if P.diags.length == open[4] && i32ListEq(sizesFrom(open), known.sizes) {
       parseFlagsTake()
       parseFlagsMerge(flags | known.flags)
-      skims.push({ open, known, made: null, wanted: false })
+      drv.load.skims.push({ open, known, made: null, wanted: false })
       return root
     }
     while P.diags.length > open[4] { P.diags.pop() }
@@ -3447,7 +3601,7 @@ function modSkim(m: i32): i32 {
     P.pos = open[1]
   }
   const externs = open[24] + open[25]
-  vcLoadToksMod(m)
+  vcLoadToksMod(drv, m)
   const bodies: Bodies = {
     gaps: [],
     base: open[1],
@@ -3463,7 +3617,7 @@ function modSkim(m: i32): i32 {
     && P.diags.length == open[4]
     && now[24] + now[25] == externs
   const homes = if file == null { { holes: false, may: 0, sure: 0 } } else { file.homes }
-  skims.push(
+  drv.load.skims.push(
     {
       open,
       known: null,
@@ -3476,61 +3630,63 @@ function modSkim(m: i32): i32 {
 
 // Parses the bodies of the module that node `at` is of, where they are left out. Every node, token and
 // spelling keeps its number.
-export function readBodies(at: i32) { return readBodiesOf(skimOf(at)) }
+export function readBodies(at: i32) {
+  return readBodiesOf(driver, skimOf(driver.load, at))
+}
 
 // The same for the module that token `at` is of.
 export function readBodiesOfTok(at: i32) {
-  let o = skims.length - 1
-  while o >= 0 && skims[o].open[1] > at { o = o - 1 }
-  return readBodiesOf(o)
+  let o = driver.load.skims.length - 1
+  while o >= 0 && driver.load.skims[o].open[1] > at { o = o - 1 }
+  return readBodiesOf(driver, o)
 }
 
 // The place among `skims` of the module that node `at` is of, or -1.
-function skimOf(at: i32): i32 {
-  let o = skims.length - 1
-  while o >= 0 && skims[o].open[0] > at { o = o - 1 }
+function skimOf(load: Load, at: i32): i32 {
+  let o = load.skims.length - 1
+  while o >= 0 && load.skims[o].open[0] > at { o = o - 1 }
   return o
 }
 
-function readBodiesOf(o: i32) {
-  if o < 0 || skims[o].known == null { return 0 }
-  return readBodiesFrom(o)
+function readBodiesOf(drv: Driver, o: i32) {
+  if o < 0 || drv.load.skims[o].known == null { return 0 }
+  return readBodiesFrom(drv, o)
 }
 
 // Parses the bodies of every module that one of `nodes` is of. The rows of all other modules are moved once,
 // however many modules that is.
 export function readBodiesOfAll(nodes: i32[]) {
-  let first = skims.length
+  let first = driver.load.skims.length
   for at in nodes {
-    const o = skimOf(at)
-    if o >= 0 && skims[o].known != null {
-      skims[o].wanted = true
+    const o = skimOf(driver.load, at)
+    if o >= 0 && driver.load.skims[o].known != null {
+      driver.load.skims[o].wanted = true
       if o < first { first = o }
     }
   }
-  if first == skims.length { return 0 }
-  return readBodiesFrom(first)
+  if first == driver.load.skims.length { return 0 }
+  return readBodiesFrom(driver, first)
 }
 
 // Parses the bodies of module `o` and of each wanted one after it. The rows of the others are taken out from the
 // last on, and put back in their order.
-function readBodiesFrom(o: i32) {
-  skims[o].wanted = true
+function readBodiesFrom(drv: Driver, o: i32) {
+  drv.load.skims[o].wanted = true
   let end = pbSideOpen()
   const tails: PbTail[] = []
-  let k = skims.length - 1
+  let k = drv.load.skims.length - 1
   while k > o {
-    if skims[k].wanted {
-      pbSideCut(skims[k].open)
+    if drv.load.skims[k].wanted {
+      pbSideCut(drv.load.skims[k].open)
     } else {
-      tails.push(pbTailTake(skims[k].open))
+      tails.push(pbTailTake(drv.load.skims[k].open))
     }
     k = k - 1
   }
-  pbSideCut(skims[o].open)
+  pbSideCut(drv.load.skims[o].open)
   k = o
-  while k < skims.length {
-    const s = skims[k]
+  while k < drv.load.skims.length {
+    const s = drv.load.skims[k]
     k = k + 1
     if !s.wanted {
       const tail = tails.pop()
@@ -3539,11 +3695,11 @@ function readBodiesFrom(o: i32) {
     }
     s.wanted = false
     s.known = null
-    const later = if k == skims.length { end } else { skims[k].open }
+    const later = if k == drv.load.skims.length { end } else { drv.load.skims[k].open }
     const cut = pbSideOpen()
-    externSetMod(modLoadMod[k - 1])
+    externSetMod(drv.load.rows[k - 1].mod)
     P.pos = tokStreamLen()
-    vcLoadToksMod(modLoadMod[k - 1])
+    vcLoadToksMod(drv, drv.load.rows[k - 1].mod)
     parseProgram()
     const now = pbSideOpen()
     // Another number of nodes would have every later number mean another.
@@ -3555,8 +3711,8 @@ function readBodiesFrom(o: i32) {
     }
     const again = { open: s.open, end: later, cut, now }
     let j = k
-    while j < skims.length {
-      skims[j].open = pbOpenMoved(skims[j].open, again)
+    while j < drv.load.skims.length {
+      drv.load.skims[j].open = pbOpenMoved(drv.load.skims[j].open, again)
       j = j + 1
     }
     end = pbOpenMoved(end, again)
@@ -3566,10 +3722,11 @@ function readBodiesFrom(o: i32) {
 
 // Whether module `m` is a dependency (diagnostics.md D4.7): a std module, or one whose root is not
 // the entry's. A host that stages no root makes every other module the project's.
-export function modIsDep(m: i32): boolean {
-  if modIsStdSpec(modKeys[m]) { return true }
-  const own = modRootOf(modKeys[m])
-  return own != null && own != (modRootOf(modKeys[0]) ?? own)
+function modIsDep(drv: Driver, m: i32): boolean {
+  if modIsStdSpec(drv.graph.modules[m].key) { return true }
+  const own = modRootOf(drv.paths, drv.graph.modules[m].key)
+  return own != null
+    && own != (modRootOf(drv.paths, drv.graph.modules[0].key) ?? own)
 }
 
 // The position in dependency order of the module type diagnostic `i` is anchored in (the
@@ -3577,10 +3734,12 @@ export function modIsDep(m: i32): boolean {
 // Listing type diagnostics stably by it gives the same rows whether or not a check served.
 export function diagOrderKey(i: i32): i32 {
   const j = i - P.diags.length
-  if j < 0 || j >= E.diags.length || modKeys.length == 0 { return -1 }
+  if j < 0 || j >= E.diags.length || driver.graph.modules.length == 0 {
+    return -1
+  }
   let m = tDiagMod(j)
   if m < 0 { m = 0 }
-  for x, o in modOrder {
+  for x, o in driver.graph.order {
     if x == m { return o }
   }
   return -1
@@ -3591,22 +3750,4 @@ function tDiagMod(j: i32): i32 {
   const nd = E.diags[j].tat
   const tk = nodeLastTok(nd)
   return if tk < 0 { -1 } else { modOfTok(tk) }
-}
-
-// Whether the entry's imports bind `name` to a declaration of the module with key `key`.
-export function modEntryImports(name: string, key: string): boolean {
-  for r in modImpRowsOf(0) {
-    const d = if r.local == name { modIndexOfKey(r.key) } else { -1 }
-    if d >= 0 && modKeys[modExportOrigin(d, r.name).oMod] == key { return true }
-  }
-  return false
-}
-
-// Each module's rows of `imps`, ascending, built once per `modCompile` before the
-// per-module passes, so each walks its own imports rather than every module's.
-export let modImpRows: ImportRow[][] = []
-// Module `m`'s import rows, or none for an index outside the table.
-export function modImpRowsOf(m: i32): ImportRow[] {
-  if m < 0 || m >= modImpRows.length { return [] }
-  return modImpRows[m]
 }

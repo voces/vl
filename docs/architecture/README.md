@@ -88,11 +88,12 @@ source ─► lexer ─► parser ─► node arena ─► core walk ───�
   single-producer.
 - **A refusal is decided once, by the phase that owns its rule.** A text the lexer or parser takes is refused by the
   core's walk. A build refuses only what `vl check` could not know, and each such refusal is a defect.
-- **State lives from the phase that produces it to the last phase that reads it.** The driver
-  releases it through one registry, the per-compile reset, so no fact survives from one
-  compilation to the next: the syntax, for one, is a single value, replaced whole (`ast.vl:parserReset`).
-  What a later compile may reuse is a cache keyed by the text it came from, or a counter, and its
-  declaration says that it lasts. What only the walk reads is let go before code is made (`record.vl:dropWalks`).
+- **State lives from the phase that produces it to the last phase that reads it.** A phase
+  keeps it in one value that its functions take, and a new value for the next program ends it: the
+  driver's in `driver.vl:modReset` and `buildReset`, the syntax in `ast.vl:parserReset`, the core's in
+  `core_build.vl:build`. What a later compile may reuse is a cache keyed by the text it came from, or a
+  counter, and its declaration says that it lasts. What only the walk reads is let go before code is
+  made (`record.vl:dropWalks`).
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 
