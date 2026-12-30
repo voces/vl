@@ -1444,8 +1444,8 @@ function twice<T>(_x: T): string {
 }
 ```
 
-> Why: `infer` shows which names are new. Any other name means what it means around the `match`. No type
-> in a signature is computed from a type parameter (OPEN-QUESTIONS.md Q25).
+> Why: `infer` shows which names are new. A name that the pattern does not introduce means what it
+> means around the `match`. No type in a signature is computed from a type parameter (OPEN-QUESTIONS.md Q25).
 
 ### <a id="t9-11g"></a>**T9.11g** Checking and using shape functions
 

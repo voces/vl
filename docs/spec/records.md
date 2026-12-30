@@ -1044,7 +1044,7 @@ const d: i64[] = r.list // refused: `d`: expected i64[], got i32[]
 
 - **From one number type to another, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
   become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)).
-- **The elements can become a union** that has their type, as in `(i32 | null)[]`.
+- **The elements can become a union** that has their type, or a wider one of the same kind of number, as in `(i32 | null)[]`.
 - **A list of records** can get wider fields, as a record can ([T4.5](#t4-5)).
 - **Used at two types**, the list takes one of them only if they differ in nothing but wider record
   fields. It is then built with the wider fields. Otherwise, as with `i32[]` and `i64[]`, it keeps the
@@ -1076,7 +1076,7 @@ print(v is readonly i64[]) // prints true
 > that holds the list has one type for it, so nothing can store a value that another reader does not expect. If a
 > list could take another member than its elements, the two would disagree about which member they are.
 
-> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. An `i32[]` can become an `f64[]` if another function uses the variable. An element that holds the list, such as `m[0]` for `const m = [a]`, can give it the type too.
+> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. An `i32[]` can become an `f64[]` if another function uses the variable or it is exported. An element that holds the list, such as `m[0]` for `const m = [a]`, can give it the type too.
 
 ### <a id="t6-3"></a>**T6.3** No tuples
 
