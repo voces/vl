@@ -2,6 +2,18 @@
 // in two programs that differ in one thing. Where the key says the first one's code still holds, it is
 // the code the second one gets from nothing.
 
+import { heapTypeEntry } from "../../../compiler/gen_types"
+import { heapIsA } from "../../../compiler/ir_verify"
+import {
+  HEAP_STRUCT,
+  HeapPart,
+  HeapType,
+  heapArray,
+  heapList,
+  heapNum,
+  heapRecord,
+  heapRef,
+} from "../../../compiler/heap_types"
 import { expect, fail, it } from "std:test"
 import {
   add,
@@ -57,7 +69,6 @@ import {
 import { unitMap, unitMapType } from "../../../compiler/ir_unit_map"
 import {
   PRINTS,
-  heapIsA,
   runtimeType,
   unitCode,
   unitType,
@@ -74,6 +85,7 @@ import {
   unitKeyText,
   unitLink,
   unitLinkOpen,
+  unitLinkType,
   unitLinkRest,
   unitMake,
   unitOffer,
@@ -226,9 +238,6 @@ function given(w: Program): i32 { return w.prints + 3 }
 // Where callee `i` stands among them.
 function place(w: Program, i: i32): i32 { return (i + w.order) % 3 }
 
-// Heap type index `ix` as an entry holds it, for `bytes`: a signed number, so past 63 it takes two.
-function index(ix: i32): string { return "\{ix & 127 | 128} \{ix >> 7}" }
-
 function open(w: Program) {
   const two = if w.order % 2 == 0 { DIGITS } else { [DIGITS[1], DIGITS[0]] }
   const funcs = [...PRINTS.slice(0, w.prints), ...two, "halt"]
@@ -257,7 +266,7 @@ function open(w: Program) {
     },
   )
   for i in 0 until w.others {
-    unitTypeSet(gen, unitType(gen, "other\{i}"), bytes("80 0 95 0"))
+    unitTypeSet(gen, unitType(gen, "other\{i}"), heapRecord([]))
   }
   if w.order % 2 == 1 {
     repReserve(gen.reps)
@@ -271,16 +280,16 @@ function open(w: Program) {
   const record = (fields: i32[], n: i32) => {
     return { rrFields: fields, rrHeapKey: n + w.others * 100 }
   }
-  const list = (name: string, of: i32, elem: string) => {
+  const list = (name: string, of: i32, elem: HeapPart) => {
     const r = repMint(gen.reps, { rlsElem: of })
-    const back = own(name + " back", r, "80 0 94 \{elem} 1")
-    const at = own(name, r, "80 0 95 3 100 \{index(back)} 1 127 1 127 1")
+    const back = own(name + " back", r, heapArray(elem))
+    const at = own(name, r, heapList(back))
     repStoreNote(gen.reps, r, at, back)
     return r
   }
   const lists = () => {
     const p = repMint(gen.reps, record([i, i], 1))
-    const pTy = own("P", p, "80 0 95 2 127 1 127 1")
+    const pTy = own("P", p, heapRecord([heapNum("i32"), heapNum("i32")]))
     const n = if w.wide { l } else { i }
     R = {
       i,
@@ -290,14 +299,16 @@ function open(w: Program) {
       n,
       d: REP_F64,
       p,
-      ps: list("P[]", p, "99 \{index(pTy)}"),
-      flat: list("i32[]", i, "127"),
+      ps: list("P[]", p, heapRef(pTy, true)),
+      flat: list("i32[]", i, heapNum("i32")),
     }
     Q.t = repMint(gen.reps, record([i, R.flat], 2))
     const at = own(
       "T",
       Q.t,
-      "80 0 95 2 127 1 99 \{index(repStoreHeap(gen.reps, R.flat))} 1",
+      heapRecord(
+        [heapNum("i32"), heapRef(repStoreHeap(gen.reps, R.flat), true)],
+      ),
     )
     Q.u = Q.t
     if w.twin {
@@ -314,7 +325,7 @@ function open(w: Program) {
   }
   const nullable = () => {
     const o = repMint(gen.reps, record([if w.bools { b } else { i }], 3))
-    const at = own("O", o, "80 0 95 1 127 1")
+    const at = own("O", o, heapRecord([heapNum("i32")]))
     Q.o = repMint(gen.reps, { rnInner: o })
     repStoreNote(gen.reps, Q.o, at, -1)
   }
@@ -333,11 +344,13 @@ function open(w: Program) {
     const m = if flip { a } else { c }
     repSet(gen.reps, Q.node, record([i, Q.mN], 4))
     repSet(gen.reps, Q.m, record([if w.deep { l } else { i }, Q.nodeN], 5))
-    unitTypeSet(gen, node, bytes("80 0 95 2 127 1 99 \{index(m)} 1"))
+    unitTypeSet(gen, node, heapRecord([heapNum("i32"), heapRef(m, true)]))
     unitTypeSet(
       gen,
       m,
-      bytes("80 0 95 2 \{if w.deep { 126 } else { 127 }} 1 99 \{index(node)} 1"),
+      heapRecord(
+        [heapNum(if w.deep { "i64" } else { "i32" }), heapRef(node, true)],
+      ),
     )
     for r in [Q.node, Q.nodeN] { repStoreNote(gen.reps, r, node, -1) }
     for r in [Q.m, Q.mN] { repStoreNote(gen.reps, r, m, -1) }
@@ -350,13 +363,17 @@ function open(w: Program) {
 // Maps over one pair of lists, read at two types and made in either order.
 function views(w: Program) {
   const base = unitType(gen, "Base")
-  unitTypeSet(gen, base, bytes("80 0 95 1 127 1"))
+  unitTypeSet(gen, base, heapRecord([heapNum("i32")], -1, true))
   const sub = unitType(gen, "Sub")
-  unitTypeSet(gen, sub, bytes("80 1 \{index(base)} 95 2 127 1 127 1"))
+  unitTypeSet(
+    gen,
+    sub,
+    heapRecord([heapNum("i32"), heapNum("i32")], base, true),
+  )
   const back = unitType(gen, "Sub[] back")
-  unitTypeSet(gen, back, bytes("80 0 94 99 \{index(sub)} 1"))
+  unitTypeSet(gen, back, heapArray(heapRef(sub, true)))
   const wrap = unitType(gen, "Sub[]")
-  unitTypeSet(gen, wrap, bytes("80 0 95 3 100 \{index(back)} 1 127 1 127 1"))
+  unitTypeSet(gen, wrap, heapList(back))
   const strs = repMint(gen.reps, { rlsElem: R.s })
   repStoreNote(
     gen.reps,
@@ -1176,7 +1193,7 @@ it("refuses to store in a map what its lists can't hold", () => {
   const back = own(
     "Base[] back",
     bases,
-    "80 0 94 99 \{index(repStoreHeap(gen.reps, wide.v))} 1",
+    heapArray(heapRef(repStoreHeap(gen.reps, wide.v), true)),
   )
   repStoreNote(gen.reps, bases, runtimeType(gen, "i32[]"), back)
   const m = repMint(gen.reps, { rmVal: V[1].v, rmKey: R.i })
@@ -1185,7 +1202,7 @@ it("refuses to store in a map what its lists can't hold", () => {
   // A map writes its lists' arrays.
   const longs = repMint(gen.reps, { rlsElem: R.l })
   const made = (last: i32): i32 => {
-    const at = own("longs \{last}", longs, "80 0 94 126 \{last}")
+    const at = own("longs \{last}", longs, heapArray(heapNum("i64", last == 1)))
     repStoreNote(gen.reps, longs, runtimeType(gen, "i32[]"), at)
     return unitMap(
       gen,
@@ -1241,24 +1258,63 @@ it("holds a map's values as its lists do, whichever map is first", () => {
 
 it("knows what a heap type is a kind of", () => {
   opened(bare(["f"]))
-  const make = (name: string, entry: string) => {
+  const make = (name: string, of: HeapType) => {
     const t = unitType(gen, name)
-    unitTypeSet(gen, t, bytes(entry))
+    unitTypeSet(gen, t, of)
     return t
   }
-  const base = make("base", "80 0 95 1 127 1")
+  const base = make("base", heapRecord([heapNum("i32")], -1, true))
   const types = [
     base,
-    make("sub", "80 1 \{index(base)} 95 2 127 1 127 1"),
-    make("array", "80 0 94 127 1"),
-    make("func", "96 0 0"),
+    make(
+      "sub",
+      heapRecord([heapNum("i32"), heapNum("i32")], base, true),
+    ),
+    make("array", heapArray(heapNum("i32"))),
+    unitType(gen, "unset"),
   ]
   // `any`, `eq`, `struct`, `array`, `func`, then `base`.
   const kinds = [-18, -19, -21, -22, -16, base]
   const seen = types.map(
-    (t) => kinds.map((k) => if heapIsA(gen, t, k) { "y" } else { "n" }).join(""),
+    (t) => kinds.map((k) => if heapIsA(gen.reps, t, k) { "y" } else { "n" }).join(""),
   )
-  expect(seen.join(" ")).toEqual("yyynny yyynny yynynn nnnnyn")
+  expect(seen.join(" ")).toEqual("yyynny yyynny yynynn nnnnnn")
+})
+
+it("writes a heap type's entry as wasm reads it", () => {
+  const entry = (t: HeapType) => heapTypeEntry(t).map((b) => "\{b as i32}").join(" ")
+  expect(
+    entry(
+      heapRecord(
+        [
+          heapNum("i32"),
+          heapNum("i64", false),
+          heapNum("f32"),
+          heapNum("f64"),
+          heapNum("v128"),
+          heapRef(HEAP_STRUCT, true),
+          heapRef(64, false, false),
+        ],
+      ),
+    ),
+  ).toEqual(
+    "95 7 127 1 126 0 125 1 124 1 123 1 99 107 1 100 192 0 0",
+  )
+  expect(entry(heapArray(heapNum("i8")))).toEqual("94 120 1")
+  expect(entry(heapArray(heapNum("i16")))).toEqual("94 119 1")
+  expect(entry(heapRecord([], -1, true))).toEqual("80 0 95 0")
+  expect(entry(heapRecord([], 200))).toEqual("79 1 200 1 95 0")
+  expect(entry(heapRecord([], 3, true))).toEqual("80 1 3 95 0")
+})
+
+it("stops a module that links a heap type nobody set", () => {
+  opened(bare(["f"]))
+  unitType(gen, "unset")
+  const l = unitLinkOpen(gen, unitStoreNew())
+  unitLinkType(l, "unset")
+  l.ukNext = gen.unit.umFuncs.length
+  unitLinkRest(l)
+  expect(l.ukWhy).toEqual("the module has no readable type tunset")
 })
 
 function bare(funcs: string[]): UnitModule {
@@ -1363,7 +1419,11 @@ it("sees a change that no variable holds", () => {
         (wide) => {
           const t = if wide { i64s() } else { i32s() }
           const p = repMint(gen.reps, { rrFields: [t], rrHeapKey: 1 })
-          const at = own("P", p, "80 0 95 1 \{if wide { 126 } else { 127 }} 1")
+          const at = own(
+            "P",
+            p,
+            heapRecord([heapNum(if wide { "i64" } else { "i32" })]),
+          )
           const r = if raws { repMint(gen.reps, { rwHeap: at, rwNull: true }) } else { repMint(gen.reps, { rnInner: p }) }
           repStoreNote(gen.reps, r, at, -1)
           start("f", REP_BOOL)
@@ -1389,7 +1449,7 @@ it("sees a change that no variable holds", () => {
         const b = REP_BOOL
         const t = if wide { i32s() } else { b }
         const p = repMint(gen.reps, { rrFields: [t], rrHeapKey: 1 })
-        const at = own("P", p, "80 0 95 1 127 1")
+        const at = own("P", p, heapRecord([heapNum("i32")]))
         const r = repMint(gen.reps, { rnInner: p })
         repStoreNote(gen.reps, r, at, -1)
         start("f", i32s())
@@ -1416,7 +1476,11 @@ it("sees a change that no variable holds", () => {
   const called = (wide: boolean) => {
     const t = if wide { i64s() } else { i32s() }
     const own = unitType(gen, "sig")
-    unitTypeSet(gen, own, bytes("95 1 \{if wide { 126 } else { 127 }} 0"))
+    unitTypeSet(
+      gen,
+      own,
+      heapRecord([heapNum(if wide { "i64" } else { "i32" }, false)]),
+    )
     start("f", i32s())
     param(i32s())
     const env = repMint(gen.reps, { rwHeap: -21, rwNull: true })
@@ -1550,7 +1614,7 @@ it("refuses code in another function's place", () => {
 it("tells two modules of one description apart", () => {
   const m = bare(["f"])
   const store = unitStoreNew()
-  const keyOf = (field: i32, entry: string) => {
+  const keyOf = (field: i32, entry: HeapType) => {
     opened(m)
     const r = repMint(gen.reps, { rrFields: [field], rrHeapKey: 1 })
     repStoreNote(gen.reps, r, own("P", r, entry), -1)
@@ -1569,9 +1633,9 @@ it("tells two modules of one description apart", () => {
       },
     )
   }
-  const narrow = keyOf(REP_I32, "80 0 95 1 127 1")
-  expect(keyOf(REP_I64, "80 0 95 1 126 1") == narrow).toBeFalse()
-  expect(keyOf(REP_I32, "80 0 95 1 127 1") == narrow).toBeTrue()
+  const narrow = keyOf(REP_I32, heapRecord([heapNum("i32")]))
+  expect(keyOf(REP_I64, heapRecord([heapNum("i64")])) == narrow).toBeFalse()
+  expect(keyOf(REP_I32, heapRecord([heapNum("i32")])) == narrow).toBeTrue()
 })
 
 it("stops a module where two things have one name", () => {
