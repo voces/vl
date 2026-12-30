@@ -193,19 +193,49 @@ export function takersOf(w: Walk, all: Answer[], x: Value): Answer[] {
   return out
 }
 
-// The members of `t` that hold method `name` in a field, where the others don't and a function whose `self` is a
-// `self` takes them only as records with more fields than its own: a call of one of them takes the field (E11.6). One
-// whose `self` names such a member, or is -1 for anything, is a function for the whole union (E11.7).
+// The members of `t` that hold method `name` in a field, where the others don't, and that the function called has no
+// such field for in its `self`, or -1 for anything: a call on one of them takes the field (E11.6). A `self` that has it
+// is written for the whole union (E11.7).
 export function heldPast(w: Walk, self: i32, t: i32, name: string): i32[] {
-  if self < 0 { return [] }
   const all = membersOf(w.ts, t)
-  const has = all.filter((m) => {
-    const r = recordNode(w, m)
-    return r != null && r.names.includes(name)
+  const fieldsOf = (m: i32) => recordNode(w, m)?.names ?? []
+  const has = all.filter((m) => fieldsOf(m).includes(name))
+  if has.length == 0 || has.length == all.length { return [] }
+  const own = (if self < 0 { [] } else { membersOf(w.ts, self) })
+    .map(fieldsOf)
+    .filter((names) => names.includes(name))
+  return has.filter((m) => {
+    const names = fieldsOf(m)
+    return !own.some((one) => one.every((f) => names.includes(f)))
   })
-  if has.length == all.length { return [] }
-  const own = membersOf(w.ts, self).map((m) => kindNamed(w.ts, m))
-  return has.filter((m) => !own.includes(kindNamed(w.ts, m)))
+}
+
+// Whether `a` and `b` are one function.
+export function isOne(a: Answer, b: Answer | null): boolean {
+  return b != null && a.home.key == b.home.key && a.name == b.name
+}
+
+// A function other than `f` that a call of `name` on one member of `t` alone finds from module `m`, or null: one in
+// scope there goes before `f`, which the name of `t` brought (M5.1a).
+export function besideFound(
+  w: Walk,
+  m: Module,
+  t: i32,
+  name: string,
+  f: Answer,
+): Answer | null {
+  const all = membersOf(w.ts, t)
+  if all.length < 2 { return null }
+  for k in all {
+    for step in [meaningsIn(w, m, name), broughtTo(w, m, k, name)] {
+      const fit = takersOf(w, step, plain(k, ovOf(-1)))
+      for a in fit {
+        if !isOne(f, a) { return a }
+      }
+      if fit.length > 0 { break }
+    }
+  }
+  return null
 }
 
 // The type that the `self` of `s` is written with, or -1 where it takes anything.
@@ -462,7 +492,10 @@ export type Found = { f: Answer | null, several: boolean }
 // beside the type that `t` is named by (E11.6).
 export function foundIn(w: Walk, m: Module, t: i32, name: string): Found {
   const own = onlyOf(w, meaningsIn(w, m, name), t, name)
-  return if own.f != null || own.several { own } else { onlyOf(w, broughtTo(w, m, t, name), t, name) }
+  if own.f != null || own.several { return own }
+  const met = onlyOf(w, broughtTo(w, m, t, name), t, name)
+  const f = met.f
+  return if f == null || besideFound(w, m, t, name, f) == null { met } else { { f: null, several: true } }
 }
 
 // The one of `all`, functions called `name`, that takes a `t`.

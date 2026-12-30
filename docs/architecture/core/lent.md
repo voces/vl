@@ -43,8 +43,8 @@ its own, and a function value that does what another module than the one that na
   ([reuse](reuse.md)). A reader of the type arguments counts from the end.
 - The body looks first at what was lent for the type parameter that the program's text says the value is of, then
   at what its own module means by the name. A method is lent only where that module has none for the whole type
-  argument, or several, of which a call would be refused, so the two never compete there, and one that takes a narrower type is not asked. Written type arguments
-  say it themselves.
+  argument, or has several, where its own call is refused. So the two never compete there, and one that takes a
+  narrower type is not asked. Written type arguments say it themselves.
 - What the text says of an expression is a type in which each type parameter is a mark, a type of its own, and so is a
   part of which nothing is said (`says.vl:saidOf`). It comes from written types: that of a variable, a field, an
   element, an entry or a cast, and the result that is written for the function called, with what the arguments say for
