@@ -18,9 +18,6 @@ Health at a glance:
 
 ```sh
 vl run scripts/check-health-caps.vl
-for f in check_fn_tag check_write_scan emit_elab emit_mono wasmEmit emit_classify; do
-  [ -f "compiler/$f.vl" ] && wc -l "compiler/$f.vl"
-done
 ```
 
 Open queues: open PRs (`gh api "repos/voces/vl/pulls?state=open"`), open defects (the known cases in `tests/cases/known/`), and capability sites (`vl run scripts/emit-refusal-sites.vl`).
@@ -68,7 +65,7 @@ The work moves between several Claude accounts during a week. Each account has i
    - The head is still `<sha>`, the PR is mergeable, and required CI on `<sha>` is green.
    - `vl run scripts/check-health-caps.vl` passes.
    - Required verdicts are quoted in the PR body and passing (`AGENTS.md`, "Mandatory second-pass reviews"). `PER-ROW` and `UNSOUND` are refusals.
-   - Net size: growth in `compiler/` lines, file count, or any file scheduled for deletion is called out in the PR body, and a move is not labeled a deletion.
+   - Net size: growth in `compiler/` lines or file count is called out in the PR body, and a move is not labeled a deletion.
 3. Prove up to 6 `READY` PRs with one full run of CI, and read each check for `LAND-OK` or `LANDED` (grep for it, never `tail -1`):
    - A batch starts when 6 PRs are `READY`, or with those that are once the oldest has waited 2 hours. A risky change, and a fix for a wrong answer, lands alone and at once.
    - Merge master and the PRs' heads into one branch, push it, and dispatch `ci.yml` on it. A PR that doesn't merge without help merges master itself first.

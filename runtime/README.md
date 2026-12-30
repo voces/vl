@@ -51,7 +51,7 @@ release reads new kinds; a major release drops a generation.
 
 ## Publishing
 
-Releases are published by `.github/workflows/publish-runtime.yml` when a `runtime-v<version>` tag
+Releases are published by the `publish-runtime` job of `.github/workflows/release.yml` when a `runtime-v<version>` tag
 is pushed. The workflow uses npm trusted publishing: GitHub's OIDC token stands in for an npm
 token, and npm attaches the provenance attestation itself. The tag must match the `version` in
 `package.json`. `prepack` writes `loader.d.ts` from the JSDoc in `loader.js` with the repo's
@@ -66,7 +66,7 @@ steps once:
    Actions and fill in:
    - organization `voces`;
    - repository `vl`;
-   - workflow filename `publish-runtime.yml`.
+   - workflow filename `release.yml`.
 
    Leave `npm publish` unticked under allowed actions, so the workflow's `npm stage publish`
    uploads a staged version that goes live only after a maintainer approves it with 2FA.

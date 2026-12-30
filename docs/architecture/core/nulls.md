@@ -213,7 +213,7 @@ that reads a variable of the module or at an element of a list, `begunAs` puts t
 mistake there is said not to be built.
 
 A number that may be null goes to a wider number that may be null by a test
-(`values.vl:widerOrNull`). A record that may be null is read as another record only where the
+(`values.vl:eachOrNull`). A record that may be null is read as another record only where the
 other's fields lead its own (`values.vl:otherOrNull`); any other pair is refused, since only a
 record that is there is made again.
 
@@ -239,7 +239,7 @@ what the function knows, but for the facts that a call can end, each of which is
 - Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `wroteField` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
-- Shows that a list holds something: `sawLength` and `showLength` for a test of its length, and `knowFilled` past a `push`, read by `isFilled` alone (`knowFilled` only looks whether one stands). `CUT` ends it, which `taken` counts from `Builder.cuts` (`code.vl:resizing`, `values.vl:replaced`). A loop is walked again for it only where a turn read it (`Walk.used`), so every reader goes through `factOf`.
+- Shows that a list holds something: `sawLength` and `showLength` for a test of its length, and `knowFilled` past a `push`, read by `isFilled` alone (`knowFilled` only looks whether one stands). `CUT` ends it, which `taken` counts from `Builder.cuts` (`code.vl:stmt`, `values.vl:replaced`). A loop is walked again for it only where a turn read it (`Walk.used`), so every reader goes through `factOf`.
 - Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
 - Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part. The two also link the facts of one part, for `isNewest`.
   `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.

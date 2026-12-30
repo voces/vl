@@ -23,25 +23,21 @@ native `vl` CLI, and an in-browser playground.
    - Complete union unboxing with hidden variant IDs
      and strict ANF + stackify lowering.
 2. **Type system & language features:**
-   - **Flow narrowing:** index after `?.`, `?.` call over map reads, proof-carrying narrowing across
+   - **Flow narrowing:** `?.` call over map reads, proof-carrying narrowing across
      calls/aliases (`docs/spec/narrowing.md`), narrowing at computed indices, and flow-sensitive
      reads of `let` bindings for function values.
-   - **Equality & collections:** struct keys for `Map`/`Set` (A15.2), `IdentityMap`/`IdentitySet` in
-     `std`, width subtyping for containers (`Wide[]` into `Narrow[]`), `map`/`filter` on `Map`/`Set`,
-     and `readonly` variance beyond lists.
-   - **Generics & literals:** const generics (`type Buf<N: i32>`), optional/default parameters on
-     lambdas, polymorphic recursion via uniform representation, and `[null]` element inference from
-     first non-null use.
-   - **Deep `as` over `Json`** and `std:math` clamp-to-range helper.
+   - **Equality & collections:** `IdentityMap`/`IdentitySet` in `std`, and `map`/`filter` on `Map`/`Set`.
+   - **Generics & literals:** const generics (`type Buf<N: i32>`), polymorphic recursion via uniform
+     representation, and `[null]` element inference from first non-null use.
+   - **Deep `as` over `Json`.**
    - **Flat types structural by default** (`new` for nominal), plus `Buf` memory safety ruling.
 3. **Codegen, optimizer & runtime:**
    - **IR optimization:** induction-range bounds-check elimination (`ir_bce.vl`), Heap2Local,
      representation inference (header-less fixed arrays, unboxed nullable scalars, value types,
-     `Set` without `vals` array), equal-body sharing for generic copies, and constant list lengths.
+     `Set` without `vals` array), and equal-body sharing for generic copies.
    - **Diagnostics & debugging:** value-rich panic messages, exact trap kinds through `-O`/`-O3`,
      source-located plain-language emit messages, and `--notes` for declined IR/opt paths.
-   - **Strings & memory:** linear module-global string building, UTF-8 source intake, faster
-     non-ASCII printing, and narrow 8/16-bit stores (`std:buffer`).
+   - **Strings & memory:** UTF-8 source intake and faster non-ASCII printing.
    - **Concurrency:** stack switching, `map(f, limit)`, and effect inference.
 4. **CLI, LSP, Playground & Distribution:**
    - **CLI & `vl test`:** incremental `--watch`,
@@ -54,11 +50,9 @@ native `vl` CLI, and an in-browser playground.
      ([`dev-reference.md`](docs/internals/dev-reference.md#migrations-between-versions)).
    - **LSP & formatter:** lossless parser recovery stage 2, bound-granted completion/hover,
      workspace-wide UFCS completion, AST type-syntax fidelity, and syntax-tree lints/quick-fixes.
-   - **Playground:** sandboxed Web Worker execution with time/step limits before public deploy.
    - **Native backend:** ahead-of-time x86-64/aarch64 compilation from Logical IR
      ([`native-backend-design.md`](docs/internals/native-backend-design.md)).
-   - **Shrink TS & shell:** port remaining `scripts/*.ts` and `tests/node/` suites to VL where VL
-     can drive them.
+   - **Shrink TS & shell:** port the `tests/node/` suites to VL where VL can drive them.
 
 ## Parked / explicit non-goals
 
