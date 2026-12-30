@@ -16,7 +16,9 @@ import { codeToks, mapTypeEdits } from "./map_respell"
 import { sortStable, u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
+  Build,
   buildAfterCompile,
+  buildArmMemory,
   buildBegin,
   buildOfTests,
   buildResume,
@@ -58,7 +60,6 @@ import {
   argsColorErr,
   argsGet,
   argsLine,
-  argsRecord,
   argsResume,
   argsTest,
   argsWantsHelp,
@@ -136,6 +137,10 @@ import {
   redunCount,
   redunModuleAt,
   setChecksOnce,
+  setEmitNames,
+  setEmitSrcMap,
+  setOneShot,
+  setOptimized,
   srcReset,
   srcSetStr,
   stdExportsText,
@@ -227,7 +232,7 @@ const CMD_DEFINE = 19           // `vl test`: `cmdData` is one `--extern NAME=VA
 const CMD_CACHE_GET = 20        // look up the cache entry `cmdPath` (kind) + `cmdData` (key)
 const CMD_CACHE_PUT = 21        // store `cmdData` under the lookup a miss left open
 const CMD_COMPILED = 25         // `vl build`: the compile of `cmdPath` returned `cmdData`
-const CMD_ARM = 26              // `vl run`: arm the compile with the parsed build `cmdData`
+const CMD_ARM = 26              // `vl run`: `-e`'s or stdin's compile starts, `cmdPath` bytes long
 const CMD_RUN = 27              // `vl run`: run the module (`cmdPath`, or `buildBytes`)
 const CMD_RUN_BATCH = 28        // `vl run --batch`: run each file as `cmdData` says
 
@@ -633,6 +638,34 @@ export function cliArgCommit() {
   pump.args.push(fromCodePoints(pump.typed))
   pump.typed = []
   return 0
+}
+
+// The door of a host in vl, `tools/vl/main.vl`, over the same state as the pushes and reads below.
+export type CliAsk = { path: string, data: string, bytes: u8[] }
+
+// Starts the command `args`.
+export function cliBegin(args: readonly string[]) {
+  cliArgReset()
+  for a in args { pump.args.push(a) }
+}
+
+// What the command in progress asks with.
+export function cliAsked(): CliAsk {
+  return { path: pump.cmdPath, data: pump.cmdData, bytes: pump.build.req.bytes }
+}
+
+// Answers it: with `text` or `bytes` where `found`, else with why not in `text`.
+export function cliAnswer(found: boolean, text: string, bytes: u8[]) {
+  pump.bytesIn = bytes
+  pump.fileFound = if found { 1 } else { 0 }
+  pump.fileSrc = if found { text } else { "" }
+  pump.fileWhy = if found { "" } else { text }
+}
+
+// Answers a listing with `entries`, or with `null` for a path that is no directory.
+export function cliListed(entries: { name: string, isDir: boolean }[] | null) {
+  for e in entries ?? [] { pump.walk.entries.push(e) }
+  pump.walk.wasDir = if entries == null { 0 } else { 1 }
 }
 
 // ── current-command payload accessors (valid until the next cliNext) ───────────
@@ -4540,7 +4573,7 @@ function cliBuildStart(cli: Cli) {
   cli.opt.color = if cli.args[1] == "--color-stderr=always" { 1 } else { 0 }
   cli.build = buildBegin(cli.line, cli.run.host, cli.run.wasmtime)
   cli.curFile = cli.build.input
-  cli.cmdData = argsRecord(cli.line)
+  cliArm(cli.build)
   cli.cmd = 4
   cli.dirMode = 0
   if cli.run.inline != 0 {
@@ -4552,6 +4585,16 @@ function cliBuildStart(cli: Cli) {
   cli.cmdPath = cli.curFile
   cli.state = ST_CHECK_READ
   return CMD_READ_FILE
+}
+
+// Sets the compiler to make the module of `bld`, the one build of this instance.
+function cliArm(bld: Build) {
+  setOneShot(1)
+  if bld.names || bld.map { setEmitNames(1) }
+  if bld.rung != 0 { setOptimized(1) }
+  // A `-O` build strips `vl-src` before binaryen, so it is not made.
+  if bld.names && bld.rung != 0 && !bld.map { setEmitSrcMap(0) }
+  buildArmMemory(bld)
 }
 
 // The compile returned `rc`: its refusal, printed as `vl check` prints one, or the

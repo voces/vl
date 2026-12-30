@@ -1,0 +1,199 @@
+// `vl` as a vl program: the compiler with the pump's commands served from `std`, so a build of this file
+// compiles vl with no other host (docs/internals/native-backend-design.md, "Host tool logic in VL"). It serves
+// what reads and writes files; a program is run by the host that has an engine.
+
+import { programArgs } from "std:args"
+import { getEnv } from "std:env"
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  pathExists,
+  pathKind,
+  readFile,
+  readTextFile,
+  removeFile,
+  writeFile,
+} from "std:fs"
+import {
+  readAll,
+  stderr,
+  stdin,
+  stdout,
+  write,
+  writeBytes,
+  writeLine,
+} from "std:io"
+import { dirname, joinPath } from "std:path"
+import { exit, processId, runProgram } from "std:process"
+import { split, startsWith } from "std:str"
+import {
+  cliAnswer,
+  cliAsked,
+  cliBegin,
+  cliExitCode,
+  cliListed,
+  cliNext,
+} from "../../compiler/cli"
+import { coreIsNew } from "../../compiler/core_build"
+import {
+  cwdCommit,
+  cwdPush,
+  modRootCommit,
+  modRootDirPush,
+  modRootKeyPush,
+  vlRootCommit,
+  vlRootPush,
+} from "../../compiler/driver"
+
+const cwd = envOr("PWD", "/")
+const stdDir = envOr("VL_STD", cwd.joinPath("std"))
+const scratch: string[] = []
+
+function envOr(name: string, other: string): string {
+  const v = getEnv(name)
+  return if v is string && v != "" { v } else { other }
+}
+
+// Stops with `why`: exit 2 for a command this program does not serve, else 1.
+function stop(why: string, code: i32 = 1): never {
+  stderr.writeLine("vl: " + why)
+  finish(code)
+}
+
+function finish(code: i32): never {
+  for f in scratch { removeFile(f) }
+  exit(code)
+}
+
+function must(r: IoError | null) {
+  if r != null { stop(r.msg) }
+}
+
+// The nearest directory above module `key` that marks a project's root (M3.7), or "".
+function rootOf(key: string): string {
+  let dir = cwd.joinPath(key).dirname()
+  while true {
+    if pathKind(dir.joinPath("vl.json")) == "file" { return dir }
+    if pathExists(dir.joinPath(".git")) == true { return dir }
+    const up = dir.dirname()
+    if up == dir { return "" }
+    dir = up
+  }
+}
+
+function answerFile(key: string) {
+  if key.startsWith("std:") {
+    answerText(stdDir.joinPath(key.slice(4, key.length) + ".vl"))
+    return
+  }
+  for c in key { modRootKeyPush(c) }
+  for c in rootOf(key) { modRootDirPush(c) }
+  modRootCommit()
+  answerText(key)
+}
+
+function answerText(path: string) {
+  const text = readTextFile(path)
+  if text is string {
+    cliAnswer(true, text, [])
+  } else {
+    cliAnswer(false, text.msg, [])
+  }
+}
+
+function answerList(path: string) {
+  const names = listDir(path)
+  if names is IoError {
+    cliListed(null)
+    return
+  }
+  cliListed(
+    names.map((name) => ({ name, isDir: pathKind(path.joinPath(name)) == "dir" })),
+  )
+}
+
+function answerTool(tool: string, argv: string) {
+  const args = split(argv, "\n")
+  if args.length > 0 && args[args.length - 1] == "" { args.pop() }
+  const ran = runProgram(tool, args)
+  if ran is IoError {
+    cliAnswer(false, ran.msg, [])
+    return
+  }
+  stdout.writeBytes(ran.stdout)
+  stderr.writeBytes(ran.stderr)
+  cliAnswer(true, "\{ran.code} \{tool}", [])
+}
+
+function answerScratch() {
+  const path = "/tmp/vl-build-\{processId()}-\{scratch.length}"
+  must(writeFile(path, []))
+  scratch.push(path)
+  cliAnswer(true, path, [])
+}
+
+// Serves command `cmd`, by the numbers of `compiler/cli.vl`'s `CMD_*`.
+function serve(cmd: i32) {
+  const ask = cliAsked()
+  match cmd {
+    1 => answerList(ask.path)
+    2 => answerFile(ask.path)
+    3 => must(writeFile(ask.path, ask.data.bytes()))
+    4 => stdout.writeLine(ask.data)
+    5 => stderr.writeLine(ask.data)
+    6 => cliAnswer(true, stdin.readAll(), [])
+    // The engine's verdict on a module: this program has no engine, so it has no complaint.
+    10 | 25 | 26 => cliAnswer(true, "", [])
+    16 => {
+      const bytes = readFile(ask.path)
+      if bytes is IoError {
+        cliAnswer(false, "", [])
+      } else {
+        cliAnswer(true, "", bytes)
+      }
+    }
+    17 => cliAnswer(true, cwd.joinPath(ask.path), [])
+    // No cache: every look finds nothing.
+    20 | 21 => cliAnswer(false, "", [])
+    22 => answerTool(ask.path, ask.data)
+    23 => {
+      if ask.path == "-" {
+        stdout.writeBytes(ask.bytes)
+      } else {
+        must(writeFile(ask.path, ask.bytes))
+      }
+    }
+    24 => answerScratch()
+    29 => must(ensureDir(ask.path.dirname()))
+    _ => stop("this build of the compiler runs no programs", 2)
+  }
+}
+
+function main() {
+  const given = programArgs()
+  if !(given is string[]) { stop(given.msg, 2) }
+  if given.length == 0 || coreIsNew() == 0 { stop("no command given", 2) }
+  const cmd = given[0]
+  const argv = [cmd]
+  if cmd == "build" {
+    argv.push("--color-stderr=never")
+    argv.push("--stdout-tty=no")
+    argv.push("--build-host=0")
+  } else if cmd != "check" && cmd != "fmt" && cmd != "type" {
+    stop("`" + cmd + "` is not served by this build of the compiler", 2)
+  }
+  for i in 1 until given.length { argv.push(given[i]) }
+  argv.push("--color=never")
+  cliBegin(argv)
+  for c in stdDir.dirname() { vlRootPush(c) }
+  vlRootCommit()
+  for c in cwd { cwdPush(c) }
+  cwdCommit()
+  while true {
+    const next = cliNext()
+    if next == 0 { finish(cliExitCode()) }
+    serve(next)
+  }
+}
+main()
