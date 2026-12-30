@@ -3,7 +3,7 @@
 // function takes the parts from a list instead, so the stack doesn't grow with the value. A value that is a part of
 // itself is found there and stops the program.
 
-import { Opnd, RRawOp, RValEq, Rhs, SLet, ovOf, sIf } from "../ir"
+import { Opnd, PrimOp, RRawOp, RValEq, Rhs, SLet, ovOf, sIf } from "../ir"
 import { find, includes } from "std:array"
 import { TRAP_FLUSH } from "../trap_flush"
 import { give } from "./by_layout"
@@ -12,20 +12,21 @@ import {
   KEY_HASH,
   TRAP_END,
   assign,
+  binary,
   branch,
   call,
   closeBody,
-  closeLoop,
   imm,
-  leaveUnless,
   let_,
   local,
-  newLabel,
+  loop,
   openBody,
   param,
   stepOn,
   stmt,
+  unless,
   uses,
+  when,
 } from "./code"
 import { madeOf } from "./common_records"
 import { kindOf } from "./fits"
@@ -229,6 +230,31 @@ function least(a: i32, b: i32): i32 { return if a < b { a } else { b } }
 
 // ── the functions ───────────────────────────────────────────────────────────
 
+// Operation `op` of `a` and `b` in a variable: a number, and whether it holds.
+export function calc(w: Walk, op: PrimOp, a: Opnd, b: Opnd): Opnd {
+  return lasting(w, binary(w.b, I32, op, a, b))
+}
+
+export function holds(w: Walk, op: PrimOp, a: Opnd, b: Opnd): Opnd {
+  return lasting(w, binary(w.b, BOOL, op, a, b))
+}
+
+// Whether `a` and `b` are one object.
+export function isSame(w: Walk, a: Opnd, b: Opnd): Opnd {
+  return let_(
+    w.b,
+    BOOL,
+    { rwOp: "ref.eq", rwHeap: -1, rwArgs: [a, b], rwImm: 0 },
+  )
+}
+
+// `i` with the code that `w` has written for it.
+export function written(w: Walk, i: Instance): Instance {
+  i.code = w.b.code
+  i.code.result = i.result
+  return i
+}
+
 // Calls function `key`, whose parameters are `params`.
 function calls(
   w: Walk,
@@ -337,29 +363,29 @@ export function enterDeep(
   const none = isNull(w, state, r.state)
   const outer = openBody(w.b)
   // Called from a function that isn't in the list's hands.
-  const far = let_(w.b, BOOL, { poOp: "lt", poArgs: [imm(I32, DEEP), depth] })
-  const first = openBody(w.b)
-  const item = lasting(w, itemOf(w, r, k, vals, place, imm(I32, 0)))
-  const list = let_(w.b, r.list, { mlElems: [item, item, item], mlIter: false })
-  give(w, calls(w, walkKey(r), [r.list], r.gives, [list]))
-  stmt(w.b, sIf(far, closeBody(w.b, first), [], -1, false))
+  const far = binary(w.b, BOOL, "lt", imm(I32, DEEP), depth)
+  when(w.b, far, () => {
+    const item = lasting(w, itemOf(w, r, k, vals, place, imm(I32, 0)))
+    const list = let_(
+      w.b,
+      r.list,
+      { mlElems: [item, item, item], mlIter: false },
+    )
+    give(w, calls(w, walkKey(r), [r.list], r.gives, [list]))
+  })
   const alone = closeBody(w.b, outer)
   const inner = openBody(w.b)
-  const later = let_(w.b, BOOL, { poOp: "lt", poArgs: [imm(I32, 0), depth] })
-  const waits = openBody(w.b)
-  const to = lasting(w, present(w, state, r.state).op)
-  const above = numberIn(w, itemAt(w, r, to, imm(I32, 1), false), DEPTH)
-  const below = lasting(
-    w,
-    let_(w.b, I32, { poOp: "add", poArgs: [above, imm(I32, 1)] }),
-  )
-  const x = itemOf(w, r, k, vals, place, below)
-  stmt(w.b, { efRhs: { lpV: to, lpX: x } })
-  give(w, nothingYet(r))
-  stmt(w.b, sIf(later, closeBody(w.b, waits), [], -1, false))
+  const later = binary(w.b, BOOL, "lt", imm(I32, 0), depth)
+  when(w.b, later, () => {
+    const to = lasting(w, present(w, state, r.state).op)
+    const above = numberIn(w, itemAt(w, r, to, imm(I32, 1), false), DEPTH)
+    const below = calc(w, "add", above, imm(I32, 1))
+    const x = itemOf(w, r, k, vals, place, below)
+    stmt(w.b, { efRhs: { lpV: to, lpX: x } })
+    give(w, nothingYet(r))
+  })
   stmt(w.b, sIf(none, alone, closeBody(w.b, inner), -1, true))
-  const next = let_(w.b, I32, { poOp: "add", poArgs: [depth, imm(I32, 1)] })
-  return { depth: lasting(w, next), state }
+  return { depth: calc(w, "add", depth, imm(I32, 1)), state }
 }
 
 // Has the code of `w` call the functions of `r` in the form that knows how deep it is.
@@ -402,9 +428,7 @@ export function fromOutside(
   args.push(imm(I32, if tracks { DEEP + 1 } else { 0 }))
   args.push(heldAs(w, imm(NULL, 0), NULL, r.state))
   give(w, calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
-  i.code = w.b.code
-  i.code.result = r.gives
-  return i
+  return written(w, i)
 }
 
 // The function that does all items of a list, in the order in which calls would: an item's parts, from the first to the
@@ -418,71 +442,60 @@ export function walkOf(run: Run, ls: Layouts, r: Ring, by: Instance): Instance {
   assign(w.b, sum, imm(I32, 0))
   const met = r.kinds[0].takes.map((_t) => local(w.b, BOOL))
   for m in met { assign(w.b, m, imm(BOOL, 0)) }
-  const out = newLabel(w.b)
-  const again = newLabel(w.b)
-  const outer = openBody(w.b)
-  const last = lasting(
-    w,
-    let_(
-      w.b,
-      I32,
-      { poOp: "sub", poArgs: [lengthOf(w, list), imm(I32, 1)] },
-    ),
-  )
-  leaveUnless(
-    w.b,
-    let_(w.b, BOOL, { poOp: "lt", poArgs: [imm(I32, 1), last] }),
-    out,
-  )
-  const item = itemAt(w, r, list, last, true)
-  setItem(w, list, imm(I32, 1), item)
-  const above = itemAt(w, r, list, imm(I32, 0), false)
-  const depth = numberIn(w, item, DEPTH)
-  const from = numberIn(w, above, DEPTH)
-  // Whether each side is the one that is held, and whether both are.
-  const isBelow = lasting(
-    w,
-    let_(w.b, BOOL, { poOp: "lt", poArgs: [from, depth] }),
-  )
-  const sides = r.kinds[0].takes.mapIndexed((_t, j): Opnd => {
-    const same = sameIn(w, r, item, above, j)
-    return lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [isBelow, same] }))
-  })
-  let all = sides[0]
-  for s in sides.slice(1, sides.length) {
-    all = let_(w.b, BOOL, { poOp: "and", poArgs: [all, s] })
-  }
-  const ends = openBody(w.b)
-  stops(w, r)
-  stmt(w.b, sIf(all, closeBody(w.b, ends), [], -1, false))
-  const way = lasting(w, let_(w.b, I32, { poOp: "sub", poArgs: [depth, from] }))
-  const isFar = lasting(w, let_(w.b, BOOL, { poOp: "le", poArgs: [from, way] }))
-  if sides.length > 1 { eachMet(w, r, sides, met, from, way, isFar) }
-  const isOut = let_(w.b, BOOL, { poOp: "le", poArgs: [depth, from] })
-  const moves = let_(w.b, BOOL, { poOp: "or", poArgs: [isOut, isFar] })
-  const move = openBody(w.b)
-  setItem(w, list, imm(I32, 0), item)
-  for m in met { assign(w.b, m, imm(BOOL, 0)) }
-  stmt(w.b, sIf(moves, closeBody(w.b, move), [], -1, false))
-  eachKind(w, ls, r, list, item, (got) => {
-    if r.gives == BOOL {
-      orFalse(w, got)
-      turned(w, r, list, last)
-    } else {
-      assign(
-        w.b,
-        sum,
-        let_(w.b, I32, { poOp: "add", poArgs: [got, ovOf(sum)] }),
-      )
+  eachItem(w, r, list, (item, last, again) => {
+    const above = itemAt(w, r, list, imm(I32, 0), false)
+    const depth = numberIn(w, item, DEPTH)
+    const from = numberIn(w, above, DEPTH)
+    // Whether each side is the one that is held, and whether both are.
+    const isBelow = holds(w, "lt", from, depth)
+    const sides = r.kinds[0].takes.mapIndexed(
+      (_t, j): Opnd => holds(w, "and", isBelow, sameIn(w, r, item, above, j)),
+    )
+    let all = sides[0]
+    for s in sides.slice(1, sides.length) {
+      all = binary(w.b, BOOL, "and", all, s)
     }
-    branch(w.b, again)
+    when(w.b, all, () => { stops(w, r) })
+    const way = calc(w, "sub", depth, from)
+    const isFar = holds(w, "le", from, way)
+    if sides.length > 1 { eachMet(w, r, sides, met, from, way, isFar) }
+    const isOut = binary(w.b, BOOL, "le", depth, from)
+    when(w.b, binary(w.b, BOOL, "or", isOut, isFar), () => {
+      setItem(w, list, imm(I32, 0), item)
+      for m in met { assign(w.b, m, imm(BOOL, 0)) }
+    })
+    eachKind(w, ls, r, list, item, (got) => {
+      if r.gives == BOOL {
+        orFalse(w, got)
+        turned(w, r, list, last)
+      } else {
+        assign(w.b, sum, binary(w.b, I32, "add", got, ovOf(sum)))
+      }
+      branch(w.b, again)
+    })
   })
-  branch(w.b, again)
-  closeLoop(w.b, outer, again, out)
   give(w, if r.gives == BOOL { imm(BOOL, 1) } else { ovOf(sum) })
-  i.code = w.b.code
-  i.code.result = r.gives
-  return i
+  return written(w, i)
+}
+
+// Does `turn` with the last item of `list` until only the first two are left, which hold no pair of their own. It has the
+// place of the item, which is the second one too by then, and the label that goes on with the next.
+export function eachItem(
+  w: Walk,
+  r: Ring,
+  list: Opnd,
+  turn: (item: Value, last: Opnd, again: i32) => void,
+) {
+  let last = list
+  const isLeft = () => {
+    last = calc(w, "sub", lengthOf(w, list), imm(I32, 1))
+    return binary(w.b, BOOL, "lt", imm(I32, 1), last)
+  }
+  loop(w.b, isLeft, (again, _out) => {
+    const item = itemAt(w, r, list, last, true)
+    setItem(w, list, imm(I32, 1), item)
+    turn(item, last, again)
+  })
 }
 
 // Whether value `j` of item `x` is the very same object as that of `y`, and both are of one kind.
@@ -491,21 +504,15 @@ export function sameIn(w: Walk, r: Ring, x: Value, y: Value, j: i32): Opnd {
   for _k, k in r.kinds {
     const a = lasting(w, readField(w, x, valueName(k, j), -1).op)
     const b = lasting(w, readField(w, y, valueName(k, j), -1).op)
-    const one = let_(
-      w.b,
-      BOOL,
-      { rwOp: "ref.eq", rwHeap: -1, rwArgs: [a, b], rwImm: 0 },
-    )
-    is_ = if k == 0 { lasting(w, one) } else { lasting(w, let_(w.b, BOOL, { poOp: "and", poArgs: [is_, one] })) }
+    const one = isSame(w, a, b)
+    is_ = if k == 0 { lasting(w, one) } else { holds(w, "and", is_, one) }
   }
   return is_
 }
 
 // Gives false unless `got`.
 export function orFalse(w: Walk, got: Opnd) {
-  const differs = openBody(w.b)
-  give(w, imm(BOOL, 0))
-  stmt(w.b, sIf(got, [], closeBody(w.b, differs), -1, true))
+  unless(w.b, got, () => { give(w, imm(BOOL, 0)) })
 }
 
 // Asks the function of `item`'s kind about its values, whose parts then wait in `list`, and does `then` with what it
@@ -520,16 +527,15 @@ export function eachKind(
 ) {
   const no = numberIn(w, item, KIND)
   for kind, k in r.kinds {
-    const isIt = let_(w.b, BOOL, { poOp: "eq", poArgs: [no, imm(I32, k)] })
-    const does = openBody(w.b)
-    const args = kind.takes.mapIndexed(
-      (_t, j): Opnd => valueIn(w, ls, r, item, k, j),
-    )
-    if r.gives == I32 { args.push(numberIn(w, item, CODE)) }
-    args.push(imm(I32, 0))
-    args.push(heldAs(w, list, r.list, r.state))
-    then(calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
-    stmt(w.b, sIf(isIt, closeBody(w.b, does), [], -1, false))
+    when(w.b, binary(w.b, BOOL, "eq", no, imm(I32, k)), () => {
+      const args = kind.takes.mapIndexed(
+        (_t, j): Opnd => valueIn(w, ls, r, item, k, j),
+      )
+      if r.gives == I32 { args.push(numberIn(w, item, CODE)) }
+      args.push(imm(I32, 0))
+      args.push(heldAs(w, list, r.list, r.state))
+      then(calls(w, deepKey(kind.key), deepParams(r, kind), r.gives, args))
+    })
   }
 }
 
@@ -562,27 +568,16 @@ function turned(w: Walk, r: Ring, list: Opnd, from: Opnd) {
   const lo = local(w.b, I32)
   const hi = local(w.b, I32)
   assign(w.b, lo, from)
-  assign(
-    w.b,
-    hi,
-    let_(w.b, I32, { poOp: "sub", poArgs: [lengthOf(w, list), imm(I32, 1)] }),
-  )
-  const out = newLabel(w.b)
-  const again = newLabel(w.b)
-  const outer = openBody(w.b)
-  leaveUnless(
-    w.b,
-    let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(lo), ovOf(hi)] }),
-    out,
-  )
-  const x = itemAt(w, r, list, ovOf(lo), false)
-  const y = itemAt(w, r, list, ovOf(hi), false)
-  setItem(w, list, ovOf(lo), y)
-  setItem(w, list, ovOf(hi), x)
-  stepOn(w.b, lo, imm(I32, 1))
-  stepOn(w.b, hi, imm(I32, -1))
-  branch(w.b, again)
-  closeLoop(w.b, outer, again, out)
+  assign(w.b, hi, binary(w.b, I32, "sub", lengthOf(w, list), imm(I32, 1)))
+  const isLeft = () => binary(w.b, BOOL, "lt", ovOf(lo), ovOf(hi))
+  loop(w.b, isLeft, (_again, _out) => {
+    const x = itemAt(w, r, list, ovOf(lo), false)
+    const y = itemAt(w, r, list, ovOf(hi), false)
+    setItem(w, list, ovOf(lo), y)
+    setItem(w, list, ovOf(hi), x)
+    stepOn(w.b, lo, imm(I32, 1))
+    stepOn(w.b, hi, imm(I32, -1))
+  })
 }
 
 // Stops at two values that contain themselves over ways of different lengths, whose pairs come again only after the
@@ -597,29 +592,15 @@ function eachMet(
   way: Opnd,
   isFar: Opnd,
 ) {
-  const twice = let_(w.b, I32, { poOp: "add", poArgs: [way, way] })
-  const isNear = lasting(
-    w,
-    let_(w.b, BOOL, { poOp: "le", poArgs: [twice, from] }),
-  )
+  const twice = binary(w.b, I32, "add", way, way)
+  const isNear = holds(w, "le", twice, from)
   for s, j in sides {
-    const now = let_(w.b, BOOL, { poOp: "and", poArgs: [s, isNear] })
-    assign(
-      w.b,
-      met[j],
-      let_(w.b, BOOL, { poOp: "or", poArgs: [now, ovOf(met[j])] }),
-    )
+    const now = binary(w.b, BOOL, "and", s, isNear)
+    assign(w.b, met[j], binary(w.b, BOOL, "or", now, ovOf(met[j])))
   }
   let never = isFar
-  for m in met {
-    never = lasting(
-      w,
-      let_(w.b, BOOL, { poOp: "and", poArgs: [never, ovOf(m)] }),
-    )
-  }
-  const ends = openBody(w.b)
-  stops(w, r)
-  stmt(w.b, sIf(never, closeBody(w.b, ends), [], -1, false))
+  for m in met { never = holds(w, "and", never, ovOf(m)) }
+  when(w.b, never, () => { stops(w, r) })
 }
 
 // Stops the program at a value that is a part of itself.

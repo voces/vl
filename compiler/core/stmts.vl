@@ -101,13 +101,13 @@ import { numbersOf, shareNumbers } from "./fixed_lists"
 import {
   UNREACHED,
   assign,
+  binary,
   branch,
   closeBody,
   closeLoop,
   giveValue,
   imm,
   leaveUnless,
-  let_,
   local,
   mayResize,
   neverRuns,
@@ -118,6 +118,7 @@ import {
   pushOnly,
   stepOn,
   stmt,
+  when,
 } from "./code"
 import { isSpread } from "./build_lists"
 import { Tree, constAt, isRun, literalTree, namedTree } from "./consts"
@@ -184,7 +185,6 @@ import {
   writtenBound,
 } from "./generics"
 import { AskedName, AskedPart, Fault, faultAt } from "./asked"
-import { asStatement, inTurns, tested } from "./nonempty"
 import { levelsOf, neverCloses, roundsIn, tied } from "./self_held"
 import { eachArm, isIdleTest, testArms } from "./idle"
 import { branchFor, typeTestAt, within } from "./kinds"
@@ -202,6 +202,7 @@ import {
   hearDead,
   know,
   knowAll,
+  knowFilled,
   knownOf,
   looksAt,
   notesAlone,
@@ -285,6 +286,7 @@ import {
   heard,
   heldAs,
   heldBy,
+  isApart,
   isFunction,
   isGone,
   isNum,
@@ -1062,6 +1064,21 @@ function cellBody(w: Walk, i: Instance, n: LetDecl) {
   if ty != VOID { i.result = ty }
 }
 
+// Runs `walk`, the walk of statement `node`. After a `push` of a value, the list holds something, unless an
+// argument put another list in the place that is named.
+function asStatement(w: Walk, node: i32, walk: () => Value): Value {
+  const n = nodeAt(node)
+  const f = if n is Call && n.callFn >= 0 && n.callFn < P.nodes.length { nodeAt(n.callFn) } else { null }
+  const at = if f is Member { nodeAt(f.memObj) } else { null }
+  const b = if at is Ident { bindingOf(w, at.identName) } else { null }
+  const writes = if b == null { 0 } else { b.writes }
+  const cuts = w.b.cuts
+  const v = walk()
+  const same_ = if b == null || isApart(b) { w.b.cuts == cuts } else { b.writes == writes }
+  if f is Member && w.pushed == node && same_ { knowFilled(w, f.memObj) }
+  return v
+}
+
 function either(a: Unset, b: Unset): Unset {
   return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
 }
@@ -1098,10 +1115,7 @@ function ifStatement(w: Walk, n: IfStmt, node: i32) {
     c,
     yes,
     no,
-    () => {
-      tested(w, n.ifCond)
-      scoped(w, () => { inBlock(w, n.ifThen) })
-    },
+    () => { scoped(w, () => { inBlock(w, n.ifThen) }) },
     () => {
       if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
     },
@@ -1124,7 +1138,6 @@ function statementArms(
 ) {
   const live = w.live
   const unset = w.unset
-  const full = w.full.length
   const mark = w.known.facts.length
   const fork = forked(w)
   know(w, yes)
@@ -1136,7 +1149,6 @@ function statementArms(
     armWhere(w, c, true, then)
   }
   const a = closeBody(w.b, outer)
-  while w.full.length > full { w.full.pop() }
   const thenKnown = knownSince(w, fork)
   forget(w, mark)
   const thenLive = w.live
@@ -1534,12 +1546,8 @@ function jump(w: Walk, label: string, node: i32, out: boolean, gives: boolean) {
 
 // Runs `turn`, the walk of the innermost loop's body.
 function eachTurn(w: Walk, turn: () => void) {
-  inTurns(w, () => {
-    turn()
-    if w.loops[w.loops.length - 1].next >= 0 {
-      turnsAgain(w, w.loops.length - 1)
-    }
-  })
+  turn()
+  if w.loops[w.loops.length - 1].next >= 0 { turnsAgain(w, w.loops.length - 1) }
 }
 
 function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
@@ -1626,12 +1634,10 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
   }
   const unset = w.unset
   w.loops.push(l)
-  const full = w.full.length
   let body: i32[] = []
   const shown = if forever { [] } else { shownBy(w, n.whileCond, true) }
   know(w, shown)
   eachTurn(w, () => {
-    tested(w, n.whileCond)
     if rulesOut(shown) {
       hearDead(w, n.whileBody, shown)
       ruledOut(w, shown, () => { bodyOf(w, n.whileBody) })
@@ -1639,7 +1645,6 @@ function whileLoop(w: Walk, n: WhileStmt, node: i32) {
       body = bodyOf(w, n.whileBody)
     }
   })
-  while w.full.length > full { w.full.pop() }
   w.loops.pop()
   for s in body { w.b.at.push(s) }
   if once {
@@ -1745,23 +1750,51 @@ function ofTurn(w: Walk, b: Binding, body: i32): Binding {
   return x
 }
 
-// `for v in a to b step s`. The passes know the loop by its shape: the test at the top, `v` against
-// a constant or a variable, and last `t = v + s; v = t` and the way back.
+// Runs the `for` loop `node` over its `body`, where `enter` brings the turn's variables in. The passes know a loop by its
+// shape: `each` writes the test, the turn, the step and the way back to `again`. The turn does the step that it is given
+// where it can end. The body is walked in the turn, or before all else where `begin` has what comes before the loop.
+function forLoop(
+  w: Walk,
+  node: i32,
+  label: string,
+  body: i32,
+  enter: () => void,
+  begin: (() => void) | null,
+  each: (l: Loop, again: i32, turn: (step: () => void) => void) => void,
+) {
+  const was = w.live
+  const l = loopOf(w, node, label, newLabel(w.b))
+  const again = newLabel(w.b)
+  const unset = w.unset
+  const walked = () => {
+    w.loops.push(l)
+    const outer = openBody(w.b)
+    scoped(w, () => {
+      enter()
+      eachTurn(w, () => scoped(w, () => { inBlock(w, body) }))
+    })
+    w.loops.pop()
+    return closeBody(w.b, outer)
+  }
+  const early = if begin == null { null } else { walked() }
+  if begin != null { begin() }
+  const around = openBody(w.b)
+  each(l, again, (step) => {
+    runTurn(w, l, early ?? walked())
+    if w.live || l.nexts > 0 { step() }
+  })
+  w.b.node = node
+  closeLoop(w.b, around, again, l.out)
+  afterLoop(w, l, was, true, unset)
+}
+
+// `for v in a to b step s`: the test of `v` against a constant or a variable, and last `t = v + s; v = t`.
 function rangeLoop(w: Walk, n: ForRange, range: Range, node: i32) {
   const from = range.from
   const to = range.to
   const by = range.step
-  const was = w.live
   const v = local(w.b, I32)
   assign(w.b, v, from)
-  const l = loopOf(w, node, n.frLabel, newLabel(w.b))
-  const again = newLabel(w.b)
-  const outer = openBody(w.b)
-  const go = goesOn(w, ovOf(v), to, by, n.frExcl)
-  leaveUnless(w.b, go, l.out)
-  const unset = w.unset
-  w.loops.push(l)
-  const inner = openBody(w.b)
   const each = binding(n.frVar, node, I32, v, false, -1)
   const a = knownBits(from)
   const z = knownBits(to)
@@ -1770,33 +1803,59 @@ function rangeLoop(w: Walk, n: ForRange, range: Range, node: i32) {
     each.among = valuesOf(a, z, s, n.frExcl)
   }
   let own = each
-  scoped(w, () => {
+  const enter = () => {
     own = ofTurn(w, each, n.frBody)
     bringIn(w, own)
     hearName(w, own)
-    eachTurn(w, () => scoped(w, () => { inBlock(w, n.frBody) }))
-  })
-  const body = closeBody(w.b, inner)
-  w.loops.pop()
-  runTurn(w, l, body)
-  if w.live || l.nexts > 0 {
-    const isKept = own.common >= 0
-    if isKept { assign(w.b, v, readOf(w, own, node).op) }
-    leaveBeforeWrap(
-      w,
-      ovOf(v),
-      to,
-      by,
-      n.frExcl,
-      isKept || each.writes > 0,
-      l.out,
-    )
-    stepOn(w.b, v, by)
-    branch(w.b, again)
   }
-  w.b.node = node
-  closeLoop(w.b, outer, again, l.out)
-  afterLoop(w, l, was, true, unset)
+  forLoop(w, node, n.frLabel, n.frBody, enter, null, (l, again, turn) => {
+    leaveUnless(w.b, goesOn(w, ovOf(v), to, by, n.frExcl), l.out)
+    turn(() => {
+      const isKept = own.common >= 0
+      if isKept { assign(w.b, v, readOf(w, own, node).op) }
+      leaveBeforeWrap(
+        w,
+        ovOf(v),
+        to,
+        by,
+        n.frExcl,
+        isKept || each.writes > 0,
+        l.out,
+      )
+      stepOn(w.b, v, by)
+      branch(w.b, again)
+    })
+  })
+}
+
+// Brings in variable `name` of loop `node` over `body`, which is `e` in each turn. `said` is the type that the text says
+// it has, or -1.
+function turnVar(
+  w: Walk,
+  name: string,
+  node: i32,
+  body: i32,
+  e: Value,
+  said: i32,
+  made: Made | null,
+) {
+  const x = local(w.b, e.ty)
+  if e.ty != NEVER { assign(w.b, x, e.op) }
+  const b = binding(name, node, e.ty, x, false, -1)
+  b.made = made
+  b.declared = said
+  b.open = e.open
+  bindTurn(w, b, body)
+}
+
+// Brings in the second variable of loop `node`, if it has one, which is what variable `k` has. One that `counts` turns
+// steps on here.
+function indexVar(w: Walk, n: ForIn, node: i32, k: i32, counts: boolean) {
+  if n.fiVar2 == "" { return }
+  const i = local(w.b, I32)
+  assign(w.b, i, ovOf(k))
+  if counts { stepOn(w.b, k, imm(I32, 1)) }
+  bindTurn(w, binding(n.fiVar2, node, I32, i, false, -1), n.fiBody)
 }
 
 // What `node` reads a field of, a field of a field and so on, or `node` itself.
@@ -1853,7 +1912,6 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
     assign(w.b, s, v.op)
     list = ovOf(s)
   }
-  const was = w.live
   const k = local(w.b, I32)
   const most = local(w.b, I32)
   // A string beside the lists gives its code points, of one byte or more, so its turns are counted apart.
@@ -1861,46 +1919,31 @@ function listLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const after = if text { local(w.b, I32) } else { -1 }
   const count = if text && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
   if count >= 0 { assign(w.b, count, imm(I32, 0)) }
-  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
-  const again = newLabel(w.b)
   const from = w.b.code.stmts.length
-  const unset = w.unset
-  w.loops.push(l)
-  const outer = openBody(w.b)
-  scoped(w, () => {
+  const enter = () => {
     const e = if text { eitherAt(w, v.ty, list, k, after) } else { checkedAt(w, v.ty, list, ovOf(k)) }
-    const x = local(w.b, e.ty)
-    if e.ty != NEVER { assign(w.b, x, e.op) }
-    const b = binding(n.fiVar, node, e.ty, x, false, -1)
-    b.made = madeElement(w, v, e)
-    b.declared = turnSays(w, node, n.fiVar, n.fiIter, false)
-    b.open = e.open
-    bindTurn(w, b, n.fiBody)
-    if n.fiVar2 != "" {
-      const i = local(w.b, I32)
-      assign(w.b, i, ovOf(if text { count } else { k }))
-      if text { stepOn(w.b, count, imm(I32, 1)) }
-      bindTurn(w, binding(n.fiVar2, node, I32, i, false, -1), n.fiBody)
-    }
-    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
-  })
-  const body = closeBody(w.b, outer)
-  w.loops.pop()
-  const moves = all.length == 0 && mayResize(w.b, from)
-  assign(w.b, k, imm(I32, 0))
-  if !moves { assign(w.b, most, sizeAt(w, v.ty, list)) }
-  const o = openBody(w.b)
-  const end = if moves { sizeAt(w, v.ty, list) } else { ovOf(most) }
-  const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), end] })
-  leaveUnless(w.b, go, l.out)
-  runTurn(w, l, body)
-  if w.live || l.nexts > 0 {
-    if text { assign(w.b, k, ovOf(after)) } else { stepOn(w.b, k, imm(I32, 1)) }
-    branch(w.b, again)
+    const said = turnSays(w, node, n.fiVar, n.fiIter, false)
+    turnVar(w, n.fiVar, node, n.fiBody, e, said, madeElement(w, v, e))
+    indexVar(w, n, node, if text { count } else { k }, text)
   }
-  w.b.node = node
-  closeLoop(w.b, o, again, l.out)
-  afterLoop(w, l, was, true, unset)
+  let moves = false
+  const begin = () => {
+    moves = all.length == 0 && mayResize(w.b, from)
+    assign(w.b, k, imm(I32, 0))
+    if !moves { assign(w.b, most, sizeAt(w, v.ty, list)) }
+  }
+  forLoop(w, node, n.fiLabel, n.fiBody, enter, begin, (l, again, turn) => {
+    const end = if moves { sizeAt(w, v.ty, list) } else { ovOf(most) }
+    leaveUnless(w.b, binary(w.b, BOOL, "lt", ovOf(k), end), l.out)
+    turn(() => {
+      if text {
+        assign(w.b, k, ovOf(after))
+      } else {
+        stepOn(w.b, k, imm(I32, 1))
+      }
+      branch(w.b, again)
+    })
+  })
 }
 
 // What is at place `k` of `list`, a string or a list of type `ty`, where variable `after` gets the next place.
@@ -1946,64 +1989,37 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
 // read as it is.
 function pointAt(w: Walk, s: Opnd, at: i32, c: i32) {
   assign(w.b, c, unitAt(w, s, ovOf(at)))
-  const one = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(c), imm(I32, 128)] })
+  const one = binary(w.b, BOOL, "lt", ovOf(c), imm(I32, 128))
   const short = openBody(w.b)
   stepOn(w.b, at, imm(I32, 1))
   const then = closeBody(w.b, short)
   const long = openBody(w.b)
   const got = local(w.b, I32)
   assign(w.b, got, codePointAt(w, s, ovOf(at)))
-  const part = (op: PrimOp, by: i32) => let_(w.b, I32, { poOp: op, poArgs: [ovOf(got), imm(I32, by)] })
+  const part = (op: PrimOp, by: i32) => binary(w.b, I32, op, ovOf(got), imm(I32, by))
   assign(w.b, c, part("and", 0xffffff))
-  assign(
-    w.b,
-    at,
-    let_(w.b, I32, { poOp: "add", poArgs: [ovOf(at), part("shru", 24)] }),
-  )
+  assign(w.b, at, binary(w.b, I32, "add", ovOf(at), part("shru", 24)))
   stmt(w.b, sIf(one, then, closeBody(w.b, long), -1, true))
 }
 
 // `for c, i in s`: each code point of string `s`, and how many came before it.
 function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const s = lasting(w, v.op)
-  const was = w.live
   const at = local(w.b, I32)
   const count = local(w.b, I32)
   const c = local(w.b, I32)
-  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
-  const again = newLabel(w.b)
-  const unset = w.unset
   assign(w.b, at, imm(I32, 0))
   if n.fiVar2 != "" { assign(w.b, count, imm(I32, 0)) }
-  const outer = openBody(w.b)
-  const go = let_(
-    w.b,
-    BOOL,
-    { poOp: "lt", poArgs: [ovOf(at), textLength(w, plain(STR, s)).op] },
-  )
-  const o = openBody(w.b)
-  branch(w.b, l.out)
-  stmt(w.b, sIf(go, [], closeBody(w.b, o), -1, true))
-  pointAt(w, s, at, c)
-  w.loops.push(l)
-  const inner = openBody(w.b)
-  scoped(w, () => {
+  const enter = () => {
     bindTurn(w, binding(n.fiVar, node, I32, c, false, -1), n.fiBody)
-    if n.fiVar2 != "" {
-      const i = local(w.b, I32)
-      assign(w.b, i, ovOf(count))
-      stepOn(w.b, count, imm(I32, 1))
-      bindTurn(w, binding(n.fiVar2, node, I32, i, false, -1), n.fiBody)
-    }
-    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
+    indexVar(w, n, node, count, true)
+  }
+  forLoop(w, node, n.fiLabel, n.fiBody, enter, null, (l, again, turn) => {
+    const size = textLength(w, plain(STR, s)).op
+    leaveUnless(w.b, binary(w.b, BOOL, "lt", ovOf(at), size), l.out)
+    pointAt(w, s, at, c)
+    turn(() => { branch(w.b, again) })
   })
-  const body = closeBody(w.b, inner)
-  w.loops.pop()
-  runTurn(w, l, body)
-  if w.live || l.nexts > 0 { branch(w.b, again) }
-  w.b.node = node
-  closeLoop(w.b, outer, again, l.out)
-  afterLoop(w, l, was, true, unset)
 }
 
 // `for k, v in m`, and `for x, i in s` for a set. The walk reads the map's own entries in their order, so it meets
@@ -2011,73 +2027,43 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
 // each has a mark, by which the walk finds its place again.
 function mapLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const m = lasting(w, v.op)
-  const was = w.live
   const set = isSet(w, membersOf(w.ts, v.ty)[0])
   const at = local(w.b, I32)
   const mark = local(w.b, I64)
   const turns = if set && n.fiVar2 != "" { local(w.b, I32) } else { -1 }
-  const l = loopOf(w, node, n.fiLabel, newLabel(w.b))
-  const again = newLabel(w.b)
-  const unset = w.unset
-  w.loops.push(l)
-  const outer = openBody(w.b)
-  scoped(w, () => {
-    const bound = (name: string, e: Value, said: i32) => {
+  const enter = () => {
+    const bound = (name: string, e: Value, isKey: boolean) => {
       twinsMeet(w, e.ty, node)
-      const x = local(w.b, e.ty)
-      if e.ty != NEVER { assign(w.b, x, e.op) }
-      const b = binding(name, node, e.ty, x, false, -1)
-      b.open = e.open
-      b.declared = said
-      bindTurn(w, b, n.fiBody)
+      const said = turnSays(w, node, name, n.fiIter, isKey)
+      turnVar(w, name, node, n.fiBody, e, said, null)
     }
-    bound(
-      n.fiVar,
-      keyAt(w, v.ty, m, ovOf(at)),
-      turnSays(w, node, n.fiVar, n.fiIter, true),
-    )
+    bound(n.fiVar, keyAt(w, v.ty, m, ovOf(at)), true)
     if turns >= 0 {
-      bound(n.fiVar2, plain(I32, ovOf(turns)), -1)
+      indexVar(w, n, node, turns, false)
       stepOn(w.b, turns, imm(I32, 1))
     } else if n.fiVar2 != "" {
-      bound(
-        n.fiVar2,
-        valueAt(w, v.ty, m, ovOf(at), 0),
-        turnSays(w, node, n.fiVar2, n.fiIter, false),
-      )
+      bound(n.fiVar2, valueAt(w, v.ty, m, ovOf(at), 0), false)
     }
-    eachTurn(w, () => scoped(w, () => { inBlock(w, n.fiBody) }))
-  })
-  const body = closeBody(w.b, outer)
-  w.loops.pop()
-  assign(w.b, at, imm(I32, 0))
-  if turns >= 0 { assign(w.b, turns, imm(I32, 0)) }
-  const o = openBody(w.b)
-  const go = let_(
-    w.b,
-    BOOL,
-    {
-      poOp: "lt",
-      poArgs: [ovOf(at), walkedIn(w, v.ty, I32, WALK_COUNT, m, [])],
-    },
-  )
-  leaveUnless(w.b, go, l.out)
-  const live = walkedIn(w, v.ty, BOOL, WALK_LIVE, m, [ovOf(at)])
-  const visit = openBody(w.b)
-  assign(w.b, mark, walkedIn(w, v.ty, I64, WALK_MARK, m, [ovOf(at)]))
-  runTurn(w, l, body)
-  if w.live || l.nexts > 0 {
-    const moved = walkedIn(w, v.ty, BOOL, WALK_MOVED, m, [ovOf(at), ovOf(mark)])
-    const find = openBody(w.b)
-    assign(w.b, at, walkedIn(w, v.ty, I32, WALK_ON, m, [ovOf(mark)]))
-    stmt(w.b, sIf(moved, closeBody(w.b, find), [], -1, false))
   }
-  stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))
-  stepOn(w.b, at, imm(I32, 1))
-  branch(w.b, again)
-  w.b.node = node
-  closeLoop(w.b, o, again, l.out)
-  afterLoop(w, l, was, true, unset)
+  const begin = () => {
+    assign(w.b, at, imm(I32, 0))
+    if turns >= 0 { assign(w.b, turns, imm(I32, 0)) }
+  }
+  const has = (ty: i32, what: i32, os: Opnd[]) => walkedIn(w, v.ty, ty, what, m, os)
+  forLoop(w, node, n.fiLabel, n.fiBody, enter, begin, (l, again, turn) => {
+    const count = has(I32, WALK_COUNT, [])
+    leaveUnless(w.b, binary(w.b, BOOL, "lt", ovOf(at), count), l.out)
+    when(w.b, has(BOOL, WALK_LIVE, [ovOf(at)]), () => {
+      assign(w.b, mark, has(I64, WALK_MARK, [ovOf(at)]))
+      turn(() => {
+        when(w.b, has(BOOL, WALK_MOVED, [ovOf(at), ovOf(mark)]), () => {
+          assign(w.b, at, has(I32, WALK_ON, [ovOf(mark)]))
+        })
+      })
+    })
+    stepOn(w.b, at, imm(I32, 1))
+    branch(w.b, again)
+  })
 }
 
 // Leaves the loop where the step after `v` would pass the ends of `i32`, unless no value that the
@@ -2098,9 +2084,9 @@ function leaveBeforeWrap(
     && (if z == null { open && (s == 1 || s == -1) } else { fits32(z + s) }) {
     return
   }
-  const test = (op: PrimOp, x: Opnd, y: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [x, y] })
+  const test = (op: PrimOp, x: Opnd, y: Opnd) => binary(w.b, BOOL, op, x, y)
   // The last value that a step of `by` keeps within `end`.
-  const last = (end: i64): Opnd => if s == null { let_(w.b, I32, { poOp: "sub", poArgs: [imm(I32, end), by] }) } else { imm(I32, end - s) }
+  const last = (end: i64): Opnd => if s == null { binary(w.b, I32, "sub", imm(I32, end), by) } else { imm(I32, end - s) }
   const past = if s == null {
     const up = test(
       "and",
@@ -2129,7 +2115,7 @@ function fits32(n: i64): boolean { return n >= LEAST && n <= MOST }
 
 // Whether the loop takes another turn. A step known only at run time says which way it counts.
 function goesOn(w: Walk, v: Opnd, to: Opnd, by: Opnd, open: boolean): Opnd {
-  const test = (op: PrimOp, x: Opnd, y: Opnd) => let_(w.b, BOOL, { poOp: op, poArgs: [x, y] })
+  const test = (op: PrimOp, x: Opnd, y: Opnd) => binary(w.b, BOOL, op, x, y)
   const s = knownBits(by)
   const up = () => test(if open { "lt" } else { "le" }, v, to)
   const down = () => test(if open { "gt" } else { "ge" }, v, to)
