@@ -1,53 +1,24 @@
-import { cloStructFields, wBytes } from "./emit_bytes"
+import { wBytes } from "./emit_bytes"
 import { repStoreTypeAt } from "./ir_rep_store"
 import {
-  TSK_CLOSURE,
-  TSK_F32_ARRAY,
-  TSK_F32_LIST,
-  TSK_F64_ARRAY,
-  TSK_F64_LIST,
   TSK_HANDED,
   TSK_I32_ARRAY,
   TSK_I32_LIST,
   TSK_I64_ARRAY,
   TSK_I64_LIST,
-  TSK_MAP,
   TSK_STRLIST_BACK,
   TSK_STRLIST_WRAP,
   TSK_STR_BACK,
   TSK_STR_HEADER,
   TSK_U8_ARRAY,
   TSK_U8_LIST,
-  TSK_V128_ARRAY,
-  TSK_V128_LIST,
-  mStructIdx,
 } from "./gen_state"
 import { i32ToStr } from "./ast"
-import {
-  emitFail,
-  fbSubFinalOf,
-  fbSubOf,
-  fbVidFieldDecl,
-  pkBackAt,
-  pkWrapAt,
-  vidHeapIs,
-  wSLEB,
-  wU8,
-  wULEB,
-} from "./emit_bytes"
-import { cloHasSubs } from "./gen_state"
-import { tsMapStructBody } from "./gen_helpers"
+import { emitFail, pkBackAt, pkWrapAt, wSLEB, wU8 } from "./emit_bytes"
 import {
   PK_I16,
   PK_U16,
   aTy,
-  cloStructIdx,
-  fa128Ty,
-  fa32TypeIdx,
-  fa64TypeIdx,
-  fl128Ty,
-  fl32TypeIdx,
-  fl64TypeIdx,
   ia64TypeIdx,
   il64TypeIdx,
   lTypeIdx,
@@ -55,26 +26,7 @@ import {
   mkListTy,
   sBackTy,
   sTy,
-  svDstOn,
-  uBoxIdx,
 } from "./gen_state"
-
-// `gen_types.vl` — the type section's entries of the heap types a module gets because its code asked
-// for them: lists of numbers and strings, strings, maps by string and by integer, the closure, and
-// types handed in as bytes.
-
-// Open destination `d`'s wrapper as a type a view may subtype: `sub` with no supertype.
-function svOpenParent(d: i32) {
-  if !svDstOn(d) { return 0 }
-  return viewParentOpen()
-}
-
-// Open a list wrapper as a type a view may subtype: `sub` with no supertype.
-export function viewParentOpen() {
-  wU8(80) // 0x50 sub
-  wULEB(0)
-  return 0
-}
 
 // The rec-group entries `emitTypeSection` has written so far; entry k is heap type k.
 export let tsEmitted = 0
@@ -152,12 +104,8 @@ export function tsStrBack() { return tsArray(sBackTy(), "string backing", 120) }
 // alias its parent's backing with no invalidation risk; `hash` is mutable but is a memo of a pure function of the other three, so a slice memoises its own range and nothing else changes.
 export function tsStrHeader() {
   tsEntryAt(sTy(), "string header")
-  // Under a union that boxes a string, the header carries the string tag and is its own box.
-  const vid = vidHeapIs(sTy())
-  if vid { fbSubFinalOf(uBoxIdx) }
   wU8(95)          // 0x5f struct
-  wU8(if vid { 5 } else { 4 })
-  if vid { fbVidFieldDecl() }
+  wU8(4)
   wU8(100)         // field 0 backing: 0x64 (ref ht) — non-null
   wSLEB(sBackTy()) // ...to the string backing array
   wU8(0)           // immutable
@@ -186,44 +134,7 @@ export function tsStrListWrap() {
   return tsListWrapBody(mkArrTy())
 }
 
-// A map struct at type index `idx` (the open-addressing rep documented at `mStructIdx`), whose
-// keys live in backing `keysBack`.
-export function tsMapKeyed(idx: i32, keysBack: i32) {
-  tsEntryAt(idx, "map")
-  return tsMapStructBody(keysBack, aTy())
-}
-
-// The scalar list families, each an array then its wrapper, in the type-index allocation
-// order: f64 (Slice 4), i64, f32, then u8.
-export function tsF64Array() { return tsArray(fa64TypeIdx, "f64 array", 124) }
-
-export function tsF64List() {
-  tsEntryAt(fl64TypeIdx, "f64 list wrapper")
-  svOpenParent(1)
-  return tsListWrapBody(fa64TypeIdx)
-}
-
 export function tsI64Array() { return tsArray(ia64TypeIdx, "i64 array", 126) }
-
-export function tsI64List() {
-  tsEntryAt(il64TypeIdx, "i64 list wrapper")
-  svOpenParent(0)
-  return tsListWrapBody(ia64TypeIdx)
-}
-
-export function tsF32Array() { return tsArray(fa32TypeIdx, "f32 array", 125) }
-
-export function tsF32List() {
-  tsEntryAt(fl32TypeIdx, "f32 list wrapper")
-  return tsListWrapBody(fa32TypeIdx)
-}
-
-export function tsV128Array() { return tsArray(fa128Ty(), "v128 array", 123) }
-
-export function tsV128List() {
-  tsEntryAt(fl128Ty(), "v128 list wrapper")
-  return tsListWrapBody(fa128Ty())
-}
 
 // A packed list row's backing: `0x78` (`i8`) or `0x77` (`i16`) storage is not a valtype, so
 // `array.get` is invalid on it and `fbArrayGet` picks `_s` or `_u` off this index.
@@ -235,16 +146,6 @@ export function tsPackedArray(row: i32) {
 export function tsPackedList(row: i32) {
   tsEntryAt(pkWrapAt(row), "packed list wrapper")
   return tsListWrapBody(pkBackAt(row))
-}
-
-export function tsClosure() {
-  // The closure fat-pointer struct `{ env: (ref null struct), id: i32, decl: i32 }`, all
-  // immutable: the env (null when non-capturing), the wasm index `call_indirect` dispatches on,
-  // and the index of the function standing for the source declaration, which with the env is
-  // the `==` identity. No `funcref` field: reading one back out of the GC heap is a host libcall.
-  tsEntryAt(cloStructIdx, "closure")
-  if cloHasSubs { fbSubOf() } // open for a class's `$closure_k`
-  return cloStructFields()
 }
 
 // Writes the entry of heap type kind `kind`, slot `slot`, where it is one of this file's; false, writing nothing, where it is not.
@@ -261,30 +162,14 @@ export function tsRuntimeEntry(kind: i32, slot: i32): boolean {
     tsStrListBack()
   } else if kind == TSK_STRLIST_WRAP {
     tsStrListWrap()
-  } else if kind == TSK_MAP {
-    tsMapKeyed(mStructIdx, mkArrTy())
-  } else if kind == TSK_F64_ARRAY {
-    tsF64Array()
-  } else if kind == TSK_F64_LIST {
-    tsF64List()
   } else if kind == TSK_I64_ARRAY {
     tsI64Array()
   } else if kind == TSK_I64_LIST {
     tsI64List()
-  } else if kind == TSK_F32_ARRAY {
-    tsF32Array()
-  } else if kind == TSK_F32_LIST {
-    tsF32List()
-  } else if kind == TSK_V128_ARRAY {
-    tsV128Array()
-  } else if kind == TSK_V128_LIST {
-    tsV128List()
   } else if kind == TSK_U8_ARRAY {
     tsPackedArray(slot)
   } else if kind == TSK_U8_LIST {
     tsPackedList(slot)
-  } else if kind == TSK_CLOSURE {
-    tsClosure()
   } else if kind == TSK_HANDED {
     tsEmitted = tsEmitted + 1
     wBytes(repStoreTypeAt(slot))
@@ -292,4 +177,9 @@ export function tsRuntimeEntry(kind: i32, slot: i32): boolean {
     return false
   }
   return true
+}
+
+function tsI64List() {
+  tsEntryAt(il64TypeIdx, "i64 list wrapper")
+  return tsListWrapBody(ia64TypeIdx)
 }
