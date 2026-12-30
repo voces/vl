@@ -787,6 +787,8 @@ function taken(w: Walk) {
 // What ends what is known of the length of a list. Every call does, so no caller is told of it.
 const CUT = "(cut)"
 
+const BY_CUT = [CUT]
+
 // Counts the stores into lists and maps so far, ahead of code that stores into none.
 export function storedSoFar(w: Walk) { taken(w) }
 
@@ -1019,13 +1021,7 @@ function spotOf(w: Walk, node: i32): Spot | null {
     if of == null { return null }
     // How many a list, a map or a set holds is no field: every store and method may change it. The type of an
     // element or an entry is not followed here, and may be one.
-    if field == "length" {
-      const whole = typeOf(w, of)
-      if whole < 0
-        || membersOf(w.ts, whole).some((m) => elementOf(w.ts, m) >= 0) {
-        return null
-      }
-    }
+    if field == "length" && isCounted(w, of) { return null }
     return fieldSpot(w, of, field)
   }
   // An element or an entry at a written number or string. One that an operator gives is no part.
@@ -1055,6 +1051,13 @@ function spotOf(w: Walk, node: i32): Spot | null {
   const isFixed = b != null
     && (b.tree != null || b.text != null || b.func != null)
   return if b == null || isFixed { null } else { { b, path: "", steps: stepsTo(b), plain: stepsTo(b), own: false, keyed: "" } }
+}
+
+// Whether the `length` of part `of` is how many it holds, or may be.
+function isCounted(w: Walk, of: Spot): boolean {
+  const whole = typeOf(w, of)
+  return whole < 0
+    || membersOf(w.ts, whole).some((m) => elementOf(w.ts, m) >= 0)
 }
 
 // The field `field` of the part `of`.
@@ -2141,9 +2144,11 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
     know(w, out.slice(from, out.length))
     show(w, n.binRight, yes, out)
     forget(w, mark)
-  } else if n is BinExpr && measured(w, n) >= 0 {
+  } else if n is BinExpr
+    && measured(n) >= 0
+    && lengthOf(w, measured(n)) != null {
     const empty = givesEmpty(w, n)
-    if empty != null { showLength(w, measured(w, n), empty != yes, out) }
+    if empty != null { showLength(w, measured(n), empty != yes, out) }
   } else if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
     const l = nodeAt(n.binLeft) is NullLit
     if l || nodeAt(n.binRight) is NullLit {
@@ -2461,7 +2466,7 @@ function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
     ty: BOOL,
     writes: writesNow(w, p.b),
     path: p.path + SOME,
-    steps: [CUT],
+    steps: BY_CUT,
     ends: true,
     at,
     wrote: false,
@@ -2478,12 +2483,13 @@ function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
 // The list whose length `node` reads, or null.
 function lengthOf(w: Walk, node: i32): Spot | null {
   const of = lengthIn(node)
-  return if of < 0 || spotOf(w, node) != null { null } else { spotOf(w, of) }
+  const p = if of < 0 { null } else { spotOf(w, of) }
+  return if p != null && isCounted(w, p) { p } else { null }
 }
 
-// The side of comparison `n` that reads the length of a list, or -1.
-function measured(w: Walk, n: BinExpr): i32 {
-  return if lengthOf(w, n.binLeft) != null { n.binLeft } else if lengthOf(w, n.binRight) != null { n.binRight } else { -1 }
+// The side of comparison `n` that reads a `length`, or -1.
+function measured(n: BinExpr): i32 {
+  return if lengthIn(n.binLeft) >= 0 { n.binLeft } else if lengthIn(n.binRight) >= 0 { n.binRight } else { -1 }
 }
 
 // Adds to `out` that the list holds something whose length `node` reads in a test, where an empty one gives the
@@ -2518,7 +2524,12 @@ export function knowFilled(w: Walk, node: i32) {
   const p = spotOf(w, node)
   if p == null { return }
   countsCuts(w)
-  knowNow(w, filledAt(w, p, w.tick, node))
+  // Most follow another `push` to the list, with nothing between them that ends what is known.
+  const at = newestOf(w.known, p.b.slot, p.path + SOME, w.known.facts.length)
+  const had = if at < 0 { null } else { w.known.facts[at] }
+  if had == null || had.writes != writesNow(w, p.b) || !stands(w, had) {
+    knowNow(w, filledAt(w, p, w.tick, node))
+  }
 }
 
 // Whether the list at place `node` is known to hold something.
@@ -2695,8 +2706,12 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
   const names = w.i.turns[node] ?? []
   const before = names.length
   for f in taken_ {
+    const last = w.used[usedName(f)]
+    const isRead = last != null && last.at >= f.at
     for name in f.steps {
-      if endedAt(w, name) > f.at
+      // Most loops make a call, so that a list held something matters only where a turn read it.
+      if (name != CUT || isRead)
+        && endedAt(w, name) > f.at
         && !gaveWithin(w, f, name)
         && !names.includes(name) {
         names.push(name)
@@ -2705,8 +2720,7 @@ export function turned(w: Walk, node: i32, taken_: Fact[]) {
     if f.own { continue }
     if !callEnds(w, f.at, f.steps) {
       // What a turn read of it stood over the calls of the turn before.
-      const last = w.used[usedName(f)]
-      if last != null && last.at >= f.at {
+      if isRead {
         restsOver(
           w,
           overCalls(w, f.at, f.over),
