@@ -3,7 +3,7 @@
 
 import { every, find, includes, mapIndexed, some } from "std:array"
 import { Asked } from "./asked"
-import { Instance, Module, OpenType } from "./record"
+import { Instance, Module, OpenType, Signature } from "./record"
 import { given, isOpen, withPart } from "./opens"
 import {
   anyOf,
@@ -252,41 +252,20 @@ function showType(s: Shown, ty: i32) {
 // The one function type that the functions in a slot of type `t` are written with, or -1. One that leaves a type
 // open has none of its own.
 export function writtenAs(w: Walk, t: i32): i32 {
-  const all = functionsIn(w.ts, t)
-  if !all.every((k) => isKnown(w.ts, k)) { return -1 }
-  let one = -1
-  for k in all {
-    const a = functionOf(w, k)
-    const s = if a == null { null } else { a.sig }
-    if s == null { return -1 }
-    if s.holes != null || s.params.some((p) => p < 0) { continue }
+  return oneFunction(w, functionsIn(w.ts, t), (k, s) => {
+    if s.holes != null || s.params.some((p) => p < 0) { return null }
     // The type of a parameter that a call may leave out isn't built yet.
     if s.rest || s.defaults.some((d) => d >= 0) { return -1 }
-    const plain = s.params.map((_p) => false)
-    const own = if s.result >= 0 { s.result } else { resultAt(w, k, funcOf(w.ts, s.params, plain, VOID)) }
-    if own < 0 || own == NEVER { return -1 }
-    const f = funcOf(
-      w.ts,
-      s.params,
-      plain,
-      if own == VOID { own } else { slotType(w.ts, own) },
-    )
-    if one >= 0 && !same(w.ts, one, f) { return -1 }
-    one = f
-  }
-  return one
+    const own = if s.result >= 0 { s.result } else { givenBy(w, k, s.params) }
+    return withResult(w, s.params, own)
+  })
 }
 
 // The one function type of the functions `all` where some parameter of each has no written type and it asks nothing
 // of what is given there, or -1 (T9.14a). It gives that back as it is, or nothing that holds it.
 function anyAt(w: Walk, all: i32[]): i32 {
-  if !all.every((k) => isKnown(w.ts, k)) { return -1 }
-  let one = -1
-  for k in all {
-    const a = functionOf(w, k)
-    const s = if a == null { null } else { a.sig }
-    if s == null
-      || s.holes != null
+  return oneFunction(w, all, (k, s) => {
+    if s.holes != null
       || s.rest
       || s.defaults.some((d) => d >= 0)
       || s.params.every((p) => p >= 0) {
@@ -295,8 +274,7 @@ function anyAt(w: Walk, all: i32[]): i32 {
     const params = s.params.mapIndexed(
       (p, i) => if p < 0 { anyOf(w.ts, i) } else { p },
     )
-    const plain = params.map((_p) => false)
-    const gives = resultAt(w, k, funcOf(w.ts, params, plain, VOID))
+    const gives = givenBy(w, k, params)
     if gives < 0 || gives == NEVER { return -1 }
     const back = params
       .mapIndexed(
@@ -304,17 +282,40 @@ function anyAt(w: Walk, all: i32[]): i32 {
       )
       .indexOf(true)
     if back < 0 && holdsAnyValue(w.ts, gives) { return -1 }
-    const own = if back < 0 { gives } else { params[back] }
-    const f = funcOf(
-      w.ts,
-      params,
-      plain,
-      if own == VOID { own } else { slotType(w.ts, own) },
-    )
-    if one >= 0 && !same(w.ts, one, f) { return -1 }
+    return withResult(w, params, if back < 0 { gives } else { params[back] })
+  })
+}
+
+// The one type that `typed` gives of each of the functions `all`, or -1. It gives null for one that has no say.
+function oneFunction(
+  w: Walk,
+  all: i32[],
+  typed: (k: i32, s: Signature) => i32 | null,
+): i32 {
+  if !all.every((k) => isKnown(w.ts, k)) { return -1 }
+  let one = -1
+  for k in all {
+    const a = functionOf(w, k)
+    const s = if a == null { null } else { a.sig }
+    if s == null { return -1 }
+    const f = typed(k, s)
+    if f == null { continue }
+    if f < 0 || one >= 0 && !same(w.ts, one, f) { return -1 }
     one = f
   }
   return one
+}
+
+// What function `k` gives for `params`, or -1 where that is not known.
+function givenBy(w: Walk, k: i32, params: i32[]): i32 {
+  return resultAt(w, k, funcOf(w.ts, params, params.map((_p) => false), VOID))
+}
+
+// The type of functions of `params` that give an `own`, or -1 where that is not known or they never return.
+function withResult(w: Walk, params: i32[], own: i32): i32 {
+  if own < 0 || own == NEVER { return -1 }
+  const result = if own == VOID { own } else { slotType(w.ts, own) }
+  return funcOf(w.ts, params, params.map((_p) => false), result)
 }
 
 // Why a slot of type `to`, which only a module below has, takes no function of type `from`, or null where it is no

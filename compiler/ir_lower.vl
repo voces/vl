@@ -1,6 +1,6 @@
-import { HT_NONE, lazySlot } from "./emit_bytes"
+import { lazySlot } from "./emit_bytes"
 import { ListHeld } from "./gen_slots"
-import { repIsNoValue, repPrim, repSubWord } from "./rep_table"
+import { repIsNoValue, repPrim } from "./rep_table"
 
 // The IR lowering (ir-design-2026-11.md §1.6): a function's IR is lowered to a code
 // entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
@@ -11,9 +11,12 @@ import { repIsNoValue, repPrim, repSubWord } from "./rep_table"
 import {
   MF_SIZE,
   MF_VALS,
+  repIsNonNull,
   repMapAt,
   repMapSlot,
+  repSlotValtype,
   repStoreHeap,
+  repValtype,
 } from "./ir_rep_store"
 import { flatRowOf } from "./ir_flat_rows"
 import { GLOBAL_MUT } from "./emit_bytes"
@@ -63,7 +66,6 @@ import {
   fbI64Const,
   fbI64ReinterpretF64,
   fbIf,
-  fbIfRefNul,
   fbLastForget,
   fbLocalGet,
   fbLocalSet,
@@ -81,7 +83,6 @@ import {
   fbRefEq,
   fbRefIsNull,
   fbRefNull,
-  fbRefNullNone,
   fbRefNullValtype,
   fbRefTest,
   fbRefValtype,
@@ -104,7 +105,6 @@ import {
   truncSatTail,
   wBytes,
   wPos,
-  wSLEB,
   wTarget,
   wU8,
   wULEB,
@@ -193,7 +193,7 @@ import {
 import { intMinMaxStashSlot, irOnceSlotAt, strScr } from "./gen_slots"
 
 import { repNodeAt } from "./rep_table"
-import { RList, RMap, RNullable, RRaw } from "./rep_node"
+import { RList, RMap } from "./rep_node"
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import {
   SK_NO_LET,
@@ -230,7 +230,6 @@ import {
   helpF64RemFn,
   helpListCopyFn,
   ia64Ty,
-  sTy,
   synthStrIdx,
 } from "./gen_state"
 import { i32ListHas, u8ListEq } from "./listutil"
@@ -353,25 +352,15 @@ function varSlot(v: i32): i32 {
 // frame, else -1.
 let lwOwnedSlots: i32[] = []
 
-// Whether `v` is a slotless local the builder marks (`irNullLocals`) of a non-null reference,
-// declared nullable.
-function ownedNonNull(v: i32): boolean {
-  if !(lw.irNullLocals[v] ?? false) || lw.irVars[v].vSlot >= 0 { return false }
-  const vt = repLocalValtype(lw.irVars[v].vRep)
-  return vt.length > 0 && vt[0] == 0x64
-}
-
 // A local of its own for slotless local `v` at its assignment, declared at its rep's valtype and
-// keyed by `v`, so no other holder shares it; -1 where its rep writes no valtype. One the
-// builder marks (`irNullLocals`) of a non-null reference is declared nullable.
+// keyed by `v`, so no other holder shares it; -1 where its rep writes no valtype.
 function ownedSlot(v: i32): i32 {
   if v < 0 || v >= lw.irVars.length || lw.irVars[v].vKind != "local" {
     return -1
   }
-  const vt = repLocalValtype(lw.irVars[v].vRep)
+  fbLastForget()
+  const vt = if heldLocal(lw, v) { repValtype(varRepOf(v)) } else { repSlotValtype(varRepOf(v)) }
   if vt.length == 0 { return -1 }
-  if ownedNonNull(v) { vt[0] = 0x63 }
-  if heldLocal(lw, v) { ownType(vt, varRepOf(v)) }
   const s = irOnceSlotAt(vt, v + 1)
   while lwOwnedSlots.length <= v { lwOwnedSlots.push(-1) }
   lwOwnedSlots[v] = s
@@ -390,28 +379,16 @@ export function fieldGlobalDecl(i: i32): boolean {
   return true
 }
 
-// The valtype a value of rep `r` is held at once set: its local valtype, null only where the
-// rep says so. Another local is nullable only for wasm's set-before-get rule, which a parameter or a helper set on entry does not meet.
-export function repValueValtype(r: i32): u8[] {
-  const out = repLocalValtype(r)
-  if !(repNodeAt(r) is RNullable) && out.length > 1 && out[0] == 99 {
-    out[0] = 100
-  }
-  return out
+// The types of a local of rep `r` and of the frame that leaves variable `t`, for one that the code being written
+// asks for in between: no peephole joins what stands on either side.
+export function slotType(r: i32): u8[] {
+  fbLastForget()
+  return repSlotValtype(r)
 }
-
-// The valtype bytes a value of rep `r` is declared at: a reference's nullable, by its heap, and a number's
-// own; none for a rep without storage.
-export function repLocalValtype(r: i32): u8[] {
-  const out: u8[] = []
-  const prev = wTarget(out)
-  const t = valtypeOf(r)
-  if repStoreHeap(r) != -1 { fbRefNullValtype(repStoreHeap(r)) }
-  else if t >= 0 { wU8(t) }
-  else if repPrim(r) == "str" { fbRefValtype(sTy()) }
-  else if repPrim(r) == "null" { wU8(HT_NONE) }
-  wTarget(prev)
-  return out
+function frameType(t: i32): u8[] {
+  const vt = repValtype(varRepOf(t))
+  if vt.length > 1 { fbLastForget() }
+  return vt
 }
 
 // List `xs`'s element `i`, or -1 off its ends.
@@ -425,13 +402,7 @@ function unitNonNull(v: i32): boolean {
   return lw.irUnit
     && lw.irVars[v].vKind != "param"
     && !heldLocal(lw, v)
-    && repHeldNonNull(varRepOf(v))
-}
-
-// Drops the null from valtype `vt` of rep `r` where a value of the rep is a reference never null.
-function ownType(vt: u8[], r: i32) {
-  if vt.length > 1 && vt[0] == 0x63 && repHeldNonNull(r) { vt[0] = 0x64 }
-  return 0
+    && repIsNonNull(varRepOf(v))
 }
 
 // Whether local `v` of unit `f` is declared at its value's own type (`irHeld`).
@@ -548,24 +519,6 @@ function tempsRetry(): boolean {
   return fresh
 }
 
-// Temp `v`'s rep's nulls: 0 for a reference never null, 1 for one that may be, -1 for a rep of no storage, 5
-// for a number, 6 for null alone, which no local holds.
-function tempNulOf(v: i32): i32 {
-  const r = lw.irVars[v].vRep
-  if repStoreHeap(r) != -1 {
-    return if repNodeAt(r) is RNullable { 1 } else { 0 }
-  }
-  const p = repPrim(r)
-  if p == null && !repSubWord(r) { return -1 }
-  return if p == "null" { 6 } else if p == "str" { 0 } else { 5 }
-}
-
-// Whether temp `v`'s value is a non-null ref, which its local, declared nullable, reads back as.
-function tempNonNull(v: i32): boolean {
-  const rr = repNodeAt(lw.irVars[v].vRep)
-  return if rr is RRaw { !rr.rwNull } else { tempNulOf(v) == 0 }
-}
-
 function tempKept(v: i32): boolean {
   return v >= 0 && v < lwTempKept.length && lwTempKept[v]
 }
@@ -616,20 +569,7 @@ function tempNoLocal(v: i32): boolean { return !markLocal(v) }
 
 // Whether variable `v`, defined by `r` when a temp, can hold no local whatever its mark: the
 // stackify marks take this as an input (`lwReset`), so no mark asks for one.
-function tempLocalVeto(v: i32): boolean {
-  if v < 0 || v >= lw.irVars.length { return true }
-  if ranNull(v) { return false }
-  return tempRepValtype(v).length == 0
-}
-
-// Whether temp `v` is null whatever its definition runs. Its local takes no slot (`RAN_NULL`): the value is
-// dropped there and the reader gets a null, written afresh.
-function ranNull(v: i32): boolean {
-  return repPrim(lw.irVars[v].vRep) == "null"
-}
-
-// The slot `lwTempSlot` gives such a temp once its value ran.
-const RAN_NULL = 0x40000000
+function tempLocalVeto(v: i32): boolean { return tempRepValtype(v).length == 0 }
 
 // The local temp `v` would take, else -1.
 function tempSlotFor(v: i32): i32 {
@@ -660,10 +600,10 @@ function tempTagRoom(v: i32) {
   }
 }
 
-// The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
+// The valtype temp `v`'s local takes by its rep, else empty.
 function tempRepValtype(v: i32): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
-  return repLocalValtype(lw.irVars[v].vRep)
+  return slotType(varRepOf(v))
 }
 
 // A holder tag for a temp local of valtype `vt`: one a read already freed, else a new one. A tag
@@ -687,12 +627,13 @@ function tempTagFor(vt: u8[]): i32 {
 
 // Reads temp `v` from its local, which its one read leaves free.
 function tempLocalRead(v: i32) {
-  if tempSlotOf(v) == RAN_NULL { return fbRefNullNone() }
   aboveLive()
   fbLocalGet(tempSlotOf(v))
   // Only a nullable reference local is recovered.
   const vt = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
-  if tempNonNull(v) && vt.length > 0 && vt[0] == 0x63 { fbRefAsNonNull() }
+  if repIsNonNull(varRepOf(v)) && vt.length > 0 && vt[0] == 0x63 {
+    fbRefAsNonNull()
+  }
   if v < lwTempTagOf.length && lwTempTagOf[v] < 0 {
     lwFreeTag.push(lwTempTagOf[v])
     lwFreeVt.push(lwTempVtOf[v])
@@ -703,13 +644,9 @@ function tempLocalRead(v: i32) {
 
 // Sets the value just written for temp `v` into its local; false, writing nothing, without one.
 function tempSlotTake(v: i32): boolean {
-  if !tempNoLocal(v) && ranNull(v) { return tempSlotSet(v, RAN_NULL) }
-  return tempSlotSet(v, tempSlotFor(v))
-}
-
-function tempSlotSet(v: i32, s: i32): boolean {
+  const s = tempSlotFor(v)
   if s < 0 { return false }
-  if s == RAN_NULL { fbDrop() } else { fbLocalSet(s) }
+  fbLocalSet(s)
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
   while lwTempDepth.length <= v { lwTempDepth.push(0) }
@@ -849,9 +786,7 @@ export function irLOpnd(o: Opnd) {
       leaf()
       aboveLive()
       fbLocalGet(s)
-      if ownedNonNull(v) || unitNonNull(v) && v != lwNnElideV {
-        fbRefAsNonNull()
-      }
+      if unitNonNull(v) && v != lwNnElideV { fbRefAsNonNull() }
     }
     OImm => {
       leaf()
@@ -1641,15 +1576,6 @@ function globalGetRhs(r: RGlobalGet) {
 // The rep variable `v` is held at.
 function varRepOf(v: i32): i32 { return lw.irVars[v].vRep }
 
-// Whether a value of rep `r` is a reference that is never null, which an element slot, nullable for
-// its default, holds as nullable.
-export function repHeldNonNull(r: i32): boolean {
-  return !(repNodeAt(r) is RNullable)
-    && valtypeOf(r) < 0
-    && repPrim(r) != "null"
-    && !repSubWord(r)
-}
-
 // Sets mark `k` of temp `v` (0 defined, 1 used, 2 on the stack).
 function tempMark(k: i32, v: i32) {
   const m = tempMarksAt(k)
@@ -1681,7 +1607,7 @@ function entryRead(r: RMapEntryRead | RListElem) {
   const m = repNodeAt(opRepOf(if r is RMapEntryRead { r.meLoc } else { r.elV }))
   return entryVal(
     r,
-    repHeldNonNull(
+    repIsNonNull(
       if m is RMap { m.rmVal } else if m is RList { m.rlsElem } else { -1 },
     ),
   )
@@ -2346,37 +2272,20 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean) {
   return 0
 }
 
-// The type that a valued `if` or switch of a unit leaves for its result `t`: its local's, but not nullable (100
-// for 99) where the rep isn't, since every arm leaves a value.
-function unitOutType(t: i32): u8[] {
-  const rep = lw.irVars[t].vRep
-  const own = repLocalValtype(rep)
-  if own.length > 0 && own[0] == 99 && !(repNodeAt(rep) is RNullable) {
-    own[0] = 100
-  }
-  return own
-}
-
-// Opens a switch's outer frame at the type its out `t` is held at, as a valued `if` opens: a plain
-// valtype or a reference. False on a miss.
+// Opens a switch's outer frame at the type of its out `t`, as a valued `if` opens. False on a miss.
 function switchFrameOpen(t: i32): boolean {
   if t < 0 {
     fbBlock(64)
     return true
   }
-  const vt = valtypeOf(lw.irVars[t].vRep)
-  if vt >= 0 {
-    fbBlock(vt)
-    return true
+  const vt = frameType(t)
+  if vt.length == 0 {
+    irLMiss("valued switch rep")
+    return false
   }
-  const own = unitOutType(t)
-  if own.length > 0 {
-    fbOpenBlock()
-    for b in own { wU8(b) }
-    return true
-  }
-  irLMiss("valued switch rep")
-  return false
+  fbOpenBlock()
+  wBytes(vt)
+  return true
 }
 
 // What `ifOpen` did with a node: not an `if`, wrote all of it, or opened its `else` (a plain or a
@@ -2571,14 +2480,8 @@ function valuedIfOpen(n: SIf, pending: i32[]): i32 {
     irLRetry("valued if out")
     return IF_DONE
   }
-  // A helper's `if` may yield a raw reference, as its hand-written body's did.
-  const rr = repNodeAt(lw.irVars[t].vRep)
-  const refOut = rr is RRaw
-  const vt = valtypeOf(lw.irVars[t].vRep)
-  // Any other out opens at its own valtype.
-  const own = vt < 0 && !refOut
-  const ownVt = if own && lw.irUnit { unitOutType(t) } else { [] }
-  if own && ownVt.length == 0 {
+  const vt = frameType(t)
+  if vt.length == 0 {
     irLRetry("valued if rep")
     return IF_DONE
   }
@@ -2592,14 +2495,8 @@ function valuedIfOpen(n: SIf, pending: i32[]): i32 {
   lwFloor = lwLive.length
   for r in roots { pending.push(r) }
   const from = lwBuf.length + 1
-  if rr is RRaw && refOut {
-    fbIfRefNul(rr.rwHeap, rr.rwNull)
-  } else if ownVt.length > 0 {
-    fbOpenIf()
-    for x in ownVt { wU8(x) }
-  } else {
-    fbIf(vt)
-  }
+  fbOpenIf()
+  wBytes(vt)
   outOpenedAt(t, from)
   lwFrames.push(-1)
   body(n.siThen, false, t)
@@ -2630,10 +2527,11 @@ function valuedBlock(n: SBlock, pending: i32[]) {
   if varSlot(t) >= 0 || t >= lwStackVal.length {
     return irLMiss("valued block out")
   }
-  const vt = valtypeOf(lw.irVars[t].vRep)
-  if vt < 0 { return irLMiss("valued block rep") }
+  const vt = frameType(t)
+  if vt.length == 0 { return irLMiss("valued block rep") }
   irLSettle(pending)
-  fbBlock(vt)
+  fbOpenBlock()
+  wBytes(vt)
   lwFrames.push(n.bkLabel)
   body(n.bkBody, false, t)
   lwFrames.pop()
@@ -2764,20 +2662,6 @@ export function irLIndexRow(from: i32) {
   lwRowKind.push(6)
   // The row keeps the bytes it covers, so no peephole may unwrite them.
   return fbLastForget()
-}
-
-// The valtype byte of a scalar rep, or -1.
-export function valtypeOf(r: i32): i32 {
-  const p = repPrim(r)
-  if p == null { return -1 }
-  return match p {
-    "i32" | "bool" => 0x7f
-    "i64" => 0x7e
-    "f32" => 0x7d
-    "f64" => 0x7c
-    "v128" => 0x7b
-    "str" | "u8" | "null" => -1
-  }
 }
 
 // Lowers `f`'s body, with its globals accessed in `ctx`, into `lwBuf` up to its `end`, or a
@@ -2976,7 +2860,12 @@ function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   wULEB(runs.length ~/ 3 + sc[0])
   for i in 0 until runs.length step 3 {
     wULEB(runs[i])
-    helperValtype(runs[i + 1], runs[i + 2] == 1)
+    // Another local of a unit is nullable, since a read may stand where no write is known to be before
+    // it. A helper sets its own on a straight line first.
+    const nul = f.irUnit && runs[i + 2] == 0
+    const vt = if nul { repSlotValtype(runs[i + 1]) } else { repValtype(runs[i + 1]) }
+    if vt.length == 0 { irLMiss("helper local rep") }
+    wBytes(vt)
   }
   for k in sc[1] until scratch.length { wU8(scratch[k]) }
   wTarget(prev)
@@ -3014,24 +2903,6 @@ function lebAt(b: u8[]): i32[] {
     sh = sh + 7
   }
   return [v, i]
-}
-
-// Writes rep `r`'s valtype: a raw reference at its heap type, else the valtype a local of the rep
-// is declared at (`repLocalValtype`), at its value's nullness.
-function helperValtype(r: i32, own: boolean) {
-  const n = repNodeAt(r)
-  if n is RRaw {
-    wU8(if n.rwNull { 0x63 } else { 0x64 })
-    return wSLEB(n.rwHeap)
-  }
-  const t = valtypeOf(r)
-  if t >= 0 { return wU8(t) }
-  // A helper sets its one local before any read on a straight line, so it is declared at the
-  // rep's value valtype; so is a unit's local `own` that every read finds set (`irHeld`).
-  const b = if lw.irUnit { repLocalValtype(r) } else { repValueValtype(r) }
-  if own { ownType(b, r) }
-  if b.length == 0 { return irLMiss("helper local rep") }
-  return wBytes(b)
 }
 
 function listUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }

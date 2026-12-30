@@ -3225,15 +3225,20 @@ export function elseIfLink(ix: i32): i32 {
 
 // `nodeChildren` with an `else if` link left out (its slot reads -1), for a walker that loops
 // `cur = elseIfLink(cur)` around its child loop. Every other kind answers as `nodeChildren`.
-export function nodeSpineChildren(ix: i32) {
-  const next = elseIfLink(ix)
-  if next < 0 { return nodeChildren(ix) }
-  const n = nodeAt(ix)
-  if n is IfStmt {
-    const out: i32[] = [n.ifCond, n.ifThen, -1]
-    return out
+export function nodeSpineChildren(ix: i32): i32[] {
+  if elseIfLink(ix) >= 0 {
+    const n = nodeAt(ix)
+    if n is IfStmt { return [n.ifCond, n.ifThen, -1] }
   }
   return nodeChildren(ix)
+}
+
+// `nodeSpineChildren(ix)` appended to `out`, returning how many it appended, for a recursive
+// walker that keeps one stack.
+export function nodeSpineChildrenPush(ix: i32, out: i32[]): i32 {
+  const kids = nodeSpineChildren(ix)
+  for k in kids { out.push(k) }
+  return kids.length
 }
 
 // The child arena indices of `P.nodes[ix]` in source order; a slot holding `-1` is pushed
@@ -3245,328 +3250,57 @@ export function nodeChildren(ix: i32) {
   return nodeKidsOf(nodeAt(ix))
 }
 
-// `nodeChildren` of a node already read, for a caller that has asked its kind first.
+// `nodeChildren` of a node already read, for a caller that has asked its kind first. The arms are
+// tried in turn, so the most frequent kinds stand first.
 function nodeKidsOf(n: Node): i32[] {
-  // Arms in descending kind frequency, each returning, so the ladder is walked only to the
-  // rung a node needs; a kind with no arm falls out of the end without allocating.
-  match n {
-    Ident => {
-      return nodeNoKids
-    }
-    BinExpr => {
-      const out: i32[] = [n.binLeft, n.binRight]
-      return out
-    }
-    Block => {
-      return n.blkStmts
-    }
-    Call => {
-      const out: i32[] = [n.callFn]
-      let i = 0
-      while i < n.callArgs.length {
-        out.push(n.callArgs[i])
-        i = i + 1
-      }
-      return out
-    }
-    NumLit => {
-      return nodeNoKids
-    }
-    IfStmt => {
-      const out: i32[] = [n.ifCond, n.ifThen, n.ifElse]
-      return out
-    }
-    Member => {
-      const out: i32[] = [n.memObj]
-      return out
-    }
-    RetStmt => {
-      const out: i32[] = [n.retArg]
-      return out
-    }
-    LetDecl => {
-      const out: i32[] = [n.letType, n.letInit]
-      return out
-    }
-    StrLit => {
-      return nodeNoKids
-    }
-    TypeRef => {
-      return nodeNoKids
-    }
-    Paren => {
-      const out: i32[] = [n.parInner]
-      return out
-    }
-    Index => {
-      const out: i32[] = [n.idxArr, n.idxIndex]
-      return out
-    }
-    Param => {
-      const out: i32[] = [n.parType, n.parDefault]
-      return out
-    }
-    FuncDecl => {
-      const out: i32[] = []
-      let i = 0
-      while i < n.fnParams.length {
-        out.push(n.fnParams[i])
-        i = i + 1
-      }
-      out.push(n.fnRet)
-      out.push(n.fnBody)
-      return out
-    }
-    ArrayLit => {
-      return n.arrElems
-    }
-    Spread => {
-      const out: i32[] = [n.spdArg]
-      return out
-    }
-    LoopVar => {
-      return nodeNoKids
-    }
-    ShapeForm => {
-      const out: i32[] = [n.shA, n.shB]
-      return out
-    }
-    ObjLit => {
-      return n.objFields
-    }
-    FieldInit => {
-      const out: i32[] = [n.fiValue]
-      return out
-    }
-    Unary => {
-      const out: i32[] = [n.unArg]
-      return out
-    }
-    IsExpr => {
-      const out: i32[] = [isExprKid(n)]
-      return out
-    }
-    WhileStmt => {
-      const out: i32[] = [n.whileCond, n.whileBody]
-      return out
-    }
-    AsExpr => {
-      const out: i32[] = [n.asObj]
-      return out
-    }
-    ForIn => {
-      const out: i32[] = [n.fiIter, n.fiBody]
-      return out
-    }
-    ForRange => {
-      const out: i32[] = [n.frFrom, n.frTo, n.frStep, n.frBody]
-      return out
-    }
-    MatchExpr => {
-      const out: i32[] = [n.matchScrut]
-      let i = 0
-      while i < n.matchBodies.length {
-        out.push(n.matchBodies[i])
-        i = i + 1
-      }
-      return out
-    }
-    OptMember => {
-      const out: i32[] = [n.omObj]
-      return out
-    }
-    FieldDef => {
-      const out: i32[] = [n.fdType]
-      return out
-    }
-    TypeDecl => {
-      return n.tdFields
-    }
-    Program => {
-      return n.progStmts
-    }
-    // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+  return match n {
+    Ident => nodeNoKids
+    BinExpr => [n.binLeft, n.binRight]
+    Block => n.blkStmts
+    Call => [n.callFn, ...n.callArgs]
+    NumLit => nodeNoKids
+    IfStmt => [n.ifCond, n.ifThen, n.ifElse]
+    Member => [n.memObj]
+    RetStmt => [n.retArg]
+    LetDecl => [n.letType, n.letInit]
+    StrLit | TypeRef => nodeNoKids
+    Paren => [n.parInner]
+    Index => [n.idxArr, n.idxIndex]
+    Param => [n.parType, n.parDefault]
+    FuncDecl => [...n.fnParams, n.fnRet, n.fnBody]
+    ArrayLit => n.arrElems
+    Spread => [n.spdArg]
+    ShapeForm => [n.shA, n.shB]
+    ObjLit => n.objFields
+    FieldInit => [n.fiValue]
+    Unary => [n.unArg]
+    IsExpr => [isExprKid(n)]
+    WhileStmt => [n.whileCond, n.whileBody]
+    AsExpr => [n.asObj]
+    ForIn => [n.fiIter, n.fiBody]
+    ForRange => [n.frFrom, n.frTo, n.frStep, n.frBody]
+    MatchExpr => [n.matchScrut, ...n.matchBodies]
+    OptMember => [n.omObj]
+    FieldDef => [n.fdType]
+    TypeDecl => n.tdFields
+    Program => n.progStmts
+    LoopVar | CharLit | BoolLit | NullLit | ErrExpr => nodeNoKids
+    BreakStmt | ContinueStmt | UnionDecl | ImportDecl => nodeNoKids
   }
-  return nodeNoKids
-}
-
-function pushAll(out: i32[], xs: i32[]) {
-  for x in xs { out.push(x) }
-  return xs.length
-}
-
-// `nodeSpineChildren(ix)` appended to `out`, element for element, returning how many it
-// appended — for a walker that pops them after its loop rather than allocating a list per
-// node. A recursive walker shares one stack: its loop reads its own window, every nested
-// call pushes and pops above it.
-export function nodeSpineChildrenPush(ix: i32, out: i32[]): i32 {
-  return nodeKidsPush(ix, out, true)
-}
-
-// `nodeChildren(ix)` appended to `out`, element for element, returning how many it appended:
-// the allocation-free form for a walker that pushes children onto its own stack.
-export function nodeChildrenPush(ix: i32, out: i32[]): i32 {
-  return nodeKidsPush(ix, out, false)
-}
-
-// The two push forms' one arm table; `spine` pushes `-1` for an `else if` link.
-function nodeKidsPush(ix: i32, out: i32[], spine: boolean): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  match n {
-    Ident | NumLit | StrLit | TypeRef => {
-      return 0
-    }
-    BinExpr => {
-      out.push(n.binLeft)
-      out.push(n.binRight)
-      return 2
-    }
-    Block => {
-      return pushAll(out, n.blkStmts)
-    }
-    Call => {
-      out.push(n.callFn)
-      return pushAll(out, n.callArgs) + 1
-    }
-    IfStmt => {
-      out.push(n.ifCond)
-      out.push(n.ifThen)
-      if spine && elseIfLink(ix) >= 0 {
-        out.push(-1)
-      } else {
-        out.push(n.ifElse)
-      }
-      return 3
-    }
-    Member => {
-      out.push(n.memObj)
-      return 1
-    }
-    RetStmt => {
-      out.push(n.retArg)
-      return 1
-    }
-    LetDecl => {
-      out.push(n.letType)
-      out.push(n.letInit)
-      return 2
-    }
-    Paren => {
-      out.push(n.parInner)
-      return 1
-    }
-    Index => {
-      out.push(n.idxArr)
-      out.push(n.idxIndex)
-      return 2
-    }
-    Param => {
-      out.push(n.parType)
-      out.push(n.parDefault)
-      return 2
-    }
-    FuncDecl => {
-      const k = pushAll(out, n.fnParams)
-      out.push(n.fnRet)
-      out.push(n.fnBody)
-      return k + 2
-    }
-    ArrayLit => {
-      return pushAll(out, n.arrElems)
-    }
-    Spread => {
-      out.push(n.spdArg)
-      return 1
-    }
-    LoopVar => {
-      return 0
-    }
-    ShapeForm => {
-      out.push(n.shA)
-      out.push(n.shB)
-      return 2
-    }
-    ObjLit => {
-      return pushAll(out, n.objFields)
-    }
-    FieldInit => {
-      out.push(n.fiValue)
-      return 1
-    }
-    Unary => {
-      out.push(n.unArg)
-      return 1
-    }
-    IsExpr => {
-      out.push(isExprKid(n))
-      return 1
-    }
-    WhileStmt => {
-      out.push(n.whileCond)
-      out.push(n.whileBody)
-      return 2
-    }
-    AsExpr => {
-      out.push(n.asObj)
-      return 1
-    }
-    ForIn => {
-      out.push(n.fiIter)
-      out.push(n.fiBody)
-      return 2
-    }
-    ForRange => {
-      out.push(n.frFrom)
-      out.push(n.frTo)
-      out.push(n.frStep)
-      out.push(n.frBody)
-      return 4
-    }
-    MatchExpr => {
-      out.push(n.matchScrut)
-      return pushAll(out, n.matchBodies) + 1
-    }
-    OptMember => {
-      out.push(n.omObj)
-      return 1
-    }
-    FieldDef => {
-      out.push(n.fdType)
-      return 1
-    }
-    TypeDecl => {
-      return pushAll(out, n.tdFields)
-    }
-    Program => {
-      return pushAll(out, n.progStmts)
-    }
-    // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
-  }
-  return 0
 }
 
 // `nodeChildren` minus the type-annotation and declaration slots — the value children a
-// source rewrite may descend into. Only the five kinds carrying such a slot have an arm;
-// every other kind is `nodeChildren` verbatim, so one arm table serves both walks and a
-// new `Node` variant is one edit, in the ladder the kind-ladder ratchet already watches.
+// source rewrite may descend into. Only the kinds carrying such a slot have an arm; every
+// other kind is `nodeChildren` verbatim, so one arm table serves both walks.
 export function nodeValueChildren(ix: i32): i32[] {
   if ix < 0 || ix >= P.nodes.length { return nodeNoKids }
   const n = nodeAt(ix)
-  if n is LetDecl {
-    const out: i32[] = [n.letInit]
-    return out
+  return match n {
+    LetDecl => [n.letInit]
+    FuncDecl => [n.fnBody]
+    Param | FieldDef | TypeDecl => nodeNoKids
+    _ => nodeKidsOf(n)
   }
-  if n is FuncDecl {
-    const out: i32[] = [n.fnBody]
-    return out
-  }
-  if n is Param { return nodeNoKids }
-  if n is FieldDef { return nodeNoKids }
-  if n is TypeDecl { return nodeNoKids }
-  return nodeKidsOf(n)
 }
 
 // ── the parse bank's side tables ─────────────────────────────────────────────
