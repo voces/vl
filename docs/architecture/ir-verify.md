@@ -5,8 +5,7 @@
 **Status:** partial
 
 **Invariant.** Every IR move, every declared slot, and every decision a node carries for its
-lowering is checked against the reps it reads, and every variable a side table the lowering
-re-reads names is one the IR defines, so a disagreement is an internal error at the building
+lowering is checked against the reps it reads, so a disagreement is an internal error at the building
 function, never an invalid wasm module.
 
 ## How it works
@@ -21,19 +20,16 @@ or lowered (`compiler/ir_unit.vl`). A runtime helper's failure is raised when it
 the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
 
 **The rules**, one linear walk (`compiler/ir_verify.vl:irVerify`), answering the first broken rule:
-- **Closed reps.** Every variable and node has a rep, and every variable's type is closed unless
-  its open parts are functions held at a rep no instance changes.
+- **Closed reps.** Every variable and node has a closed rep.
 - **Rep agreement.** For each `let`, the right-hand side's result rep is the destination's: a
   coercion's source and destination reps match its operand and destination, a cast's target
   matches, and every other op has an operand-rep signature. An assignment's source rep is the
   destination's. A mismatch is a missing coercion. A byte-free retag between two record reps is
-  admitted only for the same struct (one heap, or the declared sub chain), because wasm struct types
+  admitted only for the same struct (one heap, or one the destination's heap is declared over, `storedRetagFits`), because wasm struct types
   are nominal: two field-alike records on different heaps are two types. Identity is one compare and
   terminates on recursive types, where a field-by-field comparison does not.
 - **Deliveries** (`compiler/ir_verify.vl:deliverCheck`): one rule admits each op of an `RDeliver` for
   the pair of its operand's rep and its destination's.
-- **Types against reps.** A plain value's rep is its type's rep; a function-holding place's rep
-  is its storage row's. This catches a builder reading a template's type at an instance.
 - **Definitions before uses**, by structured scoping. `compiler/ir_defuse.vl:irDuOf`
   answers which statements write a variable.
 - **Control and joins.** A branch targets an enclosing label; every value reaching a label, and
@@ -44,8 +40,8 @@ the rep ([`rep`](rep/README.md)), so the verifier asks the emitter nothing.
   excludes.
 - **Bounds** (`compiler/ir_verify_bounds.vl:irBoundsRule`): every element read or write follows a
   bounds check of the same list and index, fused into it.
-- **Raw helper code.** Inside a runtime helper, raw ops keep reference operands at their op's
-  heap type and pushes in order.
+- **Raw operations.** A raw op keeps its reference operands at its heap type, and pushes are
+  consumed in order.
 
 **On failure.** The unit's refusal becomes "internal compiler error: the IR built for … breaks
 verifier rule N (…)". It is never a fallback to another lowering.
@@ -69,29 +65,21 @@ declared at one valtype and written at another is a broken rule at the unit.
 
 The verifier runs on every unit of every build, so the self-compile, the corpus (the distilled
 cases in `tests/cases/distilled/` among it), the rep fuzzer (`scripts/rep-fuzz-check.vl`)
-and the typed generator (`scripts/oracle/typed-check.sh`) all exercise it. The flip rule
-has its own fixture, `tests/vl/fnrep_flip_verify.test.vl`.
+and the typed generator (`scripts/oracle/typed-check.sh`) all exercise it.
 
 ## Prevents by construction
 
 A builder and a lowering disagreeing on a value's rep reaching the engine as an invalid module or a
-wrong value, with no unit named; and
-an IR-to-IR pass leaving a re-read keyed by syntax node that names a variable no statement writes.
+wrong value, with no unit named.
 
 ## Status and gaps
 
 Partial: the rules above run on every unit, but which moves they check is a subset.
-- A re-read's variable is checked to be written somewhere in the unit, not written on every path
-  to the re-read.
 - Trap order is not checked: a pass that moves a bounds check, cast or trap past an effect is not
   caught.
 - The bounds rule checks only the fused shape; a check a pass separates from its access is unchecked.
 - A `retag` between two union boxes is admitted at any pair: a box's rep does not say whose tags it
   holds, so a box delivered at a union that reads one of its tags as another arm passes.
-- Rep agreement at open types is permissive: a destination of open type takes any value whose
-  stored valtype matches, so a heap-type mismatch at the same valtype passes.
-- Types against reps admits any type whose rep is the variable's, so a value typed as another type
-  of the same layout passes; only an untyped value is caught.
 - Struct-row fit (a value built at one row delivered at another) is not checked: the module it
   yields is one the validator refuses.
 - The byte builder keeps no typed operand stack.

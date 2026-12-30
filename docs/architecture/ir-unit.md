@@ -214,9 +214,9 @@ each module, or is fixed:
 | the lowering's own state (`lw…`, `fb…`, `curBuf`) | fixed: written before it is read in each unit, or put back after use; `lwTempTagN` counts on, and its numbers are only compared with each other |
 | the hooks (`irBoundsRuleHook` and the like) | fixed: `irRefInstall` sets each to its one function |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
-| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit's own types and nodes are -1, and the scalars' types are made alike at every start |
+| the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
 | the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
-| the low-memory promise | no unit's code reads it: `ir_inline.vl` skips it for units, and the random check varies it |
+| the low-memory promise | no unit's code reads it, and the random check varies it |
 
 The rows come from a recording of every module variable that is read inside `unitCode` and the helpers' and
 entries' writers before that call writes it.

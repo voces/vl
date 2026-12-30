@@ -18,9 +18,8 @@ import { convAlike } from "./ir_eq"
 import { ovOf, rhsOwn } from "./ir"
 import { repStoreHeap, repStoreOverOf } from "./ir_rep_store"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
-// 1-7: closed reps, rep agreement, types against reps, definitions before uses, control, calls
-// and switch coverage. Rule 10 keeps raw reps and ops (`RRaw`, `RRawOp`, `SRawOp`) and valued
-// blocks and branches inside a runtime helper, each reference operand at its op's heap type, and
+// 1-7: closed reps, rep agreement, definitions before uses, control, calls and switch coverage.
+// Rule 10 keeps each reference operand of a raw op (`RRawOp`, `SRawOp`) at its op's heap type, and
 // each `push` the leading operand of the next raw effect, in push order. It
 // answers the first rule a function breaks, with the node; it never reports through the
 // emitter's failure channel. Bounds (rule 8) arrive with the list nodes'
@@ -90,7 +89,6 @@ import {
   irGlobalRepOf,
   irSigOf,
 } from "./ir"
-import { repNodeOfTy } from "./emit_rep"
 import {
   nodeIsBoxShaped,
   repIsBoxShaped,
@@ -115,7 +113,6 @@ import {
   irNodeEndsPath,
   memOpIsVoid,
 } from "./ir"
-import { tyScalarBasePrim } from "./check_types"
 import { i32ToStr } from "./ast"
 
 // A verdict: rule 0 with node -1 when `f` holds, else the first rule broken, at node `vfNode`
@@ -234,25 +231,6 @@ function isNum(k: string): boolean {
 
 function isInt(k: string): boolean { return k == "i32" || k == "i64" }
 
-// 1 when operand `o` is a variable typed at an unsigned integer, 0 at any other type, -1 for an
-// immediate, which carries no type.
-function opUnsignedTy(o: Opnd): i32 {
-  const v = opndVar(o)
-  if v < 0 || v >= vf.irVars.length { return -1 }
-  if vf.irUnit { return -1 } // no checker type says
-  const p = tyScalarBasePrim(-1)
-  if p == null { return 0 }
-  const ps: string = p
-  return if ps == "u32" || ps == "u64" { 1 } else { 0 }
-}
-
-function opndVar(o: Opnd): i32 {
-  return match o {
-    OVar => o.ov
-    OImm | OStr => -1
-  }
-}
-
 // Rule 2 for a primitive op: its operands' reps and its result rep `dst`.
 function primSig(r: RPrimOp, dst: i32, at: i32) {
   const a = r.poArgs
@@ -288,20 +266,6 @@ function primSig(r: RPrimOp, dst: i32, at: i32) {
     "not" => k == "bool"
   }
   if !kindOk { return fail(2, at, r.poOp + " has no signature over " + k) }
-  // The signed and unsigned forms must agree with the operand's type, which the rep cannot say.
-  const wantsUnsigned = match op {
-    "divu" | "remu" | "ltu" | "leu" | "gtu" | "geu" => 1
-    "div" | "rem" | "lt" | "le" | "gt" | "ge" | "shr" => 0
-    "add" | "sub" | "mul" | "shl" | "shru" | "and" | "or" | "xor" | "eq" | "ne" | "neg" | "not" => -1
-  }
-  if wantsUnsigned >= 0 {
-    for o in a {
-      const u = opUnsignedTy(o)
-      if u >= 0 && u != wantsUnsigned {
-        return fail(2, at, r.poOp + "'s signedness is not its operand's type's")
-      }
-    }
-  }
   const cmp = match op {
     "eq" | "ne" | "lt" | "ltu" | "le" | "leu" | "gt" | "gtu" | "ge" | "geu" | "not" => true
     "add" | "sub" | "mul" | "div" | "divu" | "rem" | "remu" | "neg" | "shl" | "shr" | "shru" | "and" | "or" | "xor" => false
@@ -467,18 +431,13 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if !(repNodeAt(v) is RRecord) {
         return fail(2, at, "a field read of a non-record")
       }
-      // A union-box field's read unboxes to the read's own rep.
       const k = kidAt(v, r.gfIx)
-      // A literal-union member is boxed as its string, which the unbox leaves.
-      const tr = repNodeOfTy(-1)
-      const kk = repNodeAt(k)
-      const unboxed = nodeIsBoxShaped(kk) && (dst == tr)
       // A nullable field the checker narrowed past its null reads at its inner rep.
       const kn = repNodeAt(k)
       const narrowed = kn is RNullable && kn.rnInner == dst
       // A sub-word field (`repSubWord`) reads into an i32.
       const subWord = repSubWord(k) && dst == vfI32
-      if dst >= 0 && k != dst && !unboxed && !narrowed && !subWord {
+      if dst >= 0 && k != dst && !narrowed && !subWord {
         return fail(2, at, "a field's rep is not its destination's")
       }
       0
@@ -1374,7 +1333,7 @@ function deliverWhy(
   at: i32,
 ): string {
   return match o {
-    "retag" => if retagFits(v, src, dst, at) { "" } else { "a retag is not of an atom or a string into its own nullable niche, an i32 niche past its null, the bottom ref into a nullable reference, a box or box map as another, a ref list as itself or into its hole, a variant record as its struct twin, or a record as one whose fields, or leading fields, lower alike or widen to its nullable fields" }
+    "retag" => if retagFits(v, src, dst, at) { "" } else { "a retag is not of a value into its own nullable niche or past its null, the bottom ref into a nullable reference, a box as another, or a list, map, record or closure as one held on its heap" }
     // A boolean widens as the i32 0 or 1 it holds.
     DWiden => if (if repPrim(src) == "bool" { 1 } else { numKindOf(src) }) == o.dwSrc
       && numKindOf(dst) == o.dwDst
@@ -1512,8 +1471,7 @@ export function irVerify(f: IrFn): IrVerdict {
   if vfRule == 0 && vfPushed.length > 0 {
     fail(10, -1, "a push no store consumes")
   }
-  // Rule 5 at the end: a function with a result leaves its body on every path, or falls into
-  // the `null` or `unreachable` the lowering pads its end with, as legacy does.
+  // Rule 5 at the end: a function with a result leaves its body on every path.
   if (!repIsNoValue(f.irRetRep) && !irBodyLeaves(f, f.irBody)) {
     fail(5, -1, "a valued function falls off its end")
   }

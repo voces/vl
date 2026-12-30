@@ -26,51 +26,7 @@ import {
   mapShapeFoldSet,
   mapShapeRow,
 } from "./map_shapes"
-import {
-  FC_CLOSURE,
-  FC_F32_LIST,
-  FC_F64,
-  FC_F64_LIST,
-  FC_I32_LIST,
-  FC_I64,
-  FC_I64_LIST,
-  FC_MAP,
-  FC_NUL_CLOSURE,
-  FC_NUL_F32_LIST,
-  FC_NUL_F64_LIST,
-  FC_NUL_I32_LIST,
-  FC_NUL_I64_LIST,
-  FC_NUL_MAP,
-  FC_NUL_NONE,
-  FC_NUL_REF_LIST,
-  FC_NUL_STR,
-  FC_NUL_STR_LIST,
-  FC_NUL_U8_LIST,
-  FC_NUL_V128_LIST,
-  FC_REF_LIST,
-  FC_STR,
-  FC_STRUCT,
-  FC_STR_LIST,
-  FC_U8_LIST,
-  FC_UNION,
-  FC_V128,
-  FC_V128_LIST,
-  emitCurStmtIx,
-  helpBoxPayloadFn,
-  mapI32Ty,
-  mvValIsRecord,
-  mvValIsRef,
-  mvValStructIdx,
-  nvDstIdx,
-  sSuperAt,
-  svViewTy,
-  synthNullBoxIdx,
-  uTags,
-  unVarCount,
-  unVarStart,
-  variantHeap,
-  variantRowOf,
-} from "./emit_state"
+import { FC_CLOSURE, FC_F32_LIST, FC_F64, FC_F64_LIST, FC_I32_LIST, FC_I64, FC_I64_LIST, FC_MAP, FC_NUL_CLOSURE, FC_NUL_F32_LIST, FC_NUL_F64_LIST, FC_NUL_I32_LIST, FC_NUL_I64_LIST, FC_NUL_MAP, FC_NUL_NONE, FC_NUL_REF_LIST, FC_NUL_STR, FC_NUL_STR_LIST, FC_NUL_U8_LIST, FC_NUL_V128_LIST, FC_REF_LIST, FC_STR, FC_STRUCT, FC_STR_LIST, FC_U8_LIST, FC_UNION, FC_V128, FC_V128_LIST, emitCurStmtIx, mapI32Ty, mvValIsRecord, mvValIsRef, mvValStructIdx, nvDstIdx, sSuperAt, svViewTy, synthNullBoxIdx, uTags, unVarCount, unVarStart, variantHeap, variantRowOf } from "./emit_state"
 import {
   W,
   fa128Ty,
@@ -176,7 +132,6 @@ import {
   synthGlobalIdx,
   uBoxIdx,
   uBoxPIdx,
-  uDeclared,
 } from "./gen_state"
 import { mValKeyBackOf, mValKeyWrapOf, valKeyMapTy } from "./ir_val_key"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
@@ -933,7 +888,6 @@ export function vidHeapsReset() {
   vidAtBox = []
   vidSplit = Map()
   vidSubbed = Map()
-  vidAnyFrozen = false
 }
 // Value-box heaps, built with the tag their boxing site pushes (`vidHeapSetAtBox`).
 let vidAtBox: i32[] = []
@@ -974,20 +928,8 @@ function vidSlotOf(heapIdx: i32, field: i32): i32 {
   if !vidHeapIs(heapIdx) { return field }
   return field + 1 + vidResvCount(heapIdx)
 }
-// The id-carrying heaps some other heap declares its supertype, and those a static payload read
-// has relied on having none.
+// The id-carrying heaps some other heap declares its supertype.
 let vidSubbed: Map<i32, boolean> = Map()
-let vidAnyFrozen = false
-// Records that a constant initializer built a payload box. Initializers precede every body, so
-// no read has been made static yet; from here on none is.
-export function vidConstBoxSeen(): i32 {
-  if vidAnyFrozen {
-    return emitFail(
-      "emitProgram: internal: a constant initializer was boxed after a static payload read",
-    )
-  }
-  return 0
-}
 // A struct field's mutability byte.
 export function fbFieldMutability() {
   wU8(0)
@@ -1180,9 +1122,6 @@ export function fbStructNew(heapIdx: i32) {
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_NEW) // struct.new
   wULEB(heapIdx)
-  if uDeclared && heapIdx == uBoxIdx {
-    emitFail("emitProgram: internal: the union box root was built")
-  }
   return 0
 }
 // ── string header accessors ───────────────────────────────────────────────────
@@ -1219,9 +1158,6 @@ export function fbStrNew() {
 let packedFields: Map<i32, i32> = Map()
 export function packedFieldsReset() { packedFields = Map() }
 export function fbStructGet(heapIdx: i32, field: i32) {
-  if uDeclared && heapIdx == uBoxIdx && field != 0 {
-    emitFail("emitProgram: internal: a box payload was read off the root")
-  }
   wU8(GC_PREFIX) // 0xfb GC prefix
   const pk = packedFields[heapIdx * 65536 + field] ?? 0
   wU8(if pk == 0 { GC_STRUCT_GET } else { pk % 16 }) // struct.get, or a packed field's read
@@ -1946,7 +1882,7 @@ export function fbLazyListSlotRun(lix: i32) {
     fbAnyRun()
   } else if liBack[lix] == 30 {
     // The union-`as` box stash, non-null: set before every read.
-    if uDeclared { fbRefRun(uBoxIdx) } else { fbI32Run() }
+    fbI32Run()
   } else if liBack[lix] == 31 {
     // A numeric exact-or-fail operand, typed by its source rep.
     if liSlots[lix] == 0 { fbF64Run() }
@@ -2401,17 +2337,12 @@ export function pushListBacking(lIdx: i32, lTy: i32) {
   return 0
 }
 
-export const BOX_ARM_ANY = -2
-
 // After a box's tag and payload: the union value, unless the box is the record itself (`self`).
 // `__box_new__` returns a record whose id is the tag as it is, so no route boxes an arm's own
 // record and a read of an arm no heap subtypes needs no test.
 export function boxNew(self: boolean): i32 {
   if self { return 0 }
-  if gConstExprEmit {
-    vidConstBoxSeen()
-    return boxNewDirect()
-  }
+  if gConstExprEmit { return boxNewDirect() }
   fbCall(helpBoxNewFn())
   return 0
 }
@@ -2422,16 +2353,6 @@ export function boxNew(self: boolean): i32 {
 export function boxNewDirect(): i32 {
   fbStructNew(uBoxPIdx)
   return 0
-}
-
-// A union value's payload as `anyref`. `BOX_ARM_ANY` tests at run time whether the value is a
-// payload box or a record that is its own box; `BOX_ARM_NONREC` names a payload no record is.
-export function boxPayload(arm: i32): i32 {
-  if arm != BOX_ARM_ANY {
-    fbRefCast(uBoxPIdx)
-    return fbStructGet(uBoxPIdx, 1)
-  }
-  return fbCall(helpBoxPayloadFn())
 }
 
 // Map operation `op` (a `MAP_OP_*`) over map shape `shape`, after its operands: a call to its

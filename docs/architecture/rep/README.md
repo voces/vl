@@ -57,8 +57,8 @@ and read everywhere a value is built, moved or declared.
    > not the whole canonical identity, because that identity also tells a function type from the
    > id a tagged set is stored as, which the field nodes already say alike.
 5. **The verifier.** `irVerify` checks closed reps, rep agreement on every definition, assignment
-   and declared slot against that one answer (heap subtyping included), and types against reps. A unit that breaks a rule is an internal compiler error at
-   that unit, never a fallback.
+   and declared slot against that one answer (a retag admits heap subtyping). A unit that breaks a
+   rule is an internal compiler error at that unit, never a fallback.
 
 ## Interface
 
