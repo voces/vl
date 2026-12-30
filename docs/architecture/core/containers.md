@@ -234,8 +234,8 @@ gives false. A number of a wider type is one of the set's where converting it to
 
 **Containers in a slot of a union.** A list, map or set put there is logged at the members of its own layout alone
 (`storage.vl:pairsFresh`), since a test keeps a container's own type (`types.vl:provedAs`). So a write to a member finds
-one layout. Beside a nominal type it is logged at every member that it may pass as, since a test of what holds it doesn't
-see the name.
+one layout. Where a nominal type is anywhere in the slot's type (`fits.vl:holdsName`), or no member has the container's
+layout, it is logged at every member that it may pass as: a test of what holds a nominal type doesn't see the name.
 
 **Two storages with one content.** Two types can come out as one storage, as a list that nothing is put in and an
 `i32[]` do. `compiler/core/unit.vl:filled` gives both the first one's representation.
