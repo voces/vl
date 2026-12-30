@@ -15,9 +15,10 @@ closed Logical IR ──► MachIR (SSA, virtual registers) ──► register a
 
 - **Input.** The native backend lowers closed Logical IR directly. WasmGC's physical choices
   (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, in
-  the wasm backend only, so nothing the native backend reads was shaped by wasm. What each kind of object holds is data
-  (`compiler/heap_types.vl`): the wasm backend writes its type section from it. The first
-  native backend lays objects out by it as they are; a layout of its own replaces it type by type.
+  the wasm backend only, so no operation the native backend reads was shaped by wasm. What each kind of
+  object holds is data (`compiler/heap_types.vl`), from which the wasm backend writes its type
+  section. Those layouts are wasm's; the first native backend uses them as they are, and a layout of
+  its own replaces them type by type.
 - **What the IR gives that wasm hides.** The checker's proved types, so no cast where wasm needs a
   `ref.cast`; the proved bounds `ir_bce.vl` keeps; a typed code pointer for a function value, so
   `fnrep`'s Direct and Tag classes need no table and no signature check; and layout freedom: a

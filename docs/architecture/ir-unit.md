@@ -241,7 +241,7 @@ module's functions were kept from an earlier module.
 ## Interface
 
 - **Heap types:** set by `compiler/ir_unit.vl:unitTypeSet` for a producer's own and by `compiler/gen_state.vl:sharedType`
-  for the shared ones, read through `compiler/ir_rep_store.vl:repHeapType`. `compiler/gen_types.vl:heapTypeEntry` alone
+  for the shared ones, read through `compiler/ir_rep_store.vl:repHeapType`, or all in turn by `compiler/ir_unit_store.vl:unitFacts`. `compiler/gen_types.vl:heapTypeEntry` alone
   writes one's entry.
 - **Producer of the notes:** the caller, through `compiler/ir_rep_store.vl:repStoreNote` and
   `compiler/ir_unit_map.vl:unitMap`.
@@ -286,8 +286,10 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 
 ## Status and gaps
 
-- Parts of a heap type are said twice: a list type's backing is noted in `Reps.backOf` too, and a map's field numbers
-  (`compiler/ir_rep_store.vl:MF_KEYS`) match the order of `compiler/ir_unit_map.vl:mapType` by hand.
+- Parts of a heap type are said twice: a list type's backing is noted in `Reps.backOf` and worked out by
+  `compiler/emit_bytes.vl:listBackOfWrap`, which could read the type's first part. The field numbers of lists, and of maps
+  (`compiler/ir_rep_store.vl:MF_KEYS`), match `compiler/heap_types.vl:heapList` and
+  `compiler/ir_unit_map.vl:mapType` by hand.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
 - No map holds an atom or `boolean | null`, as no list a unit uses does.
