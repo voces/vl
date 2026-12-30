@@ -573,8 +573,10 @@ const floor = {
   __fs_temp_dir__: (p) =>
     foundPath("__fs_temp_dir__", () => {
       const dir = onWindows ? os.tmpdir() : process.env.TMPDIR || "/tmp";
-      const at = Buffer.from(dir.endsWith("/") ? dir : `${dir}/`);
-      const prefix = Buffer.concat([at, bytesOf(p)]);
+      // As text, so nothing is made that the program could not name.
+      const at = text(Buffer.from(real(dir)));
+      const sep = Buffer.from(at.endsWith(path.sep) ? "" : path.sep);
+      const prefix = Buffer.concat([Buffer.from(at), sep, bytesOf(p)]);
       return fs.mkdtempSync(globalThis.Deno ? text(prefix) : prefix, {
         encoding: "buffer",
       });

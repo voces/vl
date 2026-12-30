@@ -4280,25 +4280,32 @@ fn floor_fs_real(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
 }
 
 /// `__fs_temp_dir__(prefix)` — a new directory named `prefix` and 16 random hex digits, with mode
-/// 0700, in the system's directory for temporary files (`/tmp` for an empty `$TMPDIR`): its path.
+/// 0700, in `$TMPDIR` or else `/tmp` (on Windows, the system's choice): its absolute path.
 fn floor_fs_temp_dir(_f: &Floor, c: &mut Caller<'_, ()>, a: &[Val]) -> Result<Ans> {
     let prefix = read_u8_list(c, &a[0])?;
-    Ok(Ans::Bytes(new_temp_dir(&prefix).and_then(found_path)))
+    Ok(Ans::Bytes(new_temp_dir(&prefix)))
 }
 
-fn new_temp_dir(prefix: &[u8]) -> Result<std::path::PathBuf, i32> {
-    let mut dir = std::env::temp_dir();
-    if dir.as_os_str().is_empty() {
-        dir = "/tmp".into();
+fn new_temp_dir(prefix: &[u8]) -> Result<Vec<u8>, i32> {
+    let dir = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        std::env::var_os("TMPDIR").filter(|d| !d.is_empty()).unwrap_or("/tmp".into()).into()
+    };
+    let dir = found_path(io_code(std::fs::canonicalize(dir))?)?;
+    // std refuses such a path, so nothing is made that the program could not name.
+    if std::str::from_utf8(&dir).is_err() {
+        return Err(wasi::EILSEQ);
     }
+    let sep: &[u8] = if dir.ends_with(b"/") { b"" } else { b"/" };
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
     loop {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|_| wasi::EIO)?;
-        let path = dir.join(os_path(&[prefix, hex(&random).as_bytes()].concat())?);
-        match make.create(&path) {
+        let path = [&dir, sep, prefix, hex(&random).as_bytes()].concat();
+        match make.create(os_path(&path)?) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(wasi_errno(&e)),
