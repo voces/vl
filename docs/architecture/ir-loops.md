@@ -48,7 +48,9 @@ under wasmtime, and is neutral on V8.
 The inliner's budget is a count of statements, 16, because a copy is lowered as the callee is, so its cost is its
 statements. 16 takes the small kernels that the pass exists for, and a larger budget buys bigger copies at more compile
 cost. A callee that builds a record of numbers may hold 26, a cross product's 23 among them, because its copy is
-mostly field reads that splitting the record deletes.
+mostly field reads that splitting the record deletes. So may one that tells functions apart by their numbers, as the
+function that calls through a function type does (`compiler/core/dispatch.vl`): it is copied where every function that it
+calls was small enough to be copied into it, about 60 bytes for two of them, and saves a call in each turn of a loop.
 
 A copied right side is one whose lowering reads only its operands and its own fields. A copy may stand while an
 earlier value waits for its reader only where the callee is lets, sets of its own locals and a last `return`: each let is

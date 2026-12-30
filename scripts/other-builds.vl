@@ -11,7 +11,8 @@
 //   --only P      the programs whose path starts with P, and nothing else
 //   --all         build every program a second time, and not one in four
 //
-// The programs are the cases that run and the benchmarks, each held to its `meta.json`. The checks of the cache folder are in
+// The programs are the cases that run, each held to its `@log` and `@trap` lines, and the benchmarks, each held to its
+// `meta.json`. The checks of the cache folder are in
 // scripts/lib/build-records.vl; those of repeated work in scripts/lib/build-repeats.vl, with their limits in
 // scripts/build-repeats.txt. Exits 1 when a program differs or a limit is passed.
 
@@ -32,6 +33,7 @@ import {
 import { spawn, writeText } from "./lib/corpus"
 import {
   EXPECTED_DIVERGENCES,
+  assertCase,
   classifyRun,
   oracleCases,
   trapReasons,
@@ -147,9 +149,25 @@ function ended(r: RunResult | null, reasons: Map<string, string>): string {
   return "\{c.ran.kind}\{said}\n\{r.out}"
 }
 
-// What the benchmark `p` has to print, null for a case, which tests/vl-oracle grades.
+// What the case `p` does with `-O` that its `@log` and `@trap` lines don't say: "" for nothing. tests/vl-oracle holds
+// the build without `-O` to the same lines.
+function unlikeItsLines(
+  p: string,
+  r: RunResult | null,
+  reasons: Map<string, string>,
+): string {
+  if r == null { return "no answer" }
+  const c = classifyRun(reasons, r.out, r.err)
+  if c.why != "" { return "refused: \{c.why}" }
+  return assertCase(
+    parseCaseDirectives(rawText(p)),
+    { rc: 0, diags: [], module: p },
+    () => c.ran,
+  )
+}
+
+// What the benchmark `p` has to print.
 function wanted(p: string): string | null {
-  if !startsWith(p, "bench/") { return null }
   const j = parseJson(rawText(p.slice(0, p.lastIndexOf("/")) + "/meta.json"))
   if j is JsonError {
     die("other-builds: \{p}: its meta.json does not parse", 2)
@@ -162,10 +180,16 @@ function wanted(p: string): string | null {
 // The programs that don't run, print something else than they have to, or do something else when built with `-O`.
 function apart(dir: string, ps: string[]): string[] {
   const reasons = trapReasons(".")
-  const plain = runs(folder(dir, "plain"), ps, [])
+  const benches = ps.filter((p) => startsWith(p, "bench/"))
+  const plain = runs(folder(dir, "plain"), benches, [])
   const optimized = runs(folder(dir, "optimized"), ps, ["-O"])
   const out: string[] = []
   for p in ps {
+    if !startsWith(p, "bench/") {
+      const why = unlikeItsLines(p, optimized[p], reasons)
+      if why != "" { out.push("other with -O: \{p}\n  \{why}") }
+      continue
+    }
     const was = ended(plain[p], reasons)
     const now = ended(optimized[p], reasons)
     if was == "no answer" || startsWith(was, "refused") {

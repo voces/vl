@@ -308,11 +308,12 @@ program's exports, on every host, also on one that you write.
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) |
 | `std:bytes` | a `u8[]` of zeros, reading integers from one, hex text, and bytes as text |
 | `std:compare` | comparing two values that may contain themselves ([STD3.11](#std3-11)) |
+| `std:compress` | compressing bytes and back: gzip, zlib and bare DEFLATE |
 | `std:date` | points in time, durations and calendar dates, conversion to and from UTC, and ISO 8601 text |
 | `std:env` | the environment that the program started with |
 | `std:fmt` | numbers as text, and text as numbers |
 | `std:fs` | files and directories |
-| `std:hash` | SHA-256, HMAC-SHA-256, a fast 64-bit hash that is not for security, and comparison in constant time |
+| `std:hash` | SHA-256, HMAC-SHA-256, CRC-32, a fast 64-bit hash that is not for security, and comparison in constant time |
 | `std:io` | the program's standard streams, to write to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) |
 | `std:json` | JSON as in RFC 8259: as a tree of values, the value at a path in it ([STD3.9](#std3-9)), read as a type ([STD3.10](#std3-10)), and written from a value ([STD3.10a](#std3-10a)) |
 | `std:map` | changing a map entry in place |
