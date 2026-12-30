@@ -67,7 +67,8 @@ all that keeps a record of the caller there (`irMeltingCalls`), and one function
 (`INL_MELT_TOTAL`), small callees not counted. Past that, the larger callees stay calls and the record is allocated.
 Every build does this, `-O` included, because `wasm-opt` inlines by size alone and leaves such a record in memory. Under
 `-O` the inliner copies only those calls and, until the total is used up, other small callees that are passed a record,
-and leaves the rest to `wasm-opt`.
+except those of a record that didn't fit, and leaves the rest to `wasm-opt`. The total bounds the size of the code: past
+it an `-O` build allocates where copying every call would not.
 
 **Early returns.** A callee may return before its end where each `return` ends its body or an arm of an `if` that does
 (`compiler/ir_copy.vl:irTailReturns`): what follows the `if` becomes its other arm, and each value goes to one local.
