@@ -2,22 +2,22 @@
 # The L2 readings of a squashed pull request's tree, posted as commit status `self-compile-base` the
 # moment the squash lands, when its own run already measured that very tree.
 # Kind: ci
-# Siblings: scripts/fuel-record.vl (posts a master commit's self-compile-fuel after the merge, from its own measurement; this posts the L2 readings at once, from a pull request's), scripts/ci-verdict.sh (decides what a run repeats from the same tested tree; this reads it only to post a status)
+# Siblings: scripts/fuel-series.sh (reads the posted statuses back)
 #
 #   scripts/early-base-status.sh annotate <readings-file> <bin-key>   (ci-cost part 2, full tier, a pull request)
-#   scripts/early-base-status.sh post <sha>                           (master-fast, a push)
+#   scripts/early-base-status.sh post <sha>                           (master.yml, a push)
 #
 # Why: ci-cost part 2 grades a pull request against its base master's readings, recorded as that
-# commit's `self-compile-base` status by master-fast, about 8 minutes after the merge (its seed
+# commit's `self-compile-base` status by master.yml, about 8 minutes after the merge (its seed
 # ladder, then the measurement). A pull request pushed in that window measured the base itself, 290 s
 # more on the run's last job. The readings are counts the plain fixpoint of a tree and the host fix,
 # so the pull request's run, which measured this tree at its plain fixpoint, has them already.
 #
 # `annotate` records them on the job: `<tree> <readings> host=<bin key hash>`, the tree being the
-# tested merge tree (HEAD^{tree}, as the seed job's `tested-tree`). `post` takes the commit's tree
+# tested merge tree (HEAD^{tree}). `post` takes the commit's tree
 # and its pull request from the subject's `(#N)`, finds a green `ci-cost (2)` run of that pull request's
 # head whose annotation names the same tree, and posts that status; any other case posts nothing and
-# master-fast's own status follows. Never an exit status: this is a shortcut, never a gate.
+# master.yml's own status follows. Never an exit status: this is a shortcut, never a gate.
 set -uo pipefail
 mode="${1:-}"
 case "$mode" in
@@ -29,7 +29,7 @@ case "$mode" in
   post)
     sha="${2:?post takes a commit}"
     : "${REPO:?REPO is owner/name}"
-    none() { echo "early-base-status: $1; master-fast posts the status"; exit 0; }
+    none() { echo "early-base-status: $1; master.yml measures it and posts the status"; exit 0; }
     subj=$(git log -1 --format=%s "$sha" 2>/dev/null) || none "no commit $sha"
     [[ "$subj" =~ \(#([0-9]+)\)$ ]] || none "subject names no pull request"
     pr=${BASH_REMATCH[1]}

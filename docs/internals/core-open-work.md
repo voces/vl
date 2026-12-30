@@ -149,7 +149,7 @@ With "expected …, got …":
   (`globals/start-instance-list-init-positions.vl`), one that a `let` gets later and the function returns
   (`unions/rowless-literal-at-variant-arm-in-each-position.vl`), one that a call gave and a lambda returns
   (`globals/heap-nullable-cell-q58-return.vl`), and a parameter that reaches the place inside a list or a record
-  (`known/D18324`, `known/D20404`, `known/D20405`, `known/D20406`).
+  (`known/D18324`, `known/D20404`, `known/D20405`).
 - A lambda without a written result that gives `string | null` beside a `string`
   (`generics/callback-return-only-type-var-keeps-order.vl`).
 - A cast of a union to a record type narrower than one of its members, as `u as? B` for `u: A | C`, `type A = { n: i32 | string }`,
@@ -206,8 +206,8 @@ With another message:
 - Single ones: `==` of two lists whose elements share only `null` (`equality/eq-union-holders-agree.vl`), a type parameter
   that is `never` (`generics/null-only-type-param-binds-never.vl`), a built-in method for a bound (`known/D18692`, T9.2), a
   parameter named twice in a function of a dependency that nothing reaches
-  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), two literal types of long texts compared in a getter
-  (`getters/getter-step-budget-allows.vl`), and defaults left out in a call through a variable (`known/D18761`, E11.3a).
+  (`modules/unreached-dependency-function-named-elsewhere.vl`, D4.7), and two literal types of long texts compared in a
+  getter (`getters/getter-step-budget-allows.vl`).
 - 181 cases print once the types that the core asks for are written in them. Until then their output is not checked.
 
 ## Faults
