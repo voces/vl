@@ -251,9 +251,9 @@ promises in the type that no such write happens.
 
 ### <a id="t4-5b"></a>**T4.5b** A new record's field keeps its literal's type until it may change
 
-A variable that holds a new record can be built with a wider field, such as `i32 | null` for `7`
-([T4.5](#t4-5)). Reading the field still gives the type of the value in the literal, without the `null`
-or other types that were added, until something may have changed the field.
+How a new record is used can give its field a wider type, such as `i32 | null` for a `7`
+([T4.5](#t4-5)). You can still read the field without a test for `null`, because the literal shows what
+is in it. This ends when something may have changed the field.
 
 ```vl
 function show(j: { f: i32 | null }) { print(j.f ?? 0) }
@@ -262,7 +262,15 @@ show(r)
 print(r.f + 1) // prints 7, 8
 ```
 
-The record itself has the wider type everywhere, before the call as well as after it:
+**The type you read** is the member that the value was stored as ([T3.1a](types.md#t3-1a)):
+
+| literal | field built as | reads as |
+| --- | --- | --- |
+| `7` | `i32 \| null` | `i32` |
+| `7` | `f64 \| null` | `f64` |
+| `"a"` | `"a" \| "b" \| null` | `"a" \| "b"` |
+
+**The record itself** has the wider type everywhere, before the call as well as after it:
 
 ```vl
 function show(j: { f: i32 | null }) { print(j.f ?? 0) }
@@ -287,10 +295,6 @@ program may ever change the field. Otherwise it follows the rule for a tested fi
 ([N5.3](narrowing.md#n5-3)). If the record is exported, or handed to a function that VL cannot see, other
 modules may change it.
 
-**The type you read is the one the value was stored as** ([T3.1a](types.md#t3-1a)). A `7` stored in an
-`f64 | null` field reads as an `f64`, and an `"a"` stored in a `"a" | "b" | null` field reads as a
-`"a" | "b"`.
-
 **A list, map or record in a field** is shared, so reading it gives the type it was built with. If
 `{ f: [7] }` is built with an `(i32 | null)[]`, `r.f` is an `(i32 | null)[]`. A field of a record inside,
 such as `r.g.f`, follows this rule.
@@ -300,7 +304,7 @@ If you write the type, as in `const r: { f: i32 | null } = { f: 7 }`, the field 
 > Why: You can see that `f` holds a number, and so can VL. Passing the record to a function that only
 > reads it changes nothing.
 
-> Status: partial: a string field built as a nullable union of literals can be refused where it is read as that union.
+> Status: partial: a string field built as a nullable union of literals can be refused where it is read as that union. A function at the top level of a module cannot yet read the field without a test.
 
 ### <a id="t4-6"></a>**T4.6** Using a record with more fields
 
@@ -507,11 +511,15 @@ and no type is asked for, the first of these that applies decides the type:
 1. **One record fits the other's type** ([T4.5](#t4-5), [T4.5a](#t4-5a), [T4.6](#t4-6)). That type
    is used: an existing record goes there as it is, and a new one is built with it. With `a: i32`
    and `b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`.
-2. **Both are new and have the same field names**, and no literal field tells them apart. The result
-   is one record, and each field gets the type that its values have together
-   ([T3.6](types.md#t3-6)). `{ f: 1 }` beside `{ f: "s" }` is `{f: i32 | string}`.
-3. **Otherwise** the type is the union of the two. An existing record keeps its type. Reading a
-   field of the union gives the union of that field's types, and numbers are not converted.
+2. **Both are new and have the same field names**, and no field tells them apart. The result is one
+   record, and each field gets the type that its values have together ([T3.6](types.md#t3-6)).
+   `{ f: 1 }` beside `{ f: "s" }` is `{f: i32 | string}`.
+   A field tells them apart if it has a literal type in each, or a union of them, and the two share no
+   value. An example is `"a"` in one and `"b"` in the other.
+3. **Otherwise** the type is the union of the two. An existing record keeps its type. You can read a
+   field that both have, and get the union of its two types. Numbers are not converted. A field that
+   only one has needs a test first. A test of a field that tells them apart, such as `r.k == "a"`, says
+   which record it is ([N2.4](narrowing.md#n2-4)).
 
 ```vl
 function k(c: boolean, p: { f: i32 }) {
@@ -546,6 +554,8 @@ print(y / 2) // prints 0.5
 
 > Why: A new record can be built with any type that fits. An existing one is shared, so it keeps its own, as
 > a list does ([T6.2](#t6-2)).
+
+> Status: partial: a string field tells two new records apart only if an annotation gives its literal type in both, and a field of a whole-number literal type never does, so `{ k: "a", v: 1 }` beside `{ k: "b", v: "s" }` is one record. `{ a: 1 }` beside `{ a: 1, b: 2 }` is an `{a: i32}`, not a union.
 
 ## <a id="t5"></a>T5. Nullability
 
@@ -834,8 +844,8 @@ print(s.length) // prints 1
 print(s is Set<i32>) // prints false
 ```
 
-- Only looking at it decides nothing: `.length`, an index, a `for` loop, or a built-in method that
-  does not write.
+- Only looking at it decides nothing: `.length`, an index, a `for` loop, another `is` test, or a
+  built-in method that does not write.
 - `x.f()` counts as passing `x` to `f` ([E11.4](expressions.md#e11-4)).
 - Two such blocks that need different types are refused.
 - In a function with an unannotated parameter, all this happens for each call, to the list, map or set
@@ -850,8 +860,9 @@ tag(s)
 print(s.length) // prints 1
 ```
 
-**Uses outside such blocks decide first**, wherever they are, and then no such block decides
-anything. A test for a type that shares no value with theirs never passes:
+**Uses outside such blocks come first.** If one of them decides the type, the list has that type from
+the start, even if the use is further down. The blocks then decide nothing, and a test for a type that
+shares no value with it never passes:
 
 ```vl
 const xs = []
@@ -908,14 +919,18 @@ function f(xs: readonly i32[]) { return xs.push(1) } // refused: `.push()` write
 ```
 
 **Which elements can be read as a `T`:**
-- a number that converts without loss ([T2.6](types.md#t2-6));
-- a literal type, where `T` is the type of the literal, as with `(1 | 2)[]` and `readonly i32[]`;
-- a `string`, a `boolean`, or a record, list or other shared value, where `T` also allows `null`;
-- a union, where `T` is a wider union that stores it in the same way;
-- a record, where `T` is a record with fewer fields or a union that holds it, or has a `readonly` field
-  that the record stores in another way ([T4.9](#t4-9));
-- a list, map or set, where `T` is a `readonly` one whose elements or values can be read in the same
-  way:
+
+| element | `T` |
+| --- | --- |
+| a number | a number type that it converts to without loss ([T2.6](types.md#t2-6)) |
+| a literal, or one of several, such as `"a" \| "b"` | the type of the literals, such as `string` |
+| a `string`, a `boolean`, or a record, list or other shared value | the same type with `null`, such as `string \| null` |
+| a record | a record type with fewer fields, or a union that holds the record |
+| a record | a record type with a `readonly` field that the record stores in another way ([T4.9](#t4-9)) |
+| a union | a union with more members that stores its values in the same way, such as `A \| B \| C` for an `A \| B` of records |
+| a list, map or set | a `readonly` one, if this table allows it for the elements or values |
+
+The last line at work:
 
 ```vl
 const xs: i32[][] = [[1]]
@@ -1010,9 +1025,9 @@ print(ys.length) // prints 3
 - **For a list of numbers, only the size can change:** `i32[]` can become `i64[]`, and `f32[]` can
   become `f64[]`. An `i32[]` cannot become an `f64[]` ([T2.5](types.md#t2-5)). A list of records can
   get wider fields, as a record can ([T4.5](#t4-5)).
-- **With several uses**, the list takes a type only if the uses differ in nothing but wider record
-  fields. It is then built with the wider ones. Otherwise it keeps the type of its elements, and
-  each use that would need a copy is refused:
+- **Used at two types**, the list takes one of them only if they differ in nothing but wider record
+  fields. It is then built with the wider fields. Otherwise, as with `i32[]` and `i64[]`, it keeps the
+  type of its elements, and each use that would need a copy is refused:
 
 ```vl
 type Circle = { r: i32 }
@@ -1022,6 +1037,8 @@ const xs = [{ r: 7 }]
 const c: Circle[] = xs // refused: `c`: expected Circle[], got Shape[]
 const a: Shape[] = xs
 ```
+
+Adding an element that fits, as in `xs.push(3)`, is not a use at another type.
 
 An existing list never changes ([T6.2](#t6-2)).
 
@@ -1037,7 +1054,7 @@ print(v is readonly i64[]) // prints true
 > Why: A variable that holds only a literal works as if you had written the literal where you use it. If a
 > list could take another member than its elements, the two would disagree about which member they are.
 
-> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use.
+> Status: partial: with several uses that differ, the variable can take the type of one of them, so the error is at another use. A list that another unannotated variable, list, map, set or field also holds still takes the type, and they all have it.
 
 ### <a id="t6-3"></a>**T6.3** No tuples
 
@@ -1154,7 +1171,7 @@ print(m.length) // prints 1
 for k in m.keys() { print(1.0 / k) } // prints -Infinity
 ```
 
-**Do not change a record or list after using it as a key.** The map can then no longer find it.
+**Do not change a record or list after using it as a key.** The map may then not find it.
 
 **A number written as a key**, in a map whose keys are a union of numbers, has the type that `==`
 and `is` give it ([types.md §T3.4](types.md#t3-4)). If a `Map<f32 | f64, i32>` holds the `f32` key
