@@ -307,4 +307,3 @@ compared, and used as keys, where the answer is known from how they were made.
   `{ readonly z: A } | { z: A }`, `type A = new i32`.
 - An `i32[]` seen as a `readonly f64[]` is unequal to the same numbers in a list with elements of several types, as an
   `(f64 | string)[]`: its elements are told apart from an `f64` as they are stored.
-- `v == { k: s, x: 1 }` for `{ k: "a", x: i64 } | { k: "b", x: f64 }` is refused as not built.

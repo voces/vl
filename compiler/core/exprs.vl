@@ -34,7 +34,6 @@ import {
   ANY_TEST,
   UNSAID,
   areOtherTexts,
-  asBase,
   asPlain,
   equalSeveral,
   givenAt,
@@ -214,6 +213,7 @@ import {
   leftOut,
   literalBase,
   membersOf,
+  nameless,
   rewrite,
   rootOf,
   same,
@@ -2039,12 +2039,7 @@ function equal(
   const r = besideNumber(w, besideSeveral(w, rhs, lhs.ty, n.binRight), lhs)
   const written = besideWritten(w, op, l, r, node, n)
   if written == null { return noValue() }
-  const x = asBase(w, written.l)
-  const y = asBase(w, written.r)
-  // What is written out has no nominal type of its own where it names a constant, and is compared by the base then.
-  const isBare = written.byValue
-    && (x.ty == written.l.ty || y.ty == written.r.ty)
-  return if isBare { equalNow(w, op, x, y, node, n, true) } else { equalNow(w, op, written.l, written.r, node, n, written.byValue) }
+  return equalNow(w, op, written.l, written.r, node, n, written.byValue)
 }
 
 // `equal`, once what is written out has the type that it is compared at. `byValue` is as for `overlap`.
@@ -2076,8 +2071,10 @@ function equalNow(
         const placed = isPlaced ?? haveOtherNames(w.ts, l.ty, r.ty)
         isPlaced = placed
         // Two values of one type are compared by what they hold, whichever members they are.
-        if !placed || areOfOne(w.ts, l.ty, r.ty, l_.ty, r_.ty) {
+        const isOne = !placed || areOfOne(w.ts, l.ty, r.ty, l_.ty, r_.ty)
+        if isOne || o.how == "numbers" && a.tree == null && b.tree == null {
           const how = valuesOf(n.binTpl == TRACKS)
+          how.placed = !isOne
           how.strict = haveOtherNumbers(w.ts, a.ty, b.ty)
           return plain(BOOL, bothAre(w, a, b, how))
         }
@@ -2134,7 +2131,7 @@ function unlike(
   }
   const n = recordNode(w, a.ty)
   const isFlat = (t: i32) => membersOf(w.ts, t).every(
-    (m) => kindOf(w.ts, literalBase(w.ts, rootOf(w.ts, m))).form == "prim",
+    (m) => kindOf(w.ts, literalBase(w.ts, m)).form == "prim",
   )
   // The type of a choice may have such records that nobody wrote, with the same values in them.
   if n != null && !n.kids.every(isFlat) {
@@ -2198,7 +2195,7 @@ function besideWritten(
   if left != null && left.isNext { return { l: left.v, r, byValue: true } }
   // One that is made as the other side has it says enough.
   if left != null && left.o == null || right != null && right.o == null {
-    return { l, r, byValue: true }
+    return { l: left?.v ?? l, r: right?.v ?? r, byValue: true }
   }
   if left != null && right != null {
     // Both are written out: they are made at the type that takes both.
@@ -2290,13 +2287,22 @@ function madeNext(
   const madeAt = (t: i32) => if holdsTwins(w.ts, met) { basesIn(w, t) } else { t }
   const to = if os.length > 0 { madeAt(met) } else { v.ty }
   const each = all.mapIndexed((m, i) => ({ m, t: madeAt(os[i].at) }))
+  const told = unionOf(w.ts, os.map((o) => o.told))
+  // One made as a `t`, as the type that it is compared at.
+  const toldAs = (t: i32) => if os.length > 0 && same(w.ts, nameless(w.ts, told), nameless(w.ts, t)) { told } else { t }
   // The next round makes it so.
   if !same(w.ts, to, v.ty) && madeInstead(w, each, node) {
-    return { v: plain(to, v.op), o: null, isNext: true }
+    return { v: plain(toldAs(to), v.op), o: null, isNext: true }
   }
   // It stays what it is, and may have a number of another type in a part.
   const own = besideAsIs(w.ts, v.ty, other.ty)
-  return { v, o: if isWrong(own) { own } else { null }, isNext: false }
+  const at = toldAs(v.ty)
+  puts(w, v.ty, at, node)
+  return {
+    v: if same(w.ts, at, v.ty) { v } else { plain(at, let_(w.b, at, { dvV: v.op, dvOp: "retag" })) },
+    o: if isWrong(own) { own } else { null },
+    isNext: false,
+  }
 }
 
 // `v` compared with `other`: a nominal type over several types takes a constant as the one of those that it is.
