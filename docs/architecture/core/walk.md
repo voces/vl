@@ -178,7 +178,9 @@ own functions and those it imports, whose first parameters are of kinds that sha
 
 A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
 (`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for
-`show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. Next it asks
+`show(self: P)` and `show(self: R)` on a record with the fields of both, the call is refused. So is one on a
+union whose members, each asked alone, find different functions, or where only some hold the method in a field
+(`overloads.vl:heldBySome`). Operators and the methods that a bound asks for are found by the same two. Next it asks
 the module that declares the receiver's named type (`overloads.vl:byTypeName`), then the methods built in
 for its kind, then std's module for that kind (`overloads.vl:homeOf`). A plain call has no
 receiver to go by and is refused.
