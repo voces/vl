@@ -944,7 +944,7 @@ if ring is JsonError { print(ring.kind) } // prints depth
 **What it takes:**
 - every type that `fromJson` reads ([STD3.10](#std3-10));
 - any union of strings, numbers, booleans and `null` with one list, map or record type, or with `Json`;
-- a `flat` record with small integers.
+- a `flat` record that also has small integers.
 
 Any other type is refused at the call:
 
@@ -956,7 +956,7 @@ const s: Shape = { r: 1.0 }
 const t = toJson(s) // refused: `toJson` writes strings, numbers
 ```
 
-A literal with an empty list or map, or with different ones, can say that it is a `Json`:
+A literal without records that has an empty list or map, or different ones, can say that it is a `Json`:
 
 ```vl
 import { Json, JsonError, toJson } from "std:json"
@@ -973,12 +973,13 @@ if t is JsonError { print(t.msg) } else { print(t) } // prints ["a",[1,2],["x"],
 - **An `i64`** is written with all its digits. Some readers, such as JavaScript's, round a number past
   `2^53`.
 - **An `f64` or `f32`** has the fewest digits that tell it from every other number of its type, and `-0.0` is `-0`.
-- **A union** has nothing in the text that tells its member. So for a `T | E`, test for the error first, or it is
-  written like any record.
+- **A union** has nothing in the text that tells its member. So test for an error first: in a
+  `string | E`, an `E` is written like any record.
 - **An error** has the `kind` `"nonfinite"` for a NaN or an infinity, and `"depth"` for lists, maps and records
   nested more than 128 deep, such as a value that contains itself. `path` leads to the value, and `at` is 0.
 
-If `fromJson` reads the text as the type of `x`, it gives a value with the same content, unless a string is not valid UTF-8.
+If `fromJson` reads the text as the type of `x`, it gives a value with the same content, unless a string is not
+valid UTF-8. In very rare cases an `f32` comes back as its neighbour, because `fromJson` rounds it from an `f64`.
 
 > Why: Except for `flat` ones, records with the same fields in another order are one type, so the text cannot
 > simply follow the order in which a type is written. JSON gives the order no meaning, and a map keeps one that
