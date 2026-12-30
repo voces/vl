@@ -105,7 +105,7 @@ print(abs(-2.5)) // prints 2.5
 
 ### `%` is the truncated remainder
 
-`a % b` is `a - b * trunc(a / b)`, so its sign is the sign of the dividend. This is the same
+`a % b` is `a - b * (a ~/ b)` for integers and `a - b * trunc(a / b)` for floats, so its sign is the sign of the dividend. This is the same
 `%` as in Rust, JavaScript and C:
 
 ```vl

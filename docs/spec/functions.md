@@ -543,17 +543,16 @@ A function that chooses a branch by type is an exception ([T9.11g](#t9-11g)).
 
 **The parameter keeps its argument's type.** Assigning the parameter to a variable of another type
 converts the value there and does not change the parameter, as for a variable that holds a literal
-([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer in `x % 2`.
+([types.md §T2.5](types.md#t2-5)). Below, `x` stays an integer, so `x ~/ 2` is allowed.
 
 ```vl
-function rest(x) {
+function half(x) {
   const m: f64 = x // converted here; `x` stays an i32
-  return x % 2
+  return x ~/ 2
 }
 const n: i32 = 3
-print(rest(n)) // prints 1
-print(rest(3)) // prints 1
-print(rest(3.5)) // prints 1.5
+print(half(n)) // prints 1
+print(half(3)) // prints 1
 ```
 
 A literal argument is different, because it has no other use that fixes its type. It can take the
@@ -1512,8 +1511,9 @@ that ask for a method. The list is not a union type ([types.md §T3.1](types.md#
 `<T: string | "a">` has two members, and [T3.1a](types.md#t3-1a) does not choose the member for a literal.
 
 **Checking.** The function's body is checked once for each member, inside and outside its `match` or
-tests ([T9.11g](#t9-11g)). A call is checked against the bound. A generic function can pass its own
-type parameter if it has the same bound.
+tests ([T9.11g](#t9-11g)). So `x / 2` is refused in the body where one member is an integer. A call
+is checked against the bound. A generic function can pass its own type parameter if it has the same
+bound.
 
 A `match` on such a type parameter must handle every member, and cannot refuse one:
 

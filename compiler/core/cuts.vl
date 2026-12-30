@@ -8,8 +8,8 @@ import { plainly } from "./costs"
 import { Tree, constAt, literalTree, opTree } from "./consts"
 import { declaresAround } from "./free_names"
 import { fieldOf } from "./joins"
-import { baseIn } from "./shapes"
-import { F64, I64 } from "./table"
+import { baseIn, isWhole } from "./shapes"
+import { F64, I32, I64, NEVER } from "./table"
 import { answerOf } from "./tops"
 import {
   Cut,
@@ -57,7 +57,7 @@ function cutBehind(w: Walk, tok: i32, assigns: boolean): Cut | null {
   if parts.length == 0 { return null }
   const first = whole(parts[0])
   const isSum = parts[0] == "("
-  const divides = if first >= 0 { dividesBy(first, parts) } else if isSum { isSumOf(w, tok, parts) } else { isNumberAt(w, tok, parts) }
+  const divides = if first >= 0 { dividesBy(first, parts) } else if isSum { isSumOf(w, tok, parts) } else { isNumber(w, numberAt(w, tok, parts)) }
   if !divides { return null }
   return {
     tok,
@@ -65,6 +65,7 @@ function cutBehind(w: Walk, tok: i32, assigns: boolean): Cut | null {
     states: if first < 0 { null } else if parts.length == 1 { literalTree(text) } else { opTree(parts[1], [literalTree(parts[0]), literalTree(parts[2])]) },
     reads: false,
     isTold: !isSum && followsLabel(src, at),
+    byFloat: first < 0 && namesFloat(w, tok, parts),
   }
 }
 
@@ -117,7 +118,12 @@ export function findsCut(w: Walk, node: i32, c: Cut, v: Value) {
   if c.reads && outer != null { outer.reads = true }
   if isGone(v.ty) { return }
   const isApart = nodeAt(node) is Paren
-  const said = plainly("comment-cuts-expression", v.ty, node, "// " + c.text)
+  const said = plainly(
+    "comment-cuts-expression",
+    quotientAt(c, v),
+    node,
+    "// " + c.text,
+  )
   if !isApart { said.count = 1 }
   finds(w, node, (c.reads || isApart) && !c.isTold && isNumber(w, v.ty), said)
 }
@@ -131,7 +137,7 @@ export function findsCutAssign(w: Walk, node: i32, v: Value) {
     w,
     node,
     isNumber(w, v.ty),
-    plainly("comment-cuts-expression", v.ty, node, "//= " + c.text),
+    plainly("comment-cuts-expression", quotientAt(c, v), node, "//= " + c.text),
   )
 }
 
@@ -196,7 +202,7 @@ function isSumOf(w: Walk, tok: i32, parts: string[]): boolean {
     if i < last && !["+", "-", "*"].includes(parts[i]) { continue }
     const one = parts.slice(from, i)
     if one.length != 1 || whole(one[0]) < 0 {
-      if !isNumberAt(w, tok, one) { return false }
+      if !isNumber(w, numberAt(w, tok, one)) { return false }
       names = names + 1
     }
     count = count + 1
@@ -205,37 +211,61 @@ function isSumOf(w: Walk, tok: i32, parts: string[]): boolean {
   return count > 1 && names > 0
 }
 
-// Whether `parts`, behind token `tok`, name a variable that is a number, or such a field of one. A function asks
+// The type to divide `v` at by the divisor in `c`.
+function quotientAt(c: Cut, v: Value): i32 {
+  return if c.byFloat { F64 } else { v.ty }
+}
+
+// Whether one of the names in `parts`, a name or a sum in parentheses, is a float.
+function namesFloat(w: Walk, tok: i32, parts: string[]): boolean {
+  let from = 0
+  for i in 0 until parts.length + 1 {
+    if i < parts.length && !["(", ")", "+", "-", "*"].includes(parts[i]) {
+      continue
+    }
+    const t = if i > from && whole(parts[from]) < 0 { numberAt(w, tok, parts.slice(from, i)) } else { I32 }
+    if isNumber(w, t) && !isWhole(w.ts, t) { return true }
+    from = i + 1
+  }
+  return false
+}
+
+// The type of the variable that `parts`, behind token `tok`, name, or of such a field of one: `NEVER` for no number. A function asks
 // for the variables of the module that are constants: the type of another would be one more thing that the body rests on.
-function isNumberAt(w: Walk, tok: i32, parts: string[]): boolean {
-  if parts.length % 2 == 0 { return false }
+function numberAt(w: Walk, tok: i32, parts: string[]): i32 {
+  if parts.length % 2 == 0 { return NEVER }
   const b = bindingOf(w, parts[0])
   if b == null {
     // A function around this one may declare the name, which this one doesn't read.
     if parts.length > 1
       || w.i.decl >= 0
         && declaresAround(statementAt(w.m.root, w.i.decl), tok, parts[0]) {
-      return false
+      return NEVER
     }
     const k = answerOf(w, w.m, parts[0]).known
-    return k != null && (k.tree != null || k.op is OImm && isNumber(w, k.ty))
+    if k == null { return NEVER }
+    if k.tree != null { return if k.tree.float { F64 } else { I32 } }
+    return if k.op is OImm { k.ty } else { NEVER }
   }
-  if b.func != null { return false }
+  if b.func != null { return NEVER }
+  if b.tree != null && parts.length == 1 {
+    return if b.tree.float { F64 } else { I32 }
+  }
   let ty = b.ty
   for i in 1 until parts.length {
     if i % 2 == 1 {
-      if parts[i] != "." { return false }
+      if parts[i] != "." { return NEVER }
       continue
     }
     if (parts[i] == "length" || parts[i] == "size")
       && i == parts.length - 1
       && fieldOf(w.ts, ty, parts[i]) < 0 {
-      return !isNumber(w, ty)
+      return if isNumber(w, ty) { NEVER } else { I32 }
     }
     ty = fieldOf(w.ts, ty, parts[i])
-    if ty < 0 { return false }
+    if ty < 0 { return NEVER }
   }
-  return isNumber(w, ty)
+  return ty
 }
 
 function isNumber(w: Walk, t: i32): boolean {

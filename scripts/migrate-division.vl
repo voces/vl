@@ -5,9 +5,11 @@
 //
 //     vl run scripts/migrate-division.vl -- [--compiler W] <file or directory>...
 //
-// The compiler says where: each round checks every file that holds a `/`, and takes the errors on `/` and `/=`, until none is
-// left. A file named by itself brings the modules it imports along. In a test case the column of an `@error-at` moves with the code before it. A `/` that calls use with floats too, or one
-// in a union, needs a look, and so does one in a string or in a function that nothing calls: the first two are listed.
+// The compiler says where. Each round checks the files and changes what the errors on `/` and `/=` name; at the end all are
+// checked once more, and what is left is listed: a `/` that calls use with integers and floats, one in a union, or one that the
+// place in the error doesn't single out. Not found: a `/` in the text of a string, or in a function that nothing calls.
+// Of a directory it checks the files that hold a `/` or import another file; one named by itself brings its imports along.
+// In a test case the column of an `@error-at` moves with the code before it.
 
 import { programArgs } from "std:args"
 import { split, trim } from "std:str"
@@ -31,12 +33,17 @@ const REFUSED = [
   "`/` does not divide two integers: ", "`/=` does not divide two integers: ",
 ]
 const LOOK = [
-  "`/` does not divide two integers, ", "operator '~/' is integer-only",
+  ...REFUSED,
+  "`/` does not divide two integers, ",
+  "operator '~/' is integer-only",
 ]
 const CASE_COLUMN = "// @error-at "
 
-// A `/` of `file` to change: the first one behind this place, both numbers 0-based.
-type Spot = { file: string, line: i32, col: i32 }
+// A refused calculation of `file`, all numbers 0-based. `to` is where it ends, or null: the message tells only the start of one
+// in a function whose types a call decides. `assigns`: it is a `/=`.
+type Spot = { file: string, from: Place, to: Place | null, assigns: boolean }
+
+type Place = { line: i32, col: i32 }
 
 function has(text: string, all: string[]): boolean {
   return all.some((s) => text.includes(s))
@@ -93,18 +100,30 @@ function checked(
   return out
 }
 
-// The `/` that `d` refuses, or null. In a function whose types a call decides, the message ends in its place.
+// The calculation that `d` refuses, or null. In a function whose types a call decides, the message ends in its place.
 function spotOf(d: Diag): Spot | null {
   if !has(d.message, REFUSED) { return null }
+  const assigns = d.message.includes(REFUSED[1])
   const at = d.message.lastIndexOf(", at ")
   if at < 0 || !d.message.endsWith(")") {
-    return { file: d.file, line: d.line - 1, col: d.col - 1 }
+    const last = if d.endLine < 0 { d.line } else { d.endLine }
+    return {
+      file: d.file,
+      from: { line: d.line - 1, col: d.col - 1 },
+      to: { line: last - 1, col: d.endCol - 1 },
+      assigns,
+    }
   }
   const of = d.message.lastIndexOf("` of ")
   const file = if of < 0 { d.file } else { d.message.slice(of + 5, at) }
   const line = digitsAt(d.message, at + 5)
   const col = digitsAt(d.message, line[1] + 1)
-  return { file, line: line[0] - 1, col: col[0] - 1 }
+  return {
+    file,
+    from: { line: line[0] - 1, col: col[0] - 1 },
+    to: null,
+    assigns,
+  }
 }
 
 // ── changing the text ─────────────────────────────────────────────────────────────────
@@ -132,6 +151,13 @@ function pastString(src: string, from: i32): i32 {
   return at + 1
 }
 
+// Past the character literal that starts at `from`.
+function pastChar(src: string, from: i32): i32 {
+  let at = from + (if src[from + 1] == '\\' { 3 } else { 2 })
+  while at < src.length && src[at] != '\'' { at = at + 1 }
+  return at + 1
+}
+
 // Whether `src` has a `/` outside its comments and the plain text of its strings.
 function divides(src: string): boolean {
   let at = 0
@@ -148,36 +174,61 @@ function divides(src: string): boolean {
       if src[at + 1] != '/' { return true }
       while at < src.length && src[at] != '\n' { at = at + 1 }
     }
-    at = at
-      + (if c == '\'' { if src[at + 1] == '\\' { 4 } else { 3 } } else { 1 })
+    at = if c == '\'' { pastChar(src, at) } else { at + 1 }
   }
   return false
 }
 
-// The first `/` of the calculation that starts at `from`, outside its parentheses, or -1.
-function slashFrom(src: string, from: i32): i32 {
+// The places of each `/` outside parentheses from `from` to `to`; with -1 for `to`, to the end of the product that starts at
+// `from`.
+function slashes(src: string, from: i32, to: i32): i32[] {
+  const out = []
   let depth = 0
   let at = from
-  while at < src.length && depth >= 0 {
+  let last = " "
+  while at < (if to < 0 { src.length } else { to }) && depth >= 0 {
     const c = src[at]
-    if c == '"' {
-      at = pastString(src, at)
-      continue
-    }
-    if c == '\'' {
-      at = at + (if src[at + 1] == '\\' { 4 } else { 3 })
+    if c == '"' || c == '\'' {
+      at = if c == '"' { pastString(src, at) } else { pastChar(src, at) }
+      last = "x"
       continue
     }
     if c == '/' && src[at + 1] == '/' {
       while at < src.length && src[at] != '\n' { at = at + 1 }
       continue
     }
-    if c == '/' && depth == 0 && (at == 0 || src[at - 1] != '~') { return at }
-    if "([{".includes(src.slice(at, at + 1)) { depth = depth + 1 }
-    if ")]}".includes(src.slice(at, at + 1)) { depth = depth - 1 }
+    const text = src.slice(at, at + 1)
+    if to < 0 && depth == 0 && !" */%~+-".includes(last) {
+      if ",;+-<>=&|^?".includes(text) { return out }
+      const next = if c == '\n' { trim(src.slice(at, src.length)) } else { "*" }
+      if next == ""
+        || !"*/%~".includes(next.slice(0, 1))
+        || next.startsWith("//") {
+        return out
+      }
+    }
+    if c == '/' && depth == 0 && src[at - 1] != '~' { out.push(at) }
+    if "([{".includes(text) { depth = depth + 1 }
+    if ")]}".includes(text) { depth = depth - 1 }
+    if text != " " && text != "\n" { last = text }
     at = at + 1
   }
-  return -1
+  return out
+}
+
+// The `/` to change for `s`, or -1. Of `a / b / 2` the whole is refused where a declared `/` gives `a / b`.
+function slashOf(src: string, starts: i32[], s: Spot): i32 {
+  const end = s.to
+  if s.from.line >= starts.length { return -1 }
+  const from = starts[s.from.line] + s.from.col
+  const all = slashes(
+    src,
+    from,
+    if end == null { -1 } else { starts[end.line] + end.col },
+  )
+  if all.length == 0 { return -1 }
+  if s.assigns { return all[0] }
+  return if end != null || all.length == 1 { all[all.length - 1] } else { -1 }
 }
 
 // `line` where it is an `@error-at` past column `col` of line `at`, with its column moved by one; else `line`.
@@ -197,7 +248,7 @@ function changed(src: string, spots: Spot[]): { text: string, count: i32 } {
   }
   const at = Set()
   for s in spots {
-    const found = if s.line >= starts.length { -1 } else { slashFrom(src, starts[s.line] + s.col) }
+    const found = slashOf(src, starts, s)
     if found >= 0 { at.add(found) }
   }
   const lines = split(src, "\n")
@@ -227,51 +278,54 @@ if args.length == 0 {
   die("usage: migrate-division.vl [--compiler W] <file or directory>...", 2)
 }
 
-let paths: string[] = []
+const all: string[] = []
 for a in args {
   if !isDir(a) {
-    paths.push(a)
+    all.push(a)
     continue
   }
   for p in walkVl(a, "") {
-    if divides(rawText("\{a}/\{p}")) { paths.push("\{a}/\{p}") }
+    const src = rawText("\{a}/\{p}")
+    if divides(src) || src.includes("from \"./") || src.includes("from \"../") {
+      all.push("\{a}/\{p}")
+    }
   }
 }
 const dir = makeTempDir()
 const files = Set()
-const look = Set()
+let look = []
 let total = 0
-while paths.length > 0 {
+let paths = all
+// Whether `paths` is `all` and nothing changed since: the last round.
+let isLast = false
+while !isLast {
   const byFile = Map()
   const again = Set()
+  const left = Set()
   for { root, d } in checked(compiler, dir, paths) {
-    if d.severity != "error" { continue }
+    // An error in std shows in each file that uses it.
+    if d.severity != "error" || d.file.startsWith("std:") { continue }
     if has(d.message, LOOK) {
-      look.add("\{d.file}:\{d.line}:\{d.col} \{trim(d.message)}")
+      left.add("\{d.file}:\{d.line}:\{d.col} \{trim(d.message)}")
     }
     const s = spotOf(d)
-    // An error in std shows in each file that uses it.
-    if s == null || s.file.startsWith("std:") { continue }
+    if s == null || !isFile(s.file) { continue }
     again.add(root)
     const had = byFile[s.file]
     if had == null { byFile[s.file] = [s] } else { had.push(s) }
   }
   let moved = false
   for file, spots in byFile {
-    const src = if isFile(file) { rawText(file) } else { "" }
-    const now = changed(src, spots)
-    if now.count == 0 {
-      for s in spots {
-        look.add("\{file}:\{s.line + 1}:\{s.col + 1} no `/` found there")
-      }
-      continue
-    }
+    const now = changed(rawText(file), spots)
+    if now.count == 0 { continue }
     writeText(file, now.text)
     files.add(file)
     total = total + now.count
     moved = true
   }
-  paths = if moved { again.values() } else { [] }
+  isLast = !moved && paths.length == all.length
+  look = left.values()
+  paths = if moved { again.values() } else { all }
 }
 for l in look { print("look: \{l}") }
 print(

@@ -118,7 +118,8 @@ function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not
 ### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
 `+`, `-`, `*` and `%` take two numbers. `/` takes two of which at least one is a float, and `~/` takes
-two integers ([E2.3](#e2-3)). If both have the same type, so has the result. A number literal takes the type of the other side ([types.md §T2](types.md#t2)).
+two integers ([E2.3](#e2-3)). If both have the same type, so has the result. A number literal takes the
+type of the other side ([types.md §T2](types.md#t2)). [E2.2](#e2-2) says which types can meet.
 
 ### <a id="e2-2"></a>**E2.2** Numbers of different types
 
@@ -150,14 +151,14 @@ print(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
 If a side is a union of number types, the result is computed at the type that the value has
-([types.md §T3.6](types.md#t3-6)). `==` and `!=` do not widen. They compare numbers of one type
-([E3.1](#e3-1)).
+([types.md §T3.6](types.md#t3-6)). The operator must accept every member: for `v: i32 | f64`, `v / 2` is
+refused, because `v` may be an integer, and `v / 2.0` is not. `==` and `!=` do not widen. They compare
+numbers of one type ([E3.1](#e3-1)).
 
 ### <a id="e2-3"></a>**E2.3** Integer arithmetic
 
-`+`, `-` and `*` wrap when the result does not fit. `~/` drops the fraction. `~/` and `%` stop
-the program when you divide by zero. A division also stops it when you divide the smallest value of the
-type by -1, because the result does not fit. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
+`+`, `-` and `*` wrap when the result does not fit. `~/` and `%` stop the program when you divide by
+zero. `~/` also stops it when you divide the smallest value of the type by -1. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
 function div(a: i32, b: i32): i32 { return a ~/ b }
@@ -191,8 +192,7 @@ print(half(3)) // refused: argument 1: `/` does not divide two integers
 ```
 
 > Why: Languages disagree on what `7 / 2` is, and a wrong guess gives a wrong number without an error.
-> Wrapping is what the processor does and what systems languages do. Division has no such form,
-> and the smallest value divided by -1 is the one result that does not fit. Its remainder does.
+> The smallest value divided by -1 stops the program because that result does not fit.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
@@ -206,8 +206,8 @@ print(0.0 / z) // prints NaN
 
 ### <a id="e2-5"></a>**E2.5** The remainder `%`
 
-`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * trunc(a / b)`.
-It has the sign of `a`. This is so for floats too.
+`a % b` is what is left of `a` after taking out `b` a whole number of times: `a - b * (a ~/ b)`
+for integers, and `a - b * trunc(a / b)` for floats, computed exactly. It has the sign of `a`.
 
 ```vl
 print(-7 % 2) // prints -1

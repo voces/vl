@@ -9,7 +9,7 @@ type, and a method in scope that is called on a value of a type parameter whose 
 ([T9.2](../../spec/functions.md#t9-2)), whatever its own types are.
 
 **Class prevented.** A body that reads a function's result, or passes it an argument, at the function's own type where the
-bound names another: `() => 1` at `<T: () => f64>`, whose result divided by 2 is 0.
+bound names another: `() => 1` at `<T: () => f64>`, whose result would be read as an `i32`, so that `t() / 2` is refused.
 
 ## Interface
 

@@ -379,8 +379,8 @@ A read that leads back to a variable that is already being followed does not cou
 - inside a generic function, or one without annotations, a value whose type comes from the caller,
   as in [D3.1b](#d3-1b).
 
-> Why: In other languages such a cast drops the fraction. In VL it stops the program, and `/` and `%` are the
-> operators that make a fraction out of whole numbers. An assigned variable counts only if every value does,
+> Why: In other languages such a cast drops the fraction. In VL it stops the program, and the result
+> of a float `/` or `%` often has a fraction. An assigned variable counts only if every value does,
 > since VL does not track which one reaches the cast, and a warning about a value that was replaced would be
 > false.
 
@@ -443,8 +443,8 @@ print(f(2) + g(2.0)) // prints 40
 `//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning is reported
 where a number that is used ends its line and the comment after it reads as a divisor: a whole number
 from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
-what to write instead: `~/ 2` to divide an integer, `/ 2` to divide a float, or the comment in words. A comment that states what the value
-comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
+what to write instead: `~/ 2` to divide an integer, `/ 2` to divide a float, or the comment in words.
+A comment that states what the value comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
 literals and of `const`s that hold such numbers, with or without a written type, unless parentheses surround
 all of it. There the comment often gives a size, as in this table of offsets:
 
@@ -764,7 +764,7 @@ If it can fail for a reason, the result is a union with an error.
 
 | operation | rule |
 | --- | --- |
-| an integer `~/`, `/` or `%` by zero, and `~/` or `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
+| an integer `~/` or `%` by zero, and `~/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | `==` or `!=` on two values that contain themselves, unless it finds a difference first | [expressions.md §E3.1](expressions.md#e3-1) |

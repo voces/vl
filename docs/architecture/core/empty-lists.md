@@ -115,7 +115,7 @@ that type and becomes what gave it.
   two records, lists, maps or functions beside each other, `{ v: T, n: f64 } | { e: E, n: f64 }` (`opens.vl:toldMembers`).
   Where a call leaves the type parameter open, such a result has the type that the body gives it. Where only the result
   names the type parameter, the call is refused if a number type is written there; where a parameter names it too, nothing
-  checks the numbers: `ok(1, []).n ~/ 2` is accepted for `ok<T, E>(v: T, e: E[])` and `n: 1` in the body. The step that removes the
+  checks the numbers: `ok(1, []).n ~/ 2` is accepted and `ok(1, []).n / 2` refused for `ok<T, E>(v: T, e: E[])` and `n: 1` in the body. The step that removes the
   check and the gap: a place's members are paired with those of the union as `deliver.vl:land` pairs them, also where the
   place names fewer fields or has two records with the same fields, and `writtenBound` always gives the written type.
 - A type parameter that takes a function has the type of the first one where a function gives another function:

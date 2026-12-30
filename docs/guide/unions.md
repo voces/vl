@@ -259,6 +259,8 @@ f(false, 1, 2.5)
 // prints int, 2, float, 5 (one per line)
 ```
 
+`v / 2` is refused here, because `v` may be an integer. Write `v / 2.0`.
+
 ## How a union is stored
 
 The compiler chooses how a union value is stored, and a program cannot observe the choice.
