@@ -70,7 +70,7 @@ program does not get to run:
 
 ```vl
 const a = 0
-print(10 / a) // refused: integer division by zero: the divisor of `/` is a constant equal to 0
+print(10 ~/ a) // refused: integer division by zero: the divisor of `~/` is a constant equal to 0
 ```
 
 ### <a id="d2-4"></a>**D2.4** What passes the check builds and runs
@@ -443,7 +443,7 @@ print(f(2) + g(2.0)) // prints 40
 `//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning is reported
 where a number that is used ends its line and the comment after it reads as a divisor: a whole number
 from 2 up, the name of a number, or a sum in parentheses. `n //= 2` is reported too. The warning says
-what to write instead: `/ 2` to divide, or the comment in words. A comment that states what the value
+what to write instead: `~/ 2` to divide an integer, `/ 2` to divide a float, or the comment in words. A comment that states what the value
 comes to, as in `W * H // 4800`, is not reported. Neither is a comment behind a number made only of number
 literals and of `const`s that hold such numbers, with or without a written type, unless parentheses surround
 all of it. There the comment often gives a size, as in this table of offsets:
@@ -728,7 +728,7 @@ When a running program does something that has no result, such as dividing an in
 stops at that point. This is called a trap, and you cannot catch it.
 
 ```vl
-function f(a: i32, b: i32): i32 { return a / b }
+function f(a: i32, b: i32): i32 { return a ~/ b }
 print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
 ```
@@ -789,11 +789,11 @@ computed value. To get the values themselves, use `INFINITY` and `NAN` from `std
 
 ### <a id="d6-4"></a>**D6.4** Dividing an integer by a constant zero
 
-An integer `~/`, `/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
+An integer `~/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
 §T2.4](types.md#t2-4), [expressions.md §E9](expressions.md#e9)). A float `0.0` is not.
 
 ```vl
-function f(a: i32): i32 { return a / 0 } // refused: division by zero
+function f(a: i32): i32 { return a ~/ 0 } // refused: division by zero
 ```
 
 > Why: Such a division never has a result.

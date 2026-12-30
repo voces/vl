@@ -375,7 +375,7 @@ a float is asked for, where another number in the arithmetic is a float, and for
 
 ```vl
 print(1.5 + 0xFFFFFFFF) // prints 4294967296.5
-const y: f64 = 0xFFFFFFFF / 2
+const y: f64 = 0xFFFFFFFF ~/ 2
 print(y) // prints 2147483647
 const q: f32 = 0xFFFFFFFF + 1
 print(q) // prints 4294967300
@@ -394,7 +394,7 @@ const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1
 print(w) // prints 9223372036854776000
 ```
 
-- `~/` and `/` between two whole numbers are integer division, as in `y` above.
+- `~/` is integer division, as in `y` above.
 - The result must fit the type, or a member of the union, exactly:
 
 ```vl
@@ -519,8 +519,8 @@ print(sum([1, 2])) // prints 3
 print(sum([1.5, 2.5])) // refused: argument 1: `t`: expected i32, got f64
 ```
 
-> Why: If arithmetic could change a variable's type, `b / 3` on one line could turn an integer division on
-> another line into a float one.
+> Why: If arithmetic could change a variable's type, a calculation on one line could be refused because of
+> another line, such as `b ~/ 3` beside `b * 0.5`.
 
 ### <a id="t2-6"></a>**T2.6** Automatic number conversions
 
@@ -1028,7 +1028,7 @@ function f(c: boolean, a: i64, b: f64): f64 {
 
 Arithmetic on such a union is in [expressions.md](expressions.md).
 
-> Why: `(if c { a } else { b }) / 2` should divide as `(a + b) / 2` does. With one rule for every form,
+> Why: `(if c { a } else { b }) * 2` should compute as `(a + b) * 2` does. With one rule for every form,
 > rewriting `??` as an `if` never changes what a program prints.
 
 > Status: partial: a float literal that `f32` cannot hold is refused beside an `f32` where no type is asked for.

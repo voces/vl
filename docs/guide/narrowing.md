@@ -213,7 +213,7 @@ function fail(msg: string): never { panic(msg) }
 
 function half(x: i32 | null): i32 {
   if x == null { fail("no value") }
-  return x / 2 // x is i32 here
+  return x ~/ 2 // x is i32 here
 }
 
 print(half(8)) // prints 4

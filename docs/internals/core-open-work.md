@@ -86,7 +86,7 @@ With "expected …, got …":
   (`generics/callback-return-only-type-var-keeps-order.vl`).
 - A list of literals asked whether it includes one: `ks.includes(1)` for a `const ks: (1 | 2)[]`.
 - A number out of an `i64[]`, `f64[]`, `f32[]` or such a field that is a `(1 | 2)[]` by a test: it reads as a `1 | 2`, whose
-  base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` divides whole numbers.
+  base is `i32` (N2.2b), so `==` with a variable of the list's own number type is refused, and `q[0] / 2` is refused.
 - Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
 

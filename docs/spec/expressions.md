@@ -117,8 +117,8 @@ function f(x: O | null): boolean { return x! is O } // refused: `x! is O` is not
 
 ### <a id="e2-1"></a>**E2.1** Two numbers of one type
 
-`+`, `-`, `*`, `/` and `%` take two numbers, and `~/` takes two integers. If both have the same type,
-so has the result. A number literal takes the type of the other side ([types.md §T2](types.md#t2)).
+`+`, `-`, `*` and `%` take two numbers. `/` takes two of which at least one is a float, and `~/` takes
+two integers ([E2.3](#e2-3)). If both have the same type, so has the result. A number literal takes the type of the other side ([types.md §T2](types.md#t2)).
 
 ### <a id="e2-2"></a>**E2.2** Numbers of different types
 
@@ -155,7 +155,7 @@ If a side is a union of number types, the result is computed at the type that th
 
 ### <a id="e2-3"></a>**E2.3** Integer arithmetic
 
-`+`, `-` and `*` wrap when the result does not fit. `~/` and `/` drop the fraction. They and `%` stop
+`+`, `-` and `*` wrap when the result does not fit. `~/` drops the fraction. `~/` and `%` stop
 the program when you divide by zero. A division also stops it when you divide the smallest value of the
 type by -1, because the result does not fit. `%` of the same two values is 0 ([types.md §T1.2](types.md#t1-2)).
 
@@ -167,21 +167,32 @@ print(rem(-2147483648, -1)) // prints 0
 print(div(-2147483648, -1)) // traps: integer overflow
 ```
 
-Write `~/`, which is refused with a float ([E2.1](#e2-1)):
+**`/` divides floats, and `~/` divides integers** and drops the fraction. An integer beside a float is
+converted first, so `n / 2.0` is a float division. `/` between two integers is refused, and so is `~/`
+with a float.
 
 ```vl
 const n = 7
+print(n / 2.0) // prints 3.5
 print(n ~/ 2) // prints 3
 print(-n ~/ 2) // prints -3
-print(n ~/ 2.0) // refused: operator '~/' is integer-only
+print(n / 2) // refused: `/` does not divide two integers: write `~/` to drop the fraction, or `n as f64 / 2` to keep it
 ```
 
-**`/` between two integers is refused** **[planned]**.
+This also holds for two whole numbers written out, wherever they stand: `const half: f64 = 1 / 2` is
+refused, and `1.0 / 2` is 0.5.
 
-> Why: Wrapping is what the processor does and what systems languages do. Division has no such form,
+In a function without types, or a generic one, each call decides:
+
+```vl
+function half(x) { return x / 2 }
+print(half(3.0)) // prints 1.5
+print(half(3)) // refused: argument 1: `/` does not divide two integers
+```
+
+> Why: Languages disagree on what `7 / 2` is, and a wrong guess gives a wrong number without an error.
+> Wrapping is what the processor does and what systems languages do. Division has no such form,
 > and the smallest value divided by -1 is the one result that does not fit. Its remainder does.
-
-> Status: partial: `/` between two integers drops the fraction, as `~/` does.
 
 ### <a id="e2-4"></a>**E2.4** Float arithmetic
 
@@ -238,7 +249,7 @@ because `0 - x` wraps to it.
 import { abs, max } from "std:math"
 
 const n: i32 = -5
-print(abs(n) / 2) // prints 2
+print(abs(n) ~/ 2) // prints 2
 const a: i64 = 5
 const b: i32 = 9
 print(max(a, b)) // prints 9
@@ -820,8 +831,8 @@ result is then wrapped:
 
 ```vl
 print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
-print((0xFFFFFFFF / 2) as% i32) // prints 2147483647
-print((0xFFFFFFFF / 256) as% u8) // prints 255
+print((0xFFFFFFFF ~/ 2) as% i32) // prints 2147483647
+print((0xFFFFFFFF ~/ 256) as% u8) // prints 255
 print((0x1FF >>> 1) as% u8) // prints 255
 ```
 
@@ -1144,7 +1155,7 @@ and shift operators. VL computes it when compiling, and its type is chosen where
 const K = 2147483647 + 1
 const big: i64 = K
 print(big) // prints 2147483648
-print(7 / 2) // prints 3
+print(7 ~/ 2) // prints 3
 print(1 + 0.5) // prints 1.5
 print(0.1 + 0.2) // prints 0.30000000000000004
 print(1.5 % 0.1) // prints 0.09999999999999992
@@ -1159,7 +1170,7 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
 - **An operation with a float on either side** rounds as IEEE 754 says, just as when the program
-  runs. An operation on two integers before it is still an integer one, so `7 / 2 + 0.5` is 3.5. The
+  runs. An operation on two integers before it is still an integer one, so `7 ~/ 2 + 0.5` is 3.5. The
   result cannot be used as an integer without a cast ([types.md §T2.4](types.md#t2-4)).
 - **Dividing by a constant zero** is refused for integers. For floats it gives Infinity or NaN.
 - **A shift count** still has its limit ([E6.2](#e6-2)).
@@ -1189,7 +1200,7 @@ print(a) // prints -2999999989
 const b = (if c() { 2147483647 } else { 0 }) + 1
 print(b) // prints 2147483648
 const n = 2
-print((match n { 1 => 1, _ => 9223372036854775807 }) / 2) // prints 4611686018427387903
+print((match n { 1 => 1, _ => 9223372036854775807 }) ~/ 2) // prints 4611686018427387903
 print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
 ```
 

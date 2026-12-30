@@ -206,7 +206,7 @@ output printed before it is kept. These operations trap
 - a standard library function given arguments it cannot use, such as `Buffer(n)` past the memory.
 
 ```vl
-function f(a: i32, b: i32): i32 { return a / b }
+function f(a: i32, b: i32): i32 { return a ~/ b }
 print(f(4, 2)) // prints 2
 print(f(4, 0)) // traps
 ```

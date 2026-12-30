@@ -49,8 +49,8 @@ literal is one constant, so `-1 as u8` is refused (no byte holds -1) while `-1 a
 | --- | --- | --- | --- |
 | `+` | two numbers | the wider of the two | also `string + string` (concatenation) and `T[] + T[]` (a new list) |
 | `-` `*` | two numbers | the wider of the two | integer overflow wraps (below) |
-| `~/` `/` | two integers | that integer type | truncates toward zero: `-7 ~/ 2` is `-3`; traps on a zero divisor and on `MIN / -1` |
-| `/` | a float operand | the float type | IEEE division: `1.0 / 0.0` is `Infinity` |
+| `~/` | two integers | that integer type | truncates toward zero: `-7 ~/ 2` is `-3`; traps on a zero divisor and on `MIN / -1` |
+| `/` | two numbers, at least one a float | the float type | IEEE division: `1.0 / 0.0` is `Infinity`; refused between two integers |
 | `%` | two numbers | the wider of the two | the truncated remainder (below) |
 | unary `-` | a number | the same type | |
 
@@ -78,14 +78,14 @@ print(a + 1) // prints -9223372036854775808
 A sum of two `i32` values stays an `i32`; it does not become an `i64`. If a program needs to
 detect or clamp an overflow, it writes that check itself.
 
-Divisions and `%` do not wrap. They trap on a zero divisor. A division also traps on the one quotient that does not
+`~/` and `%` do not wrap. They trap on a zero divisor. `~/` also traps on the one quotient that does not
 fit back in its width, `i32` minimum divided by `-1` (and the same for `i64`), while `%` of the same two
 is 0:
 
 ```vl
 function remI32(a: i32, b: i32): i32 { return a % b }
 print(remI32(-2147483648, -1)) // prints 0
-function divI32(a: i32, b: i32): i32 { return a / b }
+function divI32(a: i32, b: i32): i32 { return a ~/ b }
 print(divI32(-2147483648, -1)) // traps
 ```
 
@@ -97,7 +97,7 @@ itself, as `0 - x` does:
 import { abs } from "std:math"
 
 const n: i32 = -5
-print(abs(n) / 2) // prints 2
+print(abs(n) ~/ 2) // prints 2
 const m: i32 = -2147483648
 print(abs(m)) // prints -2147483648
 print(abs(-2.5)) // prints 2.5
@@ -118,7 +118,7 @@ print(-7.5 % 2.0) // prints -1.5
 It is not the mathematical modulus. For a non-negative answer with a negative dividend, write
 `((a % b) + b) % b`.
 
-Integer `x % 0` traps, as `x / 0` does. Float `%` is C's `fmod`: `x % 0.0` is `NaN`,
+Integer `x % 0` traps, as `x ~/ 0` does. Float `%` is C's `fmod`: `x % 0.0` is `NaN`,
 `Infinity % b` is `NaN`, and `a % Infinity` is `a`. It is exact, so `1e308 % 3.0` is `2`.
 
 ## Numeric literals in `let` and `const`
@@ -157,7 +157,7 @@ function demo(xs: i64[]) {
   n = 5 // only literals: n stays an i32
   let b = 7
   takeF64(b) // converted at this call; b stays an i32
-  print(b / 2)
+  print(b ~/ 2)
 }
 demo([1]) // prints 3
 ```

@@ -252,11 +252,11 @@ at its own type:
 function f(c: boolean, a: i32, b: f64) {
   const v: i32 | f64 = if c { a } else { b }
   if v is i32 { print("int") } else { print("float") }
-  print(v / 2)
+  print(v * 2)
 }
 f(true, 1, 2.5)
 f(false, 1, 2.5)
-// prints int, 0, float, 1.25 (one per line)
+// prints int, 2, float, 5 (one per line)
 ```
 
 ## How a union is stored
