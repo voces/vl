@@ -26,10 +26,8 @@ import {
   funcAt,
   holdsFunc,
   isKnown,
-  isNumber,
   kindOf,
   knownAs,
-  madeKind,
   ownOf,
   widens,
 } from "./fits"
@@ -52,19 +50,9 @@ import {
   unlisted,
 } from "./listed_bounds"
 import { boundKey, isShared, isWithin, parametersOf, typeNames } from "./says"
-import { isSaid } from "./functions"
 import { isLent, lentHere, methodsAsked } from "./lent"
 import { listNode, readOf } from "./lists"
-import {
-  filledName,
-  given,
-  givenAt,
-  isOpen,
-  isOwnOpen,
-  leaves,
-  openAt,
-  toldMembers,
-} from "./opens"
+import { filledName, givenAt, isOpen, isOwnOpen, leaves, openAt } from "./opens"
 import { foundIn, getterOf, onlyOf, publicsOf } from "./overloads"
 import {
   Answer,
@@ -89,13 +77,10 @@ import {
   unnamed,
 } from "./shapes"
 import {
-  BOOL,
-  I32,
   NEVER,
   NOTHING,
   NULL,
   TypeNode,
-  Types,
   UNKNOWN,
   VOID,
   intText,
@@ -555,7 +540,8 @@ function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
 
 // `own`, the types that the arguments of a call give the type parameters of `s`, or others where the call makes
 // something around new values that a place of type `want` refuses at those: then each parameter that only new values
-// have a say in takes the place's type, if the place takes the whole result so (T9.5b).
+// have a say in takes the place's type, if the place takes the whole result so (T9.5b). One that is still open takes its
+// type from the place by itself.
 function atPlace(
   w: Walk,
   a: Answer,
@@ -567,12 +553,6 @@ function atPlace(
   node: i32,
 ): i32[] {
   if want < 0 || s.result < 0 || holes.includes(s.result) { return own }
-  // One that is still open takes its type from the place by itself.
-  if holes
-      .mapIndexed((hole, k) => own[k] < 0 && hasPart(w.ts, s.result, [hole]))
-      .some((o) => o) {
-    return own
-  }
   const goes = (args: i32[]) => {
     const at = signatureAt(
       w,
@@ -1435,112 +1415,6 @@ export function resultWith(w: Walk, d: FuncDecl, at: (k: i32) => i32): i32 {
   const to = resultAtNode(w, d.fnRet)
   for p, k in d.fnTyParams { w.i.types[p] = had[k] }
   return to
-}
-
-// The type written for the result of `d`, whose body `w` walks, or -1 where that says too little of a type parameter that
-// is open: where no place tells what it is, as in `{ v: T } | { e: E }`.
-export function writtenBound(w: Walk, d: FuncDecl): i32 {
-  const at = d.fnTyParams.map((p) => {
-    const t = w.i.types[p] ?? NOTHING
-    return if isOpen(w.opens, t) { openMark(w.ts, p) } else { t }
-  })
-  const marks = d.fnTyParams
-    .map((p) => openMark(w.ts, p))
-    .filter((m) => at.includes(m))
-  const u = usesOf(w.ts, resultWith(w, d, (k) => at[k]), marks)
-  const isLoose = marks.some((m) => u.untold.has(m) && !u.told.has(m))
-  return if isLoose { -1 } else { resultAtNode(w, d.fnRet) }
-}
-
-// Whether only the result of `s` names type parameter `hole`, a number type is written there too, and no use of the result
-// says what `hole` is (`opens.vl:toldMembers`): the numbers then have no written type to go to.
-function isUnheard(ts: Types, s: Signature, hole: i32): boolean {
-  if s.result < 0 || s.params.some((p) => p >= 0 && hasPart(ts, p, [hole])) {
-    return false
-  }
-  const u = usesOf(ts, s.result, [hole])
-  return u.isNumber && u.untold.has(hole) && !u.told.has(hole)
-}
-
-// The first of the type parameters `h` that call `node` of `a`, which has signature `s`, leaves open, as `args` say, where
-// instance `i` that it runs gives numbers which nothing compares with the number type that is written, or "". A place of
-// type `want` compares them, if the written type goes there.
-export function numbersLeft(
-  w: Walk,
-  a: Answer,
-  i: Instance,
-  s: Signature,
-  h: Holes | null,
-  args: i32[],
-  want: i32,
-  node: i32,
-): string {
-  if h == null || !i.open || i.asked >= 0 || i.bound >= 0 { return "" }
-  const isLeft = args.map((t) => isOpen(w.opens, given(w.opens, t)))
-  for name, k in h.names {
-    if !isLeft[k] || !isUnheard(w.ts, s, h.types[k]) { continue }
-    if want < 0 || !isSaid(w, want) { return name }
-    const at = signatureAt(
-      w,
-      a,
-      args.mapIndexed((t, j) => if isLeft[j] { UNKNOWN } else { t }),
-      node,
-    )
-    const goes = at != null
-      && deliver(w.ts, at.result, want, true).how != "refused"
-    return if goes { "" } else { name }
-  }
-  return ""
-}
-
-// Which of some marks in a type a place of that type tells, and what else counts of where they are.
-type Uses = {
-  told: Set<i32>,
-  untold: Set<i32>,
-  // Whether a number type is written that a whole number has to be made again for.
-  isNumber: boolean,
-}
-
-// Where `t` has each of `marks`.
-function usesOf(ts: Types, t: i32, marks: i32[]): Uses {
-  const u: Uses = { told: Set(), untold: Set(), isNumber: false }
-  usesIn(ts, t, marks, true, u, Set())
-  return u
-}
-
-// Notes it in `u`. `isTold` is false inside a member of a union that no use tells (`opens.vl:toldMembers`).
-function usesIn(
-  ts: Types,
-  t: i32,
-  marks: i32[],
-  isTold: boolean,
-  u: Uses,
-  seen: Set<i64>,
-) {
-  const here = pairKey(t, if isTold { 0 } else { 1 })
-  if seen.has(here) { return }
-  seen.add(here)
-  const parts = membersOf(ts, t)
-  const told = toldMembers(ts, parts.filter((m) => !marks.includes(m)))
-  for m in parts {
-    if !marks.includes(m) {
-      const s = shapeOf(ts, m)
-      if isNumber(s) && s != I32 { u.isNumber = true }
-      for k in madeKind(ts, m).kids {
-        usesIn(ts, k, marks, isTold && told.includes(m), u, seen)
-      }
-    } else if isTold {
-      u.told.add(m)
-    } else {
-      u.untold.add(m)
-    }
-  }
-}
-
-// What stands for type parameter `name` where only the rest of a written type counts: a record with a field that no
-// program can name, so no other member of a union takes it.
-function openMark(ts: Types, name: string): i32 {
-  return recordOf(ts, [{ name: "open " + name, ty: BOOL, readonly_: false }])
 }
 
 // The body of function `decl` gives a `t` where its result is written with a type parameter that is open.

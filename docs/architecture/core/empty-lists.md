@@ -10,11 +10,12 @@
 
 - `compiler/core/opens.vl`: `openAt`, `rise` and `toldBy` give an empty list its type.
 - `compiler/core/opens.vl:partsOf` says where the open parts of a type are, and `withParts` puts others in their place.
-- `compiler/core/opens.vl:toldMembers` says which members of a union a use tells. `opens.vl:tellIn` and
-  `generics.vl:writtenBound` read it.
+- `compiler/core/opens.vl:toldMembers` says which members of a union a use tells whole, and `opens.vl:pairedWith` which
+  member of the other type tells one of several records.
+- `compiler/core/shapes.vl:isVacant` says that no value can be of a type yet. `membersOf` leaves such a member out, and
+  `allMembers` has it.
 - `compiler/core/lists.vl:intoPart` puts a value in such a list, and `compiler/core/stands.vl:toldParameter` hands one to
   a function whose type parameter is open.
-- `compiler/core/generics.vl:numbersLeft` says which call gives numbers that nothing compares with their written type.
 
 ## How it works
 
@@ -49,8 +50,9 @@ unless two of them can't be told apart: those are met one by one, so that the fa
 **Open parts in the name of a generic type.** The open parts of `B<T>` are those of its type arguments, as far as its
 text says them (`opens.vl:partsOf`). `B` with other arguments in their place is what its declaration says at those
 (`Types.namedWith`), so a type that holds itself stays one name, and a part of a nominal type is found like any other.
-A result written with a type parameter that a call leaves open is of the written type, where that says enough, at the
-names that the walk of the function has for its type parameters (`generics.vl:writtenBound`), also inside a function
+A result written with a type parameter that a call leaves open is of the written type, at the names that the walk of the
+function has for its type parameters (`stmts.vl:functionBody`), so each value in a `return` meets the number types that
+are written, as in a function without type parameters. That holds inside a function
 type. A union keeps an open member by its name beside the others (`shapes.vl:unionFresh`, `untyped`): `T | null` has the
 shape of a null until a use says `T`, and is `string | null` after `"a"`. Compared before that, it is a null
 (`exprs.vl:equal`). `shapes.vl:allMembers` gives those members
@@ -74,10 +76,26 @@ another `return`, nor from a place that a parameter goes to (`Opens.isChoice`, `
 code behind it is not reached, as for a `never`. An empty list that
 goes to a `(T | null)[]` is of that type, since the elements of a list have the type of its place. Where no use says it,
 no value has the type of such a parameter `x`. Nothing calls that function, so it is checked and has no code
-(`values.vl:isUncallable`). Where the result alone names a type parameter, no use can say it and a number type is
-written beside it, as in `{ a: T, n: f64 }[] | { a: string }[]`, the call is refused unless its place has a type that is known in
-full, which compares the numbers (`generics.vl:numbersLeft`). Of what a use gives an open part beside other members of a
+(`values.vl:isUncallable`). Of what a use gives an open part beside other members of a
 union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
+
+**A record that no value can be yet.** `succeed("a", [])` for `succeed<T, E>(v: T, errs: E[]): Ok<T> | Err<E>` leaves `E`
+open. No value has a type that nothing says, so none is an `Err<E>` with a field `error: E` (`shapes.vl:isVacant`). The
+type of the result is the whole union by name, and its shape is that of `Ok<string>` alone (`shapes.vl:absorbed`). What
+asks which value is there reads the shape: `==`, a test, a place, the code that is built. What asks what is written reads
+`allMembers`: a new record finds its member there (`records.vl:oneFor`), a test for the rest leaves the other member, of
+which there is no value (`opens.vl:hasNoValue`), a `match` may have an arm for it (`matches.vl:hasPatterns`), a variable takes
+one, and a field that tells the members apart has the texts of all (`records.vl:readField`). A nominal type made of such a
+union stays one of several (`types.vl:isWide`). A record that no value can be comes to a place only in code that no value
+reaches, so any place takes it (`deliver.vl:land`), and the read of one out of a list fails, as of any list that nothing is
+in (`lists.vl:elementAt`). An `Err<E>` with `errors: E[]` can be there, with an empty list. Once a use says `E`, the walk
+is made anew and the member is one like the others. Where every member is such a record, the shape has them all.
+
+A use tells the parts of one of several records by the member of the other type that may be the same value
+(`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any (`deliver.vl:mayGo`). A
+value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing of `E` from its `T`. Where
+several are left, the use says nothing. A record that a test found to be of a type is stored as one of that type
+(`unions.vl:viewed`), so that is a use of an empty list in it, a read alone too.
 
 **A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
 `function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
@@ -102,8 +120,8 @@ that type and becomes what gave it.
   open parts of the function around, not an instance's (`calls.vl:run`), and `fits.vl:asWritten` keeps the names.
 - An empty list that is lost behind the name of a generic type: `opens.vl:partsOf` alone says which open parts a type
   has. Whether a type without their names has a part of no type yet is asked of its shape, see Gaps.
-- A new record, list, map or function in a result that is made at another type than its function is written with, where a call
-  leaves a type parameter open and `generics.vl:writtenBound` gives the written type.
+- A new record, list, map or function in a result that is made at another type than its function is written with: there is
+  no other type for it, whatever a call leaves open.
 
 ## How it is checked
 
@@ -111,13 +129,21 @@ that type and becomes what gave it.
 
 ## Gaps
 
-- `generics.vl:writtenBound` gives no written type for a result with a type parameter only where no use tells it: in one of
-  two records, lists, maps or functions beside each other, `{ v: T, n: f64 } | { e: E, n: f64 }` (`opens.vl:toldMembers`).
-  Where a call leaves the type parameter open, such a result has the type that the body gives it. Where only the result
-  names the type parameter, the call is refused if a number type is written there; where a parameter names it too, nothing
-  checks the numbers: `ok(1, []).n / 2` is 0 for `ok<T, E>(v: T, e: E[])` and `n: 1` in the body. The step that removes the
-  check and the gap: a place's members are paired with those of the union as `deliver.vl:land` pairs them, also where the
-  place names fewer fields or has two records with the same fields, and `writtenBound` always gives the written type.
+- The check never ends for a function that calls itself with its own result in a new record,
+  `return if k == 0 { x ?? { n: 1, next: null } } else { t({ n: 1, next: x }, k - 1, e) }` for a parameter
+  `x: M<E> | null`: each call has a longer type. The step that removes it: such an argument is given the written type of the
+  parameter before the call is looked up.
+- A literal put where a value with a member that no value can be yet is held, `r = { ok: false, error: "x", ms: 1 }` after
+  `let r = succeed("a", [])`, says nothing of `E` and is refused. The step that removes it: it finds its member in
+  `allMembers`, as in a `return`.
+- A record made by an `if` in the variable's own text, `const r = if b { { e: "s" } } else { { v: [] } }`, refuses
+  `r.v.push("a")` under `if r is { v: string[] }`: the list there is of two types, before the test and after it.
+- A field of a nominal type made of several records can be read where a call left all but one of them open.
+- An empty list in a `return` is refused where the result is one of two lists, `{ v: T }[] | { e: E }[]`, as in a function
+  without type parameters.
+- A result with an open part inside a record is refused in a cell, `cell(succeed("a", []))` for `cell<T>(v: T)` that gives
+  `{ set: (x: T) => void }` by a function written `(y: T)`: the two types of the function are compared by the names of the
+  part. The step that removes it: they are compared as `openIn` has them.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.

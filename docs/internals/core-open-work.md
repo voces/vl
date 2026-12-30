@@ -7,7 +7,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 | What | Example | What to write |
 |---|---|---|
-| a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is 0, not 0.5 | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n / 2` of `w` is 1, not 1.5 | a field with a literal of its own in each, as `kind: "a"` |

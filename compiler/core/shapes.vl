@@ -212,11 +212,56 @@ function absorbed(ts: Types, flat: i32[]): i32[] {
     if n.form == "held" { ts.slotMarks[n.kids[0]] = ts.stamp }
     if n.form == "boolLit" { bools = bools + 1 }
   }
-  const ms = all.filter((m) => !contained(ts, m))
+  const some_ = all.filter((m) => !contained(ts, m))
+  const live = if ts.hasNothing { some_.filter((m) => !isVacant(ts, m)) } else { some_ }
+  // Where there is no other member, they are what is known of it.
+  const ms = if live.length == 0 { some_ } else { live }
   if bools < 2 || isMember(ts, BOOL) { return ms }
   const rest = ms.filter((m) => sortOf(ts, m) != "boolLit")
   rest.push(BOOL)
   return rest
+}
+
+// Whether no value can be a `t` by what is known so far: it is of no type yet, or a record with such a field. A union has
+// no such member beside others, and `untyped` keeps it by its name.
+export function isVacant(ts: Types, t: i32): boolean {
+  if !ts.hasNothing || t < 0 { return false }
+  const s = ts.shapes[t]
+  if s < 0 { return isVacantIn(ts, t, Map()) }
+  const had = ts.vacant[s]
+  if had != null { return had }
+  const known: Map<i32, boolean> = Map()
+  const is_ = isVacantIn(ts, s, known)
+  // What a nominal type is made of may not be known yet.
+  if !known.has(-1) { ts.vacant[s] = is_ }
+  return is_
+}
+
+// The same, with the answers `known`, where a type that holds itself has a value until a part of it says otherwise. One
+// whose shape is being made is asked by its parts.
+function isVacantIn(ts: Types, t: i32, known: Map<i32, boolean>): boolean {
+  if t < 0 {
+    known[-1] = false
+    return false
+  }
+  const s = ts.shapes[t]
+  const at = if s >= 0 { s } else { t }
+  if at == NOTHING { return true }
+  const had = known[at]
+  if had != null { return had }
+  known[at] = false
+  const n = typeAt(ts, at)
+  const of = (k: i32) => isVacantIn(ts, k, known)
+  const is_ = match n.form {
+    "record" => n.kids.some(of)
+    "union" => n.kids.every(of)
+    "held" => of(n.kids[0])
+    "alias" | "knot" => of(ts.bodies[at])
+    "new" => of(ts.bodies[ts.brands[at] ?? at])
+    _ => false
+  }
+  known[at] = is_
+  return is_
 }
 
 // Whether `m` is one of the members that `absorbed` looks at.
@@ -917,7 +962,7 @@ function unionFresh(ts: Types, members: i32[]): i32 {
   // A part of no type yet stays in it by its name, so that what gives it a type gives it here.
   const open: i32[] = []
   for m in (if ts.hasNothing { members } else { [] }) {
-    const own = if m != NOTHING && shapeOf(ts, m) == NOTHING { [m] } else { untyped(ts, m) }
+    const own = if m != NOTHING && isAside(ts, m, want) { [m] } else { untyped(ts, m) }
     for k in own {
       if !open.includes(k) { open.push(k) }
     }
@@ -945,8 +990,13 @@ function withoutName(ts: Types, t: i32): i32 {
   return at
 }
 
-// Those of `t` that have no type yet, each by its name: the open type parameter of a `T | null`. The list is kept, so no
-// caller may change it.
+// Whether a union of shape `all` leaves out its member `m`, of which there is no value yet.
+function isAside(ts: Types, m: i32, all: i32): boolean {
+  return isVacant(ts, m) && !shapeMembers(ts, all).includes(shapeOf(ts, m))
+}
+
+// The members of `t` that no value can be yet (`isVacant`), each by its name: the open type parameter of a `T | null`,
+// and an `Err<E>` with a field of open type `E`. The list is kept, so no caller may change it.
 export function untyped(ts: Types, t: i32): i32[] {
   if !ts.hasNothing { return [] }
   const own = withoutName(ts, t)
@@ -955,9 +1005,15 @@ export function untyped(ts: Types, t: i32): i32[] {
   if n.form != "union" { return [] }
   const had = ts.untyped[own]
   if had != null { return had }
-  const open = n.kids.filter((m) => m != NOTHING && shapeOf(ts, m) == NOTHING)
+  const all = shapeOf(ts, own)
+  const open = n.kids.filter((m) => m != NOTHING && isAside(ts, m, all))
   ts.untyped[own] = open
   return open
+}
+
+// The records among them.
+export function leftOut(ts: Types, t: i32): i32[] {
+  return untyped(ts, t).filter((m) => shapeOf(ts, m) != NOTHING)
 }
 
 // The members of `t` as `membersOf` has them, and those that have no type yet.
@@ -1023,7 +1079,11 @@ function namedMembers(ts: Types, t: i32, out: i32[]) {
   if sortOf(ts, structure(ts, s)) != "union" {
     // Beside a part of no type yet, the one member that has a type is it.
     const own = if untyped(ts, t).length == 0 { null } else { typeAt(ts, withoutName(ts, t)).kids.find((m) => shapeOf(ts, m) == s) }
-    out.push(own ?? t)
+    if own == null || own == t {
+      out.push(t)
+    } else {
+      namedMembers(ts, own, out)
+    }
     return
   }
   let at = t

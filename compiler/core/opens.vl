@@ -40,6 +40,7 @@ import {
   asGiven,
   baseOf,
   hasPart,
+  isVacant,
   isWrittenIn,
   membersOf,
   same,
@@ -48,7 +49,7 @@ import {
   unionOf,
   untyped,
 } from "./shapes"
-import { deliver } from "./deliver"
+import { deliver, mayGo } from "./deliver"
 import { settled } from "./made"
 import { isInnerName } from "./bytes_io"
 import { touches } from "./self_held"
@@ -1290,8 +1291,12 @@ function tellIn(
         if x.isChoice || x.isValue && isOfArgument(x, m) { continue }
         const rest = leftFor(x, by_, parts.filter((p) => p != m))
         if rest != NEVER { tellIn(x, m, rest, by, inside_, seen) }
-      } else if told.includes(m) {
+      } else if told.includes(m)
+        || ["proved", "seen"].includes(typeAt(x.ts, m).form) {
         tellIn(x, m, by_, by, inside_, seen)
+      } else {
+        const p = pairedWith(x, m, parts, by_)
+        if p >= 0 { tellIn(x, m, p, by, inside_, seen) }
       }
     }
     return
@@ -1312,7 +1317,7 @@ function tellIn(
   )
   // Several containers beside each other say nothing of which one this is.
   if n.form != "record" && ms.length > 1 { return }
-  for m in ms {
+  for m in (if ms.length > 1 { ms.filter((p) => mayMeet(x, open, p)) } else { ms }) {
     const y = madeKind(x.ts, m)
     if n.form == "record" {
       for name, k in n.names {
@@ -1356,9 +1361,11 @@ function isOfArgument(x: Opens, name: i32): boolean {
   return o != null && rootOf(x, o).reader == "caller"
 }
 
-// Whether `t` is an open part of no type yet that came from outside the walk, or that is a member of `from`, a type that a
-// test takes apart. No value is one here: once a use gives it a type, the function is walked anew.
+// Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk or is a
+// member of `from`, a type that a test takes apart. No value is one here: once a use gives it a type, the function is walked
+// anew.
 export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
+  if !x.all.has(t) { return isVacant(x.ts, t) }
   const o = x.all[t]
   return o != null
     && (o.reader == "caller"
@@ -1395,6 +1402,25 @@ function leftFor(x: Opens, t: i32, others: i32[]): i32 {
     x.ts,
     allMembers(x.ts, t).filter((m) => !others.some((o) => takes(m, o))),
   )
+}
+
+// The member of `by` that `m`, one of the members `parts` of a union, goes to, or comes from where `by` is a value: the only
+// one that it may be (`mayMeet`), or -1. A value that another of `parts` takes says nothing of `m`, and of several places
+// one that another of them is doesn't count.
+function pairedWith(x: Opens, m: i32, parts: i32[], by: i32): i32 {
+  const all = allMembers(x.ts, by).filter((p) => mayMeet(x, m, p))
+  if x.goes && all.length == 1 { return all[0] }
+  const others = parts.filter((o) => o != m)
+  const own = all.filter(
+    (p) => !others.some((o) => if x.goes { same(x.ts, o, p) } else { mayMeet(x, o, p) }),
+  )
+  return if own.length == 1 { own[0] } else { -1 }
+}
+
+// Whether the open type `m` and `p`, which tells it, may be the types of one value: `m` that of a value which goes to a
+// place `p`, or else either of the two that of the place.
+function mayMeet(x: Opens, m: i32, p: i32): boolean {
+  return mayGo(x.ts, m, p) || !x.goes && mayGo(x.ts, p, m)
 }
 
 // The types that say nothing of an open part.
