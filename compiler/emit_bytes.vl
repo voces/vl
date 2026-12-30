@@ -4,47 +4,40 @@
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
 import { repMapAt, repStoreBackOf } from "./ir_rep_store"
-import { f64Bytes, gIeeeOverflow } from "./emit_bignum"
+import { f64Bytes, f64LitOverflows } from "./emit_bignum"
 import { i32ToStr } from "./ast"
-import {
-  FlatOp,
-  flatFn,
-  flatIsRec,
-  flatRowAt,
-  flatRowNamed,
-} from "./ir_flat_rows"
+import { flatFn, flatIsRec, flatRowOf } from "./ir_flat_rows"
 import { mapShapeRow } from "./map_shapes"
 import {
   ByteRope,
+  FlatOp,
+  HELP_F64_REM,
+  HELP_STR_BYTES,
+  HELP_STR_EQ,
+  HELP_STR_FROM_BYTES,
+  HELP_STR_INDEX_OF,
+  HELP_UTF8_CPLEN,
+  HELP_UTF8_ENC,
   MAP_OP_ROWS,
   Module,
   PK_I16,
   PK_I8,
   STR_FRAME,
   SYNTH_EMPTY_BACKING,
+  TSK_I32_LIST,
+  TSK_STRLIST_WRAP,
+  TSK_STR_BACK,
+  TSK_U8_ARRAY,
+  TSK_U8_LIST,
   Writer,
   aTy,
-  gMapSetFn,
-  gMapSetFnBase,
-  gTailFnRows,
-  helpF64RemFn,
+  helpFn,
   helpMapOpFn,
-  helpStrBytesFn,
-  helpStrEqFn,
-  helpStrFromBytesFn,
-  helpStrIndexOfFn,
-  helpUtf8CpLenFn,
-  helpUtf8EncFn,
-  isLTy,
-  isMkListTy,
-  isSBackTy,
-  mNextType,
+  helpRowFn,
+  isHeap,
   mkArrTy,
   pkBackTy,
-  pkRowIn,
-  pkRowOfBack,
-  pkRowOfWrap,
-  pkWrapTy,
+  pkRowOf,
   sBackTy,
   sTy,
   scratchFrame,
@@ -367,12 +360,12 @@ export function fbI64ExtendI32S(wr: Writer) {
 }
 // f64.const: 0x44 followed by the raw little-endian IEEE-754 double (`f64Bytes`). A
 // literal whose magnitude overflows f64 is a compile error — the checker rejects it
-// first (`f64LitOverflows`); this `gIeeeOverflow` read is the emitter's defensive
-// backstop on any unchecked path, using the same flag and encoder so the two agree.
+// first (`f64LitOverflows`); this call is the emitter's defensive
+// backstop on any unchecked path, using the same encoder so the two agree.
 export function fbF64Const(wr: Writer, text: string) {
   wU8(wr, OP_F64_CONST) // 0x44 f64.const
   wI32Bytes(wr, f64Bytes(text))
-  if gIeeeOverflow {
+  if f64LitOverflows(text) {
     return emitFail(wr, "emitProgram: float literal overflows f64: " + text)
   }
 }
@@ -609,19 +602,19 @@ export function fbStructNew(wr: Writer, heapIdx: i32) {
   wULEB(wr, heapIdx)
 }
 // ── string header accessors ───────────────────────────────────────────────────
-// A `string` value is `(ref $sTypeIdx)`, the 4-field view header `{ backing, start,
+// A `string` value is `(ref $sTy)`, the 4-field view header `{ backing, start,
 // len, hash }`. These accessors are the only place the field numbers live — a direct
 // `fbStructGet` elsewhere would be a second writing of the field order.
-export function fbStrBack(gen: Module) { fbStructGet(gen.wr, sTy(), 0) }
-export function fbStrStart(gen: Module) { fbStructGet(gen.wr, sTy(), 1) }
-export function fbStrLen(gen: Module) { fbStructGet(gen.wr, sTy(), 2) }
+export function fbStrBack(gen: Module) { fbStructGet(gen.wr, sTy(gen), 0) }
+export function fbStrStart(gen: Module) { fbStructGet(gen.wr, sTy(gen), 1) }
+export function fbStrLen(gen: Module) { fbStructGet(gen.wr, sTy(gen), 2) }
 // `[backing, start, len] -> [string]`. The hash sentinel is pushed here, not at the
 // call sites: every string in the program is born through this one function, so a `0`
 // written here is a `0` written by all of them — a fresh backing has no hash yet, and
 // a slice cannot inherit its parent's (different bytes → different hash).
 export function fbStrNew(gen: Module) {
   fbI32Const(gen.wr, 0) // field 3 hash: the "not computed yet" sentinel
-  fbStructNew(gen.wr, sTy())
+  fbStructNew(gen.wr, sTy(gen))
 }
 
 export function fbStructGet(wr: Writer, heapIdx: i32, field: i32) {
@@ -631,7 +624,7 @@ export function fbStructGet(wr: Writer, heapIdx: i32, field: i32) {
   wULEB(wr, field)
 }
 export function fbStructSet(gen: Module, heapIdx: i32, field: i32) {
-  if flatIsRec(heapIdx) { return flatRefused(gen.wr, "a field write") }
+  if flatIsRec(gen, heapIdx) { return flatRefused(gen.wr, "a field write") }
   wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
   wU8(gen.wr, GC_STRUCT_SET) // struct.set
   wULEB(gen.wr, heapIdx)
@@ -646,15 +639,17 @@ export function flatRefused(wr: Writer, what: string) {
 }
 // Calls the helper that does `op` on backing `back`, if it is stored flat.
 function flatCall(gen: Module, back: i32, op: FlatOp, arg: i32): boolean {
-  const r = flatRowNamed(back)
+  const r = flatRowOf(gen, back)
   if r < 0 { return false }
-  fbCall(gen.wr, flatFn(op, r, arg))
-  if op == "get" { fbStructNew(gen.wr, flatRowAt(r).frRec) }
+  fbCall(gen.wr, flatFn(gen, op, r, arg))
+  if op == "get" { fbStructNew(gen.wr, gen.flat[r].frRec) }
   return true
 }
 // GC array ops (Phase D):
 export function fbArrayNew(gen: Module, heapIdx: i32) {
-  if flatRowNamed(heapIdx) >= 0 { return flatRefused(gen.wr, "a filled list") }
+  if flatRowOf(gen, heapIdx) >= 0 {
+    return flatRefused(gen.wr, "a filled list")
+  }
   wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
   wU8(gen.wr, GC_ARRAY_NEW) // array.new
   wULEB(gen.wr, heapIdx)
@@ -667,7 +662,9 @@ export function fbArrayNewDefault(gen: Module, heapIdx: i32) {
 }
 // array.fill: (array, offset, value, count) -> () — 0xfb 0x10 <type>.
 export function fbArrayFill(gen: Module, heapIdx: i32) {
-  if flatRowNamed(heapIdx) >= 0 { return flatRefused(gen.wr, "a filled list") }
+  if flatRowOf(gen, heapIdx) >= 0 {
+    return flatRefused(gen.wr, "a filled list")
+  }
   wU8(gen.wr, GC_PREFIX) // 0xfb GC prefix
   wU8(gen.wr, 16)        // 0x10 array.fill
   wULEB(gen.wr, heapIdx)
@@ -698,8 +695,8 @@ export function fbArrayGet(gen: Module, heapIdx: i32) {
   return arrayGetRaw(gen, heapIdx)
 }
 export function arrayGetRaw(gen: Module, heapIdx: i32) {
-  const row = pkRowOfBack(heapIdx)
-  if row >= 0 || isSBackTy(heapIdx) {
+  const row = pkRowOf(gen, TSK_U8_ARRAY, heapIdx)
+  if row >= 0 || isHeap(gen, TSK_STR_BACK, heapIdx) {
     wU8(gen.wr, GC_PREFIX)
     wU8(
       gen.wr,
@@ -723,7 +720,7 @@ export function fbArrayLen(wr: Writer) {
   wU8(wr, GC_ARRAY_LEN) // 0x0f array.len
 }
 export function fbArrayCopy(gen: Module, destHeapIdx: i32, srcHeapIdx: i32) {
-  if flatRowNamed(srcHeapIdx) != flatRowNamed(destHeapIdx) {
+  if flatRowOf(gen, srcHeapIdx) != flatRowOf(gen, destHeapIdx) {
     return flatRefused(gen.wr, "a copy between layouts")
   }
   if flatCall(gen, destHeapIdx, "copy", 0) { return }
@@ -775,16 +772,9 @@ export function fbRefTest(wr: Writer, heapIdx: i32) {
   wSLEB(wr, heapIdx)
 }
 
-// Packed list row `row`'s wrapper, failing loudly when the row did not resolve from the type.
-export function pkWrapAt(gen: Module, row: i32): i32 {
-  const w = pkWrapTy(pkRowIn(row))
-  if w < 0 { emitFail(gen.wr, PK_ROW_MSG) }
-  return w
-}
-
 // Packed list row `row`'s backing, failing loudly when the row did not resolve from the type.
 export function pkBackAt(gen: Module, row: i32): i32 {
-  const b = pkBackTy(pkRowIn(row))
+  const b = pkBackTy(gen, row)
   if b < 0 { emitFail(gen.wr, PK_ROW_MSG) }
   return b
 }
@@ -798,7 +788,7 @@ export function emitFail(wr: Writer, msg: string) {
 
 // The heap type of map storage `slot`.
 export function mapTypeIdxOf(gen: Module, slot: i32) {
-  const own = repMapAt(slot)
+  const own = repMapAt(gen.reps, slot)
   if own == null {
     emitFail(gen.wr, "emitProgram: a map of no storage")
     return -1
@@ -807,7 +797,7 @@ export function mapTypeIdxOf(gen: Module, slot: i32) {
 }
 // The backing array of the values of map storage `slot`.
 export function mvValsBackOf(gen: Module, slot: i32) {
-  const own = repMapAt(slot)
+  const own = repMapAt(gen.reps, slot)
   if own == null {
     emitFail(gen.wr, "emitProgram: a map of no storage")
     return -1
@@ -880,7 +870,7 @@ export function fbRun(wr: Writer) { wU8(wr, 1) }
 // One string-op slot: the string header (or, with `back`, its backing), nullable with `nul`. A
 // body that touches no string has minted no string type, and the slot holds an i32 instead.
 function fbStrSlotRun(gen: Module, back: boolean, nul: boolean) {
-  fbRefRun(gen, if back { sBackTy() } else { sTy() }, nul)
+  fbRefRun(gen, if back { sBackTy(gen) } else { sTy(gen) }, nul)
 }
 
 // Slot `j` of the string-op frame (`strScr`): a string header ref, another live only between a
@@ -904,9 +894,9 @@ function fbLazySlotRun(gen: Module, code: i32, key: i32) {
     // An integer part.
     60 => fbNumRun(gen.wr, VT_I64)
     // A string's backing, and one a site grows.
-    5 | 24 => fbRefRun(gen, sBackTy(), true)
+    5 | 24 => fbRefRun(gen, sBackTy(gen), true)
     // A string: a receiver's header, a joined part, a view's cache.
-    6 | 18 | 58 => fbRefRun(gen, sTy(), true)
+    6 | 18 | 58 => fbRefRun(gen, sTy(gen), true)
     // A heap type's own.
     22 => fbRefRun(gen, key, true)
     // The two operands of an integer select, at `i32`, then at `i64`.
@@ -932,13 +922,13 @@ export function fbEmitLocalsVec(gen: Module, body: u8[]) {
 // so a row or local whose type nothing minted is an internal error, not an invalid module.
 function wHeapRef(gen: Module, ix: i32) {
   wSLEB(gen.wr, ix)
-  if ix < 0 || ix >= mNextType {
+  if ix < 0 || ix >= gen.allocKind.length {
     return emitFail(
       gen.wr,
       "emitProgram: a ref valtype names heap type "
         + i32ToStr(ix)
         + ", which no heap type was allocated at ("
-        + i32ToStr(mNextType)
+        + i32ToStr(gen.allocKind.length)
         + " allocated)",
     )
   }
@@ -957,22 +947,26 @@ export function listIdxStash(wr: Writer, writes: i32): i32 {
 
 // The backing array type of list wrapper `w`, or -1 when no list this module built has it.
 export function listBackOfWrap(gen: Module, w: i32): i32 {
-  if pkRowOfWrap(w) >= 0 { return pkBackAt(gen, pkRowOfWrap(w)) }
-  if isMkListTy(w) { return mkArrTy() }
-  if isLTy(w) { return aTy() }
-  return repStoreBackOf(w)
+  if pkRowOf(gen, TSK_U8_LIST, w) >= 0 {
+    return pkBackAt(gen, pkRowOf(gen, TSK_U8_LIST, w))
+  }
+  if isHeap(gen, TSK_STRLIST_WRAP, w) { return mkArrTy(gen) }
+  if isHeap(gen, TSK_I32_LIST, w) { return aTy(gen) }
+  return repStoreBackOf(gen.reps, w)
 }
 
 // The string value-equality core: expects the two string refs already on the stack
 // (left below right), leaves the 0/1 result. Shared by `emitStrEq` and the
 // struct-equality field compare (which pushes field chains as operands) — one `call`
 // into the shared `__str_eq__` helper, emitted once per module.
-export function emitStrEqCore(gen: Module) { fbCall(gen.wr, helpStrEqFn()) }
+export function emitStrEqCore(gen: Module) {
+  fbCall(gen.wr, helpFn(gen, HELP_STR_EQ))
+}
 
 // Writes form `f`'s code after its literal.
 export function strEqLitTail(gen: Module, f: i32) {
   if f != 3 { return }
-  fbCall(gen.wr, helpStrEqFn())
+  fbCall(gen.wr, helpFn(gen, HELP_STR_EQ))
   fbElse(gen.wr)
   fbI32Const(gen.wr, 0)
   return fbEnd(gen.wr)
@@ -980,20 +974,24 @@ export function strEqLitTail(gen: Module, f: i32) {
 
 // `__str_index_of__` over its string, needle and start on the stack, leaving an i32.
 export function strIndexOfTail(gen: Module) {
-  fbCall(gen.wr, helpStrIndexOfFn())
+  fbCall(gen.wr, helpFn(gen, HELP_STR_INDEX_OF))
 }
 
 // `s.cpLen()` over its receiver on the stack: the shared UTF-8 code point count helper.
-export function strCpLenTail(gen: Module) { fbCall(gen.wr, helpUtf8CpLenFn()) }
+export function strCpLenTail(gen: Module) {
+  fbCall(gen.wr, helpFn(gen, HELP_UTF8_CPLEN))
+}
 
 // `s.bytes()` over its receiver on the stack. Legacy and the IR share it.
-export function strBytesTail(gen: Module) { fbCall(gen.wr, helpStrBytesFn()) }
+export function strBytesTail(gen: Module) {
+  fbCall(gen.wr, helpFn(gen, HELP_STR_BYTES))
+}
 
 // After `__str_from_bytes__`'s three operands: the call into its helper, which bounds-checks the
 // range against the source's length and copies it into an exact-fit string. Legacy and the IR
 // both write it.
 export function strFromBytesTail(gen: Module) {
-  const h = helpStrFromBytesFn()
+  const h = helpFn(gen, HELP_STR_FROM_BYTES)
   if h < 0 {
     return emitFail(
       gen.wr,
@@ -1005,10 +1003,10 @@ export function strFromBytesTail(gen: Module) {
 
 // After a code point: the one-element code-point array, encoded whole into its string.
 export function fromCpTail(gen: Module) {
-  fbArrayNewFixed(gen, aTy(), 1)
+  fbArrayNewFixed(gen, aTy(gen), 1)
   fbI32Const(gen.wr, 0)
   fbI32Const(gen.wr, 1)
-  fbCall(gen.wr, helpUtf8EncFn())
+  fbCall(gen.wr, helpFn(gen, HELP_UTF8_ENC))
 }
 
 // `local.get L ; struct.get $lTy 1` — push the list's `len` field onto `body`.
@@ -1039,7 +1037,7 @@ export function mapOpTail(gen: Module, op: i32, shape: i32) {
       "internal: a map operation's shape has no helper row",
     )
   }
-  fbCall(gen.wr, helpMapOpFn(op, row))
+  fbCall(gen.wr, helpMapOpFn(gen, op, row))
 }
 
 // Mint a FRESH i32 lazy-frame slot (code 4, the same code a hoisted list `len` uses).
@@ -1063,31 +1061,16 @@ export function f64RemOperandTail(wr: Writer, atF32: boolean) {
   if atF32 { fbF64PromoteF32(wr) }
 }
 
-// An unreserved helper would be a `call` to index -1, so a miss fails loudly here.
 export function f64RemCallTail(gen: Module, atF32: boolean) {
-  const h = helpF64RemFn()
-  if h < 0 {
-    return emitFail(
-      gen.wr,
-      "emitProgram: a float '%' reached the emitter with no __f64_rem__ helper reserved",
-    )
-  }
-  fbCall(gen.wr, h)
+  fbCall(gen.wr, helpFn(gen, HELP_F64_REM))
   if atF32 { fbF32DemoteF64(gen.wr) }
 }
 
 // The function a set over map shape `sh` calls: its row's store helper, given the next functype
 // ordinal and the next index after the helpers already called the first time a site asks; -1
 // for a shape with no struct.
-export function mapSetFnOf(sh: i32) {
-  const row = mapShapeRow(sh)
-  if repMapAt(sh) == null { return -1 }
-  while gMapSetFn.length <= row { gMapSetFn.push(-1) }
-  if gMapSetFn[row] < 0 {
-    gMapSetFn[row] = gMapSetFnBase + gTailFnRows.length
-    gTailFnRows.push(row)
-  }
-  return gMapSetFn[row]
+export function mapSetFnOf(gen: Module, sh: i32): i32 {
+  return if repMapAt(gen.reps, sh) == null { -1 } else { helpRowFn(gen, mapShapeRow(sh)) }
 }
 
 // A fresh backing array of type `ty` from the `n` elements on the stack. An empty one reads the
@@ -1095,7 +1078,7 @@ export function mapSetFnOf(sh: i32) {
 // capacity 0 or the fixed mark, so its first store reallocates, and nothing compares backings.
 export function fbBacking(gen: Module, ty: i32, n: i32) {
   if n == 0 {
-    const g = synthGlobalIdx(SYNTH_EMPTY_BACKING, ty)
+    const g = synthGlobalIdx(gen, SYNTH_EMPTY_BACKING, ty)
     if g >= 0 { return fbGlobalGet(gen.wr, g) }
   }
   return fbArrayNewFixed(gen, ty, n)
@@ -1108,7 +1091,7 @@ export function arrLitWrap(wr: Writer, n: i32, wrapTy: i32) {
   fbStructNew(wr, wrapTy)
 }
 
-// The string-header stash slot (code 6, `(ref null $sTypeIdx)`), deduped per
+// The string-header stash slot (code 6, `(ref null $sTy)`), deduped per
 // function since every `s[i]` / `s.charCodeAt(i)` shares it safely — the receiver
 // stashes only after both it and the index are fully evaluated, so a nested string
 // index has already passed through; it rides the lazy frame, so `emitStrCharCode` needs no `exprHasStrOp` arm.
@@ -1165,7 +1148,7 @@ export function strIsCharBoundaryTail(gen: Module) {
   fbStrStart(gen)
   fbLocalGet(gen.wr, gen.wr.fc.frame.base)
   fbI32Bin(gen.wr, 106) // i32.add
-  fbArrayGet(gen, sBackTy())
+  fbArrayGet(gen, sBackTy(gen))
   fbI32Const(gen.wr, 192)
   fbI32Bin(gen.wr, 113) // i32.and
   fbI32Const(gen.wr, 128)
@@ -1253,7 +1236,7 @@ export function emitPrintStrFromScratch(gen: Module, sb: i32, flush: i32) {
   fbLocalGet(gen.wr, sb + 5)
   fbLocalGet(gen.wr, sb + 3)
   fbI32Bin(gen.wr, 106)
-  fbArrayGet(gen, sBackTy())
+  fbArrayGet(gen, sBackTy(gen))
   fbCall(gen.wr, 2)
   fbLocalGet(gen.wr, sb + 3)
   fbI32Const(gen.wr, 1)

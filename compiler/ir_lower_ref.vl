@@ -1,5 +1,5 @@
-import { ListHeld } from "./gen_slots"
-import { repPrim } from "./rep_table"
+import { ListHeld, irOnceSlotAt } from "./gen_slots"
+import { repNodeAt, repPrim } from "./rep_table"
 import { emitListIdxGuard } from "./ir_index_trap"
 import { flatRowOf } from "./ir_flat_rows"
 import { flatReadAt } from "./ir_flat_help"
@@ -46,22 +46,12 @@ import {
   repStoreHeap,
 } from "./ir_rep_store"
 import { RList, RNullable } from "./rep_node"
-import { irOnceSlotAt } from "./gen_slots"
 import {
   strBytesOf,
   strCatTail,
   strEqLitHead,
   strSiteCatTail,
 } from "./emit_str_parts"
-
-// `ir_lower_ref.vl` — the IR lowering of reference values and list reads (ir-design-2026-11.md
-// §5.3, I2's list half). A list read writes its operands, then the guard and `array.get` at the
-// receiver's list rep;
-// a bounds check lowers
-// as nothing, fused into the read after it (rule 8). Scratch slots come from the shared lazy list
-// frame.
-
-import { repNodeAt } from "./rep_table"
 import {
   IrFn,
   OImm,
@@ -88,11 +78,9 @@ import {
   holdClose,
   holdOpen,
   i32Hold,
-  irLAt,
   irLCalm,
   irLHeldList,
   irLIndexParts,
-  irLIndexRow,
   irLMiss,
   irLOpnd,
   irLSkip,
@@ -112,19 +100,28 @@ import {
 } from "./ir_lower"
 import { strEqLitForm } from "./gen_ops"
 import {
+  HELP_STR_EQ_VIEW,
+  HELP_STR_HASH,
+  HELP_STR_ORDER,
+  HELP_UTF8_ENC,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
   Module,
-  gOptimized,
+  helpFn,
   helpListGrowFn,
-  helpStrHashFn,
-  helpStrOrderFn,
-  helpUtf8EncFn,
+  isOpt,
   sBackTy,
   synthNameKey,
 } from "./gen_state"
-import { strScrField, strViewEqFn } from "./ir_str_view_bytes"
+import { strScrField } from "./ir_str_view_bytes"
 import { strJoinsViews } from "./ir_str_view"
+
+// `ir_lower_ref.vl` — the IR lowering of reference values and list reads (ir-design-2026-11.md
+// §5.3, I2's list half). A list read writes its operands, then the guard and `array.get` at the
+// receiver's list rep;
+// a bounds check lowers
+// as nothing, fused into the read after it (rule 8). Scratch slots come from the shared lazy list
+// frame.
 
 // Lowers runtime helper `f` onto `out`; "" when written, else the miss (`irLower`).
 export function irLowerHelper(gen: Module, f: IrFn, out: u8[]): string {
@@ -158,9 +155,7 @@ function irLowerRefList(lw: Lowering, r: Rhs) {
   if r is RListPushMany { return lowerPushMany(lw, r, true) }
   if r is RListSlice { return lowerListSlice(lw, r) }
   if !(r is RListGet) { return irLMiss(lw, "list rhs") }
-  const from = irLAt(lw.wr)
   getFree(lw, r)
-  irLIndexRow(lw, from)
 }
 
 // The byte string read `r` takes at its index, off header locals
@@ -175,7 +170,7 @@ function strByte(lw: Lowering, r: RListGet, hdr: i32[]) {
   irLOpnd(lw, r.lgIx)
   if !proven { return rawStrGetTail(lw.gen, hdr) }
   fbI32Bin(lw.wr, 106) // i32.add
-  fbArrayGet(lw.gen, sBackTy())
+  fbArrayGet(lw.gen, sBackTy(lw.gen))
 }
 
 // Read `r` of flat row `fr` after its receiver, unless header `held` has it, and its index: the guard,
@@ -208,7 +203,7 @@ function flatGet(
 
 // Scalar or string list operand `o`'s list rep, a narrowed nullable list's inner rep included.
 function listRepOf(lw: Lowering, o: Opnd): i32 {
-  const n = repNodeAt(opRepOf(lw, o))
+  const n = repNodeAt(lw.gen.reps, opRepOf(lw, o))
   return if n is RNullable { n.rnInner } else { opRepOf(lw, o) }
 }
 
@@ -220,9 +215,9 @@ function getFree(lw: Lowering, r: RListGet) {
     return strByte(lw, r, hv)
   }
   const l = listRepOf(lw, r.lgV)
-  const n = repNodeAt(l)
+  const n = repNodeAt(lw.gen.reps, l)
   const held = irLHeldList(lw, r.lgV)
-  const fr = flatRowOf(repStoreBack(l))
+  const fr = flatRowOf(lw.gen, repStoreBack(lw.gen.reps, l))
   if held != null && r.lgProven {
     if fr >= 0 {
       const at = irLIndexParts(lw, r.lgIx)
@@ -234,7 +229,9 @@ function getFree(lw: Lowering, r: RListGet) {
       fbLocalGet(lw.wr, held.lhBack)
       irLOpnd(lw, r.lgIx)
       fbArrayGet(lw.gen, held.lhBackTy)
-      if n is RList && repIsNonNull(n.rlsElem) { fbRefAsNonNull(lw.wr) }
+      if n is RList && repIsNonNull(lw.gen.reps, n.rlsElem) {
+        fbRefAsNonNull(lw.wr)
+      }
       return
     }
   }
@@ -242,22 +239,24 @@ function getFree(lw: Lowering, r: RListGet) {
   irLOpnd(lw, r.lgIx)
   if fr >= 0 {
     const wL = if held != null { -1 } else { listWrapLocal(lw.gen, l) }
-    return flatGet(lw.gen, r, fr, repStoreHeap(l), wL, held)
+    return flatGet(lw.gen, r, fr, repStoreHeap(lw.gen.reps, l), wL, held)
   }
   repListGetTail(lw, r, held)
   // A backing holds a reference nullable, for its default; one never null is read as itself.
-  if n is RList && repIsNonNull(n.rlsElem) { fbRefAsNonNull(lw.wr) }
+  if n is RList && repIsNonNull(lw.gen.reps, n.rlsElem) {
+    fbRefAsNonNull(lw.wr)
+  }
 }
 
 // The scratch local a list of rep `l` is held in across its guard.
 function listWrapLocal(gen: Module, l: i32): i32 {
-  return irOnceSlotAt(gen.wr, repSlotValtype(l), 0)
+  return irOnceSlotAt(gen.wr, repSlotValtype(gen.reps, l), 0)
 }
 
 // A scalar or string list read after its receiver and index: the guard, over header `held` or the
 // wrapper its rep is stored at, then the backing's `array.get`.
 function repListGetTail(lw: Lowering, r: RListGet, held: ListHeld | null) {
-  const h = listRepHeaps(listRepOf(lw, r.lgV))
+  const h = listRepHeaps(lw.gen, listRepOf(lw, r.lgV))
   if h.length != 2 {
     return emitFail(
       lw.wr,
@@ -281,14 +280,14 @@ function repListGetTail(lw: Lowering, r: RListGet, held: ListHeld | null) {
 // `RListPush`: the value, held in a local where it is built here, then the append to the list the
 // receiver's local holds. `want` leaves the new length.
 function lowerPush(lw: Lowering, r: RListPush, want: boolean) {
-  const h = listHeapsAt(opRepOf(lw, r.lpV))
+  const h = listHeapsAt(lw.gen, opRepOf(lw, r.lpV))
   const l = irLVarLocal(lw, r.lpV)
   if h.length != 2 || l < 0 { return irLMiss(lw, "push receiver") }
   const x = r.lpX
   if x is OImm || irLVarLocal(lw, x) >= 0 {
     return pushAppend(lw, l, h, x, null, want)
   }
-  const vt = repSlotValtype(opRepOf(lw, x))
+  const vt = repSlotValtype(lw.gen.reps, opRepOf(lw, x))
   if vt.length == 0 { return irLMiss(lw, "push value local") }
   irLOpnd(lw, x)
   const hd = holdOpen(lw, vt)
@@ -299,7 +298,7 @@ function lowerPush(lw: Lowering, r: RListPush, want: boolean) {
 
 // `RListPushMany`: the run, then its bulk append.
 function lowerPushMany(lw: Lowering, r: RListPushMany, want: boolean) {
-  const h = listHeapsAt(opRepOf(lw, r.pmV))
+  const h = listHeapsAt(lw.gen, opRepOf(lw, r.pmV))
   const l = irLVarLocal(lw, r.pmV)
   if h.length != 2 || l < 0 { return irLMiss(lw, "push many receiver") }
   irLOpnd(lw, r.pmL)
@@ -310,7 +309,7 @@ function lowerPushMany(lw: Lowering, r: RListPushMany, want: boolean) {
 // call in it can replace.
 function irLowerRefListSet(lw: Lowering, n: SListSet) {
   const l = listRepOf(lw, n.lsV)
-  const h = listRepHeaps(l)
+  const h = listRepHeaps(lw.gen, l)
   const x = n.lsSrc
   const plain = !(x is OVar) || irLVarLocal(lw, x) >= 0
   const held = irLHeldList(lw, n.lsV)
@@ -323,7 +322,7 @@ function irLowerRefListSet(lw: Lowering, n: SListSet) {
   if held == null { irLOpnd(lw, n.lsV) }
   irLOpnd(lw, n.lsIx)
   if !plain { irLOpnd(lw, x) }
-  const hd = if plain { null } else { holdOpen(lw, repSlotValtype(opRepOf(lw, x))) }
+  const hd = if plain { null } else { holdOpen(lw, repSlotValtype(lw.gen.reps, opRepOf(lw, x))) }
   if hd != null { fbLocalSet(lw.wr, hd.hdSlot) }
   if held != null {
     emitListIdxGuardHeld(lw.gen, held, n.lsProven)
@@ -349,7 +348,7 @@ function irLowerRefEffect(lw: Lowering, r: Rhs) {
 
 // `RListSlice`: the receiver, recovered and refreshed if a view, then its bounds, then the copy.
 function lowerListSlice(lw: Lowering, r: RListSlice) {
-  const h = listHeapsAt(opRepOf(lw, r.scV))
+  const h = listHeapsAt(lw.gen, opRepOf(lw, r.scV))
   if h.length != 2 || r.scArgs.length == 0 || r.scArgs.length > 2 {
     return irLMiss(lw, "slice list")
   }
@@ -364,7 +363,7 @@ function siteTail(lw: Lowering, r: RStrOp, parts: i32[][]) {
   if g != null {
     // One buffer never grows at both ends: a string at its start can end where another begins.
     const end = if g.sgMode == 2 { "last " } else { "first " }
-    const key = synthNameKey(end + g.sgName)
+    const key = synthNameKey(lw.gen, end + g.sgName)
     const n = r.soArgs.length
     return strSiteCatTail(
       lw.gen,
@@ -393,7 +392,7 @@ function sliceInto(gen: Module, into: i32[], hv: i32[]) {
 
 // Two strings on the stack to whether their order's sign meets signed `i32` compare `cmp` against 0.
 function strOrderTail(gen: Module, cmp: i32) {
-  fbCall(gen.wr, helpStrOrderFn())
+  fbCall(gen.wr, helpFn(gen, HELP_STR_ORDER))
   fbI32Const(gen.wr, 0)
   fbI32Bin(gen.wr, cmp)
 }
@@ -411,7 +410,7 @@ function strOpTail(lw: Lowering, r: RStrOp) {
     "cpstep" => strCpAtTail(lw.gen, true)
     "charbound" => strIsCharBoundaryTail(lw.gen)
     "bytes" => strBytesTail(lw.gen)
-    "hash" => fbCall(lw.wr, helpStrHashFn())
+    "hash" => fbCall(lw.wr, helpFn(lw.gen, HELP_STR_HASH))
     "indexof" => strIndexOfTail(lw.gen)
     "lt" => strOrderTail(lw.gen, 0x48)
     "gt" => strOrderTail(lw.gen, 0x4a)
@@ -457,12 +456,12 @@ function strFree(lw: Lowering, r: RStrOp) {
   if op == "slice" { return sliceInto(lw.gen, into, hv) }
   if op == "charcode" { return rawStrGetTail(lw.gen, hv) }
   if op == "fromcps" {
-    const list = listRepHeaps(listRepOf(lw, r.soArgs[0]))[0]
+    const list = listRepHeaps(lw.gen, listRepOf(lw, r.soArgs[0]))[0]
     fbStructGet(lw.wr, list, 0)
     fbI32Const(lw.wr, 0)
     irLOpnd(lw, r.soArgs[0])
     fbStructGet(lw.wr, list, 1)
-    return fbCall(lw.wr, helpUtf8EncFn())
+    return fbCall(lw.wr, helpFn(lw.gen, HELP_UTF8_ENC))
   }
   return strOpTail(lw, r)
 }
@@ -508,7 +507,7 @@ function viewEq(
   if bytes == null {
     viewFields(lw.gen, hv)
     irLOpnd(lw, a[1])
-    return fbCall(lw.wr, strViewEqFn())
+    return fbCall(lw.wr, helpFn(lw.gen, HELP_STR_EQ_VIEW))
   }
   fbLocalGet(lw.wr, hv[2])
   if bytes.length == 0 {
@@ -529,7 +528,7 @@ function viewEq(
         fbI32Const(lw.wr, k)
         fbI32Bin(lw.wr, 106) // i32.add
       }
-      fbArrayGet(lw.gen, sBackTy())
+      fbArrayGet(lw.gen, sBackTy(lw.gen))
       fbI32Const(lw.wr, bytes[k])
       fbI32Bin(lw.wr, 70)
       if i > 0 { fbI32Bin(lw.wr, 113) } // i32.and
@@ -537,7 +536,7 @@ function viewEq(
   } else {
     viewFields(lw.gen, hv)
     irLOpnd(lw, a[1])
-    fbCall(lw.wr, strViewEqFn())
+    fbCall(lw.wr, helpFn(lw.gen, HELP_STR_EQ_VIEW))
   }
   fbElse(lw.wr)
   fbI32Const(lw.wr, 0)
@@ -564,7 +563,7 @@ function lowerLen(lw: Lowering, r: RListLen) {
   if hv.length == 3 { return fbLocalGet(lw.wr, hv[2]) }
   irLOpnd(lw, r.llV)
   if repPrim(opRepOf(lw, r.llV)) == "str" { return fbStrLen(lw.gen) }
-  return fbStructGet(lw.wr, listRepHeaps(listRepOf(lw, r.llV))[0], 1)
+  return fbStructGet(lw.wr, listRepHeaps(lw.gen, listRepOf(lw, r.llV))[0], 1)
 }
 
 // After a variadic push's run is on the stack: the receiver grown to the new length where its
@@ -670,9 +669,9 @@ function pushAppend(
   fbIf(lw.wr, 64)     // 0x04 if, 0x40 void blocktype
   // The grow is the shape's one shared helper, except in an optimised build, which grows inline
   // where binaryen can see the list does not escape and melt or drop the grow (as map sets do).
-  if gOptimized == 0 {
+  if !isOpt(lw.gen) {
     fbLocalGet(lw.wr, lIdx)
-    fbCall(lw.wr, helpListGrowFn(lTy, aTy))
+    fbCall(lw.wr, helpListGrowFn(lw.gen, lTy, aTy))
   } else {
     const cap = i32Hold(lw)
     const back = refHold(lw, aTy)
