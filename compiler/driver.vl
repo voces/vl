@@ -244,7 +244,6 @@ function driverNew(): Driver {
     mends: Map(),
     mendAgain: false,
     load: {
-      rows: [],
       skims: [],
       dropped: false,
       raised: [],
@@ -353,8 +352,6 @@ function graphNew(): Graph {
 
 // What the last parse of a program left.
 type Load = {
-  // By module, in load order: its index in the graph, and its first token and syntax node.
-  rows: { mod: i32, tok: i32, node: i32 }[],
   skims: Skim[],
   // Whether it dropped tokens in any module, kept past the lint's own parse. The check's findings
   // then carry no fix, and it records no symbols: neither saw all the user wrote.
@@ -832,7 +829,7 @@ export function parsedModules(drv: Driver, whole: boolean): ParsedModule[] {
   }
   if modOrderGraph(drv, whole) != 0 { return [] }
   const roots = modParseAll(drv, !whole)
-  const rows = drv.load.rows
+  const files = P.files
   noteDropped(drv.load)
   const out: ParsedModule[] = []
   const named = (local: string, d: i32, name: string): Declared => {
@@ -870,10 +867,10 @@ export function parsedModules(drv: Driver, whole: boolean): ParsedModule[] {
         root,
         src: mods[m].src,
         span: {
-          node: rows[o].node,
-          nodeEnd: if last { P.nodes.length } else { rows[o + 1].node },
-          tok: rows[o].tok,
-          tokEnd: if last { tokStreamLen() } else { rows[o + 1].tok },
+          node: files[o].node,
+          nodeEnd: if last { P.nodes.length } else { files[o + 1].node },
+          tok: files[o].start,
+          tokEnd: if last { tokStreamLen() } else { files[o + 1].start },
         },
         dep: modIsDep(drv, m),
         imports: takes[m],
@@ -1258,7 +1255,7 @@ function plSitesKnown(drv: Driver) {
   const homes: i32[] = []
   for x in drv.bank.sites {
     const o = skimOf(drv.load, x.node)
-    const m = if o < 0 { -1 } else { drv.load.rows[o].mod }
+    const m = if o < 0 { -1 } else { P.files[o].mod }
     homes.push(m)
     if m < 0 { continue }
     const table = match x.table {
@@ -1277,7 +1274,7 @@ function plSitesKnown(drv: Driver) {
     }
     at[i] = k
   }
-  for x in drv.load.rows {
+  for x in P.files {
     const m = x.mod
     let text = "at"
     let last = -1
@@ -1354,6 +1351,7 @@ function lintGraphOver(drv: Driver, scope: LintScope): i32 {
       }
       const count = drv.linted.length
       const pbo = parseBankOpen(drv.oneShot)
+      srcmapPush(m, 0, 0)
       vcLoadToksMod(drv, m)
       let root = parseBankServe(mods[m].key, mods[m].src, pbo, true)
       if root < 0 { root = parseProgram() }
@@ -1488,10 +1486,7 @@ export function checkSrcSym(): i32 {
   return rc
 }
 
-// Cross-file find-references: the module (table index) occurrence `i` belongs to.
-// A module's tokens occupy a contiguous range of the merged `P.toks`, recorded as
-// `Load.rows`; maps the occurrence's anchor token into that range.
-// Single-file mode (no module load) is always 0.
+// The key of module `m`, or "" where the program has none.
 export function modKeyAt(m: i32): string {
   return driver.graph.modules[m]?.key ?? ""
 }
@@ -1512,7 +1507,7 @@ export function redunCount(): i32 { return redunRows().length }
 // The module a redundant-type finding belongs to (its name token's owner). Lets
 // the cli keep only the ENTRY module's (== 0) findings in a multi-module compile,
 // where every module's AST is merged. Single-file mode has no module table, so
-// `srcmapModOfTok` returns 0 throughout (nothing filtered). Mirrors `inlayModuleAt`.
+// `srcmapModOfTok` returns 0 throughout (nothing filtered).
 export function redunModuleAt(i: i32): i32 { return redunRows()[i].mod }
 
 // The redundant-annotation finding's message, per code point — the same byte ABI
@@ -2083,7 +2078,6 @@ export function modReset(): i32 {
   driver.graph = graphNew()
   cpAccReset(driver.keyAcc)
   cpAccReset(driver.srcAcc)
-  driver.load.rows = []
   return 0
 }
 export function modKeyPush(c: i32): i32 {
@@ -3469,15 +3463,13 @@ function modParseAll(drv: Driver, skim: boolean = false): i32[] {
   const mods = drv.graph.modules
   const roots: i32[] = []
   drv.load.skims = []
-  drv.load.rows = []
   parseImageBegin()
   for m in drv.graph.order {
     const piSpan = parseImageOpen()
     P.pos = tokStreamLen()
     // Record where this module's tokens begin so an occurrence's token maps back
     // to its module (`srcmapModOfTok`) for cross-file find-references.
-    drv.load.rows.push({ mod: m, tok: tokStreamLen(), node: P.nodes.length })
-    srcmapPush(tokStreamLen(), m)
+    srcmapPush(m, tokStreamLen(), P.nodes.length)
     // The module every `extern function` this parse declares belongs to — its declaration is
     // banked outside the arena, so it cannot carry a token the merge could read it off later.
     externSetMod(m)
@@ -3657,9 +3649,9 @@ function readBodiesFrom(drv: Driver, o: i32) {
     s.known = null
     const later = if k == skims.length { end } else { skims[k].open }
     const cut = pbSideOpen()
-    externSetMod(drv.load.rows[k - 1].mod)
+    externSetMod(P.files[k - 1].mod)
     P.pos = tokStreamLen()
-    vcLoadToksMod(drv, drv.load.rows[k - 1].mod)
+    vcLoadToksMod(drv, P.files[k - 1].mod)
     parseProgram()
     const now = pbSideOpen()
     // Another number of nodes would have every later number mean another.
