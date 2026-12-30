@@ -17,6 +17,7 @@ don't change when another module does.
 - Two spellings of one type that are told apart, or two answers to "does this fit".
 - A type question on recursive types that never ends.
 - A value read where it is stored as another function type than it was stored at.
+- Two objects for one text of the program's source.
 - A layout, or a round of the walk, that changes because a function type did. A layout says how many
   members of a union only function types tell apart, never which types.
 
@@ -229,9 +230,10 @@ record's layout only where the program makes a record with those fields (`progra
 test shows a record of two types' fields that mostly no value has. A rep is a
 `RepNode`, the vocabulary of the [IR](../ir-unit.md) ([`rep`](../rep/README.md)).
 
-**Fixed texts.** A text of the program is one global, a string with a backing of its own size, since a string is
-appended to in place where its backing has room. A short one lists its bytes there. The others start as zeros,
-and the start function fills them from one data segment before it runs any module (`text_data.vl:textData`).
+**Fixed texts.** A text of the program is one global, which code, constant lists and constant records all read. It is a
+string with a backing of its own size, since a string is appended to in place where its backing has room. A short one
+lists its bytes there. The others start as zeros, and the start function fills them from one data segment before it runs
+any module (`text_data.vl:textData`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).

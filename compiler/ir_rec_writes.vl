@@ -8,11 +8,7 @@ import { RMap, RNullable, RRaw, RRecord } from "./rep_node"
 import {
   IrFn,
   RCall,
-  RCallHost,
-  RCallRef,
-  RIdentityEq,
   RRawOp,
-  RSharedFieldSet,
   SEffect,
   SLet,
   SRawOp,
@@ -30,8 +26,7 @@ export type RecPlace = { rpSlots: i32[], rpRow: i32 }
 
 // What the passes ask about a program beside its IR, by function, heap, rep and module variable: what
 // only direct calls reach, what extends what, and what fields or globals may stand for. What reaches the
-// host beside an exported function and an `RCallHost`: the functions below `rfImports`, any function
-// value where `rfSlotHost`, and values of the reps `rfHostReps`.
+// host beside an exported function: the functions below `rfImports`, and values of the reps `rfHostReps`.
 export type RecFacts = {
   rfOpen: Map<i32, boolean>,
   rfExports: i32[],
@@ -39,7 +34,6 @@ export type RecFacts = {
   rfPlaces: Map<i32, RecPlace>,
   rfCells: Map<i32, boolean>,
   rfImports: i32,
-  rfSlotHost: boolean,
   rfHostReps: i32[],
 }
 
@@ -51,7 +45,6 @@ export function noRecFacts(): RecFacts {
     rfPlaces: Map(),
     rfCells: Map(),
     rfImports: 0,
-    rfSlotHost: false,
     rfHostReps: [],
   }
 }
@@ -100,29 +93,15 @@ function noteFn(f: IrFn): Wr {
     if n is SRawOp && n.srOp == "struct.set" { touch(w, n.srHeap) }
     const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
     if r == null { continue }
-    if r is RCallHost
-      || r is RCall && r.caCallee < recFacts.rfImports
-      || r is RCallRef && recFacts.rfSlotHost {
+    if r is RCall && r.caCallee < recFacts.rfImports {
       for o in irRhsOpnds(r) { crosses(irOpndRep(f, o), Map()) }
       if n is SLet { crosses(f.irVars[n.lDst].vRep, Map()) }
     }
     if r is RRawOp && r.rwOp == "ref.eq" {
       for o in r.rwArgs { named(irOpndRep(f, o)) }
     }
-    if r is RCall {
-      w.wrCalls.push(r.caCallee)
-    } else if r is RSharedFieldSet {
-      anyTouched = true
-      w.wrAny = true
-    } else if r is RIdentityEq {
-      // A compare reads no field, so only the program's answer needs it.
-      for o in [r.ieL, r.ieR] {
-        const h = heapOf(irOpndRep(f, o))
-        if h >= 0 { touched[rootOf(h)] = true } else { anyTouched = true }
-      }
-    } else if irRhsEffect(r).rxRuns {
-      w.wrAny = true
-    }
+    if r is RCall { w.wrCalls.push(r.caCallee) }
+    else if irRhsEffect(r).rxRuns { w.wrAny = true }
   }
   return w
 }
