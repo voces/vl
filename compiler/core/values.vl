@@ -3268,9 +3268,32 @@ export function lambdaAt(node: i32): i32 {
 
 // Whether `v`, which `node` writes, is a literal.
 export function isLiteralAt(v: Value, node: i32): boolean {
-  if v.tree != null || node < 0 { return v.tree != null }
+  return v.tree != null || literalKind(node) == "text"
+}
+
+// What the text of `node` is, for the types that a literal can take: a "number", with operators over such numbers, a
+// "text" or a boolean, or "" for what is neither.
+export function literalKind(node: i32): "number" | "text" | "" {
+  if node < 0 { return "" }
   const n = nodeAt(bare(node))
-  return n is StrLit || n is BoolLit
+  return if n is StrLit || n is BoolLit { "text" } else if isNumberText(node) { "number" } else { "" }
+}
+
+function isNumberText(node: i32): boolean {
+  const n = nodeAt(node)
+  return n is NumLit
+    || (n is Paren || n is Unary || n is BinExpr)
+    && nodeChildren(node).every((k) => isNumberText(k))
+}
+
+// An argument that a call leaves out: `node` is the default of parameter `name` of the function `by`, with key `of`, of
+// module `module`, which is "" for the caller's own.
+export type LeftOut = {
+  of: string,
+  by: string,
+  module: string,
+  name: string,
+  node: i32,
 }
 
 // What `m` finds, and the code that gives it.
@@ -3330,19 +3353,34 @@ export function argumentsAt(
   types: i32[],
   vs: Value[],
   marks: i32[],
-  texts?: i32[],
+  left?: (LeftOut | null)[],
 ): Opnd[] {
-  const wrote = texts ?? nodes
   const out: Opnd[] = nodes.map((_n): Opnd => ovOf(-1))
   // From the last back, so that no earlier mark moves.
   let i = nodes.length - 1
   while i >= 0 {
     const v = held(w, vs[i], marks[i])
+    const own = if left == null { null } else { left[i] }
+    const had = w.faults.length
     if params[i] != -1 {
       if params[i] != OWN { asked(w, vs[i], types[i]) }
       out[i] = deliverTo(w, v, types[i], nodes[i])
     } else {
-      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, wrote[i])) && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+      out[i] = if isNum(unnamed(w.ts, types[i])) { numberAt(w, v, types[i], nodes[i]) } else if (v.made != null || isLiteralAt(v, own?.node ?? nodes[i]))
+        && !same(w.ts, v.ty, types[i]) { deliverTo(w, v, types[i], nodes[i]) } else { operand(w, v, nodes[i]) }
+    }
+    // The call has no text for it: what doesn't fit is the default.
+    if own != null {
+      for k in had until w.faults.length {
+        w.faults[k].by = {
+          argument: -1,
+          left: own.name,
+          name: own.by,
+          module: own.module,
+          node: own.node,
+          more: 0,
+        }
+      }
     }
     i -= 1
   }

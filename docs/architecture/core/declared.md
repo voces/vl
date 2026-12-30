@@ -6,7 +6,8 @@
 [walk](walk.md) has the types they are for.
 
 **Invariant.** An operator or a getter is a function like any other: a use is a call of an instance,
-found by the rules for methods, so a build that takes from another asks the same questions of it.
+found by the rules for methods, so a build that takes from another asks the same questions of it. A call that leaves an
+argument out gives what the call with the default written there gives.
 
 ## How it works
 
@@ -37,10 +38,14 @@ around it showed and whether or not a call leaves the argument out (`compiler/co
 
 **A default of a parameter with no type written** ([T8.2](../../spec/functions.md#t8-2)) goes through the call as an
 argument does. The parameter has no type in the signature, so `calls.vl:filledBy` gives it the default's own, and each
-call asks for an instance at that. The text of the default says whether it is a literal, which takes the type that the
-body needs ([T9.5a](../../spec/functions.md#t9-5a)): `Given.texts` has it, while `Given.nodes` has the call, where faults
-and facts belong. All calls share that text, so what one of them settles about the literal has a place of its own
-(`walks.vl:ownPlace`).
+call asks for an instance at that. `calls.vl:leftOut` notes whose default it is and where that is written, and the call
+keeps the note beside the value (`Given.left`). Whatever differs from an argument written in the call reads it there:
+- The text of the default says whether it is a literal, which takes the type that the body needs
+  ([T9.5a](../../spec/functions.md#t9-5a), `values.vl:literalKind`). The answer that a kept build compares says it too
+  (`reuse.vl:defaultText`).
+- All calls share that text, so that one of them needs it as an `i32` stands by call and parameter
+  (`Instance.shortDefaults`).
+- A mistake that it causes names the parameter, since the call has no text for it (`Cause.left`).
 
 **A type declared in a block** ([S9.2](../../spec/statements.md#s9-2)). The parser declares it beside the module's,
 under its name with `$b` and a number, and adds the type parameters of the functions around it that its text uses,
@@ -52,6 +57,7 @@ every place that calls it can name it.
 
 - A left operand that is evaluated twice.
 - A getter accepted by its text whose code allocates or has an effect.
+- A default that a call takes at another type than the same text written as its argument.
 
 ## How it is checked
 
