@@ -162,6 +162,17 @@ it("the vl host answers a command line as the native host does", () => {
     return if r is IoError { r.msg } else { decodeUtf8Lossy(r.stdout) }
   }
   expect(piped(inVl)).toEqual(piped([vl]))
+  // `vl fmt` refuses stdin that is not UTF-8.
+  const bad = (argv: string[]) => {
+    const r = runProgram(
+      argv[0],
+      [...argv.slice(1, argv.length), "fmt"],
+      stdin: [0x78, 0xff],
+    )
+    return if r is IoError { r.msg } else { "\{r.code} \{decodeUtf8Lossy(r.stderr)}" }
+  }
+  expect(bad(inVl)).toEqual(bad([vl]))
+  expect(bad(inVl).startsWith("2 ")).toEqual(true)
 })
 
 it("the vl host names no seed, and the std it reads", () => {
@@ -176,6 +187,16 @@ it("the vl host names no seed, and the std it reads", () => {
   const native = split(said([env("VL_BIN"), "std"], [], false), "\n")
   const want = native.filter((l) => !l.includes("embedded: "))
   expect(split(said([...inVl, "std"], [], false), "\n")).toEqual(want)
+  // An entry of a std that cannot be read is left out, as the native host leaves it out.
+  const std = scratchDir("vl-host-std")
+  writeIn(std, "a.vl", "export const a = 1\n")
+  runIn(std, ["ln", "-s", "nowhere.vl", "b.vl"])
+  const partly = ["VL_STD=" + std]
+  const all = said([env("VL_BIN"), "std"], partly, false)
+  expect(split(said([...inVl, "std"], partly, false), "\n")).toEqual(
+    split(all, "\n").filter((l) => !l.includes("embedded: ")),
+  )
+  expect(all.includes("1 modules")).toEqual(true)
   for mode in [["--list"], ["--hash"], ["--dump", "x"]] {
     const got = said([...inVl, "std", ...mode], [], false)
     expect(got.startsWith("1\n") && got.includes("carries no std")).toEqual(

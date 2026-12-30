@@ -28,7 +28,7 @@ import {
 import { dirname, joinPath } from "std:path"
 import { exit, processId, runProgram } from "std:process"
 import { join, split, startsWith, trim } from "std:str"
-import { decodeUtf8Lossy } from "std:utf8"
+import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
   cliAnswer,
   cliAsked,
@@ -48,7 +48,7 @@ import {
   vlRootCommit,
   vlRootPush,
 } from "../../compiler/driver"
-import { stdHash, stdModules } from "./std_tree"
+import { stdHash, stdTree } from "./std_tree"
 
 const cwd = envOr("PWD", "/")
 const stdDir = absolute(envOr("VL_STD", "std"))
@@ -159,6 +159,19 @@ function answerScratch() {
   cliAnswer(true, path, [])
 }
 
+function answerStdin() {
+  const text = decodeUtf8(stdin.readAll().bytes())
+  if text is string {
+    cliAnswer(true, text, [])
+  } else {
+    cliAnswer(
+      false,
+      "stdin is not UTF-8: invalid byte at offset \{text.at}",
+      [],
+    )
+  }
+}
+
 // A build's module and the steps of its `-O` chain (`of` names who judges) go unjudged, as with
 // `--no-validate`. A check rests on the answer, so it stops.
 function answerVerdict(of: string) {
@@ -179,7 +192,7 @@ function serve(cmd: i32) {
     3 => must(writeFile(ask.path, ask.data.bytes()))
     4 => stdout.write(ask.data)
     5 => stderr.writeLine(ask.data)
-    6 => cliAnswer(true, stdin.readAll(), [])
+    6 => answerStdin()
     10 => answerVerdict(ask.data)
     // The compile is done, or starts: a module goes unjudged, as with `--no-validate`.
     25 | 26 => cliAnswer(true, "", [])
@@ -223,8 +236,8 @@ function colors(fd: 1 | 2): boolean {
 
 // What `compiler/cli_build.vl:buildStd` is told: the std read from `stdDir`, and no carried copy.
 function stdFacts(): string[] {
-  const found = stdModules(stdDir)
-  const modules = if found is IoError { [] } else { found }
+  // As the native host reports a std: what cannot be read is left out.
+  const modules = stdTree(stdDir).modules
   const asked = envOr("VL_STD", "")
   return [
     if asked == "" { "development tree (current directory)" } else { "$VL_STD override" },
@@ -263,7 +276,7 @@ function argvOf(given: string[]): string[] {
 }
 
 // Stops a command line that needs an engine, another compiler or the compiled forms of a seed, none of
-// which this program has. A help screen needs none.
+// which this program has. The help of `vl run` and `vl test` needs no engine.
 function refuse(given: string[]) {
   if given.length == 0 { return }
   const cmd = given[0]
@@ -280,11 +293,12 @@ function refuse(given: string[]) {
     }
   }
   // `vl std`, a help screen and an unknown command take no `--compiler`: the parser refuses it.
-  if !["build", "check", "fmt", "type", "seed", "addr2line"].includes(cmd) {
-    return
-  }
+  const served = [
+    "build", "check", "fmt", "type", "seed", "addr2line", "run", "test",
+  ]
+  if !served.includes(cmd) { return }
   for a in rest {
-    if a == "--compiler" || a.startsWith("--compiler=") {
+    if a == "--compiler" {
       stop("`--compiler` names another compiler, and this program is one", 2)
     }
   }
