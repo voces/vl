@@ -22,8 +22,8 @@ original, since telling takes a write, an identity compare or a host.
 A wrong layout. Every instruction that names a list's backing goes through the array writers in
 `compiler/emit_bytes.vl` (`fbArrayGet`, `fbArraySet`, `fbArrayNew`, `fbArrayNewDefault`,
 `fbArrayNewFixed`, `fbArrayFill`, `fbArrayCopy`), and each asks the one table for that backing, as the type
-section does. Two lowerings, the indexed read (`lowerGet`) and the for-in walk (`walkElem`), ask the
-same table and write a flat read out in place (`flatReadAt`); through the array writers it would call
+section does. The indexed read (`lowerGet`) asks the
+same table and writes a flat read out in place (`flatReadAt`); through the array writers it would call
 a helper. The index trap reads the backing raw at -1, which traps in either layout.
 
 A missed write or compare. `compiler/ir_rec_writes.vl:recWritesNote` notes the nodes that
@@ -35,7 +35,7 @@ compare through a union.
 ## Relation to other pages
 
 - The decision reads built IR once no unit is built again, and
-  writes only the slots a read needs (`lgSlots`, `xfSlots`).
+  writes only the slots a read needs (`lgSlots`).
 - [`record-fields`](record-fields.md) decides first. Both ask one scan of writes
   (`compiler/ir_rec_writes.vl`).
 - [`loop-chunk`](loop-chunk.md) works on the emitted module.
@@ -53,12 +53,12 @@ compare through a union.
   a callback, or passed to a parameter its function does more with than read fields. Any other list
   stays boxed when its reads load more than 6 times the fields its writes store, counted over the
   source.
-- **Reads** (`compiler/ir_flat_help.vl:flatReadAt`): an indexed read or a walk loads the fields and
+- **Reads** (`compiler/ir_flat_help.vl:flatReadAt`): an indexed read loads the fields and
   makes the record where it stands. Binaryen leaves a helper called from several loops as a call,
   and a loop the chunk step copies calls it more than once.
 - **Helpers** (`compiler/ir_flat_help.vl`): one function per other operation and backing. The read
   helper returns the fields as several results, and the record is made at the call.
-- **Read slots** (`compiler/ir_flat.vl:flatMarkReads`): an indexed read or a walk loads only the
+- **Read slots** (`compiler/ir_flat.vl:flatMarkReads`): an indexed read loads only the
   slots its element is read at, since binaryen cannot remove a load that may trap. A slot is found
   by the field's name over every struct row of the heap: record types that list the same fields in
   different orders share one.

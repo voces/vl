@@ -3,8 +3,6 @@ import {
   cloHoleRetag,
   collRetag,
   listRetagHole,
-  mapWalkValRep,
-  nulTestArmFits,
   nullRecRetag,
   recFieldsWiden,
   recNullFieldsAlike,
@@ -28,18 +26,8 @@ import { ovOf, rhsOwn } from "./ir"
 import { i32ListEq, u8ListEq } from "./listutil"
 import { irRereadsLost } from "./ir_defuse"
 import { repStoreHeap, repStoreOverOf } from "./ir_rep_store"
-import { mapKeyRep, retagSrcTy, unionBankRetagOf } from "./ir_union"
+import { retagSrcTy, unionBankRetagOf } from "./ir_union"
 import { boxRecordTyAt } from "./emit_plan_coerce"
-import {
-  PLAN_BUNDLE,
-  PLAN_CLOSURE,
-  PLAN_TAG,
-  fnrepBundleTy,
-  fnrepPlanField,
-  fnrepPlanK,
-  fnrepPlanKind,
-  fnrepPlanSig,
-} from "./fnrep_state"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
 // 1-7: closed reps, rep agreement, types against reps, definitions before uses, control, calls
 // and switch coverage. Rule 10 keeps raw reps and ops (`RRaw`, `RRawOp`, `SRawOp`) and valued
@@ -47,8 +35,7 @@ import {
 // each `push` the leading operand of the next raw effect, in push order. It
 // answers the first rule a function breaks, with the node; it never reports through the
 // emitter's failure channel. Bounds (rule 8) arrive with the list nodes'
-// builder, and trap order (rule 9) with the first pass that moves a check. Until steps I2-I7
-// build them, the arms for records, lists, casts, tags, maps and closures have no input.
+// builder, and trap order (rule 9) with the first pass that moves a check.
 import {
   DAtomStr,
   DBox,
@@ -66,106 +53,48 @@ import {
   OStr,
   OVar,
   Opnd,
-  RAfterEffects,
-  RArmElem,
-  RAsHit,
-  RAsUnion,
-  RAsgParked,
-  RAtomEq,
-  RAtomSole,
   RAtomic,
-  RBoxField,
-  RBundlePick,
   RCall,
-  RCallHost,
-  RCallRef,
-  RCallRefHead,
-  RCast,
-  RCloTag,
   RCopy,
-  RDeadNever,
-  RDeadNullTest,
   RDeliver,
-  REnvDrop,
-  REnvGet,
-  RFieldNull,
-  RFreshEmpty,
   RGetField,
   RGlobalGet,
-  RHandPick,
-  RHolderPick,
-  RHoleOptBox,
-  RIdentityEq,
-  RInitProgress,
-  RIsStaged,
-  RJoinNull,
   RListCopy,
-  RListCount,
   RListCut,
   RListElem,
-  RListEmpty,
-  RListEmptyArms,
   RListFitIs,
   RListGet,
-  RListIsAcross,
   RListJoin,
   RListLen,
   RListNew,
   RListPush,
   RListPushMany,
   RListSlice,
-  RLitArms,
-  RMaFoldInit,
-  RMakeClo,
   RMakeList,
   RMakeRec,
   RMapEntryRead,
-  RMapFilter,
   RMapHelperOp,
   RMapNew,
   RMapOp,
   RMapSet,
   RMemAccess,
   RMemOp,
-  RNulTest,
-  RNullOf,
-  RNumCast,
   RNumIntr,
-  RNumIs,
-  RNumUnionBin,
-  ROptRead,
   RPrimOp,
   RPrint,
   RRawOp,
   RRecMember,
-  RRecordFitIs,
-  RRecover,
   RRel,
-  RResultPick,
-  RRetNull,
-  RSharedFieldSet,
-  RSharedRead,
   RSimd,
-  RStage,
-  RStashSet,
   RStrOp,
-  RTagClo,
-  RTagIs,
-  RTagStash,
-  RTest,
   RValEq,
-  RVariantChain,
-  RVariantDiscrim,
   Rhs,
-  SArmSite,
-  SArmWrite,
   SAssign,
   SBlock,
   SBoundsCheck,
   SBr,
   SDrop,
   SEffect,
-  SForIn,
   SGlobalSet,
   SIf,
   SIntSwitch,
@@ -178,7 +107,6 @@ import {
   STrap,
   irBodyLeaves,
   irCloFieldRetagAt,
-  irFactIntOf,
   irFactKidTyOf,
   irFactTyOf,
   irFnNew,
@@ -251,13 +179,6 @@ let vfDefLog: i32[] = []
 // The `push` temps not yet consumed, in push order, and which temps are such pushes.
 let vfPushed: i32[] = []
 let vfPushes: Map<i32, boolean> = Map()
-// The `RCallRefHead` temps, which only their `RCallRef` reads, and those it has read.
-let vfHeads: Map<i32, boolean> = Map()
-let vfHeadsRead: Map<i32, boolean> = Map()
-// The `RStashSet`s not yet read by their record: its literal, the kid set, the value's rep.
-let vfSetAt: i32[] = []
-let vfSetK: i32[] = []
-let vfSetRep: i32[] = []
 let vfLabels: i32[] = []
 let vfLabelOut: i32[] = []
 let vfBool = -1
@@ -323,21 +244,6 @@ function mapOperandOk(loc: Opnd, at: i32): boolean {
   return repNodeAt(opRep(loc)) is RMap
 }
 
-// A `crHead` call's callee: an `RCallRefHead` temp no call has read yet, released for this read.
-function headRead(o: Opnd, at: i32): boolean {
-  if !(o is OVar) || !(vfHeads[o.ov] ?? false) {
-    fail(10, at, "a call_ref's head is no call_ref head")
-    return false
-  }
-  if vfHeadsRead[o.ov] ?? false {
-    fail(10, at, "a call_ref head read twice")
-    return false
-  }
-  vfHeads[o.ov] = false
-  vfHeadsRead[o.ov] = true
-  return true
-}
-
 // Rule 4 at a use: a temp is read only once its one definition is in scope.
 function use(o: Opnd, at: i32) {
   match o {
@@ -347,13 +253,6 @@ function use(o: Opnd, at: i32) {
           10,
           at,
           "a push read anywhere but as its store's leading operand",
-        )
-      }
-      if vfHeads[o.ov] ?? false {
-        return fail(
-          10,
-          at,
-          "a call_ref head read anywhere but as its call's callee",
         )
       }
       if o.ov < 0 || o.ov >= vf.irVars.length {
@@ -405,43 +304,6 @@ function opndVar(o: Opnd): i32 {
     OVar => o.ov
     OImm | OStr => -1
   }
-}
-
-// Rule 2 for an order-stashed record (`mrSet`): it reads exactly the sets of its own literal, made
-// in its source order, each at its kid's rep, and has no operands of its own.
-function stashedRec(r: RMakeRec, ks: i32[], at: i32) {
-  if r.mrFields.length != 0 || r.mrSrc.length != ks.length {
-    return fail(2, at, "a stash-set record's shape")
-  }
-  let j = 0
-  const keepAt: i32[] = []
-  const keepK: i32[] = []
-  const keepRep: i32[] = []
-  let i = 0
-  while i < vfSetAt.length {
-    if vfSetAt[i] == r.mrAt {
-      const k = vfSetK[i]
-      if j >= r.mrSrc.length || r.mrSrc[j] != k {
-        return fail(2, at, "a stash set out of its source order")
-      }
-      if k < 0 || k >= ks.length || vfSetRep[i] != ks[k] {
-        return fail(2, at, "a stash set's rep differs from its field's")
-      }
-      j = j + 1
-    } else {
-      keepAt.push(vfSetAt[i])
-      keepK.push(vfSetK[i])
-      keepRep.push(vfSetRep[i])
-    }
-    i = i + 1
-  }
-  if j != r.mrSrc.length {
-    return fail(2, at, "a stash-set record's field unset")
-  }
-  vfSetAt = keepAt
-  vfSetK = keepK
-  vfSetRep = keepRep
-  return 0
 }
 
 // Rule 2 for a primitive op: its operands' reps and its result rep `dst`.
@@ -582,18 +444,8 @@ function rhsResultRep(r: Rhs): i32 {
   const o = rhsOwn(r)
   if o is null { return -1 }
   return match o {
-    RCallRefHead => opRep(o.chFn)
     RCopy => opRep(o.cpV)
-    RCall |
-      RCallHost |
-      RCallRef |
-      RDeadNever |
-      RIsStaged |
-      RListEmpty |
-      RListEmptyArms |
-      RMakeClo |
-      RMapFilter |
-      RTagClo => -1
+    RCall => -1
   }
 }
 
@@ -658,210 +510,10 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       callSig(r.caCallee, r.caArgs, dst, at, r.caNever)
     }
-    RCallRef => {
-      if r.crHead && !headRead(r.crFn, at) { return 0 }
-      use(r.crFn, at)
-      uses(r.crArgs, at)
-      if !(repNodeAt(opRep(r.crFn)) is RClosure) {
-        return fail(2, at, "call_ref of a non-closure")
-      }
-      callPlanCheck(r.crPlan, r.crSig, at)
-    }
-    RCallRefHead => {
-      use(r.chFn, at)
-      if !(repNodeAt(opRep(r.chFn)) is RClosure) {
-        return fail(2, at, "call_ref head of a non-closure")
-      }
-      0
-    }
-    RCallHost => {
-      uses(r.chArgs, at)
-      if r.chVoid && dst >= 0 {
-        return fail(2, at, "a void host call has no value")
-      }
-      0
-    }
-    RBoxField => {
-      use(r.bfV, at)
-      const bf = repNodeAt(opRep(r.bfV))
-      if !nodeIsBoxShaped(bf) {
-        return fail(2, at, "a narrowed field's receiver is a box")
-      }
-      0
-    }
-    RSharedRead => {
-      // A global receiver is read again at each push; its recorded cell is the box, `srV` unread.
-      if r.srGlobal >= 0 {
-        if !repIsBoxShaped(irGlobalRepOf(vf, r.srGlobal)) {
-          return fail(2, at, "a shared read's global receiver is a box")
-        }
-        if !(r.srV is OImm) {
-          return fail(2, at, "a shared read's global receiver has no operand")
-        }
-        return 0
-      }
-      use(r.srV, at)
-      // Unstashed, every arm reads the receiver twice, and a temp is read once.
-      if (
-        !r.srStash
-        && (!(r.srV is OVar)
-          || r.srV.ov < 0
-          || r.srV.ov >= vf.irVars.length
-          || vf.irVars[r.srV.ov].vKind == "temp")
-      ) {
-        return fail(
-          2,
-          at,
-          "a shared read's receiver is a variable read more than once",
-        )
-      }
-      // A boxed `U | null` (discipline 4) is held in the same box.
-      const sn = repNodeAt(opRep(r.srV))
-      if !nodeIsBoxShaped(sn) {
-        return fail(2, at, "a shared read's receiver is a box")
-      }
-      0
-    }
-    RSharedFieldSet => {
-      for v in r.shVs { use(v, at) }
-      if dst >= 0 { return fail(2, at, "a shared field store is a statement") }
-      // A global receiver is read again at each push; its recorded cell is the box, `shR` unread.
-      if r.shGlobal >= 0 {
-        if !repIsBoxShaped(irGlobalRepOf(vf, r.shGlobal)) {
-          return fail(2, at, "a shared field store's global receiver is a box")
-        }
-        return 0
-      }
-      use(r.shR, at)
-      // Unstaged, every arm reads the receiver again, and a temp is read once.
-      if (
-        !r.shStash
-        && (!(r.shR is OVar)
-          || r.shR.ov < 0
-          || r.shR.ov >= vf.irVars.length
-          || vf.irVars[r.shR.ov].vKind == "temp")
-      ) {
-        return fail(
-          2,
-          at,
-          "a shared field store's receiver is a variable read more than once",
-        )
-      }
-      if !repIsBoxShaped(opRep(r.shR)) {
-        return fail(2, at, "a shared field store's receiver is a box")
-      }
-      0
-    }
-    RRecover => {
-      use(r.rcV, at)
-      if !(repNodeAt(opRep(r.rcV)) is RNullable) {
-        return fail(2, at, "a recovered read's operand is nullable")
-      }
-      // The lowering writes the operand and `ref.as_non_null` per recovery, with no unbox and no
-      // retag; checked on the reference/scalar axis only (a heap-type mismatch passes).
-      if !recoverFits(opRep(r.rcV), dst, r.rcNn) {
-        return fail(
-          2,
-          at,
-          "a recovered read lands a reference in a scalar or recovers a sentinel",
-        )
-      }
-      0
-    }
-    RRecordFitIs => {
-      use(r.rfV, at)
-      if dst != vfBool { return fail(2, at, "a record fit test is a bool") }
-      if !(r.rfV is OVar) {
-        return fail(2, at, "a record fit test re-reads a variable")
-      }
-      0
-    }
-    RVariantChain => {
-      use(r.vcV, at)
-      if dst != vfBool { return fail(2, at, "a variant chain test is a bool") }
-      if !(r.vcV is OVar) {
-        return fail(2, at, "a variant chain test re-reads a variable")
-      }
-      if !(repNodeAt(opRep(r.vcV)) is RBox) {
-        return fail(2, at, "a variant chain test's operand is a box")
-      }
-      0
-    }
-    RVariantDiscrim => {
-      use(r.vdV, at)
-      if dst != vfBool {
-        return fail(2, at, "a variant discriminant test is a bool")
-      }
-      if !(r.vdV is OVar) {
-        return fail(2, at, "a variant discriminant test re-reads a variable")
-      }
-      if !(repNodeAt(opRep(r.vdV)) is RBox) {
-        return fail(2, at, "a variant discriminant test's operand is a box")
-      }
-      0
-    }
-    RAsHit => {
-      use(r.ahV, at)
-      const hv = r.ahV
-      if (
-        !(hv is OVar)
-        || hv.ov < 0
-        || hv.ov >= vf.irVars.length
-        || vf.irVars[hv.ov].vKind == "temp"
-      ) {
-        return fail(
-          2,
-          at,
-          "a cast's hit test reads its operand again, so a variable",
-        )
-      }
-      if dst >= 0 && dst != vfBool {
-        return fail(2, at, "a cast's hit test yields bool")
-      }
-      0
-    }
-    RTest => {
-      use(r.teV, at)
-      if dst >= 0 && dst != vfBool { return fail(2, at, "`is` yields bool") }
-      const tn = repNodeAt(opRep(r.teV))
-      if !nodeIsBoxShaped(tn) {
-        return fail(2, at, "a box test's operand is a box")
-      }
-      0
-    }
-    RAfterEffects => {
-      for e in r.aeEff { use(e, at) }
-      use(r.aeV, at)
-      // The effects are dropped; the value is the default's, at its own rep.
-      if opRep(r.aeV) != dst {
-        return fail(2, at, "a value after effects is not at its value's rep")
-      }
-      0
-    }
-    RAsUnion => {
-      use(r.auV, at)
-      0
-    }
-    RCast => {
-      use(r.ctV, at)
-      // A trapping cast narrows a nullable reference to the reference it holds.
-      const on = repNodeAt(opRep(r.ctV))
-      if (
-        r.ctOnFail == "trap"
-        && !(on is RNullable && kidAt(opRep(r.ctV), 0) == r.ctTarget)
-      ) {
-        return fail(2, at, "a trapping cast's operand is its target's nullable")
-      }
-      if dst < 0 { return 0 }
-      const ok = if r.ctOnFail == "trap" { dst == r.ctTarget } else { repNodeAt(dst) is RNullable && kidAt(dst, 0) == r.ctTarget }
-      if !ok { return fail(2, at, "a cast's result is not its target's rep") }
-      0
-    }
     RMakeRec => {
       uses(r.mrFields, at)
       if dst < 0 { return 0 }
       const ks = repNodeKids(dst)
-      if r.mrSet { return stashedRec(r, ks, at) }
       if !(repNodeAt(dst) is RRecord) || ks.length != r.mrFields.length {
         return fail(2, at, "a record's fields do not match its rep")
       }
@@ -974,16 +626,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RFreshEmpty => {
-      if dst >= 0 && !(repNodeAt(dst) is RList || repNodeAt(dst) is RMap) {
-        return fail(2, at, "a fresh empty collection is a list or map")
-      }
-      if r.lfrRead.length > 1 {
-        return fail(2, at, "a fresh empty list drops at most one read")
-      }
-      for o in r.lfrRead { use(o, at) }
-      0
-    }
     RListNew => {
       use(r.lnLen, at)
       uses(r.lnFill, at)
@@ -1008,7 +650,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       0
     }
     RMemAccess => memAccessCheck(r, dst, at)
-    RMaFoldInit => maFoldInitCheck(r, dst, at)
     RAtomic => atomicCheck(r, dst, at)
     RMemOp => {
       for o in r.moArgs { use(o, at) }
@@ -1083,106 +724,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RFieldNull => {
-      const d = repNodeAt(dst)
-      if !(d is RNullable) && !(d is RBox) {
-        return fail(
-          2,
-          at,
-          "a field's null is not delivered into a nullable or a box",
-        )
-      }
-      0
-    }
-    RNullOf => {
-      const d = repNodeAt(dst)
-      const fact = irFactIntOf(vf, at, 2)
-      const own = fact % 3
-      // A null-unit place read's null carries the read, written for its effect where it is read; a
-      // null box may carry any value typed `null`.
-      const reads = r.nuRead.length
-      if (
-        reads > 1
-        || reads == 0 && fact >= 3
-        || reads == 1 && fact < 3 && own != 1
-      ) {
-        return fail(
-          2,
-          at,
-          "a null-unit place read's null does not carry exactly its read",
-        )
-      }
-      if own == 1 {
-        if !nodeIsBoxShaped(d) {
-          return fail(2, at, "a null box is not delivered into a union box")
-        }
-      } else if own == 0 && repPrim(dst) == "null" {
-        // The `null` unit's one value is the bottom ref.
-      } else if own == 0 && d is RNullable && d.rnDisc != 1 {
-        return fail(2, at, "the bottom ref is no sentinel's or box's null")
-      } else if !(d is RNullable) || !nicheRetag(d.rnDisc, d.rnInner) {
-        return fail(
-          2,
-          at,
-          "a null is not delivered into a K | null or a nullable reference",
-        )
-      }
-      0
-    }
-    RJoinNull => {
-      // A join's null is its nullable reference's, never a box's or a sentinel's.
-      const d = repNodeAt(dst)
-      if (
-        !(d is RNullable)
-        || d.rnDisc != 1
-        || !nicheRetag(d.rnDisc, d.rnInner)
-      ) {
-        return fail(
-          2,
-          at,
-          "a join null is not delivered into a nullable reference",
-        )
-      }
-      0
-    }
-    RRetNull => {
-      // The function's own null is its result, so it is delivered at the return rep, a nullable one.
-      const d = repNodeAt(dst)
-      if dst != vf.irRetRep || !(d is RNullable || d is RBox) {
-        return fail(
-          2,
-          at,
-          "a returned null is not at the function's nullable return rep",
-        )
-      }
-      0
-    }
-    RIdentityEq => identityEqCheck(r, dst, at)
-    RNulTest => {
-      use(r.ntV, at)
-      // The test the lowering writes is the node's arm, which must fit the operand's rep.
-      if !nulTestArmFits(r.ntArm, opRep(r.ntV)) {
-        return fail(
-          2,
-          at,
-          "a null test's "
-            + r.ntArm
-            + " arm does not fit its operand's "
-            + repWhat(opRep(r.ntV)),
-        )
-      }
-      0
-    }
-    RAtomEq => {
-      // A static side's immediate is unread; any other static operand is evaluated and dropped.
-      if !((r.aeStatic == 1 || r.aeStatic == 3) && r.aeL is OImm) {
-        use(r.aeL, at)
-      }
-      if !((r.aeStatic == 2 || r.aeStatic == 3) && r.aeR is OImm) {
-        use(r.aeR, at)
-      }
-      0
-    }
     RValEq => {
       use(r.veL, at)
       use(r.veR, at)
@@ -1190,36 +731,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RCopy => use(r.cpV, at)
     RDeliver => deliverCheck(r, dst, at)
-    RStage => {
-      use(r.sgV, at)
-      if dst >= 0 && dst != opRep(r.sgV) {
-        return fail(2, at, "a staged operand is a value at its own rep")
-      }
-      0
-    }
-    // No value reaches a dead never read, so it lands at whatever rep its consumer reads; it carries
-    // at most the one `never` value whose source it reads first.
-    RDeadNever => if r.dnRead.length > 1 { fail(2, at, "a dead never read carries more than one read") } else { 0 }
-    RHoleOptBox => {
-      use(r.hxV, at)
-      // A type parameter's `as?` boxes the scalar its plain cast yields into a value union's box.
-      if !repIsScalar(opRep(r.hxV)) || dst >= 0 && !repIsBoxShaped(dst) {
-        return fail(2, at, "a type parameter's cast box is no box of a scalar")
-      }
-      0
-    }
-    // The parked slot is the store's own value, built at this rep (`assignValueParked`).
-    RAsgParked => 0
-    ROptRead => {
-      use(r.orV, at)
-      if r.orTag >= 0 && (dst != vfBool || !(r.orV is OVar)) {
-        return fail(2, at, "an optional field test is a bool over a variable")
-      }
-      if repIsScalar(opRep(r.orV)) {
-        return fail(2, at, "an optional read's base is no reference")
-      }
-      0
-    }
     RListPush => {
       use(r.lpX, at)
       const el = listElemOf(r.lpV, at)
@@ -1242,18 +753,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       if dst >= 0 && dst != vfI32 {
         return fail(2, at, "a push yields its i32 length")
-      }
-      0
-    }
-    RListCount => {
-      listElemOf(r.ltV, at)
-      const len = r.ltIx is OVar && r.ltIx.ov < 0
-      if !len { use(r.ltIx, at) }
-      if (
-        dst != (if len { vfI32 } else { vfBool })
-        || !len && opRep(r.ltIx) != vfI32
-      ) {
-        return fail(2, at, "a length is an i32, and its test of an i32 a bool")
       }
       0
     }
@@ -1285,18 +784,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RMapFilter => {
-      use(r.hfV, at)
-      if !(repNodeAt(opRep(r.hfV)) is RList) {
-        return fail(2, at, "a map or filter of a non-list")
-      }
-      if !(r.hfC is OImm) { use(r.hfC, at) }
-      uses(r.hfEnv, at)
-      if r.hfEnv.length > 0 && !(r.hfC is OImm) {
-        return fail(2, at, "a map callback built from captures is no value")
-      }
-      callPlanCheck(r.hfPlan, r.hfSig, at)
-    }
     RListSlice => {
       use(r.scV, at)
       uses(r.scArgs, at)
@@ -1319,19 +806,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if dst >= 0 && dst != vfI32 { return fail(2, at, "a length is an i32") }
       0
     }
-    RArmElem => {
-      use(r.aeV, at)
-      use(r.aeIx, at)
-      if !repIsBoxShaped(opRep(r.aeV)) || opRep(r.aeIx) != vfI32 {
-        return fail(2, at, "an arm's element is read off a box at an i32")
-      }
-      const ln = repNodeAt(repNodeOfTy(r.aeTy))
-      const want = if r.aeLen { vfI32 } else if ln is RList { ln.rlsElem } else { -1 }
-      if dst >= 0 && dst != (if repSubWord(want) { vfI32 } else { want }) {
-        return fail(2, at, "an arm's element is not at its list's element rep")
-      }
-      0
-    }
     RMapOp => {
       uses(r.mpArgs, at)
       if r.mpOp == "size" {
@@ -1344,92 +818,9 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RStashSet => {
-      use(r.ssV, at)
-      vfSetAt.push(r.ssAt)
-      vfSetK.push(r.ssK)
-      vfSetRep.push(opRep(r.ssV))
-      0
-    }
-    RTagStash => {
-      use(r.tgsV, at)
-      if opRep(r.tgsV) != vfI32 {
-        return fail(2, at, "a tag stash keeps an i32 set id")
-      }
-      0
-    }
-    RTagIs => if dst != vfBool { fail(2, at, "a tag test is a bool") } else { 0 }
-    RListEmpty => {
-      use(r.leV, at)
-      if dst != vfBool { return fail(2, at, "a list emptiness test is a bool") }
-      if !(repNodeAt(opRep(r.leV)) is RList) {
-        return fail(2, at, "a list emptiness test's operand is a list")
-      }
-      0
-    }
-    RListEmptyArms => {
-      use(r.lfV, at)
-      if dst != vfBool {
-        return fail(2, at, "a list arms' emptiness test is a bool")
-      }
-      // The lowering reads the receiver once per arm read, so it is a variable, not a temp.
-      const ln = repNodeAt(opRep(r.lfV))
-      const nulList = ln is RNullable && repNodeAt(ln.rnInner) is RList
-      if !(r.lfV is OVar) || !(ln is RBox) && !nulList {
-        return fail(2, at, "a list arms' emptiness test reads a box variable")
-      }
-      0
-    }
-    RListIsAcross => {
-      use(r.laV, at)
-      if dst != vfBool { return fail(2, at, "a list is-across test is a bool") }
-      0
-    }
     RListFitIs => {
       use(r.lsV, at)
       if dst != vfBool { return fail(2, at, "a list fit test is a bool") }
-      0
-    }
-    RLitArms => {
-      use(r.liV, at)
-      if dst != vfBool { return fail(2, at, "a literal arms test is a bool") }
-      // An operand legacy reads more than once (`litArmsReadsOf`) is a variable.
-      const reads = irFactIntOf(vf, at, 2)
-      if reads > 1 && !(r.liV is OVar) {
-        return fail(2, at, "a literal arms test re-reads a variable")
-      }
-      0
-    }
-    RNumIs => {
-      use(r.niV, at)
-      if dst != vfBool {
-        return fail(2, at, "a numeric literal test is a bool")
-      }
-      0
-    }
-    RIsStaged => {
-      use(r.stV, at)
-      use(r.stTest, at)
-      if dst != vfBool || opRep(r.stTest) != vfBool {
-        return fail(2, at, "a staged is test is a bool")
-      }
-      0
-    }
-    RNumCast => {
-      use(r.ncV, at)
-      if !(r.ncMiss is OVar && r.ncMiss.ov < 0) { use(r.ncMiss, at) }
-      // An exact `as?` yields the value-union box of its target, or its null: a box, or the
-      // boxed `T | null`.
-      const nc = nodeAt(r.ncAt)
-      const dn = repNodeAt(dst)
-      const boxed = nc is AsExpr && nc.asMode == "null" && nodeIsBoxShaped(dn)
-      if !repIsScalar(opRep(r.ncV)) || dst >= 0 && !repIsScalar(dst) && !boxed {
-        return fail(2, at, "a numeric cast is between scalars")
-      }
-      0
-    }
-    RNumUnionBin => {
-      uses(r.nbArgs, at)
       0
     }
     RNumIntr => {
@@ -1567,97 +958,10 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RMakeClo => {
-      uses(r.mcEnv, at)
-      if dst >= 0 && !(repNodeAt(dst) is RClosure) {
-        return fail(2, at, "a closure of a non-closure rep")
-      }
-      0
-    }
-    RTagClo => {
-      use(r.tcV, at)
-      if (
-        r.tcBox != tagIdBoxed(opRep(r.tcV))
-        || !r.tcBox && opRep(r.tcV) != vfI32
-      ) {
-        return fail(2, at, "a tag closure reads an i32 set id or its box")
-      }
-      if dst < 0 || !cloRepOrNullable(dst, r.tcBox) {
-        return fail(2, at, "a tag closure is a closure")
-      }
-      // The members are the id type's whole set, so the trap past the last test is unreachable.
-      if !i32ListEq(r.tcFns, irFactKidTyOf(vf, at)) {
-        return fail(2, at, "a tag closure's members are its id type's set")
-      }
-      0
-    }
-    RCloTag => {
-      use(r.ckV, at)
-      if !cloRepOrNullable(opRep(r.ckV), r.ckNul) || r.ckNul && !r.ckBox {
-        return fail(2, at, "a closure tag reads a closure")
-      }
-      if dst < 0 || r.ckBox != tagIdBoxed(dst) || !r.ckBox && dst != vfI32 {
-        return fail(2, at, "a closure tag is an i32 set id or its box")
-      }
-      if !i32ListEq(r.ckFns, irFactKidTyOf(vf, at)) {
-        return fail(2, at, "a closure tag's members are its closure type's set")
-      }
-      0
-    }
-    RAtomSole => if dst >= 0 && !(repNodeAt(dst) is RAtom) { fail(2, at, "a sole atom is an atom") } else { 0 }
-    RDeadNullTest => {
-      use(r.dnV, at)
-      if dst >= 0 && dst != vfBool {
-        fail(2, at, "a dead null test is a bool")
-      } else {
-        0
-      }
-    }
-    REnvGet => 0
-    REnvDrop => 0
-    // The progress store is a statement's effect: it yields nothing.
-    RInitProgress => if dst >= 0 { fail(2, at, "an init progress store yields no value") } else { 0 }
-    RBundlePick => {
-      use(r.bpV, at)
-      if dst >= 0 && !(repNodeAt(dst) is RClosure) {
-        return fail(2, at, "a bundle member of a non-closure rep")
-      }
-      0
-    }
-    RHandPick => {
-      use(r.hpV, at)
-      if !(repNodeAt(opRep(r.hpV)) is RRecord) {
-        return fail(2, at, "a hand pick of a non-record value")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RClosure) {
-        return fail(2, at, "a hand member of a non-closure rep")
-      }
-      0
-    }
     RRecMember => {
       use(r.rmbV, at)
       if !(repNodeAt(opRep(r.rmbV)) is RRecord) {
         return fail(2, at, "a record member of a non-record value")
-      }
-      0
-    }
-    RHolderPick => {
-      use(r.hkV, at)
-      if !(repNodeAt(opRep(r.hkV)) is RRecord) {
-        return fail(2, at, "a holder pick of a non-record value")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RClosure) {
-        return fail(2, at, "a holder member of a non-closure rep")
-      }
-      0
-    }
-    RResultPick => {
-      use(r.rkV, at)
-      if !(repNodeAt(opRep(r.rkV)) is RRecord) {
-        return fail(2, at, "a result pick of a non-record value")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RClosure) {
-        return fail(2, at, "a result member of a non-closure rep")
       }
       0
     }
@@ -1981,67 +1285,6 @@ function labelled(label: i32, out: i32, body: i32[]) {
   return 0
 }
 
-// An arm write's checks: its box, and per arm a local payload variable and its store's body.
-function armWriteCheck(n: SArmWrite, id: i32) {
-  use(n.awV, id)
-  if !repIsBoxShaped(opRep(n.awV)) {
-    return fail(2, id, "an arm write stores through a union box")
-  }
-  if n.awArms.length == 0 || n.awArms.length != n.awVars.length {
-    return fail(2, id, "an arm write has a payload per arm")
-  }
-  for v in n.awVars {
-    if v < 0 || v >= vf.irVars.length || vf.irVars[v].vKind != "local" {
-      return fail(4, id, "an arm write's payload is a local")
-    }
-  }
-  for a in n.awArms { nested(a) }
-  return 0
-}
-
-// An arm-site read's checks: its box, then at most an index or key, and per arm a payload variable
-// and a body that writes the out.
-function armSiteCheck(n: SArmSite, id: i32) {
-  for o in n.saOps { use(o, id) }
-  if (
-    n.saOps.length < 1
-    || n.saOps.length > 2
-    || !repIsBoxShaped(opRep(n.saOps[0]))
-  ) {
-    return fail(
-      2,
-      id,
-      "an arm-site read takes a union box, then at most an index or key",
-    )
-  }
-  if n.saOps.length == 2 {
-    const kr = opRep(n.saOps[1])
-    if kr != vfI32 && kr != vfStr {
-      return fail(
-        2,
-        id,
-        "an arm-site read's index is an i32 and its key a string",
-      )
-    }
-  }
-  if n.saOut < 0 || n.saOut >= vf.irVars.length {
-    return fail(4, id, "an arm-site read writes no variable")
-  }
-  if n.saArms.length == 0 || n.saArms.length != n.saVars.length {
-    return fail(2, id, "an arm-site read has a payload per arm")
-  }
-  for v in n.saVars {
-    if v < 0 || v >= vf.irVars.length || vf.irVars[v].vKind != "local" {
-      return fail(4, id, "an arm-site arm's payload is a local")
-    }
-  }
-  for a in n.saArms {
-    nested(a)
-    endsWriting(a, n.saOut, id)
-  }
-  return 0
-}
-
 // Checks node `id`, the node before it in its body `prev` (-1 for the first).
 function stmt(id: i32, prev: i32) {
   if vfRule != 0 { return 0 }
@@ -2072,7 +1315,6 @@ function stmt(id: i32, prev: i32) {
         vfPushed.push(d)
         vfPushes[d] = true
       }
-      if r is RCallRefHead { vfHeads[d] = true }
       if vf.irVars[d].vKind == "temp" {
         if vfDefined[d] {
           return fail(4, id, "defines temp v" + i32ToStr(d) + " twice")
@@ -2155,74 +1397,7 @@ function stmt(id: i32, prev: i32) {
       endsWriting(n.bkBody, n.bkOut, id)
     }
     SLoop => labelled(n.lpLabel, -1, n.lpBody)
-    SForIn => {
-      // A map walk's list is an unread immediate when its map is a global the lowering reads,
-      // else its receiver at a map rep.
-      if n.xfMap < 0 { use(n.xfList, id) }
-      const ln = repNodeAt(opRep(n.xfList))
-      const recvMap = n.xfMap < 0 && mapRepOrNullable(opRep(n.xfList))
-      // A list walks its elements, a packed sub-word read widened into an i32; a string its code
-      // points, each an i32.
-      let er = -1
-      if ln is RList {
-        er = if repSubWord(ln.rlsElem) { vfI32 } else { ln.rlsElem }
-      }
-      if opRep(n.xfList) == vfStr { er = vfI32 }
-      // A map walks its values into an i32 or a string, or at the rep its receiver's map stores
-      // them at (the global's own rep, or the receiver operand's); its keys at the key rep the walk
-      // records, which must be one a map key is held at.
-      if (n.xfMap >= 0 || recvMap) {
-        if n.xfVals {
-          const mrep = if n.xfMap >= 0 { irGlobalRepOf(vf, n.xfMap) } else { opRep(n.xfList) }
-          er = mapWalkValRep(mrep)
-          if n.xfVar >= 0 && n.xfVar < vf.irVars.length {
-            const vr = vf.irVars[n.xfVar].vRep
-            const en = repNodeAt(er)
-            const past = en is RNullable && en.rnInner == vr
-            if vr == vfI32 || vr == vfStr || past { er = vr }
-          }
-        } else {
-          er = if mapKeyRep(n.xfKeyRep, n.xfKeyCode) { n.xfKeyRep } else { -1 }
-        }
-      }
-      if n.xfVar < 0 || n.xfVar >= vf.irVars.length || er < 0 {
-        return fail(
-          2,
-          id,
-          "a walk is not of a list, a string or a map into a variable",
-        )
-      }
-      if vf.irVars[n.xfVar].vKind != "local" || vf.irVars[n.xfVar].vRep != er {
-        return fail(
-          2,
-          id,
-          "a walk's variable is not a local of its element rep",
-        )
-      }
-      // A second name is a local index, or a map walk's value, whose rep rule 3 ties to its type.
-      const v2 = n.xfVar2
-      if v2 >= 0 && (v2 >= vf.irVars.length || vf.irVars[v2].vKind != "local") {
-        return fail(2, id, "a walk's second name is not a local")
-      }
-      if v2 >= 0 {
-        const pr = vf.irVars[v2].vRep
-        if pr != vfI32 && n.xfMap < 0 && !recvMap {
-          return fail(
-            2,
-            id,
-            "a walk's second name is not an index or a map's value",
-          )
-        }
-      }
-      vfLabels.push(n.xfBrk)
-      vfLabelOut.push(-1)
-      labelled(n.xfCont, -1, n.xfBody)
-      vfLabels.pop()
-      vfLabelOut.pop()
-    }
     SIf => ifSpine(id)
-    SArmSite => armSiteCheck(n, id)
-    SArmWrite => armWriteCheck(n, id)
     SIntSwitch => intSwitchCheck(n, id)
     SBr => {
       if (
@@ -2348,13 +1523,10 @@ function touchesList(n: IrNode): boolean {
     SListSet | SBoundsCheck => true
     SLet => n.lRhs is RListGet
     SEffect => n.efRhs is RListGet
-    SArmSite |
-      SArmWrite |
-      SAssign |
+    SAssign |
       SBlock |
       SBr |
       SDrop |
-      SForIn |
       SGlobalSet |
       SIf |
       SIntSwitch |
@@ -2383,36 +1555,6 @@ function memAccessCheck(r: RMemAccess, dst: i32, at: i32) {
       at,
       "a memory load is at its width's prim and a store has no value",
     )
-  }
-  return 0
-}
-
-// A declaration-time address fold's initializer: an i32 bounded part, kept in a declared wasm
-// local, and an i32 value.
-function maFoldInitCheck(r: RMaFoldInit, dst: i32, at: i32) {
-  use(r.mfiV, at)
-  if opRep(r.mfiV) != vfI32 || r.mfiSlot < 0 {
-    return fail(2, at, "an address fold keeps an i32 in a declared local")
-  }
-  if dst >= 0 && dst != vfI32 {
-    return fail(2, at, "an address fold is an i32")
-  }
-  return 0
-}
-
-// A reference identity's two operands at references no string or scalar is, and its 0/1 answer
-// a bool: the check refuses identity over a value with none.
-function identityEqCheck(r: RIdentityEq, dst: i32, at: i32) {
-  use(r.ieL, at)
-  use(r.ieR, at)
-  for o in [r.ieL, r.ieR] {
-    const or = opRep(o)
-    if repIsScalar(or) || repPrim(or) == "str" || repPrim(or) == "bool" {
-      return fail(2, at, "an identity compare's operands are references")
-    }
-  }
-  if dst >= 0 && repPrim(dst) != "bool" {
-    return fail(2, at, "an identity compare is a bool")
   }
   return 0
 }
@@ -2621,18 +1763,6 @@ function vfOpenTakes(ty: i32, rep: i32, v: i32): boolean {
   return irTyOpen(ty) && vfStoresAs(rep, v)
 }
 
-// Whether rep `dst` takes nullable operand rep `src` read and made non-null `nn` times
-// (`RRecover`'s lowering): a reference nullable stays a reference, so it lands in no scalar, and a
-// scalar sentinel has no `ref.as_non_null`.
-function recoverFits(src: i32, dst: i32, nn: i32): boolean {
-  const n = repNodeAt(src)
-  if !(n is RNullable) { return false }
-  const isRef = n.rnDisc == 1 || n.rnDisc == 4
-  const p = repPrim(dst)
-  const dstScalar = p != null && p != "str"
-  return if isRef { !dstScalar } else { nn == 0 }
-}
-
 // Whether a value of rep `src` stands where rep `dst` is asked, by the valtypes the builder noted
 // for them (`irRepValtype`, `valtypeFits`).
 function vfStoresAs(dst: i32, src: i32): boolean {
@@ -2784,11 +1914,6 @@ export function irVerify(f: IrFn): IrVerdict {
   vfDefLog = []
   vfPushed = []
   vfPushes = Map()
-  vfHeads = Map()
-  vfHeadsRead = Map()
-  vfSetAt = []
-  vfSetK = []
-  vfSetRep = []
   let i = 0
   while i < f.irVars.length {
     const v = f.irVars[i]
@@ -2854,9 +1979,6 @@ export function irVerify(f: IrFn): IrVerdict {
   if vfRule == 0 {
     const b = irBoundsRuleHook(f)
     if b != "" { fail(8, -1, b) }
-  }
-  if vfRule == 0 && vfSetAt.length > 0 {
-    fail(2, -1, "a stash set no record reads")
   }
   if vfRule == 0 {
     const lost = irRereadsLost(f, false)
@@ -2954,13 +2076,6 @@ function nicheRetag(disc: i32, inner: i32): boolean {
   return n is RRecord || n is RList || n is RMap || n is RClosure
 }
 
-// Whether rep `r` is a map, or a nullable one whose receiver a map walk recovers.
-function mapRepOrNullable(r: i32): boolean {
-  const n = repNodeAt(r)
-  if n is RMap { return true }
-  return n is RNullable && repNodeAt(n.rnInner) is RMap
-}
-
 // Whether rep `a` is rep `b` apart only in closure openness (`cloHoleRetag`), and, for two
 // records, whose fields also lower alike over the noted heaps (`repsLowerAlike`), as one heap
 // alone does not show for a field whose rep disagrees with its storage.
@@ -3028,9 +2143,7 @@ function neverCallTemp(f: IrFn, i: i32): boolean {
         const ks = repNodeKids(opRep(r.gfV))
         return r.gfIx >= 0 && r.gfIx < ks.length && ks[r.gfIx] == v.vRep
       }
-      return (r is RCall && r.caNever)
-        || (r is RCallRef && r.crNever)
-        || r is RDeadNever
+      return r is RCall && r.caNever
     }
   }
   return false
@@ -3056,57 +2169,6 @@ function gfRecvRecord(r: RGetField): i32 {
     return vn.rnInner
   }
   return v
-}
-
-// Whether rep `r` is a closure, or with `nul` a niche nullable closure.
-function cloRepOrNullable(r: i32, nul: boolean): boolean {
-  const n = repNodeAt(r)
-  if !nul { return n is RClosure }
-  return n is RNullable && n.rnDisc == 1 && repNodeAt(n.rnInner) is RClosure
-}
-
-// Whether rep `r` is the `i32 | null` box a nullable tagged id is stored as.
-function tagIdBoxed(r: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable && n.rnDisc == 4 && repPrim(n.rnInner) == "i32"
-}
-
-// Verifies a closure call's sealed FNREP CallPlan against its `$fnsig` type (rule 11).
-// A `PLAN_TAG` call must dispatch through tag/direct arms, never `RCallRef`/`RMapFilter`.
-function callPlanCheck(plan: i32, sig: i32, at: i32): i32 {
-  if plan < 0 { return 0 }
-  const pk = fnrepPlanKind(plan)
-  if pk < 0 { return 0 }
-  if pk == PLAN_TAG {
-    return fail(11, at, "closure call_ref carries a tag call plan")
-  }
-  if pk == PLAN_BUNDLE {
-    const k = fnrepPlanK(plan)
-    const fld = fnrepPlanField(plan)
-    const psig = fnrepPlanSig(plan)
-    if k <= 0 || fld < 0 || fld >= k || fnrepBundleTy(k) < 0 {
-      return fail(
-        11,
-        at,
-        "bundle call plan has invalid key index or bundle type",
-      )
-    }
-    if psig < 0 || psig != sig {
-      return fail(
-        11,
-        at,
-        "bundle call plan signature disagrees with call signature",
-      )
-    }
-    return 0
-  }
-  if pk == PLAN_CLOSURE {
-    if sig < 0 {
-      return fail(11, at, "closure call plan has no signature type")
-    }
-    return 0
-  }
-  return fail(11, at, "unknown call plan kind")
 }
 
 // Whether operand `o` is a variable that is not a temp, so a rep may read it more than once.
