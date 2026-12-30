@@ -110,6 +110,7 @@ import {
   lintSevAt,
 } from "./lint"
 import {
+  BodySpan,
   checkEntryPathSet,
   checkGen,
   checkSrc,
@@ -164,6 +165,7 @@ import {
   srcReset,
   srcSetStr,
   stdExportsText,
+  unbracedBodies,
   vcDiagCode,
   vcDiagData,
   vcDiagMsg,
@@ -472,6 +474,8 @@ type CliFixEdit = {
   on: boolean,
 }
 let cliFixEdits: CliFixEdit[] = []
+// Whether the edits write missing braces, which go in a round of their own.
+let cliFixBraces = false
 // The edits verify-and-revert declined, drained into an `info` diagnostic by the report pass. A
 // declined edit is a site where the finding that offered it is wrong, and a count alone cannot
 // be worked on.
@@ -489,6 +493,11 @@ type CliFixAsk = {
   txt: string,
 }
 let cliFixAsks: CliFixAsk[] = []
+// The bodies of this file that miss their braces.
+let cliAskedBraces: BodySpan[] = []
+// The closing brace goes with its opening one, which is the fix that counts, and has no name.
+const FIX_BRACES = "missing braces"
+const FIX_BRACES_END = ""
 // The names of the asked fixes.
 const FIX_RETURN = "missing return"
 const FIX_ZERO_BYTES = "zero bytes"
@@ -1896,6 +1905,7 @@ function cliCaptureErrorDiags() {
   cliClearDiags()
   cliImpAsk = []
   cliFixAsks = []
+  cliAskedBraces = if cliFix != 0 { unbracedBodies() } else { [] }
   const n = diagCount()
   let i = 0
   while i < n {
@@ -3504,7 +3514,6 @@ function cliImportKept(off: i32, starts: i32[]): boolean {
 function cliCollectFixes(src: string) {
   cliFixEdits = []
   if checkedPartTree() { return 0 }
-  const n = cliLintCount()
   // The absolute offset where each 0-based line begins.
   const starts = [0]
   let s = 0
@@ -3512,6 +3521,9 @@ function cliCollectFixes(src: string) {
     if src[s] == '\n' { starts.push(s + 1) }
     s = s + 1
   }
+  cliFixBraces = cliAskedBraces.length > 0
+  if cliFixBraces { return cliBraceEdits(starts) }
+  const n = cliLintCount()
   // Every unused-import finding's offset.
   const impOff: i32[] = []
   const clauses = cliClauses(src)
@@ -3618,8 +3630,72 @@ function cliCollectFixes(src: string) {
     }
     if free { cliPushFixRepl(m.pos, m.len, m.txt, "map type", starts) }
   }
-  // Order the edits by start offset ascending, so `cliApplyFixEdits` can splice in one
-  // forward pass and an edit's index stays stable across the verify trials.
+  cliSortFixEdits()
+  return 0
+}
+
+// The edits that write the missing braces of the bodies in `cliAskedBraces`.
+function cliBraceEdits(starts: i32[]) {
+  for b in cliAskedBraces {
+    const from = cliOffOf(starts, b.line, b.col)
+    const to = cliOffOf(starts, b.endLine, b.endCol)
+    cliPushFixRepl(from, 0, "{ ", FIX_BRACES, starts)
+    cliPushFixRepl(to, 0, " }", FIX_BRACES_END, starts)
+  }
+  cliSortFixEdits()
+  return 0
+}
+
+// `src`, which has its braces, as `vl fmt` lays it out, where that changes only lines with an added brace and those
+// right beside them: a file that misses nothing but braces comes out formatted. Any other keeps its layout.
+function cliLaidOut(src: string): string {
+  // `vl fmt` ends each line with a `\n` alone.
+  if src.includes("\r") || cliFormatNow(src) != 0 { return src }
+  const now = cliSplitLines(src)
+  const laid = cliSplitLines(vcFmtOut)
+  const lines = cliFixEdits.map((e) => e.line - 1)
+  let i = 0
+  let j = 0
+  while i < now.length || j < laid.length {
+    if i < now.length && j < laid.length && now[i] == laid[j] {
+      i += 1
+      j += 1
+      continue
+    }
+    // The lines up to where the two meet again.
+    const meet = cliMeeting(now, laid, i, j)
+    if meet == null || !lines.some((l) => l >= i - 1 && l <= meet.i) {
+      return src
+    }
+    i = meet.i
+    j = meet.j
+  }
+  return vcFmtOut
+}
+
+// The nearest lines after `i` of `a` and `j` of `b` that are the same, or both ends; null where these are far.
+function cliMeeting(
+  a: string[],
+  b: string[],
+  i: i32,
+  j: i32,
+): { i: i32, j: i32 } | null {
+  for far in 1 to 200 {
+    for down in 0 to far {
+      const x = i + down
+      const y = j + far - down
+      const isEnd = x == a.length && y == b.length
+      if isEnd || x < a.length && y < b.length && a[x] == b[y] {
+        return { i: x, j: y }
+      }
+    }
+  }
+  return null
+}
+
+// Orders the edits by start offset, those at one offset in the order they came in, so that `cliApplyFixEdits` can splice
+// in one forward pass and an edit's index stays stable across the verify trials.
+function cliSortFixEdits() {
   let a = 1
   while a < cliFixEdits.length {
     const x = cliFixEdits[a]
@@ -3631,7 +3707,6 @@ function cliCollectFixes(src: string) {
     cliFixEdits[b + 1] = x
     a = a + 1
   }
-  return 0
 }
 
 // Whether `src[i]` is a space or a tab.
@@ -4271,6 +4346,7 @@ function cliFixFileDone() {
 function cliFixCommit() {
   cliFixDecl = []
   for e in cliFixEdits {
+    if e.on && e.what == FIX_BRACES_END { continue }
     if e.on {
       cliFixCount = cliFixCount + 1
       cliFixTally(e.what)
@@ -4280,7 +4356,8 @@ function cliFixCommit() {
     }
   }
   cliFixPhase = FIXP_OFF
-  const out = cliApplyFixEdits(cliFixOrig)
+  const fixed = cliApplyFixEdits(cliFixOrig)
+  const out = if cliFixBraces { cliLaidOut(fixed) } else { fixed }
   cliEntrySrc = out
   // A round that changed nothing is the last; its declined edits are the report's.
   if out == cliFixOrig {
