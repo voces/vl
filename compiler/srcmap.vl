@@ -1,67 +1,30 @@
-// Which FILE a token came from, and how that file is spelled. One table, one reader: the
-// driver fills it while it loads modules, and both the driver's `modOfTok` and the emitter's
-// name section read through the functions below — so a backtrace, a diagnostic and
-// find-references cannot spell one file two ways. A leaf with no imports and no top-level
-// work: the LSP compiles on every keystroke and must not pay for loading this.
+// Which FILE a token came from, and how that file is spelled: the one place that says it, so a
+// backtrace, a diagnostic and find-references cannot spell one file two ways. The parse knows the
+// module of a token (`P.files`). The spelling takes `keys`, the resolved key of each module, `[0]`
+// being the entry, or its path in a program of one file (`driver.vl:fileKeys`).
 
-// The map of the program being compiled, whose readers know a token and nothing else.
-type SrcMap = {
-  // A module's tokens occupy a contiguous range of the merged `P.toks`: where each begins, and the
-  // module table index it belongs to, in load order.
-  ranges: { start: i32, mod: i32 }[],
-  // Whether the starts are non-decreasing in that order, so a binary search finds the same range
-  // the scan would.
-  sorted: boolean,
-  // The resolved key per module, `[0]` being the entry, which a program of one module has too, set
-  // with its path.
-  keys: readonly string[],
-}
-const map: SrcMap = { ranges: [], sorted: true, keys: [] }
+import { P } from "./ast"
 
-// Drop the previous program's ranges. Called where the driver resets its module tables, so a
-// second compile in one process cannot read the first one's ranges. The keys stay until the host
-// sets the next entry's path, which it does before each compile.
-export function srcmapReset() {
-  map.ranges = []
-  map.sorted = true
-}
-
-// Record that module `mod`'s tokens begin at `start`.
+// Records that module `mod`'s tokens begin at `start`, past those of every module before it.
 export function srcmapPush(start: i32, mod: i32) {
-  const n = map.ranges.length
-  if n > 0 && start < map.ranges[n - 1].start { map.sorted = false }
-  map.ranges.push({ start, mod })
+  P.files.push({ start, mod })
 }
 
-// The resolved module keys, `[0]` the entry.
-export function srcmapSetKeys(keys: readonly string[]) {
-  map.keys = keys
-  return 0
-}
-
-// The module (table index) token `tok` belongs to — the LAST range that starts at or before
-// it. Single-file mode records no range and answers 0, which is the entry.
+// The module (table index) token `tok` belongs to: the last range that starts at or before it. A
+// program of one file records no range and answers 0, which is the entry.
 export function srcmapModOfTok(tok: i32): i32 {
-  if map.sorted {
-    // The first range starting after `tok`; the one before it is the last at or before it.
-    let lo = 0
-    let hi = map.ranges.length
-    while lo < hi {
-      const mid = (lo + hi) ~/ 2
-      if map.ranges[mid].start <= tok { lo = mid + 1 } else { hi = mid }
-    }
-    if lo == 0 { return 0 }
-    return map.ranges[lo - 1].mod
+  const files = P.files
+  let lo = 0
+  let hi = files.length
+  while lo < hi {
+    const mid = (lo + hi) ~/ 2
+    if files[mid].start <= tok { lo = mid + 1 } else { hi = mid }
   }
-  let best = 0
-  for r in map.ranges {
-    if r.start <= tok { best = r.mod }
-  }
-  return best
+  return if lo == 0 { 0 } else { files[lo - 1].mod }
 }
 
 // Whether the program is one file, with no module table behind it.
-export function srcmapSingle(): boolean { return map.ranges.length == 0 }
+export function srcmapSingle(): boolean { return P.files.length == 0 }
 
 // The one-past-the-end index of `s`'s last `/`, or 0 when it has none — the length of the
 // directory prefix, so `slice(0, dirEnd)` is the directory and `slice(dirEnd)` the file name.
@@ -77,32 +40,32 @@ function smDirEnd(s: string): i32 {
 // is the key the merged graph already uses, so one file reads one way everywhere. The entry
 // is its own bare file name. A key outside the entry's directory keeps its full spelling
 // rather than growing a `../` chain nothing else in the tree prints.
-export function srcmapPathOf(mod: i32): string {
-  if srcmapSingle() || mod < 0 || mod >= map.keys.length { return "" }
-  const key = map.keys[mod]
-  const dirEnd = smDirEnd(map.keys[0])
+export function srcmapPathOf(keys: readonly string[], mod: i32): string {
+  if srcmapSingle() || mod < 0 || mod >= keys.length { return "" }
+  const key = keys[mod]
+  const dirEnd = smDirEnd(keys[0])
   if dirEnd == 0 { return key }
   if key.length <= dirEnd { return key }
-  if key.slice(0, dirEnd) != map.keys[0].slice(0, dirEnd) { return key }
+  if key.slice(0, dirEnd) != keys[0].slice(0, dirEnd) { return key }
   return key.slice(dirEnd, key.length)
 }
 
 // The entry's key, its path, or "" with no path set.
-export function srcmapEntryKey(): string {
-  return if map.keys.length == 0 { "" } else { map.keys[0] }
+export function srcmapEntryKey(keys: readonly string[]): string {
+  return if keys.length == 0 { "" } else { keys[0] }
 }
 
 // The entry's file name, "" with no path set.
-export function srcmapEntryName(): string {
-  if map.keys.length == 0 { return "" }
-  return map.keys[0].slice(smDirEnd(map.keys[0]), map.keys[0].length)
+export function srcmapEntryName(keys: readonly string[]): string {
+  if keys.length == 0 { return "" }
+  return keys[0].slice(smDirEnd(keys[0]), keys[0].length)
 }
 
 // The `<file>:` a trap's reason places token `tok` in, the entry's name in a program of one
 // module; "" with no path set.
-export function srcmapPlaceOfTok(tok: i32): string {
-  const f = srcmapFileOfTok(tok)
-  const name = if f != "" { f } else { srcmapEntryName() }
+export function srcmapPlaceOfTok(keys: readonly string[], tok: i32): string {
+  const f = srcmapFileOfTok(keys, tok)
+  const name = if f != "" { f } else { srcmapEntryName(keys) }
   return if name != "" { name + ":" } else { "" }
 }
 
@@ -111,6 +74,6 @@ export const AS_FAIL_FRACTION = "not a whole number"
 export const AS_FAIL_RANGE = "out of range"
 // The file a TOKEN came from, spelled as `srcmapPathOf` spells it. The one call the emitter
 // makes, so it never touches the module table itself.
-export function srcmapFileOfTok(tok: i32): string {
-  return srcmapPathOf(srcmapModOfTok(tok))
+export function srcmapFileOfTok(keys: readonly string[], tok: i32): string {
+  return srcmapPathOf(keys, srcmapModOfTok(tok))
 }
