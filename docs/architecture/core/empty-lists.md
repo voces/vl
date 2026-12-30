@@ -92,6 +92,10 @@ and the read of one out of a list fails, as of any list that nothing is in (`lis
 `errors: E[]` can be there, with an empty list. Once a use says `E`, the walk is made anew and the member is one like the
 others. Where every member is such a record, the shape has them all.
 
+The one type of two values has the records that each is written with (`shapes.vl:withLeft`, `joins.vl:joinSet`), so an
+`if` with a plain `null` in one arm and such a null in the other is still an `Err<E> | null`. Whether a value may be null
+is read off the shape: what a map or `.pop()` gives may be, and a `!` on a value that is only null so far stops there.
+
 A test for that member rules its arm out, as one that no value gets to. Past an `if`, a `match` or an `&&`, the arm counts
 all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole type there, so `let all = r.ok` takes a
 `false` later. A record that holds itself, `{ e: E, causes: Err<E>[] }`, has no value either while its `E` is open.

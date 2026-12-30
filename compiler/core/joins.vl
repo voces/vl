@@ -125,7 +125,12 @@ export function join(ts: Types, arms: i32[]): i32 {
   const t = joinSet(ts, q, arms)
   while q.todo.length > 0 {
     const m = q.todo.pop()
-    setBody(ts, m.self, joinGroups(ts, q, largest(ts, m.arms)))
+    const all = joinGroups(ts, q, largest(ts, m.arms))
+    setBody(
+      ts,
+      m.self,
+      if m.open.length == 0 { all } else { writtenUnion(ts, [all].concat(m.open)) },
+    )
   }
   // Now that every name has its body, each join takes the name of the type it came out as.
   let found = t
@@ -144,14 +149,19 @@ export function join(ts: Types, arms: i32[]): i32 {
 // There are finitely many sets, since each arm is a part of a given type.
 type Joining = { todo: Meeting[], names: Map<string, i32> }
 
-type Meeting = { self: i32, arms: i32[] }
+type Meeting = { self: i32, arms: i32[], open: i32[] }
 
-// The type of values of `arms`: one of them, or a name for what they make together.
+// The type of values of `arms`: one of them, or a name for what they make together. It keeps by name every member
+// of an arm that no value can be yet.
 function joinSet(ts: Types, q: Joining, arms: i32[]): i32 {
   const live: i32[] = []
+  const open: i32[] = []
   for a in arms {
     for m in membersOf(ts, a) {
       if m != NEVER && !live.some((l) => same(ts, l, m)) { live.push(m) }
+    }
+    for m in untyped(ts, a) {
+      if !open.includes(m) { open.push(m) }
     }
   }
   if live.length > 1 { removeAt(live, live.findIndex((m) => m == NOTHING)) }
@@ -159,13 +169,19 @@ function joinSet(ts: Types, q: Joining, arms: i32[]): i32 {
     removeAt(live, live.indexOf(m))
   }
   live.orderBy((a, b) => compareShapes(ts, shapeOf(ts, a), shapeOf(ts, b)) < 0)
-  if live.length < 2 { return if live.length == 0 { NEVER } else { live[0] } }
-  const key = live.map((m) => intText(shapeOf(ts, m))).joinText(" ")
+  if live.length < 2 {
+    const all = live.concat(open)
+    return if all.length == 0 { NEVER } else if open.length == 0 { all[0] } else { unionOf(ts, all) }
+  }
+  const key = live
+    .map((m) => intText(shapeOf(ts, m)))
+    .concat(open.map((m) => "+" + intText(m)))
+    .joinText(" ")
   const had = keptAt(ts, ts.joins, key) ?? q.names[key]
   if had != null { return had }
   const self = aliasOf(ts, "join " + key, [])
   q.names[key] = self
-  q.todo.push({ self, arms: live })
+  q.todo.push({ self, arms: live, open })
   return self
 }
 

@@ -198,6 +198,7 @@ import {
   isNew,
   isNullAlone,
   isSeveral,
+  leftOut,
   literalBase,
   membersOf,
   rewrite,
@@ -207,6 +208,7 @@ import {
   shapeOf,
   unionOf,
   untyped,
+  withLeft,
 } from "./shapes"
 import {
   Arm,
@@ -314,6 +316,7 @@ import {
   readElement,
   repeatable,
   rightSide,
+  unread,
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
@@ -784,7 +787,10 @@ function addsNull(w: Walk, b: Binding, v: Value): boolean {
   if !b.bare || isGone(v.ty) || v.ty == VOID { return false }
   const isNull = shapeOf(w.ts, b.ty) == NULL
   const getsNull = shapeOf(w.ts, v.ty) == NULL
-  if isNull && getsNull || !isNull && mayBeNull(w.ts, b.ty) { return false }
+  if isNull && getsNull && !addsLeft(w.ts, b.ty, v.ty)
+    || !isNull && mayBeNull(w.ts, b.ty) {
+    return false
+  }
   if !isNull && !getsNull && !mayBeNull(w.ts, v.ty) { return false }
   const h = keeperOf(w, b, b.node)
   if !canChange(w, h) { return false }
@@ -945,12 +951,20 @@ function wholeType(w: Walk, b: Binding, v: Value): i32 {
   return if same(w.ts, all, b.ty) || takes && !varies(w.ts, d) || v.ty == NEVER { NEVER } else { all }
 }
 
+// Whether `from`, null so far, has a record of no value yet that `to` doesn't have.
+function addsLeft(ts: Types, to: i32, from: i32): boolean {
+  const had = leftOut(ts, to)
+  return leftOut(ts, from).some((m) => !had.some((h) => same(ts, h, m)))
+}
+
 // Where `v` is the first value beside null that is stored in `b`, a `let` that begins as `null` with
 // no type written, the `let` is that value's type or null from the next round on. This round still
 // refuses the value, so a round that is not walked again leaves no store out. Gives whether `v` is that first one.
 function fills(w: Walk, b: Binding, v: Value): boolean {
   if b.written || b.fixed || shapeOf(w.ts, b.ty) != NULL { return false }
-  if isGone(v.ty) || v.ty == VOID || shapeOf(w.ts, v.ty) == NULL {
+  if isGone(v.ty)
+    || v.ty == VOID
+    || shapeOf(w.ts, v.ty) == NULL && !addsLeft(w.ts, b.ty, v.ty) {
     return false
   }
   const h = keeperOf(w, b, b.node)
@@ -1591,6 +1605,7 @@ function asserted(w: Walk, at: i32, node: i32): Value {
   if !isGone(v.ty) {
     findsNull(w, node, isSome(w, v), "dead-non-null-assertion", v.ty, at, "!")
   }
+  if shapeOf(w.ts, v.ty) == NULL { return unread(w) }
   if !mayBeNull(w.ts, v.ty) { return v }
   // The stop is written out, so that a build with `-O` stops the same way.
   const held = lasting(w, operand(w, v, at))
@@ -2598,7 +2613,11 @@ function firstOf(
     // Null alone is never the answer.
     const o = operand(w, l, at)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
-    return firstOf(w, ways.slice(0, ways.length - 1), node, want, false)
+    const v = firstOf(w, ways.slice(0, ways.length - 1), node, want, false)
+    if !isGone(v.ty) && shapeOf(w.ts, v.ty) == NULL {
+      v.ty = withLeft(w.ts, v.ty, [l.ty])
+    }
+    return v
   }
   if m == null && !mayBeNull(w.ts, l.ty) { return l }
   const held = if m == null { lasting(w, operand(w, l, at)) } else { l.op }
@@ -3322,6 +3341,12 @@ export function armType(w: Walk, a: Value, b: Value, node: i32): i32 {
 
 // `armType`, where the caller asks `twinsMeet` of what it makes of the type.
 function metType(w: Walk, a: Value, b: Value): i32 {
+  const t = metNow(w, a, b)
+  return if isGone(t) || isGone(a.ty) || isGone(b.ty) { t } else { withLeft(w.ts, t, [a.ty, b.ty]) }
+}
+
+// The same but for the records that no value can be yet.
+function metNow(w: Walk, a: Value, b: Value): i32 {
   if isGone(a.ty) || isGone(b.ty) { return goneBy([a.ty, b.ty]).ty }
   // A list written out here says no more of an open one than its numbers would.
   w.opens.isChoice = true
