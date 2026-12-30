@@ -27,7 +27,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
   expression.
   A `null` that code produces (a call, a read, an
   `if`'s or a `match`'s value) takes a local with no slot: the code runs there, its value is
-  dropped, and the reader gets the `null` written afresh (`compiler/ir_lower.vl:ranNullOf`).
+  dropped, and the reader gets the `null` written afresh (`compiler/ir_lower.vl:ranNull`).
   No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
   producer's input so that the lowering never overrides a mark as a second decider.
 - **Rules the producer applies:** a node that consumes the pending run reads every value in it,

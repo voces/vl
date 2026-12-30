@@ -2,13 +2,12 @@
 // in ANF, mutable locals rather than SSA. One `IrFn` holds one function's arena, so it can be
 // built and verified in isolation. Ids are i32 indices into that arena; a rep is an
 // id of the rep table (`rep_table.vl`), good until the table is cleared.
-import { i32ListHas } from "./listutil"
 import { RpPrim } from "./rep_node"
 
 // An operand: a variable, an immediate of a primitive rep, or an interned string.
 export type OVar = { ov: i32 }
 export type OImm = { oiRep: i32, oiBits: i64 }
-// A string literal: its text at `osRep`, a string or the destination's atom.
+// A string literal: its text, at string rep `osRep`.
 export type OStr = { osRep: i32, osText: string }
 export type Opnd = OVar | OImm | OStr
 
@@ -142,11 +141,10 @@ export type RAtomic = {
 }
 // A memory-management intrinsic over its i32 operands.
 export type RMemOp = { moArgs: Opnd[], moArm: MemOpArm }
-export type MemOpArm = "size" | "grow" | "fill" | "copy" | "heapBase" | "heapLimit" | "shared"
-  | "ioWindowSet" | "ioWindow" | "ioWindowBytes"
-// Whether memory-management arm `a` leaves nothing: the bulk pair and the IO window setter.
+export type MemOpArm = "size" | "grow" | "fill" | "copy"
+// Whether memory-management arm `a` leaves nothing: the bulk pair.
 export function memOpIsVoid(a: MemOpArm): boolean {
-  return a == "fill" || a == "copy" || a == "ioWindowSet"
+  return a == "fill" || a == "copy"
 }
 // Element `lgIx` of list `lgV`.
 export type RListGet = {
@@ -169,12 +167,11 @@ export type RListPush = { lpV: Opnd, lpX: Opnd }
 // A variadic `.push` (several arguments, or a spread) onto list `pmV`, a variable: `pmL`, a list of
 // the arguments, appended in bulk; as a value, the new length.
 export type RListPushMany = { pmV: Opnd, pmL: Opnd }
-// Element `elIx` of list `elV`, both variables or immediates, in bounds, or under `elNul` at a rep
-// that holds null, which an index out of bounds reads as. `elTake`: the read cuts the list to `elIx`.
+// Element `elIx` of list `elV`, both variables or immediates, in bounds. `elTake`: the read cuts the list to
+// `elIx`.
 export type RListElem = {
   elV: Opnd,
   elIx: Opnd,
-  elNul: boolean,
   elTake: boolean,
 }
 // List `lkV` cut to its first `lkN` elements, its backing kept; a statement.
@@ -215,19 +212,16 @@ export type RSimd = {
   sdPrims: string[],
   sdResPrim: string,
 }
-// The scalar `pnV` printed along atom kind `pnKind` (`scalarAtomKindOfRep`; a string is streamed, and
-// kind 6 is the word `null`, `pnV` unread). A streamed string ends at import `pnFlush`:
+// The string `pnV`, streamed to the host. It ends at import `pnFlush`:
 // `__print_str_flush__`, or `__trap_flush__` for a trap's reason. At -1 it goes on.
-export type RPrint = { pnV: Opnd, pnKind: i32, pnFlush: i32 }
+export type RPrint = { pnV: Opnd, pnFlush: i32 }
 // The value map `meLoc` of shape `meShape` stores at entry `meEntry`, counted from `meFrom`: 1 as a
-// find gives it, 0 as a walk does. It is read at the map's value rep; under `meNul`, from 1 alone,
-// at a rep that holds null, which entry 0 reads as.
+// find gives it, 0 as a walk does. It is read at the map's value rep.
 export type RMapEntryRead = {
   meLoc: Opnd,
   meEntry: Opnd,
   meFrom: i32,
   meShape: i32,
-  meNul: boolean,
 }
 export const MAP_OP_DELETE = 0
 export const MAP_OP_CLEAR = 1
@@ -273,7 +267,7 @@ export type RRecMember = { rmbV: Opnd, rmbHeap: i32, rmbField: i32 }
 // writer; `bits64` an f64's bits as an i64.
 export type RawOp = "struct.get" | "struct.new" | "array.get" | "array.new_default" | "array.len"
   | "ref.eq" | "ref.cast" | "ref.as_non_null" | "ref.null" | "ref.is_null" | "call" | "tee" | "test"
-  | "load" | "tag64" | "bits64" | "ref.test" | "select" | "push"
+  | "tag64" | "bits64" | "ref.test" | "select"
 export type RRawOp = { rwOp: RawOp, rwHeap: i32, rwArgs: Opnd[], rwImm: i32 }
 // A helper's i32 constant `rlVal`. `rlSlot`: it is a function table slot, written in five bytes whatever
 // its value, which tells it from a number (`wasm_refs.vl`).
@@ -281,8 +275,7 @@ export type RRel = { rlVal: i32, rlSlot: boolean }
 // Value `dvV` delivered at its temp's rep by `dvOp`. The op names all the lowering writes past the
 // value.
 export type RDeliver = { dvV: Opnd, dvOp: DeliverOp }
-// "retag" is the same bits at another rep: a box as another union's, an atom or reference in its
-// nullable niche, a list or record as its twin.
+// "retag" is the same reference at another rep on its heap type.
 export type DeliverOp = "retag" | DWiden
 // A number of kind `dwSrc` at kind `dwDst` (1 i32, 3 i64, 4 f64, 5 f32).
 export type DWiden = { dwSrc: i32, dwDst: i32 }
@@ -885,10 +878,9 @@ export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
       meEntry: g(r.meEntry),
       meFrom: r.meFrom,
       meShape: r.meShape,
-      meNul: r.meNul,
     }
     RMapHelperOp => { hoOp: r.hoOp, hoShape: r.hoShape, hoArgs: r.hoArgs.map(g), hoHit: r.hoHit }
-    RListElem => { elV: g(r.elV), elIx: g(r.elIx), elNul: r.elNul, elTake: r.elTake }
+    RListElem => { elV: g(r.elV), elIx: g(r.elIx), elTake: r.elTake }
     RValEq => { veL: g(r.veL), veR: g(r.veR), veAt: r.veAt }
     RCall => {
       caCallee: r.caCallee,
@@ -901,7 +893,7 @@ export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
     RListJoin => { jnSrcs: r.jnSrcs.map(g) }
     RListPushMany => { pmV: g(r.pmV), pmL: g(r.pmL) }
     RListSlice => { scV: g(r.scV), scArgs: r.scArgs.map(g) }
-    RPrint => { pnV: g(r.pnV), pnKind: r.pnKind, pnFlush: r.pnFlush }
+    RPrint => { pnV: g(r.pnV), pnFlush: r.pnFlush }
     RRawOp => { rwOp: r.rwOp, rwHeap: r.rwHeap, rwArgs: r.rwArgs.map(g), rwImm: r.rwImm }
     RGlobalGet | RMapNew | RRel => r
     RAtomic |
@@ -1048,18 +1040,6 @@ function opF64(op: PrimOp): i32 {
     "neg" => 0x9a
     "divu" | "rem" | "remu" | "and" | "or" | "xor" | "shl" | "shr" | "shru" | "ltu" | "gtu" | "leu" | "geu" | "not" => -1
   }
-}
-
-// Whether arm lists `a` and `b` hold the same arms, in any order.
-export function sameArmSet(a: i32[], b: i32[]): boolean {
-  if a.length != b.length { return false }
-  for x in a {
-    if !i32ListHas(b, x) { return false }
-  }
-  for y in b {
-    if !i32ListHas(a, y) { return false }
-  }
-  return true
 }
 
 // The variable statement `n` writes its value into, once per arm, else -1.
