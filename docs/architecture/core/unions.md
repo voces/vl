@@ -116,15 +116,16 @@ nominal type over one type is made of, and the value stays of the nominal type.
 typed values, then new lists and records, then constants. A constant takes the type that the typed ones give it, and a
 radix constant beside an `i64`, a float or several number types is the number it spells (`joints.vl:besideNumbers`,
 [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a
-union of both already (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one
-record of their fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes
-a union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's
-type, and to a union as the member whose fields and literals are the only ones to take it, or the only one of those with
-all of its fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there
-goes to the first that has all of its own, and one that the union as a whole doesn't take goes to a member only where
-exactly one takes it (`made.vl:madeAt`). A choice reads a radix constant before its place is cut down, once every typed
-number in the whole join is known (`joints.vl:typedAround`). A constant goes to a union with several nominal members
-that take it as the one made of its own type, else of the first of `i32`, `i64`, `f64`, `f32` (`deliver.vl:landNew`).
+union of both already (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record
+of their fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a union
+(`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to
+a union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
+fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
+first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
+takes it (`made.vl:madeAt`). At a place, `joints.vl:armValue` reads each radix constant of a join by all typed numbers in
+it and in the joins around it (`Instance.typedIn`), but for the left side of `??`, which has no place. A constant goes to
+a union with several nominal members that take it as the one made of its own type, else of the first of `i32`, `i64`,
+`f64`, `f32` (`deliver.vl:landNew`).
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
@@ -201,7 +202,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## Prevents by construction
 
-- A radix constant read by the arms before it alone: a new typed number makes the next round read all of them again.
+- A radix constant read by some arms alone: a typed number not heard before makes the next round read them all again.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`

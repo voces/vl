@@ -372,7 +372,7 @@ Arithmetic ([E2.2](expressions.md#e2-2)) and `<` ([E3.3](expressions.md#e3-3)) w
 the value of a union has when they run. Beside an `i32` the number is therefore read as an `i32`.
 
 **In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), a value with a type beside the
-number decides first:
+number decides first, also from a branch further out or in:
 
 ```vl
 const n: i32 = 1
@@ -384,7 +384,7 @@ print(xs[1]) // prints -1
 > obvious one, so the digits decide. More than 32 bits beside an `i64` are almost always a 64-bit pattern,
 > such as `0x9E3779B97F4A7C15`, which as digits would be refused or become a float.
 
-> Status: partial: `{ x: 0xFFFFFFFF }`, or a calculation there, as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, and a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`.
+> Status: partial: `{ x: 0xFFFFFFFF }`, or a calculation there, as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`, and a number in a branch on the left of `??` is read without the values on its right.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 
