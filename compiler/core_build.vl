@@ -15,8 +15,10 @@ import { factsBytes, factsOf } from "./core/texts"
 import { Outline } from "./lexer"
 import { LintRow } from "./lint"
 import {
+  Driver,
   emitSrcNodes,
   entryKind,
+  fileKeys,
   intrOfExport,
   packParsed,
   parsedModules,
@@ -29,9 +31,9 @@ import {
   reportSite,
   reportWrong,
   setCore,
+  stagedText,
   stmtAnchorTokIx,
   textOfTok,
-  vcSource,
 } from "./driver"
 import { Walked } from "./core/module"
 import { Run } from "./core/values"
@@ -217,25 +219,25 @@ export function recordStore(off: i32, count: i32): i32 {
 }
 
 // Where function `e` is declared, as its name in a trace says it.
-function declared(e: CodeEntry): string {
+function declared(keys: readonly string[], e: CodeEntry): string {
   const at = if e.node >= 0 { e.node } else if e.rows.length > 0 { e.rows[0].node } else { -1 }
   const t = nodeTokOf(at)
   if t < 0 { return "" }
-  const file = srcmapFileOfTok(t)
+  const file = srcmapFileOfTok(keys, t)
   const own = if e.node >= 0 { declNameTokOf(e.node) } else { -1 }
   // A lambda has no name of its own to stand at.
   const line = if own >= 0 { tokLine(own) } else if e.node >= 0 { tokLine(t) } else { 1 }
   return "@" + (if file == "" { "" } else { file + ":" }) + i32ToStr(line)
 }
 
-function nameSection(entries: CodeEntry[]) {
+function nameSection(keys: readonly string[], entries: CodeEntry[]) {
   const named = entries.filter((e) => e.name != "")
   const map: u8[] = []
   const was = wTarget(map)
   wULEB(named.length)
   for e in named {
     wULEB(e.index)
-    wName(e.name + declared(e))
+    wName(e.name + declared(keys, e))
   }
   const sec: u8[] = []
   wTarget(sec)
@@ -248,12 +250,12 @@ function nameSection(entries: CodeEntry[]) {
   wSection(0, sec)
 }
 
-function srcSection(entries: CodeEntry[]) {
+function srcSection(drv: Driver, entries: CodeEntry[]) {
   const read: i32[] = []
   for e in entries {
     for r in e.rows { read.push(r.node) }
   }
-  readBodiesOfAll(read)
+  readBodiesOfAll(drv, read)
   const from: i32[] = []
   const to: i32[] = []
   const nodes: i32[] = []
@@ -265,7 +267,7 @@ function srcSection(entries: CodeEntry[]) {
       nodes.push(r.node)
     }
   }
-  emitSrcNodes(from, to, nodes)
+  emitSrcNodes(drv, from, to, nodes)
 }
 
 // The entry of the last file that holds byte `off`, or -1.
@@ -289,7 +291,7 @@ function kindOf(done: Done, i: i32): i32 {
 
 // The token that places entry `i`: its declaration's, or for what starts a module that of the statement at the
 // byte asked about, or of the last one before it.
-function tokOf(done: Done, i: i32): i32 {
+function tokOf(drv: Driver, done: Done, i: i32): i32 {
   if i < 0 || i >= done.built.length { return -1 }
   const e = done.built[i]
   let node = e.node
@@ -301,7 +303,7 @@ function tokOf(done: Done, i: i32): i32 {
     }
   }
   if node < 0 { return -1 }
-  readBodies(node)
+  readBodies(drv, node)
   return stmtAnchorTokIx(node)
 }
 
@@ -377,6 +379,7 @@ export function setChainsOnly(on: i32): i32 {
 }
 
 function build(
+  drv: Driver,
   state: State,
   emit: boolean,
   optimized: boolean,
@@ -385,7 +388,8 @@ function build(
   state.records.facts = Map()
   state.done = doneNew()
   workAt(-1)
-  const modules = parsedModules(asks)
+  const modules = parsedModules(drv, asks)
+  const keys = fileKeys(drv)
   // What a dropped part declares or returns would be missed, which is no mistake.
   if vcParseBlocked() || dgDropped() {
     state.digests.clear()
@@ -397,7 +401,7 @@ function build(
       modules.filter((m) => !(m.aside ?? false)).map((m) => m.root),
     )
     if long == null { return 0 }
-    reportWrong(long.text, long.node, -1, null)
+    reportWrong(drv, long.text, long.node, -1, null)
     return 2
   }
   // A program with a mistake that the parser stepped over is checked, and leaves no file and no records.
@@ -409,7 +413,7 @@ function build(
       root: m.root,
       // Its code can say where it stands (E8.2).
       text: digestOfText(
-        srcmapPlaceOfTok(m.span.tok) + "\n" + digestOf(state, m.key, m.src),
+        srcmapPlaceOfTok(keys, m.span.tok) + "\n" + digestOf(state, m.key, m.src),
       ),
       span: m.span,
       dep: m.dep,
@@ -421,7 +425,7 @@ function build(
       hostVars: m.hostVars,
     }),
   )
-  const only = if modules[0].key == ONLY { srcmapEntryKey() } else { "" }
+  const only = if modules[0].key == ONLY { srcmapEntryKey(keys) } else { "" }
   if state.records.had != null && only != "" {
     const files = [state.records.had.modules, state.records.had.units]
     for all in files {
@@ -429,7 +433,7 @@ function build(
       if bytes == null { all.delete(ONLY) } else { all[ONLY] = bytes }
     }
   }
-  packParsed()
+  packParsed(drv)
   const r = compileCore(
     sources,
     kept,
@@ -438,17 +442,18 @@ function build(
     optimized,
     asks,
     {
-      node: readBodies,
-      tok: readBodiesOfTok,
-      all: readBodiesOfAll,
-      source: textOfTok,
+      node: (at) => readBodies(drv, at),
+      tok: (at) => readBodiesOfTok(drv, at),
+      all: (nodes) => readBodiesOfAll(drv, nodes),
+      source: (at) => textOfTok(drv, at),
     },
-    entryKind() != "program",
-    entryKind() == "std",
+    entryKind(drv) != "program",
+    entryKind(drv) == "std",
+    keys,
   )
   state.done.last = r.run
   if asks {
-    state.done.asked = { run: r.run, walked: r.walked, src: vcSource() }
+    state.done.asked = { run: r.run, walked: r.walked, src: stagedText(drv) }
   }
   if kept != null {
     offer(state.records, kept.modules, r.saved.modules, WALK, only)
@@ -473,20 +478,21 @@ function build(
   }
   for w in r.wrong {
     const at = if w.fix == null { -1 } else { w.fix.tok }
-    reportWrong(w.text, w.node, if at < 0 { w.tok } else { at }, w.fix)
+    reportWrong(drv, w.text, w.node, if at < 0 { w.tok } else { at }, w.fix)
   }
   for f in r.findings {
     if f.code != "redundant-type" {
-      reportFound(f.text, f.node, f.code, f.told)
+      reportFound(drv, f.text, f.node, f.code, f.told)
     } else if r.wrong.length == 0 && isWhole {
-      reportRedundant(f.node, f.text)
+      reportRedundant(drv, f.node, f.text)
     }
   }
-  for f in r.sites { reportSite(f.node, f.code) }
+  for f in r.sites { reportSite(drv, f.node, f.code) }
   if P.diags.length > 0 { return 1 }
   if r.wrong.length > 0 { return 2 }
   if r.needs != null && importsNothing() {
     reportWrong(
+      drv,
       hostDemandWords(r.needs.what, r.needs.name),
       r.needs.node,
       -1,
@@ -499,8 +505,8 @@ function build(
   const side = r.side
   if side != null { state.done.boundary = boundaryOf(r.run.ts, side) }
   if gEmitNames != 0 {
-    nameSection(r.entries)
-    if gEmitSrcMap != 0 { srcSection(r.entries) }
+    nameSection(keys, r.entries)
+    if gEmitSrcMap != 0 { srcSection(drv, r.entries) }
   }
   return 0
 }
@@ -508,9 +514,9 @@ function build(
 function setNewCore() {
   setCore(
     {
-      build: (emit, optimized, asks) => {
-        const rc = build(core, emit, optimized, asks)
-        if !emit { plusLinksBank([]) }
+      build: (drv, emit, optimized, asks) => {
+        const rc = build(drv, core, emit, optimized, asks)
+        if !emit { plusLinksBank(drv) }
         return rc
       },
       boundary: () => core.done.boundary,
@@ -522,7 +528,7 @@ function setNewCore() {
         place: () => trapState.at,
         body: (off) => entryAt(core.done, off),
         bodyKind: (i) => kindOf(core.done, i),
-        bodyTok: (i) => tokOf(core.done, i),
+        bodyTok: (drv, i) => tokOf(drv, core.done, i),
         bodyName: (i) => nameOf(core.done, i),
       },
       typeRows: () => typeRows(core.done),
