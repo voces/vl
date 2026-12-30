@@ -124,21 +124,45 @@ function numberedPart(ts: Types, t: i32, to: i32[], by: Numbering): i32 {
 }
 
 // Type `t` with one list type where a part of it has several of which one is what they are together, as `(f64 | null)[]`
-// is for `f64[] | (f64 | null)[]`; the same for maps and sets. `within` are the types that it is a part of.
-export function oneListed(ts: Types, t: i32, within: i32[]): i32 {
+// is for `f64[] | (f64 | null)[]`; the same for maps, sets and records.
+export function oneListed(ts: Types, t: i32): i32 {
+  return listsIn(ts, t, [], (lists) => {
+    const one = oneKind(ts, unionOf(ts, lists))
+    return if one != null && lists.some((m) => same(ts, m, one)) { one } else { -1 }
+  })
+}
+
+// Type `t` with what `one` gives for the containers and records of each part that has several, or as it is where that is -1. `within`
+// are the types that it is a part of.
+function listsIn(
+  ts: Types,
+  t: i32,
+  within: i32[],
+  one: (lists: i32[]) => i32,
+): i32 {
   if within.includes(t) { return t }
   const ms = membersOf(ts, t)
-  const lists = ms.filter((m) => isContainer(kindOf(ts, m)))
+  const lists = ms.filter((m) => {
+    const x = kindOf(ts, m)
+    return isContainer(x) || x.form == "record" && x.name == ""
+  })
   if lists.length > 1 {
-    const one = oneKind(ts, unionOf(ts, lists))
-    if one == null || !lists.some((m) => same(ts, m, one)) { return t }
+    const now = one(lists)
+    if now < 0 { return t }
     const others = ms.filter((m) => !lists.includes(m))
-    return if others.length == 0 { one } else { unionOf(ts, others.concat([one])) }
+    return if others.length == 0 { now } else { unionOf(ts, others.concat([now])) }
   }
   const n = kindOf(ts, t)
   if ms.length > 1 || n.form != "record" { return t }
-  const kids = n.kids.map((k) => oneListed(ts, k, within.concat([t])))
-  if !kids.mapIndexed((k, i) => k != n.kids[i]).includes(true) { return t }
+  const around = within.concat([t])
+  const kids: i32[] = []
+  let isSame = true
+  for k in n.kids {
+    const now = listsIn(ts, k, around, one)
+    kids.push(now)
+    isSame = isSame && now == k
+  }
+  if isSame { return t }
   return recordOf(
     ts,
     n.names.mapIndexed(

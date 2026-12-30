@@ -17,7 +17,15 @@ import {
   tsTextAt,
   tsToName,
 } from "../ast"
-import { goesTo, madeAlone, madeAt, partsStay } from "./made"
+import {
+  Held,
+  Made,
+  goesTo,
+  madeAlone,
+  madeAt,
+  partsStay,
+  typeAlong,
+} from "./made"
 import { every, mapIndexed, some } from "std:array"
 import { holdsItself } from "./overlaps"
 import { isInRing } from "./solve"
@@ -74,6 +82,7 @@ import {
   Instance,
   Module,
   Namer,
+  SETTLED,
   Signature,
   asideBy,
   hasHole,
@@ -1476,7 +1485,10 @@ export function numberedIn(w: Walk, d: FuncDecl, v: Value): Value | null {
     return null
   }
   const by = newNumbering()
-  const at = numbered(w.ts, v.ty, to, by)
+  const each = numbered(w.ts, v.ty, to, by)
+  // A list that an `if` chooses is of one type, or keeps its numbers.
+  const at = if same(w.ts, each, v.ty) { each } else { oneListed(w.ts, each) }
+  if at != each && !isNewAt(w, v, at) { return null }
   const alone = numbered(w.ts, m.ty, to, by)
   const isSame = same(w.ts, at, v.ty)
   if isSame && same(w.ts, alone, m.ty)
@@ -1501,19 +1513,71 @@ export function numberedIn(w: Walk, d: FuncDecl, v: Value): Value | null {
 }
 
 // Type `t` of all that `d`, whose body `w` walks, returns, or that with one list type for several (`numbered.vl:oneListed`)
-// where each of `vs`, the values, goes there.
+// where each of `vs`, the values, is new here or has that type already.
 export function oneListIn(w: Walk, d: FuncDecl, t: i32, vs: Value[]): i32 {
-  if w.i.unnumbered || w.i.tied || isGone(t) || !isOpenResult(w, d) { return t }
-  const one = oneListed(w.ts, t, [])
+  if w.i.unlisted
+    || w.i.tied
+    || isGone(t)
+    || waitsWithOthers(w)
+    || !isOpenResult(w, d) {
+    return t
+  }
+  const one = oneListed(w.ts, t)
   const goes = one != t
-    && vs.every((v) => {
-    const m = v.made
-    return deliver(w.ts, v.ty, one, false).how != "refused"
-      || m != null && goesTo(w.ts, exactly(w, m), v.ty, one)
-  })
+    && vs.every(
+    (v) => deliver(w.ts, v.ty, one, false).how == "asIs" || isNewAt(w, v, one),
+  )
   if !goes { return t }
-  w.i.numbered = true
+  w.i.listed = true
   return one
+}
+
+// Whether the function at hand calls another one that waits for it.
+function waitsWithOthers(w: Walk): boolean {
+  return isInRing(w.i)
+    && w.calls.some((c) => {
+    const n = w.run.all.byKey[c.key]
+    const i = if n == null { w.i } else { w.run.all.list[n] }
+    return i !== w.i && i.at != SETTLED
+  })
+}
+
+// Whether result `t` of the function at hand has a part of several list types where one would do, and others wait with it:
+// the literals of all of them would have to find their way in it.
+export function isTorn(w: Walk, t: i32): boolean {
+  return waitsWithOthers(w) && oneListed(w.ts, t) != t
+}
+
+// Whether `v` is new, here or in a function that gives it, and goes to `to`, which has each part from elsewhere at the
+// type it has.
+function isNewAt(w: Walk, v: Value, to: i32): boolean {
+  const m = v.made
+  const parts = if m == null { null } else { partsElsewhere(w, m) }
+  if m == null || parts == null { return false }
+  const stays = parts.every((h) => {
+    const at = typeAlong(w.ts, to, h.path)
+    return at < 0 || same(w.ts, at, typeAlong(w.ts, v.ty, h.path))
+  })
+  return stays && goesTo(w.ts, exactly(w, m), v.ty, to)
+}
+
+// The parts of `m` that come from elsewhere, or null where nothing says which they are. What a call gave has none that
+// matters where the function made all its lists and records (`Instance.isWhole`).
+function partsElsewhere(w: Walk, m: Made): Held[] | null {
+  if m.parts != null { return m.held.concat(m.parts) }
+  return if m.at.every((k) => w.makers[k] ?? false) { m.held } else { null }
+}
+
+// Whether all lists, maps and records in `m`, which a function gives, are new there.
+export function isWhole(w: Walk, m: Made): boolean {
+  const parts = partsElsewhere(w, m)
+  return parts != null
+    && parts.every(
+    (h) => membersOf(w.ts, h.ty).every((t) => {
+      const n = kindOf(w.ts, t)
+      return !isContainer(n) && n.form != "record"
+    }),
+  )
 }
 
 // Whether each member of result type `t` goes to one of `to`, the type written for it. A literal there, such as the

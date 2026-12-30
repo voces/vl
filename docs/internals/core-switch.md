@@ -103,7 +103,8 @@ differently, a `typeof` of itself or a test between types of functions:
   case). Without a type it runs. In such a result, a function (`f: () => 1` for a `() => f64`) and a record put later into a
   result that is itself an empty list keep whole numbers, so `/ 2` gives 0, and so does an `n` that one record writes as `f64` and the other as `i32`, or
   that a function gives which builds a tree by calls of itself (no case). Two such functions that call each other and give `4.0` in one place and `3` in
-  another may be refused, and so is `==` between such a function's result and another's, or a variable that takes both (no case). The check
+  another may be refused, and so is `==` between such a function's result and another's, or a variable that takes both (no case). So are a list that an `if`
+  chooses and `a == [3.0]`, where two functions give the field `a` as an `f64[]` and an `(f64 | null)[]` that stay two types (no case). The check
   doesn't end where such a function holds its own result in a variable of the written type, `const rest: M<E> | null = if k > 0 { t(k - 1, e) } else { null }` (no case). Write `1.0`, or the type arguments
 - numbers of two types through a function without types and a function in a record: `use(r, 1)`, then `use(r, 2.5)`, for
   `function use(r, x) { return r.f(x) }` and `r = { f: id() }`; `e(1)`, then `e(2.5)`, where `T` is only told through a

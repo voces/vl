@@ -88,8 +88,10 @@ field write one number type, and the list or field that they are in is `readonly
 (`generics.vl:numberedIn`, `numbered.vl`). Which record the value is isn't asked: a reader can't tell either once they are
 joined. The value then meets the other returns as one written with such numbers does, `n: 1.0` for `n: 1`. Where the
 returns come to several list types in one place, `f64[] | (f64 | null)[]`, and one of them is what they are together, the result has
-that one, if each value goes there (`generics.vl:oneListIn`). Otherwise a new `[3]` goes to the one that is its own with the
-written number (`values.vl:remade`), as `[3.0]` does. A number in a
+that one, if each value has it already or is new, also in a function that gives it (`generics.vl:oneListIn`,
+`Instance.isWhole`). Where something is refused with it, the function is walked anew without it, and keeps its written numbers.
+A new `[3]` goes then to the one that is its own with the written number (`values.vl:remade`), as `[3.0]` does. In functions
+that call each other the result keeps several, and the numbers stay (`isTorn`). A number in a
 type that holds itself stays, below the first layer. So do all in a function that calls itself, where its result takes a
 part of its own: each round would find a type with another layer. Where something in a function is refused with such
 numbers, it is walked anew without them (`stmts.vl:goesUnnumbered`). That holds for what is refused in the function itself, not in a
@@ -136,11 +138,15 @@ that type and becomes what gave it.
   (the 1 beside a fraction), a list for an `(f32 | null)[]` that an `if` chooses, where only one arm has a null, a function in it, also one that gives the records, a record that the function has as a variable of another type
   (`{ v: T, n: i32 }`), a field of a wrong type (`n: "x"`), a field of a nominal type (`p: P` for `type P = new { x: f64 }`), a
   whole number past `i32` for an `f64`, a fraction for an `f32`, a number in a type that holds itself which comes from
-  elsewhere, and a number for which two types are written (`f64 | i64`, or `n: f64` in one record and `n: i32` in the other),
+  elsewhere, and a number for which two types are written (`f64 | i64`, or `n: f64` in one record and `n: i32` in the other), lists of two types in functions that call each other,
   a list that one record writes `readonly` and the other not, and the numbers of a function that builds a tree by calls of
   itself. A place with an `i32` that the result goes to later makes the number one. The step that removes the
   gap: every reader of a value leaves out the members of its type that nothing says the type parameter of, and
   `writtenBound` always gives the written type.
+- Lists at written numbers are refused, or not compared, where the same lists of whole numbers are taken: a list that an `if` chooses,
+  `if c { [null, 1] } else { [1] }`, in a function whose result another one returns beside a list from a third
+  (`[1, 2].map((x) => x)`); `[[1, 3], [4.0]]` for an `f32[][]` in such a function; and `g([]).a == [3.0]` where `a` is
+  `f64[] | (f64 | null)[]` ("not built yet"). The step that removes it is the one above, as `a` has one type then.
 - The check of a function that holds its own result in a variable of the written type doesn't end where a call leaves a type
   parameter open: `const rest: M<E> | null = if k > 0 { t(k - 1, e) } else { null }`, then `return { n: 1, next: rest }`. The
   step that removes it is the one above: the result has the written type from the first round on.
