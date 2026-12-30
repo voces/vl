@@ -1,22 +1,10 @@
 import { vcParseBlocked } from "./tok_load"
-import {
-  cpAccLoad,
-  cpAccNew,
-  cpAccPush,
-  cpAccTake,
-  pushCps,
-  strContains,
-} from "./strutil"
+import { cpAccLoad, cpAccNew, cpAccPush, cpAccTake, pushCps } from "./strutil"
 import { findingSeverity } from "./finding_sev"
 import { engineFailOffset } from "./engine_msg"
 import { tokenize } from "./lexer"
 import { codeToks, mapTypeEdits } from "./map_respell"
-import {
-  strLess,
-  strListHas,
-  u8ListLoadStaged,
-  u8ListStoreStaged,
-} from "./listutil"
+import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
   buildAfterCompile,
@@ -1374,10 +1362,7 @@ function cliSortFilesFrom(cli: Cli, base: i32) {
       let k = lo
       while k < hi {
         // The left run wins a tie, which is what keeps the sort stable.
-        if (
-          a < mid
-          && (b >= hi || !strLess(cli.files[src[b]], cli.files[src[a]]))
-        ) {
+        if (a < mid && (b >= hi || cli.files[src[b]] >= cli.files[src[a]])) {
           dst[k] = src[a]
           a = a + 1
         } else {
@@ -1584,7 +1569,7 @@ function cliCheckCurFileRest(cli: Cli) {
   // A file that owes another an insert, or shows an error in one this run has yet to fix, is
   // reported from its check after that one, once.
   const waitKey = cliPathKey(cli.curFile)
-  if cli.fix.owes && !strListHas(cli.fix.waited, waitKey) {
+  if cli.fix.owes && !cli.fix.waited.includes(waitKey) {
     cli.fix.owes = false
     cli.fix.waited.push(waitKey)
     cli.files.push(cli.curFile)
@@ -1906,7 +1891,7 @@ function cliNoteUnfixed(cli: Cli, file: string) {
     modKeyScheme(file) == ""
     && !cliExcluded(cli.opt, file, cliBaseName(file))
     && !cli.files.some((f) => cliPathKey(f) == key)
-    && !strListHas(cli.fix.unfixed, file)
+    && !cli.fix.unfixed.includes(file)
   ) {
     cli.fix.unfixed.push(file)
   }
@@ -2555,9 +2540,7 @@ function cliTestBeginCollect(cli: Cli) {
 function cliTestPlanRun(cli: Cli) {
   cli.test.plan = []
   for i in 0 until cli.test.cases.length {
-    if strContains(cli.test.cases[i].name, cli.opt.filter) {
-      cli.test.plan.push(i)
-    }
+    if cli.test.cases[i].name.includes(cli.opt.filter) { cli.test.plan.push(i) }
   }
   if cli.test.plan.length == 0 { return cliTestReport(cli) }
   cli.state = ST_TEST_RUN
@@ -3601,17 +3584,14 @@ function cliClauses(src: string): CliClause[] {
     }
     const lb = toks[i + 1].start
     const rb = toks[j].start
-    if j + 3 >= toks.length || strContains(src.slice(lb, rb), "/") { continue }
+    if j + 3 >= toks.length || src.slice(lb, rb).includes("/") { continue }
     const path = toks[j + 2]
     let e = j + 3
     if toks[e].text == ";" { e = e + 1 }
     if path.kind != "STRING" || path.line != toks[j].line { continue }
     if toks[e].kind != "NEWLINE" && e + 1 < toks.length { continue }
     const past = if e + 1 < toks.length { toks[e].start } else { src.length }
-    const kept = strContains(
-      src.slice(path.start + path.text.length, past),
-      "/",
-    )
+    const kept = src.slice(path.start + path.text.length, past).includes("/")
     const end = if kept { -1 } else { past + toks[e].text.length }
     const spec = path.text.slice(1, path.text.length - 1)
     out.push({ lb, rb, at: path.start + 1, spec, end, names })
@@ -3899,7 +3879,7 @@ function cliDistinctFiles(cli: Cli): i32 {
   const seen: string[] = []
   for f in cli.files {
     const k = cliPathKey(f)
-    if !strListHas(seen, k) { seen.push(k) }
+    if !seen.includes(k) { seen.push(k) }
   }
   return seen.length
 }
@@ -3927,9 +3907,9 @@ function cliZeroBytesEdit(
 ) {
   const call = src.slice(so, eo)
   if call.slice(0, 7) != "filled("
-    || strContains(call, "//")
-    || strContains(call, "\"")
-    || strContains(call, "'") {
+    || call.includes("//")
+    || call.includes("\"")
+    || call.includes("'") {
     return 0
   }
   const toks = codeToks(call)
@@ -4076,7 +4056,7 @@ function cliMissingImportEdits(
   // The modules whose import becomes another's, so a name asked of one starts a new import.
   const gone: string[] = []
   for m in mimpMoved() {
-    if moves && m.mod == 0 && !strListHas(froms, m.from) {
+    if moves && m.mod == 0 && !froms.includes(m.from) {
       froms.push(m.from)
       if cliMovedImportEdits(fix, src, clauses, starts, m.from) {
         gone.push(m.from)
@@ -4091,7 +4071,7 @@ function cliMissingImportEdits(
   }
   lists.delete("")
   for spec, list in lists {
-    const c = if strListHas(gone, spec) { null } else { cliClauseOf(clauses, spec) }
+    const c = if gone.includes(spec) { null } else { cliClauseOf(clauses, spec) }
     if c != null {
       let q = c.rb - 1
       while q > 0 && cliSpaceAt(src, q) { q = q - 1 }
@@ -4136,7 +4116,7 @@ function cliMovedImportEdits(
     tos.push(to)
   }
   let home = from
-  if tos.length > 0 && !strListHas(tos, from) {
+  if tos.length > 0 && !tos.includes(from) {
     home = tos[0]
     cliPushFixRepl(fix, c.at, from.length, home, "moved import", starts)
   }
@@ -4325,7 +4305,7 @@ function cliFmtFinish(cli: Cli) {
 function cliStepInit(cli: Cli) {
   if cli.args.length > 0 && cli.args[0] == "args" { return cliArgsStart(cli) }
   if cli.args.length > 4
-    && strListHas(["build", "run", "seed", "std"], cli.args[0]) {
+    && ["build", "run", "seed", "std"].includes(cli.args[0]) {
     return cliBuildParse(cli)
   }
   if cli.args.length > 0 && cli.args[0] == "help" { return cliHelp(cli) }
