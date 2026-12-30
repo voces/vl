@@ -2,6 +2,8 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-lent`
 
+What the program's text says of a value whose type a call decides: whose methods it has, and what a failed cast of it gives.
+
 **Status:** partial. The [walk](walk.md) refuses as not built what the program's text doesn't settle, listed under Gaps.
 
 **Invariant.** In the body of a generic function, a method that the bound of a type parameter asks for is, on a value of
@@ -18,7 +20,7 @@ that it is read from or the written result of a function called, and else `null`
 ([E8.6](../../spec/expressions.md#e8-6)). Where the text leaves it open and a type argument may decide it, the cast is
 refused.
 
-**Class prevented.** A failed cast that hands back something else because a call made a type parameter a union. A bound met by one function and a body that calls another, or that calls the caller's for a value of
+**Class prevented.** A failed cast whose result changes because a call made a type parameter a union. A bound met by one function and a body that calls another, or that calls the caller's for a value of
 its own, and a function value that does what another module than the one that names it says.
 
 ## Interface
@@ -29,9 +31,10 @@ its own, and a function value that does what another module than the one that na
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
-| what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
+| what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay`, `handsBack` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
 | whether a failed plain `as` hands back its value or null (E8.6) | `compiler/core/says.vl:handsBack` | `stmts.vl:missed` |
+| whether a test or an assignment showed something of what a cast reads | `compiler/core/nulls.vl:testedTo` | `says.vl:handsBack` |
 | whether a method can only be the one that every list or map has | `compiler/core/says.vl:isBuiltIn`, asked before `calls.vl:methodOf` finds what runs | `says.vl:partSays`, `aheadSays` |
 | whether a module below has a public name | `compiler/core/tops.vl:isBelow`, which `reuse.vl:answerNow` answers again in a later build | `says.vl:isBuiltIn` |
 | which module meets the bounds of a function value | `compiler/core/lent.vl:namedIn`, which `tops.vl:functionOf` reads back | `generics.vl:metBy` |
@@ -145,7 +148,11 @@ its own, and a function value that does what another module than the one that na
 - A plain `as` in a function with type parameters, or with a parameter without a type, is refused where a type argument
   that is a union may have made the value one and the text leaves that open (`handsBack`): after a test or an assignment
   of the value, and where nothing is said of it. The types alone show a test before a copy: they lack a member that the
-  text has. What gets a wrong answer is listed in [Open work](../../internals/core-open-work.md).
+  text has. So is
+  one of a value of which nothing is said in a lambda inside a function or lambda that has a parameter without a type.
+- `says.vl:getsLambda` tells by the syntax around it whether a lambda without parameter types has them from its calls,
+  and misses some, listed in [Open work](../../internals/core-open-work.md). A note of the walk that a place gave a
+  lambda its types would replace it.
 - Refused, as the text doesn't say of which type parameter the value is: one whose written type is a union or an
   intersection with the type parameter other than `T | null`, the value of a `match` or of a block of several
   statements, what a lambda gives that is more than four deep in others, what a function without a written result
