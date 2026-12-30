@@ -371,20 +371,20 @@ same(-1) // prints false
 Arithmetic ([E2.2](expressions.md#e2-2)) and `<` ([E3.3](expressions.md#e3-3)) work with the one number type that
 the value of a union has when they run. Beside an `i32` the number is therefore read as an `i32`.
 
-**In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), a value with a type beside the
-number decides first if the union has several number types, also from a branch further out or in:
+**In a list, an `if` or another place where values meet** ([T3.6](#t3-6)), the union reads the number in the
+same way, whatever stands beside it, also in a branch inside another branch:
 
 ```vl
 const n: i32 = 1
-const xs: (i32 | i64)[] = [n, 0xFFFFFFFF] // both are an i32
-print(xs[1]) // prints -1
+const xs: (i32 | i64)[] = [n, 0xFFFFFFFF]
+print(xs[1]) // prints 4294967295
 ```
 
 > Why: With one number type, the bits can only be meant for that one. With several, no type is the
 > obvious one, so the digits decide. More than 32 bits beside an `i64` are almost always a 64-bit pattern,
 > such as `0x9E3779B97F4A7C15`, which as digits would be refused or become a float.
 
-> Status: partial: `{ x: 0xFFFFFFFF }`, or a calculation there, as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`, and a number in a branch on the left of `??` is read without the values on its right.
+> Status: partial: `{ x: 0xFFFFFFFF }`, or a calculation there, as an `{ x: i32 } | { x: f64 }` has the `i32` -1, `[x] == [0xFFFFFFFF]` is false for an `x: 1 | 4294967295` that holds 4294967295, also in a record, a direct call of `toString` from `std:fmt` prints -1 for `0xFFFFFFFF`, and a number in a branch on the left of `??` is read as if no type were asked for.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 

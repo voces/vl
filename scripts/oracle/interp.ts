@@ -3426,6 +3426,8 @@ export class Interp {
             // constants a join adopts (E15.2).
             out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
+            // A place with several number types reads a radix element by itself (T2.3a).
+            if (el && isConstTree(it) && treeHas(it, "radix") && this.severalAt(el, env)) { out.push(this.convert(this.eval(it, env, el), el, env)); continue; }
             // A radix tree computes at the typed elements' one integer type (T2.3).
             const intK = (typedK === "i32" || typedK === "i64") && isConstTree(it) && treeHas(it, "radix") ? typedK : null;
             let v = this.litSetAtFloat(this.eval(it, env, intK ? { k: "name", name: intK, args: [] } : el), it, el, env);
@@ -3957,7 +3959,7 @@ export class Interp {
         const dk = numKind(litDefault(lit))!;
         return WIDENS[dk]?.includes(k) || WIDENS[k]?.includes(dk) ? toKind(l, wider(dk, k)) : l;
       }
-      const several = isConstTree(e.r) && treeHas(e.r, "radix") ? this.severalNumbers(e.l, env) : null;
+      const several = isConstTree(e.r) && treeHas(e.r, "radix") ? this.severalAt(exp, env) ?? this.severalNumbers(e.l, env) : null;
       if (several) return this.atSeveral(e.r, several, env);
       // Beside a left of one integer type the default takes it before the destination does (T3.6).
       const lk = !litR && isConstTree(e.r) && treeHas(e.r, "radix") ? this.coalIntKind(e.l, env) : null;
@@ -5188,8 +5190,11 @@ export class Interp {
   }
   // `e`'s type where it is a union with several number types, else null (T2.3a).
   severalNumbers(e: Expr, env: Env): Ty | null {
+    try { return this.severalAt(this.staticTy(e, env), env); } catch { return null; }
+  }
+  // `t` where it is a union with several number types, else null.
+  severalAt(t: Ty | null, env: Env): Ty | null {
     try {
-      const t = this.staticTy(e, env);
       const r = t && !mentionsParam(t, env) ? this.resolve(t, env) : null;
       if (r?.k !== "union") return null;
       const ns = this.unionArms(r, env).map((x) => this.resolve(x, env)).map((x) => x.k === "name" ? x.name : "");
@@ -5198,6 +5203,11 @@ export class Interp {
   }
   litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
+    // A place with several number types reads a radix arm by itself, as the decimal of its value (T2.3a).
+    if (v instanceof Lit && v.radix && this.severalAt(exp, env)) {
+      const x = this.convert(v, exp!, env);
+      return x instanceof Lit ? this.litJoin(x, null, ok, env, exp, nested) : x;
+    }
     const several = v instanceof Lit && v.radix && tk?.k === "expr" && isConstTree(tk.e) && ok?.k === "expr" ? this.severalNumbers(ok.e, env) : null;
     if (several && tk?.k === "expr") return this.atSeveral(tk.e, several, env);
     // A tree wider than 32 bits meets a float literal at `i64 | f64`, where it is the number it works out to (T2.3a, T3.6).
