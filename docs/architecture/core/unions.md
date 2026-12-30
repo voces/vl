@@ -124,11 +124,11 @@ record that exists keeps its type, so beside one that doesn't go to that type it
 fields and literals are the only ones to take it, or the only one of those with all of its fields, or with those alone
 (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the first that has all of its own, and
 one that the union as a whole doesn't take goes to a member only where exactly one takes it (`made.vl:madeAt`). One that is a
-member and not another only by a field that it leaves out is refused (`deliver.vl:isTorn`). `joints.vl:armValue` reads each
-radix constant of a join as the union reads it alone (`unions.vl:readFor`) before anything meets it, and gives one of more than
-32 bits the type of its member there. At a number type, `exprs.vl:chosen` does. A list in a spread has its place's type. A
-constant goes to a union with several nominal members that take it as the one made of its own type, else by
-`deliver.vl:landNew`.
+member and not another only by a field that it leaves out, or whose fields go to no one member, is refused
+(`deliver.vl:isTorn`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
+(`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. At a number
+type, `exprs.vl:chosen` does. A list in a spread has its place's type. A constant goes to a union with several nominal members
+that take it as the one made of its own type, else by `deliver.vl:landNew`.
 
 A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
 place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
@@ -343,8 +343,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, never runs and gives no warning ([S7.7](../../spec/statements.md#s7-7)).
 - An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
-- A list that nothing is put in goes to no place of another list type. In a new record at a union it picks a member by
-  itself. So does a new record that a lambda gives at a union of functions, as `() => ({ name: "a" })`.
+- A list that nothing is put in goes to no place of another list type. In a new record at a union an empty container picks
+  a member by itself. So does a lambda that gives a new record, and a new record with a field that no member has.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
 - Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>
   n, () => n + 1]`.

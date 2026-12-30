@@ -753,8 +753,8 @@ print(w is A) // prints true
 print(w is B) // prints true
 ```
 
-**A field of a record literal** can have only one type. If some members have every field of the literal,
-only those count. Where they give the field different types, it takes the type that its value would take in
+**A field of a record literal** can have only one type. If the literal fits some members that have all its
+fields, only those count. Where they give the field different types, it takes the type that its value would take in
 a union of those types. So `{ x: 1 }` as an `{ x: i64 } | { x: f64 }` has an `i64`, as `1` has in an
 `i64 | f64`. It is then only the first of the two members.
 
