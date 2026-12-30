@@ -43,6 +43,7 @@ import {
   isOpen,
   keptBy,
   ownerOf,
+  walksSkipped,
 } from "./opens"
 import {
   ArrayLit,
@@ -148,7 +149,15 @@ import {
   intText,
   sortOf,
 } from "./table"
-import { hasPart, membersOf, same, shapeOf, showType, unnamed } from "./shapes"
+import {
+  hasPart,
+  isLeftOf,
+  membersOf,
+  same,
+  shapeOf,
+  showType,
+  unnamed,
+} from "./shapes"
 import { deliver } from "./deliver"
 import {
   armType,
@@ -183,7 +192,6 @@ import {
   meetsResult,
   resultWith,
   unbounded,
-  writtenBound,
 } from "./generics"
 import { AskedName, AskedPart, Fault, faultAt } from "./asked"
 import { levelsOf, neverCloses, roundsIn, tied } from "./self_held"
@@ -216,7 +224,14 @@ import {
   turned,
   typedOut,
 } from "./nulls"
-import { backAt, forked, knowBoth, knowOnly, knownSince } from "./paths"
+import {
+  backAt,
+  fallsOut,
+  forked,
+  knowBeside,
+  knowBoth,
+  knownSince,
+} from "./paths"
 import { unproved } from "./types"
 import {
   asOne,
@@ -253,6 +268,7 @@ import {
   functionOf,
   keyOf,
   namesTruth,
+  resultAtNode,
   typeAt,
 } from "./tops"
 import { asOwn, asTyped } from "./unions"
@@ -581,7 +597,9 @@ export function statement(w: Walk, node: i32) {
       ifStatement(w, n, node)
     }
     MatchExpr => {
-      matchStatement(w, n, node, statementArms)
+      matchStatement(w, n, node, (w, c, yes, no, then, other, falls) => {
+        statementArms(w, c, yes, no, then, other, () => false, falls)
+      })
     }
     WhileStmt => {
       turning(w, node, () => { whileLoop(w, n, node) })
@@ -1144,11 +1162,14 @@ function ifStatement(w: Walk, n: IfStmt, node: i32) {
     () => {
       if n.ifElse >= 0 { scoped(w, () => { inBlock(w, n.ifElse) }) }
     },
+    () => fallsOut(n.ifThen),
+    () => fallsOut(n.ifElse),
   )
 }
 
 // Runs `then` where `c` is true, which shows `yes`, and `other` where it is false, which shows `no`. An arm
-// that the types rule out is not walked.
+// that the types rule out is not walked. `thenFalls` and
+// `otherFalls` say that the arm may come to its end (`paths.vl:fallsOut`).
 function statementArms(
   w: Walk,
   c: Opnd,
@@ -1156,6 +1177,8 @@ function statementArms(
   no: Fact[],
   then: () => void,
   other: () => void,
+  thenFalls: () => boolean,
+  otherFalls: () => boolean,
 ) {
   const live = w.live
   const unset = w.unset
@@ -1179,7 +1202,7 @@ function statementArms(
   // The other arm's writes did not run on this path.
   backAt(w, fork)
   knowAll(w, no)
-  w.b.at = []
+  openBody(w.b)
   if rulesOut(no) {
     ruledOut(w, no, other)
     w.live = false
@@ -1190,9 +1213,25 @@ function statementArms(
   const elseKnown = knownSince(w, fork)
   forget(w, mark)
   // Past an arm that never ends, what the other one knows still holds.
-  if !thenLive { knowOnly(w, fork, elseKnown) }
-  else if !w.live { knowOnly(w, fork, thenKnown) }
-  else { knowBoth(w, fork, thenKnown, elseKnown) }
+  if !thenLive {
+    knowBeside(
+      w,
+      fork,
+      elseKnown,
+      thenKnown,
+      () => rulesOut(yes) && thenFalls(),
+    )
+  } else if !w.live {
+    knowBeside(
+      w,
+      fork,
+      thenKnown,
+      elseKnown,
+      () => rulesOut(no) && otherFalls(),
+    )
+  } else {
+    knowBoth(w, fork, thenKnown, elseKnown)
+  }
   stmt(w.b, sIf(c, a, b, -1, false))
   if thenLive {
     w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
@@ -1374,7 +1413,8 @@ function giveBound(w: Walk, arg: i32, node: i32) {
 function boundValue(w: Walk, v: Value, arg: i32, node: i32) {
   const bound = w.i.bound
   asked(w, v, bound)
-  const at = placed(w, v, bound)
+  // The result holds no such value, but its type names it.
+  const at = if isLeftOf(w.ts, v.ty, bound) { bound } else { placed(w, v, bound) }
   const all = if w.i.result == NEVER { at } else { oneOf(w.ts, w.i.result, at) }
   const ty = if all != NEVER && same(w.ts, all, w.i.result) { w.i.result } else { at }
   const o = deliverTo(w, v, ty, arg)
@@ -2221,7 +2261,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
     const d = if i.decl < 0 { null } else { nodeAt(i.decl) }
     if d is LetDecl && i.stands == null {
       cellBody(w, i, d)
-      if w.again { continue }
+      if w.again || walksSkipped(w.opens) { continue }
       return
     }
     if i.decl < 0 { topLevel(w) }
@@ -2232,7 +2272,7 @@ function walkRounds(run: Run, i: Instance, declared: Answer | null) {
       w.b.ended = null
       stmt(w.b, { tpWhy: 0 })
     }
-    if run.told.delete(ownerOf(i)) { w.again = true }
+    if run.told.delete(ownerOf(i)) || walksSkipped(w.opens) { w.again = true }
     if run.anew.delete(ownerOf(i)) && !run.stale && !isOutdated(w, i) {
       if isResultRead(i)
         || run.fed.has(ownerOf(i))
@@ -2523,7 +2563,7 @@ function functionBody(w: Walk, i: Instance) {
   bindTypes(w, d, own.map((b) => b.ty))
   // A result written with a type parameter that is open is of that type all the same, at the name it has here.
   if i.open && i.asked < 0 && isOpenResult(w, d) {
-    i.bound = writtenBound(w, d)
+    i.bound = resultAtNode(w, d.fnRet)
   }
   const around = bringAround(w, i, count)
   knowHanded(w, i, around)
