@@ -4,7 +4,7 @@ Evergreen operational reference for building, testing, debugging, and running ra
 
 ## Pipeline & layout
 
-`source -> compiler/lexer.vl -> compiler/parser.vl (hand-written AST, compiler/ast.vl) -> checker (check_*.vl, typecheck.vl) -> emitter pass table (emit_*.vl) -> IR (ir_*.vl) -> WasmGC`.
+`source -> compiler/lexer.vl -> compiler/parser.vl (hand-written AST, compiler/ast.vl) -> core (core/*.vl: names, types, calls, findings, then the IR of each function) -> IR passes (ir_*.vl) -> emitter (emit_*.vl, wasmEmit.vl) -> WasmGC`.
 See [`docs/architecture/README.md`](../architecture/README.md) for mechanism invariants.
 
 - `compiler/` — self-hosted compiler (`*.vl`) compiled to the wasm seed (`build/vl-compiler.wasm`), plus side-effect-free `.ts` leaves for LSP/playground/JS hosts (`coreTypes.ts`, `diagnostics.ts`, `optHost.ts`, `trapHost.ts`, no `node:`/`process`). `runtime/loader.js` loads built modules.

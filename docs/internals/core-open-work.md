@@ -144,6 +144,8 @@ With another message:
 - `vl build compiler/core/program.vl`, a module as the program: "internal compiler error" in the code of
   `core/tree.vl:readFrom`. `entry.vl`, which holds the same function, builds.
 - A fault in the IR of a program names a type by its shape and not by its name.
+- `vl check --fix` takes away an annotation that a list needs, for a list that a generic call fills and one that a `readonly`
+  list of unions views (`FIX_CHANGES` in `scripts/other-builds.vl`).
 - An error has no code: `--json` gives none (D4.4), and no quick fix reads `ufcs-not-method`, `range-never-runs`,
   `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`.
 - A hint on a redundant annotation is left out for a function's variable that one inside it shares and for a lambda without a
@@ -151,11 +153,12 @@ With another message:
 
 ## Slow compiles
 
-- Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 16 rows at 1.25 times their reading): appends
+- Programs whose cost grows too fast (`tests/vl-scaling/scaling_shape.test.vl`, 17 rows at 1.25 times their reading): appends
   to a field, an element or a map's value in a loop, which copy the text so far each time the program runs (the first to win
   back; `s = s + x` of a variable is fast); a chain of `let`s that each take the last one's `i64`, a round for each; a call
   through a table of 800 functions; 6,000 statements inside each other (`core/paths.vl:countsAt` reads each write once for
-  every branch around it); record types that hold one twice; and eleven that are just over it.
+  every branch around it); 2,400 distinct unions, which cost 4.39 times what 120 do; record types that hold one twice; and
+  eleven that are just over it.
 - A chain of 16 or more `const` floats that each name the last one twice, where the build fills the cache: the record of such
   a value is written once for each path to it, so 16 take 1 s and 20 take 20 s. With `VL_NO_CACHE=compile` they take no time.
 - Records that hold the one before twice (`const p1 = { a: p0, b: p0 }`) over an open list, passed to a function without

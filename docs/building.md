@@ -128,7 +128,7 @@ Everything above runs natively on Windows, with Git for Windows supplying the sh
 
 | Path | Contents |
 |---|---|
-| [`compiler/`](../compiler) | The self-hosted compiler: `lexer.vl`, `parser.vl`, `typecheck.vl`, `wasmEmit.vl` and more. |
+| [`compiler/`](../compiler) | The self-hosted compiler: `lexer.vl`, `parser.vl`, `core/` (the types), `wasmEmit.vl` and more. |
 | [`scripts/vl-host/`](../scripts/vl-host) | The Rust `vl` host (wasmtime embedding). |
 | [`scripts/`](../scripts) | Bootstrap, fixpoint and gate scripts (`fetch-seed.sh`, `refresh-compiler.sh`, `native-fixpoint.vl`, `gate.sh`). |
 | [`std/`](../std) | The VL standard library (`std:` modules, such as `std:fmt`). |

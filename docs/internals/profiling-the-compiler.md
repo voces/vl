@@ -6,7 +6,7 @@
 
 ```sh
 vl build compiler/entry.vl -o /tmp/names.wasm --names --compiler build/vl-compiler.wasm
-VL_PROFILE_GUEST=/tmp/p.json vl check compiler/typecheck.vl --compiler /tmp/names.wasm
+VL_PROFILE_GUEST=/tmp/p.json vl check compiler/parser.vl --compiler /tmp/names.wasm
 vl run scripts/profile-rank.vl -- /tmp/p.json 20   # rank by SELF time
 ```
 

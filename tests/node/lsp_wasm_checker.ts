@@ -21,7 +21,7 @@ const log = (m: string) => logs.push(m);
 
 const noSiblings = () => undefined;
 
-// The mismatch renderer's remedy for a narrowing number (compiler/check_mismatch.vl).
+// The mismatch renderer's remedy for a narrowing number.
 const LOSSY_F32 = "argument 1: expected f32, got f64 — the conversion is lossy and must be made " +
   "explicit with `as` (write `x as f32`)";
 const LOSSY_I32 = " — the conversion is lossy and must be made explicit with `as` (write " +
@@ -1713,7 +1713,7 @@ test("wasm-symbols: scopeAt respects block scope (an inner binding does not leak
 
 // ── D9 slot 5: ONE user-facing render pathway (`tyToStrUser`) + named signatures ──
 // Every type string a person reads renders through `tyToStrUser`/`tyToStructStrUser`
-// (demangle ∘ render, typecheck.vl) — the module merge renames every top-level decl
+// — the module merge renames every top-level decl
 // `name` → `name$mN` (the ENTRY included, as `$m0`), and before the pathway existed
 // each query exit leaked those internal names one surface at a time (hover showed
 // `Expectation$m1` live). One fixture per leak surface, each pinned to the

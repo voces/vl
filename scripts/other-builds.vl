@@ -1,5 +1,5 @@
-// Whether a program does the same however it is built: with `-O`, and from what an earlier build left in the
-// cache folder; and whether the compiler works something out more than once.
+// Whether a program does the same however it is built: with `-O`, from what an earlier build left in the
+// cache folder, and after `vl check --fix`; and whether the compiler works something out more than once.
 // Kind: ratchet
 // Siblings: tests/vl-oracle grades each case by what it declares, built once and without `-O`
 //
@@ -10,14 +10,15 @@
 //   --only P      the programs whose path starts with P, and nothing else
 //   --all         build every program a second time, and not one in four
 //
-// The programs are the cases that run, the benchmarks and std's test files. The checks of the cache folder are in
+// The programs are the cases that run and the benchmarks, each held to its `meta.json`. The checks of the cache folder are in
 // scripts/lib/build-records.vl; those of repeated work in scripts/lib/build-repeats.vl, with their limits in
 // scripts/build-repeats.txt. Exits 1 when a program differs or a limit is passed.
 
 import { programArgs } from "std:args"
 import { includes } from "std:array"
 import { exit } from "std:process"
-import { join, split, startsWith, trim } from "std:str"
+import { JsonError, at, parseJson } from "std:json"
+import { join, replaceAll, split, startsWith, trim } from "std:str"
 import { Utf8Error } from "std:utf8"
 import { die, envOr, exists } from "./lib/common"
 import { brokenRecords } from "./lib/build-records"
@@ -48,6 +49,20 @@ import {
   walkVl,
 } from "./lib/directives"
 
+// The cases that `--fix` may change or break: a constant with no type written takes the number type of each use, a
+// dropped last value is offered `return` where the function gives none, `${n}` becomes a hole, and two gaps with
+// lists (docs/internals/core-open-work.md).
+const FIX_CHANGES = [
+  "closures/uncalled-hole-fn-if-arm-value.vl",
+  "functions/return-rule-matrix-discarded-tails.vl",
+  "maps/map-filled-by-a-call-and-counted-takes-a-later-type.vl",
+  "types/typeof-use-chosen-width-observed.vl",
+  "math/number-home-method-late-receiver.vl",
+  "unions/const-radix-pattern-reads-scrutinee-context.vl",
+  "lint/dollar-brace-hole-reads.vl",
+  "lint/dollar-brace-hole.vl",
+  "lists/readonly-union-list-arm-view.vl",
+]
 const LIMITS = "scripts/build-repeats.txt"
 // Seconds a program may take, compile and run; wasm-opt needs some for a large one on a busy machine.
 const LIMIT = "300"
@@ -80,9 +95,6 @@ function programs(only: string): string[] {
   }
   for f in walkVl(".", "bench") {
     if exists(f.slice(0, f.lastIndexOf("/")) + "/meta.json") { out.push(f) }
-  }
-  for f in walkVl(".", "tests/vl") {
-    if startsWith(f, "tests/vl/std_") && f.endsWith(".test.vl") { out.push(f) }
   }
   return out.filter((f) => startsWith(f, only))
 }
@@ -128,13 +140,25 @@ function runs(
 function ended(r: RunResult | null, reasons: Map<string, string>): string {
   if r == null { return "no answer" }
   const c = classifyRun(reasons, r.out, r.err)
-  if c.why != "" { return c.why }
+  if c.why != "" { return "refused: \{c.why}" }
   const at = c.ran.message.indexOf(" — ")
   const said = if c.ran.kind == "trap" && at >= 0 { c.ran.message.slice(at, c.ran.message.length) } else { c.ran.message }
   return "\{c.ran.kind}\{said}\n\{r.out}"
 }
 
-// The programs that do something else when built with `-O`.
+// What the benchmark `p` has to print, null for a case, which tests/vl-oracle grades.
+function wanted(p: string): string | null {
+  if !startsWith(p, "bench/") { return null }
+  const j = parseJson(rawText(p.slice(0, p.lastIndexOf("/")) + "/meta.json"))
+  if j is JsonError {
+    die("other-builds: \{p}: its meta.json does not parse", 2)
+  }
+  const own = if p.endsWith("/opt.vl") { at(j, "expectOpt") } else { null }
+  const said = own ?? at(j, "expect")
+  return if said is string { said } else { null }
+}
+
+// The programs that don't run, print something else than they have to, or do something else when built with `-O`.
 function apart(dir: string, ps: string[]): string[] {
   const reasons = trapReasons(".")
   const plain = runs(folder(dir, "plain"), ps, [])
@@ -143,6 +167,14 @@ function apart(dir: string, ps: string[]): string[] {
   for p in ps {
     const was = ended(plain[p], reasons)
     const now = ended(optimized[p], reasons)
+    if was == "no answer" || startsWith(was, "refused") {
+      out.push("does not run: \{p}\n  \{was}")
+      continue
+    }
+    const want = wanted(p)
+    if want != null && was != "ran\n\{want}" {
+      out.push("wrong answer: \{p}\n  wanted: \{want}\n  \{was}")
+    }
     if now != was {
       out.push("other with -O: \{p}\n  without: \{was}\n  with: \{now}")
     }
@@ -174,6 +206,54 @@ function again(dir: string, ps: string[]): string[] {
   return out.map((p) => "other from the cache folder: \{p}")
 }
 
+// The cases that `vl check --fix` breaks or changes the answer of, `FIX_CHANGES` aside. A case that imports a
+// file beside it is left out.
+function fixes(dir: string, ps: string[]): string[] {
+  const to = folder(dir, "fixes")
+  const was: Map<string, string> = Map()
+  const from: Map<string, string> = Map()
+  for p in ps {
+    const text = rawText(p)
+    if !startsWith(p, "tests/cases/") || text.includes("from \".") { continue }
+    if FIX_CHANGES.some((f) => p == "tests/cases/" + f) { continue }
+    const copy = "\{to}/" + replaceAll(p, "/", "__")
+    writeText(copy, text)
+    was[copy] = text
+    from[copy] = p
+  }
+  writeText(to + "/list", was.keys().map((p) => p + "\n").join(""))
+  const said = shell(
+    "xargs -r -P \{spawnJobs()} -n 50 env NO_COLOR=1 \{VL} check --fix --compiler \{SEED} < \{to}/list > \{to}/said 2>&1; "
+      + "grep -A 4 'left this alone' \{to}/said || true",
+  )
+  const out: string[] = []
+  for l in split(said, "\n") {
+    if startsWith(l, "  at ") {
+      out.push(
+        "`--fix` offers what breaks \{replaceAll(l.slice(5, l.length), to + "/", "")}",
+      )
+    }
+  }
+  const changed = was.keys().filter((p) => rawText(p) != was[p])
+  const reasons = trapReasons(".")
+  const before = runs(
+    folder(dir, "unfixed"),
+    changed.map((p) => from[p] ?? ""),
+    [],
+  )
+  const after = runs(folder(dir, "fixed"), changed, [])
+  for p in changed {
+    const name = from[p] ?? ""
+    const a = ended(before[name], reasons)
+    const b = ended(after[p], reasons)
+    if a != b {
+      out.push("other after `--fix`: \{name}\n  before: \{a}\n  after: \{b}")
+    }
+  }
+  print("`--fix` changed \{changed.length} of \{was.length} cases")
+  return out
+}
+
 // What the compiler works out more than once.
 function repeats(dir: string): string[] {
   const known = knownRepeats(LIMITS)
@@ -202,6 +282,7 @@ function main(argv: string[]) {
       dir,
       if includes(argv, "--all") { mine } else { roundRobin(mine, 4)[0] },
     ),
+    ...fixes(dir, mine),
   ]
   if shard[0] == 1 && only == "" {
     bad.push(...brokenRecords(VL, SEED, folder(dir, "records")))

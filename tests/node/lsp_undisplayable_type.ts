@@ -10,7 +10,7 @@
 // in the playground, the inferred return type rendered as `any | any`.
 //
 // Every rendered type the editor shows comes from ONE native producer, `tyToStr`
-// (compiler/typecheck.vl), whose own header calls it "type → string (for
+//, whose own header calls it "type → string (for
 // diagnostics)". It emits two tokens VL cannot spell:
 //   `_`       — NO TYPE WAS DETERMINED HERE: a `?fn.N` inference hole (an
 //               un-annotated, still-polymorphic param) and, in the same token, an
@@ -36,7 +36,7 @@
 //     a non-VL name, and the two holes are DISTINCT types (`?f.0`/`?f.1`) whose
 //     distinctness `tyToStr` has already destroyed. That half is a producer fix,
 //     filed against `typecheck.vl`; the host cannot do it correctly.
-//     UPDATE — that producer fix has landed. `inlayHole` (typecheck.vl) now reads
+//     UPDATE — that producer fix has landed. `inlayHole` now reads
 //     a union as a DATA STRUCTURE: a union whose members are ALL holes is itself a
 //     hole and is never offered as a hint, matching the answer the BARE hole always
 //     got. The host filter below is UNCHANGED and still does not suppress `_` —

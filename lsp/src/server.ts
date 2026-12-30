@@ -156,7 +156,7 @@ const tagMap: Record<VLDiagnosticTag, DiagnosticTag> = {
 type Checked = { version: number; diagnostics: VLDiagnostic[]; graph: string[]; took: number };
 const checkedByUri = new Map<string, Checked>();
 
-// A type mismatch's payload (`mismatchData`, compiler/check_mismatch.vl) as related information:
+// A type mismatch's payload as related information:
 // the declaration its closing note line names. `defPath` is spelled relative to the entry's
 // directory, a `std:` key, or "" for the document itself.
 const relatedOf = (
