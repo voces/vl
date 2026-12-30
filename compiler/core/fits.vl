@@ -666,7 +666,10 @@ function member(ts: Types, q: Asking, a: i32, b: i32, place: Place): i32 {
     return if place != "field" && widens(base, b) { YES } else { NO }
   }
   if x.form == "known" && y.form == "func" {
-    return if ts.knownFits(a, b) { YES } else { NO }
+    if !ts.knownFits(a, b) { return NO }
+    // Of what it hands on, only a `void` where any type of a value goes can still refuse it.
+    const own = if q.table === ts.standAtSome { ts.knownUsed(a, b) } else { -1 }
+    return if own < 0 || stands(ts, own, b, "value") == NO { YES } else { ask(ts, q, own, b, "value") }
   }
   if x.form != y.form { return NO }
   return match x.form {
@@ -961,16 +964,7 @@ function testFresh(ts: Types, q: Asking, a: i32, b: i32): i32 {
   return match n.form {
     "seen" | "proved" => knownTest(ts, q, n, b)
     "held" => heldTest(ts, q, n.kids[0], b, y)
-    "known" => if y.form == "func" && ts.knownFits(a, b) { FITS } else { NEVER_FITS }
-    "func" => if alike
-      && standsBy(
-      ts,
-      if q.table === ts.atSome { ts.standAtSome } else { ts.fits },
-      a,
-      b,
-      "value",
-    )
-      != NO { FITS } else { NEVER_FITS }
+    "known" | "func" => if y.form == "func" && standsBy(ts, standTable(ts, q), a, b, "value") != NO { FITS } else { NEVER_FITS }
     "record" => if alike && y.name == "" && y.names.every((f) => n.names.includes(f)) { fieldsTest(ts, q, n, y) } else { NEVER_FITS }
     "list" | "map" | "set" => if alike { partsTest(ts, q, n, y) } else { NEVER_FITS }
     "prim" | "strLit" | "intLit" | "boolLit" | "numeral" | "union" | "new" | "alias" | "knot" => NEVER_FITS
@@ -1100,13 +1094,19 @@ export function readsOther(
   return false
 }
 
+// Where the answers of `stands` that question `q` of a test asks for are kept.
+function standTable(ts: Types, q: Asking): Kept<i64, i32> {
+  return if q.table === ts.atSome { ts.standAtSome } else { ts.fits }
+}
+
 function fieldsTest(ts: Types, q: Asking, n: TypeNode, y: TypeNode): i32 {
   let r = FITS
   for f, i in y.names {
     const at = n.names.indexOf(f)
     if at < 0 { continue }
     const own = n.kids[at]
-    if y.marks[i] && readsAs(ts, own, y.kids[i]) {
+    if y.marks[i]
+      && standsBy(ts, standTable(ts, q), own, y.kids[i], "part") != NO {
       if n.marks[at] && losesNumber(ts, own, y.kids[i]) {
         r = least(r, MAY_FIT)
       }
