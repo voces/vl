@@ -28,14 +28,12 @@ import {
 } from "./ast"
 import {
   adoptedTyAt,
-  nodeAtomSrcTyIxOf,
   nodeBoxTyIxOf,
   nodeCtxTyIxOf,
   nodeRepStamped,
 } from "./check_core_state"
 import { numLitDstTy } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
-import { tyIsNulLitUnionNiche, tyIsValueUnion } from "./check_ty_rep"
 import { nodeTyIxAtFrame, nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"
 import {
   T,
@@ -43,7 +41,6 @@ import {
   TyFunc,
   tyAt,
   tyIsHole,
-  tyIsNulValueUnionBox,
   tyScalarBasePrim,
 } from "./check_types"
 import { numLexIsFloat } from "./emit_bignum"
@@ -100,20 +97,6 @@ export function nestedFnDeclaredIn(name: string, pp: i32) {
 // renames, does without a reported edit.
 export const capMemoGenKey = memoKeyNew(6)
 export let capMemoEdits: i32 = 0
-// An armed pass that rewrites a body without minting a node (re-pointing a child at an
-// existing one, appending a shared default argument) calls this after the edit. Defensive:
-// no edit reported today changes a capture set, but nothing makes that hold for the next one.
-export function capMemoNoteEdit() {
-  capMemoEdits = capMemoEdits + 1
-  return 0
-}
-
-// Restarts the edit count at compile start, after `memoCompileReset` has cleared the key it feeds.
-export function capMemoEditsReset() {
-  capMemoEdits = 0
-  return 0
-}
-
 // The innermost loop under statement `ix` declaring a variable of name `sid`
 // whose body contains node `at`, or -1. Stops at a `FuncDecl`, which is its own frame.
 export function modLoopHolding(ix: i32, sid: i32, at: i32): i32 {
@@ -282,15 +265,6 @@ export function readNarrowedToNull(ix: i32, fnIx: i32): boolean {
   return isNullTy(readNarrowedTyAt(ix, fnIx))
 }
 
-// Whether the read `ix` is pinned to `null` out of a union box rather than a niche: a hint the
-// read lifts, testing the box's tag at run time, since a write after the test may have filled it.
-export function readNarrowedBoxToNull(ix: i32, fnIx: i32): boolean {
-  if !readNarrowedToNull(ix, fnIx) { return false }
-  const s = readNarrowedStoreAt(ix, fnIx)
-  if tyIsNulLitUnionNiche(s) { return false }
-  return tyIsValueUnion(s) || tyIsNulValueUnionBox(s)
-}
-
 // The type of node `ix` inside function `fnIx` (-1: module scope, asked only of a binding): once
 // instances exist, its elaboration's there where its checker type is open (in a keyed frame, one
 // holding an allocation the key binds is) or an instance recorded it; else its checker type. A copy
@@ -376,20 +350,6 @@ export function boxDstTyAt(ix: i32, fnIx: i32): i32 {
       if e >= 0 { return e }
     }
     const t = nodeBoxTyIxOf(at)
-    if t >= 0 { return t }
-    at = tyCarrySrcOf(at)
-    hops = hops + 1
-  }
-  return -1
-}
-
-// The literal set delivered node `ix`'s value holds: the program's record, through the carry
-// chain; -1 where no delivery took a literal-set value. The read-side twin of `boxDstTyAt`.
-export function atomSrcTyAt(ix: i32): i32 {
-  let at = ix
-  let hops = 0
-  while at >= 0 && hops < 8 {
-    const t = nodeAtomSrcTyIxOf(at)
     if t >= 0 { return t }
     at = tyCarrySrcOf(at)
     hops = hops + 1

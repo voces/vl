@@ -92,9 +92,7 @@ statements, such as one that fills a table, each is made where it is used.
 **Constant lists.** `RMakeList` with `mlIter` and `mlAt` -1 reads a list that the module holds once per type and the constants that build it.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
-dropped, or be assigned to a variable of which the same is true (`listLeak`). Today's
-code has the same rule in one place: `compiler/wasmEmit.vl:arrLitIsForIter` marks a list literal that stands
-as a `for` loop's iterable, which no name reaches, so only the loop reads it. An empty list, one of over
+dropped, or be assigned to a variable of which the same is true (`listLeak`). An empty list, one of over
 10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by the
 instructions that build it (`compiler/ir_unit_store.vl:constName`), with each type and text in them by name,
 so the name means the same list in any module, and a text's global comes before the list's.

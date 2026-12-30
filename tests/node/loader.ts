@@ -23,7 +23,6 @@ import process from "node:process";
 import { test } from "node:test";
 import { defaultExterns, load, printImports, VlLoadError } from "../../runtime/loader.js";
 import { assertEq, binaryen, build, ROOT, SKIP } from "./support/vl.ts";
-import { NEW_CORE } from "./support/lsp.ts";
 
 const KINDS = `
 export function add(a: i32, b: i32): i32 { return a + b }
@@ -142,8 +141,7 @@ export function same(f: (x: i32) => i32): i32 { return f(1) }
   assertEq([x.isNull(x.nul(true)), x.isNull(x.nul(false))], [true, false], "boolean | null round trip");
   assertEq(x.lit(x.pick(false)), "b", "a literal union round trip");
   assertEq(x.idb(true), true, "a generic export typed at its instance");
-  if (NEW_CORE) assertEq(x.isNull(null), true, "a raw null for boolean | null");
-  else await refused("a raw null for boolean | null", () => x.isNull(null), "export `isNull` argument 0");
+  assertEq(x.isNull(null), true, "a raw null for boolean | null");
   await refused("a raw number for a literal union", () => x.lit(2), "export `lit` argument 0");
   await refused("a boolean | null token for a literal union", () => x.lit(x.nul(true)), "export `lit` argument 0");
   await refused("a wider literal union's token", () => x.lit(x.lit3()), "export `lit` argument 0");

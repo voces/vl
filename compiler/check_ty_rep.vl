@@ -14,8 +14,6 @@ import {
 // spellings the emitter keys on. Nothing here reads a node, the scope chain or `tErr`; the
 // only state is the scratch lists the atom-kind walks fill.
 
-import { i32ToStr } from "./ast"
-import { tpEnvTyOfName } from "./check_cursor"
 import { fnTagTyIsTagged, mapStoredTyOf } from "./check_fn_tag_facts"
 import {
   flattenVariantsInto,
@@ -26,21 +24,14 @@ import {
   isStringTy,
   nonNullTy,
   nulLitUnionPeelTy,
-  numLitUnionHasBase,
-  primNameOf,
-  tyExcludesNull,
   tyHoldsHole,
   unionSoleNonNullMember,
 } from "./tyquery"
 import {
   RC_UNION_KEY,
   T,
-  TY_F32,
-  TY_F64,
   TY_I32,
-  TY_I64,
   TY_STR,
-  TY_V128,
   TyArray,
   TyErr,
   TyFunc,
@@ -56,7 +47,6 @@ import {
   genAppNameOfTy,
   litBaseTy,
   mapKeyRepTy,
-  mkNullableTy,
   nhInnerOpen,
   nomNameCycle,
   numLitUnionBaseName,
@@ -76,13 +66,8 @@ import {
   tyIsPrimNamed,
   tyKeyOf,
   tyKeyOpen,
-  tyLitMemberTexts,
   tyNameAtoms,
-  tyPathCycles,
-  tyPathWith,
-  tyPrimNameOf,
   tyPrintsAsRef,
-  tyToEmitName,
   tyToEmitNameAt,
   tyToNominalNameAt,
   tyValOf,
@@ -102,24 +87,6 @@ import {
   viewInnerName,
 } from "./tyname"
 
-// Whether every map in type `own` is keyed as the one at its place in type `pt`, through lists,
-// `| null` and map values: a key no hole leaves open is the value's own.
-export function tyMapKeysAgree(own: i32, pt: i32): boolean {
-  if own == pt || own < 0 || pt < 0 { return true }
-  const o = tyAt(own)
-  const p = tyAt(pt)
-  if o is TyArray && p is TyArray {
-    return tyMapKeysAgree(tyElemOf(o), tyElemOf(p))
-  }
-  if o is TyNullable && p is TyNullable {
-    return tyMapKeysAgree(o.nInner, p.nInner)
-  }
-  if !(o is TyMap && p is TyMap) { return true }
-  const ok = tyKeyOf(o)
-  return (ok < 0 || tyHoldsHole(ok) || tyEq(ok, tyKeyOf(p)))
-    && tyMapKeysAgree(tyValOf(o), tyValOf(p))
-}
-
 export function mapKeyKindOfTy(k: i32): i32 {
   const r = mapKeyRepTy(k)
   if r < 0 { return MAP_KEY_STR }
@@ -131,184 +98,6 @@ export function mapKeyKindOfTy(k: i32): i32 {
     code = code + 1
   }
   return mapValKeyAdd(r, tyIsPrimNamed(nonNullTy(r), "string"))
-}
-
-// Codes the key of every map and set type in the arena, so the code count is final before emit
-// lays out anything keyed on it; answers that count.
-export function mapValKeyMintAll(): i32 {
-  let i = 0
-  while i < T.tys.length {
-    const t = tyAt(i)
-    if t is TyMap { mapKeyKindOfTy(tyKeyOf(t)) }
-    i = i + 1
-  }
-  return mapValKeyCount()
-}
-
-// Whether the map rep hashes concrete key type `k`: the built table, never a type variable. An
-// admission asks `admits(k, "key")`; this answers what a concrete key is.
-export function mapKeyTySupported(k: i32) { return mapKeyRepTy(k) >= 0 }
-
-export function cellTagOfTy(t0: i32): string {
-  const t = nonNullTy(t0)
-  if t < 0 { return "" }
-  const tt = tyAt(t)
-  if tt is TyArray { return "#a" + i32ToStr(tyElemOf(tt)) }
-  return mapCellTagOfTy(t)
-}
-
-// `cellTagOfTy` for a receiver that is not a list: a map's tag, or "" for any other receiver (a
-// type variable, a union of containers), which may be either.
-function mapCellTagOfTy(t: i32): string {
-  const tt = tyAt(t)
-  if tt is TyMap { return "#m" + i32ToStr(tyValOf(tt)) }
-  return ""
-}
-
-// Whether `ty` is `T | null` over a primitive other than `string`: a cell holding the value box.
-export function crTyIsScalarBox(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if !(t is TyNullable) { return false }
-  const pn = tyPrimNameOf(nonNullTy(ty))
-  return pn != null && pn != "string"
-}
-
-// Whether a literal may adopt struct arm `tyIx` of a value union: every field has a union-boxed rep
-// today, else the arm stays a loud reject. `scopeTyParams` admits a type parameter the enclosing
-// declaration binds; it is false at a generic callee's argument, whose parameters the call solves.
-export function unionArmBoxSafe(tyIx: i32, scopeTyParams: boolean) {
-  const seen: i32[] = []
-  return unionArmBoxSafeIn(tyIx, seen, scopeTyParams)
-}
-
-// `unionArmBoxSafe` over a record already on `seen`'s path answers true: a recursive record
-// (`next: Node | null`) is one reference slot, and its fields are being checked further up.
-function unionArmBoxSafeIn(
-  tyIx: i32,
-  seen: i32[],
-  scopeTyParams: boolean,
-): boolean {
-  if tyIx < 0 { return false }
-  const t = tyAt(tyIx)
-  if !(t is TyObj) { return false }
-  for s in seen {
-    if s == tyIx { return true }
-  }
-  seen.push(tyIx)
-  // A worklist of field types: a nullable or value-union field queues its inner types.
-  const ftys: i32[] = []
-  for f in t.objFieldTypes { ftys.push(f) }
-  let i = 0
-  while i < ftys.length {
-    if ftys[i] < 0 { return false }
-    const ft = tyAt(ftys[i])
-    match ft {
-      // scalar / string / boolean field — boxes cleanly
-      TyPrim => {}
-      TyObj => {
-        if !unionArmBoxSafeIn(ftys[i], seen, scopeTyParams) { return false }
-      }
-      TyLit => {
-        // A one-member inline literal field (`kind: "circle"`) is the discriminated-union tag. It
-        // boxes as a plain string field rather than an atom, the rep a bare literal annotation
-        // already has; a numeric tag (`kind: 0`, `kind: 1.5`) boxes as its base scalar.
-        if ft.litKind != "str" && !numLitUnionHasBase(ftys[i]) { return false }
-      }
-      TyUnion => {
-        // A literal-union field (`f: K0`) boxes as its interned i32 atom: the variant tables record
-        // the union name (`armFieldElemName`, the `sFieldElemName` twin) and the variant construct path
-        // lowers a member literal as its atom id — the same rep the plain struct field carries.
-        if tyIsLitUnion(ftys[i]) {
-        } else if numLitUnionHasBase(ftys[i]) {
-          // A named numeric litunion boxes as its base scalar, the same rep a plain `kind: i32` /
-          // `kind: f64` field has. Two arms differing only by a numeric tag are told apart by
-          // their field types.
-        } else {
-          // A value-union field (`f: i32 | string`) is the field's union box, the same one a plain
-          // struct literal builds; it boxes when every member does.
-          for m in ft.uMembers { ftys.push(m) }
-        }
-      }
-      // A bare function-typed field (`f: (i32) => K0`) boxes as the closure fat-pointer (code 14):
-      // the variant construct passes the lambda through and the narrowed member call routes to
-      // `call_ref`. A nullable closure field stays out, its arm rep being unproven here.
-      TyFunc => {}
-      // A nullable field (`f: i32 | null`, `f: K0 | null`, `f: Bi | null`) has the rep the plain
-      // struct field already carries, so it boxes whenever its inner type does.
-      TyNullable => ftys.push(ft.nInner)
-      // A list field (`xs: i32[]`, `ps: P[]`, `ss: string[]`): one reference slot in the arm's
-      // struct, exactly as a nested `TyObj` field is. The variant box holds a ref to the arm struct
-      // and the arm struct a ref to the array, so the element rep is not something the variant needs
-      // to know — which is why there is no recursion into `aElem`. An empty hole is still one slot.
-      TyArray => {}
-      // A map or set field (`m: Map<string, V>`, `m: Map<i32, V>`): the same argument as the list
-      // arm above; the rep is present, and any refusal is the arm-pick's alone.
-      TyMap => {}
-      // A type parameter of a declaration enclosing the literal boxes as each instance's argument
-      // does, that body being built per instance (T9.1). A callee's parameter, still being solved at
-      // the call, and an inference hole have no rep yet.
-      TyVar => {
-        if !scopeTyParams || !tpEnvBindsSlot(ft) { return false }
-      }
-      // A negation or an error type has no box rep.
-      TyNeg | TyErr => {
-        return false
-      }
-    }
-    i = i + 1
-  }
-  return true
-}
-
-// Whether type variable `v` is a declared parameter the innermost binding of its name in scope
-// names: the same declaration slot, not a same-named parameter of a callee.
-function tpEnvBindsSlot(v: TyVar): boolean {
-  if v.tvKind != "param" || v.tvBinder < 0 { return false }
-  const e = tpEnvTyOfName(v.tvName)
-  if e < 0 { return false }
-  const b = tyAt(e)
-  return b is TyVar && b.tvBinder == v.tvBinder && b.tvIdx == v.tvIdx
-}
-
-// The byte width of a scalar flat field type, or -1 for anything else. Reads the resolved
-// arena type rather than the spelling, so a nominal newtype over a scalar works with no code
-// for it. `boolean` is deliberately absent: it is an i32 at the wasm level, but this tier
-// exists to match foreign layouts byte for byte, and C's `bool` is one byte, not four.
-export function flatScalarWidth(tyIx: i32) {
-  if tyIx < 0 { return -1 }
-  const t = tyAt(tyIx)
-  if t is TyPrim {
-    // Exhaustive over `PrimName` and `_`-less: `-1` (the outer return) is "not a flat scalar",
-    // a real answer, so a new prim must decide its width here. `boolean` is among the unnamed
-    // deliberately — it is an i32 at wasm level but C's `bool` is one byte, not four.
-    match t.primName {
-      "i32" => {
-        return 4
-      }
-      "f32" => {
-        return 4
-      }
-      "i64" => {
-        return 8
-      }
-      "f64" => {
-        return 8
-      }
-      // A sub-word storage width: one byte, or two.
-      "u8" | "i8" => {
-        return 1
-      }
-      "u16" | "i16" => {
-        return 2
-      }
-      "boolean" | "string" | "void" | "null" | "never" | "v128" => {
-        // No flat width; the outer `-1` stands. A v128 flat field is not wired in S1-S2, so it
-        // declines here rather than claim a width no `flat` load/store path can honour.
-      }
-    }
-  }
-  return -1
 }
 
 // The UN-branded arena index a branded index stands for (itself, when unbranded).
@@ -563,23 +352,6 @@ function nulInnerUnionIsNominal(ty: i32): boolean {
   return false
 }
 
-// The type the row `nulNumScalarUnionName(ty)` names is registered at, or -1 where it names none:
-// `ty` when its member is that scalar, else the scalar's own nullable, so a member that only reps
-// as the scalar (a tagged function set's id) shares that row rather than keying it by `ty`.
-export function nulNumScalarUnionRowTy(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  if !(t is TyNullable) || nhInnerOpen(t.nInner) { return -1 }
-  if tyAt(t.nInner) is TyPrim { return ty }
-  const k = valueRowKind(t.nInner)
-  if k == 0 { return mkNullableTy(TY_I32) }
-  if k == 3 { return mkNullableTy(TY_I64) }
-  if k == 4 { return mkNullableTy(TY_F64) }
-  if k == 5 { return mkNullableTy(TY_F32) }
-  if k == 14 { return mkNullableTy(TY_V128) }
-  return -1
-}
-
 // The pipe-joined union name these value-union kinds register under
 // (`registerValueUnionNameTy` keys on the member-set spelling), or "" for every other type —
 // one home, so the collect pass's registration and the emitter's box lowering cannot disagree.
@@ -722,27 +494,6 @@ function refLeafCount(ty: i32, depth: i32): i32 {
   }
 }
 
-// `K | (L | null)`: literal unions with a null nested in a member rather than wrapping them.
-export function substLitBoxNested(m: i32): boolean {
-  if m < 0 || m >= T.tys.length { return false }
-  const t = tyAt(m)
-  if !(t is TyUnion) { return false }
-  let nested = false
-  for x in t.uMembers {
-    if x < 0 || x >= T.tys.length { return false }
-    if isNullTy(x) || tyAt(x) is TyNullable { nested = true }
-  }
-  if !nested { return false }
-  const ms: i32[] = []
-  flattenVariantsInto(m, ms)
-  for x in ms {
-    if x >= 0 && x < T.tys.length && (tyAt(x) is TyLit || tyIsLitUnion(x)) {
-      return true
-    }
-  }
-  return false
-}
-
 // Whether `ty` is a union of literal unions, literals and strings with a `null`, at least one a
 // literal union or literal, and not itself one literal union: the box `K | L | null` that a
 // `string | null` destination reads as its niche.
@@ -771,26 +522,6 @@ export function tyIsNulStrBoxUnion(ty: i32): boolean {
     else if !(mt is TyPrim && mt.primName == "string") { return false }
   }
   return lit && nul
-}
-
-// Whether a union rides the i32 SPINE rather than a value box: every non-null arm is an
-// `i32`- or `boolean`-repped primitive, or the whole union is a literal one. The spine cases
-// pin a rest element hole and run; a boxed one has no instance.
-export function unionRidesI32Spine(tyIx: i32): boolean {
-  if tyIsLitUnion(tyIx) { return true }
-  if tyIx < 0 || tyIx >= T.tys.length { return false }
-  const t = tyAt(tyIx)
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      const pn = primNameOf(t.uMembers[i])
-      if pn == null { return false }
-      if pn != "i32" && pn != "boolean" && pn != "null" { return false }
-      i = i + 1
-    }
-    return true
-  }
-  return false
 }
 
 // Whether every leaf atom of the (possibly nested) union/nullable type `er` renders to a
@@ -886,93 +617,6 @@ function collectRetAtomKinds(er: i32, out: i32[]) {
     out.push(retAtomKindOf(er))
   }
   return 0
-}
-
-// —— the print gate's boxing question, with the literal softening applied ————————
-// The value-atom kind of one leaf for the print gate: `retAtomKindOf`, plus the literal arm
-// it deliberately lacks. A literal member softens to its base scalar in the name the emitter
-// keys on, so a classifier answering -1 for a literal would call boxed a union the emitter does box; `retAtomKindOf` itself must not learn this arm, since it also feeds `valueUnionRetName`.
-function printAtomKindOf(er: i32) {
-  if er < 0 { return -1 }
-  const t = tyAt(er)
-  if t is TyLit { return retAtomKindOf(litBaseTy(t)) }
-  return retAtomKindOf(er)
-}
-
-// Pushes the print-gate kind of every leaf of `er`, in `collectRetAtomKinds` order, with the
-// scalar-prim dedup `canonEmitName` performs on the softened name — `"a" | string` is one atom
-// (both soften to `string`), `"a" | 1` is two. Only kinds 0-5 dedup; the list kinds
-// deliberately share one code and collapsing there would fold a genuine two-arm union into one.
-function collectPrintAtomKinds(er: i32, out: i32[]) {
-  if er < 0 { return 0 }
-  const t = tyAt(er)
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      collectPrintAtomKinds(t.uMembers[i], out)
-      i = i + 1
-    }
-  } else if t is TyNullable {
-    collectPrintAtomKinds(t.nInner, out)
-    out.push(6)
-  } else {
-    const k = printAtomKindOf(er)
-    if k >= 0 && k <= 5 {
-      let j = 0
-      while j < out.length {
-        if out[j] == k { return 0 }
-        j = j + 1
-      }
-    }
-    out.push(k)
-  }
-  return 0
-}
-
-// Scratch for the print-gate leaf scan — module level like `vuAtomKinds`, drained by its
-// only consumer.
-const pgAtomKinds: i32[] = []
-
-// Whether `print(x)` would be handed the emitter's boxed value-union rep (`uBoxIdx`), which
-// `print` cannot lower. Strictly wider than `valueUnionRetName(pt) != ""` on literal-bearing
-// unions only: with no literal leaf the softening and dedup are no-ops, so every union that
-// gate claimed is still claimed; this adds the unions whose members the emitter softens.
-export function tyPrintsAsUnionBox(pt: i32) {
-  if pt < 0 { return false }
-  // Decline a union with any composite leaf WITHOUT rendering it, exactly as
-  // `valueUnionRetName` does — the render of a recursive struct leaf is exponential.
-  if !retAtomsCheap(pt) { return false }
-  collectPrintAtomKinds(pt, pgAtomKinds)
-  const ok = valueUnionFromAtomKinds(pgAtomKinds)
-  while pgAtomKinds.length > 0 { pgAtomKinds.pop() }
-  return ok
-}
-
-// Whether every arm of the boxed value union `pt` is a value `print` renders on its own —
-// will the emitter's per-arm tag dispatch claim it? Reads the same leaves off the arena as
-// the emitter's box row does, through `printAtomKindOf`, arm for arm; a declared literal-union
-// alias arm is walked into like any member. Depth-bounded like `tyPrintsAsRef`.
-export function tyPrintUnionArmsInDomain(pt: i32): boolean {
-  const path: i32[] = []
-  return tyPrintUnionArmsInDomainIn(pt, path)
-}
-
-function tyPrintUnionArmsInDomainIn(pt: i32, path: i32[]): boolean {
-  if tyPathCycles(pt, path) { return false }
-  const sub = tyPathWith(pt, path)
-  if pt < 0 { return false }
-  const t = tyAt(pt)
-  if t is TyNullable { return tyPrintUnionArmsInDomainIn(t.nInner, sub) }
-  if t is TyUnion {
-    let i = 0
-    while i < t.uMembers.length {
-      if !tyPrintUnionArmsInDomainIn(t.uMembers[i], sub) { return false }
-      i = i + 1
-    }
-    return true
-  }
-  const k = printAtomKindOf(pt)
-  return k >= 0 && k <= 6
 }
 
 // `isValueUnionName`'s verdict over an already-classified atom-kind sequence: 2+ atoms,
@@ -1241,23 +885,6 @@ export function nulDisciplineOfTy(inner: i32): i32 {
   }
 }
 
-// Whether a value typed `ty` is held in the value-union box, whose stored tag a cast tests: a box
-// union, or a nullable whose discipline is the box (`nulDisciplineOfTy`).
-export function tyHeldInValueBox(ty: i32): boolean {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if t is TyNullable { return nulDisciplineOfTy(t.nInner) == 4 }
-  return isValueUnionBox(ty)
-}
-
-// Whether a cast of a value-union box to `tty` tests the box's value against the target's own
-// literals: a literal-union target, or one string literal.
-export function tyLitTargetByValue(tty: i32): boolean {
-  if tty < 0 || tty >= T.tys.length { return false }
-  if tyIsLitUnion(tty) || numLitUnionBaseTy(tty) >= 0 { return true }
-  return tyAt(tty) is TyLit && tyLitMemberTexts(tty).length == 1
-}
-
 export function nameIsLitUnionType(name: string) {
   const luHit = cUserTypes[name]
   if luHit is i32 {
@@ -1409,22 +1036,6 @@ export function mapTyValLitUnionTexts(ty: i32) {
 // Whether `ty` is the nullable literal-union niche, `tyNulLitUnionMemberTexts` without the list.
 export function tyIsNulLitUnionNiche(ty: i32): boolean {
   return nulLitUnionPeelTy(ty) >= 0
-}
-
-// `nodeTyMapValExcludesNull` over arena type `ty`, the map itself.
-export function mapTyValExcludesNull(ty: i32) {
-  if ty < 0 || ty >= T.tys.length { return false }
-  const t = tyAt(ty)
-  if t is TyMap { return tyExcludesNull(tyValOf(t)) }
-  return false
-}
-
-// `nodeTyMapValName` over arena type `ty`, the map itself.
-export function mapTyValName(ty: i32) {
-  if ty < 0 || ty >= T.tys.length { return "" }
-  const t = tyAt(ty)
-  if t is TyMap { return tyToEmitName(tyValOf(t)) }
-  return ""
 }
 
 export function tyMapKeyKindSpan(ty: i32): i32 {
@@ -1656,118 +1267,6 @@ function valueRowNulElemKind(inner: i32): i32 {
   return -2
 }
 
-// `isValueUnionName`'s twin over a row. Declines (-1 => "ask the name") whenever any
-// member row declines, so a shape this walk does not claim never manufactures an answer.
-// Returns 1 = yes, 0 = no, -1 = decline.
-export function isValueUnionTyOr(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const t = tyAt(ty)
-  return match t {
-    TyUnion => valueUnionVerdict(t.uMembers, false)
-    // `T | null` is a `TyNullable` wrapper in the arena and two atoms in the spelling — not a
-    // mismatch to work around, since the wrapper carries the same verdict with null as a flag.
-    TyNullable => {
-      const inner = t.nInner
-      if inner < 0 { return -1 }
-      const it = tyAt(inner)
-      if it is TyUnion { return valueUnionVerdict(it.uMembers, true) }
-      const one: i32[] = [inner]
-      valueUnionVerdict(one, true)
-    }
-    // Not a union row: decline, so the name is asked.
-    TyPrim | TyFunc | TyObj | TyArray | TyMap | TyNeg | TyVar | TyLit | TyErr => -1
-  }
-}
-
-// Appends `ms` to `out` with every nested union member replaced by its own members, as a
-// generic pin substitutes `T | f64` at `T = i32 | string`; false past `depth` levels. A nested
-// literal union still contributes its literals, which no value-atom kind claims.
-function valueUnionFlatten(ms: i32[], out: i32[], depth: i32): boolean {
-  if depth <= 0 { return false }
-  for m in ms {
-    if m >= 0 {
-      const t = tyAt(m)
-      if t is TyUnion {
-        if !valueUnionFlatten(t.uMembers, out, depth - 1) { return false }
-      } else {
-        out.push(m)
-      }
-    } else {
-      out.push(m)
-    }
-  }
-  return true
-}
-
-// Whether flattened members `flat` hold a string or integer literal beside a member that is
-// neither a literal nor null: such a union boxes each literal at its base, as its render spells it.
-function valueUnionLitsAtBase(flat: i32[]): boolean {
-  let lit = false
-  let other = false
-  for m in flat {
-    if valueLitBaseKind(m) >= 0 {
-      lit = true
-    } else if m >= 0 && !(tyAt(m) is TyLit) && valueRowKind(m) != 6 {
-      other = true
-    }
-  }
-  return lit && other
-}
-
-// The value-atom kind a literal member `m` boxes at: `string` for a string literal, `i32` for an
-// integer one; -1 for any other member.
-function valueLitBaseKind(m: i32): i32 {
-  if m < 0 { return -1 }
-  const t = tyAt(m)
-  if !(t is TyLit) { return -1 }
-  if t.litKind == "str" { return 2 }
-  if t.litKind == "int" { return 0 }
-  return -1
-}
-
-// The counting half of `isValueUnionName`, over member rows. `nullSeen` supplies the null
-// a `TyNullable` spells as a wrapper rather than a member. -1 = decline, 1 = yes, 0 = no.
-function valueUnionVerdict(ms: i32[], nullSeen: boolean): i32 {
-  let nonNull = 0
-  let hasNull = nullSeen
-  let soloKind = -1
-  const flat: i32[] = []
-  if !valueUnionFlatten(ms, flat, 8) { return -1 }
-  const litBase = valueUnionLitsAtBase(flat)
-  let i = 0
-  while i < flat.length {
-    const k = if litBase && valueLitBaseKind(flat[i]) >= 0 { valueLitBaseKind(flat[i]) } else { valueRowKind(flat[i]) }
-    if k == -2 { return -1 }
-    if k < 0 { return 0 }
-    if k == 6 {
-      hasNull = true
-    } else {
-      nonNull = nonNull + 1
-      soloKind = k
-    }
-    i = i + 1
-  }
-  // `unionMemberCount(name) < 2` — the name predicate's first gate, in atoms.
-  let atoms = nonNull
-  if hasNull { atoms = atoms + 1 }
-  if atoms < 2 { return 0 }
-  if nonNull >= 2 { return 1 }
-  if nonNull == 1 && hasNull {
-    // Only a numeric scalar boxes with null; boolean|null / string|null are niches.
-    if (
-      soloKind == 0
-      || soloKind == 3
-      || soloKind == 4
-      || soloKind == 5
-      || soloKind == 14
-    ) {
-      return 1
-    }
-    return 0
-  }
-  return 0
-}
-
 // The scalar arms of `valueAtomKind`, decided over a span of `name` with no slice. Returns
 // `-2` for "not one of these — materialize and ask the full ladder", distinct from
 // `valueAtomKind`'s own `-1` ("not a value atom"). The list, litunion-array,
@@ -1820,25 +1319,5 @@ export function isValueUnionName(name: string) {
       || soloKind == 5
       || soloKind == 14
   }
-  return false
-}
-
-// Whether `T | null` over inner type `ty` is a null niche: a struct reference, a string or a
-// boolean. Every other nullable boxes its value.
-export function getterNicheOk(ty: i32): boolean {
-  if ty < 0 { return false }
-  const t = tyAt(nomErasedTyIx(ty))
-  if t is TyObj { return true }
-  if t is TyPrim { return t.primName == "string" || t.primName == "boolean" }
-  if t is TyErr { return true }
-  // Any other inner type (a scalar, a list, a map, a union, a function, a literal) boxes.
-  if t is TyFunc { return false }
-  if t is TyUnion { return false }
-  if t is TyNullable { return false }
-  if t is TyArray { return false }
-  if t is TyMap { return false }
-  if t is TyVar { return false }
-  if t is TyLit { return false }
-  if t is TyNeg { return false }
   return false
 }

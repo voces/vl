@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [`core`](README.md) › `core-nulls`
 
-**Status:** partial. `T | null` is a value of the new core, and a test against `null` shows what a
+**Status:** partial. `T | null` is a value of the core, and a test against `null` shows what a
 variable is, or a field, an element or an entry of one at any depth.
 
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read

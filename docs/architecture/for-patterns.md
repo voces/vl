@@ -81,8 +81,7 @@ can fail; a hidden temporary that captures or is captured by a user name.
 
 A desugar in the binder would keep one pattern node, but every pass after it would then need a
 pattern arm or a rewritten tree; lowering at the end of the parse leaves the checker, narrowing,
-the emitter and the LSP's binding queries unchanged, and the formatter reads the written form
-(`docs/architecture/proposals/lower.md`).
+the emitter and the LSP's binding queries unchanged, and the formatter reads the written form.
 
 ## Prior art
 

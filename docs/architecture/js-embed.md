@@ -102,9 +102,8 @@ once, in JS.
 - each vector's rows are `name, vec(kind), kind`, where the last kind is the result, or the
   global's type (a global has no parameters).
 
-The export rows come from the calls the export section is written from: `exportPublicNames`,
-`exportTargetSlots` and `exportGlobalShownRows` (`compiler/emit_sections.vl`). So duplicate
-public names and `memory` are dropped exactly as the section drops them.
+The export rows are those the export section is written from (`compiler/core/abi.vl:shownOf`), so duplicate public
+names and `memory` are dropped exactly as the section drops them.
 
 | byte | kind | JS side | refused crossing in |
 |---|---|---|---|
@@ -123,14 +122,14 @@ public names and `memory` are dropped exactly as the section drops them.
 - A position with a scalar valtype is kind 1-5 only when its type is exactly that primitive.
   Any other type a scalar holds, such as `boolean | null`, a literal union or a tagged function
   value, is kind 9. A kind-9 byte is followed by its domain key, the position type's canonical id
-  ([`ty-canon`](ty-canon.md)),
+  ([`core`](core/README.md)),
   and a token crosses back only into a position with an equal key. A type that may hold a
   function has the empty key and crosses out only, because two values of one function type may
   be numbered by different tag families. A position with a reference valtype is kind 6, 7 or 8. So `string | null`
   and `Buf` are kind 8. A later kind can widen either.
 - `null` is exempt from the kind-8 brand in both directions. The engine's own parameter type
   check refuses `null` at a non-nullable reference, and only a reference valtype is kind 8.
-- The new core stores many types as one reference type, such as `{ k: "a" }` and `{ k: string }`. So after the
+- A build stores many types as one reference type, such as `{ k: "a" }` and `{ k: string }`. So after the
   four vectors it writes which kind-8 type may stand in for which, and a loader that finds
   that part refuses the rest by name:
   - for each position of the export and global rows, in order, the number of its type, or 0 where
@@ -146,21 +145,11 @@ public names and `memory` are dropped exactly as the section drops them.
 - Extern rows carry kinds 1-5 only. Strings and lists do not cross an extern
   ([extern guide](../guide/extern.md)); kinds 6-9 occur only on export rows.
 
-**One producer of the kind.** One emitter function gives the kind of a signature position. It
-reads two things:
-
-- the position's checked type at its instance, never an annotation spelling;
-- the valtype kind the signature is written from (`fnOwnParamKind`, `fnOwnResultKind`).
-
-The function is exhaustive over the valtype kinds, so a new rep is classified before it can
-cross. A scalar type at a reference valtype is a compiler defect: an internal error naming the
-[`rep`](rep/README.md) invariant, not a program refusal.
-
-The new core's function is `kindOf` in `compiler/core/abi.vl`. It stores more types as references,
-where the engine can't tell a value of `"a" | "b"` from one of `"a" | "b" | "c"`. So a choice of
-literals and a function value are kind 9 there, each with its type's own domain key, and a function
-value crosses back into a position of its type. `boolean | null` and `1 | null` are kind 8, and one
-literal string (`"a"`) is kind 6.
+**One producer of the kind.** `kindOf` in `compiler/core/abi.vl` gives the kind of a signature position from its type,
+never from an annotation's spelling. Types that differ may be stored as one reference, where the engine can't tell a
+value of `"a" | "b"` from one of `"a" | "b" | "c"`. So a choice of literals and a function value are kind 9, each with
+its type's own domain key, and a function value crosses back into a position of its type. `boolean | null` and
+`1 | null` are kind 8, and one literal string (`"a"`) is kind 6.
 
 `vl-abi` and `emit_dts.vl` both read this function, so an inferred `boolean` result is a
 `boolean` in both; neither reads an annotation's spelling.
@@ -174,9 +163,7 @@ error, not a fallback.
 - a `vl-abi` row has kind 6 or 7;
 - a used `FS_FLOOR` row names `u8[]` in a parameter or its result.
 
-That is one plan, `hostHelpersPlan` in `compiler/emit_abi_kind.vl`. It holds the helper table (names,
-signatures, bodies), and every wiring site of the export, function, code and name sections loops
-over it.
+`compiler/emit_abi_kind.vl:hostHelperCode` writes their bodies.
 
 The `__vl_*__` export names are reserved (spec M5.3b reserves every `__name__` spelling). The
 checker refuses a public export so spelled, whether it is a declared export or the entry module's
@@ -233,10 +220,8 @@ vl.instance;               // the raw instance
 
 ## Interface
 
-- **Producer:** `compiler/emit_abi_kind.vl:abiKindOf`, which `compiler/today_build.vl:emitAbiSection`
-  reads. The same module plans the helpers
-  (`hostHelpersPlan`). `compiler/emit_dts.vl` writes `VlApi`, the loader's view
-  of the module, written from the same rows as `VlExports`: its `Boundary`, which the new core fills too.
+- **Producer:** `compiler/core/abi.vl:kindOf`, which `abiOf` reads. `compiler/emit_dts.vl` writes `VlApi`, the loader's view
+  of the module, written from the same rows as `VlExports`: its `Boundary`.
 - **Readers:**
   - `runtime/loader.js`, and through it the playground (`playground/src/runtime.ts`),
     `engine_shim.mjs` and `tests/node/*`;

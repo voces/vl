@@ -1,4 +1,3 @@
-import { VKind } from "./value_kinds"
 import { nodeTyIxOf } from "./check_node_tys"
 import { tySameSealed } from "./emit_ty_seal"
 import { tySameKey } from "./check_types"
@@ -7,29 +6,13 @@ import { uVarTyIx, uVarTyIxResets, unVarCount, unVarStart } from "./emit_state"
 // `emit_local_slots.vl` — the emitter's local slots: the declaration a slot binds, a read's
 // module-level `let`, a variant spelling, and the push/pop bits a scope carries.
 
-import { IfStmt, LetDecl, P, StrLit, nodeAt } from "./ast"
+import { IfStmt, LetDecl, StrLit, nodeAt } from "./ast"
 import { litUnionAliasNameOfTy } from "./check_types"
 import { unwrapParen } from "./emit_base"
 import { nodeTyAt } from "./emit_capture_frames"
 import { ifArmValueExpr } from "./emit_query"
-import {
-  collectByNode,
-  exprArmLocalsAny,
-  globalIndexBySid,
-  localByNode,
-  localDeclIx,
-  localFrameNote,
-  localLoopIter,
-  localLoopVar,
-  localPairIter,
-  localSlotOfDecl,
-} from "./emit_state"
-import {
-  globalStmts,
-  localIsRef,
-  localStructIdx,
-  localUnset,
-} from "./gen_state"
+import { globalIndexBySid, localDeclIx } from "./emit_state"
+import { globalStmts } from "./gen_state"
 import { declOrigOf, identDeclOf, sidArrGet, sidOfNode } from "./symbols"
 
 // The arena index of the `LetDecl` for the global symbol `sid`, or -1.
@@ -50,50 +33,6 @@ export function globalLetOfDeclRead(readIx: i32) {
   return -1
 }
 
-// Append a fresh declared-local slot — one wasm local per lexical binding, so two same-named
-// `let`s in disjoint branches get distinct slots and distinct valtypes. `structIdx` is the
-// local's struct table index when it is a ref, else -1. Returns the new slot's position (its
-// wasm index is `paramCount + pos`).
-export function addLocalSlot(isRef: VKind, structIdx: i32) {
-  const pos = localIsRef.length
-  localFrameNote()
-  localIsRef.push(isRef)
-  localStructIdx.push(structIdx)
-  localLoopVar.push(0)
-  localLoopIter.push(-1)
-  localPairIter.push(-1)
-  localDeclIx.push(-1)
-  localUnset.push(0)
-  // Filled only while some arm local is allocated by node; empty, the cursor never steps over.
-  if exprArmLocalsAny {
-    let byNode = 0
-    if collectByNode > 0 { byNode = 1 }
-    localByNode.push(byNode)
-  }
-  return pos
-}
-
-// Pin the declaration (`LetDecl`, a for-in `LoopVar` or a `ForRange`) that declared the slot,
-// both ways: the slot answers for its declaration, and a read finds its slot through it.
-export function markLocalDecl(slot: i32, declIx: i32) {
-  if (
-    slot < 0
-    || slot >= localDeclIx.length
-    || declIx < 0
-    || declIx >= P.nodes.length
-  ) {
-    return 0
-  }
-  localFrameNote()
-  localDeclIx[slot] = declIx
-  localSlotOfDecl[declIx] = slot
-  const o = declOrigOf(declIx)
-  if o >= 0 { localSlotOfDecl[o] = slot }
-  const d = nodeAt(declIx)
-  if d is LetDecl && d.letInit < 0 { localUnset[slot] = 1 }
-  return 0
-}
-
 // The `LetDecl` local `slot` holds, or -1 for a loop variable, a temp or an out-of-range slot.
 export function slotLetDecl(slot: i32): i32 {
   if slot < 0 || slot >= localDeclIx.length { return -1 }
@@ -101,36 +40,6 @@ export function slotLetDecl(slot: i32): i32 {
   if d < 0 || !(nodeAt(d) is LetDecl) { return -1 }
   return d
 }
-
-// Mark the declared-local slot as a loop variable. A loop var's scope is the loop: while it is
-// live the scope stack resolves it, and once its loop closes it must not be resolvable again —
-// and a read reaches its slot through its declaration, so the flag is for the readers that ask
-// of a slot whether it is a loop variable.
-export function markLoopVarSlot(slot: i32) {
-  localLoopVar[slot] = 1
-  return 0
-}
-
-// Mark the declared-local slot as a for-in element loop variable and pin the iterable node its
-// loop iterates, so a question only the iterable can answer resolves from the slot the scope
-// stack hands out rather than from the loop var's name. The `for`-counter form has no iterable
-// and keeps the plain `markLoopVarSlot`.
-export function markLoopVarIter(slot: i32, iterIx: i32) {
-  localLoopVar[slot] = 1
-  localLoopIter[slot] = iterIx
-  return 0
-}
-
-// Pin the map a `for k, v in m` walk iterates on the slot its second name binds, so the
-// value's union member set resolves from the map's vals slot as `.values()`'s would.
-export function markPairVarIter(slot: i32, iterIx: i32) {
-  if slot >= 0 { localPairIter[slot] = iterIx }
-  return 0
-}
-
-// The `.push` and `.pop` element-kind selector threaded through the reservation walkers.
-// `pop` only uses i32, ref and str.
-type PushKind = "i32" | "ref" | "str" | "f64" | "i64" | "f32" | "u8"
 
 // True when the value `if` at `ix` meets an atom destination arm by arm: each arm's value is
 // narrowed where it is produced, so no arm is widened to a string and narrowed back, and the

@@ -17,23 +17,12 @@ export const seedChecker = (): WasmChecker => {
 
 export const file = (text: string): SourceText => sourceTextOf(text, seedChecker());
 
-/** Whether the new core answers the editor in this run (`$VL_CORE`, else the seed's own choice). */
-export const NEW_CORE = loaded?.asksCore() ?? false;
-if (process.env.VL_CORE === "new" && loaded && !NEW_CORE) throw new Error(`VL_CORE=new, and ${COMPILER} holds no new core`);
-
-/** What the core of this run has to answer, where the two rightly differ. */
-export const byCore = <T>(today: T, now: T): T => NEW_CORE ? now : today;
-
-/** `why`, for the `todo` of a test that the new core doesn't pass yet: it runs and is reported, and fails nothing. */
-export const newCoreLacks = (why: string): string | false => NEW_CORE && why;
-
 /**
  * `checker` for a test that asks `scopeAt`, `memberCompletionsAt` or `ufcsCandidatesAt` at a place without a
- * name being typed: a line, or a receiver without its dot. The new core reads what a name there can be, so its
+ * name being typed: a line, or a receiver without its dot. The compiler reads what a name there can be, so its
  * text gets one, as `completionsAt` gives it one.
  */
 export const probing = (checker: WasmChecker): WasmChecker => {
-  if (!checker.asksCore()) return checker;
   const { scopeAt, memberCompletionsAt, ufcsCandidatesAt } = checker;
   // The text with `.name` behind the word at the place, and the place of that name.
   const after = <T>(ask: (...at: Parameters<typeof scopeAt>) => Promise<T>) =>

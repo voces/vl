@@ -3,26 +3,14 @@ import { instHeaderCalleeSlot } from "./inst_ty"
 // `emit_local_scope.vl` — what a local read resolves to in scope: the function,
 // loop or shadowing block that binds it, and the type a `let` initialiser leaves.
 
-import { tySameSealed } from "./emit_ty_seal"
-import {
-  BinExpr,
-  FuncDecl,
-  Ident,
-  Index,
-  LetDecl,
-  Member,
-  Param,
-  TypeRef,
-  nodeAt,
-} from "./ast"
+import { FuncDecl, Ident, Index, LetDecl, Member, nodeAt } from "./ast"
 import {
   elabArmFeOf,
   elabFrameKeyOf,
-  elabNarrowTermArm,
   elabNodeTyAt,
   readNarrowedStoreAt,
 } from "./emit_elab"
-import { nodeTyIsNullable, nodeTyIxOf } from "./check_node_tys"
+import { nodeTyIsNullable } from "./check_node_tys"
 import {
   PrimName,
   TyFunc,
@@ -82,18 +70,11 @@ import {
   nestedNameBySid,
 } from "./emit_state"
 import { fnStmts } from "./gen_state"
-import { declaredKind, declaredSlotOf } from "./emit_struct_order"
+import { declaredSlotOf } from "./emit_struct_order"
 import { variantRowOfShapeTy } from "./emit_ty_canon"
 import { msKeepTy, msSetOfTy } from "./emit_union_registry"
-import { sidArrGet, sidOfNode } from "./symbols"
+import { sidArrGet } from "./symbols"
 import { tyHasTyVar, tyIsUnionShaped } from "./tyquery"
-
-// ── nullable-string (`string | null`) predicates — the ref-rep analogue of the
-// nullable-list family: `null` is `ref.null $aTypeIdx` and `!= null` is `ref.is_null`.
-// Unlike a nullable list an initializer can produce one.
-export function declaredNulString(ix: i32) {
-  return declaredKind(ix) == "nulstr"
-}
 
 // The variant row the checker recorded for an UN-annotated binding's initializer, or -1 —
 // the narrowed-arm spelling, whose init produces the union box while the checker types the
@@ -149,20 +130,6 @@ export function letInitTyNulArmRow(letIx: i32, fnIx: i32): i32 {
   return -1
 }
 
-// The node whose rep the value of assignment `asgIx` has: its right side, or its target where
-// the checker typed the assignment at the target's type rather than the right side's, a
-// literal built at the place's type.
-export function asgValueNode(asgIx: i32): i32 {
-  const a = nodeAt(asgIx)
-  if !(a is BinExpr) { return asgIx }
-  const at = nodeTyIxOf(asgIx)
-  const lt = nodeTyIxOf(a.binLeft)
-  const rt = nodeTyIxOf(a.binRight)
-  if at < 0 || lt < 0 || rt < 0 { return a.binRight }
-  if tySameSealed(at, lt) && !tySameSealed(at, rt) { return a.binLeft }
-  return a.binRight
-}
-
 // The one-member set of the union type `unTy` that type `ty` selects, or -1.
 export function asgReadNarrowSet(unTy: i32, ty: i32): i32 {
   return msKeepTy(msSetOfTy(unTy), ty)
@@ -206,23 +173,6 @@ function unwidenI32From(sn: PrimName): i32 {
       return -1
     }
   }
-}
-
-// Each frame's anonymous lambdas, keyed by the frame's slot, in slot order. One walk per call;
-// mono's prune asks it once per program.
-export function frameAnonLambdas(): Map<i32, i32[]> {
-  const out: Map<i32, i32[]> = Map()
-  let s = 0
-  while s < fnStmts.length && s < fnParent.length {
-    const ps = fnParent[s]
-    if ps >= 0 && criFnIsAnonLambda(s) {
-      const ks = out[ps] ?? []
-      ks.push(s)
-      out[ps] = ks
-    }
-    s = s + 1
-  }
-  return out
 }
 
 // True if lifted function `i` is an anonymous lambda with no source name. It restricts the
@@ -515,39 +465,6 @@ export function repOfFnSlot(fe: i32): RepDesc {
   return repDescRet(fRetKind[fe], fRetStructIdx[fe], fRetRArrElem[fe])
 }
 
-// Whether the callee at `calleeIx` declares parameter `pi` in source, as a type naming no type
-// parameter: the argument is then built at that declared type, as an annotation would build it.
-export function calleeParamDeclared(
-  calleeIx: i32,
-  pi: i32,
-  fnIx: i32,
-): boolean {
-  const ce = nodeAt(unwrapParen(calleeIx))
-  if ce is Ident {
-    const fe = fnIndexOfInScopeAt(
-      sidOfNode(calleeIx),
-      ce.identName,
-      fnIx,
-      calleeIx,
-    )
-    if fe < 0 || fe >= fnStmts.length { return false }
-    const fd = nodeAt(fnStmts[fe])
-    if fd is FuncDecl {
-      if pi >= fd.fnParams.length { return false }
-      const p = nodeAt(fd.fnParams[pi])
-      if p is Param {
-        if p.parType < 0 { return false }
-        const tr = nodeAt(p.parType)
-        if tr is TypeRef {
-          if tr.pos < 0 { return false }
-          return !tyHasTyVar(nodeTyIxOf(p.parType))
-        }
-      }
-    }
-  }
-  return false
-}
-
 // The variant row of the non-null half `inner` of a `T | null`, when `T` has a union arm's
 // shape, else -1.
 export function nulArmRowOfTy(inner: i32): i32 {
@@ -570,16 +487,6 @@ export function narrowedStructArmVi(exprIx: i32, fnIx: i32): i32 {
   const at = if et >= 0 { et } else { nodeTyAt(r, fnIx) }
   // A box that may hold a wider record under its own tag is no variant of its arm.
   return if ownTagFitsAt(at, r, fnIx) { -1 } else { variantRowOfShapeTy(at) }
-}
-
-// The arm the checker typed the narrowed read `ix` at inside `fnIx`, at its instance where it has
-// one (`readNarrowedStoreAt`); -1 when the read is not narrowed there.
-export function narrowedArmTyAt(ix: i32, fnIx: i32): i32 {
-  if ix < 0 { return -1 }
-  const r = unwrapParen(ix)
-  const t = if readNarrowedStoreAt(r, fnIx) >= 0 { elabNarrowTermArm } else { -1 }
-  // A box that may hold a wider record under its own tag is no record of its arm.
-  return if ownTagFitsAt(t, r, fnIx) { -1 } else { t }
 }
 
 // The function type the read `ix` is narrowed to inside `fnIx` out of a wider storage type, or -1.
