@@ -20,7 +20,7 @@
 #   host, floor   ci-embed-seed's two builds; neither reads the compiler
 set -euo pipefail
 job=${1:?usage: scripts/ci-needs.sh <job> < changed-paths}
-new='^compiler/entry_tooling\.vl$'
+new='^compiler/(entry_tooling\.vl$|native/)'
 shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|scripts/optimize-seed\.vl$|\.github/workflows/ci\.yml$|\.github/actions/|package(-lock)?\.json$|tests/support/)'
 paths=$(cat); none=0
 [ -n "$paths" ] || none=1

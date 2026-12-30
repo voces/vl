@@ -3962,6 +3962,8 @@ export class Interp {
       }
       const several = isConstTree(e.r) && treeHas(e.r, "radix") ? this.severalAt(exp, env) ?? this.severalNumbers(e.l, env) : null;
       if (several) return this.atSeveral(e.r, several, env);
+      const placed = isConstTree(e.r) ? this.radixAt(this.eval(e.r, env, null), e.r, exp, env) : null;
+      if (placed) return placed;
       // Beside a left of one integer type the default takes it before the destination does (T3.6).
       const lk = !litR && isConstTree(e.r) && treeHas(e.r, "radix") ? this.coalIntKind(e.l, env) : null;
       if (lk) {
@@ -5221,6 +5223,15 @@ export class Interp {
   severalNumbers(e: Expr, env: Env): Ty | null {
     try { return this.severalAt(this.staticTy(e, env), env); } catch { return null; }
   }
+  // The radix constant `v` that `e` gives, read for `t`, where that has one number type, whatever it meets (T3.6),
+  // else null.
+  radixAt(v: Val, e: Expr, t: Ty | null, env: Env): Val | null {
+    const all = t && !mentionsParam(t, env) ? this.unionArms(this.resolve(t, env), env).map((x) => this.resolve(x, env)) : [];
+    const nums = all.filter((x) => x.k === "name" && NUMERIC.has(x.name));
+    const r = nums.length === 1 && all.every((x) => x === nums[0] || x.k === "null" || x.k === "name") ? nums[0] : null;
+    if (r?.k !== "name" || !NUMERIC.has(r.name) || !(v instanceof Lit) || !v.radix || treeHas(e, "float") || this.litMemberOf(v, t!, env) !== null) return null;
+    return this.convert(isConstTree(e) ? this.eval(e, env, r) : v, r, env);
+  }
   // `t` where it is a union with several number types, else null.
   severalAt(t: Ty | null, env: Env): Ty | null {
     try {
@@ -5239,6 +5250,8 @@ export class Interp {
     }
     const several = v instanceof Lit && v.radix && tk?.k === "expr" && isConstTree(tk.e) && ok?.k === "expr" ? this.severalNumbers(ok.e, env) : null;
     if (several && tk?.k === "expr") return this.atSeveral(tk.e, several, env);
+    const placed = kOther && tk?.k === "expr" ? this.radixAt(v, tk.e, exp, env) : null;
+    if (placed) return placed;
     // A tree wider than 32 bits meets a float literal at `i64 | f64`, where it is the number it works out to (T2.3a, T3.6).
     if (v instanceof Lit && v.radix === 64 && !v.lone && !v.negLone && ok?.k === "expr" && isConstTree(ok.e) && treeHas(ok.e, "float")) return litDefault(radixDecimal(v));
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
@@ -5436,7 +5449,7 @@ export class Interp {
       const kinds = r instanceof Lit && r.radix ? others.map((o) => o?.k === "expr" ? this.staticKind(o.e, env) : null) : [];
       const own = armTail(arm);
       const nums = [...new Set(kinds)].filter((k) => k !== null && NUMERIC.has(k)) as string[];
-      if (nums.length > 1 && own?.k === "expr") return this.atSeveral(own.e, { k: "union", arms: nums.map((name) => ({ k: "name", name, args: [] })) }, env);
+      if (nums.length > 1 && own?.k === "expr") return this.radixAt(r, own.e, exp, env) ?? this.atSeveral(own.e, { k: "union", arms: nums.map((name) => ({ k: "name", name, args: [] })) }, env);
       return this.litJoin(r, armTail(arm), peer, env, exp);
     }
     throw new TypeFault("no match arm fits " + show(v));

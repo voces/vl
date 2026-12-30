@@ -99,6 +99,8 @@ export type Opens = {
   open: string,
   shared: boolean,
   itself: boolean,
+  // Whether something new takes another type in the next round, so that what this one read out of it is no more.
+  remakes: boolean,
   // Whether a part got functions made from its own that have no one written type.
   endless: boolean,
   // The parts of other instances that a use here gave a type, and by name the types that functions gave the parts of the
@@ -129,7 +131,7 @@ export type Opens = {
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
 export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
   const had = x.i.opens[key]
-  if had != null { return if had.ty < 0 { had.name } else { given(x, had.ty) } }
+  if had != null { return typeNow(x, had, key, reader) }
   // One build's name for it is the next one's.
   const name = aliasOf(x.ts, NAMED + ownerOf(x.i) + " " + key, [])
   setBody(x.ts, name, NOTHING)
@@ -148,6 +150,7 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     apart: null,
     outside: false,
     isLeft: false,
+    isRest: false,
     tested: if reader == "caller" && x.i.arms { "anew" } else { "no" },
   }
   x.i.opens[key] = o
@@ -158,7 +161,37 @@ export function openAt(x: Opens, key: string, reader: OpenOf): i32 {
     x.bases[name] = base
   }
   if reader == "walk" { refill(x, o) }
-  return if o.ty < 0 { name } else { given(x, o.ty) }
+  return typeNow(x, o, key, reader)
+}
+
+// The type of `o`, the part `key`, so far. Null alone says that null is there and nothing of what else is: beside it
+// stands a part of its own, which a later use gives its type.
+function typeNow(x: Opens, o: OpenType, key: string, reader: OpenOf): i32 {
+  if o.ty < 0 { return o.name }
+  const now = given(x, o.ty)
+  if reader != "caller" && shapeOf(x.ts, now) == NULL && !isOpen(x, now) {
+    if o.isRest {
+      // It went round to the part that it stands in.
+      o.ty = -1
+      return o.name
+    }
+    const rest = key + " beside null"
+    openAt(x, rest, reader)
+    const part = x.i.opens[rest]
+    if part == null { return now }
+    part.isRest = true
+    o.ty = unionOf(x.ts, [typeNow(x, part, rest, reader), NULL])
+  }
+  return given(x, o.ty)
+}
+
+// Has each part that heard only null be null beside a part of its own before a walk begins, so that a list which holds
+// another says so of the other whichever the walk comes to first.
+export function besideNulls(x: Opens) {
+  for key in x.i.opens.keys() {
+    const o = x.i.opens[key]
+    if o != null { typeNow(x, o, key, o.reader) }
+  }
 }
 
 // Gives `o` the type that an earlier round of the module found for it.
@@ -541,6 +574,7 @@ export function noteSlots(ts: Types, all: Map<i32, OpenType>, t: i32) {
         apart: null,
         outside: false,
         isLeft: false,
+        isRest: false,
         tested: "no",
       }
     }
@@ -831,8 +865,9 @@ export function adopted(x: Opens, t: i32, key: string, reader: OpenOf): i32 {
     x,
     t,
     names,
+    // One that an earlier round took over keeps its key, which others with a type since then don't change.
     names.mapIndexed(
-      (_name, k) => openAt(x, key + ":" + intText(k), reader),
+      (name, k) => if x.i.opens.values().some((o) => o.name == name) { given(x, name) } else { openAt(x, key + ":" + intText(k), reader) },
     ),
   )
 }
@@ -864,6 +899,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     open: x.open,
     shared: false,
     itself: false,
+    remakes: false,
     endless: false,
     others: [],
     filled: Map(),
@@ -1438,6 +1474,10 @@ function tellIn(
   if had != null && (had != "view" || by == "view") { return }
   seen[here] = by
   const parts = allMembers(x.ts, open)
+  // Elements of no type yet beside those of a `T | null` are of that whole type, which they hear in their turn.
+  if inside_ && !x.isValue && parts.includes(NULL) && x.all.has(given(x, by_)) {
+    return
+  }
   if parts.length > 1 {
     const told = toldMembers(x.ts, parts)
     const alike: i32[] = []
@@ -1517,15 +1557,29 @@ function isOfArgument(x: Opens, name: i32): boolean {
   return o != null && rootOf(x, o).reader == "caller"
 }
 
-// Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk or is a
-// member of `from`, a type that a test takes apart. No value is one here: once a use gives it a type, the function is walked
-// anew.
+// Whether a value of type `t` is only null, as far as uses said. Beside a record that no value can be yet, null has the
+// type written there.
+export function isNullSoFar(x: Opens, t: i32): boolean {
+  return isOpen(x, t)
+    && shapeOf(x.ts, given(x, t)) == NULL
+    && allMembers(x.ts, given(x, t)).every((m) => m == NULL || x.all.has(m))
+}
+
+// Whether `t` has a part that stands beside null in one that heard only that.
+export function hasRest(x: Opens, t: i32): boolean {
+  return openIn(x, t).some((name) => x.all[name]?.isRest ?? false)
+}
+
+// Whether `t` is a record that no value can be yet, or an open part of no type yet that came from outside the walk, stands
+// beside null, or is a member of `from`, a type that a test takes apart. No value is one here: once a use gives it a
+// type, the function is walked anew.
 export function hasNoValue(x: Opens, t: i32, from: i32): boolean {
   if !x.all.has(t) { return isVacant(x.ts, t) && !walksArm(x, t) }
   const o = x.all[t]
   return o != null
     && (o.reader == "caller"
     || o.owner != ownerOf(x.i)
+    || o.isRest
     || from >= 0 && untyped(x.ts, from).includes(t))
     && x.all.has(given(x, t))
     && !walksArm(x, t)
@@ -1643,6 +1697,12 @@ function mayMeet(x: Opens, m: i32, p: i32): boolean {
   return mayGo(x.ts, m, p) || !x.goes && mayGo(x.ts, p, m)
 }
 
+// `t` without null, also where a part of it became one that may be null.
+function withoutNull(x: Opens, t: i32): i32 {
+  const all = allMembers(x.ts, given(x, t))
+  return if all.includes(NULL) { unionOf(x.ts, all.filter((m) => m != NULL)) } else { t }
+}
+
 // `t` where each part that no use gave a type yet may be of any.
 export function asAny(x: Opens, t: i32): i32 {
   return rebuilt(x, t, (p) => {
@@ -1658,7 +1718,10 @@ const NONE = [NEVER, NOTHING, VOID, UNKNOWN]
 // docs/architecture/core/empty-lists.md). Two parts that meet are one from then on. A numeral in `t` is a
 // number written out.
 export function rise(x: Opens, name: i32, of: i32, how: OpenBy) {
-  const t = outliving(x, name, of)
+  const heard = outliving(x, name, of)
+  // One that stands beside null hears of the rest alone.
+  const t = if x.all[name]?.isRest ?? false { withoutNull(x, heard) } else { heard }
+  if t == name || t == NEVER && heard != NEVER { return }
   const by: OpenBy = if how != "view" && how != "zero" && kindOf(x.ts, t).form == "numeral" { "number" } else { how }
   const at = x.all[name]
   if at == null || at.home == "" { return }
@@ -1972,6 +2035,7 @@ export function openText(
     open: "",
     shared: false,
     itself: false,
+    remakes: false,
     endless: false,
     others: [],
     filled: Map(),

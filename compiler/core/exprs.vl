@@ -53,7 +53,6 @@ import {
   addWide,
   armValue,
   asDecimal,
-  asMet,
   asSpelled,
   besideNumbers,
   goesApart,
@@ -154,7 +153,7 @@ import {
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsDeep, findsEndless, findsZero, plainly } from "./costs"
-import { cutAt, findsCut, seesCut } from "./cuts"
+import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
 import { alsoSays, noteOperator, parameterOf, saidOf } from "./says"
@@ -1247,6 +1246,9 @@ function putOwn(
   w.ready[n.binRight] = out
   callOwn(w, set, x, t.idxArr, nodes, node, -1)
   for k in nodes { w.ready.delete(k) }
+  // What a store gives is a value of its place, so a use of it is none of a variable (T2.5).
+  out.read = null
+  out.reads = null
   return out
 }
 
@@ -2630,6 +2632,24 @@ function mayBeAny(w: Walk, v: Value): boolean {
   return t >= 0 && membersOf(w.ts, t).some((m) => isAny(w.ts, m))
 }
 
+// How an "or" of a value of type `ty` and the defaults `others` is written, or "" where none may be meant. Behind another
+// way of its chain, `whole` being false, it needs parentheses (E1.2).
+function orFor(w: Walk, ty: i32, others: i32[], whole: boolean): string {
+  return if shapeOf(w.ts, ty) != BOOL || !others.some(mayBeTruth) { "" } else if whole { "||" } else { "(… ?? …) || …" }
+}
+
+// Whether `node`, which is not walked, may be a condition as it is written: a test, a call or what a name reads.
+function mayBeTruth(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is BinExpr && (LOGIC.includes(n.binOp) || n.binOp == "in")
+    || n is Unary && n.unOp == "!"
+    || n is IsExpr
+    || n is Call
+    || n is Ident
+    || n is Member
+    || n is Index
+}
+
 // The first of `ways` that finds something, the last in the list tried first. `whole` says that no
 // way of the chain comes before them.
 function firstOf(
@@ -2666,7 +2686,9 @@ function firstOf(
     "dead-coalesce-default",
     l.ty,
     at,
-    "??",
+    orFor(w, l.ty, ways.slice(0, ways.length - 1), whole),
+    -1,
+    ways.length - 1,
   )
   if none {
     // Null alone is never the answer.
@@ -3184,6 +3206,21 @@ function chosen(
     }
     both = unionOf(w.ts, [I64, F64])
   }
+  const goal = if want < 0 { want } else { shapeOf(w.ts, want) }
+  if a.live && b.live && goal >= 0 && isNum(goal) {
+    // Beside a value, a radix constant is read for the place that both go to (T3.6).
+    const arm = if x == null { b } else { a }
+    const typed = if x == null { a } else { b }
+    const t = arm.value.tree
+    if (x == null || y == null)
+      && t != null
+      && t.bits
+      && !t.float
+      && deliver(w.ts, typed.value.ty, goal, false).how != "refused" {
+      w.b.at = arm.body
+      arm.value = plain(goal, numberAt(w, arm.value, goal, arm.node))
+    }
+  }
   const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if both >= 0 { both } else if x != null
@@ -3224,7 +3261,7 @@ function chosen(
       continue
     }
     w.b.at = arm.body
-    assign(w.b, out, deliverTo(w, asMet(w.ts, arm.value, ty), ty, arm.node))
+    assign(w.b, out, deliverTo(w, arm.value, ty, arm.node))
   }
   w.b.at = outer
   stmt(w.b, sIf(c, a.body, b.body, out, true))
