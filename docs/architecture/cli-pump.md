@@ -35,9 +35,9 @@ compiler in a worker losing another root's record.
 - **Help.** A bare `vl`, a help screen and an unknown command go to `compiler/cli.vl:cliArgsStart`.
 - **A run's compile.** `compiler/cli_build.vl:buildRunArgv` spells the `vl build` a run is, for a
   file, `-e` and stdin alike. The seed sets its own build flags (`compiler/cli.vl:cliArm`), and the
-  host sets only what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
-- **A second host.** `tools/vl/main.vl` serves the same commands from `std`, in one program with the compiler,
-  for `vl build`, `check`, `fmt` and `type`.
+  host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
+- **A second host.** `tools/vl/main.vl` serves the commands of `vl build`, `check`, `fmt` and `type` from `std`, in
+  one program with the compiler. It has no cache.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
@@ -64,6 +64,9 @@ compiler in a worker losing another root's record.
 
 ## Gaps
 
+- `tools/vl/main.vl` writes the `CMD_*` numbers by hand, writes a module that no engine has judged (it refuses
+  `--codegen`), and takes a path's spelling for its real path. The first ends when `compiler/cli.vl` exports the
+  numbers, the others with a validator in VL and a floor row.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
   instance (`compiler/cli.vl:cliTestCompileNow`) with no pool. Both go when every test file is a `vl run` session.
 - `cli_pump` ignores `--compiler` for `vl std`, a help screen and an unknown command, by a list of its

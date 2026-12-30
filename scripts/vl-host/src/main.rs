@@ -2896,14 +2896,14 @@ fn finish_program_profile() {
 
 /// Arms a fresh compiler instance with what only the environment says: `$VL_TEST_FAULT`'s test-only
 /// faults, whose spec goes over a byte at a time, then 0 (`compiler/test_fault.vl`), and
-/// `$VL_NO_HOST_IMPORTS`. The seed sets what the command line asks for.
-fn arm_instance(g: &mut Guest) -> Result<()> {
+/// `$VL_NO_HOST_IMPORTS` for a build. The seed sets what the command line asks for.
+fn arm_instance(g: &mut Guest, build: bool) -> Result<()> {
     if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
         for b in spec.bytes().filter(|b| *b != 0).chain([0]) {
             g.switch("testFaultByte", i32::from(b), "")?;
         }
     }
-    if knob_on("VL_NO_HOST_IMPORTS") {
+    if build && knob_on("VL_NO_HOST_IMPORTS") {
         g.switch("setNoHostImports", 1, "")?;
     }
     Ok(())
@@ -5811,7 +5811,7 @@ fn stage_check_worker(
 ) -> Result<()> {
     g.stage_argv(argv.iter().map(String::as_str))?;
     g.stage_vl_root_and_cwd()?;
-    arm_instance(g)?;
+    arm_instance(g, false)?;
     g.call("cliCheckPoolStage", (2, pick as i32))?;
     for (path, from_dir) in roots {
         g.send("cliResult", path)?;
@@ -6534,16 +6534,19 @@ fn pump_session(
              (`scripts/refresh-compiler.sh`) or pass a newer `--compiler`"
         );
     }
-    // A seed with this export leaves its build flags to the host, which sets none.
-    let armed = ["-O", "--names", "--source-map", "--import-memory", "--shared-memory", "--initial-memory", "--max-memory", "--heap-"];
-    let mut own = args.iter().take_while(|a| *a != "--");
-    if build && g.has("setMemoryPages") && own.any(|a| armed.iter().any(|f| a.starts_with(f))) {
-        bail!("this compiler seed predates this `vl` and would ignore a build flag given here — refresh it (`scripts/refresh-compiler.sh`)");
+    // A seed with this export leaves its build flags to the host. It serves a refresh's first
+    // build and a plain run, whose names the host asks for, and no command that gives such a flag.
+    if build && g.has("setMemoryPages") {
+        let armed = ["-O", "--names", "--source-map", "--import-memory", "--shared-memory", "--initial-memory", "--max-memory", "--heap-"];
+        if args.iter().take_while(|a| *a != "--").any(|a| armed.iter().any(|f| a.starts_with(f))) {
+            bail!("this compiler seed predates this `vl` and would ignore a build flag given here — refresh it (`scripts/refresh-compiler.sh`)");
+        }
+        g.switch("setEmitNames", i32::from(cmd == "run"), "")?;
     }
     g.stage_argv(args.iter().map(String::as_str).chain([color_arg]))?;
     g.stage_vl_root_and_cwd()?;
     let keep_dir = keep_modules_dir(&mut g)?;
-    arm_instance(&mut g)?;
+    arm_instance(&mut g, build)?;
     if compile_pool_allowed() {
         g.switch("cliTestPoolStage", 1, "")?;
         g.switch("cliCheckPoolStage", (1, -1), "")?;

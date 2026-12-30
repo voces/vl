@@ -2,33 +2,49 @@
 // program, and itself. Each build of the compiler takes about a minute.
 
 import { expect, it, toEqual } from "std:test"
-import { readFile } from "std:fs"
+import { readFile, readTextFile } from "std:fs"
 import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
-const SRC = "import { join } from \"std:str\"\nprint(join([\"a\", \"b\"], \"-\"))\n"
+const SRC = "import { join } from \"std:str\"\nimport { part } from \"root:part\"\nprint(join([\"a\", part], \"-\"))\n"
+
+function ran(root: string, argv: string[]) {
+  const all = ["env", "PWD=" + root, "VL_STD=" + root + "/std", env("VL_BIN")]
+  return runIn(root, [...all, ...argv])
+}
 
 function built(root: string, argv: string[], out: string): u8[] {
-  const all = ["env", "PWD=" + root, "VL_STD=" + root + "/std", env("VL_BIN")]
-  for a in argv { all.push(a) }
-  for a in ["-o", out] { all.push(a) }
-  const r = runIn(root, all)
-  expect(r.code).toEqual(0)
+  expect(ran(root, [...argv, "-o", out]).code).toEqual(0)
   const bytes = readFile(out)
   return if bytes is u8[] { bytes } else { [] }
 }
 
+function sources(module: string): string {
+  const text = readTextFile(module + ".map")
+  return if text is string { text } else { text.msg }
+}
+
 it("the vl host builds a program, and itself, as the native host does", () => {
-  const root = env("VL_REPO_ROOT")
+  const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
   const dir = scratchDir("vl-host-in-vl")
+  writeIn(dir, "vl.json", "")
+  writeIn(dir, "part.vl", "export const part = \"b\"\n")
   const small = writeIn(dir, "small.vl", SRC)
   const main = "tools/vl/main.vl"
   const first = dir + "/first.wasm"
   const own = built(root, ["build", main], first)
-  const inVl = ["run", first, "--", "build"]
-  const want = built(root, ["build", small], dir + "/a.wasm")
+  const inVl = ["run", first, "--"]
+  const a = dir + "/a.wasm"
+  const b = dir + "/b.wasm"
+  const want = built(root, ["build", small, "--source-map"], a)
   expect(want.length > 0).toEqual(true)
-  expect(built(root, [...inVl, small], dir + "/b.wasm") == want).toEqual(true)
-  expect(built(root, [...inVl, main], dir + "/second.wasm") == own).toEqual(
-    true,
-  )
+  built(root, [...inVl, "build", small, "--source-map"], b)
+  expect(sources(b)).toEqual(sources(a))
+  const plain = built(root, ["build", small], a)
+  expect(built(root, [...inVl, "build", small], b) == plain).toEqual(true)
+  for cmd in ["fmt", "type"] {
+    const said = ran(root, [...inVl, cmd, small]).stdout
+    expect(said).toEqual(ran(root, [cmd, small]).stdout)
+  }
+  const second = dir + "/second.wasm"
+  expect(built(root, [...inVl, "build", main], second) == own).toEqual(true)
 })

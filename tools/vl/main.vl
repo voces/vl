@@ -26,7 +26,7 @@ import {
 } from "std:io"
 import { dirname, joinPath } from "std:path"
 import { exit, processId, runProgram } from "std:process"
-import { split, startsWith } from "std:str"
+import { join, split, startsWith, trim } from "std:str"
 import {
   cliAnswer,
   cliAsked,
@@ -47,8 +47,9 @@ import {
 } from "../../compiler/driver"
 
 const cwd = envOr("PWD", "/")
-const stdDir = envOr("VL_STD", cwd.joinPath("std"))
+const stdDir = absolute(envOr("VL_STD", "std"))
 const scratch: string[] = []
+let rootFlag = ""
 
 function envOr(name: string, other: string): string {
   const v = getEnv(name)
@@ -70,14 +71,33 @@ function must(r: IoError | null) {
   if r != null { stop(r.msg) }
 }
 
-// The nearest directory above module `key` that marks a project's root (M3.7), or "".
+// `path` against the working directory, each `.` and `..` taken out by spelling.
+function absolute(path: string): string {
+  const parts: string[] = []
+  for part in split(if path.startsWith("/") { path } else { "\{cwd}/\{path}" }, "/") {
+    if part == ".." { parts.pop() }
+    else if part != "" && part != "." { parts.push(part) }
+  }
+  return "/" + join(parts, "/")
+}
+
+// Whether `dir` marks a project's root (M3.7): a `vl.json`, which must be empty, or a `.git`.
+function marksRoot(dir: string): boolean {
+  const manifest = readTextFile(dir.joinPath("vl.json"))
+  if manifest is string {
+    if trim(manifest) == "" { return true }
+    stop("\{dir.joinPath("vl.json")} marks a project root and must be empty")
+  }
+  return pathExists(dir.joinPath(".git")) == true
+}
+
+// The nearest directory above module `key` that marks a project's root, else `--root`'s.
 function rootOf(key: string): string {
-  let dir = cwd.joinPath(key).dirname()
+  let dir = absolute(key).dirname()
   while true {
-    if pathKind(dir.joinPath("vl.json")) == "file" { return dir }
-    if pathExists(dir.joinPath(".git")) == true { return dir }
+    if marksRoot(dir) { return dir }
     const up = dir.dirname()
-    if up == dir { return "" }
+    if up == dir { return rootFlag }
     dir = up
   }
 }
@@ -116,14 +136,16 @@ function answerList(path: string) {
 function answerTool(tool: string, argv: string) {
   const args = split(argv, "\n")
   if args.length > 0 && args[args.length - 1] == "" { args.pop() }
-  const ran = runProgram(tool, args)
+  const asked = if tool == "wasm-opt" { "VL_WASM_OPT" } else { "VL_WASM_DIS" }
+  const exe = envOr(asked, tool)
+  const ran = runProgram(exe, args)
   if ran is IoError {
     cliAnswer(false, ran.msg, [])
     return
   }
   stdout.writeBytes(ran.stdout)
   stderr.writeBytes(ran.stderr)
-  cliAnswer(true, "\{ran.code} \{tool}", [])
+  cliAnswer(true, "\{ran.code} \{exe}", [])
 }
 
 function answerScratch() {
@@ -140,10 +162,10 @@ function serve(cmd: i32) {
     1 => answerList(ask.path)
     2 => answerFile(ask.path)
     3 => must(writeFile(ask.path, ask.data.bytes()))
-    4 => stdout.writeLine(ask.data)
+    4 => stdout.write(ask.data)
     5 => stderr.writeLine(ask.data)
     6 => cliAnswer(true, stdin.readAll(), [])
-    // The engine's verdict on a module: this program has no engine, so it has no complaint.
+    // The verdict on a built module is its engine's, and this program has none.
     10 | 25 | 26 => cliAnswer(true, "", [])
     16 => {
       const bytes = readFile(ask.path)
@@ -153,7 +175,7 @@ function serve(cmd: i32) {
         cliAnswer(true, "", bytes)
       }
     }
-    17 => cliAnswer(true, cwd.joinPath(ask.path), [])
+    17 => cliAnswer(true, absolute(ask.path), [])
     // No cache: every look finds nothing.
     20 | 21 => cliAnswer(false, "", [])
     22 => answerTool(ask.path, ask.data)
@@ -183,7 +205,18 @@ function main() {
   } else if cmd != "check" && cmd != "fmt" && cmd != "type" {
     stop("`" + cmd + "` is not served by this build of the compiler", 2)
   }
-  for i in 1 until given.length { argv.push(given[i]) }
+  for i in 1 until given.length {
+    if given[i] == "--codegen" {
+      stop(
+        "`--codegen` asks an engine, which this build of the compiler has not",
+        2,
+      )
+    }
+    if given[i].startsWith("--root=") {
+      rootFlag = absolute(given[i].slice(7, given[i].length))
+    }
+    argv.push(given[i])
+  }
   argv.push("--color=never")
   cliBegin(argv)
   for c in stdDir.dirname() { vlRootPush(c) }
