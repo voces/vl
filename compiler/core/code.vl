@@ -159,8 +159,9 @@ export function stmt(b: Builder, n: IrNode): i32 {
   b.code.ats.push(b.node)
   const id = b.code.stmts.length - 1
   b.at.push(id)
-  if resizing(b, n) == "shortens" { b.cuts += 1 }
-  if changing(n) { b.changes += 1 }
+  const r = doneIn(n)
+  if shortens(b, r) { b.cuts += 1 }
+  if changing(n, r) { b.changes += 1 }
   if n is SIf && n.siOut >= 0 { b.outs[n.siOut] = true }
   return id
 }
@@ -372,11 +373,15 @@ export function pushOnly(b: Builder, o: Opnd): boolean {
 
 function runsCode(f: Callee): boolean { return !f.host || f.back }
 
-// Whether `n` may write into a list or a map that exists already: a statement that stores, or a
+// The operation of statement `n`, or null where it has none.
+function doneIn(n: IrNode): Rhs | null {
+  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+}
+
+// Whether `n`, whose operation is `r`, may write into a list or a map that exists already: a statement that stores, or a
 // right-hand side that writes anything, as its effect says. A call is none: it counts as what its
 // function writes.
-function changing(n: IrNode): boolean {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+function changing(n: IrNode, r: Rhs | null): boolean {
   // A push writes no place that the list has already, a new list is no list that exists, and a print writes out.
   if r is RListPush || r is RListPushMany { return false }
   if r is RMakeList || r is RPrint { return false }
@@ -396,20 +401,18 @@ export function storedLast(b: Builder): boolean {
   return n is SListSet || n is SEffect && n.efRhs is RMapSet
 }
 
-// What `n` may do to the length of a list. A function that is called may do anything.
-function resizing(b: Builder, n: IrNode): "grows" | "shortens" | "keeps" {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  const less = r is RListCut
+// Whether operation `r` may make a list shorter. A function that is called may do anything.
+function shortens(b: Builder, r: Rhs | null): boolean {
+  return r is RListCut
     || r is RListElem && r.elTake
     || r is RCall && runsCode(b.code.calls[r.caCallee])
-  const more = r is RListPush || r is RListPushMany
-  return if less { "shortens" } else if more { "grows" } else { "keeps" }
 }
 
 // Whether a statement after the first `from` may change the length of a list.
 export function mayResize(b: Builder, from: i32): boolean {
   for k in from until b.code.stmts.length {
-    if resizing(b, b.code.stmts[k]) != "keeps" { return true }
+    const r = doneIn(b.code.stmts[k])
+    if r is RListPush || r is RListPushMany || shortens(b, r) { return true }
   }
   return false
 }

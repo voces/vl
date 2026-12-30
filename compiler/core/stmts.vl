@@ -1743,33 +1743,36 @@ function ofTurn(w: Walk, b: Binding, body: i32): Binding {
 }
 
 // Runs the `for` loop `node` over its `body`, where `enter` brings the turn's variables in. The passes know a loop by its
-// shape: `begin` is before it, and `each` writes the test, the turn, the step and the way back to `again`. The turn does the
-// step that it is given where it can end.
+// shape: `each` writes the test, the turn, the step and the way back to `again`. The turn does the step that it is given
+// where it can end. The body is walked in the turn, or before all else where `begin` has what comes before the loop.
 function forLoop(
   w: Walk,
   node: i32,
   label: string,
   body: i32,
   enter: () => void,
-  begin: () => void,
+  begin: (() => void) | null,
   each: (l: Loop, again: i32, turn: (step: () => void) => void) => void,
 ) {
   const was = w.live
   const l = loopOf(w, node, label, newLabel(w.b))
   const again = newLabel(w.b)
   const unset = w.unset
-  w.loops.push(l)
-  const outer = openBody(w.b)
-  scoped(w, () => {
-    enter()
-    eachTurn(w, () => scoped(w, () => { inBlock(w, body) }))
-  })
-  const run = closeBody(w.b, outer)
-  w.loops.pop()
-  begin()
+  const walked = () => {
+    w.loops.push(l)
+    const outer = openBody(w.b)
+    scoped(w, () => {
+      enter()
+      eachTurn(w, () => scoped(w, () => { inBlock(w, body) }))
+    })
+    w.loops.pop()
+    return closeBody(w.b, outer)
+  }
+  const early = if begin == null { null } else { walked() }
+  if begin != null { begin() }
   const around = openBody(w.b)
   each(l, again, (step) => {
-    runTurn(w, l, run)
+    runTurn(w, l, early ?? walked())
     if w.live || l.nexts > 0 { step() }
   })
   w.b.node = node
@@ -1797,7 +1800,7 @@ function rangeLoop(w: Walk, n: ForRange, range: Range, node: i32) {
     bringIn(w, own)
     hearName(w, own)
   }
-  forLoop(w, node, n.frLabel, n.frBody, enter, () => {}, (l, again, turn) => {
+  forLoop(w, node, n.frLabel, n.frBody, enter, null, (l, again, turn) => {
     leaveUnless(w.b, goesOn(w, ovOf(v), to, by, n.frExcl), l.out)
     turn(() => {
       const isKept = own.common >= 0
@@ -1946,7 +1949,7 @@ function eitherAt(w: Walk, ty: i32, list: Opnd, k: i32, after: i32): Value {
       assign(w.b, after, ovOf(k))
       if isStr(w, x.ty) {
         const c = local(w.b, I32)
-        pointAt(w, o, after, c, local(w.b, I32))
+        pointAt(w, o, after, c)
         return w.run.restored(w, ovOf(c), I32, seen)
       }
       stepOn(w.b, after, imm(I32, 1))
@@ -1975,14 +1978,15 @@ function unknownLoop(w: Walk, n: ForIn, node: i32) {
 }
 
 // Reads the code point of string `s` at variable `at` into `c`, and moves `at` past it. One that is a single byte is
-// read as it is. Variable `got` is its own.
-function pointAt(w: Walk, s: Opnd, at: i32, c: i32, got: i32) {
+// read as it is.
+function pointAt(w: Walk, s: Opnd, at: i32, c: i32) {
   assign(w.b, c, unitAt(w, s, ovOf(at)))
   const one = binary(w.b, BOOL, "lt", ovOf(c), imm(I32, 128))
   const short = openBody(w.b)
   stepOn(w.b, at, imm(I32, 1))
   const then = closeBody(w.b, short)
   const long = openBody(w.b)
+  const got = local(w.b, I32)
   assign(w.b, got, codePointAt(w, s, ovOf(at)))
   const part = (op: PrimOp, by: i32) => binary(w.b, I32, op, ovOf(got), imm(I32, by))
   assign(w.b, c, part("and", 0xffffff))
@@ -1996,17 +2000,16 @@ function textLoop(w: Walk, n: ForIn, v: Value, node: i32) {
   const at = local(w.b, I32)
   const count = local(w.b, I32)
   const c = local(w.b, I32)
-  const got = local(w.b, I32)
   assign(w.b, at, imm(I32, 0))
   if n.fiVar2 != "" { assign(w.b, count, imm(I32, 0)) }
   const enter = () => {
     bindTurn(w, binding(n.fiVar, node, I32, c, false, -1), n.fiBody)
     indexVar(w, n, node, count, true)
   }
-  forLoop(w, node, n.fiLabel, n.fiBody, enter, () => {}, (l, again, turn) => {
+  forLoop(w, node, n.fiLabel, n.fiBody, enter, null, (l, again, turn) => {
     const size = textLength(w, plain(STR, s)).op
     leaveUnless(w.b, binary(w.b, BOOL, "lt", ovOf(at), size), l.out)
-    pointAt(w, s, at, c, got)
+    pointAt(w, s, at, c)
     turn(() => { branch(w.b, again) })
   })
 }
