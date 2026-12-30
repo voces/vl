@@ -66,7 +66,11 @@ export function reaches(
     if toldIn(w) == told { w.broken.add(factAt(w, node)) }
   } else if !isTaken(w, v, want) {
     w.refused.add(factAt(w, node))
-  } else {
+  } else if h.types.some((hole) => {
+      const t = placeSays(w, s.result, hole, want)
+      return t >= 0 && placeSays(w, s.result, hole, v.ty) != t
+    }) {
+    // Its place says something else than its arguments do.
     w.sayable[factAt(w, node)] = node
   }
 }
@@ -81,28 +85,33 @@ export function refusedAt(w: Walk, v: Value, node: i32) {
 // Whether a call in `all`, the instances that the program reaches, doesn't take what its place says yet, and is to: a walk
 // of them from here on has it do so. Asked once all their types stand, since what a call gives may be refused only
 // because one of them isn't known yet. Where no place refuses anything, a call that has or runs something wrong is
-// next, `isRight` says which, and of two such the one that the other runs.
+// next, if this `mayGuess`: `isRight` says which, and of two such the one that the other runs.
 export function reachesMore(
   run: Run,
   all: Instance[],
+  mayGuess: boolean,
   isRight: (w: Walk, i: Instance) => boolean,
-): boolean {
-  if all.every((i) => i.faults.length == 0) { return false }
+): "no" | "refused" | "guessed" {
+  if all.every((i) => i.faults.length == 0) { return "no" }
   const refused = all.filter((i) => i.refused.length > 0)
   if refused.length > 0 {
     for i in refused { tell(run, i, i.refused.values()) }
-    return true
+    return "refused"
   }
+  if !mayGuess { return "no" }
   const wrong = all
     .map((i) => ({ i, at: wrongIn(run, i, isRight) }))
     .filter((x) => x.at.length > 0)
+  const keys: Set<string> = Set()
+  for x in wrong { keys.add(x.i.key) }
   const inner = wrong.filter((x) => {
-    const below = reachedFrom(run, [x.i])
-    return !wrong.some((y) => y.i !== x.i && below.some((i) => i === y.i))
+    return !reachedFrom(run, [x.i]).some(
+      (i) => i.key != x.i.key && keys.has(i.key),
+    )
   })
   // Those of a ring each run the others.
   for x in if inner.length > 0 { inner } else { wrong } { tell(run, x.i, x.at) }
-  return wrong.length > 0
+  return if wrong.length > 0 { "guessed" } else { "no" }
 }
 
 // The calls in `i` with something wrong in them, or in what they run.

@@ -198,7 +198,7 @@ A trap stops the program at the operation that cannot complete. It cannot be cau
 output printed before it is kept. These operations trap
 ([spec D6](../spec/diagnostics.md#d6)):
 
-- integer `/` or `%` by zero, and `/` of the smallest integer by `-1`;
+- integer `~/` or `%` by zero, and `~/` of the smallest integer by `-1`;
 - a list or string index out of range;
 - `as!` on a value that does not fit;
 - `panic(msg)` from `std:panic`, `x!` on `null`, or a call to a function whose result type is
@@ -206,7 +206,7 @@ output printed before it is kept. These operations trap
 - a standard library function given arguments it cannot use, such as `Buffer(n)` past the memory.
 
 ```vl
-function f(a: i32, b: i32): i32 { return a / b }
+function f(a: i32, b: i32): i32 { return a ~/ b }
 print(f(4, 2)) // prints 2
 print(f(4, 0)) // traps
 ```

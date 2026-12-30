@@ -31,7 +31,7 @@ don't change when another module does.
 | `shapes.vl` | same type, union, content, text, what storage can tell | `compiler/core/shapes.vl:same`, `compiler/core/shapes.vl:unionOf`, `compiler/core/shapes.vl:typeKey`, `compiler/core/shapes.vl:showType`, `compiler/core/shapes.vl:erased`, `compiler/core/shapes.vl:armsTell` |
 | `fits.vl` | does one type stand in for another, which test may pass, what a slot is to the machine | `compiler/core/fits.vl:heldAlike`, `compiler/core/fits.vl:tests`, `compiler/core/fits.vl:slotKind` |
 | `deliver.vl` | how a value gets to a place | `compiler/core/deliver.vl:deliver` |
-| `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
+| `joins.vl` | values that meet, tests, parts, which operator works at which number type | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:works`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
 | `consts.vl` | calculations over numbers written in the source ([numbers.md](numbers.md)) | `compiler/core/consts.vl:computedTree`, `compiler/core/consts.vl:readingOf` |
 | `reach.vl` | what the place of a call says of its arguments ([reached-arguments.md](reached-arguments.md)) | `compiler/core/reach.vl:reached`, `compiler/core/reach.vl:reachesMore` |

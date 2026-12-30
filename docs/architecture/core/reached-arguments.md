@@ -32,11 +32,12 @@ instances that the program reaches: one that a call tried, and didn't choose, sa
 
 `reachesMore` keeps the refused calls in `Instance.reaches`, and the module is walked again. Only in a round without a
 new one does it look at calls with something wrong in them, or in what they run (`calls.vl:isRight`), since a refusal
-below may be all that is wrong there. Of those it takes the ones that run no other. So a program without a refusal is
-walked as if there were no such rule, and a call whose place takes its result is left as it is beside one that is
+below may be all that is wrong there. Of those it takes the ones that run no other. So a program that is
+accepted without the rule is walked as if there were none, and a call whose place takes its result is left as it is beside one that is
 refused. `Instances.reaches` has the same by the key of the instance, since the instances of a round are let go of. What
 `isRight` asked is kept with the module (`module.vl:keepAsks`), since a later build may find it answered in another way.
 Each level of calls in calls takes one more walk of the module.
+A mistake in a function has all calls above it look wrong, so there are few walks for those (`module.vl:MOST_GUESSES`).
 
 The next walk pairs the written result of such a call with the type of the place (`placeSays`) and gives each argument its
 parameter's type at that. A call there passes it on to its own arguments in the same way, and a lambda has it as the type of
@@ -55,8 +56,9 @@ type of the place's elements (`list_calls.vl:listCall`).
 
 ## Gaps
 
-- A module is walked again at most 100 times (`module.vl:MOST_TELLS`). A call inside more calls than that is refused as
-  its arguments alone decide.
+- A module is walked again at most 100 times for refused calls (`module.vl:MOST_TELLS`), and 10 times for calls that only
+  run something wrong. A call inside more calls than that is refused as its arguments alone decide.
+- A call or an `if` that gives a literal number keeps the literal's own type: `filled(1, id(7))` is refused at an `f64[]`.
 - A number of a variable keeps its type, also a parameter of a lambda: `each(2, (i) => filled(1, i))` is refused at an
   `f64[][]`.
 - A message names what a type given by a place is made of, not its name: `{x: i32, y: i32}` for a `P`.

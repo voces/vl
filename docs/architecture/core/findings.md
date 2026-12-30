@@ -55,7 +55,8 @@ program does change it is not asked. A count written as `0` or `1` shares nothin
 and a comment here (`cuts.vl`). The widest value that ends a line asks for it (`exprs.vl:expr`), and only a dropped one
 (`n //= 2`) at its statement. The text behind the `//` has to read as a divisor: a whole number from 2 up, a variable
 or field that holds a number, or a sum in parentheses. Then `Walk.cut` holds the comment while the value is walked, and
-each part says what it knows (`seesCut`): whether it reads a variable, whether it is what the comment names, and what a
+each part says what it knows (`seesCut`): the type of what would be divided, `h` in `w + h // 2`, which with the
+divisor's says whether to write `~/` or `/`, whether it reads a variable, whether it is what the comment names, and what a
 constant at its end comes to. The finding is given where the value is a number that reads a variable or stands in
 parentheses, and the comment repeats nothing of it, as `W * H // 4800` and `n & MASK // 255` do. Once every walk is
 done, `quotients.vl` drops those behind a number made of constants alone, as in a table of offsets, by what each name

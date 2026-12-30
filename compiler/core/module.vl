@@ -536,7 +536,7 @@ function settleModule(
   let rounds = 0
   let waits = 0
   let fills = 0
-  let tells = 0
+  const tells: Tells = { refused: 0, guessed: 0 }
   let own: Instance[] = []
   run.roundKnew = -1
   // Each round gives a variable or an open part another type, and none takes more than four, but that a part which gets
@@ -570,9 +570,9 @@ function settleModule(
     const isFilled = filledText(run) == filled
     const tellsMore = !run.stale
       && isFilled
-      && tells < MOST_TELLS
       && tellsIn(
       run,
+      tells,
       reached(shown),
       [start].concat(m.cells),
       before,
@@ -589,7 +589,7 @@ function settleModule(
         i.opens = Map()
         if tellsMore { i.shorts = Set() }
       }
-      if tellsMore { tells += 1 } else { fills += 1 }
+      if !tellsMore { fills += 1 }
       rounds = 0
     }
     if rounds > most()
@@ -606,8 +606,13 @@ function settleModule(
   return own
 }
 
-// How often a module is walked again for calls that take more of their places, one for each level of calls in calls.
+// How often a module is walked again for calls that take more of their places: one for each level of calls in calls that a
+// place refuses, and one for each of those that only have or run something wrong, as all above a mistake do.
 const MOST_TELLS = 100
+const MOST_GUESSES = 10
+
+// How often each was done.
+type Tells = { refused: i32, guessed: i32 }
 
 // In `Instance.stores` of a module's start, the types of the slots there that take functions of a module above.
 const LENT_SLOT = "(lent slot)"
@@ -642,17 +647,28 @@ function heldIn(i: Instance | null): Instance[] {
   return if i == null { [] } else { [i] }
 }
 
-// `reachesMore` of those in `reached` that this round made: the ones in `own`, or after the first `count`.
+// Whether `reachesMore` tells a call in one of `reached` more, counted in `tells`. Only those that this round made are
+// asked: the ones in `own`, and those after the first `count`.
 function tellsIn(
   run: Run,
+  tells: Tells,
   reached: Instance[],
   own: Instance[],
   count: i32,
 ): boolean {
+  if tells.refused >= MOST_TELLS { return false }
   const made: Set<string> = Set()
   for i in own { made.add(i.key) }
   for k in count until run.all.list.length { made.add(run.all.list[k].key) }
-  return reachesMore(run, reached.filter((i) => made.has(i.key)), isRight)
+  const more = reachesMore(
+    run,
+    reached.filter((i) => made.has(i.key)),
+    tells.guessed < MOST_GUESSES,
+    isRight,
+  )
+  if more == "refused" { tells.refused += 1 }
+  if more == "guessed" { tells.guessed += 1 }
+  return more != "no"
 }
 
 // What `ask` gives, which asks for functions of `m`, those that `of` names, once no module is open: it is run again until
@@ -667,7 +683,7 @@ function askStill<T>(
   const commons = run.commons.length
   let rounds = 0
   let waits = 0
-  let tells = 0
+  const tells: Tells = { refused: 0, guessed: 0 }
   run.roundKnew = -1
   const most = () => 4 * (run.commons.length - commons + run.remade.length) + 4
   while true {
@@ -675,10 +691,8 @@ function askStill<T>(
     const out = ask()
     walkAsked(run)
     const tellsMore = !run.stale
-      && tells < MOST_TELLS
-      && tellsIn(run, reachedFrom(run, of(out)), [], before)
+      && tellsIn(run, tells, reachedFrom(run, of(out)), [], before)
     if tellsMore {
-      tells += 1
       rounds = 0
       keepMade(run, m, before)
     }
