@@ -133,7 +133,6 @@ import {
   wULEB,
 } from "./emit_bytes"
 import { isOneConstIns } from "./const_init"
-import { emitCurSrcIx } from "./src_cursor"
 import {
   DWiden,
   IrFn,
@@ -699,7 +698,7 @@ function tempNoLocal(v: i32): boolean { return !markLocal(v) }
 
 // Whether variable `v`, defined by `r` when a temp, can hold no local whatever its mark: the
 // stackify marks take this as an input (`lwReset`), so no mark asks for one.
-function tempLocalVeto(v: i32, r: Rhs): boolean {
+function tempLocalVeto(v: i32): boolean {
   if v < 0 || v >= lw.irVars.length { return true }
   if ranNullOf(v) >= 0 { return false }
   // A raw heap reference is held at its own heap whatever its type's rep names.
@@ -707,9 +706,9 @@ function tempLocalVeto(v: i32, r: Rhs): boolean {
     // A bare null unit has none anywhere; a struct with no interned shape, only where one may wait.
     return !lw.irFieldsHeld
       || repPrim(lw.irVars[v].vRep) == "null"
-      || tempRepValtypeOf(v, r).length == 0
+      || tempRepValtype(v).length == 0
   }
-  return tempRepValtypeOf(v, r).length == 0
+  return tempRepValtype(v).length == 0
 }
 
 // The null (`NULL_OWN_*`) temp `v` always is though its definition runs code: any value of the
@@ -755,10 +754,7 @@ function tempTagRoom(v: i32) {
 }
 
 // The valtype temp `v`'s local takes by its rep (a plain global's read by its cell's), else empty.
-function tempRepValtype(v: i32): u8[] { return tempRepValtypeOf(v, tempRhs(v)) }
-
-// `tempRepValtype` for `v` defined by `r`.
-function tempRepValtypeOf(v: i32, r: Rhs): u8[] {
+function tempRepValtype(v: i32): u8[] {
   if v < 0 || v >= lw.irVars.length { return [] }
   return repLocalValtype(lw.irVars[v].vRep)
 }
@@ -1975,13 +1971,6 @@ function mapSet(r: RMapSet) {
   return 0
 }
 
-// List read operand `o` at node `ix`: taken (`irLOpnd`), or, in a read written once more (`again`),
-// its temp's read written again.
-export function irLRecvOpnd(o: Opnd, ix: i32): i32 {
-  irLOpnd(o)
-  return 0
-}
-
 // The depth a branch to `label` crosses from the innermost frame, or -1.
 function brDepth(label: i32): i32 {
   let i = lwFrames.length - 1
@@ -2206,7 +2195,6 @@ function body(b0: i32[], tail0: boolean, out0: i32): i32[] {
       if !(i > 0 && callReturns(b, i - 1)) {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
         lwCurNode = id
-        srcAtNode(id)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
@@ -2245,7 +2233,6 @@ function body(b0: i32[], tail0: boolean, out0: i32): i32[] {
     if ifId >= 0 {
       // A valued `if` closes on the stack, or into its out's local where its mark says.
       lwCurNode = ifId
-      srcAtNode(ifId)
       ifClose(ifId, k, fp[top - 1])
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
@@ -2520,7 +2507,7 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       cond(n.dpV, pending)
       fbDrop()
     }
-    SBoundsCheck => irLowerBoundsHook(n, pending)
+    SBoundsCheck => 0
     SListSet => {
       irLowerListSetHook(n)
       irLSettle(pending)
@@ -2657,7 +2644,7 @@ function ifOpen(id: i32, pending: i32[], tail: boolean): i32 {
   if id < 0 || id >= lw.irNodes.length { return IF_NOT }
   const n = lw.irNodes[id]
   if !(n is SIf) { return IF_NOT }
-  if n.siOut >= 0 { return valuedIfOpen(id, n, pending) }
+  if n.siOut >= 0 { return valuedIfOpen(n, pending) }
   const exitBr = n.siThen.length == 0
     && n.siElse.length == 1
     && isBr(n.siElse[0])
@@ -2825,7 +2812,7 @@ function stageRoot(v: i32) {
 
 // An `if` whose arms each end by writing its slotless out: a value-typed `if` (`&&` and
 // `||`), whose result stays on the stack for the out's one later read.
-function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
+function valuedIfOpen(n: SIf, pending: i32[]): i32 {
   const t = n.siOut
   if varSlot(t) >= 0 {
     irLRetry("valued if into a slot")
@@ -3091,19 +3078,10 @@ function numNarrows(src: i32, dst: i32): boolean {
     || dst == 5 && src == 4
 }
 
-// Names IR node `id`'s source node as the one being emitted (`emitCurSrcIx`); -1 for a node with
-// none, so a failure there falls back to the statement and function cursors.
-function srcAtNode(id: i32) {
-  emitCurSrcIx = -1
-  return 0
-}
-
 // Lowers `f`'s body, with its globals accessed in `ctx`, into `lwBuf` up to its `end`, or a
 // mismatch class in `lwMiss`.
 function lowerBody(f: IrFn) {
-  const src0 = emitCurSrcIx
   lowerBodyAt(f)
-  emitCurSrcIx = src0
   return 0
 }
 
@@ -3204,10 +3182,8 @@ function lwMarksOf(f: IrFn) {
           defs = letRhsOf(f)
           asked = true
         }
-        const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-        const r = defs[v] ?? none
         const atLet = m == STK_LOCAL && defs.has(v)
-        const now = if tempLocalVeto(v, r) { SK_NO_LOCAL } else if atLet && tempKept(v) { SK_NO_LET } else { 0 }
+        const now = if tempLocalVeto(v) { SK_NO_LOCAL } else if atLet && tempKept(v) { SK_NO_LET } else { 0 }
         if now > was {
           while bar.length <= v { bar.push(0) }
           bar[v] = now
@@ -3378,10 +3354,6 @@ function listSetUnset(_n: SListSet): i32 {
   return irLMiss("list hook not installed")
 }
 
-function boundsUnset(_n: SBoundsCheck, _p: i32[]): i32 {
-  return irLMiss("bounds hook not installed")
-}
-
 // The list lowering's hooks (`ir_lower_ref.vl`), installed before emit; the defaults leave list
 // reads and bounds checks unlowered.
 export let irLowerListHook: (r: Rhs) => i32 = listUnset
@@ -3389,7 +3361,6 @@ export let irLowerListHook: (r: Rhs) => i32 = listUnset
 export let irLowerListSetHook: (n: SListSet) => i32 = listSetUnset
 // A list op in statement position, whose value is not wanted.
 export let irLowerEffectHook: (r: Rhs) => i32 = effectUnset
-export let irLowerBoundsHook: (n: SBoundsCheck, pending: i32[]) => i32 = boundsUnset
 // The box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom
 // except a bare closure. A closure arm's tag is keyed on its signature (`cloArmTagOfTy` through
 // `cloSigSlotTag`): the first signature a module interns keeps the flat kind-11 offset and each
