@@ -16,12 +16,13 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
-| the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
+| the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
 | the members of a parameter's union that say its type parameters | `compiler/core/bind.vl:closest` | `addIn`, `generics.vl:goesNear` |
-| the types that numbers meet at | `compiler/core/joints.vl` | choices, `match` and new lists |
+| the types that numbers meet at, and how a radix constant beside them is read | `compiler/core/joints.vl` | choices, `match` and new lists |
+| how a union reads a radix constant ([T2.3a](../../spec/types.md#t2-3a)) | `compiler/core/unions.vl:readFor` | `landsAs`, `literalInto`, `tests.vl:readBeside`, `matches.vl:numberFor`, `joints.vl:readAt` |
 
 ## How it works
 
@@ -112,31 +113,31 @@ the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested fo
 record or function at a place of it is made as one of them (`exprs.vl:madeInside`). A test for a literal looks at what a
 nominal type over one type is made of, and the value stays of the nominal type.
 
-**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
-one order: typed values, then new lists and records, then constants. A constant takes the type that
-the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
-(`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
-fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
-union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
-and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
-with all of its fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members
-there goes to the first that has all of its own, and one that the union as a whole doesn't take goes to a member only
-where exactly one takes it (`made.vl:madeAt`).
-A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
-else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
+**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in one order:
+typed values, then new lists and records, then constants. A constant takes the type that the typed ones give it, and a
+radix constant beside an `i64`, a float or several number types is the number it spells (`joints.vl:asSpelled`,
+[T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's takes that one, unless an arm is a union of
+both (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their fields'
+joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a union
+(`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type, and to a
+union as the member whose fields and literals are the only ones to take it, or the only one of those with all of its
+fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members there goes to the
+first that has all of its own, and one that the union as a whole doesn't take goes to a member only where exactly one
+takes it (`made.vl:madeAt`). `joints.vl:armValue` reads each radix constant of a join as the union reads it alone
+(`unions.vl:readFor`) before anything meets it, and gives one of more than 32 bits the type of its member there. A list in
+a spread has its place's type. A constant goes to a union with several nominal members that take it as the one made of its
+own type, else by `deliver.vl:landNew`.
 
-A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and
-goes to a place of those. Beside a value of a type that has them all, it takes that type
-(`exprs.vl:wordsOf`, `Value.words`). The result of a function with no written one remembers in the same way what its
-returns give (`Instance.words`). A `let` whose type is a union of literals takes another one that is stored in it from
-the next round on (`exprs.vl:addsWord`); past `WAYS` literals the store is refused.
+A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
+place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
+result of a function with no written one remembers in the same way what its returns give (`Instance.words`). A `let`
+of a union of literals takes another one stored in it from the next round on (`exprs.vl:addsWord`), up to `WAYS`.
 
-A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
-nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
+A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts
+and nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
 (`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
 literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
-for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
+for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or unknown shift adds one.
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and gives a value
 of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)). It is refused where two members
@@ -175,15 +176,14 @@ written out is made by its literals (`lists.vl:partExact`). A literal written fo
 types that a container holds if the result has no `T` (T9.6a), which `calls.vl:unseenAt` asks of an unwritten one.
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
-(`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
-(`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
-(`besideNamed`), and a decimal with a name, which has no literal type, is of its base.
-The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok: false, id: "" }` have an `Id`
-each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it, and `meetsNew` refuses
-that for each part that `Made.parts` says comes from elsewhere: a name, a variable, a call, or a choice or a shift that
-has one of these in it. A sum of constants (`four + 1`) is written out, and `four` is not (`values.vl:isWritten`). Code
-that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
-of two new values, or makes one at the type of a place, asks both.
+(`generics.vl:boundBy`). A constant written out beside a `new` type is of that type (`exprs.vl:takesConstant`), so `[m,
+4]` is an `M[]`. One with a name is of its literal type there (`besideNamed`), and a decimal with a name, which has no
+literal type, is of its base. The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok:
+false, id: "" }` have an `Id` each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it,
+and `meetsNew` refuses that for each part that `Made.parts` says comes from elsewhere: a name, a variable, a call, or a
+choice or a shift that has one of these in it. A sum of constants (`four + 1`) is written out, and `four` is not
+(`values.vl:isWritten`). Code that makes a constant of another one has to say whether a name was in it
+(`values.vl:constant`). Whatever makes a type of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter is one of its own in each instance. In a call, a member without one
 takes what it can, and the rest binds the parameter (`bind.vl:addIn`). A value that may pass the test for a narrower
@@ -199,23 +199,24 @@ records that have the same types for its fields, the one with just those. Where 
 (`beside.vl:severalAt`), the compare is not built. A variable in it keeps its type, so an `i32` one beside an `i64` is
 refused as two such numbers are. No value of a `new` type is of its base or of another `new` type
 (`overlaps.vl:namesPart`), so an `M | null` and an `i32 | null` are equal only where both are null, and `M` with `i32` is
-refused. A named constant is compared with the base (`tests.vl:asBase`). Two records in unions count as sharing a value
+refused. A constant, written or named, alone or in an arm of a choice, is compared as the `new` type beside it
+(`beside.vl:besideMade`), and a value typed as a literal, `1 | 2`, is one of its base. Two records in unions share a value
 whatever their fields are, but two that only a `new` type in a part keeps apart are refused unless both may be null.
 
 ## Prevents by construction
 
+- A radix constant read by its neighbours in a join at a union: `joints.vl:readAt` reads it before they meet.
+- A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
-- A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` wherever two of them
-  get one type.
-- A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
-  ask for the two in the type of the value.
+- A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
+- A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
 - A test of a fixed text that walks the text again: it compares a length or the hash that the string keeps, but where an
   asked text shares its hash with another.
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself: `==` compares two parts that one member of both their places' types takes by what they
-  hold (`overlaps.vl:areOfOne`), and keys and hashes, which are of one type, by what a nominal type is made of.
+- A value that differs from itself: two parts that one member of both places takes are compared by what they hold
+  (`overlaps.vl:areOfOne`), and keys and hashes, which are of one type, by what a nominal type is made of.
 - An answer of `==` that rests on whether a test looked at a side before: whether the two may be compared is asked by what
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
@@ -240,13 +241,12 @@ its type, or null where the text gives it no union, whatever a call gives a type
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
-What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy:
-it gives the object it was given, and a place of the cast's type refuses it with the code of a copy
-(`words.vl:ofUnnamed`), as deep as the types differ. A loop or a `map` over a cast rests on what the program writes
-(`nulls.vl:restsOnWrites`): where a turn may write another kind of element, the program is refused by name. A place
-with no type of its own takes the type that the value was declared with, or that of the member which the test's type
-is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the
-copy to write (`words.vl:ofShown`).
+What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy: it
+gives the object it was given, and a place of the cast's type refuses it with the code of a copy (`words.vl:ofUnnamed`),
+as deep as the types differ. A loop or a `map` over a cast rests on what the program writes (`nulls.vl:restsOnWrites`):
+where a turn may write another kind of element, the program is refused by name. A place with no type of its own takes the
+type that the value was declared with, or that of the member which the test's type is within (`values.vl:asDeclared`,
+`unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to write (`words.vl:ofShown`).
 
 The value after `??` joins the one before it as the arms of an `if` do, so `xs ?? [1]` for a `boolean[]` is a
 `boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and
@@ -257,6 +257,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- A radix constant in a record at a union of records, in `[x] == [0xFF]` or left of a `??` is read with no place, and `asMet`
+  serves two arms only; reading it before the arms meet replaces that ([rows of T2.3a](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an argument still open, as `[]`; and beside a list of a union type
   (`calls.vl:unseenAt`).
@@ -264,8 +266,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - A choice between a number and null, or beside a function in a new record, keeps its say in a type parameter, as nothing
   says its literals any more: `put(xs, if c { 1 } else { null })` is refused for a `(1 | 2 | null)[]`, and `put(xs, 1)`
   isn't. Nor does a choice of literals go to a list of a `new` type's union, as `(M | null)[]`.
-- Two `new` types over the same several types, each beside null or another member, are compared by what they are made of:
-  with `U` and `X` as `new (i32 | string)`, a `U | null` and an `X | null` that hold one number are equal.
+- Two `new` types over the same several types, each beside null or another member, are compared by what they are made of.
 - The arms of a choice, results and elements keep the numbers that they are written with: `f() ?? [1]` for `f(): u8[] |
   null` is an `i32[] | u8[]`, since only a written type makes a list of small integers. With an `i64` beside it, `(g() ?? {
   a: 3, b: [1] }) == { a: 2, b: [1] }` for `g(): { a: i64, b: u8[] } | null` is refused as not built yet, as `{ a: 2, b: [1]
@@ -285,6 +286,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   null } else { 3 }` is refused unless a type is written.
 - Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed `{
   k: N, j: i32 }` passes the test for each.
+- Beside an arm that has a type, a named constant is of its base in a `==`, also in a new record: `if b { k } else { { a: c } }`.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`, `(M |
   string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`, `{ a: M, b: 4 } | { a: i32, b: i32 }` and the
   like for maps. A value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes
@@ -306,7 +308,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - `match` takes no literal pattern for a `new boolean` or a `new f64`, nor beside other members
   ([S7.4](../../spec/statements.md#s7-4)).
 - A nominal type made of another nominal type that has several is opened to the end: `else` of `b is string` for a `new (N |
-  string)` has the types of `N`, and doesn't go to a place of `N`.
+  string)` has the types of `N`, and doesn't go to a place of `N`. A test for a literal that goes to a `new` type of
+  several types does so to that type, and reading a union of two such types after it stops the compiler (N2.3 in core-open-work.md).
 - A list or a record that is written out goes to no nominal type of several beside a value of it in a new list or among
   several results. In a choice or a loop it does.
 - A list or a record that is written out is not compared with a `new (i32[] | null)` or the like.
@@ -338,13 +341,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   where the program puts one there whose own functions pass (`looks.vl:holdsNearly`).
 - A test for a list is refused where the value may be a `readonly` list of the same elements, which is in the same box
   (`tests.vl:tellsViews`).
-- A cast to `f32` or `f64` is refused where its operand is a choice that holds a radix constant's bits in an `i64`
-  (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
-- An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
-  ([S7.7](../../spec/statements.md#s7-7)).
-- An entry of several types of map is written where each takes it (`maps.vl:putEach`), and not where the assignment is a
-  value.
+- A cast to `f32` or `f64` of a choice that holds a radix constant's bits in an `i64` is refused (`joints.vl:holdsBits`).
+- An arm that earlier ones cover, or one after `_`, gives no warning yet ([S7.7](../../spec/statements.md#s7-7)).
+- An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
-- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() => n,
-  () => n + 1]`.
+- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>
+  n, () => n + 1]`.

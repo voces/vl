@@ -204,8 +204,8 @@ maps that are stored alike, or that hold numbers of one type at most (`equals.vl
 are stored. A value written out beside one that has a type is made at that type first. `beside.vl:besideMade` is one
 walk over the two, which says for each part the type to make it at, or why the two can't be compared: numbers of two
 types, a number that the narrow width does not have, or several members of a union that it could be. What comes from
-elsewhere keeps its type (`Made.parts`, `Made.named`). A named constant beside a `new` type is made at the base and compared
-as the `new` type (`Beside.told`). Beside a small integer, one that isn't written out makes the
+elsewhere keeps its type (`Made.parts`, `Made.named`). A constant with a name or in a choice is made at the base, and
+compared as the `new` type that is beside it (`Beside.told`). Beside a small integer, one that isn't written out makes the
 compare go by value (`byValue` in `overlap`).
 
 **Keys.** The runtime's own helpers hash and compare keys (`compiler/ir_helper.vl:keyHashFnCode`), since a key's floats
@@ -264,8 +264,8 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A number read from a map as another type than the one that it is stored as.
 - A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
-- Two values that `==` finds equal though no type of one place's is the other's: `haveOtherNames` alone says that the
-  places of parts count, and `areOfOne` alone where they stop to.
+- Two values that `==` finds equal though no type of one place's is the other's, or unequal though one type has both:
+  `haveOtherNames` alone says that the places of parts count, and `areOfOne` alone where they stop to.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
   and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
 
