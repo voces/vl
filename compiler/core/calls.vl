@@ -46,12 +46,11 @@ import {
 } from "./fits"
 import {
   ArrayLit,
-  BinExpr,
   Call,
   FuncDecl,
   Ident,
   Member,
-  NumLit,
+  NullLit,
   ObjLit,
   OptMember,
   P,
@@ -59,7 +58,6 @@ import {
   Paren,
   Spread,
   TPL_RENDER_LOCAL,
-  Unary,
   hostMayCallBack,
   paramDefaultIsCallsite,
 } from "../ast"
@@ -133,10 +131,12 @@ import {
 } from "./generics"
 import {
   handElements,
+  isSaying,
   noteBuilt,
   noteCall,
   noteLambdas,
   noteMember,
+  ownMark,
   parameterOf,
   parametersOf,
 } from "./says"
@@ -199,6 +199,7 @@ import {
 } from "./closures"
 import {
   ASKS_ON,
+  LeftOut,
   OWN,
   Value,
   Walk,
@@ -227,6 +228,7 @@ import {
   isLiteralAt,
   isNum,
   isTemp,
+  literalKind,
   mayBeNull,
   meets,
   nameFor,
@@ -259,7 +261,7 @@ import {
 import { handedFacts, standingFor } from "./handed_facts"
 import { elementOf } from "./joins"
 import { lookedAtBy } from "./free_names"
-import { callHasTyArgs, callTyArgsOf, nodeAt, nodeChildren } from "./tree"
+import { callHasTyArgs, callTyArgsOf, nodeAt } from "./tree"
 
 export function callOf(w: Walk, n: Call, node: i32, want: i32): Value {
   if n.callFn < 0 || n.callFn >= P.nodes.length { return noValue() }
@@ -341,7 +343,13 @@ function texted(
     a,
     s,
     [],
-    { nodes: [arg], vs: [v], marks: [w.b.at.length], rest: [] },
+    {
+      nodes: [arg],
+      vs: [v],
+      marks: [w.b.at.length],
+      left: [null],
+      rest: [],
+    },
     node,
     callee,
     null,
@@ -973,6 +981,7 @@ function ran(
   const nodes = s.params.map((_p) => -1)
   const vs: Value[] = s.params.map((_p) => noValue())
   const marks = s.params.map((_p) => 0)
+  const left = s.params.map((_p): LeftOut | null => null)
   if first != null {
     nodes[0] = firstAt
     vs[0] = first
@@ -1009,9 +1018,10 @@ function ran(
       fault(w, node, wanted)
       return noValue()
     }
-    const v = if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { filledBy(w, a, p, d, node) }
+    const v = if paramDefaultIsCallsite(d) { callSite(w, s.params[p], node, n.callFn) } else { filledBy(w, a, s, p, node) }
     if v == null { return noValue() }
     nodes[p] = node
+    left[p] = leftOut(w, a, s, p)
     vs[p] = v
     marks[p] = w.b.at.length
   }
@@ -1041,7 +1051,7 @@ function ran(
     ended.names = []
     return wholeText(w, vs[0], nodes[0])
   }
-  noteCall(w, a, nodes, vs, node)
+  noteCall(w, a, textsAt(nodes, left), vs, node)
   const gives = run(
     w,
     a,
@@ -1051,6 +1061,7 @@ function ran(
       nodes,
       vs,
       marks,
+      left,
       rest: if s.rest { n.callArgs.slice(own.length) } else { [] },
     },
     node,
@@ -1068,11 +1079,45 @@ function isFilled(d: i32): boolean {
   return d >= 0 && !paramDefaultIsCallsite(d)
 }
 
-// What parameter `p` of function `a` has in the call at `node` that leaves it out, by its default `d`, or null after a
-// fault.
-function filledBy(w: Walk, a: Answer, p: i32, d: i32, node: i32): Value | null {
+// What parameter `p` of function `a`, of signature `s`, has in the call at `node` that leaves it out, or null after a
+// fault. One with no type written takes the type of its default, as it would an argument's (E11.3), and so does what binds
+// a type parameter.
+function filledBy(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  p: i32,
+  node: i32,
+): Value | null {
+  const d = s.defaults[p]
   const made = constantLambda(w, a.home, d)
-  return if made != null { functionValue(w, made, node, null) } else { defaultOf(w, a, p, node) }
+  const at = if hasHole(w.ts, s, s.params[p]) { -1 } else { s.params[p] }
+  const v = if made != null { functionValue(w, made, node, null) } else { defaultOf(w, a, p, node, at) }
+  if v != null && at < 0 { asTyped(w, v, node) }
+  // A name in it is of the module that declares the function, and so of no type parameter here.
+  if !(nodeAt(d) is NullLit) && isSaying(w) { w.handed[d] = ownMark(w) }
+  return v
+}
+
+// The default of parameter `p` of function `a`, of signature `s`, as what stands for an argument.
+function leftOut(w: Walk, a: Answer, s: Signature, p: i32): LeftOut {
+  const d = if a.node < 0 { null } else { nodeAt(a.node) }
+  return {
+    by: if d is FuncDecl { d.fnName } else { "" },
+    module: if a.home === w.m { "" } else { a.home.key },
+    name: s.names[p],
+    node: s.defaults[p],
+  }
+}
+
+// Where argument `k` of a call is written: in the call, or as the default of its parameter.
+function textAt(nodes: i32[], left: (LeftOut | null)[], k: i32): i32 {
+  return left[k]?.node ?? nodes[k]
+}
+
+// The same for each argument.
+function textsAt(nodes: i32[], left: (LeftOut | null)[]): i32[] {
+  return nodes.mapIndexed((_x, k) => textAt(nodes, left, k))
 }
 
 // How many arguments a call of a value of signature `s` has to give: each up to the last that it does not fill in.
@@ -1085,23 +1130,25 @@ function neededOf(s: Signature): i32 {
 }
 
 // Adds to `vs` and `nodes` what function `a`, of signature `s`, fills in by itself for the arguments that the call at
-// `node` leaves out (E11.3a). It stops at the first parameter that has to be given.
+// `node` leaves out (E11.3a), and to `left` which default each is. It stops at the first parameter that has to be given.
 function fillsIn(
   w: Walk,
   a: Answer,
   s: Signature,
   nodes: i32[],
   vs: Value[],
+  left: (LeftOut | null)[],
   node: i32,
 ) {
   for p in vs.length until s.params.length {
     const d = s.defaults[p]
     const isRest = s.rest && p == s.params.length - 1
     const each = if isRest && !hasHole(w.ts, s, s.params[p]) { s.params[p] } else { -1 }
-    const v = if isRest { restOf(w, [], each, node) } else if isFilled(d) { filledBy(w, a, p, d, node) } else { null }
+    const v = if isRest { restOf(w, [], each, node) } else if isFilled(d) { filledBy(w, a, s, p, node) } else { null }
     if v == null { return }
     nodes.push(node)
     vs.push(v)
+    left.push(if isRest { null } else { leftOut(w, a, s, p) })
   }
 }
 
@@ -1142,7 +1189,8 @@ export function callValue(
   if a == null || s == null { return unbuilt(w, node, "a call of a value") }
   const nodes = givenAt.slice(0, givenAt.length)
   const vs = given.slice(0, given.length)
-  if a.means != "machine" { fillsIn(w, a, s, nodes, vs, node) }
+  const left = given.map((_v): LeftOut | null => null)
+  if a.means != "machine" { fillsIn(w, a, s, nodes, vs, left, node) }
   const takes = s.params.length
   // Its type may have fewer parameters, as `() => never` has for a trap whose reason is left out.
   const low = if a.means == "machine" { floorSigOf(w, a.name) } else { null }
@@ -1182,7 +1230,7 @@ export function callValue(
     a,
     if at.rest { listed(at) } else { at },
     args,
-    { nodes, vs, marks, rest: [] },
+    { nodes, vs, marks, left, rest: [] },
     node,
     -1,
     f,
@@ -1223,7 +1271,13 @@ export function callAgain(
     a,
     s,
     [],
-    { nodes, vs, marks, rest: [] },
+    {
+      nodes,
+      vs,
+      marks,
+      left: vs.map((_v): LeftOut | null => null),
+      rest: [],
+    },
     node,
     -1,
     null,
@@ -1236,8 +1290,15 @@ export function callAgain(
 }
 
 // The arguments of a call by parameter: the node of each, its value, and where in the open body its code ends.
-// `rest` has the nodes of those that the last parameter takes as a list.
-type Given = { nodes: i32[], vs: Value[], marks: i32[], rest: i32[] }
+// `left` has the default of each that the call leaves out, whose node is the call. `rest` has the nodes of those that the
+// last parameter takes as a list.
+type Given = {
+  nodes: i32[],
+  vs: Value[],
+  marks: i32[],
+  left: (LeftOut | null)[],
+  rest: i32[],
+}
 
 // What a call writes: the names of its function (`Instance.ends`), or null where nothing says.
 type Ended = {
@@ -1322,6 +1383,7 @@ function runEach(
           nodes: g.nodes,
           vs: mine,
           marks: g.marks.map((_m) => at),
+          left: g.left,
           rest: g.rest,
         },
         node,
@@ -1372,6 +1434,7 @@ function run(
   const nodes = g.nodes.slice(0, g.nodes.length)
   const vs = g.vs.slice(0, g.vs.length)
   const marks = g.marks.slice(0, g.marks.length)
+  const left_ = g.left.slice(0, g.left.length)
   const several = severalAt(w, sig, args, g.vs)
   if several.length > MEMBER_ARGS {
     const k = several[MEMBER_ARGS]
@@ -1398,6 +1461,7 @@ function run(
       nodes.push(node)
       vs.push(v)
       marks.push(w.b.at.length)
+      left_.push(null)
     }
   }
   if from == null && isLambda(a) { event(w, "read", keyOf(a), node) }
@@ -1479,7 +1543,7 @@ function run(
   let bare = s.params.map((_p) => false)
   const through = if h == null || args.length > 0 { -1 } else { onlyFrom(w.ts, s, h.types) }
   if h != null {
-    const met = boundBy(w, a, h, s, vs, node, want, nodes)
+    const met = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
     if met == null { return noValue() }
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
@@ -1518,7 +1582,7 @@ function run(
   // Whether it is a function that nothing calls whose types grow.
   let idle = false
   const holes = if within == null { a.sig?.holes } else { null }
-  const parameters = if holes == null { [] } else { parametersOf(w, a, holes, nodes, vs, node) }
+  const parameters = if holes == null { [] } else { parametersOf(w, a, holes, textsAt(nodes, left_), vs, node) }
   // The argument types that the call asked an instance with last, by the names that it has for their parts.
   let askedAs: i32[] = []
   // A type that the call gives has no name in the instance, which other calls share. Null where the types
@@ -1577,7 +1641,7 @@ function run(
       -1,
     )
   }
-  const at = chosen(w, ask, s.params, loose, nodes, vs, node)
+  const at = chosen(w, ask, s.params, loose, nodes, left_, vs, node)
   const hands = handedOn(loose, vs)
   if at == null {
     if idle { return goneBy([UNKNOWN]) }
@@ -1620,6 +1684,7 @@ function run(
     places,
     vs,
     marks,
+    left_,
   )
   w.b.node = node
   // The callee is walked first: the call reads its result and what it writes. What that says of a part which had no type
@@ -1713,7 +1778,15 @@ function run(
   }
   ty = withoutLeft(w.opens, ty)
   noteRises(w)
-  w.calls.push({ node, key: i.key, args: nodes, hands })
+  w.calls.push(
+    {
+      node,
+      key: i.key,
+      args: nodes,
+      left: left_.map((x) => x?.name ?? ""),
+      hands,
+    },
+  )
   if from != null { noteCalled(w, from.ty, sig, i.params) }
   event(w, "call", i.key, node)
   ended.names = i.ends
@@ -1965,6 +2038,7 @@ function chosen(
   params: i32[],
   loose: boolean[],
   nodes: i32[],
+  left: (LeftOut | null)[],
   vs: Value[],
   node: i32,
 ): Instance | null {
@@ -1977,12 +2051,12 @@ function chosen(
     told.push(
       loose[k]
         && (vs[k].made != null
-        || vs[k].tree != null && isWritten(nodes[k])
-        || isLiteralAt(vs[k], nodes[k])),
+        || vs[k].tree != null && literalKind(textAt(nodes, left, k)) == "number"
+        || isLiteralAt(vs[k], textAt(nodes, left, k))),
     )
   }
   if !told.some((t) => t) { return ask(types) }
-  const near = nearest(w, ask, types, told, nodes, vs, node)
+  const near = nearest(w, ask, types, told, nodes, left, vs, node)
   const i = near.i
   if i == null || w.i.near { return i }
   settle(w.run.solve, i, w.i, w.run.walk)
@@ -1993,7 +2067,7 @@ function chosen(
   }
   const { leaned } = w.run.ts
   askAmong(w.run, true)
-  const first = nearest(w, ask, types, told, nodes, vs, node)
+  const first = nearest(w, ask, types, told, nodes, left, vs, node)
   const from = first.i
   const places = if from == null || isRight(w, from) { [] } else { told.mapIndexed(
     (t, k) => if t && from.uses[k].first < 0 { firstPlace(w, from, k, Set()) } else { -1 },
@@ -2041,6 +2115,7 @@ function nearest(
   given_: i32[],
   told: boolean[],
   nodes: i32[],
+  left: (LeftOut | null)[],
   vs: Value[],
   node: i32,
 ): Choice {
@@ -2054,6 +2129,9 @@ function nearest(
   const done = (i: Instance | null, types: i32[]): Choice => ({ i, types, tried })
   const own = at(types)
   if own == null { return done(own, types) }
+  // By what a literal that stays an `i32` is noted. One call may run several functions, or one made at several types, and
+  // each says for itself.
+  const noteOf = (k: i32) => placeName(w, node) + " " + intText(k) + " " + own.key
   noteAsk(w.run.all, w.i, "uses", own.home.key, own.key, own)
   settle(w.run.solve, own, w.i, w.run.walk)
   const wide = []
@@ -2065,9 +2143,9 @@ function nearest(
       types[k] = ty
     } else if vs[k].tree != null
       && u.wide
-      && isWritten(nodes[k])
+      && literalKind(textAt(nodes, left, k)) == "number"
       && types[k] == I32
-      && !w.i.narrow.has(factAt(w, nodes[k])) {
+      && !w.i.shorts.has(noteOf(k)) {
       wide.push(k)
     }
   }
@@ -2094,7 +2172,7 @@ function nearest(
     const one = if wide.length == 1 { null } else { at(types) }
     if one == null || !isRight(w, one) {
       types[k] = I32
-      w.i.narrow[factAt(w, nodes[k])] = true
+      w.i.shorts.add(noteOf(k))
     }
   }
   return done(at(types), types)
@@ -2165,14 +2243,6 @@ export function isRight(w: Walk, i: Instance): boolean {
     i.proof = "wrong"
   }
   return right
-}
-
-// Whether `node` is a number written out, with operators over such numbers.
-function isWritten(node: i32): boolean {
-  const n = nodeAt(node)
-  return n is NumLit
-    || (n is Paren || n is Unary || n is BinExpr)
-    && nodeChildren(node).every((k) => isWritten(k))
 }
 
 function print(w: Walk, n: Call, node: i32): Value {
