@@ -22,7 +22,7 @@ original, since telling takes a write, an identity compare or a host.
 A wrong layout. Every instruction that names a list's backing goes through the array writers in
 `compiler/emit_bytes.vl` (`fbArrayGet`, `fbArraySet`, `fbArrayNew`, `fbArrayNewDefault`,
 `fbArrayNewFixed`, `fbArrayFill`, `fbArrayCopy`), and each asks the one table for that backing, as the type
-section does. The indexed read (`lowerGet`) asks the
+section does. The indexed read (`getFree`) asks the
 same table and writes a flat read out in place (`flatReadAt`); through the array writers it would call
 a helper. The index trap reads the backing raw at -1, which traps in either layout.
 

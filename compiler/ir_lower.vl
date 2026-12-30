@@ -170,7 +170,6 @@ import {
   SReturn,
   SSetField,
   STrap,
-  irFnNew,
   irRhsOpnds,
   irSigOf,
   irSpanAtOf,
@@ -236,78 +235,145 @@ import { i32ListHas, u8ListEq } from "./listutil"
 export { strIsCharBoundaryTail } from "./emit_bytes"
 export { rawStrGetTail, strCpAtTail } from "./ir_index_trap"
 
-// The function being lowered, the definitions of its temps, and the state of one walk.
-let lw = irFnNew("")
-let lwMiss = ""
-let lwTempRhs: Rhs[] = []
-let lwTempDef: boolean[] = []
-// A temp its mark puts in a local (`STK_LOCAL`) is written at its `let` into a local of its own.
-// By temp, that local, else -1.
-let lwTempSlot: i32[] = []
-// The next temp local's holder tag, unique across nested fragments in one frame.
-let lwTempTagN = 0
-// By temp, its local's holder tag and valtype; and the tags reads have freed, by valtype.
-let lwTempTagOf: i32[] = []
-let lwTempVtOf: u8[][] = []
-let lwFreeTag: i32[] = []
-let lwFreeVt: u8[][] = []
-// Set while `irLowerHelper` lowers: its frame's locals are the helper's own variables.
-let lwNoTempLocals = false
-// The temps a tail consumed without writing them (`irLSkip`), kept on the stack on the lowering's next try.
-let lwTempKept: boolean[] = []
-let lwTempSkipped: i32[] = []
-// By temp, the temp whose `let` consumed it, else -1; and the temps
-// whose `let`s are being written, innermost last, -1 opening a fragment's.
-let lwTempOwner: i32[] = []
-const lwTempWriting: i32[] = []
-// By temp, the control depth its local is set at: a read deeper is one a construct's arm defers.
-let lwTempDepth: i32[] = []
-// The effectful temps written at their `let` since the last node settled.
-let lwEffLets: i32[] = []
-let lwTempUsed: boolean[] = []
-// The receiver a field read is about to write, whose `struct.get` follows it directly, so a
-// global or a unit's local it stands for owes no non-null recover (`getField`); -1 when none.
-let lwNnElideV = -1
-// Locals a valued `if` left on the stack, read once as a temp is.
-let lwStackVal: boolean[] = []
-// Those values on the stack, not yet read, bottom first. A reader takes the lowest above
-// `lwFloor`, the count beneath the valued `if` being written, which nothing in that `if` reads.
-let lwLive: i32[] = []
-// Where each of `lwLive` ends in the buffer: a reader writes nothing between two of them.
-let lwLiveEnd: i32[] = []
-let lwFloor = 0
-let lwFloors: i32[] = []
-// Per open void `if` with an `else`, innermost last: the earlier operands staged below it.
-let lwVoidIfRoots: i32[][] = []
-// The temps the operands being written consumed, in the order their values reach the stack.
-let lwSeq: i32[] = []
-// The open control frames, innermost last: a block or loop label, or -1 for an `if`.
-let lwFrames: i32[] = []
-// Statement spans: rows opened at a node and closed after another, by the node ids.
-let lwSpanOpen: i32[] = []
-let lwSpanAt: i32[] = []
-let lwRowAst: i32[] = []
-let lwRowFrom: i32[] = []
-let lwRowTo: i32[] = []
-// Each row's kind: 5 a statement, 6 an element read (`bankSpanRow`).
-let lwRowKind: i32[] = []
-// The row-opening node a pending temp's definition is, by temp: its row opens where it is written.
-let lwRowOpenTemp: Map<i32, i32> = Map()
+// One try at lowering a function. `lowerTry` makes a fresh one for each, which every step takes first.
+export type Lowering = {
+  fn: IrFn,
+  refs: RefLowering,
+  // Why the try failed, "" while it holds.
+  miss: string,
+  buf: u8[],
+  // By variable of `fn`; `noVar` stands for a variable `fn` lacks.
+  vars: LowVar[],
+  noVar: LowVar,
+  // The locals no temp or hold has now, and the last tag one was minted at.
+  free: Hold[],
+  tagN: i32,
+  // The temps an earlier try skipped, which stay on the stack in this one; and those a tail consumed
+  // without writing them (`irLSkip`), for the next.
+  kept: Map<i32, boolean>,
+  skipped: i32[],
+  // Whether every staged value takes a local, a try having missed the stack's order; and whether that
+  // try is still to come.
+  forced: boolean,
+  forcedFresh: boolean,
+  // The temp whose `let` is written into a local, and the one whose definition is being written; -1 for none.
+  writing: i32,
+  dst: i32,
+  // The effectful temps written at their `let` since the last node settled.
+  effLets: i32[],
+  // The receiver a field read is about to write, whose `struct.get` follows it directly, so a
+  // global or a unit's local it stands for owes no non-null recover (`getField`); -1 when none.
+  nnElide: i32,
+  // The values on the stack that are not yet read, bottom first. A reader takes the lowest above
+  // `floor`, the count beneath the valued `if` being written, which nothing in that `if` reads.
+  live: Waiting[],
+  floor: i32,
+  // How many roots `stageLead` leaves below the floor while it stages one above them; 0 otherwise.
+  rootRun: i32,
+  // Whether a value is being written that may sit above a valued `if`'s value by design.
+  staging: boolean,
+  // The temps the operands being written consumed, in the order their values reach the stack.
+  seq: i32[],
+  // The open control frames, innermost last: a block or loop label, or -1 for an `if`.
+  frames: i32[],
+  // By staging node, the pending values it leaves beneath itself (`stackifyMarks`); and the node being lowered.
+  roots: Map<i32, i32[]>,
+  curNode: i32,
+  // The statement spans open at the cursor, and the rows of the closed ones.
+  spans: OpenSpan[],
+  rows: EntryRow[],
+}
 
-export function irLMiss(why: string) {
-  if lwMiss == "" { lwMiss = why }
+// What a try knows of one variable.
+type LowVar = {
+  // A temp's definition once its `let` is reached, and whether its one use is taken.
+  rhs: Rhs,
+  defined: boolean,
+  used: boolean,
+  // Whether its value waits on the stack, already written.
+  staged: boolean,
+  // Its stackify mark (`stackifyMarks`).
+  mark: i32,
+  // The local a temp is written into at its `let` (`STK_LOCAL`), or where it is staged, else -1; the
+  // hold it has it by until its read; the control depth it is set at, since a construct's arm defers a
+  // deeper read; and the valtype it takes where its rep need not name it (`outOpenedAt`).
+  slot: i32,
+  hold: Hold | null,
+  depth: i32,
+  vt: u8[],
+  // The temp whose `let` consumed it, else -1.
+  owner: i32,
+  // The local `ownedSlot` gives a slotless variable the builder assigns outside a valued frame, else -1.
+  own: i32,
+  // The locals of the header of a list `irHoldHeaders` holds.
+  held: ListHeld | null,
+  // A split string view's header locals and its header cache (`irStrViewSplit`), minted on first ask.
+  view: i32[],
+  cache: i32,
+  // The locals a slice temp's definition writes its header into instead of building one.
+  want: i32[],
+  // The node of a unit's element read, whose row opens where it is written, else -1.
+  rowNode: i32,
+}
+
+// A value on the stack: its variable, and where it ends in the buffer, since a reader writes nothing between two.
+type Waiting = { v: i32, end: i32 }
+
+// The bytes `rwFrom` until `rwTo` of a code entry that source statement `rwAst` built.
+export type EntryRow = { rwAst: i32, rwFrom: i32, rwTo: i32 }
+
+// A statement span and where its first node starts in the buffer.
+type OpenSpan = { span: i32, at: i32 }
+
+// The lowering of lists and strings (`ir_lower_ref.vl`): a value read, an element store, and an op in
+// statement position, whose value is not wanted.
+export type RefLowering = {
+  read: (lw: Lowering, r: Rhs) => i32,
+  store: (lw: Lowering, n: SListSet) => i32,
+  effect: (lw: Lowering, r: Rhs) => i32,
+}
+
+const noRhs: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
+
+function lowVar(used: boolean): LowVar {
+  return {
+    rhs: noRhs,
+    defined: false,
+    used: used,
+    staged: false,
+    mark: 0,
+    slot: -1,
+    hold: null,
+    depth: 0,
+    vt: [],
+    owner: -1,
+    own: -1,
+    held: null,
+    view: [],
+    cache: -1,
+    want: [],
+    rowNode: -1,
+  }
+}
+
+function varOf(lw: Lowering, v: i32): LowVar {
+  return if v >= 0 && v < lw.vars.length { lw.vars[v] } else { lw.noVar }
+}
+
+export function irLMiss(lw: Lowering, why: string) {
+  if lw.miss == "" { lw.miss = why }
   return 0
 }
 
 // A stack-order miss: a reader took a value in an order the stack does not hold. The function is
-// lowered once more with no value left on the stack below a statement (`lwForced`); a temp a
+// lowered once more with no value left on the stack below a statement (`forced`); a temp a
 // tail skipped retries as `tempsRetry` says. A miss after those is the compiler's fault, never a
 // refusal; `why` names the construct.
-export function irLRetry(why: string) {
-  if lwMiss != "" { return 0 }
-  lwMiss = "stack-order retry"
-  forceLocals()
-  if !retryPending() {
+export function irLRetry(lw: Lowering, why: string) {
+  if lw.miss != "" { return 0 }
+  lw.miss = "stack-order retry"
+  forceLocals(lw)
+  if !retryPending(lw) {
     emitFail(
       "internal compiler error: a stack-order miss no retry holds (" + why + ")",
     )
@@ -316,53 +382,48 @@ export function irLRetry(why: string) {
 }
 
 // Asks for one more try, with every staged value in a local.
-function forceLocals() {
-  if !lwForced { lwForcedFresh = true }
-  lwForced = true
+function forceLocals(lw: Lowering) {
+  if !lw.forced { lw.forcedFresh = true }
+  lw.forced = true
   return 0
 }
 
 // Whether the try being lowered leaves the next one something to change (`tempsRetry`).
-function retryPending(): boolean {
-  if lwForcedFresh { return true }
-  for v in lwTempSkipped {
-    if v >= lwTempKept.length || !lwTempKept[v] { return true }
+function retryPending(lw: Lowering): boolean {
+  if lw.forcedFresh { return true }
+  for v in lw.skipped {
+    if !lw.kept.has(v) { return true }
   }
   return false
 }
 
 // The local a lowering binds slotless local `v` at (`ownedSlot`), or its slot; -1 where none.
-export function irLBindLocal(v: i32): i32 {
-  const s = varSlot(v)
-  return if s >= 0 { s } else { ownedSlot(v) }
+export function irLBindLocal(lw: Lowering, v: i32): i32 {
+  const s = varSlot(lw, v)
+  return if s >= 0 { s } else { ownedSlot(lw, v) }
 }
 
 // The local variable operand `o` reads from, -1 for a temp or any other operand.
-export function irLVarLocal(o: Opnd): i32 {
-  return if o is OVar && !isTemp(o.ov) { varSlot(o.ov) } else { -1 }
+export function irLVarLocal(lw: Lowering, o: Opnd): i32 {
+  return if o is OVar && !isTemp(lw, o.ov) { varSlot(lw, o.ov) } else { -1 }
 }
 
-function varSlot(v: i32): i32 {
-  if v < 0 || v >= lw.irVars.length { return -1 }
-  const s = lw.irVars[v].vSlot
-  return if s >= 0 { s } else if v < lwOwnedSlots.length { lwOwnedSlots[v] } else { -1 }
+function varSlot(lw: Lowering, v: i32): i32 {
+  if v < 0 || v >= lw.vars.length { return -1 }
+  const s = lw.fn.irVars[v].vSlot
+  return if s >= 0 { s } else { lw.vars[v].own }
 }
-
-// By variable, the local `ownedSlot` gives a slotless variable the builder assigns outside a valued
-// frame, else -1.
-let lwOwnedSlots: i32[] = []
 
 // A local of its own for slotless local `v` at its assignment, declared at its rep's valtype and
 // keyed by `v`, so no other holder shares it; -1 where its rep writes no valtype.
-function ownedSlot(v: i32): i32 {
-  if v < 0 || v >= lw.irVars.length || lw.irVars[v].vKind != "local" {
+function ownedSlot(lw: Lowering, v: i32): i32 {
+  if v < 0 || v >= lw.fn.irVars.length || lw.fn.irVars[v].vKind != "local" {
     return -1
   }
-  const vt = if heldLocal(lw, v) { repValtype(varRepOf(v)) } else { repSlotValtype(varRepOf(v)) }
+  const vt = if heldLocal(lw.fn, v) { repValtype(varRepOf(lw, v)) } else { repSlotValtype(varRepOf(lw, v)) }
   if vt.length == 0 { return -1 }
   const s = irOnceSlotAt(vt, v + 1)
-  while lwOwnedSlots.length <= v { lwOwnedSlots.push(-1) }
-  lwOwnedSlots[v] = s
+  lw.vars[v].own = s
   return s
 }
 
@@ -378,18 +439,13 @@ export function fieldGlobalDecl(i: i32): boolean {
   return true
 }
 
-// List `xs`'s element `i`, or -1 off its ends.
-function i32At(xs: i32[], i: i32): i32 {
-  return if i >= 0 && i < xs.length { xs[i] } else { -1 }
-}
-
 // Whether variable `v` is a local of a unit built without types, whose rep is a reference never null
 // and which is declared nullable, since a read may stand where no write is known to be before it.
-function unitNonNull(v: i32): boolean {
-  return lw.irUnit
-    && lw.irVars[v].vKind != "param"
-    && !heldLocal(lw, v)
-    && repIsNonNull(varRepOf(v))
+function unitNonNull(lw: Lowering, v: i32): boolean {
+  return lw.fn.irUnit
+    && lw.fn.irVars[v].vKind != "param"
+    && !heldLocal(lw.fn, v)
+    && repIsNonNull(varRepOf(lw, v))
 }
 
 // Whether local `v` of unit `f` is declared at its value's own type (`irHeld`).
@@ -397,22 +453,24 @@ function heldLocal(f: IrFn, v: i32): boolean {
   return (f.irHeld[v] ?? false) && !(f.irStrViews[v] ?? false)
 }
 
-function tempDefined(v: i32): boolean {
-  return v >= 0 && v < lwTempDef.length && lwTempDef[v]
-}
-
 // Whether right-hand side `r` reads a variable no local holds yet, itself or through a temp that
 // waits on the stack to be written at its use; `seen` holds the temps walked.
-function rhsReadsUnmapped(r: Rhs, seen: Map<i32, boolean>): boolean {
+function rhsReadsUnmapped(
+  lw: Lowering,
+  r: Rhs,
+  seen: Map<i32, boolean>,
+): boolean {
   for o in irRhsOpnds(r) {
-    if !(o is OVar) || o.ov < 0 || o.ov >= lw.irVars.length { continue }
+    if !(o is OVar) || o.ov < 0 || o.ov >= lw.fn.irVars.length { continue }
     const v = o.ov
-    if v < lwStackVal.length && lwStackVal[v] || tempSlotOf(v) >= 0 { continue }
-    if isTemp(v) {
+    if varOf(lw, v).staged || varOf(lw, v).slot >= 0 { continue }
+    if isTemp(lw, v) {
       if seen.has(v) { continue }
       seen[v] = true
-      if tempDefined(v) && rhsReadsUnmapped(tempRhs(v), seen) { return true }
-    } else if varSlot(v) < 0 && !isView(v) {
+      if varOf(lw, v).defined && rhsReadsUnmapped(lw, tempRhs(lw, v), seen) {
+        return true
+      }
+    } else if varSlot(lw, v) < 0 && !isView(lw, v) {
       return true
     }
   }
@@ -421,15 +479,14 @@ function rhsReadsUnmapped(r: Rhs, seen: Map<i32, boolean>): boolean {
 
 // Whether temp `e`'s right-hand side writes variable `v`: a call handing `v` back (`caWb`), the
 // one right-hand side that writes a caller's local.
-function tempRhsWritesVar(e: i32, v: i32): boolean {
-  if e < 0 || e >= lwTempRhs.length { return false }
-  const r = lwTempRhs[e]
+function tempRhsWritesVar(lw: Lowering, e: i32, v: i32): boolean {
+  const r = varOf(lw, e).rhs
   return r is RCall && i32ListHas(r.caWb, v)
 }
 
 // Marks kept each call temp a `return` may write in its tail form (`ret`), through a retag or
 // after its effects: one in a local would be called twice.
-function keepTailCallTemps(f: IrFn) {
+function keepTailCallTemps(lw: Lowering, f: IrFn) {
   const rhsOf = letRhsOf(f)
   for v0 in returnedVars(f) {
     const seen: Map<i32, boolean> = Map()
@@ -439,8 +496,7 @@ function keepTailCallTemps(f: IrFn) {
       const r = rhsOf[v] ?? null
       if r == null { break }
       if r is RCall {
-        while lwTempKept.length <= v { lwTempKept.push(false) }
-        lwTempKept[v] = true
+        lw.kept[v] = true
         break
       }
       v = retPassedVar(r)
@@ -472,70 +528,44 @@ function retPassedVar(r: Rhs): i32 {
   return if next != null && next is OVar { next.ov } else { -1 }
 }
 
-// The stackify marks of the function being lowered (`stackifyMarks`), by variable; by staging
-// node, the pending values it leaves beneath itself; whether every staged value takes a local, a
-// try having missed the stack's order; and whether that try is still to come.
-let lwMarks: i32[] = []
-let lwRoots: Map<i32, i32[]> = Map()
-let lwForced = false
-let lwForcedFresh = false
-// The node being lowered.
-let lwCurNode = -1
-
 // Whether variable `v` takes a local by its mark: at its `let` (`STK_LOCAL`), or where it is
 // staged (`STK_SPILL`).
-function markLocal(v: i32): boolean {
-  if v < 0 || v >= lwMarks.length { return false }
-  return lwMarks[v] == STK_LOCAL || lwMarks[v] == STK_SPILL
+function markLocal(lw: Lowering, v: i32): boolean {
+  const m = varOf(lw, v).mark
+  return m == STK_LOCAL || m == STK_SPILL
 }
 
 // Whether a try skipped temps that no earlier try kept; each is marked kept
 // for the next try. The kept set only grows, so the tries end.
-function tempsRetry(): boolean {
-  let fresh = false
-  for v in lwTempSkipped {
-    while lwTempKept.length <= v { lwTempKept.push(false) }
-    if !lwTempKept[v] { fresh = true }
-    lwTempKept[v] = true
-  }
-  lwTempSkipped = []
-  if lwForcedFresh {
-    fresh = true
-    lwForcedFresh = false
-  }
+function tempsRetry(lw: Lowering): boolean {
+  const fresh = retryPending(lw)
+  for v in lw.skipped { lw.kept[v] = true }
   return fresh
-}
-
-function tempKept(v: i32): boolean {
-  return v >= 0 && v < lwTempKept.length && lwTempKept[v]
-}
-
-function tempSlotOf(v: i32): i32 {
-  return if v >= 0 && v < lwTempSlot.length { lwTempSlot[v] } else { -1 }
 }
 
 // Temp `v`'s right-hand side written at its `let` and set into a local
 // of its rep's valtype, which a use reads back (`irLOpnd`). False, writing nothing, at a rep with
 // no valtype, which stays on the stack.
-function tempAsLocal(v: i32): boolean {
+function tempAsLocal(lw: Lowering, v: i32): boolean {
   // A read of a global no index holds is one its consumer writes in its own way (a literal's).
-  const r = tempRhs(v)
+  const r = tempRhs(lw, v)
   if r is RGlobalGet && r.ggSym >= -1 { return false }
-  if tempNoLocal(v) { return false }
+  if tempNoLocal(lw, v) { return false }
   // A read of a variable no slot holds yet waits
   // for its owner on the stack.
-  if rhsReadsUnmapped(r, Map()) { return false }
+  if rhsReadsUnmapped(lw, r, Map()) { return false }
   // The `let` leaves the stack as it found it, so a value waiting on top stays on top.
   const at0 = wPos()
-  const top = lwLiveEnd.length > 0 && lwLiveEnd[lwLiveEnd.length - 1] == at0
-  lwSeq = []
-  lwTempWriting.push(v)
-  tempRhsWrite(v)
-  lwTempWriting.pop()
-  irLSettle([])
-  if !irEffectPure(irRhsEffect(tempRhs(v))) { lwEffLets.push(v) }
-  const ok = tempSlotTake(v)
-  if top && lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
+  const top = lw.live.length > 0 && lw.live[lw.live.length - 1].end == at0
+  lw.seq = []
+  const outer = lw.writing
+  lw.writing = v
+  tempRhsWrite(lw, v)
+  lw.writing = outer
+  irLSettle(lw, [])
+  if !irEffectPure(irRhsEffect(tempRhs(lw, v))) { lw.effLets.push(v) }
+  const ok = tempSlotTake(lw, v)
+  if top { liveNeutral(lw) }
   return ok
 }
 
@@ -551,344 +581,276 @@ export function valtypeZeroInit(vt: u8[]): boolean {
 }
 
 // Whether temp `v` takes no local (`tempSlotFor`): its mark asks for none. The marks never ask
-// for one `tempLocalVeto` refuses (`lwMarksOf`).
-function tempNoLocal(v: i32): boolean { return !markLocal(v) }
+// for one `tempLocalVeto` refuses (`noteMarks`).
+function tempNoLocal(lw: Lowering, v: i32): boolean { return !markLocal(lw, v) }
 
 // Whether variable `v`, defined by `r` when a temp, can hold no local whatever its mark: the
-// stackify marks take this as an input (`lwReset`), so no mark asks for one.
-function tempLocalVeto(v: i32): boolean { return tempRepValtype(v).length == 0 }
+// stackify marks take this as an input (`noteMarks`), so no mark asks for one.
+function tempLocalVeto(lw: Lowering, v: i32): boolean {
+  return tempRepValtype(lw, v).length == 0
+}
 
 // The local temp `v` would take, else -1.
-function tempSlotFor(v: i32): i32 {
-  if tempNoLocal(v) { return -1 }
+function tempSlotFor(lw: Lowering, v: i32): i32 {
+  if tempNoLocal(lw, v) { return -1 }
+  const x = varOf(lw, v)
   // An `if`'s or a `match`'s out is held at the type its frame opened at (`outOpenedAt`).
-  const own = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
-  const vt = if own.length > 0 { own } else { tempRepValtype(v) }
-  if vt.length == 0 { return -1 }
-  const tag = tempTagFor(vt)
-  tempTagRoom(v)
-  lwTempTagOf[v] = tag
-  lwTempVtOf[v] = vt
-  return irOnceSlotAt(vt, tag)
+  if x.vt.length == 0 { x.vt = tempRepValtype(lw, v) }
+  if x.vt.length == 0 { return -1 }
+  const h = holdOpen(lw, x.vt)
+  x.hold = h
+  return h.hdSlot
 }
 
 // Notes the type the frame of out `t` opened at, its blocktype the bytes from `from` on: the local
 // `t` waits in takes it, since the rep of a map of functions need not name the map's row.
-function outOpenedAt(t: i32, from: i32) {
-  if !markLocal(t) || lwBuf[from] == 64 { return }
-  tempTagRoom(t)
-  lwTempVtOf[t] = lwBuf.slice(from)
-}
-
-function tempTagRoom(v: i32) {
-  while lwTempTagOf.length <= v {
-    lwTempTagOf.push(0)
-    lwTempVtOf.push([])
-  }
+function outOpenedAt(lw: Lowering, t: i32, from: i32) {
+  if !markLocal(lw, t) || lw.buf[from] == 64 { return }
+  varOf(lw, t).vt = lw.buf.slice(from)
 }
 
 // The valtype temp `v`'s local takes by its rep, else empty.
-function tempRepValtype(v: i32): u8[] {
-  if v < 0 || v >= lw.irVars.length { return [] }
-  return repSlotValtype(varRepOf(v))
-}
-
-// A holder tag for a temp local of valtype `vt`: one a read already freed, else a new one. A tag
-// names a slot of each frame afresh, so a freed one is free in every frame.
-function tempTagFor(vt: u8[]): i32 {
-  let i = lwFreeTag.length - 1
-  while i >= 0 {
-    if u8ListEq(lwFreeVt[i], vt) {
-      const tag = lwFreeTag[i]
-      lwFreeTag[i] = lwFreeTag[lwFreeTag.length - 1]
-      lwFreeVt[i] = lwFreeVt[lwFreeVt.length - 1]
-      lwFreeTag.pop()
-      lwFreeVt.pop()
-      return tag
-    }
-    i = i - 1
-  }
-  lwTempTagN = lwTempTagN + 1
-  return -1 - lwTempTagN
+function tempRepValtype(lw: Lowering, v: i32): u8[] {
+  if v < 0 || v >= lw.fn.irVars.length { return [] }
+  return repSlotValtype(varRepOf(lw, v))
 }
 
 // Reads temp `v` from its local, which its one read leaves free.
-function tempLocalRead(v: i32) {
-  aboveLive()
-  fbLocalGet(tempSlotOf(v))
+function tempLocalRead(lw: Lowering, v: i32) {
+  const x = varOf(lw, v)
+  aboveLive(lw)
+  fbLocalGet(x.slot)
   // Only a nullable reference local is recovered.
-  const vt = if v < lwTempVtOf.length { lwTempVtOf[v] } else { [] }
-  if repIsNonNull(varRepOf(v)) && vt.length > 0 && vt[0] == 0x63 {
+  if repIsNonNull(varRepOf(lw, v)) && x.vt.length > 0 && x.vt[0] == 0x63 {
     fbRefAsNonNull()
   }
-  if v < lwTempTagOf.length && lwTempTagOf[v] < 0 {
-    lwFreeTag.push(lwTempTagOf[v])
-    lwFreeVt.push(lwTempVtOf[v])
-    lwTempTagOf[v] = 0
-  }
+  const h = x.hold
+  if h != null { holdClose(lw, h) }
+  x.hold = null
   return 0
 }
 
 // Sets the value just written for temp `v` into its local; false, writing nothing, without one.
-function tempSlotTake(v: i32): boolean {
-  const s = tempSlotFor(v)
+function tempSlotTake(lw: Lowering, v: i32): boolean {
+  const s = tempSlotFor(lw, v)
   if s < 0 { return false }
   fbLocalSet(s)
-  while lwTempSlot.length <= v { lwTempSlot.push(-1) }
-  lwTempSlot[v] = s
-  while lwTempDepth.length <= v { lwTempDepth.push(0) }
-  lwTempDepth[v] = fc.ctrlDepth
+  lw.vars[v].slot = s
+  lw.vars[v].depth = fc.ctrlDepth
   return true
 }
 
-function tempRhs(v: i32): Rhs {
+function tempRhs(lw: Lowering, v: i32): Rhs {
+  const x = varOf(lw, v)
   // A staged temp is a value on the stack, which no reader may rewrite from its definition.
-  if v >= 0 && v < lwStackVal.length && lwStackVal[v] {
-    const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-    return none
-  }
-  if v >= 0 && v < lwTempRhs.length { return lwTempRhs[v] }
-  const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-  return none
+  return if x.staged { noRhs } else { x.rhs }
 }
 
 // Marks `v`'s one use; false when its use is already taken.
-function takeUse(v: i32): boolean {
-  if v < 0 || v >= lwTempUsed.length || lwTempUsed[v] {
+function takeUse(lw: Lowering, v: i32): boolean {
+  const x = varOf(lw, v)
+  if x.used {
     // A legacy tail re-reading what a temp's `let` consumed keeps that temp on the next try.
-    if (v >= 0 && v < lwTempOwner.length && lwTempOwner[v] >= 0) {
-      lwTempSkipped.push(lwTempOwner[v])
-      return true
-    }
-    return false
+    if x.owner >= 0 { lw.skipped.push(x.owner) }
+    return x.owner >= 0
   }
-  tempMark(1, v)
-  if (
-    lwTempWriting.length > 0
-    && lwTempWriting[lwTempWriting.length - 1] >= 0
-  ) {
-    while lwTempOwner.length <= v { lwTempOwner.push(-1) }
-    lwTempOwner[v] = lwTempWriting[lwTempWriting.length - 1]
-  }
+  x.used = true
+  if lw.writing >= 0 { x.owner = lw.writing }
   return true
 }
 
-function isTemp(v: i32): boolean {
-  return v >= 0 && v < lw.irVars.length && lw.irVars[v].vKind == "temp"
+function isTemp(lw: Lowering, v: i32): boolean {
+  return v >= 0 && v < lw.fn.irVars.length && lw.fn.irVars[v].vKind == "temp"
 }
 
 // Whether operand `o` is a value already written and waiting on the stack, which no reader skips.
-export function irLStaged(o: Opnd): boolean {
-  return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
+export function irLStaged(lw: Lowering, o: Opnd): boolean {
+  return o is OVar && varOf(lw, o.ov).staged
 }
 
 // Whether operand `o` is written where it is read, by code that does nothing but give a value: more may go
 // on the stack before it.
-export function irLCalm(o: Opnd): boolean {
-  if !(o is OVar) || o.ov < 0 || irLVarLocal(o) >= 0 { return true }
-  if irLStaged(o) || !isTemp(o.ov) { return false }
-  if tempSlotOf(o.ov) >= 0 { return true }
-  const r = tempRhs(o.ov)
+export function irLCalm(lw: Lowering, o: Opnd): boolean {
+  if !(o is OVar) || o.ov < 0 || irLVarLocal(lw, o) >= 0 { return true }
+  if irLStaged(lw, o) || !isTemp(lw, o.ov) { return false }
+  if varOf(lw, o.ov).slot >= 0 { return true }
+  const r = tempRhs(lw, o.ov)
   if !irEffectPure(irRhsEffect(r)) { return false }
   for x in irRhsOpnds(r) {
-    if !irLCalm(x) { return false }
+    if !irLCalm(lw, x) { return false }
   }
   return true
 }
 
 // Index `o` as a local and what is added to it, taken without a write; [] where it is no such sum.
-export function irLIndexParts(o: Opnd): i32[] {
-  const own = irLVarLocal(o)
+export function irLIndexParts(lw: Lowering, o: Opnd): i32[] {
+  const own = irLVarLocal(lw, o)
   if own >= 0 { return [own, 0] }
-  if !(o is OVar) || !irLCalm(o) || tempSlotOf(o.ov) >= 0 { return [] }
-  const r = tempRhs(o.ov)
+  if !(o is OVar) || !irLCalm(lw, o) || varOf(lw, o.ov).slot >= 0 { return [] }
+  const r = tempRhs(lw, o.ov)
   if !(r is RPrimOp) || r.poOp != "add" { return [] }
   const a = r.poArgs[0]
   const k = r.poArgs[1]
-  const s = irLVarLocal(a)
+  const s = irLVarLocal(lw, a)
   if s < 0 || !(k is OImm) || k.oiBits < 0 || k.oiBits > 16 { return [] }
-  irLSkip(o)
+  irLSkip(lw, o)
   return [s, k.oiBits as% i32]
 }
 
 // Consumes operand `o` without writing it, as a tail that reads the receiver itself does:
 // a temp's one use is taken in its order and its right-hand side never written; a variable
 // reads nothing.
-export function irLSkip(o: Opnd) {
-  if irLStaged(o) { return irLRetry("staged operand skipped") }
-  if o is OVar && isTemp(o.ov) {
-    if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
-    if !takeUse(o.ov) { return irLMiss("non-stack temp: used twice") }
+export function irLSkip(lw: Lowering, o: Opnd) {
+  if irLStaged(lw, o) { return irLRetry(lw, "staged operand skipped") }
+  if o is OVar && isTemp(lw, o.ov) {
+    if !varOf(lw, o.ov).defined {
+      return irLMiss(lw, "temp used before its definition")
+    }
+    if !takeUse(lw, o.ov) { return irLMiss(lw, "non-stack temp: used twice") }
     // A temp its `let` already wrote is consumed as it stands, outside the stack-order record; one
     // with an effect would run twice.
-    if tempSlotOf(o.ov) >= 0 {
-      lwTempSkipped.push(o.ov)
+    if varOf(lw, o.ov).slot >= 0 {
+      lw.skipped.push(o.ov)
       return 0
     }
     // A field read's receiver, or a narrowed global read's box, is consumed first, as `irLOpnd`
     // writes it.
-    const r = tempRhs(o.ov)
-    if r is RGetField { irLSkip(r.gfV) }
-    lwSeq.push(o.ov)
+    const r = tempRhs(lw, o.ov)
+    if r is RGetField { irLSkip(lw, r.gfV) }
+    lw.seq.push(o.ov)
   }
   return 0
 }
 
 // Writes operand `o`: a variable's `local.get`, an immediate's constant, or a temp's own
 // right-hand side, written here at its one use.
-export function irLOpnd(o: Opnd) {
+export function irLOpnd(lw: Lowering, o: Opnd) {
   match o {
     OVar => {
       const v = o.ov
-      if v >= 0 && v < lwStackVal.length && lwStackVal[v] {
-        if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
-        if !liveTake(v) { return irLRetry("stack value read out of order") }
-        lwSeq.push(v)
+      if varOf(lw, v).staged {
+        if !takeUse(lw, v) { return irLMiss(lw, "non-stack temp: used twice") }
+        if !liveTake(lw, v) {
+          return irLRetry(lw, "stack value read out of order")
+        }
+        lw.seq.push(v)
         return 0
       }
       // A temp, or a valued statement's value its local holds (`livePush`).
-      if isTemp(v) || tempSlotOf(v) >= 0 {
-        if isTemp(v) && !tempDefined(v) {
-          return irLMiss("temp used before its definition")
+      if isTemp(lw, v) || varOf(lw, v).slot >= 0 {
+        if isTemp(lw, v) && !varOf(lw, v).defined {
+          return irLMiss(lw, "temp used before its definition")
         }
-        if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
-        const ts = tempSlotOf(v)
+        if !takeUse(lw, v) { return irLMiss(lw, "non-stack temp: used twice") }
+        const ts = varOf(lw, v).slot
         if ts >= 0 {
-          if fc.ctrlDepth > lwTempDepth[v] { lwTempSkipped.push(v) }
-          return tempLocalRead(v)
+          if fc.ctrlDepth > varOf(lw, v).depth { lw.skipped.push(v) }
+          return tempLocalRead(lw, v)
         }
-        tempRhsWrite(v)
-        lwSeq.push(v)
+        tempRhsWrite(lw, v)
+        lw.seq.push(v)
         return 0
       }
       // A split view holds no header; a reader that needs one builds it from the locals.
-      if isView(v) { return viewAsHeader(v) }
-      const s = varSlot(v)
-      if s < 0 { return irLMiss("unmapped slot") }
+      if isView(lw, v) { return viewAsHeader(lw, v) }
+      const s = varSlot(lw, v)
+      if s < 0 { return irLMiss(lw, "unmapped slot") }
       // A variable read after a later operand's `let` that writes it (a lifted call handing it
       // back) reads late; that `let` stays on the stack.
-      for e in lwEffLets {
-        if tempRhsWritesVar(e, v) { lwTempSkipped.push(e) }
+      for e in lw.effLets {
+        if tempRhsWritesVar(lw, e, v) { lw.skipped.push(e) }
       }
-      leaf()
-      aboveLive()
+      leaf(lw)
+      aboveLive(lw)
       fbLocalGet(s)
-      if unitNonNull(v) && v != lwNnElideV { fbRefAsNonNull() }
+      if unitNonNull(lw, v) && v != lw.nnElide { fbRefAsNonNull() }
     }
     OImm => {
-      leaf()
-      imm(o)
+      leaf(lw)
+      imm(lw, o)
     }
     OStr => {
-      leaf()
-      strOpnd(o)
+      leaf(lw)
+      strOpnd(lw, o)
     }
   }
   return 0
 }
 
 // A string literal operand of a unit: its text is one global's.
-function strOpnd(o: OStr) {
-  if !lw.irUnit || repPrim(o.osRep) != "str" {
-    return irLMiss("string literal")
+function strOpnd(lw: Lowering, o: OStr) {
+  if !lw.fn.irUnit || repPrim(o.osRep) != "str" {
+    return irLMiss(lw, "string literal")
   }
   return fbGlobalGet(synthStrIdx(o.osText))
 }
 
 // The bytes written since the top live value ended are stack-neutral, as a value set into a local
 // is, so a read of that value still finds it on top.
-function liveNeutral() {
-  if lwLive.length > 0 { lwLiveEnd[lwLive.length - 1] = wPos() }
+function liveNeutral(lw: Lowering) {
+  if lw.live.length > 0 { lw.live[lw.live.length - 1].end = wPos() }
 }
 
 // Takes stack value `v` off the live stack when it is the lowest above the floor, the next a
 // reader in order may take; false, leaving it, when it is not.
-function liveTake(v: i32): boolean {
-  const at = lwFloor + lwRootRun
-  if !liveTakeOk(lwLive, lwLiveEnd, at, v, lwBuf.length) { return false }
-  const rest: i32[] = []
-  const ends: i32[] = []
-  let i = 0
-  while i < lwLive.length {
-    if i != at {
-      rest.push(lwLive[i])
-      ends.push(lwLiveEnd[i])
-    }
-    i = i + 1
-  }
-  lwLive = rest
-  lwLiveEnd = ends
+function liveTake(lw: Lowering, v: i32): boolean {
+  const at = lw.floor + lw.rootRun
+  const n = lw.live.length
+  if at >= n || lw.live[at].v != v { return false }
+  // No byte may be written past the top value's end.
+  if lw.buf.length != lw.live[n - 1].end { return false }
+  lw.live = lw.live.filter((x) => x.v != v)
   return true
 }
 
 // Has a local read right above a waiting value written in bytes of its own, never as the `tee` of the
-// set before it: `liveTakeOk` knows by its bytes that something is above the value.
-function aboveLive() {
-  const n = lwLiveEnd.length
-  if n > lwFloor + lwRootRun && lwLiveEnd[n - 1] == wPos() { fbLastForget() }
+// set before it: `liveTake` knows by its bytes that something is above the value.
+function aboveLive(lw: Lowering) {
+  const n = lw.live.length
+  if n > lw.floor + lw.rootRun && lw.live[n - 1].end == wPos() {
+    fbLastForget()
+  }
 }
-
-// Whether `v` is the value at live index `at`, the next a reader in order may take, with no byte
-// written past the top value's end.
-function liveTakeOk(
-  live: i32[],
-  ends: i32[],
-  at: i32,
-  v: i32,
-  bufLen: i32,
-): boolean {
-  if at >= live.length || live[at] != v { return false }
-  return bufLen == ends[live.length - 1]
-}
-
-// How many roots `stageLead` leaves below the floor while it stages one above them; 0 otherwise.
-let lwRootRun = 0
-// The outer stagings' runs, as `lwFloors` holds the outer floors.
-let lwRootRuns: i32[] = []
 
 // Puts value `v`, just written, on the live stack, or into its local.
-function livePush(v: i32) {
+function livePush(lw: Lowering, v: i32) {
   // Set into its local, the value leaves the stack as it found it, so the value waiting on top
   // stays on top (as `tempAsLocal`'s `let`).
-  if tempSlotTake(v) {
-    if lwLiveEnd.length > 0 { lwLiveEnd[lwLiveEnd.length - 1] = wPos() }
+  if tempSlotTake(lw, v) {
+    liveNeutral(lw)
     return 0
   }
-  tempMark(2, v)
-  lwLive.push(v)
-  lwLiveEnd.push(wPos())
+  varOf(lw, v).staged = true
+  lw.live.push({ v: v, end: wPos() })
   return 0
 }
 
-// Whether a value is being written that may sit above a valued `if`'s value by design.
-let lwStaging = false
-
 // Before a value that reads no operand: one written while a valued `if`'s value waits on the
 // stack lands above it, out of order.
-function leaf() {
-  if lwLive.length > lwFloor && !lwStaging {
-    irLRetry("operand above a valued if's value")
+function leaf(lw: Lowering) {
+  if lw.live.length > lw.floor && !lw.staging {
+    irLRetry(lw, "operand above a valued if's value")
   }
 }
 
-function imm(o: OImm) {
+function imm(lw: Lowering, o: OImm) {
   const p = repPrim(o.oiRep)
-  if p == null { return irLMiss("immediate rep") }
+  if p == null { return irLMiss(lw, "immediate rep") }
   match p {
     "i32" | "bool" => fbI32Const(o.oiBits as% i32)
     "i64" => fbI64Const((o.oiBits >> 32) as% i32, o.oiBits as% i32)
     "f32" => fbF32ConstBits(o.oiBits)
     "f64" => fbF64ConstBits(o.oiBits)
-    "str" | "u8" | "null" | "v128" => irLMiss("immediate at " + p)
+    "str" | "u8" | "null" | "v128" => irLMiss(lw, "immediate at " + p)
   }
   return 0
 }
 
-function primOp(r: RPrimOp) {
+function primOp(lw: Lowering, r: RPrimOp) {
   const a = r.poArgs
-  if a.length == 0 { return irLMiss("operandless op") }
-  const p = repPrim(opRepOf(a[0]))
-  if p == null { return irLMiss("op over a non-primitive") }
+  if a.length == 0 { return irLMiss(lw, "operandless op") }
+  const p = repPrim(opRepOf(lw, a[0]))
+  if p == null { return irLMiss(lw, "op over a non-primitive") }
   const ps: string = p
   // A negated float literal is the literal with its sign bit flipped, as legacy writes it.
   if r.poOp == "neg" && (ps == "f64" || ps == "f32") {
@@ -897,7 +859,7 @@ function primOp(r: RPrimOp) {
       const one: i64 = 1
       const sign = if ps == "f64" { one << 63 } else { one << 31 }
       const flipped: Opnd = oiOf(x.oiRep, x.oiBits ^ sign)
-      return irLOpnd(flipped)
+      return irLOpnd(lw, flipped)
     }
   }
   // A negated integer literal is the literal's own negative constant.
@@ -905,44 +867,46 @@ function primOp(r: RPrimOp) {
     const x = a[0]
     if x is OImm {
       const neg: Opnd = oiOf(x.oiRep, 0 - x.oiBits)
-      return irLOpnd(neg)
+      return irLOpnd(lw, neg)
     }
     // Legacy's `0 - x`.
     if ps == "i32" {
       fbI32Const(0)
-      irLOpnd(x)
+      irLOpnd(lw, x)
       fbI32Bin(107) // i32.sub
     } else {
       fbI64Const(0, 0)
-      irLOpnd(x)
+      irLOpnd(lw, x)
       fbI32Bin(125) // i64.sub
     }
     return 0
   }
   // Float `%` has no instruction: legacy's call into `__f64_rem__`, f32 widened and narrowed.
   if r.poOp == "rem" && (ps == "f32" || ps == "f64") {
-    return floatRem(a, ps == "f32")
+    return floatRem(lw, a, ps == "f32")
   }
-  for x in a { irLOpnd(x) }
+  for x in a { irLOpnd(lw, x) }
   const code = primOpcode(r.poOp, p)
-  if code < 0 { return irLMiss(r.poOp + " over " + ps) }
+  if code < 0 { return irLMiss(lw, r.poOp + " over " + ps) }
   return fbI32Bin(code)
 }
 
-function floatRem(a: Opnd[], atF32: boolean) {
-  if helpF64RemFn() < 0 || a.length != 2 { return irLMiss("float rem helper") }
+function floatRem(lw: Lowering, a: Opnd[], atF32: boolean) {
+  if helpF64RemFn() < 0 || a.length != 2 {
+    return irLMiss(lw, "float rem helper")
+  }
   // With a value staged on the stack, as `makeRec` reads it, the operands are taken before the
   // left is widened, so the left is widened under the right through a slot (`spillTop`).
-  if atF32 && stagedLive() {
+  if atF32 && stagedLive(lw) {
     const slots = [lazySlot(0, 61)]
-    takeThenSpill(a, slots)
+    takeThenSpill(lw, a, slots)
     f64RemOperandTail(true)
     reloadTop(slots)
     f64RemOperandTail(true)
     return f64RemCallTail(true)
   }
   for x in a {
-    irLOpnd(x)
+    irLOpnd(lw, x)
     f64RemOperandTail(atF32)
   }
   return f64RemCallTail(atF32)
@@ -950,20 +914,22 @@ function floatRem(a: Opnd[], atF32: boolean) {
 
 // With a value staged on the stack, every operand is taken first, in order, and only then is the
 // top `slots.length` of them set into `slots`, top first: nothing is written between the staged
-// value and an operand's read (`liveTakeOk`), and evaluation order is the operands'.
-export function takeThenSpill(a: Opnd[], slots: i32[]) {
-  for x in a { irLOpnd(x) }
+// value and an operand's read (`liveTake`), and evaluation order is the operands'.
+export function takeThenSpill(lw: Lowering, a: Opnd[], slots: i32[]) {
+  for x in a { irLOpnd(lw, x) }
   spillTop(slots)
 }
 
 // Whether a value is staged on the stack above the floor, taken only while nothing is written
-// after it (`liveTakeOk`).
-export function stagedLive(): boolean { return lwLive.length > lwFloor }
+// after it (`liveTake`).
+export function stagedLive(lw: Lowering): boolean {
+  return lw.live.length > lw.floor
+}
 
 // Operand `o`'s rep as the builder declared it.
-export function opRepOf(o: Opnd): i32 {
+export function opRepOf(lw: Lowering, o: Opnd): i32 {
   return match o {
-    OVar => if o.ov >= 0 && o.ov < lw.irVars.length { lw.irVars[o.ov].vRep } else { -1 }
+    OVar => if o.ov >= 0 && o.ov < lw.fn.irVars.length { lw.fn.irVars[o.ov].vRep } else { -1 }
     OImm => o.oiRep
     OStr => o.osRep
   }
@@ -971,21 +937,21 @@ export function opRepOf(o: Opnd): i32 {
 
 // A call, in its tail form when `tail` and the callee returns; a never-returning callee's call is
 // followed by `unreachable` instead.
-function call(c: RCall, tail: boolean) {
+function call(lw: Lowering, c: RCall, tail: boolean) {
   // Every index a call names must already exist.
-  if c.caCallee < 0 || !lw.irUnit { return irLMiss("callee index") }
-  if c.caArgs.length == 0 { leaf() }
-  for a in c.caArgs { irLOpnd(a) }
+  if c.caCallee < 0 || !lw.fn.irUnit { return irLMiss(lw, "callee index") }
+  if c.caArgs.length == 0 { leaf(lw) }
+  for a in c.caArgs { irLOpnd(lw, a) }
   // A call whose callee hands captures back is followed by their sets, so it is no tail, unless
   // this function hands back the same ones (`wbIsRet`).
-  if tail && !c.caNever && (c.caWb.length == 0 || wbIsRet(c)) {
+  if tail && !c.caNever && (c.caWb.length == 0 || wbIsRet(lw, c)) {
     fbReturnCall(c.caCallee)
   } else {
     fbCall(c.caCallee)
     let j = c.caWb.length - 1
     while j >= 0 {
-      const w = irLBindLocal(c.caWb[j])
-      if w < 0 { return irLMiss("call write-back slot") }
+      const w = irLBindLocal(lw, c.caWb[j])
+      if w < 0 { return irLMiss(lw, "call write-back slot") }
       fbLocalSet(w)
       j = j - 1
     }
@@ -994,58 +960,46 @@ function call(c: RCall, tail: boolean) {
   return 0
 }
 
-// By open `tempRhsWrite`, innermost last, the temp it defines, or -1 for a read written again,
-// which defines none.
-let lwBuildDst: i32[] = []
-// Each split string view's header locals, by variable (`irStrViewSplit`), minted on first ask; the
-// locals a slice temp's definition writes its header into instead of building one, by temp; and
-// each view's header cache (`strViewLazy`).
-let lwViewSlots: i32[][] = []
-// The locals of each list `irHoldHeaders` holds, by variable, null where it holds none.
-let lwHeld: (ListHeld | null)[] = []
-let lwViewReq: i32[][] = []
-let lwViewCache: i32[] = []
-
-function rhs(r: Rhs) {
+function rhs(lw: Lowering, r: Rhs) {
   match r {
-    RPrimOp => primOp(r)
-    RCall => call(r, false)
-    RGlobalGet => globalGetRhs(r)
-    RMapHelperOp => if r.hoOp == MAP_OP_CLEAR { irLMiss("map clear value") } else { mapHelperOp(r) }
-    RMapEntryRead => entryRead(r)
-    RPrint => irLMiss("print value")
-    RNumIntr => numIntr(r)
-    RSimd => simd(r)
+    RPrimOp => primOp(lw, r)
+    RCall => call(lw, r, false)
+    RGlobalGet => globalGetRhs(lw, r)
+    RMapHelperOp => if r.hoOp == MAP_OP_CLEAR { irLMiss(lw, "map clear value") } else { mapHelperOp(lw, r) }
+    RMapEntryRead => entryRead(lw, r)
+    RPrint => irLMiss(lw, "print value")
+    RNumIntr => numIntr(lw, r)
+    RSimd => simd(lw, r)
     RListGet |
       RListLen |
       RListPush |
       RListPushMany |
       RListSlice |
       RStrOp |
-      RValEq => irLowerListHook(r)
-    RListElem => entryRead(r)
-    RListCut => irLMiss("cut value")
-    RDeliver => deliverWrite(r)
-    RCopy => irLOpnd(r.cpV)
-    RGetField => getField(r)
-    RMakeRec => makeRec(r)
-    RMapOp => mapOp(r)
-    RListNew => listNew(r)
-    RListCopy => if r.lcAt < 0 { listCopyChecked(r) } else { irLMiss("list copy value") }
-    RMemAccess => memAccess(r)
-    RAtomic => atomic(r)
-    RMemOp => memOp(r)
-    RMapSet => irLMiss("rhs outside I1")
-    RRecMember => recMember(r)
-    RMakeList => makeList(r)
-    RListJoin => listJoin(r)
+      RValEq => lw.refs.read(lw, r)
+    RListElem => entryRead(lw, r)
+    RListCut => irLMiss(lw, "cut value")
+    RDeliver => deliverWrite(lw, r)
+    RCopy => irLOpnd(lw, r.cpV)
+    RGetField => getField(lw, r)
+    RMakeRec => makeRec(lw, r)
+    RMapOp => mapOp(lw, r)
+    RListNew => listNew(lw, r)
+    RListCopy => if r.lcAt < 0 { listCopyChecked(lw, r) } else { irLMiss(lw, "list copy value") }
+    RMemAccess => memAccess(lw, r)
+    RAtomic => atomic(lw, r)
+    RMemOp => memOp(lw, r)
+    RMapSet => irLMiss(lw, "rhs outside I1")
+    RRecMember => recMember(lw, r)
+    RMakeList => makeList(lw, r)
+    RListJoin => listJoin(lw, r)
     RMapNew => {
-      leaf()
-      emitMapNew(repMapSlot(lw.irVars[lwDst()].vRep))
+      leaf(lw)
+      emitMapNew(lw, repMapSlot(lw.fn.irVars[lw.dst].vRep))
     }
-    RRawOp => rawOp(r)
+    RRawOp => rawOp(lw, r)
     RRel => {
-      leaf()
+      leaf(lw)
       if r.rlSlot { fbI32ConstWide(r.rlVal) } else { fbI32Const(r.rlVal) }
     }
   }
@@ -1053,24 +1007,24 @@ function rhs(r: Rhs) {
 }
 
 // A helper's raw value instruction: its operands, then the one writer it names.
-function rawOp(r: RRawOp) {
+function rawOp(lw: Lowering, r: RRawOp) {
   if r.rwOp == "tag64" {
     const k = r.rwArgs[0]
-    const s = if k is OVar { varSlot(k.ov) } else { -1 }
-    if s < 0 { return irLMiss("tag64 of a non-variable") }
-    leaf()
+    const s = if k is OVar { varSlot(lw, k.ov) } else { -1 }
+    if s < 0 { return irLMiss(lw, "tag64 of a non-variable") }
+    leaf(lw)
     return fbMapTagOfI64(s)
   }
   const h = r.rwHeap
-  if r.rwOp == "struct.new" && lw.irUnit && r.rwArgs.length <= 1 {
-    const g = rawConstBox(h, r.rwArgs)
+  if r.rwOp == "struct.new" && lw.fn.irUnit && r.rwArgs.length <= 1 {
+    const g = rawConstBox(lw, h, r.rwArgs)
     if g >= 0 {
-      leaf()
+      leaf(lw)
       return fbGlobalGet(g)
     }
   }
-  if r.rwArgs.length == 0 { leaf() }
-  for a in r.rwArgs { irLOpnd(a) }
+  if r.rwArgs.length == 0 { leaf(lw) }
+  for a in r.rwArgs { irLOpnd(lw, a) }
   match r.rwOp {
     "struct.get" => fbStructGet(h, r.rwImm)
     "struct.new" => fbStructNew(h)
@@ -1089,8 +1043,8 @@ function rawOp(r: RRawOp) {
     "ref.test" => fbRefTest(h)
     "select" => fbSelect()
     "tee" => {
-      const s = varSlot(r.rwImm)
-      if s < 0 { return irLMiss("unmapped slot") }
+      const s = varSlot(lw, r.rwImm)
+      if s < 0 { return irLMiss(lw, "unmapped slot") }
       fbLocalTee(s)
     }
   }
@@ -1102,24 +1056,24 @@ const SHARED_BOXES_IN = 2000
 
 // The module constant of a unit's object of heap `h` that holds nothing or an immediate, or -1. Nothing writes in one
 // or asks which one it is, so every read may share it.
-function rawConstBox(h: i32, args: Opnd[]): i32 {
-  if lw.irNodes.length > SHARED_BOXES_IN
+function rawConstBox(lw: Lowering, h: i32, args: Opnd[]): i32 {
+  if lw.fn.irNodes.length > SHARED_BOXES_IN
     || args.length > 0 && !(args[0] is OImm) {
     return -1
   }
   const init: u8[] = []
   const prev = wTarget(init)
-  if args.length > 0 { irLOpnd(args[0]) }
+  if args.length > 0 { irLOpnd(lw, args[0]) }
   fbStructNew(h)
   wTarget(prev)
   return synthConstRefIdx(h, init)
 }
 
 // A helper's raw instruction that yields nothing; `array.copy`'s source heap is its `srImm`.
-function rawEff(n: SRawOp, pending: i32[]) {
-  lwSeq = []
-  for a in n.srArgs { irLOpnd(a) }
-  irLSettle(pending)
+function rawEff(lw: Lowering, n: SRawOp, pending: i32[]) {
+  lw.seq = []
+  for a in n.srArgs { irLOpnd(lw, a) }
+  irLSettle(lw, pending)
   const h = n.srHeap
   match n.srOp {
     "struct.set" => fbStructSet(h, n.srImm)
@@ -1133,13 +1087,13 @@ function rawEff(n: SRawOp, pending: i32[]) {
 }
 
 // `RMakeRec`: each field in layout order, then the `struct.new`.
-function makeRec(r: RMakeRec) {
-  const own = repStoreHeap(lw.irVars[lwDst()].vRep)
+function makeRec(lw: Lowering, r: RMakeRec) {
+  const own = repStoreHeap(lw.fn.irVars[lw.dst].vRep)
   if own != -1 {
-    for o in r.mrFields { irLOpnd(o) }
+    for o in r.mrFields { irLOpnd(lw, o) }
     return fbStructNew(own)
   }
-  return irLMiss("record storage")
+  return irLMiss(lw, "record storage")
 }
 // With one value per slot of `slots` on the stack, the last on top: each set into its slot, top
 // first, so what is written next lands below them; `reloadTop` reads them back in order.
@@ -1156,34 +1110,31 @@ function reloadTop(slots: i32[]) {
 }
 
 // `RRecMember`: the record read, then its field at the row's heap.
-function recMember(r: RRecMember) {
-  irLOpnd(r.rmbV)
+function recMember(lw: Lowering, r: RRecMember) {
+  irLOpnd(lw, r.rmbV)
   fbStructGet(r.rmbHeap, r.rmbField)
   return 0
 }
 
-// The temp whose value is being written, or -1.
-function lwDst(): i32 { return i32At(lwBuildDst, lwBuildDst.length - 1) }
-
 // `SSetField`: the record, the value, then the store at the heap the record's rep names.
-function setField(n: SSetField) {
-  irLOpnd(n.sfV)
-  irLOpnd(n.sfSrc)
-  return fbStructSet(repStoreHeap(opRepOf(n.sfV)), n.sfIx)
+function setField(lw: Lowering, n: SSetField) {
+  irLOpnd(lw, n.sfV)
+  irLOpnd(lw, n.sfSrc)
+  return fbStructSet(repStoreHeap(opRepOf(lw, n.sfV)), n.sfIx)
 }
 
 // `RGetField`: the record, then the field read and its recover, and the read's own recover,
 // as `emitExpr` writes a member read through `emitMemVariantRead` or `emitMemStructRead`.
-function getField(r: RGetField) {
-  const own = repStoreHeap(opRepOf(r.gfV))
+function getField(lw: Lowering, r: RGetField) {
+  const own = repStoreHeap(opRepOf(lw, r.gfV))
   if own != -1 {
     const u = r.gfV
-    lwNnElideV = if u is OVar { u.ov } else { -1 }
-    irLOpnd(u)
-    lwNnElideV = -1
+    lw.nnElide = if u is OVar { u.ov } else { -1 }
+    irLOpnd(lw, u)
+    lw.nnElide = -1
     return fbStructGet(own, r.gfIx)
   }
-  return irLMiss("field storage")
+  return irLMiss(lw, "field storage")
 }
 
 // Whether number kind `dst` (`dwDst`) holds less than kind `src`.
@@ -1194,9 +1145,9 @@ function numNarrows(src: i32, dst: i32): boolean {
 }
 
 // `RDeliver`: the value, then what its op writes, a function of the op and the value's rep.
-function deliverWrite(r: RDeliver) {
+function deliverWrite(lw: Lowering, r: RDeliver) {
   const o = r.dvOp
-  irLOpnd(r.dvV)
+  irLOpnd(lw, r.dvV)
   return match o {
     "retag" => 0
     DWiden => if numNarrows(o.dwSrc, o.dwDst) { numNarrowTail(o.dwSrc, o.dwDst) } else { emitNumOpOf(o.dwSrc, o.dwDst) }
@@ -1208,63 +1159,72 @@ function deliverWrite(r: RDeliver) {
 export function listHeapsAt(rep: i32): i32[] { return listRepHeaps(rep) }
 
 // `listHeapsAt` for the list the open temp holds.
-function dstListHeaps(): i32[] {
-  const v = lwDst()
-  const h = listHeapsAt(if v >= 0 { lw.irVars[v].vRep } else { -1 })
-  if h.length != 2 { irLMiss("list row") }
+function dstListHeaps(lw: Lowering): i32[] {
+  const v = lw.dst
+  const h = listHeapsAt(if v >= 0 { lw.fn.irVars[v].vRep } else { -1 })
+  if h.length != 2 { irLMiss(lw, "list row") }
   return h
 }
 
 // A local of its own at valtype `vt`, held from `holdOpen` to `holdClose`.
-export type Hold = { hdVt: u8[], hdTag: i32, hdSlot: i32 }
-export function holdOpen(vt: u8[]): Hold {
-  const tag = tempTagFor(vt)
-  return { hdVt: vt, hdTag: tag, hdSlot: irOnceSlotAt(vt, tag) }
+export type Hold = { hdVt: u8[], hdSlot: i32 }
+export function holdOpen(lw: Lowering, vt: u8[]): Hold {
+  const n = lw.free.length
+  for i in 0 until n {
+    const at = n - 1 - i
+    const h = lw.free[at]
+    if u8ListEq(h.hdVt, vt) {
+      lw.free[at] = lw.free[n - 1]
+      lw.free.pop()
+      return h
+    }
+  }
+  lw.tagN = lw.tagN + 1
+  return { hdVt: vt, hdSlot: irOnceSlotAt(vt, -1 - lw.tagN) }
 }
-export function holdClose(h: Hold): i32 {
-  lwFreeTag.push(h.hdTag)
-  lwFreeVt.push(h.hdVt)
+export function holdClose(lw: Lowering, h: Hold): i32 {
+  lw.free.push(h)
   return 0
 }
 
-export function i32Hold(): Hold { return holdOpen([127]) }
+export function i32Hold(lw: Lowering): Hold { return holdOpen(lw, [127]) }
 // A hold of a non-null reference to heap `heap`.
-export function refHold(heap: i32): Hold {
+export function refHold(lw: Lowering, heap: i32): Hold {
   const vt: u8[] = []
   const prev = wTarget(vt)
   fbRefValtype(heap)
   wTarget(prev)
-  return holdOpen(vt)
+  return holdOpen(lw, vt)
 }
 
-function refNulHold(heap: i32): Hold {
+function refNulHold(lw: Lowering, heap: i32): Hold {
   const vt: u8[] = []
   const prev = wTarget(vt)
   fbRefNullValtype(heap)
   wTarget(prev)
-  return holdOpen(vt)
+  return holdOpen(lw, vt)
 }
 
 // `RListNew`: the length, held, then the backing it names, filled or zeroed, in its wrapper.
-function listNew(r: RListNew): i32 {
-  const h = dstListHeaps()
+function listNew(lw: Lowering, r: RListNew): i32 {
+  const h = dstListHeaps(lw)
   if h.length != 2 { return -1 }
-  const n = i32Hold()
-  irLOpnd(r.lnLen)
+  const n = i32Hold(lw)
+  irLOpnd(lw, r.lnLen)
   fbLocalSet(n.hdSlot)
-  for v in r.lnFill { irLOpnd(v) }
+  for v in r.lnFill { irLOpnd(lw, v) }
   fbLocalGet(n.hdSlot)
   if r.lnFill.length == 0 { fbArrayNewDefault(h[1]) } else { fbArrayNew(h[1]) }
   fbLocalGet(n.hdSlot)
   fbLocalGet(n.hdSlot)
   fbStructNew(h[0])
-  return holdClose(n)
+  return holdClose(lw, n)
 }
 
 // `RMemOp`: the memory-management arm.
 // Answers 1 for the bulk pair, which leaves nothing, else 0.
-function memOp(r: RMemOp): i32 {
-  for o in r.moArgs { irLOpnd(o) }
+function memOp(lw: Lowering, r: RMemOp): i32 {
+  for o in r.moArgs { irLOpnd(lw, o) }
   match r.moArm {
     "size" => fbMemorySize()
     "grow" => fbMemoryGrow()
@@ -1275,8 +1235,8 @@ function memOp(r: RMemOp): i32 {
 }
 
 // `RNumIntr`: its operands, then its instruction or integer select.
-function numIntr(r: RNumIntr) {
-  for a in r.nxArgs { irLOpnd(a) }
+function numIntr(lw: Lowering, r: RNumIntr) {
+  for a in r.nxArgs { irLOpnd(lw, a) }
   const wide = r.nxPrim == "i64"
   return match r.nxSel {
     "op" => if r.nxOp >= 0xfc00 { truncSatTail(r.nxOp & 0xff) } else { fbI32Bin(r.nxOp) }
@@ -1287,27 +1247,27 @@ function numIntr(r: RNumIntr) {
 }
 
 // `RSimd`: the value operands, then the instruction with its lane immediates.
-function simd(r: RSimd) {
-  for a in r.sdArgs { irLOpnd(a) }
+function simd(lw: Lowering, r: RSimd) {
+  for a in r.sdArgs { irLOpnd(lw, a) }
   fbVecOp(r.sdOp)
   for k in r.sdImm { wU8(k) }
   return 0
 }
 
 // `RMemAccess`: its operands, then the access.
-function memAccess(r: RMemAccess) {
-  addrOpnds(r.mmArgs)
+function memAccess(lw: Lowering, r: RMemAccess) {
+  addrOpnds(lw, r.mmArgs)
   return fbMemAccess(r.mmOp, r.mmAlign, r.mmOff)
 }
 
 // An access's operands, its address read from wasm local `slot` where that is not -1.
-function addrOpnds(args: Opnd[]) {
-  for arg in args { irLOpnd(arg) }
+function addrOpnds(lw: Lowering, args: Opnd[]) {
+  for arg in args { irLOpnd(lw, arg) }
 }
 
 // `RAtomic`: its operands, then the instruction: a memarg, or a fence's one zero byte (its align).
-function atomic(r: RAtomic) {
-  addrOpnds(r.amArgs)
+function atomic(lw: Lowering, r: RAtomic) {
+  addrOpnds(lw, r.amArgs)
   fbAtomicOp(r.amOp)
   wU8(r.amAlign)
   if r.amArgs.length > 0 { wULEB(r.amOff as% i32) }
@@ -1316,30 +1276,30 @@ function atomic(r: RAtomic) {
 
 // `RListCopy`: `__array_copy__`'s five operands, each list followed by its backing read, then the
 // copy between the backings its list rep is stored at (`listRepHeaps`).
-function listCopy(r: RListCopy) {
-  const h = listRepHeaps(opRepOf(r.lcArgs[0]))
+function listCopy(lw: Lowering, r: RListCopy) {
+  const h = listRepHeaps(opRepOf(lw, r.lcArgs[0]))
   if h.length != 2 || r.lcArgs.length != 5 {
-    return irLMiss("list copy refused")
+    return irLMiss(lw, "list copy refused")
   }
-  irLOpnd(r.lcArgs[0])
+  irLOpnd(lw, r.lcArgs[0])
   fbStructGet(h[0], 0)
-  irLOpnd(r.lcArgs[1])
-  irLOpnd(r.lcArgs[2])
+  irLOpnd(lw, r.lcArgs[1])
+  irLOpnd(lw, r.lcArgs[2])
   fbStructGet(h[0], 0)
-  irLOpnd(r.lcArgs[3])
-  irLOpnd(r.lcArgs[4])
+  irLOpnd(lw, r.lcArgs[3])
+  irLOpnd(lw, r.lcArgs[4])
   fbArrayCopy(h[1], h[1])
   return 0
 }
 
 // `RListCopy`'s checked form, a copy loop's prologue: the six operands, then the call of its list
 // rep's block copy helper, which leaves whether it copied.
-function listCopyChecked(r: RListCopy) {
-  const h = listRepHeaps(opRepOf(r.lcArgs[0]))
+function listCopyChecked(lw: Lowering, r: RListCopy) {
+  const h = listRepHeaps(opRepOf(lw, r.lcArgs[0]))
   if r.lcArgs.length != 6 || h.length != 2 {
-    return irLMiss("list copy refused")
+    return irLMiss(lw, "list copy refused")
   }
-  for a in r.lcArgs { irLOpnd(a) }
+  for a in r.lcArgs { irLOpnd(lw, a) }
   fbCall(helpListCopyFn(h[0], h[1]))
   return 0
 }
@@ -1347,19 +1307,19 @@ function listCopyChecked(r: RListCopy) {
 // `RMakeList`: a `for` iterable of constants reads its module constant; a literal past its cap
 // is stored element by element (`longList`); any other is one `array.new_fixed` in its wrapper.
 // An empty literal proven fixed or open holds its mark.
-function makeList(r: RMakeList) {
-  const h = dstListHeaps()
+function makeList(lw: Lowering, r: RMakeList) {
+  const h = dstListHeaps(lw)
   if h.length != 2 { return -1 }
   const n = r.mlElems.length
-  const g = if r.mlIter { forIterConst(r, h) } else { -1 }
+  const g = if r.mlIter { forIterConst(lw, r, h) } else { -1 }
   if g >= 0 {
-    for e in r.mlElems { irLSkip(e) }
+    for e in r.mlElems { irLSkip(lw, e) }
     return fbGlobalGet(g)
   }
-  const w = litElemWidth(lw.irVars[lwDst()].vRep)
-  if w < 0 { return irLMiss("list literal element width") }
-  if n > listLitCap(w == 0) { return longList(r, h) }
-  for e in r.mlElems { irLOpnd(e) }
+  const w = litElemWidth(lw.fn.irVars[lw.dst].vRep)
+  if w < 0 { return irLMiss(lw, "list literal element width") }
+  if n > listLitCap(w == 0) { return longList(lw, r, h) }
+  for e in r.mlElems { irLOpnd(lw, e) }
   fbBacking(h[1], n)
   fbI32Const(n) // len
   fbI32Const(if n > 0 { n } else { LIST_OPEN_CAP }) // cap
@@ -1383,29 +1343,36 @@ function litElemWidth(l: i32): i32 {
 
 // List literal `r` past its operand cap, at heaps `h`: a zeroed backing, then every element stored in source
 // order, a run of them at a time (`litRun`).
-function longList(r: RMakeList, h: i32[]) {
+function longList(lw: Lowering, r: RMakeList, h: i32[]) {
   const n = r.mlElems.length
   fbI32Const(n)
   fbArrayNewDefault(h[1])
-  const dst = refHold(h[1])
+  const dst = refHold(lw, h[1])
   fbLocalSet(dst.hdSlot)
   let i = 0
   while i < n {
     const to = if n - i > ALLOC_LIT_CHUNK { i + ALLOC_LIT_CHUNK } else { n }
-    litRun(r, h[1], dst, i, to)
+    litRun(lw, r, h[1], dst, i, to)
     i = to
   }
   fbLocalGet(dst.hdSlot)
-  holdClose(dst)
+  holdClose(lw, dst)
   return arrLitWrap(n, h[0])
 }
 
 // Stores elements `from` up to `to` of literal `r` in the backing `dst` holds, of heap `bTy`: one
 // alone, or an array of the run copied in, which takes fewer bytes than a store each.
-function litRun(r: RMakeList, bTy: i32, dst: Hold, from: i32, to: i32) {
+function litRun(
+  lw: Lowering,
+  r: RMakeList,
+  bTy: i32,
+  dst: Hold,
+  from: i32,
+  to: i32,
+) {
   fbLocalGet(dst.hdSlot)
   fbI32Const(from)
-  for i in from until to { irLOpnd(r.mlElems[i]) }
+  for i in from until to { irLOpnd(lw, r.mlElems[i]) }
   if to - from == 1 { return fbArraySet(bTy) }
   fbArrayNewFixed(bTy, to - from)
   fbI32Const(0)
@@ -1415,7 +1382,7 @@ function litRun(r: RMakeList, bTy: i32, dst: Hold, from: i32, to: i32) {
 
 // The module constant of `for` iterable `r` at heaps `h`, or -1 where it is empty, past the operand
 // cap or holds an element no one constant instruction writes: the loop only reads the list.
-function forIterConst(r: RMakeList, h: i32[]): i32 {
+function forIterConst(lw: Lowering, r: RMakeList, h: i32[]): i32 {
   const n = r.mlElems.length
   if n == 0 || n > NEW_FIXED_MAX { return -1 }
   const init: u8[] = []
@@ -1425,7 +1392,7 @@ function forIterConst(r: RMakeList, h: i32[]): i32 {
   while ok && i < n {
     const one: u8[] = []
     wTarget(one)
-    forIterElem(r.mlElems[i])
+    forIterElem(lw, r.mlElems[i])
     // A unit's text is one global's read.
     const e = r.mlElems[i]
     ok = wIsOneScalarConst(one) || e is OStr
@@ -1441,34 +1408,34 @@ function forIterConst(r: RMakeList, h: i32[]): i32 {
 
 // Writes `for` iterable element `e` (node `x`) alone where it is an immediate, a string literal, or
 // a global's read; else nothing.
-function forIterElem(e: Opnd) {
-  if !(e is OVar) { return irLOpnd(e) }
-  if !isTemp(e.ov) || irLStaged(e) { return 0 }
-  const r = tempRhs(e.ov)
+function forIterElem(lw: Lowering, e: Opnd) {
+  if !(e is OVar) { return irLOpnd(lw, e) }
+  if !isTemp(lw, e.ov) || irLStaged(lw, e) { return 0 }
+  const r = tempRhs(lw, e.ov)
   if !(r is RGlobalGet) { return 0 }
-  return globalGetRhs(r)
+  return globalGetRhs(lw, r)
 }
 
 // `RListJoin`: every source, held; a fresh backing of their
 // lengths' sum, each source copied in after the ones before it.
-function listJoin(r: RListJoin): i32 {
-  const h = dstListHeaps()
+function listJoin(lw: Lowering, r: RListJoin): i32 {
+  const h = dstListHeaps(lw)
   if h.length != 2 { return -1 }
   const ls: Hold[] = []
   let i = 0
   while i < r.jnSrcs.length {
-    irLOpnd(r.jnSrcs[i])
+    irLOpnd(lw, r.jnSrcs[i])
     i = i + 1
   }
   // A source read past its null may still be held with it.
-  for _ in r.jnSrcs { ls.push(refNulHold(h[0])) }
+  for _ in r.jnSrcs { ls.push(refNulHold(lw, h[0])) }
   while i > 0 {
     i = i - 1
     fbLocalSet(ls[i].hdSlot)
   }
-  const n = i32Hold()
-  const at = i32Hold()
-  const bk = refHold(h[1])
+  const n = i32Hold(lw)
+  const at = i32Hold(lw)
+  const bk = refHold(lw, h[1])
   while i < ls.length {
     fbLocalGet(ls[i].hdSlot)
     fbStructGet(h[0], 1)
@@ -1498,28 +1465,34 @@ function listJoin(r: RListJoin): i32 {
     fbArrayCopy(h[1], h[1])
     i = i + 1
   }
-  for l in ls { holdClose(l) }
-  return listWrapClose(h[0], bk, n, at)
+  for l in ls { holdClose(lw, l) }
+  return listWrapClose(lw, h[0], bk, n, at)
 }
 
 // Wraps the backing held in `bk` as the list of wrapper `wrap` and length `n`, closing the holds.
-function listWrapClose(wrap: i32, bk: Hold, n: Hold, at: Hold): i32 {
+function listWrapClose(
+  lw: Lowering,
+  wrap: i32,
+  bk: Hold,
+  n: Hold,
+  at: Hold,
+): i32 {
   fbLocalGet(bk.hdSlot)
   fbLocalGet(n.hdSlot)
   fbLocalGet(n.hdSlot)
   fbStructNew(wrap)
-  for x in [bk, n, at] { holdClose(x) }
+  for x in [bk, n, at] { holdClose(lw, x) }
   return 0
 }
 
 // A slice of a list of heaps `h`, its receiver, start and, where `end`, its end on the stack: the
 // range each bound clamps to, copied into a fresh list.
-export function listSliceTail(h: i32[], end: boolean): i32 {
-  const e = i32Hold()
-  const s = i32Hold()
-  const n = i32Hold()
-  const l = refHold(h[0])
-  const bk = refHold(h[1])
+export function listSliceTail(lw: Lowering, h: i32[], end: boolean): i32 {
+  const e = i32Hold(lw)
+  const s = i32Hold(lw)
+  const n = i32Hold(lw)
+  const l = refHold(lw, h[0])
+  const bk = refHold(lw, h[1])
   if end { fbLocalSet(e.hdSlot) }
   fbLocalSet(s.hdSlot)
   fbLocalTee(l.hdSlot)
@@ -1545,54 +1518,46 @@ export function listSliceTail(h: i32[], end: boolean): i32 {
   fbLocalGet(s.hdSlot)
   fbLocalGet(n.hdSlot)
   fbArrayCopy(h[1], h[1])
-  holdClose(l)
-  holdClose(e)
-  return listWrapClose(h[0], bk, n, s)
+  holdClose(lw, l)
+  holdClose(lw, e)
+  return listWrapClose(lw, h[0], bk, n, s)
 }
 
 // `RGlobalGet`: the global's read, then the recover its consumer owes.
-function globalGetRhs(r: RGlobalGet) {
+function globalGetRhs(lw: Lowering, r: RGlobalGet) {
   if r.ggSym < -1 {
     fbGlobalGet(-2 - r.ggSym)
     if r.ggNonNull { fbRefAsNonNull() }
     return 0
   }
-  return irLMiss("a global no index names")
+  return irLMiss(lw, "a global no index names")
 }
 
 // The rep variable `v` is held at.
-function varRepOf(v: i32): i32 { return lw.irVars[v].vRep }
-
-// Sets mark `k` of temp `v` (0 defined, 1 used, 2 on the stack).
-function tempMark(k: i32, v: i32) {
-  const m = tempMarksAt(k)
-  m[v] = true
-  return 0
-}
-
-function tempMarksAt(k: i32): boolean[] {
-  return if k == 0 { lwTempDef } else if k == 1 { lwTempUsed } else { lwStackVal }
-}
+function varRepOf(lw: Lowering, v: i32): i32 { return lw.fn.irVars[v].vRep }
 
 // `RPrint`: the string, then its stream.
-function printOp(r: RPrint) {
-  irLOpnd(r.pnV)
+function printOp(lw: Lowering, r: RPrint) {
+  irLOpnd(lw, r.pnV)
   const sb = strScr()
   fbLocalSet(sb)
   return emitPrintStrFromScratch(sb, r.pnFlush)
 }
 
 // `RMapOp`: `size` is the receiver's live entry count.
-function mapOp(r: RMapOp) {
-  irLOpnd(r.mpArgs[0])
+function mapOp(lw: Lowering, r: RMapOp) {
+  irLOpnd(lw, r.mpArgs[0])
   fbStructGet(mapTypeIdxOf(r.mpShape), MF_SIZE)
   return 0
 }
 
 // `RMapEntryRead`, `RListElem`: the entry or element read.
-function entryRead(r: RMapEntryRead | RListElem) {
-  const m = repNodeAt(opRepOf(if r is RMapEntryRead { r.meLoc } else { r.elV }))
+function entryRead(lw: Lowering, r: RMapEntryRead | RListElem) {
+  const m = repNodeAt(
+    opRepOf(lw, if r is RMapEntryRead { r.meLoc } else { r.elV }),
+  )
   return entryVal(
+    lw,
     r,
     repIsNonNull(
       if m is RMap { m.rmVal } else if m is RList { m.rlsElem } else { -1 },
@@ -1602,11 +1567,15 @@ function entryRead(r: RMapEntryRead | RListElem) {
 
 // The value `r`'s receiver stores at its entry or index, a stored reference read `nonNull` where
 // asked. A taken element's list is cut first; its backing still holds the element.
-function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
+function entryVal(
+  lw: Lowering,
+  r: RMapEntryRead | RListElem,
+  nonNull: boolean,
+) {
   if r is RMapEntryRead {
-    irLOpnd(r.meLoc)
+    irLOpnd(lw, r.meLoc)
     fbStructGet(mapTypeIdxOf(r.meShape), MF_VALS)
-    irLOpnd(r.meEntry)
+    irLOpnd(lw, r.meEntry)
     if r.meFrom != 0 {
       fbI32Const(1)
       fbI32Bin(107) // 0x6b i32.sub
@@ -1615,30 +1584,30 @@ function entryVal(r: RMapEntryRead | RListElem, nonNull: boolean) {
     if nonNull { fbRefAsNonNull() }
     return 0
   }
-  const h = listHeapsAt(opRepOf(r.elV))
-  if h.length != 2 { return irLMiss("list element storage") }
-  if r.elTake { listCut(r.elV, r.elIx) }
-  irLOpnd(r.elV)
+  const h = listHeapsAt(opRepOf(lw, r.elV))
+  if h.length != 2 { return irLMiss(lw, "list element storage") }
+  if r.elTake { listCut(lw, r.elV, r.elIx) }
+  irLOpnd(lw, r.elV)
   fbStructGet(h[0], 0)
-  irLOpnd(r.elIx)
+  irLOpnd(lw, r.elIx)
   fbArrayGet(h[1])
   if nonNull && flatRowOf(h[1]) < 0 { fbRefAsNonNull() }
   return 0
 }
 
 // List `v` of row `row` cut to length `n` (`RListCut`).
-export function listCut(v: Opnd, n: Opnd) {
-  const h = listHeapsAt(opRepOf(v))
-  if h.length != 2 { return irLMiss("list cut storage") }
-  irLOpnd(v)
-  irLOpnd(n)
+export function listCut(lw: Lowering, v: Opnd, n: Opnd) {
+  const h = listHeapsAt(opRepOf(lw, v))
+  if h.length != 2 { return irLMiss(lw, "list cut storage") }
+  irLOpnd(lw, v)
+  irLOpnd(lw, n)
   return fbStructSet(h[0], 1)
 }
 
 // `RMapHelperOp`: the operands in order, then the shape's helper for the op; a find is tested
 // against 0 when `hoHit`.
-function mapHelperOp(r: RMapHelperOp) {
-  for a in r.hoArgs { irLOpnd(a) }
+function mapHelperOp(lw: Lowering, r: RMapHelperOp) {
+  for a in r.hoArgs { irLOpnd(lw, a) }
   if mapOpTail(r.hoOp, r.hoShape) < 0 { return -1 }
   if r.hoHit {
     fbI32Const(0)
@@ -1648,10 +1617,10 @@ function mapHelperOp(r: RMapHelperOp) {
 }
 
 // `RMapSet`: the map, the key and the value, then the shape's store helper.
-function mapSet(r: RMapSet) {
-  irLOpnd(r.msLoc)
-  irLOpnd(r.msKey)
-  irLOpnd(r.msVal)
+function mapSet(lw: Lowering, r: RMapSet) {
+  irLOpnd(lw, r.msLoc)
+  irLOpnd(lw, r.msKey)
+  irLOpnd(lw, r.msVal)
   const sh = r.msShape
   const setFn = mapSetFnOf(sh)
   if setFn < 0 {
@@ -1662,10 +1631,10 @@ function mapSet(r: RMapSet) {
 }
 
 // The depth a branch to `label` crosses from the innermost frame, or -1.
-function brDepth(label: i32): i32 {
-  let i = lwFrames.length - 1
+function brDepth(lw: Lowering, label: i32): i32 {
+  let i = lw.frames.length - 1
   while i >= 0 {
-    if lwFrames[i] == label { return lwFrames.length - 1 - i }
+    if lw.frames[i] == label { return lw.frames.length - 1 - i }
     i = i - 1
   }
   return -1
@@ -1679,29 +1648,28 @@ function isTrue(o: Opnd): boolean {
 }
 
 // Writes `o` as a condition, then checks that it consumed exactly the temps `pending` defined.
-function cond(o: Opnd, pending: i32[]) {
-  lwSeq = []
-  irLOpnd(o)
-  irLSettle(pending)
+function cond(lw: Lowering, o: Opnd, pending: i32[]) {
+  lw.seq = []
+  irLOpnd(lw, o)
+  irLSettle(lw, pending)
 }
 
 // The locals the header of list operand `o` is held in, where `irHoldHeaders` holds it; else null.
-export function irLHeldList(o: Opnd): ListHeld | null {
-  return if o is OVar && isView(o.ov) && o.ov < lwHeld.length { lwHeld[o.ov] } else { null }
+export function irLHeldList(lw: Lowering, o: Opnd): ListHeld | null {
+  return if o is OVar && isView(lw, o.ov) { varOf(lw, o.ov).held } else { null }
 }
 
 // Held list `v`'s definition from `src`: its backing and length in locals.
-function heldAssign(v: i32, src: Opnd, pending: i32[]): i32 {
-  const at = listHeapsAt(lw.irVars[v].vRep)
-  if at.length != 2 { return irLMiss("held list storage") }
+function heldAssign(lw: Lowering, v: i32, src: Opnd, pending: i32[]): i32 {
+  const at = listHeapsAt(lw.fn.irVars[v].vRep)
+  if at.length != 2 { return irLMiss(lw, "held list storage") }
   const h: ListHeld = {
     lhBackTy: at[1],
     lhBack: heapStashSlot(at[1]),
     lhLen: strI32Slot(),
   }
-  while lwHeld.length <= v { lwHeld.push(null) }
-  lwHeld[v] = h
-  cond(src, pending)
+  lw.vars[v].held = h
+  cond(lw, src, pending)
   const w = heapStashSlot(at[0])
   fbLocalTee(w)
   fbStructGet(at[0], 0)
@@ -1712,138 +1680,137 @@ function heldAssign(v: i32, src: Opnd, pending: i32[]): i32 {
 }
 
 // Split view `v`'s definition from slice temp `src`: the slice written into `v`'s header locals.
-function viewAssign(v: i32, src: Opnd, pending: i32[]): i32 {
-  if repPrim(varRepOf(v)) != "str" { return heldAssign(v, src, pending) }
-  const hdr = viewSlotsOf(v)
+function viewAssign(lw: Lowering, v: i32, src: Opnd, pending: i32[]): i32 {
+  if repPrim(varRepOf(lw, v)) != "str" {
+    return heldAssign(lw, v, src, pending)
+  }
+  const hdr = viewSlotsOf(lw, v)
   const t = if src is OVar { src.ov } else { -1 }
-  viewReqSet(t, hdr)
-  cond(src, pending)
+  viewReqSet(lw, t, hdr)
+  cond(lw, src, pending)
   // A source that did not take the request leaves a header, which fills the locals and the cache.
-  const c = viewCacheOf(v)
-  if viewReqTake(t).length == 3 || t < 0 { return strViewFill(hdr, c) }
+  const c = viewCacheOf(lw, v)
+  if viewReqTake(lw, t).length == 3 || t < 0 { return strViewFill(hdr, c) }
   return strViewReset(c)
 }
 
 // Whether variable `v` is a split view (`irStrViewSplit`): out of line, so the recursive
 // lowering frames that ask carry no lookup of their own.
-function isView(v: i32): boolean { return lw.irStrViews[v] ?? false }
+function isView(lw: Lowering, v: i32): boolean {
+  return lw.fn.irStrViews[v] ?? false
+}
 
-function viewSlotsOf(v: i32): i32[] {
-  while lwViewSlots.length <= v { lwViewSlots.push([]) }
-  if lwViewSlots[v].length == 3 { return lwViewSlots[v] }
-  const s = strViewSlots()
-  lwViewSlots[v] = s
-  return s
+function viewSlotsOf(lw: Lowering, v: i32): i32[] {
+  const x = varOf(lw, v)
+  if x.view.length == 0 { x.view = strViewSlots() }
+  return x.view
 }
 
 // Split view `v`'s header cache, minted with its first ask: every split view has one, so a read
 // the lowering does not serve from the locals builds at most once a definition too.
-function viewCacheOf(v: i32): i32 {
-  if !isView(v) { return -1 }
-  while lwViewCache.length <= v { lwViewCache.push(-1) }
-  if lwViewCache[v] < 0 { lwViewCache[v] = strViewCacheSlot() }
-  return lwViewCache[v]
+function viewCacheOf(lw: Lowering, v: i32): i32 {
+  if !isView(lw, v) { return -1 }
+  const x = varOf(lw, v)
+  if x.cache < 0 { x.cache = strViewCacheSlot() }
+  return x.cache
 }
 
 // Split view `v` as a header ref: its cache's, built from the locals on the first read.
-function viewHeaderOf(v: i32): i32 {
-  const c = viewCacheOf(v)
-  if c < 0 { return strViewHeader(viewSlotsOf(v)) }
-  return strViewLazy(viewSlotsOf(v), c)
+function viewHeaderOf(lw: Lowering, v: i32): i32 {
+  const c = viewCacheOf(lw, v)
+  if c < 0 { return strViewHeader(viewSlotsOf(lw, v)) }
+  return strViewLazy(viewSlotsOf(lw, v), c)
 }
 
 // Asks temp `t`'s slice to write its header into `hdr`; a negative `t` asks nothing.
-function viewReqSet(t: i32, hdr: i32[]) {
-  if t < 0 { return }
-  while lwViewReq.length <= t { lwViewReq.push([]) }
-  lwViewReq[t] = hdr
+function viewReqSet(lw: Lowering, t: i32, hdr: i32[]) {
+  if t >= 0 { varOf(lw, t).want = hdr }
 }
 
 // Temp `t`'s pending request, withdrawn, or [] when it has none (its slice took it).
-function viewReqTake(t: i32): i32[] {
-  if t < 0 || t >= lwViewReq.length { return [] }
-  const s = lwViewReq[t]
-  lwViewReq[t] = []
+function viewReqTake(lw: Lowering, t: i32): i32[] {
+  const x = varOf(lw, t)
+  const s = x.want
+  x.want = []
   return s
 }
 
 // A split view `v` read as a value: a header built from its locals.
-function viewAsHeader(v: i32): i32 {
-  leaf()
-  return viewHeaderOf(v)
+function viewAsHeader(lw: Lowering, v: i32): i32 {
+  leaf(lw)
+  return viewHeaderOf(lw, v)
 }
 
 // The one reader of a string operand as a header in locals (backing, start, len): a split view's
 // locals, or a slice temp read here once, written into fresh locals instead of a header; [] for
 // any other operand, which the caller reads as a header ref.
-export function irLViewOf(o: Opnd): i32[] {
+export function irLViewOf(lw: Lowering, o: Opnd): i32[] {
   if !(o is OVar) { return [] }
   const v = o.ov
-  if v < 0 || v >= lw.irVars.length { return [] }
-  if isView(v) { return viewSlotsOf(v) }
-  if !isTemp(v) || !tempDefined(v) || tempSlotOf(v) >= 0 { return [] }
-  if v < lwStackVal.length && lwStackVal[v] { return [] }
-  const r = tempRhs(v)
+  if v < 0 || v >= lw.fn.irVars.length { return [] }
+  if isView(lw, v) { return viewSlotsOf(lw, v) }
+  if !isTemp(lw, v) || !varOf(lw, v).defined || varOf(lw, v).slot >= 0 {
+    return []
+  }
+  if varOf(lw, v).staged { return [] }
+  const r = tempRhs(lw, v)
   if !(r is RStrOp) || r.soOp != "slice" { return [] }
   const s = strViewSlots()
-  viewReqSet(v, s)
-  irLOpnd(o)
-  if viewReqTake(v).length == 3 { strViewFill(s, -1) }
+  viewReqSet(lw, v, s)
+  irLOpnd(lw, o)
+  if viewReqTake(lw, v).length == 3 { strViewFill(s, -1) }
   return s
 }
 
 // The header locals the slice being written is asked to fill (`irLViewOf`), or [] to build one.
-export function irLViewWant(): i32[] {
-  const k = lwBuildDst.length - 1
-  if k < 0 { return [] }
-  return viewReqTake(lwBuildDst[k])
+export function irLViewWant(lw: Lowering): i32[] {
+  return viewReqTake(lw, lw.dst)
 }
 
 // The stack-order precondition: the temps a node's operands consumed are the ones its body
 // defined since the previous node, in definition order.
-export function irLSettle(pending0: i32[]) {
+export function irLSettle(lw: Lowering, pending0: i32[]) {
   // A temp in its local is consumed by a read the order does not constrain.
   const pending: i32[] = []
   for v in pending0 {
-    if tempSlotOf(v) < 0 { pending.push(v) }
+    if varOf(lw, v).slot < 0 { pending.push(v) }
   }
-  if lwSeq.length != pending.length {
-    irLRetry("non-stack temp: out of order")
+  if lw.seq.length != pending.length {
+    irLRetry(lw, "non-stack temp: out of order")
   } else {
     for x, i in pending {
-      if lwSeq[i] != x { irLRetry("non-stack temp: out of order") }
+      if lw.seq[i] != x { irLRetry(lw, "non-stack temp: out of order") }
     }
   }
   while pending0.length > 0 { pending0.pop() }
-  while pending.length > 0 { pending.pop() }
-  lwSeq = []
-  lwEffLets = []
+  lw.seq = []
+  lw.effLets = []
   return 0
 }
 
 // The temp operand `o` names when its definition is a retag, which writes nothing around its
 // value, so a call in it is a tail call too; else -1.
-function retagOf(o: Opnd): i32 {
-  if !(o is OVar) || !isTemp(o.ov) || !tempDefined(o.ov) { return -1 }
-  const r = tempRhs(o.ov)
+function retagOf(lw: Lowering, o: Opnd): i32 {
+  if !(o is OVar) || !isTemp(lw, o.ov) || !varOf(lw, o.ov).defined { return -1 }
+  const r = tempRhs(lw, o.ov)
   return if r is RDeliver && r.dvOp == "retag" { o.ov } else { -1 }
 }
 
 // The operand retag temp `t` holds.
-function retagOperand(t: i32): Opnd {
-  const r = tempRhs(t)
+function retagOperand(lw: Lowering, t: i32): Opnd {
+  const r = tempRhs(lw, t)
   if r is RDeliver && r.dvOp == "retag" { return r.dvV }
   const none: Opnd = ovOf(-1)
   return none
 }
 
-function callTemp(o: Opnd): i32 {
+function callTemp(lw: Lowering, o: Opnd): i32 {
   // A lifted body handing captures back returns them after the call, so no call is its tail.
-  if lw.irRetExtra.length > 0 { return -1 }
+  if lw.fn.irRetExtra.length > 0 { return -1 }
   return match o {
     OVar => {
-      if !isTemp(o.ov) || !tempDefined(o.ov) { return -1 }
-      const r = tempRhs(o.ov)
+      if !isTemp(lw, o.ov) || !varOf(lw, o.ov).defined { return -1 }
+      const r = tempRhs(lw, o.ov)
       // A callee that hands captures back is followed by their sets, so it has no tail form.
       if r is RCall {
         if r.caWb.length == 0 { r.caCallee } else { -1 }
@@ -1855,73 +1822,86 @@ function callTemp(o: Opnd): i32 {
   }
 }
 
+// A body being written, its next node at `at`: `pending` are its temps not yet read, and `ifIs` the `if`
+// at node `ifId` whose `else` it is, null for a call's own body.
+type BodyWalk = {
+  ids: i32[],
+  at: i32,
+  pending: i32[],
+  tail: boolean,
+  out: i32,
+  ifId: i32,
+  ifIs: OpenIf | null,
+}
+
 // Writes body `b`; `tail` when its last node ends a void function, `out` the slotless variable
 // its valued `if`'s arm writes (-1 for none). An `else` is a frame, so an `else if` chain costs no
 // stack; one walk, not a wrapper, so nesting costs one frame per level. Returns the top
 // frame's stack temps, required consumed unless `keepTop` (a fragment's value reads them).
-function body(b0: i32[], tail0: boolean, out0: i32): i32[] {
+function body(lw: Lowering, b0: i32[], tail0: boolean, out0: i32): i32[] {
   const p0: i32[] = []
-  const fb: i32[][] = [b0]
-  const fi: i32[] = [0]
-  const fp: i32[][] = [p0]
-  const ft: boolean[] = [tail0]
-  const fo: i32[] = [out0]
-  // The `if` whose `else` a frame is, and how it opened (`ifOpen`); -1 for the call's own body.
-  const fif: i32[] = [-1]
-  const fk: i32[] = [-1]
-  while fb.length > 0 {
-    const top = fb.length - 1
-    const b = fb[top]
-    const i = fi[top]
-    const pending = fp[top]
-    if lwMiss == "" && i < b.length {
+  const walk: BodyWalk[] = [
+    {
+      ids: b0,
+      at: 0,
+      pending: p0,
+      tail: tail0,
+      out: out0,
+      ifId: -1,
+      ifIs: null,
+    },
+  ]
+  while walk.length > 0 {
+    const top = walk[walk.length - 1]
+    const b = top.ids
+    const i = top.at
+    if lw.miss == "" && i < b.length {
       const id = b[i]
-      spanOpen(id)
+      spanOpen(lw, id)
       // A valueless `return` after a call in its tail form writes nothing.
-      if !(i > 0 && callReturns(b, i - 1)) {
-        const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
-        lwCurNode = id
-        const k = ifOpen(id, pending, tl)
-        if k == IF_NOT {
-          node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
-        }
-        if k == IF_ELSE || k == IF_VALUED {
-          const n = lw.irNodes[id]
-          if n is SIf {
-            const pe: i32[] = []
-            fb.push(n.siElse)
-            fi.push(0)
-            fp.push(pe)
-            ft.push(k == IF_ELSE && tl)
-            fo.push(if k == IF_ELSE { -1 } else { n.siOut })
-            fif.push(id)
-            fk.push(k)
-            continue
-          }
+      if !(i > 0 && callReturns(lw, b, i - 1)) {
+        const tl = top.tail && i == b.length - 1 || callReturns(lw, b, i)
+        lw.curNode = id
+        const k = ifOpen(lw, id, top.pending, tl)
+        if k == "no if" {
+          node(
+            lw,
+            id,
+            top.pending,
+            tl,
+            if i == b.length - 1 { top.out } else { -1 },
+          )
+        } else if k != "written" {
+          walk.push(
+            {
+              ids: k.oiElse,
+              at: 0,
+              pending: [],
+              tail: k.oiOut < 0 && tl,
+              out: k.oiOut,
+              ifId: id,
+              ifIs: k,
+            },
+          )
+          continue
         }
       }
-      spanClose(id)
-      fi[top] = i + 1
+      spanClose(lw, id)
+      top.at = i + 1
       continue
     }
-    if lwMiss == "" && pendingOnStack(pending) {
-      irLMiss("non-stack temp: unconsumed")
+    if lw.miss == "" && pendingOnStack(lw, top.pending) {
+      irLMiss(lw, "non-stack temp: unconsumed")
     }
-    const ifId = fif[top]
-    const k = fk[top]
-    fb.pop()
-    fi.pop()
-    fp.pop()
-    ft.pop()
-    fo.pop()
-    fif.pop()
-    fk.pop()
-    if ifId >= 0 {
+    walk.pop()
+    const opened = top.ifIs
+    if opened != null {
       // A valued `if` closes on the stack, or into its out's local where its mark says.
-      lwCurNode = ifId
-      ifClose(ifId, k, fp[top - 1])
-      spanClose(ifId)
-      fi[top - 1] = fi[top - 1] + 1
+      lw.curNode = top.ifId
+      const under = walk[walk.length - 1]
+      ifClose(lw, opened, under.pending)
+      spanClose(lw, top.ifId)
+      under.at = under.at + 1
     }
   }
   return p0
@@ -1929,62 +1909,68 @@ function body(b0: i32[], tail0: boolean, out0: i32): i32[] {
 
 // Whether a value in `pending` still waits on the stack: one in its local (a spill) is read where
 // it is wanted, as `irLSettle` counts it.
-function pendingOnStack(pending: i32[]): boolean {
+function pendingOnStack(lw: Lowering, pending: i32[]): boolean {
   for v in pending {
-    if tempSlotOf(v) < 0 { return true }
+    if varOf(lw, v).slot < 0 { return true }
   }
   return false
 }
 
 // Whether node `i` of `b` is a void call a valueless `return` follows, so the call returns.
-function callReturns(b: i32[], i: i32): boolean {
+function callReturns(lw: Lowering, b: i32[], i: i32): boolean {
   if i + 1 >= b.length { return false }
-  const n = lw.irNodes[b[i]]
-  const nx = lw.irNodes[b[i + 1]]
+  const n = lw.fn.irNodes[b[i]]
+  const nx = lw.fn.irNodes[b[i + 1]]
   if !(n is SEffect && nx is SReturn) || nx.rtHas { return false }
   const r = n.efRhs
   return r is RCall
     && !r.caNever
-    && (voidCallTail(r) && r.caWb.length == 0 || wbIsRet(r))
+    && (voidCallTail(lw, r) && r.caWb.length == 0 || wbIsRet(lw, r))
 }
 
 // Whether call `c` returns nothing, so a void function's last call can take its tail form.
-function voidCallTail(c: RCall): boolean {
-  if !lw.irUnit { return false }
-  const si = irSigOf(lw, c.caCallee)
-  return si >= 0 && repIsNoValue(lw.irSigRet[si])
+function voidCallTail(lw: Lowering, c: RCall): boolean {
+  if !lw.fn.irUnit { return false }
+  const si = irSigOf(lw.fn, c.caCallee)
+  return si >= 0 && repIsNoValue(lw.fn.irSigRet[si])
 }
 
 // Whether what call `c` hands back is exactly what this function returns after it, so the call can take
 // its tail form.
-function wbIsRet(c: RCall): boolean {
+function wbIsRet(lw: Lowering, c: RCall): boolean {
   if c.caWb.length == 0
     || c.caCallee < 0
-    || c.caWb.length != lw.irRetExtra.length {
+    || c.caWb.length != lw.fn.irRetExtra.length {
     return false
   }
   for w, i in c.caWb {
-    if w != lw.irRetExtra[i] { return false }
+    if w != lw.fn.irRetExtra[i] { return false }
   }
   return true
 }
 
-function node(id: i32, pending: i32[], tail: boolean, armOut: i32) {
-  if id < 0 || id >= lw.irNodes.length { return irLMiss("no node") }
-  const ops = storeLeadOpnds(lw.irNodes[id], armOut)
+function node(
+  lw: Lowering,
+  id: i32,
+  pending: i32[],
+  tail: boolean,
+  armOut: i32,
+) {
+  if id < 0 || id >= lw.fn.irNodes.length { return irLMiss(lw, "no node") }
+  const ops = storeLeadOpnds(lw.fn.irNodes[id], armOut)
   if ops.length == 0 || pending.length == 0 {
-    return nodeNow(id, pending, tail, armOut)
+    return nodeNow(lw, id, pending, tail, armOut)
   }
   // An earlier operand's temps reach the stack before the store, as legacy writes that operand
   // first; they wait below it for their reader, as below a valued `if`.
-  const roots = stageLeadOf(pending)
-  if lwMiss != "" { return 0 }
-  if roots.length == 0 { return nodeNow(id, pending, tail, armOut) }
-  lwFloors.push(lwFloor)
-  lwFloor = lwLive.length - liveCountIn(pending)
-  nodeNow(id, pending, tail, armOut)
-  liveNeutral()
-  lwFloor = lwFloors.pop() ?? 0
+  const roots = stageLeadOf(lw, pending)
+  if lw.miss != "" { return 0 }
+  if roots.length == 0 { return nodeNow(lw, id, pending, tail, armOut) }
+  const floor = lw.floor
+  lw.floor = lw.live.length - liveCountIn(lw, pending)
+  nodeNow(lw, id, pending, tail, armOut)
+  liveNeutral(lw)
+  lw.floor = floor
   for v in roots { pending.push(v) }
   return 0
 }
@@ -2012,65 +1998,72 @@ function storeLeadOpnds(n: IrNode, armOut: i32): Opnd[] {
   }
 }
 
-function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
-  if id < 0 || id >= lw.irNodes.length { return irLMiss("no node") }
-  const n = lw.irNodes[id]
+function nodeNow(
+  lw: Lowering,
+  id: i32,
+  pending: i32[],
+  tail: boolean,
+  armOut: i32,
+) {
+  if id < 0 || id >= lw.fn.irNodes.length { return irLMiss(lw, "no node") }
+  const n = lw.fn.irNodes[id]
   match n {
     SLet => {
-      if !isTemp(n.lDst) { return irLMiss("let of a non-temp") }
-      if n.lDst >= lwTempRhs.length { return irLMiss("let of a non-temp") }
-      lwTempRhs[n.lDst] = n.lRhs
-      tempMark(0, n.lDst)
-      tempOpenMark(id, n.lDst)
-      if markLocal(n.lDst) && lwMarks[n.lDst] == STK_LOCAL {
+      if !isTemp(lw, n.lDst) { return irLMiss(lw, "let of a non-temp") }
+      const x = lw.vars[n.lDst]
+      x.rhs = n.lRhs
+      x.defined = true
+      // A unit's element read has a row of its own, since it may be written far from its statement.
+      if lw.fn.irUnit && n.lRhs is RListGet { x.rowNode = id }
+      if x.mark == STK_LOCAL {
         // Its value is written now, so every temp pending before it already is.
         for p in pending {
-          if !(p < lwStackVal.length && lwStackVal[p]) && tempSlotOf(p) < 0 {
-            return irLRetry("a local below a temp written at its use")
+          if !varOf(lw, p).staged && varOf(lw, p).slot < 0 {
+            return irLRetry(lw, "a local below a temp written at its use")
           }
         }
-        if tempAsLocal(n.lDst) { return 0 }
+        if tempAsLocal(lw, n.lDst) { return 0 }
       }
       pending.push(n.lDst)
     }
     SAssign => {
-      if isView(n.asDst) {
+      if isView(lw, n.asDst) {
         // A split view's slice writes its header into the view's locals; nothing is assigned.
-        return viewAssign(n.asDst, n.asSrc, pending)
+        return viewAssign(lw, n.asDst, n.asSrc, pending)
       }
-      cond(n.asSrc, pending)
+      cond(lw, n.asSrc, pending)
       // An arm's write of its valued `if`'s out leaves the value as the arm's result.
       if armOut >= 0 && n.asDst == armOut { return 0 }
-      const s0 = varSlot(n.asDst)
-      const s = if s0 >= 0 { s0 } else { ownedSlot(n.asDst) }
+      const s0 = varSlot(lw, n.asDst)
+      const s = if s0 >= 0 { s0 } else { ownedSlot(lw, n.asDst) }
       // A slotless local whose rep writes no valtype has no local of its own.
       if (
         s < 0
         && n.asDst >= 0
-        && n.asDst < lw.irVars.length
-        && lw.irVars[n.asDst].vKind == "local"
+        && n.asDst < lw.fn.irVars.length
+        && lw.fn.irVars[n.asDst].vKind == "local"
       ) {
-        return irLMiss("slotless local at a rep with no valtype")
+        return irLMiss(lw, "slotless local at a rep with no valtype")
       }
-      if s < 0 { return irLMiss("unmapped slot") }
+      if s < 0 { return irLMiss(lw, "unmapped slot") }
       fbLocalSet(s)
     }
     SGlobalSet => {
       if n.gsSym < -1 {
-        cond(n.gsSrc, pending)
+        cond(lw, n.gsSrc, pending)
         return fbGlobalSet(-2 - n.gsSym)
       }
-      return irLMiss("a global no index names")
+      return irLMiss(lw, "a global no index names")
     }
     SEffect => {
-      lwSeq = []
+      lw.seq = []
       const r = n.efRhs
       if r is RCall {
-        const t = tail && voidCallTail(r)
-        call(r, t)
-        irLSettle(pending)
-        const si = irSigOf(lw, r.caCallee)
-        if !t && si >= 0 && !repIsNoValue(lw.irSigRet[si]) { fbDrop() }
+        const t = tail && voidCallTail(lw, r)
+        call(lw, r, t)
+        irLSettle(lw, pending)
+        const si = irSigOf(lw.fn, r.caCallee)
+        if !t && si >= 0 && !repIsNoValue(lw.fn.irSigRet[si]) { fbDrop() }
         return 0
       }
       if (
@@ -2079,117 +2072,119 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         || r is RListCut
         || r is RStrOp
       ) {
-        irLowerEffectHook(r)
-        irLSettle(pending)
+        lw.refs.effect(lw, r)
+        irLSettle(lw, pending)
         return 0
       }
       if r is RMapHelperOp && r.hoOp == MAP_OP_CLEAR {
-        mapHelperOp(r)
-        irLSettle(pending)
+        mapHelperOp(lw, r)
+        irLSettle(lw, pending)
         return 0
       }
       if r is RMapSet {
-        mapSet(r)
-        irLSettle(pending)
+        mapSet(lw, r)
+        irLSettle(lw, pending)
         return 0
       }
       if r is RPrint {
-        printOp(r)
-        irLSettle(pending)
+        printOp(lw, r)
+        irLSettle(lw, pending)
         return 0
       }
       if r is RListCopy {
         if r.lcAt < 0 {
-          listCopyChecked(r)
+          listCopyChecked(lw, r)
           fbDrop()
         } else {
-          listCopy(r)
+          listCopy(lw, r)
         }
-        irLSettle(pending)
+        irLSettle(lw, pending)
         return 0
       }
       if r is RSimd || r is RNumIntr {
-        if r is RSimd { simd(r) } else if r is RNumIntr { numIntr(r) }
-        irLSettle(pending)
+        if r is RSimd { simd(lw, r) } else if r is RNumIntr { numIntr(lw, r) }
+        irLSettle(lw, pending)
         fbDrop()
         return 0
       }
       // A store leaves nothing; a discarded load's value is dropped.
       if r is RMemAccess {
-        memAccess(r)
-        irLSettle(pending)
+        memAccess(lw, r)
+        irLSettle(lw, pending)
         if r.mmArgs.length == 1 { fbDrop() }
         return 0
       }
       // A store and a fence leave nothing; any other discarded atomic's value is dropped.
       if r is RAtomic {
-        atomic(r)
-        irLSettle(pending)
+        atomic(lw, r)
+        irLSettle(lw, pending)
         if r.amResPrim != "" { fbDrop() }
         return 0
       }
       // The bulk pair leaves nothing; any other memory op's discarded value is dropped.
       if r is RMemOp {
-        const v = memOp(r)
-        irLSettle(pending)
+        const v = memOp(lw, r)
+        irLSettle(lw, pending)
         if v == 0 { fbDrop() }
         return 0
       }
-      irLMiss("effect outside I1")
+      irLMiss(lw, "effect outside I1")
     }
     SBlock => {
-      if n.bkOut >= 0 { return valuedBlock(n, pending) }
-      irLSettle(pending)
+      if n.bkOut >= 0 { return valuedBlock(lw, n, pending) }
+      irLSettle(lw, pending)
       fbBlock(64)
-      lwFrames.push(n.bkLabel)
-      body(n.bkBody, false, -1)
-      lwFrames.pop()
+      lw.frames.push(n.bkLabel)
+      body(lw, n.bkBody, false, -1)
+      lw.frames.pop()
       fbEnd()
     }
     SLoop => {
-      irLSettle(pending)
+      irLSettle(lw, pending)
       fbLoop()
-      lwFrames.push(n.lpLabel)
-      body(n.lpBody, false, -1)
-      lwFrames.pop()
+      lw.frames.push(n.lpLabel)
+      body(lw, n.lpBody, false, -1)
+      lw.frames.pop()
       fbEnd()
     }
-    SIf => irLMiss("an `if` outside a body walk")
+    SIf => irLMiss(lw, "an `if` outside a body walk")
     SBr => {
-      if n.brHas { cond(n.brVal, pending) }
-      irLSettle(pending)
-      const d = brDepth(n.brLabel)
-      if d < 0 { return irLMiss("branch out of its frames") }
+      if n.brHas { cond(lw, n.brVal, pending) }
+      irLSettle(lw, pending)
+      const d = brDepth(lw, n.brLabel)
+      if d < 0 { return irLMiss(lw, "branch out of its frames") }
       fbBr(d)
     }
     SReturn => {
       // A helper's last value falls through its `end`, as the hand-written bodies did; a
       // thunk's is its call's tail form.
-      if !lw.irUnit && n.rtHas && id == lw.irBody[lw.irBody.length - 1] {
-        cond(n.rtV, pending)
+      if !lw.fn.irUnit
+        && n.rtHas
+        && id == lw.fn.irBody[lw.fn.irBody.length - 1] {
+        cond(lw, n.rtV, pending)
         return 0
       }
-      ret(n, pending)
+      ret(lw, n, pending)
     }
-    SRawOp => rawEff(n, pending)
+    SRawOp => rawEff(lw, n, pending)
     STrap => {
-      irLSettle(pending)
+      irLSettle(lw, pending)
       fbUnreachable()
     }
     SDrop => {
-      cond(n.dpV, pending)
+      cond(lw, n.dpV, pending)
       fbDrop()
     }
     SBoundsCheck => 0
     SListSet => {
-      irLowerListSetHook(n)
-      irLSettle(pending)
+      lw.refs.store(lw, n)
+      irLSettle(lw, pending)
     }
     SSetField => {
-      setField(n)
-      irLSettle(pending)
+      setField(lw, n)
+      irLSettle(lw, pending)
     }
-    SIntSwitch => intSwitch(n, pending, tail)
+    SIntSwitch => intSwitch(lw, n, pending, tail)
   }
   return 0
 }
@@ -2197,37 +2192,37 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
 // An integer switch as `emitIntSwitch` writes it: the outer frame, the default's, one per arm,
 // the index less its low value (a 64-bit one range-tested onto the default), the `br_table`, then
 // each arm and a branch past the rest, and the else. A tail chain's arms are in tail position.
-function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean) {
+function intSwitch(lw: Lowering, n: SIntSwitch, pending: i32[], tail: boolean) {
   // A valued switch's outer frame is typed by its out, which each arm leaves for its branch.
   const t = n.isOut
-  if t >= lw.irVars.length { return irLMiss("valued switch out") }
+  if t >= lw.fn.irVars.length { return irLMiss(lw, "valued switch out") }
   // Values staged before the switch, which its operand does not read, stay on the stack beneath
   // its frame and follow it in definition order, as a valued `if`'s do.
-  const roots = stageLeadOf(pending)
-  if lwMiss != "" { return 0 }
-  lwSeq = []
+  const roots = stageLeadOf(lw, pending)
+  if lw.miss != "" { return 0 }
+  lw.seq = []
   while pending.length > 0 { pending.pop() }
-  lwFloors.push(lwFloor)
-  lwFloor = lwLive.length
+  const floor = lw.floor
+  lw.floor = lw.live.length
   const m = n.isArms.length
   const span = n.isTable.length - 1
   const lo = n.isLo
-  const from = lwBuf.length + 1
-  if !switchFrameOpen(t) { return 0 }
-  outOpenedAt(t, from)
-  lwFrames.push(-1)
+  const from = lw.buf.length + 1
+  if !switchFrameOpen(lw, t) { return 0 }
+  outOpenedAt(lw, t, from)
+  lw.frames.push(-1)
   const endDepth = fc.ctrlDepth
   for k in 0 to m {
     fbBlock(64)
-    lwFrames.push(-1)
+    lw.frames.push(-1)
   }
-  irLOpnd(n.isOn)
+  irLOpnd(lw, n.isOn)
   if n.isWide {
     fbI64Const(lo >> 31, lo)
     fbI32Bin(125) // 0x7d i64.sub
     fbI32WrapI64()
     fbI32Const(span + 1)
-    irLOpnd(n.isOn)
+    irLOpnd(lw, n.isOn)
     fbI64Const(lo >> 31, lo)
     fbI32Bin(125) // 0x7d i64.sub
     fbI64Const(0, span + 1)
@@ -2241,33 +2236,33 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean) {
   const armTail = n.isTail && tail
   for a in n.isArms {
     fbEnd()
-    lwFrames.pop()
-    body(a, armTail, t)
+    lw.frames.pop()
+    body(lw, a, armTail, t)
     fbBr(fc.ctrlDepth - endDepth)
   }
   fbEnd()
-  lwFrames.pop()
-  body(n.isElse, armTail, t)
+  lw.frames.pop()
+  body(lw, n.isElse, armTail, t)
   fbEnd()
-  lwFrames.pop()
-  lwFloor = lwFloors.pop() ?? 0
+  lw.frames.pop()
+  lw.floor = floor
   for r in roots { pending.push(r) }
   if t >= 0 {
-    livePush(t)
+    livePush(lw, t)
     pending.push(t)
   }
   return 0
 }
 
 // Opens a switch's outer frame at the type of its out `t`, as a valued `if` opens. False on a miss.
-function switchFrameOpen(t: i32): boolean {
+function switchFrameOpen(lw: Lowering, t: i32): boolean {
   if t < 0 {
     fbBlock(64)
     return true
   }
-  const vt = repValtype(varRepOf(t))
+  const vt = repValtype(varRepOf(lw, t))
   if vt.length == 0 {
-    irLMiss("valued switch rep")
+    irLMiss(lw, "valued switch rep")
     return false
   }
   fbOpenBlock()
@@ -2275,130 +2270,129 @@ function switchFrameOpen(t: i32): boolean {
   return true
 }
 
-// What `ifOpen` did with a node: not an `if`, wrote all of it, or opened its `else` (a plain or a
-// valued `if`), which `ifClose` ends once the body walk has written that `else`.
-const IF_NOT = -1
-const IF_DONE = 0
-const IF_ELSE = 1
-const IF_VALUED = 2
+// An `if` whose `else`, `oiElse`, is still to be written, which `ifClose` ends: its slotless out, -1 for a plain
+// one; the floor it stands on; and the operands staged below a plain one.
+type OpenIf = { oiElse: i32[], oiOut: i32, oiFloor: i32, oiRoots: i32[] }
 
 // Opens `if` node `id` up to its `else`. The loop exit `if c {} else { br L }` is
 // `eqz; br_if`, and a literal-true test writes no test at all, either for that exit or for an
 // else-less `if`, whose arm runs inline. A test that is only constant (`condLitTrue`) and a tail
 // link keep their `if`.
-function ifOpen(id: i32, pending: i32[], tail: boolean): i32 {
-  if id < 0 || id >= lw.irNodes.length { return IF_NOT }
-  const n = lw.irNodes[id]
-  if !(n is SIf) { return IF_NOT }
-  if n.siOut >= 0 { return valuedIfOpen(n, pending) }
+function ifOpen(
+  lw: Lowering,
+  id: i32,
+  pending: i32[],
+  tail: boolean,
+): OpenIf | "no if" | "written" {
+  if id < 0 || id >= lw.fn.irNodes.length { return "no if" }
+  const n = lw.fn.irNodes[id]
+  if !(n is SIf) { return "no if" }
+  if n.siOut >= 0 { return valuedIfOpen(lw, n, pending) }
   const exitBr = n.siThen.length == 0
     && n.siElse.length == 1
-    && isBr(n.siElse[0])
+    && isBr(lw, n.siElse[0])
   const litTrue = isTrue(n.siCond)
   if litTrue && (exitBr || n.siElse.length == 0 && !n.siElseKw) {
-    irLSettle(pending)
-    if !exitBr { body(n.siThen, tail, -1) }
-    return IF_DONE
+    irLSettle(lw, pending)
+    if !exitBr { body(lw, n.siThen, tail, -1) }
+    return "written"
   }
   // A helper's `if c { br L }` is the hand-written bodies' `br_if`.
-  if (n.siThen.length == 1 && isBr(n.siThen[0]) && n.siElse.length == 0) {
-    const b = lw.irNodes[n.siThen[0]]
+  if (n.siThen.length == 1 && isBr(lw, n.siThen[0]) && n.siElse.length == 0) {
+    const b = lw.fn.irNodes[n.siThen[0]]
     if b is SBr && !b.brHas {
-      cond(n.siCond, pending)
-      const d = brDepth(b.brLabel)
+      cond(lw, n.siCond, pending)
+      const d = brDepth(lw, b.brLabel)
       if d < 0 {
-        irLMiss("branch out of its frames")
-        return IF_DONE
+        irLMiss(lw, "branch out of its frames")
+        return "written"
       }
       fbBrIf(d)
-      return IF_DONE
+      return "written"
     }
   }
   // An earlier operand's temps wait below a void `if` for their reader, as below a valued one.
   const none: i32[] = []
-  const roots = if exitBr { none } else { stageLeadOf(pending) }
-  if lwMiss != "" { return IF_DONE }
-  if roots.length > 0 {
-    lwFloors.push(lwFloor)
-    lwFloor = lwLive.length - liveCountIn(pending)
-  }
-  cond(n.siCond, pending)
-  if roots.length > 0 { lwFloor = lwLive.length }
+  const roots = if exitBr { none } else { stageLeadOf(lw, pending) }
+  if lw.miss != "" { return "written" }
+  const floor = lw.floor
+  if roots.length > 0 { lw.floor = lw.live.length - liveCountIn(lw, pending) }
+  cond(lw, n.siCond, pending)
+  if roots.length > 0 { lw.floor = lw.live.length }
   if exitBr {
-    const b = lw.irNodes[n.siElse[0]]
+    const b = lw.fn.irNodes[n.siElse[0]]
     if b is SBr {
-      const d = brDepth(b.brLabel)
+      const d = brDepth(lw, b.brLabel)
       if d < 0 {
-        irLMiss("branch out of its frames")
-        return IF_DONE
+        irLMiss(lw, "branch out of its frames")
+        return "written"
       }
       fbI32Eqz()
       fbBrIf(d)
     }
-    return IF_DONE
+    return "written"
   }
   fbIf(64)
-  lwFrames.push(-1)
-  body(n.siThen, tail, -1)
+  lw.frames.push(-1)
+  body(lw, n.siThen, tail, -1)
   if n.siElse.length > 0 || n.siElseKw {
     fbElse()
-    lwVoidIfRoots.push(roots)
-    return IF_ELSE
+    return { oiElse: n.siElse, oiOut: -1, oiFloor: floor, oiRoots: roots }
   }
-  lwFrames.pop()
+  lw.frames.pop()
   fbEnd()
-  voidIfUnstage(roots, pending)
-  return IF_DONE
+  voidIfUnstage(lw, floor, roots, pending)
+  return "written"
 }
 
 // After a void `if` closes, which leaves the stack as it found it, the operands staged below it
 // wait again for their reader.
-function voidIfUnstage(roots: i32[], pending: i32[]) {
+function voidIfUnstage(lw: Lowering, floor: i32, roots: i32[], pending: i32[]) {
   if roots.length == 0 { return }
-  liveNeutral()
-  lwFloor = lwFloors.pop() ?? 0
+  liveNeutral(lw)
+  lw.floor = floor
   for r in roots { pending.push(r) }
 }
 
-// Writes the values the stackify marks stage below the node being lowered (`lwRoots`), in
+// Writes the values the stackify marks stage below the node being lowered (`roots`), in
 // definition order; each stays on the stack for its one
 // reader after the node, and `pending` keeps the rest. Returns the staged values.
-function stageLeadOf(pending: i32[]): i32[] {
+function stageLeadOf(lw: Lowering, pending: i32[]): i32[] {
   const roots: i32[] = []
   // A temp in its local waits nowhere, so it is no lead to stage.
   const kept: i32[] = []
   for v in pending {
-    if tempSlotOf(v) < 0 { kept.push(v) }
+    if varOf(lw, v).slot < 0 { kept.push(v) }
   }
   while pending.length > 0 { pending.pop() }
   for v in kept { pending.push(v) }
-  const planned = lwRoots.get(lwCurNode) ?? []
+  const planned = lw.roots.get(lw.curNode) ?? []
   if pending.length == 0 || planned.length == 0 { return roots }
-  lwSeq = []
+  lw.seq = []
   for v in planned {
     // One spilled at an earlier node waits in its local, outside the pending order.
-    if tempSlotOf(v) >= 0 { continue }
+    if varOf(lw, v).slot >= 0 { continue }
     roots.push(v)
-    if v >= 0 && v < lwStackVal.length && !lwStackVal[v] && tempSlotOf(v) < 0 {
+    if !varOf(lw, v).staged {
       // A root's definition reads above the roots already staged below it, which stay there.
-      lwRootRuns.push(lwRootRun)
-      lwRootRun = rootsFloor(lwLive, lwFloor, roots) - lwFloor
-      stageRoot(v)
-      lwRootRun = lwRootRuns.pop() ?? 0
+      const outer = lw.rootRun
+      lw.rootRun = rootsFloor(lw.live, lw.floor, roots) - lw.floor
+      stageRoot(lw, v)
+      lw.rootRun = outer
     }
-    lwSeq.push(v)
+    lw.seq.push(v)
   }
   // The roots and the temps their definitions read are the pending prefix, in definition order.
-  const k = lwSeq.length
+  const k = lw.seq.length
   let i = 0
   while i < k {
-    if i >= pending.length || lwSeq[i] != pending[i] {
-      irLRetry("non-stack temp: out of order")
+    if i >= pending.length || lw.seq[i] != pending[i] {
+      irLRetry(lw, "non-stack temp: out of order")
       return roots
     }
     i = i + 1
   }
-  lwSeq = []
+  lw.seq = []
   const rest: i32[] = []
   while i < pending.length {
     rest.push(pending[i])
@@ -2410,333 +2404,268 @@ function stageLeadOf(pending: i32[]): i32[] {
 }
 
 // The live index just past the run of `roots` that sits in `live` from `floor` up.
-function rootsFloor(live: i32[], floor: i32, roots: i32[]): i32 {
+function rootsFloor(live: Waiting[], floor: i32, roots: i32[]): i32 {
   const isRoot: Map<i32, boolean> = Map()
   for r in roots { isRoot[r] = true }
   let f = floor
-  while f < live.length && isRoot.has(live[f]) { f = f + 1 }
+  while f < live.length && isRoot.has(live[f].v) { f = f + 1 }
   return f
 }
 
 // How many of `vs` are values on the stack.
-function liveCountIn(vs: i32[]): i32 {
+function liveCountIn(lw: Lowering, vs: i32[]): i32 {
   let k = 0
   for v in vs {
-    if v >= 0 && v < lwStackVal.length && lwStackVal[v] { k = k + 1 }
+    if varOf(lw, v).staged { k = k + 1 }
   }
   return k
 }
 
-// Writes temp `v`'s definition, `v` the destination its plans read (`lwDst`).
-function tempRhsWrite(v: i32) {
-  lwBuildDst.push(v)
+// Writes temp `v`'s definition, `v` the destination its plans read (`dst`).
+function tempRhsWrite(lw: Lowering, v: i32) {
+  const outer = lw.dst
+  lw.dst = v
   const from = curLen()
-  const rc = tempRhsWriteAt(v)
-  lwBuildDst.pop()
-  const read = if lw.irUnit { lwRowOpenTemp[v] ?? -1 } else { -1 }
+  const rc = rhs(lw, tempRhs(lw, v))
+  lw.dst = outer
+  const read = varOf(lw, v).rowNode
   if read >= 0 && curLen() > from {
-    lwRowAst.push(read)
-    lwRowFrom.push(from)
-    lwRowTo.push(curLen())
-    lwRowKind.push(5)
+    lw.rows.push({ rwAst: read, rwFrom: from, rwTo: curLen() })
   }
   return rc
 }
 
-// `tempRhsWrite`'s body: a `.push` receiver's definition with its list payload cast strict.
-function tempRhsWriteAt(v: i32) { return rhs(tempRhs(v)) }
-
 // Writes temp `v`'s definition now and leaves its value on the stack, above any already there.
-function stageRoot(v: i32) {
+function stageRoot(lw: Lowering, v: i32) {
   // It lands above the roots staged before it, as legacy writes the operands in turn.
-  lwStaging = true
-  tempRhsWrite(v)
-  lwStaging = false
-  return livePush(v)
+  lw.staging = true
+  tempRhsWrite(lw, v)
+  lw.staging = false
+  return livePush(lw, v)
 }
 
 // An `if` whose arms each end by writing its slotless out: a value-typed `if` (`&&` and
 // `||`), whose result stays on the stack for the out's one later read.
-function valuedIfOpen(n: SIf, pending: i32[]): i32 {
+function valuedIfOpen(
+  lw: Lowering,
+  n: SIf,
+  pending: i32[],
+): OpenIf | "written" {
   const t = n.siOut
-  if varSlot(t) >= 0 {
-    irLRetry("valued if into a slot")
-    return IF_DONE
+  if varSlot(lw, t) >= 0 {
+    irLRetry(lw, "valued if into a slot")
+    return "written"
   }
-  if t < 0 || t >= lw.irVars.length || t >= lwStackVal.length {
-    irLRetry("valued if out")
-    return IF_DONE
+  if t < 0 || t >= lw.fn.irVars.length {
+    irLRetry(lw, "valued if out")
+    return "written"
   }
-  const vt = repValtype(varRepOf(t))
+  const vt = repValtype(varRepOf(lw, t))
   if vt.length == 0 {
-    irLRetry("valued if rep")
-    return IF_DONE
+    irLRetry(lw, "valued if rep")
+    return "written"
   }
-  const roots = stageLeadOf(pending)
-  if lwMiss != "" { return IF_DONE }
+  const roots = stageLeadOf(lw, pending)
+  if lw.miss != "" { return "written" }
   // The condition is written before the `if` opens and may read values already on the stack;
   // the `if` itself reads none of the values beneath it.
-  lwFloors.push(lwFloor)
-  lwFloor = lwLive.length - liveCountIn(pending)
-  cond(n.siCond, pending)
-  lwFloor = lwLive.length
+  const floor = lw.floor
+  lw.floor = lw.live.length - liveCountIn(lw, pending)
+  cond(lw, n.siCond, pending)
+  lw.floor = lw.live.length
   for r in roots { pending.push(r) }
-  const from = lwBuf.length + 1
+  const from = lw.buf.length + 1
   fbOpenIf()
   wBytes(vt)
-  outOpenedAt(t, from)
-  lwFrames.push(-1)
-  body(n.siThen, false, t)
+  outOpenedAt(lw, t, from)
+  lw.frames.push(-1)
+  body(lw, n.siThen, false, t)
   fbElse()
-  return IF_VALUED
+  return { oiElse: n.siElse, oiOut: t, oiFloor: floor, oiRoots: [] }
 }
 
-// Ends `if` node `id` that `ifOpen` opened as `k`, once its `else` is written; a valued `if`'s
-// out joins `pending`, the body the `if` stands in.
-function ifClose(id: i32, k: i32, pending: i32[]) {
-  lwFrames.pop()
+// Ends `if` `o`, once its `else` is written; a valued `if`'s out joins `pending`, the body the `if` stands in.
+function ifClose(lw: Lowering, o: OpenIf, pending: i32[]) {
+  lw.frames.pop()
   fbEnd()
-  if k == IF_ELSE { return voidIfUnstage(lwVoidIfRoots.pop() ?? [], pending) }
-  if k != IF_VALUED { return }
-  lwFloor = lwFloors.pop() ?? 0
-  if id < 0 || id >= lw.irNodes.length { return }
-  const n = lw.irNodes[id]
-  if n is SIf && n.siOut >= 0 && n.siOut < lwStackVal.length {
-    livePush(n.siOut)
-    pending.push(n.siOut)
-  }
+  if o.oiOut < 0 { return voidIfUnstage(lw, o.oiFloor, o.oiRoots, pending) }
+  lw.floor = o.oiFloor
+  livePush(lw, o.oiOut)
+  pending.push(o.oiOut)
 }
 
 // A helper's valued block: its out is written by each branch to it and by its last node, and
 // stays on the stack for the out's one later read, as a valued `if`'s does.
-function valuedBlock(n: SBlock, pending: i32[]) {
+function valuedBlock(lw: Lowering, n: SBlock, pending: i32[]) {
   const t = n.bkOut
-  if varSlot(t) >= 0 || t >= lwStackVal.length {
-    return irLMiss("valued block out")
+  if varSlot(lw, t) >= 0 || t >= lw.vars.length {
+    return irLMiss(lw, "valued block out")
   }
-  const vt = repValtype(varRepOf(t))
-  if vt.length == 0 { return irLMiss("valued block rep") }
-  irLSettle(pending)
+  const vt = repValtype(varRepOf(lw, t))
+  if vt.length == 0 { return irLMiss(lw, "valued block rep") }
+  irLSettle(lw, pending)
   fbOpenBlock()
   wBytes(vt)
-  lwFrames.push(n.bkLabel)
-  body(n.bkBody, false, t)
-  lwFrames.pop()
+  lw.frames.push(n.bkLabel)
+  body(lw, n.bkBody, false, t)
+  lw.frames.pop()
   fbEnd()
-  livePush(t)
+  livePush(lw, t)
   pending.push(t)
   return 0
 }
 
-function isBr(id: i32): boolean {
-  if id < 0 || id >= lw.irNodes.length { return false }
-  return lw.irNodes[id] is SBr
+function isBr(lw: Lowering, id: i32): boolean {
+  if id < 0 || id >= lw.fn.irNodes.length { return false }
+  return lw.fn.irNodes[id] is SBr
 }
 
 // A return: its value, then `return`, or a call's tail form when the value is a direct call.
-function ret(n: SReturn, pending: i32[]) {
+function ret(lw: Lowering, n: SReturn, pending: i32[]) {
   if !n.rtHas {
-    irLSettle(pending)
-    retExtra()
+    irLSettle(lw, pending)
+    retExtra(lw)
     return fbReturnOp()
   }
   // A retagged call is the same value, so it is a tail call too.
-  const outer = retagOf(n.rtV)
-  const inner = if outer >= 0 { retagOperand(outer) } else { n.rtV }
-  const callee = callTemp(inner)
+  const outer = retagOf(lw, n.rtV)
+  const inner = if outer >= 0 { retagOperand(lw, outer) } else { n.rtV }
+  const callee = callTemp(lw, inner)
   if callee >= 0 {
     const t = inner
     if t is OVar {
-      if outer >= 0 { takeUse(outer) }
-      takeUse(t.ov)
-      const r = tempRhs(t.ov)
-      lwSeq = []
-      if r is RCall { call(r, true) }
-      lwSeq.push(t.ov)
-      if outer >= 0 { lwSeq.push(outer) }
-      irLSettle(pending)
+      if outer >= 0 { takeUse(lw, outer) }
+      takeUse(lw, t.ov)
+      const r = tempRhs(lw, t.ov)
+      lw.seq = []
+      if r is RCall { call(lw, r, true) }
+      lw.seq.push(t.ov)
+      if outer >= 0 { lw.seq.push(outer) }
+      irLSettle(lw, pending)
     }
     return 0
   }
-  cond(n.rtV, pending)
-  retExtra()
+  cond(lw, n.rtV, pending)
+  retExtra(lw)
   return fbReturnOp()
 }
 
 // The captures a lifted function hands back after its result (`irRetExtra`), pushed before each exit's `fbReturnOp`.
-function retExtra() {
-  for v in lw.irRetExtra {
-    const w = irLBindLocal(v)
-    if w < 0 { return irLMiss("lifted extra result slot") }
+function retExtra(lw: Lowering) {
+  for v in lw.fn.irRetExtra {
+    const w = irLBindLocal(lw, v)
+    if w < 0 { return irLMiss(lw, "lifted extra result slot") }
     fbLocalGet(w)
   }
   return 0
 }
 
-function spanOpen(id: i32) {
-  const n = irSpansAtCount(lw, id)
-  for j in 0 until n {
-    lwSpanOpen.push(irSpanAtOf(lw, id, j))
-    lwSpanAt.push(curLen())
+function spanOpen(lw: Lowering, id: i32) {
+  for j in 0 until irSpansAtCount(lw.fn, id) {
+    lw.spans.push({ span: irSpanAtOf(lw.fn, id, j), at: curLen() })
   }
   return 0
 }
 
 // Closes, innermost first, every open span whose last node is `id`, banking a row for each that
 // wrote bytes. The scan stops once each span `id` ends (`irSpanEnds`) is closed.
-function spanClose(id: i32) {
-  let need = irSpanEndsOf(lw, id)
-  if need == 0 { return }
-  let i = lwSpanOpen.length - 1
-  while i >= 0 && need > 0 {
-    const k = lwSpanOpen[i]
-    if k >= 0 && lw.irSpanLast[k] == id {
-      const from = lwSpanAt[i]
-      const to = curLen()
-      if to > from {
-        lwRowAst.push(lw.irSpanAst[k])
-        lwRowFrom.push(from)
-        lwRowTo.push(to)
-        lwRowKind.push(lw.irSpanKind[k])
+function spanClose(lw: Lowering, id: i32) {
+  let need = irSpanEndsOf(lw.fn, id)
+  const open: OpenSpan[] = []
+  while need > 0 {
+    const s = lw.spans.pop()
+    if s == null { break }
+    if lw.fn.irSpanLast[s.span] == id {
+      const ast = lw.fn.irSpanAst[s.span]
+      if curLen() > s.at && ast >= 0 {
+        lw.rows.push({ rwAst: ast, rwFrom: s.at, rwTo: curLen() })
       }
-      lwSpanOpen[i] = -1
       need = need - 1
+    } else {
+      open.push(s)
     }
-    i = i - 1
   }
-  // Drop the closed rows past `i`, keeping the open ones in order.
-  const o2: i32[] = []
-  const a2: i32[] = []
-  let j = i + 1
-  while j < lwSpanOpen.length {
-    if lwSpanOpen[j] >= 0 {
-      o2.push(lwSpanOpen[j])
-      a2.push(lwSpanAt[j])
-    }
-    j = j + 1
+  while true {
+    const s = open.pop()
+    if s == null { return }
+    lw.spans.push(s)
   }
-  while lwSpanOpen.length > i + 1 {
-    lwSpanOpen.pop()
-    lwSpanAt.pop()
-  }
-  for x in o2 { lwSpanOpen.push(x) }
-  for x in a2 { lwSpanAt.push(x) }
 }
-
-let lwBuf: u8[] = []
 
 function curLen(): i32 { return wPos() }
 
 // The lowering's write position, which an element read's row starts at.
 export function irLAt(): i32 { return wPos() }
 
-// Marks temp `v` as the row node `id` opens, when it opens one.
-function tempOpenMark(id: i32, v: i32) {
-  if lw.irUnit {
-    // A unit's element read has a row of its own, since it may be written far from its statement.
-    const n = lw.irNodes[id]
-    if n is SLet && n.lRhs is RListGet { lwRowOpenTemp[v] = id }
+// Keeps the element read written from `from` on as it stands where names and the source map are emitted: its
+// row covers those bytes, so no peephole may unwrite them.
+export function irLIndexRow(lw: Lowering, from: i32) {
+  if idxRowsOn() && lw.buf.length > from { fbLastForget() }
+  return 0
+}
+
+// One try at lowering `f`'s body up to its `end`, into `buf`, or a mismatch class in `miss`. `kept` are the
+// temps an earlier try skipped, and `forced` is whether one missed the stack's order.
+function lowerTry(
+  f: IrFn,
+  refs: RefLowering,
+  kept: Map<i32, boolean>,
+  forced: boolean,
+): Lowering {
+  const lw: Lowering = {
+    fn: f,
+    refs: refs,
+    miss: "",
+    buf: [],
+    vars: f.irVars.map((_) => lowVar(false)),
+    noVar: lowVar(true),
+    free: [],
+    tagN: 0,
+    kept: kept,
+    skipped: [],
+    forced: forced,
+    forcedFresh: false,
+    writing: -1,
+    dst: -1,
+    effLets: [],
+    nnElide: -1,
+    live: [],
+    floor: 0,
+    rootRun: 0,
+    staging: false,
+    seq: [],
+    frames: [],
+    roots: Map(),
+    curNode: -1,
+    spans: [],
+    rows: [],
   }
-  return 0
-}
-
-// Banks the element-read row of `Index` node `ix` written from `from` on: only where names and the source map are emitted, and only over bytes.
-export function irLIndexRow(from: i32) {
-  if !idxRowsOn() || lwBuf.length <= from { return 0 }
-  lwRowAst.push(-1)
-  lwRowFrom.push(from)
-  lwRowTo.push(wPos())
-  lwRowKind.push(6)
-  // The row keeps the bytes it covers, so no peephole may unwrite them.
-  return fbLastForget()
-}
-
-// Lowers `f`'s body, with its globals accessed in `ctx`, into `lwBuf` up to its `end`, or a
-// mismatch class in `lwMiss`.
-function lowerBody(f: IrFn) {
-  lowerBodyAt(f)
-  return 0
-}
-
-function lowerBodyAt(f: IrFn) {
-  lwReset(f, [])
+  noteMarks(lw, f)
   // The builders keep the emitter's control depth; it goes back as found.
-  const prev = wTarget(lwBuf)
+  const prev = wTarget(lw.buf)
   const valued = !repIsNoValue(f.irRetRep)
   // Legacy tail-calls a void body's last call, but not the start function's, nor in a lifted
   // body that hands captures back after it (`irRetExtra`).
-  body(f.irBody, !valued && f.irUnit && f.irRetExtra.length == 0, -1)
-  retExtra()
+  body(lw, f.irBody, !valued && f.irUnit && f.irRetExtra.length == 0, -1)
+  retExtra(lw)
   fbEnd()
   wTarget(prev)
   // Every frame a builder opened is closed, so the one depth not given back is the function's
   // own `end`'s, which opened none.
   fc.ctrlDepth = fc.ctrlDepth + 1
+  return lw
 }
 
-// Starts lowering `f`, its globals accessed in `ctx`, onto `buf`.
-function lwReset(f: IrFn, buf: u8[]) {
-  lw = f
-  lwMiss = ""
-  lwBuildDst = []
-  lwViewSlots = []
-  lwHeld = []
-  lwViewReq = []
-  lwViewCache = []
-  lwCurNode = -1
-  lwTempRhs = []
-  lwTempDef = []
-  lwTempUsed = []
-  lwTempSlot = []
-  lwTempSkipped = []
-  lwTempOwner = []
-  lwTempDepth = []
-  lwEffLets = []
-  lwTempTagOf = []
-  lwTempVtOf = []
-  lwFreeTag = []
-  lwFreeVt = []
-  lwStackVal = []
-  lwNnElideV = -1
-  lwLive = []
-  lwLiveEnd = []
-  lwFloor = 0
-  lwRootRun = 0
-  lwRootRuns = []
-  lwFloors = []
-  lwVoidIfRoots = []
-  lwOwnedSlots = []
-  const none: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
-  for _v in f.irVars {
-    lwTempRhs.push(none)
-    lwTempDef.push(false)
-    lwTempUsed.push(false)
-    lwStackVal.push(false)
-  }
-  lwSeq = []
-  lwFrames = []
-  lwSpanOpen = []
-  lwSpanAt = []
-  lwRowAst = []
-  lwRowFrom = []
-  lwRowTo = []
-  lwRowKind = []
-  lwRowOpenTemp = Map()
-  lwBuf = buf
-  lwStaging = false
-  lwMarksOf(f)
-}
-
-// The stackify marks of `f` (`lwMarks`, `lwRoots`). Where the lowering cannot give a local (a
+// Notes the stackify marks of `f`. Where the lowering cannot give a local (a
 // temp a `return` writes as a tail call is never written at its `let`;
 // `tempLocalVeto` holds none at all), that is the producer's input, so no mark asks for one.
-function lwMarksOf(f: IrFn) {
+function noteMarks(lw: Lowering, f: IrFn) {
   const bar: i32[] = []
   // A runtime helper's frame holds only its own variables, and a constant expression no locals.
-  if lwNoTempLocals {
+  if !f.irUnit {
     for _v in f.irVars { bar.push(SK_NO_LOCAL) }
   }
-  let marks = stackifyMarks(f, lwForced, bar)
+  let marks = stackifyMarks(f, lw.forced, bar)
   let defs: Map<i32, Rhs> = Map()
   let asked = false
   let again = true
@@ -2746,12 +2675,12 @@ function lwMarksOf(f: IrFn) {
       const was = if v < bar.length { bar[v] } else { 0 }
       if (m == STK_LOCAL || m == STK_SPILL) && was < SK_NO_LOCAL {
         if !asked {
-          keepTailCallTemps(f)
+          keepTailCallTemps(lw, f)
           defs = letRhsOf(f)
           asked = true
         }
         const atLet = m == STK_LOCAL && defs.has(v)
-        const now = if tempLocalVeto(v) { SK_NO_LOCAL } else if atLet && tempKept(v) { SK_NO_LET } else { 0 }
+        const now = if tempLocalVeto(lw, v) { SK_NO_LOCAL } else if atLet && lw.kept.has(v) { SK_NO_LET } else { 0 }
         if now > was {
           while bar.length <= v { bar.push(0) }
           bar[v] = now
@@ -2759,50 +2688,45 @@ function lwMarksOf(f: IrFn) {
         }
       }
     }
-    if again { marks = stackifyMarks(f, lwForced, bar) }
+    if again { marks = stackifyMarks(f, lw.forced, bar) }
   }
-  lwMarks = marks.skMark
-  lwRoots = marks.skRoots
+  for m, v in marks.skMark { lw.vars[v].mark = m }
+  lw.roots = marks.skRoots
 }
 
-// The code entry of the body in `lwBuf` behind locals vector `locals`, its rows moved with it.
-function framed(locals: u8[]): u8[] {
+// The code entry of the body in `buf` behind locals vector `locals`, its rows moved with it.
+function framed(lw: Lowering, locals: u8[]): u8[] {
   const code: u8[] = []
   for x in locals { code.push(x) }
   const bodyAt = code.length
   const out: u8[] = []
   // `wBytes` carries a relocated constant's row with the bytes that hold it.
   const p2 = wTarget(code)
-  wBytes(lwBuf)
+  wBytes(lw.buf)
   wTarget(out)
   wULEB(code.length)
   const shift = out.length + bodyAt
   wBytes(code)
   wTarget(p2)
-  let r = 0
-  while r < lwRowFrom.length {
-    lwRowFrom[r] = lwRowFrom[r] + shift
-    lwRowTo[r] = lwRowTo[r] + shift
-    r = r + 1
+  for r in lw.rows {
+    r.rwFrom = r.rwFrom + shift
+    r.rwTo = r.rwTo + shift
   }
   return out
 }
 
-// Lowers runtime helper `f` onto `out`: its locals are its `local` variables, one per slot after
-// its parameters. A helper IrFn is built and lowered in the call that writes it and never cached,
-// so a callee index it read is current. "" when written, else the miss, with nothing written.
-export function irLowerHelper(f: IrFn, out: u8[]): string {
-  return lowerHelperIn(f, out, false)
-}
-
-// `irLowerHelper` for a thunk, written between functions in a frame of its own: its scratch
-// frames (a string decode's, say) sit after its own locals, as a function's sit after its
-// declared ones.
-export function irLowerThunk(f: IrFn, out: u8[]): string {
-  return lowerHelperIn(f, out, true)
-}
-
-function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
+// Lowers `f` onto `out`, its lists and strings by `refs`. A runtime helper's locals are its `local`
+// variables, one per slot after its parameters. With `rows`, `f` is written between functions in a frame of its
+// own: its scratch frames (a string decode's, say) sit after its own locals, and `rows` takes the bytes of each
+// statement. An IrFn is built and lowered in the call that writes it and never cached, so a callee
+// index it read is current. "" when written, else the miss, with nothing written.
+export function irLower(
+  f: IrFn,
+  out: u8[],
+  refs: RefLowering,
+  rows: EntryRow[] | null,
+): string {
+  const ownFrame = rows != null
   fc = fnCtxFresh()
   // By run of locals declared alike: how many, their rep, and 1 for ones that need no default.
   const runs: i32[] = []
@@ -2825,21 +2749,15 @@ function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   }
   // The frame counts the thunk's own locals as fixed slots, so its scratch frames follow them.
   if ownFrame { fbBeginFunc(slot) }
-  lwNoTempLocals = !f.irUnit
-  lwForced = false
-  lwForcedFresh = false
-  lowerBody(f)
-  while f.irUnit && tempsRetry() {
+  let lw = lowerTry(f, refs, Map(), false)
+  while f.irUnit && tempsRetry(lw) {
     fbResetLazyFrame()
-    lowerBody(f)
+    lw = lowerTry(f, refs, lw.kept, lw.forced)
   }
-  lwTempKept = []
-  lwNoTempLocals = false
   const scratch: u8[] = []
-  if !slotsOk || ownFrame && fbEmitLocalsVec(scratch) < 0 {
-    irLMiss("helper locals")
-  }
-  if lwMiss != "" { return lwMiss }
+  if ownFrame { fbEmitLocalsVec(scratch) }
+  if !slotsOk { irLMiss(lw, "helper locals") }
+  if lw.miss != "" { return lw.miss }
   const locals: u8[] = []
   const prev = wTarget(locals)
   // The scratch vector's leading count is its runs', added to this one's.
@@ -2851,30 +2769,19 @@ function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
     // it. A helper sets its own on a straight line first.
     const nul = f.irUnit && runs[i + 2] == 0
     const vt = if nul { repSlotValtype(runs[i + 1]) } else { repValtype(runs[i + 1]) }
-    if vt.length == 0 { irLMiss("helper local rep") }
+    if vt.length == 0 { irLMiss(lw, "helper local rep") }
     wBytes(vt)
   }
   for k in sc[1] until scratch.length { wU8(scratch[k]) }
   wTarget(prev)
-  if lwMiss != "" { return lwMiss }
+  if lw.miss != "" { return lw.miss }
   const p3 = wTarget(out)
-  wBytes(framed(locals))
+  wBytes(framed(lw, locals))
   wTarget(p3)
-  return ""
-}
-
-// The bytes `rwFrom` until `rwTo` of a code entry that source statement `rwAst` built.
-export type EntryRow = { rwAst: i32, rwFrom: i32, rwTo: i32 }
-
-// The statement rows of the entry `irLowerThunk` wrote last.
-export function irThunkRows(): EntryRow[] {
-  const out: EntryRow[] = []
-  for a, i in lwRowAst {
-    if a >= 0 && lwRowKind[i] == 5 {
-      out.push({ rwAst: a, rwFrom: lwRowFrom[i], rwTo: lwRowTo[i] })
-    }
+  if rows != null {
+    for r in lw.rows { rows.push(r) }
   }
-  return out
+  return ""
 }
 
 // The unsigned LEB128 at `at` in `b`: its value and the index just past it.
@@ -2891,22 +2798,6 @@ function lebAt(b: u8[]): i32[] {
   }
   return [v, i]
 }
-
-function listUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
-
-function effectUnset(_r: Rhs): i32 { return irLMiss("list hook not installed") }
-
-function listSetUnset(_n: SListSet): i32 {
-  return irLMiss("list hook not installed")
-}
-
-// The list lowering's hooks (`ir_lower_ref.vl`), installed before emit; the defaults leave list
-// reads and bounds checks unlowered.
-export let irLowerListHook: (r: Rhs) => i32 = listUnset
-// An element store, given its assignment node.
-export let irLowerListSetHook: (n: SListSet) => i32 = listSetUnset
-// A list op in statement position, whose value is not wanted.
-export let irLowerEffectHook: (r: Rhs) => i32 = effectUnset
 
 // One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
 // LEB. Loads and stores share this encoding exactly; they differ only in their stack effect,
@@ -2956,9 +2847,9 @@ function intSelTail(op: IntSelOp, wide: boolean): i32 {
 }
 
 // Construct an EMPTY map `Map()` onto `body`: every array the shared empty backing of its type.
-function emitMapNew(slot: i32) {
+function emitMapNew(lw: Lowering, slot: i32) {
   const own = repMapAt(slot)
-  if own == null { return irLMiss("a map of no storage") }
+  if own == null { return irLMiss(lw, "a map of no storage") }
   fbBacking(own.keysBack, 0) // MF_KEYS, in the key's own rep
   fbBacking(mvValsBackOf(slot), 0) // MF_VALS
   // live: in a module that deletes it grows in lockstep with the keys backing.
