@@ -2,16 +2,28 @@
 // know more about a value than its place does.
 
 import { find, includes, some } from "std:array"
-import { TypeNode, Types, intText, node, setBody, typeAt } from "./table"
+import {
+  NOTHING,
+  TypeNode,
+  Types,
+  intText,
+  node,
+  setBody,
+  typeAt,
+} from "./table"
 import {
   argumentOf,
   baseOf,
+  hasPart,
   isNew,
   membersOf,
+  namesKey,
   rootOf,
   shapeMembers,
   shapeOf,
+  slotUnion,
   structure,
+  typeKey,
   unionOf,
 } from "./shapes"
 
@@ -22,7 +34,7 @@ export function slotType(ts: Types, t: i32): i32 {
   return match n.form {
     "seen" => slotType(ts, n.kids[1])
     "proved" | "held" => slotType(ts, n.kids[0])
-    "union" => if ts.bodies[t] >= 0 { ts.bodies[t] } else if n.kids.some((m) => isView(ts, m)) { unionOf(ts, n.kids.map((m) => slotType(ts, m))) } else { t }
+    "union" => if slotUnion(ts, t) >= 0 { slotUnion(ts, t) } else if n.kids.some((m) => isView(ts, m)) { unionOf(ts, n.kids.map((m) => slotType(ts, m))) } else { t }
     "prim" | "boolLit" | "intLit" | "strLit" | "numeral" | "list" | "map" | "set" | "record" | "func" | "known" | "new" | "alias" | "knot" => t
   }
 }
@@ -225,7 +237,7 @@ export function provedAs(ts: Types, own: i32, known: i32): i32 {
 // `t` without what only tests showed of its containers.
 export function unproved(ts: Types, t: i32): i32 {
   const n = ts.nodes[t]
-  return if n.form == "proved" { n.kids[0] } else if n.form == "union" && ts.bodies[t] < 0 { unionOf(ts, n.kids.map((m) => unproved(ts, m))) } else { t }
+  return if n.form == "proved" { n.kids[0] } else if n.form == "union" && slotUnion(ts, t) < 0 { unionOf(ts, n.kids.map((m) => unproved(ts, m))) } else { t }
 }
 
 // What reading a slot written at `t` gives: `t`, or any narrower value put there.
@@ -239,7 +251,7 @@ export function heldAt(ts: Types, t: i32): i32 {
 
 function heldFresh(ts: Types, t: i32): i32 {
   const n = ts.nodes[t]
-  if n.form == "held" || n.form == "union" && ts.bodies[t] >= 0 { return t }
+  if n.form == "held" || slotUnion(ts, t) >= 0 { return t }
   if n.form == "union" { return unionOf(ts, n.kids.map((m) => heldAt(ts, m))) }
   const s = structure(ts, t)
   if ts.nodes[s].form == "union" {
@@ -250,15 +262,20 @@ function heldFresh(ts: Types, t: i32): i32 {
 }
 
 // `held`, what a slot written at union `t` gives, with the name that `t` has: a method call finds the functions of the
-// module that declares it by that (E11.4).
+// module that declares it by that (E11.4). The node says the type arguments too, since the members need not, so that
+// one node is one type in any table. While an argument is open, nothing tells it from another, and there is no name.
 function heldBy(ts: Types, t: i32, held: i32): i32 {
   const own = argumentOf(ts, t)
   const n = ts.nodes[own]
   const all = ts.nodes[held]
-  if n.form != "alias" || !n.name.includes("#") || all.form != "union" {
+  if n.form != "alias"
+    || !n.name.includes("#")
+    || all.form != "union"
+    || n.kids.some((k) => hasPart(ts, shapeOf(ts, k), [NOTHING])) {
     return held
   }
-  const at = node(ts, "union", n.name, [], [], all.kids)
+  const args = n.kids.map((k) => typeKey(ts, k) + namesKey(ts, k))
+  const at = node(ts, "union", n.name, args, [], all.kids)
   if ts.bodies[at] < 0 { setBody(ts, at, own) }
   return at
 }

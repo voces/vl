@@ -115,9 +115,21 @@ function moduleOf(w: Walk, t: i32): string {
 // that declares it (L7.3a), or null. The members of a union without a name say which it is.
 export function rendererOf(w: Walk, t: i32): Answer | null {
   const m = w.run.modules[moduleOf(w, t)]
-  if m != null { return rendererIn(w, m, t) }
+  if m != null {
+    const own = rendererIn(w, m, t)
+    // A name for another declared type is that type (T10.1).
+    const of = nextName(w, t)
+    return if own == null && of >= 0 { rendererOf(w, of) } else { own }
+  }
   const all = unionRenderers(w, t).whole
   return if all.length == 1 { all[0] } else { null }
+}
+
+// The declared type that the name of `t` is another name for, or -1.
+function nextName(w: Walk, t: i32): i32 {
+  const at = knownAs(w.ts, t)
+  const of = if typeAt(w.ts, at).form == "alias" { w.ts.bodies[at] } else { -1 }
+  return if of >= 0 && moduleOf(w, of) != "" { of } else { -1 }
 }
 
 // The `toString` of the named type `t` that the module of `w` declares where another one declares `t`, or null.
@@ -132,8 +144,10 @@ function rendererIn(w: Walk, m: Module, t: i32): Answer | null {
     const s = a.sig
     if a.home.key != m.key || s == null || s.holes != null { return false }
     if s.params.length != 1 || s.params[0] < 0 || !s.self { return false }
-    const to = typeAt(w.ts, knownAs(w.ts, s.params[0]))
-    return to.name == own.name && same(w.ts, knownAs(w.ts, s.params[0]), is_)
+    // Its `self` may be written with another name for `t`.
+    let to = knownAs(w.ts, s.params[0])
+    while to >= 0 && typeAt(w.ts, to).name != own.name { to = nextName(w, to) }
+    return to >= 0 && same(w.ts, to, is_)
   })
 }
 
@@ -310,11 +324,15 @@ function admitsAt(w: Walk, s: Signature, p: i32, m: i32): boolean {
     return deliver(w.ts, m, p, false).how != "refused"
       || k != "any" && k == kindNamed(w.ts, p)
   }
+  // A type parameter by itself takes every kind.
+  if s.holes?.types.some((t) => same(w.ts, t, p)) ?? false { return true }
   const n = kindOf(w.ts, p)
   if n.form == "list" { return listNode(w, m) != null }
   if n.form == "map" || n.form == "set" {
     return kindOf(w.ts, m).form == n.form
   }
+  if n.form == "func" { return kindOf(w.ts, m).form == "func" }
+  if n.form == "new" { return kindNamed(w.ts, m) == kindNamed(w.ts, p) }
   if n.form != "record" { return true }
   const r = recordNode(w, m)
   return r != null && n.names.every((f) => r.names.includes(f))

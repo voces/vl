@@ -96,7 +96,7 @@ that contains itself becomes one `knot`. The work grows with the square of the g
 
 | Node | A value | Made by |
 |---|---|---|
-| `held(K)` | read from a slot written at `K`: a `K`, or any narrower value put there. For a union, a union of these with the name of `K` (`heldBy`) | `elementOf`, `fieldOf` |
+| `held(K)` | read from a slot written at `K`: a `K`, or any narrower value put there. For a union, a union of these that has the name and type arguments of `K` in its node (`heldBy`), but for an open argument | `elementOf`, `fieldOf` |
 | `seen(own, known)` | of type `own`, that its place knows as `known`: a union where it is several members | `deliver` |
 | `proved(own, known)` | of type `own`, that only a test found to be `known` | `split` |
 
