@@ -292,8 +292,6 @@ Each of these is refused by name.
 
 - A function that a place of a written type adds to a list which another list, map or record knows by its own functions, or
   that belongs to another module. This is asked by type, so two such lists that never meet count as one.
-- A `.push` through a choice of a written list and one from a field, a map or around the function, `let l = if c { s } else {
-  o.l }`: "no method" or "a method of one of several lists". Write the type: `const l: F[] = m.get("a") ?? s`.
 - Such a write by a handed-out function of the top of a module (`{ add }`), one that such a one gives (`api()().on(f)`), in a
   callback, with a rest, type or untyped parameter, or through a variable of a third module.
 - A variable of a module that is only given such a list, a `let` or where anything writes some `F[]`, has it take `F`. A call
@@ -312,17 +310,9 @@ Each of these is refused by name.
 - Accepted, not refused: a function with no written result at a type that gives `never`, where every path of its body gives what a call that never comes back gives, `const h = () => panic("x")`.
 - A lambda whose block only ends in calls that never come back, where its result has a type parameter of the call, or one
   that leaves out parameters and is given by a lambda for `f: (x: T) => (y: i32) => R`, as `(x) => () => x`.
-- A lambda that leaves out parameters in a list or field of the function around, `() => { fs.push(() => 1) }`, whose functions the inner one isn't told, beside a function in a list literal, `[(s: string) => s, () => "a"]`, in a place that may hold null or another value that is no function, `let f = null`, or beside a function with an optional, default or rest parameter. The step that removes it: the place of each says what `knownCount` reads.
-- `g.f(false)` for `const g = sel({ f: (x) => no(x), n: 1 })` and `sel<A, B>(p: P<A, B>): P<A, B>`: nothing says `A`.
-- The result of a function that hands on what a generic call left open, `function w() { return f() }`, has one type for
-  all its callers, the first one's, or a wider number where that comes first. Another module can't call it.
-- A lambda for `(x: A) => A | null`, or one that gives nothing or a lambda, where only its body says the type, and
-  `const r: f64[] = mk((x) => 1)`, where the place says a wider one.
-- A lambda that another lambda in a record or list of an argument gives, `() => (x) => "a"` or `(x) => { f: (y) => "a" }`, and one in a
-  record or list where the place has several of those, `{ f: F } | { g: G }`: it takes none of the known parts.
-- A lambda in an argument of a call that is itself an argument, `f({ g: id((x) => "a") })`: the outer place says nothing of it.
-- A lambda in a record, list or choice that may be the type parameter itself, `{ f: (x) => "a" }` at `T | { f: F }`: it takes none of
-  the known parts. A lambda that is the whole argument at `T | F` takes those of `F`, also where it is meant as the `T`.
+- A lambda that leaves out parameters beside a function in a list literal, `[(s: string) => s, () => "a"]`, in a
+  place that may hold null or another value that is no function, `let f = null`, or beside a function with an
+  optional, default or rest parameter. The step that removes it: the place of each says what `knownCount` reads.
 - Accepted, not refused: in a generic function called with `i32 | null` for `T`, the lambda
   `const h: () => T = () => { if c { return x } }`. Its place gives the result that `T` stands for in that call.
 - N5.1a for a parameter of an exported function with no written type: each call knows the functions that it gets, so a
@@ -333,18 +323,6 @@ Each of these is refused by name.
 - A call of a value of type `F | G` that no test has narrowed.
 - A `const` that a function uses above its line and that holds a lambda beside values that would have to move, and one that
   reads a list or record which the function writes or hands on.
-- What a test showed of a part, as `r.v != null`, inside a function value.
 - A function that captures one made at its own place, eight deep, written in a loop to what it captures (`closures.vl:nestedIn`).
-- A function written into a container after the round in which another container met its set.
-- A function that one function makes with an open type parameter and gives to another that decides it.
-- A type parameter with a bound, beside a function of a written type. And one whose functions hold those of the turn before, as in
-  `fs.reduce((f, g) => (n: i32) => g(f(n)), (n: i32) => n)`, unless the first has a written type (`const id: F`).
-- A list of functions out of a generic function, handed to a generic function with one more, `add(add(fs, f), g)`.
 - A function that reaches one function type by two ways that make different types of what a call hands over or
   gets back, as `i32` for the one and `f64` for the other.
-- A function at a type whose result is a record that holds a function, or a list of small integers written out in it.
-- A variable typed by a type parameter that a function stands for, given a function whose signature is
-  another or has a type left out.
-- A function of an importer written into a list or record that this module made.
-- An optional parameter in a function type.
-- Type arguments of a value that captures a variable, or of one of several functions. By its function's name a value takes them.

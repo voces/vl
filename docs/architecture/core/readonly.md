@@ -59,36 +59,24 @@ reads it.
 
 ## Gaps
 
-- Refused: a function in a field read as a union that is in a box, and a number in a field that is read as a union with
-  two number types that take it.
+- Refused: a number in a field that is read as a union with two number types that take it.
 - A new record in a `const` is built for a parameter that takes it, and not for a bound: `const s = { n: 5 }` doesn't
   meet `{ n: i32 | null }`. Neither does `{ c: [], a: 1 }` meet a bound that lists `{ c: f64[], a: f64 }`.
 - A new record inside another keeps the numbers that it is written with where the bound names its own type parameter:
   `{ kids: [{ kids: [], n: 1 }], n: 1 }` doesn't meet `{ kids: T[], n: f64 }`, and `1.0` does. Nor does it where the call's
   place names the type; `f<Tree>(…)` does.
-- A new list at a bound's `readonly` list is a `readonly` one in the call's result too: after `const q = id({ c: [] })`,
-  `q.c.push(2)` is refused.
 - A bound that names its own type parameter takes long for a stored record of a recursive union with 80 or more members.
-- A method that a bound asks for is not asked of a value with an empty list that nothing tells the type of.
-  Where one gives another number type than the bound says, this gives a wrong number.
-- A bound's `readonly` field takes what goes to the asked type as it is: an `i32` field doesn't meet `{ readonly n: f64 }`.
 - A write that a bound rules out is not refused in a function declared inside a generic one, through a helper whose
   parameter has no type or through a generic one whose own bound may write, nor after `is` or `as!` to a type that writes
   the field (`if x is { n: i32 } { x.n = 4 }`).
 - A number stored beside other types is not converted: `{ n: i32 | null }` doesn't meet `{ readonly n: f64 | null }`, nor
   `{ xs: i32[] | null }` the type `{ readonly xs: readonly f64[] | null }`.
-- `==` of two values of a union of such records is not built.
 - Not built: a test between records that read a field as numbers of two types, unless their other fields tell them
-  apart, and so a read of that field in a union of the two. Where only the names of those fields differ, a value with
-  the fields of both passes both tests, and is read as the first.
-- Reading a `readonly` field that one record of a union holds as an `A` and another as an `A | B`, where `A` has all the
-  fields of `B`, traps, or is an internal error where the fields of `A` and `B` may be written.
+  apart, and so a read of that field in a union of the two.
 - A test for an `i32[]` of a value known only as a `readonly f64[]` holds for a list that is seen as one, and its elements
   are still read as `f64`.
 - `match` on a `readonly` field read as a union, of a record that stores one member, says that it is no union; `is` works.
 - A getter meets a bound's `readonly` field, but a test for a record with that field doesn't take the getter as one.
-- `as?` and `as!` to a type that would write a `readonly` field say that the cast does nothing, though the place then
-  refuses the value.
 
 ## How it is checked
 

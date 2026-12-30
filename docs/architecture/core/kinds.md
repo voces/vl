@@ -113,25 +113,18 @@ refusal.
 - `((infer U) | null)` is refused for its outer parentheses.
 - A function value of a function that looks at a type that nothing has given it yet is refused.
 - An arm of a called function that no call takes is not read.
-- In a function that nothing calls, what an arm gives is not checked where a name, an operator, a `break`, a list with
-  a spread or the result of a lambda is between it and a written type.
-- In a function that nothing calls, a variable that may be `null` still may after an arm writes a value of the open type
-  to it.
 - In a function that nothing calls, two choices by the same type are not related: a variable that one sets and the other
   reads counts as unset. What an arm writes into a variable outside the function counts as written.
-- A function inside another is walked for its calls alone, so a mistake in its body at a listed type that no call
-  gives is not found. The same holds for a mistake that takes three type parameters at certain types.
+- A function inside another is walked for its calls alone, so a mistake that takes three type parameters at certain
+  types is not found.
 - A list or a record written out that is the type argument itself, `f({ x: 1 })` with `T: { x: i64 } | string` or
   `f([1])` with `T: i64[] | string`, has the type that it has alone, and does not take a listed one.
 - A function that chooses, kept in an arm that no call takes or in a callback of a function that nothing calls, is
   accepted.
-- A function that chooses only by what a test already fixed is refused where the tested value is read in a lambda, is a
-  part (`v.a is string`), or passed one of several tests (`||`) or a test for a type with parts.
 - A function that calls `x.show()` of an open `x` counts as choosing where any generic `show` in scope does.
 - One place that holds both a function handed over and one of the instance's own, `[p, name]`, is accepted.
 - A function whose lambda hands an open parameter of its own on counts as choosing only where a call may give that
   parameter an open type: `[1].map((v) => kind(v))` does not, though T9.11d counts it.
-- A function whose parameter has a default value is of no listed type (`export_slots.vl:writtenAs`).
 - The code after `if T is X` alone is walked for `X` too, also where that branch always leaves.
 - A literal given to a rest parameter, `...xs: T[]`, has the type that it has alone.
 - Whether a function looks at its type parameter is asked without the `infer` and walk names that hide it
