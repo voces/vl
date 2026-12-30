@@ -81,7 +81,6 @@ from the one before with a build from nothing.
 - Where a default decides what a type parameter is, as `"x"` in `f(2)` of `f<T>(a: T, b: T = "x")`, a mistake names the
   argument that doesn't fit and not the default.
 - A mistake that a default causes in a function that another function made names neither the call nor the default.
-- A value of a nominal type in a string is refused.
 - A method of a type's module that has no `self` type is not weighed against a getter of the same name.
 - A getter that is read through a parameter with no written type is refused where the parameter is
   named, with or without `!`. Read through `a ?? b` or the result of a call, it runs.
