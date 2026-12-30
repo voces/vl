@@ -68,9 +68,9 @@ type of the place's elements (`list_calls.vl:listCall`).
   beside that of the place: `ap(3, (x: i32) => x + 1)` at an `(i32 | null)[]`, for `ap<T>(a: T, f: (x: T) => T): T[]`.
 - Where calls that run something wrong run each other in a ring, all of them take what their places say, also one that is
   right by its arguments: it may then be refused, or make its arguments at another type.
-- Where the place takes the type that the arguments give, a variable or a literal that is an argument by itself keeps its
-  type, though the call is refused at it: `half(7)` at an `f64` for `function half<T>(x: T): T { return x / 2 }`, and
-  `two(k, (_) => null)` at an `i32 | null` for `function two<T>(a: T, f: (x: T) => T): T`.
+- Where the place takes the type that the arguments give, a variable or a literal that is an argument by itself
+  keeps its type, though the call is refused at it: `half(7)` at an `f64` for
+  `function half<T>(x: T): T { return x / 2 }`.
 - A call that is an argument itself, and runs something wrong: `const x: f64 = id(half(fill(1, 7)))`, for a `half<T>(l: T[]): T`
   that takes only an `f64[]`.
 - A call or an `if` that gives a literal number keeps the literal's own type: `filled(1, id(7))` is refused at an `f64[]`.
@@ -82,4 +82,3 @@ type of the place's elements (`list_calls.vl:listCall`).
   `function twice(f) { return [f(), f()] }`.
 - A function that is named, not written in the call, keeps its result: `[1].map(row)` for `function row(i: i32) { return
   filled(1, i) }` is refused at an `f64[][]`.
-- A place that is a union of several lists says nothing: `const u: f64[] | string[] = filled(1, 3)` is refused.

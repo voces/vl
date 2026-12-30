@@ -157,8 +157,6 @@ between a test and a read, or call functions inside others through others, and `
 
 ## Gaps
 
-- A place that a test looked at is doubted for every record that has it: tests that look at it end at each call that
-  writes such a name, also where what that call writes fits.
 - A function that an importer hands to an exported function, which stores it, counts as one of the program's own. So
   whether a module's read after a call through that type is right can depend on who imports the module
   ([N5.1a](../../spec/narrowing.md#n5-1a)).
