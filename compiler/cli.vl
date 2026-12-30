@@ -20,7 +20,7 @@ import {
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
   buildAfterCompile,
-  buildOf,
+  buildBegin,
   buildOfTests,
   buildResume,
   buildRunArgv,
@@ -335,14 +335,14 @@ type CliSource = { src: string, found: i32 }
 
 function none<T>(): T[] { return [] }
 
-// One command, from its argv to its exit code. `sources` are the modules already read.
-function cliNew(sources: Map<string, CliSource>) {
+// One command, from its argv to its exit code.
+function cliNew() {
   const exit: CliExit = EXIT_OK
   const line = argsLine([])
   const bytesIn: u8[] = []
   return {
     args: none<string>(), // the committed argv (`args[0]` = the subcommand)
-    typed: none<i32>(), // the code points of the text the host is pushing
+    typed: none<i32>(), // the code points the host is pushing: it commits each text before the next
     result: cpAccNew(), // the file contents the host is pushing
     state: ST_INIT, // `ST_*`
     cmd: 0, // 0 = check, 1 = fmt, 2 = test, 3 = type, 4 = build
@@ -511,7 +511,7 @@ function cliNew(sources: Map<string, CliSource>) {
       wasmtime: false, // the module runs on this process's wasmtime
     },
     line,
-    build: buildOf(line, "", false),
+    build: buildBegin(line, "", false),
     // Output: the stderr lines in order, and the stdout payload `cliBeginPrint` emits before them.
     out: none<string>(),
     outIdx: 0,
@@ -550,13 +550,13 @@ function cliNew(sources: Map<string, CliSource>) {
     lineCache: none<string>(),
     // By module key. A directory check fetches modules once per file, and many files import the same
     // ones; the run's tree is stable, so this outlives `modReset()`.
-    sources,
+    sources: Map<string, CliSource>(),
   }
 }
 
 // The command the host's calls act on. They carry no handle, so this is the one place that
 // remembers it between them.
-let pump = cliNew(Map())
+let pump = cliNew()
 type Cli = typeof pump
 type CliOptions = typeof pump.opt
 type CliWalk = typeof pump.walk
@@ -624,10 +624,9 @@ type CliOwedReturn = { path: string, line: i32, col: i32, taken: boolean }
 
 // ── argv intake (host pushes each arg before the run loop) ───────────────────
 
-// Starts a new command, so a reused compiler instance starts each run clean. The sources stay
-// until a command that walks files drops them (`cliStepStart`).
+// Starts a new command, so a reused compiler instance starts each run clean.
 export function cliArgReset() {
-  pump = cliNew(pump.sources)
+  pump = cliNew()
   mimpExtraSet([], [])
   return 0
 }
@@ -1067,7 +1066,7 @@ function cliDiagLess(cli: Cli, a: i32, b: i32) {
   }
   return cli.diags[a].col < cli.diags[b].col
 }
-// By error, the shown finding at the place its `dgCause` names, for the first error that names
+// By error, the shown finding at the place its `cause` names, for the first error that names
 // it; a finding explains one error.
 function cliExplainers(cli: Cli, order: i32[]): Map<i32, i32> {
   const at: Map<string, i32> = Map()
@@ -2192,7 +2191,7 @@ function cliCompileReport(cli: Cli, rc: i32): string {
 // host that loaded this seed: 1 when the source must go through the module loop.
 export function srcNeedsModules(): i32 { return cliNeedsModules(vcMended()) }
 
-// `vl build` and `vl run`'s refusal: renders the compile that returned `rc` .
+// `vl build` and `vl run`'s refusal: renders the compile that returned `rc`.
 function diagReportBuild(cli: Cli, rc: i32): string {
   cli.curFile = entryPathText()
   cli.modKeys = []
@@ -4390,7 +4389,6 @@ function cliStepStart(cli: Cli) {
       "vl: this build's pump implements `check`, `fmt`, `test` and `type`",
     )
   }
-  cli.sources = Map()
   // `fmt` with no path formats stdin to stdout; `check` with no path → cwd.
   if cli.cmd == 1 && cli.opt.targets.length == 0 {
     cli.state = ST_FMT_STDIN
@@ -4635,7 +4633,7 @@ function cliArgsServe(cli: Cli, req: i32) {
     const cmd = argsGet(cli.line, "cmd")
     if cmd == "run" { return cliRunStart(cli) }
     if cmd == "build" { return cliBuildStart(cli) }
-    cli.build = buildOf(cli.line, "", false)
+    cli.build = buildBegin(cli.line, "", false)
     if cmd == "seed" {
       return cliBuildServe(
         cli,
@@ -4757,7 +4755,7 @@ function cliBuildParse(cli: Cli) {
 function cliBuildStart(cli: Cli) {
   cli.opt.concise = if argsGet(cli.line, "concise") != "" { 1 } else { 0 }
   cli.opt.color = if cli.args[1] == "--color-stderr=always" { 1 } else { 0 }
-  cli.build = buildOf(cli.line, cli.run.host, cli.run.wasmtime)
+  cli.build = buildBegin(cli.line, cli.run.host, cli.run.wasmtime)
   cli.curFile = cli.build.input
   cli.cmdData = argsRecord(cli.line)
   cli.cmd = 4
@@ -4937,7 +4935,7 @@ function cliRunFile(cli: Cli) {
 
 export function cliNext() { return cliStep(pump) }
 function cliStep(cli: Cli) {
-  // Dispatch on a local copy of the state: `state == N` would narrow the global to
+  // Dispatch on a local copy of the state: `state == N` would narrow the field to
   // the literal `N`, and a later `state = …` write is then checked against that.
   const st = cli.state
   if st == ST_INIT { return cliStepInit(cli) }
