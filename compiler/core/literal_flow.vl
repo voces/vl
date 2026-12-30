@@ -253,6 +253,10 @@ const IN_ANY = ""
 // Under `IN_ANY`, those that went where any value goes, which hides all that they hold.
 type Hidden = { fields: Map<string, i32[]>, grew: boolean }
 
+// The pairs of types asked about already in a round of `settleFlows`, and those of a container and the member that it is
+// read as. One that doesn't fit ends the round, so all of them fit if the round gets to its end.
+type Met = { pairs: Set<i64>, read: Set<i64> }
+
 // How a `from` fits where a `to` is, and what it hides there, which goes into `h`.
 function fitOf(
   ts: Types,
@@ -260,16 +264,15 @@ function fitOf(
   from: i32,
   to: i32,
   part: boolean,
-  given: Set<i64> | null = null,
+  met: Met,
 ): Fit {
-  const met: Set<i64> = given ?? Set()
   if untested(ts, from) == untested(ts, to) { return "fits" }
-  const key = pairOf(from, to, part)
-  // A pair that is asked about already fits if all the others do.
-  if met.has(key) { return "fits" }
-  met.add(key)
   const alone = isLookedUp(ts, from, to)
   if alone && part { return "apart" }
+  const fit = if alone { "itself" } else { "fits" }
+  const key = pairOf(from, to, part)
+  if met.pairs.has(key) { return fit }
+  met.pairs.add(key)
   const goal = membersAt(ts, to)
   for m in membersAt(ts, from) {
     if isAny(ts, m) || m == UNKNOWN {
@@ -281,7 +284,7 @@ function fitOf(
       return "apart"
     }
   }
-  return if alone { "itself" } else { "fits" }
+  return fit
 }
 
 // Whether a value of record `n` may be one of record `z` too. Only literals rule it out: a field of any other type may
@@ -305,13 +308,16 @@ function isReadAs(
   m: i32,
   n: TypeNode,
   x: i32,
-  met: Set<i64>,
+  met: Met,
 ): boolean {
+  const key = pairKey(m, x)
+  if m == x || met.read.has(key) { return true }
+  met.read.add(key)
   const z = typeAt(ts, structure(ts, x))
   if (isAny(ts, x) || x == UNKNOWN) && hasTexts(ts, m, false) {
     hide(h, IN_ANY, m)
   }
-  if z.form != n.form || m == x { return true }
+  if z.form != n.form { return true }
   // A part stored as a `has` is read, and written unless `isRead`, as a `kid`.
   const fits = (has: i32, kid: i32, isRead: boolean): boolean => {
     return fitOf(ts, h, has, kid, true, met) == "fits"
@@ -440,7 +446,9 @@ function flowsOf(ts: Types, c: Code, r: Rhs, to: i32, q: Reader) {
   }
   // The parts `a` of a list or map become those of list `b`.
   const partsGo = (a: i32, at: i32, b: i32) => {
-    for x in kidsOf(ts, a, at) {
+    const kids = kidsOf(ts, a, at)
+    if kids.length == 0 && hasTexts(ts, b, false) { q.unsaid() }
+    for x in kids {
       for y in kidsOf(ts, b, 0) { q.take(x, y, null, true) }
     }
   }
@@ -514,13 +522,14 @@ function flowsOf(ts: Types, c: Code, r: Rhs, to: i32, q: Reader) {
     RRawOp => {
       rawFlows(ts, c, r, to, q)
     }
+    // It is empty, and hands nothing on.
+    RMapNew => {}
     RStrOp => {
       gives(STR)
     }
     RAtomic |
       RListCut |
       RListLen |
-      RMapNew |
       RMapOp |
       RMemAccess |
       RMemOp |
@@ -709,8 +718,9 @@ function lookupsAmong(
   h: Hidden,
 ): Map<string, Lookup> | null {
   const out: Map<string, Lookup> = Map()
+  const met: Met = { pairs: Set(), read: Set() }
   for x in f.flows {
-    const fit = fitOf(ts, h, x.from, x.to, x.part)
+    const fit = fitOf(ts, h, x.from, x.to, x.part, met)
     if fit == "apart" { return null }
     if fit == "itself" {
       const l = { at: if x.before { x.from } else { x.to }, to: x.to }
@@ -723,7 +733,7 @@ function lookupsAmong(
       if numbered.has(x.key) { continue }
       return null
     }
-    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true) == "fits"
+    const goes = (from: i32, to: i32) => from < 0 || to < 0 || to == VOID || fitOf(ts, h, from, to, true, met) == "fits"
     if !goes(s.result, x.result) { return null }
     for t, k in x.params {
       if k < s.params.length && !goes(t, s.params[k]) { return null }
