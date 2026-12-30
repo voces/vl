@@ -33,13 +33,6 @@ are union boxes, delivered into a union, is the entry's box (`mapGetAt`), whatev
 read is narrowed to, retagged by `unionRetagged` from the map's value union, never the type the read
 is narrowed to, where the destination holds a member under another tag; delivered anywhere else it is that member, unboxed.
 
-One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
-list-literal element, an index store through its binding) contributes the stored value's build.
-Agreeing builds are the container's row, and builds that land apart refuse at their own row; a
-map-only rule beside a list rule would be two producers of one fact. A `Map` call that writes its
-type arguments has that type, as an annotated binding does: no reader changes it, and a value stored
-into it is typed at the written value type.
-
 **Lists.**
 
 1. A list is a struct `{backing, len, cap}`. The backing is a mutable array whose element type is
@@ -95,18 +88,15 @@ into it is typed at the written value type.
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every
    identity keyed on the key code (the value slot, the struct, the list kind, the mono shape) is a
-   function of it. Every map and set type's key is coded before the emit passes
-   (`compiler/check_ty_rep.vl:mapValKeyMintAll`), and a code minted later is an `emitFail`, so the
-   union code bands above the integer-keyed monos are laid out at the final count; the helper rows
+   function of it. The helper rows
    (`compiler/map_shapes.vl:mapShapeRow`) are each kind's mono map and Set, then the value slots in
    mint order, so a map laid out later moves no row. Every switch on the key code is exhaustive and fails on a code it does not know,
    never answering the string kind. `mapKeyRepTy` admits a value key only for the type classes
    `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
-   confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
-   (key relation and hash). The map stores the key as
+   confirms a tag match with the key type's key-mode `$eq`. The map stores the key as
    delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted;
-   a bare float key is stored in its canonical spelling (eq-plan, "Key relation and hash").
+   a bare float key is stored in its canonical spelling.
    A `set` or an `add` has one producer at every optimisation level, the shape's store helper
    `compiler/ir_helper.vl:irMapSetFnCode`, which also writes its functype: the probe, the overwrite
    or the append, the compaction an append triggers, the key's tag and stored spelling, the index
@@ -119,16 +109,7 @@ into it is typed at the written value type.
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
    A helper is one function per (op, row), named by that pair, so every module that needs the pair
    reaches the same function. A helper with one reference in the linked program is inlined
-   (`ir-closed`, "Optimise"); otherwise it stays one out-of-line function.
-   The map writers read the key only through one key-side enumeration, reached from a shape only by
-   `mapShapeKeyKind`: `compiler/emit_classify.vl:cmKeyKind` and its accessors, and the dispatch on the
-   key code in the probe, the append's tag, the resize, the slot position,
-   and a key walk's one producer `compiler/emit_list_rep.vl:valKeyWalkCode`, read by
-   `forInVarStructIdx`, `declareForInLocals` and the IR walk gate;
-   the value side is key-blind. A value key joins that
-   enumeration, and each point only dispatches to an `ir_helper` function per key code that holds
-   the logic: `$hash`, the probe, the resize's re-place and compaction. A key is read back at its
-   own type, so no reader widens it.
+   ([`ir-loops`](../ir-loops.md)); otherwise it stays one out-of-line function.
 2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
    length and the keys backing's array length their capacity; a Set's values backing is the shared
    empty one. One writer lays the struct out (`compiler/gen_helpers.vl:tsMapStructBody`, its
@@ -166,108 +147,29 @@ into it is typed at the written value type.
 
 ## Interface
 
-- **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailNote` (whether a module can fail
-  an index), `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
-  `compiler/check_ty_rep.vl:mapKeyKindOfTy` (the key kind),
+- **Producers** (write the fact): `compiler/ir_index_trap.vl:idxFailCode` (the failed index and length),
   `compiler/gen_state.vl:mapTy` and siblings (the map structs), `compiler/gen_state.vl:lTy` (a
-  scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing), `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin` (a ref-list slot),
-  `compiler/gen_state.vl:mapDeleteMerge` (the delete family switch),
-  `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
-  `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
-  map), `compiler/ir_build.vl:mapFind` and `compiler/ir_build.vl:listFind` (the entry a map
-  read, a list `.get` or a `.pop` finds) and `compiler/ir_build.vl:entryVal` (the value at it), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep),
-  and for a value key `compiler/rep_table.vl:mapValKeyTyOf` (the key type of a code),
-  `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
-  (its key list, from the eq rep catalog).
-- `compiler/check_types.vl:mkViewTy` marks a map or list type read-only,
-  `compiler/check_types.vl:mkMapOf` rebuilds a map type with its mark, and
-  `compiler/check_types.vl:mkMapTy` makes a mutable one.
+  scalar list wrapper), `compiler/ir_eq.vl:listRepHeaps` (a list rep's wrapper and backing),
+  `compiler/gen_state.vl:mapDeleteMerge` (the delete family switch), `compiler/ir_unit_map.vl:unitMap` (a map rep's
+  shape), `compiler/ir_lower.vl:walkOpen` (a walk's cursor, bound and backing, by its rep) and
+  `compiler/ir_val_key.vl:mapValTy` (a value key's map struct).
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
-  SameValueZero helpers.
-- `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
-- `compiler/check_fit_rules.vl:listMemberViewArm` (through `listArmAt`) produces the `readonly`
-  list arm a list lands in and whether a view serves it; `unionListMemberViews`,
-  `listCopyRefused` and `compiler/emit_plan_coerce.vl` read it. `listCopyRefused` produces the
-  refusal of a named list's delivery that would need a converting copy.
-- `compiler/check_fit_rules.vl:mapArmOf` produces the union member a map or set lands in;
-  `ambiguousListArm` reads it at check, and `compiler/emit_ty_canon.vl:mapArmFor` for each box, retag
-  and tag.
-- `compiler/check_fit_rules.vl:deliveryFresh` produces the copy decision (`copySafeAt`: 1 copies,
-  0 views), which `compiler/ir_deliver.vl:listCopyOp` reads through
-  `compiler/emit_plan_coerce.vl:listShareAt`, and
-  `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads through; `compiler/ir_helper.vl:identFnCode` reads the second for every `===` and `!==`.
-- **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` and
-  `compiler/ir_helper.vl:noteFailedIdx` (the failed index, stored before the trap),
-  the runtime helpers in `compiler/ir_helper.vl`
-  (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
-  `compiler/ir_helper.vl:probeVal`, the small-mode scan
-  `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
-  `compiler/ir_helper.vl:irMapResizeIntFnCode`),
-  (`compiler/ir_helper.vl:irMapSetFnCode`,
-  `compiler/ir_helper.vl:irMapOpFnCode`,
-  `compiler/ir_helper.vl:irMapCompactFnCode`,
-  `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
-  `compiler/ir_helper.vl:irListCopyFnCode`), the IR walk
-  (`compiler/ir_lower.vl:forIn`), and `RArmElem`, the element or length read of one arm of a union
-  of lists.
+  SameValueZero helpers, and `compiler/ir_helper.vl:irStrHashFnCode` the string hash memo a string-keyed map reads.
+- **Readers** (consume it): `compiler/ir_index_trap.vl:emitListIdxTrapOf` (the failed index, stored before the trap),
+  the runtime helpers in `compiler/ir_helper.vl` (the probes `probeStr`, `probeI32` and `probeVal`, the small-mode scan
+  `scanBegin`, the resize, store, operation, compaction, resync, grow and copy helpers) and the IR walk
+  (`compiler/ir_lower.vl:forIn`).
 
-**Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, a
-list into a `readonly` list arm of a union element, or a record list as a list of a union holding
-it) is a view `{back, len, cap, src}`, a final subtype
-of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
-any view as its `src` for `===` and `!==` (`identFnCode`). A converting copy stands in for
-the view only where no other handle holds the source and the delivery runs at most once per
-binding of it (`deliveryFresh`). Running once is decided syntactically: no loop and no function
-lies between the delivery and the block that binds it (`cwRunsOncePerBind`), so a function called
-once or a labelled block still views, and adoption (`heldListElemAdopt`) shares the same gate to
-keep one producer. A scalar list delivered from a named source is always a view
-([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
-
-A map or set put into a union takes the tag of one member, which `mapArmOf` in
-`compiler/check_fit_rules.vl` picks: the member of its own type, else that type's `readonly`
-form, else the one member that can view it (`mapViewServes`). The check refuses a map two
-members can view, and every box and retag reads the same answer. The rep of a set names its element
-(`RMap.rmKey`), so a set delivered as one of a wider element changes rep, as a map of a wider value
-does, and its box is retagged there; `mapRetag` takes it as it stands. A container hands its
-elements over unvisited, so a list, map, record or spread of a union whose map or set the
-destination's union holds as another member (`boxedMapMoves`) is refused at the check.
-An adapter between two function types whose union boxes differ in rep retags them, so it is emitted
-as its own function (`compiler/wasmEmit.vl:cloAdapterCanonOf`); `===` reads the declaration, not the
-emitted function.
-
-A `readonly` map or set ([T7.5](../../spec/records.md#t7-5)) is the map itself: the mark is
-`TyMap.mRead`, which only the check reads, and the emitter's type ids ignore it. A set's view needs
-both element types in one struct and hashed alike, which `setViewServes` in
-`compiler/check_fit_rules.vl` answers. A map's is made
-only where both value types share one storage, which `mapViewServes` in
-`compiler/check_fit_rules.vl` answers: it refuses a value of another storage class, and one of the
-same class the emitter would convert (a list or map of a wider element, a union boxing a list of
-another storage class, a function beside `null`). The record walk
-(`compiler/check_program.vl:recWidenWalk`) refuses a record storing a field apart. Both judge a
-`readonly` destination by the map's type wherever the map comes from (`mapIsViewed`), so a map whose
-type nothing wrote gets the answer a written one does. The exception is a `??` already typed as the
-destination, whose operands the record walk does not judge. Delivered to a mutable map, plain
-records are left to the store each came in by, which is judged at the record the destination
-declares; a map whose values are a union holds each record in a box, so its type judges it there too
-(`mapHoldsBoxes`).
-
-A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
-length reads read `src`. `__sv_sync_d__` refills it before each whole read.
+A list, map or set read as another type is [`core`](../core/README.md)'s: [containers](../core/containers.md) and
+[declared types](../core/declared.md) say which are read in place and which are refused.
 
 ## Entry points
 
-- `compiler/check_ty_rep.vl:mapKeyKindOfTy`: the key kind that picks a map's struct and probe.
 - `compiler/gen_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
 - `compiler/gen_helpers.vl:tsMapStructBody`: the map struct's one layout.
-- `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
-- `compiler/check_fit_rules.vl:deliveryFresh`: whether a delivery may copy instead of viewing.
-- `compiler/check_fit_rules.vl:listCopyRefused`: whether a named list's delivery would need a copy, and is refused.
-- `compiler/check_write_scan.vl:cwRunsOncePerBind`: whether a read runs at most once per binding.
-- `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/gen_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
-- `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
 - `compiler/ir_helper.vl:irMapResyncFnCode`: the cursor resync after a compaction.
 
@@ -307,19 +209,6 @@ without its index because its lowering has a check of its own.
 
 ## Status
 
-Partial. The layouts hold for every collection. A map whose type nothing in the program wrote, a
-written map reached through a join with no destination of its own, and some an un-annotated function
-returns, are delivered at a wider value type unless the write search (`rcwCovs`) finds a store
-through them; an unwritten map is followed through a `let` and a held call, where a list is not (`listOriginExpr`), because a list may be rebuilt at its destination and a map
-never is. These end when an unwritten container is typed once, at its destination. `mapViewServes`
-predicts what the emitter's `convertKindOf` decides, and `setViewServes` which key codes `mapValTy`
-gives one struct and one hash, until the check reads the value's rep. A map whose type the box plan
-cannot name takes the union's one member of its shape (`mapBoxTagOf`), and one a generic function
-delivers where two members fit takes either, until `inst` checks each instance. Whether
-a list is written is approximated, and
-`compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync outside the IR, until the
-walk's cursor is an IR variable. `print` decides a call's printed kind twice, by its value's rep
-and by its node (`compiler/ir_build.vl:callHeldApart`), and refuses where they differ: a call in a
-generic instance can be typed apart from the value it returns, until `inst` types it once.
-The open defects are the known cases that name this mechanism:
-`grep -rl "^// Mechanism: collections$" tests/cases/known`.
+Partial. The layouts hold for every collection. `compiler/emit_bytes.vl:emitForInMapResync` writes a map walk's resync
+outside the IR, until the walk's cursor is an IR variable. What the core refuses of lists and maps read as other types is
+in [containers](../core/containers.md#gaps).

@@ -3,33 +3,15 @@
 // literal is built at. Emptied by `literalsReset`. Does not import the checker.
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import {
-  numLexBaseAt,
-  numLexFitsI32,
-  numLexIsFloat,
-  parseI32,
-} from "./emit_bignum"
-import { NumLit, ObjLit, P, Paren, Unary, nodeAt } from "./ast"
-import {
   T,
-  TyArray,
   TyLit,
-  TyNullable,
   TyUnion,
   cUnionTyIxs,
   litBaseTy,
   luPosOfTexts,
   tyAt,
-  tyElemOf,
 } from "./check_types"
-import {
-  flattenVariantsInto,
-  isNullTy,
-  isNumericPrimTy,
-  primIsSubWord,
-  primNameOf,
-  subWordHi,
-  subWordLo,
-} from "./tyquery"
+import { flattenVariantsInto, isNumericPrimTy } from "./tyquery"
 
 // The base primitive of a literal or a union of literals sharing one base (`0 | 1 | 2` is
 // `i32`); any other type, and -1, unchanged.
@@ -100,100 +82,12 @@ export function litNumUnionBasesOf(t: i32): i32[] {
 
 // The bindings of the pin whose deferred destinations are being re-asked, empty elsewhere.
 export let litPinN: string[] = []
-export function litPinNSet(v: string[]) { return litPinN = v }
-
-export let litPinT: i32[] = []
-export function litPinTSet(v: i32[]) { return litPinT = v }
-
 // Has this radix literal node adopted a 64-bit destination? Read by `checkNodeReal` so a re-check
 // keeps the adopted width, and by the emitter's union-atom picker.
 export function litWide64Of(ix: i32) {
   if ix >= 0 { return sparseGet(litWide64, ix) == 1 }
   return false
 }
-
-// The value of an integer lexeme, saturated at 256 — "256" means "above the `u8` range", whatever
-// the lexeme is. Saturating rather than folding keeps this free of the bignum path
-// `numLexFitsI32` needs: the walk stops the moment the accumulator passes 255. Radix prefixes
-// and `_` separators are honoured; a lexeme with a digit its radix does not admit saturates too.
-export function u8LexValue(t: string) { return lexValueCapped(t, 255) }
-
-// Whether element type `et` holds expression `ix`: false only for an integer literal, negated or
-// not, outside `et`'s sub-word range (T3.1: a literal lands in the member that holds it).
-export function intLitHeldBy(ix: i32, et: i32): boolean {
-  const w = primNameOf(et)
-  if !primIsSubWord(w) { return true }
-  let e = nodeAt(ix)
-  while e is Paren { e = nodeAt(e.parInner) }
-  let neg = false
-  if e is Unary && e.unOp == "-" {
-    if e.unArg < 0 || e.unArg >= P.nodes.length { return true }
-    neg = true
-    e = nodeAt(e.unArg)
-    while e is Paren { e = nodeAt(e.parInner) }
-  }
-  if !(e is NumLit) || numLexIsFloat(e.numText) { return true }
-  const v = lexValueCapped(e.numText, 65536)
-  return if neg { 0 - v >= subWordLo(w) } else { v <= subWordHi(w) }
-}
-
-// The value of integer lexeme `t` (any base, `_` separators) when it is at most `cap`, else
-// `cap + 1`, as is a lexeme with a digit outside its base.
-export function lexValueCapped(t: string, cap: i32): i32 {
-  const base = numLexBaseAt(t, 0)
-  let i = 0
-  if base != 10 { i = 2 }
-  let v = 0
-  while i < t.length {
-    const c = t[i]
-    if c != '_' {
-      let d = -1
-      if c >= '0' && c <= '9' { d = c - '0' }
-      else if c >= 'a' && c <= 'f' { d = c - 'a' + 10 }
-      else if c >= 'A' && c <= 'F' { d = c - 'A' + 10 }
-      if d < 0 || d >= base { return cap + 1 }
-      v = v * base + d
-      if v > cap { return cap + 1 }
-    }
-    i = i + 1
-  }
-  return v
-}
-
-// Is the claimed pair's source (`shapeAdaptSrcExpr`, already peeled) an object literal?
-// That is the whole difference between the two wordings, and it must be asked of the pair
-// the walk stopped on, not the outer expression, which answers both cases the wrong way.
-export function litShapeDropSrcExpr(claimedExpr: i32) {
-  if claimedExpr < 0 { return false }
-  const ce = nodeAt(claimedExpr)
-  if ce is ObjLit { return true }
-  return false
-}
-
-// The one base scalar every literal in `ty` widens to, through lists, nullables and unions;
-// -1 when there is none, or the literals mix bases (`1 | "a"`), a union with no one scalar rep.
-export function litUnionOneBase(ty: i32, depth: i32): i32 {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return -1 }
-  const t = tyAt(ty)
-  if t is TyLit { return litBaseTy(t) }
-  if t is TyNullable { return litUnionOneBase(t.nInner, depth - 1) }
-  if t is TyArray { return litUnionOneBase(tyElemOf(t), depth - 1) }
-  if t is TyUnion {
-    let b = -1
-    for m in t.uMembers {
-      if !isNullTy(m) {
-        const mb = litUnionOneBase(m, depth - 1)
-        if mb < 0 || (b >= 0 && mb != b) { return -1 }
-        b = mb
-      }
-    }
-    return b
-  }
-  return litUnionNoBase()
-}
-
-// Every other type (a primitive, record, map or function) is no literal set, so has no base.
-function litUnionNoBase(): i32 { return -1 }
 
 // The registered litunion alias's own arena index whose member set is exactly the str-literal
 // types `members`, or -1 — the arena twin of `litUnionAliasOfLitTexts`, needed because an
@@ -216,67 +110,4 @@ export function litUnionAliasTyOfMembers(members: i32[]): i32 {
   const a = luPosOfTexts(texts)
   if a < 0 { return -1 }
   return cUnionTyIxs[a]
-}
-
-// ── for range ──────────────────────────────────────────────────────────────
-// Whether the expression at `ix` is an integer literal this pass folds — a `NumLit` fitting
-// i32, a unary `+`/`-` over one, or either in parens. A `const` binding is not folded: the
-// checker keeps no constant-value scope, so folding one would widen "constant" for no reader.
-export function constIntExprIs(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const e = nodeAt(ix)
-  if e is Paren { return constIntExprIs(e.parInner) }
-  if e is Unary {
-    if e.unOp == "-" || e.unOp == "+" { return constIntExprIs(e.unArg) }
-    return false
-  }
-  return constIntLeafIs(ix)
-}
-
-// The leaf the sign/paren peel above delegates to: a `NumLit` answers from its lexeme, and a
-// name, call, operator or index is simply not constant — "no compile-time value" is the whole
-// answer, not a hole, since the direction rule then does not apply and the range keeps its
-// runtime contract.
-function constIntLeafIs(ix: i32) {
-  const e = nodeAt(ix)
-  if e is NumLit {
-    if numLexIsFloat(e.numText) { return false }
-    return numLexFitsI32(e.numText)
-  }
-  return false
-}
-
-// The folded i32 value of a `constIntExprIs` node. Asks the predicate first: every i32 is a
-// legal bound and step, so no value here could mean "not constant" — an in-band sentinel
-// would make each caller-side guard dead code. Anything else folds to 0 and must not be
-// reached.
-export function constIntExprVal(ix: i32) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const e = nodeAt(ix)
-  if e is Paren { return constIntExprVal(e.parInner) }
-  if e is Unary {
-    if e.unOp == "-" { return 0 - constIntExprVal(e.unArg) }
-    if e.unOp == "+" { return constIntExprVal(e.unArg) }
-    return 0
-  }
-  return constIntLeafVal(ix)
-}
-
-// `constIntLeafIs`'s value twin, paired arm for arm: the `NumLit` its predicate accepted
-// folds through the lexeme's own base, and every other kind answers 0 — a real bound, so
-// reachable only by a caller that skipped the predicate.
-function constIntLeafVal(ix: i32) {
-  const e = nodeAt(ix)
-  if e is NumLit { return parseI32(e.numText) }
-  return 0
-}
-
-export function literalsReset() { return litWide64 = sparseNew(0) }
-
-// Restores this module's per-compile globals to their initial values, as a fresh instance
-// has them (`checkStateReset`).
-export function checkLiteralsStateReset() {
-  litPinN = []
-  litPinT = []
-  return 0
 }

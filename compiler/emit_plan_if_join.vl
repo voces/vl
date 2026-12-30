@@ -26,12 +26,7 @@ import {
   ifListArmValueIx,
   ifThenValueIx,
 } from "./emit_if_arm_values"
-import {
-  exprIsNullLike,
-  ifChainAllBareNull,
-  ifLinkYieldsNull,
-} from "./emit_plan_if_tail"
-import { nulAtomWidenTexts } from "./emit_lit_atoms"
+import { exprIsNullLike, ifChainAllBareNull } from "./emit_plan_if_tail"
 import { exactArmRowOfTy, ifJoinNarrowsPerArm } from "./emit_local_slots"
 import { ifArmValueExpr } from "./emit_query"
 import {
@@ -47,13 +42,12 @@ import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
 import { vkNonNullTwin } from "./emit_list_rep"
 import { sSuperAt, sTwin } from "./emit_state"
 import { rlWrapIdx, sHeapIdx } from "./gen_state"
-import { holeOperandTyOf } from "./emit_ty_canon"
 import { nodeTyIsNullType } from "./check_node_tys"
 import { ifJoinTypedAtom } from "./emit_local_slots"
 import { ifJoinUnionNameIn } from "./emit_start_block"
 import { ifExprValtype } from "./emit_closure_sites"
 
-import { tyNulLitUnionMemberTexts, tyPeelNul } from "./tyquery"
+import { tyPeelNul } from "./tyquery"
 
 // The struct row of an if-expression's recorded type, any `| null` peeled: its destination's
 // record when the checker adopted one, -1 for a join that is no record.
@@ -136,19 +130,6 @@ export function ifRefJoinOf(ifIx: i32, fnIx: i32): RefJoin {
     return { rjKind: rk, rjSlot: nulUnitJoinRecordRow(ifIx, fnIx) }
   }
   return { rjKind: rk, rjSlot: slot }
-}
-
-// The join a value `if` at `ifIx` held at rep `rep` opens at: `ifRefJoinOf`'s, but a record join
-// whose slot does not fit `rep` (`recJoinSlotFits`), or a list join at another list's row, opens at
-// the row `rep` is stored at. The plan is a fact of the node, read before a consumer picks the rep.
-export function ifRefJoinAtRep(ifIx: i32, fnIx: i32, rep: i32): RefJoin {
-  const rj = ifRefJoinOf(ifIx, fnIx)
-  if rj.rjKind == "reflist" {
-    if listJoinSlotFits(rj.rjSlot, rep) { return rj }
-    return { rjKind: rj.rjKind, rjSlot: refListRepRow(rep) }
-  }
-  if rj.rjKind != "struct" || recJoinSlotFits(rj.rjSlot, rep) { return rj }
-  return { rjKind: rj.rjKind, rjSlot: recJoinRepRow(rep) }
 }
 
 // The ref-list row list rep `rep`, or a nullable list's inner one, is stored at; -1 for none.
@@ -241,40 +222,6 @@ function atomicJoinLeaf(ix: i32, fnIx: i32): boolean {
   return exprIsLitAtom(u, fnIx)
     || strReppedLitUnionAt(u, fnIx)
     || nulStrReppedNulLitPlace(u, fnIx)
-}
-
-// Whether join arm `armIx` holds a `K | null` atom at this instance: by its pin, or, for a hole
-// operand whose arm records no pin of its own, by the operand's pinned type.
-function joinArmHoldsNulAtom(armIx: i32, fnIx: i32): boolean {
-  if armIx < 0 { return false }
-  if nulAtomWidenTexts(armIx, fnIx).length > 0 { return true }
-  return tyNulLitUnionMemberTexts(holeOperandTyOf(armIx, fnIx)).length > 0
-}
-
-// Whether the string join at `ifIx` is non-null along its whole chain while an arm widens a
-// `K | null` atom, whose `-1` becomes `null`: the join's type dropped a null an arm still holds,
-// as a generic's `??` joined with a nullable pin's other side does.
-export function strJoinDropsNulAtom(ifIx: i32, fnIx: i32): boolean {
-  let cur = ifIx
-  let widens = false
-  while cur >= 0 {
-    if ifLinkYieldsNull(cur, fnIx) { return false }
-    const s = nodeAt(unwrapParen(cur))
-    cur = -1
-    if s is IfStmt {
-      if joinArmHoldsNulAtom(ifArmValueExpr(s.ifThen), fnIx) { widens = true }
-      if s.ifElse >= 0 {
-        if nodeAt(s.ifElse) is IfStmt {
-          cur = s.ifElse
-        } else {
-          if joinArmHoldsNulAtom(ifArmValueExpr(s.ifElse), fnIx) {
-            widens = true
-          }
-        }
-      }
-    }
-  }
-  return widens
 }
 
 // Whether `ix` is a re-readable place typed `K | null`, for string literals `K`, whose value

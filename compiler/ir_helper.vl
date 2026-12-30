@@ -24,7 +24,6 @@ import {
   repStoreHeap,
 } from "./ir_rep_store"
 import { decodeStr, strToCps } from "./strutil"
-import { idxFailFn, idxFailResult } from "./ir_index_trap"
 import { mkStr } from "./ast"
 import { irOpndRep } from "./ir"
 import { __f64bits__ as f64bits } from "vl:intrinsics"
@@ -88,12 +87,7 @@ import { RClosure, RMap, RNullable, RRaw, RRecord } from "./rep_node"
 import { mkArrayTy } from "./check_types"
 import { quoteLex } from "./emit_base"
 import { cpsToUtf8 } from "./strutil"
-import {
-  internAtom,
-  litAtomMark,
-  litAtomTextOf,
-  litAtomsClose,
-} from "./emit_lit_atoms"
+import { internAtom, litAtomMark, litAtomTextOf } from "./emit_lit_atoms"
 import {
   EqRecCand,
   IS_ALWAYS,
@@ -141,14 +135,12 @@ import {
   eqRepClaimed,
   eqRepElem,
   eqRepIsStr,
-  eqRepKind,
   eqRepList,
   eqRepNullSentinel,
   eqRepNullTested,
   eqRepNumKind,
   eqRepRec,
   eqRepRecClaimed,
-  eqRepSlot,
   eqRepWrapIdx,
   eqShapeIn,
   eqSideIsAtom,
@@ -193,15 +185,10 @@ import {
   mapResizeFnOf,
 } from "./ir_eq"
 import {
-  AS_FAIL_DOMS,
-  asFailFiles,
-  asFailWhys,
-  emitFnSpanStart,
   helpBoxArmFn,
   helpBoxPayloadFn,
   mvClassIsScalar,
   mvValClassOf,
-  rlRowMint,
   rvViewTy,
   sFieldCount,
   sFieldNames,
@@ -214,14 +201,9 @@ import {
   gHelpRvSync,
   gHelpViewRoot,
   gHelpsOnAsk,
-  gInitGLocs,
-  gInitGNames,
-  gInitReaders,
   mvValKindAt,
 } from "./gen_state"
 import {
-  ByteChunk,
-  LBK_REF,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
   PK_U8,
@@ -229,9 +211,6 @@ import {
   ba8Ty,
   bl8Ty,
   cloStructIdx,
-  dfeCallee,
-  dfeOn,
-  gImports,
   gMapDeletes,
   helpMapCompactFn,
   helpMapProbeFn,
@@ -247,8 +226,7 @@ import {
   uBoxIdx,
   uBoxPIdx,
 } from "./gen_state"
-import { strListHas, strListIndexOf } from "./listutil"
-import { AS_FAIL_FRACTION, AS_FAIL_OTHER, AS_FAIL_RANGE } from "./srcmap"
+import { AS_FAIL_FRACTION, AS_FAIL_RANGE } from "./srcmap"
 import { mValKeyBackOf, mapStrNullKey, valKeyRefHeap } from "./ir_val_key"
 import { elabFnSetIsPassing } from "./emit_elab"
 import { mapKeyIsStr } from "./rep_table"
@@ -1048,17 +1026,6 @@ export function irU8OfStrFnCode(out: u8[]): i32 {
   return finish("__vl_u8_of_str__", out)
 }
 
-// `__str_fill__(at, s) -> i32`: fills pool string `s`'s backing from the pool segment at offset
-// `at`, and answers the offset past it.
-export function irStrFillFnCode(out: u8[], seg: i32): i32 {
-  begin(I32())
-  const at = param(I32())
-  const s = param(str())
-  eff("array.init_data", sBackTy(), [strBack(s), i32(0), at, strLen(s)], seg)
-  ret(add(at, strLen(s)))
-  return finish("__str_fill__", out)
-}
-
 function shru(a: Opnd, k: i32): Opnd { return op(I32(), "shru", a, i32(k)) }
 
 function or(a: Opnd, b: Opnd): Opnd { return op(I32(), "or", a, b) }
@@ -1281,59 +1248,6 @@ function printText(text: string) {
   for c in text.bytes() { eff("call", -1, [i32(c)], 2) }
 }
 
-// `__log__(offset, length)`: prints each tag/value pair of the linear-memory log, as the host's
-// `__log__` import would. A nonzero tag traps: only plain i32 values are decoded.
-export function irMemLogFnCode(out: u8[]): i32 {
-  begin(repNever())
-  const off = param(I32())
-  const len = param(I32())
-  const cur = local(I32(), 2)
-  set(cur, off)
-  open()
-  exitIf(test("ge", cur, add(off, len)), 0)
-  trapIf(truthy(raw(I32(), "load", -1, [cur], 0)))
-  eff("call", -1, [raw(I32(), "load", -1, [add(cur, i32(4))], 0)], 0)
-  set(cur, add(cur, i32(8)))
-  loopIn(0, close())
-  return finish("__log__", out)
-}
-
-// Prints `strs[k]` when parameter `p` is row `k`.
-function printPick(p: Opnd, strs: string[]) {
-  let k = 0
-  while k < strs.length {
-    const c = test("eq", p, def(I32(), { rlVal: k, rlSlot: false }))
-    open()
-    printText(strs[k])
-    when(c, close())
-    k = k + 1
-  }
-}
-
-// `__init_fail__(g, verb, r)`: prints "`name` read|written before its initializer ran (place),
-// via reader" from the guard rows, then traps. Each row's text is here once, however many sites
-// name it.
-export function irInitFailFnCode(out: u8[]): i32 {
-  begin(repNever())
-  const g = param(I32())
-  const verb = param(I32())
-  const r = param(I32())
-  printPick(g, gInitGNames)
-  const written = truthy(verb)
-  open()
-  printText("written")
-  const w = close()
-  open()
-  printText("read")
-  put(sIf(written, w, close(), -1, true))
-  printText(" before its initializer ran")
-  printPick(g, gInitGLocs)
-  printPick(r, gInitReaders)
-  eff("call", -1, [], gTrapFlushIdx)
-  put({ tpWhy: 0 })
-  return finish("__init_fail__", out)
-}
-
 function divu(a: Opnd, b: Opnd): Opnd { return instr(I32(), 0x6e, [a, b]) }
 
 // Prints `x`, a non-negative i32, in decimal: `p` climbs to x's leading power of ten, then each
@@ -1546,45 +1460,6 @@ function printNumber(v: OVar, kind: OVar, floats: boolean, p: OVar, at: i32) {
     put(sIf(sci, exps, close(), -1, true))
   }
   put({ bkLabel: 10, bkBody: close(), bkOut: -1 })
-}
-
-// `__as_fail__(file, line, colRow, why, v)`: prints "as! <domain> at <file>:<line>:<col>: ", the
-// number `v` that did not fit and why; each site traps after it, so a reason costs a site one
-// call. `file` and `why` index `asFailFiles` and `asFailWhys`; `printNumber` says how `v` is held.
-export function irAsFailFnCode(out: u8[]): i32 {
-  begin(repNever())
-  const file = param(I32())
-  const line = param(I32())
-  const colRow = param(I32())
-  const why = param(I32())
-  const v = param(I64())
-  const p = local(I32(), 5)
-  const kind = local(I32(), 6)
-  printText("as! ")
-  set(p, op(I32(), "and", colRow, i32(7)))
-  printPick(p, AS_FAIL_DOMS)
-  set(kind, op(I32(), "and", shru(colRow, 3), i32(3)))
-  const placed = truthy(line)
-  open()
-  printText(" at ")
-  printPick(file, asFailFiles)
-  printDecimal(line, p)
-  printText(":")
-  if colRow is OVar { set(colRow, shru(colRow, 5)) }
-  printDecimal(colRow, p)
-  when(placed, close())
-  printText(": ")
-  // A program whose casts only miss a type holds no number to print.
-  if strListHas(asFailWhys, AS_FAIL_RANGE) {
-    const num = test("ne", why, i32(strListIndexOf(asFailWhys, AS_FAIL_OTHER)))
-    open()
-    printNumber(v, kind, strListHas(asFailWhys, AS_FAIL_FRACTION), p, 7)
-    printText(" is ")
-    when(num, close())
-  }
-  printPick(why, asFailWhys)
-  eff("call", -1, [], gTrapFlushIdx)
-  return finish("__as_fail__", out)
 }
 
 // `__int_fail__(text, v)` and, with `floats`, `__num_fail__(text, v, kind)`: `text`, which says where, then
@@ -2246,15 +2121,6 @@ export function irMapOpFuncType(op: i32, t: MapCompactTys) {
   return 0
 }
 
-// Map operation `op`'s helper name stem, as in `__map_<stem>_<row>__`.
-export function irMapOpName(op: i32): string {
-  if op == MAP_OP_DELETE { return "delete" }
-  if op == MAP_OP_CLEAR { return "clear" }
-  if op == MAP_OP_FIND { return "find" }
-  if op == MAP_OP_KEYS { return "keys" }
-  return "vals"
-}
-
 // The body of map operation `op`'s helper over shape tys `t`, one producer per operation.
 export function irMapOpFnCode(out: u8[], op: i32, t: MapCompactTys): i32 {
   if op == MAP_OP_DELETE { return mapDeleteFnCode(out, t) }
@@ -2865,486 +2731,8 @@ export function irListCopyFnCode(out: u8[], lTy: i32, bTy: i32): i32 {
 
 // —— scalar and record list views ——
 
-// A view list: its wrapper and backing; the box struct a record element is boxed into, or the
-// inner list's wrapper (-1 for a scalar list, whose elements are `f64` when `vlF64`, else `i64`);
-// the null box tag; whether its rows resolved (when not, each helper is unreachable); and whether
-// an element is read as a nullable reference, as the backing holds it (`vlElemNul`).
-export type ViewList = {
-  vlWrap: i32,
-  vlBack: i32,
-  vlBox: i32,
-  vlF64: boolean,
-  vlNullTag: i32,
-  vlBuilt: boolean,
-  vlElemNul: boolean,
-}
-
-// One view row: its view type, source wrapper and backing; a scalar row's element convert; a record
-// row's box tag and nullability; a list of lists' inner view maker `vrMk`, whose view,
-// wrapper `vrMkWrap`, a union element holds in payload box `vrBox` under `vrTag`; or a
-// source union's members reboxed into that box, one leaf of `vrRebox` each.
-export type ViewRow = {
-  vrVt: i32,
-  vrSrcWrap: i32,
-  vrSrcBack: i32,
-  vrConv: i32,
-  vrTag: i32,
-  vrNul: boolean,
-  vrMk: i32,
-  vrBox: i32,
-  vrMkWrap: i32,
-  vrRebox: ReboxLeaf[],
-  vrPlain: boolean,
-}
-
-// A source box under tag `rbFrom` whose list, wrapper `rbFromWrap`, maker `rbMk` views as wrapper
-// `rbMkWrap`, reboxed under tag `rbTo`.
-export type ReboxLeaf = {
-  rbFrom: i32,
-  rbFromWrap: i32,
-  rbMk: i32,
-  rbMkWrap: i32,
-  rbTo: i32,
-}
-
-// `idx` when it is below the length of list `recv` (wrapper `wrap`), else -1, so an out-of-range
-// read traps as an inline guarded read does.
-function guardedIdx(idx: Opnd, recv: Opnd, wrap: i32): Opnd {
-  const inRange = instr(BOOL(), 0x49, [idx, field(recv, wrap, 1, I32())])
-  return raw(I32(), "select", -1, [idx, i32(-1), inRange], 0)
-}
-
-// Hands an index `ix` past the end of list `recv` (wrapper `wrap`) and that list's length to
-// `__index_fail__`, before the `guardedIdx` read that traps.
-function noteFailedIdx(ix: Opnd, recv: Opnd, wrap: i32) {
-  const h = idxFailFn()
-  if h < 0 { return }
-  const bad = geU(ix, field(recv, wrap, 1, I32()))
-  open()
-  const len = field(recv, wrap, 1, I32())
-  if idxFailResult() == "" {
-    eff("call", -1, [ix, len], h)
-  } else {
-    // The 0 a plain build's helper answers is taken by a test with nothing to run.
-    when(truthy(raw(I32(), "call", -1, [ix, len], h)), [])
-  }
-  when(bad, close())
-}
-
 function isView(x: Opnd, vt: i32): Opnd {
   return raw(BOOL(), "ref.test", vt, [x], 0)
-}
-
-function viewOf(x: Opnd, vt: i32): Opnd {
-  return raw(arr(vt, true), "ref.cast", vt, [x], 0)
-}
-
-// The rep of a list `l` element as its helpers yield it.
-function viewElem(l: ViewList): i32 {
-  if l.vlBox >= 0 { return arr(l.vlBox, l.vlElemNul) }
-  return if l.vlF64 { F64() } else { I64() }
-}
-
-// `__sv_mk_p__(src)`: a view of `src` over destination wrapper `dstWrap`, its backing sized to the
-// source's length so `sync` fills it in place.
-export function irSvMkFnCode(
-  out: u8[],
-  l: ViewList,
-  r: ViewRow,
-  sync: i32,
-): i32 {
-  begin(arr(l.vlWrap, false))
-  const src = param(arr(r.vrSrcWrap, true))
-  const s = local(arr(r.vrSrcWrap, false), 1)
-  const n = local(I32(), 2)
-  set(s, raw(arr(r.vrSrcWrap, false), "ref.as_non_null", r.vrSrcWrap, [src], 0))
-  set(n, field(s, r.vrSrcWrap, 1, I32()))
-  const sized = raw(arr(l.vlBack, false), "array.new_default", l.vlBack, [n], 0)
-  const v = raw(
-    arr(r.vrVt, false),
-    "struct.new",
-    r.vrVt,
-    [sized, i32(0), n, s],
-    0,
-  )
-  ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
-  return finish("__sv_mk__", out)
-}
-
-// Writes the first `n` elements of source `s` into backing `bk` at the view's element, `i` the
-// counter: a view's sync loop.
-function viewFillBack(
-  l: ViewList,
-  r: ViewRow,
-  s: OVar,
-  bk: OVar,
-  n: OVar,
-  i: OVar,
-) {
-  set(i, i32(0))
-  open()
-  exitIf(test("ge", i, n), 0)
-  // A nullable record row's box is a valued `if`, and a union arm's box is built over its view,
-  // so the store's leading operands go first.
-  if r.vrConv < 0 && (r.vrNul || r.vrBox >= 0) {
-    const pb = raw(arr(l.vlBack, true), "push", -1, [bk], 0)
-    const pi = raw(I32(), "push", -1, [i], 0)
-    eff("array.set", l.vlBack, [pb, pi, sourceElem(l, r, s, i, false)], 0)
-  } else {
-    eff("array.set", l.vlBack, [bk, i, sourceElem(l, r, s, i, false)], 0)
-  }
-  set(i, add(i, i32(1)))
-  loopIn(0, close())
-}
-
-function tagOf(t: i32): Opnd { return def(I32(), { rlVal: t, rlSlot: false }) }
-
-// Element `ix` of row `r`'s source list `s` of union boxes: a box under a leaf's tag `rbFrom`
-// reboxed under its `rbTo` over the view its list makes, any other box as it stands.
-function reboxedElem(
-  l: ViewList,
-  r: ViewRow,
-  s: Opnd,
-  ix: OVar,
-  guard: boolean,
-): Opnd {
-  return reboxFrom(l, r, s, ix, guard, 0)
-}
-
-// Leaf `k` on of `reboxedElem`'s tests: that leaf's rebox, else the next leaf's, else the box.
-function reboxFrom(
-  l: ViewList,
-  r: ViewRow,
-  s: Opnd,
-  ix: OVar,
-  guard: boolean,
-  k: i32,
-): Opnd {
-  if k >= r.vrRebox.length { return sourceBox(l, r, s, ix, guard) }
-  const lf = r.vrRebox[k]
-  const isFrom = test(
-    "eq",
-    field(sourceBox(l, r, s, ix, guard), l.vlBox, 0, I32()),
-    i32(lf.rbFrom),
-  )
-  const o = local(viewElem(l), -1)
-  open()
-  const pb = raw(
-    arr(r.vrBox, false),
-    "ref.cast",
-    r.vrBox,
-    [sourceBox(l, r, s, ix, guard)],
-    0,
-  )
-  const pl = field(pb, r.vrBox, 1, arr(-18, true))
-  const inner = raw(
-    arr(lf.rbFromWrap, false),
-    "ref.cast",
-    lf.rbFromWrap,
-    [pl],
-    0,
-  )
-  const vw = raw(arr(lf.rbMkWrap, false), "call", -1, [inner], lf.rbMk)
-  const bx = raw(
-    arr(r.vrBox, false),
-    "struct.new",
-    r.vrBox,
-    [i32(lf.rbTo), vw],
-    0,
-  )
-  set(o, raw(viewElem(l), "ref.cast", l.vlBox, [bx], 0))
-  const a = close()
-  open()
-  set(o, reboxFrom(l, r, s, ix, guard, k + 1))
-  return ifValue(isFrom, o, a, close())
-}
-
-// Row `r`'s inner list `ix` read as its view and boxed under the union arm tag `vrTag`.
-function armBoxedView(
-  l: ViewList,
-  r: ViewRow,
-  s: Opnd,
-  ix: OVar,
-  guard: boolean,
-): Opnd {
-  const vw = raw(
-    arr(r.vrMkWrap, false),
-    "call",
-    -1,
-    [sourceRec(r, s, ix, guard)],
-    r.vrMk,
-  )
-  const bx = raw(
-    arr(r.vrBox, false),
-    "struct.new",
-    r.vrBox,
-    [i32(r.vrTag), vw],
-    0,
-  )
-  return raw(viewElem(l), "ref.cast", l.vlBox, [bx], 0)
-}
-
-// Element `ix` of row `r`'s source list `s` of union boxes, at the view list's element rep.
-function sourceBox(
-  l: ViewList,
-  r: ViewRow,
-  s: Opnd,
-  ix: OVar,
-  guard: boolean,
-): Opnd {
-  const src = field(s, r.vrSrcWrap, 0, arr(r.vrSrcBack, true))
-  const at: Opnd = if guard { guardedIdx(ix, s, r.vrSrcWrap) } else { ix }
-  return raw(viewElem(l), "array.get", r.vrSrcBack, [src, at], 0)
-}
-
-// Element `ix` of row `r`'s source list `s`, with `guard` bounded against that list's length:
-// converted for a scalar row; for a record row boxed under the row's tag, and a `null` element of
-// a nullable row under the null tag.
-function sourceElem(
-  l: ViewList,
-  r: ViewRow,
-  s: Opnd,
-  ix: OVar,
-  guard: boolean,
-): Opnd {
-  // A record of a width-prefix view is read as it stands: its struct subtypes the element's.
-  if r.vrPlain {
-    const src = field(s, r.vrSrcWrap, 0, arr(r.vrSrcBack, true))
-    const at: Opnd = if guard { guardedIdx(ix, s, r.vrSrcWrap) } else { ix }
-    return raw(viewElem(l), "array.get", r.vrSrcBack, [src, at], 0)
-  }
-  // An inner list is read as the view its own pair makes of it, minted per read; `null` stays.
-  if r.vrRebox.length > 0 && r.vrBox >= 0 {
-    return reboxedElem(l, r, s, ix, guard)
-  }
-  if r.vrMk >= 0 {
-    if r.vrBox >= 0 && !r.vrNul { return armBoxedView(l, r, s, ix, guard) }
-    if r.vrBox >= 0 {
-      // A `null` element is the union's `null` box.
-      const isNulB = raw(
-        BOOL(),
-        "ref.is_null",
-        -1,
-        [sourceRec(r, s, ix, guard)],
-        0,
-      )
-      const ob = local(viewElem(l), -1)
-      open()
-      const nb = raw(
-        arr(r.vrBox, false),
-        "struct.new",
-        r.vrBox,
-        [i32(l.vlNullTag), raw(arr(-15, true), "ref.null", -15, [], 0)],
-        0,
-      )
-      set(ob, raw(viewElem(l), "ref.cast", l.vlBox, [nb], 0))
-      const na = close()
-      open()
-      set(ob, armBoxedView(l, r, s, ix, guard))
-      return ifValue(isNulB, ob, na, close())
-    }
-    if !r.vrNul {
-      return raw(viewElem(l), "call", -1, [sourceRec(r, s, ix, guard)], r.vrMk)
-    }
-    const isNul = raw(
-      BOOL(),
-      "ref.is_null",
-      -1,
-      [sourceRec(r, s, ix, guard)],
-      0,
-    )
-    const o = local(viewElem(l), -1)
-    open()
-    set(o, raw(viewElem(l), "ref.null", l.vlBox, [], 0))
-    const a = close()
-    open()
-    set(o, raw(viewElem(l), "call", -1, [sourceRec(r, s, ix, guard)], r.vrMk))
-    return ifValue(isNul, o, a, close())
-  }
-  if r.vrConv >= 0 {
-    const src = field(s, r.vrSrcWrap, 0, arr(r.vrSrcBack, true))
-    const at: Opnd = if guard { guardedIdx(ix, s, r.vrSrcWrap) } else { ix }
-    return instr(viewElem(l), r.vrConv, [aget(r.vrSrcBack, src, at)])
-  }
-  const box = viewElem(l)
-  if !r.vrNul { return boxedRec(l, r, s, ix, guard) }
-  const isNul = raw(BOOL(), "ref.is_null", -1, [sourceRec(r, s, ix, guard)], 0)
-  const o = local(box, -1)
-  open()
-  const nt = tagOf(l.vlNullTag)
-  set(
-    o,
-    raw(
-      box,
-      "struct.new",
-      l.vlBox,
-      [nt, raw(arr(-15, true), "ref.null", -15, [], 0)],
-      0,
-    ),
-  )
-  const a = close()
-  open()
-  set(o, boxedRec(l, r, s, ix, guard))
-  return ifValue(isNul, o, a, close())
-}
-
-function sourceRec(r: ViewRow, s: Opnd, ix: OVar, guard: boolean): Opnd {
-  const src = field(s, r.vrSrcWrap, 0, arr(r.vrSrcBack, true))
-  const at: Opnd = if guard { guardedIdx(ix, s, r.vrSrcWrap) } else { ix }
-  return raw(arr(-1, true), "array.get", r.vrSrcBack, [src, at], 0)
-}
-
-// Row `r`'s record `ix` boxed under its tag; the tag is written first, as the box's field 0.
-function boxedRec(
-  l: ViewList,
-  r: ViewRow,
-  s: Opnd,
-  ix: OVar,
-  guard: boolean,
-): Opnd {
-  const t = tagOf(r.vrTag)
-  return raw(
-    viewElem(l),
-    "struct.new",
-    l.vlBox,
-    [t, sourceRec(r, s, ix, guard)],
-    0,
-  )
-}
-
-// `__sv_sync_d__(x)` / `__rv_sync__(x)` -> x: when `x` is a view, its snapshot refilled from its
-// source: the backing grown to the source's length when short, each element written, the length.
-export function irViewSyncFnCode(
-  out: u8[],
-  l: ViewList,
-  rows: ViewRow[],
-  name: string,
-): i32 {
-  if !l.vlBuilt { return unreachableHelper(out, name) }
-  begin(arr(l.vlWrap, false))
-  const x = param(arr(l.vlWrap, true))
-  const n = local(I32(), 1)
-  const i = local(I32(), 2)
-  const bk = local(arr(l.vlBack, true), 3)
-  let j = 0
-  while j < rows.length {
-    const r = rows[j]
-    const vt = r.vrVt
-    const v = local(arr(vt, true), 4 + 2 * j)
-    const s = local(arr(r.vrSrcWrap, true), 5 + 2 * j)
-    const c = isView(x, vt)
-    open()
-    set(v, viewOf(x, vt))
-    set(s, field(v, vt, 3, arr(r.vrSrcWrap, true)))
-    set(n, field(s, r.vrSrcWrap, 1, I32()))
-    const short = test("lt", field(v, vt, 2, I32()), n)
-    open()
-    eff(
-      "struct.set",
-      vt,
-      [v, raw(arr(l.vlBack, false), "array.new_default", l.vlBack, [n], 0)],
-      0,
-    )
-    eff("struct.set", vt, [v, n], 2)
-    when(short, close())
-    set(bk, field(v, vt, 0, arr(l.vlBack, true)))
-    viewFillBack(l, r, s, bk, n, i)
-    eff("struct.set", vt, [v, n], 1)
-    when(c, close())
-    j = j + 1
-  }
-  ret(raw(arr(l.vlWrap, false), "ref.as_non_null", l.vlWrap, [x], 0))
-  return finish(name, out)
-}
-
-// `__sv_get_d__(x, i)` / `__rv_get__(x, i)`: element `i` of `x`, from the source when `x` is a view.
-export function irViewGetFnCode(
-  out: u8[],
-  l: ViewList,
-  rows: ViewRow[],
-  name: string,
-): i32 {
-  if !l.vlBuilt { return unreachableHelper(out, name) }
-  begin(viewElem(l))
-  const x = param(arr(l.vlWrap, true))
-  const ix = param(I32())
-  let j = 0
-  while j < rows.length {
-    const r = rows[j]
-    const s = local(arr(r.vrSrcWrap, true), 2 + j)
-    const c = isView(x, r.vrVt)
-    open()
-    set(s, field(viewOf(x, r.vrVt), r.vrVt, 3, arr(r.vrSrcWrap, true)))
-    noteFailedIdx(ix, s, r.vrSrcWrap)
-    ret(sourceElem(l, r, s, ix, true))
-    when(c, close())
-    j = j + 1
-  }
-  const own = field(x, l.vlWrap, 0, arr(l.vlBack, true))
-  noteFailedIdx(ix, x, l.vlWrap)
-  const at = guardedIdx(ix, x, l.vlWrap)
-  if l.vlBox < 0 || l.vlElemNul {
-    ret(raw(viewElem(l), "array.get", l.vlBack, [own, at], 0))
-  } else {
-    const e = raw(arr(l.vlBox, true), "array.get", l.vlBack, [own, at], 0)
-    ret(raw(viewElem(l), "ref.as_non_null", l.vlBox, [e], 0))
-  }
-  return finish(name, out)
-}
-
-// `__view_root__(x)`: the list view `x` reads through, or `x` itself when it is no view, so an
-// identity compare finds a view and its source one list (T6.2).
-export function irViewRootFnCode(
-  out: u8[],
-  rows: ViewRow[],
-  name: string,
-): i32 {
-  const eq = arr(-19, true)
-  begin(eq)
-  const x = param(eq)
-  for r in rows {
-    const c = isView(x, r.vrVt)
-    open()
-    const src = field(viewOf(x, r.vrVt), r.vrVt, 3, arr(r.vrSrcWrap, true))
-    ret(raw(eq, "ref.cast", -19, [src], 0))
-    when(c, close())
-  }
-  ret(x)
-  return finish(name, out)
-}
-
-// `__sv_len_d__(x)` / `__rv_len__(x) -> i32`: the length of `x`, its source's when it is a view.
-export function irViewLenFnCode(
-  out: u8[],
-  l: ViewList,
-  rows: ViewRow[],
-  name: string,
-): i32 {
-  if !l.vlBuilt { return unreachableHelper(out, name) }
-  begin(I32())
-  const x = param(arr(l.vlWrap, true))
-  for r in rows {
-    const c = isView(x, r.vrVt)
-    open()
-    ret(
-      field(
-        field(viewOf(x, r.vrVt), r.vrVt, 3, arr(r.vrSrcWrap, true)),
-        r.vrSrcWrap,
-        1,
-        I32(),
-      ),
-    )
-    when(c, close())
-  }
-  ret(field(x, l.vlWrap, 1, I32()))
-  return finish(name, out)
-}
-
-// A helper body that is never called: a module whose view rows did not resolve still declares it.
-function unreachableHelper(out: u8[], name: string): i32 {
-  begin(I32())
-  put({ tpWhy: 0 })
-  return finish(name, out)
 }
 
 // `$eq`'s functype for rep pair row `row`: each operand at its parameter rep (`eqParamRep`), and
@@ -3887,39 +3275,6 @@ function isStrBody(v: OVar, text: string): i32 {
   while j < bytes.length {
     returnIf(test("ne", byteAt(bk, plus(at, j)), i32(bytes[j])), i32(0))
     j = j + 1
-  }
-  return 0
-}
-
-// Rewrites each atom-string `$eq` among `held`, the code entries held back past the imports, once
-// every thunk is written: the interner is closed before the atom-string `$eq` is written. Its body
-// banks no span row and calls nothing, so its held entry is swapped in place.
-export function irAtomReadersRewrite(held: ByteChunk[]): i32 {
-  litAtomsClose()
-  let row = 0
-  while row < gEqRepL.length && row < gEqRepR.length {
-    const l = gEqRepL[row]
-    const r = gEqRepR[row]
-    if eqAtomStrPair(l, r) || eqAtomStrPair(r, l) {
-      const e = helpEqRepFnMode(l, r, gEqRepKey[row], gEqRepMem[row]) - gImports
-      const rows = emitFnSpanStart.length
-      const calls = dfeCallee.length
-      const entry: u8[] = []
-      if irEqRepFnCode(entry, row) < 0 { return -1 }
-      if (
-        !dfeOn
-        || e < 0
-        || e >= held.length
-        || emitFnSpanStart.length != rows
-        || dfeCallee.length != calls
-      ) {
-        return emitFail(
-          "emitProgram: the atom-string $eq is not held where it is rewritten",
-        )
-      }
-      held[e] = { b: entry }
-    }
-    row = row + 1
   }
   return 0
 }
@@ -4603,44 +3958,6 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   probeVal(i, ix, key, kb, count, lv, mask, slot, ent, start, tag, ev)
   ret(slot)
   return finish("__map_probe_val__", out)
-}
-
-// Pushes the ref-list row, backing, wrapper and element code (`mValKeyElem`) of value key code
-// `code`'s key list onto `out`, from the list rep `$eq` reads keys at; -1 for a key with none.
-export function mapValKeyListOf(code: i32, out: i32[]): i32 {
-  const k = mapValKeyTyOf(code)
-  if k < 0 { return -1 }
-  const l = eqRepList(repNodeOfTy(mkArrayTy(k)))
-  if l < 0 || eqRepKind(l) < 0 { return -1 }
-  // A reference element's row may have no reader yet; it is minted here, as `listFitElemKind` does.
-  if eqRepKind(l) == LBK_REF && rlRowMint(k) < 0 { return -1 }
-  const e = eqRepElem(l)
-  const c = keyElemCode(e)
-  if c < -4 { return -1 }
-  out.push(if eqRepKind(l) == LBK_REF { eqRepSlot(l) } else { -1 })
-  out.push(eqRepBackIdx(l))
-  out.push(eqRepWrapIdx(l))
-  out.push(c)
-  out.push(eqRepKind(l))
-  return 0
-}
-
-// The element code of a key stored at rep `e`, as `eqReadRep` reads it: its heap for a reference,
-// else -1 i32, -2 i64, -3 f64, -4 f32; -5 for a rep it does not read.
-function keyElemCode(e: i32): i32 {
-  const n = eqRepNumKind(e)
-  if n == 3 { return -2 }
-  if n == 4 { return -3 }
-  if n == 5 { return -4 }
-  if n >= 0 { return -1 }
-  if eqRepList(e) >= 0 { return eqRepWrapIdx(eqRepList(e)) }
-  if eqRepRec(e) >= 0 { return recHeapOf(eqRepRec(e)) }
-  const h = eqParamHeap(e)
-  if h >= 0 { return h }
-  const s = eqUnionSide(e)
-  if s == 2 || s == 0 && eqRepIsStr(e) { return sTy() }
-  if s == 3 || eqSideIsAtom(s) || s == 0 && eqArmKind(e) == 1 { return -1 }
-  return -5
 }
 
 // The rep a key of value key code `code` is stored at: its key type's list element, or the rep its

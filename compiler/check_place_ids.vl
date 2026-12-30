@@ -48,31 +48,17 @@ import {
   nodeAt,
 } from "./ast"
 import { keyLastStepAt, placeKeyOf } from "./check_places"
-import { identSlotOf, slotNameOf } from "./check_scopes"
+import { identSlotOf } from "./check_scopes"
 
 export const PLACE_NONE = -1
 
 // Per place: its root's slot, its spelling, whether it lies below the root, the place one step
 // above it (PLACE_NONE for a root), and the next place rooted at its slot. `plHead` maps a slot
 // to the newest place rooted there; `plSpelled` holds every spelling a place has.
-let plDecl: i32[] = []
-let plText: string[] = []
-let plPath: boolean[] = []
-let plParent: i32[] = []
-let plNext: i32[] = []
-let plHead: Map<i32, i32> = Map()
-let plSpelled: Map<string, boolean> = Map()
-
-export function placeIdsReset() {
-  plDecl = []
-  plText = []
-  plPath = []
-  plParent = []
-  plNext = []
-  plHead = Map()
-  plSpelled = Map()
-  return 0
-}
+const plDecl: i32[] = []
+const plText: string[] = []
+const plNext: i32[] = []
+const plHead: Map<i32, i32> = Map()
 
 // The place rooted at slot `decl` spelled `text`, or PLACE_NONE when none has been made.
 export function placeFind(decl: i32, text: string): i32 {
@@ -84,9 +70,9 @@ export function placeFind(decl: i32, text: string): i32 {
   return PLACE_NONE
 }
 
-// The place rooted at slot `decl` spelled `text`, made on first use with every place above it;
-// `path` says it lies below the root. A slot of -1 is no place.
-export function placeIntern(decl: i32, text: string, path: boolean): i32 {
+// The place rooted at slot `decl` spelled `text`, made on first use with every place above it.
+// A slot of -1 is no place.
+export function placeIntern(decl: i32, text: string): i32 {
   if decl == -1 || text == "" { return PLACE_NONE }
   const hit = placeFind(decl, text)
   if hit >= 0 { return hit }
@@ -94,67 +80,20 @@ export function placeIntern(decl: i32, text: string, path: boolean): i32 {
   let parent = PLACE_NONE
   if cut > 0 {
     const up = text.slice(0, cut)
-    parent = placeIntern(decl, up, keyLastStepAt(up) > 0)
+    parent = placeIntern(decl, up)
   }
   const p = plDecl.length
   plDecl.push(decl)
   plText.push(text)
-  plPath.push(path)
-  plParent.push(parent)
   plNext.push(plHead[decl] ?? -1)
   plHead[decl] = p
-  plSpelled[text] = true
   return p
-}
-
-// The place that is slot `decl` itself, spelled by its name, made on first use.
-export function placeBare(decl: i32): i32 {
-  return placeIntern(decl, slotNameOf(decl), false)
 }
 
 // The slot `p`'s root binds, or -1.
 export function placeDecl(p: i32): i32 {
   if p < 0 || p >= plDecl.length { return -1 }
   return plDecl[p]
-}
-
-// The spelling of `p` (`o.v`, `xs[0]`), for diagnostics and the stores still keyed by spelling.
-export function placeText(p: i32): string {
-  if p < 0 || p >= plText.length { return "" }
-  return plText[p]
-}
-
-// Whether `p` lies below its root: a field, a cell or every element rather than the binding.
-export function placeIsPath(p: i32): boolean {
-  if p < 0 || p >= plPath.length { return false }
-  return plPath[p]
-}
-
-// Whether place `p` lies strictly below place `anc`: a field, a cell or an element of it, at any
-// depth.
-export function placeBelow(p: i32, anc: i32): boolean {
-  if anc < 0 || p < 0 || p >= plParent.length { return false }
-  let q = plParent[p]
-  while q >= 0 {
-    if q == anc { return true }
-    q = plParent[q]
-  }
-  return false
-}
-
-// Whether place `p` lies strictly below place `anc` through a subscript of it: a cell or an
-// element of `anc`, or a place below one.
-export function placeBelowCell(p: i32, anc: i32): boolean {
-  if anc < 0 || p < 0 || p >= plParent.length { return false }
-  let q = p
-  while q >= 0 && plParent[q] != anc { q = plParent[q] }
-  return q >= 0 && plText[q][plText[anc].length] == '['
-}
-
-// The place one step `step` (`.f`, `[0]`, `[*]`) below `p`.
-export function placeWith(p: i32, step: string): i32 {
-  if p < 0 || p >= plDecl.length { return PLACE_NONE }
-  return placeIntern(plDecl[p], plText[p] + step, true)
 }
 
 // The place the expression at `ix` reads, made on first use, or PLACE_NONE.
@@ -164,34 +103,8 @@ export function placeOf(ix: i32): i32 {
   const root = placeRootIdent(ix)
   if root < 0 { return PLACE_NONE }
   const r = nodeAt(root)
-  if r is Ident {
-    return placeIntern(
-      identSlotOf(root, r.identName),
-      text,
-      text != r.identName,
-    )
-  }
+  if r is Ident { return placeIntern(identSlotOf(root, r.identName), text) }
   return PLACE_NONE
-}
-
-// The place the expression at `ix` reads when one has been made, else PLACE_NONE. A read asks
-// this: a place never narrowed has no overlay slot to find.
-export function placeAt(ix: i32): i32 { return placeAtKey(ix, placeKeyOf(ix)) }
-
-// `placeAt` for a caller already holding `text`, the expression's `placeKeyOf` spelling.
-export function placeAtKey(ix: i32, text: string): i32 {
-  if text == "" { return PLACE_NONE }
-  if !plSpelled.has(text) { return PLACE_NONE }
-  return placeFind(placeRootSlotOf(ix), text)
-}
-
-// The slot the root name of the place expression at `ix` binds, or -1.
-export function placeRootSlotOf(ix: i32): i32 {
-  const root = placeRootIdent(ix)
-  if root < 0 { return -1 }
-  const r = nodeAt(root)
-  if r is Ident { return identSlotOf(root, r.identName) }
-  return -1
 }
 
 // The `Ident` a place expression hangs from, or -1 when `ix` is no place's spine.

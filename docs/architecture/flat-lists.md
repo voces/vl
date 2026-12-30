@@ -10,9 +10,8 @@
 **Invariant.** Under `-O`, a list's backing holds its records' fields side by side only where the
 record is 1 to 8 numbers of one type and no function of the module writes a field of such a record,
 compares one by identity, or takes or returns one across the module's boundary.
-`compiler/ir_flat.vl:flatDecide` answers it once, over the IR of every function and start body, and
-a missing body leaves every list boxed. `flatDecideUnits` answers it for a module of units
-([`ir-unit`](ir-unit.md)), by the reps of the list and its record.
+`compiler/ir_flat.vl:flatDecideUnits` answers it once, over the IR of every unit ([`ir-unit`](ir-unit.md)), by the reps
+of the list and its record, and a missing body leaves every list boxed.
 
 **Class.** The cost of a list of small records does not include one object per record. A read makes
 a new record, a store copies the fields, and nothing in the program can tell a copy from the
@@ -35,16 +34,15 @@ compare through a union.
 
 ## Relation to other pages
 
-- [`ir-closed`](ir-closed/README.md): the decision reads built IR once no unit is built again, and
+- The decision reads built IR once no unit is built again, and
   writes only the slots a read needs (`lgSlots`, `xfSlots`).
-- [`clo-copy`](clo-copy.md) copies functions after the decision, so a copy reads the same table.
 - [`record-fields`](record-fields.md) decides first. Both ask one scan of writes
-  (`compiler/ir_rec_writes.vl`), which `compiler/ir_build.vl:irRecValuePlan` runs.
+  (`compiler/ir_rec_writes.vl`).
 - [`loop-chunk`](loop-chunk.md) works on the emitted module.
 
 ## Interface
 
-- **Reasons a list stays boxed** (`compiler/ir_flat.vl:flatDecide`), keyed by the record's heap: a
+- **Reasons a list stays boxed** (`compiler/ir_flat.vl:flatDecideUnits`), keyed by the record's heap: a
   field write, an identity compare, an exported signature that reaches the record, one value filling
   the list, a null element, a backing shared with a map or another element, a record with a
   supertype, a subtype or its own tag, a constant initializer that already wrote the backing, and

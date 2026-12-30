@@ -331,8 +331,8 @@ const importsMoved = (uris: string[], typed: boolean): void => {
 
 documents.onDidChangeContent(({ document: { uri } }) => {
   connection.console.log(`[Server(${process.pid}) ${workspaceFolder}] Document changed: ${uri}`);
-  // The new core answers a key without a check, so one that takes long waits for as long a pause.
-  const took = wasmChecker?.asksCore() ? checkedByUri.get(uri)?.took ?? 0 : 0;
+  // A key is answered without a check, so one that takes long waits for as long a pause.
+  const took = checkedByUri.get(uri)?.took ?? 0;
   checks.schedule(uri, Math.min(CHECK_DEBOUNCE_MS + took, 1000));
   importsMoved([uri], true);
 });
@@ -577,7 +577,7 @@ connection.onHover(async (params): Promise<Hover | null> => {
 });
 
 // Inlay hints (D6): the inferred type after each declaration that lacks a visible
-// annotation (`x: i32`), and with the new core the parameter of each literal argument, within the request's range.
+// annotation (`x: i32`), and the parameter of each literal argument, within the request's range.
 connection.languages.inlayHint.on(async (params): Promise<InlayHint[]> => {
   const doc = documents.get(params.textDocument.uri);
   const ctx = featureContext(params.textDocument.uri);

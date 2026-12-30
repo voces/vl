@@ -5,14 +5,8 @@
 // never the lowering — a clean layer (`emit_state → emit_bytes → wasmEmit`).
 
 import { emitErr, emitErrAt, emitErrCursorAt } from "./gen_refusal"
-import {
-  LazyPlans,
-  lazyPlansCopy,
-  lazyPlansFresh,
-  lazyPlansTake,
-  lzp,
-} from "./emit_lazy_plans"
-import { LazyKeyed, lazyKeyedCopy, lazyKeyedFresh } from "./ir_lazy_keyed"
+import { lazyPlansFresh, lzp } from "./emit_lazy_plans"
+import { LazyKeyed, lazyKeyedFresh } from "./ir_lazy_keyed"
 import { VKind } from "./value_kinds"
 import { MF_COUNT, MF_SEQS, repMapAt, repStoreBackOf } from "./ir_rep_store"
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
@@ -122,7 +116,6 @@ import {
 import { helpBoxNewFn, svPairOn } from "./gen_state"
 import {
   ATOMSTAGE_FRAME,
-  ByteChunk,
   ByteRope,
   FC_F32,
   LBK_F32_LIST,
@@ -352,17 +345,8 @@ const HT_NONE = 0x71 // none
 // bytes write the same 0x6e), so a local holding a payload en route to the box's single
 // construction site is spelled with it.
 export const VT_ANYREF = 0x6e
-export const RT_FUNCREF = 0x70 // the `funcref` reference type, a table's element type
-export const LIMITS_MIN = 0x00 // a limits flag: a minimum and no maximum
-export const IMPORT_FUNC = 0x00 // an import entry's kind: a function
 export const GLOBAL_CONST = 0x00 // a global type's mutability: immutable
 export const GLOBAL_MUT = 0x01 // a global type's mutability: mutable
-export const EXPORT_GLOBAL = 0x03 // an export entry's kind: a global
-// An export entry's kind byte for a function.
-export function wExportKindFunc() {
-  wU8(0)
-  return 0
-}
 // A functype's leading byte, for a type-section entry written by hand.
 export function wFuncTypeTag() {
   wU8(0x60)
@@ -419,21 +403,6 @@ export function wPeekBack(back: i32) {
   if back < 0 { return -1 }
   if back >= n { return -1 }
   return curBuf[n - 1 - back]
-}
-// Whether the `n` bytes of the current buffer at `a` equal the `n` at `b` — the byte-
-// identity question a pool asks of two entries it has just rendered into one buffer,
-// without a copy or a second render. Used by the `$fnsig` pool's twin column; a
-// range running past the end answers `false` rather than reading out of bounds.
-export function wRangeEq(a: i32, b: i32, n: i32) {
-  if a == b { return true }
-  if a < 0 || b < 0 || n < 0 { return false }
-  if a + n > curBuf.length || b + n > curBuf.length { return false }
-  let i = 0
-  while i < n {
-    if curBuf[a + i] != curBuf[b + i] { return false }
-    i = i + 1
-  }
-  return true
 }
 // Drop the last `n` bytes of the current buffer. The ONLY unwriting primitive; a
 // peephole uses it to remove an instruction it has just matched, and must re-emit a
@@ -493,50 +462,6 @@ export function wName(s: string) {
 export function wSection(id: i32, payload: u8[]) {
   ropePush(W, sectionHead(id, payload.length))
   ropePush(W, payload)
-  return 0
-}
-// The same framing over a payload that is itself a rope (the code section), whose chunks
-// join the module's in order.
-export function wSectionRope(id: i32, payload: ByteRope) {
-  ropePush(W, sectionHead(id, payload.len))
-  let c = 0
-  while c < payload.chunks.length {
-    ropePush(W, payload.chunks[c].b)
-    c = c + 1
-  }
-  return 0
-}
-// A section whose payload is `parts` in order, placed before chunk `at` of the module rope:
-// for a section framed after sections that follow it in the module.
-export function wSectionPartsAt(at: i32, id: i32, parts: u8[][]) {
-  if emitFailed { return 0 }
-  let n = 0
-  let i = 0
-  while i < parts.length {
-    n = n + parts[i].length
-    i = i + 1
-  }
-  const head = sectionHead(id, n)
-  const out: ByteChunk[] = []
-  let c = 0
-  while c < at && c < W.chunks.length {
-    out.push(W.chunks[c])
-    c = c + 1
-  }
-  out.push({ b: head })
-  i = 0
-  while i < parts.length {
-    if parts[i].length > 0 { out.push({ b: parts[i] }) }
-    i = i + 1
-  }
-  while c < W.chunks.length {
-    out.push(W.chunks[c])
-    c = c + 1
-  }
-  W.chunks = out
-  W.len = W.len + head.length + n
-  W.seekChunk = 0
-  W.seekBase = 0
   return 0
 }
 // A section's id byte and ULEB payload length, as a buffer of their own.
@@ -1213,7 +1138,6 @@ export function vidHeapsReset() {
   vidAtBox = []
   vidSplit = Map()
   vidSubbed = Map()
-  vidFrozen = Map()
   vidConstBoxed = false
   vidAnyFrozen = false
 }
@@ -1223,46 +1147,8 @@ let vidAtBox: i32[] = []
 export function vidBuiltAtBox(h: i32): boolean {
   return i32ListHas(vidAtBox, h)
 }
-// `vidHeapSet` for a value box, whose id its boxing site pushes rather than a head.
-export function vidHeapSetAtBox(heapIdx: i32, id: i32) {
-  vidAtBox.push(heapIdx)
-  return vidHeapSet(heapIdx, id)
-}
 // Heads written and not yet closed by their `struct.new`; balanced per function body.
 let vidHeadsOpen = 0
-// The open heads, and their reset to `n` when a lowering try is abandoned.
-export function vidHeadsMark(): i32 { return vidHeadsOpen }
-export function vidHeadsReset(n: i32) { vidHeadsOpen = n }
-// Marks heap `heapIdx` as one whose union reads stay dynamic (`vidHeapStatic` answers false).
-export function vidHeapUnstatic(heapIdx: i32) { vidSplit[heapIdx] = true }
-// Marks heap `heapIdx` as carrying the id; `id` is its union member's tag, or -1 for a heap that
-// carries it only to keep a supertype edge (no union holds it). The first tag set stays.
-export function vidHeapSet(heapIdx: i32, id: i32) {
-  const was = vidHeaps[heapIdx] ?? -2
-  if was == -2 || (was == -1 && id >= 0) { vidHeaps[heapIdx] = id }
-  if was >= 0 && id >= 0 && id != was {
-    // A heap read statically holds one tag: a second must arrive before any read froze it.
-    if vidFrozen[heapIdx] ?? false {
-      return emitFail(
-        "emitProgram: internal: a second tag joins a union arm whose reads were made static",
-      )
-    }
-    vidSplit[heapIdx] = true
-  }
-  return 0
-}
-// Gives heap `sub`, which carries the id for no union member of its own (-1), the tag of its
-// supertype heap `sup`: a record of no union's arm is built already as the arm it extends, so
-// delivered at that arm it is its own box (an arm's own tag is never observed on it). Whether it
-// changed.
-export function vidHeapInherit(sub: i32, sup: i32): boolean {
-  const id = vidHeaps[sup] ?? -2
-  if id < 0 || (vidSplit[sup] ?? false) || (vidHeaps[sub] ?? -2) != -1 {
-    return false
-  }
-  vidHeaps[sub] = id
-  return true
-}
 // The heaps two members of different tags share, whose id names neither alone.
 let vidSplit: Map<i32, boolean> = Map()
 // Whether heap `heapIdx` carries `tag` as its id, and only that tag's members sit on it.
@@ -1286,12 +1172,6 @@ export function vidResvReset() {
   vidResvN = Map()
   vidResvCode = Map()
 }
-export function vidResvSet(heapIdx: i32, row: i32, n: i32, code: u8[]) {
-  vidResvRow[heapIdx] = row
-  vidResvN[heapIdx] = n
-  vidResvCode[heapIdx] = code
-  return 0
-}
 // The struct row whose fields heap `heapIdx` reserves, or -1.
 export function vidResvRowOf(heapIdx: i32): i32 {
   return vidResvRow[heapIdx] ?? -1
@@ -1299,25 +1179,6 @@ export function vidResvRowOf(heapIdx: i32): i32 {
 // How many slots heap `heapIdx` reserves after its id.
 export function vidResvCount(heapIdx: i32): i32 {
   return vidResvN[heapIdx] ?? 0
-}
-// The default a reserved slot declared as `vt` (its valtype bytes, then its mutability byte)
-// holds: zero for a number or packed field, `ref.null` for a nullable reference.
-export function fbResvDefault(vt: u8[]) {
-  const b = if vt.length > 0 { vt[0] } else { 0 }
-  if b == 0x7f || b == 0x78 || b == 0x77 { return fbI32Const(0) }
-  if b == 0x7e { return fbI64Const(0, 0) }
-  if b == 0x7d { return fbF32Const("0") }
-  if b == 0x7c { return fbF64Const("0") }
-  if b == RT_REF_NULL || (b >= 0x69 && b <= 0x74) {
-    wU8(OP_REF_NULL)
-    let i = if b == RT_REF_NULL { 1 } else { 0 }
-    while i < vt.length - 1 {
-      wU8(vt[i])
-      i = i + 1
-    }
-    return 0
-  }
-  return emitFail("emitProgram: internal: a reserved field has no default")
 }
 // Whether heap `heapIdx` reserves slots for another arm's fields: its edge to that arm's heap is
 // a layout's, not a record type's width.
@@ -1332,7 +1193,6 @@ function vidSlotOf(heapIdx: i32, field: i32): i32 {
 // The id-carrying heaps some other heap declares its supertype, and those a static payload read
 // has relied on having none (`vidHeapStatic`).
 let vidSubbed: Map<i32, boolean> = Map()
-let vidFrozen: Map<i32, boolean> = Map()
 // Whether a constant initializer built a payload box, whose payload no helper canonicalized.
 let vidConstBoxed = false
 let vidAnyFrozen = false
@@ -1347,21 +1207,6 @@ export function vidConstBoxSeen(): i32 {
   vidConstBoxed = true
   return 0
 }
-// Records that heap `sub` declares heap `sup` its supertype. A sub carrying `sup`'s own id is a
-// record of that arm, its own box, so a static read of `sup` reads it as it is; any other sub can
-// sit boxed under `sup`'s tag, so a heap a static read relied on refuses one.
-export function vidHeapSubbed(sup: i32, sub: i32): i32 {
-  if sup == sub { return 0 }
-  const supId = vidHeaps[sup] ?? -2
-  if supId >= 0 && (vidHeaps[sub] ?? -2) == supId { return 0 }
-  if vidFrozen[sup] ?? false {
-    return emitFail(
-      "emitProgram: internal: a row subtypes a union arm whose payload reads were made static",
-    )
-  }
-  vidSubbed[sup] = true
-  return 0
-}
 // Whether every union value read as heap `heapIdx`'s record is that record itself: the heap
 // carries one tag and no heap subtypes it, so no wider record is boxed under that tag.
 export function vidHeapStatic(heapIdx: i32): boolean {
@@ -1369,7 +1214,6 @@ export function vidHeapStatic(heapIdx: i32): boolean {
   if (vidSplit[heapIdx] ?? false) || (vidSubbed[heapIdx] ?? false) {
     return false
   }
-  vidFrozen[heapIdx] = true
   vidAnyFrozen = true
   return true
 }
@@ -1401,23 +1245,6 @@ function fbSupersOf(sup: i32) {
   } else {
     wULEB(0)
   }
-  return 0
-}
-// The union box root, `(sub (struct (field i32)))`: the tag alone.
-export function fbUnionBoxRootType() {
-  fbSubOf(-1)
-  wU8(0x5f) // struct
-  wULEB(1)
-  return fbVidFieldDecl()
-}
-// The box of an arm that is not its own box, `(sub $root (struct (field i32) (field anyref)))`.
-export function fbUnionBoxPayloadType(root: i32) {
-  fbSubFinalOf(root)
-  wU8(0x5f) // struct
-  wULEB(2)
-  fbVidFieldDecl()
-  wU8(0x6e) // anyref
-  wU8(0) // immutable
   return 0
 }
 // The union payload reader's functype, `(ref null $root) -> anyref`.
@@ -1625,15 +1452,6 @@ export function fbStrNew() {
 // 0x04 for `u8`/`u16`). Filled when the heap indices are assigned, before any read.
 let packedFields: Map<i32, i32> = Map()
 export function packedFieldsReset() { packedFields = Map() }
-export function packedFieldSet(heapIdx: i32, field: i32, code: i32) {
-  packedFields[heapIdx * 65536 + field] = code
-  return 0
-}
-// The packed storage byte of struct `heapIdx`'s field `field`, or 0 when it is not packed.
-export function packedStorageOf(heapIdx: i32, field: i32): i32 {
-  return (packedFields[heapIdx * 65536 + field] ?? 0) / 16
-}
-
 export function fbStructGet(heapIdx: i32, field: i32) {
   if fbNnElideEnd >= 0 {
     if fbNnElideEnd != curBuf.length || fbNnElideGen != curBufGen {
@@ -2097,13 +1915,6 @@ export function fbBeginFunc(nParams: i32, nLocals: i32) {
   fbEagerScratch = fbScratchCur - nParams - nLocals
   return fbScratchCur
 }
-// Closes the frame `fbBeginFunc` opened, so a runtime helper emitted after it, which opens
-// none, reads no declared local of it (`fbLocalIsUnsetRef`).
-export function fbEndFunc() {
-  fbFrameLocals = 0
-  if vidHeadsOpen != 0 { emitFail("emitProgram: internal: an unclosed head") }
-  return 0
-}
 // `fbBeginFunc`'s string-op, map, closure-call and `.map`/`.filter` frames, then the
 // per-mv-slot map frames.
 function fbReserveCollectionFrames() {
@@ -2228,60 +2039,6 @@ export function fbResetLazyFrame() {
   liFieldKind = []
   lzp = lazyPlansFresh()
 }
-// The lazy frame a unit's build left (`fbResetLazyFrame` empties each table here): the list-index
-// rows (`listIdxValSlot`, `scratchSlot`, `listFitSlot`, ...), taken with its IR so its lowering
-// starts from them, since a kept IR's slots name rows of this frame.
-export type LazyRows = {
-  lrKinds: ListKind[],
-  lrSlots: i32[],
-  lrBack: i32[],
-  lrFieldKind: VKind[],
-  lrKeyed: LazyKeyed,
-  lrPlans: LazyPlans | null,
-}
-
-// The lazy frame open now, since this function's `fbResetLazyFrame`; null when it is as that
-// reset leaves it.
-export function fbLazyRowsTake(): LazyRows | null {
-  const plans = lazyPlansTake(lzp)
-  if (
-    plans == null
-    && liKinds.length == 0
-    && liSlots.length == 0
-    && liBack.length == 0
-    && lzk.rowAt.length == 0
-    && lzk.mfSrcKinds.length == 0
-    && lzk.mfDstKinds.length == 0
-    && liFieldKind.length == 0
-    && lzk.onceVts.length == 0
-  ) {
-    return null
-  }
-  const r: LazyRows = {
-    lrKinds: liKinds,
-    lrSlots: liSlots,
-    lrBack: liBack,
-    lrFieldKind: liFieldKind,
-    lrKeyed: lzk,
-    lrPlans: plans,
-  }
-  // `r` owns the planners' rows now, so a plan made before the next reset can't write into them.
-  lzp = lazyPlansFresh()
-  return r
-}
-
-// Reopens frame `r` in the frame `fbBeginFunc` just laid out, for the lowering of the unit that
-// opened it.
-export function fbLazyRowsPut(r: LazyRows) {
-  liKinds = [...r.lrKinds]
-  liSlots = [...r.lrSlots]
-  liBack = [...r.lrBack]
-  liFieldKind = [...r.lrFieldKind]
-  lzk = lazyKeyedCopy(r.lrKeyed)
-  lzp = if r.lrPlans != null { lazyPlansCopy(r.lrPlans) } else { lazyPlansFresh() }
-  return 0
-}
-
 // A new row of the lazy frame, its slot typed by `code` (`liBack`) with `kind` and `slot`: its local.
 export function lazySlot(kind: ListKind, slot: i32, code: i32): i32 {
   liKinds.push(kind)
@@ -2312,12 +2069,6 @@ export function fbRefNullValtype(heapIdx: i32) {
 export function fbRefValtype(heapIdx: i32) {
   wU8(RT_REF)
   wSLEB(heapIdx)
-  return 0
-}
-// One mutable `(ref null <heapIdx>)` struct field.
-export function fbMutRefNullField(heapIdx: i32) {
-  fbRefNullValtype(heapIdx)
-  wU8(1) // mutable
   return 0
 }
 // One (1, i32) run — `0x7f`.
@@ -3506,7 +3257,7 @@ export function uBoxSinkToPair() {
 }
 
 // The copies per trip of a partially unrolled range loop, and the most nodes its body may hold;
-// both are chosen in docs/architecture/ir-closed/README.md.
+// both are chosen in docs/architecture/ir-loops.md.
 export const PARTIAL_UNROLL_COPIES = 4
 
 // Writes the immediate `captureFoldedConsts` banked for folded const `gi`. A read before the

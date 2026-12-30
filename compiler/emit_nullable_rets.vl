@@ -1,6 +1,5 @@
 import { VKind } from "./value_kinds"
 import { mapMonoShapeOfKey } from "./map_shapes"
-import { emitFail } from "./emit_bytes"
 
 // `emit_nullable_rets.vl` — the type-ladder kind of a value type, and whether a
 // function's return or a variant's base bears null.
@@ -8,61 +7,21 @@ import { emitFail } from "./emit_bytes"
 import { SparseTable, sparseNew } from "./sparse_table"
 import { tySameSealed } from "./emit_ty_seal"
 import {
-  ArrayLit,
-  AsExpr,
   BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
   Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
   FuncDecl,
   Ident,
-  IfStmt,
-  ImportDecl,
   Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
   Member,
   NullLit,
-  NumLit,
-  ObjLit,
   OptMember,
   P,
-  PIN_ANON,
-  PIN_NONE,
-  PIN_SIGKEY,
   Param,
-  Paren,
-  Program,
-  RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
   TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
-  mkTypeRef,
   nodeAt,
-  setAnnTs,
   ufcsSiteRoot,
 } from "./ast"
-import { tyTsExact } from "./check_annot_resolve"
 import { adoptedTyAt } from "./check_core_state"
-import {
-  recordClonedNodeTyFb,
-  recordClonedNodeTyKnown,
-} from "./check_emit_queries"
 import {
   nodeTyIsMap,
   nodeTyIxOf,
@@ -81,25 +40,14 @@ import {
   tyEmitEpoch,
   tyPrimNameOf,
 } from "./check_types"
-import {
-  sIsAnonRow,
-  sScanLim,
-  structIndexOfTy,
-  structRowRecordingTy,
-} from "./emit_atom_kinds"
-import { retVoidAnnFlag, tyIsNulBareMap, unwrapParen } from "./emit_base"
+import { sIsAnonRow, sScanLim, structIndexOfTy } from "./emit_atom_kinds"
+import { tyIsNulBareMap, unwrapParen } from "./emit_base"
 import { nodeTyAt } from "./emit_capture_frames"
 import { mvArmHintOfShapeTy } from "./emit_field_codes"
-import { listRepOfFieldCode } from "./emit_list_rep"
 import { annRefArrSlot } from "./emit_map_value_slots"
 
-import { annDeclVariantRow, globalLetOfSid } from "./emit_local_slots"
-import {
-  exprIsIfStmt,
-  globalIsNonConst,
-  ifArmValueExpr,
-  paramPosOfRead,
-} from "./emit_query"
+import { annDeclVariantRow } from "./emit_local_slots"
+import { paramPosOfRead } from "./emit_query"
 import {
   mvSlotOfTyKArm,
   nodeMapValTyIx,
@@ -117,11 +65,6 @@ import {
 import {
   LBK_NUL_U8_LIST,
   cboxReadsCell,
-  fRetBearsNull,
-  fRetKind,
-  fRetNulAtom,
-  fnStmtsPosOf,
-  localSlotOfDecl,
   sFieldCount,
   sNames,
   sTyIx,
@@ -135,27 +78,11 @@ import {
   LBK_I64_LIST,
   LBK_STR_LIST,
   LBK_V128_LIST,
-  localIsRef,
 } from "./gen_state"
 import { i32ListHas } from "./listutil"
 import { emitPassGen, memoKeyNew, memoMoved, memoPassMoved } from "./memo"
 import { nonNullTy } from "./tyquery"
 import { parTyNode } from "./emit_query"
-
-// Whether function `fnIx`'s result has a `null`, read off its `buildFnMap` row as
-// `nullRetPlanOf` reads which one; a union box answers by its type. Mints nothing.
-export function fnRetNullBearing(fnIx: i32): boolean {
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 || fe >= fRetKind.length { return false }
-  if fRetNulAtom[fe] == 1 { return true }
-  const k = fRetKind[fe]
-  return match k {
-    "union" => fRetBearsNull[fe] == 1
-    "nulbool" | "nulstr" | "nulstruct" | "nulvariant" | "nullist" | "nulreflist" | "nulmap" | "nulclosure" | "nulstrlist" | "nulf64list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulu8list" => true
-    // `nulnone` is a result that is only ever `null`, which has no rep to take one.
-    "i32" | "struct" | "list" | "str" | "reflist" | "map" | "strlist" | "variant" | "i64" | "f64" | "f64list" | "f32" | "closure" | "i64list" | "f32list" | "v128list" | "v128" | "nulnone" | "u8list" => false
-  }
-}
 
 // A member call the checker typed non-void, which the emitter can deliver as a
 // value. One predicate for the consumers that must agree:
@@ -212,121 +139,6 @@ function asgTargetIsCell(t: i32): boolean {
   const cell = nodeAt(tn.idxArr)
   if !(cell is Ident) { return false }
   return cboxReadsCell(tn.idxArr)
-}
-
-// True when the function node `fnIx` carries a return annotation other than `void`.
-export function fnDeclaresNonVoid(fnIx: i32): boolean {
-  if fnIx < 0 { return false }
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) { return false }
-  return fn.fnRet >= 0 && retVoidAnnFlag(fn.fnRet) == 0
-}
-
-// How many value-producing exits one return value contributes. An if-expression
-// (`return if c { a } else { b }`) lowers as a void statement-`if` whose arms each
-// terminate as their own return, so it contributes one exit per arm — what makes such a
-// function eligible for the sink at all. Every other expression is a single exit.
-export function retValueExitCount(exprIx: i32, fnIx: i32) {
-  if exprIx < 0 { return 0 }
-  const bare = nodeAt(unwrapParen(exprIx))
-  if bare is IfStmt {
-    // An `else if` chain is walked along its spine, so its depth costs no stack.
-    let total = 0
-    let cur = unwrapParen(exprIx)
-    while cur >= 0 {
-      const c = nodeAt(cur)
-      cur = -1
-      if c is IfStmt {
-        total = total + retArmExitCount(c.ifThen, fnIx)
-        if c.ifElse >= 0 && nodeAt(c.ifElse) is IfStmt {
-          cur = c.ifElse
-        } else {
-          total = total + retArmExitCount(c.ifElse, fnIx)
-        }
-      }
-    }
-    return total
-  }
-  return 1
-}
-
-// One arm of a returned if-EXPRESSION: an `else if` chain link is another if-expression,
-// a block's single tail value recurses (a NESTED if-expression contributes its own arms),
-// and anything else is one exit.
-function retArmExitCount(armIx: i32, fnIx: i32) {
-  if armIx < 0 { return 0 }
-  const a = nodeAt(armIx)
-  match a {
-    IfStmt => {
-      return retValueExitCount(armIx, fnIx)
-    }
-    Block => {
-      const av = ifArmValueExpr(armIx)
-      if av >= 0 { return retValueExitCount(av, fnIx) }
-    }
-    // any other arm is one exit
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return 1
-}
-
-// Is the local `collectLocals` gave the `let` at `declIx` the union box rep (kind 4)? The
-// binding sink's prediction asks this: `buildLocals` has already run.
-function letIsUnionSlot(declIx: i32) {
-  const s = localSlotOfDecl[declIx] ?? -1
-  return s >= 0 && localIsRef[s] == "union"
-}
-
-// Does the statement at `stmtIx` hold a `let`/`const` of the union BOX rep whose init is
-// an if-EXPRESSION — the shape the binding sink rewrites? Deliberately does NOT descend
-// into a nested `FuncDecl`, whose locals belong to its own lifted wasm function.
-function blockHasUnionLetIf(stmtIx: i32) {
-  if stmtIx < 0 { return false }
-  const s = nodeAt(stmtIx)
-  match s {
-    FuncDecl => {
-      return false
-    }
-    LetDecl => {
-      if exprIsIfStmt(s.letInit) { return letIsUnionSlot(stmtIx) }
-      return false
-    }
-    Block => {
-      const stmts = s.blkStmts
-      let i = 0
-      while i < stmts.length {
-        if blockHasUnionLetIf(stmts[i]) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    IfStmt => {
-      if blockHasUnionLetIf(s.ifThen) { return true }
-      return blockHasUnionLetIf(s.ifElse)
-    }
-    WhileStmt => {
-      return blockHasUnionLetIf(s.whileBody)
-    }
-    ForRange => {
-      return blockHasUnionLetIf(s.frBody)
-    }
-    ForIn => {
-      return blockHasUnionLetIf(s.fiBody)
-    }
-    // no other statement holds a binding
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | Param | TypeRef | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
-}
-
-// True when function `fnIx` should reserve the union-box sink pair for a binding: it holds
-// a union-box `let`/`const` initialized by an if-expression, so an arm's box can be sunk
-// past the merge. A prediction only (`unionIfBindingAllBox` decides at lowering time
-// whether the rewrite fires); over-firing costs two unused locals, under-firing declines a sink.
-export function fnUnionLetSinkOk(fnIx: i32) {
-  const fn = nodeAt(fnIx)
-  if fn is FuncDecl { return blockHasUnionLetIf(fn.fnBody) }
-  return false
 }
 
 // The variant table index behind a concrete-variant annotation at `tyIx`, or -1: its declared
@@ -465,20 +277,6 @@ function paramRecordedStructRow(tyIx: i32): i32 {
   return nulBaseStructRow(tyIx)
 }
 
-// The name the emitter's own shape table claims for the arena struct row `ty`, or "" when
-// no row claims it. The monomorphizer's un-annotated struct return needs a real
-// name, not a printed shape (`tyToStructStr` prints `{x: i32}`, which nothing registered);
-// `sNames[si]` is the row's own name, what every name-keyed consumer resolves.
-export function monoRetRowName(ty: i32) {
-  // The anonymous row, by arena identity: `collectAnonShapes` interned this row under
-  // an `#anonN` handle. Not by spelling — a printed shape can't tell two generic instances apart.
-  const ai = sAnonRowByTy(ty)
-  if ai >= 0 { return sNames[ai] }
-  const si = recordStructRow(ty)
-  if si >= 0 && si < sNames.length { return sNames[si] }
-  return ""
-}
-
 // The ANONYMOUS struct-table row whose D0 `sTyIx` sidecar entry IS the arena type `ty`, or
 // -1 — `repSlotOfTyDecl`'s nominal leg with the `sRowDecl` gate replaced by its complement.
 // First match wins, as in every other row scan; the sidecar holds -1 for a row it does not
@@ -510,74 +308,7 @@ export function tyAnnRefListSlot(tyIx: i32) {
 
 // The literal type an `#anonN` pin node stands for, by node: the identity its anonymous row is
 // recorded at, which the node's checker type (a placeholder) does not carry. -1 for other nodes.
-let anonPinLitTy: Map<i32, i32> = Map()
-
-// Node `to`, re-synthesized in place of pin node `from`, stands for the same literal: it keeps
-// `from`'s literal type where it holds none of its own.
-export function anonPinLitCarry(from: i32, to: i32): i32 {
-  const t = anonPinLitTy[from] ?? -1
-  if t >= 0 && (anonPinLitTy[to] ?? -1) < 0 { anonPinLitTy[to] = t }
-  return to
-}
-
-// Forgets every pin's literal type: node indices are this program's. Called from
-// `emitProgramReset`, which runs before any pass that synthesizes a pin.
-export function resetAnonPinLitTy() {
-  anonPinLitTy = Map()
-  return 0
-}
-
-// An emitter-synthesized type-annotation node (a mono clone, an inferred-list synthesis, a
-// contextual return/param pin) spelled `name` and typed `tyIx`, the type the caller holds. The
-// spelling derives from the type and is never parsed back: where `tyIx` is -1 the node records
-// only the placeholder `name`'s provenance names (`pinKindOfName`).
-export function synthTypeRefTy(name: string, pos: i32, tyIx: i32) {
-  const n = mkTypeRef(name, pos)
-  anonPinLitTy[n] = -1
-  const root = tyTsExact(tyIx)
-  if root >= 0 { setAnnTs(n, root) }
-  // A pin kind is read only where the type is unknown.
-  const pin = if tyIx >= 0 { PIN_NONE } else { pinKindOfName(name) }
-  recordClonedNodeTyKnown(n, pin, tyIx)
-  return n
-}
-
-// `synthTypeRefTy` for a pin spelled `name` whose type `tyFb` is open: typed `held`, the closed
-// type the spelling is minted at, else by its provenance (`recordClonedNodeTyFb`). A plain
-// pin with no held type has nothing to type it by and is refused.
-export function synthTypeRefFb(name: string, pos: i32, tyFb: i32, held: i32) {
-  const n = mkTypeRef(name, pos)
-  const pin = pinKindOfName(name)
-  anonPinLitTy[n] = if pin == PIN_ANON { tyFb } else { -1 }
-  if held < 0 && pin == PIN_NONE {
-    emitFail(
-      "emitProgram: monomorphize: a pin spelling carries no closed type: " + name,
-    )
-  }
-  recordClonedNodeTyFb(n, held, pin, tyFb)
-  return n
-}
-
-// Which provenance, if any, the synthesized name `name` carries: the placeholder type a node
-// whose name does not parse takes. The anon leg is an exact handle (`nameIsAnonHandle`).
-export function pinKindOfName(name: string) {
-  if sigKeyPinPayload(name) != "" { return PIN_SIGKEY }
-  if nameIsAnonHandle(name) { return PIN_ANON }
-  return PIN_NONE
-}
-
-// Whether `name` is exactly an object literal's row handle, `#anon` and its digits: a row id,
-// not a type spelling, and the one pin no type parse recovers. `#anon3[]` is not one.
-function nameIsAnonHandle(name: string): boolean {
-  if name.length < 6 || name.slice(0, 5) != "#anon" { return false }
-  let i = 5
-  while i < name.length {
-    const c = name[i]
-    if c < '0' || c > '9' { return false }
-    i = i + 1
-  }
-  return true
-}
+const anonPinLitTy: Map<i32, i32> = Map()
 
 // The `emitArr` list-build code (`LBK_*`) a nullable-scalar-list
 // value's list literal builds with: strlist 3 · f64list 4 · i64list 6 · f32list 7 (the leaf-list
@@ -620,19 +351,6 @@ export function isNulScalarListKind(kind: VKind | null): boolean {
     || kind == "nulv128list"
     || kind == "nulu8list"
 }
-// The nullable-scalar-list VKind behind a field code, or null: the inverse of
-// `nulScalarListFieldCode`, so the store/read/null paths recover the leaf's build kind
-// (`nulScalarListBuildKind`) and wrapper heap (`nulScalarListWrapHeap`) from the code alone.
-export function nulScalarListCodeKind(code: i32): VKind | null {
-  const k = listRepOfFieldCode(code)
-  if isNulScalarListKind(k) { return k }
-  return null
-}
-// True if field code `c` is one of the distinct-backing nullable-scalar-list codes.
-export function isNulScalarListFieldCode(c: i32): boolean {
-  return nulScalarListCodeKind(c) != null
-}
-
 // The VKind of type-annotation node `tyIx`: its rep descriptor's kind. No annotation (`-1`)
 // is the scalar default.
 export function vtKindOfType(tyIx: i32): VKind {
@@ -693,19 +411,6 @@ export function paramMapShape(fnIx: i32, readIx: i32) {
 // stack, not a flag, since a chain of map factories nests legitimately. On re-entry the
 // answer is the checker's own recorded type on the call node, never a bare -1.
 export let retMapFlight: i32[] = []
-
-// Drop any in-flight map-return resolution. Called from `emitProgram`'s state block.
-export function resetRetMapFlight() {
-  retMapFlight = []
-  return 0
-}
-
-// Empty `globalCellKind`'s memo for a new program; its stamps already keep a stale row unread.
-export function resetGlobalCellKindMemo() {
-  gckHave = sparseNew(0)
-  gckVal = Map()
-  return 0
-}
 
 // True when `fe`'s inferred map-return shape is already being resolved further up the stack.
 export function retMapInFlight(fe: i32) { return i32ListHas(retMapFlight, fe) }
@@ -772,12 +477,6 @@ export function annValtypeSlotOf(tyIx: i32) {
   return retStructRowIndex(tyIx)
 }
 
-// Whether the module global of symbol `sid` has a non-const initializer — used at READ sites
-// (`global.get`) to decide whether the (nullable) cell needs a `ref.as_non_null`.
-export function globalNameIsNonConstSid(sid: i32) {
-  return globalIsNonConst(globalLetOfSid(sid))
-}
-
 // ── the `globalCellKind` walk memo ───────────────────────────────────
 // This ladder re-enters itself: a rung asks an `expr*` predicate that reaches a
 // referenced global, whose kind comes back through here, so one link in a chain
@@ -828,32 +527,4 @@ export function gckDrop() {
     gckGen = 1
   }
   return 0
-}
-
-// The struct-table ROW whose arena type is `ty`, or -1 — `isStructOfTy`'s index-returning
-// twin, with the same two passes and the same first-match-wins rule.
-export function structRowOfTy(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const own = structRowRecordingTy(ty)
-  if own >= 0 { return own }
-  let q = 0
-  while q < sTyIx.length {
-    if tySameSealed(sTyIx[q], ty) { return q }
-    q = q + 1
-  }
-  return -1
-}
-
-// The one home of the monomorphized closure pin's marker: the `$fnsig` key a closure-pinned
-// parameter carries in its `TypeRef.tyName` slot behind a bare `"=>"` prefix (`"=>i>d"`), or
-// "" when `nm` is not a pin. Not the function-type arrow (which sits at a positive index
-// behind a parenthesized param list) — this asks whether the column holds an interned ABI key.
-export function sigKeyPinPayload(nm: string) {
-  if nm.length <= 2 { return "" }
-  if nm[0] != '=' { return "" }
-  if nm[1] != '>' { return "" }
-  // Bound rather than left as the trailing expression: a bare member-call statement is not
-  // a lowerable form, the same reason `arrElemNameRaw` binds its slice.
-  const payload = nm.slice(2, nm.length)
-  return payload
 }

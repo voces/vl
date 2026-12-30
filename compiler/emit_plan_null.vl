@@ -1,9 +1,4 @@
-import {
-  NULL_OWN_ATOM,
-  NULL_OWN_BOOL,
-  NULL_OWN_NONE,
-  NULL_OWN_STR,
-} from "./gen_state"
+import { NULL_OWN_ATOM, NULL_OWN_BOOL, NULL_OWN_STR } from "./gen_state"
 
 // The null decisions both emitters read: which null a `null` value is where it is delivered,
 // how a `== null` test and a `??` lower, and which arm a coalesce over a niche takes.
@@ -12,65 +7,35 @@ import {
 import { NulTestArm } from "./value_kinds"
 import {
   BinExpr,
-  Block,
   FuncDecl,
   Ident,
-  IfStmt,
   Index,
   LetDecl,
-  Member,
   NullLit,
   OptMember,
   P,
   nodeAt,
 } from "./ast"
 import { identDeclOf } from "./symbols"
-import { arrLitDestTy } from "./check_bind_rows"
-import { ctxElemOwnerOf, nodeCtxTyIxOf } from "./check_core_state"
 import { nodeTyProvesNonNull } from "./check_emit_queries"
-import {
-  nodeTyIsNulNumLitUnion,
-  nodeTyIsNullable,
-  nodeTyIxOf,
-  readOfOpenBinding,
-} from "./check_node_tys"
-import { parenPeelIx } from "./check_places"
+import { nodeTyIsNulNumLitUnion, nodeTyIxOf } from "./check_node_tys"
 import { tyProvesNonNull } from "./check_relate_core"
 import {
   T,
-  TyArray,
   TyNullable,
   TyVar,
   nhInnerOpen,
   tyAt,
   tyBearsNull,
-  tyElemOf,
-  tyElemOpen,
-  tyIsLitUnion,
   tyPrimNameOf,
 } from "./check_types"
-import {
-  fieldRowIsStr,
-  fieldRowNumKind,
-  sFieldFlatRow,
-} from "./emit_atom_kinds"
-import { optGuardCall, optGuardTest, unwrapParen } from "./emit_base"
+import { unwrapParen } from "./emit_base"
 import { emitFail, mapTypeIdxOf, nulScalarListWrapHeap } from "./emit_bytes"
-import {
-  ctxTyAt,
-  fnStmtsPosOf,
-  nodeRepTyAt,
-  nodeTyAt,
-} from "./emit_capture_frames"
+import { fnStmtsPosOf, nodeTyAt } from "./emit_capture_frames"
 import {
   asgReReadOf,
   asgYieldsNulHole,
   asgYieldsNullLit,
-  coalHoleNulNumRead,
-  coalLhsIsNulUnit,
-  coalRetypedDead,
-  coalesceDefaultNullable,
-  coalesceOperandPinNonNull,
   exprIsNulNone,
   exprNulBool,
   exprNulLitUnion,
@@ -85,22 +50,13 @@ import {
   letBindRep,
   letBindRepClaims,
   refListSlotOfExpr,
-  structIndexOfExpr,
 } from "./emit_classify"
-import { elabNodeRepAt, readNarrowedStoreAt } from "./emit_elab"
-import { declaredNulString } from "./emit_local_scope"
-import { exprReReadable } from "./emit_obj_lit_fits"
-import { tyIsNullUnit } from "./check_ty_rep"
-import { optGuardRecvClosed } from "./inst_ty"
+import { readNarrowedStoreAt } from "./emit_elab"
 import { fnrepResultTyOf } from "./fnrep_state"
-import { tyAtInstance } from "./emit_plan_list"
-import { paramNulString } from "./emit_query"
 import {
   msIsValueUnion,
   nodeRepIsNullRef,
   repDescIsNullRef,
-  repOfNodeAt,
-  repOfTy,
   repSigKindOfTy,
 } from "./emit_rep"
 
@@ -113,24 +69,11 @@ import {
   variantHeap,
 } from "./emit_state"
 import { cloStructIdx, lTy, rlWrapIdx, sHeapIdx } from "./gen_state"
-import { sFieldIndex } from "./emit_struct_order"
-import {
-  fnInPinnedInstance,
-  holePinProvesNonNull,
-  mapReadScalarBoxKindIn,
-  mapRecvTyIn,
-  nodeTyInOf,
-} from "./emit_ty_canon"
+import { holePinProvesNonNull, mapReadScalarBoxKindIn } from "./emit_ty_canon"
 
 import { msSetOfTyAny } from "./emit_union_registry"
 import { holeBindsFunc } from "./emit_value_sites"
-import {
-  isNullTy,
-  tyAdmitsNull,
-  tyExcludesNull,
-  tyHasTyVar,
-  tyMapValOf,
-} from "./tyquery"
+import { isNullTy } from "./tyquery"
 
 // Whether a `string | null` read `readIx` in `fnIx` recovers the non-null ref: exactly when its
 // own type there excludes null. An assignment's re-read of its target is the value just stored.
@@ -368,233 +311,6 @@ export function nulCollWrapHeap(exprIx: i32, fnIx: i32) {
   return -1
 }
 
-// Whether the read `exprIx` of a `string | null` param or local recovers the non-null ref:
-// exactly when the read's own type at the instance excludes null.
-export function localNulStrRecovers(exprIx: i32, fnIx: i32): boolean {
-  return (paramNulString(fnIx, exprIx) || declaredNulString(exprIx))
-    && nulStrReadRecovers(exprIx, fnIx)
-}
-
-// Which null the `null` value node `exprIx` is where it is delivered (`NULL_OWN_*`): the rep of
-// the type the checker stamped it with, the instance's own stamp first.
-export function nullOwnAt(exprIx: i32, fnIx: i32): i32 {
-  const er = elabNodeRepAt(exprIx, fnIx)
-  const st = if er >= 0 { er } else { nodeRepTyAt(exprIx, fnIx) }
-  const d = repOfNodeAt(exprIx, st)
-  let own = NULL_OWN_NONE
-  if d.rdNul == 2 { own = NULL_OWN_BOOL }
-  if d.rdNul == 3 { own = NULL_OWN_ATOM }
-  if d.rdKind == "nulstr" { own = NULL_OWN_STR }
-  // A value of the `null` type names no null of its own; the type it is delivered at does.
-  if own == NULL_OWN_NONE && d.rdKind == "nulnone" {
-    own = nullOwnOfTy(nodeCtxTyIxOf(parenPeelIx(exprIx)))
-  }
-  // A list element is the null of the element its list literal is built at, whatever
-  // the element's own stamp names: a null-only literal is built at its destinations'.
-  const lo = ctxElemOwnerOf(parenPeelIx(exprIx))
-  if lo >= 0 {
-    const lt = listLitBuiltTy(lo, fnIx)
-    if lt >= 0 {
-      own = listBuiltElemNullOwn(lt)
-    } else if own == NULL_OWN_NONE && d.rdKind == "nulnone" {
-      own = listElemNullOwn(nodeTyAt(lo, fnIx))
-    }
-  }
-  // An instance's stamp can be an inner join's, which a delivery at a wider type outlives: the
-  // instance's contextual type, where closed, names the null its storage holds.
-  // A template stamp that names a type parameter names no null of its own either (`V | null`).
-  if er >= 0 || (st >= 0 && st < T.tys.length && tyHasTyVar(st)) {
-    const co = nullOwnOfTy(ctxTyAt(parenPeelIx(exprIx), fnIx))
-    if co != NULL_OWN_NONE { own = co }
-  }
-  return own
-}
-
-// The list type literal `lo` builds its elements at in `fnIx` when that element admits `null`
-// and is more than `null`: its own type, else its destinations' agreed one; -1 otherwise.
-function listLitBuiltTy(lo: i32, fnIx: i32): i32 {
-  for t in [nodeTyAt(lo, fnIx), tyAtInstance(arrLitDestTy(lo), fnIx)] {
-    if t >= 0 && t < T.tys.length {
-      const n = tyAt(t)
-      if (
-        n is TyArray
-        && !tyElemOpen(n)
-        && !isNullTy(tyElemOf(n))
-        && tyAdmitsNull(tyElemOf(n))
-      ) {
-        return t
-      }
-    }
-  }
-  return -1
-}
-
-// The null a list literal built at list type `t` holds: a `never | null` element (`T | null` at
-// `T = never`) rides the `boolean | null` list, whose null its one value is.
-function listBuiltElemNullOwn(t: i32): i32 {
-  const n = tyAt(t)
-  if n is TyArray {
-    if tyIsNullUnit(tyElemOf(n)) { return NULL_OWN_BOOL }
-  }
-  return listElemNullOwn(t)
-}
-
-// The null the element of list type `t` (through `| null`) names, as `nullOwnOfTy` does.
-function listElemNullOwn(t: i32): i32 {
-  if t < 0 || t >= T.tys.length { return NULL_OWN_NONE }
-  const n0 = tyAt(t)
-  const u = if n0 is TyNullable { n0.nInner } else { t }
-  if u < 0 { return NULL_OWN_NONE }
-  const n = tyAt(u)
-  if n is TyArray { return nullOwnOfTy(tyElemOf(n)) }
-  return NULL_OWN_NONE
-}
-
-// The null type `t` names by its rep: the boolean, atom or string niche, else `NULL_OWN_NONE`.
-export function nullOwnOfTy(t: i32): i32 {
-  if t < 0 || t >= T.tys.length { return NULL_OWN_NONE }
-  const d = repOfTy(t)
-  if d.rdKind == null { return NULL_OWN_NONE }
-  if d.rdNul == 2 { return NULL_OWN_BOOL }
-  if d.rdNul == 3 { return NULL_OWN_ATOM }
-  if d.rdKind == "nulstr" { return NULL_OWN_STR }
-  return NULL_OWN_NONE
-}
-
-// The value type of the map `lhs ?? d` reads off a hole when that read is the null test the
-// rewrite makes of the direct spelling, else -1. `coalHoleMapReadNullTest` builds it.
-export function coalHoleMapReadValTy(e: BinExpr, lhsIx: i32, fnIx: i32): i32 {
-  const rd = nodeAt(lhsIx)
-  if !(rd is Index) || !exprReReadable(lhsIx) { return -1 }
-  const own = nodeTyIxOf(unwrapParen(rd.idxArr))
-  if own < 0 || own >= T.tys.length || !(tyAt(own) is TyVar) { return -1 }
-  const mt = mapRecvTyIn(rd.idxArr, fnIx)
-  if mt < 0 { return -1 }
-  const vt = tyMapValOf(mt)
-  if coalHoleNulNumRead(e, fnIx) { return vt }
-  if vt < 0 || tyBearsNull(vt) || tyIsLitUnion(vt) { return -1 }
-  const dix = unwrapParen(e.binRight)
-  if dix < 0 { return -1 }
-  if (
-    !coalesceDefaultNullable(dix, fnIx)
-    && !tyBearsNull(nodeTyInOf(dix, fnIx))
-  ) {
-    return -1
-  }
-  return vt
-}
-
-// The join an instance's `l ?? d` widens to when it typed the operand without `null` at a
-// narrower type; -1 when the operand bears `null`, matches the join, or either type is a hole.
-export function coalRetypedDeadJoinTy(lhsIx: i32, exprIx: i32, fnIx: i32): i32 {
-  if !fnInPinnedInstance(fnIx) { return -1 }
-  const lt = nodeTyAt(lhsIx, fnIx)
-  if (
-    lt < 0
-    || lt >= T.tys.length
-    || tyAt(lt) is TyVar
-    || !tyProvesNonNull(lt)
-  ) {
-    return -1
-  }
-  const pt = nodeTyInOf(exprIx, fnIx)
-  if pt < 0 || pt >= T.tys.length || pt == lt || tyHasTyVar(pt) { return -1 }
-  return pt
-}
-
-// How `l ?? d` lowers, in the order tried: folds of a dead or re-associated operand, and `niche`
-// for a `??` that tests its operand as it is held.
-export type CoalArm = "chain"
-  | "nulnone"
-  | "pinNonNull"
-  | "retypedDead"
-  | "deadJoin"
-  | "fieldFlat"
-  | "niche"
-
-// The arm of `??` node `e` (at `exprIx`) in function `fnIx`.
-export function coalArmOf(e: BinExpr, exprIx: i32, fnIx: i32): CoalArm {
-  // Parens do not change `??`: `(m[k]) ?? d` takes the fused map read as `m[k] ?? d` does.
-  const lhsIx = unwrapParen(e.binLeft)
-  if lhsIx < 0 { return "niche" }
-  // A left operand an instance closes to a type with no `null` is the whole `??`, as
-  // `emit_rewrite` folds the concrete spelling; the shared node kept the template's hole.
-  if (
-    fnIx >= 0
-    && (tyHasTyVar(nodeTyIxOf(lhsIx)) || readOfOpenBinding(lhsIx))
-    && tyExcludesNull(nodeTyAt(lhsIx, fnIx))
-  ) {
-    return "niche"
-  }
-  const lhs = nodeAt(lhsIx)
-  if lhs is BinExpr && lhs.binOp == "??" { return "chain" }
-  // The `null` type on the left makes the operand dead: `x ?? d` is `d`.
-  if coalLhsIsNulUnit(lhsIx, fnIx) { return "nulnone" }
-  // An instance's `if` with a `null` arm keeps the generic `V | null` no arm below has a rep for.
-  if (
-    lhs is IfStmt
-    && tyHasTyVar(nodeTyIxOf(lhsIx))
-    && fnInPinnedInstance(fnIx)
-    && coalNullArmShaped(e)
-  ) {
-    return "niche"
-  }
-  if coalesceOperandPinNonNull(exprIx, fnIx) { return "pinNonNull" }
-  // An operand an instance re-typed at a pin that excludes `null` has a dead default.
-  if coalRetypedDead(exprIx, lhsIx, fnIx) { return "retypedDead" }
-  if coalRetypedDeadJoinTy(lhsIx, exprIx, fnIx) >= 0 { return "deadJoin" }
-  // A field the receiver's stored row holds flat cannot be null, whatever row a narrowing
-  // typed the read at, so the default is dead.
-  return if coalFieldStoredFlat(exprIx, lhsIx, fnIx) { "fieldFlat" } else { "niche" }
-}
-
-// Whether `??` operand `e.binLeft` is an `if` with an `else` whose arms are each one value,
-// exactly one of them `null`.
-export function coalNullArmShaped(e: BinExpr): boolean {
-  const lhsIx = unwrapParen(e.binLeft)
-  if lhsIx < 0 { return false }
-  const n = nodeAt(lhsIx)
-  if !(n is IfStmt) || n.ifElse < 0 { return false }
-  const tv = coalSoleStmt(n.ifThen)
-  const ev = coalSoleStmt(n.ifElse)
-  if tv < 0 || ev < 0 { return false }
-  return (nodeAt(tv) is NullLit) != (nodeAt(ev) is NullLit)
-}
-
-// The one statement block `ix` holds, or -1 when it holds another number or is not a block.
-export function coalSoleStmt(ix: i32): i32 {
-  if ix < 0 { return -1 }
-  const b = nodeAt(ix)
-  if b is Block {
-    if b.blkStmts.length == 1 { return b.blkStmts[0] }
-  }
-  return -1
-}
-
-// Whether the `??` at `exprIx` reads the field `lhsIx` of a record whose stored row holds that
-// field at a non-null scalar, the same scalar as the `??` and its default. False for any other
-// operand, a receiver with no struct row, or a field stored at a nullable code.
-function coalFieldStoredFlat(exprIx: i32, lhsIx: i32, fnIx: i32): boolean {
-  const m = nodeAt(lhsIx)
-  if !(m is Member) { return false }
-  const e = nodeAt(unwrapParen(exprIx))
-  if !(e is BinExpr) { return false }
-  if !nodeTyIsNullable(lhsIx) { return false }
-  const si = structIndexOfExpr(m.memObj, fnIx)
-  const fj = sFieldIndex(si, m.memProp)
-  if fj < 0 { return false }
-  const r = sFieldFlatRow(si, fj)
-  const pn = tyPrimNameOf(nodeTyInOf(exprIx, fnIx))
-  if pn == null || tyPrimNameOf(nodeTyIxOf(e.binRight)) != pn { return false }
-  const nk = fieldRowNumKind(r)
-  if nk == 0 { return pn == "i32" }
-  if nk == 3 { return pn == "i64" }
-  if nk == 4 { return pn == "f64" }
-  if nk == 5 { return pn == "f32" }
-  if fieldRowIsStr(r, false) { return pn == "string" }
-  return false
-}
-
 // The caller resolves the set id `s` (-1 where a name lookup found none) and passes the union's
 // type `ty`: the set answers, else the type's own member set. A union neither answers is a loud
 // floor.
@@ -662,15 +378,4 @@ function nullRetOwn(own: i32): NullRet {
 
 function nullRetHeap(h: i32): NullRet {
   return { nrOwn: -1, nrHeap: h, nrBox: false }
-}
-
-// The call of an optional call's guard (`drwOptGuard`: `if r != null { call } else { null }`)
-// whose receiver `r` this instance closes with no `null`: the guard is then the call,
-// and its `null` arm has no rep. -1 for any other `if`.
-export function optGuardCallOf(ifIx: i32, fnIx: i32): i32 {
-  const call = optGuardCall(ifIx)
-  if call < 0 || fnIx < 0 { return -1 }
-  const r = optGuardTest(ifIx)
-  if r >= 0 && !optGuardRecvClosed(nodeTyAt(r, fnIx)) { return -1 }
-  return call
 }

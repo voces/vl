@@ -2,59 +2,18 @@
 // place-key steps, the type a write to a hole field lands at, null-narrowed parts and the
 // list fields an equality reaches. Does not import the checker.
 import {
-  ArrayLit,
-  AsExpr,
-  BinExpr,
-  Block,
-  BoolLit,
-  BreakStmt,
-  Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
-  ForIn,
-  ForRange,
   FuncDecl,
-  Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
-  LetDecl,
-  LoopVar,
-  MatchExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
   P,
-  Param,
-  Paren,
-  Program,
   RetStmt,
-  ShapeForm,
-  Spread,
-  StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
   nodeAt,
   nodeChildren,
   tailValueLeaves,
 } from "./ast"
-import { identSlotOf } from "./check_scopes"
 import { tyHasTyVar } from "./tyquery"
 import { shapeNullArmOf } from "./check_shape_record"
 import { tyOfMembers } from "./check_union_mint"
-import { nameIsBraceSpanEnds, nameIsQuotedLeaf, tyTopIndexOf } from "./tyname"
 import { i32ListHas, strListHas } from "./listutil"
 import {
-  PrimName,
   T,
   TY_ERR,
   TY_NULL,
@@ -70,12 +29,8 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  brandsApart,
   listArmFitAcrossReps,
-  litBaseTy,
   litUnionBaseTy,
-  mkObjTy,
-  nomNameOfTy,
   nwNames,
   objFieldType,
   oneListUnionRender,
@@ -84,11 +39,9 @@ import {
   tyBearsNull,
   tyElemOf,
   tyFieldTyOf,
-  tyHasHole,
   tyIsHole,
   tyKeyOf,
   tyLitMemberTexts,
-  tyMutBump,
   tyParamsDiffer,
   tyPrimNameOf,
   tySame,
@@ -101,42 +54,10 @@ import {
   litSetBaseTy,
   nonNullTy,
   nullableInnerOrNone,
-  primNameOf,
-  tyAdmitsNull,
   tyParamBesideConcrete,
   tyStepElem,
 } from "./tyquery"
-import {
-  HD_ARMJ,
-  HD_BINOP,
-  HD_COAL,
-  HD_COALD,
-  HD_DISC,
-  HD_ELEM,
-  HD_ELEMV,
-  HD_FLD,
-  HD_GALT,
-  HD_GIS,
-  HD_GNOT,
-  HD_HWR,
-  HD_ITER1,
-  HD_ITER2,
-  HD_JOIN,
-  HD_LITJ,
-  HD_LITW,
-  HD_OFLD,
-  HD_PARAM,
-  HD_RET,
-  HD_SETR,
-  HD_TVW,
-  gnotRecordBase,
-  hdBase,
-  hdInner,
-  hdKind,
-  hdReadNullAsked,
-  hdRowOf,
-  tyIsNonNullHoleRead,
-} from "./check_hole_pins"
+import { HD_GNOT, HD_LITW, hdKind, hdRowOf } from "./check_hole_pins"
 import {
   holeParamBesideConcrete,
   lambdaOwnHole,
@@ -144,17 +65,8 @@ import {
   tyParamBesideDerived,
   tyParamOfInnermostBody,
 } from "./check_tp_join"
-import { holeShapeNames, holeShapeOf, holeShapeTys } from "./check_hole_rows"
-import {
-  narBankRowsOf,
-  narFnEpoch,
-  narRowTy,
-  npEpochs,
-} from "./check_nar_store"
-import { recOriginExpr, recValueOrigins } from "./check_rec_fresh"
 import { isStmtNode } from "./check_bind_rows"
 import { mkDerivedHole } from "./check_coal"
-import { tpBoundOfName } from "./check_tp_bound"
 
 // Whether `a` has a numeric primitive variant that no variant of `b` is.
 export function numericVariantUncovered(a: i32, b: i32): boolean {
@@ -176,107 +88,6 @@ export function numericVariantUncovered(a: i32, b: i32): boolean {
     i = i + 1
   }
   return false
-}
-
-// Does the element type `el` have a zero, a default value that is itself a member of
-// `el`? The scalars do (`0` / `0.0` / `false`) and nothing else in the language does: `string`
-// has no empty default the language recognises, and a struct / variant / closure / map / nested
-// list / union / nullable element would get a null or a niche outside its own type.
-export function elemHasZero(el: i32) {
-  const p = primNameOf(el)
-  if p == "i32" { return true }
-  if p == "boolean" { return true }
-  if p == "u8" { return true }
-  if p == "i8" { return true }
-  if p == "u16" { return true }
-  if p == "i16" { return true }
-  if p == "f64" { return true }
-  if p == "i64" { return true }
-  if p == "f32" { return true }
-  if p == "string" { return false }
-  // `void` / `null` / `never` cannot be an element type at all, so they arrive here the way
-  // a struct or a closure element does — through the `null` a non-primitive answers.
-  if p == "void" { return false }
-  if p == "null" { return false }
-  if p == "never" { return false }
-  if p == "v128" {
-    return false // not an element type in S1-S2 (no v128[])
-  }
-  return false
-}
-
-// What a hole's field `hst` reads after a write of `rt`, or -1 for no narrowing: a hole value is
-// read as itself, since the pin re-asks its member reads and calls (`hdReadNullAsked`), and a
-// value non-null at the template reads the field's non-null face. A hole whose reads the pin
-// does not re-ask, or a union carrying one, does not narrow.
-export function holeFieldWriteTy(hst: i32, rt: i32): i32 {
-  if rt < 0 || rt >= T.tys.length { return -1 }
-  if tyIsHole(rt) {
-    const row = hdRowOf(rt)
-    if row < 0 || tyIsNonNullHoleRead(rt) || hdReadNullAsked(row) { return rt }
-    return -1
-  }
-  if tyAdmitsNull(rt) || isNullTy(rt) { return -1 }
-  if tyHasHole(rt) {
-    const t = tyAt(rt)
-    if !(t is TyObj || t is TyArray || t is TyFunc || t is TyMap) { return -1 }
-  }
-  const hn = nonNullNarrowTy(hst)
-  if hn == hst { return -1 }
-  return hn
-}
-
-// What a nested function reads a place a write left at `ty` as: the template's non-null face
-// for a read the pin decides (`HD_TVW`, `HD_HWR`), since the nested body is lowered once for every
-// instance and its reads carry no pin; `ty` otherwise.
-export function writeLandNestedTy(ty: i32): i32 {
-  const row = hdRowOf(ty)
-  if row < 0 { return ty }
-  const k = hdKind[row]
-  if k == HD_TVW { return nonNullTy(hdInner[row]) }
-  if k == HD_HWR { return nonNullNarrowTy(hdBase[row]) }
-  // Every other derivation already reads the same in every instance's nested body.
-  if k == HD_FLD { return ty }
-  if k == HD_RET { return ty }
-  if k == HD_ELEM { return ty }
-  if k == HD_GALT { return ty }
-  if k == HD_BINOP { return ty }
-  if k == HD_GNOT { return ty }
-  if k == HD_GIS { return ty }
-  if k == HD_COAL { return ty }
-  if k == HD_ELEMV { return ty }
-  if k == HD_PARAM { return ty }
-  if k == HD_COALD { return ty }
-  if k == HD_OFLD { return ty }
-  if k == HD_ITER1 { return ty }
-  if k == HD_ITER2 { return ty }
-  if k == HD_DISC { return ty }
-  if k == HD_ARMJ { return ty }
-  if k == HD_LITW { return ty }
-  if k == HD_LITJ { return ty }
-  if k == HD_SETR { return ty }
-  if k == HD_JOIN { return ty }
-  return ty
-}
-
-// The type of field `prop` read off hole `hole`, for `checkMemberNode`'s read and for a null test
-// on `z.f` that narrows it: off a record `is` remainder, the remainder's field, so each pin
-// reads the members its test leaves; else the field the hole's shape holds. -1 when not yet typed,
-// or when the hole reads its members from a bound.
-export function holePlaceFieldTy(hole: i32, ht: TyVar, prop: string): i32 {
-  if ht.tvName.length == 0 { return -1 }
-  if ht.tvName[0] == '?' {
-    if gnotRecordBase(hole) != hole {
-      return mkDerivedHole(HD_FLD, prop, -1, -1, hole)
-    }
-    const shape = holeShapeOf(ht.tvName)
-    if shape < 0 { return -1 }
-    const st = tyAt(shape)
-    if st is TyObj { return objFieldType(st, prop) }
-    return -1
-  }
-  if tpBoundOfName(ht.tvName) >= 0 { return -1 }
-  return mkDerivedHole(HD_FLD, prop, -1, -1, hole)
 }
 
 // A prose description of a type's underlying shape, for explaining why two intersection operands
@@ -352,87 +163,7 @@ function nonNullUnionOfHoles(cur: i32): i32 {
   return tyOfMembers(ms)
 }
 
-// `ty` with one `| null` removed, or `ty` itself when it is not nullable.
-function eqNonNullPart(ty: i32): i32 {
-  if ty < 0 || ty >= T.tys.length { return ty }
-  const inner = nullableInnerOrNone(ty)
-  if inner >= 0 { return inner }
-  return ty
-}
-
-// The dotted path to the first list field a `==` over record `ty` walks, or "" when `ty` is
-// not a record (a nullable one counts) or holds no list.
-export function eqListFieldPath(ty: i32, seen: i32[]): string {
-  eqLfpDone = []
-  return eqLfpGo(ty, seen)
-}
-
-// Records found to hold no list on a walk that met no cycle, so a record several fields share
-// is walked once per `eqListFieldPath` call.
-let eqLfpDone: i32[] = []
-let eqLfpCuts = 0
-
-function eqLfpGo(ty: i32, seen: i32[]): string {
-  const rt = eqNonNullPart(ty)
-  if rt < 0 || rt >= T.tys.length { return "" }
-  if i32ListHas(seen, rt) {
-    eqLfpCuts = eqLfpCuts + 1
-    return ""
-  }
-  if i32ListHas(eqLfpDone, rt) { return "" }
-  const t = tyAt(rt)
-  let out = ""
-  if t is TyObj {
-    const cuts = eqLfpCuts
-    seen.push(rt)
-    let i = 0
-    while i < t.objFieldTypes.length && out == "" {
-      const ft = eqNonNullPart(t.objFieldTypes[i])
-      if ft >= 0 && ft < T.tys.length && tyStepElem(ft) >= 0 {
-        out = t.objFieldNames[i]
-      } else {
-        const sub = eqLfpGo(ft, seen)
-        if sub != "" { out = t.objFieldNames[i] + "." + sub }
-      }
-      i = i + 1
-    }
-    seen.pop()
-    if out == "" && cuts == eqLfpCuts { eqLfpDone.push(rt) }
-  }
-  return out
-}
-
 // ── `is <literal>` over a collapsed operand ──────────────────────────
-
-// Is the expression at `ix` a bare scalar literal — a number, a string, a boolean, or one of those
-// behind parens or a unary sign? These are the expressions a nominal newtype destination adopts
-// without an explicit conversion: a literal carries no prior identity, so it is not a candidate for
-// the brand confusion the type exists to prevent. Deliberately syntactic, unlike `litTyOfExpr`.
-export function exprIsBrandAdoptingLiteral(ix: i32) {
-  if ix < 0 { return false }
-  const e = nodeAt(ix)
-  match e {
-    Paren => {
-      return exprIsBrandAdoptingLiteral(e.parInner)
-    }
-    Unary => {
-      if e.unOp == "-" { return exprIsBrandAdoptingLiteral(e.unArg) }
-      return false
-    }
-    NumLit => {
-      return true
-    }
-    StrLit => {
-      return true
-    }
-    BoolLit => {
-      return true
-    }
-    // no other node is a bare scalar literal
-    CharLit | NullLit | Ident | BinExpr | Call | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-  }
-  return false
-}
 
 // Whether `p` is `T | null` over a parameter `T` and `c` a concrete type that bears no null.
 function nullParamBesideConcrete(p: i32, c: i32): boolean {
@@ -560,35 +291,6 @@ export function tyParamsPart(a: i32, b: i32, depth: i32): boolean {
   }
 }
 
-// True if `dstTy` has a `prim` position a literal can re-encode into: the bare prim, a nullable
-// one (its inner), or any such member of a union, recursively. One walk for both float grants, so
-// the f32 and f64 destinations cannot drift apart.
-function dstAdmitsPrim(dstTy: i32, prim: PrimName) {
-  if dstTy < 0 { return false }
-  if primNameOf(dstTy) == prim { return true }
-  const t = tyAt(dstTy)
-  match t {
-    TyNullable => {
-      return dstAdmitsPrim(t.nInner, prim)
-    }
-    TyUnion => {
-      let i = 0
-      while i < t.uMembers.length {
-        if dstAdmitsPrim(t.uMembers[i], prim) { return true }
-        i = i + 1
-      }
-      return false
-    }
-    // no other type holds a primitive position
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-  }
-  return false
-}
-
-export function dstAdmitsF32(dstTy: i32) { return dstAdmitsPrim(dstTy, "f32") }
-
-export function dstAdmitsF64(dstTy: i32) { return dstAdmitsPrim(dstTy, "f64") }
-
 // Does function type `tyIx` carry an inference hole — a `TyVar` param or return? Such a type is a
 // generic, capability-bounded function value (`(a, b) => a + b`), not a concrete signature.
 export function fnTyHasHole(tyIx: i32) {
@@ -642,19 +344,6 @@ export function listIsFitsAcrossReps(cur: i32, chk: i32): boolean {
   return false
 }
 
-// The resolved arena type of field `fi` of the record registered at `declTyIx`. The
-// declaration pass pushed field types in declaration order into the same arrays the
-// placeholder holds, so the index lines up with `tdFields`.
-export function flatFieldTyOf(declTyIx: i32, fi: i32) {
-  if declTyIx < 0 { return -1 }
-  const pt = tyAt(declTyIx)
-  if pt is TyObj {
-    const ftys = pt.objFieldTypes
-    if fi < ftys.length { return ftys[fi] }
-  }
-  return -1
-}
-
 // The branded arena index for newtype `name` over base `base` — minted once per (name, base)
 // pair and reused, so `assignable`'s `src == dst` fast path still fires. A second index over
 // the same `Ty` value, not a deep copy: a forward reference through the newtype name sees the
@@ -680,47 +369,6 @@ export function partsHaveNull(parts: string[]) {
     i = i + 1
   }
   return false
-}
-
-// The object pair the last `objShapeAdapterless` walk stopped on. Entered with the pair the
-// author wrote (`Cat[]` into `Animal[]`) while the reason lives at a nested pair (`Cat` into
-// `Animal`); the diagnostic names both, so the container is never mistaken for the unsupported thing.
-export let shapeAdaptSrcTy = -1
-export function shapeAdaptSrcTySet(v: i32) { return shapeAdaptSrcTy = v }
-
-export let shapeAdaptDstTy = -1
-export function shapeAdaptDstTySet(v: i32) { return shapeAdaptDstTy = v }
-
-// The source expression of that same stopped-on pair, `(…)`-peeled — banked beside the two
-// types since the walk is entered on the expression the author wrote while the pair lives
-// one or more containers in. `{ pet: aCat }` into `{pet: Animal}` has a claimed pair that is
-// a pinned `Cat` field value; reading the outer expression would get it backwards.
-export let shapeAdaptSrcExpr = -1
-export function shapeAdaptSrcExprSet(v: i32) { return shapeAdaptSrcExpr = v }
-
-// Which rule claimed the stopped-on pair: the object-shape one (false) or the
-// container-element storage-class one (true). They need different wordings, and the pair
-// banked above does not say which on its own.
-export let shapeAdaptElemPair = false
-export function shapeAdaptElemPairSet(v: boolean) {
-  return shapeAdaptElemPair = v
-}
-
-// The claimed pair is a nested width pair (agreeing field names, differing inside a field)
-// — selects the design-refusal wording instead of a capability concession.
-export let shapeAdaptWidthField = false
-export function shapeAdaptWidthFieldSet(v: boolean) {
-  return shapeAdaptWidthField = v
-}
-
-// Claim `src` -> `dst` as the refused list pair, the way `objShapeAdapterless` claims one.
-export function listWidenClaim(x: i32, src: i32, dst: i32): boolean {
-  shapeAdaptSrcTy = src
-  shapeAdaptDstTy = dst
-  shapeAdaptSrcExpr = x
-  shapeAdaptElemPair = true
-  shapeAdaptWidthField = false
-  return true
 }
 
 // —— the record storage rule (spec T4.5) ——
@@ -754,137 +402,6 @@ export function recFnValueLeaves(fd: i32): i32[] {
     }
   }
   return out
-}
-
-// `recValueOrigins` over every value function `fd` returns.
-export function recFnValueOrigins(fd: i32, via: i32[]): i32[] {
-  const out: i32[] = []
-  for lf in recFnValueLeaves(fd) {
-    for o in recValueOrigins(lf, via) { out.push(o) }
-  }
-  return out
-}
-
-// Does the function declared at `fd` return an object literal written in its own body?
-export function recHasLitLeaf(fd: i32): boolean {
-  for lf in recFnValueLeaves(fd) {
-    const o = recOriginExpr(lf)
-    if o >= 0 && nodeAt(o) is ObjLit { return true }
-  }
-  return false
-}
-
-// Can a list of a NARROWER element be shared as a view of `de`: a union or nullable element,
-// which a list of one of its members reaches without a copy?
-export function elemAdmitsNarrowerShare(de: i32): boolean {
-  if de < 0 || de >= T.tys.length { return false }
-  const t = tyAt(de)
-  match t {
-    TyNullable | TyUnion => {
-      return true
-    }
-    // No other element has a narrower type a list of it shares storage with.
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      return false
-    }
-  }
-}
-
-// A callable field `prop` of `recv` called with `argc` arguments: its parameter types into
-// `out`, its return returned; -1 where the field is not a function of that arity.
-export function fieldSigOf(
-  recv: i32,
-  prop: string,
-  argc: i32,
-  out: i32[],
-): i32 {
-  const ft = tyFieldTyOf(recv, prop)
-  if ft < 0 || ft >= T.tys.length { return -1 }
-  const f = tyAt(ft)
-  if f is TyFunc {
-    if f.fnParamTypes.length != argc { return -1 }
-    let i = 0
-    while i < argc {
-      out.push(f.fnParamTypes[i])
-      i = i + 1
-    }
-    return f.fnRet
-  }
-  return -1
-}
-
-// Member access on an inference hole: records the field on the hole's demanded shape and
-// returns the field's derived hole. Takes both `holeIx` and `holeName` since the caller has
-// already narrowed the receiver — do not collapse to one parameter: re-deriving from the name
-// alone miscompiles a field bound through a negated `is` + early return into a `const`.
-export function holeMemberTy(holeIx: i32, holeName: string, prop: string) {
-  if holeIx < 0 { return TY_ERR }
-  let shape = holeShapeOf(holeName)
-  if shape < 0 {
-    const fnames: string[] = []
-    const ftys: i32[] = []
-    shape = mkObjTy(fnames, ftys)
-    holeShapeNames.push(holeName)
-    holeShapeTys.push(shape)
-  }
-  if shape < 0 || shape >= T.tys.length { return TY_ERR }
-  const st = tyAt(shape)
-  if st is TyObj {
-    const f = objFieldType(st, prop)
-    if f >= 0 { return f }
-    const d = mkDerivedHole(HD_FLD, prop, -1, -1, holeIx)
-    if d < 0 { return TY_ERR }
-    st.objFieldNames.push(prop)
-    st.objFieldTypes.push(d)
-    tyMutBump(-1, -1) // hole shape gained a field in place
-    return d
-  }
-  return TY_ERR
-}
-
-// The numeric kinds `ty` holds, through lists, nullables and unions: 1 for an integer, 2 for a
-// float, 0 for none.
-export function numKindMask(ty: i32, depth: i32): i32 {
-  if ty < 0 || ty >= T.tys.length || depth <= 0 { return 0 }
-  const t = tyAt(ty)
-  if t is TyArray { return numKindMask(tyElemOf(t), depth - 1) }
-  if t is TyNullable { return numKindMask(t.nInner, depth - 1) }
-  if t is TyLit { return numKindMask(litBaseTy(t), depth - 1) }
-  if t is TyUnion {
-    let m = 0
-    for u in t.uMembers { m = m | numKindMask(u, depth - 1) }
-    return m
-  }
-  const pn = primNameOf(ty)
-  if pn == "f64" || pn == "f32" { return 2 }
-  if isNumericPrimTy(ty) { return 1 }
-  return 0
-}
-
-// True when every member spelling of a `UnionDecl` is a quoted string literal and there are
-// at least two — the shape `litUnionAliasTyOfMembers` can adopt. The pre-fill in pass 0b is
-// scoped to exactly that set: a numeric literal union is not adoptable by member set, and a
-// union with any other member kind gains nothing from filling early.
-export function udVariantsAllStrLit(vs: string[]): boolean {
-  if vs.length < 2 { return false }
-  let i = 0
-  while i < vs.length {
-    if !nameIsQuotedLeaf(vs[i]) { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// Whether a rendered type name is a single object shape (`{meow: i32}`) — `tyToStr` of a
-// `TyObj`. The emitter resolves it to a concrete union variant by field-set match. A nullable
-// `{...}?` / union `{...} | {...}` is not a single shape.
-export function isObjShapeName(nm: string) {
-  // Stays wide (`nameIsBraceSpanEnds`, not the tighter `nameIsShapeOpen`): a `TyMap` also
-  // renders `{[string]:i32}`, and this function accepts that shape too.
-  if !nameIsBraceSpanEnds(nm) { return false }
-  // Uses `tyTopIndexOf` (quote-aware, escape-aware) rather than a naive brace-depth counter:
-  // a literal member like `{a:"}|{"}` can hide a `}` inside a string and mis-close early.
-  return tyTopIndexOf(nm, '|', 0, 0) < 0
 }
 
 // —— the rung predicates ——————————————————————————————————————————————————
@@ -999,86 +516,6 @@ export function tyLeavesDisjoint(r: i32, t: i32): boolean {
   return false
 }
 
-// Whether a binary operator's two operands carry incompatible nominal brands (P1.5). Equal
-// brands — including two un-branded operands, the overwhelming case — are compatible. A
-// syntactic literal on the un-branded side adopts, so only a branded operand meeting a
-// base-typed or differently-branded value reports.
-export function nomBinMixes(lt: i32, rt: i32, lx: i32, rx: i32) {
-  // A HOLE operand carries no brand YET, so deciding here refuses a body whose annotated
-  // spelling runs. The pin re-asks under the substituted types on the same precondition
-  // `binOpDefinedFor` opens with, which is where the answer exists.
-  if tyHasHole(lt) || tyHasHole(rt) { return false }
-  // A `null` operand against nullable storage is not a brand mix (a newtype over a nullable
-  // admits it). Gated on `tyAdmitsNull` — load-bearing, since this predicate is read twice.
-  if isNullTy(lt) && tyAdmitsNull(rt) { return false }
-  if isNullTy(rt) && tyAdmitsNull(lt) { return false }
-  const ln = nomNameOfTy(lt)
-  const rn = nomNameOfTy(rt)
-  if !brandsApart(ln, rn) { return false }
-  if ln == "" {
-    if exprIsBrandAdoptingLiteral(lx) { return false }
-  }
-  if rn == "" {
-    if exprIsBrandAdoptingLiteral(rx) { return false }
-  }
-  return true
-}
-
-// Whether type `t` is a record type naming some field twice.
-export function objTyHasDupField(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const o = tyAt(t)
-  if o is TyObj {
-    const ns = o.objFieldNames
-    let i = 1
-    while i < ns.length {
-      let j = 0
-      while j < i {
-        if ns[j] == ns[i] { return true }
-        j = j + 1
-      }
-      i = i + 1
-    }
-  }
-  return false
-}
-
-// `x is T` over a JSON-shaped union where `T` is not one of its arms: 1 when the site is an
-// admitted deep walk, -1 when it is not a deep site (the ordinary arm-membership gate runs),
-// 0 when it IS a deep site with no JSON shape — diagnosed here. Uses the receiver's declared
-// union, not the guard's narrowed view, since the emitter only holds the declared one.
-export function jsonReceiverDeclTy(objIx: i32, objTy: i32): i32 {
-  if objIx < 0 { return objTy }
-  let cur = objIx
-  let g = 0
-  while g < 4 {
-    const n = nodeAt(cur)
-    if n is Paren {
-      cur = n.parInner
-    } else if n is Ident {
-      return jsonWidestDeclTy(identSlotOf(cur, n.identName), objTy)
-    } else {
-      return objTy
-    }
-    g = g + 1
-  }
-  return objTy
-}
-
-// The storage type of slot `s` while a row of the current body narrows it, or `objTy`. Not "the
-// shadow with the most members": a complement narrowing is the flattened union, so that rule
-// picks it every time, which is backwards. `popScope`/the epoch keep every row this walks live.
-function jsonWidestDeclTy(s: i32, objTy: i32): i32 {
-  const rows = narBankRowsOf(s)
-  let r = 0
-  while r < rows.length {
-    const i = rows[r]
-    if npEpochs[i] == narFnEpoch && narRowTy(i) >= 0 { return narRowTy(i) }
-    r = r + 1
-  }
-  return objTy
-}
-
 // Whether narrowing a list `cur` to `chk` keeps its storage: a string list tested against a
 // string literal set holds strings where `chk` holds atoms, so it stays `cur`.
 export function listFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
@@ -1087,7 +524,3 @@ export function listFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
   if lit < 0 || tyLitMemberTexts(lit).length == 0 { return true }
   return tyLitMemberTexts(layers[layers.length - 1]).length > 0
 }
-
-// Restores this module's per-compile globals to their initial values, as a fresh instance
-// has them (`checkStateReset`).
-export function checkTypeShapeStateReset() { return 0 }

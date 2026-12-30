@@ -1,8 +1,7 @@
-// The editor's answers from the new core (`compiler/core_ask.vl`): what a name is, where it is declared and
+// The editor's answers (`compiler/core_ask.vl`): what a name is, where it is declared and
 // what can stand there, in a checked file and while a statement of it is typed.
 //
 import { writeFileSync } from "node:fs";
-import process from "node:process";
 import { test } from "node:test";
 import { completionsAt, definitionAt, hoverAt, signatureHelpAt } from "../../lsp/src/features.ts";
 import { type StdSurfaceCache, wrapStdReader } from "../../lsp/src/editorText.ts";
@@ -13,17 +12,7 @@ import { assertEq, COMPILER, exec, SKIP, VL, withDir } from "./support/vl.ts";
 
 const skip = SKIP;
 
-const load = (): WasmChecker => {
-  const was = process.env.VL_CORE;
-  process.env.VL_CORE = "new";
-  try {
-    return loadWasmChecker(COMPILER, () => {})!;
-  } finally {
-    if (was === undefined) delete process.env.VL_CORE;
-    else process.env.VL_CORE = was;
-  }
-};
-const checker = skip ? undefined : load();
+const checker = skip ? undefined : loadWasmChecker(COMPILER, () => {})!;
 
 const DEP = `/// Adds.
 export function add(a: i32, b: i32) { return a + b }
@@ -49,7 +38,7 @@ const hover = async (marked: string): Promise<string | null> => {
 const listing = (text: string, ...asks: string[]) =>
   withDir("vl-type", (dir) => {
     writeFileSync(`${dir}/a.vl`, text);
-    return exec(VL, ["type", `${dir}/a.vl`, ...asks, "--compiler", COMPILER], { env: { VL_CORE: "new" } });
+    return exec(VL, ["type", `${dir}/a.vl`, ...asks, "--compiler", COMPILER]);
   });
 // The labels offered at the caret when `checked` is the text that the editor had checked last.
 const offers = async (checked: string, marked: string): Promise<string[]> => {
@@ -465,7 +454,7 @@ print(m == null)
 });
 
 test("lsp-core: after a key a whole file reads as a check of it would", { skip }, async () => {
-  const other = load();
+  const other = loadWasmChecker(COMPILER, () => {})!;
   await checker!.check(DRAWN, DRAWN_KEY, drawnReader);
   await wholeOf(checker!, DRAWN);
   for (const [from, to] of [

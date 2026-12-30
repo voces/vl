@@ -12,7 +12,7 @@ import {
 import { completionsAt } from "../../lsp/src/features.ts";
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 import { LITERAL_PLACES, MATCH_ARMS, RECORD_PLACES, TYPES } from "./support/expected.ts";
-import { seedChecker, byCore } from "./support/lsp.ts";
+import { seedChecker } from "./support/lsp.ts";
 import { SEED_SKIP } from "./support/vl.ts";
 
 const assertEquals = <T>(actual: T, expected: T, msg?: string): void => {
@@ -109,8 +109,8 @@ test("completionsAt: a record literal offers the fields it lacks, required ones 
 });
 
 test("completionsAt: a literal type offers its members, inside the quotes and out", { skip: SEED_SKIP }, async () => {
-  // What a test left of a type is in the new core's own order.
-  const order = (names: string[]) => byCore(names, [...names].sort()).join(" ");
+  // What a test left of a type is in the core's own order.
+  const order = (names: string[]) => [...names].sort().join(" ");
   for (const [code, want] of LITERAL_PLACES) {
     assertEquals(order(await expectedAt(code + "\n")), order(want.split(" ")), code);
   }

@@ -87,8 +87,6 @@ export type CastFail = "trap" | "null"
 
 // The right-hand side of an `SLet`; the result rep is its destination's.
 export type RPrimOp = { poOp: PrimOp, poArgs: Opnd[] }
-// A flip arm's unit for a member its call does not take: a trap stub, built as `RDeadNever`.
-export const IR_STUB_UNIT = -7
 // `caNever`: the callee never returns, so `unreachable` follows the call (`callEndsNeverHere`).
 // `caEnv`: the callee takes a hidden environment parameter, passed null before the arguments;
 // `caCaps`: a lifted callee's captures, passed after it; `caWb`: the variables the captures it
@@ -890,9 +888,6 @@ export type SIntSwitch = {
 export type SBr = { brLabel: i32, brHas: boolean, brVal: Opnd }
 export type SReturn = { rtHas: boolean, rtV: Opnd }
 export type STrap = { tpWhy: i32 }
-// `tpWhy` of the trap behind a guard that ends its block: nothing after it in that block
-// is built, as legacy cuts it.
-export const TRAP_BLOCK_CUT = 1
 // A value evaluated and discarded, as legacy writes a bare value statement. Migration only: it
 // goes, with every use, once bytes may move.
 export type SDrop = { dpV: Opnd }
@@ -1203,53 +1198,8 @@ export type IrPacked = {
   pkArmV: i32[],
 }
 
-// The order that sorts `ks` ascending, by merging runs of doubling width; null when `ks` already is.
-function pkOrder(ks: i32[]): i32[] | null {
-  let up = true
-  for i in 1 until ks.length {
-    if ks[i - 1] > ks[i] { up = false }
-  }
-  if up { return null }
-  let ord: i32[] = []
-  for i in 0 until ks.length { ord.push(i) }
-  let w = 1
-  while w < ks.length {
-    const next: i32[] = []
-    let lo = 0
-    while lo < ks.length {
-      const mid = if lo + w < ks.length { lo + w } else { ks.length }
-      const hi = if lo + 2 * w < ks.length { lo + 2 * w } else { ks.length }
-      let i = lo
-      let j = mid
-      while i < mid || j < hi {
-        if j >= hi || (i < mid && ks[ord[i]] <= ks[ord[j]]) {
-          next.push(ord[i])
-          i = i + 1
-        } else {
-          next.push(ord[j])
-          j = j + 1
-        }
-      }
-      lo = hi
-    }
-    ord = next
-    w = w * 2
-  }
-  return ord
-}
-
-// The keys of `ks` in order `ord`, `ks` itself for none.
-function pkKeys(ks: i32[], ord: i32[] | null): i32[] {
-  if ord == null { return ks }
-  const out: i32[] = []
-  for o in ord { out.push(ks[o]) }
-  return out
-}
-
 // One empty column, shared by every packed table with no entries; nothing writes a packed column.
 const pkNone: i32[] = []
-const pkNoRhs: Rhs[] = []
-
 // Where key `k` sits in ascending `ks`, or -1 when it is absent.
 function pkFind(ks: i32[], k: i32): i32 {
   let lo = 0
@@ -1259,111 +1209,6 @@ function pkFind(ks: i32[], k: i32): i32 {
     if ks[mid] < k { lo = mid + 1 } else { hi = mid }
   }
   return if lo < ks.length && ks[lo] == k { lo } else { -1 }
-}
-
-// Map `m`'s keys ascending and its values in that order; `.values()` lines up with `.keys()`.
-function pkI32(m: Map<i32, i32>): i32[][] {
-  if m.length == 0 { return [pkNone, pkNone] }
-  const ks = m.keys()
-  const vs = m.values()
-  const ord = pkOrder(ks)
-  if ord == null { return [ks, vs] }
-  const ovs: i32[] = []
-  for o in ord { ovs.push(vs[o]) }
-  return [pkKeys(ks, ord), ovs]
-}
-
-// Map `m`'s keys and its values in that order, ascending.
-function pkRhsCols(m: Map<i32, Rhs>): IrRhsCols {
-  if m.length == 0 {
-    const e: IrRhsCols = { rhK: pkNone, rhV: pkNoRhs }
-    return e
-  }
-  const ks = m.keys()
-  const vs = m.values()
-  const ord = pkOrder(ks)
-  if ord == null {
-    const c: IrRhsCols = { rhK: ks, rhV: vs }
-    return c
-  }
-  const ovs: Rhs[] = []
-  for o in ord { ovs.push(vs[o]) }
-  const c: IrRhsCols = { rhK: pkKeys(ks, ord), rhV: ovs }
-  return c
-}
-
-type IrRhsCols = { rhK: i32[], rhV: Rhs[] }
-
-// Node-keyed map `m` as an array by node: `none` where it has no entry, sized past its last key.
-function pkByNodeI32(m: Map<i32, i32>, none: i32): i32[] {
-  const out: i32[] = []
-  if m.length == 0 { return pkNone }
-  const ks = m.keys()
-  const vs = m.values()
-  for i in 0 until ks.length {
-    const k = ks[i]
-    if k >= 0 {
-      while out.length <= k { out.push(none) }
-      out[k] = vs[i]
-    }
-  }
-  return pkFit(out)
-}
-
-// The spans by opening node `m` as offsets by node and the spans flat, each node's in note order;
-// both `pkNone` when `m` is empty.
-function pkSpanCols(m: Map<i32, i32[]>): i32[][] {
-  const ks = m.keys()
-  const vs = m.values()
-  let top = -1
-  for k in ks {
-    if k > top { top = k }
-  }
-  if top < 0 { return [pkNone, pkNone] }
-  const off: i32[] = __array_new__(top + 2, 0)
-  for i in 0 until ks.length {
-    if ks[i] >= 0 { off[ks[i] + 1] = vs[i].length }
-  }
-  for n in 0 until top + 1 { off[n + 1] = off[n + 1] + off[n] }
-  const ids: i32[] = __array_new__(off[top + 1], 0)
-  for i in 0 until ks.length {
-    const k = ks[i]
-    if k >= 0 {
-      const vk = vs[i]
-      for j in 0 until vk.length { ids[off[k] + j] = vk[j] }
-    }
-  }
-  return [off, ids]
-}
-
-// `xs` with no room to grow: a list the compaction keeps is not pushed to.
-function pkFit(xs: i32[]): i32[] {
-  return if xs.length == 0 { pkNone } else { xs.slice(0, xs.length) }
-}
-
-function pkPack(f: IrFn): IrPacked {
-  const rv = pkI32(f.irReadVar)
-  const rf = pkI32(f.irReadField)
-  const ra = pkI32(f.irSiteArmAt)
-  const ga = pkRhsCols(f.irReadAgain)
-  const ge = pkRhsCols(f.irReadElem)
-  const sp = pkSpanCols(f.irSpansAt)
-  const p: IrPacked = {
-    pkVarK: rv[0],
-    pkVarV: rv[1],
-    pkSpanOff: sp[0],
-    pkSpanIds: sp[1],
-    pkEnds: pkByNodeI32(f.irSpanEnds, 0),
-    pkAgainK: ga.rhK,
-    pkAgainV: ga.rhV,
-    pkFieldK: rf[0],
-    pkFieldV: rf[1],
-    pkElemK: ge.rhK,
-    pkElemV: ge.rhV,
-    pkArmK: ra[0],
-    pkArmV: ra[1],
-  }
-  return p
 }
 
 // The variable node `ix`'s read is bound to (`irReadVar`), or -1.
@@ -1425,126 +1270,6 @@ export function irSiteArmAtOf(f: IrFn, id: i32): i32 {
   if p == null { return f.irSiteArmAt[id] ?? -1 }
   const at = pkFind(p.pkArmK, id)
   return if at >= 0 { p.pkArmV[at] } else { -1 }
-}
-
-// One empty map per side-table type, shared by every compacted `IrFn` (`irCompact`).
-const noI32: Map<i32, i32> = Map()
-const noBool: Map<i32, boolean> = Map()
-const noI32s: Map<i32, i32[]> = Map()
-const noBytes: Map<i32, u8[]> = Map()
-const noRhs: Map<i32, Rhs> = Map()
-const noOptRead: Map<i32, ROptRead> = Map()
-const noOpnds: Opnd[] = []
-// The join an `SIf` that joins no reference holds once compacted; a `RefJoin` is never written.
-const noJoin: RefJoin = { rjKind: null, rjSlot: -1 }
-
-// Whether every shared empty table and column is still empty: a write that reached one through a
-// compacted unit would land in every unit holding it (`irCompact`).
-export function irSharedEmptiesHeld(): boolean {
-  return noI32.length == 0
-    && noBool.length == 0
-    && noI32s.length == 0
-    && noBytes.length == 0
-    && noRhs.length == 0
-    && noOptRead.length == 0
-    && pkNone.length == 0
-    && pkNoRhs.length == 0
-    && noOpnds.length == 0
-}
-
-// Compacts unit `f` once its passes and verifier are done: the tables only the builder, the passes
-// and the verifier read are emptied, and every empty map is the shared one of its type. Nothing
-// writes `f`'s maps after this, so the shared maps stay empty.
-export function irCompact(f: IrFn) {
-  f.irSigParams = []
-  f.irSigOut = noI32s
-  f.irGlobalRep = pkNone
-  f.irRecSub = pkNone
-  f.irFlipArms = pkNone
-  f.irSpanFirst = pkNone
-  f.irGlobalAt = noI32
-  f.irCloFieldRetag = noBool
-  f.irBoxTy = noI32
-  f.irGlobalStoreTy = noI32
-  f.irFactTy = noI32
-  f.irFactInt = noI32
-  f.irFactKidTy = noI32s
-  f.irRepValtype = noBytes
-  f.irVarHeldIds = noBool
-  f.irVarPlaceHeld = noBool
-  f.irGlobalHeld = noBool
-  // Only `irVarNew` reads it, which runs on a unit still being built or passed.
-  f.irLocalAt = noI32
-  // Only the build reads it.
-  f.irIntoAt = noI32
-  // The node-keyed tables a lowering reads go to their sorted columns.
-  f.irPacked = pkPack(f)
-  f.irSpansAt = noI32s
-  f.irSpanEnds = noI32
-  f.irSiteArmAt = noI32
-  f.irReadVar = noI32
-  f.irReadAgain = noRhs
-  f.irReadElem = noRhs
-  f.irReadField = noI32
-  if f.irRecHeap.length == 0 { f.irRecHeap = noI32 }
-  if f.irVarHeap.length == 0 { f.irVarHeap = noI32 }
-  if f.irVarRow.length == 0 { f.irVarRow = noI32 }
-  if f.irRowRep.length == 0 { f.irRowRep = noI32 }
-  if f.irListRow.length == 0 { f.irListRow = noI32 }
-  if f.irPushRecv.length == 0 { f.irPushRecv = noBool }
-  if f.irIdxRowAt.length == 0 { f.irIdxRowAt = noI32 }
-  if f.irRowOpens.length == 0 { f.irRowOpens = noBool }
-  if f.irNullLocals.length == 0 { f.irNullLocals = noBool }
-  if f.irReadBoxed.length == 0 { f.irReadBoxed = noRhs }
-  if f.irSkipBase.length == 0 { f.irSkipBase = noI32 }
-  if f.irReadOpt.length == 0 { f.irReadOpt = noOptRead }
-  if f.irInlTemp.length == 0 { f.irInlTemp = noI32 }
-  if f.irInlEff.length == 0 { f.irInlEff = noI32 }
-  if f.irInlStmt.length == 0 { f.irInlStmt = noI32 }
-  f.irNodes = f.irNodes.slice(0, f.irNodes.length)
-  f.irNodeAt = pkFit(f.irNodeAt)
-  f.irNodeTy = pkFit(f.irNodeTy)
-  f.irNodeRep = pkFit(f.irNodeRep)
-  f.irTailLinks = pkFit(f.irTailLinks)
-  f.irBody = pkFit(f.irBody)
-  f.irParams = pkFit(f.irParams)
-  f.irRetExtra = pkFit(f.irRetExtra)
-  f.irSigFn = pkFit(f.irSigFn)
-  f.irSigRet = pkFit(f.irSigRet)
-  f.irGlobalSym = pkFit(f.irGlobalSym)
-  f.irSpanAst = pkFit(f.irSpanAst)
-  f.irSpanLast = pkFit(f.irSpanLast)
-  f.irSpanKind = pkFit(f.irSpanKind)
-  f.irMaDecl = pkFit(f.irMaDecl)
-  f.irMaSlot = pkFit(f.irMaSlot)
-  f.irNoTail = pkFit(f.irNoTail)
-  f.irNoTailEff = pkFit(f.irNoTailEff)
-  for n in f.irNodes { irCompactNode(n) }
-  return 0
-}
-
-// Points the empty lists and the no-reference join node `n` holds at the shared ones, as
-// `irCompact` does a unit's empty maps: a compacted unit's nodes are read, never written.
-function irCompactNode(n: IrNode) {
-  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
-  if r != null && r is RCall {
-    if r.caArgs.length == 0 { r.caArgs = noOpnds }
-    if r.caCaps.length == 0 { r.caCaps = noOpnds }
-    if r.caWb.length == 0 { r.caWb = pkNone }
-  }
-  if n is SIf {
-    if n.siElse.length == 0 { n.siElse = pkNone }
-    if n.siJoin.rjKind == null && n.siJoin.rjSlot == -1 { n.siJoin = noJoin }
-  }
-  return 0
-}
-
-// Drops the per-node rep and type of compacted unit `f`, which only the builder, the passes, the
-// verifier and an inliner copying `f` as a callee read: for a unit no caller inlines.
-export function irCompactNonLeaf(f: IrFn) {
-  f.irNodeRep = pkNone
-  f.irNodeTy = pkNone
-  return 0
 }
 
 export function irFnNew(at: i32, name: string): IrFn {
@@ -1689,13 +1414,6 @@ export function irSigNote(f: IrFn, fnPos: i32, params: i32[], ret: i32) {
   return 0
 }
 
-// Records that source statement `ast` built the nodes from `first` to `last` of one body.
-export function irSpanNote(f: IrFn, ast: i32, first: i32, last: i32) {
-  // At module scope (the start function) a statement's row is kind 1, as `bankBodyStmtSpan` banks.
-  const kind = if f.irAt < 0 { 1 } else { 5 }
-  return irSpanNoteKind(f, ast, first, last, kind)
-}
-
 // A span of row kind `kind` over AST node `ast`, from node `first` to node `last`.
 export function irSpanNoteKind(
   f: IrFn,
@@ -1741,27 +1459,9 @@ export function irPushRecvAt(f: IrFn, v: i32): boolean {
   return f.irPushRecv[v] ?? false
 }
 
-// Notes temp `v` as built inside a `.push` receiver.
-export function irPushRecvNote(f: IrFn, v: i32) {
-  f.irPushRecv[v] = true
-  return 0
-}
-
 // Whether `f` noted retag node `id` as a closure stored at a plainly written record field.
 export function irCloFieldRetagAt(f: IrFn, id: i32): boolean {
   return f.irCloFieldRetag[id] ?? false
-}
-
-// Notes retag node `id` as a closure stored at a plainly written record field.
-export function irCloFieldRetagNote(f: IrFn, id: i32) {
-  f.irCloFieldRetag[id] = true
-  return 0
-}
-
-// Notes that box variable `v` of `f` carries the tags of union `ty`.
-export function irBoxTyNote(f: IrFn, v: i32, ty: i32) {
-  f.irBoxTy[v] = ty
-  return 0
 }
 
 // The struct row record temp `v` is built at (`irVarHeapNote`), or -1 for none.
@@ -1771,11 +1471,6 @@ export function irVarHeapOf(f: IrFn, v: i32): i32 {
 
 // The struct row record variable `v` is laid out at (`irVarRowNote`), or -1 for none.
 export function irVarRow(f: IrFn, v: i32): i32 { return f.irVarRow[v] ?? -1 }
-
-// The struct row operand `o` is laid out at: its variable's (`irVarRow`), or -1 for an immediate.
-export function irOpRow(f: IrFn, o: Opnd): i32 {
-  return if o is OVar && o.ov >= 0 { irVarRow(f, o.ov) } else { -1 }
-}
 
 // Notes record variable `v` as laid out at struct row `row`, whose rep is `rr`, once.
 export function irVarRowNote(f: IrFn, v: i32, row: i32, rr: i32) {
@@ -1797,22 +1492,6 @@ export function irVarHeapNote(f: IrFn, v: i32, row: i32) {
   return 0
 }
 
-// Notes record rep `r` stored at heap `h`, once.
-export function irRecHeapNote(f: IrFn, r: i32, h: i32) {
-  if (f.irRecHeap[r] ?? -1) == -1 { f.irRecHeap[r] = h }
-  return 0
-}
-
-// Notes heap `h` for rep `r` as one source's answer: a second answer that differs leaves `r` with
-// no heap (-2), which no later note fills.
-export function irRecHeapNoteOne(f: IrFn, r: i32, h: i32) {
-  if h < 0 { return 0 }
-  const cur = f.irRecHeap[r] ?? -1
-  if cur == -1 { f.irRecHeap[r] = h }
-  else if cur != h { f.irRecHeap[r] = -2 }
-  return 0
-}
-
 // The rep `f` records for global `sym`, or -1 for none.
 export function irGlobalRepOf(f: IrFn, sym: i32): i32 {
   const i = f.irGlobalAt[sym] ?? -1
@@ -1822,12 +1501,6 @@ export function irGlobalRepOf(f: IrFn, sym: i32): i32 {
 // The storage-row type the builder took global `sym` at, or -1 where it took none.
 export function irGlobalStoreTyOf(f: IrFn, sym: i32): i32 {
   return f.irGlobalStoreTy[sym] ?? -1
-}
-
-// Records that the builder took global `sym` at its storage row, of type `ty`.
-export function irGlobalStoreNote(f: IrFn, sym: i32, ty: i32) {
-  f.irGlobalStoreTy[sym] = ty
-  return 0
 }
 
 // The checked type the builder noted for node `i`'s read, or -1.

@@ -487,8 +487,6 @@ export function tokCol(i: i32): i32 {
   const at = P.cols.at[i]
   return if at >= 0 { at & (COLS - 1) } else { P.cols.far[1 - at] }
 }
-export function setTokText(i: i32, text: string) { P.toks[i].text = text }
-
 // The arena node at `ix`; one body holds the bounds check that an inline `P.nodes[ix]`
 // repeats at every read site.
 export function nodeAt(ix: i32): Node { return P.nodes[ix] }
@@ -497,34 +495,6 @@ export function nodeAt(ix: i32): Node { return P.nodes[ix] }
 // `collectFns`, which every emit pass after it reads.
 export function fnNameIsLambda(nm: string): boolean {
   return nm == "" || (nm.length >= 8 && nm.slice(0, 8) == "__lambda")
-}
-
-// Whether `n` joins the values of several arms: an `if`, a `match`, a block, a `??`, or a loop or
-// labelled block (its `break` values and its tail). The checker reads it before a `match` is
-// desugared to an `if`.
-export function exprJoinsArms(n: Node): boolean {
-  if n is BinExpr { return n.binOp == "??" }
-  return n is IfStmt
-    || n is MatchExpr
-    || n is Block
-    || n is WhileStmt
-    || n is ForRange
-    || n is ForIn
-}
-
-// The value of labelled block `x` when its body is only `break @L v` to its own label, which is
-// then `v` evaluated once; -1 for any other node or body.
-export function labelBlockValue(x: i32): i32 {
-  if x < 0 || x >= P.nodes.length { return -1 }
-  const w = nodeAt(x)
-  if !(w is WhileStmt) || w.whileBlk != 1 { return -1 }
-  const b = nodeAt(w.whileBody)
-  if !(b is Block) || b.blkStmts.length != 2 { return -1 }
-  const k = b.blkStmts[1]
-  const kn = if k >= 0 && k < P.nodes.length { nodeAt(k) } else { b }
-  if !(kn is BreakStmt) || kn.brkHasVal != 1 { return -1 }
-  if kn.brkLabel != w.whileLabel { return -1 }
-  return b.blkStmts[0]
 }
 
 // Mark the `P.diags` index `i` as a lossless recovery's diagnostic. Callers pass
@@ -634,11 +604,6 @@ export function arenaEpochBump() {
 
 export function arenaEpochNow(): i32 { return ae.epoch }
 
-export function arenaNoteRefWrite() {
-  ae.refWrites = ae.refWrites + 1
-  return 0
-}
-
 export function arenaRefWritesNow(): i32 { return ae.refWrites }
 
 // Stamp an in-place edit of slot `ix`: its node replaced, or a child list of it rewritten.
@@ -656,20 +621,6 @@ export function arenaEditSlotAt(i: i32): i32 {
 }
 export function arenaEditBumpCount(): i32 { return ae.bumps }
 
-// Forget the logged slots; a reader holding a position into the log rereads the tree instead.
-export function arenaEditLogReset() {
-  ae.slots = []
-  return 0
-}
-
-// Overwrite arena slot `ix` with the node at `from` — the four checker lowerings that
-// replace a node in place, stamped here so the bank cannot miss one.
-export function arenaReplaceNode(ix: i32, from: i32) {
-  P.nodes[ix] = nodeAt(from)
-  arenaNoteEdit(ix)
-  return 0
-}
-
 // The same overwrite from a node the caller built rather than an arena index — the deep-`is`
 // rewrite's two sites.
 export function arenaSetNode(ix: i32, n: Node) {
@@ -682,12 +633,6 @@ export function arenaSetNode(ix: i32, n: Node) {
 // `line:col`; -1 for an index no node has.
 export function nodeTokOf(ix: i32): i32 {
   return if ix >= 0 && ix < pt.nodeToks.length { pt.nodeToks[ix] } else { -1 }
-}
-
-// Anchor node `ix` at token `tok`; returns `ix`.
-export function nodeTokSet(ix: i32, tok: i32): i32 {
-  if ix >= 0 && ix < pt.nodeToks.length { pt.nodeToks[ix] = tok }
-  return ix
 }
 
 // Records that this parse holds a `break v`.
@@ -894,39 +839,8 @@ export function paramDefaultTablesReset() {
   return 0
 }
 
-export function markLetRetyped(letIx: i32) {
-  if letIx < 0 { return 0 }
-  while dfn.retypedLet.length <= letIx { dfn.retypedLet.push(false) }
-  dfn.retypedLet[letIx] = true
-  return 0
-}
-
 export function letWasRetyped(letIx: i32): boolean {
   return letIx >= 0 && letIx < dfn.retypedLet.length && dfn.retypedLet[letIx]
-}
-
-export function setCallSiteLoc(callIx: i32, locIx: i32) {
-  if callIx < 0 { return 0 }
-  while dfn.callSiteLoc.length <= callIx { dfn.callSiteLoc.push(-1) }
-  dfn.callSiteLoc[callIx] = locIx
-  return 0
-}
-
-export function callSiteLocOf(callIx: i32) {
-  if callIx >= 0 && callIx < dfn.callSiteLoc.length {
-    return dfn.callSiteLoc[callIx]
-  }
-  return -1
-}
-
-export function markDefaultGlobalRef(nodeIx: i32) {
-  if nodeIx < 0 { return 0 }
-  dfn.defaultGlobalRef[nodeIx] = true
-  return 0
-}
-
-export function isDefaultGlobalRef(nodeIx: i32) {
-  return dfn.defaultGlobalRef[nodeIx] ?? false
 }
 
 // Is `dIx` the `__callsite__` intrinsic — the one default form whose value is per call
@@ -1015,21 +929,9 @@ export function typeofSigFnSet(op: i32, f: i32) {
   nn.typeofSigFn[op] = f
   return 0
 }
-export function typeofSigFnOf(op: i32): i32 { return nn.typeofSigFn[op] ?? -1 }
-
-// Notes that a join with a typed list fixed empty literal `lit`, and whether one did.
-export function joinedLitNote(lit: i32) { nn.joinedLits[lit] = true }
 export function joinedLitIs(lit: i32): boolean {
   return nn.joinedLits[lit] ?? false
 }
-
-// The synthesized-annotation pin kinds. An emitter-synthesized `TypeRef` can carry a name
-// the annotation grammar cannot resolve, because it is an emitter-internal handle rather
-// than a type spelling. That provenance travels in its own column — `typecheck`'s pin
-// sidecar, keyed by node index — with the payload beside the kind, so no consumer slices.
-export const PIN_NONE = 0   // an ordinary type name — `nameToTy` resolves it
-export const PIN_SIGKEY = 1 // a monomorphized CLOSURE pin; payload = the `$fnsig` key
-export const PIN_ANON = 2   // an interned ANONYMOUS-SHAPE row name (the emitter's `sNames`)
 
 // The kind and text of spelling node `ix`, how many children it has, and child `i` of them.
 export function tsKindAt(ix: i32): i32 { return pt.tsKind[ix] }
@@ -1110,21 +1012,6 @@ export function tsMkKids(kind: i32, text: string, kids: i32[]) {
   pt.tsKidStart.push(start)
   pt.tsKidCount.push(kids.length)
   return pt.tsKind.length - 1
-}
-
-// The tree of a list of `el`: `el[]`, grouped when `el` is a union, intersection or function
-// type, which the `[]` would otherwise bind into. -1 stays -1.
-export function tsListOf(el: i32) {
-  if el < 0 { return -1 }
-  let k = el
-  if tsGroupsAsKid(el) { k = tsMkKids(TS_PAREN, "", [el]) }
-  return tsMkKids(TS_ARR, "", [k])
-}
-
-// Whether tree `ix` needs grouping parens to stand as one operand of `|`, `&` or `[]`.
-function tsGroupsAsKid(ix: i32): boolean {
-  const k = tsKindAt(ix)
-  return k == TS_UNION || k == TS_ISECT || k == TS_FUNC
 }
 
 // The root on top of the spelling stack, or -1: the atom a suffix loop just finished.
@@ -1393,12 +1280,6 @@ function newNodeNotes(): NodeNotes {
 // This compile's notes, replaced whole by `tsReset`.
 let nn: NodeNotes = newNodeNotes()
 
-// The `if` and `match` nodes in expression position.
-export function valueIfList(): i32[] { return pt.valueIfNodes }
-
-// Every `FuncDecl` built this compile, in arena order.
-export function funcDeclList(): i32[] { return pt.funcDeclNodes }
-
 // Record the bare `{}` statement `ix`; `tail` when it ends its block.
 export function stmtBraceAdd(ix: i32, tail: boolean) {
   pt.stmtBraceNodes.push(ix)
@@ -1406,54 +1287,11 @@ export function stmtBraceAdd(ix: i32, tail: boolean) {
   return 0
 }
 
-// Whether `ix` is a bare `{}` statement, and whether it is one that ends its block.
-export function isStmtBrace(ix: i32): boolean {
-  return i32ListHas(pt.stmtBraceNodes, ix)
-}
-export function isStmtBraceTail(ix: i32): boolean {
-  return i32ListHas(pt.stmtBraceTails, ix)
-}
-
 // Record, and ask for, the bare name that is a whole braced statement.
 export function braceNameAdd(ix: i32) {
   pt.braceNameStmts.push(ix)
   return 0
 }
-export function isBraceName(ix: i32): boolean {
-  return i32ListHas(pt.braceNameStmts, ix)
-}
-
-// The lengths of the tables a check may append to beside the nodes, and the cut back to them;
-// false when one is already shorter.
-export function parsePadLens(): i32[] {
-  return [
-    pt.tplHole.length,
-    pt.recDupField.length,
-    pt.nodeToks.length,
-    pt.declNameTok.length,
-  ]
-}
-export function parsePadsHold(n: i32[]): boolean {
-  return pt.tplHole.length >= n[0]
-    && pt.recDupField.length >= n[1]
-    && pt.nodeToks.length >= n[2]
-    && pt.declNameTok.length >= n[3]
-}
-export function parsePadsCut(n: i32[]) {
-  while pt.tplHole.length > n[0] { pt.tplHole.pop() }
-  while pt.recDupField.length > n[1] { pt.recDupField.pop() }
-  while pt.nodeToks.length > n[2] { pt.nodeToks.pop() }
-  while pt.declNameTok.length > n[3] { pt.declNameTok.pop() }
-  return 0
-}
-
-// A match arm pattern's value spelling, where the module merge renamed its type spelling to a
-// different name: a local value shadows the name there, so a `const` arm reads it.
-export function setMatchPatValueName(nodeIx: i32, name: string) {
-  nn.matchPatVal[nodeIx] = name
-  return 0
-}
-
 // The value spelling of arm pattern `nodeIx`, or `typeName` where the merge kept the two equal.
 export function matchPatValueName(nodeIx: i32, typeName: string) {
   return nn.matchPatVal[nodeIx] ?? typeName
@@ -1485,18 +1323,6 @@ export function setCallTyArgs(callIx: i32, tyArgs: i32[], ends: i32[]) {
     i = i + 1
   }
   return 0
-}
-
-// Gives call `callIx`, which has none, the type arguments `tyArgs` a pin wrote; the call order
-// stays sorted, as `callTyArgCol`'s search reads it.
-export function insertCallTyArgs(callIx: i32, tyArgs: i32[]) {
-  return insertCallTyArgsAt(callIx, tyArgs, [], -1)
-}
-
-// Moves the row keyed on node `from` to node `to`, which a lowering put in its place.
-export function moveCallTyArgs(from: i32, to: i32) {
-  if !callHasTyArgs(from) { return 0 }
-  return insertCallTyArgsAt(to, callTyArgsOf(from), callTyArgEndsOf(from), from)
 }
 
 // `insertCallTyArgs` with the arguments' end offsets (-1 past `ends`), dropping the row keyed
@@ -1552,9 +1378,6 @@ function insertCallTyArgsAt(
 export function callTyArgsOf(callIx: i32): i32[] {
   return callTyArgCol(callIx, false)
 }
-
-// Whether any call in the arena wrote explicit type arguments.
-export function callTyArgsAny(): boolean { return pt.callTaCall.length > 0 }
 
 // Whether the call `callIx` wrote explicit type arguments: `callTyArgsOf` without the list.
 export function callHasTyArgs(callIx: i32): boolean {
@@ -1754,19 +1577,6 @@ export function externGlobalLinkOfNode(nodeIx: i32): i32 {
   return -1
 }
 
-// The link row whose `LetDecl` is currently named `vlName` (after the merge's rename), or -1.
-export function externGlobalLinkOfName(vlName: string): i32 {
-  for d in xt.gDecls {
-    if d.declIx >= 0 && d.declIx < P.nodes.length {
-      const n = nodeAt(d.declIx)
-      if n is LetDecl {
-        if n.letName == vlName { return d.link }
-      }
-    }
-  }
-  return -1
-}
-
 // Record one `extern let`/`extern const` whose `LetDecl` is `nodeIx`. A name already linked
 // reuses that row, so two modules declaring one global are one import and only a disagreement
 // reaches the checker.
@@ -1811,13 +1621,6 @@ const STD_HOST_IMPORTS = ["nowMillis", "monotonicNanos", "entropyU64"]
 // `extern` but a std host import may.
 export function hostMayCallBack(imp: string): boolean {
   return !strListHas(STD_HOST_IMPORTS, imp)
-}
-
-// `hostMayCallBack` for the host function a VL name resolves to, false for one that is none.
-export function externMayCallBack(vlName: string): boolean {
-  const link = externLinkOf(vlName)
-  if link < 0 || link >= xt.links.length { return false }
-  return hostMayCallBack(xt.links[link].imp)
 }
 
 function externIxRebuild() {
@@ -1878,16 +1681,6 @@ export function externParamNameAt(k: i32, i: i32): string {
   return if i < nms.length { nms[i] } else { "" }
 }
 
-// Rebind declaration `d`'s VL name — the module merge's hook, which mangles a declared name
-// so a module-private extern cannot be reached by spelling it in another module. The LINK
-// name is untouched, so the import section still carries what the author wrote.
-export function externRenameDecl(d: i32, vlName: string) {
-  if d < 0 || d >= xt.decls.length { return 0 }
-  xt.decls[d].vl = vlName
-  xt.vlIxStale = true
-  return 0
-}
-
 // Record one `extern function`. A name already linked reuses that link row rather than
 // appending a second import, so two modules declaring one extern agree by construction and only
 // a DISAGREEMENT of signatures reaches the checker.
@@ -1942,17 +1735,6 @@ export function fnTpBoundOf(fnIx: i32, k: i32) {
   return -1
 }
 
-// Does this function declare any bounded type parameter? The cheap gate every
-// consumer takes before doing bound work, so an unbounded generic pays one scan.
-export function fnHasTpBound(fnIx: i32) {
-  let i = 0
-  while i < pt.fnTpBoundFn.length {
-    if pt.fnTpBoundFn[i] == fnIx { return true }
-    i = i + 1
-  }
-  return false
-}
-
 export function setDeclBound(nodeIx: i32, annIx: i32) {
   pt.declBoundNode.push(nodeIx)
   pt.declBoundAnn.push(annIx)
@@ -1968,16 +1750,6 @@ export function declBoundOf(nodeIx: i32) {
     i = i + 1
   }
   return -1
-}
-
-// The module merge renames a declaration's base segment (`Box` → `Box$m1`) and writes it
-// back into `tdName`/`udName`. The bank is a second copy of that segment and must move
-// with it — the same lockstep `modRwType` keeps between a `TypeRef`'s tree and its name; a
-// stale base registers the alias under a name no application spells.
-export function setDeclGpBase(nodeIx: i32, base: string) {
-  const r = declGpRowOf(nodeIx)
-  if r >= 0 { pt.declGpBase[r] = base }
-  return 0
 }
 
 // The `k`-th member spelling root recorded for `nodeIx`, or -1 when the node has
@@ -2002,107 +1774,6 @@ export function udTsRootAt(nodeIx: i32, k: i32) {
   if r >= pt.udTsNode.length { return -1 }
   if pt.udTsNode[r] != nodeIx { return -1 }
   return pt.udTsRoot[r]
-}
-
-// Drop the `k`-th member spelling root of `nodeIx` — `clearAnnTs`'s twin for the multi-root
-// table, under the same invariant: a live root renders to the spelling the node currently
-// carries. `canonEmitTypeNames`'s `UnionDecl` arm rewrites `udVariants[k]` in place, which
-// is not a rename. The same binary search `udTsRootAt` walks; a node with no row is spared.
-export function clearUdTs(nodeIx: i32, k: i32) {
-  let lo = 0
-  let hi = pt.udTsNode.length - 1
-  let first = -1
-  while lo <= hi {
-    const mid = lo + (hi - lo) / 2
-    const at = pt.udTsNode[mid]
-    if at < nodeIx {
-      lo = mid + 1
-    } else {
-      if at == nodeIx { first = mid }
-      hi = mid - 1
-    }
-  }
-  if first < 0 { return 0 }
-  const r = first + k
-  if r >= pt.udTsNode.length { return 0 }
-  if pt.udTsNode[r] != nodeIx { return 0 }
-  pt.udTsRoot[r] = -1
-  return 0
-}
-
-// Undo every `clearAnnTs` and `clearUdTs`: each root reads what the parser banked again. The
-// twin of canon's spelling restore, so a re-check sees the trees for the names it gets back.
-export function restoreAnnTsAll() {
-  let i = 0
-  while i < pt.annTsRoot.length {
-    pt.annTsRoot[i] = pt.annTsWritten[i]
-    i = i + 1
-  }
-  let k = 0
-  while k < pt.udTsRoot.length {
-    pt.udTsRoot[k] = pt.udTsWritten[k]
-    k = k + 1
-  }
-  return 0
-}
-
-// The roots `annTsShowWrittenAt` replaced: the row, its root, and whether it is a row of the
-// multi-root table.
-type TsHeld = { row: i32, root: i32, multi: boolean }
-let tsHeld: TsHeld[] = []
-
-// The row of `nodeIx`'s `k`-th member root in the multi-root table, or -1.
-function udTsRowAt(nodeIx: i32, k: i32) {
-  let lo = 0
-  let hi = pt.udTsNode.length - 1
-  let first = -1
-  while lo <= hi {
-    const mid = lo + (hi - lo) / 2
-    const at = pt.udTsNode[mid]
-    if at < nodeIx {
-      lo = mid + 1
-    } else {
-      if at == nodeIx { first = mid }
-      hi = mid - 1
-    }
-  }
-  if first < 0 { return -1 }
-  const r = first + k
-  if r >= pt.udTsNode.length || pt.udTsNode[r] != nodeIx { return -1 }
-  return r
-}
-
-// Show the parser's tree for `nodeIx` (its `k`-th member root when `k >= 0`) until
-// `annTsShowHeld`, holding the root it replaces.
-export function annTsShowWrittenAt(nodeIx: i32, k: i32) {
-  if k < 0 {
-    const r = annTsRowOf(nodeIx)
-    if r < 0 { return 0 }
-    tsHeld.push({ row: r, root: pt.annTsRoot[r], multi: false })
-    pt.annTsRoot[r] = pt.annTsWritten[r]
-    return 0
-  }
-  const u = udTsRowAt(nodeIx, k)
-  if u < 0 { return 0 }
-  tsHeld.push({ row: u, root: pt.udTsRoot[u], multi: true })
-  pt.udTsRoot[u] = pt.udTsWritten[u]
-  return 0
-}
-
-// Put back every root `annTsShowWrittenAt` held, newest first.
-export function annTsShowHeld() {
-  let i = tsHeld.length - 1
-  while i >= 0 {
-    const h = tsHeld[i]
-    if h.multi {
-      pt.udTsRoot[h.row] = h.root
-    } else {
-      pt.annTsRoot[h.row] = h.root
-    }
-    i = i - 1
-  }
-  tsHeld = []
-  return 0
 }
 
 // The spelling-tree root recorded for `nodeIx`, or `-1` when none is — every non-`TypeRef`
@@ -2161,36 +1832,6 @@ function aliasRootBuild() {
   return 0
 }
 
-// The parameter names a function-type spelling wrote, or `[]` when it wrote none or does
-// not take exactly `arity` parameters. Sees through parentheses and a one-member alias
-// name; `depth` bounds an alias cycle. Display only: a function type's identity has no names.
-export function tsFnParamNames(root: i32, arity: i32, depth: i32): string[] {
-  const none: string[] = []
-  if root < 0 || root >= tsCount() || depth > 8 { return none }
-  const k = tsKindAt(root)
-  if k == TS_PAREN && tsKidN(root) == 1 {
-    return tsFnParamNames(tsKidAt(root, 0), arity, depth + 1)
-  }
-  if k == TS_NAME {
-    return tsFnParamNames(aliasTsRootOf(tsTextAt(root)), arity, depth + 1)
-  }
-  if k != TS_FUNC { return none }
-  const text = tsTextAt(root)
-  if text.length == 0 || tsKidN(root) - 1 != arity { return none }
-  const names: string[] = []
-  let start = 0
-  let i = 0
-  while i <= text.length {
-    if i == text.length || text[i] == ',' {
-      names.push(text.slice(start, i))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  if names.length != arity { return none }
-  return names
-}
-
 // Whether this program wrote any parameter name in a function type, so a program that
 // wrote none pays nothing for `tsWritesParamNames`.
 export function tsNoteParamNames() {
@@ -2216,30 +1857,6 @@ export function tsWritesParamNames(root: i32, depth: i32): boolean {
   return false
 }
 
-// `tsFnParamNames` for the one-member alias spelled `name`.
-export function aliasFnParamNames(name: string, arity: i32): string[] {
-  return tsFnParamNames(aliasTsRootOf(name), arity, 0)
-}
-
-// Drop the spelling root recorded for `nodeIx`, so `annTsOf` answers -1 and every consumer
-// falls back to the node's name. The invariant this table is only useful under is that a
-// live root renders to the node's current name, and canon rewrites `TypeRef.tyName` in
-// place without renaming it, so the tree it leaves behind describes a different type.
-export function clearAnnTs(nodeIx: i32) {
-  let lo = 0
-  let hi = pt.annTsNode.length - 1
-  while lo <= hi {
-    const mid = lo + (hi - lo) / 2
-    const at = pt.annTsNode[mid]
-    if at == nodeIx {
-      pt.annTsRoot[mid] = -1
-      return 0
-    }
-    if at < nodeIx { lo = mid + 1 } else { hi = mid - 1 }
-  }
-  return 0
-}
-
 // Clear the parse's tables and what later phases key by them. The driver calls this alongside
 // `P.nodes = []` — a recorded root indexes this program's
 // arena and means nothing against the next one's.
@@ -2253,56 +1870,6 @@ export function tsReset() {
   // the new program declares. Invisible from the CLI; live in the LSP and the harness.
   ufcsAliasReset()
   return 0
-}
-
-// The tree `ix` with every type-position leaf naming one of `names` replaced by the parallel
-// tree of `reps`, grouped in a `TS_PAREN` where it stands as an operand. Unchanged
-// subtrees are shared. -1 when a map key would be replaced by anything but a name.
-export function tsSubstTree(ix: i32, names: string[], reps: i32[]): i32 {
-  return tsSubstGo(ix, names, reps, true)
-}
-
-function tsSubstGo(ix: i32, names: string[], reps: i32[], top: boolean): i32 {
-  if ix < 0 { return -1 }
-  const k = tsKindAt(ix)
-  if k == TS_NAME {
-    const r = tsRepOf(tsTextAt(ix), names, reps)
-    if r < 0 { return ix }
-    if !top && tsGroupsAsKid(r) { return tsMkKids(TS_PAREN, "", [r]) }
-    return r
-  }
-  let text = tsTextAt(ix)
-  if k == TS_MAP {
-    const r = tsRepOf(text, names, reps)
-    if r >= 0 {
-      if tsKindAt(r) != TS_NAME { return -1 }
-      text = tsTextAt(r)
-    }
-  }
-  const cnt = tsKidN(ix)
-  const kids: i32[] = []
-  let changed = text != tsTextAt(ix)
-  let i = 0
-  while i < cnt {
-    const old = tsKidAt(ix, i)
-    const nk = tsSubstGo(old, names, reps, false)
-    if nk < 0 && old >= 0 { return -1 }
-    if nk != old { changed = true }
-    kids.push(nk)
-    i = i + 1
-  }
-  if !changed { return ix }
-  return tsMkKids(k, text, kids)
-}
-
-// The tree `reps` holds for the type name `leaf`, or -1 when `names` does not name it.
-function tsRepOf(leaf: string, names: string[], reps: i32[]): i32 {
-  let i = 0
-  while i < names.length && i < reps.length {
-    if names[i] == leaf { return reps[i] }
-    i = i + 1
-  }
-  return -1
 }
 
 // Render a spelling node back to the synthetic type name the parser built from it — arm
@@ -2551,12 +2118,6 @@ export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
   return addNode(binRecord(op, left, right, pos))
 }
 
-// `n` over new operands: its operator, position and identity mark (`===` copied as `==` would
-// compare by value).
-export function mkBinaryOver(n: BinExpr, left: i32, right: i32): i32 {
-  return addNode(binMarked(n.binOp, left, right, n.pos, n.binIdent))
-}
-
 // The record `mkBinary` pushes; `lowerSyntax` writes it into a reserved slot.
 export function binRecord(op: string, left: i32, right: i32, pos: i32): Node {
   return binMarked(op, left, right, pos, 0)
@@ -2678,12 +2239,6 @@ export function mkTplRender(nodeIx: i32) {
   return 0
 }
 
-// The hole of renderer `nodeIx` is typed and kept the call: from here it is an ordinary reference.
-export function tplRenderTyped(nodeIx: i32) {
-  if nodeIsTplRender(nodeIx) { pt.tplHole[nodeIx] = 0 }
-  return 0
-}
-
 // True when `nodeIx` is a template renderer whose hole is not typed yet: only a hole that keeps
 // its call reads it (lexical.md L7.3a), so the reach and the lazy demand wait for the check.
 export function nodeIsTplRender(nodeIx: i32) {
@@ -2735,28 +2290,6 @@ export function shapeRowAdd(ix: i32, kind: i32, ty: string, subj: string) {
 export function walkLoopVarsOf(ix: i32): i32[] { return nn.walkVars[ix] ?? [] }
 export function isWalkLowered(ix: i32): boolean { return nn.walkVars.has(ix) }
 
-// A field read `x.[f]` lowers to a member read whose property, which no source spells, names
-// the walk row; `walkFieldRowOf` reads it back, -1 for any other property.
-export const WALK_FIELD_PREFIX = "$walk."
-
-export function walkFieldRowOf(prop: string): i32 {
-  if prop.length <= 6 || prop.slice(0, 6) != WALK_FIELD_PREFIX { return -1 }
-  let r = 0
-  let i = 6
-  while i < prop.length {
-    if prop[i] < '0' || prop[i] > '9' { return -1 }
-    r = r * 10 + (prop[i] - '0')
-    i = i + 1
-  }
-  return r
-}
-
-// The record walk row of object literal `ix`, the lowering of a record walk whose one field is
-// its value; -1 for any other literal.
-export function objWalkRowOf(ix: i32): i32 {
-  return if ix >= 0 && ix < P.nodes.length && nodeAt(ix) is ObjLit { shapeRowOf(ix, SHAPE_REC) } else { -1 }
-}
-
 // The walk a block is the lowering of: the walk node its leading loop variables name, -1 for any
 // other block. Its statements are the two loop variables, then the body, so a copy of the block,
 // or one a rewrite spliced the body into, stays the walk's.
@@ -2769,21 +2302,6 @@ export function blockWalkOf(n: Block): i32 {
 export function walkLeadAt(ix: i32): i32 {
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
   return if n is LoopVar && n.lvSlot == 0 && isWalkLowered(n.lvLoop) { n.lvLoop } else { -1 }
-}
-
-// Mints the two loop variables of walk block `blk` whose field variable is `f`.
-export function walkLoopVarsMint(blk: i32, f: string, pos: i32): i32[] {
-  const lvs = [mkLoopVar(blk, 0, pos), mkLoopVar(blk, 1, pos)]
-  nn.walkVarName[lvs[0]] = f + ".name"
-  nn.walkVarName[lvs[1]] = f + ".index"
-  nn.walkVars[blk] = lvs
-  return lvs
-}
-
-// The walk row of walk node `ix`, a field walk's or a record walk's; -1 for any other node.
-export function walkRowOf(ix: i32): i32 {
-  const r = shapeRowOf(ix, SHAPE_WALK)
-  return if r >= 0 { r } else { shapeRowOf(ix, SHAPE_REC) }
 }
 
 // The first row of kind `kind` for node `ix`, or -1.
@@ -2841,17 +2359,6 @@ export function shapeTyTestAt(ix: i32): boolean {
   return shapeRowOf(ix, SHAPE_MATCH) >= 0 || shapeRowOf(ix, SHAPE_TEST) >= 0
 }
 
-export function markCallRestPacked(nodeIx: i32) {
-  if nodeIx < 0 { return 0 }
-  sparseSet(nn.restPacked, nodeIx, 1)
-  return 0
-}
-
-// True when `nodeIx` is a call whose trailing arguments are already packed.
-export function callIsRestPacked(nodeIx: i32) {
-  return sparseGet(nn.restPacked, nodeIx) == 1
-}
-
 // The calls that never return, and the path-exit answers read from them.
 type NeverCalls = {
   // `1` marks a `Call` whose type is `never` — it cannot return, so `stmtAlwaysExits` ends a
@@ -2881,14 +2388,6 @@ export function markCallNever(nodeIx: i32) {
 // declaration instead.
 export function callNeverReset() {
   nvc = newNeverCalls()
-  return 0
-}
-
-// Gives call `copy` the per-call marks the checker set on `orig`: never returning, rest-packed.
-// Type-derived marks; call only where the node's type is carried.
-export function callMarksCarry(copy: i32, orig: i32) {
-  if callIsNever(orig) { markCallNever(copy) }
-  if callIsRestPacked(orig) { markCallRestPacked(copy) }
   return 0
 }
 
@@ -2969,27 +2468,6 @@ export function letNameAt(ix: i32) {
   return ""
 }
 
-// Whether `f` leaves a parameter without a type, for each call to solve.
-export function fnHasHoleParam(f: FuncDecl): boolean {
-  for p in f.fnParams {
-    const pn = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
-}
-
-// Whether `f` is open: a type parameter or a parameter without a type, so each call solves
-// its signature.
-export function fnDeclIsOpen(f: FuncDecl): boolean {
-  return f.fnTyParams.length > 0 || fnHasHoleParam(f)
-}
-
-// `fnDeclIsOpen` of the declaration at `d`; false where `d` is no `FuncDecl`.
-export function fnDeclIsOpenAt(d: i32): boolean {
-  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return n is FuncDecl && fnDeclIsOpen(n)
-}
-
 export function fnDeclNameAt(ix: i32) {
   const d = nodeAt(ix)
   if d is FuncDecl { return d.fnName }
@@ -3005,20 +2483,6 @@ export function identCalleeAt(ix: i32) {
     if callee is Ident { return callee.identName }
   }
   return ""
-}
-
-// A compound assignment `target op= value`, desugared to `target = (target op
-// value)` for typecheck/emit but tagged with the SURFACE operator (`binCompound`)
-// so the printer reprints `target op= value`. The target node is shared between
-// the read (inner arith) and the write (outer `=`) — arena reads are pure.
-export function mkCompoundAssign(
-  op: string,
-  target: i32,
-  value: i32,
-  pos: i32,
-) {
-  const inner = mkBinary(op, target, value, pos)
-  return addNode(assignRecord(target, inner, op, pos))
 }
 
 // Whether `ix` is a link of a `?.` chain as written: a `?.` or guarded `.` read, or an index or
@@ -3042,17 +2506,6 @@ export function optChainLinkSyntaxAt(ix: i32): boolean {
   }
 }
 
-// A prefix increment `++target` / `--target` (`incr` is `"++"`/`"--"`), desugared
-// to `target = (target ± 1)` — yielding the new value, the prefix semantics — and
-// tagged on `binCompound` with the surface `++`/`--` so the printer reprints the
-// prefix form (postfix `x++` rides a `Unary "p+"` instead; see the parser).
-export function mkPreIncr(incr: string, target: i32, pos: i32) {
-  synReserve(3, pos)
-  const ix = P.nodes.length - 1
-  incrFill(incr, target, incr, ix, pos)
-  return ix
-}
-
 // Fill `ix - 2 .. ix` with `target = target ± 1` (the literal, the binary, the assignment),
 // the assignment marked `mark`: `++x`, and `x++`'s inner assignment.
 export function incrFill(
@@ -3068,12 +2521,6 @@ export function incrFill(
   synFill(ix - 1, binRecord(op, target, ix - 2, pos))
   synFill(ix, assignRecord(target, ix - 1, mark, pos))
   return 0
-}
-
-export function mkCall(fn: i32, args: i32[], pos: i32) {
-  // All-positional (the synthesizers' constructor): an empty names list.
-  const names: string[] = []
-  return mkCallN(fn, args, names, pos)
 }
 
 // A call with per-argument names (parallel to `args`; "" = positional) — the
@@ -3151,13 +2598,6 @@ export const MC_RUNG_PER_INSTANCE = 4
 // `memberRungAt`'s answer alone, never banked here: the receiver's home module takes the call past
 // what the scope names.
 export const MC_RUNG_HOME = 5
-export function memberCallRungAdd(callIx: i32, rung: i32) {
-  if callIx < 0 { return 0 }
-  // The rewrite's mark outlives a later re-check of the template at one instance's types.
-  if sparseGet(nn.callRung, callIx) == MC_RUNG_PER_INSTANCE { return 0 }
-  sparseSet(nn.callRung, callIx, rung)
-  return 0
-}
 // A copied call that banked no rung of its own answers its original's.
 export function memberCallRungOf(callIx: i32) {
   if callIx >= 0 {
@@ -3174,17 +2614,6 @@ let ufcsHomes: i32[] = []
 // The home modules a method call on a built-in head found a method in, bit `k` for the `k`th.
 export let ufcsHomeUsed = 0
 export function ufcsHomeUse(ks: i32): void { ufcsHomeUsed = ufcsHomeUsed | ks }
-// Forgets the merged home modules' uses, once the std modules' own bodies are checked.
-export function ufcsHomeRest() {
-  for m, k in ufcsHomes {
-    if m >= 0 { ufcsHomeUsed = ufcsHomeUsed & ~(1 << k) }
-  }
-}
-export function ufcsHomeSet(ixs: i32[]) {
-  ufcsHomes = ixs
-  ufcsHomeUsed = 0
-  return 0
-}
 // The module table index of the `k`th home module (`HOME_SPECS`), or -1.
 export function ufcsHomeAt(k: i32): i32 {
   return if k >= 0 && k < ufcsHomes.length { ufcsHomes[k] } else { -1 }
@@ -3198,16 +2627,6 @@ export function ufcsAliasReset() {
   ovReset()
   return 0
 }
-// Bank the mangled self-function the UFCS member-call node `callIx` resolves to.
-export function ufcsSiteAdd(callIx: i32, mangled: string) {
-  if callIx < 0 { return 0 }
-  if mangled == "" {
-    ufcsSiteTo.delete(callIx)
-  } else {
-    ufcsSiteTo[callIx] = mangled
-  }
-  return 0
-}
 // The per-site answer for the call at `callIx`, or "" when the walk banked none.
 function ufcsSiteOf(callIx: i32) { return ufcsSiteTo[callIx] ?? "" }
 // The spelling member call `callIx`'s property takes where the call stands: the merged name the
@@ -3216,12 +2635,6 @@ export function ufcsSpellingAt(callIx: i32, plain: string) {
   const site = ufcsSiteOf(ufcsSiteRoot(callIx))
   if site != "" { return site }
   return plain
-}
-// Record that call `to` copies call `from`; returns `to`.
-export function ufcsSiteCarry(to: i32, from: i32) {
-  if to < 0 || from < 0 || to == from { return to }
-  uf.siteFrom[to] = from
-  return to
 }
 // The merge-walked node call `callIx` copies, or `callIx` itself.
 export function ufcsSiteRoot(callIx: i32) {
@@ -3233,18 +2646,6 @@ export function ufcsSiteRoot(callIx: i32) {
   }
   return at
 }
-// Module `m` binds plain `plain` to the merged `self`-function `mangled` — one
-// row per name in that module's scope, declaration or import (alias included).
-// `exp` is whether `m` exports `plain`, read only by the type-bound reader.
-export function ufcsScopeAdd(
-  m: i32,
-  plain: string,
-  mangled: string,
-  exp: boolean,
-) {
-  uf.scopes.push({ mod: m, plain: plain, merged: mangled, exported: exp })
-  return 0
-}
 // The merged `self`-function module `m` binds `plain` to, or "" when it binds
 // none — the UFCS half of "is this name in scope here".
 function ufcsScopeIn(m: i32, plain: string) {
@@ -3252,20 +2653,6 @@ function ufcsScopeIn(m: i32, plain: string) {
     if s.mod == m && s.plain == plain { return s.merged }
   }
   return ""
-}
-// Mark in `out` every plain name some module's UFCS scope binds to a function in `targets`.
-export function ufcsPlainsOfInto(
-  targets: Map<string, boolean>,
-  out: Map<string, boolean>,
-) {
-  for s in uf.scopes {
-    if targets.has(s.merged) { out[s.plain] = true }
-  }
-  return 0
-}
-// The name each UFCS scope row binds and the merged `self`-function it names, handed to `f`.
-export function ufcsScopesEach(f: (string, string) => void) {
-  for s in uf.scopes { f(s.plain, s.merged) }
 }
 // The merged `self`-function module `m` EXPORTS under `plain`, or "" — the type-bound
 // reader's key (§C). Gated on the export flag so a foreign `x.m(…)` reaches only `m`'s
@@ -3278,13 +2665,6 @@ export function ufcsExportedScopeIn(m: i32, plain: string) {
 }
 // Whether a merge ran, so a node belongs to one module's scope (`ufcsModOfNode`).
 export function ufcsModsMerged(): boolean { return uf.mods.length > 0 }
-// Record module `m`'s highest arena node (its `Program` root, minted last), and whether no function it
-// exports answers what an earlier call left in its module-level lists (`scratch`). Pushed in
-// merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
-export function ufcsModBoundAdd(m: i32, rootIx: i32, scratch: boolean) {
-  uf.mods.push({ mod: m, last: rootIx, scratch })
-  return 0
-}
 // The module owning arena node `ix`, or -1 when no merge ran (a single file) or the node
 // is minted after parsing (a desugar's fresh node, past every root). -1 means "no scope to
 // check", which the readers below spell as the plain name.
@@ -3292,12 +2672,6 @@ export function ufcsModOfNode(ix: i32) {
   if ix < 0 { return -1 }
   const k = ufcsModSlot(ix)
   return if k < uf.mods.length { uf.mods[k].mod } else { -1 }
-}
-
-// Whether arena node `ix` belongs to a module whose module-level lists only it can see (`ufcsModBoundAdd`).
-export function ufcsNodeInScratchMod(ix: i32): boolean {
-  const k = ufcsModSlot(ix)
-  return k < uf.mods.length && uf.mods[k].scratch
 }
 
 // The slot of `uf.mods` whose module holds node `ix`; past the end for none.
@@ -3426,62 +2800,9 @@ export function ovReset() {
 
 export function ovSetRows(): OvSet[] { return ovt.sets }
 
-// Refuses set `row`.
-export function ovSetRefuse(row: i32) {
-  ovt.sets[row].refused = true
-  return 0
-}
-
 // The head class of merged function `fn`'s first parameter, "" when none is recorded.
 export function ovHeadOfFn(fn: string): string { return ovt.fnHead[fn] ?? "" }
-export function ovHeadSet(fn: string, head: string) {
-  ovt.fnHead[fn] = head
-  return 0
-}
-
-export function ovSelfFnNote(plain: string) {
-  ovt.selfFnPlain[plain] = true
-  return 0
-}
-export function ovIsSelfFn(plain: string): boolean {
-  return ovt.selfFnPlain[plain] ?? false
-}
-
-// Records the `toString` declared at `declIx` in the module of type `ty`; `renders` when it is
-// a renderer.
-export function tplHomeAdd(ty: string, declIx: i32, renders: boolean) {
-  if renders { ovt.homeFn[ty] = declIx } else { ovt.homeBad[ty] = declIx }
-  return 0
-}
 export function tplHomeFnOf(ty: string): i32 { return ovt.homeFn[ty] ?? -1 }
-export function tplHomeBadOf(ty: string): i32 { return ovt.homeBad[ty] ?? -1 }
-
-export function tplNonHomeAdd(ty: string, declIx: i32) {
-  ovt.nonHome.push({ ofTy: ty, declIx: declIx })
-  return 0
-}
-
-// The `toString(self: T, …)` that the module holding `ix` declares for `ty` outside `ty`'s
-// module, or -1.
-export function tplNonHomeAt(ty: string, ix: i32): i32 {
-  const m = ufcsModOfNode(ix)
-  for d in ovt.nonHome {
-    if d.ofTy == ty && ufcsModOfNode(d.declIx) == m { return d.declIx }
-  }
-  return -1
-}
-
-export function ovPickFnAdd(declIx: i32) {
-  ovt.pickFns[declIx] = true
-  return 0
-}
-export function ovPickFnList(): i32[] { return ovt.pickFns.keys() }
-export function ovPickClosure(): OvPickClosure { return pickClosure }
-export function ovPickClosureSet(c: OvPickClosure) {
-  pickClosure = c
-  return 0
-}
-
 // The row of member call `site` at receiver type `recvTy`, or null.
 function ovInstOf(site: i32, recvTy: i32): OvInst | null {
   const at = ufcsSiteRoot(site)
@@ -3506,66 +2827,6 @@ export function ovInstAdd(
   return true
 }
 
-// Gives hole `site` the chain it renders through at `recvTy`.
-export function ovInstChainSet(site: i32, recvTy: i32, chain: i32) {
-  const r = ovInstOf(site, recvTy)
-  if r != null { r.pickDecl = chain }
-  return 0
-}
-
-// The picks member call `site` took over every instance.
-export function ovInstPicks(site: i32): string[] {
-  const out: string[] = []
-  for r in ovt.insts {
-    if r.site == site { out.push(r.pick) }
-  }
-  return out
-}
-// The declaration `ovInstPickAt`'s row picked, or -1.
-export function ovInstPickDeclAt(site: i32, recvTy: i32): i32 {
-  const r = ovInstOf(site, recvTy)
-  return if r == null { -1 } else { r.pickDecl }
-}
-
-// The `if v is A {…} else …` chain hole `site` renders through at `recvTy` in place of one
-// pick (its row's node is that chain, not a declaration), or -1.
-export function ovInstChainAt(site: i32, recvTy: i32): i32 {
-  const d = ovInstPickDeclAt(site, recvTy)
-  return if d >= 0 && d < P.nodes.length && nodeAt(d) is IfStmt { d } else { -1 }
-}
-
-// The `self`-function member call `site` took at an instance whose receiver is `recvTy`, as the
-// checker's pin or instance re-check recorded it (an overload set's or the type-bound rung's
-// pick), or "" when none did.
-export function ovInstPickAt(site: i32, recvTy: i32): string {
-  const r = ovInstOf(site, recvTy)
-  return if r == null { "" } else { r.pick }
-}
-
-// Whether the instances of the template holding use `site` banked different picks there, so the
-// shared node names no one declaration and each instance resolves its own.
-export function ovInstPicksDiffer(site: i32): boolean {
-  const picks = ovInstPicks(ufcsSiteRoot(site))
-  let first = ""
-  for p in picks {
-    if first == "" { first = p }
-    else if p != first { return true }
-  }
-  return false
-}
-
-export function ovSetAdd(
-  m: i32,
-  name: string,
-  cands: string[],
-  specs: string[],
-) {
-  ovt.sets.push(
-    { setMod: m, plain: name, cands: cands, specs: specs, refused: false },
-  )
-  return ovt.sets.length - 1
-}
-
 // The set module `m` binds `name` to, or -1 when it binds one function or none.
 export function ovSetOf(m: i32, name: string) {
   let i = 0
@@ -3586,24 +2847,6 @@ export function ovLocalCount(row: i32): i32 {
   return n
 }
 
-// The set the module owning node `ix` binds `name` to, or -1. A single-source program has no
-// module bounds, and its own sets bank as module 0's.
-export function ovSetAt(ix: i32, name: string) {
-  return ovSetOf(ovModOfNode(ix), name)
-}
-
-// The module whose sets a call at node `ix` reads: its owner, or 0 for a single-source program.
-export function ovModOfNode(ix: i32) {
-  const m = ufcsModOfNode(ix)
-  if m < 0 && uf.mods.length == 0 { return 0 }
-  return m
-}
-
-export function ovSiteAdd(callIx: i32, row: i32) {
-  ovt.siteRow[callIx] = row
-  return 0
-}
-
 // The set member call `callIx` must choose from, or -1.
 export function ovSiteSetOf(callIx: i32) {
   if ovt.sets.length == 0 { return -1 }
@@ -3613,17 +2856,6 @@ export function ovSiteSetOf(callIx: i32) {
     ?? -1
   if row < 0 || ovt.sets[row].refused { return -1 }
   return row
-}
-
-export function ovPlainAdd(callIx: i32, row: i32) {
-  ovt.plainRow[callIx] = row
-  return 0
-}
-
-// The set whose local declaration plain call `callIx` reached, or -1.
-export function ovPlainSetOf(callIx: i32) {
-  if ovt.sets.length == 0 { return -1 }
-  return ovt.plainRow.get(callIx) ?? -1
 }
 
 // Whether two head classes can both take one receiver: they share a class, and an open
@@ -3710,107 +2942,6 @@ export function ovPrimClass(name: string) {
   return ""
 }
 
-// A head class as a diagnostic phrases it.
-export function ovHeadText(key: string) {
-  if key == "none" { return "no parameters" }
-  if key == "any" {
-    return "an open first parameter, which overlaps every kind"
-  }
-  if key == "str" { return "a `string` first" }
-  if key == "arr" { return "a list first" }
-  if key == "map" { return "a `Map` first" }
-  if key == "set" { return "a `Set` first" }
-  if key == "bool" { return "a `boolean` first" }
-  if key == "num" { return "a number first" }
-  if key == "fn" { return "a function first" }
-  const parts = ovHeadParts(key)
-  if parts.length > 1 {
-    let out = ""
-    let i = 0
-    while i < parts.length {
-      let one = ovHeadText(parts[i])
-      one = one.slice(0, one.length - 6)
-      if i > 0 && i == parts.length - 1 { out = out + " or " }
-      else if i > 0 { out = out + ", " }
-      out = out + one
-      i = i + 1
-    }
-    return out + " first"
-  }
-  if key.length > 4 && key.slice(0, 4) == "rec:" {
-    return "`" + ovDemangle(key.slice(4, key.length)) + "` first"
-  }
-  return "an open first parameter, which overlaps every kind"
-}
-
-// `name$m3` → `name`: a merged name as its author spelled it.
-export function ovDemangle(nm: string) {
-  let i = 0
-  while i + 1 < nm.length {
-    if nm[i] == '$' && nm[i + 1] == 'm' { return nm.slice(0, i) }
-    i = i + 1
-  }
-  return nm
-}
-
-// One candidate of set `row` as a diagnostic names it: its module and its head.
-export function ovCandText(row: i32, k: i32) {
-  const fnm = ovt.sets[row].cands[k]
-  let from = "the local `" + ovt.sets[row].plain + "`"
-  // A candidate minted within this module reads as its declaration (`min(self: F32x4, …)`).
-  const own = ovDemangle(fnm)
-  const at = opDeclAt(own)
-  if at >= 0 {
-    from = "`"
-      + ovt.sets[row].plain
-      + "(self: "
-      + own.slice(at + 1, own.length)
-      + ", …)`"
-  }
-  const sp = ovt.sets[row].specs[k]
-  if sp != "" { from = "`" + ovt.sets[row].plain + "` from \"" + sp + "\"" }
-  return from + " (" + ovHeadText(ovt.fnHead[fnm] ?? "any") + ")"
-}
-
-// Every candidate of set `row`, joined for a sentence.
-export function ovCandsText(row: i32) {
-  let out = ""
-  let k = 0
-  const last = ovt.sets[row].cands.length - 1
-  while k <= last {
-    if k > 0 && k == last { out = out + " and " }
-    else if k > 0 { out = out + ", " }
-    out = out + ovCandText(row, k)
-    k = k + 1
-  }
-  return out
-}
-
-// The UFCS candidates the entry file has not imported, in dependency-first order.
-export function ufcsImpList(): UfcsImp[] { return uf.imps }
-export function ufcsImpAdd(
-  plain: string,
-  mangled: string,
-  spec: string,
-  already: boolean,
-) {
-  for m in uf.imps {
-    if m.plain == plain && m.merged == mangled { return 0 }
-  }
-  uf.imps.push({ plain: plain, merged: mangled, spec: spec, already: already })
-  return 0
-}
-
-// Whether `spec` (one of `ufcsMissingImportSpecs`' candidates) is a module the entry
-// already imports something from — the lookup `ufcsNotImportedMsg` needs to phrase
-// the not-imported sentence's closing clause as an edit to an existing import rather than a new one.
-export function ufcsSpecAlreadyImported(spec: string): boolean {
-  for m in uf.imps {
-    if m.spec == spec { return m.already }
-  }
-  return false
-}
-
 // Free index-operator declaration names. `function "[]"(self: T, i: I)` and `"[]="` are
 // free functions whose name is an operator, so a program may declare one per receiver type,
 // while every name-keyed table holds one entry per name — so the parser mints
@@ -3863,14 +2994,6 @@ export function opDeclOpOf(name: string): string {
   // may coexist — one per receiver type — the way `[]`/`[]=` already do (B14, generalized).
   if isBinOpFuncName(op) { return op }
   return ""
-}
-
-// Whether a declaration NAME is a binary operator — the bare symbol (`+`) or the
-// receiver-keyed form (`+@Vec3`). The one test to use where a decl's name may already
-// carry its receiver; `isBinOpFuncName` alone sees only the bare spelling.
-export function isBinOpDecl(name: string): boolean {
-  if isBinOpFuncName(name) { return true }
-  return isBinOpFuncName(opDeclOpOf(name))
 }
 
 // The receiver-spelling half of an operator declaration name (with any `$mN`
@@ -3977,96 +3100,12 @@ export function valueIfAdd(ix: i32) {
   return ix
 }
 
-export function castSiteNote(ix: i32) {
-  nn.castSites.set(ix, true)
-  return ix
-}
-
-// Whether node `ix` is a cast: an `as` node, or one the checker rewrote to its test.
-export function castSiteAt(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  return nodeAt(ix) is AsExpr || (nn.castSites.get(ix) ?? false)
-}
-
 // Take back the record of an expression statement that is itself the `if` or `match`: it
 // stands in a statement list, where the statement walk reaches it.
 export function valueIfDrop(ix: i32) {
   const n = pt.valueIfNodes.length
   if n > 0 && pt.valueIfNodes[n - 1] == ix { pt.valueIfNodes.pop() }
   return ix
-}
-
-// The name a caller writes for parameter `nm`: a parameter named like an ambient function is
-// renamed apart by the merge (`name$m<k>`), and its label stays the declared name.
-export function paramLabel(nm: string): string {
-  let i = nm.length - 1
-  while i >= 0 && nm[i] >= '0' && nm[i] <= '9' { i = i - 1 }
-  if i >= 1 && i < nm.length - 1 && nm[i] == 'm' && nm[i - 1] == '$' {
-    return nm.slice(0, i - 1)
-  }
-  return nm
-}
-
-// Bind call arguments to parameter slots by name, then positionally — the single source of
-// truth shared by the checker and the emitter. Returns one value-node index per parameter
-// in parameter order (-1 where no argument filled the slot), followed by any leftover
-// arguments in source order, so nothing is silently dropped. Callers diagnose the errors.
-export function orderArgsByParamNames(
-  paramNames: string[],
-  args: i32[],
-  argNames: string[],
-) {
-  const slots: i32[] = []
-  let i = 0
-  while i < paramNames.length {
-    slots.push(-1)
-    i = i + 1
-  }
-  const leftover: i32[] = []
-  const positional: i32[] = []
-  // First place named arguments by parameter name.
-  let j = 0
-  while j < args.length {
-    let nm = ""
-    if j < argNames.length { nm = argNames[j] }
-    if nm == "" {
-      positional.push(args[j])
-    } else {
-      let pIx = -1
-      let k = 0
-      while k < paramNames.length {
-        if pIx < 0 && paramLabel(paramNames[k]) == nm { pIx = k }
-        k = k + 1
-      }
-      if pIx < 0 || slots[pIx] >= 0 {
-        // Unknown name, or a slot already filled (named collision): leave it
-        // for the caller to diagnose rather than overwriting.
-        leftover.push(args[j])
-      } else {
-        slots[pIx] = args[j]
-      }
-    }
-    j = j + 1
-  }
-  // Then fill the remaining slots, in order, with positional arguments.
-  let nx = 0
-  let p = 0
-  while p < positional.length {
-    while nx < slots.length && slots[nx] >= 0 { nx = nx + 1 }
-    if nx < slots.length {
-      slots[nx] = positional[p]
-      nx = nx + 1
-    } else {
-      leftover.push(positional[p])
-    }
-    p = p + 1
-  }
-  let r = 0
-  while r < leftover.length {
-    slots.push(leftover[r])
-    r = r + 1
-  }
-  return slots
 }
 
 export function mkMember(obj: i32, prop: string, pos: i32) {
@@ -4106,15 +3145,6 @@ export function mkShapeForm(
 export function mkSpread(arg: i32, pos: i32) {
   const n: Node = { spdArg: arg, pos: pos }
   return addNode(n)
-}
-
-// Give node `dst` node `src`'s token anchor. A node minted after parsing takes the parser's
-// final cursor, which puts a diagnostic over it at the end of the file; the anchor is the
-// only thing `nodeStartTok` resolves, so adopting one is the whole of the fix.
-export function adoptNodeTok(dst: i32, src: i32) {
-  if src < 0 || src >= pt.nodeToks.length { return 0 }
-  nodeTokSet(dst, pt.nodeToks[src])
-  return 0
 }
 
 // The operand of a spread element, or -1 when `ix` is not one — the reader every consumer
@@ -4180,66 +3210,6 @@ export function mkParam(name: string, ty: i32, dflt: i32, rest: i32, pos: i32) {
   return addNode(n)
 }
 
-// Whether the parameter node `pIx` is the rest parameter `...xs: T[]`. The one reader of
-// `parRest` outside the parser and the printer, so a caller never re-narrows the node.
-export function paramIsRest(pIx: i32) {
-  if pIx < 0 || pIx >= P.nodes.length { return false }
-  const p = nodeAt(pIx)
-  if p is Param { return p.parRest == 1 }
-  return false
-}
-
-// The index of a parameter list's rest parameter, or -1 when it has none. A rest is last
-// by rule (`parseParamList` refuses any other position), so only the tail is asked.
-export function restParamIndex(params: i32[]) {
-  if params.length == 0 { return -1 }
-  if paramIsRest(params[params.length - 1]) { return params.length - 1 }
-  return -1
-}
-
-// The default-value expression of the parameter node `pIx`, or -1 when it has
-// none (or `pIx` is not a `Param`). The one reader of `parDefault` outside the
-// parser/printer, so a caller never re-narrows the node itself.
-export function paramDefaultOf(pIx: i32) {
-  if pIx < 0 || pIx >= P.nodes.length { return -1 }
-  const p = nodeAt(pIx)
-  if p is Param { return p.parDefault }
-  return -1
-}
-
-// Fill every unfilled slot of a parameter-ordered argument list with that parameter's
-// default expression, in place; returns the position of the first slot that stays unfilled,
-// or -1. The default's node is shared by every call site rather than cloned, exact because
-// it carries no per-occurrence state. `__callsite__` is the exception, which `callIx` serves.
-export function fillArgDefaults(slots: i32[], dParams: i32[], callIx: i32) {
-  let i = 0
-  while i < slots.length {
-    if slots[i] < 0 {
-      let d = -1
-      if i < dParams.length { d = paramDefaultOf(dParams[i]) }
-      if d < 0 { return i }
-      if paramDefaultIsCallsite(d) { d = callSiteLocOf(callIx) }
-      if d < 0 { return i }
-      slots[i] = d
-    }
-    i = i + 1
-  }
-  return -1
-}
-
-// How many leading arguments a direct call must supply: every parameter up to the first
-// one carrying a default. Defaults are trailing-only, so this is the low end of the
-// accepted arity range and `params.length` the high end; a list with no defaults answers
-// its own length.
-export function fnRequiredArity(params: i32[]) {
-  let i = 0
-  while i < params.length {
-    if paramDefaultOf(params[i]) >= 0 { return i }
-    i = i + 1
-  }
-  return params.length
-}
-
 export function mkTypeRef(name: string, pos: i32) {
   const n: Node = { tyName: name, pos: pos }
   return addNode(n)
@@ -4271,13 +3241,6 @@ export function mkIf(cond: i32, thenB: i32, els: i32, pos: i32) {
   return addNode(n)
 }
 
-// The emitter's lowering of the bare `{ … }` statement at `blockIx` (starting at `pos`):
-// `if true { … }`, whose `true` shares the `if`'s position — which no parsed `if true` can,
-// since its keyword comes first. `isBareBlockIf` reads that tell back.
-export function mkBareBlockIf(blockIx: i32, pos: i32) {
-  return mkIf(mkBool(1, pos), blockIx, -1, pos)
-}
-
 // True if the node at `ix` is an `if` minted by `mkBareBlockIf`.
 export function isBareBlockIf(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
@@ -4288,43 +3251,6 @@ export function isBareBlockIf(ix: i32): boolean {
     if c is BoolLit { return c.boolVal == 1 && c.pos == s.pos }
   }
   return false
-}
-
-// A bare `{ … }` ending block `outer`, as its value: `if true { … } else { __trap__() }`, the
-// `true` and the trap sharing the block's position, which no parsed `if` can. The check runs it
-// before typing, so the tail is a value wherever the outer block's is. `isTailBlockIf` reads it.
-export function mkTailBlockIf(blockIx: i32, pos: i32) {
-  const none: i32[] = []
-  const trap = mkCall(mkIdent("__trap__", pos), none, pos)
-  return mkIf(mkBool(1, pos), blockIx, mkBlock([trap], pos), pos)
-}
-
-// True if the node at `ix` is an `if` minted by `mkTailBlockIf`.
-export function isTailBlockIf(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const s = nodeAt(ix)
-  if !(s is IfStmt) || s.ifElse < 0 || s.ifCond < 0 { return false }
-  const c = nodeAt(s.ifCond)
-  if !(c is BoolLit) || c.boolVal != 1 || c.pos != s.pos { return false }
-  const e = nodeAt(s.ifElse)
-  if !(e is Block) || e.blkStmts.length != 1 || e.pos != s.pos { return false }
-  const k = nodeAt(e.blkStmts[0])
-  if !(k is Call) || k.pos != s.pos || k.callFn < 0 { return false }
-  const f = nodeAt(k.callFn)
-  return f is Ident && f.identName == "__trap__"
-}
-
-// The statement a run of `mkTailBlockIf` links ending at `ix` ends in: the innermost bare block's
-// last statement, or `ix` itself.
-export function tailBlockIfInner(ix: i32): i32 {
-  let x = ix
-  while isTailBlockIf(x) {
-    const s = nodeAt(x)
-    const b = if s is IfStmt { nodeAt(s.ifThen) } else { s }
-    if !(b is Block) || b.blkStmts.length == 0 { return x }
-    x = b.blkStmts[b.blkStmts.length - 1]
-  }
-  return x
 }
 
 // Loop constructors take the optional loop label last ("" = unlabelled).
@@ -4343,19 +3269,6 @@ export function mkWhile(
     pos: pos,
     whileBlk: blk,
     whileLv: -1,
-  }
-  return addNode(n)
-}
-
-// A copy of the `while` `w` over the condition `cond` and body `body`, every other field kept.
-export function mkWhileAs(w: WhileStmt, cond: i32, body: i32) {
-  const n: Node = {
-    whileCond: cond,
-    whileBody: body,
-    whileLabel: w.whileLabel,
-    pos: w.pos,
-    whileBlk: w.whileBlk,
-    whileLv: w.whileLv,
   }
   return addNode(n)
 }
@@ -4407,40 +3320,10 @@ export function mkForIn(
   return ix
 }
 
-// A copy of loop `n` over `iter` and `body`, declaring the same variables `n` does.
-export function mkForInCopy(n: ForIn, iter: i32, body: i32) {
-  const c: Node = {
-    fiVar: n.fiVar,
-    fiVar2: n.fiVar2,
-    fiDecl1: n.fiDecl1,
-    fiDecl2: n.fiDecl2,
-    fiIter: iter,
-    fiBody: body,
-    fiLabel: n.fiLabel,
-    pos: n.pos,
-  }
-  return addNode(c)
-}
-
 // The declaration of slot `slot` (0 or 1) of loop `loop`.
 export function mkLoopVar(loop: i32, slot: i32, pos: i32) {
   const n: Node = { lvLoop: loop, lvSlot: slot, pos: pos }
   return addNode(n)
-}
-
-// Points the variable declarations of `for` loop `loop` at it, for a loop a rewrite moved to a new
-// node; any other node is left as it is.
-export function loopVarsMoveTo(loop: i32) {
-  if loop < 0 || loop >= P.nodes.length { return 0 }
-  const l = nodeAt(loop)
-  if !(l is ForIn) { return 0 }
-  for d in [l.fiDecl1, l.fiDecl2] {
-    if d >= 0 && d < P.nodes.length {
-      const n = nodeAt(d)
-      if n is LoopVar { n.lvLoop = loop }
-    }
-  }
-  return 0
 }
 
 // The name loop-variable declaration `d` binds, or "" when `d` is no `LoopVar`.
@@ -4485,10 +3368,6 @@ export function mkMatch(
   return addNode(n)
 }
 
-export function mkBreak(kw: string, label: string, pos: i32) {
-  return mkBreakVal(kw, label, pos, 0)
-}
-
 // `mkBreak` for `break v`, whose value is the statement before it (`hasVal` 1).
 export function mkBreakVal(kw: string, label: string, pos: i32, hasVal: i32) {
   if hasVal == 1 { pt.brkValSeen = true }
@@ -4498,9 +3377,6 @@ export function mkBreakVal(kw: string, label: string, pos: i32, hasVal: i32) {
 
 // Whether this parse holds a `break v`, so a walk that only folds those can skip the tree.
 export function brkValSeen(): boolean { return pt.brkValSeen }
-// Whether this parse holds a labelled block, whose tail can make it carry a value.
-export function lblBlkSeen(): boolean { return pt.lblBlkSeen }
-
 // The whole-graph parse flags as bits: `break v` 1, labelled block 2, fn-type parameter
 // names 4. The driver takes them before each module's parse and merges the earlier modules'
 // bits back after, so between the two they are what that one module saw.
@@ -4548,10 +3424,6 @@ export function mkBlock(stmts: i32[], pos: i32) {
 export function exprBodyBlock(e: i32): Node {
   return { blkStmts: [e], pos: -1 }
 }
-
-// A function body that is expression `e`, whose value is the result, as `=> e` parses: the
-// compiler's own adapters and forwarders are built this way, never as a block body.
-export function mkExprBody(e: i32) { return addNode(exprBodyBlock(e)) }
 
 // The value function `fx`'s expression body (`mkExprBody`) yields, else -1.
 export function exprBodyOf(fx: i32): i32 {
@@ -4630,28 +3502,6 @@ export function isExprKid(n: IsExpr): i32 {
   return if n.isFit >= 0 { n.isFit } else { n.isObj }
 }
 
-// The operand a minted content check `fit` reads: the argument of a call of the check minted at an
-// instance's key, else the one it binds first; -1 when `fit` is neither shape.
-export function isFitObjOf(fit: i32): i32 {
-  const v = nodeAt(fit)
-  if v is Call {
-    return if v.callArgs.length == 1 { v.callArgs[0] } else { -1 }
-  }
-  if !(v is IfStmt) { return -1 }
-  const tb = nodeAt(v.ifThen)
-  if !(tb is Block) || tb.blkStmts.length == 0 { return -1 }
-  const d = nodeAt(tb.blkStmts[0])
-  if d is LetDecl { return d.letInit }
-  return -1
-}
-
-// Give the `is` node `ix` the content check `fit`.
-export function isFitSet(ix: i32, fit: i32) {
-  const n = nodeAt(ix)
-  if n is IsExpr { n.isFit = fit }
-  return 0
-}
-
 export function mkIsExpr(obj: i32, variant: string, pos: i32) {
   return addNode(isRecord(obj, variant, pos))
 }
@@ -4664,10 +3514,6 @@ export function isRecord(obj: i32, variant: string, pos: i32): Node {
 // The guard of a negated type test `x !is T`, under a `Unary "!"`, flagged `isNeg`.
 export function isNegRecord(obj: i32, variant: string, pos: i32): Node {
   return { isObj: obj, isVariant: variant, pos: pos, isNeg: 1, isFit: -1 }
-}
-
-export function mkIsExprNeg(obj: i32, variant: string, pos: i32) {
-  return addNode(isNegRecord(obj, variant, pos))
 }
 
 // `x as T` — an explicit numeric cast (B2). `ty` is the target type name string.
@@ -5294,13 +4140,6 @@ export function nodeValueChildren(ix: i32): i32[] {
   if n is FieldDef { return nodeNoKids }
   if n is TypeDecl { return nodeNoKids }
   return nodeKidsOf(n)
-}
-
-// `nodeValueChildren` with an `else if` link left out, the value-walk twin of
-// `nodeSpineChildren`.
-export function nodeValueSpineChildren(ix: i32): i32[] {
-  if elseIfLink(ix) >= 0 { return nodeSpineChildren(ix) }
-  return nodeValueChildren(ix)
 }
 
 // ── the parse bank's side tables ─────────────────────────────────────────────
@@ -5953,12 +4792,6 @@ export function memberObjAt(x: i32): i32 {
   return if n is Member { n.memObj } else { -1 }
 }
 
-// The field name a member read at `x` names; "" for any other node.
-export function memberPropAt(x: i32): string {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  return if n is Member { n.memProp } else { "" }
-}
-
 // The receiver of the member call at `ix` (`xs` of `xs.f(a)`), or -1.
 export function memberCallRecvOf(ix: i32): i32 {
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
@@ -5966,25 +4799,11 @@ export function memberCallRecvOf(ix: i32): i32 {
   return memberObjAt(n.callFn)
 }
 
-// The receiver of a one-argument `m.get(k)` call at `x`, its callee seen through parentheses, or -1.
-export function mapGetRecvOf(x: i32): i32 {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if !(n is Call) || n.callArgs.length != 1 || n.callFn < 0 { return -1 }
-  const f = unwrapParen(n.callFn)
-  return if memberPropAt(f) == "get" { memberObjAt(f) } else { -1 }
-}
-
 // Whether the declaration at `d` is a function named `name`.
 export function fnDeclNameIs(d: i32, name: string): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const n = nodeAt(d)
   return n is FuncDecl && n.fnName == name
-}
-
-// Whether the declaration at `d` is a named function declaring no type parameters.
-export function fnDeclIsNamedPlainAt(d: i32): boolean {
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return f is FuncDecl && f.fnName != "" && f.fnTyParams.length == 0
 }
 
 // The type annotation of the `let`/`const` at `ix`, or -1.
@@ -6053,11 +4872,6 @@ export function tailValueLeaves(ix: i32, out: i32[]) {
   return jtFlat(ix, false, null, out, null)
 }
 
-// `tailValueLeaves`, except that a cast the checker rewrote to its test is one leaf (`castSiteAt`).
-export function castTailLeaves(ix: i32, out: i32[]) {
-  return jtFlat(ix, true, null, out, null)
-}
-
 // The kinds of a `joinTail` entry: a value the tail yields, an inner `if` or `match` with a tail
 // of its own, or an `else if` link, whose arms are entries of the same tail.
 export const JT_LEAF = 0
@@ -6108,17 +4922,6 @@ export function joinTailKnown(
 }
 
 function jtNoneKnown(_at: i32): boolean { return false }
-
-// `joinTail` with no casts as leaves, each parenthesis it passes through into `parens`.
-export function joinTailP(
-  ix: i32,
-  ents: i32[],
-  kinds: i32[],
-  ends: i32[],
-  parens: i32[],
-) {
-  return jtWalk(ix, false, ents, kinds, ends, parens, jtNoneKnown)
-}
 
 // The flat walk: each inner join expanded in place, each `if` and `match`, `ix` first, into
 // `spine` where it is given, each value into `leaves`, and each parenthesis passed into `parens`.
@@ -6239,11 +5042,6 @@ function jtPeel(ix: i32, parens: i32[] | null): i32 {
   return unwrapParen(cur)
 }
 
-// True if control never falls out of expression `ix`: `stmtAlwaysExits` with its parens peeled.
-export function exprExits(ix: i32): boolean {
-  return stmtAlwaysExits(unwrapParen(ix))
-}
-
 // `ix` with every enclosing `Paren` peeled. A negative sentinel comes back unchanged; an index
 // past the arena is a compiler bug no parse produces, so it traps rather than pass for a node.
 export function unwrapParen(ix: i32): i32 {
@@ -6255,16 +5053,6 @@ export function unwrapParen(ix: i32): i32 {
     cur = n.parInner
   }
   return cur
-}
-
-// The collection expression write node `ix` stores through: a method call's receiver, an index
-// store's list, else the written value itself.
-export function writeRecvOf(ix: i32): i32 {
-  const n = nodeAt(ix)
-  const f = if n is Call && n.callFn >= 0 { nodeAt(n.callFn) } else { null }
-  if f is Member { return f.memObj }
-  const l = if n is BinExpr { nodeAt(unwrapParen(n.binLeft)) } else { null }
-  return if l is Index { l.idxArr } else { ix }
 }
 
 // The key a `shadow` arm's receiver is held under: a name, or a field chain's dotted path over one

@@ -18,7 +18,6 @@ import process from "node:process";
 import { test } from "node:test";
 import { readAbi } from "../../runtime/loader.js";
 import { exportEntries, importEntries } from "../support/wasmSections.ts";
-import { NEW_CORE } from "./support/lsp.ts";
 import { COMPILER, exec, ROOT, SKIP, VL, withDir } from "./support/vl.ts";
 
 const FIX = join(ROOT, "tests/fixtures/dts");
@@ -88,9 +87,7 @@ const boundaryMatches = (wasm: string, text: string) => {
 test("vl build --dts: the golden, and the binary's own import and export entries", { skip: SKIP }, () =>
   withDir("vl-node-dts-", (dir) => {
     const b = build(dir);
-    // The new core imports only the prints that the program uses.
-    const all = readFileSync(join(FIX, "entry.d.ts"), "utf8");
-    const golden = NEW_CORE ? all.replace(/^ {4}__print_(i64|f32)__.*\n/gm, "") : all;
+    const golden = readFileSync(join(FIX, "entry.d.ts"), "utf8");
     if (b.text !== golden) {
       const regen = `vl build tests/fixtures/dts/entry.vl -o /dev/null --dts tests/fixtures/dts/entry.d.ts`;
       throw new Error(`declaration drifted from the golden (regen: ${regen})\n--- want\n${golden}\n--- got\n${b.text}`);
@@ -120,8 +117,7 @@ const imports: VlImports = {
     __print_str_flush__: () => {},
     __trap_flush__: () => {},
     __print_f64__: (_v: number) => {},
-    // Spread, so that a program that does not import them still type-checks: \`std:io\`'s rows, and two prints that
-    // only today's core imports unused.
+    // Spread, so that a program that does not import them still type-checks: \`std:io\`'s rows, and two prints.
     ...{
       __print_i64__: (_v: bigint) => {},
       __print_f32__: (_v: number) => {},

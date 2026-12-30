@@ -4,137 +4,21 @@
 // read. `declareDecl` binds a declaration, `declareSlot` layers a narrowing or a widening over
 // one, and the checker pushes and pops the frames and resets the tables.
 
-import { FuncDecl, Ident, LetDecl, P, nodeAt } from "./ast"
-import { strListHas } from "./listutil"
-import { parenPeelIx } from "./check_places"
-import { modSuffixOf } from "./modid"
-import { demangleName } from "./check_suggest"
-import { T } from "./check_types"
-import {
-  IDENT_BUILTIN,
-  declShadowOf,
-  identDeclOf,
-  sidOfNode,
-  sidText,
-} from "./symbols"
+import { FuncDecl, LetDecl, P, nodeAt } from "./ast"
+import { IDENT_BUILTIN, identDeclOf } from "./symbols"
 import { moduleDeclOf } from "./bind"
-import { fnDeclIx } from "./check_write_scan"
-import { PagedTable, pagedGet, pagedNew, pagedSet } from "./sparse_table"
+import { PagedTable, pagedGet, pagedNew } from "./sparse_table"
 
-// Every slot that gained a binding-log entry, in order, for a cache that must see it.
-export let scopeDeclLog: i32[] = []
-
-// The binding log. Entry `e` binds slot `envLogSlot[e]` (a declaration node, or an ambient slot
-// `-2 - k` for a binding no declaration makes) at frame `envLogDepth[e]` with type `envLogTy[e]`;
-// `envLogPrev[e]` is the slot's next-outer live entry. A hidden entry is out of its slot's chain.
-let envLogSlot: i32[] = []
-let envLogTy: i32[] = []
-let envLogPrev: i32[] = []
-let envLogDepth: i32[] = []
-let envLogHid: boolean[] = []
+const envLogTy: i32[] = []
+const envLogDepth: i32[] = []
 // The type the slot's storage holds under entry `e`: its declaration's, which a narrowing or a
 // widening layered over it keeps.
-let envLogStore: i32[] = []
-// A stack of the log entries whose binding hid a declaration, by entry: the declaration hidden
-// and the shadower it held before, restored when the entry pops. Most bindings hide none.
-let envHideEnt: i32[] = []
-let envHideDecl: i32[] = []
-let envHidePrev: i32[] = []
+const envLogStore: i32[] = []
 // Each slot's innermost live entry (-1 none).
-let envDeclTop: PagedTable = pagedNew(-1)
-// Each declaration's innermost bound declaration that hides it (`declShadowOf`), absent for none:
-// a map, since only the hides in scope are held.
-let envShadower: Map<i32, i32> = Map()
-let envAmbTop: i32[] = []
+const envDeclTop: PagedTable = pagedNew(-1)
+const envAmbTop: i32[] = []
 // Each ambient intrinsic's slot by name: what a builtin `Ident`, which names no declaration, reads.
-let envAmbOf: Map<string, i32> = Map()
-// Each ambient slot's name, by `-2 - s`: an ambient binding has no node to read its name from.
-let envAmbName: string[] = []
-// Each binding that aliases a function declaration (`const f = addT`), by the binding's declaration.
-let fnAliasOfDecl: Map<i32, i32> = Map()
-// The function a re-pointed `let`'s write stored, by the type its reads take after that write.
-let fnAliasOfWriteTy: Map<i32, i32> = Map()
-// That binding's storage type, by the same type.
-let fnStoreOfWriteTy: Map<i32, i32> = Map()
-// The read a re-pointed `let`'s rewrite last renamed: its occurrence is the binding's, recorded once.
-let rewroteRead = -1
-// Each function declaration's type parameters named only as whole parameter annotations, by the
-// declaration, recorded when its body is checked.
-let tyParamBareOnly: Map<i32, string[]> = Map()
-// The log entries `scopeHideEnter` took out of their slots' chains, innermost window last.
-let scopeHidEntry: i32[] = []
-
-// Empties the scope chain and every table beside it, for a new program.
-export function scopesReset() {
-  T.frames = []
-  fnSettleFn = fnSettleNone
-  fnBodySettleFn = fnBodySettleNone
-  fnSettleLive = false
-  fnSettleHolds = []
-  fnChecking = []
-  scopeDeclLog = []
-  scopeHidEntry = []
-  envLogSlot = []
-  envLogTy = []
-  envLogPrev = []
-  envLogDepth = []
-  envLogHid = []
-  envLogStore = []
-  envHideEnt = []
-  envHideDecl = []
-  envHidePrev = []
-  envDeclTop = pagedNew(-1)
-  envShadower = Map()
-  envAmbTop = []
-  envAmbOf = Map()
-  envAmbName = []
-  fnAliasOfDecl = Map()
-  fnAliasOfWriteTy = Map()
-  fnStoreOfWriteTy = Map()
-  rewroteRead = -1
-  tyParamBareOnly = Map()
-  scopeClock = 0
-  declGenOf = Map()
-  return 0
-}
-
-// Opens a frame of the scope chain.
-export function scopeFramePush() {
-  T.frames.push(envLogSlot.length)
-  return 0
-}
-
-// Closes the innermost frame: each slot it bound returns to its outer entry.
-export function scopeFramePop() {
-  const top = T.frames.length - 1
-  if top < 0 { return 0 }
-  const base = T.frames[top]
-  while envLogSlot.length > base {
-    const e = envLogSlot.length - 1
-    if !envLogHid[e] { envUnlink(e) }
-    const h = envHideEnt.length - 1
-    if h >= 0 && envHideEnt[h] == e {
-      const od = envHideDecl[h]
-      if envHidePrev[h] < 0 {
-        envShadower.delete(od)
-      } else {
-        envShadower[od] = envHidePrev[h]
-      }
-      envHideEnt.pop()
-      envHideDecl.pop()
-      envHidePrev.pop()
-    }
-    envLogSlot.pop()
-    envLogTy.pop()
-    envLogPrev.pop()
-    envLogDepth.pop()
-    envLogHid.pop()
-    envLogStore.pop()
-  }
-  T.frames.pop()
-  return 0
-}
-
+const envAmbOf: Map<string, i32> = Map()
 function envSlotTop(s: i32) {
   if s >= 0 { return pagedGet(envDeclTop, s) }
   const k = -2 - s
@@ -142,94 +26,14 @@ function envSlotTop(s: i32) {
   return -1
 }
 
-function envSlotTopSet(s: i32, e: i32) {
-  if s >= 0 {
-    pagedSet(envDeclTop, s, e)
-    return 0
-  }
-  const k = -2 - s
-  if k >= 0 && k < envAmbTop.length { envAmbTop[k] = e }
-  return 0
-}
-
-// Takes entry `e` out of its slot's chain.
-function envUnlink(e: i32) {
-  const s = envLogSlot[e]
-  const top = envSlotTop(s)
-  if top == e { return envSlotTopSet(s, envLogPrev[e]) }
-  let at = top
-  while at >= 0 && envLogPrev[at] != e { at = envLogPrev[at] }
-  if at >= 0 { envLogPrev[at] = envLogPrev[e] }
-  return 0
-}
-
-// Makes entry `e` its slot's innermost.
-function envLink(e: i32) {
-  const s = envLogSlot[e]
-  envLogPrev[e] = envSlotTop(s)
-  envSlotTopSet(s, e)
-}
-
-function envMintAmbient(name: string) {
-  envAmbTop.push(-1)
-  envAmbName.push(name)
-  return -1 - envAmbTop.length
-}
-
-// The name slot `s` binds: its declaration's own, or the ambient intrinsic's.
-export function slotNameOf(s: i32): string {
-  if s >= 0 { return sidText(sidOfNode(s)) }
-  const k = -2 - s
-  if k >= 0 && k < envAmbName.length { return envAmbName[k] }
-  return ""
-}
-
-// Slot `s`'s innermost live layer (a binding-log entry), or -1; `slotLayerPrev` steps outward,
-// so a walk visits the slot's own layers, deepest first, and never another binding's.
-export function slotLayerTop(s: i32) { return envSlotTop(s) }
-export function slotLayerPrev(e: i32) { return envLogPrev[e] }
-export function slotLayerDepth(e: i32) { return envLogDepth[e] }
-
-// Slot `s`'s layer at frame depth `d`, or -1.
-function slotLayerAt(s: i32, d: i32) {
-  let e = envSlotTop(s)
-  while e >= 0 && envLogDepth[e] > d { e = envLogPrev[e] }
-  if e >= 0 && envLogDepth[e] == d { return e }
-  return -1
-}
-
-// The type slot `s` holds in frame `d`, or -1 when that frame does not bind it.
-export function slotTyAt(s: i32, d: i32) {
-  const e = slotLayerAt(s, d)
-  if e < 0 { return -1 }
-  if fnSettleLive && !fnSettleHeld(s) { fnSettleFn(s, envLogTy[e]) }
-  return envLogTy[e]
-}
-
 // The settling read (lazy-check.md): reading the type of an unannotated function no check has
 // reached yet checks it first. The checker installs it and arms it from pass 1.5; a call holds
 // it while it reads its callee, and settles after staging its arguments.
 function fnSettleNone(_decl: i32, _ty: i32): i32 { return 0 }
-let fnSettleFn: (decl: i32, ty: i32) => i32 = fnSettleNone
-let fnSettleLive = false
+const fnSettleFn: (decl: i32, ty: i32) => i32 = fnSettleNone
+const fnSettleLive = false
 // The declarations a call holds while it reads its callee, innermost last.
-let fnSettleHolds: i32[] = []
-export function fnSettleSet(f: (decl: i32, ty: i32) => i32) {
-  return fnSettleFn = f
-}
-// A read of `d`'s check facts, such as its write summary, settles it whatever its return.
-function fnBodySettleNone(_d: i32): i32 { return 0 }
-let fnBodySettleFn: (d: i32) => i32 = fnBodySettleNone
-export function fnBodySettleSet(f: (d: i32) => i32) {
-  return fnBodySettleFn = f
-}
-export function fnBodySettle(d: i32) {
-  if !fnSettleLive || fnSettleHeld(d) { return 0 }
-  return fnBodySettleFn(d)
-}
-export function fnSettleLiveSet(v: boolean) { return fnSettleLive = v }
-export function fnSettleHoldPush(d: i32) { return fnSettleHolds.push(d) }
-export function fnSettleHoldPop() { return fnSettleHolds.pop() }
+const fnSettleHolds: i32[] = []
 function fnSettleHeld(d: i32): boolean {
   if d < 0 { return false }
   for h in fnSettleHolds {
@@ -240,9 +44,7 @@ function fnSettleHeld(d: i32): boolean {
 
 // The function declarations whose check is in progress, innermost last: a read of one inside its
 // own check reads it as is (`check_fn_decl.vl:checkFuncDeclNode` pushes and pops).
-let fnChecking: i32[] = []
-export function fnCheckingPush(d: i32) { return fnChecking.push(d) }
-export function fnCheckingPop() { return fnChecking.pop() }
+const fnChecking: i32[] = []
 export function fnInCheck(d: i32): boolean {
   for x in fnChecking {
     if x == d { return true }
@@ -256,187 +58,6 @@ export function slotStoreOf(s: i32) {
   const e = envSlotTop(s)
   if e < 0 { return -1 }
   return envLogStore[e]
-}
-
-// The frame depth of slot `s`'s outermost live layer, or -1.
-function slotBottomDepth(s: i32) {
-  let e = envSlotTop(s)
-  if e < 0 { return -1 }
-  while envLogPrev[e] >= 0 { e = envLogPrev[e] }
-  return envLogDepth[e]
-}
-
-// Binds slot `s` in the innermost frame at type `ty`, its storage at `store`, or at what the
-// layer below holds when `store` is -1; a slot the frame already binds keeps its entry.
-function envBind(s: i32, ty: i32, store: i32) {
-  const top = T.frames.length - 1
-  const had = envSlotTop(s)
-  if had >= 0 && envLogDepth[had] == top {
-    envLogTy[had] = ty
-    if store >= 0 { envLogStore[had] = store }
-    return 0
-  }
-  let st = store
-  if st < 0 && had >= 0 { st = envLogStore[had] }
-  if st < 0 { st = ty }
-  const e = envLogSlot.length
-  envLogSlot.push(s)
-  envLogTy.push(ty)
-  envLogPrev.push(-1)
-  envLogDepth.push(top)
-  envLogHid.push(false)
-  envLogStore.push(st)
-  envHidesNote(s, e)
-  envLink(e)
-  scopeDeclLog.push(s)
-  return 0
-}
-
-// Notes on entry `e`, being pushed for slot `s`, the declaration its first binding hides, which
-// `s` then shadows until the entry pops.
-function envHidesNote(s: i32, e: i32) {
-  if s < 0 || envSlotTop(s) >= 0 { return 0 }
-  const o = declShadowOf(s)
-  if o < 0 { return 0 }
-  envHideEnt.push(e)
-  envHideDecl.push(o)
-  envHidePrev.push(envShadower[o] ?? -1)
-  envShadower[o] = s
-  return 0
-}
-
-// The binding a read of slot `s`'s name reaches now: `s` itself when bound and unshadowed, else
-// the declaration it hides that is bound, then the innermost bound one hiding that; -1 when none
-// is bound. An ambient slot answers itself.
-export function slotVisibleOf(s: i32) {
-  if s < 0 { return s }
-  let v = s
-  let hops = 0
-  while v >= 0 && envSlotTop(v) < 0 && hops < 64 {
-    v = declShadowOf(v)
-    hops = hops + 1
-  }
-  if v < 0 || envSlotTop(v) < 0 { return -1 }
-  let w = envShadower[v] ?? -1
-  while w >= 0 && envSlotTop(w) >= 0 && hops < 128 {
-    v = w
-    w = envShadower[v] ?? -1
-    hops = hops + 1
-  }
-  return v
-}
-
-// How many live layers bind slot `s`'s name, across `s` and the bound declarations it hides or
-// that hide it: -1 for none, the frame depth of the one layer when there is one, -2 for more.
-export function slotNameSoleLayer(s: i32) {
-  if s == -1 { return -1 }
-  let n = 0
-  let d = -1
-  let o = s
-  let hops = 0
-  while o != -1 && hops < 128 {
-    let e = envSlotTop(o)
-    while e >= 0 {
-      n = n + 1
-      if n >= 2 { return -2 }
-      d = envLogDepth[e]
-      e = envLogPrev[e]
-    }
-    if o < 0 { return d }
-    o = declShadowOf(o)
-    hops = hops + 1
-  }
-  let u = s
-  while u >= 0 && (envShadower[u] ?? -1) >= 0 && hops < 256 {
-    u = envShadower[u] ?? -1
-    let e = envSlotTop(u)
-    while e >= 0 {
-      n = n + 1
-      if n >= 2 { return -2 }
-      d = envLogDepth[e]
-      e = envLogPrev[e]
-    }
-    hops = hops + 1
-  }
-  return d
-}
-
-// Whether a declaration `decl` hides, or one that one hides, is declared in frame `d`: a second
-// declaration of its name in the same frame.
-export function declLayerSharedAt(decl: i32, d: i32) {
-  return declLayerSharedBy(decl, d) >= 0
-}
-
-// The declaration of `decl`'s name that `decl` hides in frame `d`, or -1; `decl` declared again
-// (a re-walked hoist) hides nothing.
-export function declLayerSharedBy(decl: i32, d: i32): i32 {
-  let o = declShadowOf(decl)
-  let hops = 0
-  while o >= 0 && hops < 64 {
-    const b = slotBottomDepth(o)
-    if b == d && o != decl { return o }
-    if b >= 0 && b < d { return -1 }
-    o = declShadowOf(o)
-    hops = hops + 1
-  }
-  return -1
-}
-
-// The names a read could reach now, every frame's, outermost binding first: each live, visible
-// slot's name once. For the undeclared-name suggestion, so it reads no type or narrowing.
-export function scopeVisibleNames(): string[] {
-  const out: string[] = []
-  const seen: Map<string, boolean> = Map()
-  let e = 0
-  while e < envLogSlot.length {
-    const s = envLogSlot[e]
-    if !envLogHid[e] && envSlotTop(s) == e && slotVisibleOf(s) == s {
-      const nm = slotNameOf(s)
-      if nm != "" && !seen.has(nm) {
-        seen[nm] = true
-        out.push(nm)
-      }
-    }
-    e = e + 1
-  }
-  return out
-}
-
-// Whether a visible binding is named `name`: one of `scopeVisibleNames`.
-export function scopeBindsNamed(name: string): boolean {
-  return scopeBinds(name, false)
-}
-
-// Whether a visible binding named `name` is something other than a function declaration (a
-// parameter, a `const`, a loop variable): such a binding shadows a method of that name.
-export function scopeBindsNonFnNamed(name: string): boolean {
-  return scopeBinds(name, true)
-}
-
-function scopeBinds(name: string, nonFn: boolean): boolean {
-  let e = 0
-  while e < envLogSlot.length {
-    const s = envLogSlot[e]
-    if (
-      !envLogHid[e]
-      && slotNameOf(s) == name
-      && envSlotTop(s) == e
-      && slotVisibleOf(s) == s
-    ) {
-      if !nonFn || s < 0 || s >= P.nodes.length { return true }
-      const d = nodeAt(s)
-      if !(d is FuncDecl) { return true }
-    }
-    e = e + 1
-  }
-  return false
-}
-
-// `layerTyOf` for a planning read: the type as it stands, settling nothing.
-export function layerTyPeek(decl: i32) {
-  const e = envSlotTop(decl)
-  if e < 0 { return -1 }
-  return envLogTy[e]
 }
 
 // The type declaration `decl`'s innermost scope layer holds, or -1 when no live frame binds it;
@@ -508,39 +129,10 @@ export function identLiveDeclOf(ix: i32) {
   return d
 }
 
-// Whether the `Ident` `ix` reads a live binding that is no function: a parameter or a `let`,
-// which shadows a function of the name.
-export function identBindsNonFn(ix: i32): boolean {
-  const d = identLiveDeclOf(ix)
-  return d >= 0 && d < P.nodes.length && !(nodeAt(d) is FuncDecl)
-}
-
 // The `FuncDecl` the `Ident` `ix` names, or -1 when it names any other binding.
 export function identFnDeclOf(ix: i32) {
   const d = identLiveDeclOf(ix)
   if d >= 0 && nodeAt(d) is FuncDecl { return d }
-  return -1
-}
-
-// The function a call through the `Ident` `ix` runs, as `calleeFnOfDecl` answers for the binding
-// it reads.
-export function calleeFnDeclOf(ix: i32) {
-  return calleeFnOfDecl(identLiveDeclOf(ix))
-}
-
-// The function a call through binding `d` runs: `d` when it declares one, or the lambda an
-// un-annotated `const` binds, which no assignment can re-point; -1 for any other binding. An
-// annotated `const` is called through its declared type, which may convert, so it is no direct
-// call of its lambda.
-export function calleeFnOfDecl(d: i32) {
-  if d < 0 || d >= P.nodes.length { return -1 }
-  const n = nodeAt(d)
-  if n is FuncDecl { return d }
-  if !(n is LetDecl) || n.letKw != "const" || n.letType >= 0 || n.letInit < 0 {
-    return -1
-  }
-  const li = parenPeelIx(n.letInit)
-  if li >= 0 && li < P.nodes.length && nodeAt(li) is FuncDecl { return li }
   return -1
 }
 
@@ -555,206 +147,12 @@ export function identConstDeclOf(ix: i32) {
   return -1
 }
 
-// The `const` declaration name `ix` means, whether or not the check has reached it: a function
-// above a block's `const` names it before it is bound. -1 for any other binding.
-export function namedConstDeclOf(ix: i32): i32 {
-  const d = identDeclOf(ix)
-  const n = if d >= 0 { nodeAt(d) } else { null }
-  return if n is LetDecl && n.letKw == "const" { d } else { -1 }
-}
-
-// Whether name `ix` means a `let` or `const`, bound yet or not.
-export function identNamesLet(ix: i32): boolean {
-  const d = identDeclOf(ix)
-  return d >= 0 && nodeAt(d) is LetDecl
-}
-
-// Whether the `Ident` `ix` names a live `const` binding.
-export function identIsConst(ix: i32) { return identConstDeclOf(ix) >= 0 }
-
-// The function declaration the binding `decl` aliases (`const f = addT`), or -1.
-export function declFnAliasOf(decl: i32) {
-  if decl < 0 { return -1 }
-  return fnAliasOfDecl[decl] ?? -1
-}
-
-// Records that function declaration `decl` names type parameter `tp` only as the whole annotation
-// of some parameters (and of copies of them): not in its result, another annotation, an `is` or
-// `as`, or a call's type arguments.
-export function tyParamBareOnlyNote(decl: i32, tp: string) {
-  if decl < 0 { return 0 }
-  const have = tyParamBareOnly[decl] ?? []
-  if !strListHas(have, tp) {
-    have.push(tp)
-    tyParamBareOnly[decl] = have
-  }
-  return 0
-}
-
-// Whether function declaration `decl` names type parameter `tp` only as whole parameter
-// annotations, as its check recorded.
-export function tyParamIsBareOnly(decl: i32, tp: string): boolean {
-  return strListHas(tyParamBareOnly[decl] ?? [], tp)
-}
-
-// Records that the binding `decl` aliases the function declaration `fn`.
-export function declFnAliasSet(decl: i32, fn: i32) {
-  if decl >= 0 { fnAliasOfDecl[decl] = fn }
-  return 0
-}
-
-// Records that a write narrowing a `let`'s reads to type `ty` stored function declaration `fn`
-// into a binding whose storage is type `store`.
-export function fnWriteAliasNote(ty: i32, fn: i32, store: i32) {
-  if ty >= 0 && fn >= 0 {
-    fnAliasOfWriteTy[ty] = fn
-    fnStoreOfWriteTy[ty] = store
-  }
-  return 0
-}
-
-// Records `ix` as the read a write row's rewrite renamed.
-export function rewroteReadSet(ix: i32) { return rewroteRead = ix }
-
-// Whether `ix` is the read a write row's rewrite last renamed.
-export function rewroteReadIs(ix: i32): boolean {
-  return ix >= 0 && ix == rewroteRead
-}
-
-// The storage type of the binding whose write narrowed its reads to type `ty`, or -1.
-export function fnWriteStoreOf(ty: i32): i32 {
-  return fnStoreOfWriteTy[ty] ?? -1
-}
-
-// The function declaration a write that narrowed a `let`'s reads to type `ty` stored, or -1.
-export function fnWriteAliasOf(ty: i32): i32 {
-  return fnAliasOfWriteTy[ty] ?? -1
-}
-
-// The function declaration the `Ident` `ix`'s live binding aliases, or -1.
-export function identFnAliasOf(ix: i32) {
-  return declFnAliasOf(identLiveDeclOf(ix))
-}
-
-// Hides every binding above the module frame from name lookup until `scopeHideLeave`, and answers
-// the mark to hand it. A top-level function's body is checked under this, so a forward callee
-// inferred inside a caller resolves its free names at module scope, not the caller's.
-export function scopeHideEnter(): i32 { return scopeHideAbove(0) }
-
-// Hides every binding in a frame deeper than frame `depth` until `scopeHideLeave`, and answers
-// the mark to hand it: a block's function checked from a deeper frame sees its block's.
-export function scopeHideAbove(depth: i32): i32 {
-  const mark = scopeHidEntry.length
-  if T.frames.length < depth + 2 { return mark }
-  const lo = T.frames[depth + 1]
-  let e = envLogSlot.length - 1
-  while e >= lo {
-    if !envLogHid[e] {
-      envUnlink(e)
-      envLogHid[e] = true
-      scopeHidEntry.push(e)
-    }
-    e = e - 1
-  }
-  return mark
-}
-
-// Puts back, outermost first, what `scopeHideEnter` hid since `mark`. An entry whose frame is
-// gone stays out.
-export function scopeHideLeave(mark: i32) {
-  let i = scopeHidEntry.length - 1
-  while i >= mark {
-    const e = scopeHidEntry[i]
-    if e < envLogSlot.length && envLogHid[e] {
-      envLogHid[e] = false
-      envLink(e)
-      scopeDeclLog.push(envLogSlot[e])
-    }
-    scopeHidEntry.pop()
-    i = i - 1
-  }
-  return 0
-}
-
-// Whether declaration `d` is a `const` binding.
-export function declIsConst(d: i32) {
-  if d < 0 || d >= P.nodes.length { return false }
-  const n = nodeAt(d)
-  if n is LetDecl { return n.letKw == "const" }
-  return false
-}
-
-// Binds declaration `decl`, spelled `name`, to `ty` in the innermost frame.
-export function declareDecl(decl: i32, name: string, ty: i32) {
-  if decl < 0 { return declareAmbient(name, ty) }
-  scopeClock = scopeClock + 1
-  declGenOf[decl] = scopeClock
-  return envBind(decl, ty, ty)
-}
-
-// A clock every declaration moves, and the reading of it at each binding's latest declaration.
-export let scopeClock = 0
-let declGenOf: Map<i32, i32> = Map()
+const declGenOf: Map<i32, i32> = Map()
 export function slotDeclGen(s: i32): i32 { return declGenOf[s] ?? 0 }
-export function slotDeclGenSet(s: i32, gen: i32) { return declGenOf[s] = gen }
-
-// Binds the ambient intrinsic `name`, which no declaration makes, to `ty` in the innermost frame.
-export function declareAmbient(name: string, ty: i32) {
-  const s = envMintAmbient(name)
-  envAmbOf[name] = s
-  return envBind(s, ty, ty)
-}
-
-// Binds slot `s` at `ty` in the innermost frame, as a layer over what `s` holds: a narrowing, a
-// widening, or an encloser's binding at an instance's key.
-export function declareSlot(s: i32, ty: i32) { return envBind(s, ty, -1) }
-
 // The `FuncDecl` the binder bound the `Ident` `ix` to, whether or not its scope is open now (a
 // walk after the pass is out of every function's scope), or -1 for any other binding.
 export function identBoundFnDeclOf(ix: i32): i32 {
   const d = identDeclOf(ix)
   if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl { return d }
   return -1
-}
-
-// The merged spelling of plain `name` that `fnDeclIx` is keyed on, or "". A merge renames
-// every declaration, so any gate that asks the table by the name a SITE spells arrives
-// unmangled and misses — the UFCS `self`-name gate and the operator dispatch, whose
-// site is `a + b` and has no name to rewrite at all.
-export function mergedDeclKeyOf(name: string) {
-  for k in fnDeclIx.keys() {
-    if demangleName(k) == name && moduleNameTyOf(k) >= 0 { return k }
-  }
-  return ""
-}
-
-// The declared parameter nodes behind a call's callee, when the call is direct — an `Ident`
-// the scope chain resolves to a `FuncDecl` (top-level or nested). A closure-valued callee has
-// no declaration to read defaults from, so it answers the empty list and every default-driven
-// relaxation is off for it: a function value keeps full arity.
-export function calleeDeclParams(calleeIx: i32) {
-  const none: i32[] = []
-  const cf = nodeAt(calleeIx)
-  if cf is Ident {
-    const dIx = identFnDeclOf(calleeIx)
-    if dIx >= 0 {
-      const d = nodeAt(dIx)
-      if d is FuncDecl { return d.fnParams }
-    }
-  }
-  return none
-}
-
-// Whether the `Ident` `ix` spelled `name` reads a user binding that shadows a numeric intrinsic.
-export function identIntrShadowed(ix: i32, name: string) {
-  // A `let` below it in its own block has no type yet, and is what the name means there.
-  if identDeclOf(ix) >= 0 || (fnDeclIx[name] ?? -1) >= 0 { return true }
-  return layerTyPeek(identSlotOf(ix, name)) >= 0
-}
-
-// The module-level `FuncDecl` named `raw` (or its merged `raw$m<m>`), or -1.
-export function moduleFnDeclOf(raw: string, m: i32) {
-  let d = fnDeclIx[raw] ?? -1
-  if d < 0 && m >= 0 { d = fnDeclIx[raw + modSuffixOf(m)] ?? -1 }
-  return d
 }

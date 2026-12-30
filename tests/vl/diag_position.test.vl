@@ -32,9 +32,6 @@ function vlRun(
   }
 }
 
-// The compiler's core (`compiler/check*.vl`, `compiler/emit*.vl`) that `--test-emit-refusal` hooks into.
-const HOOKED: EnvOverride[] = [{ name: "VL_CORE", value: "old" }]
-
 // `src` written to `case.vl` in a fresh scratch dir, which is returned.
 function caseDir(name: string, src: string): string {
   const d = scratchDir(name)
@@ -87,18 +84,14 @@ it(
   },
 )
 
-it("diag-position: a refused `void` parameter pins the parameter token", () => {
+it("diag-position: a refused `void` parameter pins its type", () => {
   const r = vlRun(
     caseDir("dp-void", "function f(n: void) { return 0 }\nprint(1)\n"),
     ["check", "case.vl", "--concise"],
   )
   if r.code == 0 { fail("expected a rejection, vl check exited 0") }
-  // The new core (`compiler/core/`) points at the type.
-  if !r.err.includes("case.vl: error [1:12] a parameter cannot be `void`")
-    && !r.err.includes("case.vl: error [1:15] `void` has no value") {
-    fail(
-      "want case.vl: error [1:12] a parameter cannot be `void`, got:\n" + r.err,
-    )
+  if !r.err.includes("case.vl: error [1:15] `void` has no value") {
+    fail("want case.vl: error [1:15] `void` has no value, got:\n" + r.err)
   }
 })
 
@@ -119,66 +112,6 @@ it(
       fail(
         "want case.vl: warning [1:10] Unused function `dead`, got:\n" + r.err,
       )
-    }
-  },
-)
-
-it(
-  "diag-position: an unanchored emit refusal anchors at the failing function's name",
-  () => {
-    const d = caseDir(
-      "dp-emit-fn",
-      "function __vl_test_emit_refusal_decl__() {}\n// the test hook, refused at emit\nconst z = 9\nfunction useIt(n: i32) {\n  print(n + z)\n  __vl_test_emit_refusal_decl__()\n}\nuseIt(1)\n",
-    )
-    const r = vlRun(
-      d,
-      [
-        "build",
-        "case.vl",
-        "-o",
-        d + "/out.wasm",
-        "--test-emit-refusal",
-        "--concise",
-      ],
-      HOOKED,
-    )
-    if r.code == 0 { fail("expected an emit-stage rejection, got exit 0") }
-    if !r.err.includes("emit error") {
-      fail("expected \"emit error\", got:\n" + r.err)
-    }
-    if !r.err.includes("case.vl: error [4:10] ") {
-      fail("want case.vl: error [4:10], got:\n" + r.err)
-    }
-  },
-)
-
-it(
-  "diag-position: a top-level emit refusal anchors at the read, not at the last function",
-  () => {
-    const d = caseDir(
-      "dp-emit-top",
-      "function __vl_test_emit_refusal__() {}\nfunction take<B>(b: B): B {\n  return b\n}\nfunction pad(x: i32) {\n  return x + 1\n}\nprint(pad(1))\nconst one = 1\nprint(take(one))\n__vl_test_emit_refusal__()\n",
-    )
-    const r = vlRun(
-      d,
-      ["check", "--codegen", "--test-emit-refusal", "case.vl"],
-      HOOKED,
-    )
-    const out = r.out + r.err
-    if r.code == 0 || !out.includes("test-only refusal") {
-      fail(
-        "`--test-emit-refusal` no longer refuses the hook call (exit \{r.code}):\n"
-          + out,
-      )
-    }
-    let blk = ""
-    let inErr = false
-    for l in split(out, "\n") {
-      if startsWith(l, "[") { inErr = startsWith(l, "[ERROR]") }
-      if inErr { blk = blk + l + "\n" }
-    }
-    if !blk.includes("at case.vl:11:26") {
-      fail("want the [ERROR] block at case.vl:11:26, got:\n" + out)
     }
   },
 )
@@ -362,19 +295,13 @@ it(
 )
 
 it(
-  "diag-position: a mutable list sharing a fn-set list points at the user's source",
+  "diag-position: a function that fits both types stands in a list of either",
   () => {
     const src = FN_SET_LIST
       + "const ys: ((x: i32) => i32)[] = zs\nprint(ys[0](41))\n"
-    // The new core (`compiler/core/`) has one `f` that fits both types, so the list fits too.
     const r = vlRun(caseDir("dp-fnset-runs", src), ["run", "case.vl"])
-    if r.code == 0 && r.out == "ss\n2\n82\n" { return }
-    positioned(
-      "dp-fnset-shared",
-      src,
-      "type",
-      ": error [8:33] ((T) => T)[] is not ((i32) => i32)[]",
-    )
+    expect(r.code).toEqual(0)
+    expect(r.out).toEqual("ss\n2\n82\n")
   },
 )
 

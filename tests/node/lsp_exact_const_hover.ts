@@ -8,7 +8,7 @@
 // a `const` whose initializer is a call each still hover with their one type.
 
 import { test } from "node:test";
-import { probing, byCore } from "./support/lsp.ts";
+import { probing } from "./support/lsp.ts";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
@@ -100,7 +100,7 @@ test("exact-const hover: a folded expression shows its exact value", { skip: ign
   await want(15, 62, "MASK: i64 = 1099511627776", INT, "MASK use");
   await want(14, 6, "const NEG = -7", INT, "NEG decl");
   // An argument to the generic `print` settles no width the editor can name, so no type.
-  await want(18, 6, byCore("NEG = -7", "NEG: i32 = -7"), INT, "NEG use");
+  await want(18, 6, "NEG: i32 = -7", INT, "NEG use");
 });
 
 test("exact-const hover: a radix constant is a bit pattern", { skip: ignore }, async () => {
@@ -112,7 +112,7 @@ test("exact-const hover: a radix constant is a bit pattern", { skip: ignore }, a
 test("exact-const hover: a float constant", { skip: ignore }, async () => {
   const FLOAT = "float constant; typed at each use";
   await want(4, 6, "const F = 0.1", FLOAT, "F decl");
-  await want(16, 6, byCore("F = 0.1", "F: f64 = 0.1"), FLOAT, "F use");
+  await want(16, 6, "F: f64 = 0.1", FLOAT, "F use");
   // A float constant folds in IEEE (E9.1): 1 / 3 is the double it shows, exactly.
   await want(5, 6, "const T = 0.3333333333333333", FLOAT, "T decl");
 });
@@ -144,10 +144,10 @@ const OPEN = [
 ].join("\n");
 
 test("exact-const hover: an open destination shows the value with no type", { skip: ignore }, async () => {
-  await want(2, 25, byCore("L = 7", "L: i64 = 7"), INT, "L into a union", OPEN);
-  await want(3, 13, byCore("K = 3000000000", "K: i64 = 3000000000"), INT, "K in an array literal", OPEN);
-  await want(3, 16, byCore("L = 7", "L: i64 = 7"), INT, "L in an array literal", OPEN);
-  await want(4, 12, byCore("K = 3000000000", "K: i64 = 3000000000"), INT, "K beside a literal in a comparison", OPEN);
+  await want(2, 25, "L: i64 = 7", INT, "L into a union", OPEN);
+  await want(3, 13, "K: i64 = 3000000000", INT, "K in an array literal", OPEN);
+  await want(3, 16, "L: i64 = 7", INT, "L in an array literal", OPEN);
+  await want(4, 12, "K: i64 = 3000000000", INT, "K beside a literal in a comparison", OPEN);
   // Beside a TYPED operand the width is that operand's, which is what compiles.
   await want(6, 15, "L: i64 = 7", INT, "L beside an i64", OPEN);
 });
@@ -180,12 +180,12 @@ const WIDE = [
 
 test("exact-const hover: beside an operand it does not fit, no type", { skip: ignore }, async () => {
   const FLOAT = "float constant; typed at each use";
-  await want(5, 11, byCore("K = 3000000000", "K: i64 = 3000000000"), INT, "K > n", WIDE);
-  await want(6, 15, byCore("K = 3000000000", "K: i64 = 3000000000"), INT, "n + K", WIDE);
-  await want(7, 11, byCore("K = 3000000000", "K: i64 = 3000000000"), INT, "K - n", WIDE);
-  await want(8, 15, byCore("F = 0.1", "F: f64 = 0.1"), FLOAT, "n + F", WIDE);
-  await want(9, 15, byCore("H = 2.5", "H: f64 = 2.5"), FLOAT, "n * H", WIDE);
-  await want(10, 15, byCore("K = 3000000000", "K: f32 = 3000000000"), INT, "x + K", WIDE);
+  await want(5, 11, "K: i64 = 3000000000", INT, "K > n", WIDE);
+  await want(6, 15, "K: i64 = 3000000000", INT, "n + K", WIDE);
+  await want(7, 11, "K: i64 = 3000000000", INT, "K - n", WIDE);
+  await want(8, 15, "F: f64 = 0.1", FLOAT, "n + F", WIDE);
+  await want(9, 15, "H: f64 = 2.5", FLOAT, "n * H", WIDE);
+  await want(10, 15, "K: f32 = 3000000000", INT, "x + K", WIDE);
   // An integer that fits beside an integer operand takes that operand's type.
   await want(13, 15, "S: i32 = 7", INT, "n + S", WIDE);
   // A float beside a float operand it fits takes that width: `f32.add` of `f32.const 0.1…`.
@@ -224,7 +224,7 @@ test("exact-const hover: another module's occurrence at the same position is not
   const main = 'import { SIZE, BIG, lf } from "./util"\nconst a: i64 = BIG\nprint(lf(a) + SIZE)\n';
   const read = (key: string) => (key.endsWith("util.vl") ? util : undefined);
   const got = await hoverAt(main, 0, 15, read);
-  if (got.code !== byCore(undefined, "BIG = 5000000000")) throw new Error(`import specifier BIG: got ${JSON.stringify(got)}`);
+  if (got.code !== "BIG = 5000000000") throw new Error(`import specifier BIG: got ${JSON.stringify(got)}`);
   await want(1, 15, "BIG: i64 = 5000000000", INT, "BIG at i64", main, read);
   await want(2, 14, "SIZE: i64 = 192", INT, "SIZE beside an i64", main, read);
   const checker = loadWasmChecker(SEED, () => {})!;

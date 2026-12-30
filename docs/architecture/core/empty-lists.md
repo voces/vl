@@ -107,7 +107,7 @@ that type and becomes what gave it.
 
 ## How it is checked
 
-- `tests/vl/core/linked/told_back.vl` and the programs of `scripts/both-cores.vl`, which run on both cores.
+- `tests/vl/core/linked/told_back.vl` and the programs of `tests/cases/`.
 
 ## Gaps
 
@@ -143,7 +143,7 @@ that type and becomes what gave it.
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.
 - Two uses of one function that say two types, `c("a")` and `c(1.5)` for `const c = konst(2)` and
-  `konst<A, B>(a: A): (b: B) => A`, are refused, as today's core does
+  `konst<A, B>(a: A): (b: B) => A`, are refused
   (`generics/unbound-type-param-result-uses-disagree.vl`). That is the rule, and no step removes it.
 - Some places ask the shape of a type for a part of no type yet: `joins.vl:filledAs` by `fits.vl:holdsAny`, which looks
   through types that hold themselves, and `made.vl:madeFor`, `stmts.vl:literalsOf`, `exprs.vl:severalOf`, `beside.vl`,

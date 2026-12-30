@@ -54,7 +54,6 @@ import {
   repRecordFieldNames,
   repRecordKidOf,
   repRowHoldsFn,
-  rlRowListTy,
   rtByTy,
   scalarTagOfKind,
   tyPackedRow,
@@ -125,13 +124,7 @@ import {
 import { eqListKindOfListRep } from "./emit_list_rep"
 import { listsReadAs } from "./check_lit_widen"
 import { MAP_KEY_I32, MAP_KEY_VAL } from "./rep_table"
-import {
-  catBackIdxOf,
-  catWrapIdxOf,
-  emitFail,
-  mapTypeIdxOf,
-} from "./emit_bytes"
-import { valKeyCodesMoved } from "./ir_val_key"
+import { catBackIdxOf, catWrapIdxOf, mapTypeIdxOf } from "./emit_bytes"
 import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf, unMemRefArrArmSlot } from "./emit_map_value_slots"
 
@@ -262,20 +255,6 @@ export function mapProbeFnOf(pk: i32): i32 {
 export function mapResizeFnOf(pk: i32): i32 {
   if pk >= MAP_KEY_VAL { return helpKeyFn(KEY_OP_RESIZE, pk - MAP_KEY_VAL) }
   return helpMapResizeIntFn()
-}
-
-// -1 after a loud fail when a key type has been coded since `valKeyCodesFreeze`, else 0.
-export function valKeyCodesCheck(): i32 {
-  if !valKeyCodesMoved() { return 0 }
-  emitFail(
-    "internal: a value key type was coded after the key codes were laid out",
-  )
-  return -1
-}
-
-// The export name of key helper row `row`.
-export function keyHelpFnName(row: i32): string {
-  return "__key_help_" + i32ToStr(row) + "__"
 }
 
 // The map key helper row of tail helper kind `kind`, or -1.
@@ -2116,66 +2095,6 @@ function convSeen(s: i32, d: i32, sl: i32[], sr: i32[]): boolean {
   return false
 }
 
-// Whether a copy from rep `s` to `d` makes a new record for one `s` holds, so a later write through
-// one name misses the other; under `widens`, one whose fields only widen as numbers does not count,
-// its own records' fields included under `deep`.
-export function convSplits(
-  s: i32,
-  d: i32,
-  widens: boolean,
-  deep: boolean,
-): boolean {
-  const sl: i32[] = []
-  const sr: i32[] = []
-  return convSplitsAt(convNonNull(s), convNonNull(d), widens, deep, sl, sr)
-}
-
-function convSplitsAt(
-  s: i32,
-  d: i32,
-  widens: boolean,
-  deep: boolean,
-  sl: i32[],
-  sr: i32[],
-): boolean {
-  if (convAlike(s, d) || convRecFits(s, d) || convSeen(s, d, sl, sr)) {
-    return false
-  }
-  sl.push(s)
-  sr.push(d)
-  let out = false
-  if eqRepRec(s) == s && eqRepRec(d) == d {
-    out = !widens
-    for nm in repRecordFieldNames(d) {
-      const f = eqRecField(s, nm)
-      const g = eqRecField(d, nm)
-      // A function's id is a number, made the closure it names.
-      const num = eqRepNumKind(f) >= 0
-        && (eqRepNumKind(g) >= 0 || repNodeAt(g) is RClosure)
-      const rec = eqRepRec(f) == f && eqRepRec(g) == g
-      out = out
-        || !num
-        && (convNiche(f) != convNiche(g) || !convAlike(f, g))
-        && (!rec || convSplitsAt(f, g, widens && deep, deep, sl, sr))
-    }
-  } else if eqRepList(s) >= 0 && eqRepList(d) >= 0 {
-    out = convSplitsAt(
-      convNonNull(eqRepElem(eqRepList(s))),
-      convNonNull(eqRepElem(eqRepList(d))),
-      widens,
-      deep,
-      sl,
-      sr,
-    )
-  } else if isBoxed(d) && !isBoxed(s) {
-    const m = convArm(s, d, false)
-    out = m >= 0 && convSplitsAt(s, m, widens, deep, sl, sr)
-  }
-  sl.pop()
-  sr.pop()
-  return out
-}
-
 // The opcode that widens number kind `s` to `d` exactly (`eqRepNumKind`'s kinds), or -1.
 export function convNumOp(s: i32, d: i32): i32 {
   if s == 0 && d == 3 { return 0xac } // i64.extend_i32_s
@@ -2331,25 +2250,6 @@ function convArmTakes(e: i32, arm: i32): boolean {
     && convTakes(e, m, false, false)
 }
 
-// Whether op `o`'s copy from rep `s` to `d` makes a new record for one `s` holds (`convSplits`).
-export function convOpSplits(o: DConv, s: i32, d: i32): boolean {
-  if o.dcList >= 0 {
-    const from = convNonNull(s)
-    for x in eqUnionMembersRaw(
-      if convListBox(d) == d { from } else { convNonNull(eqRepElem(from)) },
-    ) {
-      if eqRepList(x) == x
-        && convSplits(x, repNodeOfTy(o.dcList), false, false) {
-        return true
-      }
-    }
-    return false
-  }
-  if o.dcArm < 0 { return convSplits(s, d, false, false) }
-  const e = eqRepElem(eqRepList(convNonNull(s)))
-  return convSplits(e, repNodeOfTy(uVarTyIx[o.dcArm]), false, false)
-}
-
 function convTakesAt(
   s: i32,
   d: i32,
@@ -2424,15 +2324,6 @@ function convTakesNew(
     }
   }
   return true
-}
-
-// The type of ref-list row `row`'s list where list rep `r` has no row of its own and the row takes
-// its elements, else -1: a list built only to be read at a wider or nullable element, say.
-export function convRowListTy(r: i32, row: i32): i32 {
-  if eqRepKind(r) != LBK_REF || eqRepSlot(r) >= 0 { return -1 }
-  const t = rlRowListTy(row)
-  if t < 0 { return -1 }
-  return if convTakes(eqRepElem(r), eqRepElem(repNodeOfTy(t)), false, false) { t } else { -1 }
 }
 
 // Whether the records of a list of rep `s` are each one of rep `d`'s elements as they stand, so a copy

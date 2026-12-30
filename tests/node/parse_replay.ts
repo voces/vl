@@ -16,13 +16,14 @@ import { ROOT } from "./support/tree.ts";
 
 const skip = !assertSeed() && "no seed: run `bash scripts/refresh-compiler.sh`";
 
-// `sym` is the editor's check: the symbol table on, read back as the occurrence and inlay rows
-// go-to-definition and hover answer from. Those read token indices the diagnostics never do.
+// `sym` is the editor's check, read back as the rows that go-to-definition answers from. Those read token
+// indices that the diagnostics never do. It parses each module whole, so it is what the bank serves; the
+// others leave out the bodies they know.
 type Mode = "check" | "emit" | "sym";
 type Step = { diags: string; wasm: string; syms: string; lint: string };
 
 const instance = (replay: number): Seed => {
-  const exp = seedExports("old");
+  const exp = seedExports();
   exp.parseReplaySet(replay);
   return exp;
 };
@@ -38,13 +39,10 @@ const lintRows = (exp: Seed): string => {
   });
 };
 
+// The names of the entry, each with its place and its declaration's (`compiler/core_ask.vl:coreUsesAt`).
 const symRows = (exp: Seed): string => {
-  const occ = rows(exp.symOccCount(), (i) =>
-    [exp.symOccTokAt, exp.symOccBinding, exp.symOccIsDeclAt, exp.symOccKindAt, exp.symOccStartLine, exp.symOccStartCol, exp.symOccEndCol]
-      .map((f) => f(i)).join(" "));
-  exp.symInlayScan();
-  return occ + "\n" + rows(exp.symInlayCount(), (i) =>
-    `inlay ${exp.symInlayLineAt(i)}:${exp.symInlayColAt(i)} ${readStr(exp.symInlayTypeLen(i), (j) => exp.symInlayTypeCharAt(i, j))}`);
+  exp.coreEdit();
+  return readStr(exp.coreUsesAt(0, 0), (j) => exp.coreTextAt(j));
 };
 
 const run = (exp: Seed, g: Graph, mode: Mode): Step => {
@@ -78,7 +76,7 @@ const agree = (seq: [Graph, Mode][], least: number): Step[] => {
     if (mode === "emit" && !got.wasm) throw new Error(`graph ${g.name} did not compile:\n${got.diags}`);
     if (mode === "sym" && got.syms.length < 2) throw new Error(`CONTROL: graph ${g.name} has no symbol rows`);
     // The lint after a check replays what the check banked.
-    if (mode !== "emit" && hits(on) === before) throw new Error(`CONTROL: graph ${g.name}'s lint replayed nothing`);
+    if (mode === "sym" && hits(on) === before) throw new Error(`CONTROL: graph ${g.name}'s lint replayed nothing`);
     return got;
   });
   if (hits(off) !== 0) throw new Error(`CONTROL: the bank-off instance served ${hits(off)} hits`);
