@@ -19,7 +19,6 @@ import {
   Paren,
   StrLit,
   Unary,
-  tsTypeofOps,
 } from "../ast"
 import { every, includes, some } from "std:array"
 import { OStr, OVar, Opnd, ovOf } from "../ir"
@@ -111,7 +110,8 @@ import {
   noValue,
   plain,
 } from "./values"
-import { annTsOf, nodeAt, nodeChildren } from "./tree"
+import { nodeAt, nodeChildren } from "./tree"
+import { firstName, typeofsAt } from "./typeofs"
 
 // ── `is` ────────────────────────────────────────────────────────────────────
 
@@ -502,23 +502,28 @@ function isNew(w: Walk, node: i32): boolean {
 export function writtenOf(w: Walk, b: Binding): i32 {
   // Its type is written in the module that it is from.
   if b.cell != "" { return if b.written { b.ty } else { UNSAID } }
-  const d = if b.node < 0 { null } else { nodeAt(b.node) }
-  const at = if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
+  const at = annotationOf(b)
   return if at < 0 || isPerCall(w, at) { UNSAID } else { typeAt(w, at) }
+}
+
+// The annotation of variable `b` of a function, or -1.
+function annotationOf(b: Binding): i32 {
+  const d = if b.node < 0 { null } else { nodeAt(b.node) }
+  return if d is LetDecl { d.letType } else if d is Param { d.parType } else { -1 }
 }
 
 // Whether the type written at `node` names one that each call of the function has its own of: a test for it that no
 // value of this call passes is false (T9.11e).
 export function isPerCall(w: Walk, node: i32): boolean {
   return w.i.types.length > 0
-    && (namesOne(node, w.i.types.keys()) || hasTypeof(node))
-}
-
-// Whether the type written at `node` is, or holds, the type of a variable.
-function hasTypeof(node: i32): boolean {
-  const ops: i32[] = []
-  tsTypeofOps(annTsOf(node), ops)
-  return ops.length > 0
+    && (namesOne(node, w.i.types.keys())
+    || typeofsAt(node).some((at) => {
+    // A variable of the function that nothing gives a type has the one that this call gives it.
+    const b = bindingOf(w, firstName(at))
+    if b == null || b.cell != "" { return false }
+    const own = annotationOf(b)
+    return own < 0 || isPerCall(w, own)
+  }))
 }
 
 // Whether a type in the body that `w` walks may be another one in another call of its function.

@@ -54,7 +54,8 @@ So a missing arm, or an operator that one of the types lacks, is a mistake of th
 `_`.
 
 **A test for a type that names a type parameter**, `x is P`, is a constant `false` where the types of the call rule
-it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e).
+it out, and no mistake: another call may pass it (`tests.vl:isPerCall`, T9.11e). So is one for `typeof v`, where `v`
+is a variable of the function whose type nobody writes. A variable of a module has one type in every call.
 
 **A function that chooses by a type, as a value,** needs that type from its place (T9.11g). The type of a value names
 the functions that it may be, so the type of a variable or a result says what it keeps, however the function got
@@ -80,7 +81,9 @@ kind(v) }` leaves nothing open.
 **An arm that every path leaves** ends the code: what follows it is never reached (`matches.vl:theArm`).
 
 **A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
-of their names, with the field's name and type for the walk's variable and its type name. Over a union, it is walked
+of their names, with the field's name and type for the walk's variable and its type name. That name means the type
+that the field is written at (`types.vl:slotType`), and `x.[f]` gives what reading the field does: the body may write
+`F | null`, or store a value that no field gave. `r.[f]` keeps the written type, whatever goes in. Over a union, it is walked
 once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
 that every path leaves is the last. Where nothing calls the function and a path of the one turn walked leaves the
 walk, whether the code after it is reached is open, and its value is of no known type. `values.vl:endsPath` ends each such
