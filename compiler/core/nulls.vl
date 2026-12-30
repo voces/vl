@@ -75,7 +75,6 @@ import {
   COMMON,
   F32,
   NEVER,
-  NOTHING,
   NULL,
   STR,
   Split,
@@ -138,7 +137,10 @@ import {
 } from "./values"
 import { aloneType, constAt, literalTree } from "./consts"
 import {
+  allMembers,
   isBox,
+  isVacant,
+  leftOut,
   literalBase,
   membersOf,
   same,
@@ -160,8 +162,7 @@ export function nullTest(w: Walk, op: string, v: Value, node: i32): Value {
   const s = split(w.ts, v.ty, NULL)
   if isGone(v.ty) { return goneBy([v.ty]) }
   // No value is of a part that has no type yet.
-  const isAlways = s.no == NEVER
-    || s.yes != NEVER && shapeOf(w.ts, s.no) == NOTHING
+  const isAlways = s.no == NEVER || s.yes != NEVER && isVacant(w.ts, s.no)
   if s.yes == NEVER || isAlways {
     const o = operand(w, v, node)
     if isTemp(w, o) { stmt(w.b, { dpV: o }) }
@@ -235,7 +236,7 @@ export function orNull(
   const outer = openBody(w.b)
   const v = take()
   if v.ty == UNKNOWN {
-    w.b.at = outer
+    closeBody(w.b, outer)
     return goneBy([UNKNOWN])
   }
   if v.ty == NEVER || v.ty == VOID {
@@ -253,7 +254,7 @@ export function orNull(
   const out = joinVar(w.b, ty)
   assign(w.b, out, heldAs(w, operand(w, v, node), v.ty, ty))
   const some_ = closeBody(w.b, outer)
-  w.b.at = []
+  openBody(w.b)
   assign(w.b, out, heldAs(w, imm(NULL, 0), NULL, openedType(w.ts, ty)))
   const none = closeBody(w.b, outer)
   stmt(w.b, sIf(c, some_, none, out, true))
@@ -365,6 +366,7 @@ export function standingOf(w: Walk, b: Binding, s: Shown) {
       wrote: false,
       rests: s.rests,
       byKnown: false,
+      byOpen: false,
       by: -1,
       own: false,
       hops: 0,
@@ -418,6 +420,7 @@ function standing(w: Walk, f: Fact): Fact | null {
     wrote: f.wrote,
     rests: "free",
     byKnown: false,
+    byOpen: false,
     own: false,
     hops: f.hops,
     over: f.over,
@@ -450,7 +453,7 @@ export function findsNull(
   finds(
     w,
     node,
-    holds && !kept,
+    holds && !kept && leftOut(w.ts, ty).length == 0,
     {
       q,
       on: ty,
@@ -746,6 +749,7 @@ function widened(w: Walk, f: Fact): Fact | null {
     wrote: f.wrote,
     rests: f.rests,
     byKnown: false,
+    byOpen: false,
     own: f.own,
     hops: f.hops,
     over: f.over,
@@ -1498,7 +1502,7 @@ function shownAt(w: Walk, s: Spot): boolean {
 // at the test, and the part by a test of that record as more.
 function amongst(w: Walk, t: i32, known: i32): i32 {
   const ts = w.ts
-  const all = membersOf(ts, t)
+  const all = allMembers(ts, t)
   const parts = membersOf(ts, openedType(ts, t))
   const out: i32[] = []
   for k in membersOf(ts, known) {
@@ -1603,6 +1607,7 @@ export function inEither(w: Walk, f: Fact, g: Fact): Fact | null {
     wrote: f.wrote || g.wrote,
     rests: if strict || !f.ends && !g.ends { "free" } else { "may" },
     byKnown: false,
+    byOpen: false,
     by: f.by,
     own: f.own && g.own,
     hops,
@@ -1665,6 +1670,7 @@ export function again(w: Walk, f: Fact, over: string[]): Fact {
     rests: f.rests,
     over,
     byKnown: f.byKnown,
+    byOpen: f.byOpen,
     by: f.by,
     own: f.own,
     hops: f.hops,
@@ -1717,6 +1723,7 @@ export function beginsAs(w: Walk, b: Binding, ty: i32) {
       wrote: true,
       rests: "free",
       byKnown: false,
+      byOpen: false,
       by: -1,
       own: false,
       hops: 0,
@@ -1762,7 +1769,10 @@ export function readKnown(w: Walk, b: Binding, ty: i32, node: i32): Value {
 
 // Notes that `b` holds a value of type `ty`, which a write just put there, or `UNKNOWN`.
 export function nowHolds(w: Walk, b: Binding, ty: i32) {
-  if ty != UNKNOWN && !mayBeNull(w.ts, b.ty) && !isBox(w.ts, b.ty) { return }
+  const isOne = !mayBeNull(w.ts, b.ty)
+    && !isBox(w.ts, b.ty)
+    && leftOut(w.ts, b.ty).length == 0
+  if ty != UNKNOWN && isOne { return }
   const held = putAs(w.ts, b.ty, ty)
   if held == NEVER { return }
   learn(
@@ -1778,6 +1788,7 @@ export function nowHolds(w: Walk, b: Binding, ty: i32) {
       wrote: true,
       rests: "free",
       byKnown: false,
+      byOpen: false,
       by: -1,
       own: false,
       hops: 0,
@@ -1934,6 +1945,7 @@ function fieldsBegin(
           wrote: true,
           rests: "free",
           byKnown: false,
+          byOpen: false,
           by: -1,
           own: false,
           hops: way.length,
@@ -2018,6 +2030,7 @@ export function cameKnown(w: Walk, b: Binding, ty: i32) {
       wrote: false,
       rests: mayRest(w, b, looked, ty),
       byKnown: false,
+      byOpen: false,
       by: -1,
       own: false,
       hops: 0,
@@ -2033,7 +2046,7 @@ function heldBy(ts: Types, t: i32, ty: i32): i32 {
   const at = deliver(ts, ty, t, false)
   if at.how == "refused" { return NEVER }
   const out: i32[] = []
-  for m in membersOf(ts, t) {
+  for m in allMembers(ts, t) {
     const x = literalBase(ts, shapeOf(ts, plainOf(ts, m)))
     const takes = membersOf(ts, at.at).some((k) => {
       const from = literalBase(ts, shapeOf(ts, plainOf(ts, k)))
@@ -2041,6 +2054,7 @@ function heldBy(ts: Types, t: i32, ty: i32): i32 {
       return from == x
         || !isNum(from)
         && from != NULL
+        && !isVacant(ts, k)
         && readAt(ts, k)
         .concat([ownOf(ts, k)])
         .some(
@@ -2090,7 +2104,9 @@ export function partHolds(
 ) {
   taken(w)
   if isGone(field)
-    || !mayBeNull(w.ts, field) && !(before.known && isBox(w.ts, field)) {
+    || !mayBeNull(w.ts, field)
+      && leftOut(w.ts, field).length == 0
+      && !(before.known && isBox(w.ts, field)) {
     return
   }
   const held = putAs(w.ts, field, ty)
@@ -2118,6 +2134,7 @@ export function partHolds(
       wrote: true,
       rests: "free",
       byKnown: false,
+      byOpen: false,
       by: -1,
       own: p.own,
       hops: p.steps.length,
@@ -2291,6 +2308,7 @@ function addFact(
     wrote: false,
     rests: if of.path == "" { mayRest(w, of.b, looked, ty) } else { "free" },
     byKnown: ty == NEVER && whole != NEVER,
+    byOpen: left != NEVER && ty == NEVER,
     by: node,
     own: of.own && looked.length == 0,
     hops: of.steps.length,
@@ -2358,7 +2376,7 @@ function showPart(w: Walk, node: i32, x: i32, yes: boolean, out: Fact[]) {
     keyed: "",
   }
   const o = typeOf(w, of)
-  if o >= 0 && membersOf(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
+  if o >= 0 && allMembers(w.ts, o).length > 1 && fieldOf(w.ts, o, name) >= 0 {
     add(of, splitByField(w.ts, o, name, x), NEVER)
   }
 }
@@ -2480,6 +2498,7 @@ function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
     wrote: false,
     rests: "free",
     byKnown: false,
+    byOpen: false,
     by: node,
     own: false,
     hops: 0,
