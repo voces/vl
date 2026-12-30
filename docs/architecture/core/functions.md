@@ -188,15 +188,15 @@ is a part that nothing gave a type yet, as in `sel((x) => dbl(x))(4)`, it takes 
 **A union of function types.** Members that only their function types tell apart have the one storage, so each has a numbered
 arm of the union (`shapes.vl:placesIn`) and a box of that arm's own type, a record too, and `is` and `match` read which box
 it is. An arm belongs to one union: a value that goes to another is put in the box it has there. The function that goes to `F
-| G` is put at the one it fits. Where it fits both, it takes the one whose parameters it is written with, then the one whose
-result it has (`stands.vl:pickedBy`), and with a parameter of no written type it is refused
-([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the tested type, so a function put at `F` is a
-`G` too where `F` fits `G`. A function in a place of one function type has no such box: a test for another type compares its
-number with those of the program's functions that come to such places, also through a place of a third function type, and fit
-the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the call is refused, since it stands
-for the type that function is written with. Where the two types say that no function is of both and the program has one that
-is, the test is refused. A read of such a field out of one of several records that are stored alike tests the record first
-(`records.vl:storedApart`), since the field doesn't say which arm it goes to.
+| G` is put at the one it fits. Where it fits both, it takes the one with all its parameters, then the one whose parameters
+it is written with, then the one whose result it has (`stands.vl:pickedBy`); with an unwritten parameter only the first
+counts ([T8.3](../../spec/functions.md#t8-3)). A test asks whether the member fits the tested type, so a function put at `F`
+is a `G` too where `F` fits `G`. A function in a place of one function type has no such box: a test for another type
+compares its number with those of the program's functions that come to such places, also through a place of a third function
+type, and fit the tested type (`looks.vl:byNumber`). A tested type parameter that is one function in the call is refused,
+since it stands for the type that function is written with. Where the two types say that no function is of both and the
+program has one that is, the test is refused. A read of such a field out of one of several records that are stored alike
+tests the record first (`records.vl:storedApart`), since the field doesn't say which arm it goes to.
 
 **Known functions beside a written type.** A function written into a list, map or record is known to every name that calls
 out of it, or the program is refused. A variable or list that takes functions of the module and a value of type `F` holds the

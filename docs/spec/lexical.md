@@ -165,9 +165,20 @@ function f(): i32 {
   const difference = totalWidthOfEverything
     - anotherQuiteLongMeasurement
     - totalWidthOfEverything // binary: difference is -30
-  return -difference // a new statement, the block's value
+  return difference
 }
-print(f()) // prints 30
+print(f()) // prints -30
+```
+
+```vl
+function g(n: i32): i32 {
+  const opposite = if n > 0 {
+    print("positive")
+    -n // a new statement, and the value of the block
+  } else { 0 }
+  return opposite
+}
+print(g(3)) // prints positive, -3
 ```
 
 > Why: `-x` on its own line is a statement, and may be the value of a block. If every `-` continued the line
@@ -177,7 +188,16 @@ print(f()) // prints 30
 ### <a id="l4-4"></a>**L4.4** Inside brackets
 
 Inside an open `(`, `[` or the `{` of a record literal, a line break before an operator between two
-values means nothing. In a `{ }` block inside such brackets, the ordinary rules apply again.
+values means nothing. Inside such brackets, a `-` that starts a line is a subtraction, even without white space
+after it:
+
+```vl layout
+const width = (10
+  -2)
+print(width) // prints 8
+```
+
+In a `{ }` block inside such brackets, the ordinary rules apply again.
 
 > Why: No statement can end inside brackets, and a line break never separates elements there.
 
