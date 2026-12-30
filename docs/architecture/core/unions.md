@@ -172,11 +172,11 @@ judged by what they hold in the end), and the union is refused where such a `new
 
 What a list, map or record that the function may write holds is of one type, so what the call writes out beside it goes to
 that type where its literals do, a choice being each of its own (`bind.vl:Met.fixed`, `Met.exact`): `ks.includes(1)` for a
-`(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The result of
-the call, its callbacks and its other arguments then have that type too. A value with a name or a call in it keeps its say,
-as does a choice between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an
-`A[]`. What is written out is made by its literals (`lists.vl:partExact`). A literal for the parameter itself comes last and
-widens no literal types that any list holds (T9.6).
+`(1 | 2)[]` asks for a `1 | 2`, as does `ks.includes(if c { 1 } else { 2 })`, and `ks.includes(3)` is an error. The call's
+result, callbacks and other arguments then have it too. A value with a name or a call in it keeps its say, as does a choice
+between lists or records: `xs.includes(v)` for an `AB[]` and an `A` with fewer fields reads the list as an `A[]`. What is
+written out is made by its literals (`lists.vl:partExact`). A literal for the parameter itself comes last and widens no
+literal types that any list holds (T9.6).
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
 (`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
