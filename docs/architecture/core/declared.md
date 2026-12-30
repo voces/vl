@@ -35,6 +35,13 @@ call that leaves out a parameter with that default. Anywhere else the name is re
 **A `const` as a default.** One of another type than its parameter is wrong where the function is declared, whatever a test
 around it showed and whether or not a call leaves the argument out (`compiler/core/tops.vl:wrongDefaults`).
 
+**A default of a parameter with no type written** ([T8.2](../../spec/functions.md#t8-2)) goes through the call as an
+argument does. The parameter has no type in the signature, so `calls.vl:filledBy` gives it the default's own, and each
+call asks for an instance at that. The text of the default says whether it is a literal, which takes the type that the
+body needs ([T9.5a](../../spec/functions.md#t9-5a)): `Given.texts` has it, while `Given.nodes` has the call, where faults
+and facts belong. All calls share that text, so what one of them settles about the literal has a place of its own
+(`walks.vl:ownPlace`).
+
 **A type declared in a block** ([S9.2](../../spec/statements.md#s9-2)). The parser declares it beside the module's,
 under its name with `$b` and a number, and adds the type parameters of the functions around it that its text uses,
 also through another such type. `Walk.ownTypes` holds those of the body at hand, and `stmts.vl:localType` refuses a
