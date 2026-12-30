@@ -216,3 +216,15 @@ compiler does better. None of these changes what a program prints.
 scripts/unreached.vl -- --holds 40` names the declarations that lead to the most of such code. The operations in
 `ir_lower.vl` and `ir_verify.vl` hold branches for a function built from a syntax tree, which no function is, and
 `ir_verify_facts.vl` finds facts that no plan gives.
+
+## Where the core differs from the spec on types and records
+
+Each has a `Status:` line at its rule. The first and the last wait for the owner, who may change the rule instead.
+
+| Rule | Example | Rule says | Core does |
+|---|---|---|---|
+| [T3.6](../spec/types.md#t3-6), a join of literals inside a join | `const v: i32 \| f64 = if c { 1 } else if d { 2 } else { 2.5 }` | the inner join is an `f64`, so every branch is | the 1 and the 2 are `i32` |
+| [T4.5b](../spec/records.md#t4-5b), a field read in a function at the top of a module | `const g = () => r.f + 1` for `const r = { f: 7 }`, after `show(r)` for `function show(j: { f: i32 \| null })` | reads as `i32` | "not built yet: a field at the type that its record's literal gave it, in another function or list". Inside a function it works |
+| [T4.10](../spec/records.md#t4-10), two new records with a different string in one field | `const r = if c { { k: "a", v: 1 } } else { { k: "b", v: "s" } }`, then `if r.k == "a" { print(r.v + 2) }` | a union, so `r.v` is an `i32` | one `{k: string, v: string \| i32}`: refused. So with a `const a = "a"` as the field, and with fields of the types `1` and `2`. With `k: "a"` and `k: "b"` as annotated parameters it works |
+| [T4.10](../spec/records.md#t4-10), a new record with more fields than the other | `const xs = [{ a: 1 }, { a: 1, b: 2 }]`, `xs[1] is { a: i32, b: i32 }` | a union, so the test may be made | an `{a: i32}`: the test is refused |
+| [T6.2a](../spec/records.md#t6-2a), a list literal that two names hold | `const xs = [1]`, `const ys = xs`, `const zs: i64[] = ys` | refused, something else holds the list | takes it, and `xs` is an `i64[]` too |
