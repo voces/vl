@@ -2,7 +2,13 @@
 // so a long text is made of zeros instead, and the file's start fills it from the segment. Each text keeps a backing
 // of its own size: a string is appended to in place where its backing has room.
 
-import { LinkedGlobal, UnitLink, unitLinkRuntime } from "../ir_unit_store"
+import {
+  LinkedGlobal,
+  UnitLink,
+  unitLinkRuntime,
+  unitLinkVariable,
+} from "../ir_unit_store"
+import { FirstText } from "../first_value"
 import { putSleb, putUleb } from "../wasm_names"
 
 // What a file has beside its texts. `fills` are the texts' globals, in the order of `segment`, each with where its
@@ -27,11 +33,12 @@ export function textData(
   const picked: i32[] = []
   let saved = 0
   for g, i in globals {
-    if g.lgName[0] != 's' { continue }
+    const x = g.lgFirst
+    if !(x is FirstText) { continue }
     // The fill's call and global take six bytes, and the text's length may take one more than in the list.
     let less = -7
-    for k in 1 until g.lgName.length {
-      less += if g.lgName[k] < 64 { 1 } else { 2 }
+    for k in 0 until x.ftText.length {
+      less += if x.ftText[k] < 64 { 1 } else { 2 }
     }
     if less > 0 {
       saved += less
@@ -48,32 +55,23 @@ export function textData(
     code: fillCode(text, backing),
   }
   for i in picked {
-    const name = globals[i].lgName
+    const x = globals[i].lgFirst
+    if !(x is FirstText) { continue }
     out.fills.push({ global: globals[i].lgAt, at: out.segment.length })
-    for k in 1 until name.length { out.segment.push(name[k] as% u8) }
-    globals[i].lgEntry = zerosEntry(text, backing, name.length - 1)
+    for k in 0 until x.ftText.length { out.segment.push(x.ftText[k] as% u8) }
+    globals[i].lgEntry = unitLinkVariable(
+      l,
+      {
+        vrFirst: { ftText: x.ftText, ftFilled: true },
+        vrFixed: true,
+      },
+    )
   }
   return out
 }
 
 function putAll(out: u8[], xs: u8[]) {
   for x in xs { out.push(x) }
-}
-
-// The global of a string of `n` zeros.
-function zerosEntry(text: i32, backing: i32, n: i32): u8[] {
-  const out: u8[] = [0x64]
-  putSleb(out, text)
-  putAll(out, [0, 0x41])
-  putSleb(out, n)
-  putAll(out, [0xfb, 7]) // array.new_default
-  putUleb(out, backing)
-  putAll(out, [0x41, 0, 0x41])
-  putSleb(out, n)
-  putAll(out, [0x41, 0, 0xfb, 0]) // struct.new
-  putUleb(out, text)
-  out.push(0x0b)
-  return out
 }
 
 function fillCode(text: i32, backing: i32): u8[] {

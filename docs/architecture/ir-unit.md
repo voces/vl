@@ -100,9 +100,14 @@ statements, such as one that fills a table, each is made where it is used.
 Its elements are immediates and string literals. The producer promises that nothing writes the list or keeps
 it, and `unitReady` refuses the unit where a variable that holds it does more than give an element or the length, have an index checked, be
 dropped, or be assigned to a variable of which the same is true (`listLeak`). An empty list, one of over
-10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by the
-instructions that build it (`compiler/ir_unit_store.vl:constName`), with each type and text in them by name,
+10,000 elements and one with a text of over 10,000 bytes are made at each read. The global is named by what
+the list holds (`compiler/ir_unit_store.vl:constName`), with its types by name,
 so the name means the same list in any module, and a text's global comes before the list's.
+
+**First values.** What a module holds before its code runs is data (`compiler/first_value.vl`): what each of its
+variables holds first (`Variable`), the constant objects and lists, and the functions that start it, in order
+(`ProgramStart`). It names numbers by their bits, strings by their text and heap types by number, and holds nothing of
+wasm's code. `compiler/first_wasm.vl:variableEntry` is the one writer of a global's entry from it.
 
 **Maps.** `compiler/ir_unit_map.vl:unitMap` makes a map rep hold the elements of one list rep as keys
 and of another as values, and answers its shape. What a map stores its keys and values as is read from
