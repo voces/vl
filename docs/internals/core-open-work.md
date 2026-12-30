@@ -193,9 +193,6 @@ With another message:
   `if c { x = 1 } else { x = "a" }`, `return x` under `: i32 | string | null`.
 - A declaration whose value calls a function value moves up, not refused (S3.6): `let h = () => 1`, `h = () => 2`,
   `const n = h()` below a function that reads `n`.
-- A `readonly` field of a record that is built field by field (S2.3a) can't be assigned again once every field is assigned:
-  `p.y = 2`, `p.x = 1`, `p.x = 3` for a `readonly x`. In a loop it can after the record was stored: `p.x = i`, `p.y = i`,
-  `out.push(p)` writes the `readonly y` of the record in `out` in the second round.
 - `typeof` of a record, list or map that holds a function, and whose own type isn't written (T11.3), as the type of a parameter or a result:
   `function k(o: typeof o1)` for `const o1 = { f: (a: i32) => a }` is "not built yet: a value of this type". Elsewhere such a
   type takes a function of another type: `const l = [(a: i32) => a]`, `const k: typeof l = [(a: boolean) => a]`.
