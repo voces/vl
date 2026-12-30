@@ -38,9 +38,9 @@ in [functions.md](functions.md).
 
 ### <a id="t1-2"></a>**T1.2** Integer overflow
 
-Integer arithmetic wraps around when a result does not fit. Dividing by zero stops the program, and so
-does dividing the smallest integer by `-1`, because the result does not fit. The operators are
-described in [expressions.md](expressions.md).
+Integer arithmetic wraps around when a result does not fit. Dividing an integer by zero stops the program,
+and so does dividing the smallest integer by `-1`, because the result does not fit. Division is described
+in [expressions.md §E2.3](expressions.md#e2-3).
 
 > Why: Wrapping is what the hardware does and what systems languages do. A program that needs to detect or
 > limit overflow calls a library function.
