@@ -93,7 +93,7 @@ function nodeKinds(src: string): string[] {
 // One function's body, exported or not, by brace matching from its declaration line.
 function bodyOf(src: string, name: string): string {
   const at = indexOf(src, "function " + name + "(")
-  if at < 0 { fail("compiler/ast.vl: no `function " + name + "(`") }
+  if at < 0 { fail("no `function " + name + "(`") }
   const open = indexOf(src, "{", from: at)
   let depth = 0
   let i = open
@@ -151,6 +151,11 @@ function ladder(body: string): Ladder {
   }
   return { kinds, slots, all, tail }
 }
+
+// Node fields that hold a node index and are no child.
+const LINKS = [
+  "whileLv", "fiDecl1", "fiDecl2", "lvLoop", "matchPats", "matchBinds",
+]
 
 type Ast = { kinds: string[], children: Ladder, values: Ladder }
 
@@ -263,3 +268,48 @@ it("ast: every declared kind is a real Node kind", () => {
     )
   }
 })
+
+it(
+  "parse_bank: every number field of a node is a node index or named as none",
+  () => {
+    const src = read("compiler/ast.vl")
+    const bank = read("compiler/parse_bank.vl")
+    const kids = bodyOf(src, "nodeKidsOf") + bodyOf(src, "isExprKid")
+    const named = bodyOf(bank, "movedInt") + bodyOf(bank, "movedInts")
+    const wrong: string[] = []
+    let seen = 0
+    for kind in nodeKinds(src) {
+      const at = indexOf(src, "export type " + kind + " = {")
+      if at < 0 { fail("compiler/ast.vl: no record type `" + kind + "`") }
+      const rec = src.slice(
+        indexOf(src, "{", from: at) + 1,
+        indexOf(src, "}", from: at),
+      )
+      for line in split(rec, "\n") {
+        for part in split(split(line, "//")[0], ",") {
+          const f = split(trim(part), ": ")
+          if f.length != 2 || f[1] != "i32" && f[1] != "i32[]" { continue }
+          seen += 1
+          let isIndex = LINKS.includes(f[0])
+          for word in split(kids, "n.") {
+            if startsWith(word, f[0]) && !isWord((word + " ")[f[0].length]) {
+              isIndex = true
+            }
+          }
+          if isIndex == (indexOf(named, "\"" + f[0] + "\"") >= 0) {
+            wrong.push(kind + "." + f[0])
+          }
+        }
+      }
+    }
+    if seen < 90 {
+      fail("only \{seen} number fields read; the reader is wrong")
+    }
+    if wrong.length > 0 {
+      fail(
+        "name each in `movedInt` or `movedInts` of compiler/parse_bank.vl if it is no node index, or in LINKS if it is one and no child: "
+          + join(wrong, ", "),
+      )
+    }
+  },
+)
