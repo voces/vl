@@ -1,7 +1,7 @@
 // Records: literals, field reads and field writes. A value's type says which record it is and at which
 // type its place knows it; only the second decides which fields the text may name.
 
-import { givenSoFar, openFunctions } from "./opens"
+import { asAny, givenAlone, givenSoFar, openFunctions } from "./opens"
 import {
   ArrayLit,
   BinExpr,
@@ -161,7 +161,12 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   loosen(w, node)
   const place = raisedTo(w, node) ?? want
   const alone = builtAt(w, place, "record")
-  const to = if alone < 0 { onlyOne(w, n, place) } else { alone }
+  const one = if alone < 0 { onlyOne(w, n, place, ["asIs", "made"]) } else { alone }
+  // Once that is refused, it is one of the member that takes it when uses have said what is open there.
+  const taker = if one == NEVER { onlyOne(w, n, place, ["open"]) } else { NEVER }
+  if taker > NEVER { w.opens.takes.wanted = true }
+  const open = if w.opens.takes.on { taker } else { NEVER }
+  const to = if one != NEVER { one } else if open != NEVER { open } else { -1 }
   const goal = recordNode(w, to)
   const names: string[] = []
   const nodes: i32[] = []
@@ -239,7 +244,9 @@ export function recordLiteral(w: Walk, n: ObjLit, node: i32, want: i32): Value {
   const taken = if moved { anyOrder(w, vs, marks, give) } else { inOrder(w, vs, marks, give) }
   const fields = own.names.map((name) => taken[names.indexOf(name)])
   w.b.node = node
-  const v = plain(ty, let_(w.b, ty, newRecord(fields)))
+  // One of several is what its own fields say, and no other record that it meets says more of it.
+  const is_ = if open != NEVER && open >= 0 { givenAlone(w.opens, ty) } else { ty }
+  const v = plain(is_, let_(w.b, is_, newRecord(fields)))
   const exact = vs.map((x) => partExact(w, x))
   v.made = {
     at: [factAt(w, node)],
@@ -348,9 +355,9 @@ export function checkFields(
 }
 
 // The member of union `t` that the fields of `n` and the literals among them leave as the only one, so that
-// each part is made for its place there; or -1. Of several that no filled field of `n` tells apart, the one that
-// has every field of `n`, and no other field, is it.
-function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
+// each part is made for its place there; or -1, or `NEVER` where none has them by any of `ways`. Of several that no filled
+// field of `n` tells apart, the one that has every field of `n`, and no other field, is it.
+function onlyOne(w: Walk, n: ObjLit, t: i32, ways: OneBy[]): i32 {
   if t < 0 { return -1 }
   const said: Map<string, i32> = Map()
   const filled: string[] = []
@@ -360,20 +367,24 @@ function onlyOne(w: Walk, n: ObjLit, t: i32): i32 {
     said[init.fiName] = saidAt(w, init.fiValue)
     if !isEmptyNew(init.fiValue) { filled.push(init.fiName) }
   }
-  const own = oneFor(w, t, said, filled, false)
-  // No member takes them as they are, so each literal is one of the type that its place there has.
-  const one = if own == NEVER { oneFor(w, t, said, filled, true) } else { own }
-  return if one == NEVER { -1 } else { one }
+  for by in ways {
+    const one = oneFor(w, t, said, filled, by)
+    if one != NEVER { return one }
+  }
+  return NEVER
 }
 
-// The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them. `made` lets a
-// literal be of a nominal type or a wider one.
+// How a literal may be of the type that a field has: as it is, made at a nominal type or a wider one, or made where a
+// part that has no type yet may be of any.
+type OneBy = "asIs" | "made" | "open"
+
+// The member of `t` that `onlyOne` finds for fields of types `said`, or -1, or `NEVER` where none has them.
 function oneFor(
   w: Walk,
   t: i32,
   said: Map<string, i32>,
   filled: string[],
-  made: boolean,
+  by: OneBy,
 ): i32 {
   const all: i32[] = []
   for m in allMembers(w.ts, t) {
@@ -381,8 +392,9 @@ function oneFor(
     if y == null { continue }
     const may = y.names.mapIndexed((name, i) => {
       const lit = said[name]
-      return if lit == null { isNullable(w.ts, y.kids[i]) } else { lit < 0
-        || (if made { deliver(w.ts, lit, y.kids[i], true).how != "refused" } else { stands(w.ts, lit, y.kids[i], "value") != NO }) }
+      const at = if by == "open" { asAny(w.opens, y.kids[i]) } else { y.kids[i] }
+      return if lit == null { isNullable(w.ts, at) } else { lit < 0
+        || (if by == "asIs" { stands(w.ts, lit, at, "value") != NO } else { deliver(w.ts, lit, at, true).how != "refused" }) }
     })
     if !may.includes(false) { all.push(m) }
   }

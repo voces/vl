@@ -21,6 +21,7 @@ import {
   OpenBy,
   OpenOf,
   OpenType,
+  Takes,
   givenKey,
 } from "./record"
 import { LetDecl } from "../ast"
@@ -118,6 +119,8 @@ export type Opens = {
   isValue: boolean,
   // Whether the two are the types of one value or another. What one may be beside a `T | null` says nothing of `T`.
   isChoice: boolean,
+  // That of the run (`Run.takes`).
+  takes: Takes,
 }
 
 // The type that uses gave the place `key` of the instance being walked, or a name for it.
@@ -744,6 +747,14 @@ function givenIn(x: Opens, t: i32, done: Map<i32, i32>): i32 {
   return withLeavesIn(x, t, isLeaf, leaf, done)
 }
 
+// The same, but for the parts that hold functions of the program: each goes by its name, as a use may add more to it.
+export function givenAlone(x: Opens, t: i32): i32 {
+  return rebuilt(x, t, (p) => {
+    const o = x.all[p]
+    return if o == null || rootOf(x, o).by == "functions" { p } else { given(x, p) }
+  })
+}
+
 // The type that uses gave `t` where it is itself an open part, or `t`.
 export function givenSoFar(x: Opens, t: i32): i32 {
   const o = x.all[t]
@@ -805,6 +816,7 @@ export function keptBy(x: Opens, h: Instance, t: i32): i32 {
     goes: false,
     isValue: false,
     isChoice: false,
+    takes: x.takes,
   }
   return withOpens(
     x,
@@ -1395,8 +1407,10 @@ export function walksArm(x: Opens, t: i32): boolean {
   for name in openIn(x, t) {
     const o = x.all[name]
     if o == null || o.reader == "walk" && o.owner != ownerOf(x.i) { continue }
-    if o.tested == "no" { o.tested = "skips" }
-    walks = walks || o.tested == "anew"
+    // One that still waits began this round with no type, so a use before the test said it.
+    if o.tested == "waits" && !isOpen(x, given(x, name)) { o.tested = "late" }
+    else if ["no", "waits"].includes(o.tested) { o.tested = "skips" }
+    walks = walks || ["anew", "late"].includes(o.tested)
   }
   return walks
 }
@@ -1404,7 +1418,9 @@ export function walksArm(x: Opens, t: i32): boolean {
 // Notes that part `name` is one whose arms a function skipped, which it handed `o` from.
 function skipsToo(x: Opens, o: OpenType, name: i32) {
   const here = x.all[name]
-  if o.tested == "skips" && here != null && here.tested == "no" {
+  if o.tested == "skips"
+    && here != null
+    && ["no", "waits"].includes(here.tested) {
     here.tested = "skips"
   }
 }
@@ -1412,7 +1428,9 @@ function skipsToo(x: Opens, o: OpenType, name: i32) {
 // Whether this round has a function that is called with `types` walk the arms too that it skips at them.
 export function walksArms(x: Opens, types: i32[]): boolean {
   return types.some(
-    (t) => openIn(x, t).some((name) => x.all[name]?.tested == "anew"),
+    (t) => openIn(x, t).some(
+      (name) => ["anew", "late"].includes(x.all[name]?.tested ?? "no"),
+    ),
   )
 }
 
@@ -1429,7 +1447,11 @@ export function walksSkipped(x: Opens): boolean {
       o.tested = "done"
       again = true
     }
-    if o.tested != "skips" || isOpen(x, given(x, o.name)) { continue }
+    if o.tested != "skips" && o.tested != "late" { continue }
+    if isOpen(x, given(x, o.name)) {
+      o.tested = "waits"
+      continue
+    }
     o.tested = "anew"
     again = true
     finds = true
@@ -1467,19 +1489,35 @@ function leftFor(x: Opens, t: i32, others: i32[]): i32 {
 // one that it may be (`mayMeet`), or -1. A value that another of `parts` takes says nothing of `m`, and of several places
 // one that another of them is doesn't count.
 function pairedWith(x: Opens, m: i32, parts: i32[], by: i32): i32 {
-  const all = allMembers(x.ts, by).filter((p) => mayMeet(x, m, p))
+  const fits = allMembers(x.ts, by).filter((p) => mayMeet(x, m, p))
+  // A record may go to a member with one more field that may be null. Once that is refused, it means the one with its own.
+  const names = madeKind(x.ts, m).names
+  const isNear = (p: i32) => madeKind(x.ts, p).names == names
+  const nearest = fits.filter(isNear)
+  const near = if x.takes.on { nearest } else { [] }
+  const all = if near.length > 0 { near } else { fits }
   if x.goes && all.length == 1 { return all[0] }
-  const others = parts.filter((o) => o != m)
+  const others = parts.filter((o) => o != m && (near.length == 0 || isNear(o)))
   const own = all.filter(
     (p) => !others.some((o) => if x.goes { same(x.ts, o, p) } else { mayMeet(x, o, p) }),
   )
-  return if own.length == 1 { own[0] } else { -1 }
+  if own.length == 1 { return own[0] }
+  if nearest.length > 0 { x.takes.wanted = true }
+  return -1
 }
 
 // Whether the open type `m` and `p`, which tells it, may be the types of one value: `m` that of a value which goes to a
 // place `p`, or else either of the two that of the place.
 function mayMeet(x: Opens, m: i32, p: i32): boolean {
   return mayGo(x.ts, m, p) || !x.goes && mayGo(x.ts, p, m)
+}
+
+// `t` where each part that no use gave a type yet may be of any.
+export function asAny(x: Opens, t: i32): i32 {
+  return rebuilt(x, t, (p) => {
+    const has = given(x, p)
+    return if x.all.has(has) { UNKNOWN } else { has }
+  })
 }
 
 // The types that say nothing of an open part.
@@ -1814,6 +1852,7 @@ export function openText(
     goes: false,
     isValue: false,
     isChoice: false,
+    takes: { on: false, wanted: false },
   }
   const met: i32[] = []
   let s = ""

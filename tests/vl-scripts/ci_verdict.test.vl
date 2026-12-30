@@ -1,17 +1,15 @@
 // CI repeats only what nothing else proved (scripts/ci-verdict.sh, .github/actions/ci-verdict).
-// Two halves. The structural half holds ci.yml's `tree` skip to ci-verdict.sh's TREE_SKIPS and the
-// verdict's wiring into the jobs that start a run. The behavioural half runs ci-verdict.sh in a
+// Two halves. The structural half holds the verdict's wiring into the jobs that start a run. The behavioural half runs ci-verdict.sh in a
 // scratch repository against a fake `gh` that answers from fixtures through the real `jq`, and
 // checks every refusal answers `full`.
 // Preflight: yes
 
 import { fail, it, itSkip } from "std:test"
-import { sorted } from "std:array"
 import { decodeUtf8Lossy } from "std:utf8"
 import { ENOENT, IoError, removeFile } from "std:fs"
 import { EnvOverride, runProgram } from "std:process"
 import { getEnv } from "std:env"
-import { indexOf, join, replaceAll, split, startsWith, trim } from "std:str"
+import { indexOf, join, split, startsWith, trim } from "std:str"
 import {
   makeDir,
   readOrFail,
@@ -19,96 +17,25 @@ import {
   scratchDir,
   writeIn,
 } from "../vl/support/harness"
-import { has, jobBody, jobs, root } from "./support/meta"
+import { jobBody, jobs, root } from "./support/meta"
 
 type Over = { name: string, conclusion: string }
 type Case = { what: string, env: EnvOverride[], want: string, prep: () => void }
 
-function less(a: string, b: string): boolean { return a < b }
-
-// `^ {4}if: (.*)$`, the first.
-function jobIf(b: string): string {
-  for l in split(b, "\n") {
-    if startsWith(l, "    if: ") { return l.slice(8, l.length) }
-  }
-  return ""
-}
-
 function ciYml(): string {
   return readOrFail(root() + "/.github/workflows/ci.yml")
 }
-
-// The jobs a `tree` verdict skips: ci-verdict.sh's TREE_SKIPS, each of which the PR's run must
-// have passed. seed (the proven seed master's consumers restore), ci and ci-cost (a master reading
-// caught #5373's hang) are never among them.
-it(
-  "ci-verdict: `tree` skips exactly ci-verdict.sh's TREE_SKIPS, never seed, ci or ci-cost",
-  () => {
-    let raw = ""
-    for l in split(readOrFail(root() + "/scripts/ci-verdict.sh"), "\n") {
-      if raw == "" && startsWith(l, "TREE_SKIPS=\"") && l[l.length - 1] == 34 {
-        const inner = l.slice(12, l.length - 1)
-        if !inner.includes("\"") { raw = inner }
-      }
-    }
-    const items: string[] = []
-    for w in split(raw, " ") {
-      if w != "" { items.push(w) }
-    }
-    const listed = sorted(items, less)
-    if listed.length == 0 { fail("want TREE_SKIPS in ci-verdict.sh, got none") }
-    const found: string[] = []
-    for j in jobs(ciYml()) {
-      if jobIf(j.body).includes("needs.seed.outputs.tree != 'true'")
-        || j.body.includes("steps.verdict.outputs.tree != 'true'") {
-        found.push(j.name)
-      }
-    }
-    const skipped = sorted(found, less)
-    if join(skipped, ",") != join(listed, ",") {
-      fail(
-        "want tree-skippable jobs "
-          + join(listed, ", ")
-          + ", got "
-          + join(skipped, ", "),
-      )
-    }
-    for j in ["seed", "ci", "ci-cost"] {
-      if has(listed, j) {
-        fail(
-          "want " + j + " never skipped on a tree verdict, got it in TREE_SKIPS",
-        )
-      }
-    }
-  },
-)
 
 it(
   "ci-verdict: the jobs that start a run decide, and the seed hands the verdict on",
   () => {
     const ci = ciYml()
     const all = jobs(ci)
-    const modes = [
-      ["ci", "inherit"],
-      ["seed", ""],
-      ["ci-embed-seed", "inherit tree"],
-    ]
-    for m in modes {
-      const job = m[0]
-      const mode = m[1]
+    for job in ["ci", "seed", "ci-embed-seed"] {
       const b = jobBody(all, job)
       if !b.includes("uses: ./.github/actions/ci-verdict") {
         fail(
           "want job " + job + " to run ./.github/actions/ci-verdict, got none",
-        )
-      }
-      if mode != "" && !b.includes("modes: " + mode) {
-        fail(
-          "want job "
-            + job
-            + " to ask only for \""
-            + mode
-            + "\", got another mode set",
         )
       }
       let perm = false
@@ -124,11 +51,9 @@ it(
       }
     }
     const seed = jobBody(all, "seed")
-    for o in [
-      "heavy: ${{ steps.verdict.outputs.heavy }}",
-      "tree: ${{ steps.verdict.outputs.tree }}",
-    ] {
-      if !seed.includes(o) { fail("want seed output \"" + o + "\", got none") }
+    const heavy = "heavy: ${{ steps.verdict.outputs.heavy }}"
+    if !seed.includes(heavy) {
+      fail("want seed output \"" + heavy + "\", got none")
     }
     if ci.includes("needs.seed.outputs.docs_only") {
       fail(
@@ -169,21 +94,19 @@ const JOB_NAMES = [
   "ci",
   "seed",
   "ci-embed-seed",
-  "seed-fixpoint",
   "checks (suites)",
   "checks (opt)",
   "checks (scripts)",
   "checks (oracle)",
   "checks (ratchets)",
-  "checks-suites (editor)",
-  "checks-suites (oracle)",
+  "checks-suites",
   "ci-release-shape (1)",
   "ci-cost (1)",
   "ci-cost (2)",
   "vl-seed",
 ]
 
-// A pull_request run's jobs: every job a tree verdict needs, all green unless overridden, less
+// A pull_request run's jobs: every job, all green unless overridden, less
 // any name starting with `drop` (when it is not "").
 function runJobsOf(over: Over[], drop: string): string {
   const parts: string[] = []
@@ -206,16 +129,6 @@ function runJobsOf(over: Over[], drop: string): string {
 }
 
 function runJobs(over: Over[]): string { return runJobsOf(over, "") }
-
-const RUSTC = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
-
-function annotation(tree: string, rustc: string): string {
-  return "[{\"title\":\"something else\",\"message\":\"x\"},{\"title\":\"tested-tree\",\"message\":\""
-    + tree
-    + " rustc="
-    + rustc
-    + "\"}]"
-}
 
 function verdict(cwd: string, fake: string, edits: EnvOverride[]): string {
   let path = ""
@@ -280,12 +193,6 @@ function behavioural() {
   makeDir(fake + "/bin")
   writeIn(fake + "/bin", "gh", FAKE_GH)
   chmodX(fake + "/bin/gh")
-  writeIn(
-    fake + "/bin",
-    "rustc",
-    "#!/usr/bin/env bash\necho \"" + RUSTC + "\"\n",
-  )
-  chmodX(fake + "/bin/rustc")
   makeDir(repo)
   sh(
     repo,
@@ -323,12 +230,6 @@ function behavioural() {
   )
   const code = sh(repo, "git rev-parse HEAD")
   sh(repo, "git checkout -q master && git reset -q --hard " + base)
-  sh(
-    repo,
-    "git checkout -q master && git merge -q --squash pr && git commit -qm 'change (#7)'",
-  )
-  const squash = sh(repo, "git rev-parse HEAD")
-  const tree = sh(repo, "git rev-parse HEAD^{tree}")
 
   // The jobs an inherited run must have passed: every top-level job.
   writeIn(
@@ -345,22 +246,7 @@ function behavioural() {
     { name: "PR_BASE", value: base },
     { name: "CI_YML", value: dir + "/ci.yml" },
   ]
-  const push: EnvOverride[] = [
-    { name: "EVENT", value: "push" },
-    { name: "REF", value: "refs/heads/master" },
-    { name: "SHA", value: squash },
-  ]
   const write = (k: string, v: string) => { writeIn(fake, k + ".json", v) }
-  const merged = (sha: string) => {
-    write(
-      "pull-7",
-      "{\"merged\":true,\"merge_commit_sha\":\""
-        + sha
-        + "\",\"head\":{\"sha\":\""
-        + clean
-        + "\"}}",
-    )
-  }
   const noop = () => {}
   const cases: Case[] = [
     {
@@ -439,116 +325,10 @@ function behavioural() {
       prep: noop,
     },
     {
-      what: "the job asked only for inherit",
-      env: with(push, "MODES", "inherit"),
-      want: "full",
-      prep: noop,
-    },
-    {
-      what: "head CI red",
-      env: push,
-      want: "full",
-      prep: () => {
-        merged(squash)
-        write("runs-" + clean, runs("failure", "o/r"))
-      },
-    },
-    {
-      what: "PR merged as another commit",
-      env: push,
-      want: "full",
-      prep: () => { merged(before) },
-    },
-    {
-      what: "tree: the PR's own green run tested this tree",
-      env: push,
-      want: "tree",
-      prep: () => {
-        merged(squash)
-        write("runs-" + clean, runs("success", "o/r"))
-        write("jobs-99", runJobs([]))
-        write("ann-500", annotation(tree, replaceAll(RUSTC, " ", "_")))
-      },
-    },
-    {
-      what: "tree refused: the PR ran from a fork",
-      env: push,
-      want: "full",
-      prep: () => { write("runs-" + clean, runs("success", "x/r")) },
-    },
-    {
-      what: "tree refused: a job did not succeed",
-      env: push,
-      want: "full",
-      prep: () => {
-        write("runs-" + clean, runs("success", "o/r"))
-        write(
-          "jobs-99",
-          runJobs([{ name: "checks (oracle)", conclusion: "failure" }]),
-        )
-      },
-    },
-    {
-      what: "tree refused: the run inherited (its native shards skipped)",
-      env: push,
-      want: "full",
-      prep: () => {
-        const skipped: Over[] = []
-        for n in [
-          "ci-release-shape (1)", "seed-fixpoint", "checks (suites)",
-          "checks (opt)", "checks (scripts)", "checks (oracle)",
-          "checks (ratchets)", "checks-suites (editor)",
-          "checks-suites (oracle)", "ci-cost (1)", "ci-cost (2)",
-        ] {
-          skipped.push({ name: n, conclusion: "skipped" })
-        }
-        write("jobs-99", runJobs(skipped))
-      },
-    },
-    {
-      what: "tree refused: the run tested another tree",
-      env: push,
-      want: "full",
-      prep: () => {
-        write("jobs-99", runJobs([]))
-        write(
-          "ann-500",
-          annotation(
-            "0123456789abcdef0123456789abcdef01234567",
-            replaceAll(RUSTC, " ", "_"),
-          ),
-        )
-      },
-    },
-    {
-      what: "tree refused: the run built with another rustc (another binary key)",
-      env: push,
-      want: "full",
-      prep: () => {
-        write(
-          "ann-500",
-          annotation(tree, "rustc_1.98.0_(aaaaaaaaa_2026-09-01)"),
-        )
-      },
-    },
-    {
-      what: "tree refused: the run recorded no tested tree",
-      env: push,
-      want: "full",
-      prep: () => { write("ann-500", "[]") },
-    },
-    {
-      what: "push to another branch",
-      env: with(push, "REF", "refs/heads/pr"),
-      want: "full",
-      prep: noop,
-    },
-    {
-      what: "nightly",
+      what: "push to master",
       env: [
-        { name: "EVENT", value: "schedule" },
+        { name: "EVENT", value: "push" },
         { name: "REF", value: "refs/heads/master" },
-        { name: "SHA", value: squash },
       ],
       want: "full",
       prep: noop,
@@ -564,7 +344,7 @@ function behavioural() {
 }
 
 if hasJq() {
-  it("ci-verdict: inherit, tree and every refusal", behavioural)
+  it("ci-verdict: inherit and every refusal", behavioural)
 } else {
-  itSkip("ci-verdict: inherit, tree and every refusal", behavioural)
+  itSkip("ci-verdict: inherit and every refusal", behavioural)
 }

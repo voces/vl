@@ -177,7 +177,9 @@ test of its length (`compiler/core/nonempty.vl:givesEmpty`) and a `push` that is
 the type of a `u8[]`, one byte each (`compiler/core/unit.vl:mintedList`), and a map has them as `i32`s, which `keys()`
 and `values()` copy into bytes. So what a map stores is answered by the rules of lists, and a value goes into one
 through `intoSlot`. The list that `values()` or `keys()` gives of a tested map is shown to hold what the test showed of
-the map. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`).
+the map. A read finds the entry, which is its test, and then takes the value (`compiler/core/maps.vl:readEntry`). What a container of a nominal type is made of is what its base is: the walk
+asks `fits.vl:madeKind`, and a search through all parts of a type goes on into the base (`glance.vl:mapsIn`,
+`equals.vl:readsApart`).
 
 **Equality.** The walk decides only whether two types may be compared (`compiler/core/overlaps.vl:overlap`): two number
 types, two types with no value in common, and two that would compare functions or vectors are refused. It leaves the
@@ -257,6 +259,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
 - A number read from a map as another type than the one that it is stored as.
+- A map or set of a nominal type whose keys are stored, hashed or compared in another way than its base's.
 - A part of a value written out in a `==` that is made at another type than the rest was judged by, or is cut.
 - Numbers of two types that a `==` finds equal in one part of two unions: `haveOtherNumbers` makes that compare strict,
   and `overlaps.vl:clash` says for two members (`exprs.vl:unlike`) whether they are never equal or only without parts.
@@ -278,8 +281,11 @@ compared, and used as keys, where the answer is known from how they were made.
 - `has`, `add` and `delete` on one of several sets of records are refused as not built.
 - A test of a record or a list that holds a container of a nominal type, as `{ m: N | B }` for `{ m: B }`, takes it for a
   `B`. A read of it can then trap, and a write put in what `N` does not hold.
-- An index into a map of a nominal type stops the compiler. A write to or `delete` on `Map<string, C> | Map<string, C |
-  null>` out of a slot is refused as not built where `C` has a nominal type.
+- A write to or `delete` on `Map<string, C> | Map<string, C | null>` out of a slot is refused, as not built or for a null
+  that it can't hold, where `C` or one of the maps has a nominal type.
+- An empty container goes to the one member that isn't nominal though a nominal one takes it too: `Map()` or `Set()` at
+  `N | Map<string, boolean>`, a variable that holds an empty list, `[[]]`, and `[]` beside a nominal type made of a
+  union. Only an `[]` beside nominal lists is refused as one of several.
 - A record that holds one of two containers, as `({ b: i32[] } | { b: (i32 | null)[] })[]` or a list of either, is given the layouts of both
   in its field. A read of `b` stops the compiler, and a write to such a container that only one type takes is refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
