@@ -290,8 +290,6 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   of those literals. Nor does a record or a list with a call's literal in it.
 - A constant in a choice inside another choice or a list has a type before it meets a `new` type, so `if a { m } else if b {
   null } else { 3 }` is refused unless a type is written.
-- Two records with different fields are never compared: `{ k: N } | { k: string, j: i32 }` is accepted, and a value typed `{
-  k: N, j: i32 }` passes the test for each.
 - A `new` type over one type counts only where all else in the two members is the same. With `M` as `new i32`, `(M |
   string)[] | i32[]` is accepted, and so are `{ a: M | string } | { a: i32 }`, `{ a: M, b: 4 } | { a: i32, b: i32 }` and the
   like for maps. A value whose parts are all `M` passes the test for each of the two, so the first arm of a `match` takes
