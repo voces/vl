@@ -29,6 +29,7 @@ import { join, startsWith } from "std:str"
 import {
   isKnown,
   isNumber,
+  isUndecidedOf,
   kindOf,
   knownAs,
   madeKind,
@@ -78,6 +79,7 @@ import {
   heldAt,
   listOf,
   mapOf,
+  provedAs,
   recordOf,
   seenAs,
   setOf,
@@ -648,6 +650,39 @@ export function withPart(x: Opens, t: i32, from: i32, to: i32): i32 {
   )
 }
 
+// What the text of a parameter, type `text`, says of an argument for it whose type parameters stand for those in `p`: a
+// place that is a type parameter alone takes what the argument has there and says nothing, `UNKNOWN`.
+export function saidByText(x: Opens, text: i32, p: i32): i32 {
+  return saidByTextIn(x, text, p, [])
+}
+
+// The same inside the types `around`: what comes round to one of them is told there.
+function saidByTextIn(x: Opens, text: i32, p: i32, around: i32[]): i32 {
+  if atUnknown(x, text) == text { return p }
+  if around.includes(text) { return UNKNOWN }
+  const inner = around.concat([text])
+  const all = membersOf(x.ts, text).map((m) => {
+    if x.ts.params.has(m) { return UNKNOWN }
+    const n = kindOf(x.ts, m)
+    const to = membersOf(x.ts, p).filter((k) => kindOf(x.ts, k).form == n.form)
+    if to.length != 1 { return atUnknown(x, m) }
+    if n.form != "record" { return to[0] }
+    const y = kindOf(x.ts, to[0])
+    return recordOf(
+      x.ts,
+      n.names.mapIndexed((name, i) => {
+        const at = y.names.indexOf(name)
+        return {
+          name,
+          ty: if at < 0 { UNKNOWN } else { saidByTextIn(x, n.kids[i], y.kids[at], inner) },
+          readonly_: n.marks[i],
+        }
+      }),
+    )
+  })
+  return unionOf(x.ts, all.filter((t) => all.length == 1 || t != UNKNOWN))
+}
+
 // `t` with `UNKNOWN` in the place of each type parameter.
 export function atUnknown(x: Opens, t: i32): i32 {
   return withLeaves(
@@ -1034,13 +1069,64 @@ export function isShown(x: Opens, t: i32): boolean {
 }
 
 // The members of `t`, known on one of two paths, as they are past the place where the paths meet. What a test showed of a
-// container that nothing gave a type yet holds in the test's arm alone, so a member that `other` doesn't have too is
-// known by its own type there.
+// container that nothing gave a type yet holds in the test's arm alone, so of a member that `other` doesn't have too,
+// only the rest of what the test showed stays.
 export function untold(x: Opens, t: i32, other: i32): i32[] {
   const others = membersOf(x.ts, other)
-  return membersOf(x.ts, t).map(
-    (m) => if !others.includes(m) && isShown(x, m) { ownOf(x.ts, m) } else { m },
-  )
+  return membersOf(x.ts, t).map((m) => {
+    if others.includes(m) || !isShown(x, m) { return m }
+    const own = typeAt(x.ts, m).kids[0]
+    const known = typeAt(x.ts, m).kids[1]
+    return provedAs(x.ts, own, stillOpen(x, own, known, Set()))
+  })
+}
+
+// `known`, what a test showed of a value of type `own`, with the open parts of `own` in the place of what the test says
+// of them. `seen` has the pairs around this one: a type that holds itself comes round to one.
+function stillOpen(x: Opens, own: i32, known: i32, seen: Set<i64>): i32 {
+  if !isOpen(x, own) { return known }
+  const here = pairKey(own, known)
+  if seen.has(here) || x.all.has(own) || saysOnlyOpen(x, own, known) {
+    return own
+  }
+  seen.add(here)
+  const out = membersOf(x.ts, known).map((k) => {
+    const y = kindOf(x.ts, k)
+    const from = membersOf(x.ts, own).filter(
+      (m) => isOpen(x, m) && kindOf(x.ts, m).form == y.form,
+    )
+    if from.length == 0 { return k }
+    if from.length > 1 || y.form != "record" { return own }
+    const n = kindOf(x.ts, from[0])
+    return recordOf(
+      x.ts,
+      y.names.mapIndexed((name, i) => {
+        const at = n.names.indexOf(name)
+        return {
+          name,
+          ty: if at < 0 { y.kids[i] } else { stillOpen(x, n.kids[at], y.kids[i], seen) },
+          readonly_: y.marks[i],
+        }
+      }),
+    )
+  })
+  seen.delete(here)
+  return if out.includes(own) { own } else { unionOf(x.ts, out) }
+}
+
+// Whether `known` says no more than `own` but of its open parts: both are one declaration, with the same arguments
+// elsewhere, or a nominal type that a test took whole.
+function saysOnlyOpen(x: Opens, own: i32, known: i32): boolean {
+  const n = typeAt(x.ts, own)
+  const y = typeAt(x.ts, known)
+  return isUndecidedOf(x.ts, own, known)
+    || n.form == "alias"
+    && y.form == "alias"
+    && n.name == y.name
+    && n.kids.length == y.kids.length
+    && n.kids
+    .mapIndexed((k, i) => k == y.kids[i] || isOpen(x, k))
+    .every((t) => t)
 }
 
 // Notes a use at `node` of a value of type `t` that meets a `with_`: of each open part in it that this says something
