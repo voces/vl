@@ -1445,6 +1445,51 @@ axis(
   (d: string): string[] => twoFiles(d, genConstChain(200), genConstChain(50)),
 )
 
+// The pair: 200 functions and one with a variable that a lambda gives its type, against the same with the type written.
+function genSharedLet(written: boolean): string {
+  const o = ["function run(f: () => void) { f() }"]
+  for i in 0 until 200 {
+    o.push(
+      "function f\{i}(a: i32): i32 { return if a > \{i} { a * 3 + \{i} } else { a - 1 } }",
+    )
+    o.push("print(f\{i}(\{i}))")
+  }
+  o.push(
+    "function shares(n: i32) {",
+    (if written { "  let x: i32 | null = null" } else { "  let x = null" }),
+    "  run(() => { x = n })",
+    "  print(x ?? 0)",
+    "}",
+    "shares(1)",
+  )
+  return join(o, "\n") + "\n"
+}
+
+axis(
+  "a lambda gives a variable its type",
+  1.06,
+  "One shared variable has the whole module walked again (`changed`, compiler/core/values.vl), not the function around it.",
+  (d: string): string[] => twoFiles(d, genSharedLet(false), genSharedLet(true)),
+)
+
+// Lambdas inside one another, each with a variable that the innermost gives its type. Fuel reads 8.1: a kept
+// build writes the captures of each. Walks that double with each lambda read above 60.
+function genSharedNest(depth: i32): string {
+  const o = ["function run(f: () => void) { f() }", "function top(n: i32) {"]
+  for i in 0 until depth { o.push("let x\{i} = null", "run(() => {") }
+  for i in 0 until depth { o.push("x\{i} = n + \{i}") }
+  for i in depth - 1 to 0 step -1 { o.push("})", "print(x\{i} ?? -1)") }
+  o.push("}", "top(1)")
+  return join(o, "\n") + "\n"
+}
+
+axis(
+  "lambdas inside one another that share variables",
+  10.0,
+  "A lambda that nothing asks for any more is walked again for what is inside it (`isOutdated`, compiler/core/known_funcs.vl).",
+  (d: string): string[] => twoFiles(d, genSharedNest(12), genSharedNest(6)),
+)
+
 // The pair: a 40-deep chain of named records read back through `id<L40>(v) as! L40`, a
 // generic over `T | string`, against the same chain bound directly, so only the pin differs.
 // Fuel reads 1.13; master `14a806b96` read 23.9, every member read re-asking which declared
