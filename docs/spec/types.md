@@ -666,7 +666,8 @@ print(y is i32) // prints true
 ```
 
 The order of the members does not matter. Writing a member twice changes nothing, and neither does
-adding one that another member already includes, such as `"a"` in `string | "a"`.
+adding one that another member already includes, such as `"a"` in `string | "a"`. A record type with
+more fields than another member stays a member of its own ([functions.md §T9.12a](functions.md#t9-12a)).
 
 > Why: A union is a set of values. If `"a"` counted separately beside `string`, `is` and `==` could
 > disagree about the same string. Refusing it would break a generic `T | "err"` when `T` is `string`.

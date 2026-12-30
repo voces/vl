@@ -41,8 +41,11 @@ its name to `Gen.refused`, and a file is made only where that is empty.
 - **Where it is.** `compiler/entry_tooling.vl` and `scripts/native.vl` reach `compiler/native/`, and `compiler/entry.vl`
   doesn't, so the compiler that users get has none of it (`tests/vl-scripts/ci_needs.test.vl`).
 - **Proof.** `tests/vl/native/x64.test.vl` reads every instruction back with GNU objdump, over all registers and forms of
-  address. `tests/vl/native/program.test.vl` runs programs of IR built by hand. `vl run scripts/native.vl -- grade`
-  compares every program of `tests/cases` that compiles with wasmtime: output, exit code and trap reason.
+  address. `tests/vl/native/program.test.vl` and `numbers.test.vl` run programs of IR built by hand.
+  `tests/vl/core/linked/native.vl` runs a fixed set of cases, with every operation that `tests/cases` reaches without an
+  import, against their own `@log` and `@trap` lines; one that is refused fails. A change to `compiler/native/` also runs
+  `vl run scripts/native.vl -- grade` by hand, which compares every program of `tests/cases` that has native code with
+  wasmtime: output, exit code and trap reason.
 
 ## Status and gaps
 

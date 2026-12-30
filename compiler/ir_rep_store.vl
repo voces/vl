@@ -1,6 +1,6 @@
 import { RNullable, RPrim, RRaw } from "./rep_node"
 import { MapCompactTys, Reps, repNodeAt } from "./rep_table"
-import { putSleb } from "./wasm_names"
+import { HeapPart, HeapType, heapNum, heapRef } from "./heap_types"
 
 // Where a producer with no checker types (`ir_unit.vl`) stores each rep it mints: the heap type a
 // value of it is a reference to, and a list's backing array type. The code generator asks here before
@@ -18,14 +18,14 @@ export function repStoreNote(reps: Reps, rep: i32, heap: i32, back: i32) {
   if back >= 0 { reps.backOf[heap] = back }
 }
 
-// Notes that heap type `heap` extends `over`.
-export function repStoreOver(reps: Reps, heap: i32, over: i32) {
-  reps.over[heap] = over
+// Heap type `heap`, or null where it is none of the module's or still to be set.
+export function repHeapType(reps: Reps, heap: i32): HeapType | null {
+  return if heap >= 0 && heap < reps.types.length { reps.types[heap] } else { null }
 }
 
 // The heap type that `heap` extends, or -1.
 export function repStoreOverOf(reps: Reps, heap: i32): i32 {
-  return reps.over[heap] ?? -1
+  return repHeapType(reps, heap)?.htOver ?? -1
 }
 
 // The heap type noted for rep `rep`, or -1.
@@ -43,35 +43,26 @@ export function repStoreBack(reps: Reps, rep: i32): i32 {
   return if rep >= 0 && rep < reps.back.length { reps.back[rep] } else { -1 }
 }
 
-// How a value of rep `r` is declared in wasm, for every field, local, parameter, result and block: a
-// number's type, or a reference to the noted heap type, null only where the rep says so. Empty for a
-// rep without storage.
-export function repValtype(reps: Reps, r: i32): u8[] {
+// How a value of rep `r` is stored, for every field, local, parameter, result and block: as a number, or
+// as a reference to the noted heap type, null only where the rep says so or `slot`: a place that is read
+// before anything is known to be put in it, or that has a default. Null for a rep without storage.
+export function repPart(
+  reps: Reps,
+  r: i32,
+  slot: boolean = false,
+): HeapPart | null {
   const n = repNodeAt(reps, r)
   const heap = if n is RRaw { n.rwHeap } else { repStoreHeap(reps, r) }
   if heap != -1 {
-    const out: u8[] = [
-      if n is RNullable || n is RRaw && n.rwNull { 0x63 } else { 0x64 },
-    ]
-    putSleb(out, heap)
-    return out
+    return heapRef(heap, slot || n is RNullable || n is RRaw && n.rwNull)
   }
-  if !(n is RPrim) { return [] }
-  return match n.rpK {
-    "i32" | "bool" | "u8" => [0x7f]
-    "i64" => [0x7e]
-    "f32" => [0x7d]
-    "f64" => [0x7c]
-    "v128" => [0x7b]
-    "null" | "str" => []
+  if !(n is RPrim) { return null }
+  const k = n.rpK
+  return match k {
+    "i32" | "bool" | "u8" => heapNum("i32")
+    "i64" | "f32" | "f64" | "v128" => heapNum(k)
+    "null" | "str" => null
   }
-}
-
-// `repValtype`, with null: a slot that is read before anything is known to be put in it, or that has a default.
-export function repSlotValtype(reps: Reps, r: i32): u8[] {
-  const out = repValtype(reps, r)
-  if out.length > 1 { out[0] = 0x63 }
-  return out
 }
 
 // Whether a value of rep `r` is a reference that is never null.
@@ -80,7 +71,7 @@ export function repIsNonNull(reps: Reps, r: i32): boolean {
   return if n is RRaw { !n.rwNull } else { repStoreHeap(reps, r) != -1 && !(n is RNullable) }
 }
 
-// A map struct's fields, the one layout `tsMapStructBody` writes: the keys' and values' backings
+// A map struct's fields, the one layout `ir_unit_map.vl:mapType` makes: the keys' and values' backings
 // (their entry length is `count`, their capacity the keys backing's length), the live flags, the
 // index, the entry count, the live count, and in a module that deletes the entries' sequences and
 // the next one.
@@ -160,18 +151,4 @@ export function repKeyAt(reps: Reps, i: i32): i32 {
 // The backing the list of noted key `i` is on.
 export function repKeyBack(reps: Reps, i: i32): i32 {
   return reps.mapKeyBacks[i]
-}
-
-// Adds an own heap type, its entry still to come (`repStoreTypeSet`): its row.
-export function repStoreType(reps: Reps): i32 {
-  reps.types.push([])
-  return reps.types.length - 1
-}
-
-export function repStoreTypeSet(reps: Reps, row: i32, entry: u8[]) {
-  reps.types[row] = entry
-}
-
-export function repStoreTypeAt(reps: Reps, row: i32): u8[] {
-  return reps.types[row]
 }

@@ -274,7 +274,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// The identity of a std tree, as 16 hex digits: FNV-1a 64 over
 /// `<name>\0<byte length>\0<source>\0` per module, in sorted name order. `stdHash` in
-/// scripts/gen-std.vl computes the same digest, and tests/vl/std_cmd.test.vl compares the two.
+/// tools/vl/std_tree.vl computes the same digest, and tests/vl/std_cmd.test.vl compares the two.
 fn std_hash<'a>(modules: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
     let h = modules.fold(FNV_BASIS, |h, (name, src)| {
         let h = fnv1a(h, format!("{name}\0{}\0", src.len()).as_bytes());

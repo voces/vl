@@ -1,0 +1,596 @@
+// Preflight: yes
+// The native backend's numeric functions and conversions, run on Linux over the bits where they turn: signed zeros,
+// halves, the ends of each whole number's range, infinities and NaN. Each must give what this test's own code gives.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { parseI64 } from "std:fmt"
+import {
+  abs,
+  ceil,
+  clz,
+  copysign,
+  ctz,
+  divU,
+  f32bits,
+  f32fromBits,
+  f64bits,
+  f64fromBits,
+  floor,
+  max,
+  min,
+  nearest,
+  popcnt,
+  remU,
+  rotl,
+  rotr,
+  sqrt,
+  trunc,
+} from "std:math"
+import { Opnd, PrimOp, oiOf } from "../../../compiler/ir"
+import { REP_F32, REP_F64, REP_I32, REP_I64 } from "../../../compiler/rep_table"
+import {
+  VOID,
+  done,
+  let_,
+  lines,
+  prim,
+  print_,
+  run,
+  start,
+} from "../support/native_ir"
+
+// An operation from rep `from` to rep `to`, on two operands or on the first, and what it gives, both by their bits.
+type Row = {
+  name: string,
+  from: i32,
+  to: i32,
+  op: (x: Opnd, y: Opnd) => Opnd,
+  want: (x: i64, y: i64) => i64,
+}
+
+// Wasm instruction `op`.
+function num(r: i32, op: i32, args: Opnd[]): Opnd {
+  return let_(r, { nxArgs: args, nxOp: op, nxSel: "op", nxPrim: "" })
+}
+
+function ofBits(r: i32, x: i64): Opnd {
+  if r == REP_I64 { return oiOf(r, x) }
+  if r == REP_F64 { return num(r, 0xbf, [oiOf(REP_I64, x)]) }
+  const half = oiOf(REP_I32, (x as% i32) as i64)
+  return if r == REP_I32 { half } else { num(r, 0xbe, [half]) }
+}
+
+function toBits(r: i32, x: Opnd): Opnd {
+  if r == REP_I64 { return x }
+  if r == REP_F64 { return num(REP_I64, 0xbd, [x]) }
+  return num(
+    REP_I64,
+    0xac,
+    [if r == REP_I32 { x } else { num(REP_I32, 0xbc, [x]) }],
+  )
+}
+
+function isNan(r: i32, bits: i64): boolean {
+  if r == REP_F64 {
+    const f = f64fromBits(bits)
+    return f != f
+  }
+  if r != REP_F32 { return false }
+  const f = f32fromBits(bits as% i32)
+  return f != f
+}
+
+function agree(name: string, rows: Row[], xs: i64[]) {
+  start(VOID)
+  for w in rows {
+    for x in xs {
+      for y in xs {
+        if w.name.startsWith("div") && y == 0 { continue }
+        print_(
+          REP_I64,
+          toBits(w.to, w.op(ofBits(w.from, x), ofBits(w.from, y))),
+        )
+      }
+    }
+  }
+  const got = lines(run(name, [done()], []))
+  let i = 0
+  for w in rows {
+    for x in xs {
+      for y in xs {
+        if w.name.startsWith("div") && y == 0 { continue }
+        const says = got[i]
+        const want = w.want(x, y)
+        // Which NaN it is differs by processor.
+        const same = says == "\{want}"
+          || isNan(w.to, want) && isNan(w.to, parseI64(says) ?? 0)
+        if !same { fail("\{w.name} of \{x} and \{y}: \{says}, not \{want}") }
+        i += 1
+      }
+    }
+  }
+  expect(got.length).toEqual(i + 1)
+}
+
+// `x` with its fraction cut off, held between `lo` and `hi`, and 0 for a NaN.
+function cut(x: f64, lo: i64, hi: i64): i64 {
+  if x != x { return 0 }
+  if x <= (lo as f64) { return lo }
+  return if x >= (hi as f64) { hi } else { trunc(x) as! i64 }
+}
+
+const EDGES = [
+  0.0,
+  0.5,
+  1.5,
+  2.5,
+  3.75,
+  1e-300,
+  1e300,
+  16777217.0,
+  2147483647.0,
+  2147483648.5,
+  4503599627370497.5,
+  9223372036854775807.0,
+  1.0 / 0.0,
+]
+
+it("numbers of f64", () => {
+  const xs: i64[] = []
+  for x in EDGES { xs.push(f64bits(x), f64bits(-x)) }
+  xs.push(f64bits(0.0 / 0.0))
+  const rows: Row[] = [
+    {
+      name: "abs f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0x99, [x]),
+      want: (x, _y) => f64bits(abs(f64fromBits(x))),
+    },
+    {
+      name: "ceil f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0x9b, [x]),
+      want: (x, _y) => f64bits(ceil(f64fromBits(x))),
+    },
+    {
+      name: "floor f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0x9c, [x]),
+      want: (x, _y) => f64bits(floor(f64fromBits(x))),
+    },
+    {
+      name: "trunc f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0x9d, [x]),
+      want: (x, _y) => f64bits(trunc(f64fromBits(x))),
+    },
+    {
+      name: "nearest f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0x9e, [x]),
+      want: (x, _y) => f64bits(nearest(f64fromBits(x))),
+    },
+    {
+      name: "sqrt f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0x9f, [x]),
+      want: (x, _y) => f64bits(sqrt(f64fromBits(x))),
+    },
+    {
+      name: "min f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => num(REP_F64, 0xa4, [x, y]),
+      want: (x, y) => f64bits(min(f64fromBits(x), f64fromBits(y))),
+    },
+    {
+      name: "max f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => num(REP_F64, 0xa5, [x, y]),
+      want: (x, y) => f64bits(max(f64fromBits(x), f64fromBits(y))),
+    },
+    {
+      name: "copysign f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => num(REP_F64, 0xa6, [x, y]),
+      want: (x, y) => f64bits(copysign(f64fromBits(x), f64fromBits(y))),
+    },
+    {
+      name: "fadd f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => prim(REP_F64, "add", x, y),
+      want: (x, y) => f64bits(f64fromBits(x) + f64fromBits(y)),
+    },
+    {
+      name: "fsub f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => prim(REP_F64, "sub", x, y),
+      want: (x, y) => f64bits(f64fromBits(x) - f64fromBits(y)),
+    },
+    {
+      name: "fmul f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => prim(REP_F64, "mul", x, y),
+      want: (x, y) => f64bits(f64fromBits(x) * f64fromBits(y)),
+    },
+    {
+      name: "fdiv f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, y) => prim(REP_F64, "div", x, y),
+      want: (x, y) => f64bits(f64fromBits(x) / f64fromBits(y)),
+    },
+    {
+      name: "neg f64",
+      from: REP_F64,
+      to: REP_F64,
+      op: (x, _y) => let_(REP_F64, { poOp: "neg", poArgs: [x] }),
+      want: (x, _y) => f64bits(-f64fromBits(x)),
+    },
+    {
+      name: "f64 cut to i32",
+      from: REP_F64,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0xfc02, [x]),
+      want: (x, _y) => cut(f64fromBits(x), -2147483648, 2147483647),
+    },
+    {
+      name: "f64 cut to i64",
+      from: REP_F64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0xfc06, [x]),
+      want: (x, _y) => cut(f64fromBits(x), -9223372036854775807 - 1, 9223372036854775807),
+    },
+    {
+      name: "f64 as f32",
+      from: REP_F64,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0xb6, [x]),
+      want: (x, _y) => f32bits(f64fromBits(x) as f32) as i64,
+    },
+  ]
+  agree("f64", rows, xs)
+})
+
+it("numbers of f32", () => {
+  const xs: i64[] = []
+  for x in EDGES {
+    xs.push(f32bits(x as f32) as i64, f32bits(-x as f32) as i64)
+  }
+  xs.push(f32bits((0.0 / 0.0) as f32) as i64)
+  const rows: Row[] = [
+    {
+      name: "abs f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0x8b, [x]),
+      want: (x, _y) => f32bits(abs(f32fromBits(x as% i32))) as i64,
+    },
+    {
+      name: "ceil f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0x8d, [x]),
+      want: (x, _y) => f32bits(ceil(f32fromBits(x as% i32))) as i64,
+    },
+    {
+      name: "floor f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0x8e, [x]),
+      want: (x, _y) => f32bits(floor(f32fromBits(x as% i32))) as i64,
+    },
+    {
+      name: "trunc f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0x8f, [x]),
+      want: (x, _y) => f32bits(trunc(f32fromBits(x as% i32))) as i64,
+    },
+    {
+      name: "nearest f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0x90, [x]),
+      want: (x, _y) => f32bits(nearest(f32fromBits(x as% i32))) as i64,
+    },
+    {
+      name: "sqrt f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0x91, [x]),
+      want: (x, _y) => f32bits(sqrt(f32fromBits(x as% i32))) as i64,
+    },
+    {
+      name: "min f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => num(REP_F32, 0x96, [x, y]),
+      want: (x, y) => f32bits(min(f32fromBits(x as% i32), f32fromBits(y as% i32))) as i64,
+    },
+    {
+      name: "max f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => num(REP_F32, 0x97, [x, y]),
+      want: (x, y) => f32bits(max(f32fromBits(x as% i32), f32fromBits(y as% i32))) as i64,
+    },
+    {
+      name: "copysign f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => num(REP_F32, 0x98, [x, y]),
+      want: (x, y) => f32bits(copysign(f32fromBits(x as% i32), f32fromBits(y as% i32))) as i64,
+    },
+    {
+      name: "fadd f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => prim(REP_F32, "add", x, y),
+      want: (x, y) => f32bits(f32fromBits(x as% i32) + f32fromBits(y as% i32)) as i64,
+    },
+    {
+      name: "fsub f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => prim(REP_F32, "sub", x, y),
+      want: (x, y) => f32bits(f32fromBits(x as% i32) - f32fromBits(y as% i32)) as i64,
+    },
+    {
+      name: "fmul f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => prim(REP_F32, "mul", x, y),
+      want: (x, y) => f32bits(f32fromBits(x as% i32) * f32fromBits(y as% i32)) as i64,
+    },
+    {
+      name: "fdiv f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, y) => prim(REP_F32, "div", x, y),
+      want: (x, y) => f32bits(f32fromBits(x as% i32) / f32fromBits(y as% i32)) as i64,
+    },
+    {
+      name: "neg f32",
+      from: REP_F32,
+      to: REP_F32,
+      op: (x, _y) => let_(REP_F32, { poOp: "neg", poArgs: [x] }),
+      want: (x, _y) => f32bits(-f32fromBits(x as% i32)) as i64,
+    },
+    {
+      name: "f32 cut to i32",
+      from: REP_F32,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0xfc00, [x]),
+      want: (x, _y) => cut(f32fromBits(x as% i32) as f64, -2147483648, 2147483647),
+    },
+    {
+      name: "f32 cut to i64",
+      from: REP_F32,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0xfc04, [x]),
+      want: (x, _y) => cut(
+        f32fromBits(x as% i32) as f64,
+        -9223372036854775807 - 1,
+        9223372036854775807,
+      ),
+    },
+    {
+      name: "f32 as f64",
+      from: REP_F32,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0xbb, [x]),
+      want: (x, _y) => f64bits(f32fromBits(x as% i32) as f64),
+    },
+  ]
+  agree("f32", rows, xs)
+})
+
+it("numbers of i32", () => {
+  const rows: Row[] = [
+    {
+      name: "clz i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0x67, [x]),
+      want: (x, _y) => (clz((x as% i32))) as i64,
+    },
+    {
+      name: "ctz i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0x68, [x]),
+      want: (x, _y) => (ctz((x as% i32))) as i64,
+    },
+    {
+      name: "popcnt i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0x69, [x]),
+      want: (x, _y) => (popcnt((x as% i32))) as i64,
+    },
+    {
+      name: "rotl i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, y) => num(REP_I32, 0x77, [x, y]),
+      want: (x, y) => (rotl((x as% i32), (y as% i32))) as i64,
+    },
+    {
+      name: "rotr i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, y) => num(REP_I32, 0x78, [x, y]),
+      want: (x, y) => (rotr((x as% i32), (y as% i32))) as i64,
+    },
+    {
+      name: "divided unsigned i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, y) => num(REP_I32, 0x6e, [x, y]),
+      want: (x, y) => (divU((x as% i32), (y as% i32))) as i64,
+    },
+    {
+      name: "div rest unsigned i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, y) => num(REP_I32, 0x70, [x, y]),
+      want: (x, y) => (remU((x as% i32), (y as% i32))) as i64,
+    },
+    {
+      name: "i32 as f32",
+      from: REP_I32,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0xb2, [x]),
+      want: (x, _y) => f32bits((x as% i32) as f32) as i64,
+    },
+    {
+      name: "i32 as f64",
+      from: REP_I32,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0xb7, [x]),
+      want: (x, _y) => f64bits((x as% i32) as f64),
+    },
+    {
+      name: "low byte i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0xc0, [x]),
+      want: (x, _y) => x << 56 >> 56,
+    },
+    {
+      name: "low half i32",
+      from: REP_I32,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0xc1, [x]),
+      want: (x, _y) => x << 48 >> 48,
+    },
+    {
+      name: "above zero",
+      from: REP_I32,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0xad, [x]),
+      want: (x, _y) => x & 0xffffffff,
+    },
+  ]
+  agree(
+    "i32",
+    rows,
+    [0, 1, -1, 31, 128, 32768, 255, 2147483647, -2147483648, 16777217],
+  )
+})
+
+it("numbers of i64", () => {
+  const rows: Row[] = [
+    {
+      name: "clz i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0x79, [x]),
+      want: (x, _y) => clz(x),
+    },
+    {
+      name: "ctz i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0x7a, [x]),
+      want: (x, _y) => ctz(x),
+    },
+    {
+      name: "popcnt i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0x7b, [x]),
+      want: (x, _y) => popcnt(x),
+    },
+    {
+      name: "rotl i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, y) => num(REP_I64, 0x89, [x, y]),
+      want: (x, y) => rotl(x, y),
+    },
+    {
+      name: "rotr i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, y) => num(REP_I64, 0x8a, [x, y]),
+      want: (x, y) => rotr(x, y),
+    },
+    {
+      name: "divided unsigned i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, y) => num(REP_I64, 0x80, [x, y]),
+      want: (x, y) => divU(x, y),
+    },
+    {
+      name: "div rest unsigned i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, y) => num(REP_I64, 0x82, [x, y]),
+      want: (x, y) => remU(x, y),
+    },
+    {
+      name: "i64 as f32",
+      from: REP_I64,
+      to: REP_F32,
+      op: (x, _y) => num(REP_F32, 0xb4, [x]),
+      want: (x, _y) => f32bits(x as f32) as i64,
+    },
+    {
+      name: "i64 as f64",
+      from: REP_I64,
+      to: REP_F64,
+      op: (x, _y) => num(REP_F64, 0xb9, [x]),
+      want: (x, _y) => f64bits(x as f64),
+    },
+    {
+      name: "low byte i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0xc2, [x]),
+      want: (x, _y) => x << 56 >> 56,
+    },
+    {
+      name: "low half i64",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0xc3, [x]),
+      want: (x, _y) => x << 48 >> 48,
+    },
+    {
+      name: "low word",
+      from: REP_I64,
+      to: REP_I64,
+      op: (x, _y) => num(REP_I64, 0xc4, [x]),
+      want: (x, _y) => x << 32 >> 32,
+    },
+    {
+      name: "wrap",
+      from: REP_I64,
+      to: REP_I32,
+      op: (x, _y) => num(REP_I32, 0xa7, [x]),
+      want: (x, _y) => x << 32 >> 32,
+    },
+  ]
+  agree(
+    "i64",
+    rows,
+    [
+      0, 1, -1, 31, 128, 32768, 255, 2147483647, -2147483648, 63, 4294967296,
+      9007199254740993, 9223372036854775807, -9223372036854775807,
+    ],
+  )
+})

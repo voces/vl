@@ -34,7 +34,16 @@ import { isOpen } from "./opens"
 import { hasPart, isNew, membersOf, same, shapeOf } from "./shapes"
 import { NEVER, NULL, UNKNOWN } from "./table"
 import { typeAt } from "./tops"
-import { Value, Walk, bare, fault, mayBeNull, noValue, unbuilt } from "./values"
+import {
+  Value,
+  Walk,
+  bare,
+  endsPath,
+  fault,
+  mayBeNull,
+  noValue,
+  unbuilt,
+} from "./values"
 import {
   annTsOf,
   nodeAt,
@@ -152,7 +161,7 @@ export function lookedAt(w: Walk, name: string, node: i32): i32 | null {
     // The code that a caller's type chooses may do anything.
     w.wrote[ANYTHING] = true
     stmt(w.b, { tpWhy: 0 })
-    w.live = false
+    endsPath(w)
     return null
   }
   if isOpen(w.opens, t) {
@@ -166,7 +175,7 @@ export function lookedAt(w: Walk, name: string, node: i32): i32 | null {
 export function refuse(w: Walk, node: i32, text: string): Value {
   // Where nothing says the type, no call took it.
   if !w.i.alone { fault(w, node, { q: "refuse", name: text }) }
-  w.live = false
+  endsPath(w)
   return noValue()
 }
 
@@ -182,6 +191,16 @@ export function within(w: Walk, taken: Taken, build: () => void) {
   w.i.types = outer
 }
 
+// What the pattern of a type match or of a type test may ask for, and no type (T9.11b).
+export const KINDS = ["record", "union", "function"]
+
+function isKind(w: Walk, t: i32, word: string): boolean {
+  if isNew(w.ts, t) { return false }
+  if word == "union" { return membersOf(w.ts, t).length > 1 }
+  const forms = if word == "record" { ["record"] } else { ["func", "known"] }
+  return forms.includes(kindOf(w.ts, t).form)
+}
+
 // Whether every value of type `t` is one that pattern `p` takes, where the pattern promises no more than
 // `t` has (T9.11b). `names` gets what its `infer`s bind.
 function fits(w: Walk, t: i32, p: i32, names: Map<string, i32>): boolean {
@@ -189,12 +208,8 @@ function fits(w: Walk, t: i32, p: i32, names: Map<string, i32>): boolean {
   if !(nodeAt(p) is IsExpr) { return true }
   const at = unwrapped(annTsOf(p))
   const kind = tsKindAt(at)
-  if kind == TS_NAME && tsTextAt(at) == "record" {
-    return !isNew(w.ts, t) && kindOf(w.ts, t).form == "record"
-  }
-  if kind == TS_NAME && tsTextAt(at) == "function" {
-    const form = kindOf(w.ts, t).form
-    return form == "func" || form == "known"
+  if kind == TS_NAME && KINDS.includes(tsTextAt(at)) {
+    return isKind(w, t, tsTextAt(at))
   }
   if shapeInferRows(p).length > 0 {
     return namesParts(p) && !isNew(w.ts, t) && binds(w, t, p, at, names)
