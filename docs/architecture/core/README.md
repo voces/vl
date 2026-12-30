@@ -332,9 +332,8 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
 - Reading in place is refused by types alone where the closed logs could show that no value of the
   other function type reaches the place. `null` alone is read as a nullable function, and as no other
   nullable reference that is stored another way.
-- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
-  final at the first question, also for a function that asks about itself while its body is walked,
-  since every answer is kept, those about unions that hold the function too.
+- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be final at the first
+  question, also for a function that asks about itself, since every answer is kept.
 - To compile, a callback given to std's `some` or `every` costs about five times a `for` loop with a
   test, one given to `map` or `filter` about three times, and `includes` about twice.
 - `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`.

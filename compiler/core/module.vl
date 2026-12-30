@@ -342,11 +342,14 @@ export function walkProgram(
         .map((x) => x.start ?? startOf(x))
         .concat(asked)
         .concat(own)
-      exports = askStill(run, m, () => exportsOf(run, m, from), (out) => {
+      const last: Export[][] = []
+      askStill(run, m, () => {
+        last.push(exportsOf(run, m, from))
         const all: Instance[] = []
-        for x in out { all.push(...heldIn(x.code)) }
+        for x in last[last.length - 1] { all.push(...heldIn(x.code)) }
         return all
       })
+      exports = last[last.length - 1]
       for x in exports {
         if x.code != null { given.push(x.code) }
       }
@@ -657,10 +660,13 @@ function tellsIn(
   count: i32,
 ): boolean {
   if tells.refused >= MOST_TELLS { return false }
-  const all = own.concat(run.all.list.slice(count, run.all.list.length))
-  if all.every((i) => i.faults.length == 0) { return false }
   const made: Set<string> = Set()
-  for i in all { made.add(i.key) }
+  let isWrong = false
+  for i in own.concat(run.all.list.slice(count, run.all.list.length)) {
+    made.add(i.key)
+    if i.faults.length > 0 { isWrong = true }
+  }
+  if !isWrong { return false }
   const more = reachesMore(
     run,
     reached().filter((i) => made.has(i.key)),
@@ -672,14 +678,9 @@ function tellsIn(
   return more != "no"
 }
 
-// What `ask` gives, which asks for functions of `m`, those that `of` names, once no module is open: it is run again until
-// the variables of common_vars.vl in them keep their types.
-function askStill<T>(
-  run: Run,
-  m: Module,
-  ask: () => T,
-  of: (out: T) => Instance[],
-): T {
+// What `ask` gives, functions of `m` asked for once no module is open: it is run again until the variables of
+// common_vars.vl in them keep their types.
+function askStill(run: Run, m: Module, ask: () => Instance[]): Instance[] {
   const before = run.all.list.length
   const commons = run.commons.length
   let rounds = 0
@@ -695,7 +696,7 @@ function askStill<T>(
       && tellsIn(
       run,
       tells,
-      () => reachedFrom(run, of(out)),
+      () => reachedFrom(run, out),
       [],
       before,
     )
@@ -1081,9 +1082,8 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
           askStill(
             run,
             m,
-            () => walkedAt(run, m, node, declaredName(nodeAt(node)), params, args),
-            (i) => [i],
-          ),
+            () => [walkedAt(run, m, node, declaredName(nodeAt(node)), params, args)],
+          )[0],
         )
       }
       const isAll = !lists
@@ -1092,7 +1092,7 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
       if isAll { return }
     }
     if hasBound(node) {
-      const i = askStill(run, m, () => at(UNKNOWN), (i) => [i])
+      const i = askStill(run, m, () => [at(UNKNOWN)])[0]
       for f in i.faults {
         const q = f.asked
         // A part of what the bound names has its type at every call.
@@ -1117,13 +1117,22 @@ function walkUnknown(run: Run, m: Module, own: Instance[]): Instance[] {
     const i = askStill(
       run,
       m,
-      () => walkedAt(run, m, node, d.fnName, params, args, true),
-      (i) => [i],
-    )
+      () => [walkedAt(run, m, node, d.fnName, params, args, true)],
+    )[0]
     out.push(i)
     noteCalled(run, inner, [i])
   })
-  walkStored(run, m, own, isCalled, (ask) => askStill(run, m, ask, heldIn), out)
+  walkStored(
+    run,
+    m,
+    own,
+    isCalled,
+    (ask) => {
+      const all = askStill(run, m, () => heldIn(ask()))
+      return if all.length > 0 { all[0] } else { null }
+    },
+    out,
+  )
   return out
 }
 

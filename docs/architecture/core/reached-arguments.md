@@ -24,9 +24,9 @@ call around it, goes to.
 ## How it works
 
 A walk says nothing of a place to the arguments of a call at first, and they bind the type parameters
-(`generics.vl:boundBy`). It leaves on its instance three kinds of calls whose place says something: those whose place
-refuses what they give (`Instance.refused`), those with something wrong in them (`Instance.broken`), and the rest
-(`Instance.sayable`). `reachesMore` reads these once all types of the module stand, and not before: in an earlier round a
+(`generics.vl:boundBy`). It leaves on its instance three kinds of calls (`Instance.places`): those whose place
+refuses what they give (`Places.refused`), those with something wrong in them (`Places.broken`), and the rest
+(`Places.rest`). `reachesMore` reads these once all types of the module stand, and not before: in an earlier round a
 place may refuse a result only because a variable, or a function in a ring, has no type yet. It reads them of the
 instances that the program reaches: one that a call tried, and didn't choose, says nothing.
 
