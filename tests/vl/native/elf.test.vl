@@ -1,0 +1,148 @@
+// Preflight: yes
+// The native backend's file, by running one on Linux: its code, constants, variables that start at zero, a jump table,
+// the output and the exit code; and by its headers, as GNU readelf reads them.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { writeFile } from "std:fs"
+import { IoError, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { mustRun, scratchDir } from "../support/harness"
+import {
+  ADD,
+  MOV,
+  MOV_TO,
+  RAX,
+  RCX,
+  RDI,
+  RDX,
+  RSI,
+  bind,
+  call,
+  ins,
+  jmpTable,
+  link,
+  memAt,
+  movImm,
+  newAsm,
+  newLabel,
+  ret,
+  syscall,
+  ud2,
+} from "../../../compiler/native/x64"
+import {
+  READ,
+  RUN,
+  Segment,
+  WRITE,
+  elfFile,
+} from "../../../compiler/native/elf"
+
+const CODE = 0x400000
+const TEXT = 0x10000000
+const SPACE = 0x20000000
+const LAST = 0x30000000
+
+// A program that writes `text`, with its last letter from a variable, and exits with 40 + `pick`.
+function program(text: string, pick: i32): u8[] {
+  const a = newAsm()
+  const write = newLabel(a)
+  bind(a, write)
+  movImm(a, RAX, 1)
+  movImm(a, RDI, 1)
+  syscall(a)
+  ret(a, 0)
+  const start = newLabel(a)
+  bind(a, start)
+  movImm(a, RSI, TEXT as i64)
+  movImm(a, RDX, text.length as i64)
+  call(a, write)
+  // The last page of the zeros, to which the letter behind `text` in the file is added.
+  const at = SPACE + 99999
+  ins(a, MOV, false, RCX, memAt(-1, LAST))
+  ins(a, ADD, false, RCX, memAt(-1, at))
+  ins(a, MOV_TO, false, RCX, memAt(-1, at))
+  movImm(a, RSI, at as i64)
+  movImm(a, RDX, 1)
+  call(a, write)
+  const arms = [newLabel(a), newLabel(a), newLabel(a)]
+  movImm(a, RAX, pick as i64)
+  jmpTable(a, RAX, arms)
+  for l, i in arms {
+    bind(a, l)
+    movImm(a, RDI, (40 + i) as i64)
+    movImm(a, RAX, 60)
+    syscall(a)
+    ud2(a)
+  }
+  if !link(a, CODE) { fail("a label has no place") }
+  const parts: Segment[] = [
+    {
+      at: CODE as i64,
+      mode: READ | RUN,
+      bytes: a.code,
+      size: a.code.length as i64,
+    },
+    {
+      at: TEXT as i64,
+      mode: READ,
+      bytes: text.bytes(),
+      size: text.length as i64,
+    },
+    {
+      at: SPACE as i64,
+      mode: READ | WRITE,
+      bytes: [],
+      size: 100003,
+    },
+    {
+      at: LAST as i64,
+      mode: READ,
+      bytes: "!...".bytes(),
+      size: 4,
+    },
+  ]
+  return elfFile((CODE + a.labels[start]) as i64, parts)
+}
+
+function written(name: string, file: u8[]): string {
+  const path = scratchDir("native_elf_" + name) + "/program"
+  if writeFile(path, file) != null { fail("could not write " + path) }
+  mustRun("chmod", ["+x", path])
+  return path
+}
+
+it("a program runs", () => {
+  // One text is longer than a page, so that the part behind it moves on in the file.
+  const long = "0123456789".repeat(500)
+  for text, pick in ["hello", long, ""] {
+    const r = runProgram(written("runs\{pick}", program(text, pick)), [])
+    if r is IoError { fail("it did not start: " + r.msg) }
+    expect(decodeUtf8Lossy(r.stdout)).toEqual(text + "!")
+    expect(r.code).toEqual(40 + pick)
+  }
+})
+
+it("the headers", () => {
+  const r = runProgram(
+    "readelf",
+    ["-hlW", written("headers", program("hello", 0))],
+  )
+  if r is IoError { fail("no readelf: " + r.msg) }
+  // What it finds wrong goes to stderr.
+  expect(decodeUtf8Lossy(r.stderr)).toEqual("")
+  const text = decodeUtf8Lossy(r.stdout)
+  const has = (l: string): boolean => text.split("\n").some((x) => x.split(" ").filter((w) => w != "").join(" ") == l)
+  for l in [
+    "Class: ELF64",
+    "Type: EXEC (Executable file)",
+    "Machine: Advanced Micro Devices X86-64",
+    "Number of program headers: 5",
+    "Number of section headers: 0",
+    "LOAD 0x002000 0x0000000010000000 0x0000000010000000 0x000005 0x000005 R 0x1000",
+    "LOAD 0x003000 0x0000000020000000 0x0000000020000000 0x000000 0x0186a3 RW 0x1000",
+    "LOAD 0x003000 0x0000000030000000 0x0000000030000000 0x000004 0x000004 R 0x1000",
+    "GNU_STACK 0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW 0x1000",
+  ] {
+    if !has(l) { fail("no `\{l}` in\n" + text) }
+  }
+})

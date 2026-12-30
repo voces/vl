@@ -475,21 +475,17 @@ export function strHashOf(text: string): i32 {
 }
 
 // `__str_eq__(a, b) -> i32`: 1 when the two strings hold the same bytes, else 0: identity, then
-// length, then the bytes (`eqBytesTail`).
+// length, then the bytes (`eqBytes`).
 export function irStrEqFnCode(gen: Module, out: u8[]): IrFn | null {
   const hb = begin(gen, I32)
   const a = hb.param(str(gen))
   const b = hb.param(str(gen))
-  const l = hb.eqLocals(2, null)
-  hb.open()
-  hb.yieldIf(hb.raw(BOOL, "ref.eq", -1, [a, b], 0), i32(1))
-  hb.yieldIf(hb.test("ne", hb.strLen(a), hb.strLen(b)), i32(0))
-  hb.set(l.ab, hb.strBack(a))
-  hb.set(l.bb, hb.strBack(b))
-  hb.set(l.i, hb.strStart(a))
-  hb.set(l.n, hb.add(l.i, hb.strLen(a)))
-  hb.set(l.d, hb.sub(hb.strStart(b), l.i))
-  return hb.eqBytesTail(l, "__str_eq__", out)
+  hb.returnIf(hb.raw(BOOL, "ref.eq", -1, [a, b], 0), i32(1))
+  const n = hb.keep(hb.strLen(a))
+  hb.returnIf(hb.test("ne", n, hb.strLen(b)), i32(0))
+  const ab = hb.keep(hb.strBack(a))
+  hb.eqBytes(ab, hb.keep(hb.strStart(a)), b, n)
+  return hb.finish("__str_eq__", out)
 }
 
 // `__str_eq_view__(ab, as, n, b) -> i32`: `__str_eq__` of a view held as its fields (a split
@@ -500,97 +496,39 @@ export function irStrEqViewFnCode(gen: Module, out: u8[]): IrFn | null {
   const as = hb.param(I32)
   const n = hb.param(I32)
   const b = hb.param(str(gen))
-  const l = hb.eqLocals(4, ab)
-  hb.open()
-  hb.yieldIf(hb.test("ne", n, hb.strLen(b)), i32(0))
-  hb.set(l.bb, hb.strBack(b))
-  hb.set(l.i, as)
-  hb.set(l.n, hb.add(as, n))
-  hb.set(l.d, hb.sub(hb.strStart(b), as))
-  return hb.eqBytesTail(l, "__str_eq_view__", out)
+  hb.returnIf(hb.test("ne", n, hb.strLen(b)), i32(0))
+  hb.eqBytes(ab, as, b, n)
+  return hb.finish("__str_eq_view__", out)
 }
 
-type EqLocals = {
-  n: OVar,
-  i: OVar,
-  lim: OVar,
-  ab: OVar,
-  bb: OVar,
-  d: OVar,
-  o: OVar,
-}
-
-// The byte compare's locals, from slot `base` on; the first backing is parameter `ab` where given.
-function eqLocals(self: Build, base: i32, ab: OVar | null): EqLocals {
-  const n = self.local(I32, base)
-  const i = self.local(I32, base + 1)
-  const lim = self.local(I32, base + 2)
-  const k = if ab == null { 1 } else { 0 }
-  const a = if ab == null { self.local(back(self.gen), base + 3) } else { ab }
-  const bb = self.local(back(self.gen), base + 3 + k)
-  const d = self.local(I32, base + 4 + k)
-  return { n: n, i: i, lim: lim, ab: a, bb: bb, d: d, o: self.local(I32, -1) }
-}
-
-// Both equalities' byte compare, its block open: the cursor `i` walks `ab` up to `n` and reads
-// `bb` at the one-time offset `d`; eight pairs a turn are xored and or'd into one test while a
-// whole eight remain, the rest one at a time.
-function eqBytesTail(
-  self: Build,
-  l: EqLocals,
-  name: string,
-  out: u8[],
-): IrFn | null {
-  const n = l.n
-  const i = l.i
-  const lim = l.lim
-  const ab = l.ab
-  const bb = l.bb
-  const d = l.d
-  const o = l.o
-  // A subtraction, so a maximal-length string cannot overflow the gate.
-  self.set(lim, self.sub(n, i32(8)))
-  const wide = self.test("ge", lim, i)
-  self.open()
-  self.open()
-  const done = self.test("gt", i, lim)
-  self.open()
-  let acc = self.op(
-    I32,
-    "xor",
-    self.byteAt(ab, i),
-    self.byteAt(bb, self.add(i, d)),
-  )
-  for k in 1 until 8 {
-    const pair = self.op(
-      I32,
-      "xor",
-      self.byteAt(ab, self.add(i, i32(k))),
-      self.byteAt(bb, self.add(self.add(i, d), i32(k))),
-    )
-    acc = self.op(I32, "or", acc, pair)
+// Ends both equalities: whether the `n` bytes of `ab` from `i` on are those of string `b`, as long. Eight
+// pairs a turn, then four, two and one. Each pair is a test of its own: a turn that joins them all in one
+// test holds every byte at once, more than there are registers.
+function eqBytes(self: Build, ab: OVar, i: OVar, b: OVar, n: OVar) {
+  const bb = self.keep(self.strBack(b))
+  const j = self.keep(self.strStart(b))
+  const pairs = (w: i32) => {
+    for k in 0 until w {
+      const x = self.byteAt(ab, self.plus(i, k))
+      self.returnIf(
+        self.test("ne", x, self.byteAt(bb, self.plus(j, k))),
+        i32(0),
+      )
+    }
+    if w > 1 {
+      self.set(i, self.add(i, i32(w)))
+      self.set(j, self.add(j, i32(w)))
+    }
   }
-  self.yieldIf(self.raw(BOOL, "test", -1, [acc], 0), i32(0))
-  self.set(i, self.add(i, i32(8)))
-  self.jump(1)
-  self.unless(done, self.close())
-  self.loop(1, self.close())
-  self.when(wide, self.close())
-  self.open()
-  const end = self.test("ge", i, n)
-  self.open()
-  self.yieldIf(
-    self.test("ne", self.byteAt(ab, i), self.byteAt(bb, self.add(i, d))),
-    i32(0),
-  )
-  self.set(i, self.add(i, i32(1)))
-  self.jump(2)
-  self.unless(end, self.close())
-  self.loop(2, self.close())
-  self.set(o, i32(1))
-  self.put({ bkLabel: 0, bkBody: self.close(), bkOut: o.ov })
-  self.ret(o)
-  return self.finish(name, out)
+  self.loopDo(0, () => {
+    self.exitIf(self.test("lt", n, i32(8)), 0)
+    pairs(8)
+    self.set(n, self.sub(n, i32(8)))
+  })
+  for w in [4, 2, 1] {
+    self.whenDo(self.truthy(self.and(n, w)), () => pairs(w))
+  }
+  self.ret(i32(1))
 }
 
 // `__str_order__(a, b) -> i32`: below 0 when `a` orders before `b` by its bytes, unsigned, a prefix
@@ -599,32 +537,33 @@ export function irStrOrderFnCode(gen: Module, out: u8[]): IrFn | null {
   const hb = begin(gen, I32)
   const a = hb.param(str(gen))
   const b = hb.param(str(gen))
-  const l = hb.eqLocals(2, null)
-  const na = hb.local(I32, 8)
-  const nb = hb.local(I32, 9)
-  const x = hb.local(I32, 10)
-  const y = hb.local(I32, 11)
-  hb.set(l.ab, hb.strBack(a))
-  hb.set(l.bb, hb.strBack(b))
-  hb.set(l.i, hb.strStart(a))
-  hb.set(l.d, hb.sub(hb.strStart(b), l.i))
+  const i = hb.local(I32, 2)
+  const lim = hb.local(I32, 3)
+  const ab = hb.local(back(gen), 4)
+  const bb = hb.local(back(gen), 5)
+  const d = hb.local(I32, 6)
+  const na = hb.local(I32, 7)
+  const nb = hb.local(I32, 8)
+  const x = hb.local(I32, 9)
+  const y = hb.local(I32, 10)
+  hb.set(ab, hb.strBack(a))
+  hb.set(bb, hb.strBack(b))
+  hb.set(i, hb.strStart(a))
+  hb.set(d, hb.sub(hb.strStart(b), i))
   hb.set(na, hb.strLen(a))
   hb.set(nb, hb.strLen(b))
-  hb.set(
-    l.lim,
-    hb.add(l.i, hb.raw(I32, "select", -1, [na, nb, hb.ltU(na, nb)], 0)),
-  )
-  const some = hb.test("lt", l.i, l.lim)
+  hb.set(lim, hb.add(i, hb.raw(I32, "select", -1, [na, nb, hb.ltU(na, nb)], 0)))
+  const some = hb.test("lt", i, lim)
   hb.open()
   hb.open()
-  hb.set(x, hb.byteAt(l.ab, l.i))
-  hb.set(y, hb.byteAt(l.bb, hb.add(l.i, l.d)))
+  hb.set(x, hb.byteAt(ab, i))
+  hb.set(y, hb.byteAt(bb, hb.add(i, d)))
   const differ = hb.test("ne", x, y)
   hb.open()
   hb.ret(hb.sub(x, y))
   hb.when(differ, hb.close())
-  hb.set(l.i, hb.add(l.i, i32(1)))
-  hb.exitIf(hb.test("lt", l.i, l.lim), 1)
+  hb.set(i, hb.add(i, i32(1)))
+  hb.exitIf(hb.test("lt", i, lim), 1)
   hb.loop(1, hb.close())
   hb.when(some, hb.close())
   hb.ret(hb.sub(na, nb))
@@ -1628,6 +1567,30 @@ type Search = {
   hash: Opnd,
 }
 
+// Entry `at` of the string keys `kb`.
+function textKey(self: Build, m: Search, kb: Opnd, at: Opnd): Opnd {
+  const key = arr(self.gen, sTy(self.gen), true)
+  return self.strOf(self.raw(key, "array.get", m.back, [kb, at], 0))
+}
+
+// Whether string `k` is the key searched for.
+function isText(self: Build, m: Search, k: Opnd): Opnd {
+  const same = helpFn(self.gen, HELP_STR_EQ)
+  return self.truthy(self.raw(I32, "call", -1, [k, m.key], same))
+}
+
+// What the index of a string-keyed map holds for `entry`, a position plus one: under `mask`, the entry; above it,
+// the key's hash `h`, whose bits under `mask` chose the first slot. An index has at least twice as many slots as entries.
+function textSlot(self: Build, h: Opnd, mask: Opnd, entry: Opnd): Opnd {
+  const above = self.op(I32, "and", h, self.op(I32, "xor", mask, i32(-1)))
+  return self.op(I32, "or", entry, above)
+}
+
+// The entry, a position plus one, of what `textSlot` made; 0 of an empty slot.
+function textEntry(self: Build, held: Opnd, mask: Opnd): Opnd {
+  return self.op(I32, "and", held, mask)
+}
+
 // Does `hit` when the entry that `ev` gives of `m`, whose keys are `kb`, is `live` and holds its key.
 function whenHit(
   self: Build,
@@ -1640,27 +1603,10 @@ function whenHit(
   self.whenDo(live, () => {
     if m.kind == MAP_KEY_STR {
       // The stored key's memo gates the compare: the set that stores a key hashes it first.
-      const k = self.keep(
-        self.strOf(
-          self.raw(
-            arr(self.gen, sTy(self.gen), true),
-            "array.get",
-            m.back,
-            [kb, ev()],
-            0,
-          ),
-        ),
-      )
+      const k = self.keep(self.textKey(m, kb, ev()))
       self.whenDo(
         self.test("eq", self.field(k, sTy(self.gen), 3, I32), m.hash),
-        () => {
-          self.whenDo(
-            self.truthy(
-              self.raw(I32, "call", -1, [k, m.key], helpFn(self.gen, HELP_STR_EQ)),
-            ),
-            hit,
-          )
-        },
+        () => self.whenDo(self.isText(m, k), hit),
       )
     } else if m.kind >= MAP_KEY_VAL {
       self.whenDo(self.keyValSameAt(m.kind - MAP_KEY_VAL, kb, ev(), m.key), hit)
@@ -1674,9 +1620,9 @@ function whenHit(
 }
 
 // Ends a helper with the search every map lookup is: the key's entry, among at most `SMALL_MAP` in order (an empty
-// index) or by its hash. The index has an entry's position plus one, 0 for none, a string's at its slot and any other
-// key's beside its tag. `find` gives the entry as the index has it, else the slot where the key is or goes, or
-// `-1 - entry`.
+// index) or by its hash. A slot of the index is 0 for none, else holds an entry's position plus one: a string's in one
+// number with part of its hash (`textSlot`), any other key's beside its tag. `find` gives that position plus one, else
+// the slot where the key is or goes, or `-1 - entry`.
 function search(self: Build, m: Search, find: boolean) {
   const text = m.kind == MAP_KEY_STR
   self.whenDo(self.eqz(self.alen(m.ix)), () => {
@@ -1717,7 +1663,12 @@ function search(self: Build, m: Search, find: boolean) {
     const at = () => self.sub(ent, i32(1))
     const live = () => if mapDeletes(self.gen) { self.test("gt", ent, i32(0)) } else { null }
     if text {
-      self.whenHit(m, kb, live(), at, found)
+      // A deleted entry's -1 differs from every hash in the top bit.
+      const bits = self.op(I32, "xor", ent, tag)
+      self.whenDo(self.instr(BOOL, 0x4d, [bits, mask]), () => {
+        self.set(ent, self.textEntry(ent, mask))
+        self.whenDo(self.isText(m, self.textKey(m, kb, at())), found)
+      })
     } else {
       self.whenDo(
         self.test("eq", self.aget(aTy(self.gen), m.ix, self.shl(slot, 1)), tag),
@@ -1838,8 +1789,13 @@ function setEntry(
   const small = self.close()
   self.open()
   const ix = self.mapArr(m, t.mapTy, MF_INDEX, aTy(self.gen))
-  const pos = if t.keyKind == MAP_KEY_STR { slot } else { self.pairEnt(slot) }
-  self.set(ent, self.aget(aTy(self.gen), ix, pos))
+  if t.keyKind == MAP_KEY_STR {
+    const held = self.aget(aTy(self.gen), ix, slot)
+    const slots = self.alen(self.mapArr(m, t.mapTy, MF_INDEX, aTy(self.gen)))
+    self.set(ent, self.textEntry(held, self.sub(slots, i32(1))))
+  } else {
+    self.set(ent, self.aget(aTy(self.gen), ix, self.pairEnt(slot)))
+  }
   const indexed = self.close()
   self.put(sIf(self.test("lt", slot, i32(0)), small, indexed, -1, true))
 }
@@ -2006,8 +1962,19 @@ export function irMapSetFnCode(gen: Module, out: u8[], row: i32): IrFn | null {
     )
   }
   const ixe = hb.mapArr(m, mapTy, MF_INDEX, aTy(gen))
-  const pos = if kk == MAP_KEY_STR { slot } else { hb.pairEnt(slot) }
-  hb.eff("array.set", aTy(gen), [ixe, pos, hb.add(count, i32(1))], 0)
+  if kk == MAP_KEY_STR {
+    hb.set(ni, ixe)
+    const entry = hb.add(count, i32(1))
+    const held = hb.textSlot(h, hb.sub(hb.alen(ni), i32(1)), entry)
+    hb.eff("array.set", aTy(gen), [ni, slot, held], 0)
+  } else {
+    hb.eff(
+      "array.set",
+      aTy(gen),
+      [ixe, hb.pairEnt(slot), hb.add(count, i32(1))],
+      0,
+    )
+  }
   const place = hb.close()
   hb.when(hb.test("ge", slot, i32(0)), place)
   hb.growFull(m, t, MF_KEYS, t.keysBack, count, cap, nk)
@@ -2319,6 +2286,22 @@ function placeEntry(
   )
 }
 
+// Stores `entry`, whose key is string `k`, in the string index `idx`; `held` and `slot` are its scratch.
+function placeText(
+  self: Build,
+  idx: Opnd,
+  mask: Opnd,
+  k: Opnd,
+  entry: Opnd,
+  held: OVar,
+  slot: OVar,
+) {
+  self.set(slot, self.field(self.strOf(k), sTy(self.gen), 3, I32))
+  self.set(held, self.textSlot(slot, mask, entry))
+  self.set(slot, self.op(I32, "and", slot, mask))
+  self.placeEntry(idx, mask, null, held, slot)
+}
+
 // Whether `ix` needs a new index after an append brought the entries to `count`, and its new
 // length: a small map past `SMALL_MAP` entries gets `small` slots, an indexed one doubles once
 // `count * occ` reaches its length (occ 2 for a string index, 4 for a pair index).
@@ -2370,6 +2353,7 @@ export function irMapResizeFnCode(gen: Module, out: u8[]): IrFn | null {
   const rslot = hb.local(I32, 7)
   const entry = hb.local(I32, 8)
   const nx = hb.local(arr(gen, aTy(gen), false), 9)
+  const held = hb.local(I32, 10)
   const grow = hb.indexGrows(ix, count, 2)
   hb.open()
   hb.set(
@@ -2394,11 +2378,7 @@ export function irMapResizeFnCode(gen: Module, out: u8[]): IrFn | null {
       [kb, i],
       0,
     )
-    hb.set(
-      rslot,
-      hb.op(I32, "and", hb.field(hb.strOf(k), sTy(gen), 3, I32), mask),
-    )
-    hb.placeEntry(nx, mask, null, entry, rslot)
+    hb.placeText(nx, mask, k, entry, held, rslot)
   })
   hb.set(i, entry)
   hb.loopIn(0, hb.close())
@@ -2713,11 +2693,7 @@ export function irMapCompactFnCode(
       [kb, i],
       0,
     )
-    hb.set(
-      rslot,
-      hb.op(I32, "and", hb.field(hb.strOf(k), sTy(gen), 3, I32), mask),
-    )
-    hb.placeEntry(idx, mask, null, entry, rslot)
+    hb.placeText(idx, mask, k, entry, tag, rslot)
   } else {
     const kb = hb.field(m, mapTy, MF_KEYS, arr(gen, t.keysBack, true))
     if t.keyKind >= MAP_KEY_VAL {

@@ -7,11 +7,12 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 
 | What | Example | What to write |
 |---|---|---|
-| a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where a choice gives it to a generic call or to one of several types of map | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `l.fill(if c { x } else { 1 })` for `l: i64[]`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
+| a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where only a read below a test of its number does | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `if x == 2147483647 { to64(x) }` for a `to64(v: i64)`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n is i32` of `w` is true, though `w` is a `B` | a field with a literal of its own in each, as `kind: "a"` |
+| a `let` begun by a number that a generic call makes an `i64` is refused where a function inside, a list of another such call, a named choice or a variable that it was stored in needs an `i32` ([T2.5](../spec/types.md#t2-5)) | `let x = 5`, `l.fill(x)`, `m.fill(x)` for `l: i64[]`, `m: i32[]` | `let x: i32 = 5`, `l.fill(x as i64)` |
 | a decimal by its name is refused where the place of a generic call needs an `f32` | `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const HALF: f32 = 0.5` |
 | a test of an empty list in a record that is null in another branch: its arm takes the type of what it joins, and the test is then false, with a warning | `const b = if c { { v: [] } } else { null }`, `if b is { v: i32[] } { b.v } else { y }` for `y: string[]` gives `y` | `const e: i32[] = []`, `{ v: e }` |
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
@@ -161,12 +162,14 @@ With "expected …, got …":
 - Single ones: a spread of `x ?? []` (`known/D20401`) and an argument that a lambda inside needs as an `i32`
   (`inference/integer-literal-argument-takes-an-i64-destinations-width.vl`).
 
-- A choice of `[]` and null, or of a value and null that a function without a written type gives, as the first value of an
-  untyped `Map()` or of an empty list: `m["k"] = if c { [] } else { null }`, and `m["k"] = rd()` for `let p = null`,
-  `function rd() { return p?.a }`, `p = { a: 2 }`. So with `xs.push(…)`. The first value decides the type before all of its own
-  is known. Likewise `m["a"] = null`, then `m["b"] = { a: 7 }` (a number or a list there works), `m["k"] = o.v` for
-  an `f32` in `const o = { v: y }` that a `{ v: f64 }` views, and `v[0] = 1.25` for a
-  `const v = m["k"]` that holds a `__array_new_default__(3)`.
+- A list of zeros out of an untyped `Map()`, given a decimal: `v[0] = 1.25` for a `const v = m["k"]!` that holds a
+  `__array_new_default__(3)`. Out of a list it works.
+- A record with a null field beside what is read out of a list that heard only null, `m["x"] = xs[0] ?? { a: null }` for
+  an untyped `Map()`, where a `readonly ({ a: i32 } | null)[]` place types `xs`. The record decides before `xs` has its
+  type. So does an `i32` list, `ys.push(5)`, that then takes `xs[0]`, and a second list that heard only `xs[0]`, once a
+  place views `xs` as `(i32 | null)[]`.
+- Two lists in a third, `n.push(l1)` and `n.push(l2)`, where a push into `l2: ({ a: i32 | null } | null)[]` made the records
+  of the untyped `l1` again at that type: `l1` takes it without the null.
 - A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
   (T3.6). With the types written it works.
 - A list literal that a `let` got later, or that a function hands out, at a place of another number type (T6.2a): for

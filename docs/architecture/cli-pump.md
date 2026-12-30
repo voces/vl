@@ -34,8 +34,10 @@ compiler in a worker losing another root's record.
   The seed `--compiler` names parses the line it is on, so `vl seed` answers only for one that loads.
 - **Help.** A bare `vl`, a help screen and an unknown command go to `compiler/cli.vl:cliArgsStart`.
 - **A run's compile.** `compiler/cli_build.vl:buildRunArgv` spells the `vl build` a run is, for a
-  file, `-e` and stdin alike. It arms the compile once, at the entry read or `CMD_ARM`
-  (`scripts/vl-host/src/main.rs:arm_build`).
+  file, `-e` and stdin alike. The seed sets its own build flags (`compiler/cli.vl:cliArm`), and the
+  host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
+- **A second host.** `tools/vl/main.vl` serves the commands of `vl build`, `check`, `fmt` and `type` from `std`, in
+  one program with the compiler. It has no cache.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
@@ -62,10 +64,14 @@ compiler in a worker losing another root's record.
 
 ## Gaps
 
+- `tools/vl/main.vl` writes the `CMD_*` numbers by hand, builds a module that no engine has judged (it stops where a
+  check asks for a verdict), takes a path's spelling for its real path, and has a copy of the rule for a module's root. The numbers
+  end when `compiler/cli.vl` exports them, the verdict with a validator in VL, the spelling with a floor row, and the
+  copy when the compiler finds a module's root itself.
+- `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
+  when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own
   instance (`compiler/cli.vl:cliTestCompileNow`) with no pool. Both go when every test file is a `vl run` session.
-- `pump_session` finds a check's `--codegen` by spelling and arms its compile; it goes when the seed
-  arms that check with `CMD_ARM`.
 - `cli_pump` ignores `--compiler` for `vl std`, a help screen and an unknown command, by a list of its
   own. It goes when the seed `--compiler` names parses those lines too.
 - The host finds `--compiler` and `--root` by spelling, so a flag's value spelled as one of them is
