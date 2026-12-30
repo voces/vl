@@ -190,7 +190,9 @@ of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
-(`bind.vl:addIn`). For `T | T[]`, a list is a `T` unless another argument says what `T` is.
+(`bind.vl:addIn`). A value that would pass the test for a narrower member at some types binds the parameter there
+(`closest`), and once the parameters have their types it has to pass that test (`generics.vl:goesNear`), so no body takes
+it for the wider member. For `T | T[]`, a list is a `T` unless another argument says what `T` is.
 
 **Equality.** Two values are equal where a member of each has the value (`tests.vl:pair`). Numbers of two types are
 never equal, and lists of them only where both are empty. A number written out is of the one member that it would be put
@@ -226,18 +228,16 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## How it is checked
 
-`tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their
-refusal.
+`tests/vl/core/linked/unions.vl` and `linked/members.vl` compile programs and compare what they print, or their refusal.
 The corpus oracle (`tests/vl-oracle/`) compares every program of `tests/cases/` with its recorded output.
 
 ## Casts
 
-`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
-cast there unless its operand is one number type, or a union of numbers that all fit the target. A literal type
-counts as the number type of its literal. A pick asks
-what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
-(E8.2): `as!` stops, `as?` gives null, and `as` hands `stmts.vl:missed` the value as what is left of its type,
-which returns it from the function around the cast.
+`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a cast there
+unless its operand is one number type, or a union of numbers that all fit the target. A literal type counts as the
+number type of its literal. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What
+a miss does is the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` hands `stmts.vl:missed` the value as what is
+left of its type, which returns it from the function around the cast.
 
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.

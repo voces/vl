@@ -49,10 +49,14 @@ the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
-- A method whose `self` has the field at a type parameter, on a union with such a member, where the type comes from
-  outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])` and `function f(v: P | M)
-  { const xs = []; v.name(xs); return xs }`, a use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T`
-  that only a bound's own parameters, or the type expected of the result, would say. `v.name<i64>(xs)` works.
+- A method whose `self` has the field at a type parameter that the receiver leaves open, on a union with such a member,
+  where the type comes from outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])`,
+  `D<T>` with `t: T | null`, `M` with `t: null`, and `function f(v: P | M) { const xs = []; v.name(xs); return xs }`, a
+  use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T` that only a bound's own parameters, or the type
+  expected of the result, would say. `v.name<i64>(xs)` works.
+- A record at `P | D<T>` for `D<T> = { v: i32, t: T }`, where `T` has to be wider than the type of its field: `both(d,
+  1.5)` for a `D<i32>` or `both(d, null)` ([T9.6](../spec/functions.md#t9-6)). A part that the call writes out is made
+  at the wider type, but not one inside a `readonly` list, or a number with a declared type in a nested record.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
 - A method whose `self` is a union with a type parameter inside a member ([E11.6](../spec/expressions.md#e11-6)): `"hello".slice(1, 3)`

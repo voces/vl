@@ -23,6 +23,7 @@ import { constAt } from "./consts"
 import { ovOf } from "../ir"
 import { deliver } from "./deliver"
 import {
+  FITS,
   funcAt,
   holdsFunc,
   isKnown,
@@ -31,6 +32,7 @@ import {
   knownAs,
   madeKind,
   ownOf,
+  tests,
   widens,
 } from "./fits"
 import { fieldOf, join } from "./joins"
@@ -134,11 +136,12 @@ import {
   newWalk,
   placeName,
   plain,
+  remade,
   twinsMeet,
   unbuilt,
 } from "./values"
 import { annTsOf, callTyArgsOf, fnTpBoundOf, nodeAt } from "./tree"
-import { Met, addMet, atWrittenType, hasParam, metBySaid, typeOf } from "./bind"
+import { Met, Near, addMet, atWrittenType, hasParam, metBySaid, typeOf } from "./bind"
 
 // What the types `args` leave of the signature of `a`: one with every parameter written, or left
 // out. Its result is too, unless a type parameter in it is still open.
@@ -193,7 +196,7 @@ export function selfAt(w: Walk, a: Answer | null, t: i32): i32[] | null {
   const vs = s.params.mapIndexed(
     (_p, i) => plain(if i == 0 { t } else { NEVER }, ovOf(-1)),
   )
-  return selfWith(w, a, metBySaid(w, h, s, vs, []).map((met) => typeOf(w, met)))
+  return selfWith(w, a, metBySaid(w, h, s, vs, [], vs.map((_v) => [])).map((met) => typeOf(w, met)))
 }
 
 // Whether `t` and `u` each name one function, not the same, and the two have one signature with every type
@@ -326,7 +329,8 @@ export function boundBy(
   want: i32,
   nodes: i32[],
 ): i32[] | null {
-  const met = metBySaid(w, h, s, vs, nodes)
+  const near: Near[][] = vs.map((_v) => [])
+  const met = metBySaid(w, h, s, vs, nodes, near)
   // Numbers written out take the type of the place of a result that is one of them, where their own has
   // no way there (T9.6).
   const hasBound = h.names
@@ -410,6 +414,7 @@ export function boundBy(
             },
             hole,
             now[k],
+            near[i],
           )
         }
       }
@@ -445,6 +450,7 @@ export function boundBy(
         },
         h.types[k],
         found,
+        [],
       )
       if found.length > 0 { return typeOf(w, found) }
     }
@@ -458,7 +464,51 @@ export function boundBy(
   const names = parametersOf(w, a, h, nodes, vs, node)
   if hasBound { out = asBounds(w, a, h, s, out, vs, names, node) }
   for t in out { twinsMeet(w, t, node) }
-  return atBounds(w, a, h, out, names, node)
+  const args = atBounds(w, a, h, out, names, node)
+  if args == null { return null }
+  for of, i in near {
+    if of.length > 0
+      && !goesNear(w, vs[i], of, atArgs(w, h, s.params[i], args), (t) => atArgs(w, h, t, args), if i < nodes.length && nodes[i] >= 0 { nodes[i] } else { node }) {
+      return null
+    }
+  }
+  return args
+}
+
+// Whether the parts `of` argument `v` at `node` pass the test for their closest members, whose type parameters `at`
+// gives their types. `to` is the parameter's type. Where one doesn't, the body would take it for another member, so the
+// call is refused.
+function goesNear(
+  w: Walk,
+  v: Value,
+  of: Near[],
+  to: i32,
+  at: (t: i32) => i32,
+  node: i32,
+): boolean {
+  // What is new is made again at the parameter's type as a whole where that refuses it.
+  const again = deliver(w.ts, v.ty, to, false).how == "refused"
+  for x in of {
+    const all = unionOf(w.ts, x.at.map(at))
+    const goes = [x.from, all].some((t) => isOpen(w.opens, t))
+      || x.at.map(at).some((t) => {
+      return tests(w.ts, if again { x.made } else { x.from }, t) == FITS
+        || again && x.exact >= 0 && deliver(w.ts, x.exact, t, true).how != "refused"
+    })
+      || x.from == v.ty && remade(w, v, all)
+    if !goes {
+      fault(w, node, { q: "expected", to: all, from: x.from, name: "" })
+      return false
+    }
+  }
+  return true
+}
+
+// `t` with the types `args` in the place of the type parameters `h`.
+function atArgs(w: Walk, h: Holes, t: i32, args: i32[]): i32 {
+  let out = t
+  for hole, k in h.types { out = withPart(w.opens, out, hole, args[k]) }
+  return out
 }
 
 // Whether an argument of `vs` goes whole to a member of its parameter's union that has no type parameter, and so
@@ -566,6 +616,7 @@ function askedOf(w: Walk, s: Signature, met: Met[], hole: i32, want: i32): i32 {
       },
       hole,
       asked,
+      [],
     )
   }
   if asked.length == 0 { return NEVER }
@@ -1452,6 +1503,7 @@ export function bindTypes(w: Walk, d: FuncDecl, params: i32[]) {
           },
           h.types[k],
           met,
+          [],
         )
       }
     }

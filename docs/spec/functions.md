@@ -897,6 +897,21 @@ const k: (x: f64) => f64 = sel(gid)
 print(k(1.5)) // prints 1.5
 ```
 
+**When several members of a union take its argument.** A member that mentions the type parameter decides it where the
+argument passes the `is` test for that member at some type, and the other members that take the argument ask for less.
+So a `D<string>` decides `T` below, though `P` takes it too. The call is refused if the argument then doesn't pass the
+test at the type that is decided, for example because another argument needs a different one.
+
+```vl
+type P = { v: i32 }
+type D<T> = { v: i32, t: T }
+function get<T>(x: P | D<T>): T | null { return if x is D<T> { x.t } else { null } }
+const d: D<string> = { v: 1, t: "a" }
+print(get(d)) // prints a
+const e: D<i32> | D<string> = if get(d) == "a" { d } else { { v: 1, t: 2 } }
+get(e) // refused: argument 1: expected
+```
+
 **When its argument says nothing about it.** The type parameter is `never` if no other argument decides
 it and either of these holds:
 - Its argument is an empty `[]`.

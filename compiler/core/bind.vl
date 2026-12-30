@@ -16,6 +16,8 @@ import { every, mapIndexed, some } from "std:array"
 import { ovOf } from "../ir"
 import { arrive, deliver } from "./deliver"
 import {
+  FITS,
+  NEVER_FITS,
   functionsIn,
   holdsAnyValue,
   holdsCalled,
@@ -24,11 +26,13 @@ import {
   kindOf,
   knownAs,
   ownOf,
+  testsAtSome,
 } from "./fits"
 import { commonNumber, fieldOf } from "./joins"
 import { methodsAsked } from "./lent"
 import { listNode, madeElement, partExact, readOf } from "./lists"
-import { isOpen } from "./opens"
+import { atUnknown, isOpen } from "./opens"
+import { madeTexts } from "./made"
 import { foundIn, onlyOf, publicsOf } from "./overloads"
 import { Answer, Holes, Module, Signature } from "./record"
 import {
@@ -54,7 +58,7 @@ import {
 import { functionOf } from "./tops"
 import { Value, Walk, isFunction, isNum, meets, plain } from "./values"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
-import { isByCalls } from "./types"
+import { isByCalls, slotType } from "./types"
 import { literalOf } from "./unions"
 
 // Whether `t` has a type parameter of any function in it.
@@ -70,6 +74,7 @@ export function metBySaid(
   s: Signature,
   vs: Value[],
   nodes: i32[],
+  near: Near[][],
 ): Met[][] {
   return h.types.map((hole) => {
     const found: Met[] = []
@@ -94,6 +99,7 @@ export function metBySaid(
             },
             hole,
             found,
+            near[i],
           )
         }
       }
@@ -145,9 +151,69 @@ export type Met = {
   exact: i32 | null,
 }
 
-// Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`.
-export function addMet(w: Walk, p: i32, m: Met, hole: i32, met: Met[]) {
-  addIn(w, p, m, hole, met, [])
+// An argument of type `from`, or a part of one, whose type parameters the closest members `at` of a union say, though
+// another member takes it too.
+export type Near = {
+  from: i32,
+  // The same with each text that the call writes in it, and with each number too where it writes the whole, or -1.
+  made: i32,
+  exact: i32,
+  at: i32[],
+}
+
+// Adds what `m`, an argument for a parameter written at type `p`, has where `p` has `hole`, and to `near` what has to
+// go to its closest member once the type parameters have their types.
+export function addMet(
+  w: Walk,
+  p: i32,
+  m: Met,
+  hole: i32,
+  met: Met[],
+  near: Near[],
+) {
+  addIn(w, p, m, hole, met, { seen: Map(), near })
+}
+
+// What the steps of one `addMet` share: what met each parameter type at each argument type, and its list `near`.
+type Shared = { seen: Map<i64, Met[]>, near: Near[] }
+
+// Whether `a` and `b`, two of one type, say the same: neither is a value, of which more is known.
+function saysSame(a: Met, b: Met): boolean {
+  return [a, b].every((m) => m.v.made == null && m.v.tree == null && m.v.read == null)
+    && a.made == b.made
+    && a.exact == b.exact
+    && a.inner == b.inner
+    && a.fixed == b.fixed
+    && a.told == b.told
+    && a.said == b.said
+}
+
+// The members `held` of a union that say the type parameters of a value of type `t` though a member `free` takes it: it
+// passes the test for each at some types, and what is one of them may be of that member too, but not the reverse. `own`
+// is `Near.made` for it.
+function closest(w: Walk, held: i32[], free: i32[], t: i32, own: i32): i32[] {
+  const takes = free.filter((x) => deliver(w.ts, t, x, false).how != "refused")
+  return if takes.length == 0 { [] } else { held.filter((h) => {
+    const any = atUnknown(w.opens, h)
+    const is_ = (a: i32, b: i32) => testsAtSome(w.ts, a, b)
+    return (is_(t, any) == FITS || is_(own, any) == FITS)
+      && takes.some((x) => is_(any, x) != NEVER_FITS && is_(x, any) != FITS)
+  }) }
+}
+
+// `t` as what a slot of it gives back, where it is a type.
+function slotOf(w: Walk, t: i32): i32 { return if t < 0 { t } else { slotType(w.ts, t) } }
+
+// Member `t` of the type of `m`.
+function partOf(m: Met, t: i32): Met {
+  return {
+    v: plain(t, ovOf(-1)),
+    made: -1,
+    inner: m.inner,
+    fixed: m.fixed,
+    told: m.told,
+    said: m.said,
+  }
 }
 
 // `v`, where a test showed what the list, map or set holds, at its declared type, at which alone it is handed on (N1.2).
@@ -163,8 +229,8 @@ function declaredList(w: Walk, v: Value): Value {
   return out
 }
 
-// `addMet` inside the pairs of recursive types `open`.
-function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
+// `addMet` in the walk that has `shared`.
+function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   const v = declaredList(w, m.v)
   // A result that is not written says nothing.
   if p < 0 || v.ty == NEVER { return }
@@ -204,28 +270,50 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
           },
           hole,
           met,
-          open,
+          shared,
         )
       }
       return
     }
   }
   const pair = pairKey(p, v.ty)
-  if open.includes(pair) { return }
-  const under = open.concat([pair])
+  const seen = shared.seen[pair] ?? []
+  // A second time says no more, and a recursive type meets itself.
+  if seen.some((o) => saysSame(o, m)) { return }
+  shared.seen[pair] = [...seen, m]
   const ms = membersOf(w.ts, p)
   if ms.length > 1 {
-    // A member without the type parameter takes the values that it can.
-    const fits = ms.some(
-      (m) => !hasParam(w.ts, m) && deliver(w.ts, v.ty, m, false).how != "refused",
-    )
-    if fits { return }
-    // Of an argument of several types, only what no other member takes is the type parameter's.
     const free = ms.filter((x) => !hasParam(w.ts, x))
+    const held = ms.filter((x) => hasParam(w.ts, x))
     const all = membersOf(w.ts, v.ty)
-    const rest = all.filter(
-      (t) => !free.some((x) => deliver(w.ts, t, x, false).how != "refused"),
-    )
+    // A member without a type parameter takes the values that it can, but for those with a closer member.
+    const rest: i32[] = []
+    // What the call writes at a slot says as much as what it writes elsewhere.
+    const exact = m.exact
+    const own: Met = {
+      v: m.v,
+      made: slotOf(w, m.made),
+      inner: m.inner,
+      fixed: m.fixed,
+      told: m.told,
+      said: m.said,
+      exact: if exact == null { null } else { slotOf(w, exact) },
+    }
+    for t in all {
+      const one = if all.length == 1 { own } else { partOf(m, t) }
+      const made = if one.made < 0 { t } else { madeTexts(w.ts, one.made) }
+      const at = closest(w, held, free, t, made)
+      if at.length > 0 {
+        shared.near.push({ from: t, made, exact: one.exact ?? -1, at })
+      }
+      for x in at { addIn(w, x, one, hole, met, shared) }
+      if at.length == 0
+        && !free.some((x) => deliver(w.ts, t, x, false).how != "refused") {
+        rest.push(t)
+      }
+    }
+    // Of an argument of several types, only what no other member takes is the type parameter's.
+    if rest.length == 0 { return }
     const one: Met = if rest.length == all.length { m } else { {
       v: plain(unionOf(w.ts, rest), ovOf(-1)),
       made: m.made,
@@ -236,30 +324,14 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
     } }
     // Where nothing else says which, `T | T[]` takes a list as a `T`.
     const whole = met.length == 0 && ms.includes(hole)
-    if whole { addIn(w, hole, one, hole, met, under) }
+    if whole { addIn(w, hole, one, hole, met, shared) }
     for x in ms {
       if whole && x == hole { continue }
       if x == hole || rest.length < 2 {
-        addIn(w, x, one, hole, met, under)
+        addIn(w, x, one, hole, met, shared)
         continue
       }
-      for t in rest {
-        addIn(
-          w,
-          x,
-          {
-            v: plain(t, ovOf(-1)),
-            made: -1,
-            inner: m.inner,
-            fixed: m.fixed,
-            told: m.told,
-            said: m.said,
-          },
-          hole,
-          met,
-          under,
-        )
-      }
+      for t in rest { addIn(w, x, partOf(m, t), hole, met, shared) }
     }
     return
   }
@@ -272,7 +344,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
   // A list with a name has its type, whatever is written in it.
   const named = m.inner || v.read != null
   if n.form == "func" {
-    for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, under) }
+    for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, shared) }
     const own = kindOf(w.ts, v.ty)
     if own.form != "func" || own.kids.length != n.kids.length { return }
     for k, i in n.kids {
@@ -293,7 +365,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         },
         hole,
         met,
-        under,
+        shared,
       )
     }
   } else if n.form == "map" || n.form == "set" {
@@ -313,7 +385,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
         },
         hole,
         met,
-        under,
+        shared,
       )
     }
   } else if n.form == "list" {
@@ -335,7 +407,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
       },
       hole,
       met,
-      under,
+      shared,
     )
   } else if n.form == "record" {
     for name, i in n.names {
@@ -356,7 +428,7 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], open: i64[]) {
           },
           hole,
           met,
-          under,
+          shared,
         )
       }
     }
@@ -371,7 +443,7 @@ function addWritten(
   known: i32,
   hole: i32,
   met: Met[],
-  open: i64[],
+  shared: Shared,
 ) {
   const a = functionOf(w, known)
   const s = if a == null { null } else { a.sig }
@@ -393,7 +465,7 @@ function addWritten(
       },
       hole,
       met,
-      open,
+      shared,
     )
   }
 }
@@ -551,7 +623,7 @@ export function metByNames(w: Walk, a: Answer, params: i32[]): Brought {
   const vs = s.params.mapIndexed(
     (_p, i) => plain(if i < params.length { params[i] } else { NEVER }, ovOf(-1)),
   )
-  const met = metBySaid(w, h, s, vs, [])
+  const met = metBySaid(w, h, s, vs, [], vs.map((_v) => []))
   for found, k in met {
     const at = fnTpBoundOf(a.node, k)
     const asked = if at < 0 { [] } else { methodsAsked(a.home, annTsOf(at)) }
