@@ -16,8 +16,11 @@ there brings that method.
 **Invariant of failed casts.** What a failed plain `as` hands back is decided by the type that the text and the tests
 before the cast give the value, and never by a type argument ([E8.6](../../spec/expressions.md#e8-6)).
 
-**Class prevented.** A cast that hands back something else because a call made a type parameter a union. A bound met by one function and a body that calls another, or that calls the caller's for a value of
-its own, and a function value that does what another module than the one that names it says.
+**Class prevented.** A bound met by one function and a body that calls another, or that calls the caller's for a value
+of its own, and a function value that does what another module than the one that names it says.
+
+**Class prevented for casts.** A failed cast that hands back something else because a call made a type parameter a union,
+or the same type as one beside it.
 
 ## Interface
 
@@ -26,7 +29,9 @@ its own, and a function value that does what another module than the one that na
 | what meets a bound's method | `compiler/core/generics.vl:metBy` | `generics.vl:methodIn`, `generics.vl:lentTo` |
 | the functions that a call lends | `compiler/core/generics.vl:lentTo` | `calls.vl:run` |
 | the type parameter that the text says an expression is of | `compiler/core/says.vl:parameterOf`, `parametersOf` for the arguments of a call | `calls.vl:methodOf`, `calls.vl:run`, `generics.vl:boundBy` |
-| whether a failed plain `as` hands back its value or null | `compiler/core/says.vl:handedBack` | `picks.vl:giveBack` |
+| whether a failed plain `as` hands back its value or null | `compiler/core/says.vl:missGives` | `picks.vl:giveBack` |
+| what a test or a write left of what the text says | `compiler/core/says.vl:testSays`, kept in `known.vl:Fact.named` and read by `nulls.vl:testedTo` | `says.vl:shownSays`, and `handedSays` for a function inside |
+| what the text says of the parameters of a lambda that is assigned | `compiler/core/says.vl:noteAssigned` | `exprs.vl:assignment` |
 | the type parameters that the type texts of a module name | `compiler/core/says.vl:textsOf`, by `kinds.vl:namedParts` where patterns name types | `says.vl:nameMarks` |
 | what the text says of a value | `compiler/core/says.vl:saidOf`; of a call and an operator what ran, by `noteCall` and `noteOperator` | `says.vl:parameterOf`, `beginSays`, `argumentsSay` |
 | whether a use of a variable leaves what is said of its parts | `compiler/core/says.vl:onlyReads` | `says.vl:everySays`, `lambdaSays`, `isChanging` |
@@ -78,8 +83,9 @@ its own, and a function value that does what another module than the one that na
 - What the text says is also followed in a function with a plain `as`, where a type parameter has no bound: a cast
   that misses gives the value back only if the text gives it a union (E8.6). A parameter without a type, an `infer` and
   a part of a value of a type parameter without a bound have one mark, of a type that only the call says
-  (`says.vl:callMark`). A member of what the text says that a test before the cast took is no part of it there
-  (`says.vl:leftOf`). Where the text doesn't say it, a value of one type gives null, and one of several is refused as
+  (`says.vl:callMark`). What a test leaves of that is said by the test's own text, for the types of the call may not
+  tell it: `x is f64` says `f64` of a `T | E`, and its other arm `T | E` (`says.vl:testSays`). It stands as long as the
+  fact that the test showed (`Fact.named`). After a write the types say what is left (`says.vl:leftOf`). Where the text doesn't say it, a value of one type gives null, and one of several is refused as
   not built if a type argument may be why (Gaps).
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
   callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
@@ -161,9 +167,10 @@ its own, and a function value that does what another module than the one that na
 
 - A plain `as` is refused where a type argument that is a union may have made the value one and the text doesn't say it:
   the arms of an `if` or a `match`, `x ?? y`, an element of a list without a written type, a call of a function without a
-  written result that has several statements or is in another module, a variable that a function inside changes, and
-  `typeof x`. So is one after a test that names a type which the call also gave the type parameter: `x is f64` for a
-  `T | f64` where `T` is `f64`.
+  written result that has several statements or is in another module, a call of a lambda without a written result, a field
+  that a pattern takes from what such a call gives, a variable that a function inside changes, and `typeof x`. So is one
+  after a write of a value of a type which the call also gave the type parameter: `x = 1.5` for a `T | f64` where `T` is
+  `f64`.
 
 ## How it is checked
 
