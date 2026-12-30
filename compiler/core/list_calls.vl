@@ -21,7 +21,9 @@ import { Answer, hasHole } from "./record"
 import { restsOnWrites, stillKnown } from "./nulls"
 import { openAt } from "./opens"
 import { BOOL, NEVER, NOTHING, NULL, UNKNOWN, VOID } from "./table"
-import { besideHoles } from "./functions"
+import { besideHoles, isSaid } from "./functions"
+import { isTaken } from "./generics"
+import { refusedAt } from "./reach"
 import { shapeOf } from "./shapes"
 import { funcOf, listOf } from "./types"
 import {
@@ -60,8 +62,16 @@ export function listCall(
   const list = inVariable(w, v)
   const at = n.callArgs[0]
   const wrong = w.faults.length
-  // A lambda there learns how many arguments it is given, and nothing of their types.
-  const place = funcOf(w.ts, [UNKNOWN], [false], UNKNOWN)
+  // A lambda there learns how many arguments it is given, and nothing of their types. What it gives has the type of the
+  // elements at the place of the call, where that refuses what the lambda gives by itself.
+  const to = if name == "map" && w.i.reaches.has(factAt(w, node)) { listWanted(w, node, want) } else { -1 }
+  const part = if to < 0 { -1 } else { slotOf(w, to) }
+  const place = funcOf(
+    w.ts,
+    [UNKNOWN],
+    [false],
+    if part >= 0 && isSaid(w, part) { part } else { UNKNOWN },
+  )
   const own = besideHoles(w, [at], place, () => w.run.innerAt(w, at))
   if w.faults.length > wrong { return noValue() }
   const g = if own == null { besideHoles(w, [at], place, () => w.run.expr(w, at, -1)) } else { noValue() }
@@ -157,7 +167,7 @@ function emptyList(
   want: i32,
 ): Value {
   const place = besideFact(factAt(w, node))
-  const to = if isMap { builtAt(w, raisedTo(w, place) ?? want, "list") } else { -1 }
+  const to = if isMap { listWanted(w, node, want) } else { -1 }
   const ty = if to >= 0 { to } else if isMap && gives >= 0 { listOf(w.ts, gives, false) } else { listOf(w.ts, openAt(w.opens, "none " + placeName(w, node), "walk"), false) }
   w.b.node = node
   const v = plain(
@@ -186,6 +196,11 @@ function ranAt(w: Walk, at: i32, node: i32) {
   if w.typed.includes(node) { w.typed.push(bare(at)) }
 }
 
+// The list type that the uses or the place, of type `want`, of the `map` call at `node` ask for, or -1.
+function listWanted(w: Walk, node: i32, want: i32): i32 {
+  return builtAt(w, raisedTo(w, besideFact(factAt(w, node))) ?? want, "list")
+}
+
 function mapped(
   w: Walk,
   list: Value,
@@ -196,7 +211,7 @@ function mapped(
 ): Value {
   // `node` itself is the call of `f`.
   const place = besideFact(factAt(w, node))
-  const to = builtAt(w, raisedTo(w, place) ?? want, "list")
+  const to = listWanted(w, node, want)
   // The type of what `f` gives is known once it is called.
   const none = listOf(w.ts, BOOL, false)
   const new_ = builtOf(
@@ -216,6 +231,9 @@ function mapped(
     const r = f(e)
     isEnd = r.ty == NEVER && !w.live
     if r.ty == VOID { fault(w, at, { q: "novalue" }) }
+    if to >= 0 && w.live && (r.ty == NEVER || !isTaken(w, r, slotOf(w, to))) {
+      refusedAt(w, r, node)
+    }
     if r.ty == NEVER || r.ty == VOID { return }
     if to < 0 && shapeOf(w.ts, r.ty) == NULL {
       fault(w, node, { q: "null only" })

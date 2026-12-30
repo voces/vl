@@ -122,6 +122,7 @@ import {
 import {
   Through,
   boundBy,
+  isTaken,
   leftBy,
   lentIn,
   lentTo,
@@ -194,6 +195,7 @@ import {
   takesAlong,
 } from "./functions"
 import { isListCall, listCall } from "./list_calls"
+import { reached, reaches, toldIn } from "./reach"
 import {
   calledTok,
   capturedBy,
@@ -237,7 +239,6 @@ import {
   literalKind,
   mayBeNull,
   meets,
-  nameFor,
   noValue,
   noteRises,
   nothing,
@@ -1043,10 +1044,19 @@ function ran(
     marks[0] = w.b.at.length
   }
   noteLambdas(w, a, own, places, first, firstAt, node)
+  const wrong = w.faults.length
+  const noted = toldIn(w)
+  const said = if types_.length > 0 { null } else { reached(w, a, s, node, want) }
+  const alone: i32[] = if said == null { [] } else { saidWhole(w, s, said) }
   for arg, i in own {
     const p = places[i]
     const to = s.params[p]
-    const v = if hasHole(w.ts, s, to) { besideHoles(w, [arg], to, () => w.run.expr(w, arg, -1)) } else { w.run.expr(w, arg, to) }
+    const v = if hasHole(w.ts, s, to) { besideHoles(
+      w,
+      [arg],
+      said?.params[p] ?? to,
+      () => w.run.expr(w, arg, if said == null || isName(arg) { -1 } else { alone[p] }),
+    ) } else { w.run.expr(w, arg, to) }
     // A parameter with no type takes its type from the argument.
     if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { asTyped(w, v, arg) }
     nodes[p] = arg
@@ -1059,10 +1069,15 @@ function ran(
     const all = if hasHole(w.ts, s, to) { besideHoles(
       w,
       more,
-      slotType(w.ts, elementOf(w.ts, to)),
-      () => restOf(w, more, -1, node),
+      slotType(w.ts, elementOf(w.ts, said?.params[single] ?? to)),
+      () => restOf(w, more, if said == null { -1 } else { alone[single] }, node),
     ) } else { restOf(w, more, to, node) }
-    if all == null { return noValue() }
+    if all == null {
+      if types_.length == 0 {
+        reaches(w, s, noValue(), wrong, noted, node, want)
+      }
+      return noValue()
+    }
     nodes[single] = node
     vs[single] = all
     marks[single] = w.b.at.length
@@ -1125,9 +1140,19 @@ function ran(
     want,
     ended,
   )
+  if types_.length == 0 { reaches(w, s, gives, wrong, noted, node, want) }
   findsShared(w, a, nodes, vs, gives, want)
   return gives
 }
+
+// The parameters of `said`, which is `s` at what the place of a call says, that say something of a whole argument: -1 for
+// one with a type parameter left in it.
+function saidWhole(w: Walk, s: Signature, said: Signature): i32[] {
+  return said.params.map((p) => if hasHole(w.ts, s, p) { -1 } else { p })
+}
+
+// Whether `node` is a name: nothing is made there.
+function isName(node: i32): boolean { return nodeAt(bare(node)) is Ident }
 
 // Whether default `d` of a parameter, or -1, stands in for its argument wherever the function is called from.
 function isFilled(d: i32): boolean {
@@ -2181,18 +2206,6 @@ function boundAt(
       met.map((t) => argumentAt(w, settledName(w.ts, t), keeps)),
     ),
   }
-}
-
-// Whether argument `v` goes to a parameter of type `p`.
-function isTaken(w: Walk, v: Value, p: i32): boolean {
-  if p < 0
-    || deliver(w.ts, v.ty, p, false).how != "refused"
-    || nameFor(w, v, p) >= 0 {
-    return true
-  }
-  const m = v.made
-  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
-    || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
 // The type that a parameter written at `p` has for `v`, out of argument `node`. A lambda written there takes its

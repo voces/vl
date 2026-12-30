@@ -34,6 +34,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `joins.vl` | values that meet, tests, parts, which operator works at which number type | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:works`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
 | `consts.vl` | calculations over numbers written in the source ([numbers.md](numbers.md)) | `compiler/core/consts.vl:computedTree`, `compiler/core/consts.vl:readingOf` |
+| `reach.vl` | what the place of a call says of its arguments ([reached-arguments.md](reached-arguments.md)) | `compiler/core/reach.vl:reached`, `compiler/core/reach.vl:reachesMore` |
 | `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
 | `self_held.vl` | a result that holds itself ([walk.md](walk.md)) | `compiler/core/self_held.vl:tied`, `compiler/core/self_held.vl:levelsOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
@@ -331,9 +332,8 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
 - Reading in place is refused by types alone where the closed logs could show that no value of the
   other function type reaches the place. `null` alone is read as a nullable function, and as no other
   nullable reference that is stored another way.
-- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
-  final at the first question, also for a function that asks about itself while its body is walked,
-  since every answer is kept, those about unions that hold the function too.
+- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be final at the first
+  question, also for a function that asks about itself, since every answer is kept.
 - To compile, a callback given to std's `some` or `every` costs about five times a `for` loop with a
   test, one given to `map` or `filter` about three times, and `includes` about twice.
 - `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`.
