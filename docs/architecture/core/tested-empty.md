@@ -48,9 +48,11 @@ next round then finds that `xs` is no `i32[]`, takes the other arm, and the prog
    notes itself before `e` is read at the type of the entries (`values.vl:fills`).
 6. **Which part a test is about.** `opens.vl:saidOf` walks the value's type and the tested type side by side. A test of
    one field of a record says nothing of the others, and neither does a use that meets nothing at a part.
-7. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
+7. **Past the arm.** Where the paths meet, a value that only one of them tested is of its own type again, with its open
+   parts, beside what the other path knows (`opens.vl:untold`). So an arm without a use says nothing to the tests after it.
+8. **Arms that disagree.** Where two tests need types of which neither fits the other, and no use outside a test says
    which, the second use is refused, or the call where a function has both (`opens.vl:apartIn`).
-8. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
+9. **A generic nominal type.** `mk()` for `type N<T> = new { v: T[] }` and `mk<T>(): N<T>` gives an `N` whose argument
    nothing decided. It passes a test for an `N` with another argument there if all that it is made of passes
    (`fits.vl:isUndecidedOf`), and in the arm it is of the tested type, also as a field of a record
    (`joins.vl:filledAs`). It passes none for another declaration or another decided argument. An argument that is in the
@@ -70,9 +72,11 @@ in records, are compared with outputs worked out from the rule.
 
 ## Gaps
 
-- In a union, an arm that uses nothing gives the type too: after `if b is N<boolean> { print("x") }` for a `b` of type
-  `N<T> | null`, or of a plain `{ v: T[] } | null`, it is an `N<boolean>`. The step that removes it: the arms meet past
-  the test with the open part, not with what the test showed.
+- In a union of two records an arm that only looks gives the type too: after `if b is N<boolean> { print(b.v.length) }`
+  for a `b` of type `N<T> | { z: string }`, it is an `N<boolean>`, since a value of the other record may have a `v` of its
+  own and the read joins the two (`unions.vl:viewed`). The step that removes it: the open one of the two is read as
+  another container, as empty (`lookedAt`).
+- A place written as the bound of a type parameter, `g<T: string[]>(x: T)`, tells an argument nothing.
 - A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
   `N<i32 | null>` in a list, a field or a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). The step that removes it: the shape of a nominal type
   keeps the open members of its arguments.
