@@ -346,7 +346,7 @@ function f(k: K) {
 > Why: `x is L` and `x == L` read the same, so it would be a trap if only one of them narrowed.
 
 > Status: partial: a test for a float, such as `x == 2.5`, does not narrow a type that also holds something else,
-> such as `f64 | null`.
+> such as `f64 | null`. After a failed test for a literal that goes to a `new` type of several types, such as `v == 5` for a `v: string | B` with `type B = new (i32 | f64)`, `v is B` is false. For a `v: f64 | 4294967295` that holds the `f64` 4294967295.0, `v == 4294967295` is false, and true if it is asked again in the `else`.
 
 ### <a id="n2-4"></a>**N2.4** Testing a field that tells records apart
 

@@ -306,8 +306,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - `match` takes no literal pattern for a `new boolean` or a `new f64`, nor beside other members
   ([S7.4](../../spec/statements.md#s7-4)).
 - A nominal type made of another nominal type that has several is opened to the end: `else` of `b is string` for a `new (N |
-  string)` has the types of `N`, and doesn't go to a place of `N`. A test for a number does so to each `new` type of several
-  types, and reading a union of two such types after it stops the compiler (N2.3 in core-open-work.md).
+  string)` has the types of `N`, and doesn't go to a place of `N`. A test for a literal that goes to a `new` type of
+  several types does so to that type, and reading a union of two such types after it stops the compiler (N2.3 in core-open-work.md).
 - A list or a record that is written out goes to no nominal type of several beside a value of it in a new list or among
   several results. In a choice or a loop it does.
 - A list or a record that is written out is not compared with a `new (i32[] | null)` or the like.
