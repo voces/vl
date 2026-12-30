@@ -40,7 +40,6 @@ the owner, who may change the rule instead.
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
 | [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |
-| [T9.6](../spec/functions.md#t9-6), an argument that says nothing | `const r = l([])`, `r.push("a")` for `function l<A>(v: A[]): A[] { return v }` | `A` is `never`: refused | the expected type decides, or for `[]` a later use. For `function m<A>(v: A \| null): A[] { return [] }` it refuses `m(null).push("a")` |
 | [T9.11g](../spec/functions.md#t9-11g), types that grow several times before a branch ends them | `f<i32>(1)` for `function f<T>(n: i32): i32 { return match T { i32[][][][] => 4, _ => f<T[]>(n) } }` | takes it | refused as growing without end, with a message that says so. With `i32[][][]` it works |
 | [T9.14a](../spec/functions.md#t9-14a), another module's list whose functions differ only in their results | `fs.push((q: string) => 2)` for `export const fs = [(q: string) => 1, (q: string) => "a"]` | takes it | "not built yet: a variable that holds one of several functions" |
 | [T9.15](../spec/functions.md#t9-15), a `let` passed to an unannotated parameter that is called | `let m = b`, `m = a`, `t(m)` for `function a(x) { print("a") }`, `function b(x) { return x }` and `function t(f) { f(1) }` | prints a | refused: cannot assign to `f` |
@@ -48,6 +47,10 @@ the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
+- A method whose `self` has the field at a type parameter, on a union with such a member, where the type comes from
+  outside the call and the function around it: for `function name<T>(self: P | D<T>, o: T[])` and `function f(v: P | M)
+  { const xs = []; v.name(xs); return xs }`, a use of what `f` gives (`compiler/core/calls.vl:run`). Likewise a `T`
+  that only a bound's own parameters, or the type expected of the result, would say. `v.name<i64>(xs)` works.
 - A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
   `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
 - A method whose `self` is a union with a type parameter inside a member ([E11.6](../spec/expressions.md#e11-6)): `"hello".slice(1, 3)`
