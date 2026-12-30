@@ -1,18 +1,89 @@
-// A digest that says content is equal in every build and process.
+// Digests that say content is equal in every build and process.
 
+import { decodeUtf8Unchecked } from "std:bytes"
 import { sha256 } from "std:hash"
-
-const HEX = "0123456789abcdef"
 
 // 128 bits of the SHA-256 of `bytes`.
 export function digestOf(bytes: u8[]): string {
   const h = sha256(bytes)
-  let s = ""
+  const out: u8[] = []
   for i in 0 until 16 {
     const b: i32 = h[i]
-    s = s + HEX.slice(b >> 4, (b >> 4) + 1) + HEX.slice(b & 15, (b & 15) + 1)
+    putDigit(out, b >> 4)
+    putDigit(out, b & 15)
   }
-  return s
+  return decodeUtf8Unchecked(out, 0, 32)
 }
 
 export function digestOfText(s: string): string { return digestOf(s.bytes()) }
+
+// Appends the hexadecimal digit of `n`, which is below 16.
+function putDigit(out: u8[], n: i32) {
+  out.push(if n < 10 { 48 + n } else { 87 + n })
+}
+
+// The factors of MurmurHash3's 128 bits for 64-bit machines.
+const FIRST: i64 = -8663945395140668459
+const SECOND: i64 = 5545529020109919103
+
+// The same at a small part of the cost: MurmurHash3, 128 bits. Two contents have one digest by chance no more
+// often than with `digestOf`, but a program can be written so that two of its own have one. So it tells no
+// types apart, and nothing that comes from outside the program.
+export function quickDigest(b: u8[]): string {
+  const n = b.length
+  let h1: i64 = 0
+  let h2: i64 = 0
+  let at = 0
+  while at + 16 <= n {
+    h1 = h1 ^ first(long(b, at))
+    h1 = (turned(h1, 27) + h2) * 5 + 1390208809
+    h2 = h2 ^ second(long(b, at + 8))
+    h2 = (turned(h2, 31) + h1) * 5 + 944331445
+    at += 16
+  }
+  h2 = h2 ^ second(rest(b, at + 8))
+  h1 = h1 ^ first(rest(b, at))
+  h1 = h1 ^ n
+  h2 = h2 ^ n
+  h1 += h2
+  h2 += h1
+  h1 = mixed(h1)
+  h2 = mixed(h2)
+  h1 += h2
+  h2 += h1
+  const out: u8[] = []
+  for h in [h1, h2] {
+    for k in 60 to 0 step -4 { putDigit(out, ((h >>> k) & 15) as% i32) }
+  }
+  return decodeUtf8Unchecked(out, 0, 32)
+}
+
+function first(k: i64): i64 { return turned(k * FIRST, 31) * SECOND }
+function second(k: i64): i64 { return turned(k * SECOND, 33) * FIRST }
+
+function turned(x: i64, by: i64): i64 { return (x << by) | (x >>> (64 - by)) }
+
+function mixed(x: i64): i64 {
+  const a = (x ^ (x >>> 33)) * -49064778989728563
+  const b = (a ^ (a >>> 33)) * -4265267296055464877
+  return b ^ (b >>> 33)
+}
+
+// The eight bytes from `at` on as a number, the first the lowest.
+function long(b: u8[], at: i32): i64 {
+  const low = b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)
+  const high = b[at + 4]
+    | (b[at + 5] << 8)
+    | (b[at + 6] << 16)
+    | (b[at + 7] << 24)
+  return (low & 4294967295) | ((high as i64) << 32)
+}
+
+// The same of as many of those as there are.
+function rest(b: u8[], at: i32): i64 {
+  let out: i64 = 0
+  for k in 7 to 0 step -1 {
+    if at + k < b.length { out = (out << 8) | b[at + k] }
+  }
+  return out
+}
