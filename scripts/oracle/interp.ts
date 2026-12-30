@@ -860,7 +860,7 @@ function floatJoinTree(e: Expr): boolean {
   const leaf = (x: Expr): boolean => {
     if (isConstTree(x)) return treeHas(x, "float");
     if (x.k === "un") return x.op === "-" && leaf(x.e);
-    if (x.k === "bin") return ["+", "-", "*", "/", "%"].includes(x.op) && (leaf(x.l) || isConstTree(x.l)) && (leaf(x.r) || isConstTree(x.r)) && (leaf(x.l) || leaf(x.r));
+    if (x.k === "bin") return ["+", "-", "*", "/", "~/", "%"].includes(x.op) && (leaf(x.l) || isConstTree(x.l)) && (leaf(x.r) || isConstTree(x.r)) && (leaf(x.l) || leaf(x.r));
     if (x.k === "if") {
       const tail = (b: Stmt[] | null) => { const t = b && b.length ? b[b.length - 1] : null; return !!t && t.k === "expr" && leaf(t.e); };
       return tail(x.t) && tail(x.f);
@@ -876,7 +876,7 @@ function isConstTree(e: Expr, env?: Env): boolean {
   // block-local one is, once declared, when `env` is given.
   if (e.k === "id") return constNames.has(e.name) || !!env?.lookup(e.name)?.tree;
   if (e.k === "un") return (e.op === "-" || e.op === "~") && isConstTree(e.e, env);
-  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l, env) && isConstTree(e.r, env);
+  return e.k === "bin" && ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isConstTree(e.l, env) && isConstTree(e.r, env);
 }
 
 // A constant tree that may also hold an `if` whose arms are constant trees: a literal join, whose
@@ -890,7 +890,7 @@ function isJoinTree(e: Expr): boolean {
     return tail(e.t) && tail(e.f);
   }
   if (e.k === "un") return (e.op === "-" || e.op === "~") && isJoinTree(e.e);
-  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isJoinTree(e.l) && isJoinTree(e.r);
+  return e.k === "bin" && ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isJoinTree(e.l) && isJoinTree(e.r);
 }
 
 // E9.1: a literal tree over `if` and `match` joins has one value per path: the tree with each join
@@ -900,7 +900,7 @@ function isJoinTree(e: Expr): boolean {
 const perPathMemo = new WeakMap<object, Expr | null>();
 function perPathJoin(e: Expr): Expr | null {
   if (perPathMemo.has(e)) return perPathMemo.get(e)!;
-  const OPS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"];
+  const OPS = ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"];
   const litTree = (x: Expr): boolean => isNumLit(x) || (x.k === "un" && (x.op === "-" || x.op === "~") && litTree(x.e)) ||
     (x.k === "bin" && OPS.includes(x.op) && litTree(x.l) && litTree(x.r));
   const kind = (x: Expr) => (treeHas(x, "float") ? 1 : 0) | (treeHas(x, "radix") ? 2 : 0);
@@ -977,7 +977,7 @@ function negatedRadix(e: Expr): boolean {
 function radixShaped(e: Expr): boolean {
   if (e.k === "int") return !!e.radix;
   if (e.k === "un") return (e.op === "-" || e.op === "~") && radixShaped(e.e);
-  return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) &&
+  return e.k === "bin" && ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) &&
     (radixShaped(e.l) || radixShaped(e.r));
 }
 
@@ -1062,9 +1062,9 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
   const w = radixWidth(op, a, b, expK);
   const at = (w: 32 | 64, p: bigint, q: bigint): bigint => {
     const W = BigInt(w), x = BigInt.asIntN(w, p), y = BigInt.asIntN(w, q), n = y & (W - 1n);
-    if ((op === "/" || op === "%") && y === 0n) throw new Trap("integer divide by zero");
-    if (op === "/" && y === -1n && x === -(1n << (W - 1n))) throw new Trap("integer overflow");
-    const r = op === "/" ? x / y : op === "%" ? x % y : op === "&" ? x & y : op === "|" ? x | y : op === "^" ? x ^ y
+    if ((op === "/" || op === "~/" || op === "%") && y === 0n) throw new Trap("integer divide by zero");
+    if ((op === "/" || op === "~/") && y === -1n && x === -(1n << (W - 1n))) throw new Trap("integer overflow");
+    const r = op === "/" || op === "~/" ? x / y : op === "%" ? x % y : op === "&" ? x & y : op === "|" ? x | y : op === "^" ? x ^ y
       : op === "<<" ? x << n : op === ">>" ? x >> n : BigInt.asUintN(w, x) >> n;
     return BigInt.asIntN(w, r);
   };
@@ -1094,10 +1094,10 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
 
 // The exact value of radix operator `op` over exact operands, or null where it has none.
 function exactOp(op: string, x: bigint, y: bigint): bigint | null {
-  if ((op === "/" || op === "%") && y === 0n) return null;
+  if ((op === "/" || op === "~/" || op === "%") && y === 0n) return null;
   if ((op === "<<" || op === ">>" || op === ">>>") && (y < 0n || y > 1024n)) return null;
   switch (op) {
-    case "/": return x / y;
+    case "/": case "~/": return x / y;
     case "%": return x % y;
     case "&": return x & y;
     case "|": return x | y;
@@ -1134,7 +1134,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
       // the checker refuses a decimal tree's zero divisor; what reaches here runs, and traps (T1.2);
       // a radix tree's divisor is read at its width, which may make it zero (ruling A)
       // D2.3: a constant integer division by zero has no value, so it is refused, radix or not.
-      case "/": if (y === 0n) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return L(x / y);
+      case "/": case "~/": if (y === 0n) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return L(x / y);
       case "%": if (y === 0n) throw new TypeFault("division by zero in a constant expression"); if (radix) return radixAtWidth(op, a, b, expK); return L(x % y);
       case "&": case "|": case "^": case "<<": case ">>": case ">>>":
         if (radix) return radixAtWidth(op, a, b, expK);
@@ -1230,7 +1230,7 @@ function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
       case "+": return (p + q) | 0;
       case "-": return (p - q) | 0;
       case "*": return Math.imul(p, q);
-      case "/": if (q === 0) throw new Trap("integer divide by zero"); if (p === I32_MIN && q === -1) throw new Trap("integer overflow"); return Math.trunc(p / q) | 0;
+      case "/": case "~/": if (q === 0) throw new Trap("integer divide by zero"); if (p === I32_MIN && q === -1) throw new Trap("integer overflow"); return Math.trunc(p / q) | 0;
       case "%": if (q === 0) throw new Trap("integer divide by zero"); if (q === -1) return 0; return p % q | 0;
       case "&": return p & q;
       case "|": return p | q;
@@ -1245,7 +1245,7 @@ function arith(op: string, a: Val, b: Val, expK: string | null = null): Val {
       case "+": return wrap64(p + q);
       case "-": return wrap64(p - q);
       case "*": return wrap64(p * q);
-      case "/": if (q === 0n) throw new Trap("integer divide by zero"); if (p === I64_MIN && q === -1n) throw new Trap("integer overflow"); return wrap64(p / q);
+      case "/": case "~/": if (q === 0n) throw new Trap("integer divide by zero"); if (p === I64_MIN && q === -1n) throw new Trap("integer overflow"); return wrap64(p / q);
       case "%": if (q === 0n) throw new Trap("integer divide by zero"); if (q === -1n) return 0n; return p % q;
       case "&": return p & q;
       case "|": return p | q;
@@ -3736,7 +3736,7 @@ export class Interp {
         }
         // A shift is its left operand's type; a constant left has none of its own here (Q8).
         if (["<<", ">>", ">>>"].includes(e.op)) return isConstTree(e.l) ? null : this.staticKind(e.l, env);
-        if (!["+", "-", "*", "/", "%", "&", "|", "^"].includes(e.op)) return null;
+        if (!["+", "-", "*", "/", "~/", "%", "&", "|", "^"].includes(e.op)) return null;
         const a = this.staticKind(e.l, env), b = this.staticKind(e.r, env);
         if (a && b) { try { return wider(a, b); } catch { return null; } }
         // A constant that does not fit its typed i32 peer makes the operator i64
@@ -3946,7 +3946,7 @@ export class Interp {
       return exp ? lit : litDefault(lit);
     }
     // A numeric context flows into both operands of arithmetic (a literal tree adopts it).
-    const arithOp = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(op);
+    const arithOp = ["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(op);
     // A bitwise operator is integer-only (E6.1), so a float context does not reach its operands;
     // a radix constant tree at an f64 computes at 64 bits instead (ruling 4.2).
     if (exp && ["&", "|", "^", "<<", ">>", ">>>"].includes(op)) {
@@ -4917,7 +4917,7 @@ export class Interp {
       if (h) return ops(h);
       if (x.k === "un") return x.op === "-" || x.op === "~" ? ops(x.e) : -1;
       if (x.k === "bin") {
-        if (!["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(x.op)) return -1;
+        if (!["+", "-", "*", "/", "~/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(x.op)) return -1;
         const l = ops(x.l), r = ops(x.r);
         return l < 0 || r < 0 ? -1 : 1 + l + r;
       }
@@ -4972,7 +4972,7 @@ export class Interp {
         case "+": return p + q;
         case "-": return p - q;
         case "*": return p * q;
-        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
+        case "/": case "~/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
         case "%": if (q === 0n) throw new Trap("integer divide by zero"); return p % q;
         case "&": return p & q;
         case "|": return p | q;
@@ -5413,7 +5413,7 @@ function mergeGetters(m: Env, env: Env) {
     env.fns.set(k, [...have, ...fs.filter((f) => !have.includes(f))]);
   }
 }
-const OPERATOR_NAMES = new Set(["[]", "[]=", "+", "-", "*", "/", "%", "^", "<", "<=", ">", ">="]);
+const OPERATOR_NAMES = new Set(["[]", "[]=", "+", "-", "*", "/", "~/", "%", "^", "<", "<=", ">", ">="]);
 
 // A parameter type spelled out in its module's scope, by module (see `argTy` in `callFn`).
 const closedArg = new WeakMap<Ty, Map<Env, Ty | null>>();

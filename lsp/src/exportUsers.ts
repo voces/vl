@@ -136,7 +136,7 @@ export const readAlone = (source: string, key: string, checker: WasmChecker): Mo
 };
 
 // What comes right before a name being used. A name before `=>` may still be a lambda's parameter.
-const BEFORE_USE = new Set(["=", ">", "+", "-", "*", "/", "%", "&", "|", "!", "?", "return", "if", "while"]);
+const BEFORE_USE = new Set(["=", ">", "+", "-", "*", "/", "~/", "%", "&", "|", "!", "?", "return", "if", "while"]);
 const BEFORE_TYPE = new Set([":", "<", "|", "&", "is", "as", "extends"]);
 
 /** The bracket token `t` is, or a blank: a string may spell one. */

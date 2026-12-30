@@ -104,7 +104,8 @@ through the same bytes (`record.vl:Saved`).
   beside a digest of the face of each module below that the guests are of (`Module.below`).
   An instance that calls a function of a module below as one of a written type (`stands.vl`) is a guest of each
   module that hands the function to such a place, whichever made it.
-- **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). Nor is
+- **An instance that is saved alone knows no function inside another and doesn't come back** (`isTellable`). An
+  operator with a `/` in its name counts as one, and is worked out again. Nor is
   anything taken that rests on what is still being walked, and what is taken asks its questions in the order
   that a walk comes to them (`stillSays`).
   Such a one is taken when the walk of its module may already stand, so its file has the answers to its questions
