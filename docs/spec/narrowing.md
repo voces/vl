@@ -575,11 +575,20 @@ print(f([4])) // prints 5
 ```
 
 **What shows that a list is not empty:**
-- `if k.length > 0` or `while k.length > 0`, inside the block. `!= 0`, `>= 1` and `0 < k.length` work
-  too. The opposite test with a `return` shows nothing: after `if k.length == 0 { return 0 }`, `k.pop()`
-  still gives `T | null`.
-- The statement `k.push(…)`, for the rest of the block it is in. At least one argument must not be a
-  spread, since a spread list may be empty.
+- A test that compares `k.length` with a written whole number, where an empty list would give the other
+  answer. `k.length > 0` shows it where it holds, and `k.length == 0` and `k.length < 2` where they fail.
+  This works like every other test: with `!`, `&&` and `||` ([N2.5](#n2-5)), in an `else`
+  ([N3.1](#n3-1)), after a branch that exits ([N3.2](#n3-2)) and in a `while` loop ([N3.3](#n3-3)).
+
+```vl
+function last(k: i32[]): i32 {
+  if k.length == 0 { return 0 }
+  return k.pop() + 1
+}
+print(last([4])) // prints 5
+```
+
+- The statement `k.push(…)`. At least one argument must not be a spread, since a spread list may be empty.
 
 ```vl
 function g(k: i32[], v: i32): i32 {
@@ -591,9 +600,10 @@ print(g([], 4)) // prints 5
 
 **What ends it:**
 - the first `pop`, since it may empty the list. VL does not count, so two pushes still allow only one;
-- a write to `k`, or a call that may change `k`;
-- the end of the block that the `push` is in. A `push` in a branch, a loop body, a nested block or a
-  function value shows nothing after it:
+- a write to `k`, or a call that may change `k`, also in a loop that the code is in ([N5.2](#n5-2)).
+
+After several paths, the list is known not to be empty only if every path leaves it so ([N4.2](#n4-2)). An `if`
+without an `else` has a path that skips the `push`, and a loop body may not run at all:
 
 ```vl
 function h(k: i32[], v: i32): i32 {
@@ -610,9 +620,7 @@ A set is known not to be empty in the same way, after the same tests or after `k
 ([records.md §T7.2](records.md#t7-2)). This changes no type today, since no operation on a set gives
 `T | null`. Any that is added will follow this rule.
 
-> Why: Without this rule you would have to handle a `null` that can never happen. A push inside a branch shows
-> nothing after it, although types from several branches are combined ([N4.2](#n4-2)), because a `pop`
-> uses the knowledge up.
+> Why: Without this rule you would have to handle a `null` that can never happen.
 
 > Status: partial: any call ends it, including one that cannot change `k`.
 

@@ -66,6 +66,7 @@ import { hasNoValue, isOpen } from "./opens"
 import { elementOf, fieldOf, join, keyOf, split, splitByField } from "./joins"
 import { ANY_TEST, testedAt, unfolded, writtenType } from "./tests"
 import { looksIn, stillPasses } from "./looked"
+import { lengthTest } from "./nonempty"
 import { ownRecords } from "./own_records"
 import { madeAlone } from "./made"
 import { isPrint, moduleNamed, sharedNamed } from "./tops"
@@ -341,6 +342,7 @@ export function looksAt(w: Walk, node: i32): boolean {
 
 // Notes that `s` holds of `b` where the walk begins.
 export function standingOf(w: Walk, b: Binding, s: Shown) {
+  if s.steps.includes(CUT) { countsCuts(w) }
   learn(
     w.known,
     {
@@ -769,12 +771,21 @@ export function mayRest(w: Walk, b: Binding, looked: string[], ty: i32): Rests {
 }
 
 // Counts the statements written since the last look that may write into a list or a map, as one write
-// to "[at]", the name of every element and entry at a written index.
+// to "[at]", the name of every element and entry at a written index, and those that may leave a list with fewer
+// elements, or a place with another list, as one end of `CUT`.
 function taken(w: Walk) {
+  if w.shorter >= 0 && w.b.cuts != w.shorter {
+    w.shorter = w.b.cuts
+    w.tick += 1
+    endsAt(w, CUT, w.tick)
+  }
   if w.b.changes == w.changed { return }
   w.changed = w.b.changes
   bump(w, "[at]", NO_PART)
 }
+
+// What ends what is known of the length of a list. Every call does, so no caller is told of it.
+const CUT = "(cut)"
 
 // Counts the stores into lists and maps so far, ahead of code that stores into none.
 export function storedSoFar(w: Walk) { taken(w) }
@@ -2142,7 +2153,10 @@ function show(w: Walk, node: i32, yes: boolean, out: Fact[]) {
       )
     } else if n.binIdent == 0 {
       showEqual(w, n, (n.binOp == "==") == yes, out)
+      showLength(w, n, node, yes, out)
     }
+  } else if n is BinExpr {
+    showLength(w, n, node, yes, out)
   } else if n is IsExpr {
     showSplit(w, n.isObj, testedAt(w, node), yes, out)
   } else if n is Call {
@@ -2431,6 +2445,71 @@ function showEqual(w: Walk, n: BinExpr, yes: boolean, out: Fact[]) {
   if r >= 0 && l < 0 { showSplit(w, n.binLeft, r, yes, out) }
 }
 
+// The part of a list that a fact is about which says that the list holds something. No name is called that.
+const SOME = ".[some]"
+
+// That the list at `p` holds something, as test `node` showed when the count stood at `at`.
+function filledAt(w: Walk, p: Spot, at: i32, node: i32): Fact {
+  return {
+    slot: p.b.slot,
+    ty: BOOL,
+    writes: writesNow(w, p.b),
+    path: p.path + SOME,
+    steps: p.steps.concat([CUT]),
+    ends: true,
+    at,
+    wrote: false,
+    rests: "free",
+    byKnown: false,
+    by: node,
+    own: false,
+    hops: 0,
+    over: NO_CALLS,
+    way: [],
+  }
+}
+
+// What comparison `n` shows of a list whose length it reads: that it holds something, where an empty one gives the
+// other answer (N3.5).
+function showLength(w: Walk, n: BinExpr, node: i32, yes: boolean, out: Fact[]) {
+  const t = lengthTest(n)
+  const p = if t == null || t.empty == yes { null } else { spotOf(w, t.of) }
+  const at = w.testedAt[node]
+  if p == null || at == null || w.tested[node] != writesNow(w, p.b) { return }
+  const f = filledAt(w, p, at, node)
+  if stands(w, f) { out.push(f) }
+}
+
+// Has `taken` count the ends of `CUT` from here on, where something is known that they end.
+function countsCuts(w: Walk) {
+  if w.shorter < 0 { w.shorter = w.b.cuts }
+  taken(w)
+}
+
+// Notes that comparison `n` reads its operands now.
+export function sawLength(w: Walk, n: BinExpr, node: i32) {
+  const t = lengthTest(n)
+  const p = if t == null { null } else { spotOf(w, t.of) }
+  if p == null { return }
+  countsCuts(w)
+  w.tested[node] = writesNow(w, p.b)
+  w.testedAt[node] = w.tick
+}
+
+// Notes that the list at place `node` holds something from here.
+export function knowFilled(w: Walk, node: i32) {
+  const p = spotOf(w, node)
+  if p == null { return }
+  countsCuts(w)
+  knowNow(w, filledAt(w, p, w.tick, node))
+}
+
+// Whether the list at place `node` is known to hold something.
+export function isFilled(w: Walk, node: i32): boolean {
+  const p = if w.known.facts.length == 0 { null } else { spotOf(w, node) }
+  return p != null && factOf(w, p.b, p.path + SOME) != null
+}
+
 // Notes that a test against null reads the part at `node` now, as a value of type `ty`.
 export function sawTest(w: Walk, node: i32, ty: i32) {
   const p = testedSpot(w, node)
@@ -2578,7 +2657,7 @@ export function takenInto(w: Walk, node: i32): Fact[] {
     ahead(
       w,
       by,
-      if f == "[at]" { counted } else if isThrough(f) { NO_PART } else { -1 },
+      if f == "[at]" { counted } else if isThrough(f) || f == CUT { NO_PART } else { -1 },
     )
   }
   // Each is begun anew as what is left of it, so that `turned` finds the end of that too.

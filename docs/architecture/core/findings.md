@@ -219,7 +219,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
   are, against D3.1b.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
-- `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nonempty.vl`).
+- `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
 - An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no
   type written can get another number type without it: `const a: i32 = 100000` and then `const b = a * a`.
   So does a constant such as `0xFFFFFFFF`, which is `-1` as an `i32` and a larger number as an `i64`.
