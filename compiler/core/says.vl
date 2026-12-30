@@ -882,78 +882,110 @@ export function pastArms(w: Walk, mark: i32, shown: Fact[], arms: i32[]) {
     g.named = if was >= 0 { was } else if gone < 0 { -1 } else { unionOf(w.ts, [f.named, gone, toldMark(w)]) }
     back.push(g)
   }
-  if back.length == 0 || arms.every((a) => leaves(w, a, true)) { return }
-  // Only some functions of a name that is called there may be ones that never come back.
-  if arms.every((a) => leaves(w, a, false)) {
+  if back.length == 0 { return }
+  const own: Map<string, i32> = Map()
+  for a in arms { addDeclared(a, own) }
+  const dead: Dead = { shown, own }
+  if arms.every((a) => leaves(w, a, dead, true)) { return }
+  // The text may not say which function a call there means.
+  if arms.every((a) => leaves(w, a, dead, false)) {
     for g in back { g.named = untoldMark(w) }
   }
   know(w, back)
 }
 
+// What is known of code that no walk saw: what the test before it would show, and the names that it declares, each with
+// its declaration.
+type Dead = { shown: Fact[], own: Map<string, i32> }
+
+function addDeclared(at: i32, own: Map<string, i32>) {
+  if at < 0 { return }
+  const n = nodeAt(at)
+  if n is LetDecl { own[n.letName] = n.letInit }
+  if n is Param { own[n.parName] = -1 }
+  if n is FuncDecl && n.fnName != "" { own[n.fnName] = at }
+  for k in nodeChildren(at) { addDeclared(k, own) }
+}
+
 // Whether the text at `at` never goes on to what follows it. No walk saw it, so a call says it by the result that its function
-// is written with: one of its name for `all`, which has to hold of each function that the name may mean, or else of one.
-function leaves(w: Walk, at: i32, all: boolean): boolean {
+// is written with: for `all` surely, or else perhaps.
+function leaves(w: Walk, at: i32, dead: Dead, all: boolean): boolean {
   if at < 0 { return false }
   const n = nodeAt(bare(at))
-  const any = (ks: i32[]) => ks.some((k) => leaves(w, k, all))
-  const each = (ks: i32[]) => ks.every((k) => leaves(w, k, all))
+  const each = (ks: i32[]) => ks.every((k) => leaves(w, k, dead, all))
   if n is FuncDecl { return false }
   if n is IfStmt {
-    return leaves(w, n.ifCond, all) || each([n.ifThen, n.ifElse])
+    return leaves(w, n.ifCond, dead, all) || each([n.ifThen, n.ifElse])
   }
   if n is MatchExpr {
-    return leaves(w, n.matchScrut, all) || each(n.matchBodies)
+    return leaves(w, n.matchScrut, dead, all) || each(n.matchBodies)
   }
   if n is BinExpr && ["&&", "||", "??"].includes(n.binOp) {
-    return leaves(w, n.binLeft, all)
+    return leaves(w, n.binLeft, dead, all)
   }
   if n is WhileStmt || n is ForIn || n is ForRange || n is OptMember {
     return stmtAlwaysExits(bare(at))
   }
-  if stmtAlwaysExits(bare(at)) || n is Call && isNever(w, n, all) {
+  if stmtAlwaysExits(bare(at)) || n is Call && isNever(w, n, dead, all) {
     return true
   }
-  return any(nodeChildren(bare(at)))
+  return nodeChildren(bare(at)).some((k) => leaves(w, k, dead, all))
 }
 
-// Whether call `n` never comes back, by what its callee is written with.
-function isNever(w: Walk, n: Call, all: boolean): boolean {
+// Whether the function at `at` is written to give `never`.
+function givesNever(at: i32): boolean {
+  const d = if at < 0 { null } else { nodeAt(at) }
+  const r = if d is FuncDecl && d.fnRet >= 0 { nodeAt(d.fnRet) } else { null }
+  return r is TypeRef && r.tyName == "never"
+}
+
+// The same for a value of type `t`.
+function valueGivesNever(w: Walk, t: i32): boolean {
+  if t < 0 { return false }
+  const a = functionOf(w, t)
+  if a != null { return givesNever(a.node) }
+  const n = kindOf(w.ts, t)
+  return n.form == "func" && n.kids[n.kids.length - 1] == NEVER
+}
+
+// Whether call `n` never comes back: surely for `all`, or else perhaps. The callee is looked for as a call does it: a field
+// that holds a function comes before a method.
+function isNever(w: Walk, n: Call, dead: Dead, all: boolean): boolean {
   const f = nodeAt(bare(n.callFn))
-  const isWritten = (at: i32) => {
-    const d = if at < 0 { null } else { nodeAt(at) }
-    const r = if d is FuncDecl && d.fnRet >= 0 { nodeAt(d.fnRet) } else { null }
-    return r is TypeRef && r.tyName == "never"
-  }
-  const isOf = (t: i32) => {
-    if t < 0 { return false }
-    const a = functionOf(w, t)
-    if a != null { return isWritten(a.node) }
-    const k = kindOf(w.ts, t)
-    return k.form == "func" && k.kids[k.kids.length - 1] == NEVER
-  }
   if f is Ident {
+    const at = dead.own[f.identName]
+    if at != null {
+      return if at >= 0 && nodeAt(at) is FuncDecl { givesNever(at) } else { !all }
+    }
     const b = bindingOf(w, f.identName) ?? sharedNamed(w, f.identName)
     if b != null {
-      return if b.func == null { isOf(b.ty) } else { isWritten(b.func.decl) }
+      return if b.func == null { valueGivesNever(w, b.ty) } else { givesNever(b.func.decl) }
     }
+    return areNever(meaningsOf(w, f.identName), all)
   }
-  const name = if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
-  const means = if name == "" { [] } else { meaningsOf(w, name).filter((a) => a.node >= 0) }
-  if means.length > 0 {
-    return if all { means.every((a) => isWritten(a.node)) } else { means.some((a) => isWritten(a.node)) }
-  }
-  const step = stepOf(n.callFn)
-  const of = if step == null { -1 } else { placeType(w, step.from) }
-  return step != null && of >= 0 && isOf(fieldOf(w.ts, of, step.field))
+  if !(f is Member) { return false }
+  const of = placeType(w, f.memObj, dead)
+  const field = if of < 0 { -1 } else { fieldOf(w.ts, of, f.memProp) }
+  if field >= 0 { return valueGivesNever(w, field) }
+  const methods = meaningsOf(w, f.memProp).filter((a) => a.sig?.self ?? false)
+  return if of < 0 && all { false } else { areNever(methods, all) }
 }
 
-// The type of the variable, or of the part of one, that `node` names, or -1.
-function placeType(w: Walk, node: i32): i32 {
+function areNever(of: Answer[], all: boolean): boolean {
+  return if all { of.length > 0 && of.every((a) => givesNever(a.node)) } else { of.some((a) => givesNever(a.node)) }
+}
+
+// The type of the variable, or of the part of one, that `node` names in code that no walk saw, or -1.
+function placeType(w: Walk, node: i32, dead: Dead): i32 {
   const n = nodeAt(bare(node))
   if n is Ident {
-    return (bindingOf(w, n.identName) ?? sharedNamed(w, n.identName))?.ty ?? -1
+    if dead.own.has(n.identName) { return -1 }
+    const b = bindingOf(w, n.identName) ?? sharedNamed(w, n.identName)
+    if b == null { return -1 }
+    const f = dead.shown.find((x) => x.slot == b.slot && x.path == "")
+    return if f != null && f.named >= 0 { f.named } else { b.ty }
   }
-  const of = if n is Member { placeType(w, n.memObj) } else { -1 }
+  const of = if n is Member { placeType(w, n.memObj, dead) } else { -1 }
   return if n is Member && of >= 0 { fieldOf(w.ts, of, n.memProp) } else { -1 }
 }
 

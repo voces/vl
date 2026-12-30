@@ -96,7 +96,8 @@ or the same type as one beside it.
 - An arm that the types of the call rule out leaves its test standing past the `if`, `match`, `&&` or `||` only where
   its text never goes on (`says.vl:pastArms`): it returns, leaves the loop, or always calls what is written to give
   `never`. Else the text says there what it said before the test, or no more than the types do where the arm writes the
-  variable. Where only some functions of a called name give `never`, the text doesn't say it.
+  variable. Where the text doesn't say which function a call there means, as with a receiver whose type isn't known,
+  and one of its name gives `never`, it doesn't say this either.
 - Where two values meet, in the arms of an `if`, after `??`, in a list written out or at one type parameter of a
   callee, they are of a type parameter only where both are said to be. A literal, a number or a boolean that an
   operator gives, a variable of the module and a value whose written type names no type parameter are of none.
@@ -182,6 +183,8 @@ or the same type as one beside it.
   `typeof x`. So is a part of a list or a record that a call gives, unless the callee is of the same module and is one
   expression of which the text says the same, and one after a write of a value of a type which the call also gave the
   type parameter: `x = 1.5` for a `T | f64` where `T` is `f64`.
+- A function that never comes back but isn't written to give `never` counts as one that does: past an arm that the types
+  rule out and that calls it, a failed `as` gives its value, where `null` is due.
 - A lambda without parameter types that comes to a place without a type in an `if`, a record, a list or a `push` counts
   as one with the types that it is then called with: its failed `as` gives a value of a union, where `null` is due.
 - A plain `as` is refused in a lambda that is assigned to a parameter without a type, to a part of one, or to a variable
