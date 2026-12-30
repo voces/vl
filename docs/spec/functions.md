@@ -748,7 +748,7 @@ print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 
 A literal argument does not add to the literal types that a list, map, set or record is declared to
 hold. Below, `states` makes `T` `"on" | "off"`, so a literal passed for `x` must be `"on"` or `"off"`.
-To pass any string, give it the type `string`:
+To pass any string, give it the type `string`, or write `has<string>(states, "onn")`:
 
 ```vl
 function has<T>(xs: readonly T[], x: T): boolean {
@@ -763,8 +763,9 @@ print(has(states, typed)) // prints false
 print(has(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
 ```
 
-A list written in the call declares nothing, so `has(["on", "off"], "onn")` is accepted. So is a
-literal beside a plain argument of type `"on" | "off"`.
+A list written in the call declares only what its named parts do, so `has(["on", "off"], "onn")` is
+accepted and `has([states[0]], "onn")` is refused. A literal beside a plain argument of type
+`"on" | "off"` is accepted.
 
 A literal argument may first take a type from the body ([T9.5](#t9-5), [T9.5a](#t9-5a),
 [T9.5b](#t9-5b)). When a parameter's type is a union of type parameters, an argument
