@@ -77,9 +77,9 @@ import {
   letInitAt,
   letWasRetyped,
   nodeAt,
+  nodeChainChildren,
   nodeChildren,
   nodeSpineChildren,
-  nodeSpineChildrenPush,
   nodeTokOf,
   opDeclLabel,
   opDeclOpOf,
@@ -129,10 +129,6 @@ type LintRun = {
   found: LintRow[],
   // The declaration that each `Ident` names, by node.
   decl: i32[],
-  // The children the two whole-program walks (`bindScan`, `lintWalk`) are visiting, pushed
-  // rather than allocated per node: a walk reads its own slots from its base, and a nested
-  // visit only appends.
-  kids: i32[],
   // 1 at every node already accounted for: a chain's inner links, once its root has been
   // judged, and every node of an interpolated string. Grown on demand.
   piSeen: i32[],
@@ -251,7 +247,6 @@ function newLintRun(source: string, sites: LintSites | null): LintRun {
     sites,
     found: [],
     decl: [],
-    kids: [],
     piSeen: [],
     upeAstIdx: [],
     bacAstIdx: [],
@@ -549,18 +544,7 @@ function nameReassignedIn(ix: i32, name: string) {
       if plainIdentName(n.binLeft) == name { return true }
     }
   }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = ix
-  while cur >= 0 {
-    let i = 0
-    const kids = nodeSpineChildren(cur)
-    while i < kids.length {
-      if nameReassignedIn(kids[i], name) { return true }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return false
+  return nodeChainChildren(ix).some((k) => nameReassignedIn(k, name))
 }
 
 // ── map-has-guard-reread ─────────────────────────────────────────────────────
@@ -775,18 +759,7 @@ function blockMutates(ix: i32, recvName: string, key: i32) {
       }
     }
   }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = ix
-  while cur >= 0 {
-    let i = 0
-    const kids = nodeSpineChildren(cur)
-    while i < kids.length {
-      if blockMutates(kids[i], recvName, key) { return true }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return false
+  return nodeChainChildren(ix).some((k) => blockMutates(k, recvName, key))
 }
 
 // Whether a statement holding a call precedes the statement holding the read.
@@ -812,18 +785,7 @@ function subtreeHasCall(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
   if n is Call { return true }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = ix
-  while cur >= 0 {
-    let i = 0
-    const kids = nodeSpineChildren(cur)
-    while i < kids.length {
-      if subtreeHasCall(kids[i]) { return true }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return false
+  return nodeChainChildren(ix).some((k) => subtreeHasCall(k))
 }
 
 // The first `recvName[key]` read that is already the operand of an `as!`. Separate
@@ -841,17 +803,9 @@ function blockRereadsAsBang(ix: i32, recvName: string, key: i32) {
       }
     }
   }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = ix
-  while cur >= 0 {
-    let i = 0
-    const kids = nodeSpineChildren(cur)
-    while i < kids.length {
-      const hit = blockRereadsAsBang(kids[i], recvName, key)
-      if hit >= 0 { return hit }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
+  for k in nodeChainChildren(ix) {
+    const hit = blockRereadsAsBang(k, recvName, key)
+    if hit >= 0 { return hit }
   }
   return -1
 }
@@ -866,17 +820,9 @@ function blockRereads(ix: i32, recvName: string, key: i32) {
       if sameKey(n.idxIndex, key) { return ix }
     }
   }
-  // An `else if` chain is walked along its spine, so its depth costs no stack.
-  let cur = ix
-  while cur >= 0 {
-    let i = 0
-    const kids = nodeSpineChildren(cur)
-    while i < kids.length {
-      const hit = blockRereads(kids[i], recvName, key)
-      if hit >= 0 { return hit }
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
+  for k in nodeChainChildren(ix) {
+    const hit = blockRereads(k, recvName, key)
+    if hit >= 0 { return hit }
   }
   return -1
 }
@@ -1277,30 +1223,12 @@ function lintVisitAll(run: LintRun, ix: i32) {
 // by the bounds check, so the walk never traps.
 function lintWalk(run: LintRun, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
-  return lintWalkIn(run, ix)
-}
-
-function lintWalkIn(run: LintRun, ix: i32) {
-  lintVisitAll(run, ix)
-  if !(nodeAt(ix) is IfStmt) { return lintWalkKids(run, ix) }
   // An `else if` chain is walked along its spine, so its depth costs no stack.
   let cur = ix
   while cur >= 0 {
-    if cur != ix { lintVisitAll(run, cur) }
-    lintWalkKids(run, cur)
+    lintVisitAll(run, cur)
+    for k in nodeSpineChildren(cur) { lintWalk(run, k) }
     cur = elseIfLink(cur)
-  }
-  return 0
-}
-
-// `lintWalk` over each spine child of `ix`.
-function lintWalkKids(run: LintRun, ix: i32) {
-  const base = run.kids.length
-  const k = nodeSpineChildrenPush(ix, run.kids)
-  let i = 0
-  while i < k {
-    lintWalk(run, run.kids[base + i])
-    i = i + 1
   }
   return 0
 }
@@ -1574,8 +1502,7 @@ function piMarkTree(run: LintRun, ix: i32) {
   let cur = ix
   while cur >= 0 {
     piMark(run, cur)
-    const kids = nodeSpineChildren(cur)
-    for kid in kids { piMarkTree(run, kid) }
+    for k in nodeSpineChildren(cur) { piMarkTree(run, k) }
     cur = elseIfLink(cur)
   }
   return 0
@@ -3774,27 +3701,13 @@ function bindScan(run: LintRun, ix: i32) {
     bindScan(run, n.fiBody)
     bindTrim(run, mark)
   } else {
-    nameVisit(run, ix)
-    if !(n is IfStmt) { return bindScanKids(run, ix) }
     // An `else if` chain is walked along its spine, so its depth costs no stack.
     let cur = ix
     while cur >= 0 {
-      if cur != ix { nameVisit(run, cur) }
-      bindScanKids(run, cur)
+      nameVisit(run, cur)
+      for k in nodeSpineChildren(cur) { bindScan(run, k) }
       cur = elseIfLink(cur)
     }
-  }
-  return 0
-}
-
-// `bindScan` over each spine child of `ix`.
-function bindScanKids(run: LintRun, ix: i32) {
-  const base = run.kids.length
-  const k = nodeSpineChildrenPush(ix, run.kids)
-  let i = 0
-  while i < k {
-    bindScan(run, run.kids[base + i])
-    i = i + 1
   }
   return 0
 }
