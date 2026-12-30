@@ -127,6 +127,7 @@ By rule, in spec order. A sub-rule with the same mechanism and status can share 
 | [T9.5a](../spec/functions.md#t9-5a) | [`core`](core/README.md) | partial |
 | [T9.5b](../spec/functions.md#t9-5b) | [`core`](core/README.md) | partial |
 | [T9.6](../spec/functions.md#t9-6) | [`core`](core/README.md) | partial |
+| [T9.6a](../spec/functions.md#t9-6a) | [`core-unions`](core/unions.md) | partial |
 | [T9.7](../spec/functions.md#t9-7) | [`core`](core/README.md) | partial |
 | [T9.8](../spec/functions.md#t9-8) | [`core`](core/README.md) | partial |
 | [T9.9](../spec/functions.md#t9-9) | [`core`](core/README.md) | partial |

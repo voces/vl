@@ -829,44 +829,8 @@ print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 ```
 
 **Literal arguments.** A literal may first take a type from the body ([T9.5](#t9-5),
-[T9.5a](#t9-5a), [T9.5b](#t9-5b)).
-
-If the result of the call does not contain the type parameter, a literal written for it has to fit the
-literal types that a list, map, set or record in the call holds. Below, `states` makes `T`
-`"on" | "off"`, so `"onn"` is refused. To search for any string, pass a variable of type `string`, or
-write `includes<string>(states, "onn")`:
-
-```vl
-function includes<T>(xs: readonly T[], x: T): boolean {
-  for y in xs {
-    if y == x { return true }
-  }
-  return false
-}
-const states: ("on" | "off")[] = ["on"]
-const typed: string = "onn"
-print(includes(states, typed)) // prints false
-print(includes(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
-```
-
-If the result contains it and the list, map, set or record is `readonly`, the literal widens the type,
-and the caller gets the wider type back:
-
-```vl
-function getOr<T>(m: readonly Map<string, T>, key: string, other: T): T { return m[key] ?? other }
-const sizes: Map<string, "small" | "large"> = Map()
-print(getOr(sizes, "hat", "none")) // prints none
-```
-
-- Without `readonly`, the literal is refused there too, because a list or map that can change never
-  widens ([T6.2](records.md#t6-2)).
-- If the function has no written result type, the type it returns decides. It contains the type
-  parameter if a part of it can hold the literal.
-- A list of literals written in the call holds no literal types, so `includes(["on", "off"], "onn")` is
-  accepted. `includes([states[0]], "onn")` is refused, because the type of `states[0]` is one.
-- The name of a `const` is not a literal here: after `const word = "onn"`, `includes(states, word)` is
-  accepted.
-- Beside a plain argument of type `"on" | "off"`, any literal is accepted.
+[T9.5a](#t9-5a), [T9.5b](#t9-5b)). Beside a list, map, set or record of literal
+types, see [T9.6a](#t9-6a).
 
 **A union of type parameters.** An argument that fits only the union as a whole gives each of them its
 type. Below, `A` and `B` are both `i32`.
@@ -978,6 +942,47 @@ print(fs[0]("a")) // prints a
 > argument says nothing about a type parameter, the type expected of the result decides it before
 > `never` does, and in some calls so does a later use. The refusal of two conflicting uses does not name
 > the use that decided the parameter.
+
+### <a id="t9-6a"></a>**T9.6a** A literal beside a list of literal types
+
+If the result of a call does not contain the type parameter, a literal written for it has to fit the
+literal types that a list, map, set or record in the call holds. Below, `states` makes `T`
+`"on" | "off"`, so `"onn"` is refused. To search for any string, pass a variable of type `string`, or
+write `includes<string>(states, "onn")`:
+
+```vl
+function includes<T>(xs: readonly T[], x: T): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+const states: ("on" | "off")[] = ["on"]
+const typed: string = "onn"
+print(includes(states, typed)) // prints false
+print(includes(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
+```
+
+If the result contains it and the list, map, set or record is `readonly`, or the record's field is, the
+literal widens the type, and the caller gets the wider type back:
+
+```vl
+function getOr<T>(m: readonly Map<string, T>, key: string, other: T): T { return m[key] ?? other }
+const sizes: Map<string, "small" | "large"> = Map()
+print(getOr(sizes, "hat", "none")) // prints none
+```
+
+- Without `readonly`, the literal is refused even if the result contains the type parameter, because a
+  value that can change never widens ([T6.2](records.md#t6-2), [T7.5](records.md#t7-5)).
+- If the function has no written result type, the type it returns decides. It contains the type
+  parameter if a part of it can hold the literal.
+- Only a literal that is the whole argument is checked. The name of a `const`, a literal inside a
+  list or record, and an `if` with a literal in it are accepted through `readonly`.
+- A list of literals written in the call holds no literal types, so `includes(["on", "off"], "onn")` is
+  accepted. `includes([states[0]], "onn")` is refused, because `states[0]` has the type `"on" | "off"`.
+- If no list, map, set or record in the call holds the literal types, any literal is accepted.
+
+> Why: A misspelt literal would otherwise widen the type, and the search would quietly find nothing.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 
