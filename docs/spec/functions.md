@@ -751,6 +751,31 @@ A literal argument may first take a type from the body ([T9.5](#t9-5), [T9.5a](#
 that fits only the union as a whole gives each of them its type: `G(5)` above makes both `A` and `B` an
 `i32`.
 
+**When the place needs another type.** The call's result may have a type that its place refuses. Then the
+type parameters take their types from the place, if every argument converts to those. A call, a lambda
+or a list written as an argument is built for the type that it gets this way. A type parameter with a
+bound keeps the type that the arguments give.
+
+```vl
+import { filled } from "std:array"
+type P = { x: i32 }
+const board: (P | null)[][] = filled(3, 0).map((_) => filled(3, null)) // each row is a `(P | null)[]`
+board[0][1] = { x: 5 }
+print(board[0][1]?.x ?? 0) // prints 5
+const p: P = { x: 1 }
+const row: (P | null)[] = filled(2, p) // `T` is `P | null`
+row[0] = null
+print(row[1]?.x ?? 0) // prints 1
+```
+
+An existing list still never widens:
+
+```vl
+import { filled } from "std:array"
+const row: i32[] = [0, 0]
+const grid: f64[][] = filled(3, row) // refused: `grid`: expected f64[][], got i32[][]
+```
+
 **When no argument decides it.** This is a type parameter that no parameter mentions, or one whose
 argument is itself undecided, such as the generic function `gid` below. It comes from, in this order:
 1. The type expected where the call's result goes.

@@ -1,0 +1,167 @@
+// What the place of a call says of its arguments (T9.6). They bind the type parameters by themselves first. Only where the
+// place refuses what the call gives then, the next round walks them at the types that the place gives those type
+// parameters: a call, a lambda or a list written there is made for that type. The type parameters have those types
+// where all of the arguments go to them, and else what the arguments say.
+
+import { every, mapIndexed, some } from "std:array"
+import { FuncDecl } from "../ast"
+import { ovOf } from "../ir"
+import { Met, addMet } from "./bind"
+import { constAt } from "./consts"
+import { deliver } from "./deliver"
+import { isSaid } from "./functions"
+import { boundBy, signatureAt } from "./generics"
+import { isOpen } from "./opens"
+import { Answer, Holes, Signature, hasHole } from "./record"
+import { membersOf, same, unnamed } from "./shapes"
+import { NEVER } from "./table"
+import { fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
+import { literalOf } from "./unions"
+import { Value, Walk, factAt, nameFor, plain, twinsMeet } from "./values"
+
+// Signature `s` of `a` with each type parameter that the place of the call at `node`, of type `want`, gives a type at that
+// type, and the others as they are; null where the arguments are to bind them alone.
+export function reached(
+  w: Walk,
+  a: Answer,
+  s: Signature,
+  node: i32,
+  want: i32,
+): Signature | null {
+  const h = s.holes
+  if want < 0
+    || h == null
+    || s.result < 0
+    || !w.i.reaches.has(factAt(w, node)) {
+    return null
+  }
+  return signatureAt(
+    w,
+    a,
+    h.types.map((hole) => {
+      const t = saidOf(w, s.result, hole, want)
+      return if t < 0 { hole } else { t }
+    }),
+    node,
+  )
+}
+
+// The types that the arguments `vs` of the call at `node` bind the type parameters `h` to (`generics.vl:boundBy`), or null
+// after a fault. Where its place of type `want` refuses the result at those, each without a bound has the type that the place
+// gives it instead, if every argument goes to the parameters so.
+export function boundAtPlace(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  vs: Value[],
+  node: i32,
+  want: i32,
+  nodes: i32[],
+): i32[] | null {
+  const own = boundBy(w, a, h, s, vs, node, want, nodes)
+  if own == null
+    || want < 0
+    || s.result < 0
+    || !w.i.reaches.has(factAt(w, node)) {
+    return own
+  }
+  const goes = (x: Signature) => x.result < 0 || deliver(w.ts, x.result, want, false).how != "refused"
+  const first = signatureAt(w, a, own, node)
+  if first == null || goes(first) { return own }
+  const said = h.types.mapIndexed((hole, k) => {
+    const t = if fnTpBoundOf(a.node, k) < 0 { saidOf(w, s.result, hole, want) } else { -1 }
+    return if t < 0 { own[k] } else { t }
+  })
+  const next = signatureAt(w, a, said, node)
+  if next == null
+    || !goes(next)
+    || !next.params
+      .mapIndexed((p, k) => isTaken(w, vs[k], p) || isLiteralOf(w, vs[k], p))
+      .every((x) => x) {
+    return own
+  }
+  for t in said { twinsMeet(w, t, node) }
+  return said
+}
+
+// Whether `v` is a text or a number written out that a place of type `p` names.
+function isLiteralOf(w: Walk, v: Value, p: i32): boolean {
+  const t = literalOf(w.ts, v)
+  return t >= 0 && deliver(w.ts, t, p, false).how != "refused"
+}
+
+// Has the arguments of the call at `node`, of a function with signature `s`, take what its place of type `want` says from
+// the next round on, if that refuses `v`, what the call gives, or the call `isWrong`. `nodes` are the arguments.
+export function reaches(
+  w: Walk,
+  s: Signature,
+  nodes: i32[],
+  v: Value,
+  isWrong: boolean,
+  node: i32,
+  want: i32,
+) {
+  const h = s.holes
+  if want < 0 || h == null || s.result < 0 || !w.live { return }
+  // What a lambda gives may be left without a type, as a list of nulls alone is.
+  const isLeft = v.ty == NEVER
+    || isOpen(w.opens, v.ty) && nodes.some(holdsLambda)
+  if (isWrong || isLeft || !isTaken(w, v, want))
+    && h.types.some((hole) => saidOf(w, s.result, hole, want) >= 0) {
+    reachesIn(w, node)
+  }
+}
+
+// Whether a lambda is written in `node`.
+function holdsLambda(node: i32): boolean {
+  return node >= 0
+    && (nodeAt(node) is FuncDecl || nodeChildren(node).some(holdsLambda))
+}
+
+// Has the call at `node` hand what its place says to its arguments from the next round on.
+export function reachesIn(w: Walk, node: i32) {
+  const at = factAt(w, node)
+  if w.i.reaches.has(at) { return }
+  w.i.reaches.add(at)
+  w.again = true
+}
+
+// The one type, all of it known, that a place of type `want` has where a result of type `result` has `hole`, or -1.
+function saidOf(w: Walk, result: i32, hole: i32, want: i32): i32 {
+  if same(w.ts, result, hole) { return if isSaid(w, want) { want } else { -1 } }
+  const met: Met[] = []
+  // A result that is no union goes to one member of a place that is.
+  const places = if membersOf(w.ts, result).length > 1 { [want] } else { membersOf(w.ts, want) }
+  for t in places {
+    addMet(
+      w,
+      result,
+      {
+        v: plain(t, ovOf(-1)),
+        made: -1,
+        inner: false,
+        fixed: false,
+        told: false,
+        said: false,
+      },
+      hole,
+      met,
+    )
+  }
+  if met.length == 0 { return -1 }
+  const t = met[0].v.ty
+  return if isSaid(w, t) && met.every((m) => same(w.ts, m.v.ty, t)) { t } else { -1 }
+}
+
+// Whether `v`, an argument or what a call gives, goes to a place of type `p`.
+export function isTaken(w: Walk, v: Value, p: i32): boolean {
+  if p < 0
+    || deliver(w.ts, v.ty, p, false).how != "refused"
+    || nameFor(w, v, p) >= 0 {
+    return true
+  }
+  const m = v.made
+  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
+    || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
+}

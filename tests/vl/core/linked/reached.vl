@@ -1,0 +1,156 @@
+// Calls whose arguments take their types from the place of the call (`compiler/core/reach.vl`), T9.6.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+const HEAD = [
+  "type P = { x: i32 }",
+  "function fill<T>(n: i32, v: T): T[] { const o: T[] = []; for _ in 0 until n { o.push(v) }; return o }",
+  "function each<U>(n: i32, f: (i: i32) => U): U[] { const o: U[] = []; for i in 0 until n { o.push(f(i)) }; return o }",
+  "function id<T>(x: T): T { return x }",
+  "function box<T>(v: T): { v: T } { return { v } }",
+  "function rest<T>(...xs: T[]): T[] { return xs }",
+]
+
+it("makes nested lists at the type of each kind of place", () => {
+  expect(
+    prints(
+      "reached-places",
+      HEAD.concat(
+        [
+          "const g: (P | null)[][] = [0, 1].map((_) => fill(2, null))",
+          "g[0][1] = { x: 5 }",
+          "print(g[0][1]?.x ?? 0)",
+          "print(g[1][1] == null)",
+          "const shared: (P | null)[][] = fill(2, fill(2, null))",
+          "shared[0][0] = { x: 6 }",
+          "print(shared[1][0]?.x ?? 0)",
+          "function grid(): f64[][] { return each(2, (i) => fill(2, i)) }",
+          "print(grid()[1][0] / 2)",
+          "function half(l: f64[][]): f64 { return l[1][1] / 2 }",
+          "print(half(rest(fill(2, 1), [0, 3])))",
+          "const r: { l: f64[][] } = { l: [0].map((_) => { return id([1, 2]) }) }",
+          "print(r.l[0][0] / 2)",
+          "r.l = fill(1, fill(1, 7))",
+          "print(r.l[0][0] / 2)",
+          "const deep: { v: f64[][] | null }[] = fill(1, box(each(1, (i) => [i, 1])))",
+          "print((deep[0].v ?? [[0, 0]])[0][1] / 2)",
+          "const nulls: (string | null)[][] = each(1, (_) => [null, null])",
+          "nulls[0][0] = \"a\"",
+          "print(nulls[0][0] ?? \"none\")",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "5 true 6 0.5 1.5 0.5 3.5 0.5 a",
+  )
+})
+
+it(
+  "binds a type parameter to the place's type where an argument goes there",
+  () => {
+    expect(
+      prints(
+        "reached-named",
+        HEAD.concat(
+          [
+            "const p: P = { x: 1 }",
+            "const row: (P | null)[] = fill(2, p)",
+            "row[0] = null",
+            "print(row[0] == null)",
+            "print(row[1] === p)",
+            "const k: i32 = 3",
+            "const fs: f64[] = fill(1, k)",
+            "print(fs[0] / 2)",
+            "const own = fill(1, k)",
+            "print(own[0] / 2)",
+            "const rows: (f64[] | null)[] = fill(1, fill(1, k))",
+            "print((rows[0] ?? [0.0])[0] / 2)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "true true 1.5 1 1.5",
+    )
+  },
+)
+
+it(
+  "makes new records and nominal types, and what a type parameter of the function around is in",
+  () => {
+    expect(
+      prints(
+        "reached-records",
+        HEAD.concat(
+          [
+            "type N = new { v: f64 }",
+            "const g: N[][] = each(1, (_) => fill(1, { v: 3 }))",
+            "print(g[0][0].v / 2)",
+            "type A = { k: \"a\", v: f64[] }",
+            "type B = { k: \"b\", w: i32 }",
+            "const u: (A | B)[] = each(2, (i) => if i == 0 { { k: \"a\", v: fill(1, 3) } } else { { k: \"b\", w: 1 } })",
+            "const a = u[0]",
+            "if a.k == \"a\" { print(a.v[0] / 2) }",
+            "function nulls<T>(v: T): (T | null)[][] { return fill(1, fill(1, null)) }",
+            "const n = nulls(3)",
+            "n[0][0] = 4",
+            "print(n[0][0] ?? 0)",
+            "function some<T>(v: T): (T | null)[][] { return [1].map((_) => fill(1, v)) }",
+            "print(some(\"s\")[0][0] ?? \"\")",
+            "const none: i32[] = []",
+            "const e: f64[][] = none.map((_) => fill(3, 0))",
+            "print(e.length)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "1.5 1.5 4 s 0",
+    )
+  },
+)
+
+it("keeps the arguments' types where the place takes the result", () => {
+  expect(
+    prints(
+      "reached-kept",
+      HEAD.concat(
+        [
+          "const a: f64 = id(7) / 2",
+          "print(a)",
+          "const l: readonly (i32 | string)[] = fill(1, 7)",
+          "print(l[0] is i32)",
+          "const n: i32 | f64 = id(7)",
+          "print(n is i32)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "3 true true",
+  )
+})
+
+it(
+  "refuses a list that has a type already, and a value that doesn't go to the place",
+  () => {
+    const at = (line: string) => wrong(HEAD.concat([line]).join("\n"))
+    expect(at("const xs: i32[] = [1]; const g: f64[][] = fill(2, xs)")).toEqual(
+      "`g`: expected f64[][], got i32[][] — a list never widens, nor do those in it: build it as a `f64[][]` from the start, or to only read it, declare the place `readonly (readonly f64[])[]`",
+    )
+    expect(at("const g: string[][] = fill(2, fill(2, 1))")).toEqual(
+      "argument 2: expected string, got 1",
+    )
+    expect(at("const g: string[][] = [1].map((_) => fill(2, 1))")).toEqual(
+      "argument 2: expected string, got 1",
+    )
+    expect(at("const g: string[] = [1].map((x) => x)")).toEqual(
+      "expected string, got i32",
+    )
+    expect(
+      at(
+        "function most<T: { x: i32 }>(v: T): T[] { return [v] }; const g: { x: i32 | null }[] = most({ x: 1 })",
+      ),
+    ).toEqual(
+      "{x: i32 | null} does not satisfy `{x:i32}`: no field `x: i32` — a field bound is satisfied only by a stored field",
+    )
+  },
+)

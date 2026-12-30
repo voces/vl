@@ -34,6 +34,7 @@ don't change when another module does.
 | `joins.vl` | values that meet, tests, parts | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
 | `consts.vl` | calculations over numbers written in the source ([numbers.md](numbers.md)) | `compiler/core/consts.vl:computedTree`, `compiler/core/consts.vl:readingOf` |
+| `reach.vl` | what the place of a call says of its arguments ([reached-arguments.md](reached-arguments.md)) | `compiler/core/reach.vl:boundAtPlace`, `compiler/core/reach.vl:reached` |
 | `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
 | `self_held.vl` | a result that holds itself ([walk.md](walk.md)) | `compiler/core/self_held.vl:tied`, `compiler/core/self_held.vl:levelsOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
