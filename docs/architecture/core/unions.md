@@ -116,31 +116,31 @@ the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested fo
 record or function at a place of it is made as one of them (`exprs.vl:madeInside`). A test for a literal looks at what a
 nominal type over one type is made of, and the value stays of the nominal type.
 
-**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in
-one order: typed values, then new lists and records, then constants. A constant takes the type that
-the typed ones give it, and a radix constant beside an `i64` is the number it spells
-(`joints.vl`, [T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a union of both already
-(`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one record of their
-fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes a
-union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's type,
-and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
+**Values that meet.** The arms of a choice, the returns of a function and the elements of a new list join in one order:
+typed values, then new lists and records, then constants. A constant takes the type that the typed ones give it, and a
+radix constant beside an `i64`, a float or several number types is the number it spells (`joints.vl:besideNumbers`,
+[T3.6](../../spec/types.md#t3-6)). A number whose type widens to another arm's type takes that one, unless an arm is a
+union of both already (`joins.vl:joinSet`). Two new records of the same fields that no literal tells apart are one
+record of their fields' joins. A record that exists keeps its type, so beside one that doesn't go to that type it makes
+a union (`exprs.vl:severalOf`, [T4.10](../../spec/records.md#t4-10)). A new record goes to its place as the place's
+type, and to a union as the member whose fields and literals are the only ones to take it, or the only one of those
 with all of its fields, or with those alone (`records.vl:onlyOne`). One that would mix the fields of several members
 there goes to the first that has all of its own, and one that the union as a whole doesn't take goes to a member only
-where exactly one takes it (`made.vl:madeAt`).
-A constant goes to a union with several nominal members that take it as the one made of the constant's own type,
-else of the first of `i32`, `i64`, `f64` and `f32` (`deliver.vl:landNew`).
+where exactly one takes it (`made.vl:madeAt`). `unions.vl:readFor` reads a radix constant for a union
+([T2.3a](../../spec/types.md#t2-3a)): for places, patterns and `==` (`tests.vl:readBeside`). A constant goes to a union
+with several nominal members that take it as the one made of the constant's own type, else of the first of `i32`,
+`i64`, `f64` and `f32` (`deliver.vl:landNew`).
 
-A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and
-goes to a place of those. Beside a value of a type that has them all, it takes that type
-(`exprs.vl:wordsOf`, `Value.words`). The result of a function with no written one remembers in the same way what its
-returns give (`Instance.words`). A `let` whose type is a union of literals takes another one that is stored in it from
-the next round on (`exprs.vl:addsWord`); past `WAYS` literals the store is refused.
+A choice between string literals is a `string` that remembers which ones it is, as is a `const` of it, and goes to a
+place of those. Beside a value of a type that has them all, it takes that type (`exprs.vl:wordsOf`, `Value.words`). The
+result of a function with no written one remembers in the same way what its returns give (`Instance.words`). A `let`
+of a union of literals takes another one stored in it from the next round on (`exprs.vl:addsWord`), up to `WAYS`.
 
-A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts and
-nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
+A choice inside another is made first; the arms of a `match` all meet at once. A choice of nothing but constants, texts
+and nulls goes to its place arm by arm, however deep it is, and says nothing to the numbers beside it
 (`exprs.vl:choice`, `joints.vl:goesByArm`). Only one of unlike numbers, inside another choice, goes to a place with
 literals as the one number that it is alone (`joints.vl:goesAsOne`). Arms with code leave the way taken in one variable
-for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or an unknown shift adds one.
+for the whole chain (`one_choice.vl`), and the use decides the type; an arm that is a chain or unknown shift adds one.
 
 **Operators.** An operator on a value of several number types works at each of them in an arm of its own, and gives a value
 of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressions.md#e3-3)). It is refused where two members

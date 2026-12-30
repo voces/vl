@@ -11,6 +11,7 @@ import {
   isPastI64,
   isRun,
   narrowTree,
+  spelledTree,
   valueTree,
 } from "./consts"
 import { deliver } from "./deliver"
@@ -30,7 +31,7 @@ import {
   VOID,
   typeAt,
 } from "./table"
-import { literalOf } from "./unions"
+import { literalOf, numberTypes } from "./unions"
 import {
   Value,
   Walk,
@@ -289,15 +290,14 @@ export function besideNumbers(
   const written = v.tree
   // Unlike constants of one choice each go there by themselves.
   if written == null || others.length == 0 || isMixed(written) { return v }
+  // Beside a float or several number types it is the number that its digits spell (T2.3a).
+  const one = others.length == 1 && (others[0] == I32 || others[0] == I64)
   const reads = written.bits
     && !written.float
-    && others.includes(I32)
-    && !others.includes(I64)
-    && !(others.includes(F64) && written.kids.length == 0)
+    && one
+    && others[0] == I32
     && constAt(written, I32).amiss != "none"
-  // Beside both whole types, the result of an operation is the number that its digits work out (T2.3).
-  const both = others.includes(I32) && others.includes(I64)
-  const t = if reads { narrowTree(written) } else if both && written.bits && written.kids.length > 0 { valueTree(written) } else { written }
+  const t = if reads { narrowTree(written) } else if !one && written.bits { valueTree(written, others.includes(I64)) } else { written }
   const own = literalOf(w.ts, v)
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
@@ -360,8 +360,24 @@ export function armValue(w: Walk, node: i32, want: i32): Value {
   w.nested.push(at)
   const v = w.run.expr(w, node, want)
   w.nested.pop()
-  // Decimal ones each go to the place by themselves.
-  return if v.tree == null || !v.tree.bits { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
+  if v.tree == null || !v.tree.bits { return v }
+  const all = numberTypes(w.ts, want)
+  return if all.length == 1 { plain(v.ty, numberAt(w, v, v.ty, node)) } else { spelled(v, all) }
+}
+
+// Radix constant `v`, or a choice of them, as the numbers that the digits spell, on its way to number types `all` (T2.3a).
+function spelled(v: Value, all: i32[]): Value {
+  if v.tree == null || !v.tree.bits { return v }
+  const x = constant(spelledTree(v.tree, all.includes(I64)), v.called)
+  x.end = v.end
+  x.joint = v.joint
+  return x
+}
+
+// `v`, whose place asks for no type, beside typed numbers of types `others`: next to an `f32` alone a radix one is the
+// number that it spells, as next to an `f64` (T3.6).
+export function besideFloat(v: Value, others: i32[]): Value {
+  return if others.length == 1 && others[0] == F32 { spelled(v, others) } else { v }
 }
 
 // Whether `node` chooses one of several values.
