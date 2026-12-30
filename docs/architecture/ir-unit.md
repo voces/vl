@@ -88,9 +88,9 @@ none for zeros and nulls. A store or a push reads the backing after its value ha
 **Choices by number.** `compiler/ir_switch.vl` takes the chains of `if`s that compare one integer with constants. Where a
 chain only picks a constant by a local that constants alone are written to, each of those writes writes the picked
 constant (`irPicks`) and the chain goes: a choice between numbers whose type its place decides comes as two such chains.
-It does so only where every read of the local is a test of that chain, a write comes before the chain whichever way the
-body runs, each write is a constant or a copy of a variable read once that only constants are written to, and the next
-statement alone reads the choice. An `if` that gave the number then gives the choice.
+It does so only where every read of the local is a test of that chain, the local is set before the chain by an assignment
+or as the value of an `if` or a table (`irDuSetAt`), each write is a constant or a copy of a variable read once that only
+constants are written to, and the next statement alone reads the choice. An `if` that gave the number then gives the choice.
 A chain of 16 values or more that lie close together is one jump over a table (`irSwitches`). A link of a chain that is
 too sparse is not asked again, so the time grows with the length of the chain.
 

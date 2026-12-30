@@ -5,7 +5,8 @@
 // a range loop's bounds are read by its own lowering at `rlAt`, not through an operand. An `IrDu`
 // is a snapshot: any rewrite of `f` makes it wrong, so a rewriting pass drops it and calls
 // `irDuOf` again.
-// `duAt` and `duEnd` are filled at the first ask of `irDuHeld` or `irDuSetFirst`, which must come before any edit.
+// `duAt` and `duEnd` are filled at the first ask of `irDuHeld`, `irDuSetFirst` or `irDuSetAt`, which must come
+// before any edit.
 import {
   IrFn,
   IrNode,
@@ -402,6 +403,21 @@ function isSetAbove(d: IrDu, v: i32, u: i32): boolean {
   return false
 }
 
+// Whether local `v` of `f` is set before statement `u`, whichever way the body runs: by an assignment, or as the value
+// of an `if` or a table, which each arm that doesn't leave writes last.
+export function irDuSetAt(f: IrFn, d: IrDu, v: i32, u: i32): boolean {
+  placeAll(f, d)
+  if isSetAbove(d, v, u) { return true }
+  const at = d.duAt[u]
+  for w in irDuDefs(d, v) {
+    const by = irDuParent(d, w)
+    const n = if by < 0 { null } else { f.irNodes[by] }
+    const gives = n is SIf && n.siOut == v || n is SIntSwitch && n.isOut == v
+    if gives && d.duAt[by] < at && at < d.duEnd[by] { return true }
+  }
+  return false
+}
+
 // Marks in `f.irHeld` each local that an assignment sets before every read, in the body that holds the
 // read or one around it, as WebAssembly asks of a local with no default.
 export function irDuHeld(f: IrFn, d: IrDu) {
@@ -429,27 +445,15 @@ export function irDuSetFirst(f: IrFn, d: IrDu, v: i32): boolean {
   // An `if` that sets it on both of its ways holds two writes.
   const forks = d.duDefLo[v + 1] - d.duDefLo[v] > 1
   for u in irDuUses(d, v) {
-    if !isSetAbove(d, v, u) && !(forks && isSetBeside(f, d, v, u)) {
-      return false
+    if isSetAbove(d, v, u) { continue }
+    if !forks { return false }
+    let at = u
+    while at >= 0 && !setBefore(f, irDuParent(d, at), at, v) {
+      at = irDuParent(d, at)
     }
+    if at < 0 { return false }
   }
   return true
-}
-
-// Whether local `v` of `f` is set before statement `u`, whichever way the body runs.
-export function irDuSetAt(f: IrFn, d: IrDu, v: i32, u: i32): boolean {
-  placeAll(f, d)
-  return isSetAbove(d, v, u) || isSetBeside(f, d, v, u)
-}
-
-// The same by a statement before `u`, or before one that holds it, as the body is now.
-function isSetBeside(f: IrFn, d: IrDu, v: i32, u: i32): boolean {
-  let at = u
-  while at >= 0 {
-    if setBefore(f, irDuParent(d, at), at, v) { return true }
-    at = irDuParent(d, at)
-  }
-  return false
 }
 
 // Whether a statement before `at`, in the body of node `owner` (-1: of `f`) that holds it, sets `v`.
