@@ -1,10 +1,10 @@
 // Maps for a producer with no checker types (docs/architecture/ir-unit.md): how a map rep comes to have
 // the storage that the map operations and their helpers read.
-import { RMap, RRaw, RpPrim } from "./rep_node"
+import { RMap, RRaw } from "./rep_node"
 import { i32ToStr } from "./ast"
 import { mapKeyCodeOf } from "./map_shapes"
-import { tsMapStructBody } from "./gen_helpers"
-import { wTarget } from "./emit_bytes"
+import { HeapType, heapNum, heapRecord, heapRef } from "./heap_types"
+import { heapIsA } from "./ir_verify"
 import {
   REP_I32,
   REP_NEVER,
@@ -16,18 +16,10 @@ import {
   repRawOf,
 } from "./rep_table"
 import { part, repName, typeName } from "./ir_unit_store"
-import {
-  heapIsA,
-  refHeapOf,
-  typeForm,
-  unitType,
-  unitTypeEntry,
-  unitTypeNamed,
-  unitTypeSet,
-} from "./ir_unit"
-import { wcByte, wcNew, wcU32 } from "./wasm_read"
+import { refHeapOf, unitType, unitTypeNamed, unitTypeSet } from "./ir_unit"
 import { eqRepElem, keyCompares, keyFnsAre } from "./ir_eq"
 import {
+  repHeapType,
   repKeyAt,
   repKeyCount,
   repKeyNote,
@@ -40,7 +32,7 @@ import {
 } from "./ir_rep_store"
 import { Module, aTy, ia64Ty, lTy, mapDeletes, mkArrTy } from "./gen_state"
 
-// The heap type of rep `m`, a map as `unitMap` makes, for the entries of its values' types where they
+// The heap type of rep `m`, a map as `unitMap` makes, for its values' types where they
 // hold the map itself: `unitMap` follows once those are set. -1 where `m` or the lists fit no map. `own`: the
 // program has functions for the keys.
 export function unitMapType(
@@ -127,11 +119,7 @@ export function unitMap(
   if slot < 0 {
     // Where entries can go, a map keeps the order they came in.
     if mapDeletes(gen) { ia64Ty(gen) }
-    const entry: u8[] = []
-    const prev = wTarget(gen.wr, entry)
-    tsMapStructBody(gen, on[1], on[3])
-    wTarget(gen.wr, prev)
-    unitTypeSet(gen, mapTy, entry)
+    unitTypeSet(gen, mapTy, mapType(gen, on[1], on[3]))
     const t = {
       mapTy,
       keyKind: kind,
@@ -149,27 +137,32 @@ export function unitMap(
   return slot
 }
 
-// The rep that array type `back` stores its elements at, by the type's entry, or -1 where rep `r` can't
-// read them, a spare place can't be null, or the entry is not set.
+// A map over the backings of its keys and its values: its fields in the order of `MF_KEYS` to `MF_NEXT`.
+function mapType(gen: Module, keysBack: i32, valsBack: i32): HeapType {
+  const parts = [keysBack, valsBack, aTy(gen), aTy(gen)].map(
+    (h) => heapRef(h, false),
+  )
+  parts.push(heapNum("i32"), heapNum("i32"))
+  if mapDeletes(gen) { parts.push(heapRef(ia64Ty(gen), false), heapNum("i64")) }
+  return heapRecord(parts)
+}
+
+// The rep that array type `back` stores its elements at, or -1 where rep `r` can't read them, a spare
+// place can't be null, or the type is not set.
 function elemStored(gen: Module, back: i32, r: i32): i32 {
-  const entry = unitTypeEntry(gen, back)
-  // Written to, its last byte says.
-  if entry.length < 3 || entry[entry.length - 1] != 1 { return -1 }
-  const c = wcNew(entry, 0, entry.length)
-  if typeForm(c, []) != 0x5e { return -1 }
-  const b = wcByte(c)
-  const p = repPrim(r)
-  const num = numAt(b)
-  if num != null {
+  const t = repHeapType(gen.reps, back)
+  if t == null || !t.htArray || !t.htParts[0].hpMut { return -1 }
+  const e = t.htParts[0]
+  const num = e.hpAs
+  if num == "i8" || num == "i16" { return -1 }
+  if num != "ref" {
+    const p = repPrim(r)
     const fits = p == num || p == "bool" && num == "i32"
     return if fits && repPackedRow(r) < 0 { repMint(gen.reps, { rpK: num, rpPacked: 0 }) } else { -1 }
   }
-  // An abstract heap type is a byte of its own, a negative number.
-  const long = b == 0x63 && (entry[c.pos] & 0xc0) != 0x40
-  const heap = if long { wcU32(c) } else { (if b == 0x63 { wcByte(c) } else { b }) - 0x80 }
+  const heap = e.hpHeap
   const as = refHeapOf(gen, r)
-  const ref = b == 0x63 || b >= 0x69 && b <= 0x74
-  if !ref || as == -1 || !heapIsA(gen, heap, as) { return -1 }
+  if !e.hpNull || as == -1 || !heapIsA(gen.reps, heap, as) { return -1 }
   // The heap type is noted at once: whoever has this rep from elsewhere notes it too, and a key may be made between.
   const own = repRawOf(gen.reps, heap, true)
   repStoreNote(gen.reps, own, heap, -1)
@@ -180,18 +173,6 @@ function elemStored(gen: Module, back: i32, r: i32): i32 {
 function rawHeap(reps: Reps, r: i32): i32 {
   const n = repNodeAt(reps, r)
   return if n is RRaw { n.rwHeap } else { -1 }
-}
-
-// The number that value type `b` is, or null.
-function numAt(b: i32): RpPrim | null {
-  return match b {
-    0x7f => "i32"
-    0x7e => "i64"
-    0x7d => "f32"
-    0x7c => "f64"
-    0x7b => "v128"
-    _ => null
-  }
 }
 
 // The noted key rep stored as `k` is, or `k`.

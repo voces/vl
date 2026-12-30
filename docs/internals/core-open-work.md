@@ -8,7 +8,6 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | What | Example | What to write |
 |---|---|---|
 | a wrong number in a `let` begun by a literal that stays an `i32`, not an `i64` ([T2.5](../spec/types.md#t2-5)), where only a function inside its own function gives it to such a place and nothing writes it later, or where only a read below a test of its number does | in a function, `let x = 2147483647`, `const h = (): i64 => x`: `x * 2` is -2. `if x == 2147483647 { to64(x) }` for a `to64(v: i64)`, then `x += 1`: `x` is -2147483648 | `let x: i64 = 2147483647` |
-| an `is` test of a choice between two functions without written types is true for the type of the one chosen ([T8.3](../spec/functions.md#t8-3)): `known/D21176` | `const v = if c { str } else { bo }` for `function str(_a) { return "s" }`, `function bo(_a) { return true }`: `v is (a: i32) => string` | a `const` of its own for each function |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
 | a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
@@ -33,7 +32,8 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | after a test that both records of a union in a field may pass, one with an open list and one without, an arm still has the whole union: a null is refused, and a `for` over the list is an internal error (T6.1a) | `if r is { w: { v: Set<i32>, n: i32 } } { for x in r.w.v { n += 1 } }` for `const r = mk(q)` and `mk<T>(q: boolean): { w: { v: Set<T>, n: i32 } \| { v: Set<i32>, z: string } }` | write the type of `r` |
 | a test for a `new` type at `T \| null` or `T \| string`, where a call left `T` open, is false for a value in a list or a union (N2.2) | `xs[0] is N<i32 \| null>` for `const xs = [mk()]` and `mk<T>(): N<T \| null>` | `const xs: N<i32 \| null>[] = [mk()]` |
 | a test for a `new` type whose arguments a call left open is false where it holds another with the argument in its name alone, or a function that takes it and may be missing (N2.2) | `mk() is N<i32>` for `type Id<T> = new i32`, `type N<T> = new { v: T[], next: Id<T> }`, or `new { v: T[], f: ((x: T) => i32) \| null }` with a null | `const b: N<i32> = mk()` |
-| a function without a written result that gives an `i32` passes a test for one that gives an `f64`, in a union bound | `t is { k: i32, val: () => f64 }` for `t: T`, `T: { k: i32, val: () => f64 } \| { k: i32, z: i32, val: () => i32 }` and `{ k: 1, z: 2, val: () => 2 }` is true | test `z` |
+| the compiler stops with a fault of its own at a call of a choice between a variable of a wider function type and two of one type, where one of the two holds a function known by name ([T9.14](../spec/functions.md#t9-14)): `known/D21178` | `(if a { w } else if b { known } else { s })(1)` for `w: W`, `known: S = str`, `s: S`, where `W` gives a `string \| null` and `S` a `string` | call each in its own branch |
+| a call of a parameter that a test showed not to be null doesn't end what a test showed of a field, where the module exports the function ([N5.1a](../spec/narrowing.md#n5-1a)) | `if o.v != null { if f != null { f(1) }; return o.v }` for an exported `run(o: Rec, f: S \| null): i32` | a parameter `f: S` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -53,9 +53,9 @@ the owner, who may change the rule instead.
 
 | Rule | Example | Rule says | Core does |
 |---|---|---|---|
+| [T8.3](../spec/functions.md#t8-3), a function in an annotated union or a list, out of a variable of a wider function type | `u is S` for `const u: W \| B = w`, `const w: W = str`, where `str` gives a `string`, `S` is `(a: i32) => string`, `W` gives a `string \| null` and `B` a `boolean`; `v[0] is S` for `const v = [w]` | true, as `w is S` is | false |
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), a number at an `f32 \| null` place | `k(3)` for `let s: f32 \| null = null` and `function k(x) { s = x }` | built as an `f32` | refused: expected f32 \| null, got i32 |
-| [T9.3](../spec/functions.md#t9-3), a generic function received and called at two types: `known/D21177` | `mid(same)` for `function mid(a) { print(a(3)); print(a("x")) }` and `function same<T>(k: T): T { return k }` | refused: `a` has one type there | prints both |
 | [T9.5b](../spec/functions.md#t9-5b), a list literal with literals inside a list that isn't one kind | `sum([["a", null], { w: 3 }])` for `function sum(a) { const n: (("a" \| "b" \| null)[] \| { w: i32 })[] \| null = a }` | takes it | refused: got `((string \| null)[] \| { w: i32 })[]`. With `["a", null]` alone at `("a" \| "b" \| null)[] \| null` it works |
 | [T9.14](../spec/functions.md#t9-14), a generic function read after an assignment | `const v: (b: boolean) => boolean = k` for `let k = plus`, `k = inner`, where only `inner` gives a boolean | reads `inner` | refused: got both |
 | [T9.11e](../spec/functions.md#t9-11e), a write through another variable or to a part of a part | `const y = x`, `y.push(5)` in an arm `i32[]` of a `match` on the type of `x` | refused | checked at each call |
@@ -169,7 +169,11 @@ With "expected …, got …":
 - A record with a null field beside what is read out of a list that heard only null, `m["x"] = xs[0] ?? { a: null }` for
   an untyped `Map()`, where a `readonly ({ a: i32 } | null)[]` place types `xs`. The record decides before `xs` has its
   type. So does an `i32` list, `ys.push(5)`, that then takes `xs[0]`, and a second list that heard only `xs[0]`, once a
-  place views `xs` as `(i32 | null)[]`.
+  place views `xs` as `(i32 | null)[]`. The view may come before the read too, and the value may go inside a new list or
+  record, as `if v != null { c.push([v]) }` for a `const v = xs[0]`.
+- A wrong program that gets "compiler bug: the types of '' do not settle" and not a refusal: of three lists that each began
+  with a null, `b` takes both `{ q: s[0] }` and `a[0]`, where they are not null, `a` takes `s[0]`, and then
+  `s.push({ a: [] })`.
 - Two lists in a third, `n.push(l1)` and `n.push(l2)`, where a push into `l2: ({ a: i32 | null } | null)[]` made the records
   of the untyped `l1` again at that type: `l1` takes it without the null.
 - A list of number lists written out, with another in a spread: `[...f, ...n]` for `const f = [[1.5]]` and `const n = [[1, 2]]`
@@ -187,6 +191,9 @@ With "expected …, got …":
 
 With another message:
 
+- An `is` test that can't be true after one that was, where the first is asked of a variable that began with a field:
+  `if v is B { print(v is S) }` for `const v = w.f`, `w = { f: if c { str } else { bo } }`, functions of a `string` and a
+  `boolean`. Where the choice is in `v` itself it is false.
 - A whole number past an `i32` in an inner branch where only a float takes it: `const v: i32 | f64 = if c { n } else if d { 4294967295 } else { 1 }`
   says "expected i32 | f64, got i64" and not which number. `4294967295.0`, or a `match` with the three arms, works.
 - A list that a test narrowed, after a write that fits: `lists/record-list-into-a-union-of-a-nullable-list-and-a-readonly-view.vl`.

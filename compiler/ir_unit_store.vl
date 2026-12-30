@@ -51,7 +51,7 @@ import {
   synthSitePairIdx,
   synthStrIdx,
 } from "./gen_state"
-import { mapSetFnOf, wTarget } from "./emit_bytes"
+import { mapSetFnOf } from "./emit_bytes"
 import { mapRowShape, mapShapeRow } from "./map_shapes"
 import {
   KEY_OP_HASH,
@@ -79,19 +79,20 @@ import {
 import { idxFailFn } from "./ir_index_trap"
 import { irLeafAt, irLeafForget, irLeafNote } from "./ir_inline"
 import {
+  repHeapType,
   repKeyAt,
   repKeyBack,
   repKeyCount,
   repMapAt,
   repStoreBack,
   repStoreHeap,
+  repStoreOverOf,
 } from "./ir_rep_store"
 import {
   PRINTS,
   RuntimeType,
   UnitCode,
   runtimeType,
-  typeForm,
   unitCode,
   unitGlobalEntry,
   unitHelper,
@@ -123,8 +124,8 @@ import {
   wasmTypeRefsOf,
 } from "./wasm_refs"
 import { digestOfText } from "./core/digest"
-import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
-import { tsArrayBody } from "./gen_types"
+import { wcNew } from "./wasm_read"
+import { heapArray } from "./heap_types"
 import { flatDecideUnits } from "./ir_flat"
 import { FLAT_HELP_BASE, flatFn, flatRowOf } from "./ir_flat_rows"
 import { recHeld } from "./ir_rec_facts"
@@ -1349,13 +1350,8 @@ function linkType(l: UnitLink, name: string): i32 {
   if had != null { return had }
   const ix = typeAsk(l.ukGen, name)
   if ix < 0 { return linkMiss(l, "type " + name) }
-  const refs: WasmRef[] = []
-  if !wasmTypeRefsOf(unitTypeEntry(l.ukGen, ix), refs) {
-    return linkMiss(l, "readable type " + name)
-  }
-  for r in refs {
-    if r.wrKind == "type" { linkType(l, typeName(l.ukGen, r.wrIndex)) }
-  }
+  const over = repStoreOverOf(l.ukGen.reps, ix)
+  if over >= 0 { linkType(l, typeName(l.ukGen, over)) }
   const at = l.ukTypeOrder.length
   l.ukTypes[name] = at
   l.ukTypeOrder.push(name)
@@ -1526,11 +1522,17 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   }
   // The keys above name every list's boxed backing. A flat one is an array of its records' numbers.
   for r in l.ukGen.flat {
-    const entry: u8[] = []
-    const prev = wTarget(l.ukGen.wr, entry)
-    tsArrayBody(l.ukGen.wr, r.frNum)
-    wTarget(l.ukGen.wr, prev)
-    unitTypeSet(l.ukGen, r.frBack, entry)
+    const rec = repHeapType(l.ukGen.reps, r.frRec)
+    if rec == null {
+      linkMiss(l, "type of a flat list's record")
+      return out
+    }
+    const n = rec.htParts[0]
+    unitTypeSet(
+      l.ukGen,
+      r.frBack,
+      heapArray({ hpAs: n.hpAs, hpHeap: -1, hpNull: false, hpMut: true }),
+    )
   }
   let reps: Map<string, i32> = Map()
   while l.ukWhy == "" && out.urHelpers.length < l.ukHelps.akOrder.length {
@@ -1589,15 +1591,9 @@ export function unitLinkRest(l: UnitLink): UnitRest {
   }
   while l.ukWhy == "" && out.urTypes.length < l.ukTypeOrder.length {
     const p: Piece = { pcBytes: [], pcHoles: [] }
-    if !typePiece(
-        l.ukGen,
-        unitTypeEntry(
-          l.ukGen,
-          typeAsk(l.ukGen, l.ukTypeOrder[out.urTypes.length]),
-        ),
-        p,
-      ) {
-      linkMiss(l, "readable type")
+    const name = l.ukTypeOrder[out.urTypes.length]
+    if !typePiece(l.ukGen, unitTypeEntry(l.ukGen, typeAsk(l.ukGen, name)), p) {
+      linkMiss(l, "readable type " + name)
       return out
     }
     out.urTypes.push(linkPiece(l, p.pcBytes, p.pcHoles, false))
@@ -1614,7 +1610,7 @@ export type PlanUnit = { puFn: IrFn, puNeeds: UnitNeeds }
 // Decides which records the functions of an `-O` module pass and return as their fields, and rewrites
 // them (`recValuePlan`), then which lists hold their records' fields side by side (`flatDecideUnits`);
 // answers why it can't, or "". It takes every function of the module but the imports, once, before
-// `unitMake`, when each heap type has its entry.
+// `unitMake`, when each heap type is set.
 export function unitsPlan(
   gen: Module,
   store: UnitStore,
@@ -1671,11 +1667,8 @@ function unitFacts(gen: Module, of: Map<i32, IrFn>): RecFacts {
   out.rfExports = m.umExports
   out.rfImports = m.umImports
   for ix in m.umCells { out.rfCells[-2 - ix] = true }
-  for name in gen.typeNames {
-    const ix = unitTypeNamed(gen, name)
-    const over: i32[] = []
-    typeForm(entryAt(gen, ix), over)
-    if over.length > 0 { out.rfUp[ix] = over[0] }
+  for t, ix in gen.reps.types {
+    if t != null && t.htOver >= 0 { out.rfUp[ix] = t.htOver }
   }
   for at, f in of {
     out.rfOpen[at] = at != m.umIntText
@@ -1702,14 +1695,9 @@ function unitFacts(gen: Module, of: Map<i32, IrFn>): RecFacts {
   return out
 }
 
-function entryAt(gen: Module, ix: i32): WasmCursor {
-  const entry = unitTypeEntry(gen, ix)
-  return wcNew(entry, 0, entry.length)
-}
-
 // How many fields own heap type `ix` has, or -1 where it is no record's.
 function fieldsAt(gen: Module, ix: i32): i32 {
   if unitTypeName(gen, ix) == "" { return -1 }
-  const c = entryAt(gen, ix)
-  return if typeForm(c, []) == 0x5f { wcU32(c) } else { -1 }
+  const t = repHeapType(gen.reps, ix)
+  return if t == null || t.htArray { -1 } else { t.htParts.length }
 }

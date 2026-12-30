@@ -84,7 +84,8 @@ import {
   memOpIsVoid,
   rhsOwn,
 } from "./ir"
-import { repStoreHeap, repStoreOverOf } from "./ir_rep_store"
+import { HEAP_ARRAY, HEAP_STRUCT } from "./heap_types"
+import { repHeapType, repStoreHeap, repStoreOverOf } from "./ir_rep_store"
 import { i32ToStr } from "./ast"
 import { irBoundsRule } from "./ir_verify_bounds"
 
@@ -742,7 +743,7 @@ function rawAt(reps: Reps, r: i32, heap: i32): boolean {
 }
 
 // Rule 10 for a raw value op into destination rep `dst`. A `struct.get` result and a `call`'s
-// operands are not checked here: no table keeps a heap's layout or a helper's signature.
+// operands are not checked here.
 function rawRhs(self: Verify, reps: Reps, r: RRawOp, dst: i32, at: i32) {
   const a = r.rwArgs
   const h = r.rwHeap
@@ -1153,14 +1154,18 @@ function deliverWhy(reps: Reps, o: DeliverOp, src: i32, dst: i32): string {
   }
 }
 
-// Whether heap `a` is `b` or below it. A rep's own concrete heap is a struct's.
-export function heapUnder(a: i32, b: i32): boolean {
-  // `any` (-18) is over `eq` (-19), which is over `i31`, `struct` and `array` (-20 to -22).
-  const low = a >= 0 || a <= -20 && a >= -22
-  return a == b
-    || b == -18 && (low || a == -19)
-    || b == -19 && low
-    || b == -21 && a >= 0
+// Whether a reference to heap type `a` is one to `b`: the same, one that `a` extends, or an abstract one.
+export function heapIsA(reps: Reps, a: i32, b: i32): boolean {
+  const t = repHeapType(reps, a)
+  if a == b || t == null { return a == b || abstractIsA(a, b) }
+  return abstractIsA(if t.htArray { HEAP_ARRAY } else { HEAP_STRUCT }, b)
+    || t.htOver >= 0 && heapIsA(reps, t.htOver, b)
+}
+
+// `any` (-18) is over `eq` (-19), which is over `i31`, `struct` and `array` (-20 to -22).
+function abstractIsA(a: i32, b: i32): boolean {
+  const low = a <= -20 && a >= -22
+  return a == b || b == -18 && (low || a == -19) || b == -19 && low
 }
 
 // Whether a reference held on its rep's own heap is one of rep `dst` as it stands: no null reaches a
@@ -1168,13 +1173,7 @@ export function heapUnder(a: i32, b: i32): boolean {
 function storedRetagFits(reps: Reps, src: i32, dst: i32): boolean {
   const nul = repNodeAt(reps, src) is RNullable
     && !(repNodeAt(reps, dst) is RNullable)
-  const to = repStoreHeap(reps, dst)
-  let at = repStoreHeap(reps, src)
-  while !heapUnder(at, to) {
-    at = repStoreOverOf(reps, at)
-    if at < 0 { return false }
-  }
-  return !nul
+  return !nul && heapIsA(reps, repStoreHeap(reps, src), repStoreHeap(reps, dst))
 }
 
 // Whether a value of rep `src` is one of rep `dst` with nothing written.

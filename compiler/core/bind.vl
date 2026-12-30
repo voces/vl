@@ -59,11 +59,13 @@ import { functionOf } from "./tops"
 import {
   Value,
   Walk,
+  calledAs,
   isFunction,
   isNum,
   isWritten,
   meets,
   plain,
+  widestOf,
 } from "./values"
 import { annTsOf, fnTpBoundOf, nodeAt, nodeChildren } from "./tree"
 import { isByCalls, slotType } from "./types"
@@ -342,8 +344,13 @@ function addIn(w: Walk, p: i32, m: Met, hole: i32, met: Met[], shared: Shared) {
   // A list with a name has its type, whatever is written in it.
   const named = m.inner || v.read != null
   if n.form == "func" {
-    for f in functionsIn(w.ts, v.ty) { addWritten(w, n, f, hole, met, shared) }
-    const own = kindOf(w.ts, v.ty)
+    const one = calledAs(w.ts, knownAs(w.ts, v.ty))
+    if one < 0 || kindOf(w.ts, one).form != "func" {
+      for f in functionsIn(w.ts, v.ty) {
+        addWritten(w, n, f, hole, met, shared)
+      }
+    }
+    const own = kindOf(w.ts, if one < 0 { v.ty } else { one })
     if own.form != "func" || own.kids.length != n.kids.length { return }
     for k, i in n.kids {
       // A slot that takes a value of any type says nothing of it.
@@ -538,6 +545,12 @@ export function typeOf(w: Walk, met: Met[], isUnseen: boolean = false): i32 {
       const t = if wide { commonNumber(w.ts, all.ty, v.ty) } else { w.run.meet(w, all, v, -1) }
       if t != NEVER && membersOf(w.ts, t).length == 1 {
         all.ty = knownAs(w.ts, t)
+      } else if t != NEVER && isFunction(w.ts, t) {
+        // Of several function types it is what takes both.
+        const widest = widestOf(w.ts, [all.ty, v.ty])
+        if widest.length == 1 {
+          all.ty = knownAs(w.ts, writtenBeside(w, widest[0]))
+        }
       }
     }
   }
@@ -560,9 +573,13 @@ export function atWrittenType(w: Walk, met: Met[], t: i32, had: i32): i32 {
   }
   const each = if had < 0 { [] } else { [had] }
   for u in given {
-    // One of several that is known beside a written type has that type for the others.
-    if isMany && isFunction(w.ts, u) {
-      for m in membersOf(w.ts, u) { each.push(writtenBeside(w, m)) }
+    // One of several that is known beside a written type has that type for the others. Two written types are told apart.
+    const all = membersOf(w.ts, u).map((m) => writtenBeside(w, m))
+    const written = all.filter((m) => !isKnown(w.ts, m))
+    if isMany
+      && isFunction(w.ts, u)
+      && written.every((m) => same(w.ts, m, written[0])) {
+      for m in all { each.push(m) }
     } else {
       each.push(u)
     }

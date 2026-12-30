@@ -219,7 +219,9 @@ import {
   bare,
   besideNull,
   bindingOf,
+  calledAs,
   deliverTo,
+  endsPath,
   event,
   exactly,
   factAt,
@@ -381,8 +383,25 @@ function ofValue(w: Walk, n: Call, node: i32, want: i32): Value {
   return callValueOf(w, n, w.run.expr(w, n.callFn, -1), node, want)
 }
 
-// The call `n` of `f`, what its callee gives.
-function callValueOf(w: Walk, n: Call, f: Value, node: i32, want: i32): Value {
+// `f` as a value of the type it is called through, in a variable where that is another.
+function asCallee(w: Walk, f: Value, node: i32): Value {
+  const to = if isGone(f.ty) { -1 } else { calledAs(w.ts, f.ty) }
+  if to < 0 { return f }
+  const out = plain(to, deliverTo(w, f, to, node))
+  out.read = f.read
+  out.tick = f.tick
+  return inVariable(w, out)
+}
+
+// The call `n` of `called`, what its callee gives.
+function callValueOf(
+  w: Walk,
+  n: Call,
+  called: Value,
+  node: i32,
+  want: i32,
+): Value {
+  const f = asCallee(w, called, node)
   if isGone(f.ty) {
     handUnknown(w, n.callArgs, f.ty)
     return goneBy([f.ty])
@@ -1235,14 +1254,15 @@ function fillsIn(
   }
 }
 
-// Calls function value `f`, in a variable, with `given`, each out of the node in `givenAt`.
+// Calls function value `callee`, in a variable, with `given`, each out of the node in `givenAt`.
 export function callValue(
   w: Walk,
-  f: Value,
+  callee: Value,
   givenAt: i32[],
   given: Value[],
   node: i32,
 ): Value {
+  const f = asCallee(w, callee, node)
   const via = funcAt(w.ts, f.ty)
   // A function that this module never sees writes anything that others can reach (N5.1a).
   const guest = w.guest
@@ -1930,7 +1950,7 @@ function run(
       // One whose result its body gives may still come back: it gives nothing yet, in a ring of calls,
       // or something is wrong in it. One written `never` does not, whatever is wrong in it.
       const over = !i.open || i.at == SETTLED && !i.wrong
-      if over { w.live = false }
+      if over { endsPath(w) }
       if !over && i.wrong { w.doubt = true }
       stmt(w.b, { tpWhy: 0 })
       if over { end(w.b) }
