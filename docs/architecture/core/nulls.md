@@ -195,8 +195,10 @@ value after a first null, makes it one that may be null too from the next round 
 A `let` that begins as `null` with no type written is `null` alone until something else is stored
 in it. The first such store gives the `let` that value's type or null from the next round on
 (`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
-refuses the value, so a round that is not walked again leaves no store out. For the rest of that round nothing is known of
-what the `let` holds (`UNKNOWN`): read as null, it would give that type to an empty list or map that it is put in.
+refuses the value, so a round that is not walked again leaves no store out. For the rest of that round, whose code is
+dropped, the `let` has the type of the next one already (`fullFrom`), and a shared variable its record. So whatever is
+made from it there is what the next round makes: an empty list or map takes the right type, and a function that captures
+the `let` goes by the name that it keeps, in each place that holds it.
 
 A variable with no type written that begins with a new record, or is given a record literal later, may have the wider
 type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`

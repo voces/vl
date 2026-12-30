@@ -82,12 +82,6 @@ Once a use gives the variable more, the same code makes a function with the new 
 run the old one's code, which knows too little. So `isPast` compares the record with the last that was made under its name
 (`Run.commonNow`), and the place lets the old function go.
 
-**Functions of a value that the next round knows.** From the first store in a `let` that begins as `null` on, nothing is
-known in that round of what it holds ([nulls](nulls.md)), and a function made then captured an unknown. The next round
-makes it with the type, so `isPast` is true of the first one, and `values.vl:raise`, `madeAgain` and `madeInstead`
-leave no type that names it. `values.vl:isForNext` tells such an unknown from that of a function which nothing calls and
-which stays unknown: calls lead from the walk back to a function that is walked with everything known.
-
 **A list, map or record that a function around this one made.** The function knows its slots at the types they have by now,
 which are no open parts. What it writes there and they don't hold is noted (`Run.wants`). Where a round of the module ends
 and nothing else asks for another, `export_slots.vl:takeWanted` gives it to the parts with just those functions. A part begins each
