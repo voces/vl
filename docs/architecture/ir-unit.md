@@ -221,7 +221,7 @@ each module, or is fixed:
 | what a unit asks for: reps, heap types, helpers, asked globals (`gTailFnRows`, `gSynthKind`, `mAllocKind`, `sTypeIdx`, the storage notes) | names; a rep and its notes through the key's graphs |
 | the rest of the emitter's state | fixed: `genOpen`, which `unitsOpen` runs, gives each its start value |
 | what a function is lowered and written with (`Lowering`, `Build`, `Verify`, `Writer.fc`) | fixed: made anew by each `irLower`; the flat and index-trap helpers use no scratch slot |
-| the byte writers' state (`Writer`, in the `Module`) | fixed: written before it is read in each unit, or put back after use |
+| the byte writers' state (`Writer`, in the `Module`) | `peepholes` is in the key; `why`, the first refusal, is emptied after each unit and else ends the build (`unitLinkRest`); the rest is fixed: written before it is read in each unit, or put back after use |
 | the generations of memos (`rtGen`, `tyEmitEpoch`) | fixed: they say when a memo is out of date, never what code is |
 | the checker's arena and the syntax tree (`T`, `nn`) | fixed: a unit names none of its types or nodes, and the scalars' types are made alike at every start |
 | the host's choices beside `-O`: function names, source positions, the memory's kind | fixed: they shape other sections, and the random check varies the first two |
@@ -291,6 +291,9 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 
 ## Status and gaps
 
+- The `Module` holds the writer only. The type indexes, helpers, asked globals, storage notes, the rep table and
+  the record passes are still module variables, so one module is open at a time. WO-3.3 chapter D, part 2,
+  moves them into it.
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
