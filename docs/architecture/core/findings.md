@@ -30,7 +30,8 @@ an unknown type runs an arm that nobody knows, so what stands before it may be w
 
 A finding about a `??`, a `?.` or a `!` is marked from that operator (`findings.vl:operatorOf`), not from its operand,
 which may begin lines above. Of `a ?? b ?? c` where `a` is never null, one finding at the first `??` tells of all
-defaults behind it. Of `a?.b?.c` where `a` is null, only the first `?.` is told of (`findings.vl:firstOfChains`).
+defaults behind it. A chain that is itself a default, as in `a ?? (b ?? c)`, is told of apart. Of `a?.b?.c` where `a`
+is null, only the first `?.` is told of, and of `a!!` only the first `!` (`findings.vl:firstOfChains`).
 
 `words.vl:ofFinding` makes the sentence. `core_build.vl` adds each to the table of findings that
 `vl check` prints. std's own code is left out.
