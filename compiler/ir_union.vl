@@ -2,21 +2,10 @@
 // boxed under, and the retag a union value owes delivered at another union type. Imported by the
 // IR builder; it reads reps, types and the union registry, never an AST node, so one answer serves
 // every delivery position.
-import { IrFn } from "./ir"
-import { nodeTyAt } from "./emit_capture_frames"
 import { recHeapOf } from "./ir_reps"
 import { repPrim } from "./rep_table"
-import { P } from "./ast"
 
-import {
-  atomArmHeap,
-  boxAtomKindOfMemberTy,
-  boxTagOfTy,
-  listStoreTy,
-  nullBoxTag,
-  repNodeOfTy,
-  scalarTagOfKind,
-} from "./emit_rep"
+import { atomArmHeap, boxTagOfTy, listStoreTy, nullBoxTag } from "./emit_rep"
 import { repNodeAt, repTyOf } from "./rep_table"
 import {
   RAtom,
@@ -34,37 +23,14 @@ import {
 } from "./rep_node"
 import { repStructRowOfTy } from "./emit_shape_rows"
 import {
-  boxAtomRetagKind,
   deepestArmOfRow,
   ruledArmOfRow,
   unionArmRowsOfTy,
-  wideRetagPairsOfTy,
 } from "./emit_plan_union"
-import { mapArmFor } from "./emit_ty_canon"
-import { mapTagOfArm, unionTyMemberTys } from "./emit_map_twins"
-import {
-  retagMemo,
-  uTags,
-  uVarTyIx,
-  variantHeap,
-  variantRowOf,
-} from "./emit_state"
-import { recArmMembers, recArmOf } from "./check_union_arm"
-import { unwrapParen } from "./ast"
-import {
-  TyLit,
-  TyMap,
-  TyObj,
-  litBaseTy,
-  tyAmong,
-  tyAt,
-  tySame,
-} from "./check_types"
-import { widenMemberPairs } from "./check_ty_relate"
-import { unionLeavesInto } from "./tyquery"
+import { uTags, uVarTyIx, variantHeap, variantRowOf } from "./emit_state"
+import { recArmOf } from "./check_union_arm"
+import { tySame } from "./check_types"
 import { isArmTagOfTy } from "./emit_obj_lit_fits"
-import { elabIsBundleTy } from "./emit_elab"
-import { i32ListEq, i32ListHas } from "./listutil"
 import { vidHeapIs } from "./emit_bytes"
 
 // The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
@@ -117,212 +83,8 @@ export function injectRecArm(
   return ruledArmOfRow(row, st, arms, uTy)
 }
 
-// The record rep a list of rep `rep` holds innermost, or `rep` itself where it is one; else -1.
-function recRepIn(rep: i32): i32 {
-  let r = rep
-  let n = repNodeAt(r)
-  while n is RList {
-    r = n.rlsElem
-    n = repNodeAt(r)
-  }
-  return if n is RRecord { r } else { -1 }
-}
-
-// Whether every variant held at the record rep in `rep` (`recRepIn`) is of one type, so the rep
-// names its variant.
-export function recRepOneVariant(rep: i32): boolean {
-  const r = recRepIn(rep)
-  let first = -1
-  for t in uVarTyIx {
-    if r < 0 || repNodeOfTy(t) != r { continue }
-    if first < 0 { first = t }
-    if !tySame(first, t) { return false }
-  }
-  return true
-}
-
-// Whether rep `m` is that of one member type of box rep `d`'s union at most, so it names the member.
-// A list of literals shares its tag with one of its base type, and an `is` test reads its elements.
-export function repNamesMember(d: i32, m: i32): boolean {
-  const ts: i32[] = []
-  if recRepIn(m) < 0 || !unionTyMemberTys(repTyOf(d), ts) { return true }
-  let first = -1
-  for t in ts {
-    if repNodeOfTy(t) != m { continue }
-    if first < 0 { first = t }
-    if !tySame(first, t) { return false }
-  }
-  return true
-}
-
 // The row a record of rep `r` is stored at.
 function injectRecRow(r: i32): i32 { return repStructRowOfTy(repTyOf(r)) }
-
-// `unionRetagOf` of a box of `st` delivered at `dst`, decided at the destination `bank` the checker
-// stamped (`boxRecordTyAt`): -4 where the stamp is missing, or decides another retag or ruled arm
-// than `dst`. `dst` alone decides for a source of its type, a union of minted bundle records, a stamp
-// of the source's own union (a map read's `??`) and one typed as no box (a row's field at an arm).
-export function unionBankRetagOf(
-  st: i32,
-  bank: i32,
-  dst: i32,
-  fromTags: i32[],
-  toTags: i32[],
-): i32 {
-  if bank == dst || bank >= 0 && tySame(bank, st) {
-    return unionRetagOf(st, dst, fromTags, toTags)
-  }
-  if bank < 0 || !tyHeldAsBox(bank) {
-    if bank < 0 && !tySame(st, dst) && !unionOfBundles(dst) { return -4 }
-    return unionRetagOf(st, dst, fromTags, toTags)
-  }
-  const r = unionRetagOf(st, bank, fromTags, toTags)
-  const f: i32[] = []
-  const t: i32[] = []
-  if (
-    unionRetagOf(st, dst, f, t) != r
-    || !i32ListEq(f, fromTags)
-    || !i32ListEq(t, toTags)
-    || !recArmsAgree(st, bank, dst)
-  ) {
-    return -4
-  }
-  return r
-}
-
-// Whether unions `a` and `b` assign each record arm of `st` (or `st` itself, a record) the same
-// ruled arm (`recArmOf`): the arm the layout reads, which tag pairs alone can leave unwritten.
-function recArmsAgree(st: i32, a: i32, b: i32): boolean {
-  const ms: i32[] = []
-  recArmMembers(st, ms)
-  if ms.length == 0 && st >= 0 && tyAt(st) is TyObj { ms.push(st) }
-  for m in ms {
-    const x = recArmOf(m, a)
-    const y = recArmOf(m, b)
-    if x != y && (x < 0 || y < 0 || !tySame(x, y)) { return false }
-  }
-  return true
-}
-
-// Whether type `t` is held as a union box: a box, or a boxed nullable.
-function tyHeldAsBox(t: i32): boolean {
-  const n = repNodeAt(repNodeOfTy(t))
-  return n is RBox || n is RNullable && n.rnDisc == 4
-}
-
-// Whether union `u`'s members are all bundle records (`elabIsBundleTy`).
-function unionOfBundles(u: i32): boolean {
-  const ms: i32[] = []
-  if !unionTyMemberTys(u, ms) || ms.length == 0 { return false }
-  for m in ms {
-    if !elabIsBundleTy(m) { return false }
-  }
-  return true
-}
-
-// The box retag a value of union type `src` owes delivered at union type `dst`, as tag pairs onto
-// `fromTags` and `toTags`: each scalar member `dst` holds only widened or narrowed, each map member
-// it holds only as another map, and each record arm it holds only under the rule's wider arm.
-// Decided by the two types alone. -1 where a record arm's row cannot be read at its ruled arm.
-export function unionRetagOf(
-  src: i32,
-  dst: i32,
-  fromTags: i32[],
-  toTags: i32[],
-) {
-  if src < 0 || dst < 0 || src == dst { return 0 }
-  const row = retagMemo[src] ?? Map()
-  if !row.has(dst) {
-    const f: i32[] = []
-    const t: i32[] = []
-    const memo: i32[] = [unionRetagCompute(src, dst, f, t)]
-    for x in f { memo.push(x) }
-    for x in t { memo.push(x) }
-    row[dst] = memo
-    retagMemo[src] = row
-  }
-  const got = row[dst] ?? [0]
-  const half = (got.length - 1) / 2
-  let i = 0
-  while i < half {
-    fromTags.push(got[1 + i])
-    toTags.push(got[1 + half + i])
-    i = i + 1
-  }
-  return got[0]
-}
-
-// `unionRetagOf` computed, before the memo keeps it.
-function unionRetagCompute(src: i32, dst: i32, fromTags: i32[], toTags: i32[]) {
-  if tySame(src, dst) { return 0 }
-  const ft: i32[] = []
-  const tt: i32[] = []
-  if unionTyMemberTys(src, ft) && unionTyMemberTys(dst, tt) {
-    for pt in ft {
-      const k = boxAtomRetagKind(pt, tt, ft)
-      if k >= 0 {
-        retagPairPush(
-          scalarTagOfKind(boxAtomKindOfMemberTy(pt)),
-          scalarTagOfKind(k),
-          fromTags,
-          toTags,
-        )
-      }
-    }
-  }
-  // A box holds a literal member under its base's tag, so the destination's literals count as it.
-  const dl: i32[] = []
-  unionLeavesInto(dst, dl, 8)
-  const dm: i32[] = []
-  for l in dl {
-    const lt = tyAt(l)
-    const b = if lt is TyLit { litBaseTy(lt) } else { l }
-    if !tyAmong(b, dm) { dm.push(b) }
-  }
-  const wf: i32[] = []
-  const wt: i32[] = []
-  widenMemberPairs(src, dm, wf, wt)
-  let i = 0
-  while i < wf.length {
-    retagPairPush(
-      scalarTagOfKind(boxTagOfTy(wf[i])),
-      scalarTagOfKind(boxTagOfTy(wt[i])),
-      fromTags,
-      toTags,
-    )
-    i = i + 1
-  }
-  const sm: i32[] = []
-  unionLeavesInto(src, sm, 8)
-  for a in sm {
-    if tyAt(a) is TyMap {
-      const d = mapArmFor(a, tt)
-      retagPairPush(mapTagOfArm(a), mapTagOfArm(d), fromTags, toTags)
-    }
-  }
-  const rf: i32[] = []
-  const rt: i32[] = []
-  const refused = wideRetagPairsOfTy(src, dst, rf, rt)
-  i = 0
-  while i < rf.length {
-    retagPairPush(rf[i], rt[i], fromTags, toTags)
-    i = i + 1
-  }
-  return refused
-}
-
-// Pushes the pair `f` to `t` unless it is already there or moves no tag.
-function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
-  if f < 0 || t < 0 || f == t { return 0 }
-  let i = 0
-  while i < fromTags.length {
-    if fromTags[i] == f { return 0 }
-    i = i + 1
-  }
-  fromTags.push(f)
-  toTags.push(t)
-  return 0
-}
 
 // One arm of a union box: the tag it carries, how its payload is read off the box (`UA_READ_*`),
 // and the rep the payload is read at.
@@ -343,11 +105,6 @@ export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
 
 // The tag an `is` test reads for a scalar or list member of type `ty`, or -1.
 export function tagOfTy(ty: i32): i32 { return isArmTagOfTy(listStoreTy(ty)) }
-
-// `unionArmOf` for the member of type `ty`, whose rep another member's type may share.
-export function unionArmOfTy(boxRep: i32, ty: i32): UnionArm | null {
-  return unionArmAt(boxRep, repNodeOfTy(ty), ty)
-}
 
 function unionArmAt(boxRep: i32, memberRep: i32, ty: i32): UnionArm | null {
   if !(repNodeAt(boxRep) is RBox || repNodeAt(boxRep) is RNullable) {
@@ -419,18 +176,4 @@ function recArmOfBox(boxRep: i32, r: i32): UnionArm | null {
     uaPayloadRep: r,
   }
   return a
-}
-
-// The type union box variable `v` of node `at` is retagged from: the one noted for it (`irBoxTyNote`),
-// else the node's checked type in emitted function `fnIx`, since union boxes share one rep.
-export function retagSrcTy(f: IrFn, v: i32, at: i32, fnIx: i32): i32 {
-  const held = f.irBoxTy[v] ?? -1
-  if held >= 0 { return held }
-  const u = unwrapParen(at)
-  const nt = if u >= 0 && u < P.nodes.length { nodeTyAt(u, fnIx) } else { -1 }
-  // A field read off a record delivered at the record's node is typed by its field: that is its source.
-  const vt = f.irVars[v].vTy
-  const rt = if nt >= 0 { tyAt(nt) } else { null }
-  if rt is TyObj && vt >= 0 && i32ListHas(rt.objFieldTypes, vt) { return vt }
-  return nt
 }

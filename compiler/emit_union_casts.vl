@@ -27,29 +27,10 @@ import {
   tyAt,
   tyIsFuncArena,
 } from "./check_types"
-import { structIndexOfTy } from "./emit_atom_kinds"
 import { nodeTyAt } from "./emit_capture_frames"
-import {
-  boxAtomKindOfMemberTy,
-  boxTagOfTy,
-  msHasValKind,
-  repTyIsVariant,
-} from "./emit_rep"
+import { boxAtomKindOfMemberTy, boxTagOfTy, msHasValKind } from "./emit_rep"
 import { msMemberTysOfSet, msSetOfTyAny } from "./emit_union_registry"
-import { isNullTy, primNameOf, tyPeelNul } from "./tyquery"
-
-// The struct row an `x as! S` yields over a nullable-ref `S | null` operand, where `S` is a
-// standalone struct; else -1 — the first row denoting `S`, as an annotated binding resolves it.
-export function asTrapStructRow(asIx: i32): i32 {
-  const n = nodeAt(asIx)
-  if !(n is AsExpr) { return -1 }
-  if n.asMode != "trap" { return -1 }
-  const payload = nulRefNichePayloadTy(nodeTyIxOf(n.asObj))
-  if payload < 0 { return -1 }
-  if !(tyAt(payload) is TyObj) { return -1 }
-  if repTyIsVariant(payload) { return -1 }
-  return structIndexOfTy(payload)
-}
+import { primNameOf, tyPeelNul } from "./tyquery"
 
 // The value atom the checker banked at an un-narrowed code-16 read — condition 2 of the
 // channel predicate on its own, with no union anywhere in it. -1 when the checker typed
@@ -176,68 +157,6 @@ export function asExprOperandIsHole(ix: i32): boolean {
   const ot = tyAt(oty)
   if ot is TyVar { return true }
   return false
-}
-
-// The payload of a nullable-REF niche, or -1: the arena type of `T` when `T | null` reps as
-// a `(ref null $H)` cell, so `ref.null` is the whole encoding of the absent arm and there is
-// neither a tag to test nor a payload to unbox. Every other nullable is a value niche (a
-// `boolean` or literal-union sentinel) or the value box.
-export function nulRefNichePayloadTy(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const inner = tyNulSoleInner(ty)
-  if inner < 0 { return -1 }
-  const it = tyAt(inner)
-  // Exhaustive over `Ty` and deliberately `_`-less: whether a nullable is a REF cell is a
-  // question each arena variant answers for itself, so a twelfth breaks the self-compile
-  // here rather than falling to -1, which reads as "this is a value niche" and is a lie.
-  match it {
-    TyPrim => {
-      // Only `string` is a ref; every other primitive nullable is the sentinel or the box.
-      if it.primName == "string" { return inner }
-    }
-    TyObj => {
-      return inner
-    }
-    TyFunc => {
-      return inner
-    }
-    TyArray => {
-      return inner
-    }
-    TyMap => {
-      return inner
-    }
-    TyUnion => {}
-    TyNullable => {}
-    TyVar => {}
-    TyLit => {}
-    TyNeg => {}
-    TyErr => {}
-  }
-  return -1
-}
-
-// The single non-null member of a `T | null`, or -1 — `TyNullable`'s inner, or the lone
-// survivor of a two-member `TyUnion` carrying `null`. The two spellings reach the emitter as
-// different arena shapes and must classify alike.
-function tyNulSoleInner(ty: i32): i32 {
-  const t = tyAt(ty)
-  // Exhaustive over `Ty` and `_`-less: the two shapes that spell `X | null`.
-  match t {
-    TyNullable => {
-      return t.nInner
-    }
-    TyUnion => {
-      if t.uMembers.length == 2 {
-        if isNullTy(t.uMembers[0]) { return t.uMembers[1] }
-        if isNullTy(t.uMembers[1]) { return t.uMembers[0] }
-      }
-    }
-    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
-      // Not a nullable shape.
-    }
-  }
-  return -1
 }
 
 export function asExprNumTgtName(ix: i32): string {
