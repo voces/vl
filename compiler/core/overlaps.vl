@@ -27,6 +27,7 @@ import {
   NOTHING,
   NULL,
   STR,
+  TypeNode,
   Types,
   U16,
   U8,
@@ -55,6 +56,9 @@ export function overlap(
   return overlapIn(ts, a, b, Map(), byValue)
 }
 
+// The forms of the types whose values the core compares, or refuses to by name.
+const COMPARED = ["prim", "list", "map", "set", "record", "func", "known"]
+
 function overlapIn(
   ts: Types,
   a: i32,
@@ -78,7 +82,7 @@ function overlapIn(
       return if both { said("some") } else { said("apart") }
     }
     const o = overlapIn(ts, p, q, open, byValue)
-    return if both && !isRefused(o) && !areNumbers(ts, o) { said("some") } else { o }
+    return if both && !isRefused(o) && !areTwoNumbers(ts, o.a, o.b) { said("some") } else { o }
   }
   if s == NULL || t == NULL {
     return if s == t { said("some") } else { said("apart") }
@@ -102,8 +106,9 @@ function overlapIn(
     // A nominal type's values are equal to those of its own type alone.
     return if s == t { overlapIn(ts, rootOf(ts, s), rootOf(ts, t), open, byValue) } else { said("apart") }
   }
-  const known = (form: string) => ["prim", "list", "map", "set", "record", "func", "known"].includes(form)
-  if !known(x.form) || !known(y.form) { return said("unbuilt") }
+  if !COMPARED.includes(x.form) || !COMPARED.includes(y.form) {
+    return said("unbuilt")
+  }
   // A function, or a vector, has another beside it to be compared with, or is no value of the other type.
   if isFunction(ts, s) || isFunction(ts, t) {
     return said(
@@ -123,11 +128,7 @@ function overlapIn(
   const key = typeKey(ts, s) + "," + typeKey(ts, t)
   if open.has(key) { return said("some") }
   open[key] = true
-  if x.form == "record"
-    && (x.names.length != y.names.length
-      || x.names.some((n) => !y.names.includes(n))) {
-    return said("apart")
-  }
+  if otherNames(x, y) { return said("apart") }
   const isRecord = x.form == "record"
   // Keys keep their number types.
   const hasKeys = x.form == "map" || x.form == "set"
@@ -139,19 +140,13 @@ function overlapIn(
     if o.how != "apart" { continue }
     // Two lists whose elements have nothing in common are equal where both are empty. Numbers of two types are
     // compared nowhere, also where one has a nominal type.
-    const isNumbers = areNumbers(ts, o)
+    const isNumbers = areTwoNumbers(ts, o.a, o.b)
     if isNumbers && !isRecord { return { how: "numbers", a: o.a, b: o.b } }
     if isNumbers || worst.how != "apart" {
       worst = if isNumbers { o } else { said("apart") }
     }
   }
   return if isRecord { worst } else { said("some") }
-}
-
-// Whether `o`, which has two types apart, has numbers of two types there, one of them nominal.
-function areNumbers(ts: Types, o: Overlap): boolean {
-  const at = (t: i32) => literalBase(ts, shapeOf(ts, rootOf(ts, t)))
-  return isNum(at(o.a)) && isNum(at(o.b)) && at(o.a) != at(o.b)
 }
 
 // The same for members `ms` and `ks` of two unions, each beside each: numbers of two types there are no fault, and
@@ -204,7 +199,9 @@ function equalIn(
 ): boolean {
   const s = shapeOf(ts, knownAs(ts, a))
   const t = shapeOf(ts, knownAs(ts, b))
-  if [s, t].some((x) => x == NOTHING || x == UNKNOWN) { return true }
+  if s == NOTHING || t == NOTHING || s == UNKNOWN || t == UNKNOWN {
+    return true
+  }
   const ms = shapeMembers(ts, s)
   const ks = shapeMembers(ts, t)
   if ms.length > 1 || ks.length > 1 {
@@ -234,16 +231,14 @@ function equalIn(
   const had = known[key]
   if had != null { return had }
   known[key] = true
-  let out = true
   for n, i in x.names {
     const j = y.names.indexOf(n)
     if j >= 0 && !equalIn(ts, x.kids[i], y.kids[j], known) {
-      out = false
-      break
+      known[key] = false
+      return false
     }
   }
-  known[key] = out
-  return out
+  return true
 }
 
 // Whether the types `a` and `b` name other fields in two records at one place that can be equal. They are two values of
@@ -306,24 +301,19 @@ function isHolder(ts: Types, t: i32): boolean {
 
 // Whether `a` and `b` have numbers of two types at one place, integers of two sizes among them.
 export function differInNumbers(ts: Types, a: i32, b: i32): boolean {
-  return partsDiffer(
-    ts,
-    a,
-    b,
-    (ts_, s, t) => {
-      const l = literalBase(ts_, rootOf(ts_, s))
-      const r = literalBase(ts_, rootOf(ts_, t))
-      return isNum(l) && isNum(r) && l != r
-    },
-    Set(),
-  )
+  return partsDiffer(ts, a, b, areTwoNumbers, Set())
+}
+
+// Whether `a` and `b` are two number types, or nominal types made of such.
+function areTwoNumbers(ts: Types, a: i32, b: i32): boolean {
+  const s = literalBase(ts, rootOf(ts, a))
+  const t = literalBase(ts, rootOf(ts, b))
+  return s != t && isNum(s) && isNum(t)
 }
 
 // Whether `a` and `b` are two number types that code tells apart.
 export function areOtherNumbers(ts: Types, a: i32, b: i32): boolean {
-  const s = literalBase(ts, rootOf(ts, a))
-  const t = literalBase(ts, rootOf(ts, b))
-  return s != t && isNum(s) && isNum(t) && !areInts(ts, s, t)
+  return areTwoNumbers(ts, a, b) && !areInts(ts, rootOf(ts, a), rootOf(ts, b))
 }
 
 // Whether `differ` holds of the types that `a` and `b` have at one place, whose values can be equal. `done` has the
@@ -370,8 +360,10 @@ function partsDiffer(
 
 // Whether `a` and `b` are records whose types name other fields.
 export function nameOthers(ts: Types, a: i32, b: i32): boolean {
-  const x = kindOf(ts, a)
-  const y = kindOf(ts, b)
+  return otherNames(kindOf(ts, a), kindOf(ts, b))
+}
+
+function otherNames(x: TypeNode, y: TypeNode): boolean {
   return x.form == "record"
     && y.form == "record"
     && (x.names.length != y.names.length
@@ -385,7 +377,7 @@ function isRefused(o: Overlap): boolean {
 
 // Whether all code reads a number of type `t` as an `i32`.
 export function isInt(t: i32): boolean {
-  return [I32, U8, I8, U16, I16].includes(t)
+  return t == I32 || t == U8 || t == I8 || t == U16 || t == I16
 }
 
 // Whether `t` is a number type, also a small one that only lists have.
