@@ -175,15 +175,14 @@ written out is made by its literals (`lists.vl:partExact`). A literal written fo
 types that a container holds if the result has no `T` (T9.6a), which `calls.vl:unseenAt` asks of an unwritten one.
 
 A generic is refused at the call that makes the union, also where that is the type of a type parameter
-(`generics.vl:boundBy`). A constant written out beside a `new` type is of that type
-(`exprs.vl:takesConstant`), so `[m, 4]` is an `M[]`. One with a name is of its literal type there
-(`besideNamed`), and a decimal with a name, which has no literal type, is of its base.
-The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok: false, id: "" }` have an `Id`
-each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it, and `meetsNew` refuses
-that for each part that `Made.parts` says comes from elsewhere: a name, a variable, a call, or a choice or a shift that
-has one of these in it. A sum of constants (`four + 1`) is written out, and `four` is not (`values.vl:isWritten`). Code
-that makes a constant of another one has to say whether a name was in it (`values.vl:constant`). Whatever makes a type
-of two new values, or makes one at the type of a place, asks both.
+(`generics.vl:boundBy`). A constant written out beside a `new` type is of that type (`exprs.vl:takesConstant`), so `[m,
+4]` is an `M[]`. One with a name is of its literal type there (`besideNamed`), and a decimal with a name, which has no
+literal type, is of its base. The same holds inside new records and lists: the results `{ ok: true, id }` and `{ ok:
+false, id: "" }` have an `Id` each. `made.vl:eitherType` gives a literal's part the `new` type beside it whoever wrote it,
+and `meetsNew` refuses that for each part that `Made.parts` says comes from elsewhere: a name, a variable, a call, or a
+choice or a shift that has one of these in it. A sum of constants (`four + 1`) is written out, and `four` is not
+(`values.vl:isWritten`). Code that makes a constant of another one has to say whether a name was in it
+(`values.vl:constant`). Whatever makes a type of two new values, or makes one at the type of a place, asks both.
 
 **Type parameters.** A union with a type parameter in it is a union of its own in each instance. In a call, a
 member with no type parameter takes the values that it can, and what is left binds the parameter
@@ -202,7 +201,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 
 ## Prevents by construction
 
-- A radix constant read by its neighbours at a union: `joints.vl:readAt` reads it before they meet.
+- A radix constant read by its neighbours in a join at a union: `joints.vl:readAt` reads it before they meet.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy` and `asTyped`
@@ -229,23 +228,21 @@ refusal. The corpus oracle (`tests/vl-oracle/`) compares every program of `tests
 
 ## Casts
 
-`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a
-cast there unless its operand is one number type, or a union of numbers that all fit the target. A literal type
-counts as the number type of its literal. A pick asks
-what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss does is the suffix's
-(E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is left of its type, or
-null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
+`casts.vl` converts between numbers, and `picks.vl` picks a value for what it is: `casts.vl:castOf` sends a cast there
+unless its operand is one number type, or a union of numbers that all fit the target. A literal type counts as the number
+type of its literal. A pick asks what `is` asks, by `split` and `tests.vl:testOf`, so the two can't differ. What a miss
+does is the suffix's (E8.2): `as!` stops, `as?` gives null, and `as` has `stmts.vl:missed` return the value as what is
+left of its type, or null where the text gives it no union, whatever a call gives a type parameter ([bounds](lent.md)).
 
 A cast that names no member is refused where the type of its operand is written. In a call of a function whose
 parameter took its type from the call, it is a miss.
 
-What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy:
-it gives the object it was given, and a place of the cast's type refuses it with the code of a copy
-(`words.vl:ofUnnamed`), as deep as the types differ. A loop or a `map` over a cast rests on what the program writes
-(`nulls.vl:restsOnWrites`): where a turn may write another kind of element, the program is refused by name. A place
-with no type of its own takes the type that the value was declared with, or that of the member which the test's type
-is within (`values.vl:asDeclared`, `unions.vl:atArm`), and a place that asks for the narrower type is refused with the
-copy to write (`words.vl:ofShown`).
+What a test or a cast shows of a record, a list or a map is for reading it alone (N1.2, E8.6). A cast makes no copy: it
+gives the object it was given, and a place of the cast's type refuses it with the code of a copy (`words.vl:ofUnnamed`),
+as deep as the types differ. A loop or a `map` over a cast rests on what the program writes (`nulls.vl:restsOnWrites`):
+where a turn may write another kind of element, the program is refused by name. A place with no type of its own takes the
+type that the value was declared with, or that of the member which the test's type is within (`values.vl:asDeclared`,
+`unions.vl:atArm`), and a place that asks for the narrower type is refused with the copy to write (`words.vl:ofShown`).
 
 The value after `??` joins the one before it as the arms of an `if` do, so `xs ?? [1]` for a `boolean[]` is a
 `boolean[] | i32[]`. A lambda and a list of nothing but nulls there say too little to have a type of their own, and
@@ -256,6 +253,10 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 
 ## Gaps
 
+- No `readFor` reads a radix constant in a record at a union of records, in `[x] == [0xFF]`, or in a branch on the left of
+  `??`, which have no place of their own. `joints.vl:asMet` reads one beside a value known to be a literal, in a choice of
+  two arms only; reading it for the place before the arms meet replaces that (T2.3a, T3.6 in
+  [core-open-work.md](../../internals/core-open-work.md)).
 - A mistyped literal beside literal types is taken where a result that isn't written could hold it, as the index of a `(1 |
   2)[]`, or gives a function made there; beside an argument still open, as `[]`; and beside a list of a union type
   (`calls.vl:unseenAt`).
@@ -346,5 +347,5 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
-- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() => n,
-  () => n + 1]`.
+- Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>
+  n, () => n + 1]`.

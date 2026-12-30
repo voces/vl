@@ -654,10 +654,14 @@ export function readBeside(w: Walk, v: Value, t: i32): Value {
   return if v.tree == null || !v.tree.bits || isGone(t) { v } else { readFor(w.ts, v, t) ?? v }
 }
 
-// The number type of the one member of `t` that constant `v` would be put in as (E3.1), or -1.
-function landsOn(w: Walk, v: Value, t: i32): i32 {
-  if v.tree == null { return -1 }
-  const at = literalBase(w.ts, shapeOf(w.ts, landsAs(w.ts, v, t)))
+// The number type of the one member of `t` that constant `v` would be put in as (E3.1), or -1. A nominal member counts
+// before what it is made of does, so `t` is never what `besideConstant` opened.
+export function landsOn(w: Walk, v: Value, t: i32): i32 {
+  if v.tree == null || isGone(t) { return -1 }
+  const m = landsAs(w.ts, v, t)
+  const whole = openedType(w.ts, m)
+  if whole != m && whole != t { return landsOn(w, v, whole) }
+  const at = literalBase(w.ts, shapeOf(w.ts, m))
   const has = membersOf(w.ts, t).some(
     (m) => literalBase(w.ts, shapeOf(w.ts, m)) == at,
   )
@@ -665,13 +669,13 @@ function landsOn(w: Walk, v: Value, t: i32): i32 {
 }
 
 // The literal type that a value of type `t` which equals constant `v` has, or -1: a float member beside other
-// numbers holds the number without a type of its own.
-export function toldBy(w: Walk, v: Value, t: i32): i32 {
+// numbers holds the number without a type of its own. `at` is as `landsOn` gives it.
+function toldBy(w: Walk, v: Value, t: i32, at: i32): i32 {
   const lit = literalOf(w.ts, v)
   if lit < 0 || typeNode(w.ts, lit).form == "numeral" { return -1 }
   const isFloat = v.tree != null
     && numberTypes(w.ts, t).length > 1
-    && [F32, F64].includes(landsOn(w, v, t))
+    && (at == F32 || at == F64)
   return if isFloat { -1 } else { lit }
 }
 
@@ -682,9 +686,9 @@ export function equalTells(
   v: Value,
   t: i32,
 ): { ty: i32, lit: boolean } {
-  const lit = toldBy(w, v, t)
-  if lit >= 0 { return { ty: lit, lit: true } }
   const at = landsOn(w, v, t)
+  const lit = toldBy(w, v, t, at)
+  if lit >= 0 { return { ty: lit, lit: true } }
   const held = membersOf(w.ts, t).filter(
     (m) => literalBase(w.ts, shapeOf(w.ts, m)) == at,
   )
@@ -695,7 +699,7 @@ export function equalTells(
 }
 
 // Whether `l`, the value of `lAt`, equals `r`, the value of `rAt`, where one is of several types or of literals;
-// null where neither is. `same` compares two values of one type each.
+// null where neither is. A constant among them is a number of type `at`, as `landsOn` says. `same` compares two values of one type each.
 export function equalSeveral(
   w: Walk,
   l: Value,
@@ -704,6 +708,7 @@ export function equalSeveral(
   rAt: i32,
   node: i32,
   op: string,
+  at: i32,
   same: (l: Value, r: Value) => Value,
 ): Value | null {
   const several = (v: Value) => shapeOf(w.ts, v.ty) == NULL || isSeveral(w.ts, v.ty) || mayBeNull(w.ts, v.ty)
@@ -737,21 +742,15 @@ export function equalSeveral(
     }
   }
   findsApart(w, node, op, false, a, b, false)
-  if x < 0 && toldBy(w, r, l.ty) >= 0 {
+  if x < 0 && toldBy(w, r, l.ty, at) >= 0 {
     answersEqual(w, node, op, lAt, l.ty, y)
     return plain(BOOL, testOf(w, lasting(w, l.op), l.ty, y))
   }
-  if y < 0 && toldBy(w, l, r.ty) >= 0 {
+  if y < 0 && toldBy(w, l, r.ty, at) >= 0 {
     answersEqual(w, node, op, rAt, r.ty, x)
     return plain(BOOL, testOf(w, lasting(w, r.op), r.ty, x))
   }
-  return pair(
-    w,
-    l,
-    r,
-    if l.tree == null { landsOn(w, r, l.ty) } else { landsOn(w, l, r.ty) },
-    same,
-  )
+  return pair(w, l, r, at, same)
 }
 
 // Whether a value may be both an `a` and a `b`, by their members' kinds.
