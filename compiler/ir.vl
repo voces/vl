@@ -281,7 +281,7 @@ export type DeliverOp = "retag" | DWiden
 export type DWiden = { dwSrc: i32, dwDst: i32 }
 export type Rhs = RCall | RCopy | RPlain
 // The plain kinds. Each writes only its destination (`irRhsWrites`), can return (`irNodeEndsPath`),
-// names no function and calls none, and its rep is its destination's or related to it in `rhsCheck`
+// names no function and calls none (but `RRawOp`'s "call" and "tee"), and its rep is its destination's or related to it in `rhsCheck`
 // (`ir_verify.vl:rhsResultRep`). A new kind that differs in one of these stands beside them in `Rhs`.
 export type RPlain = RAtomic
   | RDeliver
@@ -668,8 +668,12 @@ export function rhsOwn(r: Rhs): RCall | RCopy | null {
 // Whether node `n` ends its path: a trap, or the effect of a call that never returns.
 export function irNodeEndsPath(n: IrNode): boolean {
   if n is STrap { return true }
-  const r = if n is SEffect { n.efRhs } else { null }
-  return r is RCall && r.caNever
+  if !(n is SEffect) { return false }
+  const r = n.efRhs
+  return match r {
+    RCall => r.caNever
+    RCopy | RPlain => false
+  }
 }
 
 // Pushes the bodies node `id` holds onto the walk, last first, so they are walked in order.
@@ -843,8 +847,8 @@ export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
   }
 }
 
-// Record `x` with each field that is an operand, or a list of them, read as `g` answers. It asks in
-// the order of the names.
+// Record `x` with each field that is an `Opnd` or an `Opnd[]` read as `g` answers, and any other as
+// it is. It asks in the order of the names, so a kind with two such fields is written out.
 function withOpnds<T>(x: T, g: (o: Opnd) => Opnd): T {
   return { for field f: F in T: withOpnd<F>(x.[f], g) }
 }
@@ -880,13 +884,16 @@ export function irNodeWith(n: IrNode, m: OpndMap): IrNode | null {
     SBr => withOpnds<SBr>(n, g)
     SRawOp => withOpnds<SRawOp>(n, g)
     SIf => withOpnds<SIf>(n, g)
-    SBlock | SIntSwitch | SLoop | STrap => null
+    SNested | STrap => null
   }
 }
 
 // The variables right-hand side `r` writes besides its destination: a call's capture write-backs.
 export function irRhsWrites(r: Rhs): i32[] {
-  return if r is RCall { r.caWb } else { [] }
+  return match r {
+    RCall => r.caWb
+    RCopy | RPlain => []
+  }
 }
 
 // The op binary lexeme `op` names, its unsigned form when `uns`; null for an operator another
@@ -1029,8 +1036,20 @@ export function irOutVarOf(n: IrNode): i32 {
 
 // The variables statement `n` writes: its own, its right-hand side's, or the one its arms write.
 export function irNodeWrites(n: IrNode): i32[] {
-  if n is SLet { return [n.lDst].concat(irRhsWrites(n.lRhs)) }
-  if n is SEffect { return irRhsWrites(n.efRhs) }
-  const v = if n is SAssign { n.asDst } else { irOutVarOf(n) }
-  return if v >= 0 { [v] } else { [] }
+  return match n {
+    SLet => [n.lDst].concat(irRhsWrites(n.lRhs))
+    SEffect => irRhsWrites(n.efRhs)
+    SAssign => [n.asDst]
+    SBlock | SIf | SIntSwitch => if irOutVarOf(n) >= 0 { [irOutVarOf(n)] } else { [] }
+    SBoundsCheck |
+      SBr |
+      SDrop |
+      SGlobalSet |
+      SListSet |
+      SLoop |
+      SRawOp |
+      SReturn |
+      SSetField |
+      STrap => []
+  }
 }
