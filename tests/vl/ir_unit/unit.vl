@@ -516,9 +516,8 @@ function joined(r: i32, a: Opnd[]): Opnd {
 function newOf(r: i32, n: Opnd, x: Opnd[]): Opnd {
   return let_(r, { lnLen: n, lnFill: x, lnRow: -1, lnOpen: false })
 }
-function sized(r: i32, v: i32, ix: Opnd): Opnd {
-  return let_(r, { ltV: ovOf(v), ltRow: -1, ltIx: ix })
-}
+// Whether place `i` lies outside list `v`.
+function outside(v: i32, i: i32): Opnd { return prim(R.b, "le", len(v), k(i)) }
 // The element of `v` at `ix`, or null; cut off with those after it.
 function take(r: i32, v: i32, ix: Opnd): Opnd {
   return let_(
@@ -549,7 +548,7 @@ function build(name: string): IrFn {
       body(() => {
         set(p, rec(R.pair, k(9), ovOf(i)))
         push(ps, ovOf(p))
-        stmt({ sfV: ovOf(p), sfIx: 0, sfSrc: k(2), sfPark: false })
+        stmt({ sfV: ovOf(p), sfIx: 0, sfSrc: k(2) })
       }),
     )
     each(
@@ -618,26 +617,35 @@ function build(name: string): IrFn {
     stmt(sIf(raw(R.b, "ref.test", R.pairTy, [ovOf(e)]), pair, [], -1, false))
     ret(field(R.i, raw(R.node, "ref.cast", R.nodeTy, [ovOf(e)]), 0))
   } else if name == "valued" {
-    // `twice`, called through a function value in slot 1 of the table.
+    // `twice`, called where a function value holds slot 1 of the table.
     const g = local(R.fn)
     const env = raw(R.env, "ref.null", -21, [])
     const slot = let_(R.i, { rlVal: 1, rlSlot: true })
     set(g, raw(R.fn, "struct.new", runtimeType("closure"), [env, slot, k(5)]))
-    ret(
-      let_(
-        R.i,
-        {
-          crFn: ovOf(g),
-          crSig: R.sigTy,
-          crArgs: [N],
-          crVoid: false,
-          crDrop: false,
-          crNever: false,
-          crHead: false,
-          crPlan: -1,
-        },
+    const held = let_(
+      R.i,
+      {
+        rwOp: "struct.get",
+        rwHeap: runtimeType("closure"),
+        rwArgs: [ovOf(g)],
+        rwImm: 1,
+      },
+    )
+    const own = let_(R.i, { rlVal: 1, rlSlot: true })
+    const same = prim(R.b, "eq", held, own)
+    stmt(
+      sIf(
+        same,
+        body(() => {
+          const no = raw(R.env, "ref.null", -21, [])
+          ret(let_(R.i, call(R.i, "twice", [R.env, R.i], [no, N])))
+        }),
+        [],
+        -1,
+        false,
       ),
     )
+    ret(k(0))
   } else if name == "few" {
     // Eight known turns, the variable read after them.
     count(i, k(0), k(8), () => {
@@ -1028,9 +1036,9 @@ function build(name: string): IrFn {
     stmt({ efRhs: { pmV: ovOf(d), pmL: more, pmRow: -1 } })
     stmt({ efRhs: { lkV: ovOf(d), lkN: k(8), lkRow: -1 } })
     each(i, d, body(() => set(sum, add(ovOf(sum), elem(R.i, d, ovOf(i))))))
-    set(sum, add(ovOf(sum), sized(R.i, d, ovOf(-1))))
-    score(sum, 100, sized(R.b, d, k(8)))
-    score(sum, 200, sized(R.b, d, k(7)))
+    set(sum, add(ovOf(sum), len(d)))
+    score(sum, 100, outside(d, 8))
+    score(sum, 200, outside(d, 7))
     const z = local(R.ints)
     set(z, newOf(R.ints, k(3), [N]))
     set(sum, add(ovOf(sum), prim(R.i, "mul", elem(R.i, z, k(2)), k(10000))))
@@ -1062,7 +1070,7 @@ function build(name: string): IrFn {
       400000000,
       raw(R.b, "ref.is_null", repStoreHeap(R.own), [ovOf(hole)]),
     )
-    score(sum, 50000000, sized(R.b, holes, k(1)))
+    score(sum, 50000000, outside(holes, 1))
     // The last of a list of strings.
     const words = local(R.strs)
     const word = local(R.sN)
@@ -1391,14 +1399,14 @@ it("runs functions built by hand", () => {
         + "few 8 608\nwraps 2147483647 2147483647\nturns 0 14757\ncopies 0 135\nwalk 4 84\ncalls 632 632\nearly 2004 2004\nonce 501 501\nnested 902 902\nleast 0 10\ngrown 1 1\nbounded 0 570\nmoving 703 783\nbump 1 11\nclamp 3 12\nsums 0 55\nunset 0 5\neven 1 1\nodd 0 0\nuses 1 21667\n",
     )
   }
-  // A returned call takes its tail form, through a function value and directly; a slot is found.
+  // A returned call takes its tail form; a slot is found.
   const seen = (name: string) => {
     const c = unitCode(build(name))
     return c.ucRefs.map(
       (r) => "\{r.wrKind} \{r.wrIndex} \{c.ucCode[r.wrAt - 1]}",
     )
   }
-  expect(seen("valued").includes("type \{R.sigTy} 19")).toBeTrue()
+  expect(seen("valued").includes("func \{FUNCS.indexOf("twice")} 18")).toBeTrue()
   expect(seen("valued").includes("slot 1 65")).toBeTrue()
   expect(seen("twice").includes("func \{HOST.length} 18")).toBeTrue()
   // How many loops each has: none for known turns and constants, two for a counting loop or a list's
@@ -1632,7 +1640,7 @@ it("says why a function is broken", () => {
   expect(why(() => same(ovOf(local(R.u16s)), ovOf(local(R.ints))))).toEqual(
     "node 0 compares values no unit can",
   )
-  expect(why(() => let_(R.i, { asAt: 0 }))).toEqual(
+  expect(why(() => let_(R.b, { lsV: ovOf(local(R.ints)), lsAt: 0 }))).toEqual(
     "node 0 is an operation no unit can use",
   )
   const env = () => {
@@ -1724,7 +1732,10 @@ it("says why a function is broken", () => {
     "node 0 reads null where its result holds none",
   )
   expect(
-    lists((): Rhs => { ltV: of(R.ints), ltRow: 0, ltIx: ovOf(-1) }, () => R.i),
+    lists(
+      (): Rhs => { scV: of(R.ints), scArgs: [N], scRecv: -1, scRow: 0 },
+      () => R.ints,
+    ),
   ).toEqual(
     "node 0 names a list by its row",
   )
