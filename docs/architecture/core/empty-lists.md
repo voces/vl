@@ -122,7 +122,8 @@ all the same unless it leaves (`paths.vl:knowBeside`): `r` is again of the whole
 
 A use tells the parts of one of several records by the member of the other type that may be the same value
 (`opens.vl:pairedWith`): one may go to a place of the other, where a part of no type yet may be of any
-(`deliver.vl:mayGo`). A value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing
+(`deliver.vl:mayGo`). Two nominal types go by their names there, and one beside another type by what it is made of. That
+only pairs members: a test asks `fits.vl:isUndecidedOf`. A value that another member takes says nothing of this one, so `{ v: T } | { v: E }` hears nothing
 of `E` from its `T`. Where several are left, a value that a place takes tells the first that can hold it, and any other
 use of that one decides instead (`opens.vl:tellsFirst`). So does a call at such a place (`generics.vl:askedOf`). A
 record that a test found to be of a type is stored as one of that type (`unions.vl:viewed`), so that is a use of an

@@ -73,8 +73,8 @@ in records, are compared with outputs worked out from the rule.
 - In a union, an arm that uses nothing gives the type too: after `if b is N<boolean> { print("x") }` for a `b` of type
   `N<T> | null`, or of a plain `{ v: T[] } | null`, it is an `N<boolean>`. The step that removes it: the arms meet past
   the test with the open part, not with what the test showed.
-- A nominal type at `T | null`, as `mk<T>(): N<T | null>` gives, fails the test for `N<i32 | null>` in a list, a field or
-  a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). The step that removes it: the shape of a nominal type
+- A nominal type at a union with an open member, as `mk<T>(): N<T | null>` or `N<T | string>` gives, fails the test for
+  `N<i32 | null>` in a list, a field or a union, since its shape is that of `N<null>` (`shapes.vl:unionFresh`). The step that removes it: the shape of a nominal type
   keeps the open members of its arguments.
 - Not a use of the tested container: one by another name for it that was given before the test, one under a test whose
   answer a name holds (`const c = xs is i32[]`), a whole record after a test of one of its fields (`r.v is i32[]`), and
@@ -91,6 +91,9 @@ in records, are compared with outputs worked out from the rule.
   the arm said of `r.v`.
 - A function in an arm uses nothing there where it is called above its declaration, or only by another function of the
   arm, or takes no more than a part or a method of the container (`xs.pop()`, `r.v`).
+- A nominal type that holds another with the open argument in its name alone, `new { rows: T[], next: Id<T> }`, fails the
+  test, though a place takes it. The step that removes it: the test of what it is made of takes each open argument at
+  what the tested type says for it.
 - One open part that a single test shows at two types, `P<i32, string>` for a `P<A, A>`, takes that of the first use.
   With `new` types too.
 - A type parameter that a function in the record takes, `{ f: (x: T) => i32 }`, fits no test while nothing says it. In a
