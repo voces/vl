@@ -884,11 +884,12 @@ print(get(() => { clear() })) // prints 1
 
 **Other modules could change:**
 - a `let` of the module that is exported;
-- a `let` of the module that is written by a function which other modules can call. That function may
-  also write it through another one that it calls;
+- a `let` of the module, if other modules can call a function that writes it, either itself or through
+  another function that it calls;
 - a parameter or a local `let` that a closure writes, once that closure has been handed on;
-- what a record, list or map holds, unless no other module can reach it. So a call also ends what `is`
-  showed of it, or a test of its length.
+- what a record, list or map holds, unless no other module can reach it. Another module can reach one
+  that it passed in, for example. So a call ends what a field test such as `o.v != null`, an `is` test or
+  a test of its length showed.
 
 **What keeps holding:**
 - a test of a parameter, a `const` or a local `let` itself, such as `p != null`, but not an `is` or length

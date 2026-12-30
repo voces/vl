@@ -668,7 +668,8 @@ is a record ([expressions.md §E13.1](expressions.md#e13-1)).
 
 If [S3.2](#s3-2) would refuse a program because a top-level variable gets its value too late, VL
 runs that declaration earlier: just before the top-level statement that needs it. You do not see a
-message.
+message. This is only for reading the variable. A function that writes it, such as one that pushes to a
+list, still cannot run above the declaration.
 
 ```vl
 function f(): i32 { return k + 1 }
@@ -709,9 +710,13 @@ xs.pop()
 const n = xs.length
 ```
 
-**Two exceptions:** what the computation creates itself does not count as used, and a statement in between
-may change what it creates itself. So a value that uses no list, map or record, or only its own, moves
-past every such change:
+**Two exceptions:**
+- Computing the value may use a list, map or record that it creates itself. That does not count as using
+  one.
+- A statement in between may change a list, map or record that it creates itself, also in a function that
+  it calls. That does not count as a change.
+
+So a value that uses no list, map or record, or only its own, moves past every such change:
 
 ```vl
 const base = 4
@@ -734,7 +739,6 @@ is never assigned again, or one passed to a built-in method such as `map`.
 - A program that [S3.2](#s3-2) accepts runs as written. Nothing else moves: no statement, no
   declaration without a first value, and none from another module, since those run first anyway
   ([modules.md §M6.1](modules.md#m6-1)).
-- A write to the variable above its declaration is still refused.
 - A value that could stop the program, or that never ends, is moved too. If it does, a `print` written
   above it may not run.
 
