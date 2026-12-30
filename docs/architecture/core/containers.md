@@ -243,7 +243,7 @@ made before the functions that call it, so that `compiler/ir_inline.vl` copies a
 - A value that is put in a slot and that the program's layouts don't know of.
 - A small integer field that holds more than its low bits, whichever way the record was built or written.
 - A record type that one module's code tests for and another module's edit makes incomplete.
-- An error that comes or goes with how a type is stored.
+- An error that comes or goes with how a type is stored, but for a method of one of several lists (Gaps).
 - A value in a list, map or set that its own type doesn't take, written past a test for another type stored as one with it.
 - A new value that one holder has at one type and another holder at a second.
 - A number read from a map as another type than the one that it is stored as.
@@ -265,8 +265,9 @@ compared, and used as keys, where the answer is known from how they were made.
 - A call whose result is a `T[] | null` is not made of the list that it gives back, so its literals have their types already.
 - A method of one of several lists that are stored apart is "no method": `xs.push(2)` for `xs: i32[] | (i32 | string)[]`,
   though `xs[0] = 2` is taken.
-- A new list, map or set written out where one of several types stored as one takes it, as `xs.push(["a"])` or
-  `xs.push(...["a"])` past a test of `string[][] | K[][]` or `string[] | K[]`, is made at one of the types and refused.
+- A new list, map or set, or a record with one or with a field that may be null, written out where one of several types
+  stored as one takes it, as `xs.push(["a"])` for `string[][] | K[][]` or `xs.push(...["a"])` for `string[] | K[]`, is
+  made at one of the types and refused.
 - A map whose values, or a set whose elements, may be one of two members of a union is refused where the storage doesn't
   say which, as one of them names a literal or a nominal type (`unions.vl:memberFor`).
 - Lists, maps and sets that show no `readonly` field are compared as they are stored, so parts of two nominal types over
