@@ -187,7 +187,7 @@ the same way, and so is what meets a bound, which asks another module only where
 several (`overloads.vl:Found`), and binds nothing by the bound's own parameters.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared names in a
-call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose parameter has no
+call's types are part of the instance's key (`record.vl:givenKey`), at any depth, with the arguments of each (`shapes.vl:namesKey`). A function whose parameter has no
 written type, or a type parameter, then finds what the call's own types bring
 ([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
 
