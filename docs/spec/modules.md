@@ -520,24 +520,39 @@ function show(self: f64): string { return "f" }
 function show(self: i32 | boolean): string { return "nb" } // refused: redeclared show
 ```
 
-**A call without a dot**, `f(x)`, does not choose. It calls the one that this module declares. If
-this module declares none of them, it is refused.
+**A call without a dot**, `f(x)`, does not choose between functions that share a name. It calls the
+one that this module declares itself, whatever it imports. If the module declares none of them, or
+several, the call is refused:
+
+```vl
+function show(self: string): string { return "s" }
+function show(self: i32): string { return "i" }
+print(show("a")) // refused: several functions are named `show`, and only a method call says which
+```
 
 **The kinds** are `string`, list, map, `Set`, `boolean`, number, function, and each declared record
-or `new` type. All number types are one kind.
+or `new` type.
 
-- **A union** has the kinds of all its members. If two first parameters share a kind, they overlap,
-  and the functions cannot share a name.
-- **These overlap with every kind:** a type parameter, a parameter without an annotation, a record
-  type without a name, and a type that may be `null`.
-- **An alias of one type** has that type's kind.
-- **A function without parameters** has a kind of its own.
+- All number types are one kind.
+- An alias of one type has that type's kind.
+- A union has the kinds of all its members.
+- A function without parameters has a kind of its own.
 
-If `x` is a union, and its members would lead to different functions, the call is refused.
+**If two first parameters share a kind**, they overlap, and the functions cannot share a name. These
+overlap with every kind: a type parameter, a parameter without an annotation, a record type without
+a name, and a type that may be `null`.
 
-**Records with more fields.** A record can also be passed to a function for records with fewer
-fields ([records.md §T4.6](records.md#t4-6)), so several functions may accept it. If one is declared
-for the record's own named type, it takes the call:
+**If `x` is a union**, all its members must lead to the same function. Otherwise the call is refused:
+
+```vl
+function show(self: string): string { return "s" }
+function show(self: i32): string { return "i" }
+function f(v: string | i32): string { return v.show() } // refused: no method 'show' for string | i32
+```
+
+**If several functions accept a record**, the one for its own named type is called. That can happen
+because a function also takes records with more fields than it asks for ([records.md
+§T4.6](records.md#t4-6)):
 
 ```vl
 type P = { x: i32 }
@@ -548,9 +563,7 @@ const q: Q = { x: 1, y: 2 }
 print(q.show()) // prints Q
 ```
 
-If several functions accept the record and none is declared for its own named type, the call is
-refused. A record whose type has no name has no such function, so with several the call is always
-refused:
+If none of them is for its own named type, the call is refused:
 
 ```vl
 type P = { x: i32 }
@@ -562,6 +575,9 @@ const s: S = { x: 1, y: 2, z: 3 }
 print(s.show()) // refused: `.show(…)` on S matches more than one of
 ```
 
+If the record's type has no name, no function is for its own type. So if several accept it, the call
+is always refused:
+
 ```vl
 type P = { x: i32 }
 type Q = { x: i32, y: i32 }
@@ -571,10 +587,11 @@ const r = { x: 1, y: 2 }
 print(r.show()) // refused: `.show(…)` on {x: i32, y: i32} matches more than one of
 ```
 
-This compares only functions found at the same step of [expressions.md
-§E11.4](expressions.md#e11-4). An earlier step still goes first. So a function in scope for a record
-with fewer fields takes the call before one that only the type's own module exports, and `show(q)`
-calls the same one:
+**Functions in scope go first.** The functions that the module of the record's type exports can be
+called without an import, but VL looks there only if no function in scope accepts the record
+([expressions.md §E11.4](expressions.md#e11-4)). So here the
+function for `P` takes the call, although `lib.vl` has one for `Q` itself. `show(q)` calls the same
+one:
 
 ```vl
 // file: lib.vl
@@ -594,6 +611,9 @@ print(show(q)) // prints P
 > kinds differ, a method call is never unclear, also when one of them is a union. Among functions that all
 > accept the value, the one for its own type is the closest. A call without a dot has no value in front to
 > choose by.
+
+> Status: partial: a function without parameters and one with a first parameter cannot share a name in one
+> module, and a union of records takes the function that accepts all its members, instead of being refused.
 
 ### <a id="m5-2"></a>**M5.2** Hiding an import
 
@@ -749,8 +769,9 @@ import { f as __f__ } from "./lib" // refused: '__f__' is a reserved spelling: a
   §T4.7](records.md#t4-7)).
 - An intrinsic that you imported keeps working if you give its plain name to something else: a
   function of your own called `sqrt` does not change what `__sqrt__` calls.
-- A function with `self` hides the built-in method with its name, but only for values that its
-  `self` accepts ([expressions.md §E11.6](expressions.md#e11-6)).
+- A function with `self` hides the built-in method with its name, for all values of the kinds that
+  its `self` takes. So `push(self: string[])` hides the built-in `push` of every list, and
+  `xs.push(1)` on an `i32[]` is refused ([expressions.md §E11.6](expressions.md#e11-6)).
 
 > Why: There is one rule for all names. If a later version of VL adds a name, a program that already uses it
 > keeps its meaning.
