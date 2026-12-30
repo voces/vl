@@ -831,12 +831,13 @@ print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 **Literal arguments.** A literal may first take a type from the body ([T9.5](#t9-5),
 [T9.5a](#t9-5a), [T9.5b](#t9-5b)).
 
-A literal argument does not add to the literal types that a list, map, set or record is declared to
-hold. Below, `states` makes `T` `"on" | "off"`, so a literal passed for `x` must be `"on"` or `"off"`.
-To pass any string, give it the type `string`, or write `has<string>(states, "onn")`:
+Where the call's result does not contain the type parameter, a literal argument does not add to the literal
+types that a list, map, set or record is declared to hold. Below, `states` makes `T` `"on" | "off"`,
+so a literal passed for `x` must be `"on"` or `"off"`. To pass any string, give it the type `string`,
+or write `includes<string>(states, "onn")`:
 
 ```vl
-function has<T>(xs: readonly T[], x: T): boolean {
+function includes<T>(xs: readonly T[], x: T): boolean {
   for y in xs {
     if y == x { return true }
   }
@@ -844,13 +845,22 @@ function has<T>(xs: readonly T[], x: T): boolean {
 }
 const states: ("on" | "off")[] = ["on"]
 const typed: string = "onn"
-print(has(states, typed)) // prints false
-print(has(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
+print(includes(states, typed)) // prints false
+print(includes(states, "onn")) // refused: argument 2: expected "off" | "on", got "onn"; did you mean "on"?
 ```
 
-A list written in the call declares only what its named parts do, so `has(["on", "off"], "onn")` is
-accepted and `has([states[0]], "onn")` is refused. A literal beside a plain argument of type
-`"on" | "off"` is accepted.
+Where the result does contain it, the literal widens it, as the caller gets the wider type back:
+
+```vl
+function getOr<T>(m: readonly Map<string, T>, key: string, other: T): T { return m[key] ?? other }
+const sizes: Map<string, "small" | "large"> = Map()
+print(getOr(sizes, "hat", "none")) // prints none
+```
+
+A result type that is not written counts the same: it contains the type parameter if the function
+gives another type for the wider one. A list written in the call declares only what its named parts do,
+so `includes(["on", "off"], "onn")` is accepted and `includes([states[0]], "onn")` is refused. A
+literal beside a plain argument of type `"on" | "off"` is accepted.
 
 **A union of type parameters.** An argument that fits only the union as a whole gives each of them its
 type. Below, `A` and `B` are both `i32`.

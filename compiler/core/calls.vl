@@ -229,6 +229,7 @@ import {
   isLiteralAt,
   isNum,
   isTemp,
+  isWritten,
   literalKind,
   mayBeNull,
   meets,
@@ -1558,9 +1559,13 @@ function run(
     (p) => h != null && args.length == 0 && p >= 0 && hasPart(w.ts, p, h.types),
   )
   let bare = s.params.map((_p) => false)
+  let isUnseen = false
   if h != null {
-    const met = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
-    if met == null { return noValue() }
+    const wide = boundBy(w, a, h, s, vs, node, want, textsAt(nodes, left_))
+    if wide == null { return noValue() }
+    const less = if s.result >= 0 || !vs.some((v) => isWritten(v) && literalOf(w.ts, v) >= 0) { null } else { unseenAt(w, a, h, s, vs, node, want, textsAt(nodes, left_), wide) }
+    isUnseen = less != null
+    const met = less ?? wide
     const bound = met.map((t) => settledName(w.ts, t))
     const at = signatureAt(w, a, bound, node)
     if at == null { return noValue() }
@@ -1651,7 +1656,7 @@ function run(
   }
   // The type parameters are bound anew where the body gives an argument another type than its own.
   const ask = (types: i32[]) => {
-    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart) }
+    const next = if h == null || args.length > 0 { null } else { boundAt(w, a, h, sig, first_, vs, types, node, want, isApart, isUnseen) }
     now = next ?? first_
     if h == null { return askAt(types, -1) }
     return askAt(
@@ -1913,6 +1918,85 @@ function mayGiveFunction(w: Walk, a: Answer, s: Signature): boolean {
   return if s.result < 0 { askBody(w, a).makes } else { holdsFunc(w.ts, s.result) }
 }
 
+// `wide`, the types that the arguments `vs` give the type parameters of `a`, without what a literal widens where the
+// function, whose result isn't written, gives the same type at both. Else null, also while one of the two is still open.
+function unseenAt(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  s: Signature,
+  vs: Value[],
+  node: i32,
+  want: i32,
+  nodes: i32[],
+  wide: i32[],
+): i32[] | null {
+  const said = w.faults.length
+  const less = boundBy(w, a, h, s, vs, node, want, nodes, true)
+  while w.faults.length > said { w.faults.pop() }
+  if less == null || less.mapIndexed((t, k) => t == wide[k]).every((x) => x) {
+    return null
+  }
+  const { leaned } = w.run.ts
+  const was = askAmong(w.run, true)
+  const gives = [wide, less].map(
+    (args) => resultFor(w, a, h, args, vs, nodes, node),
+  )
+  askAmong(w.run, was)
+  w.run.ts.leaned = leaned
+  return if gives[0] >= 0 && gives[1] >= 0 && same(w.ts, gives[0], gives[1]) { less } else { null }
+}
+
+// The type that `a` gives at the type arguments `args`, or -1 where nothing says it yet.
+function resultFor(
+  w: Walk,
+  a: Answer,
+  h: Holes,
+  args: i32[],
+  vs: Value[],
+  nodes: i32[],
+  node: i32,
+): i32 {
+  const s = signatureAt(w, a, args.map((t) => settledName(w.ts, t)), node)
+  if s == null { return -1 }
+  const params = vs.mapIndexed(
+    (v, k) => if k < s.params.length && s.params[k] >= 0 { s.params[k] } else { v.ty },
+  )
+  const all = params.concat(args)
+  if all.some((t) => t < 0 || isOpen(w.opens, t))
+    || grows(w.run, w.i, a.node, all, node) {
+    return -1
+  }
+  const { within } = a
+  const around = if within != null { within.args } else { lentTo(w, a, args, parametersOf(w, a, h, nodes, vs, node)) }
+  const i = instanceOf(
+    w.ts,
+    w.run.all,
+    a.home,
+    a.name,
+    a.node,
+    params,
+    around.concat(args),
+    -1,
+    -1,
+    false,
+    a.shown,
+  )
+  if i.asker == null && isFresh(i) {
+    i.asker = w.i
+    i.askedAt = node
+  }
+  if within != null && (i.at == NEW || i.taken) {
+    i.around = a.around
+    i.reach = a.reach
+    for name, t in within.types { i.types[name] = t }
+    w.run.placed[i.key] = true
+  }
+  noteAsk(w.run.all, w.i, "call", a.home.key, i.key, i)
+  settle(w.run.solve, i, w.i, w.run.walk)
+  return if i.at == SETTLED && !isOpen(w.opens, i.result) { i.result } else { -1 }
+}
+
 // `onlyFrom` of `s`, which `sig` writes, where the function only reads what it takes there, or -1. A list that began empty
 // goes to it as to one that isn't `readonly`, so that the place of the result gives it a type, also before a dot.
 function readThrough(
@@ -1988,6 +2072,7 @@ function boundAt(
   node: i32,
   want: i32,
   keeps: boolean,
+  isUnseen: boolean,
 ): Bound | null {
   const own = vs.mapIndexed((v, k) => {
     const p = first.s.params[k]
@@ -1998,7 +2083,7 @@ function boundAt(
   })
   if own.mapIndexed((v, k) => v === vs[k]).every((x) => x) { return null }
   const said = w.faults.length
-  const met = boundBy(w, a, h, sig, own, node, want, [])
+  const met = boundBy(w, a, h, sig, own, node, want, [], isUnseen)
   const s = if met == null { null } else { signatureAt(w, a, met.map((t) => settledName(w.ts, t)), node) }
   const fits = s != null
     && w.faults.length == said
