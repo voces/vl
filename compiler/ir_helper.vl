@@ -296,7 +296,7 @@ function whenDo(self: Build, c: Opnd | null, f: () => void) {
 
 // Whether entry `i` is live, of the flags `lv`: null in a module that never deletes, where each is.
 function liveAt(self: Build, lv: Opnd, i: Opnd): Opnd | null {
-  return if gMapDeletes { self.truthy(self.aget(aTy(), lv, i)) } else { null }
+  return if gMapDeletes { self.isLive(lv, i) } else { null }
 }
 
 // `loop { f }` in a block, left by a branch to `label`; `f` ends by going round again.
@@ -1524,6 +1524,18 @@ function ifValue(self: Build, c: Opnd, o: OVar, a: i32[], b: i32[]): Opnd {
   return o
 }
 
+// Whether entry `at` of a map with live flags `lv` is live. A map that holds no dead entry has no flags.
+function isLive(self: Build, lv: Opnd, at: Opnd): Opnd {
+  const o = self.local(BOOL(), -1)
+  self.open()
+  self.set(o, self.truthy(i32(1)))
+  const all = self.close()
+  self.open()
+  self.set(o, self.truthy(self.aget(aTy(), lv, at)))
+  const told = self.close()
+  return self.ifValue(self.eqz(self.alen(lv)), o, all, told)
+}
+
 // The non-null string `x` holds.
 function strOf(self: Build, x: Opnd): Opnd {
   return self.raw(str(), "ref.as_non_null", sTy(), [x], 0)
@@ -1758,8 +1770,7 @@ function regrow(
   self.eff("struct.set", mapTy, [m, nb], f)
 }
 
-// Grows map `m`'s entry array `f` (and with `live` its `live` and `seqs`) to twice its length, 8
-// from none, when its `count` entries fill it.
+// Grows map `m`'s entry array `f` to twice its length, 8 from none, when its `count` entries fill it.
 function growFull(
   self: Build,
   m: Opnd,
@@ -1769,8 +1780,6 @@ function growFull(
   count: OVar,
   cap: OVar,
   nb: OVar,
-  live: OVar | null,
-  seqs: OVar | null,
 ) {
   const len = self.raw(
     I32(),
@@ -1790,11 +1799,35 @@ function growFull(
   const b = self.close()
   self.set(cap, self.ifValue(self.eqz(count), o, a, b))
   self.regrow(m, t.mapTy, f, back, count, cap, nb)
-  if live != null && seqs != null {
-    self.regrow(m, t.mapTy, MF_LIVE, aTy(), count, cap, live)
-    self.regrow(m, t.mapTy, MF_SEQS, ia64TypeIdx, count, cap, seqs)
-  }
   self.when(full, self.close())
+}
+
+// Stores `v` at entry `count` of map `m`'s array `f`, which grows as `growFull` says, unless the map has none.
+function appendIfAny(
+  self: Build,
+  m: Opnd,
+  t: MapCompactTys,
+  f: i32,
+  back: i32,
+  count: OVar,
+  cap: OVar,
+  nb: OVar,
+  v: () => Opnd,
+) {
+  const has = self.truthy(
+    self.raw(
+      I32(),
+      "array.len",
+      back,
+      [self.mapArr(m, t.mapTy, f, back)],
+      0,
+    ),
+  )
+  self.open()
+  self.growFull(m, t, f, back, count, cap, nb)
+  const a = self.mapArr(m, t.mapTy, f, back)
+  self.eff("array.set", back, [a, count, v()], 0)
+  self.when(has, self.close())
 }
 
 // The rep of a map store's key of key kind `kk`.
@@ -1879,26 +1912,18 @@ export function irMapSetFnCode(out: u8[], row: i32): IrFn | null {
   hb.eff("array.set", aTy(), [ixe, pos, hb.add(count, i32(1))], 0)
   const place = hb.close()
   hb.when(hb.test("ge", slot, i32(0)), place)
-  hb.growFull(
-    m,
-    t,
-    MF_KEYS,
-    t.keysBack,
-    count,
-    cap,
-    nk,
-    if gMapDeletes { ni } else { null },
-    ns,
-  )
-  if gMapDeletes {
-    const lv = hb.mapArr(m, mapTy, MF_LIVE, aTy())
-    hb.eff("array.set", aTy(), [lv, count, i32(1)], 0)
-    const sq = hb.mapArr(m, mapTy, MF_SEQS, ia64TypeIdx)
-    hb.eff(
-      "array.set",
+  hb.growFull(m, t, MF_KEYS, t.keysBack, count, cap, nk)
+  if ns != null {
+    hb.appendIfAny(m, t, MF_LIVE, aTy(), count, cap, ni, () => i32(1))
+    hb.appendIfAny(
+      m,
+      t,
+      MF_SEQS,
       ia64TypeIdx,
-      [sq, count, hb.field(m, mapTy, MF_NEXT, I64())],
-      0,
+      count,
+      cap,
+      ns,
+      () => hb.field(m, mapTy, MF_NEXT, I64()),
     )
     const nx = hb.op(
       I64(),
@@ -1911,7 +1936,7 @@ export function irMapSetFnCode(out: u8[], row: i32): IrFn | null {
   const kb = hb.mapArr(m, mapTy, MF_KEYS, t.keysBack)
   hb.eff("array.set", t.keysBack, [kb, count, key], 0)
   if !t.isSet {
-    hb.growFull(m, t, MF_VALS, t.valsBack, count, cap, nv, null, null)
+    hb.growFull(m, t, MF_VALS, t.valsBack, count, cap, nv)
     const vb = hb.mapArr(m, mapTy, MF_VALS, t.valsBack)
     hb.eff("array.set", t.valsBack, [vb, count, v], 0)
   }
@@ -2014,9 +2039,11 @@ function mapListFnCode(out: u8[], op: i32, t: MapCompactTys): IrFn | null {
   hb.set(count, hb.field(m, mapTy, MF_COUNT, I32()))
   hb.set(nb, hb.raw(arr(to, false), "array.new_default", to, [count], 0))
   if gMapDeletes || bytes {
+    const flags = hb.local(arr(aTy(), false), 5)
+    if gMapDeletes { hb.set(flags, hb.mapArr(m, mapTy, MF_LIVE, aTy())) }
     hb.open()
     hb.exitIf(hb.test("ge", i, count), 0)
-    const live = if gMapDeletes { hb.truthy(hb.aget(aTy(), hb.field(m, mapTy, MF_LIVE, arr(aTy(), true)), i)) } else { hb.truthy(i32(1)) }
+    const live = if gMapDeletes { hb.isLive(flags, i) } else { hb.truthy(i32(1)) }
     hb.open()
     const src = hb.field(m, mapTy, f, arr(back, true))
     const v = hb.raw(arr(-1, true), "array.get", back, [src, i], 0)
@@ -2059,8 +2086,23 @@ function mapDeleteFnCode(out: u8[], t: MapCompactTys): IrFn | null {
     const indexed = hb.close()
     hb.when(hb.test("ge", slot, i32(0)), indexed)
   }
-  const lv = hb.mapArr(m, mapTy, MF_LIVE, aTy())
-  hb.eff("array.set", aTy(), [lv, hb.sub(ent, i32(1)), i32(0)], 0)
+  // The first delete makes the flags, each of them set.
+  const flags = hb.local(arr(aTy(), false), 5)
+  hb.set(flags, hb.mapArr(m, mapTy, MF_LIVE, aTy()))
+  const none = hb.eqz(hb.alen(flags))
+  hb.open()
+  const kn = hb.raw(
+    I32(),
+    "array.len",
+    t.keysBack,
+    [hb.mapArr(m, mapTy, MF_KEYS, t.keysBack)],
+    0,
+  )
+  hb.set(flags, hb.raw(arr(aTy(), false), "array.new_default", aTy(), [kn], 0))
+  hb.eff("array.fill", aTy(), [flags, i32(0), i32(1), hb.alen(flags)], 0)
+  hb.eff("struct.set", mapTy, [m, flags], MF_LIVE)
+  hb.when(none, hb.close())
+  hb.eff("array.set", aTy(), [flags, hb.sub(ent, i32(1)), i32(0)], 0)
   if t.keyNull >= 0 {
     const kb = hb.mapArr(m, mapTy, MF_KEYS, t.keysBack)
     const at = hb.sub(ent, i32(1))
@@ -2108,8 +2150,8 @@ function fillField(
 }
 
 // `__map_clear_<row>__(m)`: a map's or Set's `clear`, in place. Every index slot is freed, the
-// key and value references cleared over their whole backings, the count and size zeroed, and with
-// entry sequences each reset to -1, so a walk whose cursor stands past the new count resyncs and
+// key and value references cleared over their whole backings, the count and size zeroed, and each
+// sequence written out reset to -1, so a walk whose cursor stands past the new count resyncs and
 // visits the entries inserted after the clear.
 function mapClearFnCode(out: u8[], t: MapCompactTys): IrFn | null {
   const mapTy = t.mapTy
@@ -2298,13 +2340,18 @@ export function irMapResizeIntFnCode(out: u8[], keyKind: i32): IrFn | null {
 }
 
 // `__map_resync__(seqs, count, seq)`: one before the first entry whose sequence is later than
-// `seq`, or `count - 1`, for a map walk whose entry a compaction moved.
+// `seq`, or `count - 1`, for a map walk whose entry a compaction moved. Without `seqs` a clear emptied it, and
+// every entry is later.
 export function irMapResyncFnCode(out: u8[]): IrFn | null {
   const hb = begin(I32())
   const seqs = hb.param(arr(ia64TypeIdx, false))
   const count = hb.param(I32())
   const seq = hb.param(I64())
   const i = hb.local(I32(), 3)
+  hb.returnIf(
+    hb.eqz(hb.raw(I32(), "array.len", ia64TypeIdx, [seqs], 0)),
+    i32(-1),
+  )
   hb.open()
   hb.exitIf(hb.test("ge", i, count), 0)
   hb.exitIf(
@@ -2355,6 +2402,69 @@ function compactMove(
   self.eff("array.set", back, [dst, j, v], 0)
 }
 
+// Writes out the sequences of map `m`'s `count` entries where it has none: up to its first compaction they run
+// in a row up to the next one. `i` is 0 before and after.
+function numberEntries(self: Build, m: Opnd, mapTy: i32, i: OVar, count: OVar) {
+  const seqs = (): Opnd => self.mapArr(m, mapTy, MF_SEQS, ia64TypeIdx)
+  const none = self.eqz(self.raw(I32(), "array.len", ia64TypeIdx, [seqs()], 0))
+  self.open()
+  const flags = self.alen(self.mapArr(m, mapTy, MF_LIVE, aTy()))
+  const made = self.raw(
+    arr(ia64TypeIdx, false),
+    "array.new_default",
+    ia64TypeIdx,
+    [flags],
+    0,
+  )
+  self.eff("struct.set", mapTy, [m, made], MF_SEQS)
+  self.open()
+  self.exitIf(self.test("ge", i, count), 0)
+  self.eff(
+    "array.set",
+    ia64TypeIdx,
+    [seqs(), i, self.rowSeq(count, i, self.field(m, mapTy, MF_NEXT, I64()))],
+    0,
+  )
+  self.set(i, self.add(i, i32(1)))
+  self.loopIn(0, self.close())
+  self.set(i, i32(0))
+  self.when(none, self.close())
+}
+
+// `__map_live__(flags, at)`: whether entry `at` of a map with these flags is live.
+export function irMapLiveFnCode(out: u8[]): IrFn | null {
+  const hb = begin(BOOL())
+  const flags = hb.param(arr(aTy(), false))
+  const at = hb.param(I32())
+  hb.ret(hb.isLive(flags, at))
+  return hb.finish("__map_live__", out)
+}
+
+// `__map_seq__(seqs, count, at, next)`: the sequence of entry `at` of a map that gives `next` to the next one.
+export function irMapSeqFnCode(out: u8[]): IrFn | null {
+  const hb = begin(I64())
+  const seqs = hb.param(arr(ia64TypeIdx, false))
+  const count = hb.param(I32())
+  const at = hb.param(I32())
+  const next = hb.param(I64())
+  const none = hb.eqz(hb.raw(I32(), "array.len", ia64TypeIdx, [seqs], 0))
+  hb.open()
+  hb.ret(hb.rowSeq(count, at, next))
+  hb.when(none, hb.close())
+  hb.ret(hb.raw(I64(), "array.get", ia64TypeIdx, [seqs, at], 0))
+  return hb.finish("__map_seq__", out)
+}
+
+// The same of a map with no `seqs`.
+function rowSeq(self: Build, count: Opnd, at: Opnd, next: Opnd): Opnd {
+  return self.op(
+    I64(),
+    "sub",
+    next,
+    self.instr(I64(), 0xac, [self.sub(count, at)]),
+  )
+}
+
 // `__map_compact__(m)`: slides the live entries down in place, in order and with their
 // sequences; clears the vacated tail (refs to null, `seqs` to -1, which no entry holds); then
 // rebuilds the index at the next power of two above `4 * size + 2 * INITIAL_CAP`.
@@ -2376,6 +2486,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): IrFn | null {
     hb.keyNumLocalsAt(repKeyAt(t.keyKind - MAP_KEY_VAL), 10)
   }
   hb.set(count, hb.field(m, mapTy, MF_COUNT, I32()))
+  hb.numberEntries(m, mapTy, i, count)
   hb.open()
   hb.exitIf(hb.test("ge", i, count), 0)
   const live = hb.truthy(
