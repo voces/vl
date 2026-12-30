@@ -8,9 +8,9 @@ import {
   Tree,
   aloneType,
   constAt,
-  floated,
   isPastI64,
   isRun,
+  isWideLeaf,
   longTree,
   narrowTree,
   spelledTree,
@@ -32,7 +32,7 @@ import {
   VOID,
   typeAt,
 } from "./table"
-import { literalOf, numberTypes, readFor } from "./unions"
+import { literalOf, noMember, numberTypes, readFor } from "./unions"
 import {
   Value,
   Walk,
@@ -41,6 +41,7 @@ import {
   factAt,
   isGone,
   isNum,
+  noValue,
   numberAt,
   plain,
 } from "./values"
@@ -301,7 +302,10 @@ export function besideNumbers(
   if own >= 0 && membersOf(w.ts, to).some((m) => same(w.ts, m, own)) {
     return v
   }
-  const at = typeBeside(w.ts, t, others)
+  const isLong = isWideLeaf(written)
+    && takesNumbers(w.ts, to)
+    && numbersOf(w.ts, to).includes(I64)
+  const at = if isLong { I64 } else { typeBeside(w.ts, t, others) }
   // A place of one number type takes the constant as it is, except that an `f32` has rounded it.
   if at < 0 || !takesNumbers(w.ts, to) && at != F32 { return v }
   if deliver(w.ts, at, to, false).how == "refused" { return v }
@@ -353,7 +357,7 @@ function typeBeside(ts: Types, t: Tree, others: i32[]): i32 {
 // one of several radix numbers is made first, and is then of the type it has alone.
 export function armValue(w: Walk, node: i32, want: i32): Value {
   const at = bare(node)
-  if !isChoice(at) { return readAt(w.ts, w.run.expr(w, node, want), want) }
+  if !isChoice(at) { return readAt(w, w.run.expr(w, node, want), want, node) }
   if !takesNumbers(w.ts, want) { return w.run.expr(w, node, want) }
   w.nested.push(at)
   const v = w.run.expr(w, node, want)
@@ -362,30 +366,18 @@ export function armValue(w: Walk, node: i32, want: i32): Value {
   return if v.tree == null || !v.tree.bits { v } else { plain(v.ty, numberAt(w, v, v.ty, node)) }
 }
 
-// Radix constant `v`, or a choice of them, as the decimal one that union `to` reads it as (T2.3a), so that it goes there
-// by itself, whatever meets it. The bits of an `i32` stay as they are.
-function readAt(ts: Types, v: Value, to: i32): Value {
+// Constant `v` as union `to` reads it (T2.3a), so that it goes there by itself, whatever meets it.
+function readAt(w: Walk, v: Value, to: i32, node: i32): Value {
   const t = v.tree
-  if to < 0 || t == null || !t.bits || membersOf(ts, to).length < 2 { return v }
-  const all = numberTypes(ts, to)
-  if all.length == 1 && all[0] == I32 { return v }
-  const read = readFor(ts, v, to)
-  const own = if read != null && read.tree != null { read.tree } else if all.includes(I64) { longTree(t) } else { t }
-  const has = numbersOf(ts, to)
-  // One past an `i32` is of the float there, as the constant alone would be.
-  const isFloat = !own.bits
-    && !isRun(own)
-    && !own.float
-    && aloneType(own) == I64
-    && !has.includes(I64)
-    && [F64, F32].some(
-    (f) => has.includes(f) && constAt(own, f).amiss == "none",
-  )
-  // Past every member it is refused as it was written.
-  if own.float && !t.float && !has.includes(F64) && !has.includes(F32) {
+  if to < 0 || t == null || !t.bits || membersOf(w.ts, to).length < 2 {
     return v
   }
-  return likewise(v, if isFloat { floated(own) } else { own })
+  const all = numberTypes(w.ts, to)
+  if all.length == 1 && all[0] == I64 { return likewise(v, longTree(t)) }
+  const read = readFor(w.ts, v, to)
+  if read == null || read.tree == null { return v }
+  const x = likewise(v, read.tree)
+  return if noMember(w, v, x, to, node) { noValue() } else { x }
 }
 
 // `v`, whose place asks for no type, beside typed numbers of types `others`: beside several types, or an `f32`, a

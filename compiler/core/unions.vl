@@ -71,7 +71,6 @@ import {
   narrowTree,
   spelled,
   spelledTree,
-  valueTree,
 } from "./consts"
 import {
   BOOL,
@@ -1249,19 +1248,11 @@ export function readFor(ts: Types, v: Value, to: i32): Value | null {
   if t == null || !t.bits || t.float { return null }
   const all = numberTypes(ts, to)
   if all.length > 0 && membersOf(ts, to).length < 2 { return null }
+  const one = if all.length == 1 { all[0] } else { -1 }
   // An `i64` reads its bits by itself, also beside others where they are more than 32.
-  if all.length == 1 && all[0] == I64 { return null }
-  if all.length > 1
-    && all.includes(I64)
-    && isWideLeaf(t)
-    && constAt(t, I64).amiss == "none" {
-    return null
-  }
-  if t.op == "pick" {
-    return if all.length == 1 && all[0] == I32 { null } else { constant(spelledTree(t, all.includes(I64)), v.called) }
-  }
-  const x = if all.length == 1 && all[0] == I32 { narrowTree(t) } else { valueTree(t, all.includes(I64)) }
-  return if x.bits { null } else { constant(x, v.called) }
+  if one == I64 || one < 0 && all.includes(I64) && isWideLeaf(t) { return null }
+  const x = if one == I32 { narrowTree(t) } else { spelledTree(t, all.includes(I64)) }
+  return if x === t || t.op != "pick" && x.bits { null } else { constant(x, v.called) }
 }
 
 // The number types among the members of `t`, where a literal is none and a nominal type is what it is made of.
@@ -1328,6 +1319,37 @@ function ownWay(t: Tree): Tree {
   return if t.op == "float" { t.kids[0] } else { t }
 }
 
+// Whether radix constant `v`, which union `to` reads as `read`, goes to no member though it seems to: it is more than an
+// `i64` holds, or its bits would go there. That is a fault at `node`.
+export function noMember(
+  w: Walk,
+  v: Value,
+  read: Value,
+  to: i32,
+  node: i32,
+): boolean {
+  const t = v.tree
+  const ms = membersOf(w.ts, to)
+  if t == null
+    || t.op == "pick"
+    || !(read.tree?.float ?? false) && !ms.includes(v.ty)
+    || ms.includes(landsAs(w.ts, read, to)) {
+    return false
+  }
+  // Bits that a cast gives, where a literal has them.
+  const hasBits = v.ty == I32 && t.op == ""
+  fault(
+    w,
+    node,
+    {
+      q: if hasBits { "no member bits" } else { "no member" },
+      on: to,
+      name: spelled(t),
+    },
+  )
+  return true
+}
+
 // Literal `v` in a place of type `to`, or null where `v` is no literal that goes there. Each way of a choice goes there by itself.
 export function literalInto(
   w: Walk,
@@ -1352,22 +1374,7 @@ export function literalInto(
   if read != null {
     const o = literalInto(w, read, to, node)
     if o != null || t == null { return o }
-    // More than an `i64` holds, or by its own type it would seem to go there.
-    if !(read.tree?.float ?? false) && !membersOf(w.ts, to).includes(v.ty) {
-      return null
-    }
-    // Bits that a cast gives, where a literal has them.
-    const hasBits = v.ty == I32 && t.op == ""
-    fault(
-      w,
-      node,
-      {
-        q: if hasBits { "no member bits" } else { "no member" },
-        on: to,
-        name: spelled(t),
-      },
-    )
-    return ovOf(-1)
+    return if noMember(w, v, read, to, node) { ovOf(-1) } else { null }
   }
   const long = if t == null { -1 } else { longAt(w.ts, t, to) }
   if long == NEVER {
