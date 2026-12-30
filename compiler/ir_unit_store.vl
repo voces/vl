@@ -129,7 +129,6 @@ import {
 } from "./wasm_refs"
 import { digestOf, digestOfText } from "./core/digest"
 import { xxh64 } from "std:hash"
-import { encodeUtf8 } from "std:utf8"
 import { WasmCursor, wcNew, wcU32 } from "./wasm_read"
 import { i32ListHas, strListHas } from "./listutil"
 import { wTarget } from "./emit_bytes"
@@ -779,7 +778,7 @@ function graphOf(store: UnitStore, at: i32): Graph {
   const had = store.usGraphs[at]
   if had != null { return had }
   const g = graphNew(false, store.usEntries)
-  const text = encodeUtf8(graphText(g, at))
+  const text = graphText(g, at).bytes()
   g.grReps = Map()
   g.grSaid = digestOf(text)
   g.grSum = xxh64(text)
@@ -810,7 +809,7 @@ function graphText(g: Graph, at: i32): string {
 // Whether graph `g` of `at` has the text that its key says.
 function isStill(g: Graph, at: i32): boolean {
   const s = graphText(graphNew(false, g.grEntries), at)
-  return xxh64(encodeUtf8(s)) == g.grSum
+  return xxh64(s.bytes()) == g.grSum
 }
 
 // The key of needs `n`.
@@ -1118,6 +1117,10 @@ export type UnitLink = {
   ukFuncs: Map<string, i32>,
   ukGlobals: Map<string, i32>,
   ukSlots: Map<string, i32>,
+  // The texts that stand after the module's first `ukAfter` globals, by name, since the entry of a global
+  // may read only what stands before it.
+  ukTexts: Asked,
+  ukAfter: i32,
   ukTypes: Map<string, i32>,
   ukTypeOrder: string[],
   ukHelps: Asked,
@@ -1144,18 +1147,28 @@ function askedAt(a: Asked, name: string): i32 {
   return at
 }
 
-export function unitLinkOpen(store: UnitStore): UnitLink {
+// `texts` are the texts that the entries of the module's own globals read, each once, and `after` is how
+// many of its globals are imports.
+export function unitLinkOpen(
+  store: UnitStore,
+  after: i32 = 0,
+  texts: string[] | null = null,
+): UnitLink {
   const m = unitModule()
+  const first = askedNew(after)
+  for t in texts ?? [] { askedAt(first, "s" + t) }
   return {
     ukWhy: unitModuleWhy(),
     ukStore: store,
     ukFuncs: byName(m.umFuncs),
     ukGlobals: byName(m.umGlobals),
     ukSlots: byName(m.umSlots),
+    ukTexts: first,
+    ukAfter: after,
     ukTypes: Map(),
     ukTypeOrder: [],
     ukHelps: askedNew(m.umFuncs.length),
-    ukAsked: askedNew(m.umGlobals.length),
+    ukAsked: askedNew(m.umGlobals.length + first.akOrder.length),
     ukNext: m.umImports,
   }
 }
@@ -1197,13 +1210,28 @@ export function unitLinkAt(l: UnitLink, heap: i32): i32 {
   return linkType(l, typeName(heap))
 }
 
+// The file's number of the global that is `at` while units are made.
+export function unitLinkGlobal(l: UnitLink, at: i32): i32 {
+  return if at < l.ukAfter { at } else { at + l.ukTexts.akOrder.length }
+}
+
+// The file's number of the global of `text`, one that `unitLinkOpen` got.
+export function unitLinkText(l: UnitLink, text: string): i32 {
+  return l.ukTexts.akAt["s" + text] ?? linkMiss(l, "text " + text)
+}
+
+function linkOwn(l: UnitLink, own: string): i32 {
+  const at = l.ukGlobals[own]
+  return if at == null { linkMiss(l, "global " + own) } else { unitLinkGlobal(l, at) }
+}
+
 function linkIndex(l: UnitLink, h: Hole): i32 {
   const name = h.hoName
   const own = name.slice(1, name.length)
   const text = unitModule().umIntText
   return match h.hoKind {
     "type" | "heap" => linkType(l, name)
-    "global" => if name[0] == 'o' { l.ukGlobals[own] ?? linkMiss(l, "global " + own) } else { linkAsked(l, name) }
+    "global" => if name[0] == 'o' { linkOwn(l, own) } else { linkAsked(l, name) }
     "slot" => l.ukSlots[name] ?? linkMiss(l, "table slot for " + name)
     "data" => linkMiss(l, "data segment " + name)
     "func" => if name == "i" { if text >= 0 { text } else { linkMiss(l, "`toStringI64Into`") } } else if name[0] == 'f' { l.ukFuncs[own] ?? linkMiss(l, "function " + own) } else { askedAt(l.ukHelps, name) }
@@ -1214,10 +1242,10 @@ function linkIndex(l: UnitLink, h: Hole): i32 {
 function linkAsked(l: UnitLink, name: string): i32 {
   if name[0] == 'l' {
     for s in constParts(name) {
-      if s[0] == 's' { askedAt(l.ukAsked, s) }
+      if s[0] == 's' { linkAsked(l, s) }
     }
   }
-  return askedAt(l.ukAsked, name)
+  return l.ukTexts.akAt[name] ?? askedAt(l.ukAsked, name)
 }
 
 // How many bytes index `n` takes: a table slot has five, by which `wasmRefsOf` tells it from a number.
@@ -1298,20 +1326,28 @@ export function unitLinkRows(l: UnitLink, k: KeptUnit): EntryRow[] {
 }
 
 // What the module holds beside its own functions: each shared helper's function type and code entry, in
-// index order after them; each global that code asked for, in index order after its own; and the heap
-// types' entries. The globals named `__vl_trap_index__` and `__vl_trap_length__` are exported.
+// index order after them; the globals of the texts that `unitLinkOpen` got, which stand after its imported
+// ones; each global that code asked for, in index order after its own; and the heap types' entries. The
+// globals named `__vl_trap_index__` and `__vl_trap_length__` are exported.
 export type UnitRest = {
   urHelpers: LinkedHelper[],
+  urTexts: LinkedGlobal[],
   urGlobals: LinkedGlobal[],
   urTypes: u8[][],
 }
-export type LinkedGlobal = { lgName: string, lgEntry: u8[] }
+// `lgAt` is its number in the file.
+export type LinkedGlobal = { lgName: string, lgAt: i32, lgEntry: u8[] }
 export type LinkedHelper = { lhName: string, lhSig: u8[], lhCode: u8[] }
 
 // Asked last: a helper's code may call another, and a type may name another. `ukWhy` then says why the
 // module can't be built, or "".
 export function unitLinkRest(l: UnitLink): UnitRest {
-  const out: UnitRest = { urHelpers: [], urGlobals: [], urTypes: [] }
+  const out: UnitRest = {
+    urHelpers: [],
+    urTexts: [],
+    urGlobals: [],
+    urTypes: [],
+  }
   if l.ukNext != unitModule().umFuncs.length {
     linkMiss(l, "code for function " + i32ToStr(l.ukNext))
   }
@@ -1357,7 +1393,7 @@ export function unitLinkRest(l: UnitLink): UnitRest {
       },
     )
   }
-  for name in l.ukAsked.akOrder {
+  for name in l.ukTexts.akOrder.concat(l.ukAsked.akOrder) {
     const at = globalAsk(name)
     const entry = if at < 0 { [] } else { unitGlobalEntry(at) }
     const refs: WasmRef[] = []
@@ -1366,8 +1402,12 @@ export function unitLinkRest(l: UnitLink): UnitRest {
       linkMiss(l, "global " + name)
       return out
     }
-    out.urGlobals.push(
-      { lgName: name, lgEntry: linkPiece(l, p.pcBytes, p.pcHoles, false) },
+    (if l.ukTexts.akAt.has(name) { out.urTexts } else { out.urGlobals }).push(
+      {
+        lgName: name,
+        lgAt: linkAsked(l, name),
+        lgEntry: linkPiece(l, p.pcBytes, p.pcHoles, false),
+      },
     )
   }
   while l.ukWhy == "" && out.urTypes.length < l.ukTypeOrder.length {
@@ -1421,7 +1461,7 @@ export function unitsPlan(store: UnitStore, all: PlanUnit[]): string {
     const given = at < m.umImports || of.has(at) || name.slice(0, 5) == "__vl_"
     if !given { return name + ": the plan needs it" }
   }
-  recFactsSet(unitFacts(store, of))
+  recFactsSet(unitFacts(of))
   recWritesNote(of, [])
   recValuePlan(of, [], true, repNever())
   flatDecideUnits(of)
@@ -1440,14 +1480,11 @@ function notPlanned(store: UnitStore, f: IrFn, t: UnitUnder): string {
 }
 
 // What the plan asks of a module of units beside their IR, `of` by index.
-function unitFacts(store: UnitStore, of: Map<i32, IrFn>): RecFacts {
+function unitFacts(of: Map<i32, IrFn>): RecFacts {
   const m = unitModule()
   const out = noRecFacts()
   out.rfExports = m.umExports
   out.rfImports = m.umImports
-  for name in m.umSlots {
-    if (store.usFuncs[name] ?? -1) < m.umImports { out.rfSlotHost = true }
-  }
   for ix in m.umCells { out.rfCells[-2 - ix] = true }
   for name in unitTypeNames() {
     const ix = unitTypeNamed(name)

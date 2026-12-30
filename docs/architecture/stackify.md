@@ -25,8 +25,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
   call is never written at its `let`; `compiler/ir_lower.vl:tempLocalVeto` holds none at all, nor
   does a temp of a runtime helper `compiler/ir_lower.vl:irLowerHelper` lowers or of a constant
   expression.
-  A bare `null` can hold no local, so where every staged value takes one it is written at its use
-  instead (`compiler/ir_stackify.vl:skUnordered`). A `null` that code produces (a call, a read, an
+  A `null` that code produces (a call, a read, an
   `if`'s or a `match`'s value) takes a local with no slot: the code runs there, its value is
   dropped, and the reader gets the `null` written afresh (`compiler/ir_lower.vl:ranNullOf`).
   No mark asks for a local the lowering would refuse. The lowering's no-local cases are the
@@ -63,12 +62,6 @@ locals that strict ANF adds are a fuel and seed-size cost, never a capability.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
   where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.
-- **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
-  restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
-  floor, so a value staged below one that the effect reads takes a local. A floor rule in the
-  lowering is no substitute: it would need frame knowledge of the effect, since an inlined call
-  opens its body before it reads its argument. Deleted by strict ANF, where each effect is its own
-  `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
   `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
 

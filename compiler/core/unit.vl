@@ -37,15 +37,12 @@ import {
   RRel,
   RValEq,
   Rhs,
-  SArmSite,
-  SArmWrite,
   SAssign,
   SBlock,
   SBoundsCheck,
   SBr,
   SDrop,
   SEffect,
-  SForIn,
   SGlobalSet,
   SIf,
   SIntSwitch,
@@ -90,9 +87,11 @@ import {
   unitHostHelper,
   unitLink,
   unitLinkAt,
+  unitLinkGlobal,
   unitLinkOpen,
   unitLinkRest,
   unitLinkRuntime,
+  unitLinkText,
   unitLinkType,
   unitMake,
   unitsPlan,
@@ -844,7 +843,10 @@ export function buildProgram(
     helpers,
     memory: if g.memory || io { memory } else { null },
   }
-  return fileOf(p, w, owns, x, unitLinkOpen(k.store), units, sigs)
+  const texts: Set<string> = Set()
+  for f in p.fixed.values() { textsOf(f, texts) }
+  const link = unitLinkOpen(k.store, taken, [...texts.values()])
+  return fileOf(p, w, owns, x, link, units, sigs)
 }
 
 // Lets go of the statements of `c`, once its IR is made: those of a large program don't fit beside its code.
@@ -1780,7 +1782,19 @@ function chosen(
           lpBody: chosen(p, f, n.lpBody, kept),
         }
       }
-      SArmSite | SArmWrite | SAssign | SBoundsCheck | SBr | SDrop | SEffect | SForIn | SGlobalSet | SIntSwitch | SLet | SListSet | SRawOp | SReturn | SSetField | STrap => {}
+      SAssign |
+        SBoundsCheck |
+        SBr |
+        SDrop |
+        SEffect |
+        SGlobalSet |
+        SIntSwitch |
+        SLet |
+        SListSet |
+        SRawOp |
+        SReturn |
+        SSetField |
+        STrap => {}
     }
   }
   return out
@@ -1852,7 +1866,7 @@ function addSteps(p: Build, f: IrFn) {
       SGlobalSet => {
         n.gsSrc = at(n.gsSrc, irGlobalRepOf(f, n.gsSym))
       }
-      SArmSite | SArmWrite | SBlock | SBoundsCheck | SBr | SDrop | SForIn | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
+      SBlock | SBoundsCheck | SBr | SDrop | SIf | SIntSwitch | SLoop | SRawOp | STrap => {}
     }
   }
   placeSteps(s)
@@ -1999,12 +2013,7 @@ function nodeOf(p: Build, f: IrFn, c: Code, n: IrNode): IrNode {
     SSetField => {
       const call = partCall(p, f, c, "write", n.sfV, n.sfIx, [n.sfSrc])
       if call != null { return { efRhs: call } }
-      return {
-        sfV: opndOf(p, n.sfV),
-        sfIx: n.sfIx,
-        sfSrc: opndOf(p, n.sfSrc),
-        sfPark: false,
-      }
+      return { sfV: opndOf(p, n.sfV), sfIx: n.sfIx, sfSrc: opndOf(p, n.sfSrc) }
     }
     SListSet => {
       const call = partCall(p, f, c, "setAt", n.lsV, 0, [n.lsIx, n.lsSrc])
@@ -2327,6 +2336,15 @@ function canFix(p: Build, x: Fixed): boolean {
   return true
 }
 
+// Adds the texts in `x` to `out`.
+function textsOf(x: Fixed, out: Set<string>) {
+  for e in x.parts {
+    const o = e.o
+    const of = e.of
+    if of != null { textsOf(of, out) } else if o is OStr { out.add(o.osText) }
+  }
+}
+
 // Writes what makes `x`, one of `p.fixed`.
 function putFixed(p: Build, l: UnitLink, out: u8[], x: Fixed) {
   const r = repOf(p, x.ty)
@@ -2339,12 +2357,8 @@ function putFixed(p: Build, l: UnitLink, out: u8[], x: Fixed) {
       const entry = constantEntry(shapeOf(p.ts, o.oiRep), o.oiBits)
       pushAll(out, entry.slice(2, entry.length - 1))
     } else if o is OStr {
-      const text = o.osText
-      for i in 0 until text.length { putInt(out, text[i]) }
-      putGc(out, 8, unitLinkRuntime(l, "string bytes"))
-      putUleb(out, text.length)
-      for k in [0, text.length, 0] { putInt(out, k) }
-      putGc(out, 0, unitLinkRuntime(l, "string"))
+      out.push(0x23)
+      putUleb(out, unitLinkText(l, o.osText))
     }
   }
   if x.list {
@@ -2556,11 +2570,11 @@ function isTold(x: Shown): boolean {
   }
 }
 
-function shownEntry(x: Shown): u8[] {
+function shownEntry(l: UnitLink, x: Shown): u8[] {
   const out: u8[] = []
   name(out, x.name)
   out.push(x.kind as% u8)
-  putUleb(out, x.at)
+  putUleb(out, if x.kind == 3 { unitLinkGlobal(l, x.at) } else { x.at })
   return out
 }
 
@@ -2624,7 +2638,7 @@ function fileOf(
     putUleb(funcs, sigIndex(sigs, h.lhSig))
     code.push(h.lhCode)
   }
-  const data = textData(l, rest.urGlobals, x.globals.length)
+  const data = textData(l, rest.urTexts.concat(rest.urGlobals))
   if data != null {
     // It takes an offset and a string, and gives an offset.
     putUleb(funcs, sigIndex(sigs, sigOf(p, l, [I32, STR], I32)))
@@ -2647,7 +2661,11 @@ function fileOf(
   section(out, 1, types)
   section(out, 2, imported)
   section(out, 3, counted(code.length, funcs))
-  const held = cells.concat(rest.urGlobals.map((g) => g.lgEntry))
+  // The texts that the entries of the module's variables read stand before those.
+  const held = rest.urTexts
+    .map((g) => g.lgEntry)
+    .concat(cells)
+    .concat(rest.urGlobals.map((g) => g.lgEntry))
   if memory != null && !given { section(out, 5, counted(1, memLimits(memory))) }
   if held.length > 0 { section(out, 6, listed(held)) }
   const shown: Shown[] = []
@@ -2682,7 +2700,9 @@ function fileOf(
       }
     }
   }
-  if shown.length > 0 { section(out, 7, listed(shown.map(shownEntry))) }
+  if shown.length > 0 {
+    section(out, 7, listed(shown.map((s) => shownEntry(l, s))))
+  }
   const start: u8[] = []
   putUleb(start, from)
   section(out, 8, start)

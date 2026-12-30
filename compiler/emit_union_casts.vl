@@ -10,7 +10,6 @@ import { emitFail } from "./emit_bytes"
 
 import { AsExpr, nodeAt } from "./ast"
 import { nodeTyFrameRead, nodeTyIxOf } from "./check_node_tys"
-import { numCastCanFail } from "./check_num_lits"
 import { scalarStoreName } from "./check_ty_relate"
 import {
   TyArray,
@@ -36,8 +35,6 @@ import {
   msHasValKind,
   repTyIsVariant,
 } from "./emit_rep"
-import { monoGradualAsScalar } from "./emit_state"
-import { fc } from "./gen_state"
 import { msMemberTysOfSet, msSetOfTyAny } from "./emit_union_registry"
 import { isNullTy, primNameOf, tyPeelNul } from "./tyquery"
 
@@ -243,27 +240,6 @@ function tyNulSoleInner(ty: i32): i32 {
   return -1
 }
 
-// Whether the `as?` at `ix` casts a type-parameter operand to a number: the checker types it
-// `N | null` at every pin, so each instance's lowering yields the value box.
-export function asExprHoleNumOpt(ix: i32): boolean {
-  if ix < 0 { return false }
-  const n = nodeAt(ix)
-  if !(n is AsExpr) { return false }
-  if n.asMode != "null" { return false }
-  if !asExprOperandIsHole(ix) && !asGradualScalar(ix) { return false }
-  const tn = asExprNumTgtName(ix)
-  return tn == "i32" || tn == "i64" || tn == "f32" || tn == "f64"
-}
-
-// ── the numeric exact-or-fail cast ───────────────────────────────────
-// The source and target primitive names of the `AsExpr` at `ix`, read from the arena
-// rather than the spelling `n.asTy` (safe for `emitAsCast`'s lossless ladder, which only
-// compares the four primitive names). Survives an alias (`type Px = i32`) and `T | null`.
-export function asExprNumSrcName(ix: i32): string {
-  const n = nodeAt(ix)
-  if !(n is AsExpr) { return "" }
-  return primNameStr(primNameOf(nodeTyAt(n.asObj, fc.fnIx)))
-}
 export function asExprNumTgtName(ix: i32): string {
   const n = nodeAt(ix)
   if !(n is AsExpr) { return "" }
@@ -281,37 +257,6 @@ export function asExprNumCastDomain(ix: i32): string {
   if !(n is AsExpr) { return "" }
   if n.asTy == "u8" { return "u8" }
   return asExprNumTgtName(ix)
-}
-
-// Whether the `AsExpr` at `ix` is a numeric cast that can fail — the emitter's half of the
-// checker's `numCastCanFail`, asked of the same two names. Disjoint from `asExprIsUnionCast`
-// by operand (a union operand is never a primitive), so the two gates cannot both claim a cast.
-export function asExprNumFallible(ix: i32): boolean {
-  if ix < 0 { return false }
-  const n = nodeAt(ix)
-  if !(n is AsExpr) { return false }
-  // `as%` keeps the low bits, so it cannot fail at any width pair and owes no staging slot,
-  // no `T | null` box row and no trap message.
-  if n.asMode == "wrap" { return false }
-  if asExprIsUnionCast(ix) { return false }
-  return numCastCanFail(asExprNumSrcName(ix), asExprNumCastDomain(ix))
-}
-
-// Whether the `as?` at `ix` is over a gradual union (`T | i32`) this instance reads at a scalar:
-// mono's re-made cast (`monoGradualAsScalar`), or an instance header's read of the template's.
-export function asGradualScalar(ix: i32): boolean {
-  if monoGradualAsScalar.get(ix) ?? false { return true }
-  const n = if ix >= 0 { nodeAt(ix) } else { null }
-  if !(n is AsExpr) || n.asMode != "null" { return false }
-  const col = nodeTyFrameRead(n.asObj, -1)
-  const cu = if col >= 0 { tyAt(col) } else { null }
-  if !(cu is TyUnion) { return false }
-  let open = false
-  for m in cu.uMembers {
-    if m >= 0 && tyAt(m) is TyVar { open = true }
-  }
-  const t = nodeTyIxOf(n.asObj)
-  return open && t >= 0 && tyAt(t) is TyPrim
 }
 
 // Whether the `AsExpr` at `ix` is an `as!` or bare `as` to a number over a type-parameter

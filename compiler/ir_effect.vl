@@ -9,106 +9,48 @@ import {
   IrFn,
   MAP_OP_CLEAR,
   MAP_OP_DELETE,
-  RAfterEffects,
-  RArmElem,
-  RAsHit,
-  RAsUnion,
-  RAsgParked,
-  RAtomEq,
-  RAtomSole,
   RAtomic,
-  RBoxField,
-  RBundlePick,
   RCall,
-  RCallHost,
-  RCallRef,
-  RCallRefHead,
-  RCast,
-  RCloTag,
   RCopy,
-  RDeadNever,
-  RDeadNullTest,
   RDeliver,
-  REnvDrop,
-  REnvGet,
-  RFieldNull,
-  RFreshEmpty,
   RGetField,
   RGlobalGet,
-  RHandPick,
-  RHolderPick,
-  RHoleOptBox,
-  RIdentityEq,
-  RInitProgress,
-  RIsStaged,
-  RJoinNull,
   RListCopy,
-  RListCount,
   RListCut,
   RListElem,
-  RListEmpty,
-  RListEmptyArms,
   RListFitIs,
   RListGet,
-  RListIsAcross,
   RListJoin,
   RListLen,
   RListNew,
   RListPush,
   RListPushMany,
   RListSlice,
-  RLitArms,
-  RMaFoldInit,
-  RMakeClo,
   RMakeList,
   RMakeRec,
   RMapEntryRead,
-  RMapFilter,
   RMapHelperOp,
   RMapNew,
   RMapOp,
   RMapSet,
   RMemAccess,
   RMemOp,
-  RNulTest,
-  RNullOf,
-  RNumCast,
   RNumIntr,
-  RNumIs,
-  RNumUnionBin,
-  ROptRead,
   RPrimOp,
   RPrint,
   RRawOp,
   RRecMember,
-  RRecordFitIs,
-  RRecover,
   RRel,
-  RResultPick,
-  RRetNull,
-  RSharedFieldSet,
-  RSharedRead,
   RSimd,
-  RStage,
-  RStashSet,
   RStrOp,
-  RTagClo,
-  RTagIs,
-  RTagStash,
-  RTest,
   RValEq,
-  RVariantChain,
-  RVariantDiscrim,
   Rhs,
-  SArmSite,
-  SArmWrite,
   SAssign,
   SBlock,
   SBoundsCheck,
   SBr,
   SDrop,
   SEffect,
-  SForIn,
   SGlobalSet,
   SIf,
   SIntSwitch,
@@ -159,85 +101,39 @@ function primTraps(r: RPrimOp): boolean {
 // The effect class of right-hand side `r`.
 export function irRhsEffect(r: Rhs): RhsEffect {
   return match r {
-    // Constants, nulls, identity compares and the operand's own value: no trap, no state.
-    RAtomEq |
-      RAtomSole |
-      RCopy |
-      RDeadNullTest |
-      RFieldNull |
-      RJoinNull |
-      RRel |
-      RRetNull |
-      RStage |
-      RTagIs |
-      RNulTest |
-      RAfterEffects |
-      RNullOf => fx(false, false, false)
+    // A constant and the operand's own value: no trap, no state.
+    RCopy | RRel => fx(false, false, false)
     // A fresh allocation from operands: unobservable until another node reads it.
-    RMakeClo | RMakeRec | RMapNew | RHoleOptBox => fx(false, false, false)
+    RMakeRec | RMapNew => fx(false, false, false)
     RDeliver => fx(!(r.dvOp == "retag"), false, false)
     RPrimOp => fx(primTraps(r), false, false)
-    RCast => fx(r.ctOnFail == "trap", false, false)
     // A direct call: the callee's summary carries its effects.
     RCall => fx(false, false, true)
-    // A call through a closure value: the callee is unknown, and a null closure traps.
-    RCallRef => runs(true, false, true)
-    // A callback per element, into a list the loop builds in its own slots.
-    RMapFilter => runs(true, true, true)
     // Casts, recoveries, field, element and table reads, and compares that read through them:
     // each may trap, none writes.
-    RArmElem |
-      RAsHit |
-      RAsUnion |
-      RAsgParked |
-      RBoxField |
-      RBundlePick |
-      RCloTag |
-      RDeadNever |
-      REnvGet |
-      RGetField |
+    RGetField |
       RGlobalGet |
-      RHandPick |
-      RHolderPick |
-      RIdentityEq |
       RListFitIs |
       RListJoin |
-      RFreshEmpty |
       RListGet |
       RListLen |
       RListNew |
       RListSlice |
-      RLitArms |
       RMapEntryRead |
-      RNumCast |
       RNumIntr |
-      RNumUnionBin |
-      ROptRead |
       RRecMember |
-      RRecordFitIs |
-      RRecover |
-      RResultPick |
-      RStrOp |
-      RTagClo |
-      RTest |
-      RVariantChain |
-      RVariantDiscrim => fx(true, false, false)
+      RStrOp => fx(true, false, false)
     // Which runtime helper a raw call names is not asked.
     RRawOp => if r.rwOp == "call" { runs(true, true, false) } else { fx(true, false, false) }
     // An equality may run one the program wrote.
     RValEq => runs(true, false, false)
     RListElem => fx(true, r.elTake, false)
-    RListCount => fx(true, false, false)
-    RListEmpty => fx(true, r.leFit >= 0, false)
-    RListEmptyArms => fx(true, r.lfFit >= 0, false)
-    RSharedRead => fx(true, r.srStash, false)
     // A map read that prints a miss writes output.
     RMapOp => fx(true, false, false)
     RMapHelperOp => fx(true, r.hoOp == MAP_OP_DELETE || r.hoOp == MAP_OP_CLEAR, false)
     RMemAccess => fx(true, r.mmArgs.length == 2, false)
     // Mutations of a list, map, record, memory or global, and output.
     RAtomic |
-      RInitProgress |
       RListCopy |
       RListCut |
       RListPush |
@@ -245,20 +141,9 @@ export function irRhsEffect(r: Rhs): RhsEffect {
       RMapSet |
       RMemOp |
       RPrint |
-      RSharedFieldSet |
       RSimd => fx(true, true, false)
-    // Writes into a stash, frame slot or local that a later node reads, or opens blocks.
-    RCallRefHead |
-      REnvDrop |
-      RIsStaged |
-      RListIsAcross |
-      RMaFoldInit |
-      RMakeList |
-      RNumIs |
-      RTagStash |
-      RStashSet => fx(true, true, false)
-    // A host import: what it does is outside the program, but it may call an exported function.
-    RCallHost => runs(true, true, false)
+    // Writes into slots of its frame.
+    RMakeList => fx(true, true, false)
   }
 }
 
@@ -273,7 +158,7 @@ export function irIsCalm(f: IrFn): boolean {
         SLet => isCalmRhs(f, n.lRhs)
         SEffect => isCalmRhs(f, n.efRhs)
         SAssign | SBlock | SBoundsCheck | SBr | SDrop | SIf | SIntSwitch | SLoop | SReturn | STrap => true
-        SArmSite | SArmWrite | SForIn | SGlobalSet | SListSet | SRawOp | SSetField => false
+        SGlobalSet | SListSet | SRawOp | SSetField => false
       }
       if !calm { return false }
       irPushBodies(f, id, bodies, [])

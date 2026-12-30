@@ -26,11 +26,6 @@
 // @log 1
 // @log 1
 // @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
 // @log 4
 // @log 1
 // @log 1
@@ -65,25 +60,18 @@
 //     code points across the swap;
 //   * pure-ASCII numbers, where the byte count and the code-point count are the same
 //     number by definition.
-import {
-  Utf8Error,
-  decodeUtf8,
-  decodeUtf8At,
-  decodeUtf8Lossy,
-  encodeUtf8,
-  utf8Length,
-} from "std:utf8"
+import { Utf8Error, decodeUtf8, decodeUtf8At, decodeUtf8Lossy } from "std:utf8"
 
 function ok(b: boolean) {
   if b { print(1) } else { print(0) }
 }
 
 // ── 1. Round trip is the identity, at every width ──────────────────────────────────
-// `decodeUtf8(encodeUtf8(s)) == s` is the module's whole contract, and it is stated
+// `decodeUtf8(s.bytes()) == s` is the module's whole contract, and it is stated
 // entirely in string VALUES — no length, no index, no offset. It is therefore the
 // single strongest assertion available that survives the swap untouched.
 function roundTrips(s: string) {
-  const back = decodeUtf8(encodeUtf8(s))
+  const back = decodeUtf8(s.bytes())
   if back is Utf8Error { return false }
   return back == s
 }
@@ -97,30 +85,20 @@ ok(roundTrips("aé中😀"))
 // ── 2. ASCII is the fixed point of the whole migration ─────────────────────────────
 // For pure ASCII the byte count and the code-point count are the same number, so these
 // two are invariant even though they are unit-bearing everywhere else.
-print(utf8Length("hello"))
-print(encodeUtf8("hello").length)
-ok(utf8Length("hello") == encodeUtf8("hello").length)
+print("hello".length)
+print("hello".bytes().length)
+ok("hello".length == "hello".bytes().length)
 
-// ── 3. `utf8Length` predicts `encodeUtf8` exactly — the module's own stated invariant ─
-// Both sides are `u8[]`-domain counts, so the equality holds whatever a string is made
-// of. It is checked at every width because the two are computed by different code and
-// the header claims they cannot drift.
-ok(utf8Length("") == encodeUtf8("").length)
-ok(utf8Length("é") == encodeUtf8("é").length)
-ok(utf8Length("中") == encodeUtf8("中").length)
-ok(utf8Length("😀") == encodeUtf8("😀").length)
-ok(utf8Length("aé中😀") == encodeUtf8("aé中😀").length)
-
-// ── 4. The wire bytes, spelled out ─────────────────────────────────────────────────
+// ── 3. The wire bytes, spelled out ─────────────────────────────────────────────────
 // These are the bytes UTF-8 defines; they do not depend on how VL stores a string, only
 // on what UTF-8 is. One width per line, exhaustively.
-const e1 = encodeUtf8("a")
+const e1 = "a".bytes()
 ok(e1.length == 1 && e1[0] == 0x61)
-const e2 = encodeUtf8("é")
+const e2 = "é".bytes()
 ok(e2.length == 2 && e2[0] == 0xC3 && e2[1] == 0xA9)
-const e3 = encodeUtf8("中")
+const e3 = "中".bytes()
 ok(e3.length == 3 && e3[0] == 0xE4 && e3[1] == 0xB8 && e3[2] == 0xAD)
-const e4 = encodeUtf8("😀")
+const e4 = "😀".bytes()
 ok(
   e4.length == 4
     && e4[0] == 0xF0
@@ -129,7 +107,7 @@ ok(
     && e4[3] == 0x80,
 )
 
-// ── 5. Decoding the bytes back gives the character, by VALUE ───────────────────────
+// ── 4. Decoding the bytes back gives the character, by VALUE ───────────────────────
 const b2: u8[] = [0xC3, 0xA9]
 const d2 = decodeUtf8(b2)
 if d2 is Utf8Error { ok(false) } else { ok(d2 == "é") }
@@ -137,7 +115,7 @@ const b4: u8[] = [0xF0, 0x9F, 0x98, 0x80]
 const d4 = decodeUtf8(b4)
 if d4 is Utf8Error { ok(false) } else { ok(d4 == "😀") }
 
-// ── 6. `Utf8Error.at` is a BYTE offset, and it always was ──────────────────────────
+// ── 5. `Utf8Error.at` is a BYTE offset, and it always was ──────────────────────────
 // The input is a `u8[]`, so `at` counts positions in a byte array — a reading that has
 // no code-point interpretation to lose. The ruling recorded in `utf8-byte-ready.md` is
 // that it STAYS a byte offset, matching §API's one coordinate system.
@@ -150,14 +128,14 @@ const prefix = "é"
 const late: u8[] = [0xC3, 0xA9, 0xC0, 0x80]
 const eLate = decodeUtf8(late)
 if eLate is Utf8Error {
-  ok(eLate.at == encodeUtf8(prefix).length)
+  ok(eLate.at == prefix.bytes().length)
   ok(eLate.byte == 0xC0)
 } else {
   ok(false)
   ok(false)
 }
 
-// ── 7. `decodeUtf8At`'s `at` is relative to `off`, not absolute ────────────────────
+// ── 6. `decodeUtf8At`'s `at` is relative to `off`, not absolute ────────────────────
 // The range form exists so a consumer splitting a byte block into records attributes a
 // failure to the RECORD. `std/fs.vl`'s directory listing depends on this. Pinned here
 // because the byte-offset ruling has to say WHICH origin as well as which unit.
@@ -167,7 +145,7 @@ if rec is Utf8Error { ok(rec.at == 1) } else { ok(false) }
 const whole = decodeUtf8(block)
 if whole is Utf8Error { ok(whole.at == 4) } else { ok(false) }
 
-// ── 8. Strict rejects exactly what lossy repairs ───────────────────────────────────
+// ── 7. Strict rejects exactly what lossy repairs ───────────────────────────────────
 // Booleans, so nothing here carries a unit at all.
 function strictRejects(b: u8[]) {
   const r = decodeUtf8(b)
@@ -185,11 +163,11 @@ ok(strictRejects(truncated))
 ok(strictRejects(strayCont))
 
 // Well-formed input is accepted by both, and they agree on the answer.
-const good = encodeUtf8("aé中😀")
+const good = "aé中😀".bytes()
 const gs = decodeUtf8(good)
 if gs is Utf8Error { ok(false) } else { ok(gs == decodeUtf8Lossy(good)) }
 
-// ── 9. Lossy substitutes per MAXIMAL SUBPART — counted in code points ──────────────
+// ── 8. Lossy substitutes per MAXIMAL SUBPART — counted in code points ──────────────
 // The WHATWG rule is stated in code points ("one U+FFFD per maximal ill-formed
 // subpart"), so it is counted by iteration. A truncated 4-byte sequence is ONE subpart.
 function cpCount(s: string) {
@@ -200,17 +178,17 @@ function cpCount(s: string) {
 const truncEmoji: u8[] = [0xF0, 0x9F, 0x98]
 ok(cpCount(decodeUtf8Lossy(truncEmoji)) == 1)
 // ...and the same fact expressed in the byte domain: U+FFFD is EF BF BD, three bytes.
-ok(encodeUtf8(decodeUtf8Lossy(truncEmoji)).length == 3)
+ok(decodeUtf8Lossy(truncEmoji).bytes().length == 3)
 // Two independent bad bytes are two subparts, so two replacements, four code points.
 const twoBad: u8[] = [104, 0xC0, 0x80, 105]
 print(cpCount(decodeUtf8Lossy(twoBad)))
-ok(encodeUtf8(decodeUtf8Lossy(twoBad)).length == 8)
+ok(decodeUtf8Lossy(twoBad).bytes().length == 8)
 // Lossy is total: there is no input it rejects, including the empty one.
 const empty: u8[] = []
 ok(decodeUtf8Lossy(empty) == "")
 ok(cpCount(decodeUtf8Lossy(strayCont)) == 1)
 
-// ── 10. Empty is a real case in both directions ────────────────────────────────────
-ok(encodeUtf8("").length == 0)
+// ── 9. Empty is a real case in both directions ────────────────────────────────────
+ok("".bytes().length == 0)
 const de = decodeUtf8(empty)
 if de is Utf8Error { ok(false) } else { ok(de == "") }

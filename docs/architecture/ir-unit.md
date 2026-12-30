@@ -60,7 +60,8 @@ module, and none is kept.
 **Names of things in a unit.** `RCall.caCallee` is a wasm function index, and `RGlobalGet.ggSym` and
 `SGlobalSet.gsSym` are `-2 - i` for global `i`. A test of a value's heap and a cast to it are
 `RRawOp` `ref.test` and `ref.cast` on the target rep's heap. A function value is a struct holding a
-table slot, called with `RCallRef`; the slot is an `RRel` with `rlSlot`.
+table slot, an `RRel` with `rlSlot`. No operation calls through it: the producer compares the slot and calls the
+function it stands for (`compiler/core/dispatch.vl`).
 
 **Strings.** A literal is an operand with its text (`OStr.osText`), read from a global of its own.
 `RStrOp` `concat` joins any number of parts into one object; a part marked in `soHoles` is an `i64`
@@ -79,8 +80,8 @@ extends them.
 
 **List operations.** Each takes its lists as variables and has -1 for its row. `RListElem` reads an element, whose
 index the producer knows is in the list; under `elNul` one outside reads as `null`, into a nullable noted on the
-element's heap type; under `elTake` the index is the last one, or -1, and the list is cut to it. `RListCount` is the
-length, or whether an index is outside. `RListCut` drops the tail, to a length no greater than the list's. `RListSlice` and
+element's heap type; under `elTake` the index is the last one, or -1, and the list is cut to it. `RListLen` is the
+length. `RListCut` drops the tail, to a length no greater than the list's. `RListSlice` and
 `RListJoin` make a fresh list, `RListPushMany` appends one, and `RListNew` takes a length and its fill, or
 none for zeros and nulls. A store or a push reads the backing after its value has run, since a call in the value can replace it.
 
@@ -223,7 +224,9 @@ entries' writers before that call writes it.
 
 **The module.** `unitLinkOpen`, `unitLink` for each function in index order, then `unitLinkRest`. Heap
 types, shared helpers and the globals the code asks for are numbered as the kept code first names them (a
-type after its supertypes), the globals after the producer's own, so the bytes don't show which units were lowered and which were kept. Two functions, globals, slots or
+type after its supertypes), the globals after the producer's own, so the bytes don't show which units were lowered and which were kept.
+A global's entry may read only what stands before it, so the texts that the producer's own globals hold (`ukTexts`) stand between
+its imported ones and the others. Two functions, globals, slots or
 heap types of one name stop the module (`ukWhy`), as do a name the module doesn't have, a function's code
 given at another's index, a function with none, and kept code that `unitKept` or `unitMake` has not
 answered for this module.
@@ -283,7 +286,7 @@ plain build writes it and as the `-O` plan leaves it, and compares what they pri
 - The lowering's own files still import the checker and the emitter, so both stay linked in.
 - `rhsNotBare` refuses the operations that make a closure, and `==` on a map, a function or a union. A
   producer writes them as raw operations, or widens the list with a test.
-- A walk over a map is raw operations: `SForIn` reads the loop's syntax.
+- A walk over a map is raw operations.
 - No map holds an atom or `boolean | null`, as no list a unit uses does.
 - A write to a list isn't checked against the entry of its array type, as one to a map is: a producer
   that reads `Sub[]`'s lists at a wider type must not write through it.
