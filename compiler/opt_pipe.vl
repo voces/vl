@@ -15,6 +15,7 @@ import {
 } from "./opt_scan"
 import { Chunked, optChunk } from "./opt_chunk"
 import { Renamed, optEscapeChoose, optEscapeRestore } from "./opt_escape"
+import { testFault } from "./test_fault"
 
 // Requests, with `optOut` holding what each carries. The host answers VALIDATE (whether the
 // module it carries validates) and WASM_OPT (1 with the result staged); every other request is answered 0.
@@ -241,20 +242,30 @@ function chunk(c: Chain): boolean {
   c.chunked = optChunk()
   if c.chunked == null { return false }
   c.stepOut = optOutBytes()
+  if testFault("chunk-invalid") > 0 { c.stepOut.pop() }
   ask(c, RQ_VALIDATE, c.stepOut)
   c.pc = P_CHUNK_CHECKED
   return true
 }
 
-// A chunked module that does not validate is dropped, and the chain goes on with its input.
+// A chunked module that does not validate is a fault of the step, which ends the chain.
 function chunkChecked(c: Chain, valid: i32): boolean {
-  c.pc = P_ARGV
   const did = c.chunked
-  if valid == 1 && did != null {
-    c.cur = c.stepOut
-    c.chunkFns = did.fns
-    if on(c, O_MAP) { ask(c, RQ_MOVES, did.moves) }
+  if valid != 1 || did == null {
+    const msg: u8[] = []
+    flagText(c, msg)
+    putText(
+      msg,
+      ": the loop-chunk step wrote an invalid module, a bug in vl and not in your program: ",
+    )
+    for b in optInBytes() { msg.push(b) }
+    fail(c, msg)
+    return true
   }
+  c.pc = P_ARGV
+  c.cur = c.stepOut
+  c.chunkFns = did.fns
+  if on(c, O_MAP) { ask(c, RQ_MOVES, did.moves) }
   return false
 }
 

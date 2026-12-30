@@ -94,7 +94,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   appended after every function and named from its parent with a suffix holding no `*` or `?`, so
   a trap reads as the parent and binaryen's wildcards cannot match it.
 - **Moves:** the step reports each moved byte range, so a source map follows a chunked loop to its
-  line. An output that does not validate is dropped and the chain continues on the input.
+  line. An output that does not validate ends the build as a compiler bug, with the validator's words.
 - **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
   the host's own wasmtime run. `compiler/cli_build.vl:bOptions` says so from the parsed `--engine`,
   in one option bit of `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key.
