@@ -5040,7 +5040,8 @@ export class Interp {
       // The remainder propagates where the operand is a union; over a bare type parameter the
       // miss is the function's null (as-pin-miss-positions).
       const st = this.declTy(e.e, env);
-      const overUnion = (() => { try { return !st || this.resolve(st, env).k === "union"; } catch { return true; } })();
+      const d = st && st.k === "name" ? env.lookupTy(st.name) : null;
+      const overUnion = !(d === "param" || (d && d.bound)) && (() => { try { return !st || this.resolve(st, env).k === "union"; } catch { return true; } })();
       return this.castFail(e, "not a member", overUnion ? v : null);
     }
     const k = t.name;

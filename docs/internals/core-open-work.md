@@ -18,7 +18,9 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 | a call that leaves a type parameter open is accepted where nothing expects its result at another type, though the body returns what another member of the union took (T9.6) | `G(5)` for `function G<A>(v: A \| i32): A { return v }` gives the 5 | `function G(v: i32): i32` |
 | a `push` that fits every type of a list is refused through a name ([E8.6a](../spec/expressions.md#e8-6a)) | `const xs = get() as! i32[]`, `xs.push(1)` for `get(): i32[] \| K[]` and `type K = 1 \| 2` | `(get() as! i32[]).push(1)` |
 | a value that the function built itself isn't kept at the type of a cast (E8.6a) | `const xs: i32[] = [1, 2]`, `return xs as! K[]` in a function that gives a `K[]` | `return [...(xs as! K[])]` |
-| a failed `as` on a type parameter gives the value itself, not `null`, if the call gives it a union (E8.6) | `function h<T>(x: T): i32 \| string \| null { const y = x as i32; return y }` with an `i32 \| string` that holds `"zz"` gives `"zz"` | `const y = x as? i32` and a test for `null` |
+| a plain `as` that may fail is "not built yet" where a type argument, or a part of one, is a union, and a test, an assignment or a value of which the text says nothing leaves open whether the value is still of the type parameter (E8.6). So is one of such a value in a lambda without parameter types that begins a variable without a type, or inside a function or lambda that has a parameter without a type, whatever the call gives | `if x == null { return null }`, `return x as i32` for `x: T \| null`, called with an `i32 \| string`; `const f = (x) => x as i32`; `xs.map((c: i32): i32 \| Err => dd(c) as i32)` for an `xs` without a type and a `dd` without a written result | `const d: i32 \| Err = dd(c)`, `d as i32`; or `as? i32` and a test for `null` |
+| a failed plain `as` in a lambda without parameter types that is assigned, pushed to a list without a type, called in place or given to a parameter that says no types for it, hands back a value of a union where a call alone gives it that (E8.6, T9.5) | `let l = (_x): i32 \| string \| null => 0`, `l = (x): i32 \| string \| null => x as i32`: `l(u)` gives `"zz"`, not `null` | the type of `x` |
+| a failed plain `as` hands back `null` where the members of a written union are one type in a call, or one of them is `null`, after a test that the text can't follow (E8.6) | `if x is f64 { return 0 }`, `return x as i32` for `x: T \| E`, called with an `f64` and a `string` | `x as? i32` and a test for `null` |
 
 The two with a `u8[]` need one rule for lists of small integers beside lists that began empty.
 
@@ -64,9 +66,9 @@ the owner, who may change the rule instead.
 - A generic function whose own type parameter would be `void`, in a record beside a smaller one: for `f: (g: () => void)
   => T` in `F<T>` and `function run<A>(g: () => A): i32`, `get({ v: 1, f: run })` at `P | F<T>` takes the record for a
   `P`. `get<i32>(…)` works.
-- A function with a parameter that the call leaves out and no written result, for `(n: i32) => T`: `g(add)` with
-  `function add(n: i32, by = 3) { return n + by }`, or `add` in a field of a record. With `: i32` for its result it
-  works.
+- For a place `(n: i32) => T`, a function with one more parameter, that a call can leave out, where its result isn't
+  written or its own parameter is generic: `g(add)` with `function add(n: i32, by = 3) { return n + by }`, or `function
+  a<A>(n: A, by: i32 = 3): A`. `function add(n: i32, by: i32 = 3): i32` works.
 - `x is F<T>` for a record with a function field, in a program that calls the function with two such records whose
   functions take or give different types: "not built yet: a test between two function types".
 - A read of a list or a record that a test showed not to be null inside a record of a union: `x.t.length` past `x is L`
@@ -164,6 +166,12 @@ With another message:
 
 ## Faults
 
+- Two functions that only ever call each other, one of them generic, stop the compiler with "internal compiler error: … an
+  arm leaves v8 unwritten" once a `match` has three such calls. With two the program builds and never ends:
+  `function getU(n: i32): U { return match n { 0 => get<A>(n); 1 => get<A>(n); _ => get<C>(n) } }`, where
+  `get<T>` gives `getU(n)` for a `T` that fits `type U = A | C`.
+- `type T = A & {` with a line break after the brace doesn't parse: "expected an identifier but found end of line". A
+  name for each side works.
 - A function with an optional parameter, handed to a type parameter whose bound lists function types, is of the shorter one:
   `ap(opt)` for `function ap<T: F>(f: T)`, `type F = ((a: i32) => i32) | ((a: i32, b: i32) => i32)` and
   `function opt(a: i32, b?: i32): i32`. By [T9.13](../spec/functions.md#t9-13) it is of neither and refused. A `f: F` takes
