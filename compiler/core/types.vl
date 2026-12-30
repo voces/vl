@@ -2,19 +2,22 @@
 // know more about a value than its place does.
 
 import { find, includes, some } from "std:array"
-import { TypeNode, Types, intText, node, typeAt } from "./table"
+import { TypeNode, Types, intText, node, sortOf, typeAt } from "./table"
 import {
   allMembers,
   baseOf,
+  holdsLeft,
   isNew,
   leftOut,
   membersOf,
   rootOf,
+  same,
   shapeMembers,
   shapeOf,
   structure,
   unionOf,
   untyped,
+  withoutName,
 } from "./shapes"
 
 // A slot remembers the type it is written at, not which value came in: the record a value is stays
@@ -249,6 +252,71 @@ function heldFresh(ts: Types, t: i32): i32 {
     return if ms.some((m) => varies(ts, m)) { unionOf(ts, ms.map((m) => heldAt(ts, m))) } else { t }
   }
   return if varies(ts, t) { node(ts, "held", "", [], [], [t]) } else { t }
+}
+
+// `t`, the one type of values of `arms`, with each record that an arm, or a part of it, is written with and that no value
+// can be yet. A nominal type says by itself what it is made of.
+export function withLeft(ts: Types, t: i32, arms: i32[]): i32 {
+  let out = t
+  for a in arms { out = leftOf(ts, out, a) }
+  return out
+}
+
+// `withLeft` for one arm.
+function leftOf(ts: Types, t: i32, a: i32): i32 {
+  if t == a || t < 0 || !holdsLeft(ts, a) { return t }
+  const n = typeAt(ts, withoutName(ts, t))
+  const m = typeAt(ts, withoutName(ts, a))
+  if m.form == "held" { return leftOf(ts, t, m.kids[0]) }
+  if n.form == "held" { return heldAt(ts, leftOf(ts, n.kids[0], a)) }
+  if isNew(ts, t) || isView(ts, t) || isView(ts, a) { return t }
+  // The parts of a type that holds itself have no end, so it is one of the two as it is.
+  if same(ts, t, a)
+    && (!holdsLeft(ts, t) || sortOf(ts, shapeOf(ts, t)) == "knot") {
+    return if holdsLeft(ts, t) { t } else { a }
+  }
+  const more = leftOut(ts, a).filter(
+    (x) => !allMembers(ts, t).some((k) => same(ts, k, x)),
+  )
+  const ms = membersOf(ts, t)
+  if ms.length == 1 && n.form != "union" && m.form != "union" {
+    return partsLeft(ts, t, n, m)
+  }
+  const others = membersOf(ts, a)
+  const kids = ms.map((k) => {
+    const one = others.find((x) => same(ts, k, x))
+      ?? others.find((x) => isAmong(ts, k, x))
+    return if one == null { k } else { leftOf(ts, k, one) }
+  })
+  const isSame = kids.mapIndexed((k, i) => k == ms[i]).every((x) => x)
+  return if isSame && more.length == 0 { t } else { unionOf(ts, kids.concat(untyped(ts, t)).concat(more)) }
+}
+
+// Whether record `a` has the fields of record `t`, each of its type.
+function isAmong(ts: Types, t: i32, a: i32): boolean {
+  const n = typeAt(ts, withoutName(ts, t))
+  const m = typeAt(ts, withoutName(ts, a))
+  return n.form == "record"
+    && m.form == "record"
+    && n.names
+    .mapIndexed((f, i) => {
+      const at = m.names.indexOf(f)
+      return at >= 0 && same(ts, n.kids[i], m.kids[at])
+    })
+    .every((x) => x)
+}
+
+// Type `t` of node `n` with what the parts of node `m` leave out. Two functions share their result alone.
+function partsLeft(ts: Types, t: i32, n: TypeNode, m: TypeNode): i32 {
+  if n.form != m.form
+    || !["record", "list", "map", "set", "func"].includes(n.form) {
+    return t
+  }
+  const kids = n.kids.mapIndexed((k, i) => {
+    const at = if n.form == "record" { m.names.indexOf(n.names[i]) } else if n.form == "func" && i < n.kids.length - 1 { -1 } else { i }
+    return if at < 0 || at >= m.kids.length { k } else { leftOf(ts, k, m.kids[at]) }
+  })
+  return if kids.mapIndexed((k, i) => k == n.kids[i]).every((x) => x) { t } else { node(ts, n.form, n.name, n.names, n.marks, kids) }
 }
 
 // Whether a place of type `t` can be given a value of another type that stays what it is: a record
