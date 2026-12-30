@@ -289,7 +289,7 @@ x = 2.5 // refused: `x` is an integer (from `0`); write `let x = 0.0` to make it
 ```
 
 > Why: `const N = 7` can then be an `f64` or an `i64` without an annotation. Only the size follows the use.
-> If an integer could become a float, `b / 3` could silently turn into float division.
+> If an integer could become a float, `b ~/ 3` could be refused because of another line.
 
 ### <a id="s2-5"></a>**S2.5** A `let` that starts as a generic function
 

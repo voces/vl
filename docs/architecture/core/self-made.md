@@ -159,7 +159,7 @@ part a type that leads back to the part itself.
   refused too.
 - Refused by name, or with "the element type of a container that is never written", which is not true: a function of a maker that
   reads a field of a list's records (`{ xs, r: () => xs[0].v }` with `xs.push({ f, v: 7 })`, or with `xs.push({ v: 7 })` and
-  `xs[0].v / 2`). Where another function gives back what the maker returns (`function m2() { return mk() }`) or is generic,
+  `xs[0].v ~/ 2`). Where another function gives back what the maker returns (`function m2() { return mk() }`) or is generic,
   "called value is not a function", which is not true either, comes before the refusal.
 - Refused by name: a function of a maker that copies from one list to another in a field that others replace, where callers put
   different numbers in the first and both have the same type of fraction in the second.
