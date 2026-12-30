@@ -73,8 +73,9 @@ print(sum(...[4, 5])) // prints 2
 - **Default**, `b: T = e`: `e` is evaluated at each call that leaves `b` out, as if you had written it there.
   Names in `e` mean what they mean where the function is declared.
 - **Default with no type**, `b = e`: each call gives `b` its type, as for any unannotated parameter
-  ([T9.5](#t9-5)). A parameter whose type names a type parameter can't have a
-  default, so leave its type out.
+  ([T9.5](#t9-5)).
+- **Type parameters**: a parameter whose type names a type parameter, as in `b: T = 1` or `b?: T`, can't be optional or
+  have a default. Leave the type out instead: `b = 1` or `b = null`.
 - **Rest**, `...xs: T[]`: collects the remaining arguments in a new list that nothing else holds. Only
   the last parameter can be one.
 - **Spread**, `f(...list)`: passes a list's elements as separate arguments. A list can be spread only

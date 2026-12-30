@@ -43,9 +43,9 @@ keeps the note beside the value (`Given.left`). Whatever differs from an argumen
 - The text of the default says whether it is a literal, which takes the type that the body needs
   ([T9.5a](../../spec/functions.md#t9-5a), `values.vl:literalKind`). The answer that a kept build compares says it too
   (`reuse.vl:defaultText`).
-- All calls share that text, so that one of them needs it as an `i32` stands by call and parameter
-  (`Instance.shortDefaults`).
-- A mistake that it causes names the parameter, since the call has no text for it (`Cause.left`).
+- All calls share that text, so that it stays an `i32` in one of them is noted by the call, the parameter and what is
+  called. A literal written in the call has the same note, since one call may run several functions (`Instance.shorts`).
+- A mistake that it causes names the parameter, since the call has no text for it (`Called.left`, `Cause.left`).
 
 **A type declared in a block** ([S9.2](../../spec/statements.md#s9-2)). The parser declares it beside the module's,
 under its name with `$b` and a number, and adds the type parameters of the functions around it that its text uses,
