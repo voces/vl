@@ -668,12 +668,14 @@ export const VL_SOFT_KEYWORDS: readonly string[] = [
   "from",
   "in",
   "infer",
+  "member",
   "new",
   "readonly",
   "record",
   "refuse",
   "step",
   "to",
+  "union",
   "until",
 ];
 

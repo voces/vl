@@ -19,6 +19,7 @@ import {
   RetStmt,
   SHAPE_FIELD,
   SHAPE_MATCH,
+  SHAPE_MEMBERS,
   SHAPE_REC,
   SHAPE_REFUSE,
   SHAPE_TEST,
@@ -67,14 +68,15 @@ type Look = {
   around: i32[],
   // The type names in force there, innermost last. One hides those of its name in front of it.
   scope: Binder[],
-  // The field walks around it, innermost last.
-  walks: FieldWalk[],
+  // The walks around it, innermost last.
+  walks: ShapeWalk[],
   // Whether an answer rests on what another module declares.
   abroad: boolean,
 }
 
-// `for field name: ty in of`, whose body has the nodes between `first` and `last`.
-type FieldWalk = {
+// `for field name: ty in of`, whose body has the nodes between `first` and `last`. The name is "" in
+// `for member ty in of`.
+type ShapeWalk = {
   name: string,
   ty: string,
   of: string,
@@ -108,7 +110,12 @@ function look(l: Look, ix: i32) {
   const n = nodeAt(ix)
   if n is FuncDecl {
     if l.walks.length > 0 {
-      tell(l, ix, "a field walk's body holds no lambda or nested function")
+      const what = if l.walks[l.walks.length - 1].name == "" { "member" } else { "field" }
+      tell(
+        l,
+        ix,
+        "a " + what + " walk's body holds no lambda or nested function",
+      )
       return
     }
     l.around.push(ix)
@@ -239,7 +246,7 @@ function written(l: Look, of: i32, at: i32, what: string) {
   )
 }
 
-// A walk over fields, or `x.[f]` (T9.12).
+// A walk over fields or members, or `x.[f]` (T9.12, T9.12a).
 function form(l: Look, n: ShapeForm, ix: i32) {
   if n.shKind == SHAPE_FIELD {
     if walkOf(l, n.shName) == null {
@@ -248,7 +255,8 @@ function form(l: Look, n: ShapeForm, ix: i32) {
     look(l, n.shA)
     return
   }
-  if n.shKind != SHAPE_WALK && n.shKind != SHAPE_REC { return }
+  if ![SHAPE_WALK, SHAPE_REC, SHAPE_MEMBERS].includes(n.shKind) { return }
+  const how = if n.shKind == SHAPE_MEMBERS { "`for member`" } else { "`for field`" }
   const of = shapeSubjAt(shapeRowOf(ix, n.shKind))
   const over = binderOf(l, of)
   if over?.isWalk ?? false {
@@ -257,13 +265,16 @@ function form(l: Look, n: ShapeForm, ix: i32) {
       ix,
       "`"
         + of
-        + "` is a walk name, and a walk over one goes through a call: `for field` walks a type parameter or an `infer` name",
+        + "` is a walk name, and a walk over one goes through a call: "
+        + how
+        + " walks a type parameter or an `infer` name",
     )
   } else if over == null {
     tell(
       l,
       ix,
-      "`for field` walks a type parameter or an `infer` name, and `"
+      how
+        + " walks a type parameter or an `infer` name, and `"
         + of
         + "` is not one",
     )
@@ -284,7 +295,7 @@ function binderOf(l: Look, name: string): Binder | null {
   return null
 }
 
-function walkOf(l: Look, name: string): FieldWalk | null {
+function walkOf(l: Look, name: string): ShapeWalk | null {
   for k in l.walks.length - 1 to 0 step -1 {
     if l.walks[k].name == name { return l.walks[k] }
   }

@@ -23,8 +23,8 @@ import { unquoted } from "./annotations"
 import { eachValue, isIdleTest, testArms } from "./idle"
 import { branchFor, refuse, typeTestAt, within } from "./kinds"
 import {
-  fieldWalk,
   ofField,
+  partWalk,
   walkedField,
   walkedPlace,
   walkedRecord,
@@ -53,7 +53,6 @@ import {
   addWide,
   armValue,
   asDecimal,
-  asMet,
   asSpelled,
   besideNumbers,
   goesApart,
@@ -136,6 +135,7 @@ import {
   Program,
   RetStmt,
   SHAPE_FIELD,
+  SHAPE_MEMBERS,
   SHAPE_REC,
   SHAPE_REFUSE,
   SHAPE_WALK,
@@ -154,7 +154,7 @@ import {
 } from "../ast"
 import { findsChain } from "./chains"
 import { findsDeep, findsEndless, findsZero, plainly } from "./costs"
-import { cutAt, findsCut, seesCut } from "./cuts"
+import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
 import { alsoSays, noteOperator, parameterOf, saidOf } from "./says"
@@ -552,7 +552,7 @@ function valued(w: Walk, node: i32, want: i32): Value {
     Block => theArm(w, armOf(w, node, want), w.b.at)
     ShapeForm => {
       match n.shKind {
-        SHAPE_WALK => fieldWalk(w, n, node)
+        SHAPE_WALK | SHAPE_MEMBERS => partWalk(w, n, node)
         SHAPE_REC => walkedRecord(w, n, node)
         SHAPE_FIELD => walkedPart(w, n, node)
         SHAPE_REFUSE => refuse(w, node, unquoted(n.shName))
@@ -2680,6 +2680,24 @@ function mayBeAny(w: Walk, v: Value): boolean {
   return t >= 0 && membersOf(w.ts, t).some((m) => isAny(w.ts, m))
 }
 
+// How an "or" of a value of type `ty` and the defaults `others` is written, or "" where none may be meant. Behind another
+// way of its chain, `whole` being false, it needs parentheses (E1.2).
+function orFor(w: Walk, ty: i32, others: i32[], whole: boolean): string {
+  return if shapeOf(w.ts, ty) != BOOL || !others.some(mayBeTruth) { "" } else if whole { "||" } else { "(… ?? …) || …" }
+}
+
+// Whether `node`, which is not walked, may be a condition as it is written: a test, a call or what a name reads.
+function mayBeTruth(node: i32): boolean {
+  const n = nodeAt(bare(node))
+  return n is BinExpr && (LOGIC.includes(n.binOp) || n.binOp == "in")
+    || n is Unary && n.unOp == "!"
+    || n is IsExpr
+    || n is Call
+    || n is Ident
+    || n is Member
+    || n is Index
+}
+
 // The first of `ways` that finds something, the last in the list tried first. `whole` says that no
 // way of the chain comes before them.
 function firstOf(
@@ -2716,7 +2734,9 @@ function firstOf(
     "dead-coalesce-default",
     l.ty,
     at,
-    "??",
+    orFor(w, l.ty, ways.slice(0, ways.length - 1), whole),
+    -1,
+    ways.length - 1,
   )
   if none {
     // Null alone is never the answer.
@@ -3234,6 +3254,21 @@ function chosen(
     }
     both = unionOf(w.ts, [I64, F64])
   }
+  const goal = if want < 0 { want } else { shapeOf(w.ts, want) }
+  if a.live && b.live && goal >= 0 && isNum(goal) {
+    // Beside a value, a radix constant is read for the place that both go to (T3.6).
+    const arm = if x == null { b } else { a }
+    const typed = if x == null { a } else { b }
+    const t = arm.value.tree
+    if (x == null || y == null)
+      && t != null
+      && t.bits
+      && !t.float
+      && deliver(w.ts, typed.value.ty, goal, false).how != "refused" {
+      w.b.at = arm.body
+      arm.value = plain(goal, numberAt(w, arm.value, goal, arm.node))
+    }
+  }
   const place = placeOfArms(w, want, [a.value, b.value])
   // The arms meet before their place has a say, unless every one of them is a constant.
   const met = if both >= 0 { both } else if x != null
@@ -3274,7 +3309,7 @@ function chosen(
       continue
     }
     w.b.at = arm.body
-    assign(w.b, out, deliverTo(w, asMet(w.ts, arm.value, ty), ty, arm.node))
+    assign(w.b, out, deliverTo(w, arm.value, ty, arm.node))
   }
   w.b.at = outer
   stmt(w.b, sIf(c, a.body, b.body, out, true))
@@ -3449,9 +3484,8 @@ function numbersAt(w: Walk, a: Value, b: Value, want: i32): boolean {
 // two would not say as which one came, so each is of the type that it goes to there, or itself where it says none.
 function choiceOfFunctions(w: Walk, a: Arm, b: Arm, want: i32): i32 {
   if want < 0 || isGone(a.value.ty) || isGone(b.value.ty) { return NEVER }
-  const places = membersOf(w.ts, slotType(w.ts, want)).filter(
-    (m) => isFunction(w.ts, m),
-  )
+  // A `let` that names what it holds takes each as it is.
+  const places = if membersOf(w.ts, want).some((m) => isKnown(w.ts, ownOf(w.ts, m))) { [] } else { membersOf(w.ts, slotType(w.ts, want)).filter((m) => isFunction(w.ts, m)) }
   if places.length < 2 { return NEVER }
   const types: i32[] = []
   const all: i32[] = []

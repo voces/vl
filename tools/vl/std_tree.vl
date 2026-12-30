@@ -1,0 +1,72 @@
+// A tree of `std` sources: its modules, and the hash that names it.
+
+import { sort } from "std:array"
+import { encodeHexI64 } from "std:bytes"
+import { toString } from "std:fmt"
+import { IoError, listDir, pathKind, readTextFile } from "std:fs"
+import { joinPath } from "std:path"
+import { endsWith } from "std:str"
+
+// A module by its name without `std:`, and its source.
+export type StdModule = { name: string, src: string }
+
+// The modules read, sorted by name, and why each entry left out could not be read.
+export type StdTree = { modules: StdModule[], unread: IoError[] }
+
+// Byte-wise `a < b`, the order modules are listed and hashed in.
+function less(a: string, b: string): boolean {
+  let i = 0
+  while i < a.length && i < b.length {
+    if a[i] != b[i] { return a[i] < b[i] }
+    i = i + 1
+  }
+  return a.length < b.length
+}
+
+function walk(dir: string, prefix: string, tree: StdTree) {
+  const names = listDir(dir)
+  if names is IoError {
+    tree.unread.push(names)
+    return
+  }
+  for entry in names {
+    const path = dir.joinPath(entry)
+    const kind = pathKind(path)
+    if kind is IoError {
+      tree.unread.push(kind)
+    } else if kind == "dir" {
+      walk(path, prefix + entry + "/", tree)
+    } else if entry.length > 3 && entry.endsWith(".vl") {
+      const src = readTextFile(path)
+      if src is IoError {
+        tree.unread.push(src)
+      } else {
+        tree.modules.push(
+          { name: prefix + entry.slice(0, entry.length - 3), src },
+        )
+      }
+    }
+  }
+}
+
+// Every `.vl` under `dir`.
+export function stdTree(dir: string): StdTree {
+  const tree: StdTree = { modules: [], unread: [] }
+  walk(dir, "", tree)
+  tree.modules.sort((a, b) => less(a.name, b.name))
+  return tree
+}
+
+// FNV-1a 64 over `<name>\0<byte length>\0<source>\0` per module, in order, as 16 hex digits.
+// The Rust host computes the same over its own copy (`std_hash` in main.rs).
+export function stdHash(modules: StdModule[]): string {
+  let h: i64 = 0xcbf29ce484222325
+  const prime: i64 = 0x100000001b3
+  for m in modules {
+    const head = m.name + "\0" + toString(m.src.length) + "\0"
+    for part in [head, m.src, "\0"] {
+      for i in 0 until part.length { h = (h ^ (part[i] as i64)) * prime }
+    }
+  }
+  return encodeHexI64(h)
+}
