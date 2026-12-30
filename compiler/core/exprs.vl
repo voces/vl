@@ -161,7 +161,7 @@ import {
   optChainLinkSyntaxAt,
 } from "../ast"
 import { findsChain } from "./chains"
-import { findsDeep, findsEndless, findsZero, plainly } from "./costs"
+import { findsDeep, findsEndless, findsZero, plainly, walksList } from "./costs"
 import { LOGIC, cutAt, findsCut, seesCut } from "./cuts"
 import { answersNull, findsApart, findsArms } from "./dead_tests"
 import { atWritten, throughAt } from "./generics"
@@ -209,11 +209,13 @@ import {
   NEVER,
   NOTHING,
   NULL,
+  Pooled,
   STR,
   Types,
   UNKNOWN,
   VOID,
   intText,
+  pairKey,
   sortOf,
 } from "./table"
 import {
@@ -228,6 +230,7 @@ import {
   leftOut,
   literalBase,
   membersOf,
+  nameless,
   rewrite,
   rootOf,
   same,
@@ -349,7 +352,7 @@ import {
   writeElement,
 } from "./lists"
 import { isMaps, mapField, putEach, putEntry, readEntry } from "./maps"
-import { bothAre, sidesOf, valuesOf } from "./equals"
+import { bothAre, bothWhole, isByContent, sidesOf, valuesOf } from "./equals"
 import {
   Overlap,
   areOfOne,
@@ -2165,10 +2168,81 @@ function equalNow(
       if isValueless(o) { return refusedPair(w, op, o, l, r, node) }
       return if o.how == "numbers" && typed { unlike(w, a, b, node, n.binTpl == TRACKS) } else { equalAtBase(w, "==", a, b, node, n, byValue) }
     },
+    () => {
+      const isTracks = n.binTpl == TRACKS
+      const o = if byValue || isTracks { null } else { pooled(w, l, r) }
+      if o == null { return null }
+      if o.left >= 0 { findsDeep(w, o.left, o.right, node) }
+      return plain(BOOL, bothWhole(w, l, r, sidesOf(w.ts, l.ty, r.ty, false)))
+    },
   )
   if e == null { return equalAtBase(w, op, l, r, node, n, byValue) }
   if e.ty != NEVER { findsNullBeside(w, op, l, r, node, n) }
   return if op == "==" || e.ty == NEVER { e } else { plain(BOOL, let_(w.b, BOOL, { poOp: "not", poArgs: [e.op] })) }
+}
+
+// How many pairs of members a compare may have and still be written in its place.
+const PAIRS = 9
+
+// What `l == r` says of the lists that it walks where it is a call of the function for two such types, one of them in a box,
+// or null: no side is written out, no pair of their members is refused, and there are many pairs or one value may be of two
+// members. That one's box doesn't say what it is equal to.
+function pooled(w: Walk, l: Value, r: Value): Pooled | null {
+  if l.tree != null
+    || r.tree != null
+    || !isBox(w.ts, l.ty) && !isBox(w.ts, r.ty) {
+    return null
+  }
+  const xs = membersOf(w.ts, l.ty)
+  const ys = membersOf(w.ts, r.ty)
+  const key = pairKey(l.ty, r.ty)
+  if w.ts.pooled.has(key) { return w.ts.pooled[key] ?? null }
+  const isPlaced = haveOtherNames(w.ts, l.ty, r.ty)
+  const out: Pooled = { left: -1, right: -1 }
+  let isDeep = true
+  const isPlain = isByContent(w.ts, l.ty) && isByContent(w.ts, r.ty)
+  let isShared = isBox(w.ts, l.ty)
+    && isBox(w.ts, r.ty)
+    && xs.length * ys.length > PAIRS
+  const isRecord = (t: i32) => kindOf(w.ts, t).form == "record"
+  const isPrim = (t: i32) => kindOf(w.ts, literalBase(w.ts, shapeOf(w.ts, nameless(w.ts, t)))).form == "prim"
+  for x in xs {
+    for y in ys {
+      const o = overlap(w.ts, x, y).how
+      // Two members with numbers of two types are refused only where that can't be told in a union (E3.1a).
+      const isTold = o == "numbers"
+        && (isPrim(x) && isPrim(y)
+        || ![[x, y], [y, x]].some(
+        (p) => isUnlikeRefused(w, p[0], p[1]),
+      ))
+      const how = if isTold { "apart" } else { o }
+      if how != "some" && how != "apart" {
+        w.ts.pooled[key] = null
+        return null
+      }
+      if how == "apart" && !isShared {
+        isShared = isPlain
+          && isRecord(x)
+          && isRecord(y)
+          && canBeEqual(w.ts, x, y)
+      }
+      // One pair that walks no list is enough to say nothing.
+      if how == "apart"
+        || !isDeep
+        || isPrim(x)
+        || !isPlaced && haveOtherNames(w.ts, x, y) {
+        continue
+      }
+      isDeep = walksList(w, x, y)
+      if out.left < 0 || !isDeep {
+        out.left = x
+        out.right = y
+      }
+    }
+  }
+  const got = if isShared { out } else { null }
+  w.ts.pooled[key] = got
+  return got
 }
 
 // The types of `l` and `r` where one is of a nominal type of several and no value is of both (T10.2), or null. The types
@@ -2197,6 +2271,21 @@ function namesApart(w: Walk, l: Value, r: Value, n: BinExpr): i32[] | null {
   return if areTold { null } else { [x, y] }
 }
 
+// Whether a compare of `a` and `b`, two members of unions with numbers of two types in the same part, is not built.
+function isUnlikeRefused(w: Walk, a: i32, b: i32): boolean {
+  if overlap(w.ts, a, b, true).how == "some" { return false }
+  const n = recordNode(w, a)
+  const isFlat = (t: i32) => membersOf(w.ts, t).every(
+    (m) => kindOf(w.ts, literalBase(w.ts, m)).form == "prim",
+  )
+  // The type of a choice may have such records that nobody wrote, with the same values in them.
+  if n != null && !n.kids.every(isFlat) { return true }
+  const areBoth = (f: (t: i32) => boolean) => f(a) && f(b)
+  return clash(w.ts, a, b, []) == "unbuilt"
+    && !areBoth((t) => listNode(w, t) != null)
+    && !areBoth((t) => recordNode(w, t) != null)
+}
+
 // `a == b`, two members of unions that hold numbers of two types in the same part: they are equal where that part is null
 // or empty in both.
 function unlike(
@@ -2206,28 +2295,17 @@ function unlike(
   node: i32,
   tracks: boolean,
 ): Value {
+  if isUnlikeRefused(w, a.ty, b.ty) {
+    return unbuilt(w, node, "an equality of these types")
+  }
   const how = sidesOf(w.ts, a.ty, b.ty, tracks)
-  if overlap(w.ts, a.ty, b.ty, true).how == "some" {
-    return plain(BOOL, bothAre(w, a, b, how))
+  if overlap(w.ts, a.ty, b.ty, true).how != "some" {
+    if clash(w.ts, a.ty, b.ty, []) == "never" {
+      return plain(BOOL, imm(BOOL, 0))
+    }
+    // Parts may be empty or null on both sides, and no two numbers of theirs are equal.
+    how.strict = true
   }
-  const n = recordNode(w, a.ty)
-  const isFlat = (t: i32) => membersOf(w.ts, t).every(
-    (m) => kindOf(w.ts, literalBase(w.ts, m)).form == "prim",
-  )
-  // The type of a choice may have such records that nobody wrote, with the same values in them.
-  if n != null && !n.kids.every(isFlat) {
-    return unbuilt(w, node, "an equality of these types")
-  }
-  const c = clash(w.ts, a.ty, b.ty, [])
-  const areBoth = (f: (t: i32) => boolean) => f(a.ty) && f(b.ty)
-  if c == "never" { return plain(BOOL, imm(BOOL, 0)) }
-  if c == "unbuilt"
-    && !areBoth((t) => listNode(w, t) != null)
-    && !areBoth((t) => recordNode(w, t) != null) {
-    return unbuilt(w, node, "an equality of these types")
-  }
-  // Parts may be empty or null on both sides, and no two numbers of theirs are equal.
-  how.strict = true
   return plain(BOOL, bothAre(w, a, b, how))
 }
 

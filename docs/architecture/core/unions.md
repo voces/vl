@@ -327,9 +327,9 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - `includes` and `indexOf` of a list of a union, and `==` in a generic function, take a literal by its own type, and a
   variable that a place gave one of two records that fit keeps that place's choice, so each may differ from `==`.
 - A literal with a field that its member does not declare is not equal to itself put there.
-- A value that fits two members, one of which is wider or has fewer fields, is compared as the one whose box it has. So `{
-  x: 3, y: 3 }` put in a `{ x: i64 | null } | { x: i64, y: i64 }` is equal to another made there, and not to a literal
-  beside it or to an `{ x: i64, y: i64 }`.
+- A record that fits two members is compared by its box beside a literal, in `deepEqual`, inside another value, and
+  where a member has a `new` type or a `readonly` field, or its layout can't tell that it fits. So a `{ x: 3, y: 3 }` in
+  a `{ x: i64 | null } | { x: i64, y: i64 }` isn't equal to a literal beside it, but may be after a test.
 - A choice or a sum of texts, as `if c { "a" } else { "b" }`, in a record beside a `new` type is refused. One of numbers runs.
 - Values meet two at a time: results `"a"`, `"b"`, then `id` are refused, and run with `id` first. A list takes constants last.
 - A choice whose value nothing takes is refused like any other, as in a lambda for `(i32) => void`.
