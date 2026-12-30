@@ -174,8 +174,8 @@ those it imports, whose first parameters are of kinds that share no value ([M5.1
 parser names each of several in one module `name@Self`, and `Module.shared` lists them under the plain name. An import
 brings those of them that are public ([M1.1](../../spec/modules.md#m1-1)).
 
-A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
-(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
+A method call takes the function whose `self` takes the receiver as an argument, or is of its kind, member by member
+where a type parameter is in it (`overloads.vl:takersOf`, `admits`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
 `show(self: R)` on a record with the fields of both, the call is refused. So is one on a union whose members, each asked
 alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across modules), or some of which hold the
 method in a field and fit no member of `self` with it (`overloads.vl:heldPast`). A member that `self` writes out isn't
@@ -187,7 +187,7 @@ the same way, and so is what meets a bound, which asks another module only where
 several (`overloads.vl:Found`), and binds nothing by the bound's own parameters.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared names in a
-call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose parameter has no
+call's types are part of the instance's key (`record.vl:givenKey`), at any depth, with the arguments of each (`shapes.vl:namesKey`). An argument that no member shows counts, so a recursion that grows only there is refused (T9.8). A function whose parameter has no
 written type, or a type parameter, then finds what the call's own types bring
 ([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
 

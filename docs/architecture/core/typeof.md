@@ -10,6 +10,7 @@ that function or those inside it the `typeof` is written.
 
 **Class prevented.** A type that depends on where a `typeof` stands: the module's `x` for the one around the function,
 one instance for two types of `x`, or what a test showed for what was declared.
+Also one type for a place whose functions have none of their own, at any depth.
 
 ## Interface
 
@@ -36,6 +37,9 @@ one instance for two types of `x`, or what a test showed for what was declared.
 
 It reads no value: `tops.vl:topValue` logs no read for it, so the order of the start doesn't rest on it. `typeof` of a
 function whose result is not written asks for its instance (`tops.vl:typeOfFunction`).
+
+A variable or a field that holds a generic function has no one type, also with the function in a record or list inside it
+(`tops.vl:genericIn`). Where a place holds several functions, one that isn't generic gives the place its type.
 
 ## Rings
 

@@ -552,8 +552,8 @@ For [S3.2](#s3-2), the top level runs a function at each of these points:
 
 - **A call** of a function, operator, getter or method, and a `\{…}` in a string that calls a
   function to print the value.
-- **A function used as a value:** passed, returned or stored. It could be called from then on.
-  Storing it in a `const` that is only called by its name does not count.
+- **A function that is put where a function type is written:** passed, returned or stored there. It
+  could be called from then on. Where no function type is written, only the calls count.
 - **The end of the top level.** From then on the host can call everything that the entry module exports.
 - **A call that can reach an `extern` function.** The host may call back, so this runs everything
   that the entry module exports. It does not count if the function's host contract says that it
@@ -561,23 +561,36 @@ For [S3.2](#s3-2), the top level runs a function at each of these points:
   `const t0 = nowMillis()` is fine. An `extern` for a host function that a std module declares is
   that std function, whoever declares it. Any other `extern` counts.
 
-**A function stored in the first value of a variable that it uses.** Here `f` uses `x`, and only `x`
-holds `f`. So `f` cannot run before `x` exists, and storing it does not count as running it too early:
-
 ```vl
-function f(): i32 { return x.n * 2 }
-const x = { n: 3, g: f }
-print(x.g()) // prints 6
+function get(): i32 { return s }
+const a = [get] // fine: no function type is written, and nothing calls `get` yet
+const b: (() => i32)[] = [get] // refused: `s` may be read before its initializer runs
+const s = ask()
+print(a[0]())
+function ask(): i32 {
+  print("ask")
+  return 2
+}
 ```
 
-- The function must be a field or element of the literal, at any depth.
-- It must not be passed or stored anywhere else.
-- This is only for `x`. For every other variable that `f` uses, storing it counts as running it.
+**A function in the first value of a variable**, as its declaration writes it, can be called once the variable
+has its value, not before. So it can use the variable, also if a function type is written:
 
-> Why: A function that is stored only in `x` cannot run before `x` exists.
+```vl
+const c: { n: i32, inc: () => void } = { n: 0, inc: () => { c.n += 1 } }
+c.inc()
+print(c.n) // prints 1
+```
 
-> Status: partial: passing, returning or storing a function counts only where its type is written, or where the
-> function that takes it calls it. If the type of `x` is written, `x` itself is checked too.
+- The function is the first value itself, or a field or element of a literal there, at any depth.
+- Where a function type is written, every other variable that it uses must have its value by then too.
+- If the first value also calls the function, or passes it where a function type is written, that counts where
+  it stands.
+
+> Why: Until the first value is complete, only it holds the function, unless it calls it or passes it on itself.
+
+> Status: partial: in a block or function, storing or passing a function counts also where no function type is
+> written.
 
 ### <a id="s3-3"></a>**S3.3** One name, one meaning in a block
 
