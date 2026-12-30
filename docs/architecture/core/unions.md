@@ -16,7 +16,7 @@ what they can (`joins.vl:split`), and one look at the value answers the rest (`l
 | what to look at in the value | `compiler/core/looks.vl:lookOf`, by what each arm of a box may hold, asked once a type (`compiler/core/looks.vl:boxedAt`) | `unit.vl`, which has `boxes.vl` write it |
 | whether a test can be written at all | `compiler/core/tests.vl:mayPass` | `is` and `match` |
 | how a value is held at another type | `compiler/core/unions.vl:restored` | every delivery and every read at what a test showed |
-| the member a number written out goes to | `compiler/core/unions.vl:landsAs` | deliveries and `==` |
+| the member a number written out goes to | `compiler/core/unions.vl:landsAs`; beside `==` `tests.vl:landsOn`, which asks it before a `new` type is opened | deliveries; `toldBy` and `pair` for what `==` gives, `equalTells` for what it shows |
 | whether two members are one type when the program runs | `compiler/core/joins.vl:twinsIn` | written unions, `values.vl:twinsMeet` for values |
 | whether a write can undo what a test found | `compiler/core/looked.vl:looksOf`, and `leaves` for one write | the facts of `is` and `match`, `writes.vl:brokenTrusts` |
 | whether a length or a hash tells one of a few fixed texts | `compiler/core/text_keys.vl:needsMore`, `isApart` | `textKeys` for the tests of a variable, `boxes.vl:areTold` for any other |
@@ -205,6 +205,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 ## Prevents by construction
 
 - A radix constant read by its neighbours in a join at a union: `joints.vl:readAt` reads it before they meet.
+- A `==` that gives an answer for one member and shows another: both take `tests.vl:landsOn`.
 - A mistyped literal that widens the literal types in a list beside it, in a call whose written result has no `T`.
 - A value of the base that gets a `new` type inside a new record or list: `meetsNew` asks `Made.parts` where two get a type.
 - A union that a meeting or a read makes of a `new` type and its base: `expr`, `armType`, `boundBy`, `asTyped` ask for it.
@@ -213,8 +214,7 @@ fields are, but for two that only a `new` type in a part keeps apart: those are 
 - A test that says yes where a read of the same value goes to another member: `split` gives both.
 - A nominal type that a test finds by the types and not when the program looks, or the reverse: both ask `Split`.
 - Two unions with different numbers for one member: the number comes from the layout alone.
-- A value that differs from itself under its type's name: `==`, keys and hashes compare by the types that a nominal type
-  is made of.
+- A value that differs from itself under its type's name: `==`, keys and hashes compare by what a nominal type is made of.
 - An answer of `==` that rests on whether a test looked at a side before: both sides are asked by the types that their
   nominal types are made of (`tests.vl:equalSeveral`). Which types mix is asked by the nominal type that each value
   still is of, and where those share nothing, by the types of their places (`exprs.vl:namesApart`, E3.1a). What a test
@@ -306,7 +306,8 @@ those, a choice of them). A cast to a type with that room converts and can't mis
 - `match` takes no literal pattern for a `new boolean` or a `new f64`, nor beside other members
   ([S7.4](../../spec/statements.md#s7-4)).
 - A nominal type made of another nominal type that has several is opened to the end: `else` of `b is string` for a `new (N |
-  string)` has the types of `N`, and doesn't go to a place of `N`.
+  string)` has the types of `N`, and doesn't go to a place of `N`. A test for a number does so to each `new` type of several
+  types, and reading a union of two such types after it stops the compiler (N2.3 in core-open-work.md).
 - A list or a record that is written out goes to no nominal type of several beside a value of it in a new list or among
   several results. In a choice or a loop it does.
 - A list or a record that is written out is not compared with a `new (i32[] | null)` or the like.
@@ -342,8 +343,7 @@ those, a choice of them). A cast to a type with that room converts and can't mis
   (`joints.vl:holdsBits`). Where an `i32` holds them, the next round makes the choice an `i64` (`casts.vl:castOf`).
 - An arm that earlier ones cover, or one after `_`, runs never and gives no warning yet
   ([S7.7](../../spec/statements.md#s7-7)).
-- An entry of several types of map is written where each takes it (`maps.vl:putEach`), and not where the assignment is a
-  value.
+- An entry of several types of map is written where each takes it (`maps.vl:putEach`), but not as a value.
 - A list that nothing is put in goes to no place of another list type.
 - `split` does not ask `fits.vl:inPlace`, so a test of a list of functions can pass where the delivery is refused.
 - Lambdas that meet, where one gives what a test left of a value of a nominal type and another a computed number: `[() =>

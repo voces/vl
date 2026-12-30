@@ -364,8 +364,9 @@ const k: i32 | null = 0x1FFFFFFFF // refused: 0x1FFFFFFFF does not fit a 32-bit 
 
 **With `==` and in a `match` pattern**, a hexadecimal number is read for the type that the other
 side has at that point. After `if x is i32`, that is `i32`. After `if x == -1`, it is the number
-type that `-1` has in the union: `i32` for an `i32 | f64`, `i64` for an `i64 | string`. If the union
-has `-1` itself and no `i32`, as `-1 | 7` does, `x` has no number type there, so the digits count.
+type that `-1` has in the union: `i32` for an `i32 | f64`, `i64` for an `i64 | string` or a `-1 |
+i64`. If the union has `-1` itself and no integer type, as `-1 | 7` does, `x` has no number type
+there, so the digits count.
 
 ```vl
 function same(x: i32 | f64) { print(x == 0xFFFFFFFF) }
@@ -392,7 +393,7 @@ const ys: (i32 | f32)[] = [n, 0xFFFFFFFF] // refused: constant 0xFFFFFFFF fits n
 > obvious one, so the digits decide. More than 32 bits beside an `i64` are almost always a 64-bit pattern,
 > such as `0x9E3779B97F4A7C15`, which as digits would be refused or become a float.
 
-> Status: partial: these read the number as if no union were expected: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a direct call of `toString` from `std:fmt`; a number in a branch on the left of `??`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true, and for an `x: i32 | f32` it is refused. For an `i32` `x` that is -1, `x == 0xFFFFFFFFFFFFFFFF` is true, although no `i32` has more than 32 bits; so are other numbers whose 64 bits are a small negative `i64`, and such a number in a branch beside `==` also where `x` is an `i32 | i64`.
+> Status: partial: these read the number as if no union were expected: `{ x: 0xFFFFFFFF }` as an `{ x: i32 } | { x: f64 }`; a direct call of `toString` from `std:fmt`; a number in a branch on the left of `??`. `[x] == [0xFFFFFFFF]` for an `x: 1 | 4294967295` is false where `x == 0xFFFFFFFF` is true, and for an `x: i32 | f32` it is refused. For an `i32` `x` that is -1, `x == 0xFFFFFFFFFFFFFFFF` is true, although no `i32` has more than 32 bits; so are other numbers whose 64 bits are a small negative `i64`, and such a number in a branch beside `==` also where `x` is an `i32 | i64`. After `x == -1` for an `x: -1 | i64`, a number of more than 32 bits is read by its digits, so `0xFFFFFFFFFFFFFFFF` is refused there, beside `==` and as a pattern. A pattern such as `0xFFFFFFFF`, of 32 bits with the highest one set, is refused where the value is an `f64`, though `4294967295` works.
 
 ### <a id="t2-3b"></a>**T2.3b** Arithmetic on hexadecimal numbers
 
@@ -1065,7 +1066,9 @@ run(null, 3)
 - **Literals only:** each takes its own member, so `3` is an `i32` in the last test above.
 - **A hexadecimal number** is read for the type that is asked for, whatever stands beside it: for one
   number type as [T2.3](#t2-3) says, for a union as [T2.3a](#t2-3a) says. This says which number it
-  is. Which member it takes is decided as for a decimal number, by the next bullet.
+  is. Which member it takes is decided as for a decimal number, by the other bullets here. The
+  exception is a number of more than 32 bits that [T2.3a](#t2-3a) makes an `i64`: it counts as a value
+  with the type `i64`.
 - **A literal beside a value with a type** takes the first of these that exists:
   1. the member that is that very literal, as `1` does;
   2. the type that the whole join would have if no type were asked for, as `7` does. An `f64` and a
