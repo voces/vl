@@ -174,8 +174,8 @@ those it imports, whose first parameters are of kinds that share no value ([M5.1
 parser names each of several in one module `name@Self`, and `Module.shared` lists them under the plain name. An import
 brings those of them that are public ([M1.1](../../spec/modules.md#m1-1)).
 
-A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
-(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
+A method call takes the function whose `self` takes the receiver as an argument, or is of its kind, member by member
+where a type parameter is in it (`overloads.vl:takersOf`, `admits`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
 `show(self: R)` on a record with the fields of both, the call is refused. So is one on a union whose members, each asked
 alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across modules), or some of which hold the
 method in a field and fit no member of `self` with it (`overloads.vl:heldPast`). A member that `self` writes out isn't
