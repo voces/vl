@@ -403,19 +403,28 @@ function isSetAbove(d: IrDu, v: i32, u: i32): boolean {
   return false
 }
 
-// Whether local `v` of `f` is set before statement `u`, whichever way the body runs: by an assignment, or as the value
-// of an `if` or a table, which each arm that doesn't leave writes last.
+// Whether local `v` of `f` is set before statement `u`, whichever way the body runs: by an assignment, or by the
+// statement that holds its first write, an `if` or a table whose value it is or an `if` that sets it on both of its ways.
 export function irDuSetAt(f: IrFn, d: IrDu, v: i32, u: i32): boolean {
   placeAll(f, d)
   if isSetAbove(d, v, u) { return true }
   const at = d.duAt[u]
-  for w in irDuDefs(d, v) {
-    const by = irDuParent(d, w)
-    const n = if by < 0 { null } else { f.irNodes[by] }
-    const gives = n is SIf && n.siOut == v || n is SIntSwitch && n.isOut == v
-    if gives && d.duAt[by] < at && at < d.duEnd[by] { return true }
+  const defs = irDuDefs(d, v)
+  let by = if defs.length == 0 { -1 } else { defs[0] }
+  while by >= 0 && !(d.duAt[by] < at && at < d.duEnd[by]) {
+    by = irDuParent(d, by)
   }
-  return false
+  if by < 0 { return false }
+  // One that holds `u` too may set `v` only after it.
+  let up = u
+  while up >= 0 {
+    if up == by { return false }
+    up = irDuParent(d, up)
+  }
+  const n = f.irNodes[by]
+  return n is SIf && n.siOut == v
+    || n is SIntSwitch && n.isOut == v
+    || setInBoth(f, n, v)
 }
 
 // Marks in `f.irHeld` each local that an assignment sets before every read, in the body that holds the
@@ -472,16 +481,14 @@ function setBefore(f: IrFn, owner: i32, at: i32, v: i32): boolean {
   return false
 }
 
-// Whether one of the statements `b` sets `v` whichever way it runs, and stands before `to`, one of them, or
-// anywhere where that is -1.
+// Whether one of the statements `b` that stand before `to` sets `v` whichever way it runs. Where `to` is -1, all do.
 function setAmong(f: IrFn, b: i32[], to: i32, v: i32): boolean {
-  let set = false
   for id in b {
-    if id == to { return set }
+    if id == to { return false }
     const n = f.irNodes[id]
-    if n is SAssign && n.asDst == v || setInBoth(f, n, v) { set = true }
+    if n is SAssign && n.asDst == v || setInBoth(f, n, v) { return true }
   }
-  return set && to < 0
+  return false
 }
 
 // Whether `n` is an `if` that sets `v` on both of its ways.
