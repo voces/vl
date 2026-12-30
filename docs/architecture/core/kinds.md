@@ -82,8 +82,9 @@ kind(v) }` leaves nothing open.
 **A walk over fields, or over members** (`eachPart`). The body is walked once for each field of the type, in the order
 of their names, with the field's name and type for the walk's variable and its type name. Over a union, it is walked
 once for each of `shapes.vl:membersOf`, which has them in the order of their content, whatever the text says. A turn
-that every path leaves is the last. Where nothing calls the function and a path of the one turn walked leaves it
-(`code.vl:leftSince`), whether the code after the walk is reached is open, and its value is of no known type. What an instance keeps about a syntax node
+that every path leaves is the last. Where nothing calls the function and a path of the one turn walked leaves the
+walk, whether the code after it is reached is open, and its value is of no known type. `values.vl:endsPath` ends each such
+path and says how far out it goes (`Walk.left`). What an instance keeps about a syntax node
 (what a literal was raised to, what a choice met) would be shared by those copies. `values.vl:factAt` therefore
 gives a node in a copy a number of its own, and every such table is read and written through it.
 `Instance.copies` numbers the copies the same way in every round. `r.[f] = v` and
@@ -102,6 +103,8 @@ write through a value of a type parameter that its function looks at is refused 
 - A body that is right only for the types that calls happen to give: every listed type is walked.
 - A bound that is a list to one check and none to another: only `unionAt` answers, and what is said of the text
   alone reads one list of the type names in force: parameters, `infer` names and walk names (`kind_forms.vl:Binder`).
+- A kind word taken for a type: `names.vl` accepts `record`, `union` and `function` (`kinds.vl:KINDS`) only as the whole
+  pattern of a type match or a type test.
 - A holder of functions, or a way into one, that the check of T9.11g forgot: it reads the type of what is kept.
 - One field's or member's facts read for another: a table keyed by a syntax node takes `factAt`'s number.
 

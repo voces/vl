@@ -16,11 +16,12 @@ import { lookedAt, within } from "./kinds"
 import { newRecord, readField, recordNode } from "./records"
 import { inOrder, intoField } from "./lists"
 import { isNew, membersOf, same } from "./shapes"
-import { joinVar, leftSince, let_ } from "./code"
+import { joinVar, let_ } from "./code"
 import { COPY } from "./record"
 import { I32, NEVER, STR, UNKNOWN, VOID, intText } from "./table"
 import {
   Copy,
+  STAYED,
   Value,
   Walk,
   binding,
@@ -38,6 +39,11 @@ import {
 } from "./values"
 import { nodeAt } from "./tree"
 
+function walkedName(n: ShapeForm): string {
+  const s = nodeAt(n.shA)
+  return if s is Ident { s.identName } else { "" }
+}
+
 // Runs `body` for each field, or each member, of the type that `n`, at `node`, walks. Whether it is one that such
 // a walk takes. A turn that every path leaves is the last.
 function eachPart(
@@ -46,8 +52,7 @@ function eachPart(
   node: i32,
   body: (c: Copy) => void,
 ): boolean {
-  const s = nodeAt(n.shA)
-  const of = if s is Ident { s.identName } else { "" }
+  const of = walkedName(n)
   if isIdle(w, of) {
     anyPart(w, n, node, body)
     return false
@@ -129,13 +134,15 @@ function anyPart(w: Walk, n: ShapeForm, node: i32, body: (c: Copy) => void) {
   const names: Map<string, i32> = Map()
   names[n.shTy] = UNKNOWN
   w.copies.push(c)
-  const before = w.b.code.stmts.length
+  const left = w.left
+  w.left = STAYED
   eachArm(w, [{ body: n.shB, names }, { body: -1, names: Map() }], (_b) => {
     turn(w, n, node, c, body)
   })
   w.copies.pop()
   // Where a path of a turn leaves, it may be that each does in every turn that comes, or that none does.
-  if leftSince(w.b, before) { w.doubt = true }
+  if w.left < 0 { w.doubt = true }
+  if left < w.left { w.left = left }
 }
 
 // The place of copy `name` among those of the instance, which it keeps from round to round; -2 for one too many.
@@ -178,11 +185,11 @@ export function inCopy(
 
 // `for field f: F in T { … }` or `for member M in T { … }`, at `node`.
 export function partWalk(w: Walk, n: ShapeForm, node: i32): Value {
-  const doubt = w.doubt
-  w.doubt = false
+  const left = w.left
+  w.left = STAYED
   eachPart(w, n, node, (_c) => { w.run.statement(w, n.shB) })
-  const mayLeave = w.doubt
-  w.doubt = doubt || mayLeave
+  const mayLeave = isIdle(w, walkedName(n)) && w.left < w.loops.length
+  if left < w.left { w.left = left }
   // A place that asks for a value has none to refuse where the code may not get there.
   return if !w.live { noValue() } else if mayLeave { goneBy([UNKNOWN]) } else { plain(VOID, ovOf(-1)) }
 }
