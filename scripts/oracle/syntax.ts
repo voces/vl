@@ -166,7 +166,8 @@ export type Ty =
 
 export type Param = { name: string; ty: Ty | null; def: Expr | null; opt: boolean; rest: boolean };
 // `col`: a lambda's first token's column.
-export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number; col?: number };
+// `held` is set on a lambda that an un-annotated `let` or `const` begins with.
+export type FnDecl = { name: string; tparams: string[]; params: Param[]; ret: Ty | null; body: Stmt[] | Expr; line: number; col?: number; held?: boolean };
 
 export type Expr =
   | { k: "int"; v: bigint; radix: boolean }
@@ -272,6 +273,7 @@ export class Parser {
           const name = this.ident();
           const ty = this.eat(":") ? this.ty() : null;
           const e = this.eat("=") ? this.expr() : null;
+          if (!ty && e?.k === "lambda") e.fn.held = true;
           return { k: "let", kind: t.v as "let" | "const", name, ty, e, line: t.line };
         }
         case "extern": throw new Unsupported("extern declaration");
