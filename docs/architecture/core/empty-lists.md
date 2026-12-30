@@ -189,6 +189,9 @@ that type and becomes what gave it.
 - A field of a nominal type made of several records can be read where a call left all but one of them open.
 - An empty list in a `return` is refused where the result is one of two lists, `{ v: T }[] | { e: E }[]`, as in a
   function without type parameters.
+- A function that is given another one whose parameter has an open part is refused, `mk([], (f) => f(["q"]))` for
+  `mk<T>(v: T, up: (f: (x: T) => void) => void)`. The step that removes it: a place keeps the names of its open parts, so
+  that `asItTakes` has nothing to find again.
 - A type parameter that takes a function has the type of the first one where a function gives another function:
   `mk()(() => 4)(() => 5)` is refused for `function mk<T>(): (x: T) => (y: T) => f64`. The step that removes it:
   the type parameter takes the union of the functions, as a list does.
