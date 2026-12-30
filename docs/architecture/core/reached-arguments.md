@@ -33,8 +33,9 @@ instances that the program reaches: one that a call tried, and didn't choose, sa
 `reachesMore` keeps the refused calls in `Instance.reaches`, and the module is walked again. Only in a round without a
 new one does it look at calls with something wrong in them, or in what they run (`calls.vl:isRight`), since a refusal
 below may be all that is wrong there. Of those it takes the ones that run no other. So a program that is
-accepted without the rule is walked as if there were none, and a call whose place takes its result is left as it is beside one that is
-refused. `Instances.reaches` has the same by the key of the instance, since the instances of a round are let go of. What
+accepted without the rule is walked as if there were none, and a call whose place takes its result is left as it is
+beside one that is refused. Only a function value that nothing calls differs: its own mistakes are left out while
+something it calls is refused, and told once the rule mends that. `Instances.reaches` has the same by the key of the instance, since the instances of a round are let go of. What
 `isRight` asked is kept with the module (`module.vl:keepAsks`), since a later build may find it answered in another way.
 Each level of calls in calls takes one more walk of the module.
 A mistake in a function has all calls above it look wrong, so there are few walks for those (`module.vl:MOST_GUESSES`).
