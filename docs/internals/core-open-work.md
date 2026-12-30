@@ -9,6 +9,7 @@ it could. Each entry names a program that shows it. A case is under `tests/cases
 |---|---|---|
 | a wrong number in a result of several record types, each with a type parameter, where only an empty `[]` stands for one | `function succeed<T, E>(value: T, errs: E[]): Ok<T> \| Err<E>` with `return { ok: true, value, ms: 1 }`, for `type Ok<T> = { ok: true, value: T, ms: f64 }` and an `Err<E>` like it: `succeed("a", []).ms / 2` is refused, though `ms` is an `f64` | `ms: 1.0`, or a list with a type |
 | a list written beside a `u8[]` isn't one (T3.6): `f() ?? [1]` is an `i32[] \| u8[]`, which a `u8[]` refuses | `const x = f() ?? [1]`, `const y: u8[] = x` for `f(): u8[] \| null` | `const one: u8[] = [1]`, `const x = f() ?? one` |
+| a method call on a union of two records, where each has a function of its own, calls the one that takes both, instead of being refused ([M5.1a](../spec/modules.md#m5-1a)) | `function f(v: P \| Q): string { return v.show() }` for `type P = { x: i32 }`, `type Q = { x: i32, y: i32 }` and a `show` for each: with a `Q`, `f(q)` gives `P` and `q.show()` gives `Q` | `if v is Q { const w: Q = v; return w.show() }` before it |
 | a wrong number in a list that began empty and met a `u8[]`, where what is written to it is worked out from its own elements | `const e = []`, `const x = if c { e } else { u() }` for `u(): u8[]`, `e.push(200)`, `e.push(e[0] + e[0])`: `e[1]` is 144, not 400 | `const e: i32[] = []` |
 | a value with the fields of both records of a union, which differ in the number type of a `readonly` field: it passes the test for either and is read as the first (T4.9) | `type A = { readonly n: i32, a: i32 }`, `type B = { readonly n: f64, b: i32 }`, `const v = { n: 3, a: 1, b: 2 }`, `const w: B = v`: for `x: A \| B`, `x.n is i32` of `w` is true, though `w` is a `B` | a field with a literal of its own in each, as `kind: "a"` |
 | a literal in a call inside a call, or by its name, is refused where the place needs another number type | `const n: f32[][] = filled(2, filled(3, 0.1))`, and `const n: f32[] = filled(2, HALF)` for a `const HALF = 0.5` | `const row: f32[] = filled(3, 0.1)`, `const HALF: f32 = 0.5` |
@@ -51,6 +52,8 @@ four wait for the owner, who may change the rule instead.
 
 ## Valid programs that are not built
 
+- A function without parameters and one with a first parameter, of one name in one module: `function start()` beside
+  `function start(self: string)` ([M5.1a](../spec/modules.md#m5-1a)). With one of them imported it works.
 - `typeof` of the value being defined, whose type is the question itself: `known/D18684`, `known/D20805`.
 - Storage that two views of one list, set or map would have to share: whole numbers read as decimals beside a list stored
   as it is (`known/D20692`, `known/D20693`, `unions/if-of-two-number-lists-into-a-union-of-literals-and-floats.vl`), a test
@@ -188,6 +191,8 @@ With another message:
 - A fault in the IR of a program names a type by its shape and not by its name.
 - `vl check --fix` takes away an annotation that a list needs, for a list that a generic call fills and one that a `readonly`
   list of unions views (`FIX_CHANGES` in `scripts/other-builds.vl`).
+- `FileKind.Dir` for `type FileKind = "file" | "dir"` says that `FileKind` is a type, but not which literal to write
+  ([D2.7](../spec/diagnostics.md#d2-7)).
 - An error has no code: `--json` gives none (D4.4), and no quick fix reads `ufcs-not-method`, `range-never-runs`,
   `narrowing-ended-by-call`, `self-fn-shadowed` or the `recv` of `ufcs-not-imported`.
 - A hint on a redundant annotation is left out for a function's variable that one inside it shares and for a lambda without a
