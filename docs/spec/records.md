@@ -449,8 +449,8 @@ function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this code
 ```
 
 - **It is not a freeze.** Code that knows the same record by another type may still write the field.
-- **While a record is being built**, its `readonly` fields can be assigned, as long as nothing can
-  read it yet ([statements.md §S2.3a](statements.md#s2-3a)).
+- **While a record is being built** field by field, its `readonly` fields can be assigned until VL
+  sees that every field is assigned ([statements.md §S2.3a](statements.md#s2-3a)).
 - **As a bound**, `{ readonly foo: T }` accepts a type with a field `foo` or with a getter `foo`. A
   number does not convert there: an `i32` field does not meet `{ readonly foo: f64 }`.
 

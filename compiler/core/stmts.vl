@@ -277,6 +277,7 @@ import {
   Binding,
   Given,
   Loop,
+  PathEnd,
   Run,
   Unset,
   Value,
@@ -313,6 +314,7 @@ import {
   lambdaAt,
   lasting,
   mayBeNull,
+  meetUnset,
   meets,
   namesMeeting,
   narrowed,
@@ -1122,10 +1124,6 @@ function asStatement(w: Walk, node: i32, walk: () => Value): Value {
   return v
 }
 
-function either(a: Unset, b: Unset): Unset {
-  return if b.length == 0 { a } else { a.concat(b.filter((u) => !a.includes(u))) }
-}
-
 // `n` where nothing says the type that it tests (T9.11g).
 function eitherBranch(w: Walk, n: IfStmt) {
   eachArm(w, testArms(n), (b) => { scoped(w, () => { inBlock(w, b) }) })
@@ -1233,9 +1231,12 @@ function statementArms(
     knowBoth(w, fork, thenKnown, elseKnown)
   }
   stmt(w.b, sIf(c, a, b, -1, false))
-  if thenLive {
-    w.unset = if w.live { either(thenUnset, w.unset) } else { thenUnset }
-  }
+  w.unset = meetUnset(
+    [
+      { unset: thenUnset, live: thenLive },
+      { unset: w.unset, live: w.live },
+    ],
+  )
   w.live = w.live || thenLive
 }
 
@@ -1632,6 +1633,7 @@ function loopOf(w: Walk, node: i32, label: string, next: i32): Loop {
     out: newLabel(w.b),
     next,
     left: [],
+    turns: [],
     began: w.b.code.stmts.length,
     nexts: 0,
     gives: w.leaving[node],
@@ -1670,7 +1672,7 @@ function listTurns(w: Walk, n: ForIn, v: Value, node: i32) {
 }
 
 // Control after loop `l`, which it reached where `was`: from its test, with `unset`, where `tested`,
-// and from each `break`.
+// and from each `break`. `unset` is what each turn begins with.
 function afterLoop(
   w: Walk,
   l: Loop,
@@ -1679,9 +1681,13 @@ function afterLoop(
   unset: Unset,
 ) {
   w.live = was && (tested || l.left.length > 0)
-  let u = if tested { unset } else { [] }
-  for x in l.left { u = either(u, x) }
-  w.unset = u
+  const ends = l.left.map((x): PathEnd => ({ unset: x, live: true }))
+  if tested { ends.push({ unset, live: true }) }
+  // The way out may follow any number of turns. One gives no variable of `unset` a value for good, but may add to it.
+  for x in l.turns {
+    ends.push({ unset: x.filter((u) => !unset.includes(u)), live: true })
+  }
+  w.unset = meetUnset(ends)
 }
 
 // Runs a turn's own code `body`, whose end each `continue` to `l` goes to.
