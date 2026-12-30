@@ -36,6 +36,7 @@ import {
   STrap,
   VarKind,
 } from "../ir"
+import { PrimOp } from "../ir"
 import { irNodeEndsPath, irRhsWrites, oiOf, ovOf, sIf } from "../ir"
 import { irRhsEffect } from "../ir_effect"
 import { Packed } from "./bytes_io"
@@ -238,11 +239,52 @@ export function neverRuns(b: Builder, make: () => void) {
   }
 }
 
+// Operation `op` of `x` and `y`, which gives a `ty`.
+export function binary(
+  b: Builder,
+  ty: i32,
+  op: PrimOp,
+  x: Opnd,
+  y: Opnd,
+): Opnd {
+  return let_(b, ty, { poOp: op, poArgs: [x, y] })
+}
+
+// Does `then` where `test` holds.
+export function when(b: Builder, test: Opnd, then: () => void) {
+  const outer = openBody(b)
+  then()
+  stmt(b, sIf(test, closeBody(b, outer), [], -1, false))
+}
+
+// Does `then`, which leaves, unless `test` holds.
+export function unless(b: Builder, test: Opnd, then: () => void) {
+  const outer = openBody(b)
+  then()
+  stmt(b, sIf(test, [], closeBody(b, outer), -1, true))
+}
+
 // Leaves for `out` unless `go` holds: a loop's test.
 export function leaveUnless(b: Builder, go: Opnd, out: i32) {
   const outer = openBody(b)
   branch(b, out)
   stmt(b, sIf(go, [], closeBody(b, outer), -1, true))
+}
+
+// Does `turn` as long as the test that `go` writes holds. It is given the labels that start one more turn and that are
+// past the loop.
+export function loop(
+  b: Builder,
+  go: () => Opnd,
+  turn: (again: i32, out: i32) => void,
+) {
+  const out = newLabel(b)
+  const again = newLabel(b)
+  const outer = openBody(b)
+  leaveUnless(b, go(), out)
+  turn(again, out)
+  branch(b, again)
+  closeLoop(b, outer, again, out)
 }
 
 // Ends the loop whose turn is the open body, which is in `outer`: `again` starts one more, `out` is past it.
@@ -255,7 +297,7 @@ export function closeLoop(b: Builder, outer: i32[], again: i32, out: i32) {
 
 // `k = k + by` over an `i32` variable.
 export function stepOn(b: Builder, k: i32, by: Opnd) {
-  assign(b, k, let_(b, I32, { poOp: "add", poArgs: [ovOf(k), by] }))
+  assign(b, k, binary(b, I32, "add", ovOf(k), by))
 }
 
 export function newLabel(b: Builder): i32 {
@@ -520,10 +562,11 @@ export function call(b: Builder, f: Callee, args: Opnd[]): Rhs {
 // another place may start with the text of a variable, which keeps its own.
 function appendsTo(c: Code, i: i32): i32 {
   const n = c.stmts[i]
-  const next = if i + 1 < c.stmts.length { c.stmts[i + 1] } else { null }
-  if !(n is SLet) || !(next is SAssign) { return -1 }
+  if !(n is SLet) { return -1 }
   const r = n.lRhs
   if !(r is RStrOp) || r.soGrow == null || r.soGrow.sgMode == 2 { return -1 }
+  const next = if i + 1 < c.stmts.length { c.stmts[i + 1] } else { null }
+  if !(next is SAssign) { return -1 }
   const s = r.soArgs[0]
   const to = next.asSrc
   return if s is OVar && s.ov == next.asDst && to is OVar && to.ov == n.lDst { s.ov } else { -1 }
@@ -533,8 +576,7 @@ function appendsTo(c: Code, i: i32): i32 {
 // the variable is a literal, which leaves no room behind it, or an append to it just before. What it
 // holds is then the last string that goes on in its buffer.
 export function ownBuffers(c: Code) {
-  const at: i32[] = []
-  for i in 0 until c.stmts.length { at.push(appendsTo(c, i)) }
+  const at = c.stmts.mapIndexed((_n, i) => appendsTo(c, i))
   if !at.some((v) => v >= 0) { return }
   const shared = c.vars.map((v) => v.role == "param")
   for n, i in c.stmts {
