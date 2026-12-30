@@ -63,6 +63,7 @@ import {
   irRhsWrites,
 } from "../ir"
 import { irRhsEffect } from "../ir_effect"
+import { i32ToStr } from "../ast"
 import { startsWith } from "std:str"
 import { Code, TRAP_END, isFunctionObject } from "./code"
 import { ownOf } from "./fits"
@@ -224,7 +225,7 @@ export function changedBy(fx: Effects, e: Effect): string[] {
     for n, _s in fx.spilt {
       if alone && fx.own.has(n) || out.has(fx.names[n]) { continue }
       const of = fx.types[n] ?? -1
-      if (e.kinds[p] ?? Map()).keys().some((t) => canBe(fx.ts, t, of, 0)) {
+      if (e.kinds[p] ?? Map()).keys().some((t) => canBe(fx.ts, t, of, Map())) {
         out[fx.names[n]] = true
       }
     }
@@ -295,20 +296,31 @@ function formOf(ts: Types, t: i32): TypeNode {
   )
 }
 
-// Whether an object of type `t` may be the one that a variable of type `of` holds, or one in it. -1 is any type.
-function canBe(ts: Types, t: i32, of: i32, depth: i32): boolean {
-  if t < 0 || of < 0 || depth > 4 || canMeet(ts, t, of, 0) { return true }
+// Whether an object of type `t` may be the one that a variable of type `of` holds, or one in it. -1 is any type. `seen`
+// has the types asked on the way.
+function canBe(ts: Types, t: i32, of: i32, seen: Map<i32, boolean>): boolean {
+  if t < 0 || of < 0 || canMeet(ts, t, of, Map()) { return true }
+  const s = shapeOf(ts, of)
+  if seen.has(s) { return false }
+  seen[s] = true
   const n = formOf(ts, of)
   return HOLDERS.includes(n.form)
-    && n.kids.some((k) => holds(ts, k) && canBe(ts, t, k, depth + 1))
+    && n.kids.some((k) => holds(ts, k) && canBe(ts, t, k, seen))
 }
 
 const HOLDERS = ["list", "map", "set", "record"]
 
 // Whether one value can be seen at the types `t` and `u`. Two records may each show some fields of a larger one, so
-// only a field that both have tells them apart.
-function canMeet(ts: Types, t: i32, u: i32, depth: i32): boolean {
-  if shapeOf(ts, t) == shapeOf(ts, u) || depth > 4 { return true }
+// only a field that both have tells them apart. `asked` has the pairs asked on the way: one that comes again adds nothing.
+function canMeet(
+  ts: Types,
+  t: i32,
+  u: i32,
+  asked: Map<string, boolean>,
+): boolean {
+  const pair = i32ToStr(shapeOf(ts, t)) + " " + i32ToStr(shapeOf(ts, u))
+  if shapeOf(ts, t) == shapeOf(ts, u) || asked.has(pair) { return true }
+  asked[pair] = true
   const a = formOf(ts, t)
   const b = formOf(ts, u)
   const one = HOLDERS.includes(a.form)
@@ -319,7 +331,7 @@ function canMeet(ts: Types, t: i32, u: i32, depth: i32): boolean {
   if a.form != b.form { return false }
   for k, i in a.kids {
     const at = if a.form == "record" { b.names.indexOf(a.names[i]) } else { i }
-    if at >= 0 && at < b.kids.length && !canMeet(ts, k, b.kids[at], depth + 1) {
+    if at >= 0 && at < b.kids.length && !canMeet(ts, k, b.kids[at], asked) {
       return false
     }
   }
@@ -863,7 +875,7 @@ function finish(r: Reading) {
     for _n, ps in own { addAll(all, reach(r, ps)) }
     r.out.puts[p] = seen(all)
   }
-  // Of what it leaves in any other object or variable, its caller has to know what it was handed or gets.
+  // Of what it leaves in any other object or variable, its caller has to know what it handed over or gets.
   const leave_ = (to: Place, ps: Places) => {
     const all: Places = Map()
     for p, _t in reach(r, ps) {
