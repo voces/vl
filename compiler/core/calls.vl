@@ -31,6 +31,7 @@ import {
   openSets,
   resultAt,
   toldBy,
+  walksArms,
   withoutLeft,
 } from "./opens"
 import {
@@ -84,7 +85,7 @@ import {
 import { isSpread, lookedAt, restOf } from "./build_lists"
 import { isBare, isListMethod, listMethod } from "./list_methods"
 import { nameTokOf } from "./hear"
-import { isKeyed, isSet, listNode } from "./lists"
+import { isAlikeLists, isKeyed, isSet, listNode } from "./lists"
 import { isMaps, mapMethod, newMap, severalMethod } from "./maps"
 import { inCopy } from "./walks"
 import { callSite, checkFields, readField, recordNode } from "./records"
@@ -123,10 +124,10 @@ import {
 import {
   Through,
   boundBy,
+  isTaken,
   leftBy,
   lentIn,
   lentTo,
-  numbersLeft,
   selfAt,
   selfWith,
   signatureAt,
@@ -195,6 +196,7 @@ import {
   takesAlong,
 } from "./functions"
 import { isListCall, listCall } from "./list_calls"
+import { reached, reaches, toldIn } from "./reach"
 import {
   calledTok,
   capturedBy,
@@ -238,7 +240,6 @@ import {
   literalKind,
   mayBeNull,
   meets,
-  nameFor,
   noValue,
   noteRises,
   nothing,
@@ -615,7 +616,8 @@ function methodOf(
     }
     return v
   }
-  if listNode(w, x.ty) != null && isListMethod(name) {
+  if (listNode(w, x.ty) != null || isAlikeLists(w, x.ty))
+    && isListMethod(name) {
     mayWrite(w, elementOf(w.ts, x.ty))
     noteBuilt(w, node, of, name, -1)
     return listMethod(w, x, of, name, n, node)
@@ -1044,10 +1046,19 @@ function ran(
     marks[0] = w.b.at.length
   }
   noteLambdas(w, a, own, places, first, firstAt, node)
+  const wrong = w.faults.length
+  const noted = toldIn(w)
+  const said = if types_.length > 0 { null } else { reached(w, a, s, node, want) }
+  const alone: i32[] = if said == null { [] } else { saidWhole(w, s, said) }
   for arg, i in own {
     const p = places[i]
     const to = s.params[p]
-    const v = if hasHole(w.ts, s, to) { besideHoles(w, [arg], to, () => w.run.expr(w, arg, -1)) } else { w.run.expr(w, arg, to) }
+    const v = if hasHole(w.ts, s, to) { besideHoles(
+      w,
+      [arg],
+      said?.params[p] ?? to,
+      () => w.run.expr(w, arg, if said == null || isName(arg) { -1 } else { alone[p] }),
+    ) } else { w.run.expr(w, arg, to) }
     // A parameter with no type takes its type from the argument.
     if s.params[p] < 0 || hasHole(w.ts, s, s.params[p]) { asTyped(w, v, arg) }
     nodes[p] = arg
@@ -1060,10 +1071,15 @@ function ran(
     const all = if hasHole(w.ts, s, to) { besideHoles(
       w,
       more,
-      slotType(w.ts, elementOf(w.ts, to)),
-      () => restOf(w, more, -1, node),
+      slotType(w.ts, elementOf(w.ts, said?.params[single] ?? to)),
+      () => restOf(w, more, if said == null { -1 } else { alone[single] }, node),
     ) } else { restOf(w, more, to, node) }
-    if all == null { return noValue() }
+    if all == null {
+      if types_.length == 0 {
+        reaches(w, s, noValue(), wrong, noted, node, want)
+      }
+      return noValue()
+    }
     nodes[single] = node
     vs[single] = all
     marks[single] = w.b.at.length
@@ -1126,9 +1142,19 @@ function ran(
     want,
     ended,
   )
+  if types_.length == 0 { reaches(w, s, gives, wrong, noted, node, want) }
   findsShared(w, a, nodes, vs, gives, want)
   return gives
 }
+
+// The parameters of `said`, which is `s` at what the place of a call says, that say something of a whole argument: -1 for
+// one with a type parameter left in it.
+function saidWhole(w: Walk, s: Signature, said: Signature): i32[] {
+  return said.params.map((p) => if hasHole(w.ts, s, p) { -1 } else { p })
+}
+
+// Whether `node` is a name: nothing is made there.
+function isName(node: i32): boolean { return nodeAt(bare(node)) is Ident }
 
 // Whether default `d` of a parameter, or -1, stands in for its argument wherever the function is called from.
 function isFilled(d: i32): boolean {
@@ -1435,7 +1461,9 @@ function runEach(
   let isBuilt = true
   const v = byContainer(w, vs[k], (x) => {
     const own: Ended = { names: null, by: "", wrong: w.faults.length }
-    const mine = vs.mapIndexed((y, i) => if i == k { x } else { y })
+    // Other arguments are converted before the call reads it.
+    const one = inVariable(w, x)
+    const mine = vs.mapIndexed((y, i) => if i == k { one } else { y })
     let out = noValue()
     const at = w.b.at.length
     isBuilt = inCopy(w, node, callee, "member " + intText(n), () => {
@@ -1693,6 +1721,8 @@ function run(
       if asked < 0 { -1 } else { anyResult(w.opens, asked) },
       small,
       shown,
+      false,
+      walksArms(w.opens, all),
     )
     if i.asker == null && isFresh(i) {
       i.asker = w.i
@@ -1787,7 +1817,6 @@ function run(
     fault(w, node, { q: "unbound", name: unbound })
     return noValue()
   }
-  // What uses the result may still say what a type parameter is, and then the last round has no fault here.
   const bound_ = now.args.slice(outer, now.args.length)
   // As `methodOf` asks for a function without type parameters.
   if a.sig?.holes != null
@@ -1801,8 +1830,6 @@ function run(
       callee,
     )
   }
-  const numbers = numbersLeft(w, a, i, sig, h, bound_, want, node)
-  if numbers != "" { fault(w, node, { q: "unbound", name: numbers }) }
   for t, k in types {
     if isOpen(w.opens, t) {
       apartIn(w.opens, t, i.opens, k, node, holeName(i, k))
@@ -2180,18 +2207,6 @@ function boundAt(
       met.map((t) => argumentAt(w, settledName(w.ts, t), keeps)),
     ),
   }
-}
-
-// Whether argument `v` goes to a parameter of type `p`.
-function isTaken(w: Walk, v: Value, p: i32): boolean {
-  if p < 0
-    || deliver(w.ts, v.ty, p, false).how != "refused"
-    || nameFor(w, v, p) >= 0 {
-    return true
-  }
-  const m = v.made
-  return v.tree != null && constAt(v.tree, unnamed(w.ts, p)).amiss == "none"
-    || m != null && deliver(w.ts, m.ty, p, true).how != "refused"
 }
 
 // The type that a parameter written at `p` has for `v`, out of argument `node`. A lambda written there takes its

@@ -4,24 +4,23 @@
 
 import { loosen } from "./records"
 import { deliver } from "./deliver"
-import { elementOf } from "./joins"
+import { elementOf, withLeft } from "./joins"
 import { ArrayLit, Ident, NullLit, NumLit, Param, Spread } from "../ast"
 import { Opnd, ovOf, sIf } from "../ir"
 import { every, some } from "std:array"
 import {
   assign,
-  branch,
+  binary,
   closeBody,
-  closeLoop,
   imm,
-  leaveUnless,
   let_,
   local,
-  newLabel,
+  loop,
   openBody,
   stepOn,
   stmt,
   storedAsNew,
+  when,
 } from "./code"
 import { holdsFunc, kindOf, knownAs, ownOf, widens } from "./fits"
 import {
@@ -57,6 +56,8 @@ import {
 import { apartFrom, given, isOpen, openAt, openFunctions } from "./opens"
 import {
   isNew,
+  isNullAlone,
+  isVacant,
   literalBase,
   membersOf,
   same,
@@ -194,7 +195,7 @@ export function listLiteral(
   if to < 0
     && vs.length > 0
     && !bound
-    && vs.every((v) => shapeOf(w.ts, v.ty) == NULL) {
+    && vs.every((v) => isNullAlone(w.ts, v.ty)) {
     const at = if n.arrElems.every((e) => nodeAt(bare(e)) is NullLit) { nullsAt(w, want) } else { -1 }
     if at >= 0 { return listLiteral(w, n, node, at, meet) }
     fault(w, node, { q: "null only" })
@@ -456,15 +457,16 @@ function typeOfParts(w: Walk, p: Parts, meet: Meet): i32 {
   }
   // A list that nothing is put in yet has no say, unless there is no other.
   const some_ = p.vs.filter((v) => !isOpen(w.opens, v.ty))
+  const full = (t: i32) => if t < 0 { t } else { withLeft(w.ts, t, p.vs.map((v) => listOf(w.ts, v.ty, false))) }
   if some_.length > 0 {
     const at: i32[] = []
     for v, k in p.vs {
       if !isOpen(w.opens, v.ty) { at.push(p.nodes[k]) }
     }
-    return typeOfAll(w, some_, at, meet)
+    return full(typeOfAll(w, some_, at, meet))
   }
   for v in p.vs { meets(w, p.vs[0].ty, v.ty, "place", p.nodes[0]) }
-  return listOf(w.ts, p.vs[0].ty, false)
+  return full(listOf(w.ts, p.vs[0].ty, false))
 }
 
 // Whether list type `t` is stored as a new list with elements stored at `slot` is.
@@ -504,9 +506,10 @@ export function builtOf(
     if isLike(w, l.ty, slot) {
       shared = true
       lists.push(l.op)
-    } else if isOpen(w.opens, v.ty) {
+    } else if isVacant(w.ts, v.ty) {
       meets(w, v.ty, slot, "view", p.nodes[k])
     } else {
+      if isOpen(w.opens, v.ty) { meets(w, v.ty, slot, "view", p.nodes[k]) }
       const one = v.made
       shared = shared || mayBeLike(w, l.ty, slot)
       lists.push(
@@ -551,7 +554,7 @@ export function likeNew(
   const outer = openBody(w.b)
   assign(w.b, out, list.op)
   const itself = closeBody(w.b, outer)
-  w.b.at = []
+  openBody(w.b)
   assign(w.b, out, copied(w, list, ty, give))
   const copy = closeBody(w.b, outer)
   stmt(w.b, sIf(alike, itself, copy, -1, true))
@@ -582,32 +585,27 @@ export function forEach(
   cut: "never" | "skip" | "trap",
   each: (e: Value, k: Opnd) => void,
 ) {
+  // An empty list goes past the loop, also where `each` never comes back.
+  const live = w.live
   const k = local(w.b, I32)
   const most = local(w.b, I32)
   assign(w.b, k, imm(I32, 0))
   assign(w.b, most, sizeAt(w, list.ty, list.op))
-  const out = newLabel(w.b)
-  const again = newLabel(w.b)
-  const outer = openBody(w.b)
-  const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), ovOf(most)] })
   const checked = isLists(w, list.ty) || cut == "trap" && !isHeld(w, list.ty)
   const at = () => if checked { checkedAt(w, list.ty, list.op, ovOf(k)) } else { inside(w, list.ty, list.op, ovOf(k), false) }
-  leaveUnless(w.b, go, out)
-  if cut == "skip" {
-    const rest = let_(
-      w.b,
-      BOOL,
-      { poOp: "lt", poArgs: [ovOf(k), sizeAt(w, list.ty, list.op)] },
-    )
-    const one = openBody(w.b)
-    each(at(), ovOf(k))
-    stmt(w.b, sIf(rest, closeBody(w.b, one), [], -1, false))
-  } else {
-    each(at(), ovOf(k))
-  }
-  stepOn(w.b, k, imm(I32, 1))
-  branch(w.b, again)
-  closeLoop(w.b, outer, again, out)
+  const isLeft = () => binary(w.b, BOOL, "lt", ovOf(k), ovOf(most))
+  loop(w.b, isLeft, (_again, _out) => {
+    if cut == "skip" {
+      const size = sizeAt(w, list.ty, list.op)
+      when(w.b, binary(w.b, BOOL, "lt", ovOf(k), size), () => {
+        each(at(), ovOf(k))
+      })
+    } else {
+      each(at(), ovOf(k))
+    }
+    stepOn(w.b, k, imm(I32, 1))
+  })
+  w.live = live
 }
 
 // Where a walk keeps what uses made of the rest list of the call at `node`, whose own fact is its result's.

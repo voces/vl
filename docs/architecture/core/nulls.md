@@ -8,7 +8,7 @@ variable is, or a field, an element or an entry of one at any depth.
 **Invariant.** A value that may be null is read by one test, whatever it is stored as, and a read
 at what a test showed is void as soon as the variable is written again. A read of a field, an
 element, an entry or a variable that functions share has a type that holds what the test showed and what
-every write since put there, and is void as soon as something has run that does not say what it put.
+every write since put there, and is void as soon as something has run that does not say what it put. A list is known to hold something only until a statement that may shorten a list or put another in a place.
 
 ## How it works
 
@@ -192,11 +192,11 @@ a compound write takes what a test showed of it ([N1.2](../../spec/narrowing.md#
 
 The first store declares a `let` with neither a type nor a value ([walk](walk.md)). A store of null elsewhere, or of a
 value after a first null, makes it one that may be null too from the next round on (`exprs.vl:addsNull`).
-A `let` that begins as `null` with no type written is `null` alone until something else is stored
-in it. The first such store gives the `let` that value's type or null from the next round on
-(`exprs.vl:fills`), a `let` of the module too (`stmts.vl:cellBody`). The round of that store still
-refuses the value, so a round that is not walked again leaves no store out. For the rest of that round nothing is known of
-what the `let` holds (`UNKNOWN`): read as null, it would give that type to an empty list or map that it is put in.
+A `let` that begins as `null` with no type written is `null` alone until something else is stored in it. The first such store
+gives the `let` that value's type or null from the next round on (`exprs.vl:fills`), a `let` of the module too
+(`stmts.vl:cellBody`). This round still refuses the value, so one that is not walked again leaves no store out. What reads the `let`
+after the store takes the next round's type (`fullFrom`), so what is made from it is what that round makes, as are the functions that
+places keep. A value of unknown parts, which only a function that nothing calls stores, gives it no type.
 
 A variable with no type written that begins with a new record, or is given a record literal later, may have the wider
 type that a use gave it: `const r = { f: 7 }` is a `J` where `r` goes to a place of type `{ f: i32 | null }`
@@ -239,8 +239,9 @@ what the function knows, but for the facts that a call can end, each of which is
 - Ends one: a write to the variable (`exprs.vl:store`, `wroteShared`), `wroteField` at a field write,
   `bumpCall` at a call, `forgetWritten` before a loop. `forget` takes back what a part that runs only
   sometimes came to know.
+- Shows that a list holds something: `sawLength` and `showLength` for a test of its length, and `knowFilled` past a `push`, read by `isFilled` alone (`knowFilled` only looks whether one stands). `CUT` ends it, which `taken` counts from `Builder.cuts` (`code.vl:resizing`, `values.vl:replaced`). A loop is walked again for it only where a turn read it (`Walk.used`), so every reader goes through `factOf`.
 - Names a store into a list or a map by the kind of its elements: `elementNames` for `bumpElement`, read by `stepsOf` for the steps of a fact that a test of every element showed (`addFact`, `cameKnown`).
-- Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part.
+- Keeps what is known: `Walk.known`, by `known.vl:learn` and `unlearn` alone, and `newestOf` finds the fact of a part. The two also link the facts of one part, for `isNewest`.
   `Walk.wroteLog` is written by `countWrite`, and `Walk.bySlot`, which name has a slot, by `values.vl:seat` and `unseat`.
   Slot -1 is no name's own, and `writesOf` searches for it. `Known.whole` begins at a fact's own count, is moved
   on by `foundWhole` alone, copied by `declares` and read by `lapsedAt` alone.
@@ -268,9 +269,9 @@ what the function knows, but for the facts that a call can end, each of which is
   writes, with no list of places that end it.
 - A read of a field or a shared variable at a type that a call or a write through another name
   has made wrong: the fact is void by the count of calls and of writes to a field of that name, less the writes of a value of
-  the type it says. A field of
-  a record that its name alone reaches has a name that only writes through it are counted under, and is
-  told that no call reaches it by `notesAlone` alone.
+  the type it says. A field of a record that its name alone reaches has a name that only writes through it are counted under,
+  and is told that no call reaches it by `notesAlone` alone.
+- A function kept from the round of the first store in a `let` begun as `null`, with the `let` at no type: that round takes the type that `fills` raises.
 - A read of an element or an entry at a type that a write into any list or map, or a call that
   makes one, has made wrong: the fact is void by one count of such statements, with no list of
   the methods that write, less the stores that say what they put. A key of a list that its name alone reaches is counted under a name of its own.
@@ -284,6 +285,7 @@ what the function knows, but for the facts that a call can end, each of which is
   `looksOf` lists each place with its holder's type, and `leaves` alone judges a write against one.
 - A fact lost or kept where paths meet because one construct joined them its own way: all go through `forked`,
   `knownSince` and `knowBoth`, `knowOnly` or `knowPast`.
+- A list known to hold something past the path, the turn or the call that it is known for: that is a fact as any other (`filledAt`).
 - Two ways to ask whether a value is null: every construct calls `isNull`.
 
 ## How it is checked
@@ -307,20 +309,18 @@ print, or their refusal.
   that the test's fact would not have put right (`const s: string = xs[0]`).
 - A `let` that begins with a tested value of `new (i32 | null)` has that type, so `n = n + 1` is refused without `as`. With
   `let n: i32 = y` it runs.
-- A comparison with a number that is no type (`x == 2.5`) shows nothing.
+- A comparison with a number that is no type (`x == 2.5`) shows nothing. One of a `length` shows no number, only that a list is not empty.
 - A list that starts empty and takes its type from its first `push` takes the literal of such a read.
 - A test of an element at an index that is not written out shows nothing; an index that is a
   variable needs that variable's count of writes in the fact. A store at a
   written key ends or widens what is known at that key in every list and map that can hold the value, at any depth
   (`xs[0][1]` ends at `ys[0] = zs`). A store that takes more than one
   statement ends what is known of every element, and so does a set's `add`. A map's `delete` ends what is known at its key in every map. A map's `set` starts no fact of what it stored.
-- A test of the `length` of a list, a map or a set shows nothing: it is no part (`spotOf`), since every store
-  and method may change it.
 - A `readonly` list or map that is another's view at a wider type has another type than the one a method
   writes through, so the refusal after `m.delete("k")` of what a test showed of `v["k"]` is named as the core's.
 - A fact that begins at a call's answer or in a `match` says no count of its place's steps and
   ends at every write to a field of a name on its way.
-- No test after a loop's end or a `break` shows anything.
+- No test after a loop's end or a `break` shows anything. A store has to call `values.vl:replaced` for `CUT` itself, and every call ends what is known of a length.
 - A chain `a ?? b ?? c` whose middle way writes the variable, and a short circuit inside a loop that writes
   what it tests, show nothing afterwards.
 - A `return` that nothing reaches counts toward a result that is not written, as one in an arm that

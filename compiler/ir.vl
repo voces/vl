@@ -279,9 +279,12 @@ export type RDeliver = { dvV: Opnd, dvOp: DeliverOp }
 export type DeliverOp = "retag" | DWiden
 // A number of kind `dwSrc` at kind `dwDst` (1 i32, 3 i64, 4 f64, 5 f32).
 export type DWiden = { dwSrc: i32, dwDst: i32 }
-export type Rhs = RAtomic
-  | RCall
-  | RCopy
+export type Rhs = RCall | RCopy | RPlain
+// The plain kinds. Each writes only its destination (`irRhsWrites`), can return (`irNodeEndsPath`),
+// names no function and calls none, and its rep is its destination's or related to it in `rhsCheck`
+// (`ir_verify.vl:rhsResultRep`), but for `RRawOp`: a "call" calls, a "tee" writes variable `rwImm`.
+// A new kind that differs in one of these stands beside them in `Rhs`.
+export type RPlain = RAtomic
   | RDeliver
   | RGetField
   | RGlobalGet
@@ -313,10 +316,6 @@ export type Rhs = RAtomic
   | RSimd
   | RStrOp
   | RValEq
-
-// The right-hand sides that some question about every kind answers one by one (`rhsOwn`).
-export type RhsOwn = RCall
-  | RCopy
 
 // The statements. A body is a list of node ids; an `SIf`'s or `SBlock`'s out-variable (-1 for
 // none) is written by an `SAssign` that ends each arm, or by each `SBr` to the block's label.
@@ -387,18 +386,18 @@ export type RawEff = "struct.set"
   | "call"
 
 export type SRawOp = { srOp: RawEff, srHeap: i32, srArgs: Opnd[], srImm: i32 }
-export type IrNode = SAssign
-  | SBlock
+export type IrNode = SFlat | SNested
+// The statements that hold other statements, and those that hold none. A `match` names a group after
+// the arms for the kinds it tells apart: who adds a kind here reads the arms that name its group.
+export type SNested = SBlock | SIf | SIntSwitch | SLoop
+export type SFlat = SAssign
   | SBoundsCheck
   | SBr
   | SDrop
   | SEffect
   | SGlobalSet
-  | SIf
-  | SIntSwitch
   | SLet
   | SListSet
-  | SLoop
   | SRawOp
   | SReturn
   | SSetField
@@ -408,7 +407,7 @@ export type VarKind = "param" | "local" | "temp"
 // A variable: its rep (fixed at its definition), kind and wasm local index (-1 unset).
 export type IrVar = { vRep: i32, vKind: VarKind, vSlot: i32 }
 
-// A group of reps and heap types that hold one another, by number, and the groups of what they hold.
+// A group of reps and heap types that hold one another, or what a unit covers, by number, and the groups under it.
 export type UnitHolds = { uhAt: i32, uhParts: UnitHolds[] }
 
 // The key of a unit (`ir_unit_store.vl:unitKey`), the store it is of, the storage it covers, and why
@@ -645,63 +644,19 @@ export function irBodyLeaves(f: IrFn, body: i32[]): boolean {
         }
         cur = n.isElse
       }
-      SAssign |
-        SBlock |
-        SBoundsCheck |
-        SDrop |
-        SEffect |
-        SGlobalSet |
-        SLet |
-        SListSet |
-        SLoop |
-        SRawOp |
-        SSetField => {
+      SFlat | SBlock | SLoop => {
         return false
       }
     }
   }
 }
 
-// `r` when a question answers its kind for itself; null when all four defaults hold: it writes only
-// its destination (`irRhsWrites`), can return (`irNodeEndsPath`), names no function and calls none,
-// and its rep is its destination's or related to it in `rhsCheck`
-// (`ir_verify.vl:rhsResultRep`). Exhaustive, so a new kind is placed here once.
-export function rhsOwn(r: Rhs): RhsOwn | null {
+// `r` where it is no plain kind.
+export function rhsOwn(r: Rhs): RCall | RCopy | null {
   return match r {
     RCall => r
     RCopy => r
-    RAtomic |
-      RDeliver |
-      RGetField |
-      RGlobalGet |
-      RListCopy |
-      RListCut |
-      RListElem |
-      RListGet |
-      RListJoin |
-      RListLen |
-      RListNew |
-      RListPush |
-      RListPushMany |
-      RListSlice |
-      RMakeList |
-      RMakeRec |
-      RMapEntryRead |
-      RMapHelperOp |
-      RMapNew |
-      RMapOp |
-      RMapSet |
-      RMemAccess |
-      RMemOp |
-      RNumIntr |
-      RPrimOp |
-      RPrint |
-      RRawOp |
-      RRecMember |
-      RRel |
-      RSimd |
-      RStrOp |
-      RValEq => null
+    RPlain => null
   }
 }
 
@@ -709,17 +664,16 @@ export function rhsOwn(r: Rhs): RhsOwn | null {
 export function irNodeEndsPath(n: IrNode): boolean {
   if n is STrap { return true }
   if !(n is SEffect) { return false }
-  const o = rhsOwn(n.efRhs)
-  if o is null { return false }
-  return match o {
-    RCall => o.caNever
-    RCopy => false
+  const r = n.efRhs
+  return match r {
+    RCall => r.caNever
+    RCopy | RPlain => false
   }
 }
 
 // Pushes the bodies node `id` holds onto the walk, last first, so they are walked in order.
 export function irPushBodies(f: IrFn, id: i32, bodies: i32[][], pos: i32[]) {
-  if id < 0 || id >= f.irNodes.length { return 0 }
+  if id < 0 || id >= f.irNodes.length { return }
   const n = f.irNodes[id]
   match n {
     SBlock => {
@@ -746,20 +700,8 @@ export function irPushBodies(f: IrFn, id: i32, bodies: i32[][], pos: i32[]) {
         k = k - 1
       }
     }
-    SAssign |
-      SBoundsCheck |
-      SBr |
-      SDrop |
-      SEffect |
-      SGlobalSet |
-      SLet |
-      SListSet |
-      SRawOp |
-      SReturn |
-      SSetField |
-      STrap => {}
+    SFlat => {}
   }
-  return 0
 }
 
 // `a` then `b`, as one list.
@@ -825,6 +767,31 @@ export function irRhsOpnds(r: Rhs): Opnd[] {
   }
 }
 
+// The right-hand side of `n`, a `let`'s or an effect's.
+export function irRhsOf(n: IrNode): Rhs | null {
+  return if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+}
+
+// The operands statement `n` itself reads, in the order the fields stand.
+export function irNodeOpnds(n: IrNode): Opnd[] {
+  return match n {
+    SLet => irRhsOpnds(n.lRhs)
+    SEffect => irRhsOpnds(n.efRhs)
+    SAssign => [n.asSrc]
+    SBoundsCheck => [n.bcV, n.bcIx]
+    SBr => if n.brHas { [n.brVal] } else { [] }
+    SDrop => [n.dpV]
+    SGlobalSet => [n.gsSrc]
+    SIf => [n.siCond]
+    SIntSwitch => [n.isOn]
+    SListSet => [n.lsV, n.lsIx, n.lsSrc]
+    SRawOp => n.srArgs
+    SReturn => if n.rtHas { [n.rtV] } else { [] }
+    SSetField => [n.sfV, n.sfSrc]
+    SBlock | SLoop | STrap => []
+  }
+}
+
 // What a copy reads for each operand. It is a record, since a declared function with a function
 // parameter turns on callback specialization for the compiler's whole build (`emit_mono.vl`).
 export type OpndMap = { omAt: (o: Opnd) => Opnd }
@@ -839,29 +806,11 @@ export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
     RListLen => { llV: g(r.llV) }
     RDeliver => { dvV: g(r.dvV), dvOp: r.dvOp }
     RGetField => { gfV: g(r.gfV), gfIx: r.gfIx }
-    RMemAccess => {
-      mmArgs: r.mmArgs.map(g),
-      mmOp: r.mmOp,
-      mmAlign: r.mmAlign,
-      mmPrim: r.mmPrim,
-      mmOff: r.mmOff,
-    }
-    RStrOp => {
-      soOp: r.soOp,
-      soArgs: r.soArgs.map(g),
-      soHoles: r.soHoles,
-      soGrow: r.soGrow,
-      soTells: r.soTells,
-    }
+    RMemAccess => withOpnds<RMemAccess>(r, g)
+    RStrOp => withOpnds<RStrOp>(r, g)
     RCopy => { cpV: g(r.cpV) }
     RNumIntr => { nxArgs: r.nxArgs.map(g), nxOp: r.nxOp, nxSel: r.nxSel, nxPrim: r.nxPrim }
-    RSimd => {
-      sdArgs: r.sdArgs.map(g),
-      sdOp: r.sdOp,
-      sdImm: r.sdImm,
-      sdPrims: r.sdPrims,
-      sdResPrim: r.sdResPrim,
-    }
+    RSimd => withOpnds<RSimd>(r, g)
     RMakeRec => { mrFields: r.mrFields.map(g), mrLayout: r.mrLayout, mrBuiltRow: r.mrBuiltRow }
     RMakeList => { mlElems: r.mlElems.map(g), mlIter: r.mlIter }
     RListPush => { lpV: g(r.lpV), lpX: g(r.lpX) }
@@ -876,12 +825,7 @@ export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
     RMapHelperOp => { hoOp: r.hoOp, hoShape: r.hoShape, hoArgs: r.hoArgs.map(g), hoHit: r.hoHit }
     RListElem => { elV: g(r.elV), elIx: g(r.elIx), elTake: r.elTake }
     RValEq => { veL: g(r.veL), veR: g(r.veR), veAt: r.veAt }
-    RCall => {
-      caCallee: r.caCallee,
-      caArgs: r.caArgs.map(g),
-      caNever: r.caNever,
-      caWb: r.caWb,
-    }
+    RCall => withOpnds<RCall>(r, g)
     RListNew => { lnLen: g(r.lnLen), lnFill: r.lnFill.map(g), lnOpen: r.lnOpen }
     RListCut => { lkV: g(r.lkV), lkN: g(r.lkN) }
     RListJoin => { jnSrcs: r.jnSrcs.map(g) }
@@ -897,15 +841,52 @@ export function irRhsWith(r: Rhs, m: OpndMap): Rhs | null {
   }
 }
 
-// The variables right-hand side `r` writes besides its destination: a call's capture write-backs,
-// a staged `is` receiver's stash variable, and an empty-fit test's shadow list.
+// Record `x` with each field that is an `Opnd` or an `Opnd[]` read as `g` answers, and any other as
+// it is. It asks in the order of the names, so a kind with two such fields is written out.
+function withOpnds<T>(x: T, g: (o: Opnd) => Opnd): T {
+  return { for field f: F in T: withOpnd<F>(x.[f], g) }
+}
+
+function withOpnd<F>(x: F, g: (o: Opnd) => Opnd): F {
+  return match F {
+    Opnd => g(x)
+    Opnd[] => x.map(g)
+    _ => x
+  }
+}
+
+// Statement `n` with its operands as `m` reads them, in the order the fields stand, and all else as it
+// is; null for a kind named last, and where `irRhsWith` gives null.
+export function irNodeWith(n: IrNode, m: OpndMap): IrNode | null {
+  const g = m.omAt
+  return match n {
+    SLet => {
+      const r = irRhsWith(n.lRhs, m)
+      return if r == null { null } else { { lDst: n.lDst, lRhs: r } }
+    }
+    SEffect => {
+      const r = irRhsWith(n.efRhs, m)
+      return if r == null { null } else { { efRhs: r } }
+    }
+    SListSet => { lsV: g(n.lsV), lsIx: g(n.lsIx), lsSrc: g(n.lsSrc), lsProven: n.lsProven }
+    SBoundsCheck => { bcV: g(n.bcV), bcIx: g(n.bcIx) }
+    SSetField => { sfV: g(n.sfV), sfIx: n.sfIx, sfSrc: g(n.sfSrc) }
+    SAssign => withOpnds<SAssign>(n, g)
+    SGlobalSet => withOpnds<SGlobalSet>(n, g)
+    SReturn => withOpnds<SReturn>(n, g)
+    SDrop => withOpnds<SDrop>(n, g)
+    SBr => withOpnds<SBr>(n, g)
+    SRawOp => withOpnds<SRawOp>(n, g)
+    SIf => withOpnds<SIf>(n, g)
+    SNested | STrap => null
+  }
+}
+
+// The variables right-hand side `r` writes besides its destination: a call's capture write-backs.
 export function irRhsWrites(r: Rhs): i32[] {
-  const o = rhsOwn(r)
-  if o is null { return [] }
-  return match o {
-    RCall => o.caWb
-    // these kinds write only their destination
-    RCopy => []
+  return match r {
+    RCall => r.caWb
+    RCopy | RPlain => []
   }
 }
 
@@ -1043,18 +1024,27 @@ export function irOutVarOf(n: IrNode): i32 {
     SIf => n.siOut
     SIntSwitch => n.isOut
     // these kinds write no out-variable
-    SAssign |
-      SBoundsCheck |
+    SFlat | SLoop => -1
+  }
+}
+
+// The variables statement `n` writes: its own, its right-hand side's, or the one its arms write.
+// What a "tee" (`RRawOp`) writes is not among them.
+export function irNodeWrites(n: IrNode): i32[] {
+  return match n {
+    SLet => [n.lDst].concat(irRhsWrites(n.lRhs))
+    SEffect => irRhsWrites(n.efRhs)
+    SAssign => [n.asDst]
+    SBlock | SIf | SIntSwitch => if irOutVarOf(n) >= 0 { [irOutVarOf(n)] } else { [] }
+    SBoundsCheck |
       SBr |
       SDrop |
-      SEffect |
       SGlobalSet |
-      SLet |
       SListSet |
       SLoop |
       SRawOp |
       SReturn |
       SSetField |
-      STrap => -1
+      STrap => []
   }
 }

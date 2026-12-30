@@ -17,6 +17,7 @@ import { BinExpr, Ident, Index } from "../ast"
 import { OImm, OVar, Opnd, RListGet, Rhs, ovOf } from "../ir"
 import {
   assign,
+  binary,
   end,
   imm,
   joinVar,
@@ -33,6 +34,7 @@ import { elementOf, keyOf } from "./joins"
 import { areApart, areOneEach, isGeneric } from "./known_funcs"
 import { byteAt, growsPart, isStr } from "./strings"
 import {
+  allMembers,
   blind,
   erased,
   isBox,
@@ -146,7 +148,7 @@ export function builtAt(
   form: "list" | "record" | "map" | "set",
 ): i32 {
   if want < 0 { return -1 }
-  const ms = membersOf(w.ts, want).filter((m) => {
+  const ms = allMembers(w.ts, want).filter((m) => {
     return madeAs(w, m).form == form
   })
   return if ms.length == 1 { knownAs(w.ts, ms[0]) } else { -1 }
@@ -222,8 +224,8 @@ export function intoField(w: Walk, v: Value, slot: i32, node: i32): Opnd {
   const cut = (gone: i32, back: "shr" | "shru"): Opnd => {
     if o is OImm { return o }
     return atEnd(w, v, () => {
-      const top = let_(w.b, I32, { poOp: "shl", poArgs: [o, imm(I32, gone)] })
-      return let_(w.b, I32, { poOp: back, poArgs: [top, imm(I32, gone)] })
+      const top = binary(w.b, I32, "shl", o, imm(I32, gone))
+      return binary(w.b, I32, back, top, imm(I32, gone))
     })
   }
   return match shapeOf(w.ts, slot) {
@@ -259,7 +261,7 @@ export function intoPart(
       got,
       ms,
       node,
-      (m) => intoPart(w, got, m, last(m), last(ownOf(w.ts, m)), "", node),
+      (x, m) => intoPart(w, x, m, last(m), last(ownOf(w.ts, m)), "", node),
     )
   }
   const v = namedAt(w, got, slot)
@@ -298,20 +300,21 @@ export function intoPart(
 }
 
 // `v` as `put` puts it into a container of each of the types `ms`, which are stored as one, or null after a fault: which
-// of them the container has is not known where it runs.
+// of them the container has is not known where it runs. Each turns `v` into what it stores, so `v` is computed once first.
 export function intoEach(
   w: Walk,
   v: Value,
   ms: i32[],
   node: i32,
-  put: (m: i32) => Opnd | null,
+  put: (x: Value, m: i32) => Opnd | null,
 ): Opnd | null {
   const wrong = w.faults.length
+  const once = inVariable(w, v)
   let o: Opnd | null = null
   let past = -1
   for m in ms {
     const told = w.faults.length
-    const x = put(m)
+    const x = put(once, m)
     if x != null && w.faults.length == told {
       o = x
     } else if past < 0 {
@@ -382,6 +385,7 @@ function takeIn(w: Walk, own: i32, slot: i32, seen: Set<i64>) {
     for t in types { rise(x, o.name, t, "write") }
     if o.ty != had && o.reader == "walk" && o.owner != ownerOf(w.i) {
       w.run.told.add(o.owner)
+      w.run.fed.add(o.owner)
     }
   }
   noteRises(w)
@@ -916,12 +920,17 @@ export function load(list: Opnd, at: Opnd): RListGet {
 function neverAt(w: Walk, t: i32, read: Rhs): Value {
   // A bounds check has its read after it.
   if read is RListGet { assign(w.b, local(w.b, I32), let_(w.b, I32, read)) }
+  const v = unread(w)
+  if isOpen(w.opens, t) { v.open = t }
+  return v
+}
+
+// The code stops where a value is asked for that there is none of.
+export function unread(w: Walk): Value {
   stmt(w.b, { tpWhy: 0 })
   end(w.b)
   w.live = false
-  const v = noValue()
-  if isOpen(w.opens, t) { v.open = t }
-  return v
+  return noValue()
 }
 
 export function lengthOf(w: Walk, list: Opnd): Opnd {

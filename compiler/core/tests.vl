@@ -26,9 +26,10 @@ import { assign, imm, let_, local } from "./code"
 import { namesOne } from "./annotations"
 import { literalTree, opTree } from "./consts"
 import { answersEqual, findsApart } from "./dead_tests"
-import { deliver } from "./deliver"
+import { deliver, mayGo } from "./deliver"
 import {
   NEVER_FITS,
+  hasFuncSpot,
   holdsAnyValue,
   holdsFunc,
   isKnown,
@@ -51,6 +52,8 @@ import {
   isReadonlyList,
   isSeveral,
   isStoredIn,
+  isVacant,
+  leftOut,
   literalBase,
   membersOf,
   nameless,
@@ -67,7 +70,6 @@ import { literalText } from "./strings"
 import {
   BOOL,
   NEVER,
-  NOTHING,
   NULL,
   STR,
   Sort,
@@ -114,7 +116,7 @@ import { nodeAt, nodeChildren } from "./tree"
 export function testOf(w: Walk, o: Opnd, t: i32, x: i32): Opnd {
   const s = split(w.ts, t, x)
   if s.yes == NEVER { return imm(BOOL, 0) }
-  if s.no == NEVER || shapeOf(w.ts, s.no) == NOTHING { return imm(BOOL, 1) }
+  if s.no == NEVER || isVacant(w.ts, s.no) { return imm(BOOL, 1) }
   if s.at != t && shapeOf(w.ts, s.at) != shapeOf(w.ts, t) {
     return testOf(w, o, s.at, x)
   }
@@ -230,7 +232,8 @@ function tellsFunctions(ts: Types, t: i32, x: i32): boolean {
   const no = membersOf(ts, s.no)
   return no.length > 0
     && membersOf(ts, s.yes).some(
-    (a) => no.some(
+    (a) => hasFuncSpot(ts, knownAs(ts, a))
+      && no.some(
       (b) => differByFunctions(ts, a, b, [])
         && !areArmsApart(ts, t, a, b)
         && !(isFunction(ts, ownOf(ts, a)) && isFunction(ts, ownOf(ts, b))),
@@ -392,6 +395,7 @@ function valuesOf(form: Sort): string {
 export function mayPass(ts: Types, t: i32, x: i32): boolean {
   const s = splitKnown(ts, t, x)
   return s.yes != NEVER && s.legal
+    || leftOut(ts, t).some((m) => (mayGo(ts, m, x) || mayGo(ts, x, m)))
 }
 
 function splitKnown(ts: Types, t: i32, x: i32): Split {
@@ -494,7 +498,7 @@ export function isVaried(w: Walk): boolean {
 
 // Whether the function that `w` walks is written inside one that `isVaried` for a parameter without a type. The type
 // parameters of one around it are in `Instance.types`.
-function isInVaried(w: Walk): boolean {
+export function isInVaried(w: Walk): boolean {
   const home = w.i.home
   const had = w.run.inVaried[home.key]
   if had != null { return had.has(w.i.decl) }
@@ -513,7 +517,7 @@ function addInVaried(to: Set<i32>, node: i32, varied: boolean) {
 }
 
 // Whether function `d` has a parameter without a type.
-function hasBareParam(d: FuncDecl): boolean {
+export function hasBareParam(d: FuncDecl): boolean {
   return d.fnParams.some((p) => {
     const q = nodeAt(p)
     return q is Param && q.parType < 0

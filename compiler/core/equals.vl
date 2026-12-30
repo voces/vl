@@ -9,18 +9,19 @@ import {
   BOX_SLOT,
   KEY_HASH,
   assign,
+  binary,
   branch,
   closeBody,
-  closeLoop,
   imm,
-  leaveUnless,
   let_,
   local,
+  loop,
   newLabel,
   openBody,
   param,
   stepOn,
   stmt,
+  when,
 } from "./code"
 import { forEach } from "./build_lists"
 import { asEach, give, kindsAt } from "./by_layout"
@@ -35,11 +36,14 @@ import {
   enterDeep,
   fromOutside,
   goDeeper,
+  isSame,
   joinedIn,
+  orFalse,
   ringOfKinds,
   ringsIn,
   turnOf,
   walkOf,
+  written,
 } from "./deep"
 import {
   Glance,
@@ -58,9 +62,11 @@ import { WALK_COUNT, WALK_LIVE } from "./code"
 import { readField } from "./records"
 import { Instance, newInstance } from "./record"
 import {
+  asStored,
   isBox,
   isNew,
   isSeveral,
+  isVacant,
   literalBase,
   membersOf,
   rootOf,
@@ -221,15 +227,18 @@ export function withEquals(
       // The build refuses a map whose keys have no functions.
       if overlap(ts, k, k).how != "some" { continue }
       const one = sameKey(ts, at)
-      wantHash(hashKey(ts, at), k, x.by)
+      // One function is for the keys of every map stored alike, and a map's own code calls it, which
+      // `literal_flow.vl` doesn't see: it takes any text where this map's keys are literal ones.
+      const any = asStored(ts, k)
+      wantHash(hashKey(ts, at), any, x.by)
       want(
         one,
         {
-          takes: [k, k],
+          takes: [any, any],
           keys: true,
           tracks: false,
           by: x.by,
-          make: (r): Instance | null => equalOf(run, ls, one, KEYS, k, k, x.by, r),
+          make: (r): Instance | null => equalOf(run, ls, one, KEYS, any, any, x.by, r),
         },
       )
     } else if compares < g.compares.length {
@@ -408,14 +417,7 @@ function equalOf(
   const y = plain(q, ovOf(param(w.b, q)))
   const given = if ring == null { null } else { turnOf(w, ring) }
   if isOneWithItself(run.ts, ls, a, b, how) {
-    const isOne = let_(
-      w.b,
-      BOOL,
-      { rwOp: "ref.eq", rwHeap: -1, rwArgs: [x.op, y.op], rwImm: 0 },
-    )
-    const outer = openBody(w.b)
-    give(w, imm(BOOL, 1))
-    stmt(w.b, sIf(isOne, closeBody(w.b, outer), [], -1, false))
+    when(w.b, isSame(w, x.op, y.op), () => { give(w, imm(BOOL, 1)) })
   }
   const turn = if ring == null || given == null { null } else { enterDeep(w, ring, key, [x.op, y.op], null, given) }
   // A field that the types don't show may hold numbers of two types, which are never equal.
@@ -468,9 +470,7 @@ function equalOf(
     give(w, imm(BOOL, 0))
   }
   if ring != null && turn != null { goDeeper(w, ring, turn) }
-  i.code = w.b.code
-  i.code.result = BOOL
-  return i
+  return written(w, i)
 }
 
 // Two records, maps or sets as their places know them, and how the parts are compared that both places show.
@@ -507,16 +507,9 @@ function numbersIn(ts: Types, t: i32, seen: Set<i32>, found: Set<i32>) {
   for k in typeAt(ts, s).kids { numbersIn(ts, k, seen, found) }
 }
 
-// Gives false unless `o`.
-function need(w: Walk, o: Opnd) {
-  const outer = openBody(w.b)
-  give(w, imm(BOOL, 0))
-  stmt(w.b, sIf(o, [], closeBody(w.b, outer), -1, true))
-}
-
 // Whether `a` and `b`, two parts, are equal, or are one key where `how` says so.
 export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
-  if !canBeEqual(w.ts, a.ty, b.ty) { return imm(BOOL, 0) }
+  if !mayBe(w, a.ty, b.ty) { return imm(BOOL, 0) }
   if how.placed {
     if !haveOtherNames(w.ts, a.ty, b.ty) {
       return bothAre(w, a, b, asValues(how))
@@ -582,11 +575,11 @@ export function bothAre(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     }
     const x = lasting(w, both[0])
     const y = lasting(w, both[1])
-    const none = (v: Opnd) => let_(w.b, BOOL, { poOp: "ne", poArgs: [v, v] })
+    const none = (v: Opnd) => binary(w.b, BOOL, "ne", v, v)
     const isX = none(x)
-    const nans = let_(w.b, BOOL, { poOp: "and", poArgs: [isX, none(y)] })
-    const same_ = let_(w.b, BOOL, { poOp: "eq", poArgs: [x, y] })
-    return let_(w.b, BOOL, { poOp: "or", poArgs: [nans, same_] })
+    const nans = binary(w.b, BOOL, "and", isX, none(y))
+    const same_ = binary(w.b, BOOL, "eq", x, y)
+    return binary(w.b, BOOL, "or", nans, same_)
   }
   const p = shownAs(w.ts, a.ty, how.placed, w.settled)
   const q = shownAs(w.ts, b.ty, how.placed, w.settled)
@@ -658,7 +651,7 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
     assign(w.b, out, bothAre(w, some_(x, a.ty), some_(y, b.ty), how))
   }
   const neither = closeBody(w.b, outer)
-  w.b.at = []
+  openBody(w.b)
   assign(w.b, out, q)
   const one = closeBody(w.b, outer)
   const inner = openBody(w.b)
@@ -668,11 +661,9 @@ function bothOrNeither(w: Walk, a: Value, b: Value, how: Mode): Opnd {
   return ovOf(out)
 }
 
-// Whether values of type `a` and of type `b`, as parts of two lists or maps, can be equal.
+// Whether a value of type `a` and one of type `b` can be equal: there are such values.
 function mayBe(w: Walk, a: i32, b: i32): boolean {
-  return shapeOf(w.ts, a) != NOTHING
-    && shapeOf(w.ts, b) != NOTHING
-    && canBeEqual(w.ts, a, b)
+  return !isVacant(w.ts, a) && !isVacant(w.ts, b) && canBeEqual(w.ts, a, b)
 }
 
 // Whether two values that are stored as `a` and `b` say can be equal: a record has the fields that its type names.
@@ -696,19 +687,15 @@ function asValues(how: Mode): Mode {
 function eachEntry(w: Walk, m: Value, each: (k: Opnd, out: i32) => void) {
   const k = local(w.b, I32)
   assign(w.b, k, imm(I32, 0))
-  const out = newLabel(w.b)
-  const again = newLabel(w.b)
-  const outer = openBody(w.b)
-  const most = walked(w, I32, WALK_COUNT, m.op, [])
-  const go = let_(w.b, BOOL, { poOp: "lt", poArgs: [ovOf(k), most] })
-  leaveUnless(w.b, go, out)
-  const live = walked(w, BOOL, WALK_LIVE, m.op, [ovOf(k)])
-  const visit = openBody(w.b)
-  each(ovOf(k), out)
-  stmt(w.b, sIf(live, closeBody(w.b, visit), [], -1, false))
-  stepOn(w.b, k, imm(I32, 1))
-  branch(w.b, again)
-  closeLoop(w.b, outer, again, out)
+  const isLeft = () => {
+    const most = walked(w, I32, WALK_COUNT, m.op, [])
+    return binary(w.b, BOOL, "lt", ovOf(k), most)
+  }
+  loop(w.b, isLeft, (_again, out) => {
+    const live = walked(w, BOOL, WALK_LIVE, m.op, [ovOf(k)])
+    when(w.b, live, () => { each(ovOf(k), out) })
+    stepOn(w.b, k, imm(I32, 1))
+  })
 }
 
 // The type of the keys (part 0) or the values (part 1) of map `m`: as it is stored, or as `place` shows them, the same
@@ -763,9 +750,9 @@ function sameParts(
         const a = readField(w, shown.x, name, -1)
         const one = plain(a.ty, lasting(w, a.op))
         const b = readField(w, shown.y, name, -1)
-        need(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), shown.how))
+        orFalse(w, bothAre(w, one, plain(b.ty, lasting(w, b.op)), shown.how))
       } else {
-        need(
+        orFalse(
           w,
           bothAre(
             w,
@@ -785,19 +772,19 @@ function sameParts(
   }
   const isList = n.form == "list"
   const size = (v: Value) => if isList { lengthOf(w, v.op) } else { sizeOf(w, v.op) }
-  need(w, let_(w.b, BOOL, { poOp: "eq", poArgs: [size(x), size(y)] }))
+  orFalse(w, binary(w.b, BOOL, "eq", size(x), size(y)))
   const p = if shown == null { null } else { shown.x }
   const q = if shown == null { null } else { shown.y }
   const may = if isList { mayBe(w, readOf(w, x.ty), readOf(w, y.ty))
     && !(how.strict && areOtherNumbers(w.ts, readOf(w, x.ty), readOf(w, y.ty))) } else { mayBe(w, kidOf(w, x, p, 0), kidOf(w, y, q, 0))
     && (n.kids.length == 1 || mayBe(w, kidOf(w, x, p, 1), kidOf(w, y, q, 1))) }
   if !may {
-    give(w, let_(w.b, BOOL, { poOp: "eq", poArgs: [size(x), imm(I32, 0)] }))
+    give(w, binary(w.b, BOOL, "eq", size(x), imm(I32, 0)))
     return
   }
   if isList {
     forEach(w, x, "never", (e, k) => {
-      need(w, bothAre(w, e, inside(w, y.ty, y.op, k, false), how))
+      orFalse(w, bothAre(w, e, inside(w, y.ty, y.op, k, false), how))
     })
   } else {
     eachEntry(w, x, (k, _out) => {
@@ -819,9 +806,9 @@ function sameParts(
           findsByAll(w, x, y, k, at, how, p, q)
         }
       }
-      need(w, let_(w.b, BOOL, { poOp: "ne", poArgs: [ovOf(at), imm(I32, 0)] }))
+      orFalse(w, binary(w.b, BOOL, "ne", ovOf(at), imm(I32, 0)))
       if n.form == "set" { return }
-      need(
+      orFalse(
         w,
         bothAre(
           w,
@@ -971,10 +958,10 @@ function entryOf(
 
 // Where `is_`, sets `at` to entry `k`, counted from 1, and goes to `out`.
 function foundAt(w: Walk, at: i32, k: Opnd, is_: Opnd, out: i32) {
-  const outer = openBody(w.b)
-  assign(w.b, at, let_(w.b, I32, { poOp: "add", poArgs: [k, imm(I32, 1)] }))
-  branch(w.b, out)
-  stmt(w.b, sIf(is_, closeBody(w.b, outer), [], -1, false))
+  when(w.b, is_, () => {
+    assign(w.b, at, binary(w.b, I32, "add", k, imm(I32, 1)))
+    branch(w.b, out)
+  })
 }
 
 // ── a map's keys ────────────────────────────────────────────────────────────
@@ -988,9 +975,7 @@ function wholeHash(run: Run, key: string, t: i32, by: Instance): Instance {
   const i = newInstance(key, by.home, -1, [t], I32)
   const w = settledWalk(run, i)
   give(w, hashed(w, plain(t, ovOf(param(w.b, t))), imm(I32, WHOLE)))
-  i.code = w.b.code
-  i.code.result = I32
-  return i
+  return written(w, i)
 }
 
 // Function `key`, which gives what a `t` adds to a hash: a sum over its parts, each mixed with the code of its place. So
@@ -1025,9 +1010,26 @@ function hashOf(
     if xs.length > 1 || isShown { give(w, imm(I32, 0)) }
   }
   if ring != null && turn != null { goDeeper(w, ring, turn) }
-  i.code = w.b.code
-  i.code.result = I32
-  return i
+  return written(w, i)
+}
+
+// The number that `none` gives where `v` is null, and else what `some_` gives of it.
+function nullOr(
+  w: Walk,
+  v: Value,
+  none: () => Opnd,
+  some_: (x: Value) => Opnd,
+): Opnd {
+  const o = lasting(w, v.op)
+  const out = local(w.b, I32)
+  const test = isNull(w, o, v.ty)
+  const outer = openBody(w.b)
+  assign(w.b, out, none())
+  const then = closeBody(w.b, outer)
+  const other = openBody(w.b)
+  assign(w.b, out, some_(present(w, o, v.ty)))
+  stmt(w.b, sIf(test, then, closeBody(w.b, other), -1, true))
+  return ovOf(out)
 }
 
 // What `v`, a key or a part of one, adds to the hash at a place with code `code`, which is in a variable.
@@ -1036,19 +1038,13 @@ function hashed(w: Walk, v: Value, code: Opnd): Opnd {
     return hashed(w, plain(rootOf(w.ts, v.ty), v.op), code)
   }
   const s = shapeOf(w.ts, v.ty)
+  // There is no such value to tell from others.
+  if isVacant(w.ts, v.ty) { return code }
   if s == NULL { return folded(w, code, imm(I32, NULL_HASH)) }
   if isBox(w.ts, v.ty) { return eachWay(w, v, I32, (x) => hashed(w, x, code)) }
   if mayBeNull(w.ts, v.ty) {
-    const o = lasting(w, v.op)
-    const out = local(w.b, I32)
-    const none = isNull(w, o, v.ty)
-    const outer = openBody(w.b)
-    assign(w.b, out, folded(w, code, imm(I32, NULL_HASH)))
-    const then = closeBody(w.b, outer)
-    const other = openBody(w.b)
-    assign(w.b, out, hashed(w, present(w, o, v.ty), code))
-    stmt(w.b, sIf(none, then, closeBody(w.b, other), -1, true))
-    return ovOf(out)
+    const none = () => folded(w, code, imm(I32, NULL_HASH))
+    return nullOr(w, v, none, (x) => hashed(w, x, code))
   }
   if isSeveral(w.ts, v.ty) {
     return hashed(w, asPlain(w, plain(v.ty, v.op)), code)
@@ -1079,16 +1075,7 @@ function glimpse(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
   }
   if s == NULL || isKeyLeaf(s) { return hashed(w, v, imm(I32, 0)) }
   if mayBeNull(w.ts, v.ty) {
-    const o = lasting(w, v.op)
-    const out = local(w.b, I32)
-    const none = isNull(w, o, v.ty)
-    const outer = openBody(w.b)
-    assign(w.b, out, imm(I32, 0))
-    const then = closeBody(w.b, outer)
-    const other = openBody(w.b)
-    assign(w.b, out, glimpse(w, ls, present(w, o, v.ty), more))
-    stmt(w.b, sIf(none, then, closeBody(w.b, other), -1, true))
-    return ovOf(out)
+    return nullOr(w, v, () => imm(I32, 0), (x) => glimpse(w, ls, x, more))
   }
   if isSeveral(w.ts, v.ty) {
     return glimpse(w, ls, asPlain(w, plain(v.ty, v.op)), more)
@@ -1131,23 +1118,14 @@ function glimpseOfParts(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
         assign(w.b, code, glimpse(w, ls, x, more - 1))
       } else if mayBeNull(w.ts, x.ty) {
         // Without a look inside, any link but null may lead further.
-        const none = isNull(w, x.op, x.ty)
-        const outer = openBody(w.b)
-        assign(w.b, code, imm(I32, 0))
-        stmt(w.b, sIf(none, closeBody(w.b, outer), [], -1, false))
+        when(w.b, isNull(w, x.op, x.ty), () => {
+          assign(w.b, code, imm(I32, 0))
+        })
       }
       add(ovOf(code))
       if !isLeaf {
-        const has = let_(
-          w.b,
-          BOOL,
-          { poOp: "ne", poArgs: [ovOf(code), imm(I32, 0)] },
-        )
-        assign(
-          w.b,
-          hasParts,
-          let_(w.b, BOOL, { poOp: "or", poArgs: [has, ovOf(hasParts)] }),
-        )
+        const has = binary(w.b, BOOL, "ne", ovOf(code), imm(I32, 0))
+        assign(w.b, hasParts, binary(w.b, BOOL, "or", has, ovOf(hasParts)))
       }
     }
   } else if n.form == "list" || n.form == "map" || n.form == "set" {
@@ -1157,46 +1135,31 @@ function glimpseOfParts(w: Walk, ls: Layouts, v: Value, more: i32): Opnd {
       if isList { lengthOf(w, v.op) } else { sizeOf(w, v.op) },
     )
     add(size)
-    assign(
-      w.b,
-      hasParts,
-      let_(w.b, BOOL, { poOp: "ne", poArgs: [size, imm(I32, 0)] }),
-    )
-    if isList && more > 0 && shapeOf(w.ts, readOf(w, v.ty)) != NOTHING {
-      const outer = openBody(w.b)
-      const first = inside(w, v.ty, v.op, imm(I32, 0), false)
-      add(glimpse(w, ls, plain(first.ty, lasting(w, first.op)), more - 1))
-      stmt(w.b, sIf(ovOf(hasParts), closeBody(w.b, outer), [], -1, false))
+    assign(w.b, hasParts, binary(w.b, BOOL, "ne", size, imm(I32, 0)))
+    if isList && more > 0 && !isVacant(w.ts, readOf(w, v.ty)) {
+      when(w.b, ovOf(hasParts), () => {
+        const first = inside(w, v.ty, v.op, imm(I32, 0), false)
+        add(glimpse(w, ls, inPlace(w, first), more - 1))
+      })
     }
   }
   const out = local(w.b, I32)
   assign(w.b, out, imm(I32, 0))
-  const outer = openBody(w.b)
-  assign(
-    w.b,
-    out,
-    let_(w.b, I32, { poOp: "or", poArgs: [ovOf(sum), imm(I32, 1)] }),
-  )
-  stmt(w.b, sIf(ovOf(hasParts), closeBody(w.b, outer), [], -1, false))
+  when(w.b, ovOf(hasParts), () => {
+    assign(w.b, out, binary(w.b, I32, "or", ovOf(sum), imm(I32, 1)))
+  })
   return ovOf(out)
 }
 
 // `x` mixed with the code `h`. Its high bits go into the low ones, so that the sum of several depends on which value has
 // which code.
 function folded(w: Walk, h: Opnd, x: Opnd): Opnd {
-  const up = let_(w.b, I32, { poOp: "mul", poArgs: [h, imm(I32, 31)] })
-  const both = let_(w.b, I32, { poOp: "xor", poArgs: [x, up] })
-  const wide = lasting(
-    w,
-    let_(
-      w.b,
-      I32,
-      { poOp: "mul", poArgs: [both, imm(I32, -1640531527)] },
-    ),
-  )
-  const high = let_(w.b, I32, { poOp: "shru", poArgs: [wide, imm(I32, 15)] })
-  const mixed = let_(w.b, I32, { poOp: "xor", poArgs: [high, wide] })
-  return let_(w.b, I32, { poOp: "mul", poArgs: [mixed, imm(I32, -2048144789)] })
+  const up = binary(w.b, I32, "mul", h, imm(I32, 31))
+  const both = binary(w.b, I32, "xor", x, up)
+  const wide = lasting(w, binary(w.b, I32, "mul", both, imm(I32, -1640531527)))
+  const high = binary(w.b, I32, "shru", wide, imm(I32, 15))
+  const mixed = binary(w.b, I32, "xor", high, wide)
+  return binary(w.b, I32, "mul", mixed, imm(I32, -2048144789))
 }
 
 // `names` in ascending order: two records with the same fields may have them in any.
@@ -1221,7 +1184,7 @@ function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
   const h = local(w.b, I32)
   assign(w.b, h, folded(w, code, imm(I32, 0)))
   const add = (x: Opnd) => {
-    assign(w.b, h, let_(w.b, I32, { poOp: "add", poArgs: [x, ovOf(h)] }))
+    assign(w.b, h, binary(w.b, I32, "add", x, ovOf(h)))
   }
   if n.form == "record" {
     for name, k in inOrder(n.names) {
@@ -1234,7 +1197,7 @@ function partsHash(w: Walk, v: Value, code: Opnd, shown: Value | null): Opnd {
   if n.form == "list" {
     forEach(w, v, "never", (e, k) => {
       const x = widest(w, e)
-      const next = let_(w.b, I32, { poOp: "add", poArgs: [k, imm(I32, 1)] })
+      const next = binary(w.b, I32, "add", k, imm(I32, 1))
       add(hashed(w, x, lasting(w, folded(w, code, next))))
     })
     return ovOf(h)

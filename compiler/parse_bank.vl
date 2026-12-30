@@ -3,10 +3,10 @@
 // its nodes, spelling trees, side-table rows, extern rows and parse flags appended with every
 // index moved onto the current arena ends. Only a
 // parse that raised no diagnostic is kept, and a host that compiles once never banks.
-import { i32ListEq } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
+  AsMode,
   BinExpr,
   Block,
   BoolLit,
@@ -37,12 +37,14 @@ import {
   P,
   Param,
   Paren,
+  PbShift,
   PbSide,
   Program,
   RetStmt,
   ShapeForm,
   Spread,
   StrLit,
+  Strays,
   TypeDecl,
   TypeRef,
   Unary,
@@ -52,7 +54,6 @@ import {
   nodeAt,
   parseFlagsMerge,
   parseFlagsNow,
-  pbBadTake,
   pbInts,
   pbMv,
   pbMvList,
@@ -67,12 +68,10 @@ import {
 } from "./ast"
 
 // One banked parse: `nodes` and `root` relative to the module's first node, `posRel` the
-// cursor relative to its first token, `toks` its token count, `flags` its own parse flags, and
-// `cut` the token ranges the driver left out of it.
+// cursor relative to its first token, `toks` its token count and `flags` its own parse flags.
 type PbSlot = {
   key: string,
   src: string,
-  cut: i32[],
   nodes: Node[],
   side: PbSide,
   toks: i32,
@@ -84,47 +83,52 @@ type PbSlot = {
 // The slot cap: a harness that commits many distinct keys clears the bank rather than grow it.
 const PB_SLOTS_MAX = 256
 
-let pbSlots: PbSlot[] = []
+type Bank = {
+  slots: PbSlot[],
+  on: boolean,
+  // Whether a test asked how the bank answers, which it does of a build that keeps its tokens.
+  probed: boolean,
+  // Parses replayed, banked, and refused a slot.
+  hits: i32,
+  kept: i32,
+  refused: i32,
+}
 
-let pbOn = 1
-// Whether a test asked how the bank answers, which it does of a build that keeps its tokens.
-let pbProbed = false
-export function parseReplayProbed(): boolean { return pbProbed }
-let pbHits = 0
-let pbKept = 0
-let pbRefused = 0
+function newBank(on: boolean, probed: boolean): Bank {
+  return { slots: [], on, probed, hits: 0, kept: 0, refused: 0 }
+}
+
+// It lasts from one compile to the next.
+let bank = newBank(true, false)
+
+export function parseReplayProbed(): boolean { return bank.probed }
 
 // Turn replay on (1, the default) or off (0) for later compiles, emptying the bank and its
 // counters either way, so a test can grade a fresh parse against a replayed one.
 export function parseReplaySet(on: i32): i32 {
-  pbProbed = true
-  pbOn = on
-  pbSlots = []
-  pbHits = 0
-  pbKept = 0
-  pbRefused = 0
+  bank = newBank(on != 0, true)
   return 0
 }
 
 // 0 = slots, 1 = parses replayed, 2 = parses banked, 3 = clean parses refused a slot.
 export function parseReplayStat(which: i32): i32 {
-  if which == 0 { return pbSlots.length }
-  if which == 1 { return pbHits }
-  if which == 2 { return pbKept }
-  if which == 3 { return pbRefused }
+  if which == 0 { return bank.slots.length }
+  if which == 1 { return bank.hits }
+  if which == 2 { return bank.kept }
+  if which == 3 { return bank.refused }
   return -1
 }
 
 // The arena lengths a module's parse starts from, taken before its tokens load; empty when
 // nothing will be banked or served, which every later call reads as "off".
 export function parseBankOpen(oneShot: i32): i32[] {
-  if pbOn == 0 || oneShot != 0 { return [] }
+  if !bank.on || oneShot != 0 { return [] }
   return pbSideOpen()
 }
 
 function pbSlotOf(key: string): i32 {
-  for pbSlot, i in pbSlots {
-    if pbSlot.key == key { return i }
+  for s, i in bank.slots {
+    if s.key == key { return i }
   }
   return -1
 }
@@ -136,19 +140,15 @@ function pbSlotOf(key: string): i32 {
 export function parseBankServe(
   key: string,
   src: string,
-  cut: i32[],
   o: i32[],
   share: boolean,
 ): i32 {
   if o.length == 0 { return -1 }
   const si = pbSlotOf(key)
   if si < 0 { return -1 }
-  const s = pbSlots[si]
+  const s = bank.slots[si]
   const tb = o[1]
-  if s.src != src
-    || !i32ListEq(s.cut, cut)
-    || s.toks != tokStreamLen() - tb
-    || !pbSideFits() {
+  if s.src != src || s.toks != tokStreamLen() - tb || !pbSideFits() {
     return -1
   }
   // A fresh parse bumps the epoch at its start; the replay stands for one.
@@ -162,15 +162,20 @@ export function parseBankServe(
       i = i + 1
     }
   }
+  // No row strays: `parseBankKeep` refuses one out of range.
+  const out: Strays = { any: false }
+  const m: Move = {
+    nodes: { lo: 0, hi: nn, d: nb, out },
+    toks: { lo: 0, hi: s.toks, d: tb, out },
+  }
   while i < nn {
-    P.nodes.push(pbNode(s.nodes[i], 0, nn, nb, 0, s.toks, tb))
+    P.nodes.push(pbNode(s.nodes[i], m))
     i = i + 1
   }
   pbSidePut(s.side, nb, nn, tb, s.toks)
-  pbBadTake()
   P.pos = tb + s.posRel
   parseFlagsMerge(s.flags)
-  pbHits = pbHits + 1
+  bank.hits = bank.hits + 1
   return nb + s.root
 }
 
@@ -184,16 +189,19 @@ export function parseRowsOf(o: i32[], root: i32): ParseRows {
   const ne = P.nodes.length
   const tb = o[1]
   const side = pbSideTake(o)
-  const nodes: Node[] = []
-  for i in nb until ne {
-    nodes.push(pbNode(nodeAt(i), nb, ne, -nb, tb, tokStreamLen(), -tb))
+  const out: Strays = { any: false }
+  const m: Move = {
+    nodes: { lo: nb, hi: ne, d: -nb, out },
+    toks: { lo: tb, hi: tokStreamLen(), d: -tb, out },
   }
-  const rel = pbMv(root, nb, ne, -nb)
+  const nodes: Node[] = []
+  for i in nb until ne { nodes.push(pbNode(nodeAt(i), m)) }
+  const rel = pbMv(root, m.nodes)
   return {
     nodes: nodes,
     side: side,
     root: rel,
-    ok: !pbBadTake() && side.ok && rel >= 0,
+    ok: !out.any && side.ok && rel >= 0,
   }
 }
 
@@ -202,7 +210,6 @@ export function parseRowsOf(o: i32[], root: i32): ParseRows {
 export function parseBankKeep(
   key: string,
   src: string,
-  cut: i32[],
   o: i32[],
   root: i32,
 ): i32 {
@@ -210,13 +217,12 @@ export function parseBankKeep(
   const tb = o[1]
   const rows = parseRowsOf(o, root)
   if !rows.ok {
-    pbRefused = pbRefused + 1
+    bank.refused = bank.refused + 1
     return 0
   }
   const slot: PbSlot = {
     key: key,
     src: src,
-    cut: cut,
     nodes: rows.nodes,
     side: rows.side,
     toks: tokStreamLen() - tb,
@@ -226,229 +232,103 @@ export function parseBankKeep(
   }
   const si = pbSlotOf(key)
   if si >= 0 {
-    pbSlots[si] = slot
+    bank.slots[si] = slot
   } else {
-    if pbSlots.length >= PB_SLOTS_MAX { pbSlots = [] }
-    pbSlots.push(slot)
+    if bank.slots.length >= PB_SLOTS_MAX { bank.slots = [] }
+    bank.slots.push(slot)
   }
-  pbKept = pbKept + 1
+  bank.kept = bank.kept + 1
   return 1
 }
 
-function pbAt(n: Node): Node { return n }
+// How far a copy moves the indices of nodes and of tokens.
+type Move = { nodes: PbShift, toks: PbShift }
 
-// `pbNode`'s copy of a range loop `n`, its child nodes in `[lo, hi)` moved by `d`.
-function pbForRange(n: ForRange, lo: i32, hi: i32, d: i32): Node {
-  return pbAt(
-    {
-      frVar: n.frVar,
-      frFrom: pbMv(n.frFrom, lo, hi, d),
-      frTo: pbMv(n.frTo, lo, hi, d),
-      frStep: pbMv(n.frStep, lo, hi, d),
-      frExcl: n.frExcl,
-      frBody: pbMv(n.frBody, lo, hi, d),
-      frLabel: n.frLabel,
-      pos: n.pos,
-    },
-  )
+// Field `name` of a node, `x`, moved by `m`. A plain number and a token index are named here;
+// any other `i32` is a node index.
+function movedInt(name: string, x: i32, m: Move): i32 {
+  return match name {
+    "pos" | "boolVal" | "binTpl" | "binIdent" | "parRest" | "whileBlk" | "brkHasVal" => x
+    "tdNew" | "tdFlat" | "udNew" | "isNeg" | "lvSlot" | "shKind" => x
+    "errAt" => pbMv(x, m.toks)
+    _ => pbMv(x, m.nodes)
+  }
 }
 
-// `pbNode`'s copy of a `match` `n`, its child nodes in `[lo, hi)` moved by `d`.
-function pbMatch(n: MatchExpr, lo: i32, hi: i32, d: i32): Node {
-  return pbAt(
-    {
-      matchScrut: pbMv(n.matchScrut, lo, hi, d),
-      matchPats: pbMvList(n.matchPats, 0, lo, hi, d),
-      matchBinds: pbMvList(n.matchBinds, 0, lo, hi, d),
-      matchArmStart: pbInts(n.matchArmStart, 0),
-      matchArmCount: pbInts(n.matchArmCount, 0),
-      matchBodies: pbMvList(n.matchBodies, 0, lo, hi, d),
-      pos: n.pos,
-    },
-  )
+function movedInts(name: string, xs: i32[], m: Move): i32[] {
+  return match name {
+    "matchArmStart" | "matchArmCount" => pbInts(xs, 0)
+    "impNameToks" => pbMvList(xs, 0, m.toks)
+    _ => pbMvList(xs, 0, m.nodes)
+  }
 }
 
-// A deep copy of node `n` with every child node index in `[lo, hi)` moved by `d` and every
-// token index in `[tlo, thi)` by `td`. Exhaustive over `Node`, so no kind is half-copied.
-function pbNode(
-  n: Node,
-  lo: i32,
-  hi: i32,
-  d: i32,
-  tlo: i32,
-  thi: i32,
-  td: i32,
-): Node {
+// Only a type's text spells a `typeof`.
+function movedText(name: string, s: string, m: Move): string {
+  return match name {
+    "tyName" | "isVariant" | "asTy" => pbTypeofName(s, m.nodes)
+    _ => s
+  }
+}
+
+function movedTexts(name: string, xs: string[], m: Move): string[] {
+  return if name == "udVariants" { pbTypeofNames(xs, 0, m.nodes) } else { pbStrs(xs, 0) }
+}
+
+// A copy of the record `n`, its lists too, with the indices it holds moved by `m`.
+function moved<T>(n: T, m: Move): T {
+  return { for field f: F in T: match F {
+    i32 => movedInt(f.name, n.[f], m)
+    i32[] => movedInts(f.name, n.[f], m)
+    AsMode => n.[f]
+    string => movedText(f.name, n.[f], m)
+    string[] => movedTexts(f.name, n.[f], m)
+    _ => n.[f]
+  } }
+}
+
+// `moved` of whichever kind `n` is.
+function pbNode(n: Node, m: Move): Node {
   return match n {
-    NumLit => pbAt({ numText: n.numText, pos: n.pos })
-    StrLit => pbAt({ strText: n.strText, pos: n.pos })
-    CharLit => pbAt({ charText: n.charText, pos: n.pos })
-    BoolLit => pbAt({ boolVal: n.boolVal, pos: n.pos })
-    NullLit => pbAt({ nullKw: n.nullKw, pos: n.pos })
-    Ident => pbAt({ identName: n.identName, pos: n.pos })
-    Unary => pbAt({ unOp: n.unOp, unArg: pbMv(n.unArg, lo, hi, d), pos: n.pos })
-    BinExpr => pbAt(
-      {
-        binOp: n.binOp,
-        binLeft: pbMv(n.binLeft, lo, hi, d),
-        binRight: pbMv(n.binRight, lo, hi, d),
-        pos: n.pos,
-        binCompound: n.binCompound,
-        binTpl: n.binTpl,
-        binIdent: n.binIdent,
-      },
-    )
-    Call => pbAt(
-      {
-        callFn: pbMv(n.callFn, lo, hi, d),
-        callArgs: pbMvList(n.callArgs, 0, lo, hi, d),
-        callArgNames: pbStrs(n.callArgNames, 0),
-        pos: n.pos,
-      },
-    )
-    Member => pbAt({ memObj: pbMv(n.memObj, lo, hi, d), memProp: n.memProp, pos: n.pos })
-    OptMember => pbAt(
-      {
-        omObj: pbMv(n.omObj, lo, hi, d),
-        omProp: n.omProp,
-        omDot: n.omDot,
-        pos: n.pos,
-      },
-    )
-    Paren => pbAt({ parInner: pbMv(n.parInner, lo, hi, d), pos: n.pos })
-    ErrExpr => pbAt({ errWhat: n.errWhat, errAt: pbMv(n.errAt, tlo, thi, td), pos: n.pos })
-    LetDecl => pbAt(
-      {
-        letKw: n.letKw,
-        letName: n.letName,
-        letType: pbMv(n.letType, lo, hi, d),
-        letInit: pbMv(n.letInit, lo, hi, d),
-        pos: n.pos,
-      },
-    )
-    Param => pbAt(
-      {
-        parName: n.parName,
-        parType: pbMv(n.parType, lo, hi, d),
-        parDefault: pbMv(n.parDefault, lo, hi, d),
-        parRest: n.parRest,
-        pos: n.pos,
-      },
-    )
-    TypeRef => pbAt({ tyName: pbTypeofName(n.tyName, lo, hi, d), pos: n.pos })
-    FuncDecl => pbAt(
-      {
-        fnName: n.fnName,
-        fnTyParams: pbStrs(n.fnTyParams, 0),
-        fnParams: pbMvList(n.fnParams, 0, lo, hi, d),
-        fnRet: pbMv(n.fnRet, lo, hi, d),
-        fnBody: pbMv(n.fnBody, lo, hi, d),
-        pos: n.pos,
-      },
-    )
-    IfStmt => pbAt(
-      {
-        ifCond: pbMv(n.ifCond, lo, hi, d),
-        ifThen: pbMv(n.ifThen, lo, hi, d),
-        ifElse: pbMv(n.ifElse, lo, hi, d),
-        pos: n.pos,
-      },
-    )
-    WhileStmt => pbAt(
-      {
-        whileCond: pbMv(n.whileCond, lo, hi, d),
-        whileBody: pbMv(n.whileBody, lo, hi, d),
-        whileLabel: n.whileLabel,
-        pos: n.pos,
-        whileBlk: n.whileBlk,
-        whileLv: pbMv(n.whileLv, lo, hi, d),
-      },
-    )
-    BreakStmt => pbAt(
-      { brkKw: n.brkKw, brkLabel: n.brkLabel, pos: n.pos, brkHasVal: n.brkHasVal },
-    )
-    ContinueStmt => pbAt({ contKw: n.contKw, contLabel: n.contLabel, pos: n.pos })
-    RetStmt => pbAt({ retArg: pbMv(n.retArg, lo, hi, d), pos: n.pos })
-    Block => pbAt({ blkStmts: pbMvList(n.blkStmts, 0, lo, hi, d), pos: n.pos })
-    Program => pbAt({ progStmts: pbMvList(n.progStmts, 0, lo, hi, d), pos: n.pos })
-    FieldDef => pbAt({ fdName: n.fdName, fdType: pbMv(n.fdType, lo, hi, d), pos: n.pos })
-    TypeDecl => pbAt(
-      {
-        tdName: n.tdName,
-        tdFields: pbMvList(n.tdFields, 0, lo, hi, d),
-        pos: n.pos,
-        tdNew: n.tdNew,
-        tdFlat: n.tdFlat,
-      },
-    )
-    FieldInit => pbAt({ fiName: n.fiName, fiValue: pbMv(n.fiValue, lo, hi, d), pos: n.pos })
-    ObjLit => pbAt({ objFields: pbMvList(n.objFields, 0, lo, hi, d), pos: n.pos })
-    ArrayLit => pbAt({ arrElems: pbMvList(n.arrElems, 0, lo, hi, d), pos: n.pos })
-    Index => pbAt(
-      {
-        idxArr: pbMv(n.idxArr, lo, hi, d),
-        idxIndex: pbMv(n.idxIndex, lo, hi, d),
-        pos: n.pos,
-      },
-    )
-    UnionDecl => pbAt(
-      {
-        udName: n.udName,
-        udVariants: pbTypeofNames(n.udVariants, 0, lo, hi, d),
-        pos: n.pos,
-        udNew: n.udNew,
-      },
-    )
-    IsExpr => pbAt(
-      {
-        isObj: pbMv(n.isObj, lo, hi, d),
-        isVariant: pbTypeofName(n.isVariant, lo, hi, d),
-        pos: n.pos,
-        isNeg: n.isNeg,
-      },
-    )
-    AsExpr => pbAt(
-      {
-        asObj: pbMv(n.asObj, lo, hi, d),
-        asTy: pbTypeofName(n.asTy, lo, hi, d),
-        asMode: n.asMode,
-        pos: n.pos,
-      },
-    )
-    ForRange => pbForRange(n, lo, hi, d)
-    ForIn => pbAt(
-      {
-        fiVar: n.fiVar,
-        fiVar2: n.fiVar2,
-        fiDecl1: pbMv(n.fiDecl1, lo, hi, d),
-        fiDecl2: pbMv(n.fiDecl2, lo, hi, d),
-        fiIter: pbMv(n.fiIter, lo, hi, d),
-        fiBody: pbMv(n.fiBody, lo, hi, d),
-        fiLabel: n.fiLabel,
-        pos: n.pos,
-      },
-    )
-    MatchExpr => pbMatch(n, lo, hi, d)
-    ImportDecl => pbAt(
-      {
-        impPath: n.impPath,
-        impNames: pbStrs(n.impNames, 0),
-        impLocals: pbStrs(n.impLocals, 0),
-        impNameToks: pbMvList(n.impNameToks, 0, tlo, thi, td),
-        pos: n.pos,
-      },
-    )
-    Spread => pbAt({ spdArg: pbMv(n.spdArg, lo, hi, d), pos: n.pos })
-    LoopVar => pbAt({ lvLoop: pbMv(n.lvLoop, lo, hi, d), lvSlot: n.lvSlot, pos: n.pos })
-    ShapeForm => pbAt(
-      {
-        shKind: n.shKind,
-        shA: pbMv(n.shA, lo, hi, d),
-        shB: pbMv(n.shB, lo, hi, d),
-        shName: n.shName,
-        shTy: n.shTy,
-        pos: n.pos,
-      },
-    )
+    NumLit => moved<NumLit>(n, m)
+    StrLit => moved<StrLit>(n, m)
+    CharLit => moved<CharLit>(n, m)
+    BoolLit => moved<BoolLit>(n, m)
+    NullLit => moved<NullLit>(n, m)
+    Ident => moved<Ident>(n, m)
+    Unary => moved<Unary>(n, m)
+    BinExpr => moved<BinExpr>(n, m)
+    Call => moved<Call>(n, m)
+    Member => moved<Member>(n, m)
+    OptMember => moved<OptMember>(n, m)
+    Paren => moved<Paren>(n, m)
+    ErrExpr => moved<ErrExpr>(n, m)
+    LetDecl => moved<LetDecl>(n, m)
+    Param => moved<Param>(n, m)
+    TypeRef => moved<TypeRef>(n, m)
+    FuncDecl => moved<FuncDecl>(n, m)
+    IfStmt => moved<IfStmt>(n, m)
+    WhileStmt => moved<WhileStmt>(n, m)
+    BreakStmt => moved<BreakStmt>(n, m)
+    ContinueStmt => moved<ContinueStmt>(n, m)
+    RetStmt => moved<RetStmt>(n, m)
+    Block => moved<Block>(n, m)
+    Program => moved<Program>(n, m)
+    FieldDef => moved<FieldDef>(n, m)
+    TypeDecl => moved<TypeDecl>(n, m)
+    FieldInit => moved<FieldInit>(n, m)
+    ObjLit => moved<ObjLit>(n, m)
+    ArrayLit => moved<ArrayLit>(n, m)
+    Index => moved<Index>(n, m)
+    UnionDecl => moved<UnionDecl>(n, m)
+    IsExpr => moved<IsExpr>(n, m)
+    AsExpr => moved<AsExpr>(n, m)
+    ForRange => moved<ForRange>(n, m)
+    ForIn => moved<ForIn>(n, m)
+    MatchExpr => moved<MatchExpr>(n, m)
+    ImportDecl => moved<ImportDecl>(n, m)
+    Spread => moved<Spread>(n, m)
+    LoopVar => moved<LoopVar>(n, m)
+    ShapeForm => moved<ShapeForm>(n, m)
   }
 }

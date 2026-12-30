@@ -123,7 +123,8 @@ nothing in the file is called so, and a variable's type where what it begins wit
 `unused-pure-expression` is the linter's for a value without a call in it. The core adds a call whose result
 nothing uses and that does nothing else (`unused.vl`). The walk notes which statements of code each such call made
 (`Instance.drops`), and `findings.vl:agreed` asks `effects.vl` what those do once the program has settled, the
-functions that they run included. So `xs.map(f)` is found for an `f` that only computes, and not for one that
+functions that they run included. What a walk drops is asked once, with its body read once for all of it
+(`unused.vl:unusedIn`), since no settled walk changes while findings are joined. So `xs.map(f)` is found for an `f` that only computes, and not for one that
 prints. A call is passed over where it changes something that it didn't make, writes a variable of a module, calls
 the host, calls a function through a value of a written function type, or may stop at a `!`, an `as!` or a call
 that never returns, which it may be written for. Where a caller chooses a type, the code that runs for another one
@@ -163,6 +164,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
   It is wrong, too, where a variable begins with a lambda that gives nothing and then gets a function without its
   `return` (`let g = (x: i32): void => { print(x) }`, then `g = f`), or where it gets a lambda that gives nothing and
   isn't written to: `lost.vl:oneOf` looks at functions with a name first.
+  Nor is it given for a call that ends a body whose result may be null: the call gives nothing, and the body `null`.
   It doesn't ask whether the value would fit: an `if` with no `else` then gives `null` too, and a value of another type
   is told next.
 - The note is not given either where the variable gets a function whose type has its nothing from a type parameter:
@@ -219,7 +221,7 @@ The cases of `tests/cases/` name theirs with `@hint`, `@info` and `@warning`.
 - A function inside another that has type parameters or untyped parameters of its own is judged by the calls there
   are, against D3.1b.
 - A lambda that a function with an untyped parameter gets is judged by the calls there are.
-- `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nonempty.vl`).
+- `xs.pop() ?? d` and `xs.pop()!` inside `while xs.length > 0` are not found (`nulls.vl:isFilled`).
 - An annotation is told redundant by the type of its own binding. A variable that is computed from it and has no
   type written can get another number type without it: `const a: i32 = 100000` and then `const b = a * a`.
   So does a constant such as `0xFFFFFFFF`, which is `-1` as an `i32` and a larger number as an `i64`.

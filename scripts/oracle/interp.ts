@@ -3897,10 +3897,15 @@ export class Interp {
       if (!def) continue;
       if (def === "param") return null;
       const home = tyDefHome.get(def) ?? e;
+      // A name for another declared type is that type (T10.1).
+      const names = (n: string): boolean => {
+        const d = n === tn ? null : home.types.get(n);
+        return n === tn || !!d && d !== "param" && !d.nominal && d.ty.k === "name" && d.ty.name !== n && names(d.ty.name);
+      };
       const fs = (home.fns.get("toString") ?? []).filter((f) => {
         const p = f.decl.params;
         return p.length === 1 && p[0].name === "self" && f.decl.tparams.length === 0 &&
-          p[0].ty?.k === "name" && p[0].ty.name === tn;
+          p[0].ty?.k === "name" && names(p[0].ty.name);
       });
       return fs.length === 1 ? fs[0] : null;
     }
@@ -5035,7 +5040,8 @@ export class Interp {
       // The remainder propagates where the operand is a union; over a bare type parameter the
       // miss is the function's null (as-pin-miss-positions).
       const st = this.declTy(e.e, env);
-      const overUnion = (() => { try { return !st || this.resolve(st, env).k === "union"; } catch { return true; } })();
+      const d = st && st.k === "name" ? env.lookupTy(st.name) : null;
+      const overUnion = !(d === "param" || (d && d.bound)) && (() => { try { return !st || this.resolve(st, env).k === "union"; } catch { return true; } })();
       return this.castFail(e, "not a member", overUnion ? v : null);
     }
     const k = t.name;

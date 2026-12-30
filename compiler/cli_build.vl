@@ -7,12 +7,12 @@
 // the compile cache. Everything else is here: the heap-window checks, `--dts`, the source map,
 // the `-O` chain (`opt_pipe.vl`) and its rung, `--wat`, and the engine's verdict.
 
-import { CmdLine, argsAll, argsGet, argsHex } from "./cli_args"
+import { indexOf, join } from "std:str"
+import { CmdLine, argsAll, argsGet, argsHex, argsI64Str } from "./cli_args"
 import { helpStyled } from "./cli_help"
 import { i32ToStr } from "./ast"
 import { cliSplitLines } from "./cli_util"
-import { W } from "./gen_state"
-import { builtBoundary } from "./driver"
+import { builtBoundary, builtChunks } from "./driver"
 import { dtsAt, dtsBuild, dtsLen } from "./emit_dts"
 import { hostArgPush, hostArgReset } from "./host_arg"
 import { invalidOutAt, invalidOutLen, invalidReportOut } from "./invalid_report"
@@ -23,7 +23,13 @@ import {
   optPipeResumeOf,
   optPipeStartOf,
 } from "./opt_pipe"
-import { srcInSet, srcMapText, srcRowsMove, srcRowsRead } from "./src_rows"
+import {
+  SrcRows,
+  srcMapText,
+  srcNoRows,
+  srcRowsMove,
+  srcRowsRead,
+} from "./src_rows"
 import { spFileName, spParent, spRelative } from "./src_paths"
 import { putText } from "./wasm_names"
 
@@ -61,7 +67,7 @@ const BINARYEN_FEATURES = [
   "--enable-nontrapping-float-to-int", "--enable-multivalue",
 ]
 
-// The default `std:buffer` window's base (`gHeapBase`).
+// The default `std:buffer` window's base (`host_memory.vl`).
 const HEAP_BASE_DEFAULT = 1024
 
 // `optPipeStart`'s option bits for the build's own flags (`O_*` in `opt_pipe.vl`).
@@ -116,7 +122,9 @@ export type Build = {
   // The module and what is made from it.
   emitted: u8[],
   module: u8[],
+  // The source map, and the rows it is written from.
   mapText: string,
+  src: SrcRows,
   dtsText: string,
   realOut: string,
   realIn: string,
@@ -161,6 +169,7 @@ export function buildBegin(
     emitted: [],
     module: [],
     mapText: "",
+    src: srcNoRows(),
     dtsText: "",
     realOut: "",
     realIn: "",
@@ -183,7 +192,7 @@ export function buildAfterCompile(
   invalid: string,
 ): i32 {
   const emitted: u8[] = []
-  for c in W.chunks {
+  for c in builtChunks() {
     for x in c.b { emitted.push(x) }
   }
   if invalid != "" { return bInvalid(bld, invalid, emitted, true) }
@@ -304,7 +313,7 @@ export function buildResume(
       bld,
       BUILD_SPAWN,
       "wasm-dis",
-      bJoin(argv, "\n"),
+      join(argv, "\n"),
       [],
       K_WAT_SPAWNED,
     )
@@ -356,7 +365,7 @@ export function buildResume(
 function bSections(bld: Build): i32 {
   bld.module = bld.emitted
   if bld.map {
-    srcRowsRead(bld.emitted)
+    bld.src = srcRowsRead(bld.emitted) ?? srcNoRows()
     bld.mapText = bMapJson(bld)
     // `vl-src`'s rows describe the emitter's bytes, which binaryen rewrites, so `-O` drops it;
     // the name section goes unless `--names` asks for it. Both follow the code, so dropping them
@@ -369,12 +378,12 @@ function bSections(bld: Build): i32 {
   if bld.rung == 0 { return bAfterOpt(bld) }
   // The chain is a function of the emitted bytes, the options and, under a map, the paths it
   // names; a hit skips it.
-  let key = bJoin(
+  let key = join(
     [i32ToStr(bld.rung), i32ToStr(bOptions(bld)), i32ToStr(bld.low)],
     "\0",
   )
   if bld.map {
-    key = bJoin([key, bld.input, bld.out, bld.realIn, bld.realOut], "\0")
+    key = join([key, bld.input, bld.out, bld.realIn, bld.realOut], "\0")
   }
   return bAsk(bld, BUILD_CACHE_GET, "opt", key, bld.emitted, K_OPT_GOT)
 }
@@ -392,14 +401,15 @@ function bServe(bld: Build, rq: i32): i32 {
     return bAsk(bld, BUILD_VALIDATE, "", "parser", data, K_VALIDATED)
   }
   if rq == 4 {
-    srcInSet(data)
-    if srcRowsMove() != 1 {
+    const src = srcRowsMove(bld.src, data)
+    if src == null {
       bErr(
         bld,
         "Error: the compiler's -O pipeline wrote a moves stream it cannot read",
       )
       return bEnd(bld, EXIT_FAILED)
     }
+    bld.src = src
     return bAsk(
       bld,
       BUILD_WRITE_FILE,
@@ -444,7 +454,7 @@ function bNextStage(bld: Build): i32 {
     argv.push("-o")
     argv.push(bld.sink)
     bld.stageAt = bld.stageAt + 1
-    return bAsk(bld, BUILD_SPAWN, "wasm-opt", bJoin(argv, "\n"), [], K_STAGE)
+    return bAsk(bld, BUILD_SPAWN, "wasm-opt", join(argv, "\n"), [], K_STAGE)
   }
   return bAsk(bld, BUILD_READ_BYTES, bld.sink, "", [], bld.stageThen)
 }
@@ -502,7 +512,7 @@ function bInvalid(
   }
   hostArgReset()
   const by = if emitted { "" } else { "binaryen" }
-  for cp in bJoin([text, text, bld.input, by], "\0") { hostArgPush(cp) }
+  for cp in join([text, text, bld.input, by], "\0") { hostArgPush(cp) }
   invalidReportOut()
   return bFail(bld, "Error: " + bInvalidOut(), EXIT_COMPILER_BUG)
 }
@@ -586,7 +596,7 @@ function bMapJson(bld: Build): string {
   }
   let entry = spFileName(bld.input)
   if entry == "" { entry = bld.input }
-  return srcMapText(root, entry)
+  return srcMapText(bld.src, root, entry)
 }
 
 // The rung's argv, split into its `--then`-separated stages.
@@ -606,14 +616,6 @@ function bArgvOut(): string[] {
   optPipeArgv()
   const b = optOutBytes()
   return cliSplitLines(__str_from_bytes__(b, 0, b.length))
-}
-
-// `parts` joined by `sep`.
-function bJoin(parts: string[], sep: string): string {
-  if parts.length == 0 { return "" }
-  let s = parts[0]
-  for p in parts.slice(1, parts.length) { s = s + sep + p }
-  return s
 }
 
 function bOptions(bld: Build): i32 {
@@ -724,7 +726,9 @@ export function buildSharedArgv(cl: CmdLine): string[] {
   if shared != "" { v.push("--shared-memory=" + shared) }
   for f in [["initial", "--initial-memory="], ["max", "--max-memory="]] {
     const pages = argsGet(cl, f[0])
-    if pages != "" { v.push(f[1] + bDec((bNum(pages, 0) as i64) * 65536)) }
+    if pages != "" {
+      v.push(f[1] + argsI64Str((bNum(pages, 0) as i64) * 65536))
+    }
   }
   return v
 }
@@ -741,12 +745,7 @@ export function buildRunData(cl: CmdLine, afterDash: i32): string {
   for x in ext { v.push(x) }
   const args = argsAll(cl, "arg")
   for a in args.slice(0, args.length - afterDash) { v.push(a) }
-  return bJoin(v, "\0")
-}
-
-function bDec(n: i64): string {
-  const d = i32ToStr((n % 10) as% i32)
-  return if n < 10 { d } else { bDec(n ~/ 10) + d }
+  return join(v, "\0")
 }
 
 // `vl run`'s `--root` directory, absolute, or "" (one of the host's `facts`).
@@ -833,7 +832,7 @@ export function buildStd(bld: Build, facts: string[], color: boolean): i32 {
     bld.stageAt = 4
     return bStdNext(bld)
   }
-  const dir = bJoin(facts.slice(end, facts.length), "\n")
+  const dir = join(facts.slice(end, facts.length), "\n")
   let out = "std: embedded in this binary\n"
   if dir != "" { out = "std: " + dir + " (" + facts[0] + ")\n" }
   out = out + "     " + facts[1] + " modules, " + facts[2] + "\n"
@@ -885,9 +884,7 @@ function bStdRead(bld: Build, src: string): i32 {
 
 function bStdName(bld: Build): string {
   const f = bld.facts[bld.stageAt]
-  let i = 0
-  while f[i] != '\t' { i = i + 1 }
-  return f.slice(0, i)
+  return f.slice(0, indexOf(f, "\t"))
 }
 
 // Prints `text` to stdout and ends.

@@ -989,7 +989,8 @@ function g(a: A | null): C | null {
 > from the same place, so one form covers both.
 
 > Status: partial: a cast to a set of integer literals is refused if no member of the union has the type of the literals (`u as? (1 | 2)` with `u: i64 | null`). If a call gives a
-> type parameter a union, a failed `as` in the function returns the value itself.
+> type parameter a union, a plain `as` is refused as not built after a test of the value, and where nothing
+> written says its type.
 
 ### <a id="e8-6a"></a>**E8.6a** Casting to a type that is narrower inside
 
@@ -1060,8 +1061,8 @@ print(bs[0].n) // prints 1
 > original. A number has no such question, since nobody can tell a copied number from the original. A test
 > with `is` follows the same rule ([narrowing.md §N1.2](narrowing.md#n1-2)).
 
-> Status: partial: a value that the function built itself cannot be kept without a copy, and a `push` on
-> a name for an `i32[] | K[]` is refused even if it fits both.
+> Status: partial: a value that the function built itself cannot be kept without a copy, and a `push` of a
+> record that fits every type is refused if the program reads such a list.
 
 ### <a id="e8-7"></a>**E8.7** Casts that are refused
 
@@ -1890,8 +1891,8 @@ f(1)
 > become the result, and it cannot be dropped in silence either, since the function would then return
 > `T | null`. A call is refused like any other value, so that `h(k)` and `h(k) + 1` are treated alike.
 
-> Status: partial: if a function has a written return type, such as `i32 | null`, a body that ends with a `print(k)`
-> or an assignment is refused, and needs a `return null` after it.
+> Status: partial: a value at the end of a labelled block is dropped, and so is one at the end of only some branches where
+> the return type is written and allows `null`.
 
 ### <a id="e13-2"></a>**E13.2** `if` as a value
 

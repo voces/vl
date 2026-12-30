@@ -1,60 +1,12 @@
 // Loading source onto the shared token stream: the lex, the doc comments it finds, and the
 // positions of the parse-stage diagnostics that have no token to anchor at. The driver loads
 // every module through it, and the checker's deep-`is` stage loads its generated walkers.
-import {
-  P,
-  callNeverReset,
-  dgAllLossless,
-  externReset,
-  tokStreamLen,
-  tokStreamReset,
-  tsReset,
-} from "./ast"
+import { DiagSpot, DocLine, P, dgAllLossless, tokStreamLen } from "./ast"
 import { Comment, tokenize } from "./lexer"
-import { sidReset } from "./symbols"
-
-// One `///` comment standing on a line of its own: its 1-based line and the verbatim lexeme
-// (`///` included).
-export type DocLine = { docAt: i32, docText: string }
-
-// The source position of a `P.diags` entry with no token anchor: a lexer's or a module
-// resolution's. `diag` is the entry's index, so the two kinds interleave freely. `endCol` is
-// the exclusive end of the span on `line`, equal to `col` for a point.
-export type DiagSpot = {
-  diag: i32,
-  line: i32,
-  col: i32,
-  endCol: i32,
-  mod: i32,
-}
-
-type LoadTables = {
-  // Each module's doc comments in source order, by module index.
-  docs: Map<i32, DocLine[]>,
-  spots: DiagSpot[],
-}
-
-const lt: LoadTables = { docs: Map(), spots: [] }
-
-export function diagSpotsReset() { lt.spots = [] }
-
-// Empties what one parse fills. The tables a check or an emission fills stay, so the driver's
-// `parseStateReset` is the reset before either.
-export function parseTablesReset() {
-  tokStreamReset()
-  P.nodes = []
-  sidReset()
-  externReset()
-  P.diags = []
-  P.pos = 0
-  tsReset()
-  callNeverReset()
-  diagSpotsReset()
-}
 
 // The position of `P.diags` entry `i`, or null when a token anchors it.
 export function diagSpotOf(i: i32): DiagSpot | null {
-  for s in lt.spots {
+  for s in P.spots {
     if s.diag == i { return s }
   }
   return null
@@ -68,15 +20,13 @@ export function diagAtSpot(
   endCol: i32,
   mod: i32,
 ) {
-  lt.spots.push({ diag: P.diags.length, line, col, endCol, mod })
+  P.spots.push({ diag: P.diags.length, line, col, endCol, mod })
   P.diags.push({ msg, at: -1 })
 }
 
-export function docLinesReset() { lt.docs = Map() }
+export function docLinesOf(mod: i32): DocLine[] { return P.docs[mod] ?? [] }
 
-export function docLinesOf(mod: i32): DocLine[] { return lt.docs[mod] ?? [] }
-
-export function docLinesSet(mod: i32, rows: DocLine[]) { lt.docs[mod] = rows }
+export function docLinesSet(mod: i32, rows: DocLine[]) { P.docs[mod] = rows }
 
 // The doc comments among a lex's `comments`. A `///` on a line of its own documents whatever
 // follows it (`symDocAt`); a trailing one comments the code beside it and is dropped, so
@@ -101,9 +51,6 @@ export function vcParseBlocked(): boolean {
 // stream's new length.
 export function vcLoadToks(src: string, mod: i32 = 0): i32 {
   const r = tokenize(src)
-  // An empty `P.toks` is the first load of a compile; module mode then accumulates one
-  // module per call, as the token stream itself does.
-  if tokStreamLen() == 0 { docLinesReset() }
   const toks = r.tokens
   const dst = P.toks
   const n = toks.length

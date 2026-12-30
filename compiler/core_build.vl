@@ -2,7 +2,7 @@
 
 import { trapState, workAt } from "./trap_site"
 import { P, dgDropped, i32ToStr, tokStreamLen } from "./ast"
-import { textDigest } from "./core/identity"
+import { digestOfText } from "./core/digest"
 import { CodeEntry } from "./core/places"
 import { boundaryOf } from "./core/boundary"
 import { stdTable } from "./core/std_table"
@@ -15,8 +15,10 @@ import { factsBytes, factsOf } from "./core/texts"
 import { Outline } from "./lexer"
 import { LintRow } from "./lint"
 import {
+  Driver,
   emitSrcNodes,
   entryKind,
+  fileKeys,
   intrOfExport,
   packParsed,
   parsedModules,
@@ -29,14 +31,14 @@ import {
   reportSite,
   reportWrong,
   setCore,
+  stagedText,
   stmtAnchorTokIx,
   textOfTok,
-  vcSource,
 } from "./driver"
 import { Walked } from "./core/module"
 import { Run } from "./core/values"
 import { ropePush, wBytes, wName, wSection, wTarget, wULEB } from "./emit_bytes"
-import { W, gEmitNames, gEmitSrcMap } from "./gen_state"
+import { ByteRope, gEmitNames, gEmitSrcMap, writerNew } from "./gen_state"
 import { hostDemandWords, importsNothing } from "./host_demand"
 import { u8ListLoadStaged, u8ListStoreStaged } from "./listutil"
 import {
@@ -58,24 +60,71 @@ const CODE = 2
 const WALKED = 3
 const TEXT = 4
 type Record = { kind: i32, key: string, bytes: u8[] }
-let had: Saved | null = null
-// What the texts of the last program's modules settle.
-let facts: Map<string, Facts> = Map()
+// What stays from one call of a host or an editor to the next: its calls carry no handle.
+type State = {
+  records: Records,
+  done: Done,
+  // The digest of each module's source, while a build runs.
+  digests: Map<string, Digest>,
+  // Whether a build only looks for the longest chain of over 500 links.
+  onlyChains: boolean,
+}
+const core: State = {
+  records: {
+    had: null,
+    facts: Map(),
+    left: [],
+    taken: false,
+    key: [],
+    bytes: [],
+    given: 0,
+  },
+  done: doneNew(),
+  digests: Map(),
+  onlyChains: false,
+}
+
+// The records on their way between the host and a build.
+type Records = {
+  had: Saved | null,
+  // What the texts of the last program's modules settle.
+  facts: Map<string, Facts>,
+  left: Record[],
+  // Whether a host takes what is left.
+  taken: boolean,
+  // The staged record.
+  key: u8[],
+  bytes: u8[],
+  // The bytes of records that the host gave.
+  given: i32,
+}
 // The key of a program's one file, and the path that the host gave its records with.
 const ONLY = "entry"
-const left: Record[] = []
-// Whether a host takes what is left.
-let taken = false
-let recordKey: u8[] = []
-let record: u8[] = []
-// The bytes of records that the host gave, and the most that a build holds beside the program. Past that it runs as from
-// nothing and leaves none: the compiler's own would fill the heap.
-let given = 0
+// The most bytes of records that a build holds beside the program. Past that it runs as from nothing and
+// leaves none: the compiler's own would fill the heap.
 const GIVEN_MOST = 67108864
+
+// What the last build left.
+type Done = {
+  // The code entries of its file, for a report that the engine refuses it, and the byte that such a report
+  // last asked about.
+  built: CodeEntry[],
+  refused: i32,
+  // The host's side of the file.
+  boundary: Boundary | null,
+  asked: Built | null,
+  // The program, for the table of std's exports.
+  last: Run | null,
+}
+
+function doneNew(): Done {
+  return { built: [], refused: -1, boundary: null, asked: null, last: null }
+}
 
 // Puts each of `now` that `was` has otherwise in it, and leaves it for the host, which knows a program's
 // one file by its path `only`.
 function offer(
+  records: Records,
   was: Map<string, u8[]>,
   now: Map<string, u8[]>,
   kind: i32,
@@ -86,122 +135,131 @@ function offer(
     if bytes != null && !(was[key] === bytes) && was[key] != bytes {
       was[key] = bytes
       const path = if key == ONLY { only } else { key }
-      if path != "" { left.push({ kind, key: path, bytes }) }
+      if path != "" { records.left.push({ kind, key: path, bytes }) }
     }
   }
 }
 
 export function recordsKeep(on: i32): i32 {
-  had = if on != 0 { nothingSaved() } else { null }
-  left.clear()
-  given = 0
-  taken = true
+  core.records.had = if on != 0 { nothingSaved() } else { null }
+  core.records.left.clear()
+  core.records.given = 0
+  core.records.taken = true
   return 0
 }
 
 export function recordKeyReset() {
-  recordKey = []
+  core.records.key = []
   return 0
 }
 export function recordKeyLoad(count: i32) {
-  u8ListLoadStaged(recordKey, count)
+  u8ListLoadStaged(core.records.key, count)
   return 0
 }
 export function recordReset() {
-  record = []
+  core.records.bytes = []
   return 0
 }
 export function recordLoad(count: i32) {
-  u8ListLoadStaged(record, count)
+  u8ListLoadStaged(core.records.bytes, count)
   return 0
 }
 
-function keyText(): string {
-  return decodeUtf8Unchecked(recordKey, 0, recordKey.length)
+function keyText(records: Records): string {
+  return decodeUtf8Unchecked(records.key, 0, records.key.length)
 }
 
 // Takes the staged bytes as the staged module's record of `kind`.
 export function recordGive(kind: i32): i32 {
-  if had == null { return 0 }
-  given += record.length
-  if given > GIVEN_MOST {
-    had = null
+  if core.records.had == null { return 0 }
+  core.records.given += core.records.bytes.length
+  if core.records.given > GIVEN_MOST {
+    core.records.had = null
     return 0
   }
   if kind == TEXT {
-    had.texts[keyText()] = factsOf(record)
+    core.records.had.texts[keyText(core.records)] = factsOf(core.records.bytes)
     return 0
   }
-  const to = if kind == WALK { had.modules } else { had.units }
+  const to = if kind == WALK { core.records.had.modules } else { core.records.had.units }
   // A list that grew has room to spare, and this one stays.
-  to[keyText()] = record.slice(0, record.length)
+  to[keyText(core.records)] = core.records.bytes.slice(
+    0,
+    core.records.bytes.length,
+  )
   return 0
 }
 
 // Stages the next record that is left, and answers its kind, or 0 for none.
 export function recordTake(): i32 {
-  const to = had
-  if to != null && left.length == 0 && facts.length > 0 {
-    for key, f in facts {
+  const to = core.records.had
+  if to != null
+    && core.records.left.length == 0
+    && core.records.facts.length > 0 {
+    for key, f in core.records.facts {
       if f.bytes != null { continue }
       to.texts[key] = f
-      left.push({ kind: TEXT, key, bytes: factsBytes(f) })
+      core.records.left.push({ kind: TEXT, key, bytes: factsBytes(f) })
     }
-    facts = Map()
+    core.records.facts = Map()
   }
-  const r = left.pop()
+  const r = core.records.left.pop()
   if r == null { return 0 }
-  recordKey = r.key.bytes()
-  record = r.bytes
+  core.records.key = r.key.bytes()
+  core.records.bytes = r.bytes
   return r.kind
 }
-export function recordKeyLen(): i32 { return recordKey.length }
+export function recordKeyLen(): i32 { return core.records.key.length }
 export function recordKeyStore(off: i32, count: i32): i32 {
-  return u8ListStoreStaged(recordKey, off, count)
+  return u8ListStoreStaged(core.records.key, off, count)
 }
-export function recordLen(): i32 { return record.length }
+export function recordLen(): i32 { return core.records.bytes.length }
 export function recordStore(off: i32, count: i32): i32 {
-  return u8ListStoreStaged(record, off, count)
+  return u8ListStoreStaged(core.records.bytes, off, count)
 }
 
 // Where function `e` is declared, as its name in a trace says it.
-function declared(e: CodeEntry): string {
+function declared(keys: readonly string[], e: CodeEntry): string {
   const at = if e.node >= 0 { e.node } else if e.rows.length > 0 { e.rows[0].node } else { -1 }
   const t = nodeTokOf(at)
   if t < 0 { return "" }
-  const file = srcmapFileOfTok(t)
+  const file = srcmapFileOfTok(keys, t)
   const own = if e.node >= 0 { declNameTokOf(e.node) } else { -1 }
   // A lambda has no name of its own to stand at.
   const line = if own >= 0 { tokLine(own) } else if e.node >= 0 { tokLine(t) } else { 1 }
   return "@" + (if file == "" { "" } else { file + ":" }) + i32ToStr(line)
 }
 
-function nameSection(entries: CodeEntry[]) {
+function nameSection(
+  built: ByteRope,
+  keys: readonly string[],
+  entries: CodeEntry[],
+) {
   const named = entries.filter((e) => e.name != "")
   const map: u8[] = []
-  const was = wTarget(map)
-  wULEB(named.length)
+  const wr = writerNew(true)
+  wTarget(wr, map)
+  wULEB(wr, named.length)
   for e in named {
-    wULEB(e.index)
-    wName(e.name + declared(e))
+    wULEB(wr, e.index)
+    wName(wr, e.name + declared(keys, e))
   }
   const sec: u8[] = []
-  wTarget(sec)
-  wName("name")
+  wTarget(wr, sec)
+  wName(wr, "name")
   // The module's own name, then the functions'.
-  wBytes([0, 3, 2, 118, 108, 1])
-  wULEB(map.length)
-  wBytes(map)
-  wTarget(was)
-  wSection(0, sec)
+  wBytes(wr, [0, 3, 2, 118, 108, 1])
+  wULEB(wr, map.length)
+  wBytes(wr, map)
+  wSection(built, 0, sec)
 }
 
-function srcSection(entries: CodeEntry[]) {
+function srcSection(drv: Driver, entries: CodeEntry[]) {
   const read: i32[] = []
   for e in entries {
     for r in e.rows { read.push(r.node) }
   }
-  readBodiesOfAll(read)
+  readBodiesOfAll(drv, read)
   const from: i32[] = []
   const to: i32[] = []
   const nodes: i32[] = []
@@ -213,29 +271,23 @@ function srcSection(entries: CodeEntry[]) {
       nodes.push(r.node)
     }
   }
-  emitSrcNodes(from, to, nodes)
+  emitSrcNodes(drv, from, to, nodes)
 }
 
-// The code entries of the last file, for a report that the engine refuses it.
-let built: CodeEntry[] = []
-
 // The entry of the last file that holds byte `off`, or -1.
-function entryAt(off: i32): i32 {
-  refused = off
-  for e, i in built {
+function entryAt(done: Done, off: i32): i32 {
+  done.refused = off
+  for e, i in done.built {
     if off >= e.from && off < e.to { return i }
   }
   return -1
 }
 
-// The byte that a report last asked about.
-let refused = -1
-
 // The kind of entry `i`, as `emitFnSpanKindOf` numbers them: a function of the source, a statement of a module, what
 // starts one, or a function of the compiler's own.
-function kindOf(i: i32): i32 {
-  if i < 0 || i >= built.length { return -1 }
-  const e = built[i]
+function kindOf(done: Done, i: i32): i32 {
+  if i < 0 || i >= done.built.length { return -1 }
+  const e = done.built[i]
   if e.node >= 0 { return 0 }
   if e.name == "__start__" { return if e.rows.length > 0 { 1 } else { 4 } }
   return if e.name != "" { 3 } else { -1 }
@@ -243,129 +295,129 @@ function kindOf(i: i32): i32 {
 
 // The token that places entry `i`: its declaration's, or for what starts a module that of the statement at the
 // byte asked about, or of the last one before it.
-function tokOf(i: i32): i32 {
-  if i < 0 || i >= built.length { return -1 }
-  const e = built[i]
+function tokOf(drv: Driver, done: Done, i: i32): i32 {
+  if i < 0 || i >= done.built.length { return -1 }
+  const e = done.built[i]
   let node = e.node
   let from = -1
   for r in e.rows {
-    if e.node < 0 && r.from > from && (r.from <= refused || node < 0) {
+    if e.node < 0 && r.from > from && (r.from <= done.refused || node < 0) {
       node = r.node
       from = r.from
     }
   }
   if node < 0 { return -1 }
-  readBodies(node)
+  readBodies(drv, node)
   return stmtAnchorTokIx(node)
 }
 
-function nameOf(i: i32): string {
-  return if i < 0 || i >= built.length { "" } else { built[i].name }
+function nameOf(done: Done, i: i32): string {
+  return if i < 0 || i >= done.built.length { "" } else { done.built[i].name }
 }
-
-// The host's side of the last file.
-let boundary: Boundary | null = null
 
 // The last program that an editor asked to check, and the text of its file. It is there where the program
 // has mistakes too, all but those that end the parse.
 export type Built = { run: Run, walked: Walked, src: string }
 
-let asked: Built | null = null
-
-// The last program checked, for the table of std's exports.
-let last: Run | null = null
-
-function stdExports(): string {
-  return if last == null { "" } else { stdTable(last, (name) => intrinsicRecvRow(intrOfExport(name))) }
+function stdExports(done: Done): string {
+  return if done.last == null { "" } else { stdTable(done.last, (name) => intrinsicRecvRow(intrOfExport(name))) }
 }
 
-export function coreProgram(): Built | null { return asked }
+export function coreProgram(): Built | null { return core.done.asked }
 
 // What `vl type` lists of that program's file, the last of its modules.
-function typeRows(): TypeRow[] {
-  if asked == null { return [] }
+function typeRows(done: Done): TypeRow[] {
+  if done.asked == null { return [] }
   let home: Module | null = null
-  for _key, m in asked.run.modules { home = m }
+  for _key, m in done.asked.run.modules { home = m }
   const end = tokStreamLen()
   let from = end
   while from > 0 && srcmapModOfTok(from - 1) == 0 { from -= 1 }
-  return if home == null { [] } else { listed(asked.run, asked.walked, home, from, end) }
+  return if home == null { [] } else { listed(done.asked.run, done.asked.walked, home, from, end) }
 }
 
 // The digest of each module's source.
 type Digest = { src: string, digest: string }
-const digests: Map<string, Digest> = Map()
 
-function digestOf(key: string, src: string): string {
-  const was = digests[key]
+function digestOf(state: State, key: string, src: string): string {
+  const was = state.digests[key]
   if was != null && was.src == src { return was.digest }
-  const digest = textDigest(src, [])
-  digests[key] = { src, digest }
+  const digest = digestOfText(src)
+  state.digests[key] = { src, digest }
   return digest
 }
 
-function outline(key: string, src: string): Outline | null {
-  const f = if had == null { null } else { had.texts[key] }
+function outline(state: State, key: string, src: string): Outline | null {
+  const f = if state.records.had == null { null } else { state.records.had.texts[key] }
   if f == null || f.outline == null { return null }
-  return if f.outline.src == digestOf(key, src) { f.outline.of } else { null }
+  return if f.outline.src == digestOf(state, key, src) { f.outline.of } else { null }
 }
 
-function lintHad(key: string, sites: string): LintRow[] | null {
-  const f = facts[key]
+function lintHad(
+  records: Records,
+  key: string,
+  sites: string,
+): LintRow[] | null {
+  const f = records.facts[key]
   if f == null || f.lint == null || f.lint.sites != sites { return null }
   return f.lint.rows
 }
 
-function lintKeep(key: string, sites: string, rows: LintRow[]) {
-  const f = facts[key]
+function lintKeep(
+  records: Records,
+  key: string,
+  sites: string,
+  rows: LintRow[],
+) {
+  const f = records.facts[key]
   if f == null { return }
   f.lint = { sites, rows }
   f.bytes = null
 }
 
-// Whether a build only looks for the longest chain of over 500 links.
-let onlyChains = false
-
 // Has each check until `setChainsOnly(0)` report the longest chain of the program, and nothing about its types. It
 // returns 2 where there is one. A host whose stack a check used up asks so, on a new instance.
 export function setChainsOnly(on: i32): i32 {
-  onlyChains = on != 0
+  core.onlyChains = on != 0
   return 0
 }
 
-function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
-  facts = Map()
-  boundary = null
-  built = []
+function build(
+  drv: Driver,
+  state: State,
+  emit: boolean,
+  optimized: boolean,
+  asks: boolean,
+): i32 {
+  state.records.facts = Map()
+  state.done = doneNew()
   workAt(-1)
-  asked = null
-  last = null
-  const modules = parsedModules(asks)
+  const modules = parsedModules(drv, asks)
+  const keys = fileKeys(drv)
   // What a dropped part declares or returns would be missed, which is no mistake.
   if vcParseBlocked() || dgDropped() {
-    digests.clear()
+    state.digests.clear()
     return 1
   }
-  if onlyChains {
-    digests.clear()
+  if state.onlyChains {
+    state.digests.clear()
     const long = longestChain(
       modules.filter((m) => !(m.aside ?? false)).map((m) => m.root),
     )
     if long == null { return 0 }
-    reportWrong(long.text, long.node, -1, null)
+    reportWrong(drv, long.text, long.node, -1, null)
     return 2
   }
   // A program with a mistake that the parser stepped over is checked, and leaves no file and no records.
   const isWhole = P.diags.length == 0
-  const kept = if isWhole { had } else { null }
+  const kept = if isWhole { state.records.had } else { null }
   const sources = modules.map(
     (m) => ({
       key: m.key,
       root: m.root,
       // Its code can say where it stands (E8.2).
-      text: textDigest(
-        srcmapPlaceOfTok(m.span.tok) + "\n" + digestOf(m.key, m.src),
-        m.cuts,
+      text: digestOfText(
+        srcmapPlaceOfTok(keys, m.span.tok) + "\n" + digestOf(state, m.key, m.src),
       ),
       span: m.span,
       dep: m.dep,
@@ -377,15 +429,15 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
       hostVars: m.hostVars,
     }),
   )
-  const only = if modules[0].key == ONLY { srcmapEntryKey() } else { "" }
-  if had != null && only != "" {
-    const files = [had.modules, had.units]
+  const only = if modules[0].key == ONLY { srcmapEntryKey(keys) } else { "" }
+  if state.records.had != null && only != "" {
+    const files = [state.records.had.modules, state.records.had.units]
     for all in files {
       const bytes = all[only]
       if bytes == null { all.delete(ONLY) } else { all[ONLY] = bytes }
     }
   }
-  packParsed()
+  packParsed(drv)
   const r = compileCore(
     sources,
     kept,
@@ -394,53 +446,57 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
     optimized,
     asks,
     {
-      node: readBodies,
-      tok: readBodiesOfTok,
-      all: readBodiesOfAll,
-      source: textOfTok,
+      node: (at) => readBodies(drv, at),
+      tok: (at) => readBodiesOfTok(drv, at),
+      all: (nodes) => readBodiesOfAll(drv, nodes),
+      source: (at) => textOfTok(drv, at),
     },
-    entryKind() != "program",
-    entryKind() == "std",
+    entryKind(drv) != "program",
+    entryKind(drv) == "std",
+    keys,
   )
-  last = r.run
-  if asks { asked = { run: r.run, walked: r.walked, src: vcSource() } }
+  state.done.last = r.run
+  if asks {
+    state.done.asked = { run: r.run, walked: r.walked, src: stagedText(drv) }
+  }
   if kept != null {
-    offer(kept.modules, r.saved.modules, WALK, only)
-    offer(kept.units, r.saved.units, CODE, only)
+    offer(state.records, kept.modules, r.saved.modules, WALK, only)
+    offer(state.records, kept.units, r.saved.units, CODE, only)
     if !asks {
       for key, m in r.run.modules {
-        if key != ONLY { facts[key] = m.facts }
+        if key != ONLY { state.records.facts[key] = m.facts }
       }
       for m in modules {
-        const f = facts[m.key]
+        const f = state.records.facts[m.key]
         if f != null && m.outline != null {
-          f.outline = { src: digestOf(m.key, m.src), of: m.outline }
+          f.outline = { src: digestOf(state, m.key, m.src), of: m.outline }
           f.bytes = null
         }
       }
     }
   }
-  digests.clear()
-  if taken {
+  state.digests.clear()
+  if state.records.taken {
     const walked = r.run.walked.keys().map((k) => k + "\n").join("")
-    left.push({ kind: WALKED, key: "", bytes: walked.bytes() })
+    state.records.left.push({ kind: WALKED, key: "", bytes: walked.bytes() })
   }
   for w in r.wrong {
     const at = if w.fix == null { -1 } else { w.fix.tok }
-    reportWrong(w.text, w.node, if at < 0 { w.tok } else { at }, w.fix)
+    reportWrong(drv, w.text, w.node, if at < 0 { w.tok } else { at }, w.fix)
   }
   for f in r.findings {
     if f.code != "redundant-type" {
-      reportFound(f.text, f.node, f.code, f.told)
+      reportFound(drv, f.text, f.node, f.code, f.told)
     } else if r.wrong.length == 0 && isWhole {
-      reportRedundant(f.node, f.text)
+      reportRedundant(drv, f.node, f.text)
     }
   }
-  for f in r.sites { reportSite(f.node, f.code) }
+  for f in r.sites { reportSite(drv, f.node, f.code) }
   if P.diags.length > 0 { return 1 }
   if r.wrong.length > 0 { return 2 }
   if r.needs != null && importsNothing() {
     reportWrong(
+      drv,
       hostDemandWords(r.needs.what, r.needs.name),
       r.needs.node,
       -1,
@@ -448,13 +504,13 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
     )
     return 2
   }
-  ropePush(W, r.bytes)
-  built = r.entries
+  ropePush(drv.built, r.bytes)
+  state.done.built = r.entries
   const side = r.side
-  if side != null { boundary = boundaryOf(r.run.ts, side) }
+  if side != null { state.done.boundary = boundaryOf(r.run.ts, side) }
   if gEmitNames != 0 {
-    nameSection(r.entries)
-    if gEmitSrcMap != 0 { srcSection(r.entries) }
+    nameSection(drv.built, keys, r.entries)
+    if gEmitSrcMap != 0 { srcSection(drv, r.entries) }
   }
   return 0
 }
@@ -462,24 +518,24 @@ function build(emit: boolean, optimized: boolean, asks: boolean): i32 {
 function setNewCore() {
   setCore(
     {
-      build: (emit, optimized, asks) => {
-        const rc = build(emit, optimized, asks)
-        if !emit { plusLinksBank([]) }
+      build: (drv, emit, optimized, asks) => {
+        const rc = build(drv, core, emit, optimized, asks)
+        if !emit { plusLinksBank(drv) }
         return rc
       },
-      boundary: () => boundary,
-      lintHad,
-      lintKeep,
-      outline,
-      stdExports,
+      boundary: () => core.done.boundary,
+      lintHad: (key, sites) => lintHad(core.records, key, sites),
+      lintKeep: (key, sites, rows) => lintKeep(core.records, key, sites, rows),
+      outline: (key, src) => outline(core, key, src),
+      stdExports: () => stdExports(core.done),
       after: {
         place: () => trapState.at,
-        body: entryAt,
-        bodyKind: kindOf,
-        bodyTok: tokOf,
-        bodyName: nameOf,
+        body: (off) => entryAt(core.done, off),
+        bodyKind: (i) => kindOf(core.done, i),
+        bodyTok: (drv, i) => tokOf(drv, core.done, i),
+        bodyName: (i) => nameOf(core.done, i),
       },
-      typeRows,
+      typeRows: () => typeRows(core.done),
     },
   )
 }

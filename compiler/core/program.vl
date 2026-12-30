@@ -56,7 +56,7 @@ import {
 import { importIn, repairOf } from "./repairs"
 import { isOpen } from "./dead_tests"
 import { admitsImport, exportersOf } from "./overloads"
-import { mimpKeys } from "../missing_import"
+import { mimpModule } from "../missing_import"
 import { srcmapModOfTok, srcmapPathOf } from "../srcmap"
 import { byOrigin } from "./quotients"
 import { miswritten, wrongExterns } from "./syntax"
@@ -234,7 +234,7 @@ function said(run: Run, sources: Source[], faults: Fault[]): Wrong[] {
     declared,
     (ix, on, name, beside) => {
       const m = moduleOf(ix)
-      return if m == null { [] } else { exportersOf(run, m, mimpKeys.indexOf(m.key), name, on, beside) }
+      return if m == null { [] } else { exportersOf(run, m, mimpModule(m.key), name, on, beside) }
     },
     (ix, name) => {
       const m = moduleOf(ix)
@@ -273,7 +273,7 @@ function declaredFields(run: Run, asked: Asked, text: string): string[][] {
   if t < 0 { return [] }
   const file = srcmapModOfTok(t)
   // The file that is checked needs no name.
-  const path = if file <= 0 { "" } else { srcmapPathOf(file) }
+  const path = if file <= 0 { "" } else { srcmapPathOf(run.keys, file) }
   const line = intText(tokLine(t))
   const col = intText(tokCol(t) + 1)
   const at = if path == "" { "line " + line + ", column " + col } else { path + ":" + line + ":" + col }
@@ -400,7 +400,7 @@ function wrongText(
         const text = nameWords(names, s.key, s.root, f)
         const name = f.asked.name
         const isUnknown = ["undeclared", "unknown type"].includes(f.asked.q)
-        const homes = if isUnknown { nameHomes(name, mimpKeys.indexOf(s.key)) } else { [] }
+        const homes = if isUnknown { nameHomes(name, mimpModule(s.key)) } else { [] }
         out.push(
           {
             node: f.at,
@@ -522,9 +522,39 @@ export function compileCore(
   readers: Readers | null = null,
   outside: boolean = false,
   entryIsStd: boolean = false,
+  keys: readonly string[] | null = null,
 ): Answer {
   if readers != null { readWith(readers) }
-  const walk = (from: Saved | null, given: Foreknown | null): Answer => compiled(sources, from, keep, emit, optimized, asks, outside, entryIsStd, given)
+  const ask = (from: Saved | null, byModule: boolean): Answer => settled(
+    from,
+    (past, given) => compiled(
+      sources,
+      past,
+      keep,
+      emit,
+      optimized,
+      asks,
+      outside,
+      entryIsStd,
+      given,
+      byModule,
+      keys ?? [],
+    ),
+  )
+  const x = ask(before, false)
+  // What the dropped walk of a function asked for may have refused what is right, as a call whose types grow. So
+  // those modules are asked again without such walks.
+  const left = x.run.modules.values().filter((m) => m.begun)
+  if x.wrong.length == 0 || left.length == 0 { return x }
+  for m in left { x.saved.modules.delete(m.key) }
+  return ask(if keep { x.saved } else { null }, true)
+}
+
+// The answer of `walk`, asked again until it rests on nothing that the program breaks.
+function settled(
+  before: Saved | null,
+  walk: (from: Saved | null, given: Foreknown | null) => Answer,
+): Answer {
   let x = walkedOnce(before, (from) => walk(from, nothingGiven()))
   // The next build begins with a walk like the first, so what that saved is what it may take.
   const first = x.saved
@@ -608,9 +638,11 @@ function compiled(
   outside: boolean,
   entryIsStd: boolean,
   given: Foreknown | null,
+  byModule: boolean,
+  keys: readonly string[],
 ): Answer {
   const ts = newTypes()
-  const run = newRun(ts, before, emit, entryIsStd, given)
+  const run = newRun(ts, before, emit, entryIsStd, given, byModule, keys)
   if run.before != null { run.before.whole = asks }
   const isFirst = given != null && isNothing(given)
   const done = walkProgram(run, sources, keep && isFirst)
@@ -627,6 +659,8 @@ function compiled(
         outside,
         entryIsStd,
         given,
+        byModule,
+        keys,
       )
     }
     return noFile([], [], [], nothingSaved(), run, done)

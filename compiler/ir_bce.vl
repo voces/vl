@@ -8,7 +8,7 @@
 // A loop's body also keeps every fact nothing in the loop ends. The mark is on the access, not the
 // check: a temp lowers where it is used. It runs at every rung: it is the one proof site, range
 // loops included. Next: value-numbering an index, so two `c[i * n + j]` are one check.
-import { ovOf } from "./ir"
+import { SFlat, SNested, ovOf } from "./ir"
 import {
   IrFn,
   OImm,
@@ -44,10 +44,9 @@ import {
   STrap,
   irPushBodies,
 } from "./ir"
-import { IrDu, irDuDefKinds, irDuDefs, irDuParent } from "./ir_defuse"
+import { IrDu, ListKeys, irDuDefKinds, irDuDefs, irDuParent } from "./ir_defuse"
 import { irRhsEffect } from "./ir_effect"
 import { i32ToStr } from "./ast"
-import { i32ListHas } from "./listutil"
 import { RList } from "./rep_node"
 import { repNodeAt, repPrim } from "./rep_table"
 
@@ -57,11 +56,6 @@ import { repNodeAt, repPrim } from "./rep_table"
 // `xs[i + k]` for `k <= m` is proved by the one rule, unrolled or written by hand.
 type BceFact = { bfList: i32, bfIx: i32, bfLen: boolean, bfMinus: i32 }
 
-// The list paths `base.field…` of the function being scanned, interned as list keys from the
-// variable count up; each path's root variable. Reset by `irBce`.
-let bcePaths: string[] = []
-let bceRoots: i32[] = []
-let bceVars = 0
 // The `wrote` key a field store sets: it ends every path fact, whatever record it writes. A
 // global root's key is `globalKey`'s, set by a store to that global.
 const FIELD_STORE = -2
@@ -79,6 +73,7 @@ type BceNoted = { bnFact: BceFact, bnAt: i32 }
 // `bkLast` is the time of the newest fact or name: where `bkNone` is later, none holds. `bkNames` has the list that a
 // local is set to, as its key, so that what is known of one is known of the other until either is written.
 type BceKnown = {
+  bkKeys: ListKeys,
   bkBy: Map<i32, BceNoted[]>,
   bkNames: Map<i32, BceName[]>,
   bkEnded: Map<i32, i32>,
@@ -118,9 +113,9 @@ function hasCheck(f: IrFn): boolean {
 // Marks the access after every provable list check of `f`; answers how many. The open bodies are on a
 // stack of their own, so nesting depth costs no call stack.
 export function irBce(f: IrFn, d: IrDu): i32 {
-  irKeyReset(f)
   if !hasCheck(f) { return 0 }
   const w: BceKnown = {
+    bkKeys: d.duKeys,
     bkBy: Map(),
     bkNames: Map(),
     bkEnded: Map(),
@@ -154,14 +149,6 @@ export function irBce(f: IrFn, d: IrDu): i32 {
   return n
 }
 
-// Starts list keys over for `f`.
-function irKeyReset(f: IrFn) {
-  bcePaths = []
-  bceRoots = []
-  bceVars = f.irVars.length
-  return 0
-}
-
 // Queues body `b`, to be scanned before the rest of the one that is open now.
 function queueBody(
   work: BceTask[],
@@ -186,7 +173,6 @@ function learn(w: BceKnown, x: BceFact) {
   learnOne(w, x)
   const k = namedKey(w, x.bfList)
   if k != x.bfList { learnOne(w, factOn(x, k)) }
-  return 0
 }
 
 function factOn(x: BceFact, k: i32): BceFact {
@@ -207,7 +193,7 @@ function noteName(f: IrFn, d: IrDu, w: BceKnown, a: SAssign) {
   if !(n is RList) && repPrim(f.irVars[a.asDst].vRep) != "str" { return }
   const own = irListKey(f, d, a.asSrc, -1)
   const k = if own < 0 { -1 } else { namedKey(w, own) }
-  if k < 0 || i32ListHas(enders(k), a.asDst) { return }
+  if k < 0 || enders(w.bkKeys, k).includes(a.asDst) { return }
   w.bkClock = w.bkClock + 1
   w.bkLast = w.bkClock
   const one: BceName = { baKey: k, baAt: w.bkClock }
@@ -230,7 +216,6 @@ function endKey(w: BceKnown, k: i32) {
   w.bkClock = w.bkClock + 1
   w.bkLog.push({ blKind: "end", blKey: k, blWas: w.bkEnded[k] ?? -1 })
   w.bkEnded[k] = w.bkClock
-  return 0
 }
 
 function endAll(w: BceKnown) {
@@ -275,7 +260,7 @@ function factsOf(w: BceKnown, ix: i32): BceFact[] {
 // The time of the last write of list key `k`, or -1.
 function keyEnded(w: BceKnown, k: i32): i32 {
   let at = -1
-  for x in enders(k) { at = later(at, w.bkEnded[x] ?? -1) }
+  for x in enders(w.bkKeys, k) { at = later(at, w.bkEnded[x] ?? -1) }
   return at
 }
 
@@ -366,20 +351,7 @@ function markAccess(f: IrFn, d: IrDu, id: i32, fa: BceFact): boolean {
       r.lgProven = true
       return true
     }
-    SAssign |
-      SBlock |
-      SBoundsCheck |
-      SBr |
-      SDrop |
-      SEffect |
-      SGlobalSet |
-      SIf |
-      SIntSwitch |
-      SLoop |
-      SRawOp |
-      SReturn |
-      SSetField |
-      STrap => {
+    SFlat | SNested => {
       return false
     }
   }
@@ -408,12 +380,16 @@ export function irListKey(f: IrFn, d: IrDu, o: Opnd, loop: i32): i32 {
   }
   const r = rhsOfTemp(f, d, o)
   if r is RGlobalGet {
-    return intern("g" + i32ToStr(r.ggSym), globalKey(r.ggSym))
+    return intern(d.duKeys, "g" + i32ToStr(r.ggSym), globalKey(r.ggSym))
   }
   if !(r is RGetField) { return -1 }
   const base = irListKey(f, d, r.gfV, loop)
   if base < 0 { return -1 }
-  return intern(i32ToStr(base) + "." + i32ToStr(r.gfIx), rootOf(base))
+  return intern(
+    d.duKeys,
+    i32ToStr(base) + "." + i32ToStr(r.gfIx),
+    rootOf(d.duKeys, base),
+  )
 }
 
 // What local `v` names in loop `loop`: the operand of its one write, which each turn runs before every read of `v`; or
@@ -428,22 +404,18 @@ export function irNamedIn(f: IrFn, d: IrDu, v: i32, loop: i32): OVar | null {
 }
 
 // The key of list path `path` read off root `root`, interned on first sight.
-function intern(path: string, root: i32): i32 {
-  for bcePath, k in bcePaths {
-    if bcePath == path { return bceVars + k }
+function intern(ks: ListKeys, path: string, root: i32): i32 {
+  for x, k in ks.lkPaths {
+    if x.lkPath == path { return ks.lkVars + k }
   }
-  bcePaths.push(path)
-  bceRoots.push(root)
-  return bceVars + bcePaths.length - 1
+  ks.lkPaths.push({ lkPath: path, lkRoot: root })
+  return ks.lkVars + ks.lkPaths.length - 1
 }
 
 // The variable list key `k` is read off: itself, or its path's root.
-function rootOf(k: i32): i32 {
-  return if k < bceVars { k } else { bceRoots[k - bceVars] }
+function rootOf(ks: ListKeys, k: i32): i32 {
+  return if k < ks.lkVars { k } else { ks.lkPaths[k - ks.lkVars].lkRoot }
 }
-
-// Whether list key `k` is a path rather than a variable.
-function isPath(k: i32): boolean { return k >= bceVars }
 
 function isKnown(f: IrFn, d: IrDu, w: BceKnown, fa: BceFact): boolean {
   return holds(w, fa) || slackProves(f, d, w, fa)
@@ -524,33 +496,33 @@ function slackProves(f: IrFn, d: IrDu, w: BceKnown, fa: BceFact): boolean {
 // Ends the facts that statement `id` and every node it holds may touch: a write of a fact's variable
 // ends it, and a call, a right side that writes, or a statement this does not model ends all.
 function endWrites(f: IrFn, w: BceKnown, id: i32) {
-  if w.bkLast <= w.bkNone { return 0 }
+  if w.bkLast <= w.bkNone { return }
   const wrote: Map<i32, boolean> = Map()
   if irWritesOnly(f, id, wrote, null) {
     for k in wrote.keys() { endKey(w, k) }
   } else {
     endAll(w)
   }
-  return 0
 }
 
 // What a write of ends list key `k`: its variable, or a path's root and, where it reads a field, any field store.
-function enders(k: i32): i32[] {
-  if !isPath(k) { return [k] }
-  return if pathHasField(k) { [rootOf(k), FIELD_STORE] } else { [rootOf(k)] }
+function enders(ks: ListKeys, k: i32): i32[] {
+  if k < ks.lkVars { return [k] }
+  // A global itself is not moved by a field store.
+  const p = ks.lkPaths[k - ks.lkVars]
+  return if p.lkPath.includes(".") { [p.lkRoot, FIELD_STORE] } else { [p.lkRoot] }
 }
 
 // Whether list key `k` is ended by the writes `wrote`.
-export function irKeyWritten(k: i32, wrote: Map<i32, boolean>): boolean {
-  for x in enders(k) {
+export function irKeyWritten(
+  ks: ListKeys,
+  k: i32,
+  wrote: Map<i32, boolean>,
+): boolean {
+  for x in enders(ks, k) {
     if wrote[x] ?? false { return true }
   }
   return false
-}
-
-// Whether path key `k` reads a field: a global itself is not moved by a field store.
-function pathHasField(k: i32): boolean {
-  return bcePaths[k - bceVars].includes(".")
 }
 
 // Collects into `wrote` every variable node `id` (and each node it holds) writes; false when one of
@@ -596,7 +568,6 @@ function pushBodyNodes(f: IrFn, id: i32, stack: i32[]) {
   for s in subs {
     for k in s { stack.push(k) }
   }
-  return 0
 }
 
 // One node of `allWriteOnly`: its own writes into `wrote`, and its bodies' nodes onto `stack`.
@@ -802,13 +773,13 @@ function fillFacts(
     const r = if node is SEffect { node.efRhs } else if node is SLet { node.lRhs } else { null }
     if r is RListPush && r.lpV is OVar {
       const xs = irListKey(f, d, r.lpV, -1)
-      if xs >= 0 && !i32ListHas(lists, xs) { lists.push(xs) }
+      if xs >= 0 && !lists.includes(xs) { lists.push(xs) }
     }
     k = k + 1
   }
   // Every write of `i` inside the loop is the one top-level step.
   for w in irDuDefs(d, iv.ov) {
-    if w >= 0 && inside(d, w, id) && !i32ListHas(lp.lpBody, w) { return out }
+    if w >= 0 && inside(d, w, id) && !lp.lpBody.includes(w) { return out }
   }
   if steps != 1 { return out }
   for xs in lists {
@@ -901,11 +872,7 @@ function onlyGrows(f: IrFn, id: i32, lp: SLoop, at: i32): boolean {
   for b in brs {
     const br = f.irNodes[b]
     const l = if br is SBr { br.brLabel } else { -1 }
-    if (
-      !i32ListHas(labels, l)
-      && b != exitBr
-      && !(b == back && l == lp.lpLabel)
-    ) {
+    if (!labels.includes(l) && b != exitBr && !(b == back && l == lp.lpLabel)) {
       return false
     }
   }
@@ -967,13 +934,12 @@ function inside(d: IrDu, id: i32, loop: i32): boolean {
 // Whether list key `k` is one loop `loop` never writes: its variable, or a path's root with no
 // field store in the loop.
 function keyNotWrittenIn(f: IrFn, d: IrDu, k: i32, loop: i32): boolean {
-  if !isPath(k) { return notWrittenIn(f, d, k, loop) }
-  const root = rootOf(k)
+  const root = rootOf(d.duKeys, k)
   if root >= 0 && !notWrittenIn(f, d, root, loop) { return false }
+  if root == k { return true }
   const wrote: Map<i32, boolean> = Map()
   bodiesWriteOnly(f, loop, wrote)
-  if root < 0 && (wrote[root] ?? false) { return false }
-  return !pathHasField(k) || !(wrote[FIELD_STORE] ?? false)
+  return !irKeyWritten(d.duKeys, k, wrote)
 }
 
 // Whether variable `v` is a local or parameter that loop `loop` never writes.

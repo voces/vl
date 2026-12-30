@@ -5,7 +5,7 @@
 // variable that it reaches shows which. Only the others are looked into, and only then is anything
 // worked out of what a function changes (effects.vl).
 
-import { concat, some } from "std:array"
+import { concat, findIndex, some } from "std:array"
 import { startsWith } from "std:str"
 import { LetDecl, hostMayCallBack, i32ToStr } from "../ast"
 import {
@@ -893,13 +893,33 @@ function sumsOf(a: Asking): Sums {
   return out
 }
 
-// The variables that step `t` reads and writes, with all that it calls.
+// The variables that step `t` reads and writes, with all that it calls. What stands in the literal of the variable that
+// it declares runs only once that has its value (`stmts.vl:storedIn`), so its reads of that one don't count.
 function namesAt(a: Asking, t: i32): Names {
   const had = a.mv.names[t]
   if had != null { return had }
   const out: Names = { reads: Map(), writes: Map() }
   const seen: Map<string, boolean> = Map()
-  const todo = [eventsOf(a, t)]
+  const all = eventsOf(a, t)
+  const k = all.findIndex(
+    (x) => x.does == "write" && x.node == a.start.steps[t].node,
+  )
+  addNames(a, out, seen, all.slice(0, k + 1))
+  const early = k < 0 || out.reads.has(all[k].key)
+  addNames(a, out, seen, all.slice(k + 1, all.length))
+  if !early { out.reads.delete(all[k].key) }
+  a.mv.names[t] = out
+  return out
+}
+
+// Adds to `out` those of `events`, and of what they call past the functions `seen`.
+function addNames(
+  a: Asking,
+  out: Names,
+  seen: Map<string, boolean>,
+  events: Event[],
+) {
+  const todo = [events]
   while todo.length > 0 {
     for x in todo.pop() ?? [] {
       if runs(x) {
@@ -912,8 +932,6 @@ function namesAt(a: Asking, t: i32): Names {
       }
     }
   }
-  a.mv.names[t] = out
-  return out
 }
 
 // The steps that write the variable of module `key`, themselves or in what they call.

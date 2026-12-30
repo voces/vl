@@ -104,17 +104,17 @@ uses of the result give it a type. Where the types that the arguments give are b
 them, a parameter that has only new values takes its type from the place (`generics.vl:atPlace`): `const f: f64[] =
 one(2)` with `one<T>(x: T): T[]` binds `f64`, as long as the whole result goes there then. The invariant: a call's own
 types stand wherever the place takes them, and others only where the place takes the whole signature's result at those.
-The name of a number is no new value, and the name of a text is. The place decides nothing where it asks for two types
-for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{ a: A[], b: (A | B)[] }`, or has a union inside
-where the result has none. `isBounded` asks of each type found what the bound names
-([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for may be written, so it is one that a parameter of
-that type takes. A `readonly` one is found where `deliver` gives every value of the field to the asked type as it is
-(`generics.vl:fieldIn`). A record written out in the call is built as the bound says where each argument can be
+The name of a number is no new value, and the name of a text is; [reached calls](reached-arguments.md) go further. The
+place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{
+a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks of each type found what the
+bound names ([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for may be written, so it is one that a
+parameter of that type takes. A `readonly` one is found where `deliver` gives every value of the field to the asked type
+as it is (`generics.vl:fieldIn`). A record written out in the call is built as the bound says where each argument can be
 (`asBounds`), an empty list in it too. A record with a part that no use has told yet is asked at once. `growth.vl`
-refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each time at types that hold
-those of the time before. `grows` finds it by the chain of first callers, which ends the walk, and `refuseGrowing` among
-all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
-asks for the same instance from everywhere and doesn't grow.
+refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three
+times, each time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends
+the walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A call
+that hands on a type written out asks for the same instance from everywhere and doesn't grow.
 
 **Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md), and what a function at a bound does on [another](bounds.md).
 
@@ -174,8 +174,8 @@ those it imports, whose first parameters are of kinds that share no value ([M5.1
 parser names each of several in one module `name@Self`, and `Module.shared` lists them under the plain name. An import
 brings those of them that are public ([M1.1](../../spec/modules.md#m1-1)).
 
-A method call takes the function whose `self` takes the receiver as an argument, or is of its kind
-(`overloads.vl:takersOf`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
+A method call takes the function whose `self` takes the receiver as an argument, or is of its kind, member by member
+where a type parameter is in it (`overloads.vl:takersOf`, `admits`). Where several do, the one of its kind is called; with none, as for `show(self: P)` and
 `show(self: R)` on a record with the fields of both, the call is refused. So is one on a union whose members, each asked
 alone, find different functions (`overloads.vl:takersOf`, and `besideFound` across modules), or some of which hold the
 method in a field and fit no member of `self` with it (`overloads.vl:heldPast`). A member that `self` writes out isn't
@@ -187,7 +187,7 @@ the same way, and so is what meets a bound, which asks another module only where
 several (`overloads.vl:Found`), and binds nothing by the bound's own parameters.
 
 **A type's name goes with it.** The same types under other names can find other methods, so the declared names in a
-call's types are part of the instance's key (`record.vl:givenKey`), at any depth. A function whose parameter has no
+call's types are part of the instance's key (`record.vl:givenKey`), at any depth, with the arguments of each (`shapes.vl:namesKey`). An argument that no member shows counts, so a recursion that grows only there is refused (T9.8). A function whose parameter has no
 written type, or a type parameter, then finds what the call's own types bring
 ([E11.6](../../spec/expressions.md#e11-6)), whichever call comes first.
 

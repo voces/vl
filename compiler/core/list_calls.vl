@@ -20,9 +20,11 @@ import { funcAt, holdsAny } from "./fits"
 import { Answer, hasHole } from "./record"
 import { restsOnWrites, stillKnown } from "./nulls"
 import { openAt } from "./opens"
-import { BOOL, NEVER, NOTHING, NULL, UNKNOWN, VOID } from "./table"
-import { besideHoles } from "./functions"
-import { shapeOf } from "./shapes"
+import { BOOL, NEVER, NOTHING, UNKNOWN, VOID } from "./table"
+import { besideHoles, isSaid } from "./functions"
+import { isTaken } from "./generics"
+import { refusedAt } from "./reach"
+import { isNullAlone, shapeOf } from "./shapes"
 import { funcOf, listOf } from "./types"
 import {
   Value,
@@ -60,8 +62,16 @@ export function listCall(
   const list = inVariable(w, v)
   const at = n.callArgs[0]
   const wrong = w.faults.length
-  // A lambda there learns how many arguments it is given, and nothing of their types.
-  const place = funcOf(w.ts, [UNKNOWN], [false], UNKNOWN)
+  // A lambda there learns how many arguments it is given, and nothing of their types. What it gives has the type of the
+  // elements at the place of the call, where that refuses what the lambda gives by itself.
+  const to = if name == "map" && w.i.reaches.has(factAt(w, node)) { listWanted(w, node, want) } else { -1 }
+  const part = if to < 0 { -1 } else { slotOf(w, to) }
+  const place = funcOf(
+    w.ts,
+    [UNKNOWN],
+    [false],
+    if part >= 0 && isSaid(w, part) { part } else { UNKNOWN },
+  )
   const own = besideHoles(w, [at], place, () => w.run.innerAt(w, at))
   if w.faults.length > wrong { return noValue() }
   const g = if own == null { besideHoles(w, [at], place, () => w.run.expr(w, at, -1)) } else { noValue() }
@@ -139,9 +149,26 @@ function ofNone(
   if name == "filter" && isKnown && !isBool(w, gives) {
     fault(w, at, { q: "expected", to: BOOL, from: gives, name: "" })
   }
+  return emptyList(
+    w,
+    name == "map",
+    if isKnown { gives } else { -1 },
+    node,
+    want,
+  )
+}
+
+// A new empty list, which `map` gives if `isMap`, at the type that its uses need, or else of `gives`, where that is known.
+function emptyList(
+  w: Walk,
+  isMap: boolean,
+  gives: i32,
+  node: i32,
+  want: i32,
+): Value {
   const place = besideFact(factAt(w, node))
-  const to = if name == "map" { builtAt(w, raisedTo(w, place) ?? want, "list") } else { -1 }
-  const ty = if to >= 0 { to } else if name == "map" && isKnown { listOf(w.ts, gives, false) } else { listOf(w.ts, openAt(w.opens, "none " + placeName(w, node), "walk"), false) }
+  const to = if isMap { listWanted(w, node, want) } else { -1 }
+  const ty = if to >= 0 { to } else if isMap && gives >= 0 { listOf(w.ts, gives, false) } else { listOf(w.ts, openAt(w.opens, "none " + placeName(w, node), "walk"), false) }
   w.b.node = node
   const v = plain(
     ty,
@@ -155,7 +182,7 @@ function ofNone(
   )
   if to < 0 {
     const m = listMade(w, [], node, slotOf(w, ty))
-    if name == "map" { m.at = [place] }
+    if isMap { m.at = [place] }
     v.made = m
   }
   return v
@@ -169,6 +196,11 @@ function ranAt(w: Walk, at: i32, node: i32) {
   if w.typed.includes(node) { w.typed.push(bare(at)) }
 }
 
+// The list type that the uses or the place, of type `want`, of the `map` call at `node` ask for, or -1.
+function listWanted(w: Walk, node: i32, want: i32): i32 {
+  return builtAt(w, raisedTo(w, besideFact(factAt(w, node))) ?? want, "list")
+}
+
 function mapped(
   w: Walk,
   list: Value,
@@ -179,7 +211,7 @@ function mapped(
 ): Value {
   // `node` itself is the call of `f`.
   const place = besideFact(factAt(w, node))
-  const to = builtAt(w, raisedTo(w, place) ?? want, "list")
+  const to = listWanted(w, node, want)
   // The type of what `f` gives is known once it is called.
   const none = listOf(w.ts, BOOL, false)
   const new_ = builtOf(
@@ -193,11 +225,17 @@ function mapped(
   assign(w.b, out, new_)
   let ty = NEVER
   let part = NEVER
+  // Whether `f` never comes back, and not only gives nothing yet in a ring of calls.
+  let isEnd = false
   forEach(w, list, "trap", (e, _k) => {
     const r = f(e)
+    isEnd = r.ty == NEVER && !w.live
     if r.ty == VOID { fault(w, at, { q: "novalue" }) }
+    if to >= 0 && w.live && (r.ty == NEVER || !isTaken(w, r, slotOf(w, to))) {
+      refusedAt(w, r, node)
+    }
     if r.ty == NEVER || r.ty == VOID { return }
-    if to < 0 && shapeOf(w.ts, r.ty) == NULL {
+    if to < 0 && isNullAlone(w.ts, r.ty) {
       fault(w, node, { q: "null only" })
       return
     }
@@ -206,7 +244,10 @@ function mapped(
     const o = intoSlot(w, r, slotOf(w, ty), at)
     stmt(w.b, { efRhs: { lpV: ovOf(out), lpX: o } })
   })
-  if ty == NEVER { return noValue() }
+  // Past the loop, the list had no elements.
+  if ty == NEVER {
+    return if isEnd { emptyList(w, true, -1, node, want) } else { noValue() }
+  }
   w.b.code.vars[out].ty = ty
   if new_ is OVar { w.b.code.vars[new_.ov].ty = ty }
   const v = plain(ty, ovOf(out))
@@ -236,11 +277,15 @@ function filtered(
     out,
     builtOf(w, { nodes: [], vs: [], lists: [] }, ty, true, (e, _at) => e.op),
   )
+  // False where `f` gives nothing yet, or no boolean. One that never comes back leaves the list empty.
   let known = false
   forEach(w, list, "skip", (e, _k) => {
     const x = inVariable(w, e)
     const r = f(x)
-    if r.ty == NEVER { return }
+    if r.ty == NEVER {
+      known = !w.live
+      return
+    }
     if !isBool(w, r.ty) {
       fault(w, at, { q: "expected", to: BOOL, from: r.ty, name: "" })
       return

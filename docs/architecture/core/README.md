@@ -34,6 +34,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 | `joins.vl` | values that meet, tests, parts, which operator works at which number type | `compiler/core/joins.vl:join`, `compiler/core/joins.vl:works`, `compiler/core/joins.vl:settle`, `compiler/core/joins.vl:split`, `compiler/core/joins.vl:fieldOf` |
 | `alike.vl` | types that share a value once a `new` type is what it is made of | `compiler/core/alike.vl:sharesPastName` |
 | `consts.vl` | calculations over numbers written in the source ([numbers.md](numbers.md)) | `compiler/core/consts.vl:computedTree`, `compiler/core/consts.vl:readingOf` |
+| `reach.vl` | what the place of a call says of its arguments ([reached-arguments.md](reached-arguments.md)) | `compiler/core/reach.vl:reached`, `compiler/core/reach.vl:reachesMore` |
 | `self_made.vl` | a place whose functions are made from what it held ([self-made.md](self-made.md)) | `compiler/core/self_made.vl:rise`, `compiler/core/self_made.vl:closedOver` |
 | `self_held.vl` | a result that holds itself ([walk.md](walk.md)) | `compiler/core/self_held.vl:tied`, `compiler/core/self_held.vl:levelsOf` |
 | `annotations.vl` | a written type | `compiler/core/annotations.vl:typeOfAnnotation`, `compiler/core/annotations.vl:typeOfResult` |
@@ -51,7 +52,7 @@ module does. Unless a program is loose, a text at a fixed type is the program's 
 One function answers each question. A caller that combines two of them to decide a third is asking
 a question that belongs in one of these files.
 
-The core has no module-level mutable state. A function takes the table it works on as its first
+The core's one module-level state is `tree.vl:reading`: how the bodies left out of the parse are read. A function takes the table it works on as its first
 argument. It imports the syntax tree, `compiler/bind.vl`, `rep_node.vl`, `intern.vl`, `strutil.vl` and
 `const_exact.vl`, and nothing of `check_*`, `emit_*`, `elab_*` or `inst_*`. For the names it offers
 in an error it also reads `check_suggest.vl`, whose answers depend on spellings alone,
@@ -96,7 +97,7 @@ that contains itself becomes one `knot`. The work grows with the square of the g
 
 | Node | A value | Made by |
 |---|---|---|
-| `held(K)` | read from a slot written at `K`: a `K`, or any narrower value put there | `elementOf`, `fieldOf` |
+| `held(K)` | read from a slot written at `K`: a `K`, or any narrower value put there. For a union, a union of these that has the name and type arguments of `K` in its node (`heldBy`), but for an open argument | `elementOf`, `fieldOf` |
 | `seen(own, known)` | of type `own`, that its place knows as `known`: a union where it is several members | `deliver` |
 | `proved(own, known)` | of type `own`, that only a test found to be `known` | `split` |
 
@@ -242,11 +243,11 @@ any module (`text_data.vl:textData`).
 **Texts compared by reference.** A type is *fixed* where it names literal texts and no `string`, as `"a" | "b"`, and its
 texts are compared by reference (`boxes.vl:isText`). `literal_flow.vl` reads every statement that hands a value on. One
 fits, or hands on a text by itself that the program may have made, as `return s` past `s is K`, and a function looks up
-the program's own object there (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the
-program *loose*, comparing texts by what they say. So does a container of texts that goes on as another type's, or an
-export that takes one. A record that goes to a type without one of its fields hides it (`Hidden`), and a type with it
-may find it again, unless both name literals in one field and none in common. What goes where any value may hides all.
-Writes that a slot's type doesn't take are refused (`writes.vl:brokenWrites`).
+the program's own object (`fixed_texts.vl:addLookups`, `host_entries.vl` for the host's). Any other makes the program
+*loose*: it compares by content. So does a container of texts that goes on as another type's, or that an export takes. A
+record that goes to a type without one of its fields hides it (`Hidden`), and a type with it may find it again, unless
+both name literals in one field and none in common. What goes where any value may hides all. Writes that a slot doesn't
+take are refused (`writes.vl:brokenWrites`). Not read is a map's own code: what it calls takes any text (`asStored`).
 
 **Appended text.** `p = p + x`, `p = x + p`, `p += x` and a template that starts or ends with `p` write into a buffer
 with room for more, where `p` is a variable (`strings.vl:growsIn`) or a field, an element or an entry (`growsPart`).
@@ -331,9 +332,8 @@ Programs that are refused, faults and slow code are listed in [core-open-work.md
 - Reading in place is refused by types alone where the closed logs could show that no value of the
   other function type reaches the place. `null` alone is read as a nullable function, and as no other
   nullable reference that is stored another way.
-- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be
-  final at the first question, also for a function that asks about itself while its body is walked,
-  since every answer is kept, those about unions that hold the function too.
+- `Types.knownFits` says whether a declared function fits a function type. Its answer has to be final at the first
+  question, also for a function that asks about itself, since every answer is kept.
 - To compile, a callback given to std's `some` or `every` costs about five times a `for` loop with a
   test, one given to `map` or `filter` about three times, and `includes` about twice.
 - `orderBy` and `orderedBy` stand in for std's `sort` and `sorted`.

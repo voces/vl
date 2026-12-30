@@ -3,14 +3,13 @@
 
 import { callOf, stmt } from "./ir_unit_build"
 import { mapIndexed } from "std:array"
-import { bytes, done, own, print_, scalars, start } from "./ir_unit_build"
-import { IrFn, OImm, OStr, Opnd } from "../../../compiler/ir"
+import { bytes, done, own, scalars, start } from "./ir_unit_build"
+import { IrFn, OImm, OStr, Opnd, irNodeOpnds } from "../../../compiler/ir"
 import {
   PRINTS,
   UnitSig,
   repMint,
   runtimeType,
-  unitOpnds,
   unitSig,
   unitsOpen,
 } from "../../../compiler/ir_unit"
@@ -31,6 +30,10 @@ import {
 } from "../../../compiler/ir_unit_store"
 import { repStoreNote } from "../../../compiler/ir_rep_store"
 import { putSleb, putUleb } from "../../../compiler/wasm_names"
+import { Module, writerNew } from "../../../compiler/gen_state"
+
+// The module that the test builds, which `unitsOpen` makes.
+export let gen: Module = { wr: writerNew(true) }
 
 // The reps. `pair` is `{ a: i32, b: i32 }`; `child` extends it; `flags` is `{ a: i32, b: boolean }` on its heap
 // type; `held` is `{ list: i32[], n: i32 }`; `raw` is any reference to a pair, `any` one to any record.
@@ -89,7 +92,7 @@ function open(c: Case, optimized: boolean): string[] {
   ]
   const globals: string[] = []
   for g in 0 until c.globals { globals.push("g\{g}") }
-  unitsOpen(
+  gen = unitsOpen(
     {
       umImports: PRINTED + c.hosts.length,
       umFuncs: names,
@@ -157,7 +160,7 @@ export function needs(f: IrFn, names: string[]): UnitNeeds {
   for v in f.irVars { see(v.vRep) }
   for r in f.irNodeRep { see(r) }
   for n in f.irNodes {
-    for o in unitOpnds(n) {
+    for o in irNodeOpnds(n) {
       see(if o is OImm { o.oiRep } else if o is OStr { o.osRep } else { R.i })
     }
   }
@@ -227,7 +230,7 @@ export function made(c: Case, optimized: boolean): Made {
   const us: PlanUnit[] = fs.map((f) => ({ puFn: f, puNeeds: needs(f, names) }))
   const out: Made = { why: "", bytes: [], split: 0 }
   const wide = fs.map((f) => unitSig(f))
-  if optimized { out.why = unitsPlan(store, us) }
+  if optimized { out.why = unitsPlan(gen, store, us) }
   if out.why != "" { return out }
   for f, i in fs {
     const s = unitSig(f)
@@ -235,8 +238,10 @@ export function made(c: Case, optimized: boolean): Made {
       out.split = out.split + 1
     }
   }
-  const kept: KeptUnit[] = us.map((u) => unitMake(store, u.puFn, u.puNeeds))
-  const l = unitLinkOpen(store)
+  const kept: KeptUnit[] = us.map(
+    (u) => unitMake(gen, store, u.puFn, u.puNeeds),
+  )
+  const l = unitLinkOpen(gen, store)
   const code = kept.map((u) => unitLink(l, u))
   const last = fs.length - 1
   const sigs = [bytes("96 1 127 0"), bytes("96 0 0")]

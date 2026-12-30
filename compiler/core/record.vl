@@ -84,7 +84,13 @@ export type OpenType = {
   outside: boolean,
   // Whether it is a type parameter that the call's arguments left out (T9.6).
   isLeft: boolean,
+  // Whether a test finds no value of it, so that the walk skips its arm, and what is done about that (`walksSkipped`).
+  tested: OpenTest,
 }
+
+// "skips": such an arm is there. "anew": a use gave the part a type, so this round walks those arms, which may give it a
+// wider one.
+export type OpenTest = "no" | "skips" | "anew" | "done"
 
 // What `OpenType.arm` is where the arms that gave a type are those of a called function.
 export const CALLED = -2
@@ -145,6 +151,7 @@ export type Place = {
   // The type that a caller asked for in place of the one written or found, or -1.
   asked: i32,
   small: boolean,
+  arms: boolean,
   near: boolean,
 }
 
@@ -199,67 +206,67 @@ export function isInside(m: Module, name: string): boolean {
   return name.includes("/") && !m.tops.has(name)
 }
 
-export type Instance = {
+// The calls of a walk whose places may say something of their arguments (`reach.vl`), but those that `Instance.reaches`
+// has: where the place refuses what the call gives, where something is wrong in the call, and the rest.
+export type Places = {
+  refused: i32[],
+  broken: i32[],
+  rest: PlaceOfCall[],
+}
+
+// The place, of type `want`, of the call at `node`, whose function has the result `result` with type parameters `holes`,
+// by where `Instance.reaches` has it.
+export type PlaceOfCall = {
+  at: i32,
+  node: i32,
+  result: i32,
+  holes: i32[],
+  want: i32,
+}
+
+export function noPlaces(): Places {
+  return { refused: [], broken: [], rest: [] }
+}
+
+// Those of an instance that isn't walked yet. Both are replaced, never written to.
+const NO_PLACES: Places = noPlaces()
+const NO_REACHES: Set<i32> = Set()
+
+// What a walk leaves of an instance for the next build, which `saved.vl` writes and reads field by field.
+export type Walked = {
   key: string,
   // The name that its module finds it by, with a "/" for a function inside another (`isInside`).
   name: string,
-  // What a function inside another reaches of the names around it.
-  around: Binding[],
-  // For each function among those, the places there of what it reaches.
-  reach: i32[][],
-  // The facts of a test around it that a call hands over.
-  shown: Shown[],
   // For one that calls a function as a value of a written function type: the types of both.
   stands: Standing | null,
-  home: Module,
   decl: i32,
   params: i32[],
-  // The types that the call gives its type parameters, and what their names mean in its body.
+  // The types that the call gives its type parameters.
   args: i32[],
-  types: Map<string, i32>,
-  // The instance that first called it, or null.
-  asker: Instance | null,
-  // The call that did, or -1.
-  askedAt: i32,
   result: i32,
   open: boolean,
   // Whether a literal gave a variable its type, for the instance that is its cell.
   born: boolean,
   // Of a cell: whether its variable begins with a generic function, whose type it keeps (T9.3).
   generic: boolean,
-  // What `answerNow` says that it gives, once it has settled with no open part, or null.
-  told: string | null,
   // The type written for its result where a value of more than one own type goes there, or -1.
   bound: i32,
   // The type that a caller asked for in place of its own, or -1.
   asked: i32,
   // Whether a caller needs an `i32` that a literal inside could make an `i64`.
   small: boolean,
-  // Whether its calls look for what a literal is built at no further than in the function called (`calls.vl:chosen`), and
-  // so do those of all that it asks for. They are in `Instances` of their own, which nothing but that search reads.
-  near: boolean,
   // Whether a call in it looked further and built one at another type for it.
   bent: boolean,
   // Whether its walk, which is `near`, would have given something that other walks read another type.
   leaks: boolean,
   // Whether nothing calls the function: this walk of it, with nothing said of its types, is no call's.
   alone: boolean,
+  // Whether this walk goes into the arms of tests that no value of the arguments' types passes yet (`opens.vl:walksArms`).
+  arms: boolean,
   // Whether a literal that a call inside took as an `i64` gave the result its type.
   wide: boolean,
   // Whether a `return` waits for a call that gives nothing yet.
   stuck: boolean,
-  // The most levels that a walk found in the result, and how many walks found more than all before them.
-  depth: i32,
-  deeper: i32,
-  // Whether the result holds itself (`self_held.vl:tied`), and what the rounds before found it to be.
-  tied: boolean,
-  was: i32[],
-  // Whether its rounds began with a value of no type, as every way out waits for what a call of itself gives (`solve.vl:rounds`).
-  begun: boolean,
-  // Whether its ring takes a second walk, in the order of the text (`solve.vl:goesFirst`).
-  anew: boolean,
-  // The open parts that have a type out of a result which may still rise (`opens.vl:forgetFed`).
-  fed: OpenType[],
   uses: Use[],
   // The type of a new list or record that each call gets (`Made`), or that a `const` which functions
   // share begins with, or -1.
@@ -275,30 +282,16 @@ export type Instance = {
   // The names of the fields and of the variables shared by functions that it writes, what it calls included,
   // and "()" where it may write any. It only grows.
   ends: string[],
-  // While it is walked in rounds: the callees that weren't settled when it read their `ends`, and the names
-  // that what it knew after such a call rests on (`solve.vl:spread`).
-  leans: Lean[],
-  relied: Set<string>,
   // By name of a call through a function type: the names of the parts that its walk took to stand over one.
   relies: Map<string, Set<string>>,
-  // The types that its walk asked about and is told are doubted, since a place looked at is.
-  doubts: Set<i32>,
   // Where it gives no value: what a `return` of each of its ends would give, or null where one has nothing to give.
   owes: Owed | null,
   // The copies that its walks over fields made (T9.12), one per field: what the uses in a copy say of
   // node `n` stands below under `n + COPY * (k + 1)`, for the k-th of them.
   copies: string[],
-  // By loop, as a node, what the calls in it write of what is known before it. It only grows.
-  turns: Map<i32, string[]>,
   // The types that uses gave the `let`s a literal began, by declaration, and new lists and records, by
   // the literal or call that made them.
   raised: Map<i32, i32>,
-  // By the declaration of a variable without a type: what the text says of all the values that it gets
-  // (`says.vl:alsoSays`), where that is not what it begins with.
-  varies: Map<i32, i32>,
-  // By such a place, what functions it got. Unlike the types, these stay where the instance is walked from the beginning
-  // again: that is what such functions bring about.
-  remade: Map<i32, Remade>,
   // By node, the number types that meet in a choice.
   joins: Map<i32, i32[]>,
   // The calls and `let`s whose literals stay `i32`s, since a use of what they give needs
@@ -307,6 +300,8 @@ export type Instance = {
   // The whole numbers that calls give, or leave to a default, and that stay `i32`s in the same way: by the call, the
   // parameter and what is called (`calls.vl:nearest`).
   shorts: Set<string>,
+  // The calls whose arguments take what the place of the call says of them (`reach.vl`), by node.
+  reaches: Set<i32>,
   // By the node of a list that starts empty, or by where one came in: what its uses made of it.
   opens: Map<string, OpenType>,
   asks: Map<string, Ask>,
@@ -340,20 +335,72 @@ export type Instance = {
   values: i32[],
   // Whether something is wrong in it or in what it calls, as far as its walk knew.
   wrong: boolean,
+  // The instance whose call settled it: the one its ring is entered by, or itself where
+  // it is in no ring. `by` is what first asks for it, or "".
+  ring: string,
+  by: string,
+  at: i32,
+}
+
+// What a build finds of an instance anew.
+type Walking = {
+  // What a function inside another reaches of the names around it.
+  around: Binding[],
+  // For each function among those, the places there of what it reaches.
+  reach: i32[][],
+  // The facts of a test around it that a call hands over.
+  shown: Shown[],
+  home: Module,
+  // What the names of its type parameters mean in its body.
+  types: Map<string, i32>,
+  // The instance that first called it, or null.
+  asker: Instance | null,
+  // The call that did, or -1.
+  askedAt: i32,
+  // What `answerNow` says that it gives, once it has settled with no open part, or null.
+  told: string | null,
+  // Whether its calls look for what a literal is built at no further than in the function called (`calls.vl:chosen`), and
+  // so do those of all that it asks for. They are in `Instances` of their own, which nothing but that search reads.
+  near: boolean,
+  // The most levels that a walk found in the result, and how many walks found more than all before them.
+  depth: i32,
+  deeper: i32,
+  // Whether the result holds itself (`self_held.vl:tied`), and what the rounds before found it to be.
+  tied: boolean,
+  was: i32[],
+  // Whether its rounds began with a value of no type, as every way out waits for what a call of itself gives (`solve.vl:rounds`).
+  begun: boolean,
+  // Whether its ring takes a second walk, in the order of the text (`solve.vl:goesFirst`).
+  anew: boolean,
+  // The open parts that have a type out of a result which may still rise (`opens.vl:forgetFed`).
+  fed: OpenType[],
+  // While it is walked in rounds: the callees that weren't settled when it read their `ends`, and the names
+  // that what it knew after such a call rests on (`solve.vl:spread`).
+  leans: Lean[],
+  relied: Set<string>,
+  // The types that its walk asked about and is told are doubted, since a place looked at is.
+  doubts: Set<i32>,
+  // By loop, as a node, what the calls in it write of what is known before it. It only grows.
+  turns: Map<i32, string[]>,
+  // By the declaration of a variable without a type: what the text says of all the values that it gets
+  // (`says.vl:alsoSays`), where that is not what it begins with.
+  varies: Map<i32, i32>,
+  // By such a place, what functions it got. Unlike the types, these stay where the instance is walked from the beginning
+  // again: that is what such functions bring about.
+  remade: Map<i32, Remade>,
+  // Those of the last round of its walk.
+  places: Places,
   proof: Proof,
   // Whether it or something that it calls is `bent`, or null while nothing asked.
   bends: boolean | null,
   // Whether the build before has had its turn to give it, and whether it did.
   tried: boolean,
   taken: boolean,
-  // The instance whose call settled it: the one its ring is entered by, or itself where
-  // it is in no ring. `by` is what first asks for it, or "".
-  ring: string,
-  by: string,
-  at: i32,
   round: i32,
   low: i32,
 }
+
+export type Instance = Walked & Walking
 
 // Statement `node`, a call whose result is dropped: its statements of code, from the first up to, and
 // without, the last, and the first variable that they make.
@@ -673,6 +720,8 @@ export type Module = {
   start: Instance | null,
   // Whether nothing that its start runs reaches a variable with no value yet.
   calm: boolean,
+  // Whether its walk began a function again (`stmts.vl:walkRounds`), so that a refusal may rest on the dropped walk.
+  begun: boolean,
   made: Instance[],
   // How many of `made` it has whatever program it is in: those after them are for the host's calls.
   own: i32,
@@ -778,6 +827,10 @@ export type Instances = {
   twins: Map<i32, Twins>,
   walked: i32,
   asks: Map<string, Ask>,
+  // `Instance.reaches` by the key of the instance, for those walked after it is let go of.
+  reaches: Map<string, Set<i32>>,
+  // The same by `Ask.module`, then by `Ask.name`.
+  asksOf: Map<string, Map<string, Ask[]>>,
   // How many instances the run has let go of.
   lost: i32,
   // Whether the walks only ask what a function would do at types nothing is known of (open_values.vl): nothing that
@@ -794,6 +847,7 @@ export type Twins = { all: Instance[] }
 export function noInstances(): Instances {
   const all = instancesOf(false)
   const near = instancesOf(true)
+  near.reaches = all.reaches
   all.others = near
   near.others = all
   return all
@@ -806,6 +860,8 @@ function instancesOf(near: boolean): Instances {
     twins: Map(),
     walked: 0,
     asks: Map(),
+    reaches: Map(),
+    asksOf: Map(),
     lost: 0,
     probes: false,
     near,
@@ -826,6 +882,14 @@ export function noteAsk(
   name: string,
   at: Instance | null,
 ) {
+  const names: Map<string, Ask[]> = all.asksOf[module] ?? Map()
+  const same = names[name] ?? []
+  // The same question comes again and again, so it is found without its key being written.
+  const had = same.find((q) => q.about == about)
+  if had != null {
+    if !i.asks.has(had.key) { i.asks[had.key] = had }
+    return
+  }
   const key = about + " " + module + "#" + name
   if i.asks[key] != null { return }
   const q: Ask = all.asks[key]
@@ -839,6 +903,11 @@ export function noteAsk(
     holds: -1,
   }
   all.asks[key] = q
+  if same.length == 0 {
+    names[name] = same
+    all.asksOf[module] = names
+  }
+  same.push(q)
   i.asks[q.key] = q
 }
 
@@ -851,6 +920,7 @@ export function placeOf(i: Instance): Place {
     args: i.args,
     asked: i.asked,
     small: i.small,
+    arms: i.arms,
     near: i.near,
   }
 }
@@ -908,10 +978,13 @@ export function dropWalks(all: Instances) {
     i.joins = none.joins
     i.narrow = none.narrow
     i.shorts = none.shorts
+    i.reaches = none.reaches
+    i.places = none.places
     i.raised = none.raised
     i.copies = none.copies
   }
   all.asks = Map()
+  all.asksOf = Map()
 }
 
 // Forgets the `near` ones of `all`: they rest on the types that the program's variables have in this round.
@@ -986,6 +1059,7 @@ export function newModule(s: Source): Module {
     commons: [],
     start: null,
     calm: false,
+    begun: false,
     made: [],
     own: 0,
     asked: [],
@@ -1067,6 +1141,7 @@ export function newInstance(
     bent: false,
     leaks: false,
     alone: false,
+    arms: false,
     wide: false,
     told: null,
     stuck: false,
@@ -1097,6 +1172,8 @@ export function newInstance(
     joins: Map(),
     narrow: Map(),
     shorts: Set(),
+    reaches: NO_REACHES,
+    places: NO_PLACES,
     opens: Map(),
     asks: Map(),
     events: [],
@@ -1130,6 +1207,53 @@ export function newInstance(
   }
 }
 
+// Gives `i` what the walk `o` of the same function left, without what the caller of `i` asked for.
+export function takeWalked(i: Instance, o: Walked) {
+  i.result = o.result
+  i.born = o.born
+  i.generic = o.generic
+  i.wide = o.wide
+  i.stuck = o.stuck
+  i.uses = o.uses
+  i.gives = o.gives
+  i.isMaker = o.isMaker
+  i.exact = o.exact
+  i.words = o.words
+  i.hands = o.hands
+  i.ends = o.ends
+  i.opens = o.opens
+  i.copies = o.copies
+  i.raised = o.raised
+  i.joins = o.joins
+  i.narrow = o.narrow
+  i.shorts = o.shorts
+  i.reaches = o.reaches
+  i.asks = o.asks
+  i.events = o.events
+  i.order = o.order
+  i.steps = o.steps
+  i.moved = o.moved
+  i.code = o.code
+  i.calls = o.calls
+  i.puts = o.puts
+  i.writes = o.writes
+  i.stores = o.stores
+  i.trusts = o.trusts
+  i.relies = o.relies
+  i.owes = o.owes
+  i.faults = o.faults
+  i.said = o.said
+  i.drops = o.drops
+  i.typed = o.typed
+  i.keeps = o.keeps
+  i.askings = o.askings
+  i.makes = o.makes
+  i.values = o.values
+  i.wrong = o.wrong
+  i.bent = o.bent
+  i.ring = o.ring
+}
+
 // The instance of `home`'s declaration `name` at `params`, its body still to be walked where it is
 // new. `result` is the type written for what it gives, or -1.
 export function instanceOf(
@@ -1145,6 +1269,7 @@ export function instanceOf(
   small: boolean,
   shown: Shown[] | null = null,
   alone: boolean = false,
+  arms: boolean = false,
 ): Instance {
   let key = home.key + "#" + name + "("
   const d = if decl < 0 { null } else { nodeAt(decl) }
@@ -1156,13 +1281,15 @@ export function instanceOf(
   for t in args { key = key + "<" + argumentKey(ts, t) }
   if small { key = key + "i32" }
   if alone { key = key + "alone" }
-  if all.near { key = key + "near" }
+  if arms { key = key + "arms" }
   const known = shown ?? []
   for s in known { key = key + shownKey(ts, s) }
   if asked >= 0 { key = key + "=" + givenKey(ts, asked) }
   if all.probes && params.concat(args).some((t) => hasPart(ts, t, [UNKNOWN])) {
     key = key + "?"
   }
+  const reaches = all.reaches[key]
+  if all.near { key = key + "near" }
   const had = all.byKey[key]
   if had != null { return all.list[had] }
   const to = if asked >= 0 { asked } else { result }
@@ -1172,10 +1299,12 @@ export function instanceOf(
   f.name = name
   f.small = small
   f.alone = alone
+  f.arms = arms
   f.near = all.near
   f.shown = known
   f.args = args
   f.asked = asked
+  if reaches != null { f.reaches = reaches }
   addInstance(all, f)
   return f
 }

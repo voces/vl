@@ -22,6 +22,7 @@ import {
   commonType,
   deliverTo,
   heldAs,
+  isByName,
   toSlot,
 } from "./values"
 import { nodeAt, nodeChildren } from "./tree"
@@ -141,9 +142,8 @@ export function commonOf(
   at: i32,
   width: i32,
 ): Binding {
-  const slotted = slotType(w.ts, ty)
-  const held = heldAt(w.ts, slotted)
-  const rec = typeNode(w.ts, "record", COMMON + name, ["0"], [false], [slotted])
+  const held = heldAt(w.ts, slotType(w.ts, ty))
+  const rec = commonRecord(w, COMMON + name, ty)
   const b = madeCommon(
     w,
     x,
@@ -161,7 +161,28 @@ function madeCommon(w: Walk, x: string, node: i32, rec: i32, o: Opnd): Binding {
   w.b.node = node
   assign(w.b, slot, madeOf(w, rec, [o]))
   const b = binding(x, node, commonType(w.ts, rec), slot, false, -1)
-  b.common = rec
-  w.run.commonNow[typeAt(w.ts, rec).name] = rec
+  isNow(w, b, rec)
   return b
+}
+
+// Has `b` live in a record of type `rec` from here on.
+function isNow(w: Walk, b: Binding, rec: i32) {
+  b.common = rec
+  // Instances that knew it by this type before may have read what is not so any more.
+  if w.run.outdated.has(rec) { w.run.stale = true }
+  w.run.commonNow[typeAt(w.ts, rec).name] = rec
+}
+
+// The type of the record called `name` that holds a `ty`.
+function commonRecord(w: Walk, name: string, ty: i32): i32 {
+  return typeNode(w.ts, "record", name, ["0"], [false], [slotType(w.ts, ty)])
+}
+
+// Has the record of `b` hold a `ty`, as the next round makes it.
+export function commonFrom(w: Walk, b: Binding, ty: i32) {
+  b.ty = heldAt(w.ts, slotType(w.ts, ty))
+  if isByName(w.ts, b.common) { return }
+  const rec = commonRecord(w, typeAt(w.ts, b.common).name, ty)
+  // A near walk says nothing of what others read, and has no next round for this.
+  if w.i.near { b.common = rec } else { isNow(w, b, rec) }
 }

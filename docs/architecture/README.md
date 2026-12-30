@@ -88,9 +88,13 @@ source ─► lexer ─► parser ─► node arena ─► core walk ───�
   single-producer.
 - **A refusal is decided once, by the phase that owns its rule.** A text the lexer or parser takes is refused by the
   core's walk. A build refuses only what `vl check` could not know, and each such refusal is a defect.
-- **State lives from the phase that produces it to the last phase that reads it.** The driver
-  releases it through one registry, the per-compile reset, so no fact survives from one
-  compilation to the next. What only the walk reads is let go before code is made (`record.vl:dropWalks`).
+- **State lives from the phase that produces it to the last phase that reads it.** A phase
+  keeps it in one value that its functions take, and a new value for the next program ends it: the
+  driver's in `driver.vl:modReset` and `buildReset`, the syntax in `ast.vl:parserReset`, the core's in
+  `core_build.vl:build`, the module being built in the `Module` that `ir_unit.vl:unitsOpen` gives. What a later compile may reuse is a cache keyed by the text it came from, or a
+  counter, and its declaration says that it lasts. What only the walk reads is let go before code is
+  made (`record.vl:dropWalks`). Two of these values are module variables: `ast.vl:P`, since a node goes by its
+  index alone, and `driver.vl:driver`, since a host's calls carry no handle and only the functions a host can call read it.
 - **Sentinels are declared.** Every column accessor states its sentinel; a sentinel is never a
   valid index of the thing it stands for.
 
@@ -104,7 +108,7 @@ line says how much.
 | mechanism | invariant | status |
 |---|---|---|
 | [`core`](core/README.md) | what a type is, what fits where and what a join gives are functions of the types alone; only the table closed after the last module says how a slot is stored | partial |
-| [`rep`](rep/README.md) | a value's wasm type is a function of its rep alone, over an exhaustive match | partial |
+| [`rep`](rep/README.md) | a value's wasm type is one function of its rep and the heap type noted for it | partial |
 | [`collections`](collections/README.md) | lists are a header over a typed backing; maps are insertion-ordered per key kind with JS-Map walks | partial |
 | [`strings`](strings.md) | a string is an immutable UTF-8 slice view; building a string is a lowering, never a spelling | built |
 | [`ir-loops`](ir-loops.md) | a loop is written out, copied as a block or unrolled, and a call is inlined, only where the IR proves the same answers, order and traps | partial |

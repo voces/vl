@@ -14,7 +14,6 @@ import {
   scanModule,
 } from "./opt_scan"
 import { putDec, wnEntry, wnRead, wnTable, wnWrite } from "./wasm_names"
-import { i32ListHas } from "./listutil"
 
 // A chosen callee's body is at most this many bytes.
 const ESCAPE_INLINE_MAX_BYTES = 320
@@ -26,37 +25,32 @@ const ESCAPE_INLINE_EXPANDED_BYTES = 4096
 const ESCAPE_INLINE_GROWTH_FLOOR = 65536
 const SATURATED = 0x7fffffff
 
-// The module the last `optEscapeChoose` renamed, and per function index the bytes
-// `[nameAt, nameAt + nameLen)` of its name there (-1 for none), for `optEscapeRestore`.
-let chosenFrom: u8[] = []
-let fromNameAt: i32[] = []
-let fromNameLen: i32[] = []
-let restorePending = false
+// A module that `optEscapeChoose` renamed, and per function index the bytes
+// `[at, at + len)` of its name there (-1 for none), for `optEscapeRestore`.
+export type Renamed = { from: u8[], at: i32[], len: i32[] }
 
-// Chooses the callees to inline for the staged module. Returns 1 with `optOut` holding the
+// Chooses the callees to inline for the staged module. Leaves in `optOut` the
 // module renamed for the step, every chosen callee `L4c.<index>` and every other defined
-// function `L4n.<index>`; 0 with an empty answer when nothing is chosen or the module does
+// function `L4n.<index>`; null with an empty answer when nothing is chosen or the module does
 // not decode.
-export function optEscapeChoose(): i32 {
+export function optEscapeChoose(): Renamed | null {
   optOutSet([])
-  restorePending = false
   const b = optInBytes()
   const s = newScanState(true)
-  if !scanModule(s) { return 0 }
+  if !scanModule(s) { return null }
   const chosen = escapeChoice(s)
-  if chosen.length == 0 { return 0 }
+  if chosen.length == 0 { return null }
   const w = wnRead(b)
-  if !w.ok { return 0 }
+  if !w.ok { return null }
   const n = s.nImports + s.bodySize.length
   const table = wnTable(w, n)
   const entries: u8[] = []
   let count = 0
-  fromNameAt = []
-  fromNameLen = []
+  const names: Renamed = { from: b, at: [], len: [] }
   for f in 0 until n {
     const r = table[f]
-    fromNameAt.push(if r >= 0 { w.at[r] } else { -1 })
-    fromNameLen.push(if r >= 0 { w.len[r] } else { 0 })
+    names.at.push(if r >= 0 { w.at[r] } else { -1 })
+    names.len.push(if r >= 0 { w.len[r] } else { 0 })
     if f >= s.nImports {
       const name: u8[] = []
       for cp in if chosen[f] { "L4c." } else { "L4n." } { name.push(cp) }
@@ -69,19 +63,14 @@ export function optEscapeChoose(): i32 {
     }
   }
   optOutSet(wnWrite(b, w, count, entries))
-  chosenFrom = b
-  restorePending = true
-  return 1
+  return names
 }
 
-// Gives the staged output of the step every function's name back from the module
-// `optEscapeChoose` renamed: 1 with `optOut` holding the restored module; 0 when some defined
-// function lost the name the step gave it; -1 when the module does not decode; -2 with no
-// renamed module to restore from.
-export function optEscapeRestore(): i32 {
+// Gives the staged output of the step every function's name back from
+// `names`: 1 with `optOut` holding the restored module; 0 when some defined
+// function lost the name the step gave it; -1 when the module does not decode.
+export function optEscapeRestore(names: Renamed): i32 {
   optOutSet([])
-  if !restorePending { return -2 }
-  restorePending = false
   const b = optInBytes()
   const s = newScanState(true)
   if !scanModule(s) { return -1 }
@@ -101,8 +90,8 @@ export function optEscapeRestore(): i32 {
     } else {
       const o = if r >= 0 { originalIndex(b, w.at[r], w.len[r]) } else { -1 }
       if o == -1 { return 0 }
-      if o >= 0 && o < fromNameAt.length && fromNameAt[o] >= 0 {
-        wnEntry(entries, f, chosenFrom, fromNameAt[o], fromNameLen[o])
+      if o >= 0 && o < names.at.length && names.at[o] >= 0 {
+        wnEntry(entries, f, names.from, names.at[o], names.len[o])
         count = count + 1
       }
     }
@@ -517,7 +506,7 @@ function makes(
   const end = siteEnd(s, c - s.nImports)
   while k < end {
     const g = s.siteCallee[k]
-    if g < n && chosen[g] && i32ListHas(e.gives[g], t) { return true }
+    if g < n && chosen[g] && e.gives[g].includes(t) { return true }
     k = k + 1
   }
   return false
@@ -538,12 +527,10 @@ function stays(
   const end = siteEnd(s, c - s.nImports)
   while k < end {
     const g = s.siteCallee[k]
-    if g != c && g < n && !chosen[g] && i32ListHas(e.takes[g], t) {
-      return false
-    }
+    if g != c && g < n && !chosen[g] && e.takes[g].includes(t) { return false }
     k = k + 1
   }
-  return !i32ListHas(e.gives[c], t) || returnsOk
+  return !e.gives[c].includes(t) || returnsOk
 }
 
 // `f`'s body size with every chosen callee of its own inlined, memoised in `memo` (-1 for
@@ -676,7 +663,7 @@ function closeComponent(
 
 function overlaps(a: i32[], b: i32[]): boolean {
   for x in a {
-    if i32ListHas(b, x) { return true }
+    if b.includes(x) { return true }
   }
   return false
 }

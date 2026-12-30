@@ -46,7 +46,9 @@ import {
   erased,
   hasArms,
   isBox,
+  isLeftOf,
   isNew,
+  isVacant,
   layoutsIn,
   literalBase,
   membersOf,
@@ -118,6 +120,7 @@ import {
   convert,
   deliverTo,
   fault,
+  goesOn,
   heldAs,
   isAll,
   isGone,
@@ -162,11 +165,14 @@ export function step(w: Walk, ty: i32, what: i32, o: Opnd, t: i32): Opnd {
 // The members of `t` by layout, `null` first, each a way to its own place.
 function waysIn(ts: Types, t: i32): Way[] {
   const out: Way[] = []
+  const at: Map<i32, Way> = Map()
   for m in membersOf(ts, openedType(ts, t)) {
     for l in placesIn(ts, t, m) {
-      const had = out.find((x) => x.from == l)
+      const had = at[l]
       if had == null {
-        out.push({ ty: m, from: l, to: l, num: -1, as_: -1 })
+        const x: Way = { ty: m, from: l, to: l, num: -1, as_: -1 }
+        out.push(x)
+        at[l] = x
       } else {
         had.ty = unionOf(ts, [had.ty, m])
       }
@@ -406,7 +412,8 @@ export function inSlotOf(w: Walk, v: Value, at: i32): Value {
 // Value `o` of type `own` as a place of type `at`, which takes it, holds it.
 export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
-  if shapeOf(ts, own) == shapeOf(ts, at) { return o }
+  if own == NEVER || shapeOf(ts, own) == shapeOf(ts, at) { return o }
+  if isLeftOf(ts, own, at) { return noneSuch(w) }
   const from = openedType(ts, own)
   const to = openedType(ts, at)
   if shapeOf(ts, from) == shapeOf(ts, to) {
@@ -437,19 +444,9 @@ export function restored(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   if apart != NEVER {
     const x = lasting(w, o)
     const both = split(ts, from, apart)
-    const out = joinVar(w.b, to)
     const cond = if isKnown(ts, apart) && !boxed { isThat(w, x, from, apart) } else { step(w, BOOL, BOX_LOOK, x, apart) }
-    const outer = openBody(w.b)
-    assign(
-      w.b,
-      out,
-      restored(w, narrowedTo(w, x, from, both.yes), both.yes, to),
-    )
-    const then = closeBody(w.b, outer)
-    w.b.at = []
-    assign(w.b, out, restored(w, narrowedTo(w, x, from, both.no), both.no, to))
-    stmt(w.b, sIf(cond, then, closeBody(w.b, outer), out, true))
-    return ovOf(out)
+    const part = (t: i32) => restored(w, narrowedTo(w, x, from, t), t, to)
+    return choice(w, to, cond, () => part(both.yes), () => part(both.no))
   }
   const ways = waysTo(ts, from, to)
   if ways.length == 1 { return put(w, take(w, o, from, ways[0]), ways[0], to) }
@@ -479,15 +476,7 @@ function isThat(w: Walk, o: Opnd, from: i32, known: i32): Opnd {
     typeKey(w.ts, known),
   )
   if !mayBeNull(w.ts, from) { return eq() }
-  const none = isNull(w, o, from)
-  const out = joinVar(w.b, BOOL)
-  const outer = openBody(w.b)
-  assign(w.b, out, imm(BOOL, 0))
-  const absent = closeBody(w.b, outer)
-  w.b.at = []
-  assign(w.b, out, eq())
-  stmt(w.b, sIf(none, absent, closeBody(w.b, outer), out, true))
-  return ovOf(out)
+  return choice(w, BOOL, isNull(w, o, from), () => imm(BOOL, 0), eq)
 }
 
 // Whether a union that holds `x` at one place holds it by the same reference at the other: a record that its own
@@ -521,9 +510,11 @@ function waysWithin(ts: Types, from: i32, to: i32): Way[] {
     )
     for m, k in ms {
       const at = if places[k] != NEVER { places[k] } else { places.find((l) => l != NEVER) ?? NEVER }
-      const at_ = ways.findIndex((y) => y.from == at && y.to == x.to)
-      if at_ >= own {
-        ways[at_].ty = unionOf(ts, [ways[at_].ty, m])
+      // Each `x` goes to a place of its own, so only the ways of this one can be the same.
+      let way = own
+      while way < ways.length && ways[way].from != at { way += 1 }
+      if way < ways.length {
+        ways[way].ty = unionOf(ts, [ways[way].ty, m])
       } else {
         ways.push({ ty: m, from: at, to: x.to, num: x.num, as_: x.as_ })
       }
@@ -532,10 +523,18 @@ function waysWithin(ts: Types, from: i32, to: i32): Way[] {
   return keep(ts, ts.ways, key, ways, around)
 }
 
+// Stands for a value of a type that no value has (`isLeftOf`). Code stops here and nothing after it in the body leaves
+// any, but it is walked, since it may say more.
+function noneSuch(w: Walk): Opnd {
+  stmt(w.b, { tpWhy: 0 })
+  return ovOf(-1)
+}
+
 // Value `o` of type `own`, which is known to be an `at`, some of the members of `own`.
 export function narrowedTo(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
   const ts = w.ts
   if at == NEVER || shapeOf(ts, own) == shapeOf(ts, at) { return o }
+  if isVacant(ts, at) { return noneSuch(w) }
   const from = openedType(ts, own)
   const to = openedType(ts, at)
   if to == NULL { return imm(NULL, 0) }
@@ -565,8 +564,14 @@ export function narrowedTo(w: Walk, o: Opnd, own: i32, at: i32): Opnd {
 }
 
 // `v`, a record that a test found to be a `K` where its place says something else, as slots of `K` hold it:
-// its fields are then read as those of any `K`. `v` as it is where no one type says what a test finds in it.
+// its fields are then read as those of any `K`. `v` as it is where no one type says what a test finds in it. An empty
+// container in it, or in one of several records, is stored as those of a `K` are, so this is a use of it.
 export function viewed(w: Walk, v: Value, node: i32): Value {
+  const ms = membersOf(w.ts, v.ty)
+  if viewOf(w.ts, v.ty) != NEVER
+    || ms.length > 1 && ms.some((m) => isRecordIn(w.ts, m)) {
+    goesOn(w, v, node)
+  }
   const to = viewOf(w.ts, v.ty)
   return if to == NEVER { viewedApart(w, v, node) } else { viewedAs(w, v, to, node) }
 }
@@ -772,15 +777,8 @@ function oneOfThese(w: Walk, x: Value, ks: i32[], to: i32): Opnd {
   const first = () => w.run.restored(w, view(), at, to)
   if ks.length == 1 { return first() }
   const has = lasting(w, w.run.isOne(w, x.op, own, ks[0]))
-  const out = joinVar(w.b, to)
-  const outer = openBody(w.b)
-  assign(w.b, out, first())
-  const then = closeBody(w.b, outer)
-  w.b.at = []
-  assign(w.b, out, oneOfThese(w, x, ks.slice(1, ks.length), to))
-  const rest = closeBody(w.b, outer)
-  stmt(w.b, sIf(has, then, rest, out, true))
-  return ovOf(out)
+  const others = () => oneOfThese(w, x, ks.slice(1, ks.length), to)
+  return choice(w, to, has, first, others)
 }
 
 // The fields that a value of type `t` is known to have whichever member it is, as a record type, where its own
@@ -796,39 +794,47 @@ function freshView(ts: Types, t: i32): i32 {
   const ms = membersOf(ts, t)
   const all: i32[] = []
   for m in ms { all.push(...readAt(ts, m)) }
-  let k = -1
-  for one in all {
-    if typeAt(ts, structure(ts, one)).form != "record" { return NEVER }
-    k = if k < 0 { one } else if same(ts, k, one) { k } else { sharedBy(ts, k, one) }
-    if k == NEVER { return NEVER }
+  if all.length == 0
+    || all.some((one) => typeAt(ts, structure(ts, one)).form != "record") {
+    return NEVER
   }
-  if k < 0 || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return NEVER }
+  const k = if all.every((one) => same(ts, all[0], one)) { all[0] } else { sharedBy(ts, all) }
+  if k == NEVER || ms.every((m) => hasAll(ts, ownOf(ts, m), k)) { return NEVER }
   // Less than every one of them would hide what its place may ask for. One of them that says just that is named.
   return if all.some((one) => hasAll(ts, k, one)) { heldAt(ts, all.find((one) => same(ts, k, one)) ?? k) } else { NEVER }
 }
 
-// The fields that records `a` and `b` both have, or `NEVER` where there are none. One whose types differ and are
-// stored alike is a value of either, and is only read.
-function sharedBy(ts: Types, a: i32, b: i32): i32 {
-  const n = typeAt(ts, structure(ts, a))
-  const y = typeAt(ts, structure(ts, b))
-  const both: { name: string, ty: i32, readonly_: boolean }[] = []
-  for name, i in n.names {
-    const j = y.names.indexOf(name)
-    if j < 0 { continue }
-    const p = n.kids[i]
-    const q = y.kids[j]
-    const one = same(ts, p, q)
-    if !one && !areAlike(ts, p, q) { continue }
-    both.push(
+// The fields that all of `records` have, or `NEVER` where there are none. One whose types differ and are stored alike
+// is a value of any of them, and is only read.
+function sharedBy(ts: Types, records: i32[]): i32 {
+  const ns = records.map((t) => typeAt(ts, structure(ts, t)))
+  const out: { name: string, ty: i32, readonly_: boolean }[] = []
+  for name, i in ns[0].names {
+    const own = ns[0].kids[i]
+    const tys: i32[] = []
+    let isOne = true
+    let readonly_ = false
+    for n in ns {
+      const at = n.names.indexOf(name)
+      if at < 0 { break }
+      const ty = n.kids[at]
+      if !same(ts, own, ty) {
+        if !areAlike(ts, own, ty) { break }
+        isOne = false
+      }
+      if n.marks[at] { readonly_ = true }
+      tys.push(ty)
+    }
+    if tys.length < ns.length { continue }
+    out.push(
       {
         name,
-        ty: if one { p } else { unionOf(ts, [p, q]) },
-        readonly_: !one || n.marks[i] || y.marks[j],
+        ty: if isOne { own } else { unionOf(ts, tys) },
+        readonly_: readonly_ || !isOne,
       },
     )
   }
-  return if both.length == 0 { NEVER } else { recordOf(ts, both) }
+  return if out.length == 0 { NEVER } else { recordOf(ts, out) }
 }
 
 // Whether types `a` and `b` are of one layout, of a number, a text or a boolean: literals alone tell them apart.
@@ -895,7 +901,7 @@ function oneOfWays(
   // A way that never ends leaves the others.
   const thenLive = w.live
   w.live = live
-  w.b.at = []
+  openBody(w.b)
   if ways.length > 1 {
     give(oneOfWays(w, o, from, ways.slice(1, ways.length), other, ty, build))
   } else if other != null {

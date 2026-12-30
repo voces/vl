@@ -212,11 +212,68 @@ function absorbed(ts: Types, flat: i32[]): i32[] {
     if n.form == "held" { ts.slotMarks[n.kids[0]] = ts.stamp }
     if n.form == "boolLit" { bools = bools + 1 }
   }
-  const ms = all.filter((m) => !contained(ts, m))
+  const some_ = all.filter((m) => !contained(ts, m))
+  const live = if ts.hasNothing { some_.filter((m) => !isVacant(ts, m)) } else { some_ }
+  // Where there is no other member, they are what is known of it.
+  const ms = if live.length == 0 { some_ } else { live }
   if bools < 2 || isMember(ts, BOOL) { return ms }
   const rest = ms.filter((m) => sortOf(ts, m) != "boolLit")
   rest.push(BOOL)
   return rest
+}
+
+// Whether no value can be a `t` by what is known so far: it is of no type yet, or a record with such a field. A union has
+// no such member beside others, and `untyped` keeps it by its name.
+export function isVacant(ts: Types, t: i32): boolean {
+  if t < 0 { return false }
+  const s = ts.shapes[t]
+  if t == NOTHING || s == NOTHING { return true }
+  if !ts.hasNothing { return false }
+  if s >= 0 && ts.vacant[s] >= 0 { return ts.vacant[s] == 1 }
+  const found: Set<i32> = Set()
+  let more = -1
+  let is_ = false
+  // A type that holds itself has a value until a part of it says otherwise, which its other parts then hear.
+  while !is_ && found.length > more {
+    more = found.length
+    is_ = isVacantIn(ts, t, Set(), found)
+  }
+  // What a nominal type is made of may not be known yet.
+  if s >= 0 && !found.has(-1) { ts.vacant[s] = if is_ { 1 } else { 0 } }
+  return is_
+}
+
+// The same past the types `seen`, where no value can be one of `found`. A type whose shape is being made is asked by its
+// parts.
+function isVacantIn(
+  ts: Types,
+  t: i32,
+  seen: Set<i32>,
+  found: Set<i32>,
+): boolean {
+  const s = if t < 0 { t } else { ts.shapes[t] }
+  const own = if s >= 0 { s } else { t }
+  // The shape of a knot's body is the knot.
+  const at = if own >= 0 && sortOf(ts, own) == "knot" { ts.bodies[own] } else { own }
+  if at < 0 {
+    found.add(-1)
+    return false
+  }
+  if at == NOTHING || found.has(at) { return true }
+  if seen.has(at) { return false }
+  seen.add(at)
+  const n = typeAt(ts, at)
+  const of = (k: i32) => isVacantIn(ts, k, seen, found)
+  const is_ = match n.form {
+    "record" | "proved" => n.kids.some(of)
+    "union" => n.kids.every(of)
+    "held" => of(n.kids[0])
+    "alias" => of(ts.bodies[at])
+    "new" => of(ts.bodies[ts.brands[at] ?? at])
+    _ => false
+  }
+  if is_ { found.add(at) }
+  return is_
 }
 
 // Whether `m` is one of the members that `absorbed` looks at.
@@ -736,6 +793,25 @@ export function argumentOf(ts: Types, t: i32): i32 {
   return if n.form == "alias" && startsWith(n.name, PARAMETER) { argumentOf(ts, ts.bodies[t]) } else { t }
 }
 
+// The declared union that `t` is what a slot of gives (`types.vl:heldBy`), or -1.
+export function slotUnion(ts: Types, t: i32): i32 {
+  return if sortOf(ts, t) == "union" { ts.bodies[t] } else { -1 }
+}
+
+// `t`, or the declared union that it is out of a slot of, as names say it.
+function saidAs(ts: Types, t: i32): i32 {
+  const whole = slotUnion(ts, t)
+  return argumentOf(ts, if whole >= 0 { whole } else { t })
+}
+
+// Whether `t` has a part that nothing gave a type yet, also as an argument of a name that doesn't show it.
+export function hasOpenPart(ts: Types, t: i32): boolean {
+  const own = saidAs(ts, t)
+  return ts.hasNothing
+    && (shapeOf(ts, own) == NOTHING
+    || typeAt(ts, own).kids.some((k) => hasOpenPart(ts, k)))
+}
+
 // The declared names in `t` as text, each where it stands, or "" for a type that has none. What a name
 // stands for says nothing more: its own text has it.
 export function namesKey(ts: Types, t: i32): string {
@@ -755,7 +831,7 @@ function isDeclared(n: TypeNode): boolean {
 
 // Whether `namesIn` finds a name in `of`. `seen` has the types looked through, each once.
 function hasNames(ts: Types, of: i32, seen: Set<i32>): boolean {
-  const t = argumentOf(ts, of)
+  const t = saidAs(ts, of)
   if seen.has(t) { return false }
   seen.add(t)
   const n = typeAt(ts, t)
@@ -768,17 +844,18 @@ function hasNames(ts: Types, of: i32, seen: Set<i32>): boolean {
 // The same for a type inside those of `around`. The members of a union can hold the union itself, which
 // says its names once.
 function namesIn(ts: Types, of: i32, around: i32[]): string {
-  const t = argumentOf(ts, of)
+  const t = saidAs(ts, of)
   if around.includes(t) { return "" }
   const n = typeAt(ts, t)
   const members = if n.form == "union" { membersOf(ts, t) } else { n.kids }
   around.push(t)
   // A union whose members are one type is its own only member.
+  const named = isDeclared(n)
+  // What a name stands for need not have each of its arguments in it, so the name says them whole.
   const parts = (if members.includes(t) { n.kids } else { members }).map(
-    (k) => namesIn(ts, k, around),
+    (k) => (if named { typeKey(ts, k) } else { "" }) + namesIn(ts, k, around),
   )
   around.pop()
-  const named = isDeclared(n)
   if !named && parts.every((p) => p == "") { return "" }
   return (if named { sized(n.name) } else { "" }) + "(" + parts.join(",") + ")"
 }
@@ -791,7 +868,7 @@ export function asGiven(ts: Types, of: i32): i32 {
   const t = settledName(ts, of)
   if namesKey(ts, t) == "" { return shapeOf(ts, t) }
   if typeAt(ts, t).form != "union" { return t }
-  const all = unionOf(ts, allMembers(ts, t))
+  const all = if slotUnion(ts, t) >= 0 { t } else { unionOf(ts, allMembers(ts, t)) }
   // A name may stand for another type before its text is read.
   if typeAt(ts, of).form == "union" { ts.given[of] = all }
   return all
@@ -924,7 +1001,7 @@ function unionFresh(ts: Types, members: i32[]): i32 {
   // A part of no type yet stays in it by its name, so that what gives it a type gives it here.
   const open: i32[] = []
   for m in (if ts.hasNothing { members } else { [] }) {
-    const own = if m != NOTHING && shapeOf(ts, m) == NOTHING { [m] } else { untyped(ts, m) }
+    const own = if m != NOTHING && isAside(ts, m, want) { [m] } else { untyped(ts, m) }
     for k in own {
       if !open.includes(k) { open.push(k) }
     }
@@ -944,7 +1021,7 @@ function unionFresh(ts: Types, members: i32[]): i32 {
 }
 
 // What the name `t` stands for as it is written, or `t` itself.
-function withoutName(ts: Types, t: i32): i32 {
+export function withoutName(ts: Types, t: i32): i32 {
   let at = t
   while sortOf(ts, at) == "alias" && ts.bodies[at] != at && ts.bodies[at] >= 0 {
     at = ts.bodies[at]
@@ -952,8 +1029,21 @@ function withoutName(ts: Types, t: i32): i32 {
   return at
 }
 
-// Those of `t` that have no type yet, each by its name: the open type parameter of a `T | null`. The list is kept, so no
-// caller may change it.
+// Whether a union of shape `all` leaves out its member `m`, of which there is no value yet.
+function isAside(ts: Types, m: i32, all: i32): boolean {
+  return isVacant(ts, m) && !shapeMembers(ts, all).includes(shapeOf(ts, m))
+}
+
+// Whether `at`, a union that leaves members out, has none that a `t` is stored as. No value is a `t` then, so none comes to
+// a place of type `at`.
+export function isLeftOf(ts: Types, t: i32, at: i32): boolean {
+  if !isVacant(ts, t) || untyped(ts, at).length == 0 { return false }
+  const all = shapeOf(ts, at)
+  return allMembers(ts, t).every((m) => isAside(ts, m, all))
+}
+
+// The members of `t` that no value can be yet (`isVacant`), each by its name: the open type parameter of a `T | null`,
+// and an `Err<E>` with a field of open type `E`. The list is kept, so no caller may change it.
 export function untyped(ts: Types, t: i32): i32[] {
   if !ts.hasNothing { return [] }
   const own = withoutName(ts, t)
@@ -962,9 +1052,44 @@ export function untyped(ts: Types, t: i32): i32[] {
   if n.form != "union" { return [] }
   const had = ts.untyped[own]
   if had != null { return had }
-  const open = n.kids.filter((m) => m != NOTHING && shapeOf(ts, m) == NOTHING)
+  const all = shapeOf(ts, own)
+  const open = n.kids.filter((m) => m != NOTHING && isAside(ts, m, all))
   ts.untyped[own] = open
   return open
+}
+
+// The records among them.
+export function leftOut(ts: Types, t: i32): i32[] {
+  const open = untyped(ts, t)
+  return if open.length == 0 { open } else { open.filter((m) => shapeOf(ts, m) != NOTHING) }
+}
+
+// Whether `t`, or a part of it, leaves out a record that no value can be yet.
+export function holdsLeft(ts: Types, t: i32): boolean {
+  if !ts.hasNothing || t < 0 { return false }
+  const had = ts.leaving[t]
+  if had != null { return had }
+  const seen: Set<i32> = Set()
+  const is_ = leavesIn(ts, t, seen)
+  // A name may not have its body yet.
+  if !seen.has(-1) { ts.leaving[t] = is_ }
+  return is_
+}
+
+function leavesIn(ts: Types, t: i32, seen: Set<i32>): boolean {
+  const at = withoutName(ts, t)
+  if seen.has(at) { return false }
+  seen.add(at)
+  const n = typeAt(ts, at)
+  if n.form == "alias" && ts.bodies[at] < 0 { seen.add(-1) }
+  if n.form == "new" || n.form == "alias" || n.form == "knot" { return false }
+  return n.form == "union" && leftOut(ts, at).length > 0
+    || n.kids.some((k) => leavesIn(ts, k, seen))
+}
+
+// Whether `t` is written as null alone, or beside an open type parameter: no record is left out of it.
+export function isNullAlone(ts: Types, t: i32): boolean {
+  return shapeOf(ts, t) == NULL && leftOut(ts, t).length == 0
 }
 
 // The members of `t` as `membersOf` has them, and those that have no type yet.
@@ -1030,7 +1155,11 @@ function namedMembers(ts: Types, t: i32, out: i32[]) {
   if sortOf(ts, structure(ts, s)) != "union" {
     // Beside a part of no type yet, the one member that has a type is it.
     const own = if untyped(ts, t).length == 0 { null } else { typeAt(ts, withoutName(ts, t)).kids.find((m) => shapeOf(ts, m) == s) }
-    out.push(own ?? t)
+    if own == null || own == t {
+      out.push(t)
+    } else {
+      namedMembers(ts, own, out)
+    }
     return
   }
   let at = t
@@ -1358,6 +1487,10 @@ function groupInto(ts: Types, alike: i32[], groups: Map<i32, i32[]>) {
     groups[alike[0]] = [plain(ts, alike[0])]
     return
   }
+  if areAllApart(ts, alike) {
+    for own in alike { groups[own] = [plain(ts, own)] }
+    return
+  }
   const at: i32[] = []
   for own, i in alike {
     at.push(i)
@@ -1378,6 +1511,35 @@ function groupInto(ts: Types, alike: i32[], groups: Map<i32, i32[]>) {
     g.orderBy((a, b) => compareShapes(ts, a, b) < 0)
     groups[own] = g
   }
+}
+
+// Whether `apart` tells each of `alike` from all the others by their literals, or by those of one field that they all
+// have. Where it says so, `apart` has to say it of every pair.
+// It looks once at each member, not at each pair.
+function areAllApart(ts: Types, alike: i32[]): boolean {
+  if shareNoLiteral(ts, alike) { return true }
+  const all = alike.map((a) => typeAt(ts, structure(ts, a)))
+  const first = all[0]
+  return all.every(
+    (n) => n.form == "record" && n.kids.length == first.kids.length,
+  )
+    && first.names
+    .mapIndexed(
+      (name, i) => all.every((n) => n.names[i] == name)
+        && shareNoLiteral(ts, all.map((n) => n.kids[i])),
+    )
+    .includes(true)
+}
+
+// Whether each of `parts` is a set of literals, and no two have one in common.
+function shareNoLiteral(ts: Types, parts: i32[]): boolean {
+  const met: Set<i32> = Set()
+  for p in parts {
+    const own = literalsOf(ts, p)
+    if own.length == 0 || own.some((l) => met.has(l)) { return false }
+    for l in own { met.add(l) }
+  }
+  return true
 }
 
 // `apart`, which each part of a union that tests take apart asks again of the members that are left.
@@ -1420,7 +1582,7 @@ export function haveNoCommon(ts: Types, a: i32, b: i32): boolean {
 }
 
 // The literals that `t` is a set of, or none where it holds anything else.
-function literalsOf(ts: Types, t: i32): i32[] {
+export function literalsOf(ts: Types, t: i32): i32[] {
   const s = structure(ts, t)
   if literalBase(ts, s) != s { return [s] }
   const n = typeAt(ts, s)
@@ -1435,6 +1597,12 @@ function storedAs(ts: Types, own: i32): i32 { return loose(ts, plain(ts, own)) }
 // Told type `m` with each literal its base: what a layout holds of it, function types included.
 function plain(ts: Types, m: i32): i32 {
   return rewrite(ts, ts.plains, "plain", m, (s) => literalBase(ts, s))
+}
+
+// `t` without new names, what tests showed and literals, so with any text for a literal one. It is stored as `t` is
+// where no function is in it: literals can keep records of functions out of numbered arms.
+export function asStored(ts: Types, t: i32): i32 {
+  return plain(ts, untested(ts, t))
 }
 
 // The members of told type `s`. A value read from a slot of a union is one read from a slot of a

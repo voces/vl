@@ -37,12 +37,16 @@ import {
   typeAt,
 } from "./table"
 import {
+  allMembers,
   bare,
   baseIn,
   compareShapes,
+  holdsLeft,
   isNew,
+  leftOut,
   literalBase,
   membersOf,
+  nameless,
   rewrite,
   rootOf,
   same,
@@ -52,6 +56,7 @@ import {
   structure,
   unionOf,
   untyped,
+  withoutName,
 } from "./shapes"
 import {
   FITS,
@@ -79,7 +84,7 @@ import {
   tests,
   widens,
 } from "./fits"
-import { deliver } from "./deliver"
+import { deliver, mayGo } from "./deliver"
 import { sharesPastName } from "./alike"
 import {
   Field,
@@ -87,6 +92,7 @@ import {
   asMet,
   boolLit,
   heldAt,
+  isView,
   numeralOf,
   openedType,
   provedAs,
@@ -124,7 +130,12 @@ export function join(ts: Types, arms: i32[]): i32 {
   const t = joinSet(ts, q, arms)
   while q.todo.length > 0 {
     const m = q.todo.pop()
-    setBody(ts, m.self, joinGroups(ts, q, largest(ts, m.arms)))
+    const all = joinGroups(ts, q, largest(ts, m.arms))
+    setBody(
+      ts,
+      m.self,
+      if m.open.length == 0 { all } else { writtenUnion(ts, [all].concat(m.open)) },
+    )
   }
   // Now that every name has its body, each join takes the name of the type it came out as.
   let found = t
@@ -143,14 +154,23 @@ export function join(ts: Types, arms: i32[]): i32 {
 // There are finitely many sets, since each arm is a part of a given type.
 type Joining = { todo: Meeting[], names: Map<string, i32> }
 
-type Meeting = { self: i32, arms: i32[] }
+type Meeting = { self: i32, arms: i32[], open: i32[] }
 
-// The type of values of `arms`: one of them, or a name for what they make together.
+// The type of values of `arms`: one of them, or a name for what they make together. It keeps by name every member
+// of an arm that no value can be yet.
 function joinSet(ts: Types, q: Joining, arms: i32[]): i32 {
   const live: i32[] = []
+  const open: i32[] = []
   for a in arms {
     for m in membersOf(ts, a) {
-      if m != NEVER && !live.some((l) => same(ts, l, m)) { live.push(m) }
+      if m == NEVER { continue }
+      const at = live.findIndex((l) => same(ts, l, m))
+      if at < 0 { live.push(m) } else { live[at] = withLeft(ts, live[at], [m]) }
+    }
+    for m in untyped(ts, a) {
+      if !open.some((o) => o == m || shapeOf(ts, m) != NOTHING && same(ts, o, m)) {
+        open.push(m)
+      }
     }
   }
   if live.length > 1 { removeAt(live, live.findIndex((m) => m == NOTHING)) }
@@ -158,14 +178,88 @@ function joinSet(ts: Types, q: Joining, arms: i32[]): i32 {
     removeAt(live, live.indexOf(m))
   }
   live.orderBy((a, b) => compareShapes(ts, shapeOf(ts, a), shapeOf(ts, b)) < 0)
-  if live.length < 2 { return if live.length == 0 { NEVER } else { live[0] } }
-  const key = live.map((m) => intText(shapeOf(ts, m))).joinText(" ")
+  if live.length < 2 {
+    const all = live.concat(open)
+    return if all.length == 0 { NEVER } else if open.length == 0 { all[0] } else { unionOf(ts, all) }
+  }
+  const key = live
+    .map(
+      (m) => if holdsLeft(ts, m) { "=" + intText(m) } else { intText(shapeOf(ts, m)) },
+    )
+    .concat(open.map((m) => "+" + intText(m)))
+    .joinText(" ")
   const had = keptAt(ts, ts.joins, key) ?? q.names[key]
   if had != null { return had }
   const self = aliasOf(ts, "join " + key, [])
   q.names[key] = self
-  q.todo.push({ self, arms: live })
+  q.todo.push({ self, arms: live, open })
   return self
+}
+
+// `t`, the one type of values of `arms`, with each record that an arm, or a part of it, is written with and that no value
+// can be yet. A nominal type says by itself what it is made of.
+export function withLeft(ts: Types, t: i32, arms: i32[]): i32 {
+  let out = t
+  for a in arms { out = leftOf(ts, out, a) }
+  return out
+}
+
+// `withLeft` for one arm.
+function leftOf(ts: Types, t: i32, a: i32): i32 {
+  if t == a || t < 0 || !holdsLeft(ts, a) { return t }
+  const n = typeAt(ts, withoutName(ts, t))
+  const m = typeAt(ts, withoutName(ts, a))
+  if m.form == "held" { return leftOf(ts, t, m.kids[0]) }
+  if n.form == "held" { return heldAt(ts, leftOf(ts, n.kids[0], a)) }
+  if isNew(ts, t) || isView(ts, t) || isView(ts, a) { return t }
+  // The parts of a type that holds itself have no end, so it is one of the two as it is.
+  if same(ts, t, a)
+    && (!holdsLeft(ts, t) || sortOf(ts, shapeOf(ts, t)) == "knot") {
+    return if holdsLeft(ts, t) { t } else { a }
+  }
+  // One that a member here may be, once something says its type, is that one.
+  const more = leftOut(ts, a).filter(
+    (x) => !allMembers(ts, t).some((k) => same(ts, k, x) || mayGo(ts, x, k)),
+  )
+  const ms = membersOf(ts, t)
+  if ms.length == 1 && n.form != "union" && m.form != "union" {
+    return partsLeft(ts, t, n, m)
+  }
+  const others = membersOf(ts, a)
+  const kids = ms.map((k) => {
+    const one = others.find((x) => same(ts, k, x))
+      ?? others.find((x) => isAmong(ts, k, x))
+    return if one == null { k } else { leftOf(ts, k, one) }
+  })
+  const isSame = kids.mapIndexed((k, i) => k == ms[i]).every((x) => x)
+  return if isSame && more.length == 0 { t } else { unionOf(ts, kids.concat(untyped(ts, t)).concat(more)) }
+}
+
+// Whether record `a` has the fields of record `t`, each of its type.
+function isAmong(ts: Types, t: i32, a: i32): boolean {
+  const n = typeAt(ts, withoutName(ts, t))
+  const m = typeAt(ts, withoutName(ts, a))
+  return n.form == "record"
+    && m.form == "record"
+    && n.names
+    .mapIndexed((f, i) => {
+      const at = m.names.indexOf(f)
+      return at >= 0 && same(ts, n.kids[i], m.kids[at])
+    })
+    .every((x) => x)
+}
+
+// Type `t` of node `n` with what the parts of node `m` leave out. Two functions share their result alone.
+function partsLeft(ts: Types, t: i32, n: TypeNode, m: TypeNode): i32 {
+  if n.form != m.form
+    || !["record", "list", "map", "set", "func"].includes(n.form) {
+    return t
+  }
+  const kids = n.kids.mapIndexed((k, i) => {
+    const at = if n.form == "record" { m.names.indexOf(n.names[i]) } else if n.form == "func" && i < n.kids.length - 1 { -1 } else { i }
+    return if at < 0 || at >= m.kids.length { k } else { leftOf(ts, k, m.kids[at]) }
+  })
+  return if kids.mapIndexed((k, i) => k == n.kids[i]).every((x) => x) { t } else { node(ts, n.form, n.name, n.names, n.marks, kids) }
 }
 
 // Whether number `m` becomes the wider type of another one of `arms` (T3.6). An arm that is a union of
@@ -454,12 +548,13 @@ function openedFor(ts: Types, t: i32, qs: i32[]): i32[] {
   const roots = all.map((m) => rootOf(ts, m))
   const out: i32[] = []
   for m in membersOf(ts, t) {
-    const parts = membersOf(ts, openedType(ts, m))
+    const own = openedType(ts, m)
+    const parts = membersOf(ts, own)
     const takes = (p: i32, x: i32) => {
       const lit = literalAt(ts, roots, rootOf(ts, p), x)
       return if lit == -1 { tests(ts, p, x) != NEVER_FITS } else { lit >= 0 }
     }
-    const opens = parts.length > 1
+    const opens = allMembers(ts, own).length > 1
       && membersOf(ts, m).length == 1
       && !qs.some((x) => tests(ts, m, x) == FITS)
       && parts.some((p) => qs.some((x) => takes(p, x)))
@@ -492,6 +587,8 @@ export function twinsIn(ts: Types, t: i32): { a: i32, b: i32 } | null {
     first[base] = m
   }
   const all = membersOf(ts, t)
+  // Only a name can hide that two are one.
+  if all.every((m) => same(ts, nameless(ts, m), m)) { return null }
   for m, i in all {
     for k in 0 until i {
       if sharesPastName(ts, all[k], m) { return { a: all[k], b: m } }
@@ -526,7 +623,7 @@ export function splitByField(
   const yes: i32[] = []
   const no: i32[] = []
   let legal = true
-  for m in membersOf(ts, t) {
+  for m in allMembers(ts, t) {
     const f = fieldOf(ts, m, name)
     if f < 0 {
       legal = false

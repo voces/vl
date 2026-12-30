@@ -131,9 +131,9 @@ print(pick(1, null)) // prints 1
 print(pick(1, 5)) // prints 5
 ```
 
-**`k.length > 0`** (also `!= 0`, `>= 1` and `0 < k.length`) makes the first `k.pop()` inside
-the branch or loop return the element type rather than `T | null`. A second pop, or any call
-that may change `k`, ends that fact:
+**A test of `k.length`** that an empty list would answer the other way shows that `k` is not empty, as
+`k.length > 0` does, or `if k.length == 0 { return 0 }` for the code after it. The first `k.pop()` then
+returns the element type rather than `T | null`. A second pop, or any call that may change `k`, ends that fact:
 
 ```vl
 function sum(k: i32[]): i32 {

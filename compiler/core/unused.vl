@@ -34,11 +34,22 @@ import { UNKNOWN, VOID } from "./table"
 import { Run, bare } from "./values"
 import { nodeAt } from "./tree"
 
-// `loud` has, for each function read so far, whether its own code does more than give a result.
-export type Unused = { run: Run, fx: Effects, loud: Map<string, boolean> }
+// `loud` has, for each function read so far, whether its own code does more than give a result, and `said` what
+// `unusedIn` found of each walk.
+export type Unused = {
+  run: Run,
+  fx: Effects,
+  loud: Map<string, boolean>,
+  said: Map<string, Said[]>,
+}
 
 export function newUnused(run: Run): Unused {
-  return { run, fx: newEffects(run.ts, run.all, [], false), loud: Map() }
+  return {
+    run,
+    fx: newEffects(run.ts, run.all, [], false),
+    loud: Map(),
+    said: Map(),
+  }
 }
 
 // Whether expression `node` is a call, or a part of what one gives.
@@ -57,13 +68,20 @@ function callIn(node: i32): i32 {
   return -1
 }
 
-// What `i` drops, each with whether the call does nothing else.
+// What `i` drops, each with whether the call does nothing else. Its body is read once for all of them.
 export function unusedIn(u: Unused, i: Instance): Said[] {
-  return i.drops.map((d) => {
+  if i.drops.length == 0 { return [] }
+  const had = u.said[i.key]
+  if had != null { return had }
+  const bytes = open(u.run.ts, i.code)
+  const out = i.drops.map((d) => {
     const what = plainly("unused result", VOID, d.node, calledIn(d.node))
-    const said: Said = { node: d.node, what, holds: isIdle(u, i.code, d) }
+    const said: Said = { node: d.node, what, holds: givesOnly(u, i.code, d) }
     return said
   })
+  close(u.run.ts, i.code, bytes)
+  u.said[i.key] = out
+  return out
 }
 
 // The name that the call in `node` is written with, or "".
@@ -73,13 +91,7 @@ function calledIn(node: i32): string {
   return if f is Ident { f.identName } else if f is Member { f.memProp } else if f is OptMember { f.omProp } else { "" }
 }
 
-function isIdle(u: Unused, code: Code, d: Drop): boolean {
-  const said = open(u.run.ts, code)
-  const idle = givesOnly(u, code, d)
-  close(u.run.ts, code, said)
-  return idle
-}
-
+// Whether the call of `d`, in the open body `code`, does nothing but give its result.
 function givesOnly(u: Unused, code: Code, d: Drop): boolean {
   const ids: i32[] = []
   for id in d.from until d.to { ids.push(id) }

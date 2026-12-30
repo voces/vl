@@ -155,11 +155,13 @@ function zero(): i32 { return 0 }
 const f: (a: i32) => i32 = zero // refused: `f`: expected (i32) => i32, got () => i32
 ```
 
-Write `() => zero()` instead. A lambda passed for a type parameter must take every parameter too:
+Write `() => zero()` instead. A lambda passed for a type parameter may leave parameters out
+if a written type argument, or the place of the call ([T9.6b](#t9-6b)), gives the function type:
 
 ```vl
 function id<T>(x: T): T { return x }
-const f: (a: i32) => i32 = id(() => 0) // refused: `f`: expected (i32) => i32, got () => i32
+const f: (a: i32) => i32 = id(() => 0)
+print(f(1)) // prints 0
 ```
 
 Where no function type is written, a function that is already in the variable, field, list or map counts as
@@ -174,11 +176,18 @@ print(steps[1]("a")) // prints done
 A lambda has the parameters that it leaves out, so `steps[1] is () => string` is false here.
 
 Anywhere else, a lambda must take every parameter. Examples are an argument for a parameter without a type,
-and one branch of an `if` whose other branch gives the typed function:
+an argument for a type parameter that nothing gives a function type, and one branch of an `if` whose other
+branch gives the typed function:
 
 ```vl
 function run(f) { return f(1) }
 print(run(() => 3)) // refused: argument 1: wrong number of arguments: expected 0, got 1
+```
+
+```vl
+function id<T>(x: T): T { return x }
+const f = id(() => 0)
+print(f(1)) // refused: wrong number of arguments: expected 0, got 1
 ```
 
 > Status: partial: a lambda must still take every parameter in a list literal whose type is not written, beside
@@ -638,7 +647,7 @@ calls, too.
 - If a literal argument takes a type from the body, `T` is that type, and every other argument for
   `T` must convert to it. With `n: i32`, `f(1, n)` makes `T` an `i64` when the body assigns the first
   parameter to an `i64`.
-- Otherwise `T` comes from the arguments alone ([T9.6](#t9-6)). An existing `{ x: i32 }` never becomes
+- Otherwise `T` is found as [T9.6](#t9-6) says. An existing `{ x: i32 }` never becomes
   an `{ x: f64 }`.
 
 > Why: Deleting a `<T>` that only one parameter uses never changes a program. A `T` that several
@@ -886,6 +895,10 @@ print(f(a, 1.5)) // refused: constant 1.5 is a float, so i64 cannot hold it
 [T9.5a](#t9-5a), [T9.5b](#t9-5b)). Beside a list, map, set or record of literal
 types, see [T9.6a](#t9-6a).
 
+**When the place needs another type.** If the place where the call's result goes refuses the type that
+the arguments give, or the call is refused at it, the type parameters take their types from the place
+([T9.6b](#t9-6b)).
+
 **A union of type parameters.** An argument that fits only the union as a whole gives each of them its
 type. Below, `A` and `B` are both `i32`.
 
@@ -1041,6 +1054,60 @@ print(getOr(sizes, "hat", "none")) // prints none
 - If no list, map, set or record in the call holds the literal types, any literal is accepted.
 
 > Why: A misspelt literal would otherwise widen the type, and the search would quietly find nothing.
+
+### <a id="t9-6b"></a>**T9.6b** When the place of a call needs another type
+
+If the place where a call's result goes refuses the type that the arguments give, the type parameters
+take their types from that place instead. The same holds where the call itself, or a call or a lambda in
+its arguments, is refused at the types that the arguments give. Every argument must go to its new type,
+and each bound must hold.
+
+```vl
+import { filled } from "std:array"
+
+type P = { x: i32 }
+const board: (P | null)[][] = filled(3, 0).map((_) => filled(3, null)) // each row is a `(P | null)[]`
+board[0][1] = { x: 5 }
+print(board[0][1]?.x ?? 0) // prints 5
+const p: P = { x: 1 }
+const row: (P | null)[] = filled(2, p) // `T` is `P | null`
+row[0] = null
+print(row[1]?.x ?? 0) // prints 1
+```
+
+- A call, a lambda, a list or a record written as an argument is built at the new type. A variable that
+  is a list element, a field or the result of a lambda converts there, as in any assignment
+  ([types.md §T2.6](types.md#t2-6)).
+- A number that isn't a literal can go to a wider union, such as `i32 | null`, but the place never makes
+  it another number type when it is itself passed for a type parameter, also in a nested call. Convert it
+  in the call, as in `filled(2, k as f64)`.
+- An existing list or record never changes its type ([records.md §T6.2](records.md#t6-2)).
+
+```vl
+import { filled } from "std:array"
+
+const row: i32[] = [0, 0]
+const grid: f64[][] = filled(3, row) // refused: `grid`: expected f64[][], got i32[][]
+```
+
+```vl
+import { filled } from "std:array"
+
+const k: i32 = 3
+const g: f64[] = filled(2, k) // refused: `g`: expected f64[], got i32[]
+```
+
+> Why: A list written at a place is built for it, and the same list made by a call should be too. A
+> number passed by itself keeps its type, so that the place of a call does not turn whole-number
+> arithmetic in the function into float arithmetic.
+
+> Status: partial: the place is not used for the value a method is called on, as in
+> `filled(3, 0).concat(…)`, for a place that is a union of several list types, or for a call or lambda
+> passed to a function with no declared result. A call or an `if` that gives a literal number, as in
+> `filled(1, id(7))`, keeps the literal's own type. Where the place takes the type that the arguments
+> give, a variable or a literal passed by itself keeps its type though the call is refused at it:
+> `half(7)` at an `f64`, for `function half<T>(x: T): T { return x / 2 }`. In `pair(k, null)` at an
+> `(f64 | null)[]`, an `i32` variable `k` becomes an `f64`.
 
 ### <a id="t9-7"></a>**T9.7** What a body asks of its type parameters
 
@@ -2295,7 +2362,8 @@ print(op(3, 4)) // prints 12
 **A generic function has no single type**, so `typeof` of one is refused. A function or lambda with an
 unannotated parameter is generic too ([T9.5](#t9-5)). `typeof` is also refused for:
 - a variable or a field that holds a generic function ([T9.3](#t9-3));
-- a variable or a field that holds a record or list with a generic function anywhere inside it.
+- a variable or a field that holds a record, list or map with a generic function anywhere inside it. What a
+  function there returns does not count.
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -2307,6 +2375,16 @@ const h: typeof g = id // refused: `typeof g`: `g` holds a generic function, so 
 function id<T>(x: T): T { return x }
 const r = { f: id }
 let h: typeof r.f = id // refused: `typeof r.f`: `r.f` holds a generic function
+```
+
+If the same variable, field, list or map also holds a function that is not generic, the generic one does not
+stop `typeof`, which gives the type in [T9.14a](#t9-14a):
+
+```vl
+function id<T>(x: T): T { return x }
+const fs = [id, (a: i32) => a]
+const gs: typeof fs = fs
+print(gs[0](3)) // prints 3
 ```
 
 Add type arguments to choose one type, as in a call ([T9.1](#t9-1)). They are refused after anything
@@ -2340,8 +2418,9 @@ print(first("s")) // prints s
 > arguments.
 
 > Status: partial: `typeof` of a parameter with no annotation is refused in the function's own signature.
-> `typeof` of a record or list with a generic function inside it is accepted, except as the type of a
-> parameter or a result, where it is refused as "not built yet".
+> `typeof` of a record, list or map that holds a function, and whose own type is not written, is refused as "not
+> built yet" as the type of a parameter or a result. Elsewhere, a place with such a type also takes a function
+> of another type, and only a later use of it is refused.
 
 ### <a id="t11-4"></a>**T11.4** `typeof` does not affect the type it copies
 

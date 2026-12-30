@@ -1,15 +1,15 @@
+import { join } from "std:str"
 import { pushCps } from "./strutil"
 import { demangleSpelling } from "./tyname"
 
-// AST-driven source formatter for the self-hosted VL front end. `formatProgram(progRoot)`
+// AST-driven source formatter for the self-hosted VL front end. `formatProgram`
 // walks the parser arena and generates canonical VL source from it, as a hybrid:
 // expressions are printed structurally (operator spacing, list reflow) with type syntax
 // recovered verbatim from source `[start, stop)` spans, since the AST stores types as
 // synthetic name strings only; control flow, blocks and statement sequencing are
-// pretty-printed, with comments placed around them. The driver supplies source and
-// comments through `fmtSetSource` and `fmtAddComment` before the call.
+// pretty-printed, with comments placed around them.
 //
-// Widths are code points, offsets are bytes. Every number compared against `fmtWidth`, or
+// Widths are code points, offsets are bytes. Every number compared against `width`, or
 // added to a `column`, is a width and is spelled `dispWidth(s)`; every number that indexes
 // or slices stays `s.length`. One `.length` left in a width position wraps a line holding
 // a non-ASCII character early and silently. What the port covers: `format-notes.md`.
@@ -90,7 +90,7 @@ import {
   tokStreamLen,
   tokText,
 } from "./ast"
-import { TokKind } from "./lexer"
+import { Comment, TokKind } from "./lexer"
 import { ModClause, readModClause } from "./parser"
 // The free index-operator declaration-name encoding — the formatter prints the operator
 // back in its source spelling, not the name it declares under.
@@ -129,103 +129,95 @@ import {
   trimWsStart,
   unwrapOuterParen,
 } from "./fmt_util"
-import { i32ListHas, strLess } from "./listutil"
-
-// ── Configuration ─────────────────────────────────────────────────────────────
-let fmtWidth = 80
-
-// The source text whose spans are sliced, plus the lexer's retained comments as parallel
-// arrays (one entry per comment): verbatim `//` or `///` text, char-offset start, 1-based
-// start line, and a `trailing` flag (1 for after code on its line, 0 for own-line).
-// `cmtCursor` is the next unconsumed comment in order.
-let fmtSrc = ""
-let cmtText: string[] = []
-let cmtStart: i32[] = []
-let cmtLine: i32[] = []
-let cmtTrailing: i32[] = []
-let cmtCursor = 0
+import { sortStable } from "./listutil"
 
 // A trailing comment is anchored to the token it follows: whatever prints the line ending
 // with that token takes it, by the token's end offset (`trailerAt`), never by line.
-// `cmtDone[k]` marks one placed out of cursor order.
 const TRAIL_MARK = "\u{1}"
 // Before a line break inside a literal: the line it ends is data, so no pass trims or drops it.
 const KEEP_MARK = "\u{2}"
-let cmtDone: boolean[] = []
 
-// Per-line start offsets, indexed by 1-based line, so an offset → line lookup is
-// a scan over this small table. Rebuilt by `fmtSetSource`.
-let lineStart: i32[] = []
+// A source span: `from` its first offset, `to` the one after its last.
+export type Hoist = { from: i32, to: i32 }
 
-export function fmtSetSource(src: string) {
-  fmtSrc = src
-  lineStart = []
-  lineStart.push(0) // index 0 unused
-  lineStart.push(0) // line 1 starts at offset 0
-  let i = 0
-  while i < src.length {
-    if src[i] == '\n' { lineStart.push(i + 1) }
-    i = i + 1
+// The tokens of an `extern` declaration: its first and last, and the parentheses of its
+// parameters, -1 where there are none.
+type Extern = { first: i32, last: i32, lp: i32, rp: i32 }
+
+// What `formatProgram` answers: the text, the source spans of the imports it moved to the top,
+// each with the comments it took along, and the statements it printed.
+export type Formatted = { text: string, hoisted: Hoist[], printed: i32[] }
+
+// One print of a program.
+type Printer = {
+  src: string,
+  // The columns a line may take.
+  width: i32,
+  // The offset at which each line starts, by 1-based line.
+  lineStart: i32[],
+  // The lexer's comments in source order, those placed out of that order, and the next one
+  // to place.
+  comments: Comment[],
+  cmtDone: boolean[],
+  cmtCursor: i32,
+  // The text so far, joined once at the end. A nested rendering (the body of a function or
+  // block expression) swaps in a list of its own.
+  outBuf: string[],
+  // The last line of the import block, for the first statement's blank line; 0 once
+  // `emitStatements` has read it.
+  topPrevLine: i32,
+  // The `extern` declarations in source order, and the next one to place. The parser makes no
+  // node of an extern, so it is read from the tokens and placed by its line.
+  externs: Extern[],
+  extCursor: i32,
+  // The spans printed verbatim (`sliceFallback`). A pending comment that starts inside one is
+  // in that text already. Spans are recorded and no comments consumed, because expression
+  // rendering is speculative and marking twice does no harm.
+  covered: Hoist[],
+  hoisted: Hoist[],
+  // The statements to print as written, by start offset, and every one printed.
+  kept: i32[],
+  printed: i32[],
+  // Every node a printer has rendered. A printer renders a node again when it threw a trial
+  // render away, and that render may have placed the comments in the node's span, so `expr`
+  // replays them first: a discarded trial never takes a comment from the render that is kept.
+  exprSeen: Map<i32, boolean>,
+}
+
+function newPrinter(src: string, comments: Comment[], kept: i32[]): Printer {
+  return {
+    src,
+    width: 80,
+    lineStart: lineStarts(src),
+    comments,
+    cmtDone: comments.map((_) => false),
+    cmtCursor: 0,
+    outBuf: [],
+    topPrevLine: 0,
+    externs: [],
+    extCursor: 0,
+    covered: [],
+    hoisted: [],
+    kept,
+    printed: [],
+    exprSeen: Map(),
   }
-  return 0
 }
 
-export function fmtResetComments() {
-  cmtText = []
-  cmtStart = []
-  cmtLine = []
-  cmtTrailing = []
-  cmtCursor = 0
-  cmtDone = []
-  keptAt = []
-  return 0
+function lineStarts(src: string): i32[] {
+  // Index 0 is unused, and line 1 starts at offset 0.
+  const starts = [0, 0]
+  for i in 0 until src.length {
+    if src[i] == '\n' { starts.push(i + 1) }
+  }
+  return starts
 }
 
-export function fmtAddComment(
-  text: string,
-  start: i32,
-  line: i32,
-  trailing: i32,
-) {
-  cmtText.push(text)
-  cmtStart.push(start)
-  cmtLine.push(line)
-  cmtTrailing.push(trailing)
-  cmtDone.push(false)
-  return 0
-}
-
-// ── output buffer ─────────────────────────────────────────────────────────────
-// The emitted text is built into a flat string list, joined once at the end. A
-// nested rendering (function-expression / block-expression body) saves and swaps
-// `outBuf` so the inner statements render into a fresh buffer.
-let outBuf: string[] = []
-
-// Seed for the top-level `emitStatements`' `prevLine`: the stop line of the last recovered
-// import (0 when there are none). It lets the blank-line policy between the import block
-// and the first statement match the source. `emitStatements` consumes it on entry and
-// resets it to 0, so nested calls are unaffected.
-let topPrevLine = 0
-
-// Token indices of each `extern function` declaration's first and last token, in source
-// order, with `extCursor` the next one to place. An extern mints no arena node, so the
-// walk that prints the program cannot see it and dropped it; it is recovered here
-// as `import` is, and placed by source line, since it may be written anywhere at top level.
-let extRecStart: i32[] = []
-let extRecStop: i32[] = []
-let extRecLp: i32[] = []
-let extRecRp: i32[] = []
-let extCursor = 0
-
-function fmtEmitRaw(s: string) {
-  outBuf.push(s)
-  return 0
-}
+function fmtEmitRaw(pr: Printer, s: string) { pr.outBuf.push(s) }
 
 // Emit one full line `<indent><text>\n`.
-function emitLine(indent: i32, text: string) {
-  outBuf.push(indentStr(indent) + text + "\n")
-  return 0
+function emitLine(pr: Printer, indent: i32, text: string) {
+  pr.outBuf.push(indentStr(indent) + text + "\n")
 }
 
 // ── low-level source access ───────────────────────────────────────────────────
@@ -233,13 +225,13 @@ function emitLine(indent: i32, text: string) {
 // The 1-based source line containing char offset `off`. `lineStart` is ascending, so this
 // binary-searches the largest index whose offset is `<= off`; a linear scan is O(lines) per
 // call and runs per node, which is O(n²) over a whole file.
-function lineOf(off: i32) {
+function lineOf(pr: Printer, off: i32) {
   let lo = 1
-  let hi = lineStart.length - 1
+  let hi = pr.lineStart.length - 1
   let ln = 1
   while lo <= hi {
     const mid = lo + (hi - lo) ~/ 2
-    if lineStart[mid] <= off {
+    if pr.lineStart[mid] <= off {
       ln = mid
       lo = mid + 1
     } else {
@@ -251,30 +243,30 @@ function lineOf(off: i32) {
 
 // The verbatim source slice `[start, stop)` of arena node `ix`, or "" when the
 // node has no span (synthesized: `pos < 0`).
-function sliceNode(ix: i32) {
+function sliceNode(pr: Printer, ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return "" }
   const start = nodePos(ix)
   const stop = nodeEndOf(ix)
-  if start < 0 || stop < 0 || stop > fmtSrc.length || start > stop { return "" }
+  if start < 0 || stop < 0 || stop > pr.src.length || start > stop { return "" }
   // A member-call (`.slice`) cannot be a bare TAIL expression: the self-hosted
   // emitter rejects "unsupported member-call statement". Bind it to a `let` first.
-  const r = fmtSrc.slice(start, stop)
+  const r = pr.src.slice(start, stop)
   return r
 }
 
 // The 1-based start line of node `ix`, or 0 when it has no span.
-function startLineOf(ix: i32) {
+function startLineOf(pr: Printer, ix: i32) {
   const p = nodePos(ix)
   if p < 0 { return 0 }
-  return lineOf(p)
+  return lineOf(pr, p)
 }
 
 // The 1-based stop line of node `ix` (line of the last source char), or 0.
-function stopLineOf(ix: i32) {
+function stopLineOf(pr: Printer, ix: i32) {
   const e = nodeEndOf(ix)
   if e < 0 { return 0 }
-  if e == 0 { return lineOf(0) }
-  return lineOf(e - 1)
+  if e == 0 { return lineOf(pr, 0) }
+  return lineOf(pr, e - 1)
 }
 
 // Trailing-comment alignment, a whole-text post-pass. `vl fmt` normalizes the spacing
@@ -282,7 +274,7 @@ function stopLineOf(ix: i32) {
 // column, over the finished text so it treats every trailing comment uniformly. A comment
 // aligns to the widest commented line still leaving room; a wider one keeps its space.
 
-function alignComments(text: string) {
+function alignComments(pr: Printer, text: string) {
   const lines = splitLines(text)
   const out: string[] = []
   let i = 0
@@ -312,7 +304,7 @@ function alignComments(text: string) {
         const c = trailingCommentAt(lines[j])
         if c >= 0 {
           const wc = codeColumnBefore(lines[j], c)
-          if wc + 2 <= fmtWidth && wc > alignCol { alignCol = wc }
+          if wc + 2 <= pr.width && wc > alignCol { alignCol = wc }
         }
         j = j + 1
       }
@@ -321,8 +313,7 @@ function alignComments(text: string) {
       // real signal. The widest line ends at one space regardless, so its own
       // spacing doesn't count (else a single stray gap would drag the run).
       let intent = false
-      let m = i
-      while m < j {
+      for m in i until j {
         const c = trailingCommentAt(lines[m])
         if c >= 0 {
           // `c - w` is the author's gap, and it is spaces/tabs — ASCII — so the byte
@@ -332,11 +323,9 @@ function alignComments(text: string) {
             intent = true
           }
         }
-        m = m + 1
       }
       const target = alignCol + 1
-      let k = i
-      while k < j {
+      for k in i until j {
         const c = trailingCommentAt(lines[k])
         if c >= 0 {
           // `w` slices (a byte offset); `wc` positions (a column). The pad is the column
@@ -346,7 +335,7 @@ function alignComments(text: string) {
           let col = wc + 1
           if intent {
             col = target
-            if wc >= col || wc + 2 > fmtWidth { col = wc + 1 }
+            if wc >= col || wc + 2 > pr.width { col = wc + 1 }
           }
           out.push(
             lines[k].slice(0, w)
@@ -356,7 +345,6 @@ function alignComments(text: string) {
         } else {
           out.push(lines[k])
         }
-        k = k + 1
       }
       i = j
     }
@@ -368,34 +356,25 @@ function alignComments(text: string) {
 // Comments are consumed in source order. `cmtCursor` is the next unconsumed
 // comment; all placement helpers advance it monotonically (host `pending` shift).
 
-// Char spans the printer reproduced verbatim in the output (`sliceFallback`). A pending
-// comment starting inside one already appears in that text, so the placement helpers skip
-// it rather than re-emit it. Spans are recorded rather than the comments consumed, because
-// expression rendering is speculative and marking is idempotent where consuming is not.
-let vbStart: i32[] = []
-let vbStop: i32[] = []
-
-function markVerbatim(start: i32, stop: i32) {
-  vbStart.push(start)
-  vbStop.push(stop)
+function markVerbatim(pr: Printer, start: i32, stop: i32) {
+  pr.covered.push({ from: start, to: stop })
   return 0
 }
 
 // Whether comment `k` lies inside a recorded verbatim span (already emitted).
-function commentCovered(k: i32) {
-  if cmtDone[k] { return true }
-  let i = 0
-  while i < vbStart.length {
-    if cmtStart[k] >= vbStart[i] && cmtStart[k] < vbStop[i] { return true }
-    i = i + 1
+function commentCovered(pr: Printer, k: i32) {
+  if pr.cmtDone[k] { return true }
+  const at = pr.comments[k].start
+  for v in pr.covered {
+    if at >= v.from && at < v.to { return true }
   }
   return false
 }
 
 // Advance the cursor past comments a verbatim slice already reproduced.
-function skipCovered() {
-  while cmtCursor < cmtText.length && commentCovered(cmtCursor) {
-    cmtCursor = cmtCursor + 1
+function skipCovered(pr: Printer) {
+  while pr.cmtCursor < pr.comments.length && commentCovered(pr, pr.cmtCursor) {
+    pr.cmtCursor = pr.cmtCursor + 1
   }
   return 0
 }
@@ -403,37 +382,33 @@ function skipCovered() {
 // Whether a comment sits in the punctuation of a bracketed list — before the first item,
 // between two, or after the last — rather than inside an item, which hosts its own. Such a
 // list is laid out around it (`commentedList`); an item with no span answers no.
-function commentInListGaps(from: i32, stop: i32, items: i32[]) {
+function commentInListGaps(pr: Printer, from: i32, stop: i32, items: i32[]) {
   if from < 0 || stop < from { return false }
   let lo = from
-  let i = 0
-  while i < items.length {
-    const a = nodePos(items[i])
-    const b = nodeEndOf(items[i])
+  for item in items {
+    const a = nodePos(item)
+    const b = nodeEndOf(item)
     if a < lo || b < a || b > stop { return false }
-    if commentInGap(lo, a) { return true }
+    if commentInGap(pr, lo, a) { return true }
     lo = b
-    i = i + 1
   }
-  return commentInGap(lo, stop)
+  return commentInGap(pr, lo, stop)
 }
 
 // Whether any comment, placed or not, starts in `[start, stop)`. A list decides its layout by
 // this, as it finds its gap comments, by offset alone, so every render decides the same.
-function commentInGap(start: i32, stop: i32) {
+function commentInGap(pr: Printer, start: i32, stop: i32) {
   if start < 0 || stop <= start { return false }
-  const k = firstCommentAt(start)
-  return k < cmtText.length && cmtStart[k] < stop
+  const k = firstCommentAt(pr, start)
+  return k < pr.comments.length && pr.comments[k].start < stop
 }
 
 // Whether any pending comment starts inside the char span `[start, stop)`.
-function commentInCharSpan(start: i32, stop: i32) {
+function commentInCharSpan(pr: Printer, start: i32, stop: i32) {
   if start < 0 || stop < 0 { return false }
-  let i = cmtCursor
-  while i < cmtText.length {
-    if cmtStart[i] >= stop { return false }
-    if cmtStart[i] >= start { return true }
-    i = i + 1
+  for i in pr.cmtCursor until pr.comments.length {
+    if pr.comments[i].start >= stop { return false }
+    if pr.comments[i].start >= start { return true }
   }
   return false
 }
@@ -448,56 +423,58 @@ function closeAt(ix: i32) {
 
 // Emit every own-line comment anchored before the token at offset `at`: an own-line comment
 // belongs to the token that follows it, so the printer of that token's line places it.
-function emitLeadingComments(indent: i32, at: i32) {
+function emitLeadingComments(pr: Printer, indent: i32, at: i32) {
   let prev = 0
-  skipCovered()
-  while cmtCursor < cmtText.length && cmtStart[cmtCursor] < at {
+  skipCovered(pr)
+  while pr.cmtCursor < pr.comments.length
+    && pr.comments[pr.cmtCursor].start < at {
     // Keep a single source blank line between consecutive own-line comments, so a
     // section header stays separated from the comment that follows it.
-    if prev > 0 && cmtLine[cmtCursor] - prev > 1 { fmtEmitRaw("\n") }
-    prev = cmtLine[cmtCursor]
-    if trailsOpener(cmtCursor) {
-      emitTrailer(indent, cmtCursor)
+    if prev > 0 && pr.comments[pr.cmtCursor].line - prev > 1 {
+      fmtEmitRaw(pr, "\n")
+    }
+    prev = pr.comments[pr.cmtCursor].line
+    if trailsOpener(pr, pr.cmtCursor) {
+      emitTrailer(pr, indent, pr.cmtCursor)
     } else {
-      emitLine(indent, cmtText[cmtCursor])
-      cmtCursor = cmtCursor + 1
-      skipCovered()
+      emitLine(pr, indent, pr.comments[pr.cmtCursor].text)
+      pr.cmtCursor = pr.cmtCursor + 1
+      skipCovered(pr)
     }
   }
   // …and a blank between the last comment and the code it precedes.
-  if prev > 0 && at >= 0 && lineOf(at) - prev > 1 { fmtEmitRaw("\n") }
-  return 0
+  if prev > 0 && at >= 0 && lineOf(pr, at) - prev > 1 { fmtEmitRaw(pr, "\n") }
 }
 
 // `emitLeadingComments`' value-returning twin, for a printer that builds a string
 // rather than writing to the buffer. Same consumption, same indentation; the caller splits the
 // result into lines. A printer with no comment flush of its own leaves the comments pending,
 // and whatever renders next swallows them.
-function takeLeadingComments(indent: i32, at: i32) {
-  const saved = outBuf
-  outBuf = []
-  emitLeadingComments(indent, at)
-  const got = joinOut()
-  outBuf = saved
+function takeLeadingComments(pr: Printer, indent: i32, at: i32) {
+  const saved = pr.outBuf
+  pr.outBuf = []
+  emitLeadingComments(pr, indent, at)
+  const got = joinOut(pr)
+  pr.outBuf = saved
   return got
 }
 
 // How many pending comments start strictly before `line` (peek, no consume).
-function peekLeadingCount(at: i32) {
+function peekLeadingCount(pr: Printer, at: i32) {
   let n = 0
-  let i = cmtCursor
-  while i < cmtText.length && cmtStart[i] < at {
-    if !commentCovered(i) { n = n + 1 }
+  let i = pr.cmtCursor
+  while i < pr.comments.length && pr.comments[i].start < at {
+    if !commentCovered(pr, i) { n = n + 1 }
     i = i + 1
   }
   return n
 }
 
 // The count of spaces/tabs in the source immediately before offset `off`.
-function gapBefore(off: i32) {
+function gapBefore(pr: Printer, off: i32) {
   let g = 0
   let i = off - 1
-  while i >= 0 && (fmtSrc[i] == ' ' || fmtSrc[i] == '\t') {
+  while i >= 0 && (pr.src[i] == ' ' || pr.src[i] == '\t') {
     g = g + 1
     i = i - 1
   }
@@ -505,53 +482,52 @@ function gapBefore(off: i32) {
 }
 
 // Drain every remaining comment as own-line text at `indent`.
-function flushRemaining(indent: i32) {
-  skipCovered()
-  while cmtCursor < cmtText.length {
-    emitLine(indent, cmtText[cmtCursor])
-    cmtCursor = cmtCursor + 1
-    skipCovered()
+function flushRemaining(pr: Printer, indent: i32) {
+  skipCovered(pr)
+  while pr.cmtCursor < pr.comments.length {
+    emitLine(pr, indent, pr.comments[pr.cmtCursor].text)
+    pr.cmtCursor = pr.cmtCursor + 1
+    skipCovered(pr)
   }
-  return 0
 }
 
 // Comment-aware verbatim fallback for a construct printed from its source slice. A slice
 // with no comment inside collapses to one line; one containing a `//` must keep its line
 // structure, since collapsing would splice the following code and the closing brace onto
 // the comment's line. Such a slice is reproduced verbatim and its span recorded.
-function sliceFallback(ix: i32) {
-  return sliceSpanFallback(nodePos(ix), nodeEndOf(ix))
+function sliceFallback(pr: Printer, ix: i32) {
+  return sliceSpanFallback(pr, nodePos(ix), nodeEndOf(ix))
 }
 
 // `sliceFallback` over a raw char span — the form the token-recovered constructs need,
 // which have no arena node to take a span from.
-function sliceSpanFallback(start: i32, stop: i32) {
-  if start < 0 || stop < 0 || stop > fmtSrc.length || start > stop { return "" }
-  const text = fmtSrc.slice(start, stop)
-  if !commentInCharSpan(start, stop) { return collapseWs(text) }
-  markVerbatim(start, stop)
+function sliceSpanFallback(pr: Printer, start: i32, stop: i32) {
+  if start < 0 || stop < 0 || stop > pr.src.length || start > stop { return "" }
+  const text = pr.src.slice(start, stop)
+  if !commentInCharSpan(pr, start, stop) { return collapseWs(text) }
+  markVerbatim(pr, start, stop)
   return rstripWsAll(text)
 }
 
 // Whether the author wrote the source from node `a`'s start to node `b`'s end on one line. A
 // layout keeps such a construct on one line when it fits and holds no comment; it never joins
 // one written across lines, unless the construct's own one-line form needs no such consent.
-function writtenOnOneLine(a: i32, b: i32) {
-  const l = startLineOf(a)
-  return l > 0 && l == stopLineOf(b)
+function writtenOnOneLine(pr: Printer, a: i32, b: i32) {
+  const l = startLineOf(pr, a)
+  return l > 0 && l == stopLineOf(pr, b)
 }
 
 // Whether any pending comment starts inside the source from node `a`'s start to node `b`'s
 // end. A comment after `b` trails the construct, so it never stops a collapse.
-function commentInNodes(a: i32, b: i32) {
-  return commentInCharSpan(nodePos(a), nodeEndOf(b))
+function commentInNodes(pr: Printer, a: i32, b: i32) {
+  return commentInCharSpan(pr, nodePos(a), nodeEndOf(b))
 }
 
 // The offset just past the code trailing comment `k` follows: its start with the spaces,
 // tabs and the separators (`;`, `,`) before it skipped.
-function trailGapStart(k: i32) {
-  let i = cmtStart[k]
-  while i > 0 && isGapChar(fmtSrc[i - 1]) { i = i - 1 }
+function trailGapStart(pr: Printer, k: i32) {
+  let i = pr.comments[k].start
+  while i > 0 && isGapChar(pr.src[i - 1]) { i = i - 1 }
   return i
 }
 
@@ -562,108 +538,103 @@ function isGapChar(c: i32) {
 // Place the trailing comment anchored at statement `ix`'s last token, if still unplaced. Every
 // printer of a statement ends here, so the comment follows that token whatever layout the
 // statement took.
-function attachHeld(ix: i32) {
-  const k = trailerAt(nodeEndOf(ix))
-  if k >= 0 { emitTrailer(0, k) }
-  return 0
+function attachHeld(pr: Printer, ix: i32) {
+  const k = trailerAt(pr, nodeEndOf(ix))
+  if k >= 0 { emitTrailer(pr, 0, k) }
 }
 
 // `trailerAt`'s string form, for a printer that ends a line it builds with the token ending at
 // `e`: " <comment>" (two spaces where the author signalled alignment), consumed; or "".
-function trailerFor(e: i32): string {
-  const k = trailerAt(e)
+function trailerFor(pr: Printer, e: i32): string {
+  const k = trailerAt(pr, e)
   if k < 0 { return "" }
   let gap = " "
-  if gapBefore(cmtStart[k]) >= 2 { gap = "  " }
-  cmtDone[k] = true
-  skipCovered()
-  return gap + cmtText[k]
+  if gapBefore(pr, pr.comments[k].start) >= 2 { gap = "  " }
+  pr.cmtDone[k] = true
+  skipCovered(pr)
+  return gap + pr.comments[k].text
 }
 
 // The unplaced trailing comment whose gap holds offset `e` (the end of the code it follows),
 // or -1. It searches rather than reads the cursor, since a hoisted declaration is printed
 // before the comments that precede it in the source.
-function trailerAt(e: i32) {
+function trailerAt(pr: Printer, e: i32) {
   if e < 0 { return -1 }
   let lo = 0
-  let hi = cmtText.length
+  let hi = pr.comments.length
   while lo < hi {
     const mid = lo + (hi - lo) ~/ 2
-    if cmtStart[mid] < e { lo = mid + 1 } else { hi = mid }
+    if pr.comments[mid].start < e { lo = mid + 1 } else { hi = mid }
   }
   const k = lo
   if (
-    k >= cmtText.length
-    || cmtTrailing[k] != 1
-    || cmtDone[k]
-    || commentCovered(k)
+    k >= pr.comments.length
+    || !pr.comments[k].trailing
+    || pr.cmtDone[k]
+    || commentCovered(pr, k)
   ) {
     return -1
   }
-  if trailGapStart(k) > e { return -1 }
+  if trailGapStart(pr, k) > e { return -1 }
   return k
 }
 
 // Whether trailing comment `k` follows a block's opening `{`.
-function trailsOpener(k: i32) {
-  if cmtTrailing[k] != 1 { return false }
-  const g = trailGapStart(k)
-  return g > 0 && fmtSrc[g - 1] == '{'
+function trailsOpener(pr: Printer, k: i32) {
+  if !pr.comments[k].trailing { return false }
+  const g = trailGapStart(pr, k)
+  return g > 0 && pr.src[g - 1] == '{'
 }
 
 // Write trailing comment `k` as a line marked `TRAIL_MARK`, placed right after the line that
 // ends with its anchor token; `joinTrailers` folds it onto that line once the text is whole,
 // which a printer that builds its text as a string cannot do itself.
-function emitTrailer(indent: i32, k: i32) {
+function emitTrailer(pr: Printer, indent: i32, k: i32) {
   let gap = " "
-  if gapBefore(cmtStart[k]) >= 2 { gap = "  " }
-  cmtDone[k] = true
-  emitLine(indent, TRAIL_MARK + gap + cmtText[k])
-  skipCovered()
-  return 0
+  if gapBefore(pr, pr.comments[k].start) >= 2 { gap = "  " }
+  pr.cmtDone[k] = true
+  emitLine(pr, indent, TRAIL_MARK + gap + pr.comments[k].text)
+  skipCovered(pr)
 }
 
 // ── entry ─────────────────────────────────────────────────────────────────────
 
-// Format the program rooted at arena index `progRoot`. Returns the canonical
-// source string.
-export function formatProgram(progRoot: i32) {
-  fmtWidth = 80
-  outBuf = []
-  printed = []
-  hoisted = []
-  cmtCursor = 0
-  cmtDone = []
-  for _t in cmtText { cmtDone.push(false) }
-  vbStart = []
-  vbStop = []
-  collectExterns()
-  if progRoot < 0 || progRoot >= P.nodes.length { return "" }
+// Format the program of `source` rooted at arena index `progRoot`, with the lexer's `remarks`.
+// `kept` holds the start offsets of the statements to print as written.
+export function formatProgram(
+  progRoot: i32,
+  source: string,
+  remarks: Comment[],
+  kept: i32[],
+): Formatted {
+  const pr = newPrinter(source, remarks, kept)
+  collectExterns(pr)
+  if progRoot < 0 || progRoot >= P.nodes.length {
+    return { text: "", hoisted: pr.hoisted, printed: pr.printed }
+  }
   const root = nodeAt(progRoot)
   if root is Program {
     // Imports and every extern (`extern let` too) are emitted from the token stream, so their
     // nodes are filtered out of the statement walk, which would print them a second time.
     // A body-scoped `type` is filtered one scope in for the same reason: the parser
     // hoists it into `progStmts` and it stays at its lexical position as well.
-    topPrevLine = emitImports()
-    exprSeen = Map()
+    pr.topPrevLine = emitImports(pr)
     const stmts: i32[] = []
-    let fi = 0
-    while fi < root.progStmts.length {
-      const fn = nodeAt(root.progStmts[fi])
+    for x in root.progStmts {
+      const fn = nodeAt(x)
       if !(fn is ImportDecl) {
-        const fx = root.progStmts[fi]
-        if (!isBodyTyDecl(fx) && externGlobalLinkOfNode(fx) < 0) {
-          stmts.push(fx)
-        }
+        if !isBodyTyDecl(x) && externGlobalLinkOfNode(x) < 0 { stmts.push(x) }
       }
-      fi = fi + 1
     }
-    emitStatements(stmts, 0)
-    flushRemaining(0)
+    emitStatements(pr, stmts, 0)
+    flushRemaining(pr, 0)
   }
-  const text = joinOut()
-  return unmarkBreaks(alignComments(normalizeProgram(joinTrailers(text))))
+  const text = joinOut(pr)
+  return {
+    text: unmarkBreaks(alignComments(pr, normalizeProgram(joinTrailers(text)))),
+    hoisted: pr.hoisted,
+    printed: pr.printed,
+  }
 }
 
 // `s` with `KEEP_MARK` before each line break; one a `\` continues is not the literal's own.
@@ -712,7 +683,7 @@ function joinTrailers(text: string) {
 }
 
 // The `break` statement's text: the keyword, its `@label` and its value.
-function breakText(ix: i32, indent: i32): string {
+function breakText(pr: Printer, ix: i32, indent: i32): string {
   const n = nodeAt(ix)
   if n is BreakStmt {
     if n.brkLabel.length > 0 { return n.brkKw + " @" + n.brkLabel }
@@ -722,24 +693,24 @@ function breakText(ix: i32, indent: i32): string {
   if s is BreakVal {
     let t = s.bvKw
     if s.bvLabel.length > 0 { t = t + " @" + s.bvLabel }
-    return t + " " + expr(s.bvValue, indent, 0)
+    return t + " " + expr(pr, s.bvValue, indent, 0)
   }
   return ""
 }
 
 // Format the `import` or re-export clause `c` whose keyword is token `kw`. A braced form is
-// reflowed through `wrapList`: one line when it fits in `fmtWidth`, else one name per line with
+// reflowed through `wrapList`: one line when it fits in `width`, else one name per line with
 // a trailing comma. A non-braced form is kept verbatim.
-function fmtImport(kw: i32, c: ModClause) {
+function fmtImport(pr: Printer, kw: i32, c: ModClause) {
   const start = tokStart(kw)
   const stop = tokStart(c.pathAt) + tokText(c.pathAt).length
   // A comment inside the braces cannot ride the reflowed list — rebuilt on one
   // line, the `//` would swallow the names after it and the `} from "…"` tail
   // (and the wrapped form would tear it off its name). Keep such an import
   // verbatim, its span marked so the comments the slice reproduces are placed once.
-  const held = importHasComment(start, tokStart(c.pathAt))
-  if held { markVerbatim(start, stop) }
-  if held || tokKind(kw + 1) != "LBRACE" { return fmtSrc.slice(start, stop) }
+  const held = importHasComment(pr, start, tokStart(c.pathAt))
+  if held { markVerbatim(pr, start, stop) }
+  if held || tokKind(kw + 1) != "LBRACE" { return pr.src.slice(start, stop) }
   const items: string[] = []
   for at, i in c.names {
     const alias = c.locals[i]
@@ -751,53 +722,37 @@ function fmtImport(kw: i32, c: ModClause) {
   // one-per-line block reads alphabetically and duplicate/stale imports are easy to spot.
   // Case-sensitive ASCII: capitalised types/singletons (`P`, `T`, `Tok`) sort before
   // lowercase functions. An `a as b` item sorts by its full text (i.e. the source name `a`).
-  fmtSortNames(items)
+  sortStable(items, (a, b) => a < b)
   const head = tokText(kw) + " "
   const tail = " from " + tokText(c.pathAt)
   return head
-    + wrapList("{ ", items, " }", 0, dispWidth(head) + dispWidth(tail))
+    + wrapList(pr, "{ ", items, " }", 0, dispWidth(head) + dispWidth(tail))
     + tail
 }
 
 // Whether any pending comment starts inside the char span `[start, stop)` — a
 // comment within an `import`/re-export statement's extent.
-function importHasComment(start: i32, stop: i32) {
-  let i = cmtCursor
-  while i < cmtText.length {
-    if cmtStart[i] >= stop { return false }
-    if cmtStart[i] >= start { return true }
-    i = i + 1
+function importHasComment(pr: Printer, start: i32, stop: i32) {
+  for i in pr.cmtCursor until pr.comments.length {
+    if pr.comments[i].start >= stop { return false }
+    if pr.comments[i].start >= start { return true }
   }
   return false
 }
 
-// In-place insertion sort of import-name items by `strLess` (lists are short).
-function fmtSortNames(items: string[]) {
-  let i = 1
-  while i < items.length {
-    const key = items[i]
-    let j = i - 1
-    while j >= 0 && strLess(key, items[j]) {
-      items[j + 1] = items[j]
-      j = j - 1
-    }
-    items[j + 1] = key
-    i = i + 1
-  }
-  return 0
-}
-
 // The last pending comment that sits on the line directly above `startLine` and is its own
 // line, or -1. The tail of the block an `import` may take with it when the hoist moves it.
-function importOwnLeadLast(startLine: i32) {
+function importOwnLeadLast(pr: Printer, startLine: i32) {
   let last = -1
-  let i = cmtCursor
+  let i = pr.cmtCursor
   let going = true
-  while going && i < cmtText.length {
-    if cmtLine[i] >= startLine {
+  while going && i < pr.comments.length {
+    if pr.comments[i].line >= startLine {
       going = false
     } else {
-      if cmtTrailing[i] == 0 && cmtLine[i] == startLine - 1 { last = i }
+      if !pr.comments[i].trailing && pr.comments[i].line == startLine - 1 {
+        last = i
+      }
       i = i + 1
     }
   }
@@ -807,14 +762,14 @@ function importOwnLeadLast(startLine: i32) {
 // Walk back from `lastIx` over the contiguous run of own-line comments, one per source line
 // with no blank between them. A blank line, a trailing comment or the start of the pending
 // region ends the run: what lies beyond belongs to an earlier declaration.
-function importOwnLeadFirst(lastIx: i32) {
+function importOwnLeadFirst(pr: Printer, lastIx: i32) {
   let first = lastIx
   let going = true
   while going {
     const p = first - 1
-    if p < cmtCursor { going = false }
-    else if cmtTrailing[p] != 0 { going = false }
-    else if cmtLine[p] != cmtLine[first] - 1 { going = false }
+    if p < pr.cmtCursor { going = false }
+    else if pr.comments[p].trailing { going = false }
+    else if pr.comments[p].line != pr.comments[first].line - 1 { going = false }
     else { first = p }
   }
   return first
@@ -823,26 +778,20 @@ function importOwnLeadFirst(lastIx: i32) {
 // Emit comments `[a, b]` as the hoisted import's own lead, and record their source span as
 // verbatim so the statement walk does not print them a second time. The cursor does not move:
 // every comment before `a` is an earlier declaration's and stays pending for it.
-function emitImportOwnLead(a: i32, b: i32) {
-  let k = a
-  while k <= b {
-    emitLine(0, cmtText[k])
-    k = k + 1
-  }
-  vbStart.push(cmtStart[a])
-  vbStop.push(cmtStart[b] + cmtText[b].length)
-  return 0
+function emitImportOwnLead(pr: Printer, a: i32, b: i32) {
+  for k in a to b { emitLine(pr, 0, pr.comments[k].text) }
+  return markVerbatim(
+    pr,
+    pr.comments[a].start,
+    pr.comments[b].start + pr.comments[b].text.length,
+  )
 }
-
-// The source spans `emitImports` hoisted, each with the comments it took along.
-export let hoisted: Hoist[] = []
-export type Hoist = { from: i32, to: i32 }
 
 // Recover `import { … } from "path"` and re-export `export { … } from "path"` statements
 // from `P.toks`, which the parser consumes without building a node — a re-export being an
 // `EXPORT` immediately followed by `{`, since `export function` is a declaration the parser
 // keeps. Each is sliced verbatim from keyword to path; returns the last stop line, or 0.
-function emitImports() {
+function emitImports(pr: Printer) {
   let prevLine = 0
   let i = 0
   // Whether a real declaration precedes this import. One in the file's leading region moves
@@ -879,10 +828,10 @@ function emitImports() {
       let ownFirst = -1
       let ownLast = -1
       if sawCode && tokKind(t - 1) == "NEWLINE" {
-        ownLast = importOwnLeadLast(startLine)
-        if ownLast >= 0 { ownFirst = importOwnLeadFirst(ownLast) }
+        ownLast = importOwnLeadLast(pr, startLine)
+        if ownLast >= 0 { ownFirst = importOwnLeadFirst(pr, ownLast) }
       }
-      let leading = peekLeadingCount(tokStart(t))
+      let leading = peekLeadingCount(pr, tokStart(t))
       if sawCode {
         leading = 0
         if ownLast >= 0 { leading = ownLast - ownFirst + 1 }
@@ -890,23 +839,23 @@ function emitImports() {
       if (
         prevLine > 0
         && startLine - prevLine > 1 + leading
-        && outBuf.length > 0
+        && pr.outBuf.length > 0
       ) {
-        fmtEmitRaw("\n")
+        fmtEmitRaw(pr, "\n")
       }
       if sawCode {
-        if ownLast >= 0 { emitImportOwnLead(ownFirst, ownLast) }
+        if ownLast >= 0 { emitImportOwnLead(pr, ownFirst, ownLast) }
       } else {
-        emitLeadingComments(0, tokStart(t))
+        emitLeadingComments(pr, 0, tokStart(t))
       }
-      const src = fmtImport(i, c)
-      emitLine(0, src)
+      const src = fmtImport(pr, i, c)
+      emitLine(pr, 0, src)
       const stop = tokStart(endTok) + tokText(endTok).length
-      const tk = trailerAt(stop)
-      if tk >= 0 { emitTrailer(0, tk) }
-      const lead = if ownFirst >= 0 { cmtStart[ownFirst] } else { tokStart(t) }
-      const to = if tk >= 0 { cmtStart[tk] + 1 } else { stop }
-      hoisted.push({ from: if sawCode { lead } else { 0 }, to: to })
+      const tk = trailerAt(pr, stop)
+      if tk >= 0 { emitTrailer(pr, 0, tk) }
+      const lead = if ownFirst >= 0 { pr.comments[ownFirst].start } else { tokStart(t) }
+      const to = if tk >= 0 { pr.comments[tk].start + 1 } else { stop }
+      pr.hoisted.push({ from: if sawCode { lead } else { 0 }, to: to })
       prevLine = tokLine(endTok)
       i = endTok + 1
     } else {
@@ -927,12 +876,7 @@ function externEndsDecl(kind: TokKind) {
 // Record the token span of every `extern function` / `export extern function` declaration
 // in `P.toks`, which the parser consumes without building a node. The extent runs to the
 // first terminator at paren depth 0, so a parameter list wrapped over lines is taken whole.
-function collectExterns() {
-  extRecStart = []
-  extRecStop = []
-  extRecLp = []
-  extRecRp = []
-  extCursor = 0
+function collectExterns(pr: Printer) {
   let i = 0
   while i < tokStreamLen() {
     if tokKind(i) == "EXTERN" {
@@ -964,10 +908,7 @@ function collectExterns() {
           k = k + 1
         }
       }
-      extRecStart.push(start)
-      extRecStop.push(last)
-      extRecLp.push(lp)
-      extRecRp.push(rp)
+      pr.externs.push({ first: start, last, lp, rp })
       i = last + 1
     } else {
       i = i + 1
@@ -980,51 +921,49 @@ function collectExterns() {
 // head, the parameter list reflowed through `wrapList` (one line when it fits, else one
 // per line), and the `: T` return tail. A comment inside the declaration takes the
 // verbatim path instead — collapsing it would splice the return type onto a `//` line.
-function fmtExtern(k: i32) {
-  const t = extRecStart[k]
-  const e = extRecStop[k]
+function fmtExtern(pr: Printer, k: i32) {
+  const t = pr.externs[k].first
+  const e = pr.externs[k].last
   const stop = tokStart(e) + tokText(e).length
-  const lp = extRecLp[k]
-  const rp = extRecRp[k]
-  if commentInCharSpan(tokStart(t), stop) {
-    return sliceSpanFallback(tokStart(t), stop)
+  const lp = pr.externs[k].lp
+  const rp = pr.externs[k].rp
+  if commentInCharSpan(pr, tokStart(t), stop) {
+    return sliceSpanFallback(pr, tokStart(t), stop)
   }
   // No parameter list: an `extern let`/`extern const`, or a malformed head.
-  if lp < 0 || rp < 0 { return fmtExternNoParens(k) }
+  if lp < 0 || rp < 0 { return fmtExternNoParens(pr, k) }
   const lparen = lp
   const rparen = rp
-  const head = collapseWs(fmtSrc.slice(tokStart(t), tokStart(lparen)))
+  const head = collapseWs(pr.src.slice(tokStart(t), tokStart(lparen)))
   const tail = collapseWs(
-    fmtSrc.slice(tokStart(rparen) + tokText(rparen).length, stop),
+    pr.src.slice(tokStart(rparen) + tokText(rparen).length, stop),
   )
   const items: string[] = []
   const parts = splitTopLevel(
-    fmtSrc.slice(
+    pr.src.slice(
       tokStart(lparen) + tokText(lparen).length,
       tokStart(rparen),
     ),
     ",",
   )
-  let p = 0
-  while p < parts.length {
-    const it = collapseWs(parts[p])
+  for part in parts {
+    const it = collapseWs(part)
     if it.length > 0 { items.push(it) }
-    p = p + 1
   }
   return head
-    + wrapList("(", items, ")", 0, dispWidth(head) + dispWidth(tail))
+    + wrapList(pr, "(", items, ")", 0, dispWidth(head) + dispWidth(tail))
     + tail
 }
 
 // Recovered extern `k` token by token: one space wherever the source had any, none before a
 // `:` and one after it — so `extern let rax : i64` prints as `extern let rax: i64`.
-function fmtExternNoParens(k: i32) {
+function fmtExternNoParens(pr: Printer, k: i32) {
   let out = ""
-  let i = extRecStart[k]
-  const stop = extRecStop[k]
+  let i = pr.externs[k].first
+  const stop = pr.externs[k].last
   while i <= stop && i < tokStreamLen() {
     const tk = i
-    if i > extRecStart[k] && tokKind(tk) != "COLON" {
+    if i > pr.externs[k].first && tokKind(tk) != "COLON" {
       const prev = i - 1
       if tokKind(prev) == "COLON"
         || tokStart(prev) + tokText(prev).length < tokStart(tk) {
@@ -1038,106 +977,81 @@ function fmtExternNoParens(k: i32) {
 }
 
 // Whether a recovered extern is still unplaced and starts before source offset `at`.
-function externPendingBefore(at: i32) {
-  if extCursor >= extRecStart.length { return false }
-  return tokStart(extRecStart[extCursor]) < at
+function externPendingBefore(pr: Printer, at: i32) {
+  if pr.extCursor >= pr.externs.length { return false }
+  return tokStart(pr.externs[pr.extCursor].first) < at
 }
 
 // Emit recovered extern `k` at top level: the blank-line policy a statement gets against
 // `prevLine`, then its own leading comments, then the declaration sliced from the source.
 // Answers the new `prevLine`.
-function emitExternAt(k: i32, prevLine: i32, forceBlank: boolean) {
-  const t = extRecStart[k]
-  const e = extRecStop[k]
+function emitExternAt(pr: Printer, k: i32, prevLine: i32, forceBlank: boolean) {
+  const t = pr.externs[k].first
+  const e = pr.externs[k].last
   const startLine = tokLine(t)
-  const leading = peekLeadingCount(tokStart(t))
-  if outBuf.length > 0 {
+  const leading = peekLeadingCount(pr, tokStart(t))
+  if pr.outBuf.length > 0 {
     if forceBlank || (prevLine > 0 && startLine - prevLine > 1 + leading) {
-      fmtEmitRaw("\n")
+      fmtEmitRaw(pr, "\n")
     }
   }
-  emitLeadingComments(0, tokStart(t))
-  emitLine(0, fmtExtern(k) + trailerFor(tokStart(e) + tokText(e).length))
+  emitLeadingComments(pr, 0, tokStart(t))
+  emitLine(
+    pr,
+    0,
+    fmtExtern(pr, k) + trailerFor(pr, tokStart(e) + tokText(e).length),
+  )
   return tokLine(e)
 }
 
-// Concatenate all of `outBuf` into one exactly-sized code-point buffer,
-// materialized once — O(n) total allocation (see `joinLinesRange` for why the
-// single buffer beats both the O(n²) running accumulator and the O(n log n)
-// divide-and-conquer concat, especially under wasmtime's libcall `array.copy`).
-function joinOut() {
-  if outBuf.length == 0 { return "" }
-  if outBuf.length == 1 { return outBuf[0] }
-  let total = 0
-  let i = 0
-  while i < outBuf.length {
-    total = total + outBuf[i].length
-    i = i + 1
-  }
-  // A growing code-point buffer: `total` sums `.length`s, which are byte counts, while
-  // `fromCodePoints` takes code points, so an exact-fit `__array_new__` would be sized in
-  // the wrong unit. `.push`'s 2x growth bounds the copying at 2N, and the O(n²) `s = s + p`
-  // accumulator is what both forms avoid.
-  const buf: i32[] = []
-  i = 0
-  while i < outBuf.length {
-    pushCps(buf, outBuf[i])
-    i = i + 1
-  }
-  return fromCodePoints(buf)
-}
+// `outBuf` as one string.
+function joinOut(pr: Printer) { return join(pr.outBuf, "") }
 
 // ── statements ────────────────────────────────────────────────────────────────
 
-// The statements printed as written, by start offset, each one `fmtDrift` found changed.
-let keptAt: i32[] = []
-let printed: i32[] = []
-
 // Keep the innermost statement around source offset `off`; false when every one is kept.
-export function fmtKeepAt(off: i32): boolean {
+export function fmtKeepAt(printed: i32[], kept: i32[], off: i32): boolean {
   let best = -1
   for ix in printed {
     // The statements around one offset nest, so the innermost starts last.
     const from = nodePos(ix)
     const holds = from <= off && off < nodeEndOf(ix)
-    if holds && from > best && !i32ListHas(keptAt, from) { best = from }
+    if holds && from > best && !kept.includes(from) { best = from }
   }
-  if best >= 0 { keptAt.push(best) }
+  if best >= 0 { kept.push(best) }
   return best >= 0
 }
 
 // Statement `ix` as written, or "" when the printer lays it out.
-function keptText(ix: i32): string {
-  printed.push(ix)
-  if keptAt.length == 0 || !i32ListHas(keptAt, nodePos(ix)) { return "" }
-  markVerbatim(nodePos(ix), nodeEndOf(ix))
-  return exportPrefix(ix) + rstripWsAll(sliceNode(ix))
+function keptText(pr: Printer, ix: i32): string {
+  pr.printed.push(ix)
+  if pr.kept.length == 0 || !pr.kept.includes(nodePos(ix)) { return "" }
+  markVerbatim(pr, nodePos(ix), nodeEndOf(ix))
+  return exportPrefix(ix) + rstripWsAll(sliceNode(pr, ix))
 }
 
 // The end index (exclusive) of the run `stmts[from..]` the author wrote on one source line as a
 // `;`-joined sequence, and whether every member is a leaf statement. `from + 1` when the next
 // statement is on another line. A run holding a non-leaf is split at every `;`, never in part.
-function sameLineRunEnd(stmts: i32[], from: i32) {
-  const line0 = startLineOf(stmts[from])
+function sameLineRunEnd(pr: Printer, stmts: i32[], from: i32) {
+  const line0 = startLineOf(pr, stmts[from])
   let j = from + 1
-  while j < stmts.length && startLineOf(stmts[j]) == line0 { j = j + 1 }
+  while j < stmts.length && startLineOf(pr, stmts[j]) == line0 { j = j + 1 }
   return j
 }
 
 function allLeaves(stmts: i32[], from: i32, to: i32) {
-  let i = from
-  while i < to {
+  for i in from until to {
     if !isLeafStmt(stmts[i]) { return false }
-    i = i + 1
   }
   return true
 }
 
 // Emit a sequence of statements at `indent`, preserving a single source blank line between
 // them and placing own-line and trailing comments.
-function emitStatements(stmts: i32[], indent: i32) {
-  let prevLine = topPrevLine
-  topPrevLine = 0
+function emitStatements(pr: Printer, stmts: i32[], indent: i32) {
+  let prevLine = pr.topPrevLine
+  pr.topPrevLine = 0
   // A non-zero seed means this walk starts right after the top-level import
   // block: guarantee exactly one blank line between it and the first statement
   // (or its leading comment block), whatever the source had. Consumed on the
@@ -1148,155 +1062,143 @@ function emitStatements(stmts: i32[], indent: i32) {
     const ix = stmts[i]
     // A comment reproduced inside the previous statement's verbatim slice must
     // not steer this statement's blank-line policy — skip covered ones first.
-    skipCovered()
-    const sLine = startLineOf(ix)
+    skipCovered(pr)
+    const sLine = startLineOf(pr, ix)
     // A recovered `extern function` has no node to sequence, so every one written before
     // this statement is placed here, in source order.
-    while indent == 0 && externPendingBefore(nodePos(ix)) {
-      prevLine = emitExternAt(extCursor, prevLine, afterImports)
+    while indent == 0 && externPendingBefore(pr, nodePos(ix)) {
+      prevLine = emitExternAt(pr, pr.extCursor, prevLine, afterImports)
       afterImports = false
-      extCursor = extCursor + 1
-      skipCovered()
+      pr.extCursor = pr.extCursor + 1
+      skipCovered(pr)
     }
     // Preserve a single blank line before this statement's leading comment block
     // (or the statement itself, if none): measure the gap to the first pending
     // comment, not the statement, so a blank line within the comment block is
     // accounted for there (emitLeadingComments) rather than mistaken for one here.
     let gapTo = sLine
-    if cmtCursor < cmtText.length && cmtLine[cmtCursor] < sLine {
-      gapTo = cmtLine[cmtCursor]
+    if pr.cmtCursor < pr.comments.length
+      && pr.comments[pr.cmtCursor].line < sLine {
+      gapTo = pr.comments[pr.cmtCursor].line
     }
-    if prevLine > 0 && outBuf.length > 0 {
-      if afterImports || gapTo - prevLine > 1 { fmtEmitRaw("\n") }
+    if prevLine > 0 && pr.outBuf.length > 0 {
+      if afterImports || gapTo - prevLine > 1 { fmtEmitRaw(pr, "\n") }
     }
     afterImports = false
-    emitLeadingComments(indent, nodePos(ix))
+    emitLeadingComments(pr, indent, nodePos(ix))
     // A `;` run the author wrote on one line stays joined when every member is a leaf, no
     // comment lies inside it and it fits; otherwise it splits at every `;`. Its trailing
     // comment is its last statement's. A join is never introduced across lines.
     let grouped = false
-    const runEnd = sameLineRunEnd(stmts, i)
+    const runEnd = sameLineRunEnd(pr, stmts, i)
     if runEnd - i >= 2 {
       let joined = ""
-      let ok = !commentInNodes(ix, stmts[runEnd - 1])
-        && writtenOnOneLine(ix, stmts[runEnd - 1])
+      let ok = !commentInNodes(pr, ix, stmts[runEnd - 1])
+        && writtenOnOneLine(pr, ix, stmts[runEnd - 1])
         && allLeaves(stmts, i, runEnd)
       let g = i
       while ok && g < runEnd {
-        const inner = statementInline(stmts[g], indent)
+        const inner = statementInline(pr, stmts[g], indent)
         if hasNewline(inner) { ok = false }
         if g > i { joined = joined + "; " }
         joined = joined + withoutSemi(inner)
         g = g + 1
       }
-      if ok && indent * 2 + dispWidth(joined) <= fmtWidth {
-        emitLine(indent, joined)
-        attachHeld(stmts[runEnd - 1])
+      if ok && indent * 2 + dispWidth(joined) <= pr.width {
+        emitLine(pr, indent, joined)
+        attachHeld(pr, stmts[runEnd - 1])
       } else {
         // A run that cannot stay one line splits at every `;`, never a partial regroup.
-        let e = i
-        while e < runEnd {
-          emitStatement(stmts[e], indent)
-          e = e + 1
-        }
+        for e in i until runEnd { emitStatement(pr, stmts[e], indent) }
       }
-      prevLine = stopLineOf(stmts[runEnd - 1])
+      prevLine = stopLineOf(pr, stmts[runEnd - 1])
       i = runEnd
       grouped = true
     }
     if !grouped {
-      emitStatement(ix, indent)
-      prevLine = stopLineOf(ix)
+      emitStatement(pr, ix, indent)
+      prevLine = stopLineOf(pr, ix)
       i = i + 1
     }
   }
   // Externs written after the last statement — a module that only declares its host
   // boundary has no statement to place them before.
-  while indent == 0 && extCursor < extRecStart.length {
-    prevLine = emitExternAt(extCursor, prevLine, afterImports)
+  while indent == 0 && pr.extCursor < pr.externs.length {
+    prevLine = emitExternAt(pr, pr.extCursor, prevLine, afterImports)
     afterImports = false
-    extCursor = extCursor + 1
+    pr.extCursor = pr.extCursor + 1
   }
-  return 0
 }
 
 // Emit one closing `}` at `indent`. It ends a statement, whose epilogue places its comment.
-function closingBrace(indent: i32) {
-  emitLine(indent, "}")
-  return 0
-}
+function closingBrace(pr: Printer, indent: i32) { emitLine(pr, indent, "}") }
 
 // One statement. A nameless `FuncDecl` is an arrow lambda at statement position and takes the
 // EXPRESSION arm: `function` has no nameless spelling, so `emitFunction`'s header prints
 // `function(x: i32) x`, which does not re-parse and trips the round-trip gate.
-function emitStatement(ix: i32, indent: i32) {
+function emitStatement(pr: Printer, ix: i32, indent: i32) {
   const n = nodeAt(ix)
   const lv = letViewOf(ix)
   const fv = forViewOf(ix)
-  const kept = keptText(ix)
+  const kept = keptText(pr, ix)
   if kept != "" {
-    emitMultiline(kept, indent)
+    emitMultiline(pr, kept, indent)
   } else if lv != null {
-    emitLet(ix, lv, indent)
+    emitLet(pr, ix, lv, indent)
   } else if n is RetStmt {
-    emitReturn(n, indent)
+    emitReturn(pr, n, indent)
   } else if n is WhileStmt {
-    emitWhile(ix, n, indent)
+    emitWhile(pr, ix, n, indent)
   } else if n is ForRange {
-    emitForRange(ix, n, indent)
+    emitForRange(pr, ix, n, indent)
   } else if fv != null {
-    emitForIn(fv, indent)
+    emitForIn(pr, fv, indent)
   } else if n is BreakStmt || synAt(ix) is BreakVal {
-    emitMultiline(breakText(ix, indent), indent)
+    emitMultiline(pr, breakText(pr, ix, indent), indent)
   } else if n is ContinueStmt {
-    emitBreakContinue(n.contKw, n.contLabel, indent)
+    emitBreakContinue(pr, n.contKw, n.contLabel, indent)
   } else if n is Block {
-    emitBlockStatement(ix, n, indent)
+    emitBlockStatement(pr, ix, n, indent)
   } else if n is IfStmt {
-    emitIf(ix, n, indent)
+    emitIf(pr, ix, n, indent)
   } else if n is FuncDecl && n.fnName.length > 0 {
-    emitFunction(ix, n, indent)
+    emitFunction(pr, ix, n, indent)
   } else if n is TypeDecl {
-    emitTypeOrUnionDecl(ix, indent, true)
+    emitTypeOrUnionDecl(pr, ix, indent, true)
   } else if n is UnionDecl {
-    emitTypeOrUnionDecl(ix, indent, false)
+    emitTypeOrUnionDecl(pr, ix, indent, false)
   } else if n is ShapeForm && n.shKind == SHAPE_WALK {
     const head = "for field "
       + n.shName
       + ": "
       + n.shTy
       + " in "
-      + expr(n.shA, indent, 0)
-    emitLoopBody(head, n.shB, indent)
+      + expr(pr, n.shA, indent, 0)
+    emitLoopBody(pr, head, n.shB, indent)
   } else {
-    emitExpressionStatement(ix, indent)
+    emitExpressionStatement(pr, ix, indent)
   }
-  attachHeld(ix)
-  return 0
+  attachHeld(pr, ix)
 }
 
 // Emit a possibly-multiline rendering at `indent`. Only the first line is indented here: an
 // expression renders its continuation lines already carrying their absolute indentation.
-function emitMultiline(rendered: string, indent: i32) {
+function emitMultiline(pr: Printer, rendered: string, indent: i32) {
   const lines = splitLines(rendered)
-  let i = 0
-  while i < lines.length {
+  for line, i in lines {
     let pre = ""
     if i == 0 { pre = indentStr(indent) }
-    outBuf.push(pre + lines[i] + "\n")
-    i = i + 1
+    pr.outBuf.push(pre + line + "\n")
   }
-  return 0
 }
 
 // The visual column a statement's expression starts at is the leading indent plus any
 // keyword or binding prefix already on the line. That absolute column is passed into `expr`
 // so the width checks in `wrapList` and `binaryChain` account for the indentation;
 // otherwise a deeply-indented over-width call measures as if it began at column 0.
-function emitExpressionStatement(ix: i32, indent: i32) {
-  const rendered = expr(ix, indent, indent * 2)
-  emitMultiline(rendered, indent)
-  return 0
+function emitExpressionStatement(pr: Printer, ix: i32, indent: i32) {
+  const rendered = expr(pr, ix, indent, indent * 2)
+  emitMultiline(pr, rendered, indent)
 }
 
 // A declaration as written: `kw name`, or a record pattern's `kw { … }` (S2.6), its type and value.
@@ -1359,57 +1261,56 @@ function forViewOf(ix: i32): ForView | null {
 // A record pattern's source spelling, `{ a, b: n }`, from its fields and the names they bind.
 function patText(fs: string[], ns: string[]): string {
   const parts: string[] = []
-  let i = 0
-  while i < fs.length {
-    if fs[i] == ns[i] {
-      parts.push(fs[i])
-    } else {
-      parts.push(fs[i] + ": " + ns[i])
-    }
-    i = i + 1
+  for x, i in fs {
+    if x == ns[i] { parts.push(x) } else { parts.push(x + ": " + ns[i]) }
   }
   if parts.length == 0 { return "{}" }
   let out = "{ " + parts[0]
-  let k = 1
-  while k < parts.length {
-    out = out + ", " + parts[k]
-    k = k + 1
-  }
+  for k in 1 until parts.length { out = out + ", " + parts[k] }
   return out + " }"
 }
 
-function emitLet(ix: i32, lv: LetView, indent: i32) {
+function emitLet(pr: Printer, ix: i32, lv: LetView, indent: i32) {
   let head = exportPrefix(ix) + lv.lvHead
-  if lv.lvTy >= 0 { head = head + ": " + recoverType(lv.lvTy) }
+  if lv.lvTy >= 0 { head = head + ": " + recoverType(pr, lv.lvTy) }
   if lv.lvInit >= 0 {
-    const valueText = expr(lv.lvInit, indent, indent * 2 + dispWidth(head) + 3)
-    emitMultiline(head + " = " + valueText, indent)
+    const valueText = expr(
+      pr,
+      lv.lvInit,
+      indent,
+      indent * 2 + dispWidth(head) + 3,
+    )
+    emitMultiline(pr, head + " = " + valueText, indent)
   } else {
-    emitMultiline(head, indent)
+    emitMultiline(pr, head, indent)
   }
-  return 0
 }
 
 // Recover a type-annotation node's source verbatim (collapsed whitespace).
-function recoverType(ix: i32) { return collapseWs(sliceNode(ix)) }
-
-function emitReturn(node: RetStmt, indent: i32) {
-  if node.retArg < 0 {
-    emitMultiline("return", indent)
-    return 0
-  }
-  const valueText = expr(node.retArg, indent, indent * 2 + 7)
-  emitMultiline("return " + valueText, indent)
-  return 0
+function recoverType(pr: Printer, ix: i32) {
+  return collapseWs(sliceNode(pr, ix))
 }
 
-function emitBreakContinue(kw: string, label: string, indent: i32) {
-  if label.length > 0 {
-    emitMultiline(kw + " @" + label, indent)
-  } else {
-    emitMultiline(kw, indent)
+function emitReturn(pr: Printer, node: RetStmt, indent: i32) {
+  if node.retArg < 0 {
+    emitMultiline(pr, "return", indent)
+    return
   }
-  return 0
+  const valueText = expr(pr, node.retArg, indent, indent * 2 + 7)
+  emitMultiline(pr, "return " + valueText, indent)
+}
+
+function emitBreakContinue(
+  pr: Printer,
+  kw: string,
+  label: string,
+  indent: i32,
+) {
+  if label.length > 0 {
+    emitMultiline(pr, kw + " @" + label, indent)
+  } else {
+    emitMultiline(pr, kw, indent)
+  }
 }
 
 // Split `s` at every top-level occurrence of `sep`, returning each part trimmed. Top-level
@@ -1448,7 +1349,12 @@ function splitTopLevel(s: string, sep: string) {
 // on the final line. Returns `true` when it wrapped, `false` for a shape with no wrapping
 // rule, so the caller falls back to verbatim. `isRecord` is the parser's own verdict,
 // threaded down: asking the rendered text instead emits a declaration that re-parses wrong.
-function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
+function wrapTypeDecl(
+  pr: Printer,
+  codeLine: string,
+  indent: i32,
+  isRecord: boolean,
+) {
   let eq = 0
   let found = false
   while eq < codeLine.length && !found {
@@ -1466,31 +1372,23 @@ function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
     const inner = body.slice(1, body.length - 1)
     const rawFields = splitTopLevel(inner, ",")
     const fields: string[] = []
-    let fi = 0
-    while fi < rawFields.length {
-      if rawFields[fi].length > 0 { fields.push(rawFields[fi]) }
-      fi = fi + 1
+    for x in rawFields {
+      if x.length > 0 { fields.push(x) }
     }
     if fields.length == 0 { return false }
-    emitLine(indent, head + " {")
-    let k = 0
-    while k < fields.length {
-      emitLine(indent + 1, fields[k] + ",")
-      k = k + 1
-    }
+    emitLine(pr, indent, head + " {")
+    for field in fields { emitLine(pr, indent + 1, field + ",") }
     // The decl's trailing comment belongs on the closing brace (where it sat,
     // after `}`), not on the last field — and this matches the verbatim re-emit
     // of the now-multi-line decl, keeping the format idempotent.
-    emitLine(indent, "}")
+    emitLine(pr, indent, "}")
     return true
   }
   const members = splitTopLevel(body, "|")
   if members.length < 2 { return false }
-  emitLine(indent, head + " " + members[0])
-  let m = 1
-  while m < members.length {
-    emitLine(indent + 1, "| " + members[m])
-    m = m + 1
+  emitLine(pr, indent, head + " " + members[0])
+  for m in 1 until members.length {
+    emitLine(pr, indent + 1, "| " + members[m])
   }
   return true
 }
@@ -1499,194 +1397,194 @@ function wrapTypeDecl(codeLine: string, indent: i32, isRecord: boolean) {
 // the field and variant type syntax. A multi-line declaration keeps its interior layout.
 // The span may include a trailing newline — a union's last consumed token is the line break
 // after the final variant name — which is stripped so no empty line is emitted.
-function emitTypeOrUnionDecl(ix: i32, indent: i32, isRecord: boolean) {
-  const slice = rstripWsAll(sliceNode(ix))
-  const raw = if commentInNodes(ix, ix) { slice } else { withoutSemi(slice) }
+function emitTypeOrUnionDecl(
+  pr: Printer,
+  ix: i32,
+  indent: i32,
+  isRecord: boolean,
+) {
+  const slice = rstripWsAll(sliceNode(pr, ix))
+  const raw = if commentInNodes(pr, ix, ix) { slice } else { withoutSemi(slice) }
   const lines = splitLines(raw)
   // The AST keeps no type syntax, so the declaration is its source slice, which reproduces
   // every comment inside its span; the span is marked so none is placed a second time. The
   // parser drops `export`, so it is recovered from the token stream (like let/function).
-  markVerbatim(nodePos(ix), nodeEndOf(ix))
+  markVerbatim(pr, nodePos(ix), nodeEndOf(ix))
   // A single-line declaration whose code overflows the width gets wrapped, one union member
   // or struct field per line; a trailing comment does not count toward the width. An already
   // multi-line declaration keeps its layout.
   if lines.length == 1 {
     const codeLine = exportPrefix(ix) + trimWsStart(lines[0])
-    if indent * 2 + dispWidth(codeLine) > fmtWidth {
-      if wrapTypeDecl(codeLine, indent, isRecord) { return 0 }
+    if indent * 2 + dispWidth(codeLine) > pr.width {
+      if wrapTypeDecl(pr, codeLine, indent, isRecord) { return }
     }
   }
-  let i = 0
-  while i < lines.length {
+  for line, i in lines {
     if i == 0 {
-      emitLine(indent, exportPrefix(ix) + trimWsStart(lines[i]))
+      emitLine(pr, indent, exportPrefix(ix) + trimWsStart(line))
     } else {
-      outBuf.push(rstrip(lines[i]) + "\n")
+      pr.outBuf.push(rstrip(line) + "\n")
     }
-    i = i + 1
   }
-  return 0
 }
 
-function emitBlockStatement(_ix: i32, node: Block, indent: i32) {
-  emitLine(indent, "{")
-  emitStatements(node.blkStmts, indent + 1)
-  closingBrace(indent)
-  return 0
+function emitBlockStatement(pr: Printer, _ix: i32, node: Block, indent: i32) {
+  emitLine(pr, indent, "{")
+  emitStatements(pr, node.blkStmts, indent + 1)
+  closingBrace(pr, indent)
 }
 
 // ── control flow ──────────────────────────────────────────────────────────────
 
-function emitWhile(_ix: i32, node: WhileStmt, indent: i32) {
+function emitWhile(pr: Printer, _ix: i32, node: WhileStmt, indent: i32) {
   let label = ""
   if node.whileLabel.length > 0 { label = "@" + node.whileLabel + " " }
   // A labelled block has no `while` or condition to print.
   if node.whileBlk == 1 {
-    const bInline = inlineBlockBody(node.whileBody, indent)
+    const bInline = inlineBlockBody(pr, node.whileBody, indent)
     if (
       bInline.length > 0
-      && indent * 2 + dispWidth(label) + dispWidth(bInline) <= fmtWidth
+      && indent * 2 + dispWidth(label) + dispWidth(bInline) <= pr.width
     ) {
-      emitLine(indent, label + bInline)
+      emitLine(pr, indent, label + bInline)
     } else {
-      emitLine(indent, label + "{")
-      emitBlockBody(node.whileBody, indent)
-      closingBrace(indent)
+      emitLine(pr, indent, label + "{")
+      emitBlockBody(pr, node.whileBody, indent)
+      closingBrace(pr, indent)
     }
-    return 0
+    return
   }
-  const cond = expr(node.whileCond, indent, 0)
-  const inline = inlineBlockBody(node.whileBody, indent)
+  const cond = expr(pr, node.whileCond, indent, 0)
+  const inline = inlineBlockBody(pr, node.whileBody, indent)
   if (
     !hasNewline(cond)
     && inline.length > 0
     && indent * 2 + dispWidth(label) + 6 + dispWidth(cond) + 1 + dispWidth(inline)
-      <= fmtWidth
+      <= pr.width
   ) {
-    emitLine(indent, label + "while " + cond + " " + inline)
+    emitLine(pr, indent, label + "while " + cond + " " + inline)
   } else {
-    emitCondHead(indent, label + "while ", node.whileCond, " {")
-    emitBlockBody(node.whileBody, indent)
-    closingBrace(indent)
+    emitCondHead(pr, indent, label + "while ", node.whileCond, " {")
+    emitBlockBody(pr, node.whileBody, indent)
+    closingBrace(pr, indent)
   }
-  return 0
 }
 
 // Emit the statements inside a braced block body (the `{ … }` interior).
-function emitBlockBody(blockIx: i32, indent: i32) {
+function emitBlockBody(pr: Printer, blockIx: i32, indent: i32) {
   const n = nodeAt(blockIx)
   if n is Block {
-    emitStatements(n.blkStmts, indent + 1)
+    emitStatements(pr, n.blkStmts, indent + 1)
     // Flush comments that sit inside the block after its last statement (or in an
     // empty block) but before the closing `}`. Without this they stay pending and
     // bind to the next statement emitted — e.g. a `// skip` in an empty `if` branch
     // would reappear inside the following `else if` branch.
-    emitLeadingComments(indent + 1, closeAt(blockIx))
+    emitLeadingComments(pr, indent + 1, closeAt(blockIx))
   }
   return 0
 }
 
-function emitForRange(_ix: i32, node: ForRange, indent: i32) {
+function emitForRange(pr: Printer, _ix: i32, node: ForRange, indent: i32) {
   let label = ""
   if node.frLabel.length > 0 { label = "@" + node.frLabel + " " }
-  const from = expr(node.frFrom, indent, 0)
-  const to = expr(node.frTo, indent, 0)
+  const from = expr(pr, node.frFrom, indent, 0)
+  const to = expr(pr, node.frTo, indent, 0)
   let kw = " to " // the inclusive form; `until` is the half-open twin
   if node.frExcl { kw = " until " }
   let head = label + "for " + node.frVar + " in " + from + kw + to
-  if node.frStep >= 0 { head = head + " step " + expr(node.frStep, indent, 0) }
-  emitLoopBody(head, node.frBody, indent)
-  return 0
+  if node.frStep >= 0 {
+    head = head + " step " + expr(pr, node.frStep, indent, 0)
+  }
+  emitLoopBody(pr, head, node.frBody, indent)
 }
 
-function emitForIn(fv: ForView, indent: i32) {
+function emitForIn(pr: Printer, fv: ForView, indent: i32) {
   let label = ""
   if fv.fvLabel.length > 0 { label = "@" + fv.fvLabel + " " }
-  const iter = expr(fv.fvIter, indent, 0)
+  const iter = expr(pr, fv.fvIter, indent, 0)
   let vars = fv.fvVars
   if fv.fvVar2 != "" { vars = vars + ", " + fv.fvVar2 }
   const head = label + "for " + vars + " in " + iter
-  emitLoopBody(head, fv.fvBody, indent)
-  return 0
+  emitLoopBody(pr, head, fv.fvBody, indent)
 }
 
-function emitLoopBody(head: string, body: i32, indent: i32) {
-  const inline = inlineBlockBody(body, indent)
+function emitLoopBody(pr: Printer, head: string, body: i32, indent: i32) {
+  const inline = inlineBlockBody(pr, body, indent)
   if (
     inline.length > 0
-    && indent * 2 + dispWidth(head) + 1 + dispWidth(inline) <= fmtWidth
+    && indent * 2 + dispWidth(head) + 1 + dispWidth(inline) <= pr.width
   ) {
-    emitLine(indent, head + " " + inline)
+    emitLine(pr, indent, head + " " + inline)
   } else {
-    emitLine(indent, head + " {")
-    emitBlockBody(body, indent)
-    closingBrace(indent)
+    emitLine(pr, indent, head + " {")
+    emitBlockBody(pr, body, indent)
+    closingBrace(pr, indent)
   }
-  return 0
 }
 
-function emitIf(ix: i32, node: IfStmt, indent: i32) {
+function emitIf(pr: Printer, ix: i32, node: IfStmt, indent: i32) {
   // An `if … else if … [else]` chain renders as a clause sequence (one clause
   // per line, or the block layout).
-  const didChain = emitIfChain(ix, node, indent)
-  if didChain { return 0 }
+  const didChain = emitIfChain(pr, ix, node, indent)
+  if didChain { return }
   // Every branch renders braced — a branch parsed from the bare single-statement sugar (a
   // synthesized one-statement `Block`, `pos < 0`) folds to the same one-line
   // `if cond { stmt }` a braced source does. There is no `then` spelling (spec S4.1).
-  const oneLine = collapseSingleIf(ix, node, indent)
+  const oneLine = collapseSingleIf(pr, ix, node, indent)
   if oneLine.length > 0 {
-    emitLine(indent, oneLine)
-    return 0
+    emitLine(pr, indent, oneLine)
+    return
   }
-  emitCondHead(indent, "if ", node.ifCond, " {")
-  emitBlockBody(node.ifThen, indent)
+  emitCondHead(pr, indent, "if ", node.ifCond, " {")
+  emitBlockBody(pr, node.ifThen, indent)
   if node.ifElse >= 0 {
-    emitLine(indent, "} else {")
-    emitBlockBody(node.ifElse, indent)
+    emitLine(pr, indent, "} else {")
+    emitBlockBody(pr, node.ifElse, indent)
   }
-  closingBrace(indent)
-  return 0
+  closingBrace(pr, indent)
 }
 
 // The single inline statement of a synthesized one-statement block, or an expression body.
-function bareBodyInline(blockIx: i32, indent: i32) {
+function bareBodyInline(pr: Printer, blockIx: i32, indent: i32) {
   const s = synAt(blockIx)
-  if s is ExprBody { return statementInline(s.ebExpr, indent) }
+  if s is ExprBody { return statementInline(pr, s.ebExpr, indent) }
   const n = nodeAt(blockIx)
   if n is Block {
     const st = n.blkStmts
-    if st.length > 0 { return statementInline(st[0], indent) }
+    if st.length > 0 { return statementInline(pr, st[0], indent) }
   }
   return ""
 }
 
 // One-line `if cond { stmt }` (+ optional `else { stmt }`) or "" when it can't
 // collapse (multi-statement / compound body, overlapping comment, or too wide).
-function collapseSingleIf(_ix: i32, node: IfStmt, indent: i32) {
-  const thenBody = inlineBlockBody(node.ifThen, indent)
+function collapseSingleIf(pr: Printer, _ix: i32, node: IfStmt, indent: i32) {
+  const thenBody = inlineBlockBody(pr, node.ifThen, indent)
   if thenBody.length == 0 { return "" }
-  const cond = expr(node.ifCond, indent, 0)
+  const cond = expr(pr, node.ifCond, indent, 0)
   let line = "if " + cond + " " + thenBody
   if node.ifElse >= 0 {
-    const elseBody = inlineBlockBody(node.ifElse, indent)
+    const elseBody = inlineBlockBody(pr, node.ifElse, indent)
     if elseBody.length == 0 { return "" }
     line = line + " else " + elseBody
   }
-  if indent * 2 + dispWidth(line) > fmtWidth { return "" }
+  if indent * 2 + dispWidth(line) > pr.width { return "" }
   return line
 }
 
 // The object literal a branch or arm is when the parser read its braces as one (`{ a: 1 }`, a
 // synthesized one-statement block): that object's text, whose braces are the arm's. "" for any
 // other body, and for `{}`, which as a body is an empty block.
-function armObjectText(blockIx: i32, indent: i32): string {
+function armObjectText(pr: Printer, blockIx: i32, indent: i32): string {
   if blockIx < 0 || blockIx >= P.nodes.length || isBracedBlock(blockIx) {
     return ""
   }
   const n = nodeAt(blockIx)
   if n is Block {
     if n.blkStmts.length != 1 { return "" }
-    if isRecordLiteral(n.blkStmts[0]) { return expr(n.blkStmts[0], indent, 0) }
+    if isRecordLiteral(n.blkStmts[0]) {
+      return expr(pr, n.blkStmts[0], indent, 0)
+    }
   }
   return ""
 }
@@ -1703,30 +1601,28 @@ function isRecordLiteral(ix: i32): boolean {
 
 // Render a brace block with a single simple statement inline as `{ stmt }`, or
 // `{}` when empty. Returns "" when the body can't inline.
-function inlineBlockBody(blockIx: i32, indent: i32) {
-  const ao = armObjectText(blockIx, indent)
+function inlineBlockBody(pr: Printer, blockIx: i32, indent: i32) {
+  const ao = armObjectText(pr, blockIx, indent)
   if ao != "" {
     if hasNewline(ao) { return "" }
     return ao
   }
   const n = nodeAt(blockIx)
   return if n is Block {
-    const sl = startLineOf(blockIx)
-    if sl > 0 && commentInNodes(blockIx, blockIx) { return "" }
+    const sl = startLineOf(pr, blockIx)
+    if sl > 0 && commentInNodes(pr, blockIx, blockIx) { return "" }
     const st = n.blkStmts
     if st.length == 0 { return "{}" }
     // A multi-statement body inlines only as the `;` run the author wrote on one line; the
     // caller width-checks the result. A single statement inlines regardless.
-    if st.length > 1 && !writtenOnOneLine(st[0], st[st.length - 1]) { return "" }
+    if st.length > 1 && !writtenOnOneLine(pr, st[0], st[st.length - 1]) { return "" }
     let parts = ""
-    let i = 0
-    while i < st.length {
-      if !isLeafStmt(st[i]) { return "" }
-      const inner = statementInline(st[i], indent)
+    for x, i in st {
+      if !isLeafStmt(x) { return "" }
+      const inner = statementInline(pr, x, indent)
       if hasNewline(inner) { return "" }
       if i > 0 { parts = parts + "; " }
       parts = parts + inner
-      i = i + 1
     }
     "{ " + parts + " }"
   } else {
@@ -1738,11 +1634,11 @@ function inlineBlockBody(blockIx: i32, indent: i32) {
 // close the previous clause and emit it. True means the caller writes the clause WITHOUT the
 // leading `}` — the brace is already out. `emitBlockBody` has flushed the previous body's own
 // comments by now, so anything still pending starts at or after that closing brace.
-function splitFusedClause(indent: i32, at: i32) {
+function splitFusedClause(pr: Printer, indent: i32, at: i32) {
   if at < 0 { return false }
-  if peekLeadingCount(at) == 0 { return false }
-  emitLine(indent, "}")
-  emitLeadingComments(indent, at)
+  if peekLeadingCount(pr, at) == 0 { return false }
+  emitLine(pr, indent, "}")
+  emitLeadingComments(pr, indent, at)
   return true
 }
 
@@ -1750,7 +1646,7 @@ function splitFusedClause(indent: i32, at: i32) {
 // canonical multi-conditional layout (`if cond {` / `} else if cond {` / `} else {` / `}`).
 // A chain is a nested `IfStmt` in the `ifElse` slot, detected by `elseIsIf`. Returns false
 // when the node is not such a chain, and the caller then uses the plain forms. No collapse.
-function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
+function emitIfChain(pr: Printer, ix: i32, node: IfStmt, indent: i32) {
   if !elseIsIf(node.ifElse) { return false }
   // Collect clause condition + body arena indices walking the chain.
   const condIxs: i32[] = []
@@ -1780,10 +1676,8 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
   }
   // A clause body is a Block whether the source braced it or the bare
   // single-statement sugar synthesized it (`pos < 0`) — both render braced.
-  let i = 0
-  while i < bodyIxs.length {
-    if !isBlockNode(bodyIxs[i]) { return false }
-    i = i + 1
+  for x in bodyIxs {
+    if !isBlockNode(x) { return false }
   }
   if hasElse {
     if !isBlockNode(elseBodyIx) { return false }
@@ -1792,74 +1686,64 @@ function emitIfChain(ix: i32, node: IfStmt, indent: i32) {
   // is a single simple statement whose `if c { x }` line fits, render one clause per line.
   // The parser accepts `else` on a new line, so this round-trips; otherwise fall through to
   // the block layout below.
-  if !commentInNodes(ix, ix) {
+  if !commentInNodes(pr, ix, ix) {
     const clauseLines: string[] = []
     let ok = true
-    let q = 0
-    while q < condIxs.length {
-      const b = inlineBlockBody(bodyIxs[q], indent)
-      const cd = expr(condIxs[q], indent, 0)
+    for condIx, q in condIxs {
+      const b = inlineBlockBody(pr, bodyIxs[q], indent)
+      const cd = expr(pr, condIx, indent, 0)
       let pre0 = "if "
       if q > 0 { pre0 = "else if " }
       const ln = pre0 + cd + " " + b
       if (
         b.length == 0
         || hasNewline(cd)
-        || indent * 2 + dispWidth(ln) > fmtWidth
+        || indent * 2 + dispWidth(ln) > pr.width
       ) {
         ok = false
       }
       clauseLines.push(ln)
-      q = q + 1
     }
     if ok && hasElse {
-      const eb = inlineBlockBody(elseBodyIx, indent)
+      const eb = inlineBlockBody(pr, elseBodyIx, indent)
       const eln = "else " + eb
-      if eb.length == 0 || indent * 2 + dispWidth(eln) > fmtWidth { ok = false }
+      if eb.length == 0 || indent * 2 + dispWidth(eln) > pr.width { ok = false }
       clauseLines.push(eln)
     }
     // A chain the author wrote on one line stays on one line when it fits, as a `;` run does.
-    if ok && writtenOnOneLine(ix, ix) {
+    if ok && writtenOnOneLine(pr, ix, ix) {
       const one = joinClauses(clauseLines)
-      if indent * 2 + dispWidth(one) <= fmtWidth {
-        emitLine(indent, one)
+      if indent * 2 + dispWidth(one) <= pr.width {
+        emitLine(pr, indent, one)
         return true
       }
     }
     if ok {
-      let r = 0
-      while r < clauseLines.length {
-        emitLine(indent, clauseLines[r])
-        r = r + 1
-      }
+      for clauseLine in clauseLines { emitLine(pr, indent, clauseLine) }
       return true
     }
   }
   // Block layout: `if cond {` / `} else if cond {` / `} else {` / `}`. A chain is always
   // `else if`; there is no fused `elseif` keyword.
-  let m = 0
-  while m < condIxs.length {
+  for x, m in condIxs {
     let prefix = "if "
     if m > 0 { prefix = "} else if " }
     // A formatter does not move a comment across a clause boundary, so the fused
     // `} else if` splits into `}`, the comment, then the clause, giving the comment the line
     // the source gave it. The fusion is kept whenever no comment sits there.
-    if m > 0 && splitFusedClause(indent, nodePos(condIxs[m])) {
-      prefix = "else if "
-    }
-    emitCondHead(indent, prefix, condIxs[m], " {")
-    emitBlockBody(bodyIxs[m], indent)
-    m = m + 1
+    if m > 0 && splitFusedClause(pr, indent, nodePos(x)) { prefix = "else if " }
+    emitCondHead(pr, indent, prefix, x, " {")
+    emitBlockBody(pr, bodyIxs[m], indent)
   }
   if hasElse {
-    if splitFusedClause(indent, nodePos(elseBodyIx)) {
-      emitLine(indent, "else {")
+    if splitFusedClause(pr, indent, nodePos(elseBodyIx)) {
+      emitLine(pr, indent, "else {")
     } else {
-      emitLine(indent, "} else {")
+      emitLine(pr, indent, "} else {")
     }
-    emitBlockBody(elseBodyIx, indent)
+    emitBlockBody(pr, elseBodyIx, indent)
   }
-  closingBrace(indent)
+  closingBrace(pr, indent)
   return true
 }
 
@@ -1874,10 +1758,10 @@ function joinClauses(clauses: string[]): string {
 
 // ── function declarations ─────────────────────────────────────────────────────
 
-function emitFunction(ix: i32, node: FuncDecl, indent: i32) {
+function emitFunction(pr: Printer, ix: i32, node: FuncDecl, indent: i32) {
   const exp = exportPrefix(ix)
   const used = indent * 2 + dispWidth(exp) + 2
-  const header = exp + functionHeader(ix, node, indent, used)
+  const header = exp + functionHeader(pr, ix, node, indent, used)
   const body = node.fnBody
   if isBracedBlock(body) && body >= 0 {
     const bn = nodeAt(body)
@@ -1886,35 +1770,40 @@ function emitFunction(ix: i32, node: FuncDecl, indent: i32) {
       // it fits, mirroring the one-line `if` collapse — so a body written inline
       // stays inline instead of being expanded. An interior comment, a compound
       // body, or an overflow keeps the multi-line form.
-      const inline = inlineBlockBody(body, indent)
+      const inline = inlineBlockBody(pr, body, indent)
       if (
         inline.length > 0
-        && indent * 2 + dispWidth(header) + 1 + dispWidth(inline) <= fmtWidth
+        && indent * 2 + dispWidth(header) + 1 + dispWidth(inline) <= pr.width
       ) {
-        emitLine(indent, header + " " + inline)
-        return 0
+        emitLine(pr, indent, header + " " + inline)
+        return
       }
       // `emitBlockBody`, not a bare `emitStatements`: it also flushes the
       // comments after the body's last statement, so a comment on the final
       // line of a function stays inside the closing `}` instead of leaking
       // after it (at top level: after the program's final `}`).
-      emitLine(indent, header + " {")
-      emitBlockBody(body, indent)
-      closingBrace(indent)
-      return 0
+      emitLine(pr, indent, header + " {")
+      emitBlockBody(pr, body, indent)
+      closingBrace(pr, indent)
+      return
     }
   }
   // Single-expression / single-statement (synthesized) body.
-  const rendered = bareBodyInline(body, indent)
-  emitLine(indent, header + " " + rendered)
-  return 0
+  const rendered = bareBodyInline(pr, body, indent)
+  emitLine(pr, indent, header + " " + rendered)
 }
 
 // The function signature `function name<T>(params): Ret`. Parameter and return types are
 // type syntax and are recovered verbatim per node; parameter names and their `:`
 // annotations are rebuilt with canonical spacing. `reserved` is the columns the header line
 // uses outside `prefix(params)ret`, so the list wraps when the whole line would overflow.
-function functionHeader(ix: i32, node: FuncDecl, indent: i32, reserved: i32) {
+function functionHeader(
+  pr: Printer,
+  ix: i32,
+  node: FuncDecl,
+  indent: i32,
+  reserved: i32,
+) {
   let name = "function"
   // The source's own token, since a quoted operator's stored name (`[]@F32View`) carries its
   // receiver and `function "<"` fuses with a type-parameter list unquoted. An unnamed one has none.
@@ -1927,26 +1816,24 @@ function functionHeader(ix: i32, node: FuncDecl, indent: i32, reserved: i32) {
   let typarams = ""
   if node.fnTyParams.length > 0 {
     typarams = "<"
-    let i = 0
-    while i < node.fnTyParams.length {
+    for x, i in node.fnTyParams {
       if i > 0 { typarams = typarams + ", " }
-      typarams = typarams + node.fnTyParams[i]
+      typarams = typarams + x
       // A bound (`<T: Showable>`) recovers verbatim from source, the same way
       // every other annotation in this header does — so an inline bound literal
       // reprints with the spacing the author wrote rather than the synthetic
       // name the parser rendered.
       const bAnn = fnTpBoundOf(ix, i)
-      if bAnn >= 0 { typarams = typarams + ": " + recoverType(bAnn) }
-      i = i + 1
+      if bAnn >= 0 { typarams = typarams + ": " + recoverType(pr, bAnn) }
     }
     typarams = typarams + ">"
   }
   const prefix = name + typarams
-  return prefix + arrowHeader(node, indent, dispWidth(prefix) + reserved)
+  return prefix + arrowHeader(pr, node, indent, dispWidth(prefix) + reserved)
 }
 
 // The parameters of `node` laid out around the comments between them, or "" with none there.
-function commentedParams(node: FuncDecl, indent: i32): string {
+function commentedParams(pr: Printer, node: FuncDecl, indent: i32): string {
   const ps = node.fnParams
   let open = if ps.length == 0 { -1 } else { tokIndexAt(nodePos(ps[0])) }
   while open >= 0 && tokKind(open) != "LPAREN" { open = open - 1 }
@@ -1957,21 +1844,21 @@ function commentedParams(node: FuncDecl, indent: i32): string {
     close = close + 1
   }
   const stop = tokStart(close) + 1
-  if !commentInListGaps(tokStart(open), stop, ps) { return "" }
-  return commentedList(3, -1, ps, "(", tokStart(open), ")", stop, indent)
+  if !commentInListGaps(pr, tokStart(open), stop, ps) { return "" }
+  return commentedList(pr, 3, -1, ps, "(", tokStart(open), ")", stop, indent)
 }
 
 // One parameter `name: Type` (or `name` when untyped), with any default value; an `OptParam`
 // reprints as written, its annotation's span covering exactly the `Type`.
-function paramText(ix: i32) {
+function paramText(pr: Printer, ix: i32) {
   const s = synAt(ix)
-  if s is OptParam { return s.opName + "?: " + recoverType(s.opType) }
+  if s is OptParam { return s.opName + "?: " + recoverType(pr, s.opType) }
   const n = nodeAt(ix)
   if n is Param {
     let t = n.parName
     if n.parRest == 1 { t = "..." + t }
-    if n.parType >= 0 { t = t + ": " + recoverType(n.parType) }
-    if n.parDefault >= 0 { t = t + " = " + expr(n.parDefault, 0, 0) }
+    if n.parType >= 0 { t = t + ": " + recoverType(pr, n.parType) }
+    if n.parDefault >= 0 { t = t + " = " + expr(pr, n.parDefault, 0, 0) }
     return t
   }
   return ""
@@ -1984,36 +1871,38 @@ function withoutSemi(text: string): string {
 }
 
 // Render a one-line body statement (expression or simple statement).
-function statementInline(ix: i32, indent: i32) {
-  const kept = keptText(ix)
+function statementInline(pr: Printer, ix: i32, indent: i32) {
+  const kept = keptText(pr, ix)
   if kept != "" { return kept }
   const n = nodeAt(ix)
   if n is RetStmt {
     if n.retArg < 0 { return "return" }
-    return "return " + expr(n.retArg, indent, 0)
+    return "return " + expr(pr, n.retArg, indent, 0)
   }
-  if n is BreakStmt || synAt(ix) is BreakVal { return breakText(ix, indent) }
+  if n is BreakStmt || synAt(ix) is BreakVal {
+    return breakText(pr, ix, indent)
+  }
   if n is ContinueStmt {
     if n.contLabel.length > 0 { return "continue @" + n.contLabel }
     return "continue"
   }
   const lv = letViewOf(ix)
-  if lv != null { return exportPrefix(ix) + letInline(lv, indent) }
-  if n is WhileStmt { return sliceFallback(ix) }
-  if n is ForRange { return sliceFallback(ix) }
-  if forViewOf(ix) != null { return sliceFallback(ix) }
-  if n is Block { return sliceFallback(ix) }
+  if lv != null { return exportPrefix(ix) + letInline(pr, lv, indent) }
+  if n is WhileStmt { return sliceFallback(pr, ix) }
+  if n is ForRange { return sliceFallback(pr, ix) }
+  if forViewOf(ix) != null { return sliceFallback(pr, ix) }
+  if n is Block { return sliceFallback(pr, ix) }
   // An `if` here is an expression body (`() => if …`): it takes the expression printer, whose
   // multi-line form keeps every arm's statements apart.
-  if n is IfStmt { return ifExpr(ix, n, indent) }
-  return exportPrefix(ix) + expr(ix, indent, 0)
+  if n is IfStmt { return ifExpr(pr, ix, indent) }
+  return exportPrefix(ix) + expr(pr, ix, indent, 0)
 }
 
 // Inline form of a `let`/`const` declaration (single-statement body context).
-function letInline(lv: LetView, indent: i32) {
+function letInline(pr: Printer, lv: LetView, indent: i32) {
   let head = lv.lvHead
-  if lv.lvTy >= 0 { head = head + ": " + recoverType(lv.lvTy) }
-  if lv.lvInit >= 0 { return head + " = " + expr(lv.lvInit, indent, 0) }
+  if lv.lvTy >= 0 { head = head + ": " + recoverType(pr, lv.lvTy) }
+  if lv.lvInit >= 0 { return head + " = " + expr(pr, lv.lvInit, indent, 0) }
   return head
 }
 
@@ -2021,25 +1910,20 @@ function letInline(lv: LetView, indent: i32) {
 
 // Render expression node `ix`. `column` is the visual column the expression
 // starts at (for reflow). Returns possibly-multiline text.
-function expr(ix: i32, indent: i32, column: i32) {
+function expr(pr: Printer, ix: i32, indent: i32, column: i32) {
   if ix >= 0 && ix < P.nodes.length {
-    if exprSeen.has(ix) {
-      replayCommentsIn(nodePos(ix), nodeEndOf(ix))
+    if pr.exprSeen.has(ix) {
+      replayCommentsIn(pr, nodePos(ix), nodeEndOf(ix))
     } else {
-      exprSeen[ix] = true
+      pr.exprSeen[ix] = true
     }
   }
   // A value an instantiation names (`f<A>` with no call) is followed by its type arguments.
-  const ta = if ix >= 0 && ix < P.nodes.length && !(nodeAt(ix) is Call) { callTyArgText(ix) } else { "" }
-  return exprRender(ix, indent, column) + ta
+  const ta = if ix >= 0 && ix < P.nodes.length && !(nodeAt(ix) is Call) { callTyArgText(pr, ix) } else { "" }
+  return exprRender(pr, ix, indent, column) + ta
 }
 
-// Every node a printer has rendered. A printer renders a node again when it threw a trial
-// render away, and that render may have placed the comments in the node's span, so `expr`
-// replays them first: a discarded trial never takes a comment from the render that is kept.
-let exprSeen: Map<i32, boolean> = Map()
-
-function exprRender(ix: i32, indent: i32, column: i32) {
+function exprRender(pr: Printer, ix: i32, indent: i32, column: i32) {
   if ix < 0 || ix >= P.nodes.length { return "" }
   const n = nodeAt(ix)
   // Demangled. This is one of three places the formatter prints a name the node
@@ -2047,44 +1931,56 @@ function exprRender(ix: i32, indent: i32, column: i32) {
   // three: a `flat type TV` declared in a body becomes `TV$b1`. `demangleSpelling` is a
   // no-op on every other name, since `$` is not a legal identifier character.
   if n is Ident { return demangleSpelling(n.identName) }
-  if n is NumLit { return literalSlice(ix, n.numText) }
-  if n is StrLit { return literalSlice(ix, n.strText) }
-  if n is CharLit { return literalSlice(ix, n.charText) }
+  if n is NumLit { return literalSlice(pr, ix, n.numText) }
+  if n is StrLit { return literalSlice(pr, ix, n.strText) }
+  if n is CharLit { return literalSlice(pr, ix, n.charText) }
   if n is BoolLit {
-    if n.boolVal == 1 { return literalSlice(ix, "true") }
-    return literalSlice(ix, "false")
+    if n.boolVal == 1 { return literalSlice(pr, ix, "true") }
+    return literalSlice(pr, ix, "false")
   }
-  if n is NullLit { return literalSlice(ix, "null") }
-  if n is BinExpr { return renderBinary(ix, n, indent, column) }
-  if n is Unary { return unary(ix, n, indent, column) }
-  if n is ErrExpr && synAt(ix) != null { return synRender(ix, indent, column) }
-  if n is IsExpr { return isExpr(ix, n, indent, column) }
-  if n is AsExpr { return asExpr(ix, n, indent, column) }
-  if n is Member { return memberAccess(ix, n, indent, column) }
-  if n is OptMember { return optMemberAccess(ix, n, indent, column) }
-  if n is Index { return indexAccess(ix, n, indent, column) }
-  if n is Call { return callExpr(ix, n, indent, column) }
-  if n is ObjLit { return objectLiteral(ix, n, indent, column) }
-  if n is ArrayLit { return arrayLiteral(ix, n, indent, column) }
+  if n is NullLit { return literalSlice(pr, ix, "null") }
+  if n is BinExpr { return renderBinary(pr, ix, n, indent, column) }
+  if n is Unary { return unary(pr, ix, n, indent, column) }
+  if n is ErrExpr && synAt(ix) != null {
+    return synRender(pr, ix, indent, column)
+  }
+  if n is IsExpr { return isExpr(pr, ix, n, indent, column) }
+  if n is AsExpr { return asExpr(pr, ix, n, indent, column) }
+  if n is Member {
+    return memberAccess(pr, ix, n.memObj, "." + n.memProp, indent, column)
+  }
+  if n is OptMember {
+    return memberAccess(pr, ix, n.omObj, omDotStr(n) + n.omProp, indent, column)
+  }
+  if n is Index { return indexAccess(pr, ix, n, indent, column) }
+  if n is Call { return callExpr(pr, ix, n, indent, column) }
+  if n is ObjLit { return objectLiteral(pr, ix, n, indent, column) }
+  if n is ArrayLit { return arrayLiteral(pr, ix, n, indent, column) }
   // `...e` — one arm serves both positions the parser mints it in, since the call and array
   // printers route every item through here, so the `...` reprints at its own spelling.
-  if n is Spread { return "..." + expr(n.spdArg, indent, column + 3) }
-  if n is Paren { return parenExpr(ix, n, indent, column) }
-  if n is FuncDecl { return functionExpr(ix, n, indent, column) }
-  if n is IfStmt { return ifExpr(ix, n, indent) }
-  if n is Block { return blockExpr(ix, n, indent) }
-  if n is MatchExpr { return matchExprFmt(ix, n, indent, column) }
-  if n is ShapeForm { return shapeFormFmt(ix, n, indent, column) }
+  if n is Spread { return "..." + expr(pr, n.spdArg, indent, column + 3) }
+  if n is Paren { return parenExpr(pr, ix, n, indent, column) }
+  if n is FuncDecl { return functionExpr(pr, ix, n, indent, column) }
+  if n is IfStmt { return ifExpr(pr, ix, indent) }
+  if n is Block { return blockExpr(pr, ix, indent) }
+  if n is MatchExpr { return matchExprFmt(pr, ix, n, indent, column) }
+  if n is ShapeForm { return shapeFormFmt(pr, ix, n, indent, column) }
   if n is WhileStmt || n is ForRange || forViewOf(ix) != null {
-    return loopExpr(ix, indent)
+    return loopExpr(pr, ix, indent)
   }
-  return sliceFallback(ix)
+  return sliceFallback(pr, ix)
 }
 
 // A shape construct in value position (functions.md T9.11, T9.12, statements.md S2.3).
-function shapeFormFmt(ix: i32, n: ShapeForm, indent: i32, column: i32) {
+function shapeFormFmt(
+  pr: Printer,
+  ix: i32,
+  n: ShapeForm,
+  indent: i32,
+  column: i32,
+) {
   if n.shKind == SHAPE_FIELD {
-    return expr(n.shA, indent, column) + ".[" + n.shName + "]"
+    return expr(pr, n.shA, indent, column) + ".[" + n.shName + "]"
   }
   if n.shKind == SHAPE_REFUSE { return "refuse " + n.shName }
   if n.shKind == SHAPE_FINISH { return "finish " + n.shName }
@@ -2094,21 +1990,21 @@ function shapeFormFmt(ix: i32, n: ShapeForm, indent: i32, column: i32) {
       + ": "
       + n.shTy
       + " in "
-      + expr(n.shA, indent, 0)
+      + expr(pr, n.shA, indent, 0)
       + ": "
-    return head + expr(n.shB, indent, column + dispWidth(head)) + " }"
+    return head + expr(pr, n.shB, indent, column + dispWidth(head)) + " }"
   }
-  return loopExpr(ix, indent)
+  return loopExpr(pr, ix, indent)
 }
 
 // A loop or labelled block in value position: printed as its statement form, whose first
 // line continues the expression it stands in.
-function loopExpr(ix: i32, indent: i32) {
-  const saved = outBuf
-  outBuf = []
-  emitStatement(ix, indent)
-  const inner = rstripNl(joinOut())
-  outBuf = saved
+function loopExpr(pr: Printer, ix: i32, indent: i32) {
+  const saved = pr.outBuf
+  pr.outBuf = []
+  emitStatement(pr, ix, indent)
+  const inner = rstripNl(joinOut(pr))
+  pr.outBuf = saved
   const lead = indentStr(indent)
   if inner.length >= lead.length && inner.slice(0, lead.length) == lead {
     return inner.slice(lead.length, inner.length)
@@ -2117,8 +2013,8 @@ function loopExpr(ix: i32, indent: i32) {
 }
 
 // One match arm pattern and its payload clause; a literal or `_` has no clause (`bindIx` -1).
-function matchPatFmt(patIx: i32, bindIx: i32, indent: i32) {
-  return expr(patIx, indent, 0) + matchBindFmt(bindIx)
+function matchPatFmt(pr: Printer, patIx: i32, bindIx: i32, indent: i32) {
+  return expr(pr, patIx, indent, 0) + matchBindFmt(bindIx)
 }
 
 // A pattern's payload-binding clause `{x, y: b, p: {q}}`, or "" when there is none. Rendered
@@ -2228,110 +2124,110 @@ function matchBindIsPunned(st: LetDecl): boolean {
 // line — `<pat> [| <pat>]* => <body>` — at `indent + 1`, closed by `}` at `indent`. The arm body
 // renders through `expr` (a bare expression, an `if`-expr, or a `{ … }` block — `blockExpr` inlines
 // a short one). Mirrors `match`'s parse shape so it round-trips idempotently.
-function matchExprFmt(ix: i32, n: MatchExpr, indent: i32, column: i32) {
-  const scrut = expr(n.matchScrut, indent, 0)
+function matchExprFmt(
+  pr: Printer,
+  ix: i32,
+  n: MatchExpr,
+  indent: i32,
+  column: i32,
+) {
+  const scrut = expr(pr, n.matchScrut, indent, 0)
   const pad = indentStr(indent + 1)
-  const closePad = indentStr(indent)
   // One line per arm, joined once — a running `out = out + line` accumulator here is
   // O(arms²) allocation under the non-freeing GC. Or-pattern lists stay a plain
   // accumulator: an arm holds a handful of patterns.
-  if writtenOnOneLine(ix, ix) && !commentInNodes(ix, ix) {
-    const one = matchOneLine(n, scrut, indent, column)
+  if writtenOnOneLine(pr, ix, ix) && !commentInNodes(pr, ix, ix) {
+    const one = matchOneLine(pr, n, scrut, indent, column)
     if one != "" { return one }
   }
   const out: string[] = []
   out.push("match " + scrut + " {")
-  let k = 0
-  while k < n.matchArmStart.length {
-    const start = n.matchArmStart[k]
+  for start, k in n.matchArmStart {
     const cnt = n.matchArmCount[k]
     // A comment between two arms is about the arm it precedes, so it is flushed at
     // the arm's own indent before the arm renders. Left pending it is picked up by whatever
     // prints next: the arm's body block, or — for a braceless arm — the statement after the
     // whole `match`.
-    pushLines(out, takeLeadingComments(indent + 1, nodePos(n.matchPats[start])))
+    pushLines(
+      out,
+      takeLeadingComments(pr, indent + 1, nodePos(n.matchPats[start])),
+    )
     // Or-patterns the author wrote one per line stay one per line, so two changes adding
     // different members of a long arm merge.
     let sep = " | "
-    if patsOnePerLine(n.matchPats, start, cnt) {
+    if patsOnePerLine(pr, n.matchPats, start, cnt) {
       sep = " |\n" + indentStr(indent + 2)
     }
     let pats = ""
-    let p = 0
-    while p < cnt {
+    for p in 0 until cnt {
       if p > 0 { pats = pats + sep }
       const patIx = n.matchPats[start + p]
       const bindIx = n.matchBinds[start + p]
-      pats = pats + matchPatFmt(patIx, bindIx, indent + 1)
-      p = p + 1
+      pats = pats + matchPatFmt(pr, patIx, bindIx, indent + 1)
     }
-    const body = expr(n.matchBodies[k], indent + 1, 0)
+    const body = expr(pr, n.matchBodies[k], indent + 1, 0)
     // The arm's own trailing comment, taken before the next arm's leading flush: a trailing
     // comment shares its arm's line, which is earlier than the next arm's, so an unconsumed
     // one would be flushed as that arm's own-line lead.
     out.push(
-      pad + pats + " => " + body + trailerFor(nodeEndOf(n.matchBodies[k])),
+      pad + pats + " => " + body + trailerFor(pr, nodeEndOf(n.matchBodies[k])),
     )
-    k = k + 1
   }
   // A comment after the last arm belongs inside the `match`, for the same reason.
-  pushLines(out, takeLeadingComments(indent + 1, closeAt(ix)))
-  out.push(closePad + "}")
+  pushLines(out, takeLeadingComments(pr, indent + 1, closeAt(ix)))
+  out.push(indentStr(indent) + "}")
   return joinLines(out)
 }
 
 // Whether `text` fits on one line starting at `column`, or at the indent when the caller passed
 // no column (an inline render whose caller measures the whole line itself).
-function fitsAt(indent: i32, column: i32, text: string) {
+function fitsAt(pr: Printer, indent: i32, column: i32, text: string) {
   let at = column
   if at < indent * 2 { at = indent * 2 }
-  return at + dispWidth(text) <= fmtWidth
+  return at + dispWidth(text) <= pr.width
 }
 
 // `match s { p => e, … }` on one line, or "" when an arm renders over lines or it does not fit.
 function matchOneLine(
+  pr: Printer,
   n: MatchExpr,
   scrut: string,
   indent: i32,
   column: i32,
 ): string {
   let arms = ""
-  let k = 0
-  while k < n.matchArmStart.length {
-    const start = n.matchArmStart[k]
+  for start, k in n.matchArmStart {
     let pats = ""
     let p = 0
     while p < n.matchArmCount[k] {
       if p > 0 { pats = pats + " | " }
       pats = pats
         + matchPatFmt(
+        pr,
         n.matchPats[start + p],
         n.matchBinds[start + p],
         indent + 1,
       )
       p = p + 1
     }
-    const arm = pats + " => " + expr(n.matchBodies[k], indent + 1, 0)
+    const arm = pats + " => " + expr(pr, n.matchBodies[k], indent + 1, 0)
     if hasNewline(arm) { return "" }
     if k > 0 { arms = arms + ", " }
     arms = arms + arm
-    k = k + 1
   }
   const one = "match " + scrut + " { " + arms + " }"
-  if hasNewline(scrut) || !fitsAt(indent, column, one) { return "" }
+  if hasNewline(scrut) || !fitsAt(pr, indent, column, one) { return "" }
   return one
 }
 
 // Whether the `cnt` patterns from `start` each begin on a later source line than the one
 // before; false for fewer than two.
-function patsOnePerLine(pats: i32[], start: i32, cnt: i32) {
+function patsOnePerLine(pr: Printer, pats: i32[], start: i32, cnt: i32) {
   if cnt < 2 { return false }
-  let p = 1
-  while p < cnt {
-    const prev = startLineOf(pats[start + p - 1])
-    const cur = startLineOf(pats[start + p])
+  for p in 1 until cnt {
+    const prev = startLineOf(pr, pats[start + p - 1])
+    const cur = startLineOf(pr, pats[start + p])
     if prev <= 0 || cur <= prev { return false }
-    p = p + 1
   }
   return true
 }
@@ -2342,20 +2238,16 @@ function patsOnePerLine(pats: i32[], start: i32, cnt: i32) {
 function pushLines(out: string[], text: string) {
   if text.length == 0 { return 0 }
   const lines = splitLines(rstripNl(text))
-  let i = 0
-  while i < lines.length {
-    out.push(lines[i])
-    i = i + 1
-  }
+  for line in lines { out.push(line) }
   return 0
 }
 
 // A literal: the verbatim source lexeme, comments in its holes included, else structural text.
-function literalSlice(ix: i32, fallback: string) {
-  const raw = trimWs(sliceNode(ix))
+function literalSlice(pr: Printer, ix: i32, fallback: string) {
+  const raw = trimWs(sliceNode(pr, ix))
   if raw == "" { return fallback }
-  if commentInGap(nodePos(ix), nodeEndOf(ix)) {
-    markVerbatim(nodePos(ix), nodeEndOf(ix))
+  if commentInGap(pr, nodePos(ix), nodeEndOf(ix)) {
+    markVerbatim(pr, nodePos(ix), nodeEndOf(ix))
   }
   return markBreaks(raw)
 }
@@ -2369,6 +2261,7 @@ function literalSlice(ix: i32, fallback: string) {
 // the parallel `ops`/`txt` arrays (`ops[k]` = operator leading operand k, "" for
 // the first).
 function flattenChain(
+  pr: Printer,
   ix: i32,
   leading: string,
   prec: i32,
@@ -2379,207 +2272,212 @@ function flattenChain(
 ) {
   const v = binViewOf(ix)
   if v != null && binPrecOf(v.bvOp) == prec {
-    flattenChain(v.bvLeft, leading, prec, indent, column, ops, txt)
-    flattenChain(v.bvRight, v.bvOp, prec, indent, column, ops, txt)
-    return 0
+    flattenChain(pr, v.bvLeft, leading, prec, indent, column, ops, txt)
+    flattenChain(pr, v.bvRight, v.bvOp, prec, indent, column, ops, txt)
+    return
   }
-  const r = expr(ix, indent, column)
+  const r = expr(pr, ix, indent, column)
   ops.push(leading)
   txt.push(r)
-  return 0
 }
 
-function binaryChain(ix: i32, op: string, indent: i32, column: i32) {
+function binaryChain(
+  pr: Printer,
+  ix: i32,
+  op: string,
+  indent: i32,
+  column: i32,
+) {
   const prec = binPrecOf(op)
   const ops: string[] = []
   const txt: string[] = []
-  flattenChain(ix, "", prec, indent, column, ops, txt)
+  flattenChain(pr, ix, "", prec, indent, column, ops, txt)
   let oneLine = ""
-  let i = 0
-  while i < txt.length {
+  for x, i in txt {
     if i > 0 { oneLine = oneLine + " " }
     if ops[i].length > 0 { oneLine = oneLine + ops[i] + " " }
-    oneLine = oneLine + txt[i]
-    i = i + 1
+    oneLine = oneLine + x
   }
-  if column + dispWidth(oneLine) <= fmtWidth && !hasNewline(oneLine) {
+  if column + dispWidth(oneLine) <= pr.width && !hasNewline(oneLine) {
     return oneLine
   }
   // Reflow: each operand after the first on its own continuation line, one indent deeper,
   // led by its operator and a space. A leading `- b` continues the line above at every
   // depth because of that space; `-b` would be a statement of its own.
   let result = txt[0]
-  let j = 1
-  while j < txt.length {
+  for j in 1 until txt.length {
     result = result + "\n" + indentStr(indent + 1) + ops[j] + " " + txt[j]
-    j = j + 1
   }
   return result
 }
 
-function renderBinary(ix: i32, node: BinExpr, indent: i32, column: i32) {
-  if node.binOp == "=" { return renderAssign(ix, node, indent, column) }
-  return writtenBinary(ix, node.binOp, indent, column)
+function renderBinary(
+  pr: Printer,
+  ix: i32,
+  node: BinExpr,
+  indent: i32,
+  column: i32,
+) {
+  if node.binOp == "=" { return renderAssign(pr, ix, node, indent, column) }
+  return writtenBinary(pr, ix, node.binOp, indent, column)
 }
 
 // A binary operator as written, `op` its spelling. A comment after an operator has no printer
 // in the chain, so the expression keeps its source text, as an object literal's gaps do.
-function writtenBinary(ix: i32, op: string, indent: i32, column: i32) {
-  if commentInOperatorGaps(ix) { return sliceFallback(ix) }
-  return binaryChain(ix, op, indent, column)
+function writtenBinary(
+  pr: Printer,
+  ix: i32,
+  op: string,
+  indent: i32,
+  column: i32,
+) {
+  if commentInOperatorGaps(pr, ix) { return sliceFallback(pr, ix) }
+  return binaryChain(pr, ix, op, indent, column)
 }
 
 // Whether a pending comment starts between an operand and the next one, anywhere along the
 // operator chain rooted at `ix` (assignment nodes print themselves).
-function commentInOperatorGaps(ix: i32) {
+function commentInOperatorGaps(pr: Printer, ix: i32) {
   const v = binViewOf(ix)
   if v == null { return false }
-  if commentInCharSpan(nodeEndOf(v.bvLeft), nodePos(v.bvRight)) { return true }
-  return commentInOperatorGaps(v.bvLeft) || commentInOperatorGaps(v.bvRight)
-}
-
-// Emit possibly-multiline `text` with only its first line indented (continuation
-// lines already carry their absolute indentation — the `emitMultiline` contract).
-function emitFirstIndented(indent: i32, text: string) {
-  const lines = splitLines(text)
-  let i = 0
-  while i < lines.length {
-    let pre = ""
-    if i == 0 { pre = indentStr(indent) }
-    outBuf.push(pre + lines[i] + "\n")
-    i = i + 1
+  if commentInCharSpan(pr, nodeEndOf(v.bvLeft), nodePos(v.bvRight)) {
+    return true
   }
-  return 0
+  return commentInOperatorGaps(pr, v.bvLeft)
+    || commentInOperatorGaps(pr, v.bvRight)
 }
 
 // Emit each top-level `&&`/`||` operand of a wrapped condition on its own line at
 // `indent`, every line but the first led by its operator; a `-` link is written `- x`, so it
 // continues (L4.3). A non-chain condition is emitted as a single (possibly wrapped) operand.
-function emitCondOperands(ix: i32, indent: i32) {
+function emitCondOperands(pr: Printer, ix: i32, indent: i32) {
   const v = binViewOf(ix)
   if v != null {
     const ops: string[] = []
     const txt: string[] = []
-    flattenChain(ix, "", binPrecOf(v.bvOp), indent, indent * 2, ops, txt)
-    let i = 0
-    while i < txt.length {
+    flattenChain(pr, ix, "", binPrecOf(v.bvOp), indent, indent * 2, ops, txt)
+    for x, i in txt {
       let head = ""
       if i > 0 { head = ops[i] + " " }
-      emitFirstIndented(indent, head + txt[i])
-      i = i + 1
+      emitMultiline(pr, head + x, indent)
     }
-    return 0
+    return
   }
-  emitFirstIndented(indent, expr(ix, indent, indent * 2))
-  return 0
+  emitExpressionStatement(pr, ix, indent)
 }
 
 // Emit `<prefix><cond><suffix>` as a head line, breaking the condition at its operators when
 // the inline head would overflow the width.
 function emitCondHead(
+  pr: Printer,
   indent: i32,
   prefix: string,
   condIx: i32,
   suffix: string,
 ) {
-  const inline = expr(condIx, indent, 0)
+  const inline = expr(pr, condIx, indent, 0)
   const head = prefix + inline + suffix
-  if !hasNewline(inline) && indent * 2 + dispWidth(head) <= fmtWidth {
-    emitLine(indent, head)
-    return 0
+  if !hasNewline(inline) && indent * 2 + dispWidth(head) <= pr.width {
+    emitLine(pr, indent, head)
+    return
   }
   // The author's own parentheses keep the broken condition inside them; without them it
   // breaks at its operators, each continuing line led by one (L4.2), and gains none.
   const cn = nodeAt(condIx)
   if cn is Paren {
-    emitLine(indent, prefix + "(")
-    emitCondOperands(unwrapOuterParen(condIx), indent + 1)
-    emitLine(indent, ")" + suffix)
-    return 0
+    emitLine(pr, indent, prefix + "(")
+    emitCondOperands(pr, unwrapOuterParen(condIx), indent + 1)
+    emitLine(pr, indent, ")" + suffix)
+    return
   }
-  const saved = outBuf
-  outBuf = []
-  emitCondOperands(condIx, indent + 1)
-  const body = rstripNl(joinOut())
-  outBuf = saved
-  emitLine(indent, prefix + trimWsStart(body) + suffix)
-  return 0
+  const saved = pr.outBuf
+  pr.outBuf = []
+  emitCondOperands(pr, condIx, indent + 1)
+  const body = rstripNl(joinOut(pr))
+  pr.outBuf = saved
+  emitLine(pr, indent, prefix + trimWsStart(body) + suffix)
 }
 
 // An assignment `=` node; `a op= b` and the increments are faithful kinds (`synRender`).
-function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
-  const left = expr(node.binLeft, indent, column)
+function renderAssign(
+  pr: Printer,
+  _ix: i32,
+  node: BinExpr,
+  indent: i32,
+  column: i32,
+) {
+  const left = expr(pr, node.binLeft, indent, column)
   return left
     + " = "
-    + expr(node.binRight, indent, column + dispWidth(left) + 3)
+    + expr(pr, node.binRight, indent, column + dispWidth(left) + 3)
 }
 
 // A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template, `!is`, `===`,
 // a type pattern or a `for` over a record pattern.
-function synRender(ix: i32, indent: i32, column: i32): string {
+function synRender(pr: Printer, ix: i32, indent: i32, column: i32): string {
   const s = synAt(ix)
   if s == null { return "" }
   return match s {
     CompoundAssign => {
-      const left = expr(s.caTarget, indent, column)
+      const left = expr(pr, s.caTarget, indent, column)
       left
         + " "
         + s.caOp
         + "= "
-        + expr(s.caValue, indent, column + dispWidth(left) + s.caOp.length + 3)
+        + expr(pr, s.caValue, indent, column + dispWidth(left) + s.caOp.length + 3)
     }
-    PreIncr => s.preOp + expr(s.preTarget, indent, column + 2)
-    PostIncr => expr(s.postTarget, indent, column) + s.postOp
-    IdentEq => writtenBinary(ix, s.ieOp, indent, column)
-    TypePat => trimWs(recoverType(ix))
-    NegIs => expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs, s.niObj)
+    PreIncr => s.preOp + expr(pr, s.preTarget, indent, column + 2)
+    PostIncr => expr(pr, s.postTarget, indent, column) + s.postOp
+    IdentEq => writtenBinary(pr, ix, s.ieOp, indent, column)
+    TypePat => trimWs(recoverType(pr, ix))
+    NegIs => expr(pr, s.niObj, indent, column) + " !is " + recoverIsType(pr, s.niIs, s.niObj)
     // A template reprints its own source bytes, as a string literal does: the bytes between the
     // delimiters are data, and a multiline template's newlines and indentation are content.
-    TemplateLit => literalSlice(ix, "")
-    ForPat => loopExpr(ix, indent)
+    TemplateLit => literalSlice(pr, ix, "")
+    ForPat => loopExpr(pr, ix, indent)
     // What holds one of these prints it: a `let`, a `break`, a function, a parameter list.
     RecPat | BreakVal | ExprBody | OptParam => ""
   }
 }
 
-function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
+function unary(pr: Printer, _ix: i32, node: Unary, indent: i32, column: i32) {
   // Postfix `x!`, the non-null assertion: tight against its operand.
-  if node.unOp == "p!" { return expr(node.unArg, indent, column) + "!" }
+  if node.unOp == "p!" { return expr(pr, node.unArg, indent, column) + "!" }
   // A source parenthesis is a `Paren` node and prints itself; the printer adds none, since the
   // operand it parsed binds as written (`!x is T` is `!` over the guard).
-  const operand = expr(node.unArg, indent, column)
+  const operand = expr(pr, node.unArg, indent, column)
   // `- -x` printed tight would lex as the decrement `--x`; the space keeps the source's tokens.
   if node.unOp == "-" && operand.slice(0, 1) == "-" { return "- " + operand }
   return node.unOp + operand
 }
 
-function isExpr(ix: i32, node: IsExpr, indent: i32, column: i32) {
-  const value = expr(node.isObj, indent, column)
-  const ty = recoverIsType(ix, node.isObj)
+function isExpr(pr: Printer, ix: i32, node: IsExpr, indent: i32, column: i32) {
+  const value = expr(pr, node.isObj, indent, column)
+  const ty = recoverIsType(pr, ix, node.isObj)
   return value + " is " + ty
 }
 
 // `x as T` — the target and the mode ride the node (`asTy`, `asMode`), so neither needs
 // source recovery, unlike `is`. The suffix is part of the operator: a bare `" as "` turns
 // `x as! T` into a propagation.
-function asExpr(_ix: i32, node: AsExpr, indent: i32, column: i32) {
+function asExpr(pr: Printer, _ix: i32, node: AsExpr, indent: i32, column: i32) {
   let kw = " as "
   if node.asMode == "trap" { kw = " as! " }
   if node.asMode == "null" { kw = " as? " }
   if node.asMode == "wrap" { kw = " as% " }
-  return expr(node.asObj, indent, column) + kw + demangleSpelling(node.asTy)
+  return expr(pr, node.asObj, indent, column) + kw + demangleSpelling(node.asTy)
 }
 
 // The check-type source of the `is` at `ix`: what follows the operator, the first `is` past the
 // operand `objIx`, which may hold others of its own.
-function recoverIsType(ix: i32, objIx: i32) {
+function recoverIsType(pr: Printer, ix: i32, objIx: i32) {
   const stop = nodeEndOf(ix)
   if stop < 0 { return "" }
   let i = tokIndexAt(nodePos(ix))
   if i < 0 { i = 0 }
   while i < tokStreamLen() && tokStart(i) < stop {
     if tokKind(i) == "IS" && tokStart(i) >= nodeEndOf(objIx) {
-      return collapseWs(fmtSrc.slice(tokStart(i) + 2, stop))
+      return collapseWs(pr.src.slice(tokStart(i) + 2, stop))
     }
     i = i + 1
   }
@@ -2587,7 +2485,7 @@ function recoverIsType(ix: i32, objIx: i32) {
 }
 
 // Member and call chain layout, fit-or-break. A postfix chain of two or more `.name` or
-// `?.name` links is laid out against `fmtWidth`: inline while it fits from its start column,
+// `?.name` links is laid out against `width`: inline while it fits from its start column,
 // else one link per line at `indent + 1`, from the first link. The threshold is two links
 // and a link starts at the first called step; the fit is taken flat (`format-notes.md`).
 const FMT_CHAIN_FLAT = 1000000
@@ -2652,7 +2550,14 @@ function chainLinkStart(kinds: i32[]): i32 {
 // One postfix op appended to `text`. The three suffix forms render exactly as
 // their own printer does — `callTail` is the shared one — so an inline chain
 // assembled step by step is the string the recursive path produced.
-function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
+function chainStep(
+  pr: Printer,
+  text: string,
+  kind: i32,
+  ix: i32,
+  indent: i32,
+  column: i32,
+) {
   const n = nodeAt(ix)
   match n {
     Member => {
@@ -2662,11 +2567,11 @@ function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
       if kind == 1 { return text + omDotStr(n) + n.omProp }
     }
     Call => {
-      if kind == 2 { return callTail(n, ix, text, indent, column) }
+      if kind == 2 { return callTail(pr, n, ix, text, indent, column) }
     }
     Index => {
       if kind != 0 && kind != 1 && kind != 2 {
-        return text + "[" + expr(n.idxIndex, indent, column) + "]"
+        return text + "[" + expr(pr, n.idxIndex, indent, column) + "]"
       }
     }
     // `chainWalk` records no other kind of step.
@@ -2678,16 +2583,17 @@ function chainStep(text: string, kind: i32, ix: i32, indent: i32, column: i32) {
 // The chain on one line. `kinds`/`nodes` are outermost-first, so this replays
 // them in reverse — source order.
 function chainInline(
+  pr: Printer,
   headIx: i32,
   kinds: i32[],
   nodes: i32[],
   indent: i32,
   column: i32,
 ) {
-  let text = expr(headIx, indent, column)
+  let text = expr(pr, headIx, indent, column)
   let i = kinds.length - 1
   while i >= 0 {
-    text = chainStep(text, kinds[i], nodes[i], indent, column)
+    text = chainStep(pr, text, kinds[i], nodes[i], indent, column)
     i = i - 1
   }
   return text
@@ -2698,6 +2604,7 @@ function chainInline(
 // indent and its own start column, so a link whose argument list still overflows wraps
 // beneath the link rather than beneath the chain.
 function chainBroken(
+  pr: Printer,
   headIx: i32,
   kinds: i32[],
   nodes: i32[],
@@ -2708,7 +2615,7 @@ function chainBroken(
   const pad = indentStr(indent + 1)
   const linkCol = (indent + 1) * 2
   const out: string[] = []
-  let piece = expr(headIx, indent, column)
+  let piece = expr(pr, headIx, indent, column)
   let pieceIndent = indent
   let pieceCol = column
   let first = true
@@ -2725,9 +2632,9 @@ function chainBroken(
       // A comment between the two links stays between them: a trailing one ends the line
       // above, an own-line one gets a line of its own before the link.
       let above = ""
-      if commentInCharSpan(prevEnd, propAt) {
-        piece = piece + trailerFor(prevEnd)
-        above = takeLeadingComments(indent + 1, propAt)
+      if commentInCharSpan(pr, prevEnd, propAt) {
+        piece = piece + trailerFor(pr, prevEnd)
+        above = takeLeadingComments(pr, indent + 1, propAt)
       }
       if first { out.push(piece) } else { out.push(pad + piece) }
       first = false
@@ -2737,7 +2644,7 @@ function chainBroken(
       pieceIndent = indent + 1
       pieceCol = linkCol
     }
-    piece = chainStep(piece, k, nodes[i], pieceIndent, pieceCol)
+    piece = chainStep(pr, piece, k, nodes[i], pieceIndent, pieceCol)
     i = i - 1
   }
   out.push(pad + piece)
@@ -2765,14 +2672,19 @@ function chainPropStart(ix: i32) {
 
 // The outermost-first index of the first `.` / `?.` step, in source order, with a comment
 // between it and the step before it; -1 when no gap between links holds one.
-function chainCommentedLink(headIx: i32, kinds: i32[], nodes: i32[]) {
+function chainCommentedLink(
+  pr: Printer,
+  headIx: i32,
+  kinds: i32[],
+  nodes: i32[],
+) {
   let i = kinds.length - 1
   while i >= 0 {
     if kinds[i] == 0 || kinds[i] == 1 {
       let prevIx = headIx
       if i + 1 < nodes.length { prevIx = nodes[i + 1] }
       const propAt = chainPropStart(nodes[i])
-      if propAt >= 0 && commentInCharSpan(nodeEndOf(prevIx), propAt) {
+      if propAt >= 0 && commentInCharSpan(pr, nodeEndOf(prevIx), propAt) {
         return i
       }
     }
@@ -2783,7 +2695,7 @@ function chainCommentedLink(headIx: i32, kinds: i32[], nodes: i32[]) {
 
 // The chain rooted at `ix` laid out, or "" when this node is not a breakable
 // chain and the caller should print it the ordinary way.
-function chainLayout(ix: i32, indent: i32, column: i32) {
+function chainLayout(pr: Printer, ix: i32, indent: i32, column: i32) {
   const kinds: i32[] = []
   const nodes: i32[] = []
   const headIx = chainWalk(ix, kinds, nodes)
@@ -2797,11 +2709,11 @@ function chainLayout(ix: i32, indent: i32, column: i32) {
   }
   // A comment between two links has no place on one line, so the chain breaks, from its
   // first link or from that comment's link if earlier, and is rendered once.
-  const commented = chainCommentedLink(headIx, kinds, nodes)
+  const commented = chainCommentedLink(pr, headIx, kinds, nodes)
   if commented >= 0 {
     let from = linkStart
     if commented > from { from = commented }
-    return chainBroken(headIx, kinds, nodes, from, indent, column)
+    return chainBroken(pr, headIx, kinds, nodes, from, indent, column)
   }
   if links < 2 { return "" }
   // A comment inside the chain would be consumed by the flat measurement below and lost the
@@ -2811,39 +2723,47 @@ function chainLayout(ix: i32, indent: i32, column: i32) {
   const start = nodePos(ix)
   const stop = nodeEndOf(ix)
   if start < 0 || stop < 0 { return "" }
-  if commentInCharSpan(start, stop) { return "" }
-  const realWidth = fmtWidth
-  fmtWidth = FMT_CHAIN_FLAT
-  const flat = chainInline(headIx, kinds, nodes, indent, column)
-  fmtWidth = realWidth
+  if commentInCharSpan(pr, start, stop) { return "" }
+  const realWidth = pr.width
+  pr.width = FMT_CHAIN_FLAT
+  const flat = chainInline(pr, headIx, kinds, nodes, indent, column)
+  pr.width = realWidth
   if !hasNewline(flat) && column + dispWidth(flat) <= realWidth { return flat }
-  return chainBroken(headIx, kinds, nodes, linkStart, indent, column)
+  return chainBroken(pr, headIx, kinds, nodes, linkStart, indent, column)
 }
 
-function memberAccess(ix: i32, node: Member, indent: i32, column: i32) {
-  const laid = chainLayout(ix, indent, column)
+// The read of `name`, spelled with its `.` or `?.`, on the expression `obj`.
+function memberAccess(
+  pr: Printer,
+  ix: i32,
+  obj: i32,
+  name: string,
+  indent: i32,
+  column: i32,
+) {
+  const laid = chainLayout(pr, ix, indent, column)
   if laid.length > 0 { return laid }
-  return expr(node.memObj, indent, column) + "." + node.memProp
+  return expr(pr, obj, indent, column) + name
 }
 
-function optMemberAccess(ix: i32, node: OptMember, indent: i32, column: i32) {
-  const laid = chainLayout(ix, indent, column)
-  if laid.length > 0 { return laid }
-  return expr(node.omObj, indent, column) + omDotStr(node) + node.omProp
-}
-
-function indexAccess(_ix: i32, node: Index, indent: i32, column: i32) {
-  return expr(node.idxArr, indent, column)
+function indexAccess(
+  pr: Printer,
+  _ix: i32,
+  node: Index,
+  indent: i32,
+  column: i32,
+) {
+  return expr(pr, node.idxArr, indent, column)
     + "["
-    + expr(node.idxIndex, indent, column)
+    + expr(pr, node.idxIndex, indent, column)
     + "]"
 }
 
-function callExpr(ix: i32, node: Call, indent: i32, column: i32) {
-  const laid = chainLayout(ix, indent, column)
+function callExpr(pr: Printer, ix: i32, node: Call, indent: i32, column: i32) {
+  const laid = chainLayout(pr, ix, indent, column)
   if laid.length > 0 { return laid }
-  const head = expr(node.callFn, indent, column)
-  return callTail(node, ix, head, indent, column)
+  const head = expr(pr, node.callFn, indent, column)
+  return callTail(pr, node, ix, head, indent, column)
 }
 
 // `head` with the call's argument list appended, at `indent` starting from `column`, the
@@ -2851,21 +2771,22 @@ function callExpr(ix: i32, node: Call, indent: i32, column: i32) {
 // same tail under a different head, and a second spelling of the trailing-lambda hug plus
 // the width test is exactly the one width test this file already has.
 function callTail(
+  pr: Printer,
   node: Call,
   ix: i32,
   callee: string,
   indent: i32,
   column: i32,
 ) {
-  const head = callee + callTyArgText(ix)
+  const head = callee + callTyArgText(pr, ix)
   // A comment between the arguments has the same nowhere to go, and the anchor is the
   // argument list rather than the whole call: the callee is already rendered into `head`,
   // and a receiver chain is a construct of its own that this must not reprint.
-  const open = callArgOpenAt(node, ix)
+  const open = callArgOpenAt(pr, node, ix)
   const stop = nodeEndOf(ix)
-  if open >= 0 && commentInListGaps(open, stop, node.callArgs) {
+  if open >= 0 && commentInListGaps(pr, open, stop, node.callArgs) {
     return head
-      + commentedList(2, ix, node.callArgs, "(", open, ")", stop, indent)
+      + commentedList(pr, 2, ix, node.callArgs, "(", open, ")", stop, indent)
   }
   const n = node.callArgs.length
   // Every argument but the last, at the wrapped list's continuation depth. The last is
@@ -2874,65 +2795,69 @@ function callTail(
   const args: string[] = []
   let i = 0
   while i + 1 < n {
-    args.push(callArgText(node, i, indent + 1, column))
+    args.push(callArgText(pr, node, i, indent + 1, column))
     i = i + 1
   }
   if n > 0 {
     if isBlockLambda(node.callArgs[n - 1]) {
-      const hugged = hugTrailingLambda(node, args, head, indent, column)
+      const hugged = hugTrailingLambda(pr, node, args, head, indent, column)
       if hugged.length > 0 { return hugged }
     }
-    args.push(callArgText(node, n - 1, indent + 1, column))
+    args.push(callArgText(pr, node, n - 1, indent + 1, column))
   }
-  return head + wrapList("(", args, ")", indent, column + dispWidth(head))
+  return head + wrapList(pr, "(", args, ")", indent, column + dispWidth(head))
 }
 
 // The explicit type arguments of call or instantiation `ix` as written (`<string, i32>`), or "".
-function callTyArgText(ix: i32): string {
+function callTyArgText(pr: Printer, ix: i32): string {
   const tas = callTyArgsOf(ix)
   if tas.length == 0 { return "" }
   const ends = callTyArgEndsOf(ix)
   let out = "<"
-  let i = 0
-  while i < tas.length {
+  for x, i in tas {
     if i > 0 { out = out + ", " }
-    out = out + tyArgText(tas[i], ends[i])
-    i = i + 1
+    out = out + tyArgText(pr, x, ends[i])
   }
   return out + ">"
 }
 
 // One type argument as written: its source from its first token to its recorded end `stop`,
 // which stops short of a closing `>` the argument's last token shares (`Box<i32>>`).
-function tyArgText(ix: i32, stop: i32): string {
+function tyArgText(pr: Printer, ix: i32, stop: i32): string {
   const start = nodePos(ix)
-  if start < 0 || stop < start || stop > fmtSrc.length {
-    return recoverType(ix)
+  if start < 0 || stop < start || stop > pr.src.length {
+    return recoverType(pr, ix)
   }
-  return collapseWs(fmtSrc.slice(start, stop))
+  return collapseWs(pr.src.slice(start, stop))
 }
 
 // The offset of the `(` opening `node`'s argument list: the first one at or after the
 // callee's end, which is where the call's own punctuation starts. -1 when either side has
 // no span, and the caller then keeps the rendered form.
-function callArgOpenAt(node: Call, ix: i32) {
+function callArgOpenAt(pr: Printer, node: Call, ix: i32) {
   let p = nodeEndOf(node.callFn)
   const tEnds = callTyArgEndsOf(ix)
   if tEnds.length > 0 { p = tEnds[tEnds.length - 1] }
   const stop = nodeEndOf(ix)
-  if p < 0 || stop < p || stop > fmtSrc.length { return -1 }
+  if p < 0 || stop < p || stop > pr.src.length { return -1 }
   while p < stop {
-    if fmtSrc[p] == '(' { return p }
+    if pr.src[p] == '(' { return p }
     p = p + 1
   }
   return -1
 }
 
 // Argument `i` as a list item: the value, with its optional name prefix.
-function callArgText(node: Call, i: i32, argIndent: i32, column: i32) {
+function callArgText(
+  pr: Printer,
+  node: Call,
+  i: i32,
+  argIndent: i32,
+  column: i32,
+) {
   let nm = ""
   if i < node.callArgNames.length { nm = node.callArgNames[i] }
-  const v = expr(node.callArgs[i], argIndent, column)
+  const v = expr(pr, node.callArgs[i], argIndent, column)
   if nm.length > 0 { return nm + ": " + v }
   return v
 }
@@ -2957,6 +2882,7 @@ function isBlockLambda(ix: i32) {
 // decision needs only the lambda's header, recovered from source spans with no side effects,
 // so a declined hug never touches the comment cursor.
 function hugTrailingLambda(
+  pr: Printer,
   node: Call,
   pre: string[],
   head: string,
@@ -2971,13 +2897,11 @@ function hugTrailingLambda(
     // actually be concatenated below. `pre` is at most a handful of items, so
     // the running accumulator here is not the O(n²) hazard `wrapList` guards.
     let joined = ""
-    let j = 0
-    while j < pre.length {
+    for x in pre {
       // A preceding argument that spans lines is not going on the head line —
       // that is the two-lambda case, and it takes the vertical form.
-      if hasNewline(pre[j]) { return "" }
-      joined = joined + pre[j] + ", "
-      j = j + 1
+      if hasNewline(x) { return "" }
+      joined = joined + x + ", "
     }
     let nm = ""
     if nargs - 1 < node.callArgNames.length {
@@ -2987,23 +2911,30 @@ function hugTrailingLambda(
     // `functionExpr` builds its first line as `arrowHeader(…) + " => {"` from
     // the same `indent` we are about to hand it, so this predicts that line
     // exactly rather than guessing at it.
-    const header = arrowHeader(lam, indent, indent * 2 + 6)
+    const header = arrowHeader(pr, lam, indent, indent * 2 + 6)
     if hasNewline(header) { return "" }
     const firstLine = head + "(" + joined + nm + header + " => {"
-    if column + dispWidth(firstLine) > fmtWidth { return "" }
-    const body = expr(lastIx, indent, column)
+    if column + dispWidth(firstLine) > pr.width { return "" }
+    const body = expr(pr, lastIx, indent, column)
     return head + "(" + joined + nm + body + ")"
   }
   return ""
 }
 
-function objectLiteral(ix: i32, node: ObjLit, indent: i32, column: i32) {
+function objectLiteral(
+  pr: Printer,
+  ix: i32,
+  node: ObjLit,
+  indent: i32,
+  column: i32,
+) {
   if node.objFields.length == 0 { return "{}" }
   // A comment between a key and its value has no line to ride, so the object is its source
   // slice; one between fields is laid out around (`commentedList`).
-  if commentInFieldKeyGaps(node.objFields) { return sliceFallback(ix) }
-  if commentInListGaps(nodePos(ix), nodeEndOf(ix), node.objFields) {
+  if commentInFieldKeyGaps(pr, node.objFields) { return sliceFallback(pr, ix) }
+  if commentInListGaps(pr, nodePos(ix), nodeEndOf(ix), node.objFields) {
     return commentedList(
+      pr,
       1,
       ix,
       node.objFields,
@@ -3015,29 +2946,23 @@ function objectLiteral(ix: i32, node: ObjLit, indent: i32, column: i32) {
     )
   }
   if loneShorthandComma(node.objFields) {
-    return "{ " + fieldInitText(node.objFields[0], indent, column) + ", }"
+    return "{ " + fieldInitText(pr, node.objFields[0], indent, column) + ", }"
   }
   const items: string[] = []
-  let i = 0
-  while i < node.objFields.length {
-    items.push(fieldInitText(node.objFields[i], indent, column))
-    i = i + 1
-  }
-  return wrapList("{ ", items, " }", indent, column)
+  for x in node.objFields { items.push(fieldInitText(pr, x, indent, column)) }
+  return wrapList(pr, "{ ", items, " }", indent, column)
 }
 
 // Whether a pending comment starts between some field's key and its value. A shorthand's
 // value shares the key's position, so its span is empty.
-function commentInFieldKeyGaps(fields: i32[]) {
-  let i = 0
-  while i < fields.length {
-    const f = nodeAt(fields[i])
+function commentInFieldKeyGaps(pr: Printer, fields: i32[]) {
+  for field in fields {
+    const f = nodeAt(field)
     if f is FieldInit {
-      if commentInCharSpan(nodePos(fields[i]), nodePos(f.fiValue)) {
+      if commentInCharSpan(pr, nodePos(field), nodePos(f.fiValue)) {
         return true
       }
     }
-    i = i + 1
   }
   return false
 }
@@ -3061,13 +2986,13 @@ function loneShorthandComma(fields: i32[]) {
 // A field as written: a shorthand `{ seq }` stays `seq` and `seq: seq` stays spelled out.
 // The parser gives a shorthand's value the key's own position, which nothing else
 // can, since a written value starts after the `:`.
-function fieldInitText(ix: i32, indent: i32, column: i32) {
+function fieldInitText(pr: Printer, ix: i32, indent: i32, column: i32) {
   const n = nodeAt(ix)
   if n is FieldInit {
     if fieldIsShorthand(ix, n) { return n.fiName }
-    return fieldKeyText(ix, n.fiName)
+    return fieldKeyText(pr, ix, n.fiName)
       + ": "
-      + expr(n.fiValue, indent + 1, column)
+      + expr(pr, n.fiValue, indent + 1, column)
   }
   return ""
 }
@@ -3086,10 +3011,10 @@ function fieldIsShorthand(ix: i32, f: FieldInit) {
 // (`"[]"`, `"*"`, `"=="` — operator / index-trap method fields), so an
 // identifier-keyed field prints bare while a string-keyed one is recovered with
 // its quoted lexeme from source (host parity; those keys carry no escapes).
-function fieldKeyText(ix: i32, name: string) {
+function fieldKeyText(pr: Printer, ix: i32, name: string) {
   const p = nodePos(ix)
-  if p >= 0 && p < fmtSrc.length {
-    const c = fmtSrc.slice(p, p + 1)
+  if p >= 0 && p < pr.src.length {
+    const c = pr.src.slice(p, p + 1)
     if c == "\"" || c == "'" {
       // The key token starts exactly at the node's `pos`; binary-search it
       // (token starts are unique and ascending) instead of scanning `P.toks`
@@ -3127,10 +3052,8 @@ function elemIsScalarLit(ix: i32) {
 // struct, closure or nested-list element carries its own vertical structure and stays one
 // per line.
 function arrElemsAllScalar(elems: i32[]) {
-  let i = 0
-  while i < elems.length {
-    if !elemIsScalarLit(elems[i]) { return false }
-    i = i + 1
+  for x in elems {
+    if !elemIsScalarLit(x) { return false }
   }
   return true
 }
@@ -3139,15 +3062,14 @@ function arrElemsAllScalar(elems: i32[]) {
 // as a 1-D list: two or more rows, every row the same width. Width one is a list written one
 // member per line, which stays so: two changes adding different members then merge.
 // 0 otherwise.
-function arrUniformRow(elems: i32[]) {
+function arrUniformRow(pr: Printer, elems: i32[]) {
   let per = 0
   let row = 0
   let ln = -1
-  let i = 0
-  while i < elems.length {
-    const p = nodePos(elems[i])
+  for elem in elems {
+    const p = nodePos(elem)
     if p < 0 { return 0 }
-    const l = lineOf(p)
+    const l = lineOf(pr, p)
     if l != ln {
       if ln >= 0 {
         if per == 0 { per = row }
@@ -3157,20 +3079,26 @@ function arrUniformRow(elems: i32[]) {
       row = 0
     }
     row = row + 1
-    i = i + 1
   }
   if per < 1 || row != per { return 0 }
   return per
 }
 
-function arrayLiteral(ix: i32, node: ArrayLit, indent: i32, column: i32) {
+function arrayLiteral(
+  pr: Printer,
+  ix: i32,
+  node: ArrayLit,
+  indent: i32,
+  column: i32,
+) {
   if node.arrElems.length == 0 { return "[]" }
   // A comment in the brackets themselves pins the row it annotates, and none of the three
   // layouts below has anywhere to put it: a reflowed comment falls through to the statement
   // printer, which emits it after the whole declaration. So such a literal is reproduced
   // from source, the anchor `ifExpr` takes for the same reason.
-  if commentInListGaps(nodePos(ix), nodeEndOf(ix), node.arrElems) {
+  if commentInListGaps(pr, nodePos(ix), nodeEndOf(ix), node.arrElems) {
     return commentedList(
+      pr,
       0,
       ix,
       node.arrElems,
@@ -3182,130 +3110,141 @@ function arrayLiteral(ix: i32, node: ArrayLit, indent: i32, column: i32) {
     )
   }
   const items: string[] = []
-  let i = 0
-  while i < node.arrElems.length {
-    items.push(expr(node.arrElems[i], indent + 1, column))
-    i = i + 1
-  }
+  for x in node.arrElems { items.push(expr(pr, x, indent + 1, column)) }
   if !arrElemsAllScalar(node.arrElems) {
-    return wrapList("[", items, "]", indent, column)
+    return wrapList(pr, "[", items, "]", indent, column)
   }
-  return wrapFill("[", items, "]", indent, column, arrUniformRow(node.arrElems))
+  return wrapFill(
+    pr,
+    "[",
+    items,
+    "]",
+    indent,
+    column,
+    arrUniformRow(pr, node.arrElems),
+  )
 }
 
 // A parenthesised expression `( inner )`. The self-host keeps explicit parens.
 // A comment between a bracket and the inner expression keeps the source text.
-function parenExpr(ix: i32, node: Paren, indent: i32, column: i32) {
+function parenExpr(
+  pr: Printer,
+  ix: i32,
+  node: Paren,
+  indent: i32,
+  column: i32,
+) {
   const inner = node.parInner
   if (
-    commentInCharSpan(nodePos(ix), nodePos(inner))
-    || commentInCharSpan(nodeEndOf(inner), nodeEndOf(ix))
+    commentInCharSpan(pr, nodePos(ix), nodePos(inner))
+    || commentInCharSpan(pr, nodeEndOf(inner), nodeEndOf(ix))
   ) {
-    return sliceFallback(ix)
+    return sliceFallback(pr, ix)
   }
-  return "(" + expr(inner, indent, column + 1) + ")"
+  return "(" + expr(pr, inner, indent, column + 1) + ")"
 }
 
 // An anonymous function value in expression position is always an arrow lambda
 // `(params) => body`; arrow is the sole lambda syntax. Any `fnName` on the node is an
 // internal debug name, stamped from a binding so a trap backtrace reads `foo` rather than
 // `__lambda_N`; the source has no name there, so it is not printed.
-function functionExpr(_ix: i32, node: FuncDecl, indent: i32, column: i32) {
-  const header = arrowHeader(node, indent, indent * 2 + 6)
+function functionExpr(
+  pr: Printer,
+  _ix: i32,
+  node: FuncDecl,
+  indent: i32,
+  column: i32,
+) {
+  const header = arrowHeader(pr, node, indent, indent * 2 + 6)
   const body = node.fnBody
   if isBracedBlock(body) && body >= 0 {
     const bn = nodeAt(body)
-    if bn is Block && writtenOnOneLine(body, body) {
-      const one = header + " => " + inlineBlockBody(body, indent)
+    if bn is Block && writtenOnOneLine(pr, body, body) {
+      const one = header + " => " + inlineBlockBody(pr, body, indent)
       if (
         dispWidth(one) > dispWidth(header) + 4
-        && fitsAt(indent, column, one)
+        && fitsAt(pr, indent, column, one)
       ) {
         return one
       }
     }
-    if bn is Block {
-      const saved = outBuf
-      outBuf = []
-      emitStatements(bn.blkStmts, indent + 1)
-      // Flush the comments after the body's last statement (still inside the
-      // swapped buffer) so they stay within the lambda's `}` — the same
-      // trailing-comment flush `emitBlockBody` does for statement blocks.
-      emitLeadingComments(indent + 1, closeAt(body))
-      const inner = joinOut()
-      outBuf = saved
-      // An empty body with no comment in it stays `() => {}`, as an empty statement body does.
-      if rstripNl(inner) == "" { return header + " => {}" }
-      // Rejoin the body once — a running `result = result + line` accumulator here is
-      // O(lines²) allocation under the non-freeing GC.
-      const out: string[] = []
-      out.push(header + " => {")
-      const lines = splitLines(rstripNl(inner))
-      let i = 0
-      while i < lines.length {
-        out.push(lines[i])
-        i = i + 1
-      }
-      out.push(indentStr(indent) + "}")
-      return joinLines(out)
-    }
+    if bn is Block { return header + " => " + bracedText(pr, body, indent) }
   }
-  return header + " => " + bareBodyInline(body, indent)
+  return header + " => " + bareBodyInline(pr, body, indent)
 }
 
 // The parameter list `(a: T, b: U)` of an arrow lambda, and its optional return annotation
 // `: Ret`, preserved verbatim so `vl fmt` never drops a load-bearing return type. Like
 // `functionHeader` but with no keyword, name or generics. `reserved` is the columns the line
 // uses outside the param list, so the list wraps only when the whole line would overflow.
-function arrowHeader(node: FuncDecl, indent: i32, reserved: i32) {
-  const commented = commentedParams(node, indent)
+function arrowHeader(pr: Printer, node: FuncDecl, indent: i32, reserved: i32) {
+  const commented = commentedParams(pr, node, indent)
   const params: string[] = []
-  let p = 0
-  while p < node.fnParams.length {
-    params.push(paramText(node.fnParams[p]))
-    p = p + 1
-  }
+  for x in node.fnParams { params.push(paramText(pr, x)) }
   let ret = ""
-  if node.fnRet >= 0 { ret = ": " + recoverType(node.fnRet) }
+  if node.fnRet >= 0 { ret = ": " + recoverType(pr, node.fnRet) }
   if commented != "" { return commented + ret }
-  return wrapList("(", params, ")", 0, reserved + dispWidth(ret)) + ret
+  return wrapList(pr, "(", params, ")", 0, reserved + dispWidth(ret)) + ret
 }
 
-function ifExpr(ix: i32, node: IfStmt, indent: i32) {
-  // An `if` as an expression value: single-line braced-inline `if c { a } else { b }` when
-  // every branch is a simple expression and no comment lives inside the expression — a
-  // comment cannot ride the inline form, so it stays anchored by falling through to the
-  // verbatim slice.
-  const hasCmt = commentInCharSpan(nodePos(ix), nodeEndOf(ix))
-  if !hasCmt && ifChainIsSimple(ix) {
-    // An `else if` chain is rendered along its spine.
-    const cond = expr(node.ifCond, indent, 0)
-    const parts: string[] = [
-      "if " + cond + " " + armInline(node.ifThen, indent),
-    ]
-    let nxt = node.ifElse
-    while nxt >= 0 {
-      const at = nxt
-      nxt = -1
-      const e = nodeAt(at)
-      if e is IfStmt {
-        const ec = expr(e.ifCond, indent, 0)
-        parts.push(" else if " + ec + " " + armInline(e.ifThen, indent))
-        nxt = e.ifElse
-      } else {
-        parts.push(" else " + armInline(at, indent))
-      }
+// An `if` as an expression value. A comment inside it cannot ride a rendered form, so it is then
+// its source slice.
+function ifExpr(pr: Printer, ix: i32, indent: i32) {
+  if !commentInCharSpan(pr, nodePos(ix), nodeEndOf(ix)) {
+    let text = ""
+    if ifChainIsSimple(ix) {
+      text = ifChainText(pr, ix, indent, "inline")
     }
-    return concatParts(parts)
+    // A multi-line arm cannot ride the whitespace-collapsing slice: it would join its
+    // statements onto one line. Render every arm as a block instead.
+    else if !writtenOnOneLine(pr, ix, ix) {
+      text = ifChainText(pr, ix, indent, "block")
+    }
+    // Two statements an arm holds on one line get their separator (lexical.md L4.1).
+    else if ifArmHoldsRun(ix) {
+      text = ifChainText(pr, ix, indent, "run")
+    }
+    if text != "" { return text }
   }
-  // A multi-line arm cannot ride the whitespace-collapsing slice: it would join its
-  // statements onto one line. Render every arm as a block instead.
-  if !hasCmt && !writtenOnOneLine(ix, ix) { return ifExprBlocks(node, indent) }
-  if !hasCmt && ifArmHoldsRun(ix) {
-    const runs = ifExprRuns(node, indent)
-    if runs != "" { return runs }
+  return sliceFallback(pr, ix)
+}
+
+// How an arm of an `if` expression is written: one simple expression, several lines, or a run of
+// statements on one line.
+type ArmForm = "inline" | "block" | "run"
+
+function armText(pr: Printer, ix: i32, indent: i32, form: ArmForm): string {
+  return match form {
+    "inline" => armInline(pr, ix, indent)
+    "block" => armBlock(pr, ix, indent)
+    "run" => inlineBlockBody(pr, ix, indent)
   }
-  return sliceFallback(ix)
+}
+
+// The `if` chain at `ix`, along its spine, or "" when an arm cannot take `form`. It holds no
+// comment, so the arms can be written before the conditions.
+function ifChainText(pr: Printer, ix: i32, indent: i32, form: ArmForm): string {
+  const parts: string[] = []
+  let at = ix
+  while at >= 0 {
+    const n = nodeAt(at)
+    const arm = armText(
+      pr,
+      if n is IfStmt { n.ifThen } else { at },
+      indent,
+      form,
+    )
+    if arm == "" { return "" }
+    if at != ix { parts.push(" else ") }
+    if n is IfStmt {
+      parts.push("if " + expr(pr, n.ifCond, indent, 0) + " ")
+      at = n.ifElse
+    } else {
+      at = -1
+    }
+    parts.push(arm)
+  }
+  return join(parts, "")
 }
 
 // Whether some arm of the `if` chain at `ix` holds two or more statements, the arms a one-line
@@ -3330,36 +3269,11 @@ function blockStmtCount(ix: i32): i32 {
   return 0
 }
 
-// A one-line `if` expression whose arms are `;` runs, each arm printed by `inlineBlockBody`, so
-// two statements an arm holds get their separator (lexical.md L4.1). "" when an arm cannot inline.
-function ifExprRuns(node: IfStmt, indent: i32): string {
-  const first = inlineBlockBody(node.ifThen, indent)
-  if first == "" { return "" }
-  const parts: string[] = ["if " + expr(node.ifCond, indent, 0) + " " + first]
-  let nxt = node.ifElse
-  while nxt >= 0 {
-    const at = nxt
-    nxt = -1
-    const e = nodeAt(at)
-    if e is IfStmt {
-      const arm = inlineBlockBody(e.ifThen, indent)
-      if arm == "" { return "" }
-      parts.push(" else if " + expr(e.ifCond, indent, 0) + " " + arm)
-      nxt = e.ifElse
-    } else {
-      const arm = inlineBlockBody(at, indent)
-      if arm == "" { return "" }
-      parts.push(" else " + arm)
-    }
-  }
-  return concatParts(parts)
-}
-
 // One simple `if`-expression arm on one line: `{ expr }`, or an object arm as the object.
-function armInline(blockIx: i32, indent: i32): string {
-  const ao = armObjectText(blockIx, indent)
+function armInline(pr: Printer, blockIx: i32, indent: i32): string {
+  const ao = armObjectText(pr, blockIx, indent)
   if ao != "" { return ao }
-  return "{ " + bareBodyInline(blockIx, indent) + " }"
+  return "{ " + bareBodyInline(pr, blockIx, indent) + " }"
 }
 
 // Whether every arm of the `if` chain at `ix` is one simple expression, so the chain can
@@ -3375,84 +3289,27 @@ function ifChainIsSimple(ix: i32): boolean {
   return false
 }
 
-// An `if` expression with each arm rendered as a multi-line block, `else if` included.
-function ifExprBlocks(node: IfStmt, indent: i32): string {
-  // An `else if` chain is rendered along its spine.
-  const parts: string[] = [
-    "if "
-      + expr(node.ifCond, indent, 0)
-      + " "
-      + armBlock(node.ifThen, indent),
-  ]
-  let nxt = node.ifElse
-  while nxt >= 0 {
-    const at = nxt
-    nxt = -1
-    const e = nodeAt(at)
-    if e is IfStmt {
-      const ec = expr(e.ifCond, indent, 0)
-      parts.push(" else if " + ec + " " + armBlock(e.ifThen, indent))
-      nxt = e.ifElse
-    } else {
-      parts.push(" else " + armBlock(at, indent))
-    }
-  }
-  return concatParts(parts)
-}
-
-// The concatenation of `parts`, merged pairwise so a long list costs O(total · log n) rather
-// than appending one piece at a time, which recopies the growing prefix for every piece.
-function concatParts(parts: string[]): string {
-  if parts.length == 0 { return "" }
-  let cur = parts
-  while cur.length > 1 {
-    const next: string[] = []
-    let i = 0
-    while i + 1 < cur.length {
-      next.push(cur[i] + cur[i + 1])
-      i = i + 2
-    }
-    if i < cur.length { next.push(cur[i]) }
-    cur = next
-  }
-  return cur[0]
-}
-
 // One `if`-expression arm as a block; a non-block arm (none is parsed) keeps its slice.
-function armBlock(ix: i32, indent: i32) {
+function armBlock(pr: Printer, ix: i32, indent: i32) {
   const n = nodeAt(ix)
-  if n is Block { return blockExpr(ix, n, indent) }
-  return sliceFallback(ix)
+  return if n is Block { blockExpr(pr, ix, indent) } else { sliceFallback(pr, ix) }
 }
 
-function blockExpr(ix: i32, node: Block, indent: i32) {
-  const ao = armObjectText(ix, indent)
-  if ao != "" { return ao }
-  const saved = outBuf
-  outBuf = []
-  emitStatements(node.blkStmts, indent + 1)
-  // Flush the comments after the block's last statement (still inside the
-  // swapped buffer) so they stay within the closing `}` — the same
-  // trailing-comment flush `emitBlockBody` does for statement blocks.
-  emitLeadingComments(indent + 1, closeAt(ix))
-  const inner = joinOut()
-  outBuf = saved
-  // An empty body is `{}`, the spelling every other empty block in the language keeps
-  // (`inlineBlockBody`); the general path below renders the absent body as its own blank line.
-  // A body holding only comments is NOT empty: `inner` carries them and takes that path.
-  if node.blkStmts.length == 0 && rstripNl(inner).length == 0 { return "{}" }
-  // Rejoin the body once — a running `result = result + line` accumulator here is
-  // O(lines²) allocation under the non-freeing GC.
-  const out: string[] = []
-  out.push("{")
-  const lines = splitLines(rstripNl(inner))
-  let i = 0
-  while i < lines.length {
-    out.push(lines[i])
-    i = i + 1
-  }
-  out.push(indentStr(indent) + "}")
-  return joinLines(out)
+function blockExpr(pr: Printer, ix: i32, indent: i32) {
+  const ao = armObjectText(pr, ix, indent)
+  return if ao != "" { ao } else { bracedText(pr, ix, indent) }
+}
+
+// The block at `ix` over several lines, or `{}` when it holds neither a statement nor a
+// comment.
+function bracedText(pr: Printer, ix: i32, indent: i32): string {
+  const saved = pr.outBuf
+  pr.outBuf = []
+  emitBlockBody(pr, ix, indent)
+  const inner = rstripNl(joinOut(pr))
+  pr.outBuf = saved
+  if inner == "" { return "{}" }
+  return "{\n" + inner + "\n" + indentStr(indent) + "}"
 }
 
 // ── list wrapping (calls / arrays / objects / params) ─────────────────────────
@@ -3461,35 +3318,20 @@ function blockExpr(ix: i32, node: Block, indent: i32) {
 // or an item carries a break. Both list layouts try this first, so the fit test and the
 // build live here once; `open` is never empty, so "" cannot be a real answer.
 function oneLineList(
+  pr: Printer,
   open: string,
   items: string[],
   close: string,
   column: i32,
 ) {
-  // Sum the one-line width first — no string allocation. When it cannot fit `fmtWidth`,
+  // Sum the one-line width first — no string allocation. When it cannot fit `width`,
   // skip straight to the wrapped form without materializing `oneLine`. `dispWidth` is
   // O(text) but still cheaper than the concatenation it guards, and it is a width:
-  // `.length` counts an em dash as three columns. A running `s = s + item` is O(n²).
+  // `.length` counts an em dash as three columns.
   let oneLineLen = dispWidth(open) + dispWidth(close) + (items.length - 1) * 2
-  let li = 0
-  while li < items.length {
-    oneLineLen = oneLineLen + dispWidth(items[li])
-    li = li + 1
-  }
-  if column + oneLineLen > fmtWidth { return "" }
-  const buf: i32[] = []
-  pushCps(buf, open)
-  let ii = 0
-  while ii < items.length {
-    if ii > 0 {
-      buf.push(',')
-      buf.push(' ')
-    }
-    pushCps(buf, items[ii])
-    ii = ii + 1
-  }
-  pushCps(buf, close)
-  const oneLine = fromCodePoints(buf)
+  for item in items { oneLineLen = oneLineLen + dispWidth(item) }
+  if column + oneLineLen > pr.width { return "" }
+  const oneLine = open + join(items, ", ") + close
   if hasNewline(oneLine) { return "" }
   return oneLine
 }
@@ -3497,41 +3339,26 @@ function oneLineList(
 // Make the comments from `from` up to the cursor's unplaced again: those in `[from, stop)` and
 // any after `stop` the cursor already passed, which only a discarded trial of an enclosing
 // node can have placed, since the cursor advances in source order.
-function replayCommentsIn(from: i32, stop: i32) {
-  if from < 0 || stop <= from { return 0 }
-  const k0 = firstCommentAt(from)
-  let kEnd = firstCommentAt(stop)
-  if cmtCursor > kEnd { kEnd = cmtCursor }
-  if k0 >= kEnd { return 0 }
+function replayCommentsIn(pr: Printer, from: i32, stop: i32) {
+  if from < 0 || stop <= from { return }
+  const k0 = firstCommentAt(pr, from)
+  let kEnd = firstCommentAt(pr, stop)
+  if pr.cmtCursor > kEnd { kEnd = pr.cmtCursor }
+  if k0 >= kEnd { return }
   let upTo = stop
-  if kEnd - 1 < cmtText.length && cmtStart[kEnd - 1] + 1 > upTo {
-    upTo = cmtStart[kEnd - 1] + 1
+  if kEnd - 1 < pr.comments.length && pr.comments[kEnd - 1].start + 1 > upTo {
+    upTo = pr.comments[kEnd - 1].start + 1
   }
-  let k = k0
-  while k < kEnd {
-    cmtDone[k] = false
-    k = k + 1
-  }
-  const keepStart: i32[] = []
-  const keepStop: i32[] = []
-  let i = 0
-  while i < vbStart.length {
-    if vbStart[i] < from || vbStart[i] >= upTo {
-      keepStart.push(vbStart[i])
-      keepStop.push(vbStop[i])
-    }
-    i = i + 1
-  }
-  vbStart = keepStart
-  vbStop = keepStop
-  if cmtCursor > k0 { cmtCursor = k0 }
-  return 0
+  for k in k0 until kEnd { pr.cmtDone[k] = false }
+  pr.covered = pr.covered.filter((v) => v.from < from || v.from >= upTo)
+  if pr.cmtCursor > k0 { pr.cmtCursor = k0 }
 }
 
 // A list with a comment between its items, one row per line the author wrote, each comment at its
 // anchor (docs/architecture/fmt.md) and a blank line between rows kept. `kind`: 0 array element,
 // 1 object field, 2 call `owner`'s arg, 3 parameter.
 function commentedList(
+  pr: Printer,
   kind: i32,
   owner: i32,
   items: i32[],
@@ -3542,62 +3369,68 @@ function commentedList(
   indent: i32,
 ): string {
   const col = (indent + 1) * 2
-  let out = openTok + gapTrailer(openAt + 1)
-  let prevLine = lineOf(openAt)
+  let out = openTok + gapTrailer(pr, openAt + 1)
+  let prevLine = lineOf(pr, openAt)
   let gapFrom = openAt + 1
   let i = 0
   while i < items.length {
     let j = i + 1
     while (
       j < items.length
-      && startLineOf(items[j]) == stopLineOf(items[j - 1])
-      && !commentInGap(nodeEndOf(items[j - 1]), nodePos(items[j]))
+      && startLineOf(pr, items[j]) == stopLineOf(pr, items[j - 1])
+      && !commentInGap(pr, nodeEndOf(items[j - 1]), nodePos(items[j]))
     ) {
       j = j + 1
     }
     const at = nodePos(items[i])
-    const lead = gapLeads(gapFrom, at, indent + 1)
-    out = out + "\n" + listGap(prevLine, gapFrom, at) + lead
+    const lead = gapLeads(pr, gapFrom, at, indent + 1)
+    out = out + "\n" + listGap(pr, prevLine, gapFrom, at) + lead
     let row = ""
-    let k = i
-    while k < j {
+    for k in i until j {
       if k > i { row = row + ", " }
-      row = row + listItemText(kind, owner, k, items[k], indent, col)
-      k = k + 1
+      row = row + listItemText(pr, kind, owner, k, items[k], indent, col)
     }
     const last = items[j - 1]
-    out = out + indentStr(indent + 1) + row + "," + gapTrailer(nodeEndOf(last))
-    prevLine = stopLineOf(last)
+    out = out
+      + indentStr(indent + 1)
+      + row
+      + ","
+      + gapTrailer(pr, nodeEndOf(last))
+    prevLine = stopLineOf(pr, last)
     gapFrom = nodeEndOf(last)
     i = j
   }
-  const tail = gapLeads(gapFrom, stop - 1, indent + 1)
+  const tail = gapLeads(pr, gapFrom, stop - 1, indent + 1)
   if tail.length > 0 {
-    out = out + "\n" + listGap(prevLine, gapFrom, stop - 1) + rstripNl(tail)
+    out = out + "\n" + listGap(pr, prevLine, gapFrom, stop - 1) + rstripNl(tail)
   }
   return out + "\n" + indentStr(indent) + closeTok
 }
 
 // "\n" when the source holds a blank line between line `prevLine` and the first own-line
 // comment in `[from, at)`, or the code at `at` when there is none; else "".
-function listGap(prevLine: i32, from: i32, at: i32): string {
-  let first = lineOf(at)
-  let k = firstCommentAt(from)
-  while k < cmtText.length && cmtStart[k] < at && cmtTrailing[k] == 1 {
+function listGap(pr: Printer, prevLine: i32, from: i32, at: i32): string {
+  let first = lineOf(pr, at)
+  let k = firstCommentAt(pr, from)
+  while k < pr.comments.length
+    && pr.comments[k].start < at
+    && pr.comments[k].trailing {
     k = k + 1
   }
-  if k < cmtText.length && cmtStart[k] < at { first = cmtLine[k] }
+  if k < pr.comments.length && pr.comments[k].start < at {
+    first = pr.comments[k].line
+  }
   if first - prevLine > 1 { return "\n" }
   return ""
 }
 
-// The first comment starting at or after offset `at` (`cmtText.length` when none).
-function firstCommentAt(at: i32) {
+// The first comment starting at or after offset `at` (`comments.length` when none).
+function firstCommentAt(pr: Printer, at: i32) {
   let lo = 0
-  let hi = cmtText.length
+  let hi = pr.comments.length
   while lo < hi {
     const mid = lo + (hi - lo) ~/ 2
-    if cmtStart[mid] < at { lo = mid + 1 } else { hi = mid }
+    if pr.comments[mid].start < at { lo = mid + 1 } else { hi = mid }
   }
   return lo
 }
@@ -3605,29 +3438,39 @@ function firstCommentAt(at: i32) {
 // A list's gap comments are a pure function of its span, as a verbatim slice is: found by
 // offset, never through the cursor, and each placed one marked, so a trial render thrown away
 // loses nothing and no later printer places it again. The trailing comment at `at`, or "".
-function gapTrailer(at: i32): string {
-  const k = firstCommentAt(at)
-  if k >= cmtText.length || cmtTrailing[k] != 1 || trailGapStart(k) > at {
+function gapTrailer(pr: Printer, at: i32): string {
+  const k = firstCommentAt(pr, at)
+  if k >= pr.comments.length
+    || !pr.comments[k].trailing
+    || trailGapStart(pr, k) > at {
     return ""
   }
-  markVerbatim(cmtStart[k], cmtStart[k] + cmtText[k].length)
+  markVerbatim(
+    pr,
+    pr.comments[k].start,
+    pr.comments[k].start + pr.comments[k].text.length,
+  )
   let gap = " "
-  if gapBefore(cmtStart[k]) >= 2 { gap = "  " }
-  return gap + cmtText[k]
+  if gapBefore(pr, pr.comments[k].start) >= 2 { gap = "  " }
+  return gap + pr.comments[k].text
 }
 
 // The own-line comments starting in `[from, to)`, each a line at `indent`, a source blank line
 // between two of them kept.
-function gapLeads(from: i32, to: i32, indent: i32): string {
+function gapLeads(pr: Printer, from: i32, to: i32, indent: i32): string {
   let out = ""
   let prev = 0
-  let k = firstCommentAt(from)
-  while k < cmtText.length && cmtStart[k] < to {
-    if cmtTrailing[k] == 0 {
-      if prev > 0 && cmtLine[k] - prev > 1 { out = out + "\n" }
-      out = out + indentStr(indent) + cmtText[k] + "\n"
-      markVerbatim(cmtStart[k], cmtStart[k] + cmtText[k].length)
-      prev = cmtLine[k]
+  let k = firstCommentAt(pr, from)
+  while k < pr.comments.length && pr.comments[k].start < to {
+    if !pr.comments[k].trailing {
+      if prev > 0 && pr.comments[k].line - prev > 1 { out = out + "\n" }
+      out = out + indentStr(indent) + pr.comments[k].text + "\n"
+      markVerbatim(
+        pr,
+        pr.comments[k].start,
+        pr.comments[k].start + pr.comments[k].text.length,
+      )
+      prev = pr.comments[k].line
     }
     k = k + 1
   }
@@ -3636,6 +3479,7 @@ function gapLeads(from: i32, to: i32, indent: i32): string {
 
 // Item `ix`, the `k`th of its list, by the printer `kind` names (see `commentedList`).
 function listItemText(
+  pr: Printer,
   kind: i32,
   owner: i32,
   k: i32,
@@ -3643,13 +3487,13 @@ function listItemText(
   indent: i32,
   col: i32,
 ): string {
-  if kind == 1 { return fieldInitText(ix, indent, col) }
-  if kind == 3 { return paramText(ix) }
+  if kind == 1 { return fieldInitText(pr, ix, indent, col) }
+  if kind == 3 { return paramText(pr, ix) }
   if kind == 2 {
     const c = nodeAt(owner)
-    if c is Call { return callArgText(c, k, indent + 1, col) }
+    if c is Call { return callArgText(pr, c, k, indent + 1, col) }
   }
-  return expr(ix, indent + 1, col)
+  return expr(pr, ix, indent + 1, col)
 }
 
 // Render `open item, item, … close`, collapsing to one line when it fits from
@@ -3657,6 +3501,7 @@ function listItemText(
 // item (the wrapped form). An empty list is `open+close` trimmed.
 
 function wrapList(
+  pr: Printer,
   open: string,
   items: string[],
   close: string,
@@ -3664,30 +3509,24 @@ function wrapList(
   column: i32,
 ) {
   if items.length == 0 { return trimWs(open) + trimWs(close) }
-  const oneLine = oneLineList(open, items, close, column)
+  const oneLine = oneLineList(pr, open, items, close, column)
   if oneLine.length > 0 { return oneLine }
   const pad = indentStr(indent + 1)
-  const closePad = indentStr(indent)
-  const openTok = rstrip(open)
-  const closeTok = trimWsStart(close)
-  const bodyBuf: i32[] = []
-  let wi = 0
-  while wi < items.length {
-    pushCps(bodyBuf, pad)
-    pushCps(bodyBuf, items[wi])
-    bodyBuf.push(',')
-    bodyBuf.push('\n')
-    wi = wi + 1
-  }
-  const body = fromCodePoints(bodyBuf)
-  return openTok + "\n" + body + closePad + closeTok
+  return rstrip(open)
+    + "\n"
+    + pad
+    + join(items, ",\n" + pad)
+    + ",\n"
+    + indentStr(indent)
+    + trimWsStart(close)
 }
 
 // Render `open item, item, … close` as a TABLE: exactly `perRow` items per continuation
 // line when the author wrote uniform rows, else one line when it fits from `column`, else
-// as many per line as fit `fmtWidth`. The row width is read BEFORE the one-line form, which
+// as many per line as fit `width`. The row width is read BEFORE the one-line form, which
 // is what keeps a 4×4 matrix a matrix. Every row ends in a comma, as the wrapped form.
 function wrapFill(
+  pr: Printer,
   open: string,
   items: string[],
   close: string,
@@ -3696,7 +3535,7 @@ function wrapFill(
   perRow: i32,
 ) {
   if perRow <= 0 {
-    const oneLine = oneLineList(open, items, close, column)
+    const oneLine = oneLineList(pr, open, items, close, column)
     if oneLine.length > 0 { return oneLine }
   }
   const pad = indentStr(indent + 1)
@@ -3708,12 +3547,11 @@ function wrapFill(
   // the whole budget still takes a line of its own rather than none.
   let row = 0
   let w = 0
-  let i = 0
-  while i < items.length {
-    const iw = dispWidth(items[i]) + 1
+  for item in items {
+    const iw = dispWidth(item) + 1
     let brk = row == 0
     if row > 0 {
-      if perRow > 0 { brk = row >= perRow } else { brk = w + 1 + iw > fmtWidth }
+      if perRow > 0 { brk = row >= perRow } else { brk = w + 1 + iw > pr.width }
     }
     if brk {
       buf.push('\n')
@@ -3724,11 +3562,10 @@ function wrapFill(
       buf.push(' ')
       w = w + 1
     }
-    pushCps(buf, items[i])
+    pushCps(buf, item)
     buf.push(',')
     w = w + iw
     row = row + 1
-    i = i + 1
   }
   buf.push('\n')
   pushCps(buf, indentStr(indent))
