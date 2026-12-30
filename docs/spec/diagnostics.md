@@ -70,7 +70,7 @@ program does not get to run:
 
 ```vl
 const a = 0
-print(10 / a) // refused: integer division by zero: the divisor of `/` is a constant equal to 0
+print(10 ~/ a) // refused: integer division by zero: the divisor of `~/` is a constant equal to 0
 ```
 
 ### <a id="d2-4"></a>**D2.4** What passes the check builds and runs
@@ -389,8 +389,8 @@ reported.
 - inside a generic function, or one without annotations, a value whose type comes from the caller,
   as in [D3.1b](#d3-1b).
 
-> Why: In other languages such a cast drops the fraction. In VL it stops the program, and `/` and `%` are the
-> operators that make a fraction out of whole numbers. An assigned variable counts only if every value does,
+> Why: In other languages such a cast drops the fraction. In VL it stops the program, and the result
+> of a float `/` or `%` often has a fraction. An assigned variable counts only if every value does,
 > since VL does not track which one reaches the cast, and a warning about a value that was replaced would be
 > false.
 
@@ -456,7 +456,7 @@ print(f(2) + g(2.0)) // prints 40
 ### <a id="d3-1f"></a>**D3.1f** `comment-cuts-expression`
 
 `//` starts a comment, so `const mid = (lo + hi) // 2` gives `mid` the sum. The warning says what to
-write instead: `/ 2` to divide, or the comment in words.
+write instead: `~/ 2` between two integers, `/ 2` where one side is a float, or the comment in words.
 
 ```vl
 function mid(lo: i32, hi: i32): i32 {
@@ -766,7 +766,7 @@ When a running program does something that has no result, such as dividing an in
 stops at that point. This is called a trap, and you cannot catch it.
 
 ```vl
-function f(a: i32, b: i32): i32 { return a / b }
+function f(a: i32, b: i32): i32 { return a ~/ b }
 print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
 ```
@@ -802,7 +802,7 @@ If it can fail for a reason, the result is a union with an error.
 
 | operation | rule |
 | --- | --- |
-| an integer `~/`, `/` or `%` by zero, and `~/` or `/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
+| an integer `~/` or `%` by zero, and `~/` of the smallest integer by -1 | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list or string index that is out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1), [types.md §T1.7](types.md#t1-7) |
 | `as!` of a value that does not fit | [expressions.md §E8](expressions.md#e8) |
 | `==` or `!=` on two values that contain themselves, unless it finds a difference first | [expressions.md §E3.1](expressions.md#e3-1) |
@@ -827,11 +827,11 @@ computed value. To get the values themselves, use `INFINITY` and `NAN` from `std
 
 ### <a id="d6-4"></a>**D6.4** Dividing an integer by a constant zero
 
-An integer `~/`, `/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
+An integer `~/` or `%` by a constant that is 0 is an error, whatever is divided ([types.md
 §T2.4](types.md#t2-4), [expressions.md §E9](expressions.md#e9)). A float `0.0` is not.
 
 ```vl
-function f(a: i32): i32 { return a / 0 } // refused: division by zero
+function f(a: i32): i32 { return a ~/ 0 } // refused: division by zero
 ```
 
 > Why: Such a division never has a result.
