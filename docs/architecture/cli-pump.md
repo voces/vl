@@ -36,8 +36,9 @@ compiler in a worker losing another root's record.
 - **A run's compile.** `compiler/cli_build.vl:buildRunArgv` spells the `vl build` a run is, for a
   file, `-e` and stdin alike. The seed sets its own build flags (`compiler/cli.vl:cliArm`), and the
   host what the environment says (`scripts/vl-host/src/main.rs:arm_instance`).
-- **A second host.** `tools/vl/main.vl` serves the commands of `vl build`, `check`, `fmt` and `type` from `std`, in
-  one program with the compiler. It has no cache.
+- **A second host.** `tools/vl/main.vl` serves `vl build`, `check`, `fmt`, `type`, `seed`, `std`, `addr2line` and
+  every help screen from `std`, in one program with the compiler. It has no cache. It is the compiler, so it names
+  no seed, and it carries no `std`, so `vl std --list`, `--hash` and `--dump` fail there.
 - **A run's program.** `CMD_RUN` ends the session with the module built, or with the entry as it was
   read when that is a prebuilt module. The host runs it once the compiler is dropped (`serve_run`).
 - **A batch.** `compiler/cli.vl:cliRunBatch` names the cases and their flags in `CMD_RUN_BATCH`.
@@ -65,9 +66,11 @@ compiler in a worker losing another root's record.
 ## Gaps
 
 - `tools/vl/main.vl` writes the `CMD_*` numbers by hand, builds a module that no engine has judged (it stops where a
-  check asks for a verdict), takes a path's spelling for its real path, and has a copy of the rule for a module's root. The numbers
+  check asks for a verdict), takes a path's spelling for its real path (so `vl addr2line` misnames a source through a symlinked directory), and has a copy of the rule for a module's root. The numbers
   end when `compiler/cli.vl` exports them, the verdict with a validator in VL, the spelling with a floor row, and the
   copy when the compiler finds a module's root itself.
+- `tools/vl/main.vl` has a copy (`argvOf`, `refuse`) of which commands take the host's facts and which take
+  `--compiler`. It goes when the compiler exports them.
 - `pump_session` refuses build flags for a seed that exports `setMemoryPages`, which leaves them to the host. It goes
   when the published seed has no such export.
 - `vl test` with no build flag compiles each file through `compile_test_file`, or in the seed's own

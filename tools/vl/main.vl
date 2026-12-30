@@ -1,6 +1,7 @@
 // `vl` as a vl program: the compiler with the pump's commands served from `std`, so a build of this file
 // compiles vl with no other host (docs/internals/native-backend-design.md, "Host tool logic in VL"). It serves
-// what reads and writes files; a program is run by the host that has an engine.
+// what reads and writes files; a program is run by the host that has an engine. It keeps no seed and carries no
+// `std`, so `vl seed --path` says `embedded` and `vl std` speaks for the directory it reads.
 
 import { programArgs } from "std:args"
 import { getEnv } from "std:env"
@@ -27,6 +28,7 @@ import {
 import { dirname, joinPath } from "std:path"
 import { exit, processId, runProgram } from "std:process"
 import { join, split, startsWith, trim } from "std:str"
+import { decodeUtf8, decodeUtf8Lossy } from "std:utf8"
 import {
   cliAnswer,
   cliAsked,
@@ -35,6 +37,7 @@ import {
   cliListed,
   cliNext,
 } from "../../compiler/cli"
+import { argsWantsHelp } from "../../compiler/cli_args"
 import { coreIsNew } from "../../compiler/core_build"
 import {
   cwdCommit,
@@ -45,6 +48,7 @@ import {
   vlRootCommit,
   vlRootPush,
 } from "../../compiler/driver"
+import { stdHash, stdTree } from "./std_tree"
 
 const cwd = envOr("PWD", "/")
 const stdDir = absolute(envOr("VL_STD", "std"))
@@ -155,6 +159,19 @@ function answerScratch() {
   cliAnswer(true, path, [])
 }
 
+function answerStdin() {
+  const text = decodeUtf8(stdin.readAll().bytes())
+  if text is string {
+    cliAnswer(true, text, [])
+  } else {
+    cliAnswer(
+      false,
+      "stdin is not UTF-8: invalid byte at offset \{text.at}",
+      [],
+    )
+  }
+}
+
 // A build's module and the steps of its `-O` chain (`of` names who judges) go unjudged, as with
 // `--no-validate`. A check rests on the answer, so it stops.
 function answerVerdict(of: string) {
@@ -175,7 +192,7 @@ function serve(cmd: i32) {
     3 => must(writeFile(ask.path, ask.data.bytes()))
     4 => stdout.write(ask.data)
     5 => stderr.writeLine(ask.data)
-    6 => cliAnswer(true, stdin.readAll(), [])
+    6 => answerStdin()
     10 => answerVerdict(ask.data)
     // The compile is done, or starts: a module goes unjudged, as with `--no-validate`.
     25 | 26 => cliAnswer(true, "", [])
@@ -187,7 +204,12 @@ function serve(cmd: i32) {
         cliAnswer(true, "", bytes)
       }
     }
-    17 => cliAnswer(true, absolute(ask.path), [])
+    17 => {
+      const path = absolute(ask.path)
+      cliAnswer(pathExists(path) == true, path, [])
+    }
+    // As the native host prints text: a byte that is not UTF-8 is replaced.
+    18 => cliAnswer(true, "", decodeUtf8Lossy(stdin.readAll().bytes()).bytes())
     // No cache: every look finds nothing.
     20 | 21 => cliAnswer(false, "", [])
     22 => answerTool(ask.path, ask.data)
@@ -204,30 +226,95 @@ function serve(cmd: i32) {
   }
 }
 
+// Whether colour codes may reach standard stream `fd`: a terminal, unless `$NO_COLOR` is set or
+// `$TERM` is `dumb`.
+function colors(fd: 1 | 2): boolean {
+  return __io_terminal__(fd) == 1
+    && getEnv("NO_COLOR") == null
+    && getEnv("TERM") != "dumb"
+}
+
+// What `compiler/cli_build.vl:buildStd` is told: the std read from `stdDir`, and no carried copy.
+function stdFacts(): string[] {
+  // As the native host reports a std: what cannot be read is left out.
+  const modules = stdTree(stdDir).modules
+  const asked = envOr("VL_STD", "")
+  return [
+    if asked == "" { "development tree (current directory)" } else { "$VL_STD override" },
+    "\{modules.length}",
+    stdHash(modules),
+    "",
+    "0",
+    if asked == "" { stdDir } else { asked },
+  ]
+}
+
+// The arguments the compiler reads for the command line `given`: the facts of this host first,
+// except for the commands that ask as they go. A bare `vl`, a help screen and an unknown command go
+// to the entry `args`.
+function argvOf(given: string[]): string[] {
+  const cmd = if given.length == 0 { "" } else { given[0] }
+  const rest = given.slice(1, given.length)
+  if ["check", "fmt", "type", "test", "addr2line"].includes(cmd) {
+    return given
+  }
+  const facts = match cmd {
+    "build" | "run" => ["0"]
+    // This program is the compiler, so there is no seed to name.
+    "seed" => [""]
+    "std" => stdFacts()
+    _ => null
+  }
+  const argv = [
+    if facts == null { "args" } else { cmd },
+    "--color-stderr=" + (if colors(2) { "always" } else { "never" }),
+    "--stdout-tty="
+      + (if __io_terminal__(1) == 1 { "yes" } else { "no" }),
+  ]
+  if facts == null { return [...argv, ...given] }
+  return [...argv, "--build-host=" + join(facts, "\n"), ...rest]
+}
+
+// Stops a command line that needs an engine, another compiler or the compiled forms of a seed, none of
+// which this program has. The help of `vl run` and `vl test` needs no engine.
+function refuse(given: string[]) {
+  if given.length == 0 { return }
+  const cmd = given[0]
+  const rest = given.slice(1, given.length)
+  const unserved = ["run", "test"].includes(cmd) && !argsWantsHelp(cmd, rest)
+  if unserved || cmd == "--version" || cmd == "-V" {
+    stop("`" + cmd + "` is not served by this build of the compiler", 2)
+  }
+  if cmd == "seed" {
+    for a in rest {
+      if ["--precompile", "--cache-files", "--cache-dir"].includes(a) {
+        stop("`" + a + "` is not served by this build of the compiler", 2)
+      }
+    }
+  }
+  // `vl std`, a help screen and an unknown command take no `--compiler`: the parser refuses it.
+  const served = [
+    "build", "check", "fmt", "type", "seed", "addr2line", "run", "test",
+  ]
+  if !served.includes(cmd) { return }
+  for a in rest {
+    if a == "--compiler" {
+      stop("`--compiler` names another compiler, and this program is one", 2)
+    }
+  }
+}
+
 function main() {
   const given = programArgs()
   if !(given is string[]) { stop(given.msg, 2) }
-  if given.length == 0 || coreIsNew() == 0 { stop("no command given", 2) }
-  const cmd = given[0]
-  const argv = [cmd]
-  if cmd == "build" {
-    argv.push("--color-stderr=never")
-    argv.push("--stdout-tty=no")
-    argv.push("--build-host=0")
-  } else if cmd != "check" && cmd != "fmt" && cmd != "type" {
-    stop("`" + cmd + "` is not served by this build of the compiler", 2)
+  if coreIsNew() == 0 { stop("this build has no compiler", 2) }
+  refuse(given)
+  for a in given {
+    if a.startsWith("--root=") { rootFlag = absolute(a.slice(7, a.length)) }
   }
-  for i in 1 until given.length {
-    if given[i] == "--compiler" || given[i].startsWith("--compiler=") {
-      stop("`--compiler` names another compiler, and this program is one", 2)
-    }
-    if given[i].startsWith("--root=") {
-      rootFlag = absolute(given[i].slice(7, given[i].length))
-    }
-    argv.push(given[i])
-  }
-  argv.push("--color=never")
-  cliBegin(argv)
+  cliBegin(
+    [...argvOf(given), "--color=" + (if colors(1) { "always" } else { "never" })],
+  )
   for c in stdDir.dirname() { vlRootPush(c) }
   vlRootCommit()
   for c in cwd { cwdPush(c) }
