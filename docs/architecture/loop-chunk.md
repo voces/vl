@@ -76,8 +76,8 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
   and no carried values per entry of an innermost loop. A counter on every trip would cost a tight loop about a third of its
   optimised time. If the optimised code is not ready by the switch, that one call runs at the
   baseline tier, which is the behaviour without the step, never worse.
-- **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
-  every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
+- **Kept out of line:** the step answers the chunk set, the chain keeps it once the module
+  validates, and `optRungArgv` marks every chunk in it `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   The marks are the chunk set, every function that traps on all paths (`bodyTraps`), whose body would grow the loop
   that calls them, every run-once function called from more than `MOST_COPIES` places (`runOnceCopied`), and
   `runOnceHotCallees` of the chunked module: there the hot
@@ -116,7 +116,7 @@ program's texts, copied into each: `wasm-opt`'s time grows faster than the calls
    loops; for each, the carried locals and exits above, the chunk's type and body (the loop's
    bytes with locals renumbered and exits rewritten to its wrapper blocks), the chunk's own inner
    loops made drivers, then the two copies with the counter in one, and the driver in its place.
-2. `optRungArgv` reads the staged chunk set for its marks.
+2. `optRungArgv` takes the chunk set as an argument and marks each chunk.
 3. `bOptions` sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
    it.
 

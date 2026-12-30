@@ -1,0 +1,292 @@
+// Calls whose arguments take their types from the place of the call (`compiler/core/reach.vl`), T9.6b.
+
+import { expect, it } from "std:test"
+import { prints, wrong } from "../../support/core_programs"
+
+const HEAD = [
+  "type P = { x: i32 }",
+  "function fill<T>(n: i32, v: T): T[] { const o: T[] = []; for _ in 0 until n { o.push(v) }; return o }",
+  "function each<U>(n: i32, f: (i: i32) => U): U[] { const o: U[] = []; for i in 0 until n { o.push(f(i)) }; return o }",
+  "function id<T>(x: T): T { return x }",
+  "function box<T>(v: T): { v: T } { return { v } }",
+  "function rest<T>(...xs: T[]): T[] { return xs }",
+]
+
+it("makes nested lists at the type of each kind of place", () => {
+  expect(
+    prints(
+      "reached-places",
+      HEAD.concat(
+        [
+          "const g: (P | null)[][] = [0, 1].map((_) => fill(2, null))",
+          "g[0][1] = { x: 5 }",
+          "print(g[0][1]?.x ?? 0)",
+          "print(g[1][1] == null)",
+          "const shared: (P | null)[][] = fill(2, fill(2, null))",
+          "shared[0][0] = { x: 6 }",
+          "print(shared[1][0]?.x ?? 0)",
+          "function grid(): f64[][] { return each(2, (_) => fill(2, 1)) }",
+          "print(grid()[1][0] / 2)",
+          "function half(l: f64[][]): f64 { return l[1][1] / 2 }",
+          "print(half(rest(fill(2, 1), [0, 3])))",
+          "const r: { l: f64[][] } = { l: [0].map((_) => { return id([1, 2]) }) }",
+          "print(r.l[0][0] / 2)",
+          "r.l = fill(1, fill(1, 7))",
+          "print(r.l[0][0] / 2)",
+          "const deep: { v: f64[][] | null }[] = fill(1, box(each(1, (i) => [i, 1])))",
+          "print((deep[0].v ?? [[0, 0]])[0][1] / 2)",
+          "const nulls: (string | null)[][] = each(1, (_) => [null, null])",
+          "nulls[0][0] = \"a\"",
+          "print(nulls[0][0] ?? \"none\")",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "5 true 6 0.5 1.5 0.5 3.5 0.5 a",
+  )
+})
+
+it(
+  "binds a type parameter to the place's type where an argument goes there",
+  () => {
+    expect(
+      prints(
+        "reached-named",
+        HEAD.concat(
+          [
+            "const p: P = { x: 1 }",
+            "const row: (P | null)[] = fill(2, p)",
+            "row[0] = null",
+            "print(row[0] == null)",
+            "print(row[1] === p)",
+            "const rows: (f64[] | null)[] = fill(1, fill(1, 3))",
+            "print((rows[0] ?? [0.0])[0] / 2)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "true true 1.5",
+    )
+  },
+)
+
+it(
+  "makes new records and nominal types, and what a type parameter of the function around is in",
+  () => {
+    expect(
+      prints(
+        "reached-records",
+        HEAD.concat(
+          [
+            "type N = new { v: f64 }",
+            "const g: N[][] = each(1, (_) => fill(1, { v: 3 }))",
+            "print(g[0][0].v / 2)",
+            "type A = { k: \"a\", v: f64[] }",
+            "type B = { k: \"b\", w: i32 }",
+            "const u: (A | B)[] = each(2, (i) => if i == 0 { { k: \"a\", v: fill(1, 3) } } else { { k: \"b\", w: 1 } })",
+            "const a = u[0]",
+            "if a.k == \"a\" { print(a.v[0] / 2) }",
+            "function nulls<T>(v: T): (T | null)[][] { return fill(1, fill(1, null)) }",
+            "const n = nulls(3)",
+            "n[0][0] = 4",
+            "print(n[0][0] ?? 0)",
+            "function some<T>(v: T): (T | null)[][] { return [1].map((_) => fill(1, v)) }",
+            "print(some(\"s\")[0][0] ?? \"\")",
+            "const none: i32[] = []",
+            "const e: f64[][] = none.map((_) => fill(3, 0))",
+            "print(e.length)",
+          ],
+        ),
+      ),
+    ).toEqual(
+      "1.5 1.5 4 s 0",
+    )
+  },
+)
+
+it("keeps the arguments' types where the place takes the result", () => {
+  expect(
+    prints(
+      "reached-kept",
+      HEAD.concat(
+        [
+          "const a: f64 = id(7) ~/ 2",
+          "print(a)",
+          "const l: readonly (i32 | string)[] = fill(1, 7)",
+          "print(l[0] is i32)",
+          "const n: i32 | f64 = id(7)",
+          "print(n is i32)",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "3 true true",
+  )
+})
+
+it(
+  "refuses a list that has a type already, and a value that doesn't go to the place",
+  () => {
+    const at = (line: string) => wrong(HEAD.concat([line]).join("\n"))
+    expect(at("const xs: i32[] = [1]; const g: f64[][] = fill(2, xs)")).toEqual(
+      "`g`: expected f64[][], got i32[][] — a list never widens, nor do those in it: build it as a `f64[][]` from the start, or to only read it, declare the place `readonly (readonly f64[])[]`",
+    )
+    // A number of a variable keeps its type, so that nothing is divided in another way.
+    expect(at("const k: i32 = 3; const g: f64[] = fill(2, k)")).toEqual(
+      "`g`: expected f64[], got i32[] — a list never widens, since a write through the `f64[]` could put in what the `i32[]` does not hold: copy it with `.map((x) => x as f64)`, or to only read it, declare the place `readonly f64[]`",
+    )
+    expect(at("const g: string[][] = fill(2, fill(2, 1))")).toEqual(
+      "argument 2: expected string, got 1",
+    )
+    expect(at("const g: string[][] = [1].map((_) => fill(2, 1))")).toEqual(
+      "argument 2: expected string, got 1",
+    )
+    expect(at("const g: string[] = [1].map((x) => x)")).toEqual(
+      "expected string, got i32",
+    )
+    expect(
+      at(
+        "function most<T: { x: i32 }>(v: T): T[] { return [v] }; const g: { x: i32 | null }[] = most({ x: 1 })",
+      ),
+    ).toEqual(
+      "`g`: expected {x: i32 | null}[], got {x: i32}[] — a list never widens, since a write through the `{x: i32 | null}[]` could put in what the `{x: i32}[]` does not hold: copy it with `.map((x): {x: i32 | null} => { x: x.x })`",
+    )
+  },
+)
+
+it("asks a place only once all types stand", () => {
+  const both = "function both<A>(v: A, w: () => A): readonly A[] { print(v is i32); return [v, w()] }"
+  expect(
+    prints(
+      "reached-late",
+      [
+        both,
+        "const m = Map()",
+        "const s: readonly f64[] = both(7, () => m[\"a\"] ?? 4)",
+        "m[\"a\"] = 5",
+        "print(s[1])",
+        "function r(n: i32) {",
+        "  if n == 0 { return 7 }",
+        "  const v: readonly f64[] = both(7, () => r(n - 1))",
+        "  return 7",
+        "}",
+        "print(r(1))",
+      ],
+    ),
+  ).toEqual(
+    "true 4 true 7",
+  )
+  // Whichever function of a ring is called first.
+  const ring = [
+    both,
+    "function a(n) { return if n == 0 { b(5) } else { 7 } }",
+    "function b(n) {",
+    "  if n < 5 { const v: readonly f64[] = both(7, () => a(n)) }",
+    "  return 7",
+    "}",
+  ]
+  expect(prints("reached-ab", ring.concat(["a(1)", "b(1)"]))).toEqual("true")
+  expect(prints("reached-ba", ring.concat(["b(1)", "a(1)"]))).toEqual("true")
+})
+
+it("leaves a call as it is where another's place refuses something", () => {
+  const both = "function both<A>(v: A, w: () => A): readonly A[] { print(v is i32); return [v, w()] }"
+  // What `h` calls is refused at first, and nothing is wrong with `h` at its place.
+  expect(
+    prints(
+      "reached-beside",
+      HEAD.concat(
+        [
+          both,
+          "function h(): i32 { const g: f64[][] = fill(1, fill(1, 3)); print(g[0][0] / 2); return 7 }",
+          "const s: readonly f64[] = both(7, () => h())",
+          "print(s[1])",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true 1.5 7",
+  )
+  // A literal stays an `i32` where the function has a refused call at an `i64`.
+  expect(
+    prints(
+      "reached-tried",
+      HEAD.concat(
+        [
+          "function add(n) {",
+          "  if n is i64 { const g: f64[][] = fill(1, fill(1, 3)) }",
+          "  const m: i64 = n",
+          "  return n",
+          "}",
+          "const x = add(3)",
+          "function take(i: i32) { return i }",
+          "print(take(x))",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "3",
+  )
+})
+
+it("tells each call that runs something wrong, however many there are", () => {
+  const tot = "function tot(l: f64[]): f64 { return l[0] + 0.5 }"
+  const half = "function half<T>(l: T[]): T { tot(l); return l[0] }"
+  const pick = "function pick<A>(c: boolean, v: A, f: () => A): A { return if c { v } else { f() } }"
+  // A literal beside the lambda gives the type that the place has, and the lambda isn't told it.
+  const lines = [tot, half, pick, "print(sum(0))"]
+  lines.push(
+    "const g: f64 = pick(false, 2.5, () => half(fill(1, 7)))",
+    "print(g / 2)",
+  )
+  let last = "0.0"
+  for i in 0 until 30 {
+    lines.push(
+      "function f\{i}(): f64 { const a: f64 = half(fill(1, 1)); return a + \{last} }",
+    )
+    last = "f\{i}()"
+  }
+  lines.push("function sum(_x: i32): f64 { return \{last} }")
+  expect(prints("reached-many", HEAD.concat(lines))).toEqual("30 3.5")
+})
+
+// A literal beside literal types (T9.6a) is checked by itself, whatever the place says.
+it("keeps a literal refused beside a list of literal types", () => {
+  const has = HEAD.concat(
+    [
+      "function has<T>(xs: readonly T[], x: T): boolean { for y in xs { if y == x { return true } }; return false }",
+      "function other<T>(xs: readonly T[], x: T): T { return if xs.length > 1 { xs[1] } else { x } }",
+      "const st: (\"on\" | \"off\")[] = [\"on\"]",
+    ],
+  )
+  expect(
+    prints(
+      "reached-literals",
+      has.concat(
+        [
+          "const a: (boolean | null)[] = fill(1, has(st, \"on\"))",
+          "const b: (string | null)[][] = [0].map((_) => fill(1, other(st, \"zz\")))",
+          "print(a[0] ?? false)",
+          "print(b[0][0] ?? \"none\")",
+        ],
+      ),
+    ),
+  ).toEqual(
+    "true zz",
+  )
+  const src = has.concat(
+    ["const a: (boolean | null)[] = fill(1, has(st, \"onn\"))"],
+  )
+  expect(wrong(src.join("\n")).includes("did you mean \"on\"?")).toEqual(true)
+})
+
+it(
+  "says nothing of the place where one argument is wrong and the others go there",
+  () => {
+    const src = [
+      "function two<U>(n: i32, u: U): U[] { return [u] }",
+      "const c: (i32 | null)[] = two(\"x\", 3)",
+    ]
+    expect(wrong(src.join("\n"))).toEqual("argument 1: expected i32, got \"x\"")
+  },
+)

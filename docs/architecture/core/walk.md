@@ -104,17 +104,17 @@ uses of the result give it a type. Where the types that the arguments give are b
 them, a parameter that has only new values takes its type from the place (`generics.vl:atPlace`): `const f: f64[] =
 one(2)` with `one<T>(x: T): T[]` binds `f64`, as long as the whole result goes there then. The invariant: a call's own
 types stand wherever the place takes them, and others only where the place takes the whole signature's result at those.
-The name of a number is no new value, and the name of a text is. The place decides nothing where it asks for two types
-for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{ a: A[], b: (A | B)[] }`, or has a union inside
-where the result has none. `isBounded` asks of each type found what the bound names
-([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for may be written, so it is one that a parameter of
-that type takes. A `readonly` one is found where `deliver` gives every value of the field to the asked type as it is
-(`generics.vl:fieldIn`). A record written out in the call is built as the bound says where each argument can be
+The name of a number is no new value, and the name of a text is; [reached calls](reached-arguments.md) go further. The
+place decides nothing where it asks for two types for one parameter, as `{ a: f64[], b: (f64 | string)[] }` does of `{
+a: A[], b: (A | B)[] }`, or has a union inside where the result has none. `isBounded` asks of each type found what the
+bound names ([T9.2](../../spec/functions.md#t9-2)). A field that a bound asks for may be written, so it is one that a
+parameter of that type takes. A `readonly` one is found where `deliver` gives every value of the field to the asked type
+as it is (`generics.vl:fieldIn`). A record written out in the call is built as the bound says where each argument can be
 (`asBounds`), an empty list in it too. A record with a part that no use has told yet is asked at once. `growth.vl`
-refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three times, each time at types that hold
-those of the time before. `grows` finds it by the chain of first callers, which ends the walk, and `refuseGrowing` among
-all calls once the walk is over, so it doesn't matter which call comes first. A call that hands on a type written out
-asks for the same instance from everywhere and doesn't grow.
+refuses types that grow without end ([T9.8](../../spec/functions.md#t9-8)): a call that is reached from itself three
+times, each time at types that hold those of the time before. `grows` finds it by the chain of first callers, which ends
+the walk, and `refuseGrowing` among all calls once the walk is over, so it doesn't matter which call comes first. A call
+that hands on a type written out asks for the same instance from everywhere and doesn't grow.
 
 **Methods that a bound asks for** come from the caller. How the body finds them is on [their own page](lent.md), and what a function at a bound does on [another](bounds.md).
 
