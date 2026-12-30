@@ -79,17 +79,12 @@ written beside it, as in `{ a: T, n: f64 }[] | { a: string }[]`, the call is ref
 full, which compares the numbers (`generics.vl:numbersLeft`). Of what a use gives an open part beside other members of a
 union, as in `T | f64`, it takes what none of those does (`opens.vl:leftFor`).
 
-**A type parameter that a call leaves out** is `never` ([T9.6](../../spec/functions.md#t9-6)): `none(null)` for
-`function none<T>(t: T | null): T[]` gives a list that takes nothing. It is an open part with a mark
-(`OpenType.isLeft`, set by `generics.vl:isLeftOut` where an argument goes whole to a member of the union that is not
-the type parameter's, and nothing else says a type), so a spread, a choice and a place with a type treat it as one. What a call gives is without it where it
-is a member of a union: `id(null)` for `id<T>(x: T | null): T | null` is a null (`opens.vl:withoutLeft`), and
-one in a field, a list or a function of the result stays open. What
-puts a value in a place by the name of the list (`push`, an index, a field) calls `opens.vl:putsIn`, which notes the
-first value that would go in such a part and what the place takes without it (`Put.to`), and `stmts.vl:refusePuts` refuses it at the end of the walk.
-So does a call of a function that puts its `x: T` there: `b.add("a")`, where `b` is `box(null)` and `add` pushes into a
-`T[]`. A value handed to a function whose parameter has an open type, or a part of a written function's type, says as much
-of the part as a write does and puts nothing anywhere (`OpenBy` "call", `opens.vl:isWrite`).
+**A type parameter that a call leaves out** ([T9.6](../../spec/functions.md#t9-6)), as `none(null)` does for
+`function none<T>(t: T | null): T[]`, takes its type from later uses like any other open part, but for a null
+(`opens.vl:rise`), and is `never` where none says it. Its mark, `OpenType.isLeft`, is set by `generics.vl:isLeftOut` where
+an argument goes whole to a member of the union that is not the type parameter's, and nothing else says a type. What a
+call gives is without it where it is a member of a union: `id(null)` for `id<T>(x: T | null): T | null` is a null
+(`opens.vl:withoutLeft`), and one in a field, a list or a function of the result stays open.
 
 What a test of an empty list shows, and what a use under it says, is on [a page of its own](tested-empty.md).
 
@@ -136,9 +131,6 @@ that type and becomes what gave it.
 - A function that returns its `T | i32` as a `T` is accepted where the call leaves `T` out, `G(5)` for
   `function G<T>(v: T | i32): T { return v }`, and gives the 5; T9.6 refuses it. With a place of another type it is refused,
   in other words. The step that removes it: what goes to a `T` out of a `T | i32` tells it the `i32` (`opens.vl:tellIn`).
-- A put into a list whose type a call left out is accepted where the function that pushes is itself handed to another one,
-  which calls it, and the list then has the type of the value. The step that removes it: a function value says which of its
-  parameters it puts somewhere.
 - Nothing checks that code calls no function that `values.vl:isUncallable` leaves without code, or that no value comes
   to a part that `opens.vl:hasNoValue` says has none; only that every use reaches
   the part keeps it so. The step that removes it: a call of one is a fault.

@@ -39,7 +39,6 @@ four wait for the owner, who may change the rule instead.
 |---|---|---|---|
 | [T9.5a](../spec/functions.md#t9-5a), a literal in a call of a parameter | `h(f)` for `function f(x) { const b: i64 = x; return x * 2 }` and `function h(k) { return k(2000000000) }` | stays `i32`: -294967296 | 4000000000 |
 | [T9.5b](../spec/functions.md#t9-5b), an assignment to a nullable place | `k([5])` for `let s: f64[] \| null = null` and `function k(xs) { s = xs; return xs[0] / 2 }` | doesn't count: refused | 2.5 |
-| [T9.6](../spec/functions.md#t9-6), an argument that says nothing | `const r = l([])`, `r.push("a")` for `function l<A>(v: A[]): A[] { return v }` | `A` is `never`: refused | the expected type decides, or for `[]` a later use. For `function m<A>(v: A \| null): A[] { return [] }` it refuses `m(null).push("a")` |
 | [T9.11e](../spec/functions.md#t9-11e), an operator under `_` | `f(1)` for `function f<T>(x: T): i32 { return match T { i32[] => 0, _ => x + 1 } }` | refused | 2 |
 | [T9.11g](../spec/functions.md#t9-11g), a call at a type with the same parts | `f(Map<string, i32>(), 1)` for a `match` arm `Map<infer K, infer V> => if n == 0 { 3 } else { f(Map<V, K>(), n - 1) }` | refused | 3 |
 | [T9.11g](../spec/functions.md#t9-11g), a `T[]` passed to another shape function | `g(1)` for `d([x])` in the `_` arm of `g<T>(x: T)`, where `d` has an arm `(infer E)[] => 1` | refused | 1 |

@@ -23,7 +23,7 @@ import {
   stmt,
   storedAsNew,
 } from "./code"
-import { holdsFunc, kindOf, knownAs, ownOf, widens } from "./fits"
+import { holdsFunc, isAllKnown, kindOf, knownAs, ownOf, widens } from "./fits"
 import {
   asRead,
   builtAt,
@@ -95,6 +95,7 @@ import {
   isGone,
   isNum,
   isWritten,
+  lambdaAt,
   meets,
   noValue,
   placeName,
@@ -176,7 +177,7 @@ export function listLiteral(
   const marks: i32[] = []
   let known = true
   for e in n.arrElems {
-    const v = armValue(w, e, read)
+    const v = armValue(w, e, if vs.length == 0 { read } else { placeBeside(w, read, vs[0].ty, e) })
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
     if v.ty == VOID || v.ty == NEVER { known = false }
     if to < 0 {
@@ -393,13 +394,15 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
   const float = read >= 0 && shapeOf(w.ts, read) == F64
   const p: Parts = { nodes: [], vs: [], lists: [] }
   let known = true
+  // The type of the first element.
+  let first = -1
   for e in nodes {
     const n = nodeAt(e)
     if n is Spread { w.looks = lookedAtBy(e) }
     const given = w.run.expr(
       w,
       if n is Spread { n.spdArg } else { e },
-      if !(n is Spread) { read } else if float && !isNumbers(n.spdArg) { -1 } else { to },
+      if !(n is Spread) { placeBeside(w, read, first, e) } else if float && !isNumbers(n.spdArg) { -1 } else { to },
     )
     const v = if n is Spread { asRead(w, lookedAt(w, given, -1)) } else { given }
     if v.ty == VOID { fault(w, e, { q: "novalue" }) }
@@ -418,6 +421,7 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
     p.nodes.push(e)
     p.vs.push(x)
     p.lists.push(if n is Spread { x } else { null })
+    if first < 0 { first = if n is Spread { readOf(w, x.ty) } else { x.ty } }
   }
   for v, k in p.vs {
     // A later part may have written into this one, which is copied after them all.
@@ -428,6 +432,12 @@ export function partsOf(w: Walk, nodes: i32[], to: i32): Parts | null {
     p.vs[k] = one
   }
   return if known { p } else { null }
+}
+
+// The type of the place of `e` in a new list whose place says `read` of its elements, or -1. A lambda beside `first`, the
+// type of functions, may leave out parameters as one that is pushed may (T8.3).
+function placeBeside(w: Walk, read: i32, first: i32, e: i32): i32 {
+  return if read < 0 && first >= 0 && lambdaAt(e) >= 0 && isAllKnown(w.ts, first) { first } else { read }
 }
 
 // Whether `node` is a list of numbers written out, which leaves its place to say what they are. Any other
