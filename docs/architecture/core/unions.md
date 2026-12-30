@@ -102,12 +102,12 @@ to have none of what the test asked for there (`nulls.vl:onlyField`). A test tha
 field can fail by what the field stores, and says nothing of any field then.
 
 **A test with a nominal type inside** is answered by the types (`fits.vl:unionTest`): a part of a nominal type passes as
-what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)). Nothing in a
-value says a nominal type, so the program looks at the types without them (`shapes.vl:nameless`). The same walk also
-says where such a look takes a value that the types rule out (`fits.vl:namesTest`, `BY_NAME`). It is asked of each type
-of value that the program puts in a slot of a tested type or of a union with one, also of a record with fields that the
-slot doesn't name. Where all those stored alike pass, or none does, the types answer, and where a look would mistake one
-the test is refused (`looks.vl:namesSay`). So `{ a: I | null }` is not tested for `{ a: J | null }`.
+what it is made of, and nothing else passes as a nominal type ([T10.2](../../spec/functions.md#t10-2)) but one with
+[undecided arguments](tested-empty.md). Nothing in a value says a nominal type, so the program looks at the types
+without them (`shapes.vl:nameless`). The same walk also says where such a look takes a value that the types rule out
+(`fits.vl:namesTest`, `BY_NAME`). It is asked of each type of value that the program puts in a slot of a tested type or
+of a union with one, also of a record with fields that the slot doesn't name. Where all those stored alike pass, or none
+does, the types answer, and where a look would mistake one the test is refused (`looks.vl:namesSay`).
 
 **A nominal type over several types**, as `new (i32 | string)`, is stored as each of them is, at any depth, and
 `types.vl:opened` lists them for every step that reads, fills or compares one. A test for one of them splits it into them
@@ -146,9 +146,9 @@ of any type that an arm gives (`unions.vl:byNumber`, [E3.3](../../spec/expressio
 don't mix. Constants, typed values and members ask `joins.vl:works` which operator works at which number type. A whole number
 that no `i64` holds works at the float that it goes to in the other operand's type (`landsAs`).
 
-**Loops as values.** `loop_values.vl:loopValue` walks the loop, keeps the value that each `break` leaves it with,
-and only then makes the variable that they all write, of the type of its place or of what they are together. A
-loop that can end by itself, or by a `break` with no value, adds null, and a labelled block its last expression.
+**Loops as values.** `loop_values.vl:loopValue` makes one variable for what each `break` gives: of its place's type, held
+(`types.vl:heldAt`) where one may have more fields (`holdsMore`), or of what they are together. One that gives nothing yet
+is left out. A loop that can end by itself, or by a bare `break`, adds null, and a labelled block its last expression.
 
 **A `new` type beside its base** ([T10.2](../../spec/functions.md#t10-2)). The two are the same at run time, so a union
 of both is refused, at any depth of lists, sets, maps, records and what functions take and give. A declaration and a
